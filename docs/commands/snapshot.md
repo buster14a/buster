@@ -22,26 +22,39 @@ requirements. [Command index](README.md).
   provides `benchmark-snapshot`.
 
 Format 10 stores each piece's 24 binding columns, names and atom bytes in a
-contiguous packet. CRT objects come first. A static snapshot places the
+contiguous packet. Each packet starts on an eight-byte boundary. Columns run
+from widest to narrowest, so each column has its natural alignment. CRT
+objects come first. A static snapshot places the
 archive members reachable from startup together, followed by the other
 members. Archive IDs and binding order stay in their original order. The
 directory bounds both physical runs and each piece's record ranges before a
 packet is read. When the runtime cannot use that layout, it keeps the original
 order. The compiler rebuilds snapshots with an earlier format on first use.
 
-A static snapshot also stores partial bindings for groups of startup members.
-These refer back to the original names and atom bytes. A borrowed binding
+The static directory records the capacity needed for references reachable
+from CRT objects and a bit for each member already counted. Sizing a new
+link starts with those totals and visits the additional members reachable
+from the application's names. Archive selection still uses the application's
+actual definitions and references.
+
+A static snapshot stores partial bindings for startup members in 64-member
+archive windows and across eight adjacent windows. These bindings refer back
+to the original names and atom bytes. Each binding records the capacity its
+members required and the COMDAT signatures already present when it was made. A borrowed binding
 checks the selected members, the original and partial packet hashes, available
 room, and preceding strong definitions before using a partial binding. A group
 that needs different archive or COMDAT decisions follows the ordinary member
 path. Directory and packet corruption, stale probes and retry use the same
 snapshot recovery path as a single piece.
 
-For a single application unit the writer also records which runtime relocation
+For a single application unit the snapshot writer also records which runtime relocation
 targets require a TLS or ordinary symbol. The driver checks the final global
 bindings before it reuses the validation of a runtime range. It checks every
 application relocation and uses the full validator when a target's class or
-binding requires it. [Native fresh-process and warm-link measurements](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/static-link-startup-2546-2026-12-05)
+binding requires it. When a single-lane static link uses the frontend's
+workspace and has no named sections, the ELF writer keeps each atom's
+bucket offset from its counting pass and uses it to place the atom.
+[Native fresh-process and warm-link measurements](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/static-link-startup-2546-2026-12-05)
 
 ## Snapshot tests
 

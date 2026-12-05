@@ -12,14 +12,15 @@
 // hashes, global-name lookup tables, archive references and COMDAT groups. Directory regions begin on cache lines;
 // the records whose pointers loading rebases begin on a separate page. The directory is checked before any piece.
 // After it, each piece occupies one contiguous packet: the 24 columns binding reads, its name bytes and its atom
-// bytes, with eight-byte alignment between columns and packets. The crt objects come first, together, followed by
-// archive members in their existing order. The global ids never change; runtime_piece_view biases the packet's
+// bytes. Columns have natural alignment and packets start on eight-byte boundaries. After the crt objects,
+// a static image groups its startup members together. Global ids and archive selection retain their logical order.
+// runtime_piece_view biases the packet's
 // columns by their first ids. A static link now checks one range per joined piece instead of 26 slices scattered
 // over library-wide columns, while a dynamic link still reads only the crt objects' compact prefix (#490, #2546).
 // Columns binding never reads remain whole after the packets, outside both the directory and packet hashes.
 //   - Validation: the file must have this format's magic, version and header, and the size its header gives; the
-//     directory's hash must be its bytes' (executable.c's chunk hash, over the file up to the pieces' records, with the
-//     hash's field as zeros); this very executable must have written it (the identity of /proc/self/exe: st_dev,
+//     directory's packet hash covers the file-size field through the start of the first packet. This executable
+//     must have written it (the identity of /proc/self/exe: st_dev,
 //     st_ino, st_size, st_mtim and st_ctim, which a rebuild changes); its kind must be the one asked for; and every
 //     non-deferred path the import probed must be as it was (runtime_probes_current). Binding checks libgcc_s's search
 //     only when a strong reference or a version need can depend on it, or before reporting an undefined name. It also
@@ -140,8 +141,7 @@ static __attribute__((unused)) bool snapshot_discard(const char* directory, Runt
 #define BUSTER_SNAPSHOT_SHARED_NAME "runtime-shared.snapshot"
 #define BUSTER_SNAPSHOT_NO_PIE_NAME "runtime-no-pie.snapshot"
 #define BUSTER_SNAPSHOT_ALIGNMENT 64
-// Packet columns and starts need only eight-byte alignment: binding uses bounded masked loads, and aligning every
-// small column to a cache line would enlarge the packets without changing their consumers.
+// Packets start on an eight-byte boundary. Inside each, placing wider columns first gives them natural alignment.
 #define BUSTER_SNAPSHOT_PIECE_ALIGNMENT 8
 // The records with pointers start a page of their own, so that rebasing them copies a page (or as few as they need),
 // and not the header's.
