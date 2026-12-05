@@ -272,7 +272,7 @@ static uint32_t emitted_tier0_preserved(const Tier0Code* code)
 // without a frame pointer has, and so never an eh_return function's.
 static uint64_t emitted_tier0_frame_room(const Tier0Code* code)
 {
-    return 31 + 18 * (uint64_t)code->tail_count + (code->frame_eh_return ? 4 + 2 * (uint64_t)code->tail_count : 0) + 2 +
+    return 31 + (18u + 2u * (code->return_pop_slots != 0)) * (uint64_t)code->tail_count + (code->frame_eh_return ? 4 + 2 * (uint64_t)code->tail_count : 0) + 2 +
            3 * (uint64_t)emitted_tier0_preserved(code) + (code->frame_interrupt == BUSTER_TIER0_INTERRUPT_ERROR_CODE ? 2 : 0) + code->ocl_cfa_count;
 }
 
@@ -343,7 +343,8 @@ static uint32_t emitted_tier0_eh_rows(const Tier0Code* code, EmissionFrameRow* r
     count = emitted_insert_row(rows, count, (EmissionFrameRow){ .offset = released, .reg = 0, .kind = EMISSION_FRAME_RESTORE });
     for (uint32_t t = 0; t < code->tail_count; t += 1)
     {
-        const uint32_t jump = code->tail_records[t];
+        int32_t delta = 0;
+        const uint32_t jump = unwind_tier0_swift_tail(code, code->tail_records[t], &delta);
         if (emitted_handed(code->records, jump))
         {
             // rax's pop's end and rdx's: the jump less the mov, rbp's pop, the other pops and rdx's pop, then one more.
@@ -358,6 +359,29 @@ static uint32_t emitted_tier0_eh_rows(const Tier0Code* code, EmissionFrameRow* r
             const uint32_t release_end = jump - 1 - pushes - code->frame_swift_async;
             count = emitted_insert_row(rows, count, (EmissionFrameRow){ .offset = release_end, .reg = 1, .kind = EMISSION_FRAME_RESTORE });
             count = emitted_insert_row(rows, count, (EmissionFrameRow){ .offset = release_end, .reg = 0, .kind = EMISSION_FRAME_RESTORE });
+        }
+    }
+    return count;
+}
+
+// The return slot is relative to the original CFA on both sides of the transfer. When growing the
+// argument area, the CFA offset grows with it. When shrinking, rax keeps the original stack base.
+static uint32_t emitted_tier0_tail_slot_rows(const Tier0Code* code, EmissionFrameRow* rows, uint32_t count)
+{
+    for (uint32_t t = 0; t < code->tail_count; t += 1)
+    {
+        int32_t delta = 0;
+        const uint32_t start = unwind_tier0_swift_tail(code, code->tail_records[t], &delta);
+        if (delta != 0)
+        {
+            const bool grow = delta < 0;
+            count = emitted_insert_row(rows, count, (EmissionFrameRow){
+                .offset = start + (grow ? 2 : 3), .value = grow ? 8 - delta : 8,
+                .reg = grow ? 0 : emission_x86_registers[X86_REGISTER_RAX], .kind = grow ? EMISSION_FRAME_CFA_OFFSET : EMISSION_FRAME_CFA,
+            });
+            count = emitted_insert_row(rows, count, (EmissionFrameRow){
+                .offset = start + (grow ? 3 : 2), .value = delta - 8, .reg = BUSTER_EMISSION_X86_RETURN, .kind = EMISSION_FRAME_OFFSET,
+            });
         }
     }
     return count;
@@ -596,6 +620,10 @@ static EmittedCode emitted_from_tier0(const Tier0Code* code, bool frames, bool s
         {
             count = emitted_tier0_swift_rows(code, rows, count, error_code);
             result.frame_status = count <= room ? EMITTED_FRAME_DESCRIBED : EMITTED_FRAME_UNDESCRIBED;
+        }
+        if (code->return_pop_slots != 0 && code->tail_count != 0 && result.frame_status == EMITTED_FRAME_DESCRIBED)
+        {
+            count = emitted_tier0_tail_slot_rows(code, rows, count);
         }
         for (uint32_t i = 0; result.frame_status == EMITTED_FRAME_DESCRIBED && i < count; i += 1)
         {
@@ -893,7 +921,7 @@ static bool emitted_indirect(const X86Instruction* record)
 // reaches them by an address the verifier follows once its index is an immediate (#2678). The compiler's own frame
 // accesses, through rsp and rbp, still overwrite the slots they reach. A form x86_semantics.c doesn't cover writes
 // every register and slot, and marks the state unproven.
-static void emitted_transfer(const X86Instruction* record, EmittedState* state, bool handlers)
+static void emitted_transfer(const X86Instruction* record, EmittedState* state, bool handlers, bool return_store)
 {
     const uint32_t form = record->form & ~BUSTER_X86_FORM_FIXUP;
     const uint32_t rsp = X86_REGISTER_RSP;
@@ -928,6 +956,19 @@ static void emitted_transfer(const X86Instruction* record, EmittedState* state, 
         state->value[target] = state->value[source];
         state->holds[target] = state->holds[source];
         emitted_release_slots(state);
+    }
+    else if (form == X86_FORM_MOV_R64_RM64 && record->mode == BUSTER_X86_MEMORY_BASE && record->rm == rsp && record->reg == X86_REGISTER_RAX &&
+             state->value[rsp] != BUSTER_EMITTED_UNKNOWN && state->slots[16] == emitted_add(state->value[rsp], record->displacement))
+    {
+        emitted_forget(state, X86_REGISTER_RAX);
+        state->holds[X86_REGISTER_RAX] = 16;
+    }
+    else if (return_store && form == X86_FORM_MOV_RM64_R64 && record->mode == BUSTER_X86_MEMORY_BASE && record->rm == rsp && record->reg == X86_REGISTER_RAX &&
+             state->holds[X86_REGISTER_RAX] == 16 && state->value[rsp] != BUSTER_EMITTED_UNKNOWN)
+    {
+        const int64_t address = emitted_add(state->value[rsp], record->displacement);
+        emitted_clobber_slots(state, address, 8);
+        state->slots[16] = address;
     }
     else if (form == X86_FORM_LEA_R64_M && record->mode == BUSTER_X86_MEMORY_BASE)
     {
@@ -1252,6 +1293,23 @@ static EmittedVerdict emitted_verify_frames(const EmittedCode* code, Arena* scra
     uint32_t* targets = count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count) : 0;
     uint32_t* leaders = count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
     verdict.error = count != 0 && (targets == 0 || leaders == 0) ? EMITTED_VERIFY_MEMORY : verdict.error;
+    uint8_t* return_stores = code->swift_async_tail && count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count) : NULL;
+    if (code->swift_async_tail && count != 0)
+    {
+        verdict.error = return_stores != NULL ? verdict.error : EMITTED_VERIFY_MEMORY;
+        if (return_stores != NULL)
+        {
+            memset(return_stores, 0, count);
+            for (uint32_t e = 0; e < code->frame_count; e += 1)
+            {
+                const EmissionFrameEvent event = code->frames[e];
+                if (event.kind == EMISSION_FRAME_OFFSET && event.reg == BUSTER_EMISSION_X86_RETURN && event.at.boundary > 0 && event.at.boundary <= count)
+                {
+                    return_stores[event.at.boundary - 1] = 1;
+                }
+            }
+        }
+    }
     for (uint32_t i = 0; verdict.error == EMITTED_VERIFY_OK && i < count; i += 1)
     {
         targets[i] = UINT32_MAX;
@@ -1328,7 +1386,7 @@ static EmittedVerdict emitted_verify_frames(const EmittedCode* code, Arena* scra
         {
             const X86Instruction* record = &code->records[i];
             const bool branch = targets[i] != UINT32_MAX;
-            emitted_transfer(record, &state, handlers);
+            emitted_transfer(record, &state, handlers, return_stores != NULL && return_stores[i] != 0);
             uint32_t successors[2];
             EmittedState edges[2];
             uint32_t successor_count = 0;
@@ -1421,7 +1479,7 @@ static EmittedVerdict emitted_verify_frames(const EmittedCode* code, Arena* scra
         }
         if (state.reached)
         {
-            emitted_transfer(&code->records[i], &state, handlers);
+            emitted_transfer(&code->records[i], &state, handlers, return_stores != NULL && return_stores[i] != 0);
             if (targets[i] != UINT32_MAX)
             {
                 // A leader's state is its paths' meet, so the record before it didn't run on all of them.
