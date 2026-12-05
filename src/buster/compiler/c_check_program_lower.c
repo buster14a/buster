@@ -23722,10 +23722,10 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             function->incoming_variadic = shared->incoming[b] ? calls + signature_index : 0;
             for (uint32_t c = 0; function->call_tails != NULL && c < function->call_count; c += 1)
             {
-                if (function->call_tails[c] == BUSTER_TIER0_TAIL_CALL && function->calls[c].result.callee_pop_slots != function->result.callee_pop_slots)
+                if (function->call_tails[c] == BUSTER_TIER0_TAIL_CALL && tier0_tail_delta(function, c) < -(int32_t)BUSTER_TIER0_SWIFT_TAIL_HEAD)
                 {
                     writer->token = program->bodies[b].declaration;
-                    check_lower_unsupported(writer, "Swift async musttail calls with different incoming and outgoing stack sizes");
+                    check_lower_unsupported(writer, "Swift async musttail calls growing the incoming area by more than 128 bytes");
                     break;
                 }
             }

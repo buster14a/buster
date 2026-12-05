@@ -66,6 +66,12 @@ static CheckConstantError check_constant_failure_error(CheckInputReader* reader,
     const bool type_operand = grouped && check_input_attribute_type_start(reader, token + 2);
     const bool array_operand = size && kind == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY && !type_operand && token + 1 < count;
     const bool call = failure->diagnostic == CHECK_DIAG_ARGUMENT_COUNT && failure->op == CHECK_OP_CALL;
+    const bool noncallable = failure->diagnostic == CHECK_DIAG_CALL && failure->op == CHECK_OP_CALL;
+    if (noncallable && !type_kind_is_array(kind))
+    {
+        type = type_unqualified(type);
+        type = kind == BUSTER_TYPE_KIND_ATOMIC ? type_unqualified(type_element(types, type)) : type;
+    }
     const bool binary = failure->second_type != 0 && (failure->diagnostic == CHECK_DIAG_ARITHMETIC_REQUIRED ||
                         failure->diagnostic == CHECK_DIAG_INTEGER_REQUIRED || failure->diagnostic == CHECK_DIAG_SCALAR_REQUIRED ||
                         failure->diagnostic == CHECK_DIAG_INCOMPATIBLE);
@@ -80,7 +86,8 @@ static CheckConstantError check_constant_failure_error(CheckInputReader* reader,
     {
         .error = member && (failure->diagnostic == CHECK_DIAG_MEMBER || arrow_pointer) ?
                  (arrow_pointer ? CHECK_ARGUMENT_EXPRESSION_ARROW_POINTER : record ? CHECK_ARGUMENT_EXPRESSION_MEMBER_NAME : CHECK_ARGUMENT_EXPRESSION_MEMBER_BASE) :
-                 size ? CHECK_ARGUMENT_EXPRESSION_SIZEOF : call ? CHECK_ARGUMENT_EXPRESSION_CALL_COUNT : binary ? CHECK_ARGUMENT_EXPRESSION_BINARY :
+                 size ? CHECK_ARGUMENT_EXPRESSION_SIZEOF : call ? CHECK_ARGUMENT_EXPRESSION_CALL_COUNT : noncallable ? CHECK_ARGUMENT_EXPRESSION_CALL_TYPE :
+                 binary ? CHECK_ARGUMENT_EXPRESSION_BINARY :
                  arithmetic ? CHECK_ARGUMENT_EXPRESSION_INCOMPLETE_ARITHMETIC : CHECK_ARGUMENT_EXPECTED_EXPRESSION,
         .token = token,
         .number = call ? failure->expected : 0,
@@ -210,15 +217,6 @@ static void check_input_constant_failure_report(CheckInputReader* reader, const 
         }
     }
 }
-
-// What clang's isUnusedResultAWarning reports of a discarded value (check_input_attribute_unused_of): its token and its
-// BUSTER_CHECK_UNUSED_* message, or BUSTER_CHECK_NONE where the value is quiet.
-typedef struct CheckAttributeUnused CheckAttributeUnused;
-struct CheckAttributeUnused
-{
-    uint32_t token;
-    uint32_t message;
-};
 
 // The operands of the parse tree's `node` within [first, end), in token order, but the brackets' openers and a
 // conditional's `?`: at most four, and their count.
@@ -439,6 +437,40 @@ static bool check_input_bound_evaluated(const Parser* parser, uint32_t comma, ui
     return evaluated;
 }
 
+static void check_input_attribute_unused_warning(CheckInputReader* reader, CheckAttributeUnused unused, bool bound)
+{
+    const uint64_t key = (uint64_t)CHECK_WARNING_EVENT_UNUSED_RESULT << 32 | ((uint64_t)unused.token + 1);
+    if (unused.token != BUSTER_CHECK_NONE && !check_warning_set_contains(&reader->source_warning_keys, key))
+    {
+        const bool retained = check_warning_set_add(&reader->source_warning_keys, key);
+        reader->output->resource |= !retained;
+        const bool comparison = unused.message >= BUSTER_CHECK_UNUSED_EQUALITY;
+        // A bound's "has no effect" warning is queued to the function body's end.
+        const bool queued = bound && unused.message == BUSTER_CHECK_UNUSED_COMMA;
+        const CheckWarningEvent event =
+        {
+            .id = comparison ? CHECK_WARNING_ID_UNUSED_COMPARISON : CHECK_WARNING_ID_UNUSED_VALUE,
+            .kind = CHECK_WARNING_EVENT_UNUSED_RESULT,
+            .token = unused.token,
+            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+            .completion = queued ? check_input_unused_completion(reader->parser, unused.token) : unused.token + 1,
+            .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE, .data = unused.message },
+        };
+        const CheckWarningNote note =
+        {
+            .kind = CHECK_WARNING_NOTE_COMPARISON_ASSIGNMENT,
+            .token = unused.token,
+            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE, .data = unused.message },
+        };
+        if (retained)
+        {
+            check_input_warning_event(reader, &event, &note, unused.assignment_note ? 1u : 0u);
+        }
+    }
+}
+
 // clang's warnings of the comma operators' left operands in an attribute's expression argument [first, end) (#1447,
 // Sema's CheckCommaOperands), each once however often the argument is read: -Wunused-value's, or -Wunused-comparison's
 // with its note at an equality, where check_input_attribute_unused_of says the operand's value is unused. A constant array
@@ -453,41 +485,11 @@ static void check_input_attribute_unused(CheckInputReader* reader, uint32_t firs
         const bool binary = parser->tokens.kinds[comma] == PARSE_KIND_COMMA && check_input_attribute_comma(parser, comma) &&
                             (!bound || check_input_bound_evaluated(parser, comma, first, end)) &&
                             check_input_attribute_operands(parser, comma, first, end, operands, &opener) == 2;
-        const CheckAttributeUnused unused = binary ? check_input_attribute_unused_of(reader, operands[0], first, end) :
-                                                     (CheckAttributeUnused){ .token = BUSTER_CHECK_NONE };
-        const uint64_t key = (uint64_t)CHECK_WARNING_EVENT_UNUSED_RESULT << 32 | ((uint64_t)unused.token + 1);
-        if (unused.token != BUSTER_CHECK_NONE && !check_warning_set_contains(&reader->source_warning_keys, key))
+        if (binary)
         {
-            const bool retained = check_warning_set_add(&reader->source_warning_keys, key);
-            reader->output->resource |= !retained;
-            const bool comparison = unused.message >= BUSTER_CHECK_UNUSED_EQUALITY;
-            // Only the "has no effect" one is queued (DiagIfReachable): a comparison's and the `void *` cast's question
-            // clang gives at once, in a function body too (#2252), as check_common_report_discarded does an expression's.
-            const bool queued = bound && unused.message == BUSTER_CHECK_UNUSED_COMMA;
-            const CheckWarningEvent event =
-            {
-                .id = comparison ? CHECK_WARNING_ID_UNUSED_COMPARISON : CHECK_WARNING_ID_UNUSED_VALUE,
-                .kind = CHECK_WARNING_EVENT_UNUSED_RESULT,
-                .token = unused.token,
-                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
-                .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
-                .completion = queued ? check_input_unused_completion(parser, unused.token) : unused.token + 1,
-                .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE, .data = unused.message },
-            };
-            const CheckWarningNote note =
-            {
-                .kind = CHECK_WARNING_NOTE_COMPARISON_ASSIGNMENT,
-                .token = unused.token,
-                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
-                .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE, .data = unused.message },
-            };
-            // (A constant bound's comparison has no lvalue on its left, which clang's note asks for: an lvalue's read is no
-            // constant.)
-            const bool noted = !bound && (unused.message == BUSTER_CHECK_UNUSED_EQUALITY || unused.message == BUSTER_CHECK_UNUSED_INEQUALITY);
-            if (retained)
-            {
-                check_input_warning_event(reader, &event, &note, noted ? 1u : 0u);
-            }
+            CheckAttributeUnused unused = check_input_attribute_unused_of(reader, operands[0], first, end);
+            unused.assignment_note = !bound && (unused.message == BUSTER_CHECK_UNUSED_EQUALITY || unused.message == BUSTER_CHECK_UNUSED_INEQUALITY);
+            check_input_attribute_unused_warning(reader, unused, bound);
         }
     }
 }
@@ -541,7 +543,9 @@ static bool check_input_attribute_expression(CheckInputReader* reader, CheckInpu
                 CheckInputReport* report = reader->output->reports + before;
                 report->type = mapped.type;
                 report->value = mapped.value;
-                report->type_spelling = check_input_typedef_spelling(reader->output, parser, mapped.spelling != 0 ? mapped.spelling : first);
+                report->type_spelling = error == CHECK_ARGUMENT_EXPRESSION_CALL_TYPE && failure.callee < parser->tokens.count ?
+                                        check_input_token_type_spelling(reader->output, parser, failure.callee, false) :
+                                        check_input_typedef_spelling(reader->output, parser, mapped.spelling != 0 ? mapped.spelling : first);
                 report->note_token = type_tail ? open : mapped.note_token;
                 report->note_kind = type_tail ? CHECK_INPUT_NOTE_MATCH_PAREN : mapped.note_kind;
             }

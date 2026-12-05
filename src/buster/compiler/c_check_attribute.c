@@ -705,7 +705,7 @@ static uint32_t check_input_address_space_rule(void)
 }
 
 static bool check_input_spelling(CheckInputReader* reader, uint32_t token, const uint8_t** bytes, uint32_t* length);
-static void check_input_implicit_function_known(CheckInputReader* reader, uint32_t token, const BuiltinIntrinsicInfo* known);
+static void check_input_implicit_function_known(CheckInputReader* reader, uint32_t token, const BuiltinIntrinsicInfo* known, bool balanced_call);
 
 static String8 check_input_attribute_spelling(const InternTable* table, uint32_t name)
 {
@@ -929,6 +929,7 @@ typedef enum CheckAttributeArgumentError
     CHECK_ARGUMENT_EXPRESSION_MEMBER_NAME,
     CHECK_ARGUMENT_EXPRESSION_SIZEOF,
     CHECK_ARGUMENT_EXPRESSION_CALL_COUNT,
+    CHECK_ARGUMENT_EXPRESSION_CALL_TYPE,
     CHECK_ARGUMENT_EXPRESSION_BINARY,
     // A constant's member access through `->` of no pointer, "member reference type 'int' is not a pointer", at the
     // member's name; and its pointer arithmetic on an incomplete pointee, "arithmetic on a pointer to an incomplete type
@@ -1895,7 +1896,7 @@ static bool check_input_attribute_undeclared(CheckInputReader* reader, CheckInpu
                            check_input_attribute_record_scope(reader, token);
         if (use && library && !field)
         {
-            check_input_implicit_function_known(reader, token, row);
+            check_input_implicit_function_known(reader, token, row, false);
         }
         if (use && handle == 0 && !field && (!library || c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, name) == 0))
         {
@@ -6741,7 +6742,18 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
             }
             else if (rule->kind == CHECK_ATTRIBUTE_MUSTTAIL)
             {
-                valid = check_input_attribute_musttail(reader, attributes, &attribute);
+                const uint32_t before = reader->output->report_count;
+                valid = count == 0 || check_input_attribute_parsed(reader, attributes, &attribute) != BUSTER_CHECK_PARSED_ERROR;
+                for (uint32_t r = before; r < reader->output->report_count; r += 1)
+                {
+                    CheckInputReport* report = reader->output->reports + r;
+                    if (report->message == CHECK_INPUT_UNDECLARED)
+                    {
+                        report->attribute = attribute.name_token;
+                        report->attribute_name = true;
+                    }
+                }
+                valid = valid && check_input_attribute_musttail(reader, attributes, &attribute);
             }
             else if (rule->kind == CHECK_ATTRIBUTE_COUNTED_BY)
             {
