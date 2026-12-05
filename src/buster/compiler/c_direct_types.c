@@ -196,6 +196,7 @@ struct FastSym
     uint8_t scope_depth;   // the scope it was declared in (0 = file scope), for a redeclaration in the same one (#3577)
     uint8_t pad_sym[2];    // [0] a function's library purity (fast_cc_library_pure_query), a parameter's declared array (1);
                            // [1] a variable's BUSTER_FFOLD_*
+    uint8_t array_align_log2; // an array object's largest explicit alignment, log2 plus one (zero if there is none)
     uint16_t deferred_task; // one-based index of a deferred definition, zero for other symbols
     FastType type;
     uint32_t ident_id;
@@ -1349,10 +1350,10 @@ static __attribute__((noinline)) void fast_cc_parse_attributes_full(FastCCState*
                             fast_cc_bail(cc, "aligned attribute's argument");
                             break;
                         }
-                        attr->aligned = (uint32_t)al;
+                        if ((uint32_t)al > attr->aligned) { attr->aligned = (uint32_t)al; }
                         cc->pos += 1u;
                     }
-                    else
+                    else if (attr->aligned < 16u)
                     {
                         attr->aligned = 16u;
                     }
@@ -2413,12 +2414,49 @@ static void fast_cc_storage_class(FastCCState* cc, FastDeclSpecs* sp, uint8_t bi
     cc->pos += 1u;
 }
 
+// Select the smallest representation of an attributed enum by its consecutive enumerator symbols.
+static __attribute__((noinline, cold)) FastType fast_cc_enum_underlying(const FastSym* symbols, uint32_t count, bool packed)
+{
+    const uint64_t stride = sizeof(FastSym);
+    const __m512i indices = _mm512_setr_epi64(0, stride, 2u * stride, 3u * stride, 4u * stride, 5u * stride, 6u * stride, 7u * stride);
+    const __m512i zero = _mm512_setzero_si512();
+    __m512i low = zero;
+    __m512i high = zero;
+    for (uint32_t i = 0; i < count; i += 8u)
+    {
+        const uint32_t left = count - i;
+        const __mmask8 mask = (__mmask8)((1u << (left < 8u ? left : 8u)) - 1u);
+        const __m512i eight = _mm512_mask_i64gather_epi64(zero, mask, indices, &symbols[i].const_val, 1);
+        low = _mm512_min_epi64(low, eight);
+        high = _mm512_max_epi64(high, eight);
+    }
+    const int64_t min = _mm512_reduce_min_epi64(low);
+    const int64_t max = _mm512_reduce_max_epi64(high);
+    const FastType signed_type = packed && min >= INT8_MIN && max <= INT8_MAX ? FTYPE_I8 : packed && min >= INT16_MIN && max <= INT16_MAX ? FTYPE_I16 :
+                                 min >= INT32_MIN && max <= INT32_MAX ? FTYPE_I32 : FTYPE_I64;
+    const FastType unsigned_type = packed && max <= UINT8_MAX ? FTYPE_U8 : packed && max <= UINT16_MAX ? FTYPE_U16 : max <= UINT32_MAX ? FTYPE_U32 : FTYPE_U64;
+    return min < 0 ? signed_type : unsigned_type;
+}
+
+static void fast_cc_enum_attributes(FastCCState* cc, const FastAttrInfo* attr)
+{
+    if (attr->function_only || attr->weak || attr->visibility_set || attr->mode_size != 0 || attr->deprecated || attr->alias_name != NULL)
+    {
+        fast_cc_bail(cc, "an unchecked attribute on an enum");
+    }
+    if (attr->aligned > 16u)
+    {
+        fast_cc_bail(cc, "an enum aligned past the frame's alignment");
+    }
+}
+
 // Parse enum { A, B = 5, ... } (strictly leaf, calls fast_cc_const_int_expr only)
 static FastType fast_cc_parse_enum(FastCCState* cc)
 {
     cc->pos += 1u; // 'enum'
     FastAttrInfo attr = { 0 };
     fast_cc_parse_attributes(cc, &attr);
+    if (attr.present) { fast_cc_enum_attributes(cc, &attr); }
     uint32_t tag_id = 0;
     if (fast_cc_peek(cc) == FTOK_IDENT)
     {
@@ -2449,8 +2487,26 @@ static FastType fast_cc_parse_enum(FastCCState* cc)
             if (tag_id != 0) { fast_cc_tag_bind(cc, tag_id, cidx); }
         }
     }
+    if (cidx != 0 && (attr.packed || attr.aligned != 0))
+    {
+        FastComplexType* const type = cc->ctypes + cidx;
+        if (type->complete != 0)
+        {
+            fast_cc_bail(cc, "a layout attribute after an enum's definition");
+        }
+        else
+        {
+            // Until the definition, `start` keeps alignment specified on a forward tag.
+            type->packed |= attr.packed;
+            if (attr.aligned > type->start) { type->start = attr.aligned; }
+        }
+    }
     if (fast_cc_peek(cc) == FTOK_LBRACE)
     {
+        if (cidx != 0 && cc->ctypes[cidx].complete != 0)
+        {
+            fast_cc_bail(cc, "an enum defined twice");
+        }
         cc->pos += 1u;
         int64_t next_val = 0;
         bool need_i64 = false;
@@ -2502,17 +2558,28 @@ static FastType fast_cc_parse_enum(FastCCState* cc)
             if (fast_cc_peek(cc) != FTOK_COMMA) { break; }
             cc->pos += 1u;
         }
-        if (fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
-        else { fast_cc_bail(cc, "unclosed enum"); }
-        if (cidx != 0)
+        FastAttrInfo tail = { 0 };
+        if (fast_cc_peek(cc) == FTOK_RBRACE)
         {
-            FastType under = need_i64 ? FTYPE_I64 : (!has_neg) ? FTYPE_U32 : FTYPE_I32;
-            cc->ctypes[cidx].inner = under;
-            cc->ctypes[cidx].size = ftype_size(cc, under);
-            cc->ctypes[cidx].align = ftype_align(cc, under);
-            cc->ctypes[cidx].complete = 1u;
-            cc->ctypes[cidx].start = first_enumerator;
-            cc->ctypes[cidx].count = cc->sym_count - first_enumerator;
+            cc->pos += 1u;
+            fast_cc_parse_attributes(cc, &tail);
+            if (tail.present) { fast_cc_enum_attributes(cc, &tail); }
+        }
+        else { fast_cc_bail(cc, "unclosed enum"); }
+        if (cidx != 0 && !cc->bailout)
+        {
+            FastComplexType* const type = cc->ctypes + cidx;
+            const uint32_t align = tail.aligned > type->start ? tail.aligned : type->start;
+            const uint32_t count = cc->sym_count - first_enumerator;
+            const bool packed = type->packed || tail.packed;
+            const FastType under = packed || align != 0 ? fast_cc_enum_underlying(cc->syms + first_enumerator, count, packed) :
+                                   need_i64 ? FTYPE_I64 : !has_neg ? FTYPE_U32 : FTYPE_I32;
+            type->inner = under;
+            type->size = ftype_size(cc, under);
+            type->align = align != 0 ? align : ftype_align(cc, under);
+            type->complete = 1u;
+            type->start = first_enumerator;
+            type->count = count;
         }
     }
     return cidx != 0 ? ftype_from_index(cc, cidx) : FTYPE_I32;

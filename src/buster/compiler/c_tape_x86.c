@@ -20,14 +20,20 @@
 #include "buster/compiler/c_tape_elf.c"
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Types. A handle's low three bits count pointers over its base, an index into TapeCC.types (from bit 4); the first
-// indices are the basic types. So `*p`, `&x` and "is it a pointer" are arithmetic on the handle.
+// Types. A handle's low three bits count pointers over its base, an index into TapeCC.types; the first indices
+// are the basic types. Each qualifier pair belongs to the base or one of its first two pointer levels.
 
 #define BUSTER_TAPE_TYPE_DEPTH 7u
-// Bit 3: the base type is const-qualified (the pointee, for a pointer). Only what compares types looks at it
-// (_Generic, a conditional's pointer type); a qualifier on a pointer itself isn't kept.
 #define BUSTER_TAPE_TYPE_CONST 8u
-#define BUSTER_TAPE_TYPE_SHIFT 4u
+#define BUSTER_TAPE_TYPE_VOLATILE 16u
+#define BUSTER_TAPE_TYPE_BASE_QUALIFIERS (BUSTER_TAPE_TYPE_CONST | BUSTER_TAPE_TYPE_VOLATILE)
+#define BUSTER_TAPE_TYPE_QUALIFIED_DEPTH 2u
+#define BUSTER_TAPE_TYPE_SHIFT (5u + 2u * BUSTER_TAPE_TYPE_QUALIFIED_DEPTH)
+#define BUSTER_TAPE_TYPE_DECORATION ((1u << BUSTER_TAPE_TYPE_SHIFT) - 1u)
+#define BUSTER_TAPE_TYPE_QUALIFIERS (BUSTER_TAPE_TYPE_DECORATION & ~BUSTER_TAPE_TYPE_DEPTH)
+#define BUSTER_TAPE_QUALIFIER_CONST 1u
+#define BUSTER_TAPE_QUALIFIER_VOLATILE 2u
+#define BUSTER_TAPE_QUALIFIER_RESTRICT 4u
 #define BUSTER_TAPE_TYPE(base) ((uint32_t)(base) << BUSTER_TAPE_TYPE_SHIFT)
 
 // The types' table, and its top BUSTER_TAPE_ENUM_TYPES entries, which are enums' (#3820): each enum's type is a copy of
@@ -223,6 +229,7 @@ struct TapeStmtExpr
 {
     uint32_t undo_mark;
     uint32_t spec_type;        // the declaration's specifiers' type, for its declarators after a comma
+    uint32_t spec_align;
 #if BUSTER_TAPE_DWARF
     uint32_t spec_dtype;       // and as spelled (typeof's operand's type is its handle: an expression spells none)
 #endif
@@ -261,7 +268,7 @@ struct TapeType
     uint8_t pad[3];
     uint32_t size;
     uint32_t align;
-    uint32_t inner;        // an array's element, a function's result, a bit-field's declared type
+    uint32_t inner;        // an array's element, a function's result, a bit-field's declared type, an aligned record's original index
     uint32_t count;        // an array's elements, a function's parameters, a record's members
     uint32_t first;        // a function's first parameter type (TapeCC.params), a record's first member (TapeCC.members)
     uint32_t tag;          // a record's tag's identifier
@@ -373,7 +380,6 @@ typedef enum TapeOpKind
 // Enums declared before their definitions (tape_cc_enum_forward), and the file-scope typedefs of them.
 #define BUSTER_TAPE_FORWARD_ENUMS 16u
 #define BUSTER_TAPE_FORWARD_TYPEDEFS 32u
-#define BUSTER_TAPE_BLOCK_SYMBOLS 64u
 #define BUSTER_TAPE_DOTTED_LABELS 8u
 
 typedef struct TapeOp TapeOp;
@@ -669,8 +675,6 @@ struct TapeCC
     uint32_t detached;         // the unselected _Generic associations being read: run-time diagnostics speak there (#3820)
     // The symbols a block declared (an extern object, a function): their later declarations, and theirs, are compared
     // with the symbol's type (#3820). Past the room the unit leaves.
-    uint32_t block_symbols[BUSTER_TAPE_BLOCK_SYMBOLS];
-    uint32_t block_symbol_count;
     uint32_t star_arrays;      // the [*] parameters read so far: a function's definition can't have one (#3820)
     uint32_t register_params;  // the definition's own parameters declared register, a bit each (#3820)
     uint32_t array_params;     // ... and declared as arrays

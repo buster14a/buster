@@ -474,12 +474,42 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    const long* a = &x;\n    const long** b = &a;\n    long** c = b;\n    return **c;\n}\n",
     },
     {
+        .name = "a pointer conversion dropping its volatile target qualifier",
+        .source = "int* f(volatile int* p) { return p; }\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "an indirect pointer's own const discarded by a conversion",
+        .source = "int** f(int* const* p) { return p; }\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "two function pointers whose parameter types differ in a volatile target qualifier",
+        .source = "void f(int (*p)(int*), int (*q)(volatile int*)) { p = q; }\n",
+        .reason = "pointer's conversion between types",
+    },
+    {
+        .name = "a block declaration changes a pointer parameter's volatile target qualification",
+        .source = "int f(volatile int*);\nlong run(long n) { int f(int*); return n; }\n",
+        .reason = "conflicts",
+    },
+    {
+        .name = "a const pointer above the second level",
+        .source = "int*** const p = 0;\n",
+        .reason = "qualified pointer above the second level",
+    },
+    {
         .name = "a format attribute's function: %d given a string (-Wformat)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%d\\n\", \"x\");\n    return x;\n}\n",
     },
     {
         .name = "a format attribute's function given a long for %d (-Wformat)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%d\", x);\n    return x;\n}\n",
+    },
+    {
+        .name = "a format attribute's function given a long long expression for %lx (-Wformat)",
+        .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%lx\", (unsigned)x + 0ULL);\n    return x;\n}\n",
+        .reason = "-Wformat",
     },
     {
         .name = "a format attribute's function: a format that isn't a literal, without data arguments (-Wformat-security)",
@@ -706,6 +736,116 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an assignment of an incomplete record",
     },
     {
+        .name = "a local pointer initialized from a floating value",
+        .source = "void f(void) { int* p = 1.0; (void)p; }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a static pointer initialized from a floating value",
+        .source = "int* p = 1.0;\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a local floating object initialized from a null pointer",
+        .source = "void f(void) { float x = (void*)0; (void)x; }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a floating assignment to a pointer",
+        .source = "void f(int* p) { p = 1.0; (void)p; }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a pointer assignment to a floating object",
+        .source = "void f(int* p, double x) { x = p; (void)x; }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a floating value returned as a pointer",
+        .source = "int* f(void) { return 1.5; }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a pointer returned as a floating value",
+        .source = "double f(int* p) { return p; }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a floating value passed to a pointer parameter",
+        .source = "void g(int*); void f(void) { g(2.0); }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a pointer passed to a floating parameter",
+        .source = "void g(double); void f(int* p) { g(p); }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "pointer equality with a floating operand",
+        .source = "int f(int* p, double x) { return p == x; }\n",
+        .reason = "a comparison of a pointer with an operand that is neither a pointer nor an integer",
+    },
+    {
+        .name = "a floating operand ordered against a function pointer",
+        .source = "int f(void (*p)(void), double x) { return x < p; }\n",
+        .reason = "a comparison of a pointer with an operand that is neither a pointer nor an integer",
+    },
+    {
+        .name = "a cast from a pointer to a floating type",
+        .source = "double f(int* p) { return (double)p; }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a cast from a floating type to a pointer",
+        .source = "void* f(float x) { return (void*)x; }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a conditional with a pointer and a floating operand",
+        .source = "double f(int test, int* p, double x) { return test ? p : x; }\n",
+        .reason = "a conditional between pointer and floating types",
+    },
+    {
+        .name = "a constant conditional with a pointer and a floating operand",
+        .source = "double f(int* p, double x) { return 0 ? p : x; }\n",
+        .reason = "a conditional between pointer and floating types",
+    },
+    {
+        .name = "subtraction of pointers to different object types",
+        .source = "long f(int* p, char* q) { return p - q; }\n",
+        .reason = "subtraction of pointers to incompatible types",
+    },
+    {
+        .name = "a same-sized record used as the wrong argument type",
+        .source = "struct A { int a; }; struct B { int a; }; void g(struct A); void f(struct B b) { g(b); }\n",
+        .reason = "a record argument of another type",
+    },
+    {
+        .name = "a same-sized record used as the wrong result type",
+        .source = "struct A { int a; }; struct B { int a; }; struct A f(struct B b) { return b; }\n",
+        .reason = "a return of another type than the function's record",
+    },
+    {
+        .name = "one same-sized record initialized from another",
+        .source = "struct A { int a; }; struct B { int a; }; void f(struct B b) { struct A a = b; (void)a; }\n",
+        .reason = "an assignment between different record types",
+    },
+    {
+        .name = "one same-sized record assigned another",
+        .source = "struct A { int a; }; struct B { int a; }; void f(struct A* a, struct B b) { *a = b; }\n",
+        .reason = "an assignment between different record types",
+    },
+    {
+        .name = "a conditional between same-sized records of different types",
+        .source = "struct A { int a; }; struct B { int a; }; int f(int i, struct A a, struct B b) { return (i ? a : b).a; }\n",
+        .reason = "a conditional between different record types",
+    },
+    {
+        .name = "a constant conditional between same-sized records of different types",
+        .source = "struct A { int a; }; struct B { int a; }; int f(struct A a, struct B b) { return (0 ? a : b).a; }\n",
+        .reason = "a conditional between different record types",
+    },
+    {
         .name = "a parameter list's ... without a comma before it",
         .source = "long run(long x)\n{\n    long (*f)(const char* ...) = 0;\n    return x + (f != 0);\n}\n",
         .reason = "comma before its ...",
@@ -781,6 +921,81 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "conflicts",
     },
     {
+        .name = "a function definition with a conflicting return type",
+        .source = "int f(void); long f(void) { return 0; }\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "a function prototype with a conflicting return type after the definition",
+        .source = "int f(void) { return 0; } long f(void);\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "two incompatible file-scope function prototypes",
+        .source = "int f(void); long f(void); long run(long x) { return x + f(); }\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "function redeclarations with incompatible pointer parameters",
+        .source = "void f(int* p); void f(long* p) { (void)p; }\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "function redeclarations with differently qualified pointees",
+        .source = "void f(const int* p); void f(int* p);\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "function redeclarations returning pointers to different array types",
+        .source = "int (*f(void))[3]; int (*f(void))[4];\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "function redeclarations returning pointers to different record types",
+        .source = "struct A; struct B; struct A* f(void); struct B* f(void);\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "an object definition with a conflicting type",
+        .source = "extern int x; long x = 3;\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "two extern declarations with conflicting qualifiers",
+        .source = "extern const int x; extern int x;\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "two tentative definitions with conflicting types",
+        .source = "int x; long x;\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "a non-static object declaration following a static declaration",
+        .source = "static int x; int x; int* f(void) { return &x; }\n",
+        .reason = "conflicting linkage",
+    },
+    {
+        .name = "a static object declaration following an external declaration",
+        .source = "int x; static int x; int* f(void) { return &x; }\n",
+        .reason = "conflicting linkage",
+    },
+    {
+        .name = "a static function definition following an external declaration",
+        .source = "int f(void); static int f(void) { return 0; } int g(void) { return f(); }\n",
+        .reason = "conflicting linkage",
+    },
+    {
+        .name = "a block extern of the same name as an automatic object in the block",
+        .source = "void g(void) { int x; extern long x; }\n",
+        .reason = "conflicts with a local of the same scope",
+    },
+    {
+        .name = "a block extern of the same name as a static local in the block",
+        .source = "void g(void) { static int x; extern int x; }\n",
+        .reason = "conflicts with a local of the same scope",
+    },
+    {
         .name = "an object declared thread-local, then not",
         .source = "extern _Thread_local long shared;\nlong shared;\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "thread-local",
@@ -794,6 +1009,46 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "__builtin_prefetch's access that isn't a constant",
         .source = "long run(long x)\n{\n    __builtin_prefetch(&x, x & 1);\n    return x;\n}\n",
         .reason = "__builtin_prefetch",
+    },
+    {
+        .name = "__builtin_prefetch's address that is an integer variable",
+        .source = "void f(int x) { __builtin_prefetch(x); }\n",
+        .reason = "__builtin_prefetch without an address",
+    },
+    {
+        .name = "__builtin_prefetch's floating access argument",
+        .source = "void f(int* p) { __builtin_prefetch(p, 0.0); }\n",
+        .reason = "__builtin_prefetch's arguments that aren't integer constants",
+    },
+    {
+        .name = "__builtin_nan's integer payload argument",
+        .source = "double f(void) { return __builtin_nan(1); }\n",
+        .reason = "a NaN builtin without a valid payload argument",
+    },
+    {
+        .name = "__builtin_nanf's missing payload argument in a static initializer",
+        .source = "float value = __builtin_nanf();\n",
+        .reason = "a NaN builtin without a valid payload argument",
+    },
+    {
+        .name = "__builtin_infl given an argument",
+        .source = "long double f(void) { return __builtin_infl(1); }\n",
+        .reason = "an infinity builtin's argument count",
+    },
+    {
+        .name = "__builtin_inf given an argument in a static initializer",
+        .source = "double value = __builtin_inf(1);\n",
+        .reason = "an infinity builtin's argument count",
+    },
+    {
+        .name = "__builtin_trap given an argument",
+        .source = "void f(void) { __builtin_trap(1); }\n",
+        .reason = "a terminating builtin's argument count",
+    },
+    {
+        .name = "__sync_synchronize given an argument",
+        .source = "void f(void) { __sync_synchronize(1); }\n",
+        .reason = "a synchronization builtin's argument count",
     },
     {
         .name = "__builtin_assume of a record",
@@ -982,6 +1237,11 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "sizeof of an enum declared before its definition, before it",
         .source = "typedef enum E E;\nlong n = sizeof(E);\nenum E { A };\nlong run(long x)\n{\n    return x + n;\n}\n",
         .reason = "sizeof of a type that has no size",
+    },
+    {
+        .name = "an array of enum elements aligned beyond their size",
+        .source = "enum __attribute__((aligned(8))) E { A };\nenum E elements[2];\n",
+        .reason = "an array element whose size is not a multiple of its alignment",
     },
     {
         .name = "a member of an enum declared before its definition, before it",
@@ -2682,6 +2942,66 @@ static int tape_test_driver(char* const* arguments, int count, const char* tape_
     return status;
 }
 
+// Match Clang's placement of standalone arrays, including completed array types, in both fast paths.
+static bool tape_test_array_alignment(TapeTestPaths* paths, const char* tape_log, const char* direct_log)
+{
+    static const char name[] = "standalone array alignment";
+    static const char source[] =
+        "char before_bss;\n"
+        "char bss_array[64];\n"
+        "char before_data = 1;\n"
+        "char data_array[] = { [16] = 7 };\n"
+        "char string_array[] = \"abcdefghijklmnop\";\n"
+        "char* small_pointers[] = { &before_data };\n"
+        "struct Pointer { char* value; };\n"
+        "const struct Pointer aligned_pointers[] = { { &before_data }, { &before_bss } };\n"
+        "extern char stronger[] __attribute__((aligned(32)));\n"
+        "char stronger[64];\n"
+        // Use data relocations for the tentative globals. Direct reaches them through the GOT in code until their
+        // definitions are emitted at the end of the unit, and the test loader applies only direct relocations.
+        "static char* bss_address = &bss_array[0];\n"
+        "static char* stronger_address = &stronger[0];\n"
+        "struct Holder { char head; char member[32]; };\n"
+        "static __attribute__((noinline)) long aligned(const void* p, unsigned long mask) { return ((unsigned long)p & mask) == 0; }\n"
+        "long run(long x)\n"
+        "{\n"
+        "    char before = (char)x;\n"
+        "    char local[17];\n"
+        "    short initialized[] = { 1, 2, 3, 4, 5, 6, 7, 8 };\n"
+        "    static char before_static;\n"
+        "    static char local_static[33];\n"
+        "    local[0] = before;\n"
+        "    before_static = local[0];\n"
+        "    return aligned(bss_address, 15) && aligned(data_array, 15) && aligned(string_array, 15) &&\n"
+        "           aligned(local, 15) && aligned(initialized, 15) && aligned(local_static, 15) &&\n"
+        "           aligned(aligned_pointers, 15) && aligned(stronger_address, 31) && *small_pointers[0] == 1 &&\n"
+        "           before_static == x && data_array[16] == 7 && initialized[7] == 8 &&\n"
+        "           _Alignof(char[64]) == 1 && __builtin_offsetof(struct Holder, member) == 1;\n"
+        "}\n";
+    static const char* const producers[] = { "buster direct", "buster tape" };
+    bool ok = tape_test_write(paths->source, source, sizeof(source) - 1u);
+    for (uint32_t i = 0; ok && i < sizeof(producers) / sizeof(producers[0]); i += 1u)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-w", (char*)"-fno-pic", paths->source, (char*)"-o", paths->object, NULL, NULL };
+        if (i != 0)
+        {
+            arguments[7] = (char*)"--tape";
+        }
+        (void)unlink(paths->object);
+        const int status = tape_test_driver(arguments, 7 + (int)i, tape_log, direct_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        ok = status == 0 && object != NULL && memmem(object, (size_t)size, producers[i], strlen(producers[i])) != NULL &&
+             tape_test_call(object, size, name, 5, 1);
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: %s in %s, status %d\n", name, producers[i], status);
+        }
+        free(object);
+    }
+    return ok;
+}
+
 // The command-line target selects POPCNT. A function with an overriding declaration stays baseline-safe.
 static bool tape_test_popcount_target(TapeTestPaths* paths, const char* tape_log, const char* direct_log)
 {
@@ -3347,6 +3667,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         }
         (void)unlink(rule);
         driver = driver && tape_test_popcount_target(&paths, tape_log, direct_log);
+        driver = driver && tape_test_array_alignment(&paths, tape_log, direct_log);
         ok = ok && driver;
     }
     // -g: the same programs with debug information, and the programs that stop at lines they mark.
