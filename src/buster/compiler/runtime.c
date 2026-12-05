@@ -234,6 +234,15 @@ struct RuntimeCapacity
 };
 typedef struct RuntimeCapacity RuntimeCapacity;
 
+// A second level covers eight consecutive selection words. An extra archive member then splits only its own
+// region of the startup closure into smaller joins.
+#define BUSTER_RUNTIME_BATCH_WORDS 8u
+
+static inline uint32_t runtime_batch_count(uint32_t words)
+{
+    return words + (words + BUSTER_RUNTIME_BATCH_WORDS - 1) / BUSTER_RUNTIME_BATCH_WORDS;
+}
+
 // A partial link of the startup members in one 64-member archive window. IDs in its
 // columns are local to the packet. Its names and atoms still refer to the original bytes.
 typedef struct RuntimeBatch RuntimeBatch;
@@ -245,7 +254,11 @@ struct RuntimeBatch
     uint64_t bytes;
     RuntimePiece records;
     uint64_t name_room;
-    uint32_t raw_symbols;
+    LinkCapacity raw;
+    uint32_t signature_word;
+    uint64_t signatures;
+    uint64_t prior_signatures;
+    uint64_t copied_names;
     uint32_t strong;
     uint64_t original_offset;
     uint64_t original_bytes;

@@ -2022,11 +2022,14 @@ static void bind_closure(Bind* bind, const Link* link)
 
 // Matching a startup window depends only on archive selection. Every symbol of the partial link
 // still meets the preceding objects' definitions through the ordinary block join.
-static bool bind_batch(Bind* bind, Link* link, uint32_t word, uint64_t members)
+static bool bind_batch(Bind* bind, Link* link, const RuntimeBatch* batch)
 {
     const Runtime* runtime = bind->runtime;
-    const RuntimeBatch* batch = &runtime->batches[word];
-    bool used = members == batch->startup && batch->bytes != 0 && batch->raw_symbols <= link->symbols.capacity - link->symbols.count &&
+    bool used = batch->bytes != 0 && batch->raw.symbols <= link->symbols.capacity - link->symbols.count &&
+                batch->raw.names <= link->names.capacity - link->names.count && batch->raw.atoms <= link->atoms.capacity - link->atoms.count &&
+                batch->raw.fixups <= link->fixups.capacity - link->fixups.count && batch->raw.wide_addends <= link->fixups.wide_capacity - link->fixups.wide_count &&
+                batch->raw.priorities <= link->priorities.capacity - link->priorities.count &&
+                (batch->signatures == 0 || (bind->signatures[batch->signature_word] & batch->signatures) == batch->prior_signatures) &&
                 batch->name_room <= link->name_arena->capacity - link->name_arena->length;
     if (used)
     {
@@ -2063,8 +2066,16 @@ static bool bind_batch(Bind* bind, Link* link, uint32_t word, uint64_t members)
             }
             if (used)
             {
+                if (batch->signatures != 0)
+                {
+                    bind->signatures[batch->signature_word] |= batch->signatures;
+                    if (batch->copied_names != 0 && arena_push(link->name_arena, batch->copied_names, 1) == NULL)
+                    {
+                        bind_fail(bind, BIND_ERROR_FULL, 0);
+                        return true;
+                    }
+                }
                 bind_join_block(bind, link, &view, &batch->records);
-                bind->members_joined[word] |= members;
             }
         }
     }
@@ -2118,8 +2129,26 @@ static void bind_static_members(Bind* bind, Link* link)
     }
     for (uint32_t w = 0; bind->error == BIND_ERROR_NONE && w < words; w += 1)
     {
+        const bool prepared = bind->borrow && runtime->batches != NULL;
+        if (prepared && w % BUSTER_RUNTIME_BATCH_WORDS == 0)
+        {
+            const RuntimeBatch* group = &runtime->batches[words + w / BUSTER_RUNTIME_BATCH_WORDS];
+            const uint32_t end = words - w < BUSTER_RUNTIME_BATCH_WORDS ? words : w + BUSTER_RUNTIME_BATCH_WORDS;
+            bool matches = group->bytes != 0;
+            for (uint32_t i = w; matches && i < end; i += 1)
+            {
+                matches = bind->members_needed[i] == runtime->batches[i].startup;
+            }
+            if (matches && bind_batch(bind, link, group))
+            {
+                memcpy(bind->members_joined + w, bind->members_needed + w, (end - w) * sizeof(uint64_t));
+                w = end - 1;
+                continue;
+            }
+        }
         const uint64_t members = bind->members_needed[w];
-        const bool joined = members != 0 && bind->borrow && runtime->batches != NULL && bind_batch(bind, link, w, members);
+        const bool joined = prepared && members != 0 && members == runtime->batches[w].startup && bind_batch(bind, link, &runtime->batches[w]);
+        bind->members_joined[w] |= joined ? members : 0;
         for (uint64_t pending = joined ? 0 : members; pending != 0 && bind->error == BIND_ERROR_NONE; pending &= pending - 1)
         {
             const uint32_t m = w * 64 + (uint32_t)__builtin_ctzll(pending);

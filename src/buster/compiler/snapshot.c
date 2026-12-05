@@ -388,7 +388,7 @@ static void snapshot_columns(Runtime* runtime, const SnapshotCounts* counts, Sna
     columns[SNAPSHOT_REGION_PIECES] = (SnapshotColumn){ (void**)&runtime->pieces, sizeof(RuntimePiece), 0, counts->pieces };
     const uint64_t batches = counts->kind == RUNTIME_KIND_STATIC || counts->kind == RUNTIME_KIND_STATIC_PIE ? ((uint64_t)counts->members + 63) / 64 : 0;
     columns[SNAPSHOT_REGION_TARGET_CLASSES] = (SnapshotColumn){ (void**)&runtime->target_classes, 1, 0, runtime_kind_is_static((RuntimeKind)counts->kind) ? (uint64_t)counts->globals + 1 : 0 };
-    columns[SNAPSHOT_REGION_BATCHES] = (SnapshotColumn){ (void**)&runtime->batches, sizeof(RuntimeBatch), 0, batches };
+    columns[SNAPSHOT_REGION_BATCHES] = (SnapshotColumn){ (void**)&runtime->batches, sizeof(RuntimeBatch), 0, runtime_batch_count((uint32_t)batches) };
     columns[SNAPSHOT_REGION_BATCH_DATA] = (SnapshotColumn){ (void**)&runtime->batch_data, 1, 0, 0 };
     columns[SNAPSHOT_REGION_PIECE_HASHES] = (SnapshotColumn){ (void**)&runtime->piece_hashes, 16, 0, counts->pieces };
     columns[SNAPSHOT_REGION_PIECE_DATA] = (SnapshotColumn){ (void**)&runtime->piece_data, sizeof(*runtime->piece_data), 0, (uint64_t)counts->pieces + 1 };
@@ -980,7 +980,7 @@ static bool snapshot_packet_prefix(ImportMark begin, uint64_t prefix)
 static uint64_t snapshot_place_startup(const Runtime* runtime, RuntimeCapacity* capacity, RuntimeBatch* batches, RuntimePiece* pieces, const uint64_t* offsets, uint64_t data_offset)
 {
     const uint32_t words = (runtime->member_count + 63) / 64;
-    memset(batches, 0, (uint64_t)words * sizeof(*batches));
+    memset(batches, 0, (uint64_t)runtime_batch_count(words) * sizeof(*batches));
     Arena work = arena_reserve(UINT64_C(1) << 32);
     uint64_t names = 0;
     uint64_t atoms = 0;
@@ -1005,6 +1005,13 @@ static uint64_t snapshot_place_startup(const Runtime* runtime, RuntimeCapacity* 
             }
             batch->original_bytes = boundary - batch->original_offset;
         }
+        for (uint32_t w = 0; w < words; w += BUSTER_RUNTIME_BATCH_WORDS)
+        {
+            const uint32_t end = words - w < BUSTER_RUNTIME_BATCH_WORDS ? words : w + BUSTER_RUNTIME_BATCH_WORDS;
+            RuntimeBatch* group = &batches[words + w / BUSTER_RUNTIME_BATCH_WORDS];
+            group->original_offset = batches[w].original_offset;
+            group->original_bytes = batches[end - 1].original_offset + batches[end - 1].original_bytes - group->original_offset;
+        }
         uint64_t hot = offsets[RUNTIME_OBJECTS];
         uint64_t cold = boundary;
         for (uint32_t m = 0; ready && m < runtime->member_count; m += 1)
@@ -1019,7 +1026,7 @@ static uint64_t snapshot_place_startup(const Runtime* runtime, RuntimeCapacity* 
     arena_release(&work);
     if (!ready)
     {
-        memset(batches, 0, (uint64_t)words * sizeof(*batches));
+        memset(batches, 0, (uint64_t)runtime_batch_count(words) * sizeof(*batches));
         for (uint32_t m = 0; m < runtime->member_count; m += 1)
         {
             pieces[RUNTIME_OBJECTS + m].packet_offset = offsets[RUNTIME_OBJECTS + m];
@@ -1048,11 +1055,35 @@ static bool snapshot_batches(Runtime* runtime, RuntimeBatch* batches, Arena* ima
         bind.resolving = true;
         bind.program_symbols = 1;
         uint32_t* entries = BUSTER_ARENA_PUSH_ARRAY(&work, uint32_t, empty.symbols.capacity);
-        ready = entries != NULL;
-        for (uint32_t w = 0; ready && w < words; w += 1)
+        const uint32_t signature_words = (runtime->group_signatures + 63) / 64;
+        uint64_t* before = BUSTER_ARENA_PUSH_ARRAY(&work, uint64_t, (uint64_t)(words + 1) * signature_words + 1);
+        ready = entries != NULL && before != NULL;
+        if (ready)
         {
-            const uint64_t members = batches[w].startup;
-            if (__builtin_popcountll(members) < 2)
+            memcpy(before, bind.signatures, (uint64_t)signature_words * sizeof(uint64_t));
+            // Prefixes of the startup closure's COMDAT selections. A prepared group may be reused
+            // only when its incoming signatures agree with the actual earlier members in this program.
+            for (uint32_t w = 0; w < words; w += 1)
+            {
+                uint64_t* next = before + (uint64_t)(w + 1) * signature_words;
+                memcpy(next, next - signature_words, (uint64_t)signature_words * sizeof(uint64_t));
+                for (uint64_t left = batches[w].startup; left != 0; left &= left - 1)
+                {
+                    const uint32_t p = RUNTIME_OBJECTS + 64 * w + (uint32_t)__builtin_ctzll(left);
+                    for (uint32_t g = runtime->group_begin[p]; g < runtime->group_begin[p + 1]; g += 1)
+                    {
+                        const uint32_t id = runtime->groups[g].signature;
+                        next[id / 64] |= UINT64_C(1) << (id % 64);
+                    }
+                }
+            }
+        }
+        for (uint32_t index = 0; ready && index < runtime_batch_count(words); index += 1)
+        {
+            const bool group = index >= words;
+            const uint32_t first = group ? (index - words) * BUSTER_RUNTIME_BATCH_WORDS : index;
+            const uint32_t limit = group && words - first >= BUSTER_RUNTIME_BATCH_WORDS ? first + BUSTER_RUNTIME_BATCH_WORDS : group ? words : first + 1;
+            if ((group && limit - first < 2) || (!group && __builtin_popcountll(batches[index].startup) < 2))
             {
                 continue;
             }
@@ -1061,16 +1092,50 @@ static bool snapshot_batches(Runtime* runtime, RuntimeBatch* batches, Arena* ima
             memset(bind.name_symbols, 0, runtime->global_names.count * sizeof(SymbolId));
             bind.named_count = 0;
             bind.error = BIND_ERROR_NONE;
-            RuntimeBatch batch = batches[w];
+            memcpy(bind.signatures, before + (uint64_t)first * signature_words, (uint64_t)signature_words * sizeof(uint64_t));
+            RuntimeBatch batch = batches[index];
             bool plain = true;
-            for (uint64_t left = members; plain && left != 0; left &= left - 1)
+            for (uint32_t w = first; plain && w < limit; w += 1)
             {
-                const uint32_t p = RUNTIME_OBJECTS + 64 * w + (uint32_t)__builtin_ctzll(left);
-                const RuntimePiece* piece = &runtime->pieces[p];
-                const uint64_t name_bytes = piece->end.name_bytes - piece->begin.name_bytes;
-                batch.name_room = name_bytes > batch.name_room ? name_bytes : batch.name_room;
-                batch.raw_symbols += piece->end.symbols - piece->begin.symbols;
-                plain = runtime->group_begin[p] == runtime->group_begin[p + 1] && bind_join(&bind, &link, p);
+                for (uint64_t left = batches[w].startup; plain && left != 0; left &= left - 1)
+                {
+                    const uint32_t p = RUNTIME_OBJECTS + 64 * w + (uint32_t)__builtin_ctzll(left);
+                    const RuntimePiece* piece = &runtime->pieces[p];
+                    const uint64_t name_bytes = piece->end.name_bytes - piece->begin.name_bytes;
+                    const uint64_t room = batch.copied_names + name_bytes;
+                    batch.name_room = room > batch.name_room ? room : batch.name_room;
+                    uint64_t raw_names = 0;
+                    uint64_t raw_atoms = 0;
+                    bind_capacity_piece(runtime, p, &batch.raw, &raw_names, &raw_atoms);
+                    for (uint32_t g = runtime->group_begin[p]; plain && g < runtime->group_begin[p + 1]; g += 1)
+                    {
+                        const uint32_t id = runtime->groups[g].signature;
+                        plain = batch.signatures == 0 || batch.signature_word == id / 64;
+                        batch.signature_word = id / 64;
+                        batch.signatures |= UINT64_C(1) << (id % 64);
+                    }
+                    const uint64_t mark = work.length;
+                    const NameId name_first = link.names.count;
+                    plain = plain && bind_join(&bind, &link, p);
+                    if (plain && work.length != mark)
+                    {
+                        // A discarded COMDAT's record-wise join copied its names. Store the original pointers
+                        // in the packet and preserve that join's name-room consumption on replay.
+                        RuntimePieceView view = { 0 };
+                        runtime_piece_view(runtime, p, &view);
+                        for (NameId name = piece->begin.names; name < piece->end.names; name += 1)
+                        {
+                            link.names.bytes[name_first + name - piece->begin.names] = runtime_view_name_bytes(runtime, &view, name);
+                        }
+                        batch.copied_names += work.length - mark;
+                    }
+                    arena_pop_to(&work, mark);
+                }
+            }
+            if (plain && batch.signatures != 0)
+            {
+                batch.prior_signatures = before[(uint64_t)first * signature_words + batch.signature_word] & batch.signatures;
+                plain = link_check(&link) == LINK_ERROR_NONE;
             }
             if (plain)
             {
@@ -1089,7 +1154,7 @@ static bool snapshot_batches(Runtime* runtime, RuntimeBatch* batches, Arena* ima
                 if (ready)
                 {
                     runtime_packet_hash(runtime->snapshot_data + batch.original_offset, batch.original_bytes, batch.original_hash);
-                    batches[w] = batch;
+                    batches[index] = batch;
                 }
             }
         }
@@ -1609,20 +1674,34 @@ static bool snapshot_valid_packets(const SnapshotHeader* header)
     result = result && (header->cold_offset == 0 || (hot == header->cold_offset && cold == data_bytes));
     const uint64_t batch_bytes = header->regions[SNAPSHOT_REGION_BATCH_DATA].bytes;
     uint64_t consumed = 0;
+    const uint32_t words = (uint32_t)(((uint64_t)counts->members + 63) / 64);
     for (uint32_t w = 0; result && w < header->regions[SNAPSHOT_REGION_BATCHES].bytes / sizeof(*batches); w += 1)
     {
         const RuntimeBatch* batch = &batches[w];
-        const uint32_t left = counts->members - 64 * w;
-        result = (left >= 64 || (batch->startup & ~_bzhi_u64(UINT64_MAX, left)) == 0) && (header->cold_offset != 0 || batch->startup == 0);
+        if (w < words)
+        {
+            const uint32_t left = counts->members - 64 * w;
+            result = (left >= 64 || (batch->startup & ~_bzhi_u64(UINT64_MAX, left)) == 0) && (header->cold_offset != 0 || batch->startup == 0);
+        }
+        else
+        {
+            const uint32_t first = (w - words) * BUSTER_RUNTIME_BATCH_WORDS;
+            const uint32_t end = words - first < BUSTER_RUNTIME_BATCH_WORDS ? words : first + BUSTER_RUNTIME_BATCH_WORDS;
+            result = batch->startup == 0 && batch->original_offset == batches[first].original_offset &&
+                     batch->original_bytes == batches[end - 1].original_offset + batches[end - 1].original_bytes - batch->original_offset;
+        }
         if (batch->bytes != 0)
         {
             const __m256i begin = _mm256_maskz_loadu_epi32(0x3f, &batch->records.begin);
             const __m256i end = _mm256_maskz_loadu_epi32(0x3f, &batch->records.end);
-            result = result && __builtin_popcountll(batch->startup) >= 2 && _mm256_mask_cmpeq_epi32_mask(0x3f, begin, _mm256_set1_epi32(1)) == 0x3f &&
+            result = result && header->cold_offset != 0 && batch->original_bytes != 0 && (w >= words || __builtin_popcountll(batch->startup) >= 2) && _mm256_mask_cmpeq_epi32_mask(0x3f, begin, _mm256_set1_epi32(1)) == 0x3f &&
                      _mm256_mask_cmple_epu32_mask(0x3f, begin, end) == 0x3f && _mm256_mask_cmple_epu32_mask(0x3f, end, limits) == 0x3f &&
                      batch->records.begin.name_bytes == 0 && batch->records.end.name_bytes == 0 && batch->offset == consumed &&
                      batch->bytes <= batch_bytes - consumed && batch->strong < batch->records.end.symbols &&
-                     batch->raw_symbols < counts->symbols && batch->name_room <= counts->names_run_bytes &&
+                     batch->raw.names < counts->names && batch->raw.atoms < counts->atoms && batch->raw.symbols < counts->symbols &&
+                     batch->raw.fixups < counts->fixups && batch->raw.wide_addends < counts->wide_addends && batch->raw.priorities < counts->priorities &&
+                     batch->copied_names <= batch->name_room && batch->name_room <= counts->names_run_bytes && (batch->prior_signatures & ~batch->signatures) == 0 &&
+                     (batch->signatures == 0 || (uint64_t)batch->signature_word * 64 + 63 - (uint32_t)__builtin_clzll(batch->signatures) < counts->group_signatures) &&
                      batch->bytes == runtime_piece_prefix_bytes(&batch->records, false) + (((uint64_t)batch->strong * 4 + 7) & ~7ull);
             consumed += result ? batch->bytes : 0;
         }

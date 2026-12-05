@@ -754,6 +754,55 @@ static bool snapshot_test_links(const ExecutableTestDirectory* directory, const 
             }
         }
         snapshot_test_expect(&tally, compared, "the application fixup diagnosed through the runtime ranges", 0);
+        // A runtime target can change class when the application supplies a definition. Choose a
+        // global used only by certified relocations, so the ordinary application checks cannot mask
+        // a missed recheck of the runtime's global binding facts.
+        Scratch scratch = scratch_begin(NULL);
+        uint8_t* outside = checked ? arena_push(scratch.arena, link->symbols.count, 1) : NULL;
+        bool mismatch = false;
+        if (outside != NULL)
+        {
+            memset(outside, 0, link->symbols.count);
+            uint32_t range = 0;
+            for (FixupId f = 1; f < link->fixups.count; f += 1)
+            {
+                while (range < single.bind.checked_count && single.bind.checked_ranges[range].fixup_end <= f)
+                {
+                    range += 1;
+                }
+                if (range == single.bind.checked_count || f < single.bind.checked_ranges[range].fixup_begin)
+                {
+                    outside[link->fixups.target[f]] = 1;
+                }
+            }
+            for (FixupId f = 1; !mismatch && f < link->fixups.count; f += 1)
+            {
+                const SymbolId target = link->fixups.target[f];
+                const uint8_t flags = link->symbols.flags[target];
+                const uint8_t kind = link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
+                if (outside[target] != 0 || (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL ||
+                    (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS || kind == BUSTER_LINK_FIXUP_SIZE32 || kind == BUSTER_LINK_FIXUP_SIZE64)
+                {
+                    continue;
+                }
+                const AtomId atom = link->symbols.atom[target];
+                const uint8_t source = link->symbols.source[target];
+                link->symbols.atom[target] = 0;
+                link->symbols.source[target] = BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE;
+                link->symbols.flags[target] = (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_TYPE) | BUSTER_LINK_SYMBOL_TLS);
+                const LinkError complete = link_check(link);
+                link->error = LINK_ERROR_NONE;
+                const LinkError ranged = bind_check_link(&single.bind, link);
+                mismatch = complete == LINK_ERROR_BINDING && ranged == complete;
+                link->symbols.flags[target] = flags;
+                link->symbols.source[target] = source;
+                link->symbols.atom[target] = atom;
+                link->error = LINK_ERROR_NONE;
+                break;
+            }
+        }
+        scratch_end(scratch);
+        snapshot_test_expect(&tally, mismatch, "a changed global TLS class invalidates the runtime check", 0);
         bind_test_release(&single);
     }
     if (status == SNAPSHOT_STATUS_LOADED && imported->kind == RUNTIME_KIND_DYNAMIC)
@@ -1783,6 +1832,15 @@ static bool snapshot_test_damaged(const ExecutableTestDirectory* directory, cons
         const RuntimeBatch* batch = &view.batches[w];
         if (batch->bytes != 0 && batch->startup == reference.bind.members_joined[w])
         {
+            const uint32_t words = (view.member_count + 63) / 64;
+            const uint32_t first = w / BUSTER_RUNTIME_BATCH_WORDS * BUSTER_RUNTIME_BATCH_WORDS;
+            const RuntimeBatch* group = &view.batches[words + w / BUSTER_RUNTIME_BATCH_WORDS];
+            bool matches = group->bytes != 0;
+            for (uint32_t i = first; matches && i < words && i - first < BUSTER_RUNTIME_BATCH_WORDS; i += 1)
+            {
+                matches = view.batches[i].startup == reference.bind.members_joined[i];
+            }
+            batch = matches ? group : batch;
             const uint64_t offsets[] = {
                 header->regions[SNAPSHOT_REGION_BATCH_DATA].offset + batch->offset + batch->bytes - 1,
                 header->regions[SNAPSHOT_REGION_DATA].offset + batch->original_offset,
