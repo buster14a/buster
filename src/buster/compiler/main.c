@@ -470,6 +470,11 @@ int run_branch_sizing_benchmark(int argc, char** argv);
 #if BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)
 #include "buster/compiler/assembly_output_test.c"
 #endif
+// The tape path's -S (#3817's step 2): the object the path made of a unit printed back as assembly, through the
+// disassembler and the sink's spellings, for the driver's -S of one C file (c_checker_driver.c).
+#if BUSTER_SOURCE_CONSUMER
+#include "buster/compiler/c_tape_assembly.c"
+#endif
 
 #include "buster/compiler/x86_semantics_test.c"
 // The Zen 5 model's harness and tests (#181), whose fixtures come from the form table and the effects tables, and

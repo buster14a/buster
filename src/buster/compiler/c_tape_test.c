@@ -4174,6 +4174,7 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
 }
 
 #include "buster/compiler/c_tape_debug_test.c"
+#include "buster/compiler/c_tape_assembly_test.c"
 #include "buster/compiler/c_paths_differential.c"
 
 static int run_c_tape_unit_tests(int argc, char** argv)
@@ -4817,6 +4818,10 @@ int run_c_tape_tests(int argc, char** argv)
     if (argc >= 1 && strcmp(argv[0], "--differential") == 0)
     {
         result = c_paths_differential("test-tape", argc - 1, argv + 1);
+    }
+    else if (argc >= 1 && strcmp(argv[0], "--assembly") == 0)
+    {
+        result = c_paths_assembly("test-tape", argc - 1, argv + 1);
     }
     else
     {

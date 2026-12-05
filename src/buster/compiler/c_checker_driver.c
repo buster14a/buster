@@ -18192,6 +18192,54 @@ static bool check_driver_tape_dependencies(void* context, const CTapeDependency*
     return result && dependency_prepare(&state->output, state->options, records, count, state->source, state->primary, state->arena, NULL);
 }
 
+// -S on the tape path (#3817's step 2): the path's object, handed over in place of its file, printed as assembly
+// (c_tape_assembly.c) to `output` (standard output for "-"), or the source's base name with .s, as the full pipeline
+// names it (check_driver_object_name). The text goes on `text`, the object's copy and the writer's tables on `scratch`.
+typedef struct CheckDriverTapeAssembly CheckDriverTapeAssembly;
+struct CheckDriverTapeAssembly
+{
+    const char* source;
+    const char* output;
+    Arena* text;
+    Arena* scratch;
+};
+
+// CTapeRequest.object_sink: 0 written, 1 what the writer doesn't print (the unit goes to the full pipeline), -1 a file
+// that can't be written, which it reports as the full pipeline does.
+static int check_driver_tape_assembly(void* context, const CTapePiece* pieces, uint32_t count, uint64_t size, const char** reason)
+{
+    const CheckDriverTapeAssembly* const state = (const CheckDriverTapeAssembly*)context;
+    uint8_t* const object = size != 0 && size <= UINT32_MAX ? arena_push(state->scratch, size, 64) : NULL;
+    uint64_t at = 0;
+    for (uint32_t i = 0; object != NULL && i < count && pieces[i].size <= size - at; i += 1)
+    {
+        memcpy(object + at, pieces[i].bytes, pieces[i].size);
+        at += pieces[i].size;
+    }
+    const AssemblyResult printed = object != NULL && at == size ? tape_assembly_print(object, size, state->text, state->scratch) : (AssemblyResult){ .error = ASSEMBLY_FULL };
+    int status = 1;
+    *reason = printed.error == ASSEMBLY_OK ? NULL : printed.reason != NULL ? printed.reason : "the -S writer's memory";
+    if (printed.error == ASSEMBLY_OK)
+    {
+        const char* path = state->output != NULL ? state->output : check_driver_object_name(state->scratch, state->source, ".s");
+        bool written = path != NULL;
+        if (written && strcmp(path, "-") == 0)
+        {
+            written = fwrite(printed.bytes, 1, printed.length, stdout) == printed.length && fflush(stdout) == 0;
+        }
+        else if (written)
+        {
+            written = object_write_file(path, printed.bytes, printed.length) == OBJECT_ERROR_NONE;
+        }
+        if (!written)
+        {
+            fprintf(stderr, "error: could not write assembly file %s\n", path != NULL ? path : state->source);
+        }
+        status = written ? 0 : -1;
+    }
+    return status;
+}
+
 static int check_driver_command(int count, char** arguments, bool executable, bool release, bool* announced)
 {
     arena_failure = (ArenaFailure){ 0 };
@@ -19245,17 +19293,18 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 fprintf(stderr, "warning: %s: unrecognized suffix; treating as linker input\n", inputs[i]);
             }
         }
-        // The tape path (#3743), a plain -c's first (#3820), for a single C file's object: it leaves a unit, writing
-        // nothing, wherever the full pipeline would print anything or it doesn't compile what the unit asks, and the
-        // options here leave a unit to the full pipeline before the path reads it.
+        // The tape path (#3743), a plain -c's first (#3820), for a single C file's object, and -S's text of it
+        // (c_tape_assembly.c, #3817's step 2): it leaves a unit, writing nothing, wherever the full pipeline would print
+        // anything or it doesn't compile (or print) what the unit asks, and the options here leave a unit to the full
+        // pipeline before the path reads it.
         int tape_status = 1;
         CheckDriverTapeDependencies tape_dependencies = { 0 };
         const bool tape_eligible =
-            emit_object && !link && !emit_assembly && !no_tape &&
+            emit_object && !link && !(emit_assembly && assembly_intel) && !no_tape &&
             getenv("BUSTER_NO_TAPE") == NULL && getenv("SOURCE_DATE_EPOCH") == NULL &&
             input_count == 1 && !mixed_inputs && input_kinds[0].kind == CHECK_DRIVER_INPUT_C &&
             !input_kinds[0].preprocessed && !options.stdin_ready &&
-            (output == NULL || strcmp(output, "-") != 0) &&
+            (output == NULL || strcmp(output, "-") != 0 || emit_assembly) &&
             !scalar && !verify && !check_transitions && !dump && !dump_static && (!source_rows || tape_asked) &&
             !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !node_bodies &&
             !node_window && !node_window_constants && !node_window_assignments && !default_path_checked &&
@@ -19306,6 +19355,12 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 .primary = output,
                 .arena = &arena,
             };
+            CheckDriverTapeAssembly tape_assembly = {
+                .source = path,
+                .output = output,
+                .text = &arena,
+                .scratch = &scratch,
+            };
             if (tape_ready)
             {
                 const bool tape_pic = options.predefines.pic != BUSTER_PREDEFINES_PIC_OFF;
@@ -19351,6 +19406,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                     .target_covers = check_driver_tape_target_covers,
                     .dependencies = options.dependencies.enabled ? check_driver_tape_dependencies : NULL,
                     .dependency_context = &tape_dependencies,
+                    .object_sink = emit_assembly ? check_driver_tape_assembly : NULL,
+                    .object_sink_context = &tape_assembly,
                 };
                 // With -g, the path compiled with its debug information (c_tape_g.c).
                 tape_status = source_rows ? c_tape_try_compile_g(&tape_request) : c_tape_try_compile(&tape_request);
