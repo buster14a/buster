@@ -9,6 +9,7 @@
 // explicit extensions column, since IR integer types alone cannot distinguish C's sign/zero extension to 32 bits.
 // Vectors, callbacks into interpreted functions, and unpromoted variadic operands are rejected. The bridge loads the SysV
 // argument registers and copies the bounded overflow area; its result captures rax/rdx, xmm0 and optionally st0.
+// A Swift call with native ABI records can also use r13 and r14, and a Swift async callee can pop its argument area.
 // Native code executes with the process's ordinary authority. The memory flags describe trusted libc-compatible
 // malloc/free/realloc/calloc/memcpy/memmove/memset bindings so the interpreter can maintain allocation metadata.
 // With undefined-byte checking, heap allocations also own a libc-allocated byte map. The reserved heap owner makes
@@ -36,6 +37,7 @@ struct InterpreterNativeFrame
     uint64_t x87;
     // The static chain (#148, InterpreterNativeRequest.chain), in r10 at the call.
     uint64_t chain;
+    uint64_t contexts[2];
 };
 
 _Static_assert(BUSTER_ABI_INTEGER_ARGUMENTS == 6 && BUSTER_ABI_VECTOR_ARGUMENTS == 8, "the native bridge implements SysV x86-64");
@@ -49,6 +51,7 @@ _Static_assert(offsetof(InterpreterNativeFrame, vector_result) == 160, "native x
 _Static_assert(offsetof(InterpreterNativeFrame, x87_result) == 176, "native st0 result offset");
 _Static_assert(offsetof(InterpreterNativeFrame, x87) == 192, "native st0 flag offset");
 _Static_assert(offsetof(InterpreterNativeFrame, chain) == 200, "native static chain offset");
+_Static_assert(offsetof(InterpreterNativeFrame, contexts) == 208, "native Swift context offset");
 
 // r12 owns the frame across the foreign call, and rbp owns the original stack. rsp is aligned before the call and
 // the outgoing area starts exactly at rsp; the call's return address therefore precedes its first stack argument.
@@ -96,6 +99,33 @@ static __attribute__((naked, noinline)) void interpreter_native_bridge(Interpret
         "popq %r12\n"
         "popq %rbp\n"
         "retq\n");
+}
+
+// Swift async callees can change both context registers. Keep them at the bridge boundary and let the ordinary
+// bridge recover rsp through rbp after the callee pops its area. Pass its address as a C operand so split native
+// code generation can resolve the dependency between the two functions.
+static __attribute__((naked, noinline)) void interpreter_native_swift_bridge(InterpreterNativeFrame* frame __attribute__((unused)),
+                                                                             void (*bridge)(InterpreterNativeFrame*) __attribute__((unused)))
+{
+    __asm__(
+        "pushq %r13\n"
+        "pushq %r14\n"
+        "subq $8, %rsp\n"
+        "movq 208(%rdi), %r13\n"
+        "movq 216(%rdi), %r14\n"
+        "callq *%rsi\n"
+        "addq $8, %rsp\n"
+        "popq %r14\n"
+        "popq %r13\n"
+        "retq\n");
+}
+
+static uint8_t interpreter_native_context_register(AbiLocation location)
+{
+    const uint8_t reg = location.registers[0];
+    const bool context = (location.kind == BUSTER_ABI_LOCATION_REGISTERS || location.kind == BUSTER_ABI_LOCATION_SPLIT) &&
+                         (reg == BUSTER_ABI_R13 || reg == BUSTER_ABI_R14);
+    return context ? reg : BUSTER_ABI_REGISTER_NONE;
 }
 
 // A scalar's place without records, as LLVM's x86-64 assignment gives one: the next general register (two for an i128,
@@ -534,6 +564,8 @@ static __attribute__((unused)) void interpreter_native_release(InterpreterRuntim
 static bool interpreter_native_invoke(const InterpreterNativeRequest* request, InterpreterValue* result)
 {
     bool ok = request != 0 && result != 0;
+    const AbiCall* abi = ok ? request->abi : 0;
+    const uint32_t callee_pop = abi != 0 ? abi->result.callee_pop_slots : 0;
     if (ok)
     {
         ok = request->binding != 0 && request->binding->address != 0 && request->argument_count <= BUSTER_INTERPRETER_NATIVE_ARGUMENTS;
@@ -542,8 +574,9 @@ static bool interpreter_native_invoke(const InterpreterNativeRequest* request, I
         ok = ok && interpreter_native_type(request->result_type, true);
         // Records place every argument and the result, in an area the bridge aligns to 16 alone; a binding with memory
         // flags takes none, and an aggregate result leaves the call no value of its own.
-        ok = ok && (request->abi == 0 || (request->passed != 0 && request->binding->flags == 0 && request->abi->stack_bytes <= BUSTER_INTERPRETER_NATIVE_STACK_BYTES &&
-                                          request->abi->stack_alignment_log2 <= BUSTER_ABI_STACK_ALIGNMENT_LOG2 && (request->result_size == 0 || request->result_type == IR_VOID)));
+        ok = ok && (abi == 0 || (request->passed != 0 && request->binding->flags == 0 && abi->stack_bytes <= BUSTER_INTERPRETER_NATIVE_STACK_BYTES &&
+                                abi->stack_alignment_log2 <= BUSTER_ABI_STACK_ALIGNMENT_LOG2 && (request->result_size == 0 || request->result_type == IR_VOID)));
+        ok = ok && (callee_pop == 0 || (!request->variadic && request->result_size == 0 && callee_pop == abi_swift_callee_pop_slots(abi->stack_bytes)));
     }
     InterpreterNativeFrame frame = {
         0
@@ -564,7 +597,7 @@ static bool interpreter_native_invoke(const InterpreterNativeRequest* request, I
     uint32_t integers = 0;
     uint32_t vectors = 0;
     uint8_t* defined = 0;
-    const AbiCall* abi = ok ? request->abi : 0;
+    uint32_t contexts = 0;
     const bool aggregate_result = abi != 0 && request->result_size != 0;
     InterpreterNativeRange destination = {
         0
@@ -599,7 +632,20 @@ static bool interpreter_native_invoke(const InterpreterNativeRequest* request, I
             ok = interpreter_native_type(type, false);
             ok = ok && (abi != 0 || request->extensions != 0 || (type != IR_I8 && type != IR_I16));
             ok = ok && (!request->variadic || i < request->named_count || (type != IR_F32 && (type < IR_I1 || type > IR_I16)));
-            if (ok && size != 0)
+            const uint8_t context = abi != 0 ? interpreter_native_context_register(location) : BUSTER_ABI_REGISTER_NONE;
+            if (ok && context != BUSTER_ABI_REGISTER_NONE)
+            {
+                const uint32_t index = context - BUSTER_ABI_R13;
+                const uint32_t bit = 1u << index;
+                ok = (type == IR_PTR || type == IR_I64) && size == 0 && location.kind == BUSTER_ABI_LOCATION_REGISTERS &&
+                     location.registers[1] == BUSTER_ABI_REGISTER_NONE && abi_location_flags(location) == 0 && (contexts & bit) == 0;
+                if (ok)
+                {
+                    contexts |= bit;
+                    frame.contexts[index] = request->arguments[i].low;
+                }
+            }
+            else if (ok && size != 0)
             {
                 // An aggregate by value: its bytes at its value's address, read as an object's representation is.
                 const uint64_t address = request->arguments[i].low;
@@ -631,9 +677,18 @@ static bool interpreter_native_invoke(const InterpreterNativeRequest* request, I
         {
             memcpy(&frame.vectors[k], registers + BUSTER_ABI_SAVE_AREA_VECTOR_OFFSET + BUSTER_ABI_SAVE_AREA_VECTOR_SLOT_BYTES * k, sizeof(frame.vectors[k]));
         }
-        frame.stack_bytes = ((abi != 0 ? abi->stack_bytes : stack_bytes) + 15) & ~15ull;
+        const uint64_t outgoing = abi != 0 ? abi->stack_bytes : stack_bytes;
+        const uint64_t popped = (uint64_t)callee_pop * BUSTER_ABI_SLOT_BYTES;
+        frame.stack_bytes = ((outgoing > popped ? outgoing : popped) + 15) & ~15ull;
         frame.vector_count = abi != 0 ? abi->vector_registers : vectors;
-        interpreter_native_bridge(&frame);
+        if (contexts != 0 || callee_pop != 0)
+        {
+            interpreter_native_swift_bridge(&frame, interpreter_native_bridge);
+        }
+        else
+        {
+            interpreter_native_bridge(&frame);
+        }
         InterpreterValue value = {
             0
         };

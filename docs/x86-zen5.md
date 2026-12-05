@@ -455,3 +455,8 @@ other third-party timing dataset is incorporated; this follows #181's option to
 measure every entry with the harness, so that no third-party data enters the
 repository. The hardware counters' identifiers are architectural interfaces;
 Linux perf and Clang are external tools.
+
+Tier 1's scalar rotates add eight register cases. On the 9700X both directions,
+at 32 and 64 bits, measured one cycle of latency and one retired macro-op for
+both the implicit count of one and the immediate-byte form. The 2,147 cases
+share 221 IDs. [Raw observations](https://github.com/buster14a/buster-performance/blob/main/docs/measurements/tier1-scalar-rotates-2026-12-02/zen5.log)

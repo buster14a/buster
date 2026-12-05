@@ -881,10 +881,8 @@ static const BuiltinIntrinsicInfo* check_input_checks_library(CheckInputReader* 
 // arguments, each of which is the index, from 1, of the function's parameter whose type (canonical, unqualified) is that
 // builtin parameter's: in 32 bits (checkUInt32Argument's errors), within the function's parameters. Refused by name where
 // clang crashes (an index of 0), where the checker can't spell a builtin parameter's type in its error, and for more than
-// 32 arguments. A definition's identifier list compares its parameters by their
-// declarations' types, the promoted prototype's standing aside (clang's ParmVarDecl types). Nothing else changes: the
-// -Wfortify-source checks of the named builtin do not yet extend to calls of the annotated function. Whether the
-// declaration goes on.
+// 32 arguments. A definition's identifier list compares its parameters by their declarations' types. The validated
+// mapping is available to the builtin's call-site checks.
 static bool check_input_attribute_diagnose_builtin(CheckInputReader* reader, CheckInputAttributes* attributes, CheckInputAttribute* attribute, TypeId function,
                                                    uint32_t name)
 {
@@ -1128,6 +1126,16 @@ static bool check_input_attribute_diagnose_builtin(CheckInputReader* reader, Che
             valid = false;
         }
         argument = stop + 1;
+    }
+    if (valid)
+    {
+        const uint32_t prefix = info->name_length > 10 && memcmp(info->name, "__builtin_", 10) == 0 ? 10 : 0;
+        attribute->text = (String8){ .pointer = (char*)info->name + prefix, .length = info->name_length - prefix };
+        attribute->diagnose_builtin = true;
+        if (attributes->diagnose_builtin == 0)
+        {
+            attributes->diagnose_builtin = (uint32_t)(attribute - attributes->records) + 1;
+        }
     }
     return valid;
 }

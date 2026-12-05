@@ -349,6 +349,8 @@ static const char* const parse_predeclared_typedefs[] =
 // On a recovered call's opener and its retained argument delimiters, this marks where a later error can
 // resume. On a placeholder operand or member name, it tells the checker to cut the invalid expression.
 #define BUSTER_PARSE_RECOVERY_ARGUMENT BUSTER_PARSE_RECOVERED_TYPE
+// On an enum keyword in a recovery view, the suffix attributes precede a rejected body.
+#define BUSTER_PARSE_RECOVERED_ENUM_SUFFIX BUSTER_PARSE_RECOVERED_TYPE
 _Static_assert(BUSTER_PARSE_RECOVERED_TYPE == BUSTER_PP_NAME_LINE, "private parser flag cleared during preprocessing-token conversion");
 // Private recovery views mark a repaired argument ')' when clang dropped the attribute. An erased GNU argument
 // also marks the kept list delimiter. The parser does not need the preprocessor printer's NAME_SPACE/NAME_LINE
@@ -359,6 +361,8 @@ _Static_assert(BUSTER_PARSE_RECOVERED_TYPE == BUSTER_PP_NAME_LINE, "private pars
 // On an opening bracket a diagnostic view reads a nameless member's array bound. On a ']' or ';' it
 // retained the preceding member operand up to a malformed tail. The original delimiters keep their sources.
 #define BUSTER_PARSE_MEMBER_RECOVERY BUSTER_PARSE_DROPPED_ATTRIBUTE
+// The synthetic semicolon that ends a record's rejected enum member.
+#define BUSTER_PARSE_RECOVERED_ENUM_MEMBER (BUSTER_PARSE_DROPPED_DECLARATOR | BUSTER_PARSE_MEMBER_RECOVERY)
 #define BUSTER_PARSE_PP_FLAGS ((uint8_t)~(BUSTER_PP_NAME_SPACE | BUSTER_PP_NAME_LINE))
 _Static_assert(BUSTER_PARSE_DROPPED_ATTRIBUTE == BUSTER_PP_NAME_SPACE, "private parser flag cleared during preprocessing-token conversion");
 // An argument can synchronize at a comma or at the end of a call, group or subscript.

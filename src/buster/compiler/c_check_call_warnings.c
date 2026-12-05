@@ -273,14 +273,15 @@ static CheckCommonCallObject check_common_call_object(const CheckInput* input, c
 }
 
 static void check_common_call_fortify(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
-                                      TypeTable* types, const CheckCommonCall* call, CheckFortifyKind kind, Arena* scratch)
+                                      TypeTable* types, const CheckCommonCall* call, CheckFortifyKind kind,
+                                      const uint32_t* mapped, Arena* scratch)
 {
     const bool string = kind == CHECK_FORTIFY_STRING;
     const bool bzero = kind == CHECK_FORTIFY_BZERO;
     const bool bcopy = kind == CHECK_FORTIFY_BCOPY;
     const uint32_t required = string || bzero ? 2u : 3u;
     const bool candidate = kind != CHECK_FORTIFY_NONE && call->count >= required;
-    bool builtin = call->explicit_builtin;
+    bool builtin = mapped != NULL || call->explicit_builtin;
     if (candidate && !builtin && call->function)
     {
         const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup(call->name.pointer, (uint32_t)call->name.length);
@@ -296,13 +297,14 @@ static void check_common_call_fortify(const Parser* parser, Preprocessor* pp, co
     if (candidate && builtin)
     {
         const CheckGraph* graph = &input->graph;
-        const uint32_t destination = graph->argument_nodes[call->offset + (bcopy ? 1u : 0u)];
+        const uint32_t* arguments = mapped != NULL ? mapped : graph->argument_nodes + call->offset;
+        const uint32_t destination = arguments[bcopy ? 1u : 0u];
         const CheckCommonCallObject object = check_common_call_object(input, stream, types, destination);
         __int128 amount = 0;
         bool known = false;
         if (object.known && string)
         {
-            const uint32_t source = graph->argument_nodes[call->offset + 1];
+            const uint32_t source = arguments[1];
             const CheckCommonCallObject from = check_common_call_object(input, stream, types, source);
             const uint32_t token = from.known ? graph->tokens[from.root] : BUSTER_CHECK_NONE;
             const uint32_t index = token < input->token_count ? check_common_sparse_get(input->string_ids, token) : BUSTER_CHECK_NONE;
@@ -317,7 +319,7 @@ static void check_common_call_fortify(const Parser* parser, Preprocessor* pp, co
         }
         else if (object.known)
         {
-            const uint32_t source = graph->argument_nodes[call->offset + (bzero ? 1u : 2u)];
+            const uint32_t source = arguments[bzero ? 1u : 2u];
             known = source < graph->count && check_common_call_integer(stream, types, source, &amount);
             // The declared size_t argument converts signed negative sizes to the target's unsigned width.
             amount = known ? (uint64_t)amount : 0;
@@ -333,6 +335,40 @@ static void check_common_call_fortify(const Parser* parser, Preprocessor* pp, co
             {
                 check_common_report_deferred(parser, pp, input, call->token, CHECK_WARNING_ID_FORTIFY_SOURCE, false, message, NULL, 0, scratch);
             }
+        }
+    }
+}
+
+static const CheckInputAttribute* check_common_call_builtin_attribute(const CheckInput* input, const CheckCommonCall* call)
+{
+    const CheckInputAttributes* attributes = call->function && call->direct_contract ? check_input_attributes_at(input, call->declaration) : NULL;
+    const uint32_t selected = attributes != NULL ? attributes->diagnose_builtin : 0;
+    const CheckInputAttribute* attribute = selected != 0 && selected <= attributes->count ? attributes->records + selected - 1 : NULL;
+    return attribute != NULL && !attribute->ignored && !attribute->subject_ignored ? attribute : NULL;
+}
+
+static void check_common_call_fortify_attribute(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
+                                               TypeTable* types, const CheckCommonCall* call, const CheckInputAttribute* attribute, uint32_t node,
+                                               Arena* scratch)
+{
+    const CheckMemoryCall* memory = check_common_memory_call(attribute->text);
+    if (memory != NULL && memory->fortify != CHECK_FORTIFY_NONE)
+    {
+        const uint32_t count = memory->fortify == CHECK_FORTIFY_STRING || memory->fortify == CHECK_FORTIFY_BZERO ? 2 : 3;
+        uint32_t mapped[3];
+        bool valid = attribute->argument_count > count && attribute->argument_values != NULL;
+        for (uint32_t i = 0; valid && i < count; i += 1)
+        {
+            const uint32_t argument = (uint32_t)attribute->argument_values[i + 1];
+            valid = argument != 0 && argument <= call->count;
+            mapped[i] = valid ? input->graph.argument_nodes[call->offset + argument - 1] : BUSTER_CHECK_NONE;
+        }
+        if (valid)
+        {
+            CheckCommonCall annotated = *call;
+            annotated.plain = attribute->text;
+            annotated.token = check_warning_graph_first(&input->graph, parser, node);
+            check_common_call_fortify(parser, pp, input, stream, types, &annotated, (CheckFortifyKind)memory->fortify, mapped, scratch);
         }
     }
 }
@@ -489,9 +525,17 @@ static void check_common_call_warnings(const Parser* parser, Preprocessor* pp, c
             check_common_call_nonnull(parser, pp, input, stream, types, &call, scratch);
         }
         const CheckMemoryCall* memory = fortify || memaccess ? check_common_memory_call(call.plain) : NULL;
-        if (memory != NULL && call.builtin && fortify && live)
+        if (fortify && live)
         {
-            check_common_call_fortify(parser, pp, input, stream, types, &call, (CheckFortifyKind)memory->fortify, scratch);
+            const CheckInputAttribute* attribute = check_common_call_builtin_attribute(input, &call);
+            if (attribute != NULL)
+            {
+                check_common_call_fortify_attribute(parser, pp, input, stream, types, &call, attribute, node, scratch);
+            }
+            else if (memory != NULL && call.builtin)
+            {
+                check_common_call_fortify(parser, pp, input, stream, types, &call, (CheckFortifyKind)memory->fortify, NULL, scratch);
+            }
         }
         if (memory != NULL && memaccess && (call.function || call.explicit_builtin))
         {

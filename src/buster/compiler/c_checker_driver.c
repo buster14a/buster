@@ -349,6 +349,7 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_VM_EXTERN: result = "variably modified type declaration cannot have 'extern' linkage"; break;
         case CHECK_INPUT_VLA_FIELD: result = "fields must have a constant size: 'variable length array in structure' extension will never be supported"; break;
         case CHECK_INPUT_INVALID_DECL_GROUP_SEMI: result = "expected ';' after top level declarator"; break;
+        case CHECK_INPUT_INVALID_BLOCK_DECL_GROUP_SEMI: result = "expected ';' at end of declaration"; break;
         case CHECK_INPUT_DROPPED_SUPPRESS_DECLARATION: result = "expected identifier or '('"; break;
         default: result = "invalid checker input"; break;
     }
@@ -605,6 +606,9 @@ static void check_driver_attribute_argument(const Parser* parser, const Preproce
             break;
         case CHECK_ARGUMENT_EXPRESSION_ARRAY_NON_INTEGER:
             snprintf(text, capacity, "size of array has non-integer type %.*s", (int)literal.length, literal.pointer);
+            break;
+        case CHECK_ARGUMENT_EXPRESSION_ARRAY_CAST:
+            snprintf(text, capacity, "used type %.*s where arithmetic or pointer type is required", (int)literal.length, literal.pointer);
             break;
         case CHECK_ARGUMENT_EXPRESSION_SIZEOF:
         {
@@ -1317,17 +1321,25 @@ static void check_driver_input_ranges(const Parser* parser, Preprocessor* pp, co
     {
         pp_diagnostic_range_tokens(pp, source, source);
     }
-    if ((report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT && (report->detail & 0xffu) == CHECK_ARGUMENT_MODE_ENUM_VECTOR) ||
+    if (report->message == CHECK_INPUT_ATTRIBUTE_LIST_PLACE || (report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT &&
+        ((report->detail & 0xffu) == CHECK_ARGUMENT_MODE_ENUM_VECTOR || (report->detail & 0xffu) == CHECK_ARGUMENT_INVALID_ON_DECLARATION)) ||
         report->message == CHECK_INPUT_ADDRESS_SPACE_CONSTANT || report->message == CHECK_INPUT_ADDRESS_SPACE_NEGATIVE ||
         report->message == CHECK_INPUT_ADDRESS_SPACE_TOO_HIGH ||
         (report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT &&
          (report->detail == CHECK_ARGUMENT_ZERO_VECTOR || report->detail == CHECK_ARGUMENT_EXT_VECTOR_INTEGER || report->detail == CHECK_ARGUMENT_ALIGNMENT_POWER ||
+          report->detail == CHECK_ARGUMENT_EXPRESSION_ARRAY_CAST ||
           (report->detail & 0xffu) == CHECK_ARGUMENT_ASSUME_ALIGNED_INTEGER)))
     {
         const CheckInputTokenRange argument = report->attribute_argument_range;
         if (argument.first < argument.end && argument.end <= parser->tokens.count)
         {
-            pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, argument.first), parse_source_index(&parser->tokens, argument.end - 1));
+            const uint32_t first = parse_source_index(&parser->tokens, argument.first);
+            const uint32_t last = parse_source_index(&parser->tokens, argument.end - 1);
+            pp_diagnostic_range_tokens(pp, first, last);
+            if (report->message == CHECK_INPUT_ATTRIBUTE_LIST_PLACE && report->subject != 0 && report->subject <= parser->tokens.count)
+            {
+                pp_diagnostic_fixit_move_tokens(pp, first, last, parse_source_index(&parser->tokens, report->subject - 1), scratch);
+            }
         }
     }
     if (report->format_ranges)
@@ -4905,8 +4917,8 @@ static bool check_driver_vector_logical_rejection(const Parser* parser, Preproce
             const bool nonreal = left_vector != right_vector && !check_vector_real(types, other);
             const bool gnu = check_action_kind(types, left_type) == BUSTER_TYPE_KIND_VECTOR ||
                              check_action_kind(types, right_type) == BUSTER_TYPE_KIND_VECTOR;
-            const uint32_t left_name = check_semantic_operator_spelling(parser, input, stream, types, first);
-            const uint32_t right_name = check_semantic_operator_spelling(parser, input, stream, types, second);
+            const uint32_t left_name = check_semantic_operator_spelling(parser, pp, input, stream, types, spell, scratch, first);
+            const uint32_t right_name = check_semantic_operator_spelling(parser, pp, input, stream, types, spell, scratch, second);
             const uint32_t left_spelling = type_qualifiers(left_written) != type_qualifiers(left_type) ?
                                            check_semantic_unqualified_typedef_spelling(parser, input, left_type, left_name) : left_name;
             const uint32_t right_spelling = type_qualifiers(right_written) != type_qualifiers(right_type) ?
@@ -6678,6 +6690,12 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             const char* written = (const char*)intern_bytes(pp->table, name);
                             if ((input->reports[index].detail & 0xffu) == BUSTER_CHECK_COUNT_FORBIDDEN)
                             {
+                                const CheckInputTokenRange argument = input->reports[index].attribute_argument_range;
+                                if (argument.first < argument.end && argument.end <= count)
+                                {
+                                    pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, argument.first),
+                                                                   parse_source_index(&parser->tokens, argument.end - 1));
+                                }
                                 pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "attribute '%.*s' cannot have an argument list", length, written);
                             }
                             else
@@ -6811,8 +6829,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             const String8 value = report->detail != 0 && kind != CHECK_INPUT_ENABLE_IF_ADDRESS ?
                                                   check_warning_strings_value(parser, pp, report->detail - 1, scratch) : (String8){ 0 };
                             const String8 message = check_warning_message_nuls(value, scratch);
-                            const uint64_t declaration = kind == CHECK_INPUT_DIAGNOSE_IF_ERROR ? (uint64_t)report->subject - 1 : report->value;
-                            const uint32_t named = kind != CHECK_INPUT_ENABLE_IF_CALL && declaration < count ? (uint32_t)declaration : token;
+                            const uint64_t declaration = kind == CHECK_INPUT_ENABLE_IF_ADDRESS ? report->value : (uint64_t)report->subject - 1;
+                            const uint32_t named = declaration < count ? (uint32_t)declaration : token;
                             const uint32_t function = parser->tokens.names[named];
                             const String8 function_name = { .pointer = (char*)intern_bytes(pp->table, function), .length = intern_length(pp->table, function) };
                             char noted[512];
@@ -6838,6 +6856,13 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             }
                             else if (kind == CHECK_INPUT_ENABLE_IF_CALL)
                             {
+                                const CheckInputTokenRange spelling = report->condition_declaration_range;
+                                if (spelling.first < spelling.end && spelling.end <= count)
+                                {
+                                    pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, spelling.first),
+                                                                   parse_source_index(&parser->tokens, spelling.end - 1));
+                                }
+                                check_warning_note_range(parser, report->attribute_argument_range.first, report->attribute_argument_range.end, &note);
                                 pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, notes, "no matching function for call to '%.*s'",
                                                             (int)function_name.length, function_name.pointer);
                             }
@@ -7792,6 +7817,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_SIZEOF ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_ARRAY_INCOMPLETE ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_ARRAY_NON_INTEGER ||
+                                                (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_ARRAY_CAST ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_BINARY ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_ARROW_POINTER ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_INCOMPLETE_ARITHMETIC ||
@@ -7855,6 +7881,15 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             {
                                 const uint32_t range = type_query ? parse_source_index(&parser->tokens, located + 1) : source;
                                 pp_diagnostic_range_tokens(pp, range, parse_source_index(&parser->tokens, report->subject - 1));
+                            }
+                            if (argument_error == CHECK_ARGUMENT_EXPRESSION_BINARY && report->message == CHECK_INPUT_CONSTANT_EXPRESSION && ranged &&
+                                report->binary_left_first < located && report->binary_right_first > located &&
+                                report->binary_right_first < report->binary_right_end)
+                            {
+                                pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, report->binary_left_first),
+                                                           parse_source_index(&parser->tokens, located - 1));
+                                pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, report->binary_right_first),
+                                                           parse_source_index(&parser->tokens, report->binary_right_end - 1));
                             }
                             const bool tag_kind = argument_error == CHECK_ARGUMENT_EXPRESSION_TAG_KIND;
                             if (tag_kind)
@@ -8080,25 +8115,25 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                         else if (phase == 0 && input->reports[index].message == CHECK_INPUT_AUTO_TYPE_ATOMIC_INITIALIZER && token < count)
                         {
                             const CheckInputReport* report = input->reports + index;
-                            const uint64_t mark = scratch->length;
-                            CheckWarningSpelling spell = { .count = pp->table->count };
-                            spell.bytes = BUSTER_ARENA_PUSH_ARRAY(scratch, const uint8_t*, spell.count);
-                            spell.lengths = spell.bytes != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, spell.count) : NULL;
-                            for (uint32_t s = 0; spell.lengths != NULL && s < spell.count; s += 1)
-                            {
-                                spell.bytes[s] = intern_bytes(pp->table, s);
-                                spell.lengths[s] = intern_length(pp->table, s);
-                            }
-                            const bool spelled = spell.lengths != NULL && check_driver_spelling_build(parser, pp, input, types, &spell, scratch);
-                            const String8 declared = check_semantic_auto_type_spelling(parser, pp, input, types, &spell, report->type, token, false, scratch);
-                            // Deduction precedes the expression graph. Its recovered initializer now has the graph's
-                            // spelling: a conditional preserves a typedef only when both value arms use that typedef.
+                            // Deduction precedes the expression graph. The recovered initializer gets its spelling
+                            // from the checked expression, as operands of other diagnostics do.
                             const uint32_t initialize = check_sparse_get(input->initializer_nodes, token);
                             const uint32_t value_node = initialize < nodes && initialize < input->graph.count && input->graph.ops[initialize] == CHECK_OP_INITIALIZE ?
                                                         input->graph.operand0[initialize] : BUSTER_CHECK_NONE;
                             const uint32_t value_spelling = report->type_spelling != 0 ? report->type_spelling :
-                                                           value_node < nodes ? check_semantic_operator_spelling(parser, input, stream, types, value_node) : 0;
-                            const String8 initializer = spelled ? check_driver_warning_type(parser, pp, input, types, &spell, scratch, (TypeId)report->value, value_spelling) : (String8){ 0 };
+                                                           value_node < nodes ? check_semantic_operator_spelling(parser, pp, input, stream, types, &spell, scratch, value_node) : 0;
+                            const uint64_t mark = scratch->length;
+                            CheckWarningSpelling auto_spell = { .count = pp->table->count, .vector = spell.vector };
+                            auto_spell.bytes = BUSTER_ARENA_PUSH_ARRAY(scratch, const uint8_t*, auto_spell.count);
+                            auto_spell.lengths = auto_spell.bytes != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, auto_spell.count) : NULL;
+                            for (uint32_t s = 0; auto_spell.lengths != NULL && s < auto_spell.count; s += 1)
+                            {
+                                auto_spell.bytes[s] = intern_bytes(pp->table, s);
+                                auto_spell.lengths[s] = intern_length(pp->table, s);
+                            }
+                            const bool spelled = auto_spell.lengths != NULL && check_driver_spelling_build(parser, pp, input, types, &auto_spell, scratch);
+                            const String8 declared = check_semantic_auto_type_spelling(parser, pp, input, types, &auto_spell, report->type, token, false, scratch);
+                            const String8 initializer = spelled ? check_driver_warning_type(parser, pp, input, types, &auto_spell, scratch, (TypeId)report->value, value_spelling) : (String8){ 0 };
                             const uint32_t name = parser->tokens.names[token];
                             pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication,
                                                   "variable '%.*s' with type %.*s has incompatible initializer of type %.*s",
@@ -8263,7 +8298,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             pp_diagnose_placed_sources_phase(pp, PP_SEVERITY_ERROR, pp->output.locations[source], pp_history_at(pp, source), publication,
                                                               PP_DIAGNOSTIC_SEMANTIC, &note, 1, "%s", message);
                         }
-                        else if (kind == CHECK_INPUT_INVALID_DECL_GROUP_SEMI && located > 0 && located < count)
+                        else if ((kind == CHECK_INPUT_INVALID_DECL_GROUP_SEMI || kind == CHECK_INPUT_INVALID_BLOCK_DECL_GROUP_SEMI) &&
+                                 located > 0 && located < count)
                         {
                             pp_history_ensure(pp);
                             const uint32_t previous = parse_source_index(&parser->tokens, located - 1);

@@ -2108,26 +2108,73 @@ bits, and `noescape` and `pass_object_size` (#1844), clang's
 `ExtParameterInfo`. A System V function without them, almost every function,
 is hashed, stored and compared as before.
 
-The producer refuses each of the first six by name
-(`check_lower_convention`): a definition, and a call through a function type
-of one, directly or through a pointer. Swift's aggregate lowering, swifterror's
-register and swifttailcc's callee-popped frame are no location or frame Tier 0
-has. A function of another convention with a `swift_async_context` parameter,
-which clang takes and LLVM's `CC_X86_64_C` passes in r14, is refused too.
+A definition with `swift_async_context` has an extended frame record when it
+uses rbp. Bit 60 of the saved frame link marks the record, and the incoming
+r14 value is immediately below it. The next slot holds the canonical saved
+rbp for DWARF unwinding and native return. The return address remains at
+`rbp+8`. Both compiler tiers describe the pushes and epilogue in their frame
+rows and validate the shape before emitting unwind information.
 
-`intel_ocl_bicc` passes System V's arguments on x86-64 Linux: clang's
-`X86_64ABIInfo` classifies them as System V's, and LLVM's
-`CC_X86_64_Intel_OCL_BI` gives a vector argument the first free register of
-xmm0 to xmm3 (ymm or zmm by its width), which is the one System V's order gives
-too, then delegates to `CC_X86_64_C`. Its callee keeps xmm8 to xmm15
+The producer compiles synchronous Swift prototypes with integer values up to
+64 bits, pointers, `float`, `double` and `void` results
+(`check_lower_swift_scalar_signature`). These values use the ordinary System V
+locations on x86-64, including a `swift_indirect_result` pointer. Definitions,
+direct calls and calls through pointers share that location plan. The producer
+places `swift_context` in r13 and `swift_async_context` in r14 independently
+of the ordinary argument sequence. A later parameter with the same context
+attribute takes an ordinary location. The same `swift_async_context`
+placement applies to ordinary System V calls. Caller frames preserve the
+context registers across the argument setup. Tier 0 passes the pointer
+stored through a `swift_error_result` parameter in r12. The callee exposes
+the incoming value through its own local slot, and its epilogue loads the
+updated value into r12. The caller copies that value back through the
+original pointer before restoring live registers. An explicitly over-aligned
+error parameter still needs its own parameter object layout.
+
+The interpreter's native bridge places Swift context arguments in their
+recorded registers and restores the host registers and stack after scalar
+Swift asynchronous calls.
+
+Scalar `swiftasynccall` definitions and ordinary calls share the scalar
+argument locations and fixed-context placements. The callee pops the stack
+argument area padded so its size plus the return address is a multiple of 16.
+The caller keeps a frame pointer across the stack adjustment and preserves
+r13 and r14, which an asynchronous callee may overwrite. A `musttail` call
+with the asynchronous convention still needs the return-address relocation
+for a callee-popped frame. A `musttail` call with a fixed Swift parameter
+needs its own teardown and argument transport. `check_lower_convention`
+refuses Swift aggregates, `ms_abi`, `vectorcall`, `regcall` and `preserve_none`.
+
+`intel_ocl_bicc` uses clang's System V type classifier on x86-64 Linux.
+LLVM's `CC_Intel_OCL_BI` gives i32 and i64 the first free register of rdi,
+rsi, rdx and rcx. It assigns i32 to packed 4-byte stack slots when those
+registers are occupied. Its floating-point arguments and vectors first take
+xmm0 to xmm3 (ymm or zmm by width). Other assignments delegate to
+`CC_X86_64_C`. Buster uses that placement in callers and definitions on
+baseline x86-64 and AVX-512, with four-byte slots also for aggregate parts
+coerced to i32. A by-value object that LLVM tries to assign to an early
+general register would arrive without its stack copy. Packed integers in a
+variadic signature disagree with the locations used by `va_start` and
+`va_arg`. Buster diagnoses those layouts before emission. Its callee keeps xmm8 to xmm15
 (`CSR_64_Intel_OCL_BI`), whole YMMs with AVX (`_AVX`), and with AVX-512F
 (`_AVX512`) rbx, rsi, r14 and r15 of the general registers, zmm16 to zmm31 and
 k4 to k7: rbp, r12 and r13 are the caller's to keep then. A definition compiles
 with Tier 0's preserving frame (the general registers System V's frame keeps,
 rsi with AVX-512, and the vector registers by their bits; the block keeps k0 to
-k7, a superset), and a call compiles as a System V call but on an AVX-512
-target, whose callee may clobber rbp, r12 and r13, which Tier 0's frame keeps
-across a call: that one is refused by name (`check_lower_convention_call`).
+k7, a superset). A caller on an AVX-512 target saves the three registers in its
+frame, with distinct spills for calls that may be resumed after later calls.
+In a frame that uses rbp, the caller holds the frame pointer in r14 across the
+call, or rbx when a Swift context may need r14, and emits unwind rows for the
+temporary CFA change. An OpenCL scalar signature puts `swift_async_context`
+in the next available one of rdi, rsi, rdx and rcx, then r14. The ordinary
+OpenCL placement applies to the remaining arguments, including packed integer
+slots. Aggregate signatures with OpenCL context parameters are refused. Tier 0
+emits these calls. Ordinary Tier 1 delegates them to Tier 0.
+
+The `interpret-c` foreign-call bridge still assigns ordinary scalar arguments
+using System V's layout, including on baseline x86-64. It refuses foreign
+AVX-512 OpenCL calls because its frame relies on registers those callees can
+clobber.
 
 A call of a `preserve_most` or `preserve_all` function, or of a
 `no_caller_saved_registers` one, compiles as a System V call, since its callee

@@ -2461,10 +2461,11 @@ static __attribute__((always_inline)) inline void ir_typed_copy(IrTypedSink* sin
 // or through a hidden pointer): its IR function then has its own ABI records.
 static bool ir_typed_own_records(const Tier0Function* input)
 {
-    bool own = input->result_size != 0 || input->result.kind == BUSTER_ABI_RESULT_MEMORY;
+    bool own = input->result_size != 0 || input->result.kind == BUSTER_ABI_RESULT_MEMORY || input->result.callee_pop_slots != 0;
     for (uint32_t p = 0; p < input->parameter_count; p += 1)
     {
-        own |= tier0_is_object(input, p);
+        const uint8_t reg = input->parameters[p].registers[0];
+        own |= tier0_is_object(input, p) || (input->parameters[p].kind == BUSTER_ABI_LOCATION_REGISTERS && (reg == BUSTER_ABI_R13 || reg == BUSTER_ABI_R14));
     }
     return own;
 }
@@ -2476,7 +2477,7 @@ static bool ir_typed_own_records(const Tier0Function* input)
 static bool ir_typed_ignored_arguments(const Tier0Function* input)
 {
     const uint32_t count = input->argument_locations != 0 ? input->argument_count : 0;
-    bool ignored = false;
+    bool ignored = input->context_call_registers != 0;
     for (uint32_t first = 0; !ignored && first < count; first += 8)
     {
         const uint32_t lanes = count - first < 8 ? count - first : 8;
@@ -2502,7 +2503,8 @@ static bool ir_typed_ignored_arguments(const Tier0Function* input)
 // a transparent union's member, which takes the union's own slot, aligned to 16, where clang has no register for it).
 static bool ir_typed_aggregate_call(const Tier0Function* input, uint32_t call, bool ignored)
 {
-    bool aggregate = input->call_result_objects != 0 && input->call_result_objects[call] != 0;
+    bool aggregate = (input->asynchronous_calls && input->calls[call].result.callee_pop_slots != 0) ||
+                     (input->call_result_objects != 0 && input->call_result_objects[call] != 0);
     const bool located = ignored || (input->argument_sizes != 0 && input->argument_locations != 0);
     uint32_t general = 0;
     uint32_t slots = 0;
@@ -2515,7 +2517,7 @@ static bool ir_typed_aggregate_call(const Tier0Function* input, uint32_t call, b
         const uint8_t class = input->argument_classes[argument];
         const bool general_class = class >= BUSTER_TYPED_CLASS_I8 && class <= BUSTER_TYPED_CLASS_U64;
         aggregate |= (input->argument_sizes != 0 && input->argument_sizes[argument] != 0) || location.kind == BUSTER_ABI_LOCATION_IGNORE ||
-                     (location.kind == BUSTER_ABI_LOCATION_REGISTERS && location.registers[0] == BUSTER_ABI_R10) ||
+                     (location.kind == BUSTER_ABI_LOCATION_REGISTERS && (location.registers[0] == BUSTER_ABI_R10 || location.registers[0] == BUSTER_ABI_R13 || location.registers[0] == BUSTER_ABI_R14)) ||
                      (location.kind == BUSTER_ABI_LOCATION_STACK && general_class && general < BUSTER_ABI_INTEGER_ARGUMENTS) ||
                      (located && location.kind == BUSTER_ABI_LOCATION_STACK && location.stack_offset != slots * BUSTER_ABI_SLOT_BYTES);
         slots += location.kind == BUSTER_ABI_LOCATION_STACK ? 1 : 0;
@@ -3267,6 +3269,10 @@ static IrCheck ir_lower_typed_target_path(const Tier0Function* input, IrType res
     {
         check.error = IR_ERROR_STRUCTURE;
     }
+    else if (input->swift_error_parameter != 0 || (input->context_call_registers & BUSTER_TIER0_SWIFT_ERROR_REGISTER) != 0)
+    {
+        check.error = IR_ERROR_UNSUPPORTED;
+    }
     // The objects' lifetime events (#177), which Tier 0 doesn't read: each of a local, in entry order, before an entry.
     for (uint32_t k = 0; check.error == IR_OK && k < input->lifetime_count; k += 1)
     {
@@ -3283,10 +3289,11 @@ static IrCheck ir_lower_typed_target_path(const Tier0Function* input, IrType res
         // The IR carries named labels and scalar results. Leaving the function still requires Tier 0.
         leaves |= input->asm_bodies[k].leaves;
     }
-    if (check.error == IR_OK && (input->unwind_init || input->returns_twice || tier0_preserving(input) || input->realign_stack || leaves))
+    if (check.error == IR_OK && (input->unwind_init || input->returns_twice || tier0_preserving(input) || input->realign_stack || input->call_avx512_ocl != 0 || leaves))
     {
         // An asm body that returns from its function (#1839, Tier0AsmBody.leaves), whose function keeps no local and no
         // value in a callee-saved register, as __builtin_setjmp's keeps none, is Tier 0's too.
+        // Tier 1's call frames also require System V's callee-saved registers (Tier0Function.call_avx512_ocl).
         // __builtin_unwind_init's frame, which saves every callee-saved register (Tier0Function.unwind_init),
         // __builtin_setjmp's, which keeps nothing in one (Tier0Function.returns_twice), a preserving function's, which
         // keeps registers for its caller past them (#147, Tier0Function.preserve_general), and a force_align_arg_pointer

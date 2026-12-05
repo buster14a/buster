@@ -4312,7 +4312,8 @@ What the lowering covers past scalars (#145's programs):
     attribute requires an identifier" at the attribute; two names of one
     mangling character (`atom, bonnell`, or two of none) are
     -Wfunction-multiversion's "CPU list contains duplicate entries; attribute
-    ignored" (warning ID 99). Each drops the attribute.
+    ignored" (warning ID 99). Each drops the attribute from its declarator.
+    A shared prefix is checked again for each declarator in the group.
   - *Declarations.* A declaration with either attribute is a version
     (`cpu_specific`) or its function's dispatcher (`cpu_dispatch`). One of the
     same kind and CPU list (the names in order) redeclares that version, whose
@@ -11664,8 +11665,8 @@ arguments against the function. The checker now gives these as clang does.
     (`check_input_generic_undeclared`). Refused by name is an index of 0, on
     which clang 23 crashes. A definition's identifier list compares its parameters by
     their declarations' types, the promoted prototype's standing aside, as
-    clang's ParmVarDecl types do. The attribute does not forward the named builtin’s `-Wfortify-source` checks
-    to calls of the annotated function.
+    clang's ParmVarDecl types do. Direct calls use the validated argument mapping
+    for the named builtin's destination-size checks in `c_check_call_warnings.c`.
 
   clang's NEON vectors (#1447), `neon_vector_type(N)` and
   `neon_polyvector_type(N)`, are vectors on x86-64 too: GNU vectors of a kind
@@ -12720,22 +12721,16 @@ arguments against the function. The checker now gives these as clang does.
     declarator alone, and a TCB function's call clang declares implicitly
     with an error (C99 and later) has no `-Wtcb-enforcement` warning after
     it.
-    Calls through `diagnose_as_builtin` still lack the annotated builtin’s
-    `-Wfortify-source` checks.
   - A bare tag declaration's C23 lists after its name (#1447,
     `check_input_tag_attributes`): a struct's or a union's, right after the
     name, are clang's parser's "an attribute list cannot appear here" at the
-    first, then its Sema's of each attribute as the tag's own list's
-    (`CheckInputReader.tag_name_list`): a type attribute's count error or
-    "cannot be applied to a declaration", an unknown one's warning. The
-    declaration goes on, its errors recovered. An enum's, or lists after a
-    GNU list, are ignored with `-Wignored-attributes`' "attribute
-    'clang::neon_vector_type' is ignored, place it after "enum" ...", its
-    scope named. Not yet clang's: the tag doesn't take such a list's other
-    attributes (a later use of `struct V [[deprecated]];`'s tag isn't
-    deprecated); an enum's list's, or a list's after a GNU list, declaration
-    attributes (`deprecated`) are clang's "cannot be applied to types" error,
-    not the warning. A rejected unit's readings keep such a declaration, its
+    first, with a fix-it moving the list before the tag name. The tag takes
+    these attributes as if written there (`CheckInputReader.tag_name_list`),
+    and their subject and argument diagnostics still apply. An enum's lists
+    and a suffix that includes a GNU list place C23 attributes on the type.
+    Declaration attributes in that position give "cannot be applied to types"
+    before the bare declaration warns that its suffix attributes are ignored.
+    A rejected unit's readings keep such a declaration, its
     misplaced list's report one that leaves it valid
     (`check_driver_report_keeps_valid`, #2468), so that a later constant that
     reads the tag (`_Alignof(struct V)`) keeps the unit's later warnings
@@ -12744,14 +12739,21 @@ arguments against the function. The checker now gives these as clang does.
     body (#2268, `check_input_tag`): the parser reads on past them
     (`parse_scalar_tag`, whose tree the vector path's rules build too), and
     the checker gives clang's parser's "an attribute list cannot appear here"
-    at the first, recovered, then reads them on as the tag's own, with the
+    with the same move fix-it, then reads them on as the tag's own, with the
     ones before its name (`CheckMisplacedCXX11Attribute`): their Sema's
     errors, as a bare declaration's, and the layout takes them
-    (`[[gnu::packed]]`, `[[gnu::aligned(16)]]`). An enum's list there, which
-    clang applies to the type with "cannot be applied to types" before the
-    parser's "expected identifier or '('" at its `{`, is still the parser's
-    error alone. As a bare declaration's, its list's report leaves the
-    declaration valid for a rejected unit's readings (#2468).
+    (`[[gnu::packed]]`, `[[gnu::aligned(16)]]`). In an ordinary file- or
+    block-scope enum declaration, a C23 list there belongs to the elaborated
+    type. The parser retains the list and resumes after the rejected body.
+    The checker gives "cannot be applied to types" for declaration
+    attributes before the parser's "expected identifier or '('" error.
+    The rejected body's names never enter scope. As with a bare declaration,
+    the recovered list leaves the declaration available for diagnostic-only
+    readings (#2468). For a rejected enum body on a record member, type checks
+    precede "expected member name or ';' after declaration specifiers". An
+    incomplete field adds its forward declaration note, then the parser
+    proposes a semicolon. Later members stay available for lookup and the
+    invalid record takes Clang's recovery size and alignment of one.
 - **Tests.** `test-checker` checks the facts table's order and bounds, its
   counts and five rows, and conflicting conventions on a function and on
   another type (`c_check_attribute_test.c`). `test-checker-driver` compares
@@ -12949,9 +12951,13 @@ clang's `diagnose_if(condition, message, "warning" | "error")` and
   `__builtin_object_size` of the parameter) still decides nothing. A diagnose_if reads the arguments, inherited or
   not, as clang binds them to the declaration that wrote it. The first
   enable_if that doesn't admit the call, in source order, is "no matching
-  function for call to 'f'" at the callee, its note "candidate disabled: M"
-  at the declaration the call found; otherwise the diagnose_if conditions
-  that hold are given at the call's `)`.
+  function for call to 'f'" at the callee, highlighting the declaration the
+  call found. The note "candidate disabled: M" points to that declaration's
+  name and underlines the condition where it was written. Independent
+  diagnose_if conditions are given at lookup. The call checks enable_if once
+  it has read the arguments, then gives the dependent diagnose_if conditions
+  that hold at its `)` even when enable_if rejected it. The declaration
+  evaluator uses the same checks for calls in unevaluated type queries.
 - **Overloadable functions** (`c_check_overload.c`). An overloadable
   function's conditions take part in its overload resolution, as clang's do:
   - *Viability.* After a candidate's argument count and conversions, its
@@ -13465,8 +13471,10 @@ which can disable it (`<= 8`, `!= (size_t)-1`).
   Each list a macro writes prints by that macro, per declaration
   (`MacroQualifiedType`, `check_driver_sugar_type`). There is no a.k.a.,
   since clang's `desugarForDiagnostic` doesn't look through these nodes.
-  `no_caller_saved_registers` beside a convention keeps none, since clang
-  rebuilds the type there.
+  The first `no_caller_saved_registers` that sets the bit rebuilds the type and
+  drops the earlier applied convention's written spelling. Conventions
+  applied afterward keep their spelling. A function chunk's own C23 attributes
+  apply before GNU attributes distributed from the specifiers or the declarator.
   A target address space that one macro writes throughout the unit prints by
   that macro, as clang's `MacroQualifiedType` does (`check_driver_space_macros`):
   `'AS1 int const *'`, `'ASN(3) int *'`, and the outermost of nested macros.

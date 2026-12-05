@@ -107,9 +107,10 @@ typedef enum Tier1SelectRule
     // takes, saving another value live past it there (tier1_emit_cfg_fixed).
     TIER1_RULE_DIVIDE,
     TIER1_RULE_SHIFT,
-    // A signed division or remainder of values[0] by 2^`scale` (`immediate`'s bits as TIER1_RULE_DIVIDE's), rounded
+    // A signed division or remainder of values[0] by ±2^`scale` (`immediate`'s bits as TIER1_RULE_DIVIDE's), rounded
     // toward zero as C's: the dividend plus 2^scale - 1 where it is negative, a bias the scratch register computes from
-    // its sign, shifted right, or for the remainder masked and the bias taken back. An unsigned one is a shift or a mask
+    // its sign, shifted right and negated for a negative divisor (`operation` NEG), or for the remainder masked and
+    // the bias taken back. An unsigned one is a shift or a mask
     // (TIER1_RULE_IMMEDIATE).
     TIER1_RULE_DIVIDE_POWER,
     // A division or remainder of values[0] by the constant `immediate` (the width's bits; tier1_select_reciprocal_divisor
@@ -2847,14 +2848,31 @@ static Tier1SelectRecords tier1_select_expand(const Tier1SelectHoles* holes)
         tier1_select_append(&result, biased);
         if ((holes->immediate & 2) != 0)
         {
-            const int32_t mask = (int32_t)((UINT64_C(1) << shift) - 1);
-            const uint16_t form = mask <= 127 ? (width == 8 ? X86_FORM_AND_RM64_IMM8 : X86_FORM_AND_RM32_IMM8) : (width == 8 ? X86_FORM_AND_RM64_IMM32 : X86_FORM_AND_RM32_IMM32);
-            tier1_select_append(&result, (X86Instruction){ .form = form, .rm = destination, .immediate = mask });
+            // Keep the low bits before undoing the bias. A 32-bit write clears the upper half too.
+            if (shift < 32)
+            {
+                const int32_t mask = (int32_t)((UINT32_C(1) << shift) - 1);
+                tier1_select_append(&result, (X86Instruction){ .form = mask <= 127 ? X86_FORM_AND_RM32_IMM8 : X86_FORM_AND_RM32_IMM32, .rm = destination, .immediate = mask });
+            }
+            else if (shift == 32)
+            {
+                tier1_select_append(&result, tier1_select_move(4, destination, destination));
+            }
+            else
+            {
+                const int32_t discard = (int32_t)(bits - shift);
+                tier1_select_append(&result, (X86Instruction){ .form = X86_FORM_SHL_RM64_IMM8, .rm = destination, .immediate = discard });
+                tier1_select_append(&result, (X86Instruction){ .form = X86_FORM_SHR_RM64_IMM8, .rm = destination, .immediate = discard });
+            }
             tier1_select_append(&result, tier1_select_register_record(width == 8 ? X86_FORM_SUB_R64_RM64 : X86_FORM_SUB_R32_RM32, destination, bias));
         }
         else
         {
             tier1_select_append(&result, (X86Instruction){ .form = width == 8 ? X86_FORM_SAR_RM64_IMM8 : X86_FORM_SAR_RM32_IMM8, .rm = destination, .immediate = (int32_t)shift });
+            if (holes->operation == X86_OPERATION_NEG)
+            {
+                tier1_select_append(&result, (X86Instruction){ .form = width == 8 ? X86_FORM_NEG_RM64 : X86_FORM_NEG_RM32, .rm = destination });
+            }
         }
         break;
     }
@@ -4685,6 +4703,8 @@ static uint32_t tier1_select_argument_type(const IrFunction* function, const IrC
 #define BUSTER_TIER1_PLACE_GENERAL 0
 // A static chain's general place (#148): r10, past the six argument registers.
 #define BUSTER_TIER1_SELECT_CHAIN_INDEX 6
+#define BUSTER_TIER1_SELECT_CONTEXT_INDEX 7
+#define BUSTER_TIER1_SELECT_ASYNC_CONTEXT_INDEX 8
 #define BUSTER_TIER1_PLACE_VECTOR 1
 #define BUSTER_TIER1_PLACE_STACK 2
 // A by-value aggregate's place (#789): its ABI record says where its bytes go (tier1_select_location_parts, or its stack
@@ -4729,6 +4749,19 @@ static Tier1SelectPlace tier1_select_next_place(Tier1SelectPlaces* places, uint3
 static const IrPassed* tier1_select_parameter_record(const IrFunction* function, uint32_t parameter)
 {
     return function->parameter_passed != 0 && parameter < function->parameter_count ? &function->passed[function->parameter_passed - 1 + parameter] : 0;
+}
+
+// A native Tier 1 definition has an r14 ABI argument only for swift_async_context. Preserving conventions
+// such as OpenCL, whose first four integer argument registers take priority, use the Tier 0 producer instead.
+static bool tier1_select_swift_async_context(const IrFunction* function)
+{
+    bool context = false;
+    for (uint32_t p = 0; function->parameter_passed != 0 && !context && p < function->parameter_count; p += 1)
+    {
+        const AbiLocation location = tier1_select_parameter_record(function, p)->location;
+        context = location.kind == BUSTER_ABI_LOCATION_REGISTERS && location.registers[0] == BUSTER_ABI_R14;
+    }
+    return context;
 }
 
 // A call's argument's ABI record (#789), where the call has them (IrCall.abi), else 0.
@@ -4784,7 +4817,9 @@ static Tier1SelectPlace tier1_select_record_place(const IrPassed* record)
     {
         index += 1;
     }
-    index = reg == BUSTER_ABI_R10 ? BUSTER_TIER1_SELECT_CHAIN_INDEX : index;
+    index = reg == BUSTER_ABI_R10 ? BUSTER_TIER1_SELECT_CHAIN_INDEX :
+            reg == BUSTER_ABI_R13 ? BUSTER_TIER1_SELECT_CONTEXT_INDEX :
+            reg == BUSTER_ABI_R14 ? BUSTER_TIER1_SELECT_ASYNC_CONTEXT_INDEX : index;
     const bool vector = reg != BUSTER_ABI_REGISTER_NONE && (reg & 0xe0) == BUSTER_ABI_REGISTER_VECTOR;
     const uint8_t kind = tier1_select_aggregate_record(record)                   ? BUSTER_TIER1_PLACE_AGGREGATE
                          : record->location.kind == BUSTER_ABI_LOCATION_STACK ? BUSTER_TIER1_PLACE_STACK
@@ -4817,6 +4852,12 @@ static Tier1SelectPlace tier1_select_argument_place(const IrFunction* function, 
     return record != 0 ? tier1_select_record_place(record) : tier1_select_next_place(places, tier1_select_argument_type(function, call, argument));
 }
 
+static bool tier1_select_context_place(Tier1SelectPlace place)
+{
+    return place.kind == BUSTER_TIER1_PLACE_GENERAL &&
+           (place.index == BUSTER_TIER1_SELECT_CONTEXT_INDEX || place.index == BUSTER_TIER1_SELECT_ASYNC_CONTEXT_INDEX);
+}
+
 // The bytes a call's arguments take in its outgoing area: its records' total where it has them (#789), else the 8-byte
 // slots of those past their classes' registers.
 static uint32_t tier1_select_call_stack_bytes(const IrFunction* function, const IrCall* call)
@@ -4844,7 +4885,7 @@ struct Tier1SelectPart
 // The general argument registers', and the general result registers', bits.
 #define BUSTER_TIER1_SELECT_ARGUMENT_GENERAL ((1u << BUSTER_ABI_RDI) | (1u << BUSTER_ABI_RSI) | (1u << BUSTER_ABI_RDX) | (1u << BUSTER_ABI_RCX) | (1u << BUSTER_ABI_R8) | (1u << BUSTER_ABI_R9))
 // A value's record may be r10 too: a static chain's (#148, tier1_select_call_chained), which no aggregate's part is.
-#define BUSTER_TIER1_SELECT_VALUE_GENERAL (BUSTER_TIER1_SELECT_ARGUMENT_GENERAL | (1u << BUSTER_ABI_R10))
+#define BUSTER_TIER1_SELECT_VALUE_GENERAL (BUSTER_TIER1_SELECT_ARGUMENT_GENERAL | (1u << BUSTER_ABI_R10) | BUSTER_TIER0_CONTEXT_REGISTERS)
 #define BUSTER_TIER1_SELECT_RESULT_GENERAL ((1u << BUSTER_ABI_RAX) | (1u << BUSTER_ABI_RDX))
 // The largest aggregate a call copies whole into its stack slots, and the outgoing area's bytes a stack place's index
 // reaches (#789).
@@ -4944,7 +4985,8 @@ static uint32_t tier1_select_location_parts(AbiLocation location, uint32_t size,
     const uint32_t payload_bytes = abi_vector_payload_bytes(size);
     const bool payload_slot = location.kind == BUSTER_ABI_LOCATION_STACK && payload && !high && !low && size <= 64 && payload_bytes >= 16 && payload_bytes < size;
     const bool prefix_slot = location.kind == BUSTER_ABI_LOCATION_STACK && (location.flags & BUSTER_ABI_FLAG_PREFIX) != 0;
-    uint32_t count = taken ? tier1_select_parts_of(location.registers, high, low, location.kind != BUSTER_ABI_LOCATION_REGISTERS, size, BUSTER_TIER1_SELECT_ARGUMENT_GENERAL, BUSTER_ABI_VECTOR_ARGUMENTS, parts) : 0;
+    const uint32_t general = BUSTER_TIER1_SELECT_ARGUMENT_GENERAL | (size == BUSTER_ABI_SLOT_BYTES ? BUSTER_TIER0_CONTEXT_REGISTERS : 0);
+    uint32_t count = taken ? tier1_select_parts_of(location.registers, high, low, location.kind != BUSTER_ABI_LOCATION_REGISTERS, size, general, BUSTER_ABI_VECTOR_ARGUMENTS, parts) : 0;
     if (payload_slot || prefix_slot)
     {
         parts[0] = (Tier1SelectPart){ .reg = BUSTER_ABI_REGISTER_NONE, .offset = 0, .bytes = (uint8_t)(prefix_slot ? size : payload_bytes) };
@@ -6626,6 +6668,66 @@ static uint32_t tier1_select_next_origin(const IrFunction* function, const uint3
     }
     *offset = sum;
     return origin;
+}
+
+// A macro may load its operand twice. Retain the earlier access if both plain loads read the
+// same address with no intervening access, call, stack change or fence.
+static bool tier1_select_rotate_source(const Tier1SelectForest* forest, uint32_t node, uint32_t a, uint32_t b)
+{
+    const IrFunction* f = forest->function;
+    const uint32_t first = a < b ? a : b;
+    const uint32_t second = a < b ? b : a;
+    bool same = first == second;
+    if (!same && f->op[first] == IR_LOAD && f->op[second] == IR_LOAD && f->flags[first] == 0 && f->flags[second] == 0 &&
+        forest->blocks[first] == forest->blocks[node] && forest->blocks[second] == forest->blocks[node] && forest->barriers[second] == first + 1)
+    {
+        int64_t first_offset = 0;
+        int64_t second_offset = 0;
+        const uint32_t first_base = tier1_select_next_origin(f, forest->blocks, f->a[first], &first_offset);
+        const uint32_t second_base = tier1_select_next_origin(f, forest->blocks, f->a[second], &second_offset);
+        same = first_base == second_base && first_offset == second_offset;
+    }
+    return same;
+}
+
+// Two complementary shifts of one value occupy disjoint bits, so both OR and XOR reconstruct a rotate.
+// The BURS classifier gives opposite shift pairs a direct production. Keep the register operation if
+// the counts, source or single-use proof fail.
+static void tier1_select_rotate(const Tier1SelectForest* forest, uint32_t node, Tier1SelectPattern* pattern)
+{
+    const IrFunction* f = forest->function;
+    const uint32_t a = f->a[node];
+    const uint32_t b = f->b[node];
+    const bool left_first = f->op[a] == IR_SHL;
+    const uint32_t left = left_first ? a : b;
+    const uint32_t right = left_first ? b : a;
+    if (f->op[left] == IR_SHL && f->op[right] == IR_LSHR &&
+        tier1_select_tree_child(forest, node, left) && tier1_select_tree_child(forest, node, right))
+    {
+        const uint32_t bits = ir_type_bits[f->type[node]];
+        uint64_t left_count = 0;
+        uint64_t right_count = 0;
+        if (tier1_select_constant(f, f->b[left], &left_count) && left_count != 0 && left_count < bits &&
+            tier1_select_constant(f, f->b[right], &right_count) && right_count == bits - left_count &&
+            tier1_select_rotate_source(forest, node, f->a[left], f->a[right]))
+        {
+            const uint32_t first = f->a[left] < f->a[right] ? f->a[left] : f->a[right];
+            const uint32_t second = f->a[left] < f->a[right] ? f->a[right] : f->a[left];
+            pattern->rule = TIER1_RULE_IMMEDIATE;
+            pattern->operation = left_count <= right_count ? X86_OPERATION_ROL : X86_OPERATION_ROR;
+            pattern->immediate = left_count <= right_count ? left_count : right_count;
+            pattern->values[0] = first;
+            pattern->values[1] = BUSTER_IR_NONE;
+            pattern->intrinsic_cost = 2;
+            pattern->fold_count = 2;
+            if (first != second)
+            {
+                tier1_select_fold(forest, second == f->a[left] ? left : right, second, pattern);
+            }
+            tier1_select_fold(forest, left, f->b[left], pattern);
+            tier1_select_fold(forest, right, f->b[right], pattern);
+        }
+    }
 }
 
 // Whether phi `phi` takes `value` among its first BUSTER_TIER1_SELECT_NEXT_INCOMING incoming values.
@@ -8438,6 +8540,10 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
         base.values[0] = a;
         base.values[1] = b;
         base.intrinsic_cost = 3;
+        if (integer && (op == IR_OR || op == IR_XOR))
+        {
+            tier1_select_rotate(forest, node, &base);
+        }
         tier1_select_add_candidate(&candidates, base);
         if (op == IR_ADD)
         {
@@ -8592,20 +8698,19 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
         base.intrinsic_cost = 8;
         tier1_select_add_candidate(&candidates, base);
         // By a power of two 2^k: unsigned, a shift right by k or a mask of k bits (a copy and zero for 2^0), and signed,
-        // TIER1_RULE_DIVIDE_POWER's sequence, for a positive divisor (k at most the width's bits less 2).
+        // TIER1_RULE_DIVIDE_POWER's sequence for either sign. Keep -1 on idiv so INT_MIN / -1 still traps.
         const uint32_t bits = width * 8;
         uint64_t divisor = 0;
         const bool constant = tier1_select_constant(function, b, &divisor);
         divisor &= bits < 64 ? (UINT64_C(1) << bits) - 1 : UINT64_MAX;
-        const uint32_t shift = constant ? tier1_select_log2(divisor) : UINT32_MAX;
         const bool is_signed = op == IR_SDIV || op == IR_SREM;
         const bool remainder = op == IR_SREM || op == IR_UREM;
+        const uint64_t magnitude = is_signed ? tier1_select_magnitude(divisor, width) : divisor;
+        const uint32_t shift = constant ? tier1_select_log2(magnitude) : UINT32_MAX;
         Tier1SelectPattern folded = base;
         folded.values[1] = BUSTER_IR_NONE;
         tier1_select_fold(forest, node, b, &folded);
-        const bool unsigned_power = shift < bits && (!is_signed || shift == 0);
-        const bool signed_power = is_signed && shift >= 1 && shift <= bits - 2;
-        const bool mask = (unsigned_power || signed_power) && tier1_select_immediate_fits(width, divisor - 1);
+        const bool unsigned_power = shift < bits && (!is_signed || divisor == 1);
         if (unsigned_power && !remainder && shift == 0)
         {
             folded.rule = TIER1_RULE_COPY;
@@ -8620,7 +8725,7 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
             folded.intrinsic_cost = 2;
             tier1_select_add_candidate(&candidates, folded);
         }
-        else if (unsigned_power && mask)
+        else if (unsigned_power && tier1_select_immediate_fits(width, divisor - 1))
         {
             folded.rule = TIER1_RULE_IMMEDIATE;
             folded.operation = X86_OPERATION_AND;
@@ -8628,11 +8733,13 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
             folded.intrinsic_cost = 2;
             tier1_select_add_candidate(&candidates, folded);
         }
-        else if (signed_power && (!remainder || mask))
+        else if (is_signed && shift >= 1 && shift < bits)
         {
             folded.rule = TIER1_RULE_DIVIDE_POWER;
             folded.scale = (uint8_t)shift;
-            folded.intrinsic_cost = 5;
+            const bool negate = !remainder && (divisor >> (bits - 1)) != 0;
+            folded.operation = negate ? X86_OPERATION_NEG : X86_OPERATION_NONE;
+            folded.intrinsic_cost = 5 + negate + (remainder && shift > 32);
             tier1_select_add_candidate(&candidates, folded);
         }
         // By any other constant but those div and idiv keep (tier1_select_reciprocal_divisor): its reciprocal. Its cost is
@@ -9787,7 +9894,7 @@ static Tier1SelectHoles tier1_select_holes(const Tier1SelectPlan* plan, const ui
 // A leaf body's incoming System V integer arguments. Register assignment must pin these values from function entry;
 // an IR_PARAM does not emit a late copy from a register that earlier instructions may already have overwritten.
 // Past them, index 6: r10, a call's static chain (#148, tier1_select_record_place), which no parameter has.
-static const uint8_t tier1_select_parameter_registers[7] =
+static const uint8_t tier1_select_parameter_registers[] =
 {
     X86_REGISTER_RDI,
     X86_REGISTER_RSI,
@@ -9796,6 +9903,8 @@ static const uint8_t tier1_select_parameter_registers[7] =
     X86_REGISTER_R8,
     X86_REGISTER_R9,
     X86_REGISTER_R10,
+    X86_REGISTER_R13,
+    X86_REGISTER_R14,
 };
 
 // The plan and allocation are validated internal compiler products. All records receive the same independent target,

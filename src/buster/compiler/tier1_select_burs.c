@@ -1411,6 +1411,16 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
             kind = _mm512_mask_mov_epi32(kind, right_constant, _mm512_set1_epi32(BUSTER_TIER1_BURS_KIND_C));
             const __m512i alu_op = _mm512_add_epi32(_mm512_set1_epi32(TIER1_BURS_OP_ALU), _mm512_add_epi32(_mm512_slli_epi32(operation, 2), kind));
             result = _mm512_mask_mov_epi32(result, is_alu, alu_op);
+            // These operands are neither immediates nor loads. The direct production selects the merge itself
+            // or its single rotate when tier1_select_rotate proves the source and counts.
+            const __mmask16 merge = is_alu & integer & (_mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_OR)) | _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_XOR)));
+            if (merge != 0)
+            {
+                const __m512i a_op = _mm512_and_si512(a_word, byte);
+                const __mmask16 left = _mm512_cmpeq_epi32_mask(a_op, _mm512_set1_epi32(IR_SHL)) & _mm512_cmpeq_epi32_mask(b_op, _mm512_set1_epi32(IR_LSHR));
+                const __mmask16 right = _mm512_cmpeq_epi32_mask(a_op, _mm512_set1_epi32(IR_LSHR)) & _mm512_cmpeq_epi32_mask(b_op, _mm512_set1_epi32(IR_SHL));
+                result = _mm512_mask_mov_epi32(result, merge & (left | right), _mm512_set1_epi32(TIER1_BURS_OP_DIRECT));
+            }
         }
         const __mmask16 shl = integer & _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_SHL));
         const __mmask16 lshr = integer & _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_LSHR));

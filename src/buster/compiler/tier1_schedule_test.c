@@ -292,8 +292,8 @@ static void tier1_schedule_test_examples(Tier1ScheduleTest* test, Tier1ScheduleG
     records[1].mode = BUSTER_X86_MEMORY_BASE;
     tier1_schedule_test_expect(test, !tier1_schedule_verify(input, reversed), "a store stays after its value's definition");
     tier1_schedule_test_check(test, input, graph);
-    // A rotate: a form the backends don't emit, which the model has no row of (#181).
-    records[0] = tier1_schedule_test_instruction(X86_FORM_ROL_RM64_IMM8, 0, X86_REGISTER_R8);
+    // A 16-bit rotate keeps the unknown-case fallback covered alongside the measured 32- and 64-bit rotates.
+    records[0] = tier1_schedule_test_instruction(X86_FORM_ROL_RM16_IMM8, 0, X86_REGISTER_R8);
     records[0].immediate = 4;
     records[1] = tier1_schedule_test_instruction(X86_FORM_NOT_RM64, 0, X86_REGISTER_R10);
     tier1_schedule_test_expect(test, x86_zen5_id(records) == 0 && tier1_schedule_verify(input, reversed), "an unmeasured form moves");

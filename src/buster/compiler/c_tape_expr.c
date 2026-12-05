@@ -2624,7 +2624,8 @@ static __attribute__((noinline, cold)) void tape_cc_precedence_check(TapeCC* cc,
     const TapeValue* const b = cc->vtop;
     const bool null = (token == TAPE_EQ || token == TAPE_NE) && (((left & BUSTER_TAPE_LAST_ADDRESS) != 0 && b->kind == TAPE_VALUE_IMM && b->imm == 0) ||
                                                                  ((right & BUSTER_TAPE_LAST_ADDRESS) != 0 && a->kind == TAPE_VALUE_IMM && a->imm == 0));
-    if (questioned || shifted || negated || chained || null)
+    // -w suppresses the precedence warnings, but clang rejects chained relational comparisons even with -w.
+    if (chained || null || (!cc->request->quiet && (questioned || shifted || negated)))
     {
         tape_cc_bail(cc, "an operator's precedence clang questions (-Wparentheses, -Wshift-op-parentheses, -Wlogical-not-parentheses)");
     }
@@ -3536,35 +3537,99 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_close_index
 // ---------------------------------------------------------------------------------------------------------------------
 // Operands that aren't a name or a small constant.
 
-// String literals from the current token on, joined: the array they make, in the strings' section.
-static void tape_cc_string_operand(TapeCC* cc, TapeValue* out)
+static bool tape_cc_same_literal(const TapeSectionBytes* section, TapeLiteralSlot slot, const uint8_t* bytes, uint32_t length, uint32_t size_tag)
 {
-    TapeCompiled* const compiled = cc->compiled;
-    TapeSectionBytes* const section = compiled->sections + TAPE_SECTION_STRINGS;
-    const uint64_t start = section->used;
-    uint64_t used = start;
-    while (tape_cc_peek(cc, 0) == TAPE_STRING && cc->bail == NULL)
+    return slot.size_tag == size_tag && memcmp(section->bytes + slot.offset, bytes, length) == 0;
+}
+
+// Return a literal's offset in the object. A hash collision can only evict a hint: the length and all the decoded
+// bytes, including any embedded NULs, must match before an earlier location may be used. A static array initializer
+// borrows the end of the section as scratch and releases it again, so its bytes never enter this table.
+static uint32_t tape_cc_store_literal(TapeCC* cc, const uint8_t* bytes, uint32_t length, bool persistent)
+{
+    TapeSectionBytes* const section = cc->compiled->sections + TAPE_SECTION_STRINGS;
+    const uint32_t size = length + 1u;
+    uint32_t offset = (uint32_t)section->used;
+    uint32_t size_tag = size;
+    TapeLiteralSlot* set = NULL;
+    if (persistent && size <= section->capacity)
+    {
+        __m128i key = tape_ident_fold(tape_ident_first32(bytes, length));
+        if (length > 32u)
+        {
+            const __m256i last = _mm256_loadu_si256((const __m256i*)(bytes + length - 32u));
+            key = _mm_xor_si128(key, tape_ident_fold(last));
+        }
+        const uint32_t hash = tape_ident_hash(key, length);
+        // Equal-length literals often share a set. Reject most of them before reading the earlier object's bytes.
+        size_tag |= hash << 29;
+        set = cc->literal_sets[(hash * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_TAPE_LITERAL_SET_BITS)];
+    }
+    if (set != NULL && tape_cc_same_literal(section, set[0], bytes, length, size_tag))
+    {
+        offset = set[0].offset;
+    }
+    else if (set != NULL && tape_cc_same_literal(section, set[1], bytes, length, size_tag))
+    {
+        offset = set[1].offset;
+    }
+    else if (section->used + size <= section->capacity)
+    {
+        if (bytes != section->bytes + offset)
+        {
+            memcpy(section->bytes + offset, bytes, length);
+        }
+        section->bytes[offset + length] = 0;
+        section->used += size;
+        if (set != NULL)
+        {
+            set[1] = set[0];
+            set[0] = (TapeLiteralSlot){ .offset = offset, .size_tag = size_tag };
+        }
+    }
+    else
+    {
+        tape_cc_bail(cc, "the string section is full");
+    }
+    return offset;
+}
+
+// One token can be looked up directly in the front's decoded bytes. Assemble adjacent tokens at the end of the
+// section first. Only a new literal advances the section past that temporary concatenation.
+static void tape_cc_string_operand(TapeCC* cc, TapeValue* out, bool persistent)
+{
+    TapeSectionBytes* const section = cc->compiled->sections + TAPE_SECTION_STRINGS;
+    uint8_t* const joined = section->bytes + section->used;
+    const uint8_t* bytes = joined;
+    uint32_t length = 0;
+    const bool adjacent = tape_cc_peek(cc, 1) == TAPE_STRING;
+    do
     {
         const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
+        const uint8_t* const text = cc->tape->string_bytes + string->offset;
         if (string->prefix != 0)
         {
             tape_cc_bail(cc, "a wide string literal");
         }
-        else if (used + string->length + 1u > section->capacity)
+        else if (!adjacent)
+        {
+            bytes = text;
+            length = string->length;
+        }
+        else if (section->used + length + string->length + 1u > section->capacity)
         {
             tape_cc_bail(cc, "the string section is full");
         }
         else
         {
-            memcpy(section->bytes + used, cc->tape->string_bytes + string->offset, string->length);
-            used += string->length;
+            memcpy(joined + length, text, string->length);
+            length += string->length;
         }
         cc->pos += 1;
-    }
-    section->bytes[used] = 0;
-    section->used = used + 1u;
-    const uint32_t type = tape_cc_array_of(cc, BUSTER_TAPE_T_CHAR, used - start + 1u, false);
-    *out = (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .disp = (int32_t)start, .sym = compiled->section_syms[TAPE_SECTION_STRINGS] };
+    } while (adjacent && cc->bail == NULL && tape_cc_peek(cc, 0) == TAPE_STRING);
+    const uint32_t offset = cc->bail == NULL ? tape_cc_store_literal(cc, bytes, length, persistent) : 0;
+    const uint32_t type = tape_cc_array_of(cc, BUSTER_TAPE_T_CHAR, (uint64_t)length + 1u, false);
+    *out = (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .disp = (int32_t)offset, .sym = cc->compiled->section_syms[TAPE_SECTION_STRINGS] };
 }
 
 // The defining reader out of line, for a type name that starts with a record's or an enum's definition. (It reads
@@ -3836,7 +3901,7 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             cc->pos += 1;
             break;
         case TAPE_STRING:
-            tape_cc_string_operand(cc, v);
+            tape_cc_string_operand(cc, v, true);
             cc->vtop = v;
             break;
         case TAPE_KW_EXTENSION:

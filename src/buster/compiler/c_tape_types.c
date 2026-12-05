@@ -346,36 +346,65 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_enum_arms(TapeCC* cc, ui
 
 // A switch on an enum's object (TapeControl.enumerated), at its end: a case value no enumerator has, and without a
 // default an enumerator no case has, are clang's -Wswitch, a warning -w turns off (#3820).
-static __attribute__((noinline, cold)) void tape_cc_switch_enum_check(TapeCC* cc, const TapeControl* control)
+static __attribute__((noinline, cold)) void tape_cc_switch_enum_check(TapeCC* cc, const TapeControl* control, int64_t low, uint64_t span)
 {
     const uint32_t identity = tape_cc_enum_identity(cc, control->enumerated);
-    const TapeType* const constants = cc->types + identity;
-    const uint32_t first = constants->first;
+    const uint32_t first = cc->types[identity].first;
     const uint32_t count = cc->types[control->enumerated >> BUSTER_TAPE_TYPE_SHIFT].first;
-    // (A case's value is kept in the switch's width, 32 bits but where the value is wider: so are the enumerators'.)
+    const TapeCase* const cases = cc->cases + control->b;
+    const uint32_t case_count = cc->case_count - control->b;
     const bool wide = (control->c >> 24) != 0;
-    bool silent = cc->enum_values != NULL && first + count <= cc->enum_value_count;
-    for (uint32_t c = control->b; c < cc->case_count && silent; c += 1)
+    const bool has_default = control->top != 0;
+    bool matches = cc->enum_values != NULL && first + count <= cc->enum_value_count;
+    const size_t room = (cc->case_capacity - cc->case_count) * sizeof(TapeCase);
+    if (matches && count >= 16u && case_count >= 16u && span < (uint64_t)case_count * 16u && span < room)
     {
-        bool known = false;
-        for (uint32_t e = 0; e < count && !known; e += 1)
+        // One byte per value in the dispatch range, in the unused tail of the case array. All live cases,
+        // including enclosing switches', are below case_count. Zero means no case, one an unmatched case,
+        // and two a case with a matching enumerator. Aliases can mark the same byte more than once.
+        uint8_t* const state = (uint8_t*)(cc->cases + cc->case_count);
+        memset(state, 0, (size_t)span + 1u);
+        for (uint32_t c = 0; c < case_count; c += 1)
         {
-            const int64_t value = cc->enum_values[first + e];
-            known = (wide ? value : (int64_t)(int32_t)value) == cc->cases[c].value;
+            state[(uint64_t)cases[c].value - (uint64_t)low] = 1;
         }
-        silent = known;
+        for (uint32_t e = 0; e < count && matches; e += 1)
+        {
+            const int64_t value = wide ? cc->enum_values[first + e] : (int64_t)(int32_t)cc->enum_values[first + e];
+            const uint64_t at = (uint64_t)value - (uint64_t)low;
+            if (at <= span && state[at] != 0)
+            {
+                state[at] = 2;
+            }
+            else
+            {
+                matches = has_default;
+            }
+        }
+        matches = matches && memchr(state, 1, (size_t)span + 1u) == NULL;
     }
-    for (uint32_t e = 0; e < count && silent && control->top == 0; e += 1)
+    else
     {
-        const int64_t value = cc->enum_values[first + e];
-        bool handled = false;
-        for (uint32_t c = control->b; c < cc->case_count && !handled; c += 1)
+        for (uint32_t c = 0; c < case_count && matches; c += 1)
         {
-            handled = (wide ? value : (int64_t)(int32_t)value) == cc->cases[c].value;
+            bool known = false;
+            for (uint32_t e = 0; e < count && !known; e += 1)
+            {
+                known = (wide ? cc->enum_values[first + e] : (int64_t)(int32_t)cc->enum_values[first + e]) == cases[c].value;
+            }
+            matches = known;
         }
-        silent = handled;
+        for (uint32_t e = 0; e < count && matches && !has_default; e += 1)
+        {
+            bool handled = false;
+            for (uint32_t c = 0; c < case_count && !handled; c += 1)
+            {
+                handled = (wide ? cc->enum_values[first + e] : (int64_t)(int32_t)cc->enum_values[first + e]) == cases[c].value;
+            }
+            matches = handled;
+        }
     }
-    if (!silent)
+    if (!matches)
     {
         tape_cc_bail_warning(cc, "a switch on an enum with a case it doesn't have, or without one of its enumerators (-Wswitch)");
     }

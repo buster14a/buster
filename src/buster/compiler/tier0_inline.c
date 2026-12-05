@@ -181,6 +181,7 @@ static bool tier0_inline_callee_valid(const Tier0Function* function, bool shapes
 {
     const uint32_t count = function->count;
     bool valid = function->incoming_variadic == 0 && !function->returns_twice && !function->calls_returns_twice && !function->eh_return && !function->unwind_init && function->interrupt == 0 &&
+                 function->swift_error_parameter == 0 &&
                  function->preserve_general == 0 && function->preserve_vectors == 0 && function->preserve_mask_bytes == 0 && !function->realign_stack &&
                  function->label_count == 0 && function->table_count == 0 && (shapes || function->result.kind != BUSTER_ABI_RESULT_MEMORY);
     const bool returns = count != 0 && function->kinds[count - 1] == BUSTER_TYPED_RETURN;
@@ -951,6 +952,8 @@ static bool tier0_inline_tables(const Tier0InlineInput* input, const Tier0Inline
         const Tier0Function* callee = input->callees[plan->distinct[plan->sites[s].callee].index];
         body_count += callee->asm_body_count;
         bodies_column |= callee->call_asm != 0;
+        g->context_call_registers |= callee->context_call_registers;
+        g->asynchronous_calls |= callee->asynchronous_calls;
     }
     uint32_t* call_asm = bodies_column ? BUSTER_TIER0_INLINE_PUSH(arena, uint32_t, rows) : 0;
     // The calls that never return (#3910): the caller's and its sites' callees' rows, where any of them has the column.

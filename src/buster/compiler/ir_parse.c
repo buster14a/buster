@@ -490,6 +490,10 @@ static AbiReturn ir_parse_return(IrParseState* state)
         ir_parse_expect(state, ',');
         result.registers[r] = (uint8_t)ir_parse_unsigned(state, UINT8_MAX, false);
     }
+    if (ir_parse_take(state, ','))
+    {
+        result.callee_pop_slots = (uint8_t)ir_parse_unsigned(state, UINT8_MAX, false);
+    }
     ir_parse_expect(state, ')');
     return result;
 }
