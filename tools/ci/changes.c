@@ -3190,7 +3190,7 @@ static bool changes_oracle_policy(Text workflow, Text row)
         hosted_vector |= job == 1 && text_equal_c(line, BUSTER_CHANGES_VECTOR_ROWS);
         hosted_calls |= job == 1 && text_equal_c(line, "    uses: " BUSTER_CHANGES_ROW_WORKFLOW_USES);
         native_needs |= job == 2 && text_equal_c(line, "    needs: [changes, evidence, test, fuzz, prepare-zen5]");
-        native_success |= job == 2 && text_equal_c(line, "    if: ${{ !cancelled() && github.repository_id == '1421805693' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && (inputs.measurement_bundle != 'qualify' || needs.prepare-zen5.result == 'success') && ((needs.test.result == 'success' && (needs.fuzz.result == 'success' || ((github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.scope == 'plain')) && needs.fuzz.result == 'skipped'))) || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.hosted == 'reused' && needs.test.result == 'skipped' && needs.fuzz.result == 'skipped')) }}");
+        native_success |= job == 2 && text_equal_c(line, "    if: ${{ !cancelled() && github.repository_id == '1421805693' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && (needs.evidence.outputs.bundle == 'host' || needs.prepare-zen5.result == 'success') && ((needs.test.result == 'success' && (needs.fuzz.result == 'success' || ((github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.scope == 'plain')) && needs.fuzz.result == 'skipped'))) || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.hosted == 'reused' && needs.test.result == 'skipped' && needs.fuzz.result == 'skipped')) }}");
         native_modes |= job == 2 && text_equal_c(line, "      BUSTER_ORACLE_CACHE: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog')) && 'check' || 'use' }}");
         native_revision |= job == 2 && text_equal_c(line, "          ref: ${{ github.sha }}");
         const bool comment = line.length > 8 && memcmp(line.data, "        #", 9) == 0;
@@ -3393,7 +3393,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     // Qualification compares the persisted campaign's binaries even when preparation is reused. Its artifacts
     // stay in this job's temporary directory, outside the scratch directory campaign-step gives the command.
     const ChangesSteps preparation_steps = changes_split_steps(prepare);
-    const ChangesStep* download = changes_find_step(&preparation_steps, text_c("Download-the-successfully-prepared-qualification-bundle"));
+    const ChangesStep* download = changes_find_step(&preparation_steps, text_c("Download-the-successfully-prepared-measurement-bundle"));
     const ChangesStep* install = changes_find_step(&preparation_steps, text_c("Verify-the-bundle-before-executing-any-of-its-programs"));
     const ChangesStep* capture = changes_find_step(&preparation_steps, text_c("Capture-hosted-and-host-built-compiler-behavior-under-the-existing-lock"));
     const ChangesStep* upload = changes_find_step(&preparation_steps, text_c("Preserve-complete-or-interrupted-bundle-qualification-evidence"));
@@ -3407,22 +3407,26 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     const char* raddebugger_body = raddebugger != NULL ? text_terminated(raddebugger->body) : "";
     const char* bundle_report = text_terminated(changes_campaign_job(workflow, "zen5-bundle-report"));
     valid = valid && strstr(preparation, "      bundle_capture_digest: ${{ steps.zen5_capture.outputs.capture_digest }}\n") != NULL;
-    valid = valid && strstr(download_body, "        if: inputs.measurement_bundle == 'qualify'\n        timeout-minutes: 4\n") != NULL;
+    valid = valid && strstr(download_body, "        if: needs.evidence.outputs.bundle == 'qualify' || (env.BUSTER_CAMPAIGN_BUNDLE == 'yes' && steps.campaign_tree.outputs.prepare != 'false')\n        timeout-minutes: 4\n") != NULL;
     valid = valid && strstr(download_body, "          ARTIFACT: ${{ needs.prepare-zen5.outputs.artifact }}\n") != NULL;
     valid = valid && strstr(download_body, "        run: bash tools/ci/zen5-bundle.sh download \"$ARTIFACT\" \"$RUNNER_TEMP/zen5-download\"\n") != NULL;
     valid = valid && strstr(download_body, "continue-on-error:") == NULL;
     valid = valid && download != NULL && install != NULL && download < install;
-    valid = valid && strstr(install_body, "        run: bash tools/ci/zen5-bundle.sh install \"$RUNNER_TEMP/zen5-download\" \"$DIGEST\" \"$IDENTITY_DIGEST\" \"$RUNNER_TEMP/zen5-installed\"\n") != NULL;
+    valid = valid && strstr(install_body, "          DIGEST: ${{ needs.prepare-zen5.outputs.digest }}\n          IDENTITY_DIGEST: ${{ needs.prepare-zen5.outputs.identity_digest }}\n") != NULL;
+    valid = valid && strstr(install_body, "          BUSTER_BUNDLE_ATTEMPT: ${{ needs.prepare-zen5.outputs.producer_attempt }}\n") != NULL;
+    valid = valid && strstr(install_body, "              bash tools/ci/zen5-bundle.sh install-runtime \"${arguments[@]}\" \"$BUSTER_CAMPAIGN_TREE\" \"$BUSTER_CAMPAIGN_DIRECTORY/bundle-runtime\"\n") != NULL;
+    valid = valid && strstr(install_body, "              bash tools/ci/zen5-bundle.sh install \"${arguments[@]}\"\n") != NULL;
+    valid = valid && strstr(install_body, "continue-on-error:") == NULL;
     valid = valid && strstr(install_body, "tools/ci/campaign-step.sh") == NULL;
-    valid = valid && strstr(capture_body, "        if: inputs.measurement_bundle == 'qualify'\n") != NULL;
+    valid = valid && strstr(capture_body, "        if: needs.evidence.outputs.bundle == 'qualify'\n") != NULL;
     valid = valid && strstr(capture_body, "        shell: bash tools/ci/campaign-step.sh {0}\n") != NULL;
     valid = valid && strstr(capture_body, "          BUNDLE: ${{ steps.zen5_install.outputs.installed }}\n") != NULL;
     valid = valid && strstr(capture_body, "          CAPTURE: ${{ runner.temp }}/zen5-qualification-record\n") != NULL;
     valid = valid && strstr(capture_body, "        run: bash tools/ci/zen5-qualify.sh capture \"$BUNDLE\" \"$CAPTURE\"\n") != NULL;
     valid = valid && strstr(upload_body, "          path: ${{ runner.temp }}/zen5-qualification-record/\n") != NULL;
-    valid = valid && strstr(cleanup_body, "        if: ${{ always() && inputs.measurement_bundle == 'qualify' }}\n") != NULL;
+    valid = valid && strstr(cleanup_body, "        if: ${{ always() && needs.evidence.outputs.bundle != 'host' }}\n") != NULL;
     valid = valid && strstr(cleanup_body, "        run: rm -rf -- \"$RUNNER_TEMP/zen5-installed\" \"$RUNNER_TEMP/zen5-download\"\n") != NULL;
-    valid = valid && strstr(raddebugger_body, "        if: steps.campaign_tree.outputs.prepare != 'false'\n") != NULL;
+    valid = valid && strstr(raddebugger_body, "        if: steps.campaign_tree.outputs.prepare != 'false' && env.BUSTER_CAMPAIGN_BUNDLE != 'yes'\n") != NULL;
     valid = valid && strstr(raddebugger_body, "        shell: bash tools/ci/campaign-step.sh {0}\n") != NULL;
     valid = valid && strstr(bundle_report, "    needs: [benchmark-prepare, prepare-zen5]\n") != NULL;
     valid = valid && strstr(bundle_report, "          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmark-prepare.outputs.bundle_capture_digest }}\n") != NULL;
@@ -3509,16 +3513,18 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         { "        run: bash tools/ci/campaign.sh collect \"$RUNNER_TEMP/campaign-evidence\"\n", "        run: true\n" },
         { "          RECORD_HARDWARE_PROTOCOL: campaign\n", "          RECORD_HARDWARE_PROTOCOL: single\n" },
         { "      bundle_capture_digest: ${{ steps.zen5_capture.outputs.capture_digest }}\n", "" },
-        { "      - name: Download the successfully prepared qualification bundle\n        if: inputs.measurement_bundle == 'qualify'\n        timeout-minutes: 4\n", "      - name: Download the successfully prepared qualification bundle\n        if: inputs.measurement_bundle == 'qualify'\n" },
+        { "      - name: Download the successfully prepared measurement bundle\n        if: needs.evidence.outputs.bundle == 'qualify' || (env.BUSTER_CAMPAIGN_BUNDLE == 'yes' && steps.campaign_tree.outputs.prepare != 'false')\n        timeout-minutes: 4\n", "      - name: Download the successfully prepared measurement bundle\n        if: needs.evidence.outputs.bundle == 'qualify' || (env.BUSTER_CAMPAIGN_BUNDLE == 'yes' && steps.campaign_tree.outputs.prepare != 'false')\n" },
         { "          ARTIFACT: ${{ needs.prepare-zen5.outputs.artifact }}\n", "          ARTIFACT: other-run\n" },
-        { "        run: bash tools/ci/zen5-bundle.sh install", "        shell: bash tools/ci/campaign-step.sh {0}\n        run: bash tools/ci/zen5-bundle.sh install" },
-        { "      - name: Capture hosted and host-built compiler behavior under the existing lock\n        if: inputs.measurement_bundle == 'qualify'\n", "      - name: Capture hosted and host-built compiler behavior under the existing lock\n        if: inputs.measurement_bundle == 'qualify' && steps.campaign_tree.outputs.prepare != 'false'\n" },
+        { "          IDENTITY_DIGEST: ${{ needs.prepare-zen5.outputs.identity_digest }}\n", "          IDENTITY_DIGEST: other-run\n" },
+        { "              bash tools/ci/zen5-bundle.sh install-runtime", "              bash tools/ci/zen5-bundle.sh install" },
+        { "              bash tools/ci/zen5-bundle.sh install-runtime", "        shell: bash tools/ci/campaign-step.sh {0}\n              bash tools/ci/zen5-bundle.sh install-runtime" },
+        { "      - name: Capture hosted and host-built compiler behavior under the existing lock\n        if: needs.evidence.outputs.bundle == 'qualify'\n", "      - name: Capture hosted and host-built compiler behavior under the existing lock\n        if: needs.evidence.outputs.bundle == 'qualify' && steps.campaign_tree.outputs.prepare != 'false'\n" },
         { "        shell: bash tools/ci/campaign-step.sh {0}\n        run: bash tools/ci/zen5-qualify.sh capture", "        shell: bash\n        run: bash tools/ci/zen5-qualify.sh capture" },
         { "          CAPTURE: ${{ runner.temp }}/zen5-qualification-record\n", "          CAPTURE: ${{ runner.temp }}/campaign-capture\n" },
         { "        run: bash tools/ci/zen5-qualify.sh capture \"$BUNDLE\" \"$CAPTURE\"\n", "        run: bash tools/ci/zen5-qualify.sh capture \"$BUNDLE\" \"$RUNNER_TEMP/zen5-qualification-record\"\n" },
         { "          path: ${{ runner.temp }}/zen5-qualification-record/\n", "          path: ${{ runner.temp }}/campaign-capture/\n" },
         { "      - name: Remove this job's installed measurement bundle\n", "      - name: Removed bundle cleanup\n" },
-        { "      - name: Fetch the RAD Debugger's sources at their pinned commit\n        if: steps.campaign_tree.outputs.prepare != 'false'\n", "      - name: Fetch the RAD Debugger's sources at their pinned commit\n        if: true\n" },
+        { "      - name: Fetch the RAD Debugger's sources at their pinned commit\n        if: steps.campaign_tree.outputs.prepare != 'false' && env.BUSTER_CAMPAIGN_BUNDLE != 'yes'\n", "      - name: Fetch the RAD Debugger's sources at their pinned commit\n        if: true\n" },
         { "        shell: bash tools/ci/campaign-step.sh {0}\n        run: bash tools/ci/fetch-raddebugger.sh", "        shell: bash\n        run: bash tools/ci/fetch-raddebugger.sh" },
         { "    needs: [benchmark-prepare, prepare-zen5]\n", "    needs: [benchmarks, prepare-zen5]\n" },
         { "          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmark-prepare.outputs.bundle_capture_digest }}\n", "          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmarks.outputs.bundle_capture_digest }}\n" },

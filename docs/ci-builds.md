@@ -109,10 +109,10 @@ identities fail explicitly. Installation executes no incoming program and
 never fetches or rebuilds a replacement for a bad bundle.
 
 The hosted-only `zen5-bundle.yml` workflow exercises real preparation and
-relocation for changes to this contract. Its PR fixture builds the requested
-revision in both worktrees, including every checker placement; this checks
-paired transport before an older `main` supports sysroots, without asserting
-behavioral equivalence. Its manual dispatch optionally accepts a full base SHA.
+relocation for changes to this contract. Its PR fixture prepares the exact PR
+head and the merge commit, including every checker placement. This exercises
+the requested workflow's separate source and controller identities. Its manual
+dispatch optionally accepts a full base SHA.
 It never requests Benchpress. The existing
 `9700x.yml` dispatch has an explicit `measurement_bundle=qualify` option:
 

@@ -636,6 +636,8 @@ TIMING
              "The A/A difference is descriptive; this recipe has no calibrated stability threshold",
              "Observed ranges are not confidence intervals; no calibrated regression budget is applied"]}]}' > "$state/result/record.json"
     case "$name" in
+        hosted-runtime) jq '.bundle_runtime_sha256=("d" * 64)' "$state/result/record.json" > "$state/result/record.tmp" ;;
+        invalid-runtime) jq '.bundle_runtime_sha256=false' "$state/result/record.json" > "$state/result/record.tmp" ;;
         wrong-head) jq --arg head "$base" '.head=$head' "$state/result/record.json" > "$state/result/record.tmp" ;;
         wrong-tree) jq '.control_tree="ffffffffffffffffffffffffffffffffffffffff"' "$state/result/record.json" > "$state/result/record.tmp" ;;
         malformed-metric) jq '.metrics[0].values.head.median="<script>unsafe</script>"' "$state/result/record.json" > "$state/result/record.tmp" ;;
@@ -673,12 +675,18 @@ TIMING
             jq -e '.body | contains("**Stale:**")' "$state/updated.json" > /dev/null || fail "$name: historical result lacks stale warning"
             checked
         fi
+        if [ "$name" = hosted-runtime ]; then
+            jq -e '.body | contains("Verified installed runtime SHA-256 `" + ("d" * 64) + "`.")' "$state/updated.json" > /dev/null ||
+                fail 'report omitted the installed bundle identity'
+            checked
+        fi
     fi
     if grep -E '^(POST|DELETE) ' "$state/calls" > /dev/null; then fail "$name: report created a new comment or allocated work"; fi
     checked
 }
 report_case complete completed
-for name in absent-evidence wrong-head wrong-tree malformed-metric false-median duplicate-metric failed-build missing-timing changed-timing worker-failure; do report_case "$name" failed; done
+report_case hosted-runtime completed
+for name in absent-evidence invalid-runtime wrong-head wrong-tree malformed-metric false-median duplicate-metric failed-build missing-timing changed-timing worker-failure; do report_case "$name" failed; done
 report_case duplicate-worker untouched
 for name in closed edited deleted; do report_case "$name" completed; done
 

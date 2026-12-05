@@ -678,6 +678,7 @@ valid_result()
         .head == $head and .head_tree == $head_tree and .base == $base and .base_tree == $base_tree and
         .controller == $controller and (.control_tree | hex(40)) and .recipe == $recipe and
         .corpus == $corpus and .selection == $selection and .mode == $mode and
+        ((has("bundle_runtime_sha256") | not) or (.bundle_runtime_sha256 | . == "" or hex(64))) and
         (.status == "complete" or .status == "invalid_incomplete") and
         (.exit_status | type == "number") and .exit_status >= 0 and .exit_status <= 255 and .exit_status == (.exit_status | floor) and
         (.metrics | type == "array") and (.metrics | length) <= 64 and
@@ -801,7 +802,7 @@ report()
     api "repos/$repository/actions/runs/$run/artifacts?per_page=100" > "$work/artifacts.json"
     jq -e '.total_count <= 100' "$work/artifacts.json" > /dev/null || fail 'incomplete result artifact listing'
     : > "$work/rows.md"
-    local group name id metric expected actual quality_block= quality_summary=
+    local group name id quality_block= quality_summary= runtime= block_runtime seen_runtime=false
     if [ -f "$work/plan/program-quality-block.txt" ]; then
         quality_block=$(cat "$work/plan/program-quality-block.txt")
         quality_summary='Generated-program portfolio `generated-programs-v1` (targeted): **invalid_incomplete**, 0/5 cases verified.'
@@ -826,6 +827,14 @@ report()
         fi
         [ "$(jq -er '.control_tree' "$record")" = "$(git -C "$root" rev-parse "$(kv "$request" controller)^{tree}")" ] ||
             { invalid=$((invalid + 1)); printf '| %s | invalid | — | — | — | Controller tree mismatch |\n' "$group" >> "$work/rows.md"; continue; }
+        block_runtime=$(jq -r '.bundle_runtime_sha256 // ""' "$record")
+        if [ "$seen_runtime" = true ] && [ "$runtime" != "$block_runtime" ]; then
+            printf '| %s | invalid | — | — | — | Installed runtime differs between blocks |\n' "$group" >> "$work/rows.md"
+            invalid=$((invalid + 1))
+            continue
+        fi
+        runtime=$block_runtime
+        seen_runtime=true
         # Every metric must belong to this exact block, once. A failed block
         # may retain a prefix; a complete one must cover its entire declaration.
         awk -F '\t' -v block="$group" '$1 == block {print $2}' "$work/plan/blocks.tsv" | LC_ALL=C sort > "$work/expected-groups"
@@ -878,6 +887,7 @@ report()
         printf 'Head: %s (tree %s). Base: %s (tree %s).\n\n' \
             "$(kv "$request" head)" "$(kv "$request" head_tree)" "$(kv "$request" base)" "$(kv "$request" base_tree)"
         printf 'Candidate: PR head only. Controller: %s. Request: %s.\n\n' "$(kv "$request" controller)" "$(kv "$request" key)"
+        if [ -n "$runtime" ]; then printf 'Verified installed runtime SHA-256 `%s`.\n\n' "$runtime"; fi
         if [ "$stale" = true ]; then printf '**Stale:** the PR or request changed, was closed/removed, or could not be revalidated. These observations remain attached to the revisions above.\n\n'; fi
         printf 'Outcome: **%s**; %s complete blocks, %s incomplete/invalid, %s unavailable. Completion is not a regression-budget verdict.\n\n' \
             "$state" "$complete" "$invalid" "$missing"
