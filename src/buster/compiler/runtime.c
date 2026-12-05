@@ -220,7 +220,26 @@ struct RuntimePiece
 {
     ImportMark begin;
     ImportMark end;
+    uint64_t packet_offset;
     uint64_t atom_room;
+};
+
+// A partial link of the startup members in one 64-member archive window. IDs in its
+// columns are local to the packet. Its names and atoms still refer to the original bytes.
+typedef struct RuntimeBatch RuntimeBatch;
+struct RuntimeBatch
+{
+    uint64_t startup;
+    uint64_t offset;
+    uint64_t bytes;
+    RuntimePiece records;
+    uint64_t name_room;
+    uint32_t raw_symbols;
+    uint32_t strong;
+    uint64_t original_offset;
+    uint64_t original_bytes;
+    uint8_t original_hash[16];
+    uint8_t hash[16];
 };
 
 // The names a program's are bound against (bind.c): each distinct name of a global or weak symbol of the runtime's
@@ -350,6 +369,13 @@ struct Runtime
     const uint8_t* snapshot_data;
     const uint8_t* piece_hashes;
     const uint64_t* piece_data;
+    uint64_t startup_bytes;
+    uint64_t batch_bytes;
+    // After a successful check of the imported static runtime with unit base one, byte zero is one and each
+    // global name has the TLS classes its relocations require (bit zero ordinary, bit one thread-local).
+    const uint8_t* target_classes;
+    const RuntimeBatch* batches;
+    const uint8_t* batch_data;
     // When it failed: the file that didn't import or couldn't be read, or the name that wasn't found, the importer's
     // result and errno.
     char failed_file[BUSTER_RUNTIME_PATH_BYTES];
@@ -2719,6 +2745,37 @@ static RuntimePieceLayout runtime_piece_layout(const RuntimePiece* piece, bool f
     return result;
 }
 
+static void runtime_packet_view(const RuntimePiece* records, bool first, const uint8_t* packet, RuntimePieceView* view)
+{
+    const ImportMark begin = runtime_piece_first(records, first);
+    const RuntimePieceLayout layout = runtime_piece_layout(records, first);
+    view->link.names.bytes = (const uint8_t**)(packet + layout.offsets[RUNTIME_PIECE_NAME_BYTES] - (uint64_t)begin.names * 8);
+    view->link.names.length = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_NAME_LENGTH] - (uint64_t)begin.names * 4);
+    view->link.names.hash = (uint64_t*)(packet + layout.offsets[RUNTIME_PIECE_NAME_HASH] - (uint64_t)begin.names * 8);
+    view->link.atoms.class = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_CLASS] - (uint64_t)begin.atoms * 1);
+    view->link.atoms.alignment_log2 = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_ALIGNMENT] - (uint64_t)begin.atoms * 1);
+    view->link.atoms.unit = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_UNIT] - (uint64_t)begin.atoms * 4);
+    view->link.atoms.size = (uint64_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_SIZE] - (uint64_t)begin.atoms * 8);
+    view->link.atoms.bytes = (uint8_t**)(packet + layout.offsets[RUNTIME_PIECE_ATOM_BYTES] - (uint64_t)begin.atoms * 8);
+    view->link.atoms.fixup_begin = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_FIXUP_BEGIN] - (uint64_t)begin.atoms * 4);
+    view->link.atoms.fixup_count = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_FIXUP_COUNT] - (uint64_t)begin.atoms * 4);
+    view->link.symbols.name = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_NAME] - (uint64_t)begin.symbols * 4);
+    view->link.symbols.atom = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_ATOM] - (uint64_t)begin.symbols * 4);
+    view->link.symbols.value = (uint64_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_VALUE] - (uint64_t)begin.symbols * 8);
+    view->link.symbols.size = (uint64_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_SIZE] - (uint64_t)begin.symbols * 8);
+    view->link.symbols.flags = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_FLAGS] - (uint64_t)begin.symbols * 1);
+    view->link.symbols.source = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_SOURCE] - (uint64_t)begin.symbols * 1);
+    view->link.fixups.offset = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_FIXUP_OFFSET] - (uint64_t)begin.fixups * 4);
+    view->link.fixups.target = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_FIXUP_TARGET] - (uint64_t)begin.fixups * 4);
+    view->link.fixups.addend = (int32_t*)(packet + layout.offsets[RUNTIME_PIECE_FIXUP_ADDEND] - (uint64_t)begin.fixups * 4);
+    view->link.fixups.kind = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_FIXUP_KIND] - (uint64_t)begin.fixups * 1);
+    view->link.fixups.wide_addends = (int64_t*)(packet + layout.offsets[RUNTIME_PIECE_WIDE_ADDENDS] - (uint64_t)begin.wide_addends * 8);
+    view->link.priorities.atom = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_PRIORITY_ATOM] - (uint64_t)begin.priorities * 4);
+    view->link.priorities.priority = (uint16_t*)(packet + layout.offsets[RUNTIME_PIECE_PRIORITY_VALUE] - (uint64_t)begin.priorities * 2);
+    view->symbol_names = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_NAMES] - (uint64_t)begin.symbols * 4);
+    view->names = packet + layout.names - begin.name_bytes;
+}
+
 static void runtime_piece_view(const Runtime* runtime, uint32_t piece, RuntimePieceView* view)
 {
     view->link = runtime->link;
@@ -2726,35 +2783,7 @@ static void runtime_piece_view(const Runtime* runtime, uint32_t piece, RuntimePi
     view->names = runtime->names.base;
     if (runtime->snapshot != 0)
     {
-        const RuntimePiece* records = &runtime->pieces[piece];
-        const ImportMark begin = runtime_piece_first(records, piece == 0);
-        const RuntimePieceLayout layout = runtime_piece_layout(records, piece == 0);
-        const uint8_t* packet = runtime->snapshot_data + runtime->piece_data[piece];
-        view->link.names.bytes = (const uint8_t**)(packet + layout.offsets[RUNTIME_PIECE_NAME_BYTES] - (uint64_t)begin.names * 8);
-        view->link.names.length = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_NAME_LENGTH] - (uint64_t)begin.names * 4);
-        view->link.names.hash = (uint64_t*)(packet + layout.offsets[RUNTIME_PIECE_NAME_HASH] - (uint64_t)begin.names * 8);
-        view->link.atoms.class = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_CLASS] - (uint64_t)begin.atoms * 1);
-        view->link.atoms.alignment_log2 = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_ALIGNMENT] - (uint64_t)begin.atoms * 1);
-        view->link.atoms.unit = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_UNIT] - (uint64_t)begin.atoms * 4);
-        view->link.atoms.size = (uint64_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_SIZE] - (uint64_t)begin.atoms * 8);
-        view->link.atoms.bytes = (uint8_t**)(packet + layout.offsets[RUNTIME_PIECE_ATOM_BYTES] - (uint64_t)begin.atoms * 8);
-        view->link.atoms.fixup_begin = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_FIXUP_BEGIN] - (uint64_t)begin.atoms * 4);
-        view->link.atoms.fixup_count = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_FIXUP_COUNT] - (uint64_t)begin.atoms * 4);
-        view->link.symbols.name = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_NAME] - (uint64_t)begin.symbols * 4);
-        view->link.symbols.atom = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_ATOM] - (uint64_t)begin.symbols * 4);
-        view->link.symbols.value = (uint64_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_VALUE] - (uint64_t)begin.symbols * 8);
-        view->link.symbols.size = (uint64_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_SIZE] - (uint64_t)begin.symbols * 8);
-        view->link.symbols.flags = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_FLAGS] - (uint64_t)begin.symbols * 1);
-        view->link.symbols.source = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_SOURCE] - (uint64_t)begin.symbols * 1);
-        view->link.fixups.offset = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_FIXUP_OFFSET] - (uint64_t)begin.fixups * 4);
-        view->link.fixups.target = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_FIXUP_TARGET] - (uint64_t)begin.fixups * 4);
-        view->link.fixups.addend = (int32_t*)(packet + layout.offsets[RUNTIME_PIECE_FIXUP_ADDEND] - (uint64_t)begin.fixups * 4);
-        view->link.fixups.kind = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_FIXUP_KIND] - (uint64_t)begin.fixups * 1);
-        view->link.fixups.wide_addends = (int64_t*)(packet + layout.offsets[RUNTIME_PIECE_WIDE_ADDENDS] - (uint64_t)begin.wide_addends * 8);
-        view->link.priorities.atom = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_PRIORITY_ATOM] - (uint64_t)begin.priorities * 4);
-        view->link.priorities.priority = (uint16_t*)(packet + layout.offsets[RUNTIME_PIECE_PRIORITY_VALUE] - (uint64_t)begin.priorities * 2);
-        view->symbol_names = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_NAMES] - (uint64_t)begin.symbols * 4);
-        view->names = packet + layout.names - begin.name_bytes;
+        runtime_packet_view(&runtime->pieces[piece], piece == 0, runtime->snapshot_data + runtime->pieces[piece].packet_offset, view);
     }
 }
 
@@ -2893,7 +2922,7 @@ static __attribute__((unused)) uint32_t runtime_piece_slices(const Runtime* runt
         runtime_slice(link->priorities.priority, 2, begin.priorities, end.priorities),
         runtime_slice(view.symbol_names, 4, begin.symbols, end.symbols),
         runtime_slice(view.names, 1, begin.name_bytes, end.name_bytes),
-        runtime_slice(runtime->snapshot_data, 1, runtime->piece_data[piece] + layout.atoms, runtime->piece_data[piece + 1]),
+        runtime_slice(runtime->snapshot_data, 1, runtime->pieces[piece].packet_offset + layout.atoms, runtime->pieces[piece].packet_offset + (runtime->piece_data[piece + 1] - runtime->piece_data[piece])),
     };
     memcpy(slices, all, sizeof(all));
     return BUSTER_RUNTIME_PIECE_SLICES;
@@ -2913,10 +2942,8 @@ static const uint64_t runtime_piece_constants[24] __attribute__((aligned(64))) =
 // A packet's 128-bit hash. Whole 512-byte strides update all eight accumulators without rotations or masked loads.
 // A final partial stride uses bounded loads, and the length participates in the final fold. Every input byte, padding
 // included, is covered; the checked directory fixes the range before this reads it.
-static void runtime_piece_hash(const Runtime* runtime, uint32_t piece, uint8_t* hash)
+static void runtime_packet_hash(const uint8_t* bytes, uint64_t length, uint8_t* hash)
 {
-    const uint8_t* bytes = runtime->snapshot_data + runtime->piece_data[piece];
-    const uint64_t length = runtime->piece_data[piece + 1] - runtime->piece_data[piece];
     const __m512i start = _mm512_load_si512(runtime_piece_constants);
     const __m512i key = _mm512_load_si512(runtime_piece_constants + 8);
     __m512i a0 = _mm512_xor_si512(start, _mm512_set1_epi64(1));
@@ -2972,6 +2999,11 @@ static void runtime_piece_hash(const Runtime* runtime, uint32_t piece, uint8_t* 
     folded = _mm_aesenc_si128(folded, _mm512_extracti32x4_epi32(x, 3));
     folded = _mm_aesenclast_si128(_mm_aesenc_si128(folded, lane_key), lane_key);
     _mm_storeu_si128((__m128i*)hash, folded);
+}
+
+static void runtime_piece_hash(const Runtime* runtime, uint32_t piece, uint8_t* hash)
+{
+    runtime_packet_hash(runtime->snapshot_data + runtime->pieces[piece].packet_offset, runtime->piece_data[piece + 1] - runtime->piece_data[piece], hash);
 }
 
 static bool runtime_piece_current(const Runtime* runtime, uint32_t piece)

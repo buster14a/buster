@@ -197,6 +197,9 @@ struct Bind
     // are in its snapshot's mapping) rather than at copies in `bytes` (bind_begin_borrowed): the link must then be
     // written without patching an atom in place (ExecutableOptions.stage).
     bool borrow;
+    LinkCheckedRange* checked_ranges;
+    uint32_t checked_room;
+    uint32_t checked_count;
     // Where the runtime's atoms' bytes are copied, unless `borrow`.
     Arena* bytes;
     // The link's unit for the runtime's unit 0: the runtime's units follow it in their order.
@@ -517,11 +520,11 @@ static void bind_merge(Bind* bind, Link* link, const RuntimePieceView* view, Sym
 
 // Whether the link has room for piece `piece` of the runtime: its records, its names' bytes, and its atoms' bytes with
 // their alignments (a piece that discards a group needs less).
-static bool bind_piece_fits(const Bind* bind, const Link* link, const RuntimePieceView* view, uint32_t piece)
+static bool bind_piece_fits(const Bind* bind, const Link* link, const RuntimePieceView* view, const RuntimePiece* records)
 {
     const Link* from = &view->link;
-    const ImportMark begin = bind->runtime->pieces[piece].begin;
-    const ImportMark end = bind->runtime->pieces[piece].end;
+    const ImportMark begin = records->begin;
+    const ImportMark end = records->end;
     uint64_t atom_bytes = 0;
     for (AtomId atom = begin.atoms; !bind->borrow && atom < end.atoms; atom += 1)
     {
@@ -555,13 +558,13 @@ static void bind_clear(void* to, uint64_t bytes)
 }
 
 // An object's join: each table's columns copied as a block (see the orientation comment).
-static void bind_join_block(Bind* bind, Link* link, const RuntimePieceView* view, uint32_t piece)
+static void bind_join_block(Bind* bind, Link* link, const RuntimePieceView* view, const RuntimePiece* records)
 {
     const Runtime* runtime = bind->runtime;
     const Link* from = &view->link;
     const uint32_t* symbol_names = view->symbol_names;
-    const ImportMark begin = runtime->pieces[piece].begin;
-    const ImportMark end = runtime->pieces[piece].end;
+    const ImportMark begin = records->begin;
+    const ImportMark end = records->end;
     const uint32_t name_count = end.names - begin.names;
     const uint32_t atom_count = end.atoms - begin.atoms;
     const uint32_t symbol_count = end.symbols - begin.symbols;
@@ -747,6 +750,21 @@ static void bind_join_block(Bind* bind, Link* link, const RuntimePieceView* view
     bind_copy(fixups->wide_addends + fixups->wide_count, from->fixups.wide_addends + begin.wide_addends, wide_count * sizeof(int64_t));
     fixups->count += fixup_count;
     fixups->wide_count += wide_count;
+    // A block copied from an authenticated snapshot preserves its previously checked fixup ranges. Keep
+    // consecutive blocks together. The program and individually rebuilt COMDAT members separate the ranges.
+    if (bind->checked_ranges != NULL && atom_count != 0)
+    {
+        LinkCheckedRange* last = bind->checked_count == 0 ? NULL : &bind->checked_ranges[bind->checked_count - 1];
+        if (last != NULL && last->atom_end == atom_first && last->fixup_end == fixup_first)
+        {
+            last->atom_end = link->atoms.count;
+            last->fixup_end = link->fixups.count;
+        }
+        else if (bind->checked_count < bind->checked_room)
+        {
+            bind->checked_ranges[bind->checked_count++] = (LinkCheckedRange){ atom_first, link->atoms.count, fixup_first, link->fixups.count };
+        }
+    }
     scratch_end(scratch);
 }
 
@@ -897,7 +915,7 @@ static bool bind_join(Bind* bind, Link* link, uint32_t piece)
         // The view is decoded once from the authenticated directory and reused through the entire join.
         runtime_piece_view(bind->runtime, piece, &view);
     }
-    const bool fits = current && bind_piece_fits(bind, link, &view, piece);
+    const bool fits = current && bind_piece_fits(bind, link, &view, &bind->runtime->pieces[piece]);
     Scratch scratch = scratch_begin(bind->bytes);
     const uint8_t* discarded = fits ? bind_discards(bind, piece, scratch.arena) : 0;
     if (!current)
@@ -914,7 +932,7 @@ static bool bind_join(Bind* bind, Link* link, uint32_t piece)
     }
     else if (discarded == 0)
     {
-        bind_join_block(bind, link, &view, piece);
+        bind_join_block(bind, link, &view, &bind->runtime->pieces[piece]);
     }
     else
     {
@@ -1931,6 +1949,16 @@ static void bind_closure(Bind* bind, const Link* link)
             bind->frontier[m / 64] |= 1ull << (m % 64);
         }
     }
+    // With no interposed archive definition, every dependency that the startup objects reached in the snapshot
+    // is still needed. Walk only the additional roots and their dependencies.
+    if (blocked_count == 0 && runtime->batches != NULL)
+    {
+        for (uint32_t w = 0; w < words; w += 1)
+        {
+            bind->members_needed[w] |= runtime->batches[w].startup;
+            bind->frontier[w] &= ~runtime->batches[w].startup;
+        }
+    }
     __m512i blocked_entries[BUSTER_BIND_BLOCKED];
     for (uint32_t k = 0; k < blocked_count; k += 1)
     {
@@ -1991,15 +2019,104 @@ static void bind_closure(Bind* bind, const Link* link)
     }
 }
 
+// Matching a startup window depends only on archive selection. Every symbol of the partial link
+// still meets the preceding objects' definitions through the ordinary block join.
+static bool bind_batch(Bind* bind, Link* link, uint32_t word, uint64_t members)
+{
+    const Runtime* runtime = bind->runtime;
+    const RuntimeBatch* batch = &runtime->batches[word];
+    bool used = members == batch->startup && batch->bytes != 0 && batch->raw_symbols <= link->symbols.capacity - link->symbols.count &&
+                batch->name_room <= link->name_arena->capacity - link->name_arena->length;
+    if (used)
+    {
+        const uint8_t* packet = runtime->batch_data + batch->offset;
+        uint8_t hash[16];
+        runtime_packet_hash(packet, batch->bytes, hash);
+        if (memcmp(hash, batch->hash, sizeof(hash)) != 0)
+        {
+            bind_fail(bind, BIND_ERROR_SNAPSHOT, 0);
+        }
+        runtime_packet_hash(runtime->snapshot_data + batch->original_offset, batch->original_bytes, hash);
+        if (memcmp(hash, batch->original_hash, sizeof(hash)) != 0)
+        {
+            bind_fail(bind, BIND_ERROR_SNAPSHOT, 0);
+        }
+        if (bind->error == BIND_ERROR_NONE)
+        {
+            RuntimePieceView view = { 0 };
+            runtime_packet_view(&batch->records, false, packet, &view);
+            used = bind_piece_fits(bind, link, &view, &batch->records);
+            // The first conflicting definition in archive order can follow that name's first reference. Let the
+            // individual joins diagnose a conflict, preserving both the error and the symbol it names.
+            const uint32_t* definitions = (const uint32_t*)(packet + runtime_piece_prefix_bytes(&batch->records, false));
+            for (uint32_t i = 0; used && i < batch->strong; i += 1)
+            {
+                const uint32_t entry = definitions[i];
+                if (entry >= runtime->global_names.count)
+                {
+                    bind_fail(bind, BIND_ERROR_SNAPSHOT, 0);
+                    return true;
+                }
+                const SymbolId taken = bind->name_symbols[entry];
+                used = taken == 0 || !bind_symbol_defined(link, taken) || (link->symbols.flags[taken] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK;
+            }
+            if (used)
+            {
+                bind_join_block(bind, link, &view, &batch->records);
+                bind->members_joined[word] |= members;
+            }
+        }
+    }
+    return used;
+}
+
+// Local targets are private to the checked packet. Each global target must still
+// be a static, nonlocal symbol with the TLS classification the packet validated.
+static __attribute__((unused)) LinkError bind_check_link(const Bind* bind, Link* link)
+{
+    bool valid = true;
+    for (uint32_t i = 0; valid && i < bind->named_count; i += 1)
+    {
+        const uint32_t entry = bind->named[i];
+        const SymbolId symbol = bind->name_symbols[entry];
+        const uint8_t flags = link->symbols.flags[symbol];
+        const uint8_t source = link->symbols.source[symbol];
+        const uint8_t allowed = (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS ? 2 : 1;
+        valid = (flags & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL && (bind->runtime->target_classes[entry + 1] & ~allowed) == 0 &&
+                source != BUSTER_LINK_SOURCE_RUNTIME_SHARED && source != BUSTER_LINK_SOURCE_FOREIGN_SHARED;
+    }
+    return valid ? link_check_with_ranges(link, bind->checked_ranges, bind->checked_count) : link_check(link);
+}
+
 // A static runtime's members: the closure, then each needed member joined in archive order.
 static void bind_static_members(Bind* bind, Link* link)
 {
     const Runtime* runtime = bind->runtime;
     const uint32_t words = (runtime->member_count + 63) / 64;
     bind_closure(bind, link);
+    if (bind->borrow && runtime->startup_bytes != 0 && runtime->batch_bytes != 0)
+    {
+        bool all = true;
+        for (uint32_t w = 0; all && w < words; w += 1)
+        {
+            all = (bind->members_needed[w] & runtime->batches[w].startup) == runtime->batches[w].startup;
+        }
+        if (all)
+        {
+            // Install read PTEs for the two contiguous startup spans while the snapshot is still read-only.
+            // Failure only leaves the kernel to fault in the pages on first access.
+            const uintptr_t mask = 4095;
+            const uintptr_t data = (uintptr_t)runtime->snapshot_data;
+            const uintptr_t batch = (uintptr_t)runtime->batch_data;
+            madvise((void*)(data & ~mask), (data & mask) + runtime->startup_bytes, MADV_POPULATE_READ);
+            madvise((void*)(batch & ~mask), (batch & mask) + runtime->batch_bytes, MADV_POPULATE_READ);
+        }
+    }
     for (uint32_t w = 0; bind->error == BIND_ERROR_NONE && w < words; w += 1)
     {
-        for (uint64_t pending = bind->members_needed[w]; pending != 0 && bind->error == BIND_ERROR_NONE; pending &= pending - 1)
+        const uint64_t members = bind->members_needed[w];
+        const bool joined = members != 0 && bind->borrow && runtime->batches != NULL && bind_batch(bind, link, w, members);
+        for (uint64_t pending = joined ? 0 : members; pending != 0 && bind->error == BIND_ERROR_NONE; pending &= pending - 1)
         {
             const uint32_t m = w * 64 + (uint32_t)__builtin_ctzll(pending);
             bind->members_joined[w] |= 1ull << (m % 64);
@@ -2108,6 +2225,11 @@ static bool bind_start(Bind* bind, Link* link, const Runtime* runtime, Arena* by
         .capacity = link->symbols.capacity,
     };
     const uint32_t override_room = runtime->global_names.count < link->symbols.count ? runtime->global_names.count : link->symbols.count;
+    if (bind->borrow && unit_base == 1 && runtime_kind_is_static(runtime->kind) && runtime->target_classes[0] == 1)
+    {
+        bind->checked_room = runtime->group_begin[RUNTIME_OBJECTS + runtime->member_count] + RUNTIME_OBJECTS;
+        bind->checked_ranges = BUSTER_ARENA_PUSH_ARRAY(arena, LinkCheckedRange, bind->checked_room);
+    }
     bind->name_symbols = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, runtime->global_names.count);
     bind->named = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, runtime->global_names.count);
     bind->members_needed = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, words + 1);

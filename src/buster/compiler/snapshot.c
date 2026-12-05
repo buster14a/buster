@@ -131,7 +131,7 @@ static __attribute__((unused)) bool snapshot_discard(const char* directory, Runt
 // The file
 
 #define BUSTER_SNAPSHOT_MAGIC 0x504e535254535542ull
-#define BUSTER_SNAPSHOT_VERSION 9
+#define BUSTER_SNAPSHOT_VERSION 10
 // Each kind's file: a dynamic PIE's runtime's, a static executable's, a static PIE's, a shared library's and a
 // position-dependent dynamic executable's (-no-pie).
 #define BUSTER_SNAPSHOT_NAME "runtime.snapshot"
@@ -187,6 +187,8 @@ typedef enum SnapshotRegion
     SNAPSHOT_REGION_MEMBERS,
     SNAPSHOT_REGION_STRINGS,
     SNAPSHOT_REGION_PIECES,
+    SNAPSHOT_REGION_BATCHES,
+    SNAPSHOT_REGION_TARGET_CLASSES,
     SNAPSHOT_REGION_PIECE_HASHES,
     SNAPSHOT_REGION_PIECE_DATA,
     SNAPSHOT_REGION_GLOBAL_OFFSET,
@@ -224,6 +226,7 @@ typedef enum SnapshotRegion
     SNAPSHOT_REGION_SYMBOL_VERSION,
     SNAPSHOT_REGION_SYMBOL_REFERENCE,
     SNAPSHOT_REGION_BINDINGS,
+    SNAPSHOT_REGION_BATCH_DATA,
     SNAPSHOT_REGIONS,
 } SnapshotRegion;
 
@@ -342,6 +345,7 @@ struct SnapshotHeader
     uint64_t file_bytes;
     // The directory's bytes, from the file's start: what its hash covers.
     uint64_t directory_bytes;
+    uint64_t cold_offset;
     uint8_t hash[16];
     // The executable that wrote it: an identity alone, without a path.
     RuntimeProbe compiler;
@@ -381,6 +385,10 @@ static void snapshot_columns(Runtime* runtime, const SnapshotCounts* counts, Sna
     columns[SNAPSHOT_REGION_MEMBERS] = (SnapshotColumn){ (void**)&runtime->members, sizeof(ImportMember), 0, counts->members };
     columns[SNAPSHOT_REGION_STRINGS] = (SnapshotColumn){ 0, 1, 0, 0 };
     columns[SNAPSHOT_REGION_PIECES] = (SnapshotColumn){ (void**)&runtime->pieces, sizeof(RuntimePiece), 0, counts->pieces };
+    const uint64_t batches = counts->kind == RUNTIME_KIND_STATIC || counts->kind == RUNTIME_KIND_STATIC_PIE ? ((uint64_t)counts->members + 63) / 64 : 0;
+    columns[SNAPSHOT_REGION_TARGET_CLASSES] = (SnapshotColumn){ (void**)&runtime->target_classes, 1, 0, runtime_kind_is_static((RuntimeKind)counts->kind) ? (uint64_t)counts->globals + 1 : 0 };
+    columns[SNAPSHOT_REGION_BATCHES] = (SnapshotColumn){ (void**)&runtime->batches, sizeof(RuntimeBatch), 0, batches };
+    columns[SNAPSHOT_REGION_BATCH_DATA] = (SnapshotColumn){ (void**)&runtime->batch_data, 1, 0, 0 };
     columns[SNAPSHOT_REGION_PIECE_HASHES] = (SnapshotColumn){ (void**)&runtime->piece_hashes, 16, 0, counts->pieces };
     columns[SNAPSHOT_REGION_PIECE_DATA] = (SnapshotColumn){ (void**)&runtime->piece_data, sizeof(*runtime->piece_data), 0, (uint64_t)counts->pieces + 1 };
     columns[SNAPSHOT_REGION_GLOBAL_OFFSET] = (SnapshotColumn){ (void**)&names->offset, sizeof(*names->offset), 0, counts->globals };
@@ -424,7 +432,6 @@ static __attribute__((unused)) uint64_t snapshot_record_offset(const SnapshotHea
 {
     const uint8_t* file = (const uint8_t*)header;
     const RuntimePiece* pieces = (const RuntimePiece*)(file + header->regions[SNAPSHOT_REGION_PIECES].offset);
-    const uint64_t* offsets = (const uint64_t*)(file + header->regions[SNAPSHOT_REGION_PIECE_DATA].offset);
     const uint32_t column = region - SNAPSHOT_REGIONS;
     uint32_t piece = 0;
     while (piece + 1 < header->counts.pieces && runtime_piece_records(pieces[piece].end, column) <= record)
@@ -433,7 +440,7 @@ static __attribute__((unused)) uint64_t snapshot_record_offset(const SnapshotHea
     }
     const ImportMark begin = runtime_piece_first(&pieces[piece], piece == 0);
     const RuntimePieceLayout layout = runtime_piece_layout(&pieces[piece], piece == 0);
-    return header->regions[SNAPSHOT_REGION_DATA].offset + offsets[piece] + layout.offsets[column] +
+    return header->regions[SNAPSHOT_REGION_DATA].offset + pieces[piece].packet_offset + layout.offsets[column] +
            (record - runtime_piece_records(begin, column)) * runtime_piece_widths[column];
 }
 
@@ -586,6 +593,8 @@ static void snapshot_view_columns(Runtime* runtime, uint8_t* file, uint64_t byte
     uint8_t* strings = file + header->regions[SNAPSHOT_REGION_STRINGS].offset;
     uint8_t* data = file + header->regions[SNAPSHOT_REGION_DATA].offset;
     runtime->snapshot_data = data;
+    runtime->startup_bytes = header->cold_offset;
+    runtime->batch_bytes = header->regions[SNAPSHOT_REGION_BATCH_DATA].bytes;
     runtime->byte_delta = (uintptr_t)data - 1;
     runtime->string_delta = (uintptr_t)strings - 1;
     String8* paths[SNAPSHOT_PATHS];
@@ -742,7 +751,7 @@ static bool snapshot_pieces_contiguous(const Runtime* runtime)
 static bool snapshot_region_copied(uint32_t region)
 {
     return region != SNAPSHOT_REGION_PROBES && region != SNAPSHOT_REGION_VERSIONS && region != SNAPSHOT_REGION_MEMBERS && region != SNAPSHOT_REGION_STRINGS &&
-           region != SNAPSHOT_REGION_PIECE_HASHES && region != SNAPSHOT_REGION_PIECE_DATA && region != SNAPSHOT_REGION_DATA;
+           region != SNAPSHOT_REGION_TARGET_CLASSES && region != SNAPSHOT_REGION_BATCHES && region != SNAPSHOT_REGION_BATCH_DATA && region != SNAPSHOT_REGION_PIECE_HASHES && region != SNAPSHOT_REGION_PIECE_DATA && region != SNAPSHOT_REGION_DATA;
 }
 
 // The strings, as the writer builds them in the file's image: room for `capacity` bytes, of which `length` are used.
@@ -804,21 +813,281 @@ static uint64_t snapshot_strings_bytes(const Runtime* runtime)
 }
 
 // The bytes the packet region needs: each piece's columns, names and atom bytes, with column and packet alignment.
-static uint64_t snapshot_data_bytes(const Runtime* runtime)
+static uint64_t snapshot_data_bytes(const Runtime* runtime, uint64_t* offsets)
 {
     uint64_t result = 0;
     for (uint32_t p = 0; p < RUNTIME_OBJECTS + runtime->member_count; p += 1)
     {
         const RuntimePiece* piece = &runtime->pieces[p];
-        const RuntimePieceLayout layout = runtime_piece_layout(piece, p == 0);
-        result += layout.atoms;
+        if (offsets != NULL)
+        {
+            offsets[p] = result;
+        }
+        result += runtime_piece_prefix_bytes(piece, p == 0);
         for (AtomId atom = piece->begin.atoms; atom < piece->end.atoms; atom += 1)
         {
             result += runtime->link.atoms.bytes[atom] != 0 ? runtime->link.atoms.size[atom] : 0;
         }
         result = (result + 7) & ~7ull;
     }
+    if (offsets != NULL)
+    {
+        offsets[RUNTIME_OBJECTS + runtime->member_count] = result;
+    }
     return result;
+}
+
+static void snapshot_piece_columns(const Link* link, const uint32_t* symbol_names, const void** columns)
+{
+    columns[RUNTIME_PIECE_NAME_BYTES] = link->names.bytes;
+    columns[RUNTIME_PIECE_NAME_LENGTH] = link->names.length;
+    columns[RUNTIME_PIECE_NAME_HASH] = link->names.hash;
+    columns[RUNTIME_PIECE_ATOM_CLASS] = link->atoms.class;
+    columns[RUNTIME_PIECE_ATOM_ALIGNMENT] = link->atoms.alignment_log2;
+    columns[RUNTIME_PIECE_ATOM_UNIT] = link->atoms.unit;
+    columns[RUNTIME_PIECE_ATOM_SIZE] = link->atoms.size;
+    columns[RUNTIME_PIECE_ATOM_BYTES] = link->atoms.bytes;
+    columns[RUNTIME_PIECE_ATOM_FIXUP_BEGIN] = link->atoms.fixup_begin;
+    columns[RUNTIME_PIECE_ATOM_FIXUP_COUNT] = link->atoms.fixup_count;
+    columns[RUNTIME_PIECE_SYMBOL_NAME] = link->symbols.name;
+    columns[RUNTIME_PIECE_SYMBOL_ATOM] = link->symbols.atom;
+    columns[RUNTIME_PIECE_SYMBOL_VALUE] = link->symbols.value;
+    columns[RUNTIME_PIECE_SYMBOL_SIZE] = link->symbols.size;
+    columns[RUNTIME_PIECE_SYMBOL_FLAGS] = link->symbols.flags;
+    columns[RUNTIME_PIECE_SYMBOL_SOURCE] = link->symbols.source;
+    columns[RUNTIME_PIECE_FIXUP_OFFSET] = link->fixups.offset;
+    columns[RUNTIME_PIECE_FIXUP_TARGET] = link->fixups.target;
+    columns[RUNTIME_PIECE_FIXUP_ADDEND] = link->fixups.addend;
+    columns[RUNTIME_PIECE_FIXUP_KIND] = link->fixups.kind;
+    columns[RUNTIME_PIECE_WIDE_ADDENDS] = link->fixups.wide_addends;
+    columns[RUNTIME_PIECE_PRIORITY_ATOM] = link->priorities.atom;
+    columns[RUNTIME_PIECE_PRIORITY_VALUE] = link->priorities.priority;
+    columns[RUNTIME_PIECE_SYMBOL_NAMES] = symbol_names;
+}
+
+// A block join preserves a piece's atom and fixup order and remaps targets from its own symbol table. Validate
+// those records with their final unit bias once. Only global target classes can change when a program is bound.
+static void snapshot_check_runtime(const Runtime* runtime, uint8_t* classes)
+{
+    memset(classes, 0, (uint64_t)runtime->global_names.count + 1);
+    Scratch scratch = scratch_begin(NULL);
+    Link link = runtime->link;
+    link.atoms.unit = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, link.atoms.count);
+    bool valid = link.atoms.unit != NULL;
+    for (AtomId a = 0; valid && a < link.atoms.count; a += 1)
+    {
+        valid = runtime->link.atoms.unit[a] < BUSTER_LINK_UNIT_SHARED - 1;
+        link.atoms.unit[a] = runtime->link.atoms.unit[a] + 1;
+    }
+    valid = valid && link_check(&link) == LINK_ERROR_NONE;
+    for (uint32_t p = 0; valid && p < RUNTIME_OBJECTS + runtime->member_count; p += 1)
+    {
+        const RuntimePiece* piece = &runtime->pieces[p];
+        uint64_t owned = 0;
+        for (AtomId a = piece->begin.atoms; valid && a < piece->end.atoms; a += 1)
+        {
+            const FixupId first = link.atoms.fixup_begin[a];
+            const uint32_t count = link.atoms.fixup_count[a];
+            valid = count == 0 || (first >= piece->begin.fixups && first <= piece->end.fixups && count <= piece->end.fixups - first);
+            owned += count;
+        }
+        valid = valid && owned == piece->end.fixups - piece->begin.fixups;
+        for (FixupId f = piece->begin.fixups; valid && f < piece->end.fixups; f += 1)
+        {
+            const SymbolId target = link.fixups.target[f];
+            valid = target >= piece->begin.symbols && target < piece->end.symbols;
+            const uint32_t entry = runtime->symbol_names[target];
+            const uint8_t flags = link.symbols.flags[target];
+            valid = valid && (entry == 0) == ((flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL) && entry <= runtime->global_names.count;
+            const uint8_t kind = link.fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
+            if (valid && entry != 0 && kind != BUSTER_LINK_FIXUP_SIZE32 && kind != BUSTER_LINK_FIXUP_SIZE64)
+            {
+                classes[entry] |= (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS ? 2 : 1;
+            }
+        }
+    }
+    classes[0] = valid;
+    scratch_end(scratch);
+}
+
+// Store a relocatable partial link. Its atom/name offsets point back to the original packets,
+// so the aggregate adds only columns and never a second copy of libc text or constants.
+static bool snapshot_batch_packet(const Runtime* runtime, const Link* link, const uint32_t* entries, RuntimeBatch* batch, Arena* image, uint64_t origin)
+{
+    const RuntimePieceLayout layout = runtime_piece_layout(&batch->records, false);
+    for (SymbolId s = 1; s < link->symbols.count; s += 1)
+    {
+        batch->strong += entries[s] != 0 && (link->symbols.flags[s] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_GLOBAL && bind_symbol_defined(link, s);
+    }
+    const uint64_t packet_bytes = layout.atoms + (((uint64_t)batch->strong * 4 + 7) & ~7ull);
+    uint8_t* packet = arena_push(image, packet_bytes, 8);
+    if (packet != NULL)
+    {
+        const void* columns[BUSTER_RUNTIME_PIECE_COLUMNS];
+        snapshot_piece_columns(link, entries, columns);
+        memset(packet, 0, packet_bytes);
+        for (uint32_t c = 0; c < BUSTER_RUNTIME_PIECE_COLUMNS; c += 1)
+        {
+            const uint64_t count = runtime_piece_records(batch->records.end, c) - 1;
+            const uint64_t width = runtime_piece_widths[c];
+            uint8_t* to = packet + layout.offsets[c];
+            if (c == RUNTIME_PIECE_NAME_BYTES || c == RUNTIME_PIECE_ATOM_BYTES)
+            {
+                const uintptr_t* pointers = columns[c];
+                for (uint64_t i = 0; i < count; i += 1)
+                {
+                    ((uintptr_t*)to)[i] = pointers[i + 1] != 0 ? pointers[i + 1] - runtime->byte_delta : 0;
+                }
+            }
+            else
+            {
+                memcpy(to, (const uint8_t*)columns[c] + width, width * count);
+            }
+        }
+        batch->offset = (uint64_t)(packet - image->base) - origin;
+        batch->bytes = packet_bytes;
+        uint32_t* definitions = (uint32_t*)(packet + layout.atoms);
+        uint32_t defined = 0;
+        for (SymbolId s = 1; s < link->symbols.count; s += 1)
+        {
+            if (entries[s] != 0 && (link->symbols.flags[s] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_GLOBAL && bind_symbol_defined(link, s))
+            {
+                definitions[defined++] = entries[s] - 1;
+            }
+        }
+        runtime_packet_hash(packet, batch->bytes, batch->hash);
+    }
+    return packet != NULL;
+}
+
+// A packet view biases its columns by the original runtime ids. Keep every biased pointer inside the mapping.
+static bool snapshot_packet_prefix(const RuntimePiece* piece, uint64_t prefix)
+{
+    const ImportMark begin = piece->begin;
+    return prefix >= begin.name_bytes && prefix >= 8ull * begin.names && prefix >= 8ull * begin.atoms &&
+           prefix >= 8ull * begin.symbols && prefix >= 4ull * begin.fixups && prefix >= 8ull * begin.wide_addends && prefix >= 4ull * begin.priorities;
+}
+
+// Find the startup closure with the ordinary archive rules and no application definitions. Lay those members out
+// after the CRT objects, with the remaining members following in a second run. Logical ids stay in archive order.
+static uint64_t snapshot_place_startup(const Runtime* runtime, RuntimeBatch* batches, RuntimePiece* pieces, const uint64_t* offsets, uint64_t data_offset)
+{
+    const uint32_t words = (runtime->member_count + 63) / 64;
+    memset(batches, 0, (uint64_t)words * sizeof(*batches));
+    Arena work = arena_reserve(UINT64_C(1) << 32);
+    uint64_t names = 0;
+    uint64_t atoms = 0;
+    const LinkCapacity cap = bind_capacity_needed(runtime, NULL, 0, &work, &names, &atoms);
+    Link link;
+    Bind bind;
+    bool ready = work.base != NULL && link_initialize(&link, &work, &work, cap) && bind_begin(&bind, &link, runtime, &work, 0, &work);
+    uint64_t boundary = offsets[RUNTIME_OBJECTS];
+    if (ready)
+    {
+        bind_closure(&bind, &link);
+        for (uint32_t w = 0; w < words; w += 1)
+        {
+            RuntimeBatch* batch = &batches[w];
+            batch->startup = bind.members_needed[w];
+            batch->original_offset = boundary;
+            for (uint64_t left = batch->startup; left != 0; left &= left - 1)
+            {
+                const uint32_t p = RUNTIME_OBJECTS + 64 * w + (uint32_t)__builtin_ctzll(left);
+                boundary += offsets[p + 1] - offsets[p];
+            }
+            batch->original_bytes = boundary - batch->original_offset;
+        }
+        uint64_t hot = offsets[RUNTIME_OBJECTS];
+        uint64_t cold = boundary;
+        for (uint32_t m = 0; ready && m < runtime->member_count; m += 1)
+        {
+            const uint32_t p = RUNTIME_OBJECTS + m;
+            uint64_t* next = (batches[m / 64].startup >> (m % 64) & 1) != 0 ? &hot : &cold;
+            pieces[p].packet_offset = *next;
+            ready = snapshot_packet_prefix(&pieces[p], data_offset + *next);
+            *next += offsets[p + 1] - offsets[p];
+        }
+    }
+    arena_release(&work);
+    if (!ready)
+    {
+        memset(batches, 0, (uint64_t)words * sizeof(*batches));
+        for (uint32_t m = 0; m < runtime->member_count; m += 1)
+        {
+            pieces[RUNTIME_OBJECTS + m].packet_offset = offsets[RUNTIME_OBJECTS + m];
+        }
+    }
+    return ready ? boundary : 0;
+}
+
+// Each matching window can join independently. A changed window, a COMDAT selection or a group whose symbols
+// cannot be merged uses the original members in archive order. Both representations refer to the same atom bytes.
+static bool snapshot_batches(Runtime* runtime, RuntimeBatch* batches, Arena* image)
+{
+    const uint32_t words = (runtime->member_count + 63) / 64;
+    const uint64_t origin = image->length;
+    Arena work = arena_reserve(UINT64_C(1) << 32);
+    uint64_t names = 0;
+    uint64_t atoms = 0;
+    const LinkCapacity cap = bind_capacity(runtime, &names, &atoms);
+    Link empty;
+    bool ready = work.base != NULL && link_initialize(&empty, &work, &work, cap);
+    Bind bind;
+    Link head = ready ? empty : (Link){ 0 };
+    ready = ready && bind_begin_borrowed(&bind, &head, runtime, &work, 0, &work);
+    if (ready)
+    {
+        bind.resolving = true;
+        bind.program_symbols = 1;
+        uint32_t* entries = BUSTER_ARENA_PUSH_ARRAY(&work, uint32_t, empty.symbols.capacity);
+        ready = entries != NULL;
+        for (uint32_t w = 0; ready && w < words; w += 1)
+        {
+            const uint64_t members = batches[w].startup;
+            if (__builtin_popcountll(members) < 2)
+            {
+                continue;
+            }
+            Link link = empty;
+            const ImportMark begin = import_mark(&link, &work);
+            memset(bind.name_symbols, 0, runtime->global_names.count * sizeof(SymbolId));
+            bind.named_count = 0;
+            bind.error = BIND_ERROR_NONE;
+            RuntimeBatch batch = batches[w];
+            bool plain = true;
+            for (uint64_t left = members; plain && left != 0; left &= left - 1)
+            {
+                const uint32_t p = RUNTIME_OBJECTS + 64 * w + (uint32_t)__builtin_ctzll(left);
+                const RuntimePiece* piece = &runtime->pieces[p];
+                const uint64_t name_bytes = piece->end.name_bytes - piece->begin.name_bytes;
+                batch.name_room = name_bytes > batch.name_room ? name_bytes : batch.name_room;
+                batch.raw_symbols += piece->end.symbols - piece->begin.symbols;
+                plain = runtime->group_begin[p] == runtime->group_begin[p + 1] && bind_join(&bind, &link, p);
+            }
+            if (plain)
+            {
+                memset(entries, 0, link.symbols.count * sizeof(*entries));
+                for (uint32_t i = 0; i < bind.named_count; i += 1)
+                {
+                    const uint32_t entry = bind.named[i];
+                    entries[bind.name_symbols[entry]] = entry + 1;
+                }
+                batch.records = (RuntimePiece){ .begin = begin, .end = import_mark(&link, &work) };
+                batch.records.begin.name_bytes = 0;
+                batch.records.end.name_bytes = 0;
+                batch.records.begin.arena = 0;
+                batch.records.end.arena = 0;
+                ready = snapshot_batch_packet(runtime, &link, entries, &batch, image, origin);
+                if (ready)
+                {
+                    runtime_packet_hash(runtime->snapshot_data + batch.original_offset, batch.original_bytes, batch.original_hash);
+                    batches[w] = batch;
+                }
+            }
+        }
+    }
+    arena_release(&work);
+    return ready;
 }
 
 // The file's image of the runtime, from `arena`: its bytes and size, or 0 if the arena has no room, a pointer of the
@@ -838,7 +1107,7 @@ static uint8_t* snapshot_image(const Runtime* runtime, const RuntimeProbe* compi
     };
     snapshot_columns(&source, &header.counts, columns);
     const uint64_t strings_bytes = snapshot_strings_bytes(runtime);
-    const uint64_t data_bytes = runtime->snapshot == 0 ? snapshot_data_bytes(runtime) : 0;
+    const uint64_t data_bytes = runtime->snapshot == 0 ? snapshot_data_bytes(runtime, NULL) : 0;
     uint64_t end = sizeof(SnapshotHeader);
     for (uint32_t r = 0; r < SNAPSHOT_REGIONS; r += 1)
     {
@@ -948,42 +1217,29 @@ static uint8_t* snapshot_image(const Runtime* runtime, const RuntimeProbe* compi
         uint8_t* data = image + header.regions[SNAPSHOT_REGION_DATA].offset;
         uint64_t* piece_data = (uint64_t*)(image + header.regions[SNAPSHOT_REGION_PIECE_DATA].offset);
         const Link* link = &runtime->link;
-        const void* const source_columns[BUSTER_RUNTIME_PIECE_COLUMNS] = {
-            [RUNTIME_PIECE_NAME_BYTES] = link->names.bytes,
-            [RUNTIME_PIECE_NAME_LENGTH] = link->names.length,
-            [RUNTIME_PIECE_NAME_HASH] = link->names.hash,
-            [RUNTIME_PIECE_ATOM_CLASS] = link->atoms.class,
-            [RUNTIME_PIECE_ATOM_ALIGNMENT] = link->atoms.alignment_log2,
-            [RUNTIME_PIECE_ATOM_UNIT] = link->atoms.unit,
-            [RUNTIME_PIECE_ATOM_SIZE] = link->atoms.size,
-            [RUNTIME_PIECE_ATOM_BYTES] = link->atoms.bytes,
-            [RUNTIME_PIECE_ATOM_FIXUP_BEGIN] = link->atoms.fixup_begin,
-            [RUNTIME_PIECE_ATOM_FIXUP_COUNT] = link->atoms.fixup_count,
-            [RUNTIME_PIECE_SYMBOL_NAME] = link->symbols.name,
-            [RUNTIME_PIECE_SYMBOL_ATOM] = link->symbols.atom,
-            [RUNTIME_PIECE_SYMBOL_VALUE] = link->symbols.value,
-            [RUNTIME_PIECE_SYMBOL_SIZE] = link->symbols.size,
-            [RUNTIME_PIECE_SYMBOL_FLAGS] = link->symbols.flags,
-            [RUNTIME_PIECE_SYMBOL_SOURCE] = link->symbols.source,
-            [RUNTIME_PIECE_FIXUP_OFFSET] = link->fixups.offset,
-            [RUNTIME_PIECE_FIXUP_TARGET] = link->fixups.target,
-            [RUNTIME_PIECE_FIXUP_ADDEND] = link->fixups.addend,
-            [RUNTIME_PIECE_FIXUP_KIND] = link->fixups.kind,
-            [RUNTIME_PIECE_WIDE_ADDENDS] = link->fixups.wide_addends,
-            [RUNTIME_PIECE_PRIORITY_ATOM] = link->priorities.atom,
-            [RUNTIME_PIECE_PRIORITY_VALUE] = link->priorities.priority,
-            [RUNTIME_PIECE_SYMBOL_NAMES] = runtime->symbol_names,
-        };
-        uint64_t at = 0;
+        const void* source_columns[BUSTER_RUNTIME_PIECE_COLUMNS];
+        snapshot_piece_columns(link, runtime->symbol_names, source_columns);
+        RuntimePiece* pieces = (RuntimePiece*)(image + header.regions[SNAPSHOT_REGION_PIECES].offset);
+        snapshot_data_bytes(runtime, piece_data);
+        for (uint32_t p = 0; p < header.counts.pieces; p += 1)
+        {
+            pieces[p].packet_offset = piece_data[p];
+        }
+        if (runtime_kind_is_static(runtime->kind))
+        {
+            snapshot_check_runtime(runtime, image + header.regions[SNAPSHOT_REGION_TARGET_CLASSES].offset);
+            header.cold_offset = snapshot_place_startup(runtime, (RuntimeBatch*)(image + header.regions[SNAPSHOT_REGION_BATCHES].offset),
+                                                        pieces, piece_data, header.regions[SNAPSHOT_REGION_DATA].offset);
+        }
         for (uint32_t p = 0; fits && p < header.counts.pieces; p += 1)
         {
             const RuntimePiece* piece = &runtime->pieces[p];
             const ImportMark begin = runtime_piece_first(piece, p == 0);
             const ImportMark finish = piece->end;
             const RuntimePieceLayout layout = runtime_piece_layout(piece, p == 0);
-            const uint64_t packet_offset = at;
+            const uint64_t packet_offset = pieces[p].packet_offset;
+            uint64_t at = packet_offset;
             uint8_t* packet = data + at;
-            piece_data[p] = at;
             uint64_t previous = 0;
             for (uint32_t c = 0; c < BUSTER_RUNTIME_PIECE_COLUMNS; c += 1)
             {
@@ -1022,10 +1278,8 @@ static uint8_t* snapshot_image(const Runtime* runtime, const RuntimeProbe* compi
             }
             const uint64_t aligned = (at + 7) & ~7ull;
             memset(data + at, 0, aligned - at);
-            at = aligned;
+            fits = fits && aligned - packet_offset == piece_data[p + 1] - piece_data[p];
         }
-        piece_data[header.counts.pieces] = at;
-        fits = fits && at == data_bytes;
     }
     if (fits)
     {
@@ -1039,6 +1293,15 @@ static uint8_t* snapshot_image(const Runtime* runtime, const RuntimeProbe* compi
         for (uint32_t p = 0; p < header.counts.pieces; p += 1)
         {
             runtime_piece_hash(&view, p, hashes + 16 * (uint64_t)p);
+        }
+        if (header.cold_offset != 0)
+        {
+            const uint64_t before = arena->length;
+            fits = snapshot_batches(&view, (RuntimeBatch*)(image + header.regions[SNAPSHOT_REGION_BATCHES].offset), arena);
+            header.regions[SNAPSHOT_REGION_BATCH_DATA].bytes = arena->length - before;
+            end += arena->length - before;
+            header.file_bytes = end;
+            memcpy(image, &header, sizeof(header));
         }
         snapshot_hash(image, header.directory_bytes, header.hash);
         memcpy(image + offsetof(SnapshotHeader, hash), header.hash, sizeof(header.hash));
@@ -1250,7 +1513,7 @@ static bool snapshot_valid_header(const SnapshotHeader* header, uint64_t bytes, 
     for (uint32_t r = 0; result && r < SNAPSHOT_REGIONS; r += 1)
     {
         const SnapshotPlace place = header->regions[r];
-        const bool sized = r == SNAPSHOT_REGION_STRINGS || r == SNAPSHOT_REGION_DATA || place.bytes == columns[r].element * columns[r].count;
+        const bool sized = r == SNAPSHOT_REGION_STRINGS || r == SNAPSHOT_REGION_DATA || r == SNAPSHOT_REGION_BATCH_DATA || place.bytes == columns[r].element * columns[r].count;
         const bool side = r < BUSTER_SNAPSHOT_PIECE_REGIONS ? place.offset <= header->directory_bytes && place.bytes <= header->directory_bytes - place.offset : place.offset >= header->directory_bytes;
         result = place.offset % snapshot_region_alignment(r) == 0 && place.offset >= previous_end && place.offset <= bytes && place.bytes <= bytes - place.offset && sized && side;
         previous_end = result ? place.offset + place.bytes : previous_end;
@@ -1283,7 +1546,11 @@ static bool snapshot_valid_packets(const SnapshotHeader* header)
                                             (int)counts->object_wide_addends, (int)counts->object_priorities, 0, 0);
     __m256i previous = _mm256_set1_epi32(1);
     uint64_t previous_names = 0;
-    bool result = offsets[0] == 0 && offsets[counts->pieces] == data_bytes;
+    const RuntimeBatch* batches = (const RuntimeBatch*)(file + header->regions[SNAPSHOT_REGION_BATCHES].offset);
+    uint64_t hot = offsets[RUNTIME_OBJECTS];
+    uint64_t cold = header->cold_offset;
+    bool result = offsets[0] == 0 && offsets[counts->pieces] == data_bytes && cold <= data_bytes && hot <= data_bytes &&
+                  (cold == 0 || runtime_kind_is_static((RuntimeKind)counts->kind));
     for (uint32_t p = 0; result && p < counts->pieces; p += 1)
     {
         const RuntimePiece* piece = &pieces[p];
@@ -1293,9 +1560,27 @@ static bool snapshot_valid_packets(const SnapshotHeader* header)
                  _mm256_mask_cmple_epu32_mask(0x3f, begin, end) == 0x3f && _mm256_mask_cmple_epu32_mask(0x3f, end, limits) == 0x3f &&
                  piece->begin.name_bytes == previous_names && piece->end.name_bytes >= previous_names && piece->end.name_bytes <= counts->names_run_bytes &&
                  offsets[p] % BUSTER_SNAPSHOT_PIECE_ALIGNMENT == 0 && offsets[p] <= offsets[p + 1] && offsets[p + 1] <= data_bytes;
+        const uint64_t length = offsets[p + 1] - offsets[p];
         if (result)
         {
-            result = runtime_piece_prefix_bytes(piece, p == 0) <= offsets[p + 1] - offsets[p];
+            result = runtime_piece_prefix_bytes(piece, p == 0) <= length;
+        }
+        if (result && header->cold_offset != 0 && p >= RUNTIME_OBJECTS)
+        {
+            const uint32_t m = p - RUNTIME_OBJECTS;
+            const RuntimeBatch* batch = &batches[m / 64];
+            uint64_t* next = (batch->startup >> (m % 64) & 1) != 0 ? &hot : &cold;
+            result = (m % 64 != 0 || hot == batch->original_offset) && piece->packet_offset == *next && *next <= data_bytes && length <= data_bytes - *next &&
+                     snapshot_packet_prefix(piece, header->regions[SNAPSHOT_REGION_DATA].offset + *next);
+            *next += length;
+            if (m % 64 == 63 || m + 1 == counts->members)
+            {
+                result = result && hot >= batch->original_offset && batch->original_bytes == hot - batch->original_offset;
+            }
+        }
+        else
+        {
+            result = result && piece->packet_offset == offsets[p];
         }
         if (p + 1 == RUNTIME_OBJECTS)
         {
@@ -1305,6 +1590,28 @@ static bool snapshot_valid_packets(const SnapshotHeader* header)
         previous_names = piece->end.name_bytes;
     }
     result = result && _mm256_mask_cmpeq_epi32_mask(0x3f, previous, limits) == 0x3f && previous_names == counts->names_run_bytes;
+    result = result && (header->cold_offset == 0 || (hot == header->cold_offset && cold == data_bytes));
+    const uint64_t batch_bytes = header->regions[SNAPSHOT_REGION_BATCH_DATA].bytes;
+    uint64_t consumed = 0;
+    for (uint32_t w = 0; result && w < header->regions[SNAPSHOT_REGION_BATCHES].bytes / sizeof(*batches); w += 1)
+    {
+        const RuntimeBatch* batch = &batches[w];
+        const uint32_t left = counts->members - 64 * w;
+        result = (left >= 64 || (batch->startup & ~_bzhi_u64(UINT64_MAX, left)) == 0) && (header->cold_offset != 0 || batch->startup == 0);
+        if (batch->bytes != 0)
+        {
+            const __m256i begin = _mm256_maskz_loadu_epi32(0x3f, &batch->records.begin);
+            const __m256i end = _mm256_maskz_loadu_epi32(0x3f, &batch->records.end);
+            result = result && __builtin_popcountll(batch->startup) >= 2 && _mm256_mask_cmpeq_epi32_mask(0x3f, begin, _mm256_set1_epi32(1)) == 0x3f &&
+                     _mm256_mask_cmple_epu32_mask(0x3f, begin, end) == 0x3f && _mm256_mask_cmple_epu32_mask(0x3f, end, limits) == 0x3f &&
+                     batch->records.begin.name_bytes == 0 && batch->records.end.name_bytes == 0 && batch->offset == consumed &&
+                     batch->bytes <= batch_bytes - consumed && batch->strong < batch->records.end.symbols &&
+                     batch->raw_symbols < counts->symbols && batch->name_room <= counts->names_run_bytes &&
+                     batch->bytes == runtime_piece_prefix_bytes(&batch->records, false) + (((uint64_t)batch->strong * 4 + 7) & ~7ull);
+            consumed += result ? batch->bytes : 0;
+        }
+    }
+    result = result && consumed == batch_bytes;
     return result;
 }
 

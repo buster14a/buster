@@ -13873,7 +13873,7 @@ static void check_driver_check_main(void* argument)
 
 // The bound link's link_check: on `wanted` lanes, a round of several units' flow (#905) on those the worker budget gives
 // (link_check_lanes, the same answer), or on the calling thread when there is one.
-static LinkError check_driver_link_check(Link* link, CheckProgramLanes* lanes, uint32_t wanted)
+static LinkError check_driver_link_check(Bind* bind, Link* link, CheckProgramLanes* lanes, uint32_t wanted)
 {
     CheckDriverCheck check = { .link = link, .result = LINK_ERROR_NONE };
     WorkerBudgetLease lease = { .control = -1, .reply = -1, .child = -1 };
@@ -13886,7 +13886,7 @@ static LinkError check_driver_link_check(Link* link, CheckProgramLanes* lanes, u
     }
     else
     {
-        check.result = link_check(link);
+        check.result = bind->checked_count != 0 ? bind_check_link(bind, link) : link_check(link);
     }
     check_units_slots_back(lanes->units_flow, &lease);
     return check.result;
@@ -14311,7 +14311,7 @@ static bool check_units_system_declared(const CheckUnitsUnit* units, uint32_t co
 // which the merge joins (#779).
 static bool check_driver_executable(const CheckProgram* program, const CheckDataPrepared* data, const Parser* parser,
                                      Preprocessor* pp, TypeTable* types, const char* output_path, bool scalar, bool verify, bool debug,
-                                     bool unwind, const CheckDriverLibraries* libraries, CheckProgramLanes* lanes, Arena* scratch, CheckClock* stage_clock,
+                                     bool unwind, const CheckDriverLibraries* libraries, CheckProgramLanes* lanes, Arena* storage, Arena* scratch, CheckClock* stage_clock,
                                      const CheckUnitsUnit* units, uint32_t unit_count, RuntimeKind runtime_kind)
 {
     (void)scalar;
@@ -14330,17 +14330,23 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         const bool naming = libraries->count != 0 && opened.error == RUNTIME_ERROR_NONE;
         const RuntimeError imported = naming ? runtime_libraries_import_options(&named, &runtime, libraries->names, libraries->count, libraries->directories,
                                                                                 libraries->directory_count, libraries->required) : RUNTIME_ERROR_NONE;
-        Arena output = arena_reserve(UINT64_C(1) << 34);
+        // The frontend's completed tables stay live below its mark. Append the link and its binding when the
+        // tail has room for both original reservations. Several units own their tables on separate lanes.
+        const bool reuse = runtime.snapshot != NULL && runtime_kind_is_static(runtime_kind) && storage != NULL &&
+                           storage->capacity - storage->length >= (UINT64_C(1) << 34) + (UINT64_C(1) << 32);
+        const uint64_t storage_mark = reuse ? storage->length : 0;
+        Arena local_output = reuse ? (Arena){ 0 } : arena_reserve(UINT64_C(1) << 34);
+        Arena* output = reuse ? storage : &local_output;
         Arena bytes = arena_reserve(UINT64_C(1) << 34);
         // The small static bind's scattered table writes occupy a fraction of a huge page (#2546).
         const uint64_t bind_small = runtime_kind_is_static(runtime_kind) ? (512ull << 10) : BUSTER_ARENA_SMALL_BYTES;
-        Arena arena = arena_reserve_small(UINT64_C(1) << 32, bind_small);
+        Arena arena = reuse ? (Arena){ 0 } : arena_reserve_small(UINT64_C(1) << 32, bind_small);
         const uint64_t mark = scratch->length;
         Bind bind = { 0 };
         CheckProgramBinding binding = {
             .runtime = &runtime,
             .bind = &bind,
-            .arena = &arena,
+            .arena = reuse ? output : &arena,
             // One link against the runtime just opened: a snapshot's atoms' bytes are borrowed, and the write below
             // stages the chunks that hold them (#2546).
             .borrow = true,
@@ -14352,7 +14358,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         CheckProgramRows rows = { 0 };
         CheckDebug dwarf = { 0 };
         char name[256] = { 0 };
-        valid = opened.error == RUNTIME_ERROR_NONE && imported == RUNTIME_ERROR_NONE && output.base != 0 && bytes.base != 0 && arena.base != 0;
+        valid = opened.error == RUNTIME_ERROR_NONE && imported == RUNTIME_ERROR_NONE && output->base != 0 && bytes.base != 0 && binding.arena->base != 0;
         if (opened.error != RUNTIME_ERROR_NONE)
         {
             fprintf(stderr, "error: can't import the C runtime%s%s\n", runtime.failed_file[0] != 0 ? ": " : "", runtime.failed_file);
@@ -14371,10 +14377,10 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         WorkerBudgetLease merge_lease = { .control = -1, .reply = -1, .child = -1 };
         const uint32_t merge_lanes = valid && units != NULL && lanes->units_flow != NULL && lanes->lanes > 1 ?
                                          check_units_slots(lanes->budget, lanes->lanes, &merge_lease) : 1;
-        const bool emitted = !valid || (merge_lanes > 1   ? check_units_merge_lanes(&code.link, units, unit_count, &binding, debug ? &dwarf.attach : NULL, &output, &bytes,
+        const bool emitted = !valid || (merge_lanes > 1   ? check_units_merge_lanes(&code.link, units, unit_count, &binding, debug ? &dwarf.attach : NULL, output, &bytes,
                                                                                     scratch, merge_lanes, lanes->units_flow, &merge_lease) :
-                                        units != NULL     ? check_units_merge(&code.link, units, unit_count, &binding, debug ? &dwarf.attach : NULL, &output, &bytes, scratch) :
-                                                            check_program_emit_timed(&code, program, parser, pp->table, data->capacity, BUSTER_SCALAR_PATH(scalar), &output,
+                                        units != NULL     ? check_units_merge(&code.link, units, unit_count, &binding, debug ? &dwarf.attach : NULL, output, &bytes, scratch) :
+                                                            check_program_emit_timed(&code, program, parser, pp->table, data->capacity, BUSTER_SCALAR_PATH(scalar), output,
                                                                                      &bytes, scratch, &binding, false, debug ? &rows : NULL, unwind, verify, lanes, stage_clock));
         check_units_slots_back(lanes->units_flow, &merge_lease);
         if (units != NULL)
@@ -14408,7 +14414,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         // do, and a zero-filled variable in one is data. The units' links had theirs before they were kept
         // (check_driver_object's).
         ObjectAtomSection* sections = 0;
-        if (valid && units == NULL && !check_program_sections(&code, program, &bytes, &output, &sections))
+        if (valid && units == NULL && !check_program_sections(&code, program, &bytes, output, &sections))
         {
             check_driver_emission_failed(parser, pp, &code);
             valid = false;
@@ -14417,7 +14423,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         // The units' DWARF is in the merge's (check_units_merge_debug).
         if (valid && debug && units == NULL)
         {
-            valid = check_program_debug_build(&dwarf, program, &rows, parser, pp, &output, scratch, lanes);
+            valid = check_program_debug_build(&dwarf, program, &rows, parser, pp, output, scratch, lanes);
             if (!valid)
             {
                 fprintf(stderr, "error: can't make the debug information: no memory, or a source name or file name DWARF can't hold\n");
@@ -14494,7 +14500,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         if (valid)
         {
             // Several units' bound link is checked on their lanes (#778).
-            const LinkError checked = check_driver_link_check(&code.link, lanes, units != NULL ? lanes->lanes : 1);
+            const LinkError checked = check_driver_link_check(&bind, &code.link, lanes, units != NULL ? lanes->lanes : 1);
             valid = checked == LINK_ERROR_NONE;
             if (valid && runtime_kind == RUNTIME_KIND_STATIC)
             {
@@ -14587,6 +14593,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
                     .runtime = runtime_kind == RUNTIME_KIND_STATIC || runtime_kind == RUNTIME_KIND_STATIC_PIE ? &static_inputs : NULL,
                     .debug = debug ? &dwarf.attach : NULL,
                     .symbols = selected != NULL ? &symbols : NULL,
+                    .workspace = bind.borrow && runtime_kind_is_static(runtime_kind) ? output : NULL,
                     .borrowed = bind.borrow ? runtime.snapshot : NULL,
                     .borrowed_bytes = bind.borrow ? runtime.snapshot_bytes : 0,
                 },
@@ -14638,7 +14645,11 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         check_program_lanes_release(lanes);
         arena_release(&arena);
         arena_release(&bytes);
-        arena_release(&output);
+        arena_release(&local_output);
+        if (reuse)
+        {
+            arena_pop_to(storage, storage_mark);
+        }
         if (naming)
         {
             runtime_libraries_release(&named);
@@ -17536,7 +17547,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         if (selection && result == 0)
                         {
                             result = check_driver_executable(&selected.program, &selected.data, checking, pp, &types, output != 0 ? output : "a.out", scalar, verify,
-                                                             source_rows, unwind_tables, command->libraries, lanes, scratch, stage_clock, NULL, 0, command->runtime_kind) ? 0 : 1;
+                                                             source_rows, unwind_tables, command->libraries, lanes, output_arena, scratch, stage_clock, NULL, 0, command->runtime_kind) ? 0 : 1;
                         }
                         else if (!selection)
                         {

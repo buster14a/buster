@@ -6207,7 +6207,10 @@ static void executable_chunk(Link* link, ExecutableShared* shared, const Executa
     const uint64_t begin = shared->boundaries[chunk];
     const uint64_t end = shared->boundaries[chunk + 1];
     const bool staged = file >= 0 && (options->stage || executable_chunk_borrows(shared->pieces, layout->piece_count, begin, end, options->borrowed, options->borrowed_bytes));
-    Scratch scratch = scratch_begin(0);
+    Arena* workspace = lane_count() == 1 && staged ? options->workspace : NULL;
+    const uint64_t room = workspace != NULL ? workspace->capacity - workspace->length : 0;
+    const bool reuse = room >= 64 + _Alignof(struct iovec) + sizeof(struct iovec) && end - begin <= room - 64 - _Alignof(struct iovec) - sizeof(struct iovec);
+    Scratch scratch = reuse ? (Scratch){ .arena = workspace, .length = workspace->length } : scratch_begin(0);
     uint8_t* staged_bytes = staged ? arena_push(scratch.arena, end - begin, 64) : 0;
     const FixupId failed = staged ? (staged_bytes != 0 ? executable_stage_chunk(link, layout, patch, shared->pieces, layout->piece_count, begin, end, staged_bytes) : 0)
                                   : executable_patch_chunk(link, patch, shared->pieces, layout->piece_count, begin, end);
@@ -6855,18 +6858,20 @@ static void executable_debug_sections(const Link* link, const ExecutableLayout* 
     }
 }
 
-BUSTER_LINKER_ENTRY bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result)
+BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* options, ExecutableResult* result, bool plain_static)
 {
     const ExecutableSymbols selected = executable_symbol_list(options);
     const bool symbols = options->symbols != 0 || options->debug != 0;
     const uint32_t lane = lane_index();
     const uint32_t lanes = lane_count();
-    const ExecutableDynamic* dynamic_options = options->dynamic;
+    const ExecutableDynamic* dynamic_options = plain_static ? NULL : options->dynamic;
     // A PIE (dynamic, or with the static runtime a static PIE), and the static runtime (a static executable with the C
     // runtime, or a static PIE): its IFUNCs, its TLS accesses' relaxation and the names its startup looks for.
     const bool dynamic = dynamic_options != 0;
-    const bool runtime = options->runtime != 0;
+    const bool runtime = plain_static || options->runtime != 0;
     Scratch scratch = scratch_begin(0);
+    Arena* workspace = lanes == 1 ? options->workspace : NULL;
+    const uint64_t workspace_mark = workspace != NULL ? workspace->length : 0;
     ExecutableShared* allocated = 0;
     if (lane == 0)
     {
@@ -6874,7 +6879,18 @@ BUSTER_LINKER_ENTRY bool executable_write(Link* link, const ExecutableOptions* o
         result->start_time = executable_now();
         // A position-dependent image is an executable's alone, and the static runtime's image is a static PIE.
         const bool valid = executable_dynamic_valid(link, dynamic_options) && (dynamic_options == 0 || !dynamic_options->position_dependent || options->runtime == 0);
-        allocated = valid ? executable_allocate(scratch.arena, link, lanes, options) : 0;
+        if (valid && workspace != NULL)
+        {
+            allocated = executable_allocate(workspace, link, lanes, options);
+            if (allocated == NULL)
+            {
+                arena_pop_to(workspace, workspace_mark);
+            }
+        }
+        if (valid && allocated == NULL)
+        {
+            allocated = executable_allocate(scratch.arena, link, lanes, options);
+        }
         if (allocated != 0)
         {
             const bool sections = !link->has_section_names || executable_bound_sections(link, dynamic_options != 0 || options->runtime != 0, scratch.arena, allocated, result);
@@ -7371,6 +7387,20 @@ BUSTER_LINKER_ENTRY bool executable_write(Link* link, const ExecutableOptions* o
         result->phase_times[EXECUTABLE_PHASE_FINISH] = executable_now();
     }
     succeeded = lane_broadcast(succeeded, 0) != 0;
+    if (workspace != NULL)
+    {
+        arena_pop_to(workspace, workspace_mark);
+    }
     scratch_end(scratch);
     return succeeded;
+}
+
+// Keep the serial static executable's hot path independent of the dynamic loader's symbol and relocation tables.
+BUSTER_LINKER_ENTRY bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result)
+{
+    if (options->runtime != NULL && options->dynamic == NULL)
+    {
+        return executable_write_kind(link, options, result, true);
+    }
+    return executable_write_kind(link, options, result, false);
 }
