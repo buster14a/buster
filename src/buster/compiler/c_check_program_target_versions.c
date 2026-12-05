@@ -472,43 +472,54 @@ static bool check_program_target_groups(CheckProgram* program, const CheckProgra
     }
     CheckProgramTargetGroup* groups = count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, CheckProgramTargetGroup, count) : NULL;
     CheckProgramTargetVersion* versions = count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, CheckProgramTargetVersion, count) : NULL;
-    bool valid = count == 0 || (groups != NULL && versions != NULL);
-    uint32_t group_count = 0;
+    Arena* scratch = events->scratch;
+    const uint64_t mark = scratch->length;
+    uint64_t* keys = count > 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)count * 2) : NULL;
+    uint32_t* starts = count > 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count) : NULL;
+    bool valid = count == 0 || (groups != NULL && versions != NULL && keys != NULL && starts != NULL);
+    uint32_t listed = 0;
+    uint32_t varying = 0;
+    for (uint32_t e = 0; valid && e < count; e += 1)
+    {
+        starts[e] = count;
+        const uint32_t token = (uint32_t)events->keys[e];
+        const CheckInputAttributes* attributes = check_input_attributes_at(input, token);
+        if (check_target_versions_own(attributes, CHECK_ATTRIBUTE_TARGET) != NULL || check_target_versions_own(attributes, CHECK_ATTRIBUTE_TARGET_CLONES) != NULL)
+        {
+            const uint32_t name = parser->tokens.names[token];
+            keys[listed++] = ((uint64_t)name << 32) | e;
+            varying |= name ^ (uint32_t)(keys[0] >> 32);
+        }
+    }
+    // Sort stably by name. Visit each run at its first event, preserving both group and declaration order.
+    const uint64_t* sorted = listed > 1 ? c_bindings_sort(keys, keys + count, listed, varying) : keys;
+    for (uint32_t i = 0; i < listed; i += 1)
+    {
+        if (i == 0 || (sorted[i] >> 32) != (sorted[i - 1] >> 32))
+        {
+            starts[(uint32_t)sorted[i]] = i;
+        }
+    }
+    uint32_t kept = 0;
     uint32_t version_count = 0;
     for (uint32_t e = 0; valid && e < count; e += 1)
     {
-        const uint32_t token = (uint32_t)events->keys[e];
-        const CheckInputAttributes* attributes = check_input_attributes_at(input, token);
-        const bool versioned = check_target_versions_own(attributes, CHECK_ATTRIBUTE_TARGET) != NULL || check_target_versions_own(attributes, CHECK_ATTRIBUTE_TARGET_CLONES) != NULL;
-        bool known = !versioned;
-        for (uint32_t g = 0; !known && g < group_count; g += 1)
+        const uint32_t start = starts[e];
+        if (start == count)
         {
-            known = parser->tokens.names[groups[g].first] == parser->tokens.names[token];
-            groups[g].first = known && token < groups[g].first ? token : groups[g].first;
+            continue;
         }
-        if (!known)
-        {
-            groups[group_count++] = (CheckProgramTargetGroup){ .first = token };
-        }
-    }
-    // Each group's versions, and whether it is multiversioned at all; a name of one plain target function is no group.
-    uint32_t kept = 0;
-    for (uint32_t g = 0; valid && g < group_count; g += 1)
-    {
-        CheckProgramTargetGroup group = groups[g];
-        group.version_first = version_count;
+        CheckProgramTargetGroup group = { .first = (uint32_t)events->keys[e], .version_first = version_count };
         bool multiversioned = false;
-        for (uint32_t e = 0; e < count; e += 1)
+        for (uint32_t i = start; i < listed && (sorted[i] >> 32) == (sorted[start] >> 32); i += 1)
         {
-            const uint32_t token = (uint32_t)events->keys[e];
-            const uint32_t object = (uint32_t)(events->keys[e] >> 32);
+            const uint64_t key = events->keys[(uint32_t)sorted[i]];
+            const uint32_t token = (uint32_t)key;
+            const uint32_t object = (uint32_t)(key >> 32);
             const CheckInputAttributes* attributes = check_input_attributes_at(input, token);
             const CheckInputAttribute* target = check_target_versions_own(attributes, CHECK_ATTRIBUTE_TARGET);
             const CheckInputAttribute* clones = check_target_versions_own(attributes, CHECK_ATTRIBUTE_TARGET_CLONES);
-            if ((target == NULL && clones == NULL) || parser->tokens.names[token] != parser->tokens.names[group.first])
-            {
-                continue;
-            }
+            group.first = token < group.first ? token : group.first;
             multiversioned |= clones != NULL || check_target_versions_default(target);
             if (clones != NULL)
             {
@@ -586,6 +597,7 @@ static bool check_program_target_groups(CheckProgram* program, const CheckProgra
         program->target_versions = versions;
         program->target_version_count = version_count;
     }
+    arena_pop_to(scratch, mark);
     return valid;
 }
 
