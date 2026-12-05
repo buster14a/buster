@@ -42,6 +42,7 @@ struct TapeTestCase
     int64_t argument;
     int64_t expected;
     const char* source;
+    bool loud;             // the unit stays on the tape path with warnings enabled
 };
 
 static const TapeTestCase tape_test_cases[] = {
@@ -3210,7 +3211,9 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         const TapeTestCase* const test = &tape_test_cases[i];
         uint64_t size = 0;
+        tape_test_quiet = !test->loud;
         uint8_t* const object = tape_test_write(paths.source, test->source, strlen(test->source)) ? tape_test_objects(&paths, test->name, &size) : NULL;
+        tape_test_quiet = true;
         const bool passed = object != NULL && tape_test_call(object, size, test->name, test->argument, test->expected);
         free(object);
         ok = ok && passed;

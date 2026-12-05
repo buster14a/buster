@@ -875,6 +875,9 @@ typedef enum TapeNumberType
     TAPE_NUMBER_FLOAT16    // a _Float16 constant (f16): bits the value as a double's, which holds every _Float16 value
 } TapeNumberType;
 
+// An integer zero from a character literal keeps its spelling kind for pointer comparisons.
+#define BUSTER_TAPE_NUMBER_NULL_CHAR UINT32_MAX
+
 typedef struct TapeNumber TapeNumber;
 struct TapeNumber
 {

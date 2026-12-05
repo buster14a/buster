@@ -169,8 +169,9 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
         cc->id_function = tape_intern(idents, "__FUNCTION__", 12);
         cc->id_pretty_function = tape_intern(idents, "__PRETTY_FUNCTION__", 19);
         cc->id_main = tape_intern(idents, "main", 4);
+        cc->id_memset = tape_intern(idents, "memset", 6);
         cc->id_c11_alignof = tape_intern(idents, "_Alignof", 8);
-        ok = cc->id_va_list != 0 && cc->id_func != 0 && cc->id_function != 0 && cc->id_pretty_function != 0 && cc->id_main != 0 && cc->id_c11_alignof != 0;
+        ok = cc->id_va_list != 0 && cc->id_func != 0 && cc->id_function != 0 && cc->id_pretty_function != 0 && cc->id_main != 0 && cc->id_memset != 0 && cc->id_c11_alignof != 0;
         const uint32_t id_int128 = tape_intern(idents, "__int128_t", 10);
         const uint32_t id_uint128 = tape_intern(idents, "__uint128_t", 11);
         ok = ok && id_int128 != 0 && id_uint128 != 0;
@@ -2874,11 +2875,12 @@ static __attribute__((noinline, cold)) void tape_cc_defer(TapeCC* cc, uint32_t s
 // A declaration of main, as the full pipeline checks it in GNU's modes too (#3820): an inline one, and parameters other
 // than int and two char **, whose pointers may be const, are refused. A volatile, which a handle doesn't keep, and a
 // typedef's name, which could hide one, are found in the parameter list's tokens: the last `main (` before the
-// declarator's end. A main that returns other than int is refused without GNU's extensions.
+// declarator's end. A non-int result needs the full pipeline's diagnostic unless warnings are suppressed in GNU mode.
 static __attribute__((noinline, cold)) void tape_cc_check_main(TapeCC* cc, uint32_t type, bool is_inline)
 {
     const TapeType* const function = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
-    bool valid = !is_inline && (!cc->request->strict_iso || tape_cc_unqualified(function->inner) == BUSTER_TAPE_T_INT) && function->count <= 3u;
+    const bool warn_return = cc->request->strict_iso || !cc->request->quiet;
+    bool valid = !is_inline && (!warn_return || tape_cc_unqualified(function->inner) == BUSTER_TAPE_T_INT) && function->count <= 3u;
     for (uint32_t i = 0; i < function->count && valid; i += 1)
     {
         const uint32_t param = tape_cc_unqualified(cc->params[function->first + i]) & ~BUSTER_TAPE_TYPE_CONST;
@@ -4611,6 +4613,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                     tape_cc_bail(cc, "a switch on a truth (-Wswitch-bool)");
                 }
                 TapeControl* const control = tape_cc_control_push(cc, TAPE_CONTROL_SWITCH);
+                control->switch_class = (uint8_t)cls;
 #if BUSTER_TAPE_DWARF
                 control->place = place;
 #endif
@@ -4693,7 +4696,25 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 else
                 {
                     cc->unreachable = control->flags & BUSTER_TAPE_REACH_ENTRY;
-                    int64_t value = tape_cc_constant_int(cc);
+                    TapeValue constant = { 0 };
+                    int64_t value = 0;
+                    if (tape_cc_constant(cc, &constant))
+                    {
+                        const uint32_t from = tape_cc_class(cc, constant.type);
+                        const uint32_t to = control->switch_class;
+                        if (constant.kind != TAPE_VALUE_IMM || !tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER))
+                        {
+                            tape_cc_bail(cc, "an expression that isn't an integer constant where one is needed");
+                        }
+                        else
+                        {
+                            value = tape_imm_normalize(from, constant.imm);
+                            if (tape_class_sizes[from] > tape_class_sizes[to] && tape_imm_normalize(to, value) != value)
+                            {
+                                tape_cc_bail_warning(cc, "case value conversion at a switch");
+                            }
+                        }
+                    }
                     if (tape_cc_peek(cc, 0) == TAPE_ELLIPSIS)
                     {
                         tape_cc_bail(cc, "a case range");

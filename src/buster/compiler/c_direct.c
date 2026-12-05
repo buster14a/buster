@@ -1239,7 +1239,7 @@ static bool c_direct_test_language_tokens(void)
 
 // The modes' compiles: a trigraph anywhere, in the unit or a header, leaves the direct path where trigraphs are replaced;
 // asm and typeof name objects without GNU's keywords; F(1,) keeps its comma, so `f(1,)` leaves as the error it is; and a
-// main that doesn't return int leaves without GNU's extensions, at file scope or in a block, but not a typedef's name.
+// main with a non-int result leaves for its diagnostic, at file scope or in a block, regardless of the C dialect.
 static bool c_direct_test_language_compiles(const char* obj_path)
 {
     const CDirectTestMode gnu = { 0 };
@@ -1287,7 +1287,9 @@ static bool c_direct_test_language_compiles(const char* obj_path)
     static const char int_main[] = "int main(void) { return 0; }\n";
     static const char typedef_main[] = "typedef void main(void);\nint g(void) { return 0; }\n";
     ok = ok && c_direct_test_compile_mode(void_main, obj_path, 1, NULL, NULL, c17) && c_direct_test_compile_mode(void_main, obj_path, 1, NULL, NULL, c23) &&
-         c_direct_test_compile_mode(void_main, obj_path, 0, NULL, NULL, gnu) && c_direct_test_compile_mode(block_main, obj_path, 1, NULL, NULL, c17) &&
+         c_direct_test_compile_mode(void_main, obj_path, 0, NULL, NULL, gnu) &&
+         c_direct_test_compile_mode(void_main, obj_path, 1, NULL, NULL, (CDirectTestMode){ .warnings = true }) &&
+         c_direct_test_compile_mode(block_main, obj_path, 1, NULL, NULL, c17) &&
          c_direct_test_compile_mode(long_main, obj_path, 1, NULL, NULL, c17) && c_direct_test_compile_mode(int_main, obj_path, 0, NULL, NULL, c17) &&
          c_direct_test_compile_mode(typedef_main, obj_path, 0, NULL, NULL, c17);
     return ok;
@@ -1394,9 +1396,10 @@ static bool c_direct_test_admission(void)
          c_direct_test_driver_path(trigraph, object, gnu17_trigraphs, 2) == 0;
     ok = ok && c_direct_test_driver_path(keyword, object, c17, 1) == 1 && c_direct_test_driver_path(keyword, object, gnu17_no_asm, 2) == 1 &&
          c_direct_test_driver_path(keyword, object, gnu17, 1) == -1;
-    // G() is g(0) in GNU's modes and the error g(0,) in -std=c17's, as is a main that returns void.
+    // G() is g(0) in GNU mode and g(0,) in C17. A void main needs the full checker in GNU mode for its warning.
     ok = ok && c_direct_test_driver_path(comma, object, gnu17, 1) == 1 && c_direct_test_driver_path(comma, object, c17, 1) == -1 &&
-         c_direct_test_driver_path(main_void, object, gnu17, 1) == 1 && c_direct_test_driver_path(main_void, object, c17, 1) == -1;
+         c_direct_test_driver_path(main_void, object, gnu17, 1) == 0 && c_direct_test_driver_path(main_void, object, w, 1) == 1 &&
+         c_direct_test_driver_path(main_void, object, c17, 1) == -1;
     // A raw string literal in a skipped group (#3600): GNU's modes have them, so the full pipeline compiles the unit;
     // -std=c17's don't, so the direct path does.
     ok = ok && c_direct_test_driver_path(raw, object, gnu17, 1) == 0 && c_direct_test_driver_path(raw, object, c17, 1) == 1;
