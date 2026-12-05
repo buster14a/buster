@@ -169,7 +169,9 @@ the parent proceeds, which can overlap the next sample. The pinned
 performance checkout also disables automatic Git maintenance so its fetches
 cannot leave background maintenance behind. Use the same settings for both
 recipes when comparing a chunked run to an unchunked run. Historical results
-with the exit helper enabled measured a different process-exit recipe.
+with the exit helper enabled measured a different process-exit recipe. The
+paired checker and generated-program manifests bind the exit-helper setting
+in their recipe digests.
 
 ## Evidence, reruns and coverage
 

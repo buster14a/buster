@@ -114,6 +114,7 @@ case "$action" in
             echo 'program-quality: incompatible compiler build recipes' >&2
             exit 1
         fi
+        recipe=$(printf '%s\n' "$base_config" "BUSTER_EXIT_HELPER=${BUSTER_EXIT_HELPER:-auto}" | sha256sum | cut -d' ' -f1)
         if [ "$(capture_budget)" -le 60000 ]; then
             failure_reason='Insufficient remaining job/step budget for preparation, capture and evidence retention.'
             echo 'program-quality: insufficient job/step time for preparation, capture and evidence retention' >&2
@@ -133,7 +134,7 @@ case "$action" in
         mv "$output/request.tmp" "$output/request.json"
         arguments=(--plan "$root/$plan" --profile "$profile" --budget-ms "$budget" --base "$base" --candidate "$candidate"
             --base-revision "$PROGRAM_QUALITY_BASE" --candidate-revision "$GITHUB_SHA" --clang "$(command -v clang)"
-            --fixtures "$evidence/$performance_directory" --recipe "$base_config" --host "${PROGRAM_QUALITY_HOST:?}"
+            --fixtures "$evidence/$performance_directory" --recipe "$recipe" --host "${PROGRAM_QUALITY_HOST:?}"
             --output "$output/capture")
         if [ "$profile" = nightly ]; then
             # Existing nightly measurements prepare and verify these exact
