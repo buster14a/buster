@@ -475,6 +475,7 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-scalar.c");
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-context.c");
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-async.c");
+    check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-tail.c");
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-error.c", false);
     for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(conventions); c += 1)
     {
@@ -522,13 +523,10 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
         { "__attribute__((swiftcall)) void f(void *__attribute__((swift_context)) c, void **__attribute__((swift_error_result, aligned(32))) e) { *e = c; }\n",
           "unsupported: over-aligned swift_error_result parameters" },
         { "__attribute__((swiftcall)) long f(void *__attribute__((swift_context)));\n"
-          "__attribute__((swiftcall)) long g(void *__attribute__((swift_context)) c) { __attribute__((musttail)) return f(c); }\n",
-          "unsupported: Swift parameter attributes in a musttail call" },
+          "__attribute__((swiftcall)) long g(void *__attribute__((swift_context)) c) { __attribute__((musttail)) return f((char *)c + 1); }\n",
+          "unsupported: changing a preserved Swift context in a musttail call" },
         { "struct pair { float x, y, z; };\n__attribute__((swiftasynccall)) float f(struct pair p);\nfloat g(struct pair p) { return f(p); }\n",
           "unsupported: functions of the swiftasynccall calling convention" },
-        { "__attribute__((swiftasynccall)) long f(long);\n"
-          "__attribute__((swiftasynccall)) long g(long x) { __attribute__((musttail)) return f(x); }\n",
-          "unsupported: swiftasynccall in a musttail call" },
     };
     for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(swift_refusals); c += 1)
     {

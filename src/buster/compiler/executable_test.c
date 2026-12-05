@@ -4182,12 +4182,24 @@ static bool executable_test_bound_sections(const ExecutableTestDirectory* direct
     ExecutableTestTally tally = {
         .check = "section bounds",
     };
-    ExecutableTestLink test;
-    bool built = executable_test_link_begin(&test, BUSTER_EXECUTABLE_PAGE_BYTES);
-    Link* link = &test.link;
-    const uint8_t object = BUSTER_LINK_SYMBOL_OBJECT;
     // bst_wide and bst_tail have equal lengths and share a home slot in this fixture.
     static const char* const bound_names[] = { "bst_sec", "bst_two", "bst_wide", "bst_one", "bst_tail", "bst_missing" };
+    const uint32_t ordinary = 63;
+    const LinkCapacity capacity = {
+        .names = 16,
+        .atoms = 16,
+        .symbols = ordinary + 2 * BUSTER_ARRAY_LENGTH(bound_names),
+        .fixups = 64,
+    };
+    ExecutableTestLink test;
+    bool built = executable_test_link_begin_with(&test, BUSTER_EXECUTABLE_PAGE_BYTES, capacity);
+    Link* link = &test.link;
+    const uint8_t object = BUSTER_LINK_SYMBOL_OBJECT;
+    // The first start/stop pair falls at IDs 64 and 65, with the remaining bounds in the short final block.
+    for (uint32_t i = 0; built && i < ordinary; i += 1)
+    {
+        built = link_add_symbol(link, 0, 0, i, 0, object | BUSTER_LINK_SYMBOL_LOCAL, BUSTER_LINK_SOURCE_ABSOLUTE) != 0;
+    }
     String8 sections[BUSTER_ARRAY_LENGTH(bound_names)] = { 0 };
     SymbolId starts[BUSTER_ARRAY_LENGTH(bound_names)] = { 0 };
     SymbolId stops[BUSTER_ARRAY_LENGTH(bound_names)] = { 0 };
@@ -4206,6 +4218,9 @@ static bool executable_test_bound_sections(const ExecutableTestDirectory* direct
         sections[s] = (String8){ .pointer = (char*)bound_names[s], .length = strlen(bound_names[s]) };
         built = built && starts[s] != 0 && (s + 1 == BUSTER_ARRAY_LENGTH(bound_names) || stops[s] != 0);
     }
+    // Either member of a pair can intern its section. Count both so that losing just one boundary lane is visible.
+    executable_test_expect(&tally, built && executable_bound_symbols(link, NULL) == 2 * (BUSTER_ARRAY_LENGTH(bound_names) - 1),
+                           "all linker-defined bounds counted across the block boundary", 0);
     const SymbolId entry = built ? executable_test_symbol(link, "_start", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
     built = built && entry != 0;
     const String8 section = sections[0];
@@ -4319,6 +4334,55 @@ static bool executable_test_bound_conflict(const ExecutableTestDirectory* direct
     return executable_test_report(&tally);
 }
 
+// A note triggers the atom permutation. Interleave the arrays, leaving two atoms without an explicit
+// priority, so the priority table ends in a partial vector and its values cannot be inferred from its IDs.
+static bool executable_test_bound_priorities(void)
+{
+    ExecutableTestTally tally = {
+        .check = "section layout with array priorities",
+    };
+    static const uint16_t values[] = { 0, 65535, 101, 101, 500, 33, 700, 22, 111, 42, 3, 104, 7, 4, 8, 52, 200, 15, 2048 };
+    const LinkCapacity capacity = {
+        .atoms = BUSTER_ARRAY_LENGTH(values) + 1,
+        .priorities = BUSTER_ARRAY_LENGTH(values) - 2,
+    };
+    ExecutableTestLink test;
+    bool built = executable_test_link_begin_with(&test, BUSTER_EXECUTABLE_PAGE_BYTES, capacity);
+    Link* link = &test.link;
+    const AtomId note = built ? executable_test_data(&test, BUSTER_LINK_CLASS_RODATA, 2, 12, 0, 0) : 0;
+    built = note != 0 && link_set_atom_section(link, note, (String8){ .pointer = ".note.order", .length = 11 });
+    for (uint32_t i = 0; built && i < BUSTER_ARRAY_LENGTH(values); i += 1)
+    {
+        const uint8_t class = i % 2 == 0 ? BUSTER_LINK_CLASS_FINI_ARRAY : BUSTER_LINK_CLASS_INIT_ARRAY;
+        const uint64_t tag = i;
+        const AtomId atom = executable_test_data(&test, class, 3, sizeof(tag), &tag, 0);
+        built = atom != 0 && (i == 5 || i == 16 || link_add_priority(link, atom, values[i]));
+    }
+    Scratch scratch = scratch_begin(0);
+    ExecutableShared shared = { 0 };
+    ExecutableResult result = { 0 };
+    const bool sorted = built && executable_bound_sections(link, false, scratch.arena, &shared, &result) && result.error == EXECUTABLE_ERROR_NONE &&
+                        link_check(link) == LINK_ERROR_NONE && link->priorities.count == capacity.priorities + 1;
+    executable_test_expect(&tally, sorted, "priority entries in new atom order", 0);
+    uint32_t entry = 1;
+    for (uint32_t group = 0; sorted && group < 2; group += 1)
+    {
+        for (uint32_t i = 1 - group; i < BUSTER_ARRAY_LENGTH(values); i += 2)
+        {
+            if (i != 5 && i != 16)
+            {
+                const AtomId atom = link->priorities.atom[entry];
+                executable_test_expect(&tally, link->atoms.bytes[atom][0] == i && link->priorities.priority[entry] == values[i],
+                                       "original atom and priority stay paired", entry);
+                entry += 1;
+            }
+        }
+    }
+    scratch_end(scratch);
+    executable_test_link_end(&test);
+    return executable_test_report(&tally);
+}
+
 static int run_executable_tests(int argc, char** argv)
 {
     uint64_t seed = 1;
@@ -4388,6 +4452,7 @@ static int run_executable_tests(int argc, char** argv)
         passed = executable_test_programs(&directory, seed, id_order, (uint32_t)functions) && passed;
         passed = executable_test_bound_sections(&directory) && passed;
         passed = executable_test_bound_conflict(&directory) && passed;
+        passed = executable_test_bound_priorities() && passed;
         passed = executable_test_chunks(&directory) && passed;
         passed = executable_test_files(&directory, seed) && passed;
         passed = executable_test_limits(&directory, seed) && passed;

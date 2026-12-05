@@ -1484,7 +1484,7 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     {
         tape_cc_call_record(cc, sym, attributes->format != 0 ? attributes->format : spec->attributes.format, attributes->nonnull | spec->attributes.nonnull);
     }
-    if (is_function && (flags & (BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_ALIGNAS)) != 0 && sym != 0)
+    if (is_function && (flags & (BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_ALIGNAS | BUSTER_TAPE_ATTR_TARGET)) != 0 && sym != 0)
     {
         // What the function's calls are to the full pipeline's checks (#3820), from any of its declarations. _Alignas
         // on a function is clang's error.
@@ -1493,6 +1493,7 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
             tape_cc_bail(cc, "_Alignas on a function");
         }
         compiled->sym_calls[sym] |= (uint8_t)(((flags & BUSTER_TAPE_ATTR_NORETURN) != 0 ? BUSTER_TAPE_CALL_NORETURN : 0u) |
+                                              ((flags & BUSTER_TAPE_ATTR_TARGET) != 0 ? BUSTER_TAPE_CALL_TARGET : 0u) |
                                               ((flags & BUSTER_TAPE_ATTR_PURE) != 0 ? BUSTER_TAPE_CALL_PURE : 0u) |
                                               ((flags & BUSTER_TAPE_ATTR_MUST_USE) != 0 ? BUSTER_TAPE_CALL_MUST_USE : 0u) |
                                               ((flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0 ? BUSTER_TAPE_CALL_DEPRECATED : 0u));
@@ -3748,7 +3749,6 @@ static TapeLabel* tape_cc_label(TapeCC* cc, uint32_t ident)
     return labels + index;
 }
 
-// return, with its expression if any: the value where the ABI wants it, then the frame's end.
 // A return whose value and function disagree, before its expression: without one in a function that has a result.
 // (With a value in a void function the value's type decides, after it.)
 static __attribute__((cold, noinline)) void tape_cc_return_mismatch(TapeCC* cc, uint32_t result_class)
@@ -3759,7 +3759,8 @@ static __attribute__((cold, noinline)) void tape_cc_return_mismatch(TapeCC* cc, 
     }
 }
 
-static void tape_cc_return(TapeCC* cc)
+// Consume the return statement and place its value where the ABI expects it.
+static void tape_cc_return_value(TapeCC* cc)
 {
     const uint32_t result_type = cc->types[cc->function_type >> BUSTER_TAPE_TYPE_SHIFT].inner;
     const uint32_t result_class = tape_cc_class(cc, result_type);
@@ -3909,8 +3910,6 @@ static void tape_cc_return(TapeCC* cc)
         cc->vtop -= 1;
     }
     tape_cc_expect(cc, TAPE_SEMI, "expected ; after return");
-    tape_x_byte(cc, 0xc9);
-    tape_x_byte(cc, 0xc3);
     cc->gp_free = BUSTER_TAPE_GP_TEMPS;
     cc->xmm_free = BUSTER_TAPE_XMM_TEMPS;
 }
@@ -4232,6 +4231,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     compiled->syms[sym].flags |= BUSTER_TAPE_SYM_DEFINED;
     compiled->syms[sym].type = type;
     cc->function_noreturn = (compiled->sym_calls[sym] & BUSTER_TAPE_CALL_NORETURN) != 0;
+    cc->function_popcnt = cc->request->popcnt && (compiled->sym_calls[sym] & BUSTER_TAPE_CALL_TARGET) == 0;
     cc->function_type = type;
     cc->function_start = start;
     cc->locals = 0;
@@ -4272,6 +4272,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     tape_cc_parameters(cc, function);
     cc->unreachable = 0;
 
+    bool final_return = false;
     bool running = true;
     while (running && cc->bail == NULL)
     {
@@ -4517,10 +4518,21 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 break;
             }
             case TAPE_KW_RETURN:
-                tape_cc_return(cc);
+            {
+                uint8_t* const return_start = cc->cp;
+                tape_cc_return_value(cc);
+                // A final return can use the function's epilogue. A return that emitted no code needs its own
+                // instruction for its line row before the closing brace's row.
+                final_return = cc->cp != return_start && cc->control_count == 1u && tape_cc_peek(cc, 0) == TAPE_RBRACE;
+                if (!final_return)
+                {
+                    tape_x_byte(cc, 0xc9);
+                    tape_x_byte(cc, 0xc3);
+                }
                 cc->unreachable = 1;
                 ended = true;
                 break;
+            }
             case TAPE_KW_GOTO:
             {
                 cc->pos += 1;
@@ -4680,11 +4692,11 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         tape_cc_bail(cc, "control that reaches the end of a function with a result or a noreturn one (-Wreturn-type, -Winvalid-noreturn)");
     }
     // The function's end: main returns 0 where control reaches it; then the frame's size, known at last.
-    if (name == cc->id_main)
+    if (name == cc->id_main && !final_return)
     {
         tape_x_rr(cc, 0x31, TAPE_RAX, TAPE_RAX);
     }
-    if (result_class == TAPE_CLASS_F80)
+    if (result_class == TAPE_CLASS_F80 && !final_return)
     {
         // Control that reaches the end of a function returning a long double leaves a zero for the caller's pop.
         tape_x_x87(cc, 0xd9, 0xee);

@@ -141,7 +141,8 @@ static bool tier1_code_certificate_function(Arena* input, IrFunction* function, 
         const uint32_t one = tier1_select_test_append(function, &next, IR_CONST, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
         const uint32_t bit = tier1_select_test_append(function, &next, IR_AND, IR_I64, p0, one, BUSTER_IR_NONE);
         const uint32_t zero = tier1_select_test_append(function, &next, IR_CONST, IR_I64, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
-        const uint32_t odd = tier1_select_test_append(function, &next, IR_ICMP, IR_I1, bit, zero, IR_NE);
+        // Keep the AND as a distinct kernel for the immediate-form mutation below. The low bit is 0 or 1.
+        const uint32_t odd = tier1_select_test_append(function, &next, IR_ICMP, IR_I1, bit, zero, IR_UGT);
         tier1_select_test_append(function, &next, IR_CBR, IR_VOID, odd, 1, 2);
         function->block_offsets[1] = next;
         const uint32_t seven = tier1_select_test_append(function, &next, IR_CONST, IR_I64, 2, BUSTER_IR_NONE, BUSTER_IR_NONE);
