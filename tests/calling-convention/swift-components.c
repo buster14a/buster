@@ -8,8 +8,12 @@ struct Floats { float x, y, z; };
 struct Doubles { double x[4]; };
 struct Words { long x[4]; };
 
+struct Nested { struct { double x[3]; long y; } group[2]; };
+union Overlay { struct Nested nested; long words[8]; };
+
 struct Mixed { struct { float x; int y; } first; union { float f; unsigned i; } word; double last; };
 
+ASYNC union Overlay nested(union Overlay, struct Nested);
 SWIFT struct Mixed mixed(double, double, double, double, double, double, double,
                          long, long, long, long, long, struct Mixed, struct Mixed);
 SWIFT struct Floats floats(struct Floats);
@@ -26,6 +30,11 @@ static __attribute__((noinline)) struct Doubles from_swift(struct Doubles d)
 
 int main(void)
 {
+    union Overlay overlay = { .nested = { .group = {{{1,2,3},4}, {{5,6,7},8}} } };
+    union Overlay changed = nested(overlay, overlay.nested);
+    if (changed.nested.group[0].y != 12 || changed.nested.group[1].x[2] != 10 ||
+        overlay.nested.group[0].y != 4 || overlay.nested.group[1].x[2] != 7)
+        return 3;
     struct Floats f = {1, 2, 4};
     struct Doubles d = {{3, 6, 9, 12}};
     struct Words w = {{5, 7, 11, 0x1234567800000000L}};
@@ -47,6 +56,13 @@ int main(void)
     return split(1, 2, 3, 4, 5, 6, f, d, 12, 16, 20, 24, 28, w, 30) != w.x[3] + 211;
 }
 #else
+ASYNC union Overlay nested(union Overlay v, struct Nested w)
+{
+    v.nested.group[0].y += w.group[1].y;
+    v.nested.group[1].x[2] += w.group[0].x[2];
+    return v;
+}
+
 SWIFT struct Mixed mixed(double a, double b, double c, double d, double e, double f, double g,
                          long h, long i, long j, long k, long l, struct Mixed x, struct Mixed y)
 {

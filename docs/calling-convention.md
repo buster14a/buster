@@ -2152,10 +2152,10 @@ representations use integer storage. For objects up to 32 bytes, the component
 layout records the original field offsets, including holes. Integer bit-field
 storage is coalesced with nearby integer fields.
 
-A flat, naturally aligned struct requiring more than four scalar components
-passes indirectly when its float fields and integer bytes alone establish
-that lower bound. The caller copies each by-value argument to a separate
-object. A pointer to that copy occupies an ordinary argument location.
+A naturally aligned struct or union passes indirectly when its occupied scalar
+storage requires more than four components. The lower bound accounts for
+nested records, repeated array elements, and overlapping union members.
+The caller copies each by-value argument to a separate object. A pointer to that copy occupies an ordinary argument location.
 For an indirect result, the caller supplies the destination in rax, leaving
 rdi available for the first ordinary argument. Both native tiers and the
 interpreter's native bridge use this register assignment. A `musttail` call
