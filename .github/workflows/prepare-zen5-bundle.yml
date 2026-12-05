@@ -3,6 +3,14 @@ name: Prepare immutable Zen 5 measurement inputs
 on:
   workflow_call:
     inputs:
+      controller:
+        description: Trusted controller revision. Empty uses the triggering revision.
+        type: string
+        default: ''
+      head:
+        description: Exact admitted source revision. Empty uses the triggering revision.
+        type: string
+        default: ''
       base:
         description: Exact comparison base, or none. It must support the explicit sysroot build contract.
         type: string
@@ -39,10 +47,10 @@ jobs:
       identity_digest: ${{ steps.prepare.outputs.identity_digest }}
       producer_attempt: ${{ steps.prepare.outputs.producer_attempt }}
     steps:
-      - name: Check out the exact requested source
+      - name: Check out the trusted preparation controller
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.controller || github.sha }}
           fetch-depth: 2
           persist-credentials: false
       - name: Restore this run's pinned preparation inputs
@@ -66,7 +74,17 @@ jobs:
           BASE: ${{ inputs.base }}
           CHECKER: ${{ inputs.checker }}
           TIER1: ${{ inputs.tier1 }}
-        run: bash tools/ci/zen5-bundle.sh prepare "$RUNNER_TEMP/zen5-handoff" "$BASE" "$CHECKER" "$TIER1"
+          BUSTER_BUNDLE_HEAD: ${{ inputs.head || github.sha }}
+        run: |
+          set -euo pipefail
+          source=$PWD
+          if [ "$BUSTER_BUNDLE_HEAD" != "$(git rev-parse HEAD)" ]; then
+              [[ "$BUSTER_BUNDLE_HEAD" =~ ^[0-9a-f]{40}$ ]]
+              git fetch --no-tags --no-recurse-submodules --depth=1 origin "$BUSTER_BUNDLE_HEAD"
+              source="$RUNNER_TEMP/zen5-source"
+              git worktree add --detach "$source" "$BUSTER_BUNDLE_HEAD"
+          fi
+          bash tools/ci/zen5-bundle.sh prepare "$RUNNER_TEMP/zen5-handoff" "$BASE" "$CHECKER" "$TIER1" "$source"
       # No always(): a cancelled or failed current/base/oracle build cannot publish a usable artifact.
       - name: Publish the complete immutable bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

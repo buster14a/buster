@@ -21,9 +21,8 @@ build/runtime-fixtures "$BUSTER_COMPILER" "$(command -v clang)" "$PWD"
 # The existing compiler's dependency graph keeps private fixtures, arbitrary nested includes and test headers in
 # one main unit. Exact shared exceptions and shared-root structure may not grow silently; stale/incomplete records
 # fail closed. Internally guarded roots also retain their complete standalone preprocessing.
-# It reads the build's tree, not the executable. A hosted shard that runs its row's shared compiler (BUSTER_PRODUCT,
-# docs/ci.md's "Shared row products") has no such tree: the job that built the product ran this heading on its tree
-# before packing it (tools/ci/hosted-product.sh ownership), and the product records that it passed.
+# It reads the build's tree. A verified shared product, including a Zen 5 measurement bundle, carries the result
+# from its producer's build tree. BUSTER_PRODUCT points to that installed record.
 if [ -z "${BUSTER_PRODUCT:-}" ]; then
 cc -std=c17 -O2 -Wall -Wextra -Werror -o build/build-regression tools/ci/build_regression.c
 build/build-regression --ownership-only "$BUSTER_COMPILER"
