@@ -1001,6 +1001,10 @@ static int campaign_step(Campaign* campaign, CampaignBlock* block, const char* a
     {
         fprintf(stderr, "campaign: step cannot run or seal evidence (invalid state, identity or repeated case)\n");
     }
+    else if (result.descendants)
+    {
+        fprintf(stderr, "campaign: case %s left descendants for the supervisor to reap; evidence is incomplete\n", id);
+    }
     return valid ? result.status : 125;
 }
 

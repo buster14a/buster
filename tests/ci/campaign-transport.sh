@@ -227,9 +227,10 @@ for pair in machine:c001 frontend:c002; do
         cat > "$temporary/generated-script" <<'SCRIPT'
 test "$PWD" = "$BUSTER_CAMPAIGN_TREE"
 test "$RUNNER_TEMP" = "$BUSTER_CAMPAIGN_TEMP"
+test "$BUSTER_EXIT_HELPER" = 0
 printf 'complete script body\n'
 SCRIPT
-        bash "$root/tools/ci/campaign-step.sh" "$temporary/generated-script"
+        BUSTER_EXIT_HELPER=1 bash "$root/tools/ci/campaign-step.sh" "$temporary/generated-script"
         cmp "$temporary/generated-script" "$BUSTER_CAMPAIGN_TEMP/c001.command.sh"
         grep -q '^BUSTER_CAMPAIGN_SCRIPT [0-9a-f]\{64\}$' "$temporary/state/blocks/machine/attempts/test-1/c001.log"
         grep -qx 'complete script body' "$temporary/state/blocks/machine/attempts/test-1/c001.log"

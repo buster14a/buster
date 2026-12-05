@@ -163,6 +163,14 @@ continues to own release of the actual machine lock. These guarantees cover
 ordinary cancellation and process failure, not loss of the machine or a
 kernel/hardware failure; absent final evidence remains incomplete.
 
+Measurement cases set `BUSTER_EXIT_HELPER=0` for every executable in the
+case. Buster normally lets an orphan finish its address-space teardown while
+the parent proceeds, which can overlap the next sample. The pinned
+performance checkout also disables automatic Git maintenance so its fetches
+cannot leave background maintenance behind. Use the same settings for both
+recipes when comparing a chunked run to an unchunked run. Historical results
+with the exit helper enabled measured a different process-exit recipe.
+
 ## Evidence, reruns and coverage
 
 Each block retains all attempts in its artifact, not only the accepted one:
