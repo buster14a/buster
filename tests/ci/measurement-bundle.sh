@@ -337,6 +337,15 @@ reject 'another attempt' env BUSTER_BUNDLE_ATTEMPT=2 bash "$root/tools/ci/zen5-b
 reject 'another head' env GITHUB_SHA="$base" bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
 reject 'another base' env BUSTER_BUNDLE_BASE="$base" bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
 reject 'another placement selection' env BUSTER_BUNDLE_CHECKER=true bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
+mkdir "$work/no-space-bin"
+cat > "$work/no-space-bin/df" <<'DF'
+#!/bin/sh
+printf 'Avail\n0\n'
+DF
+chmod +x "$work/no-space-bin/df"
+reject 'install needs available space before expanding the archive' env PATH="$work/no-space-bin:$PATH" \
+    bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
+grep -q 'staging needs .* bytes including runner headroom' "$work/log" || fail 'installer did not report the space requirement'
 accept 'requested source can differ from workflow source' env GITHUB_SHA="$base" BUSTER_BUNDLE_HEAD="$head" \
     BUSTER_BUNDLE_CHECKER=false bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/requested"
 test ! -e "$work/refused" || fail 'failed consumer installed a tree'
@@ -437,6 +446,9 @@ artifact_metadata()
 }
 (cd "$work/transport-source" && zip -0q "$FIXTURE_ARTIFACT_ZIP" bundle.tar.zst identity.tsv)
 artifact_metadata
+reject 'download needs available space before requesting ranges' env PATH="$work/no-space-bin:$work/transport-bin:$PATH" \
+    bash "$root/tools/ci/zen5-bundle.sh" download zen5-bundle-42-1 "$work/refused"
+grep -q 'staging needs .* bytes including runner headroom' "$work/log" || fail 'transport did not report the space requirement'
 accept 'multi-range ZIP transport' "${transport[@]}" zen5-bundle-42-1 "$work/downloaded"
 accept 'ordered range assembly' cmp -- "$work/transport-source/bundle.tar.zst" "$work/downloaded/bundle.tar.zst"
 accept 'transport preserves identity' cmp -- "$work/transport-source/identity.tsv" "$work/downloaded/identity.tsv"

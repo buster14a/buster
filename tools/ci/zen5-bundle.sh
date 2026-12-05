@@ -67,6 +67,29 @@ hash()
     sha256sum < "$1" | cut -c 1-64
 }
 
+check_space()
+{
+    local path=$1 bytes=$2 available
+    # Keep space for the runner's logs and cleanup when staging files on its volume.
+    local required=$((bytes + 64 * 1024 * 1024))
+    available=$(df -B1 --output=avail -- "$path" | awk 'NR == 2 { print $1 }')
+    [[ "$available" =~ ^[0-9]+$ ]] || die "could not read available space for $path"
+    (( available >= required )) || die "$path has $available free bytes; staging needs $required bytes including runner headroom"
+}
+
+check_staging_space()
+{
+    local spool=$1 spool_bytes=$2 destination=$3 destination_bytes=$4 spool_device destination_device
+    spool_device=$(stat -c %d -- "$spool")
+    destination_device=$(stat -c %d -- "$destination")
+    if [ "$spool_device" = "$destination_device" ]; then
+        check_space "$spool" "$((spool_bytes + destination_bytes))"
+    else
+        check_space "$spool" "$spool_bytes"
+        check_space "$destination" "$destination_bytes"
+    fi
+}
+
 field()
 {
     local value
@@ -385,6 +408,9 @@ download_bundle()
     IFS=$'\t' read -r id size digest <<< "$artifact"
     [[ "$id" =~ ^[1-9][0-9]*$ && "$size" =~ ^[1-9][0-9]{0,10}$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die 'artifact lacks its ID, byte size or ZIP digest'
     (( size <= 32 * 1024 * 1024 * 1024 )) || die 'artifact exceeds the archive size bound'
+    mkdir -p -- "$(dirname -- "$output")"
+    # Assembly consumes the parts in order. Only the ZIP and its extracted compressed archive coexist.
+    check_staging_space "$work" "$((size + chunk))" "$(dirname -- "$output")" "$size"
     for ((start = 0, index = 0; start < size; start += chunk, index++)); do
         end=$((start + chunk - 1))
         if (( end >= size )); then end=$((size - 1)); fi
@@ -404,12 +430,17 @@ download_bundle()
                 exit 1
             fi
         ' zen5-range < "$work/ranges" || die 'artifact ranges are incomplete'
-    run cat -- "$work"/*.part > "$work/artifact.zip"
+    run bash -euo pipefail -c '
+        zip=$1; shift
+        for part; do
+            cat -- "$part" >> "$zip"
+            rm -- "$part"
+        done
+    ' zen5-assemble "$work/artifact.zip" "$work"/*.part
     [ "$(hash "$work/artifact.zip")" = "${digest#sha256:}" ] || die 'reassembled ZIP differs from GitHub artifact digest'
     run "${zip_names[@]}" > "$work/listing" || die 'cannot read artifact ZIP inventory'
     LC_ALL=C sort "$work/listing" > "$work/names"
     cmp -s "$work/names" <(printf '%s\n' bundle.tar.zst identity.tsv) || die 'unexpected artifact ZIP inventory'
-    mkdir -p -- "$(dirname -- "$output")"
     publication=$(mktemp -d "$(dirname -- "$output")/.zen5-download.XXXXXXXX")
     run "${zip_read[@]}" bundle.tar.zst > "$publication/bundle.tar.zst" || die 'cannot read bundle archive from ZIP'
     run "${zip_read[@]}" identity.tsv > "$publication/identity.tsv" || die 'cannot read bundle identity from ZIP'
@@ -419,7 +450,7 @@ download_bundle()
 
 install_bundle()
 {
-    local download=$1 digest=$2 identity_digest=$3 output=$4 started=$SECONDS
+    local download=$1 digest=$2 identity_digest=$3 output=$4 started=$SECONDS tar_bytes
     [[ "$digest" =~ ^[0-9a-f]{64}$ && "$identity_digest" =~ ^[0-9a-f]{64}$ ]] || die 'producer digests are required'
     test ! -e "$output" && test ! -L "$output" || die 'installation destination already exists'
     test -f "$download/bundle.tar.zst" && test -f "$download/identity.tsv" || die 'incomplete download'
@@ -445,11 +476,19 @@ install_bundle()
         esac
     fi
     helper verify-identity "$download/identity.tsv"
+    tar_bytes=$(LC_ALL=C zstd -lv -- "$download/bundle.tar.zst" 2> "$work/zstd-size.log" |
+        sed -nE 's/^Decompressed Size: .* \(([0-9]+) B\)$/\1/p') || {
+        cat -- "$work/zstd-size.log" >&2
+        die 'could not read the decompressed bundle size'
+    }
+    [[ "$tar_bytes" =~ ^[1-9][0-9]{0,13}$ ]] || die 'bundle has no bounded decompressed size'
+    mkdir -p -- "$(dirname -- "$output")"
+    check_staging_space "$work" "$tar_bytes" "$(dirname -- "$output")" "$tar_bytes"
     run zstd -q -d "$download/bundle.tar.zst" -o "$work/bundle.tar"
     helper archive "$work/bundle.tar"
-    mkdir -p -- "$(dirname -- "$output")"
     publication=$(mktemp -d "$(dirname -- "$output")/.zen5-installation.XXXXXXXX")
-    tar -xf "$work/bundle.tar" -C "$publication" --no-same-owner --same-permissions
+    run tar -xf "$work/bundle.tar" -C "$publication" --no-same-owner --same-permissions
+    rm -- "$work/bundle.tar"
     helper verify "$publication/bundle" "$download/identity.tsv"
     mv -T -- "$publication/bundle" "$output"
     rm -rf -- "$publication"
@@ -490,6 +529,12 @@ activate_verified()
     [ "$(git -C "$head_root" rev-parse HEAD 'HEAD^{tree}')" = "$(field "$bundle/identity.tsv" head)"$'\n'"$(field "$bundle/identity.tsv" head_tree)" ] ||
         die 'runtime checkout differs from the verified head'
     git -C "$head_root" diff --quiet HEAD -- || die 'runtime checkout is modified'
+    local head_bytes runtime_bytes
+    local -a resources=("$bundle/oracle" "$bundle/corpus" "$bundle/harness")
+    if [ "$base" != none ]; then resources+=("$bundle/base"); fi
+    head_bytes=$(du -s -B1 -- "$bundle/head/build" "$bundle/inputs" | awk '{ total += $1 } END { printf "%.0f\n", total }')
+    runtime_bytes=$(du -s -B1 -- "${resources[@]}" | awk '{ total += $1 } END { printf "%.0f\n", total }')
+    check_staging_space "$head_root" "$head_bytes" "$(dirname -- "$builds")" "$runtime_bytes"
     mkdir -- "$builds"
     if [ "$base" != none ]; then
         sides+=(base)
