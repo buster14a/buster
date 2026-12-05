@@ -941,6 +941,12 @@ struct ParseDiagnostic
     // Closing token of a GNU declaration attribute whose argument began with an unbound parenthesized name.
     // The diagnostic view can retain that name and probe its lookup before deciding whether the syntax error stands.
     uint32_t attribute_operand_end;
+    // A completed GNU string argument before a stray token. The checker's recovery reads its original spelling
+    // and may instead discard the tail through its argument's closing parenthesis.
+    uint32_t attribute_string_first;
+    uint32_t attribute_string_close;
+    // The attributed C23 declarator whose rejected parameter is removed in the private view.
+    uint32_t parameter_declarator;
     // A missing C23 attribute-list end needs one or two brackets. Zero keeps the ordinary single-token insertion.
     uint8_t resume_closers;
     // With resume_delete, resume_closers counts the `)`s put after the deletion instead (a GNU attribute list's entries

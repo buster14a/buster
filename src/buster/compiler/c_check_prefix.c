@@ -425,6 +425,7 @@ struct CheckPrefixEdit
     uint32_t end;
     uint32_t name;
     uint8_t kind;
+    uint8_t flags;
 };
 
 // A tentative typo's tail (#1447, check_driver_typo_tail): `end` answers, for an error of a view whose tokens'
@@ -590,6 +591,8 @@ static ParseDiagnostic check_prefix_original_diagnostic(const ParseDiagnostic* d
         result.resume_callee = diagnostic->resume_call && diagnostic->resume_callee < count ? origin[diagnostic->resume_callee] : diagnostic->resume_callee;
         result.attribute_operand_end = diagnostic->attribute_operand_end != 0 && diagnostic->attribute_operand_end < count ?
                                        origin[diagnostic->attribute_operand_end] : diagnostic->attribute_operand_end;
+        result.attribute_string_first = diagnostic->attribute_string_first != 0 ? origin[diagnostic->attribute_string_first] : 0;
+        result.parameter_declarator = diagnostic->parameter_declarator != 0 ? origin[diagnostic->parameter_declarator] : 0;
         result.recovery_expression_begin = diagnostic->recovery_expression_begin != 0 && diagnostic->recovery_expression_begin < count ?
                                            origin[diagnostic->recovery_expression_begin] : diagnostic->recovery_expression_begin;
     }
@@ -683,7 +686,7 @@ static bool check_prefix_edit(Parser* view, uint32_t* origin, const Parser* orig
             view->tokens.kinds[written] = edit->kind;
             view->tokens.names[written] = edit->name;
             view->tokens.sources[written] = parse_source_index(&original->tokens, to);
-            view->tokens.flags[written] = original->tokens.flags[to];
+            view->tokens.flags[written] = original->tokens.flags[to] | edit->flags;
             origin[written] = to;
             written += 1;
         }
@@ -804,7 +807,8 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
                 uint32_t name = BUSTER_PARSE_NONE;
                 // (A resumed error's consequent one is its recovery's, no name's tail of its own.)
                 const uint32_t end = diagnostic.error && !diagnostic.consequent &&
-                                     (!diagnostic.resumed || diagnostic.resume_at != 0 || diagnostic.attribute_operand_end != 0) ?
+                                     (!diagnostic.resumed || diagnostic.resume_at != 0 || diagnostic.attribute_operand_end != 0 ||
+                                      diagnostic.attribute_string_first != 0) ?
                                      tails->end(current, origin, &diagnostic, &begin, &name, tails->context) : 0;
                 diagnostic.token = end != 0 ? begin : diagnostic.token;
                 diagnostic.argument = end != 0 ? name : diagnostic.argument;
@@ -855,7 +859,9 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
             const ParseDiagnostic* diagnostic = diagnostics + d;
             const bool taken = check_prefix_resumes(current, diagnostic, limit);
             consequents += diagnostic->consequent && owner_taken;
-            owner_taken = diagnostic->consequent ? owner_taken : taken && !(diagnostic->tail && diagnostic->attribute_operand_end != 0);
+            owner_taken = diagnostic->consequent ? owner_taken :
+                          taken && !(diagnostic->tail && diagnostic->attribute_operand_end != 0) &&
+                          !(diagnostic->resume_attribute && diagnostic->attribute_string_first != 0);
             const uint32_t at = diagnostic->resume_at != 0 ? diagnostic->resume_at : diagnostic->token;
             const uint32_t begin = check_prefix_resume_begin(diagnostic, at);
             ordered &= !taken || repairs == 0 || begin > last;
@@ -926,7 +932,8 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
                     pending_count += 1;
                 }
                 consequent_owner = diagnostic != 0 && diagnostic->consequent ? consequent_owner :
-                                   diagnostic != 0 && taken && !(diagnostic->tail && diagnostic->attribute_operand_end != 0);
+                                   diagnostic != 0 && taken && !(diagnostic->tail && diagnostic->attribute_operand_end != 0) &&
+                                   !(diagnostic->resume_attribute && diagnostic->attribute_string_first != 0);
                 const uint32_t at = diagnostic != NULL && diagnostic->resume_at != 0 ? diagnostic->resume_at : diagnostic != NULL ? diagnostic->token : count;
                 const uint32_t to = diagnostic != 0 ? check_prefix_resume_begin(diagnostic, at) : count;
                 const bool rejected_enum = check_prefix_rejected_enum_suffix(current, diagnostic);
@@ -1168,9 +1175,24 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
                 }
             }
             uint32_t calls = 0;
+            uint32_t typeless = BUSTER_PARSE_NONE;
             for (uint32_t d = 0; d < total; d += 1)
             {
                 const ParseDiagnostic* diagnostic = resumed->diagnostics + d;
+                if (diagnostic->declaration_type && diagnostic->message == PARSE_MESSAGE_TYPE_SPECIFIER_REQUIRED && !diagnostic->tail)
+                {
+                    typeless = d;
+                }
+                if (diagnostic->parameter_declarator != 0 && typeless != BUSTER_PARSE_NONE &&
+                    resumed->diagnostics[typeless].token == diagnostic->parameter_declarator)
+                {
+                    // The missing return type is diagnosed after the parameter-list errors.
+                    const uint32_t position = diagnostic->publication > diagnostic->token ? diagnostic->publication : diagnostic->token;
+                    if (resumed->diagnostics[typeless].publication <= position)
+                    {
+                        resumed->diagnostics[typeless].publication = position + 1;
+                    }
+                }
                 if (diagnostic->resume_call && diagnostic->resume_callee < original_count)
                 {
                     temporary[calls] = *diagnostic;

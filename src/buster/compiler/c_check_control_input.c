@@ -310,22 +310,10 @@ static void check_input_label_attributes(CheckInputReader* reader, uint32_t firs
     }
 }
 
-// The arm of the selection (a _Generic or a __builtin_choose_expr) at `keyword` whose `)` is `close` that its evaluation
-// takes (#147), from *arm_first to *arm_end (past its last): the evaluator's record of it while an assumption's argument
-// is evaluated (CheckInputReader.selection_arms), or, once the selections are read (`selected`), the arm that holds the
-// root the reader selected (CheckInputReader.selected_tokens): a _Generic's association's expression after its colon, a
-// __builtin_choose_expr's second or third operand. False where neither says.
-static bool check_input_selected_arm(const CheckInputReader* reader, uint32_t keyword, uint32_t close, bool selected, uint32_t* arm_first, uint32_t* arm_end)
+// Find the operand range containing a selected expression's root.
+static bool check_input_selection_range(const Parser* parser, uint32_t keyword, uint32_t close, uint32_t root, uint32_t* arm_first, uint32_t* arm_end)
 {
-    const Parser* parser = reader->parser;
-    const uint32_t* arms = reader->selection_arms;
-    const uint32_t at = close - reader->selection_arm_base;
-    const bool recorded = arms != NULL && close >= reader->selection_arm_base && close < reader->selection_arm_end && arms[2 * at + 1] != 0;
-    const uint32_t chosen = !recorded && selected ? check_input_selection_at(reader, close) : BUSTER_CHECK_NONE;
-    const uint32_t root = chosen != BUSTER_CHECK_NONE ? chosen & ~CHECK_INPUT_SOURCE_SELECTION : BUSTER_CHECK_NONE;
-    bool result = recorded;
-    *arm_first = recorded ? arms[2 * at] : 0;
-    *arm_end = recorded ? arms[2 * at + 1] : 0;
+    bool result = false;
     const bool generic = parser->tokens.names[keyword] == C_NAME_GENERIC;
     const uint32_t separator = root != BUSTER_CHECK_NONE ? check_constant_punctuation(parser, keyword + 2, close, PARSE_KIND_COMMA) : close;
     uint32_t item = separator + 1;
@@ -339,6 +327,19 @@ static bool check_input_selected_arm(const CheckInputReader* reader, uint32_t ke
         item = after + 1;
     }
     return result;
+}
+
+// Read the evaluator's recorded arm, or find the range around an already-selected root.
+static bool check_input_selected_arm(const CheckInputReader* reader, uint32_t keyword, uint32_t close, bool selected, uint32_t* arm_first, uint32_t* arm_end)
+{
+    const uint32_t* arms = reader->selection_arms;
+    const uint32_t at = close - reader->selection_arm_base;
+    const bool recorded = arms != NULL && close >= reader->selection_arm_base && close < reader->selection_arm_end && arms[2 * at + 1] != 0;
+    const uint32_t chosen = !recorded && selected ? check_input_selection_at(reader, close) : BUSTER_CHECK_NONE;
+    const uint32_t root = chosen != BUSTER_CHECK_NONE ? chosen & ~CHECK_INPUT_SOURCE_SELECTION : BUSTER_CHECK_NONE;
+    *arm_first = recorded ? arms[2 * at] : 0;
+    *arm_end = recorded ? arms[2 * at + 1] : 0;
+    return recorded || check_input_selection_range(reader->parser, keyword, close, root, arm_first, arm_end);
 }
 
 // The tokens from `first` to `end` that an evaluation of them doesn't reach through their selections (#147): each
@@ -3592,12 +3593,14 @@ struct CheckInputFallthroughEntry
     CheckValue value;
 };
 
+static uint32_t check_input_fallthrough_selection_root(CheckInputReader* reader, uint32_t close);
+
 // The operands of callee expression node `node` that decide its type, written to `operands`, and their count: a group's
 // and `__extension__`'s operand, `*`'s and `&`'s, a subscript's two, either of which may be its pointer (`0[table]`), a
 // conditional's arms (its condition for GNU's `?:` of no middle operand), a comma's right operand and a statement
 // expression's last statement's expression, through its labels and its attributes (`({ out: die; })`,
 // `({ [[]] die; })`, as clang's ValueStmt has it), as clang's Sema types them, from those operands alone. 0 for another node, which the cached evaluator types whole.
-static uint32_t check_input_fallthrough_spine(const CheckInputReader* reader, uint32_t node, uint32_t operands[2])
+static uint32_t check_input_fallthrough_spine(CheckInputReader* reader, uint32_t node, uint32_t operands[2])
 {
     const Parser* parser = reader->parser;
     const uint32_t count = parser->tokens.count;
@@ -3615,6 +3618,11 @@ static uint32_t check_input_fallthrough_spine(const CheckInputReader* reader, ui
             children += operand ? 1 : 0;
         }
         found = children == 1 ? 1 : 0;
+    }
+    else if (role == PARSE_ROLE_CLOSE_KEYWORD && reader->pp != NULL)
+    {
+        operands[0] = check_input_fallthrough_selection_root(reader, node);
+        found = operands[0] < count ? 1 : 0;
     }
     else if (role == PARSE_ROLE_CLOSE_SUBSCRIPT || role == PARSE_ROLE_CLOSE_TERNARY || check_input_attribute_comma(parser, node))
     {
@@ -3742,7 +3750,7 @@ static uint32_t check_input_fallthrough_types(CheckInputReader* reader, uint32_t
         {
             at->typed = check_input_fallthrough_leaf(reader, node, nodes, &at->value);
         }
-        else if (role == PARSE_ROLE_CLOSE_GROUP || kind == PARSE_KIND_EXTENSION)
+        else if (role == PARSE_ROLE_CLOSE_GROUP || role == PARSE_ROLE_CLOSE_KEYWORD || kind == PARSE_KIND_EXTENSION)
         {
             at->typed = entry[at->first].typed;
             at->value = entry[at->first].value;
@@ -3929,6 +3937,32 @@ static bool check_input_fallthrough_arm(CheckInputReader* reader, uint32_t keywo
     bool selected = check_input_selected_arm(reader, keyword, close, true, first, end);
     if (!selected && reader->pp != NULL && span <= BUSTER_CHECK_FALLTHROUGH_SELECTION_TOKENS)
     {
+        // A selected statement expression can break or return, so its value may be unavailable.
+        // Use the controlling operand and the already-resolved association types to select its range.
+        const Parser* parser = reader->parser;
+        const uint32_t control = keyword + 2;
+        const uint32_t separator = check_constant_punctuation(parser, control, close, PARSE_KIND_COMMA);
+        CheckValue value = { 0 };
+        if (control < separator && separator < close && check_input_fallthrough_read(reader, control, separator, &value, NULL, NULL))
+        {
+            if (parser->tokens.names[keyword] == C_NAME_BUILTIN_CHOOSE_EXPR)
+            {
+                const uint32_t next = check_constant_punctuation(parser, separator + 1, close, PARSE_KIND_COMMA);
+                bool condition = false;
+                selected = next < close && check_input_integer_ice(reader, &value) && check_action_truth(reader->types, &value, &condition);
+                *first = selected ? (condition ? separator + 1 : next + 1) : 0;
+                *end = selected ? (condition ? next : close) : 0;
+            }
+            else if (reader->selection_types != NULL)
+            {
+                const uint32_t root = check_input_selection_generic(reader, control, separator, close, &value, false);
+                selected = check_input_selection_range(parser, keyword, close, root, first, end);
+            }
+        }
+    }
+    if (!selected && reader->pp != NULL && span <= BUSTER_CHECK_FALLTHROUGH_SELECTION_TOKENS)
+    {
+        // Some earlier reads have no association types yet. The cached evaluator can read them with the selection.
         uint32_t* const saved = reader->selection_arms;
         const uint32_t saved_base = reader->selection_arm_base;
         const uint32_t saved_end = reader->selection_arm_end;
@@ -3941,8 +3975,8 @@ static bool check_input_fallthrough_arm(CheckInputReader* reader, uint32_t keywo
             reader->selection_arm_base = keyword;
             reader->selection_arm_end = close + 1;
             CheckValue value = { 0 };
-            selected = check_input_fallthrough_read(reader, keyword, close + 1, &value, NULL, NULL) &&
-                       check_input_selected_arm(reader, keyword, close, false, first, end);
+            check_input_fallthrough_read(reader, keyword, close + 1, &value, NULL, NULL);
+            selected = check_input_selected_arm(reader, keyword, close, false, first, end);
         }
         reader->selection_arms = saved;
         reader->selection_arm_base = saved_base;
@@ -3950,6 +3984,15 @@ static bool check_input_fallthrough_arm(CheckInputReader* reader, uint32_t keywo
         arena_pop_to(reader->scratch, mark);
     }
     return selected && *first < *end;
+}
+
+static uint32_t check_input_fallthrough_selection_root(CheckInputReader* reader, uint32_t close)
+{
+    const uint32_t keyword = check_input_fallthrough_selection(reader, close);
+    uint32_t first = 0;
+    uint32_t end = 0;
+    return keyword < close && check_input_fallthrough_arm(reader, keyword, close, &first, &end) ?
+           check_input_range_root(reader, first, end) : BUSTER_CHECK_NONE;
 }
 
 // The callee expression a selection (a _Generic or a __builtin_choose_expr) at its `)`, `callee`, takes, which clang's
@@ -3967,11 +4010,7 @@ static uint32_t check_input_fallthrough_selected(CheckInputReader* reader, uint3
     bool selecting = outer < count && callee + 1 - outer <= BUSTER_CHECK_FALLTHROUGH_SELECTION_TOKENS && check_input_fallthrough_selection_names(reader, callee);
     for (uint32_t steps = 0; selecting && steps < 16; steps += 1)
     {
-        const uint32_t keyword = check_input_fallthrough_selection(reader, callee);
-        uint32_t arm_first = 0;
-        uint32_t arm_end = 0;
-        selecting = keyword < count && check_input_fallthrough_arm(reader, keyword, callee, &arm_first, &arm_end);
-        const uint32_t root = selecting ? check_input_range_root(reader, arm_first, arm_end) : BUSTER_CHECK_NONE;
+        const uint32_t root = check_input_fallthrough_selection_root(reader, callee);
         selecting = root < count;
         callee = selecting ? check_input_fallthrough_strip(reader, root, false) : callee;
     }
@@ -4556,39 +4595,90 @@ static uint32_t check_input_fallthrough_broken(const CheckInputReader* reader, u
     return broken;
 }
 
-// Test operands that Clang's CFG evaluates before the operand containing the break. A jump, loop or noreturn call
-// in an earlier operand requires a separate continuation proof.
+// Whether there is a continuation through an operand evaluated before the break. Fold branch choices before
+// combining their exits, and take only the evaluated arm of _Generic and __builtin_choose_expr.
 static bool check_input_fallthrough_prior_operand(CheckInputReader* reader, uint32_t operand)
 {
     const Parser* parser = reader->parser;
     const uint64_t mark = reader->scratch->length;
     const uint32_t first = check_input_fallthrough_first(reader, operand);
     const uint32_t end = reader->ends[operand] + 1;
+    const uint32_t span = end - first;
+    uint8_t* completes = BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint8_t, span);
+    reader->output->resource |= completes == NULL;
     CheckConstantNodes nodes = { .first = first, .end = end };
-    bool completes = true;
-    for (uint32_t token = end; completes && token > first;)
+    if (completes != NULL)
     {
-        token -= 1;
-        const uint8_t role = parser->tree.roles[token];
-        const uint8_t kind = parser->tokens.kinds[token];
-        if (role == PARSE_ROLE_CLOSE_CALL)
+        memset(completes, 1, span);
+        // Type outer callees first so their cached reads can also answer the calls nested inside them.
+        for (uint32_t at = end; at > first;)
         {
-            const uint32_t call = check_input_fallthrough_noreturn(reader, token, &nodes);
-            completes = call == BUSTER_CHECK_CALL_RETURNS || call == BUSTER_CHECK_CALL_ERRONEOUS;
+            at -= 1;
+            if (parser->tree.roles[at] == PARSE_ROLE_CLOSE_CALL)
+            {
+                completes[at - first] = check_input_fallthrough_noreturn(reader, at, &nodes) != BUSTER_CHECK_CALL_NORETURN;
+            }
         }
-        else if (kind == PARSE_KIND_RETURN || kind == PARSE_KIND_BREAK || kind == PARSE_KIND_CONTINUE || kind == PARSE_KIND_GOTO ||
-                 kind == PARSE_KIND_WHILE || kind == PARSE_KIND_DO || kind == PARSE_KIND_FOR)
+        const uint32_t finish = reader->postorder_positions[operand] + 1;
+        for (uint32_t order = finish - span; order < finish; order += 1)
         {
-            completes = false;
+            const uint32_t at = reader->postorder[order];
+            const uint8_t role = parser->tree.roles[at];
+            const uint8_t kind = parser->tokens.kinds[at];
+            const uint32_t child = reader->first_child[at];
+            bool live = completes[at - first];
+            if (role == PARSE_ROLE_CLOSE_KEYWORD)
+            {
+                const uint32_t arm = check_input_fallthrough_selection_root(reader, at);
+                live = arm == BUSTER_CHECK_NONE || completes[arm - first];
+            }
+            else if ((role == PARSE_ROLE_LOGICAL_AND || role == PARSE_ROLE_LOGICAL_OR) && child < at)
+            {
+                const uint32_t right = reader->next_child[child];
+                const uint32_t taken = role == PARSE_ROLE_LOGICAL_AND ? 1u : 0u;
+                live = completes[child - first] &&
+                       (right == BUSTER_CHECK_NONE || completes[right - first] ||
+                        check_input_fallthrough_branches(reader, check_input_fallthrough_first(reader, child), at) != taken);
+            }
+            else if (role == PARSE_ROLE_CLOSE_TERNARY && child < at)
+            {
+                const uint32_t question = reader->next_child[child];
+                const uint32_t then = question != BUSTER_CHECK_NONE ? reader->next_child[question] : BUSTER_CHECK_NONE;
+                const uint32_t otherwise = then < at ? reader->next_child[then] : then;
+                const bool then_live = then >= at || completes[then - first];
+                const bool else_live = otherwise == BUSTER_CHECK_NONE || completes[otherwise - first];
+                const uint32_t branch = then_live != else_live && question < at ?
+                                        check_input_fallthrough_branches(reader, check_input_fallthrough_first(reader, child), question) : 2;
+                live = completes[child - first] && ((then_live && branch != 0) || (else_live && branch != 1));
+            }
+            else if (role == PARSE_ROLE_CLOSE_CONDITION || role == PARSE_ROLE_CLOSE_FOR ||
+                     (kind == PARSE_KIND_SEMI && parser->tokens.kinds[check_input_fallthrough_first(reader, at)] == PARSE_KIND_DO))
+            {
+                live = !check_input_fallthrough_leaves(reader, at);
+            }
+            else if (role == PARSE_ROLE_RETURN && (kind == PARSE_KIND_RETURN || kind == PARSE_KIND_BREAK ||
+                                                   kind == PARSE_KIND_CONTINUE || kind == PARSE_KIND_GOTO))
+            {
+                live = false;
+            }
+            else if (role != PARSE_ROLE_CLOSE_SIZEOF && !(role == PARSE_ROLE_PREFIX && kind == PARSE_KIND_SIZEOF))
+            {
+                for (uint32_t next = child; live && next != BUSTER_CHECK_NONE; next = reader->next_child[next])
+                {
+                    live = (role == PARSE_ROLE_CLOSE_CAST && next < at) || completes[next - first];
+                }
+            }
+            completes[at - first] = live;
         }
     }
+    const bool live = completes == NULL || completes[operand - first];
     arena_pop_to(reader->scratch, mark);
-    return completes;
+    return live;
 }
 
 // A path from a GNU statement expression through its evaluated wrappers. In Clang's CFG, ordinary binary operands,
 // call operands and declarators run left to right. Plain assignments run right to left, unlike compound assignments.
-static bool check_input_fallthrough_expression_exit(CheckInputReader* reader, uint32_t child, uint32_t parent)
+static bool check_input_fallthrough_expression_exit(CheckInputReader* reader, uint32_t child, uint32_t parent, uint32_t token)
 {
     const Parser* parser = reader->parser;
     const uint32_t count = parser->tokens.count;
@@ -4601,7 +4691,14 @@ static bool check_input_fallthrough_expression_exit(CheckInputReader* reader, ui
     const bool logical = role == PARSE_ROLE_LOGICAL_AND || role == PARSE_ROLE_LOGICAL_OR;
     const bool binary = (role >= PARSE_ROLE_MULTIPLICATIVE && role <= PARSE_ROLE_ASSIGN) ||
                         role == PARSE_ROLE_COMMA || role == PARSE_ROLE_SEPARATOR;
-    if (binary || role == PARSE_ROLE_CLOSE_CALL || role == PARSE_ROLE_CLOSE_SUBSCRIPT || role == PARSE_ROLE_CLOSE_INITIALIZER)
+    if (role == PARSE_ROLE_CLOSE_KEYWORD)
+    {
+        const uint32_t keyword = check_input_fallthrough_selection(reader, parent);
+        uint32_t first = 0;
+        uint32_t end = 0;
+        live = keyword < count && check_input_fallthrough_arm(reader, keyword, parent, &first, &end) && first <= token && token < end;
+    }
+    else if (binary || role == PARSE_ROLE_CLOSE_CALL || role == PARSE_ROLE_CLOSE_SUBSCRIPT || role == PARSE_ROLE_CLOSE_INITIALIZER)
     {
         const bool reversed = role == PARSE_ROLE_ASSIGN && kind == PARSE_KIND_EQUAL;
         const uint32_t left = reader->first_child[parent];
@@ -4656,9 +4753,22 @@ static uint32_t check_input_fallthrough_branch_exit(CheckInputReader* reader, ui
             const uint32_t owner = check_input_fallthrough_broken(reader, statement);
             bool live = owner < count && owner != item && !check_input_fallthrough_inside(parser, owner, item);
             uint32_t at = statement;
+            uint32_t separator_chain = BUSTER_CHECK_NONE;
             while (live && at != item && at < count)
             {
-                const uint32_t parent = parser->tree.parents[at];
+                uint32_t parent = parser->tree.parents[at];
+                // In a selection, separators link the controlling expression and all arms. Jump to the closing
+                // keyword to test the arm directly and leave every other operand unevaluated.
+                if (parent < count && (separator_chain >= count || at == separator_chain))
+                {
+                    separator_chain = parent;
+                    while (separator_chain < count && separator_chain != item &&
+                           (parser->tree.roles[separator_chain] == PARSE_ROLE_SEPARATOR || parser->tree.roles[separator_chain] == PARSE_ROLE_ASSOCIATION))
+                    {
+                        separator_chain = parser->tree.parents[separator_chain];
+                    }
+                    parent = separator_chain < count && parser->tree.roles[separator_chain] == PARSE_ROLE_CLOSE_KEYWORD ? separator_chain : parent;
+                }
                 const uint8_t role = parent < count ? parser->tree.roles[parent] : PARSE_ROLE_NONE;
                 const uint32_t keyword = role == PARSE_ROLE_CLOSE_CONDITION ? check_input_statement_keyword(reader, parent) : count;
                 if (role == PARSE_ROLE_CLOSE_BLOCK)
@@ -4685,7 +4795,7 @@ static uint32_t check_input_fallthrough_branch_exit(CheckInputReader* reader, ui
                     live = role == PARSE_ROLE_LABEL || role == PARSE_ROLE_CLOSE_CASE ||
                            (keyword < count && parser->tokens.kinds[keyword] == PARSE_KIND_IF && at < parent) ||
                            (parent < count && parser->tokens.kinds[parent] == PARSE_KIND_ELSE) ||
-                           check_input_fallthrough_expression_exit(reader, at, parent);
+                           check_input_fallthrough_expression_exit(reader, at, parent, token);
                 }
                 at = parent;
             }

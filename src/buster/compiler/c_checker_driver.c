@@ -647,6 +647,9 @@ static void check_driver_attribute_argument(const Parser* parser, const Preproce
             }
             break;
         }
+        case CHECK_ARGUMENT_EXPRESSION_CALL_TYPE:
+            snprintf(text, capacity, "called object type %.*s is not a function or function pointer", (int)literal.length, literal.pointer);
+            break;
         case CHECK_ARGUMENT_EXPRESSION_BINARY:
             snprintf(text, capacity, "invalid operands to binary expression (%.*s)", (int)literal.length, literal.pointer);
             break;
@@ -7815,6 +7818,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_MEMBER_BASE ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_MEMBER_NAME ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_SIZEOF ||
+                                                (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_CALL_TYPE ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_ARRAY_INCOMPLETE ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_ARRAY_NON_INTEGER ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_ARRAY_CAST ||
@@ -15484,6 +15488,39 @@ static void check_driver_suppress_argument(const Parser* view, ParseDiagnostic* 
     }
 }
 
+// A refused string makes Clang skip the rest of the argument group. Keep the literal and the original closer
+// so the ordinary attribute reader reports the escape and continues with the remaining attributes.
+static void check_driver_resume_gnu_string(const Parser* view, ParseDiagnostic* diagnostic, Preprocessor* pp, Arena* scratch)
+{
+    const uint32_t first = diagnostic->attribute_string_first;
+    const uint32_t tail = diagnostic->token;
+    const uint32_t close = diagnostic->attribute_string_close;
+    const bool candidate = first != 0 && first < tail && tail < close && close < view->tokens.count && pp != NULL;
+    bool refused = false;
+    for (uint32_t token = first; candidate && !refused && token < tail; token += 1)
+    {
+        const uint64_t mark = scratch->length;
+        const String8 spelling = check_warning_string_spelling(view, pp, token, scratch);
+        if (spelling.length != 0)
+        {
+            check_literal_unevaluated_escapes((const uint8_t*)spelling.pointer, (uint32_t)spelling.length,
+                                             view->language.standard >= 2023, false, NULL, &refused);
+        }
+        arena_pop_to(scratch, mark);
+    }
+    if (refused)
+    {
+        diagnostic->resumed = true;
+        diagnostic->resume_delete = true;
+        diagnostic->resume_begin = tail;
+        diagnostic->resume_end = close;
+        diagnostic->resume_closers = 0;
+        diagnostic->resume_statement = false;
+        diagnostic->resume_terminate = false;
+        diagnostic->resume_attribute = true;
+    }
+}
+
 // A repaired suppress argument's parser error is redundant only when the checked view read that argument. A later
 // unrecoverable statement can shorten the view before it; keep the original string error in that case. A GNU
 // malformed separator before a C23 list likewise replaces its expression scaffold with its owner's declarator error.
@@ -15514,6 +15551,7 @@ static uint32_t check_driver_typo_tail(const Parser* view, const uint32_t* origi
 {
     const CheckDriverTypoEdits* edits = context;
     check_driver_suppress_argument(view, diagnostic, edits->preprocessor, edits->scratch);
+    check_driver_resume_gnu_string(view, diagnostic, edits->preprocessor, edits->scratch);
     const InternTable* table = edits->table;
     const uint32_t count = view->tokens.count;
     const uint32_t at = diagnostic->token;
@@ -15573,17 +15611,23 @@ static uint32_t check_driver_typo_tail(const Parser* view, const uint32_t* origi
     }
     const uint8_t before_first = first < at && first != 0 ? view->tokens.kinds[first - 1] : PARSE_KIND_END;
     const bool attributed = gnu && first < at && (before_first == PARSE_KIND_SEMI || before_first == PARSE_KIND_L_BRACE || before_first == PARSE_KIND_R_BRACE);
-    if (attributed && call)
-    {
-        // Clang classifies the callee before rejecting a GNU attribute's declarator, but never reads the arguments.
-        // Keep an empty call only to perform that lookup and implicit declaration, then cut it before expression
-        // checking. Builtin lookup also classifies the name without preparing this synthetic call's arguments.
-        check_driver_invalid_call(view, diagnostic, at, first, false, edits);
-    }
     bool fresh = attributed && !call;
     for (uint32_t r = 0; fresh && r < edits->rejected_count; r += 1)
     {
         fresh = edits->rejected[r] != (origin != NULL ? origin[at] : at);
+    }
+    const bool probe_call = fresh && view->language.standard >= 2023 && at + 1 < count && view->tokens.kinds[at + 1] == PARSE_KIND_L_PAREN;
+    if ((attributed && call) || probe_call)
+    {
+        // The empty call performs name lookup before expression checking. In C23 it probes for a correction.
+        // When lookup finds none, the next parse reads the original declaration and its parameters.
+        check_driver_invalid_call(view, diagnostic, at, first, false, edits);
+        if (probe_call && diagnostic->resume_call)
+        {
+            diagnostic->tail = true;
+            diagnostic->argument = at;
+            fresh = false;
+        }
     }
     *begin = fresh ? first : at;
     uint32_t result = fresh ? at : 0;
@@ -15706,9 +15750,8 @@ static bool check_driver_typo_edits(CheckDriverTypoEdits* edits, const Parser* o
     }
     // The tails left out (ParseDiagnostic.tail, check_driver_typo_tail): an expression's stands where the name stays
     // undeclared (a keyword suggested, a tie, or nothing near), as clang's expression is invalid and its rest skipped, and
-    // the next view keeps it, with its error, where the name was declared or a correction took a value. A block item's
-    // attributes stand where a correction took a value: the next view leaves the whole item out, to its `;`, with its
-    // errors; otherwise the next view keeps them.
+    // the next view keeps it, with its error, where the name was declared or a correction took a value. After a GNU
+    // block-item prefix, a correction to a value rejects the declarator. Otherwise the next view reads it as written.
     for (uint32_t d = 0; d < diagnostic_count; d += 1)
     {
         const ParseDiagnostic* diagnostic = diagnostics + d;
@@ -15729,11 +15772,9 @@ static bool check_driver_typo_edits(CheckDriverTypoEdits* edits, const Parser* o
         const uint32_t end = confirmed && attributes ? check_driver_skip_end(original, name, false) : BUSTER_CHECK_NONE;
         if (end < count && original->tokens.kinds[end] == PARSE_KIND_SEMI && taken < count)
         {
-            // The attributes and the rest left out, and the name an empty statement's `;` at its place.
-            const CheckPrefixEdit attributes_out = { .token = diagnostic->token, .end = name, .name = 0, .kind = 0 };
-            const CheckPrefixEdit empty = { .token = name, .end = 0, .name = 0, .kind = PARSE_KIND_SEMI };
+            // The prefix still supplies its argument diagnostics. The marked semicolon rejects its declarator.
+            const CheckPrefixEdit empty = { .token = name, .kind = PARSE_KIND_SEMI, .flags = BUSTER_PARSE_DROPPED_DECLARATOR };
             const CheckPrefixEdit rest_out = { .token = name + 1, .end = end + 1, .name = 0, .kind = 0 };
-            added |= check_driver_typo_add(edits, attributes_out, 0, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE, false);
             added |= check_driver_typo_add(edits, empty, 0, taken, name, false);
             added |= check_driver_typo_add(edits, rest_out, 0, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE, false);
         }
@@ -17588,6 +17629,18 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     kept_count += (resumed.diagnostics[d].error || !parse_printed) && !resumed.diagnostics[d].tail && !attribute_reported ? 1u : 0u;
                 }
                 printed.diagnostic_count = recovered != parser ? kept_count : printed.diagnostic_count;
+                // Delimiter recovery removed these otherwise readable strings from the checked view.
+                static const CheckInput none = { 0 };
+                for (uint32_t d = 0; d < printed.diagnostic_count; d += 1)
+                {
+                    const ParseDiagnostic* diagnostic = printed.diagnostics + d;
+                    const uint32_t first = diagnostic->attribute_string_first;
+                    if (first != 0 && first < diagnostic->token && !diagnostic->resume_attribute)
+                    {
+                        check_driver_escapes(parser, pp, original_pragmas_ready ? &original_pragmas : &none, first, diagnostic->token,
+                                             parse_source_index(&parser->tokens, first), scratch);
+                    }
+                }
                 // (An error that names a corrected token spells the correction: "expected '(' after 'while'".)
                 uint32_t* respelled = typo_edits.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)parser->tokens.count + 1) : NULL;
                 for (uint32_t e = 0; respelled != NULL && e < typo_edits.count; e += 1)

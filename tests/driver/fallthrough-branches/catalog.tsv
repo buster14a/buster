@@ -27,3 +27,7 @@ expression-assignment-gnu17	expression-assignment.c	0	1	0	-	-	expression-assignm
 expression-assignment-c23	expression-assignment.c	0	1	0	c23	-	expression-assignment
 expression-initializer-gnu17	expression-initializer.c	0	1	0	-	-	expression-initializer
 expression-initializer-c23	expression-initializer.c	0	1	0	c23	-	expression-initializer
+expression-selections-gnu17	expression-selections.c	0	4	0	syntax-only	-	selected operands and short-circuit paths can reach a break
+expression-selections-gnu23	expression-selections.c	0	4	0	syntax-only	-std=gnu23	selected operands and short-circuit paths can reach a break
+selection-callees-gnu17	selection-callees.c	0	0	0	syntax-only	-	selected statement expressions retain their callee type
+selection-callees-gnu23	selection-callees.c	0	0	0	syntax-only	-std=gnu23	selected statement expressions retain their callee type

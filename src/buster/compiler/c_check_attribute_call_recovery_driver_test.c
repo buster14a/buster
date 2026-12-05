@@ -24,6 +24,7 @@ static void check_test_driver_attribute_calls(CheckTest* test, const char* clang
         { "checker/parse-recovery/attribute-recovery-integration.c", 2, true, false },
         { "checker/parse-recovery/attributed-call-builtin-control.c", 0, false, false },
         { "checker/parse-recovery/attributed-call-c23-control.c", 0, true, false },
+        { "checker/parse-recovery/attributed-call-c23-parameters.c", 4, true, false },
         { "checker/parse-recovery/attributed-call-valid-control.c", 0, true, true },
     };
     static const char* const standards[] = { "-std=gnu89", "-std=gnu17", "-std=gnu23" };
