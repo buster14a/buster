@@ -57,11 +57,26 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           github-token: ${{ github.token }}
-          run-id: 47458557295
-          pattern: campaign-block-*
+          run-id: 47518801873
+          pattern: campaign-*
           path: receipts
-      - name: Summarize failed cases and retained file names
+      - name: Emit campaign receipts and paired observations
         shell: bash
         run: |
-          find receipts -name '*.result.json' -print0 | xargs -0 -r jq -c '.record | select(.case and .status != 0)'
-          find receipts -path '*/raw/*' -type f -printf '%p\n' | sort | head -150
+          for report in receipts/campaign-report-*/{report,paired}.json; do
+            test -f "$report" || continue
+            printf 'CAMPAIGN_%s ' "$(basename "$report" .json)"
+            jq -c . "$report"
+          done
+          for prepare in receipts/campaign-prepare-*/specification.json; do
+            test -f "$prepare" || continue
+            printf 'CAMPAIGN_specification '
+            jq -c . "$prepare"
+          done
+          find receipts -path '*/campaign-block-*/state/blocks/*' -name '*.result.json' -print0 | sort -z |
+            xargs -0 -r jq -cr '"CAMPAIGN_case \(.record|tojson)"'
+          for resource in receipts/campaign-block-paired-*/raw/*/paired-checker/{manifest.bmf.json,observations.txt}; do
+            test -f "$resource" || continue
+            printf 'CAMPAIGN_RESOURCE %s\n' "$(basename "$resource")"
+            base64 -w 512 "$resource" | sed 's/^/CAMPAIGN_DATA /'
+          done
