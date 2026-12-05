@@ -4764,7 +4764,7 @@ static bool c_direct_test_atomics(const char* obj_path)
 
 // HUGE_VAL (#3592): glibc's math.h writes it __builtin_huge_val(), an infinity as __builtin_inf() is, in code and in a
 // static initializer; Lua's math and string libraries use it. The constants in .rodata: +inf as a double, the table's
-// +inf and -inf, and +inf as a float.
+// +inf and -inf at a 16-byte boundary, and +inf as a float.
 static bool c_direct_test_huge_val(const char* obj_path)
 {
     static const char source[] =
@@ -4772,14 +4772,58 @@ static bool c_direct_test_huge_val(const char* obj_path)
         "static const double table[2] = { __builtin_huge_val(), -__builtin_huge_val() };\n"
         "double t_table(int i) { return table[i]; }\n"
         "float t_hugef(void) { return __builtin_huge_valf(); }\n";
-    static const uint8_t rodata[28] = {
-        0, 0, 0, 0, 0, 0, 0xf0, 0x7f, 0, 0, 0, 0, 0, 0, 0xf0, 0x7f, 0, 0, 0, 0, 0, 0, 0xf0, 0xff, 0, 0, 0x80, 0x7f,
+    static const uint8_t rodata[36] = {
+        [6] = 0xf0,
+        [7] = 0x7f,
+        [22] = 0xf0,
+        [23] = 0x7f,
+        [30] = 0xf0,
+        [31] = 0xff,
+        [34] = 0x80,
+        [35] = 0x7f,
     };
-    const bool ok = c_direct_test_compile_source_with(source, obj_path, 0, NULL, 0, false, NULL, NULL, NULL, NULL, rodata, sizeof(rodata),
+    static const CDirectExpectedSymbol symbols[] = {
+        { .name = "table", .bytes = rodata + 16, .size = 16 },
+        { 0 },
+    };
+    const bool ok = c_direct_test_compile_source_with(source, obj_path, 0, NULL, 0, false, NULL, NULL, NULL, symbols, rodata, sizeof(rodata),
                                                       (CDirectTestMode){ 0 });
     if (!ok)
     {
         fprintf(stderr, "test-direct: HUGE_VAL left the direct path or isn't an infinity\n");
+    }
+    return ok;
+}
+
+static bool c_direct_test_builtin_arguments(const char* obj_path)
+{
+    static const char accepted[] =
+        "double infinity = __builtin_inf();\n"
+        "float quiet_nan = __builtin_nanf(\"\");\n"
+        "double n(void) { return __builtin_nan(\"\"); }\n"
+        "double from_pointer(const char* s) { return __builtin_nan(s); }\n"
+        "unsigned f(unsigned x, float y) { return __builtin_clz(x) + __builtin_popcount(y) + __builtin_bswap32(x); }\n";
+    static const char* const refused[] = {
+        "int f(int* p) { return __builtin_clz(p); }\n",
+        "int f(int* p) { return __builtin_popcount(p); }\n",
+        "struct S { int a; }; unsigned f(struct S s) { return __builtin_bswap32(s); }\n",
+        "double f(void) { return __builtin_nan(1); }\n",
+        "float value = __builtin_nanf(1);\n",
+        "double value = __builtin_inf(1);\n",
+        "double value = __builtin_nan(\"\", 1);\n",
+    };
+    bool ok = c_direct_test_compile_source(accepted, obj_path, 0, NULL, NULL);
+    if (!ok)
+    {
+        fprintf(stderr, "test-direct: valid builtin arguments left the direct path\n");
+    }
+    for (uint32_t i = 0; ok && i < sizeof(refused) / sizeof(refused[0]); i += 1)
+    {
+        ok = c_direct_test_compile_source(refused[i], obj_path, 1, NULL, NULL);
+        if (!ok)
+        {
+            fprintf(stderr, "test-direct: invalid builtin arguments took the direct path: %s", refused[i]);
+        }
     }
     return ok;
 }
@@ -7970,6 +8014,18 @@ static int c_direct_unit_tests(void)
         "_Static_assert(sizeof(struct In) == 8 && _Alignof(struct In) == 4 && sizeof(struct X) == 12 && sizeof(struct P) == 11, \"nested\");\n"
         "_Static_assert(sizeof(struct A) == 5 && __builtin_offsetof(struct A, x) == 1, \"anonymous\");\n"
         "int laid(struct P* p, struct X* x) { return p->sub.x + p->anon.s + x->i.x; }\n",
+        // Enum attributes determine the member's size and alignment independently, including forward definitions.
+        "enum __attribute__((packed)) A { A1 = -128, A2 = 127 };\n"
+        "enum B { B1 = -1, B2 = 200 } __attribute__((packed));\n"
+        "enum __attribute__((packed, aligned(4))) C;\n"
+        "enum C { C1 = 255 };\n"
+        "enum __attribute__((aligned(1))) D { D1 };\n"
+        "enum __attribute__((aligned(8))) E { E1 } __attribute__((aligned(4)));\n"
+        "struct Row { char a; enum A b; enum B c; enum C d; enum D e; enum E f; };\n"
+        "_Static_assert(sizeof(enum A) == 1 && sizeof(enum B) == 2, \"packed\");\n"
+        "_Static_assert(sizeof(enum C) == 1 && _Alignof(enum C) == 4 && _Alignof(enum D) == 1 && _Alignof(enum E) == 8, \"aligned\");\n"
+        "_Static_assert(sizeof(struct Row) == 24 && __builtin_offsetof(struct Row, e) == 5 && __builtin_offsetof(struct Row, f) == 16, \"layout\");\n"
+        "long take(struct Row *p) { return p->b + p->c + p->d + p->e + p->f; }\n",
         // 14. Constant indices the full pipeline's -Warray-bounds leaves alone: the end's address, `5[a]`, a member's
         // array (a trailing one or not), a string's terminator, a dead branch's and sizeof's.
         "struct S { int arr[2]; int n; int d[1]; };\nint a[3];\n"
@@ -8838,6 +8894,16 @@ static int c_direct_unit_tests(void)
     else
     {
         fprintf(stderr, "test-direct: FAIL HUGE_VAL\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_builtin_arguments(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL builtin arguments\n");
         failed += 1u;
     }
 

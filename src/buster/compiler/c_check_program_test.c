@@ -4269,7 +4269,8 @@ static void check_test_program_builtin_scratch(CheckTest* test, const char* clan
 // #978: arrays of 16 bytes or more aligned to 16, as the x86-64 psABI and clang align them, a char before each so that
 // an alignment of 1 would misalign them: global, initialized, two-dimensional, static, record arrays, a thread-local and a
 // static local one, and in the frame a local array, a two-dimensional one, an array of records and a VLA; an attribute's
-// 4 alone; and __alignof__ of such an array still its element's (clang's getDeclAlign for alignof).
+// 4 alone; and __alignof__ of such an array still its element's (clang's getDeclAlign for alignof); and #4134's __alignof__
+// of a declaration: a variable's attribute alone, a member's by its offset, record and packing.
 static void check_test_program_array_alignment(CheckTest* test, const char* clang)
 {
     check_test_program_suite(test, "checker/programs/program-array-alignment", clang);
