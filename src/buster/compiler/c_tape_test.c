@@ -1713,12 +1713,37 @@ struct TapeTestLazyUnit
     const char* big_tail;     // the end of lazy_big.h, after its filler
     const char* source;
     const char* reason;       // NULL: the program runs, run(5) == expected
+    bool project_header;      // the directory is an ordinary include directory
     int64_t expected;
 };
 
 static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
 {
     static const TapeTestLazyUnit units[] = {
+        {
+            .name = "a project header's function-like macro read after an identical redefinition",
+            .header = "#define ADD(x) ((x) + STEP)\n#define ADD(x) ((x) + STEP)\n#define STEP 7\n",
+            .big_tail = "#undef STEP\n#define STEP 1\n#define APPLY(f, x) f(x)\n",
+            .source = "#include <lazy.h>\n#include <lazy_big.h>\nlong run(long x) { return APPLY(ADD, x); }\n",
+            .project_header = true,
+            .expected = 6,
+        },
+        {
+            .name = "a project header's conflicting unused macro redefinition",
+            .header = "#define NEXT(x) ((x) + 1)\n#define NEXT(x) ((x) - 1)\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\nlong run(long x) { return x; }\n",
+            .reason = "a macro redefined",
+            .project_header = true,
+        },
+        {
+            .name = "a splice forming a reserved name in a project header's unused macro",
+            .header = "#define BAD(x) __VA\\\n_ARGS__\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\nlong run(long x) { return x; }\n",
+            .reason = "a line splice inside a token",
+            .project_header = true,
+        },
         {
             .name = "function-like macros a system header defines, read where they are first used",
             .header = "#define ADD(a, b) ((a) + (b))\n#define TWICE(x) ADD(x, x)\n#define UNUSED_ONE(x) ((x) * 1.2.3e)\n#define UNUSED_TWO(p, q) (p ## q)\n"
@@ -2375,7 +2400,7 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
         fprintf(stderr, "test-tape: lazy macros: their directory can't be made under %s\n", directory);
     }
     const char* const search[1] = { root };
-    static const uint8_t system[1] = { 1 };
+    static const uint8_t system[2] = { 1, 0 };
     for (uint32_t i = 0; i < sizeof(units) / sizeof(units[0]) && ok; i += 1)
     {
         const TapeTestLazyUnit* const unit = units + i;
@@ -2387,7 +2412,7 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
                       tape_test_write(paths->source, unit->source, strlen(unit->source));
         tape_test_directories = search;
         tape_test_directory_count = 1;
-        tape_test_directory_system = system;
+        tape_test_directory_system = system + unit->project_header;
         if (passed && unit->reason == NULL)
         {
             uint64_t size = 0;
