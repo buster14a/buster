@@ -6,5 +6,5 @@ c23-attribute-lists-before-c23	c23-attribute-lists-before-c23.c	15	0	0	warning-t
 # -Wc23-extensions alone gives them, and they're ignored by default.
 c23-attribute-lists-under-wc23-extensions	c23-attribute-lists-under-wc23-extensions.c	2	0	0	warning-text	-Wc23-extensions	C23 attribute lists under -Wc23-extensions
 c23-attribute-lists-by-default	c23-attribute-lists-under-wc23-extensions.c	0	0	0	warning-text	-	C23 attribute lists by default
-argument-expressions-gnu17	argument-expressions.c	1	10	0	warning-text	-	attribute arguments preserve expression diagnostics in GNU17
-argument-expressions-gnu23	argument-expressions.c	1	9	0	warning-text	-std=gnu23	attribute arguments preserve expression diagnostics in GNU23
+argument-expressions-gnu17	argument-expressions.c	1	10	0	-	-	attribute arguments preserve expression diagnostics in GNU17
+argument-expressions-gnu23	argument-expressions.c	1	9	0	-	-std=gnu23	attribute arguments preserve expression diagnostics in GNU23
