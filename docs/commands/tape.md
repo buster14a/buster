@@ -528,7 +528,12 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   function, the blocks around the address and the objects they declare,
   reads each from the frame or from its address as its type's entry says
   (numbers, enumerators by name, bit-fields, records, arrays, strings,
-  pointers followed once), and walks out through the callers' frames. What
+  pointers followed once), and walks out through the callers' frames. A
+  local in a callee-saved register (a home, #3820: `DW_OP_reg3`, `reg12` to
+  `reg15`) is read where the register's value is: the probe's entry saves
+  rbx and r12 to r15 as the marked line left them, and each frame's prologue
+  pushes, read from its function's code, say where the frames below it saved
+  the caller's values. What
   it reads, with each function's rows' lines, is compared with a frozen
   text: scopes and shadowing; types; parameters in registers, on the stack,
   by value in memory, a variable list and a function's static object; lines
