@@ -2150,7 +2150,8 @@ For an indirect result, the caller supplies the destination in rax, leaving
 rdi available for the first ordinary argument. Both native tiers and the
 interpreter's native bridge use this register assignment. A `musttail` call
 requiring a private argument copy is diagnosed because the copy belongs to
-the departing frame.
+the departing frame. A tail call with an indirect result forwards the original
+destination in rax after staging its ordinary arguments and checking its stack guard.
 
 The interpreter's native bridge places Swift context arguments in their
 recorded registers and restores the host registers and stack after scalar

@@ -7862,10 +7862,6 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
             passed = "a Swift musttail argument requiring a private indirect copy";
         }
     }
-    if (passed == NULL && swift && tail && check_lower_swift_indirect(types, type_return(types, type)))
-    {
-        passed = "a Swift musttail indirect result";
-    }
     if (passed == NULL && tail && writer->swift_error_parameter != 0)
     {
         passed = "musttail calls requiring swift_error_result writeback";

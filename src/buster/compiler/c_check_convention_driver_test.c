@@ -476,6 +476,7 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-context.c");
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-async.c");
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-tail.c");
+    check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-tail-result.c");
     check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-error.c", false);
     for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(conventions); c += 1)
     {
