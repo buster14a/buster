@@ -1651,6 +1651,18 @@ static void tier0_swift_pair_parts(const uint8_t* registers, bool stacked, Tier0
 // The parts of an aggregate argument or parameter of `size` bytes at `location` (none on the stack whole or ignored).
 static uint32_t tier0_location_parts(AbiLocation location, uint32_t size, Tier0Part* parts)
 {
+    if (abi_swift_direct_location(location))
+    {
+        const uint32_t count = abi_swift_components_valid(location, size) ? abi_swift_part_count(location) : 0;
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            const uint8_t reg = abi_swift_component_register(location, k);
+            parts[k] = (Tier0Part){ .reg = reg != BUSTER_ABI_REGISTER_NONE ? tier0_abi_register(reg) : BUSTER_TIER0_PART_STACK,
+                .offset = abi_swift_part_offset(location, k), .bytes = abi_swift_part_bytes(location, k), .load = BUSTER_TIER0_PART_EXACT,
+                .stack = reg != BUSTER_ABI_REGISTER_NONE ? 0 : (uint8_t)(abi_swift_spills_before(location, k) * BUSTER_ABI_SLOT_BYTES) };
+        }
+        return count;
+    }
     size = tier0_location_size(location, size);
     const uint8_t flags = abi_location_flags(location);
     if (flags == BUSTER_ABI_FLAG_SWIFT_PAIR)
@@ -1748,6 +1760,16 @@ static bool tier0_element_x87(AbiReturn result)
 // (tier0_vector_result_parts), or as eightbytes.
 static uint32_t tier0_result_parts(AbiReturn result, uint32_t size, Tier0Part* parts)
 {
+    if (abi_swift_direct_result(result))
+    {
+        const uint32_t count = abi_swift_result_components(result);
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            parts[k] = (Tier0Part){ .reg = tier0_abi_register(result.registers[k]), .offset = abi_swift_result_offset(result, k),
+                                     .bytes = abi_swift_result_width(result, k), .load = BUSTER_TIER0_PART_EXACT };
+        }
+        return count;
+    }
     if (result.flags == BUSTER_ABI_FLAG_SWIFT_PAIR)
     {
         tier0_swift_pair_parts(result.registers, false, parts);
@@ -1798,7 +1820,7 @@ static bool tier0_call_wide(const Tier0Function* function, uint32_t call)
     for (uint32_t a = 0; function->argument_sizes != 0 && a < function->call_argument_counts[call]; a += 1)
     {
         const uint32_t size = function->argument_sizes[first + a];
-        Tier0Part parts[2];
+        Tier0Part parts[BUSTER_ABI_SWIFT_MAX_PARTS];
         const uint32_t count = size != 0 ? tier0_location_parts(function->argument_locations[first + a], size, parts) : 0;
         wide = wide || tier0_parts_wide(parts, count);
     }
@@ -1812,7 +1834,7 @@ static bool tier0_parameters_wide(const Tier0Function* function)
     bool wide = false;
     for (uint32_t p = 0; function->local_sizes != 0 && p < function->parameter_count; p += 1)
     {
-        Tier0Part parts[2];
+        Tier0Part parts[BUSTER_ABI_SWIFT_MAX_PARTS];
         const uint32_t count = function->local_sizes[p] != 0 ? tier0_location_parts(function->parameters[p], function->local_sizes[p], parts) : 0;
         wide = wide || tier0_parts_wide(parts, count);
     }
@@ -1942,6 +1964,11 @@ static bool tier0_x87_result_valid(AbiReturn result, uint32_t size)
 // record's payload in one vector register (#2113) is its part_bytes.
 static bool tier0_aggregate_result_valid(AbiReturn result, uint32_t size)
 {
+    if (abi_swift_direct_result(result))
+    {
+        const uint32_t count = abi_swift_result_components(result);
+        return count != 0 && size >= abi_swift_result_extent(result);
+    }
     if (result.flags == BUSTER_ABI_FLAG_SWIFT_PAIR)
     {
         return size == 8 && result.kind == BUSTER_ABI_RESULT_REGISTERS && result.part_bytes == 4 &&
@@ -1969,7 +1996,7 @@ static uint32_t tier0_result_extent(AbiReturn result)
     const bool high = (result.flags & BUSTER_ABI_FLAG_HIGH) != 0;
     const uint32_t x87 = tier0_x87_parts(result);
     const uint32_t split = tier0_vector_result_parts(result);
-    return result.flags == BUSTER_ABI_FLAG_SWIFT_PAIR ? 8 : tier0_element_parts(result, 32) != 0 ? 24
+    return abi_swift_direct_result(result) ? abi_swift_result_extent(result) : result.flags == BUSTER_ABI_FLAG_SWIFT_PAIR ? 8 : tier0_element_parts(result, 32) != 0 ? 24
            : x87 != 0                     ? 16 * x87
            : split != 0                 ? split * result.part_bytes
            : result.part_bytes >= 16    ? result.part_bytes
@@ -1979,9 +2006,9 @@ static uint32_t tier0_result_extent(AbiReturn result)
 
 // The bytes each register of an aggregate result in registers stores whole (tier0_store_part's): a vector register's
 // part's 16, 32 or 64 or its payload (#2113), or an eightbyte's 8.
-static uint32_t tier0_result_part_bytes(AbiReturn result)
+static uint32_t tier0_result_part_bytes(AbiReturn result, uint32_t k)
 {
-    return result.flags == BUSTER_ABI_FLAG_SWIFT_PAIR || result.part_bytes >= 16 ? result.part_bytes : 8;
+    return abi_swift_direct_result(result) ? abi_swift_result_width(result, k) : result.flags == BUSTER_ABI_FLAG_SWIFT_PAIR || result.part_bytes >= 16 ? result.part_bytes : 8;
 }
 
 // Whether a call's argument or a parameter at `location`, an aggregate of `size` bytes (0 for a value), is one the
@@ -1990,6 +2017,20 @@ static uint32_t tier0_result_part_bytes(AbiReturn result)
 // argument registers it takes, as a register set.
 static bool tier0_place_valid(AbiLocation location, uint32_t size, uint64_t stack_bytes, uint32_t allowed, uint32_t* registers)
 {
+    if (abi_swift_direct_location(location))
+    {
+        *registers = 0;
+        if (!abi_swift_components_valid(location, size))
+        {
+            return false;
+        }
+        const uint32_t registered = abi_swift_registered(location);
+        for (uint32_t k = 0; k < abi_swift_part_count(location); k += 1)
+        {
+            *registers |= tier0_register_bit(abi_swift_component_register(location, k), allowed);
+        }
+        return registered == abi_swift_part_count(location) || (uint64_t)location.stack_offset + (abi_swift_part_count(location) - registered) * BUSTER_ABI_SLOT_BYTES <= stack_bytes;
+    }
     const uint32_t first = tier0_register_bit(location.registers[0], allowed);
     bool valid = false;
     if (size == 0)
@@ -2021,9 +2062,10 @@ static uint64_t tier0_incoming_bytes(const Tier0Function* function)
         const AbiLocation location = function->parameters[p];
         const uint32_t size = tier0_is_object(function, p) ? function->local_sizes[p] : 0;
         const bool separate = location.kind == BUSTER_ABI_LOCATION_STACK_PARTS;
-        const uint64_t slot = separate ? tier0_packed_parts_extent(location) :
+        const bool components = abi_swift_direct_location(location) && abi_swift_registered(location) < abi_swift_part_count(location);
+        const uint64_t slot = components ? (abi_swift_part_count(location) - abi_swift_registered(location)) * BUSTER_ABI_SLOT_BYTES : separate ? tier0_packed_parts_extent(location) :
                               size != 0 && tier0_aggregate_whole(location) ? tier0_whole_slot(location, size) : tier0_argument_slot(location);
-        const bool stack = location.kind == BUSTER_ABI_LOCATION_STACK || location.kind == BUSTER_ABI_LOCATION_SPLIT || separate;
+        const bool stack = location.kind == BUSTER_ABI_LOCATION_STACK || location.kind == BUSTER_ABI_LOCATION_SPLIT || separate || components;
         const uint64_t reach = stack ? (uint64_t)location.stack_offset + slot : 0;
         end = reach > end ? reach : end;
     }
@@ -2066,7 +2108,8 @@ static bool tier0_tail_call_valid(const Tier0Function* function, uint32_t c)
     const bool same = result.kind == own.kind && result.flags == own.flags && result.part_bytes == own.part_bytes &&
                       memcmp(result.registers, own.registers, sizeof(result.registers)) == 0;
     const uint32_t object = function->call_result_objects != 0 ? function->call_result_objects[c] : 0;
-    return same && object == 0 && !function->call_variadic[c] && (eh || function->incoming_variadic == 0) &&
+    const bool chain_conflict = abi_hidden_register(result) == BUSTER_ABI_RAX && tier0_tail_delta(function, c) != 0 && tier0_call_chain(function, c) != 0;
+    return same && !chain_conflict && object == 0 && !function->call_variadic[c] && (eh || function->incoming_variadic == 0) &&
            (eh || ((result.callee_pop_slots == 0) == (own.callee_pop_slots == 0) && tier0_tail_delta(function, c) >= -(int32_t)BUSTER_TIER0_SWIFT_TAIL_HEAD)) &&
            function->calls[c].stack_bytes <= (own.callee_pop_slots != 0 ? (uint64_t)result.callee_pop_slots * BUSTER_ABI_SLOT_BYTES : tier0_incoming_bytes(function)) && (!eh || function->eh_return) &&
            (!eh || (function->call_targets[c] == 0 && offset && function->calls[c].stack_bytes == 0));
@@ -2131,7 +2174,7 @@ static bool tier0_call_valid(const Tier0Function* function, uint32_t c)
         const bool tail = function->call_tails != 0 && function->call_tails[c] != 0;
         valid = valid && !tail && result.kind == BUSTER_ABI_RESULT_MEMORY && function->result.kind == BUSTER_ABI_RESULT_MEMORY && function->result_size == 0 &&
                 function->parameter_count != 0 && function->hidden_size != 0 && function->hidden_alignment <= BUSTER_TIER0_MAX_OBJECT_ALIGNMENT_LOG2 &&
-                (taken >> X86_REGISTER_RDI & 1) == 0;
+                (taken >> abi_hidden_register(result) & 1) == 0;
     }
     else if (object != 0)
     {
@@ -2145,13 +2188,13 @@ static bool tier0_call_valid(const Tier0Function* function, uint32_t c)
         else
         {
             valid = valid && (result.kind == BUSTER_ABI_RESULT_MEMORY || result.kind == BUSTER_ABI_RESULT_IGNORE);
-            valid = valid && (result.kind != BUSTER_ABI_RESULT_MEMORY || (taken >> X86_REGISTER_RDI & 1) == 0);
+            valid = valid && (result.kind != BUSTER_ABI_RESULT_MEMORY || (taken >> abi_hidden_register(result) & 1) == 0);
         }
     }
     else
     {
         const bool tail = function->call_tails != 0 && function->call_tails[c] != 0;
-        valid = valid && (result.kind != BUSTER_ABI_RESULT_MEMORY || (tail && (taken >> X86_REGISTER_RDI & 1) == 0));
+        valid = valid && (result.kind != BUSTER_ABI_RESULT_MEMORY || (tail && (taken >> abi_hidden_register(result) & 1) == 0));
     }
     if (function->call_tails != 0 && function->call_tails[c] != 0)
     {
@@ -2185,8 +2228,9 @@ static bool tier0_parameters_valid(const Tier0Function* function)
     {
         const bool object = tier0_is_object(function, p);
         uint32_t registers = 0;
+        const uint32_t hidden = p == 0 && abi_hidden_register(function->result) == BUSTER_ABI_RAX ? 1u << BUSTER_ABI_RAX : 0;
         valid = (!object || (function->local_alignments != 0 && function->local_alignments[p] <= BUSTER_TIER0_MAX_OBJECT_ALIGNMENT_LOG2)) &&
-                tier0_place_valid(function->parameters[p], object ? function->local_sizes[p] : 0, incoming, BUSTER_TIER0_ARGUMENT_REGISTERS | BUSTER_TIER0_FIXED_ARGUMENT_REGISTERS, &registers) &&
+                tier0_place_valid(function->parameters[p], object ? function->local_sizes[p] : 0, incoming, hidden | BUSTER_TIER0_ARGUMENT_REGISTERS | BUSTER_TIER0_FIXED_ARGUMENT_REGISTERS, &registers) &&
                 (taken & registers) == 0;
         taken |= registers;
     }
@@ -2215,7 +2259,7 @@ static bool tier0_aggregates_valid(const Tier0Function* function)
     {
         const AbiLocation hidden = function->parameter_count != 0 ? function->parameters[0] : (AbiLocation){ 0 };
         valid = valid && function->parameter_count != 0 && !tier0_is_object(function, 0) && function->local_classes[0] == BUSTER_TYPED_CLASS_U64 &&
-                hidden.kind == BUSTER_ABI_LOCATION_REGISTERS && hidden.registers[0] == BUSTER_ABI_RDI;
+                hidden.kind == BUSTER_ABI_LOCATION_REGISTERS && hidden.registers[0] == abi_hidden_register(function->result);
     }
     return valid;
 }
@@ -5067,6 +5111,15 @@ static void tier0_assign_homes(const Tier0Function* function, Tier0Frame* frame,
     for (uint32_t p = 0; p < function->parameter_count && objects; p += 1)
     {
         const AbiLocation location = function->parameters[p];
+        if (abi_swift_direct_location(location))
+        {
+            const uint32_t count = abi_swift_part_count(location);
+            for (uint32_t k = 0; k < count; k += 1)
+            {
+                const uint8_t reg = abi_swift_component_register(location, k);
+                arrivals |= reg == BUSTER_ABI_REGISTER_NONE ? 0 : 1u << tier0_abi_register(reg);
+            }
+        }
         const bool parts = tier0_is_object(function, p) && (location.kind == BUSTER_ABI_LOCATION_REGISTERS || location.kind == BUSTER_ABI_LOCATION_SPLIT);
         for (uint32_t k = 0; k < 2 && parts; k += 1)
         {
@@ -6023,14 +6076,14 @@ static uint32_t tier0_part_records(Tier0Part part)
 // 32 or 64 for its YMM or ZMM register (vmovdqu, which AVX has, for 32; vmovdqu64, AVX-512F's, for 64, a ZMM register
 // being AVX-512F's); a payload that no register is as wide as (#2113) in pieces that stay inside it, which lose the
 // register's value (tier0_payload_store).
-static void tier0_store_part(Tier0Writer* writer, uint8_t reg, uint32_t bytes, Tier0Home home, uint32_t offset, bool narrow_pair)
+static void tier0_store_part(Tier0Writer* writer, uint8_t reg, uint32_t bytes, Tier0Home home, uint32_t offset, bool narrow)
 {
     const uint32_t vector = bytes == 64   ? X86_FORM_VMOVDQU64_ZM512_Z
                             : bytes == 32 ? X86_FORM_VMOVDQU_YM256_Y
                             : bytes == 16 ? X86_FORM_MOVUPS_XM_X
-                            : narrow_pair ? X86_FORM_MOVSS_XM32_X
+                            : narrow ? X86_FORM_MOVSS_XM32_X
                                           : X86_FORM_MOVSD_XM64_X;
-    const uint32_t form = reg >= 16 ? vector : narrow_pair ? X86_FORM_MOV_RM32_R32 : X86_FORM_MOV_RM64_R64;
+    const uint32_t form = reg >= 16 ? vector : narrow ? X86_FORM_MOV_RM32_R32 : X86_FORM_MOV_RM64_R64;
     X86Instruction records[4];
     const uint32_t count = reg >= 16 && tier0_vector_payload(bytes) ? tier0_payload_store((uint8_t)(reg & 15), bytes, home.reg, home.mode, home.displacement + (int32_t)offset, records) : 0;
     for (uint32_t k = 0; k < count; k += 1)
@@ -6078,7 +6131,7 @@ static Tier0Tops tier0_select_scratch(const Tier0Function* function, const Tier0
             {
                 const uint32_t size = function->argument_sizes[first + a];
                 const AbiLocation location = function->argument_locations[first + a];
-                Tier0Part parts[2];
+                Tier0Part parts[BUSTER_ABI_SWIFT_MAX_PARTS];
                 const uint32_t count = size != 0 ? tier0_location_parts(location, size, parts) : 0;
                 for (uint32_t k = 0; k < count; k += 1)
                 {
@@ -6102,8 +6155,8 @@ static Tier0Tops tier0_select_scratch(const Tier0Function* function, const Tier0
 typedef struct Tier0CallAggregate Tier0CallAggregate;
 struct Tier0CallAggregate
 {
-    Tier0Part parts[2];
-    uint8_t temporaries[2];
+    Tier0Part parts[BUSTER_ABI_SWIFT_MAX_PARTS];
+    uint8_t temporaries[BUSTER_ABI_SWIFT_MAX_PARTS];
     uint8_t count;
     uint8_t source;
     uint8_t holder;
@@ -6169,7 +6222,7 @@ static __attribute__((noinline)) uint32_t tier0_place_aggregates(const Tier0Func
 // and the set of them in *own_set.
 static uint32_t tier0_aggregate_records(AbiLocation location, uint32_t size, uint8_t* own, uint32_t* own_set)
 {
-    Tier0Part parts[2];
+    Tier0Part parts[BUSTER_ABI_SWIFT_MAX_PARTS];
     const bool whole = tier0_aggregate_whole(location);
     const uint32_t part_count = whole ? 0 : tier0_location_parts(location, size, parts);
     uint32_t count = whole ? tier0_copy_records(tier0_whole_bytes(location, size), false) : 0;
@@ -6196,7 +6249,7 @@ static uint32_t tier0_result_object_records(AbiReturn returned)
     {
         const uint8_t reg = returned.registers[k];
         const bool x87 = (reg & BUSTER_ABI_REGISTER_X87) != 0;
-        stores += reg == BUSTER_ABI_REGISTER_NONE ? 0u : x87 ? 1u : tier0_store_records(tier0_abi_register(reg), tier0_result_part_bytes(returned));
+        stores += reg == BUSTER_ABI_REGISTER_NONE ? 0u : x87 ? 1u : tier0_store_records(tier0_abi_register(reg), tier0_result_part_bytes(returned, k));
     }
     return returned.kind == BUSTER_ABI_RESULT_MEMORY ? 1 : returned.kind == BUSTER_ABI_RESULT_REGISTERS ? stores : 0;
 }
@@ -6210,7 +6263,6 @@ static __attribute__((noinline)) void tier0_store_result(Tier0Writer* writer, Ab
 {
     const bool high = (returned.flags & BUSTER_ABI_FLAG_HIGH) != 0;
     const uint32_t parts = tier0_x87_parts(returned);
-    const uint32_t bytes = tier0_result_part_bytes(returned);
     for (uint32_t k = 0; k < parts; k += 1)
     {
         tier0_put(writer, tier0_instruction(X86_FORM_FSTP_M80, 0, home.reg, home.mode, home.displacement + 16 * (int32_t)k, 0));
@@ -6224,7 +6276,9 @@ static __attribute__((noinline)) void tier0_store_result(Tier0Writer* writer, Ab
         }
         else if (returned.registers[k] != BUSTER_ABI_REGISTER_NONE)
         {
-            tier0_store_part(writer, tier0_abi_register(returned.registers[k]), bytes, home, high ? 8 : k * bytes, returned.flags == BUSTER_ABI_FLAG_SWIFT_PAIR);
+            const uint32_t bytes = tier0_result_part_bytes(returned, k);
+            const uint32_t offset = abi_swift_direct_result(returned) ? abi_swift_result_offset(returned, k) : high ? 8 : k * bytes;
+            tier0_store_part(writer, tier0_abi_register(returned.registers[k]), bytes, home, offset, returned.flags == BUSTER_ABI_FLAG_SWIFT_PAIR || (abi_swift_direct_result(returned) && bytes == 4));
         }
     }
 }
@@ -6241,7 +6295,7 @@ static uint32_t tier0_call_written(const Tier0Function* function, uint32_t call)
         const AbiLocation location = function->argument_locations[first + a];
         const uint8_t destination = tier0_abi_register(location.registers[0]);
         written |= size == 0 && location.kind == BUSTER_ABI_LOCATION_REGISTERS && destination < 16 ? 1u << destination : 0;
-        Tier0Part parts[2];
+        Tier0Part parts[BUSTER_ABI_SWIFT_MAX_PARTS];
         const uint32_t count = size != 0 ? tier0_location_parts(location, size, parts) : 0;
         for (uint32_t k = 0; k < count; k += 1)
         {
@@ -6574,21 +6628,16 @@ static X86Instruction tier0_x87_register(uint32_t form, uint32_t i)
     return tier0_instruction(form, 0, (uint8_t)i, BUSTER_X86_REGISTER_DIRECT, 0, 0);
 }
 
-// The registers a tail call writes when nothing of the function's is live but what it passes on (tier0_emit_tail's): its
-// argument registers but rdi, and r11, which a function whose tail calls pass its own hidden pointer on keeps that
-// pointer's home out of (parameter 0's, which the call reads after its moves: rdi, where it may stay, they never write).
-// A tail call's moves write the argument registers when the function's values are dead, so it touches nothing else.
-#define BUSTER_TIER0_TAIL_CLOBBERS                                                                                     \
-    (1u << X86_REGISTER_RSI | 1u << X86_REGISTER_RDX | 1u << X86_REGISTER_RCX | 1u << X86_REGISTER_R8 |               \
-     1u << X86_REGISTER_R9 | 1u << X86_REGISTER_R11)
-
-// What tail call entry i touches, both selections': BUSTER_TIER0_TAIL_CLOBBERS where its result goes through the hidden
-// pointer, and otherwise nothing. Unlike a call it saves nothing (nothing is left under its operands) and makes the
-// function no caller: its frame keeps no alignment for it, since it releases the frame before it jumps.
+// A memory-result tail call reads parameter 0 after placing its arguments and copying the outgoing
+// stack area. Keep its home clear of their registers, the indirect target and the copy scratch.
 static uint32_t tier0_tail_clobbers(const Tier0Function* function, uint32_t i)
 {
     const uint32_t call = (uint32_t)function->values[i];
-    return function->calls[call].result.kind == BUSTER_ABI_RESULT_MEMORY ? BUSTER_TIER0_TAIL_CLOBBERS : 0;
+    const AbiReturn result = function->calls[call].result;
+    const uint32_t arguments = 1u << X86_REGISTER_RSI | 1u << X86_REGISTER_RDX | 1u << X86_REGISTER_RCX |
+                               1u << X86_REGISTER_R8 | 1u << X86_REGISTER_R9 | 1u << X86_REGISTER_R11;
+    const uint32_t swift = abi_hidden_register(result) == BUSTER_ABI_RAX ? 1u << X86_REGISTER_RDI | 1u << X86_REGISTER_RAX : 0;
+    return result.kind == BUSTER_ABI_RESULT_MEMORY ? arguments | swift : 0;
 }
 
 // How many moves tier0_emit_preserve writes for a preserving function's `vectors` (a bit per vector register) and mask
@@ -6773,14 +6822,14 @@ static bool tier0_tail_zeroes_upper(const Tier0Function* function)
 }
 
 // The records a function's tail calls end with besides their stack arguments' copy (tier0_emit_tail's): the hidden
-// pointer's move or load into rdi where the function's result goes through one (none where parameter 0 stays in rdi),
+// pointer's move or load into its ABI register (none where parameter 0 stays in that register),
 // the teardown and the jump. The same for every musttail call of a function, whose results are all its own, and for
 // every __builtin_eh_return of one (`eh`); measuring's, once the homes and the frame are known (Tier0Entries.tail_finish
 // and eh_finish).
 static uint32_t tier0_count_tail_finish(const Tier0Function* function, const Tier0Frame* frame, const Tier0Home* homes, bool eh)
 {
     const bool hidden = function->result.kind == BUSTER_ABI_RESULT_MEMORY && function->local_count != 0 &&
-                        !(homes[0].is_register && homes[0].reg == X86_REGISTER_RDI);
+                        !(homes[0].is_register && homes[0].reg == abi_hidden_register(function->result));
     // __builtin_eh_return's (Tier0Frame.eh_return): the CFA's lea, the teardown with rax's and rdx's pops, rsp's mov and
     // the jump (tier0_emit_tail). A guarded frame's musttail call checks its guard first (#3558, tier0_emit_guard_check);
     // __builtin_eh_return doesn't, as clang's code checks only before its returns and musttail calls.
@@ -6811,35 +6860,31 @@ static uint32_t tier0_tail_guard(const Tier0Function* function, const Tier0Entri
 // call passes on (BUSTER_TIER0_RESULT_HIDDEN, #2684), parameter 0's value from its home, which a function that calls has
 // in a callee-saved register or its slot (tier0_hidden_references gives it one), never an argument's register. One
 // record either way (tier0_result_object_records).
-static void tier0_emit_hidden_pointer(const Tier0Home* homes, uint32_t object, Tier0Writer* writer)
+static void tier0_emit_hidden_pointer(const Tier0Home* homes, uint32_t object, uint8_t reg, Tier0Writer* writer)
 {
     const bool forwarded = object == BUSTER_TIER0_RESULT_HIDDEN;
     const Tier0Home home = homes[forwarded ? 0 : object - 1];
     if (forwarded && home.is_register)
     {
-        tier0_move(writer, X86_REGISTER_RDI, home.reg);
+        tier0_move(writer, reg, home.reg);
     }
     else
     {
-        tier0_put(writer, tier0_instruction(forwarded ? X86_FORM_MOV_R64_RM64 : X86_FORM_LEA_R64_M, X86_REGISTER_RDI, home.reg, home.mode, home.displacement, 0));
+        tier0_put(writer, tier0_instruction(forwarded ? X86_FORM_MOV_R64_RM64 : X86_FORM_LEA_R64_M, reg, home.reg, home.mode, home.displacement, 0));
     }
 }
 
-// A musttail call's last records (tier0_emit_tail's): the hidden pointer, the stack arguments' copy, the teardown and the
+// A musttail call's last records (tier0_emit_tail's): the stack arguments' copy, the hidden pointer, the teardown and the
 // jump.
 static void tier0_emit_tail_jump(const Tier0Function* function, const Tier0Frame* frame, const Tier0Home* homes, uint32_t call, Tier0Writer* writer)
 {
-    if (function->result.kind == BUSTER_ABI_RESULT_MEMORY && function->local_count != 0)
+    const uint8_t result_reg = abi_hidden_register(function->result);
+    const bool forwarded = function->result.kind == BUSTER_ABI_RESULT_MEMORY && function->local_count != 0 &&
+                           !(homes[0].is_register && homes[0].reg == result_reg);
+    // System V places the hidden pointer before the copy. Swift uses the copy and guard scratch.
+    if (forwarded && result_reg == X86_REGISTER_RDI)
     {
-        const Tier0Home home = homes[0];
-        if (!home.is_register)
-        {
-            tier0_put(writer, tier0_instruction(X86_FORM_MOV_R64_RM64, X86_REGISTER_RDI, home.reg, home.mode, home.displacement, 0));
-        }
-        else if (home.reg != X86_REGISTER_RDI)
-        {
-            tier0_move(writer, X86_REGISTER_RDI, home.reg);
-        }
+        tier0_emit_hidden_pointer(homes, BUSTER_TIER0_RESULT_HIDDEN, result_reg, writer);
     }
     const int32_t delta = tier0_tail_delta(function, call);
     const uint32_t head = delta < 0 ? (uint32_t)(-delta) : 0;
@@ -6859,6 +6904,10 @@ static void tier0_emit_tail_jump(const Tier0Function* function, const Tier0Frame
     {
         tier0_emit_guard_check(function, frame, X86_REGISTER_RAX, writer);
     }
+    if (forwarded && result_reg == X86_REGISTER_RAX)
+    {
+        tier0_emit_hidden_pointer(homes, BUSTER_TIER0_RESULT_HIDDEN, result_reg, writer);
+    }
     // A dirty upper state cleared before the teardown (#3335), so that the unwind tables still find it right before the
     // jump, but where an argument is live in a ymm or zmm register.
     if (tier0_tail_zeroes_upper(function))
@@ -6868,13 +6917,14 @@ static void tier0_emit_tail_jump(const Tier0Function* function, const Tier0Frame
     tier0_emit_teardown(frame, false, writer);
     if (delta != 0)
     {
-        tier0_put(writer, tier0_instruction(X86_FORM_MOV_R64_RM64, X86_REGISTER_RAX, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, 0, 0));
+        const uint8_t scratch = result_reg == X86_REGISTER_RAX ? X86_REGISTER_R10 : X86_REGISTER_RAX;
+        tier0_put(writer, tier0_instruction(X86_FORM_MOV_R64_RM64, scratch, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, 0, 0));
         if (delta < 0)
         {
             // Reserve before writing below rsp. CFA remains the caller's entry rsp + 8 throughout.
             const uint32_t form = tier0_immediate_form(X86_FORM_SUB_RM64_IMM8, X86_FORM_SUB_RM64_IMM32, head);
             tier0_put(writer, tier0_instruction(form, 0, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, (int32_t)head));
-            tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, X86_REGISTER_RAX, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, 0, 0));
+            tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, scratch, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, 0, 0));
             for (uint32_t offset = 0; offset < head; offset += 16)
             {
                 tier0_put(writer, tier0_instruction(X86_FORM_MOVUPS_XM_X, (uint8_t)(8 + offset / 16), X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, (int32_t)(8 + offset), 0));
@@ -6882,9 +6932,9 @@ static void tier0_emit_tail_jump(const Tier0Function* function, const Tier0Frame
         }
         else
         {
-            // Keep the original CFA base in rax when the shortened frame moves rsp above it.
-            tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, X86_REGISTER_RAX, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, delta, 0));
-            tier0_move(writer, X86_REGISTER_RAX, X86_REGISTER_RSP);
+            // Keep the original CFA base in the scratch register when the shortened frame moves rsp above it.
+            tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, scratch, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, delta, 0));
+            tier0_move(writer, scratch, X86_REGISTER_RSP);
             const uint32_t form = tier0_immediate_form(X86_FORM_ADD_RM64_IMM8, X86_FORM_ADD_RM64_IMM32, delta);
             tier0_put(writer, tier0_instruction(form, 0, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, delta));
         }
@@ -6910,7 +6960,7 @@ static void tier0_emit_tail_jump(const Tier0Function* function, const Tier0Frame
     }
 }
 
-// A tail call's last records, once its arguments are where its callee's parameters arrive (tier0_emit_call's): rdi set to
+// A tail call's last records, once its arguments are where its callee's parameters arrive (tier0_emit_call's): the ABI result register set to
 // the function's own hidden pointer (parameter 0's home) for a result through one, which the callee then writes and
 // returns; the call's stack arguments copied from the outgoing area, where the call put them, to the function's own
 // incoming ones, where its callee's arrive (through rax and xmm15, no argument's register: neither the call nor the
@@ -7719,7 +7769,7 @@ static inline __attribute__((always_inline)) void tier0_emit_call(const Tier0Fun
     {
         if (object != 0 && returned.kind == BUSTER_ABI_RESULT_MEMORY)
         {
-            tier0_emit_hidden_pointer(homes, object, writer);
+            tier0_emit_hidden_pointer(homes, object, abi_hidden_register(returned), writer);
         }
         if (function->call_variadic[call])
         {
@@ -10027,7 +10077,7 @@ static void tier0_emit_deep_call(const Tier0Function* function, const Tier0Entri
             if (size != 0)
             {
                 const bool whole = tier0_aggregate_whole(location);
-                Tier0Part parts[2];
+                Tier0Part parts[BUSTER_ABI_SWIFT_MAX_PARTS];
                 const uint32_t part_count = whole ? 0 : tier0_location_parts(location, size, parts);
                 if (pass == 0 && whole)
                 {
@@ -10093,7 +10143,7 @@ static void tier0_emit_deep_call(const Tier0Function* function, const Tier0Entri
     {
         if (object != 0 && returned.kind == BUSTER_ABI_RESULT_MEMORY)
         {
-            tier0_emit_hidden_pointer(homes, object, writer);
+            tier0_emit_hidden_pointer(homes, object, abi_hidden_register(returned), writer);
         }
         if (function->call_variadic[call])
         {
@@ -10791,6 +10841,20 @@ static void tier0_emit_prologue(const Tier0Function* function, const Tier0Frame*
     {
         tier0_emit_realignment(frame, writer);
     }
+    // Capture Swift's result pointer before the guard and aggregate stack copies use rax as scratch.
+    const bool swift_hidden = abi_hidden_register(function->result) == BUSTER_ABI_RAX;
+    if (swift_hidden && (references[0] != 0 || (function->local_flags[0] & BUSTER_TYPED_LOCAL_ADDRESS_TAKEN) != 0))
+    {
+        const Tier0Home home = homes[0];
+        if (!home.is_register)
+        {
+            tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, X86_REGISTER_RAX, home.reg, home.mode, home.displacement, 0));
+        }
+        else if (home.reg != X86_REGISTER_RAX)
+        {
+            tier0_move(writer, home.reg, X86_REGISTER_RAX);
+        }
+    }
     // The stack protector's guard (#3558), once its place is reachable.
     if (frame->guard)
     {
@@ -10831,14 +10895,14 @@ static void tier0_emit_prologue(const Tier0Function* function, const Tier0Frame*
         {
             const AbiLocation location = function->parameters[p];
             const int32_t incoming = (int32_t)((uint32_t)frame->incoming + location.stack_offset);
-            Tier0Part parts[2];
+            Tier0Part parts[BUSTER_ABI_SWIFT_MAX_PARTS];
             const uint32_t count = tier0_location_parts(location, function->local_sizes[p], parts);
             for (uint32_t k = 0; k < count; k += 1)
             {
                 if (parts[k].reg == BUSTER_TIER0_PART_STACK)
                 {
-                    const bool packed = tier0_argument_slot(location) == 4 || location.flags == BUSTER_ABI_FLAG_SWIFT_PAIR ||
-                                        (location.kind == BUSTER_ABI_LOCATION_STACK_PARTS && parts[k].bytes == 4);
+                    const bool packed = tier0_argument_slot(location) == 4 || abi_location_flags(location) == BUSTER_ABI_FLAG_SWIFT_PAIR ||
+                                        ((location.kind == BUSTER_ABI_LOCATION_STACK_PARTS || abi_swift_direct_location(location)) && parts[k].bytes == 4);
                     const uint32_t load = packed ? X86_FORM_MOV_R32_RM32 : X86_FORM_MOV_R64_RM64;
                     const uint32_t store = packed ? X86_FORM_MOV_RM32_R32 : X86_FORM_MOV_RM64_R64;
                     tier0_put(writer, tier0_instruction(load, X86_REGISTER_RAX, base, BUSTER_X86_MEMORY_BASE, incoming + parts[k].stack, 0));
@@ -10852,20 +10916,20 @@ static void tier0_emit_prologue(const Tier0Function* function, const Tier0Frame*
             }
         }
     }
-    for (uint32_t p = 0; p < function->parameter_count; p += 1)
+    for (uint32_t p = swift_hidden ? 1 : 0; p < function->parameter_count; p += 1)
     {
         const AbiLocation location = function->parameters[p];
         const uint32_t class = function->local_classes[p];
         const bool address_taken = (function->local_flags[p] & BUSTER_TYPED_LOCAL_ADDRESS_TAKEN) != 0;
         if (objects && tier0_is_object(function, p))
         {
-            Tier0Part parts[2];
+            Tier0Part parts[BUSTER_ABI_SWIFT_MAX_PARTS];
             const uint32_t count = references[p] != 0 ? tier0_location_parts(location, function->local_sizes[p], parts) : 0;
             for (uint32_t k = 0; k < count; k += 1)
             {
                 if (parts[k].reg != BUSTER_TIER0_PART_STACK)
                 {
-                    tier0_store_part(writer, parts[k].reg, parts[k].bytes, homes[p], parts[k].offset, location.flags == BUSTER_ABI_FLAG_SWIFT_PAIR);
+                    tier0_store_part(writer, parts[k].reg, parts[k].bytes, homes[p], parts[k].offset, abi_location_flags(location) == BUSTER_ABI_FLAG_SWIFT_PAIR || (abi_swift_direct_location(location) && parts[k].bytes == 4));
                 }
             }
         }
@@ -10920,7 +10984,7 @@ static uint32_t tier0_count_prologue(const Tier0Function* function, const Tier0F
         if (tier0_is_object(function, p) && references[p] != 0)
         {
             const AbiLocation location = function->parameters[p];
-            Tier0Part parts[2];
+            Tier0Part parts[BUSTER_ABI_SWIFT_MAX_PARTS];
             const uint32_t part_count = tier0_location_parts(location, function->local_sizes[p], parts);
             for (uint32_t k = 0; k < part_count; k += 1)
             {
@@ -11442,7 +11506,7 @@ static uint32_t tier0_count_deep(const Tier0Function* function, const Tier0Entri
                 uint32_t own_set = 0;
                 count += tier0_aggregate_records(location, size, &own, &own_set);
                 // Whole stack arguments need the address once; register/split arguments in both passes.
-                Tier0Part parts[2];
+                Tier0Part parts[BUSTER_ABI_SWIFT_MAX_PARTS];
                 count += tier0_aggregate_whole(location) ? 1 : tier0_location_parts(location, size, parts) != 0 ? 2 : 0;
             }
             else

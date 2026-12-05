@@ -497,6 +497,66 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "static const long table[2] = { 1, 2 };\nlong run(long x)\n{\n    return x + table[1]++;\n}\n",
     },
     {
+        .name = "an assignment to a local const pointer",
+        .source = "int x; void f(void) { int* const p = &x; p = 0; }\n",
+        .reason = "const object",
+    },
+    {
+        .name = "a compound assignment to a const pointer",
+        .source = "void f(int* const p) { p += 1; }\n",
+        .reason = "const object",
+    },
+    {
+        .name = "a postfix increment of a const pointer",
+        .source = "void f(char* const p) { p++; }\n",
+        .reason = "const object",
+    },
+    {
+        .name = "a prefix decrement of a const pointer reached through a pointer",
+        .source = "void f(int* const* p) { --*p; }\n",
+        .reason = "const object",
+    },
+    {
+        .name = "an assignment to a global const pointer",
+        .source = "int* const p = 0; void f(void) { p = 0; }\n",
+        .reason = "const object",
+    },
+    {
+        .name = "an assignment to a const pointer parameter",
+        .source = "void f(int* const p) { p = 0; }\n",
+        .reason = "const object",
+    },
+    {
+        .name = "an assignment to a const pointer qualified through a typedef",
+        .source = "typedef int* P; const P p = 0; void f(void) { p = 0; }\n",
+        .reason = "const object",
+    },
+    {
+        .name = "an assignment to a record with a const member",
+        .source = "struct S { const int x; }; struct S a, b; void f(void) { a = b; }\n",
+        .reason = "record with a const member",
+    },
+    {
+        .name = "an indirect assignment to a record with a nested const member",
+        .source = "struct S { const int x; }; struct T { struct S s; }; void f(struct T* a, struct T* b) { *a = *b; }\n",
+        .reason = "record with a const member",
+    },
+    {
+        .name = "an assignment to a record with a const array element",
+        .source = "struct S { const int xs[2]; }; void f(struct S* a, struct S* b) { *a = *b; }\n",
+        .reason = "record with a const member",
+    },
+    {
+        .name = "an assignment to a record containing a multidimensional array of records with a const pointer member",
+        .source = "union U { int* const p; long x; }; struct S { union U a[2][2]; }; void f(struct S* a, struct S* b) { *a = *b; }\n",
+        .reason = "record with a const member",
+    },
+    {
+        .name = "an assignment to a record with a const bit-field in an anonymous union",
+        .source = "struct S { union { const unsigned x : 1; unsigned y; }; }; void f(struct S* a, struct S* b) { *a = *b; }\n",
+        .reason = "record with a const member",
+    },
+    {
         .name = "a pointer to const passed where a pointer to non-const is (-Wincompatible-pointer-types-discards-qualifiers)",
         .source = "static long first(long* p)\n{\n    return *p;\n}\nlong run(long x)\n{\n    const long y = x;\n    return first(&y);\n}\n",
     },
@@ -1474,17 +1534,17 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a record with a const field in a union's struct, assigned (clang's error)",
         .source = "struct M\n{\n    const long m;\n};\nunion V\n{\n    struct M s;\n    long i;\n};\nlong run(long x)\n{\n    union V a = { { x } };\n    union V b = { { 1 } };\n    a = b;\n    return a.i;\n}\n",
-        .reason = "an assignment of a record with a const field",
+        .reason = "an assignment of a record with a const member",
     },
     {
         .name = "a record whose member is const on a pointer's typedef, assigned (clang's error)",
         .source = "typedef long* LP;\nstruct A\n{\n    const LP p;\n};\nlong run(long x)\n{\n    struct A a = { &x };\n    struct A b = { 0 };\n    a = b;\n    return x;\n}\n",
-        .reason = "an assignment of a record with a const field",
+        .reason = "an assignment of a record with a const member",
     },
     {
         .name = "a record whose member's typedef is a pointer const itself, assigned (clang's error)",
         .source = "typedef long* const CLP;\nstruct A\n{\n    CLP p;\n};\nlong run(long x)\n{\n    struct A a = { &x };\n    struct A b = { 0 };\n    a = b;\n    return x;\n}\n",
-        .reason = "an assignment of a record with a const field",
+        .reason = "an assignment of a record with a const member",
     },
     {
         .name = "the address of a comma's value (clang's error)",
@@ -1985,7 +2045,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a record with a const array field, assigned (clang's error)",
         .source = "struct A\n{\n    const long a[2];\n};\nlong run(long x)\n{\n    struct A a = { { x, x } };\n    struct A b = { { 1, 2 } };\n    a = b;\n    return a.a[0];\n}\n",
-        .reason = "an assignment of a record with a const field",
+        .reason = "an assignment of a record with a const member",
     },
     {
         .name = "an automatic struct whose union holds a const field, without an initializer (-Wdefault-const-init-field-unsafe)",

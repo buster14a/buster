@@ -1454,7 +1454,7 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
         const Tier1SelectPlace place = tier1_select_argument_place(function, call, argument, &places);
         const uint32_t location = argument_registers[argument];
         const IrPassed* record = place.kind == BUSTER_TIER1_PLACE_AGGREGATE ? tier1_select_argument_record(function, call, argument) : 0;
-        Tier1SelectPart parts[2];
+        Tier1SelectPart parts[BUSTER_ABI_SWIFT_MAX_PARTS];
         const bool whole = record != 0 && tier1_select_location_whole(record->location);
         const uint32_t count = record != 0 && !whole ? tier1_select_location_parts(record->location, record->size, parts) : 0;
         uint32_t registered = 0;
@@ -1503,7 +1503,7 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
     if (pointer)
     {
         sources[general] = argument_registers[call->argument_count + indirect];
-        destinations[general] = X86_REGISTER_RDI;
+        destinations[general] = abi_hidden_register(abi->call.result);
         error = sources[general] < BUSTER_TIER1_EMIT_GENERAL_REGISTERS ? error : TIER1_EMIT_ALLOCATION;
         general += 1;
     }
@@ -1586,7 +1586,7 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
     error = error != TIER1_EMIT_OK || (!hidden && !parts_returned) || (hidden && pointer) || (into != 0 && into->valid) ? error : TIER1_EMIT_ALLOCATION;
     if (error == TIER1_EMIT_OK && hidden && !pointer)
     {
-        const X86Instruction address = { .displacement = into->displacement, .reg = X86_REGISTER_RDI, .rm = into->base, .mode = BUSTER_X86_MEMORY_BASE, .form = X86_FORM_LEA_R64_M };
+        const X86Instruction address = { .displacement = into->displacement, .reg = abi_hidden_register(abi->call.result), .rm = into->base, .mode = BUSTER_X86_MEMORY_BASE, .form = X86_FORM_LEA_R64_M };
         error = tier1_emit_append(buffer, address) ? error : TIER1_EMIT_MEMORY;
     }
     tier1_emit_mark(buffer, tier1_origin(TIER1_ORIGIN_OTHER, node), BUSTER_IR_NONE);

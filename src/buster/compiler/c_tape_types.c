@@ -3715,6 +3715,12 @@ static inline uint32_t tape_cc_member_qualified(const TapeCC* cc, uint32_t type,
     {
         qualified |= cc->types[declared >> BUSTER_TAPE_TYPE_SHIFT].qualified;
     }
+    // An array of records with const members can't be assigned in the full pipeline either (wider than clang 23,
+    // which looks through records alone: #4101's refusal), though it needs no initializer.
+    if (cls == TAPE_CLASS_ARRAY && tape_cc_class(cc, element) == TAPE_CLASS_RECORD)
+    {
+        qualified |= cc->types[element >> BUSTER_TAPE_TYPE_SHIFT].qualified & BUSTER_TAPE_RECORD_CONST_ASSIGN;
+    }
     return qualified;
 }
 

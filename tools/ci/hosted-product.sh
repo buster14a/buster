@@ -204,7 +204,7 @@ checker_identity()
 {
     local tree=$1 revision graph root toolchain ir
     portable
-    [ "${BUSTER_SANITIZER:?}" = memory ] && [ "${GITHUB_RUN_ATTEMPT:?}" = 1 ] || die "unexpected checker helper configuration"
+    [[ "${BUSTER_SANITIZER:?}" = address || "$BUSTER_SANITIZER" = memory ]] && [ "${GITHUB_RUN_ATTEMPT:?}" = 1 ] || die "unexpected checker helper configuration"
     git diff --quiet HEAD -- || die "the checker checkout differs from its commit"
     revision=$(git rev-parse HEAD)
     [ "$revision" = "${GITHUB_SHA:?}" ] || die "the checker checkout differs from the candidate"
@@ -212,7 +212,7 @@ checker_identity()
     root=$(toolchain_root)
     toolchain=$(tree_digest "$root")
     ir=$(sha256sum "$tree/CMakeFiles/buster_main_unit_checker.dir/Release/src/buster/compiler/main_unit_checker.c.o")
-    printf '%s\n' "${GITHUB_REPOSITORY_ID:?}" "${GITHUB_RUN_ID:?}" "$GITHUB_RUN_ATTEMPT" "$revision" "$toolchain" "${graph%% *}" "${ir%% *}"
+    printf '%s\n' "${GITHUB_REPOSITORY_ID:?}" "${GITHUB_RUN_ID:?}" "$GITHUB_RUN_ATTEMPT" "$revision" "$BUSTER_SANITIZER" "$toolchain" "${graph%% *}" "${ir%% *}"
     sha256sum < "$tree/build.sh.configuration"
     if [ -f "$tree/start-order/main_unit_checker.txt" ]; then
         sha256sum < "$tree/start-order/main_unit_checker.txt"
@@ -225,16 +225,16 @@ checker_prepare()
     local role=$1 tree
     ./build.sh configure
     tree=$(dirname "$(dirname "$(./build.sh print-output --config Release)")")
-    if ! ninja -C "$tree" -f build-Release.ninja -t query buster_msan_product_inputs > /dev/null 2>&1; then
-        summary "the MSan build uses whole units; the owner builds the complete compiler locally"
+    if ! ninja -C "$tree" -f build-Release.ninja -t query buster_sanitizer_product_inputs > /dev/null 2>&1; then
+        summary "the $BUSTER_SANITIZER build uses whole units; the owner builds the complete compiler locally"
     elif [ "$role" = inputs ]; then
-        ./build.sh --config Release --target buster_msan_product_inputs --jobs "$(nproc)"
+        ./build.sh --config Release --target buster_sanitizer_product_inputs --jobs "$(nproc)"
         # Do the once-only oracle builds while item 2 finishes code generation and uploads.
         build_oracles
         printf 'BUSTER_CI_ORACLES_READY=1\n' >> "$GITHUB_ENV"
-        printf 'ready=true\n' >> "${GITHUB_OUTPUT:?}"
+        printf 'ready=true\ntree=%s\n' "$tree" >> "${GITHUB_OUTPUT:?}"
     else
-        checker_build "${RUNNER_TEMP:?}/msan-checker"
+        checker_build "${RUNNER_TEMP:?}/sanitizer-checker"
     fi
 }
 
@@ -304,7 +304,7 @@ build_products()
     fi
     # A compile per CPU: build.sh's default, one per physical core, is two on these runners' two cores of two threads,
     # which left the address row's build waiting on CPU (#2030).
-    BUSTER_CI_MSAN_CHECKER="${BUSTER_VERIFIED_CHECKER:-}" ./build.sh --config Release --jobs "$(nproc)"
+    BUSTER_CI_SANITIZER_CHECKER="${BUSTER_VERIFIED_CHECKER:-}" ./build.sh --config Release --jobs "$(nproc)"
     # The steps after this run the Release configuration's own executable (BUSTER_COMPILER); build/compiler, the
     # compatibility path, is that same file, and the only executable build.sh leaves in build/ itself.
     compiler=$(./build.sh print-output --config Release)

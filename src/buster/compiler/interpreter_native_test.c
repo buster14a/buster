@@ -880,6 +880,61 @@ static void interpreter_native_test_swift_records(InterpreterNativeTestTally* ta
     interpreter_native_test_expect(tally, ok && object.sum == 30.0f && object.sentinel == 179, "Swift record components reach their native slots and return registers");
 }
 
+// Two incoming words are still in argument registers, two have spilled. Write all
+// four to the Swift result registers, in a different order from their arrivals.
+static __attribute__((naked, noinline)) void interpreter_native_test_swift_component_callee(void)
+{
+    __asm__("movq %r8, %rax; movq %r9, %rdx; movq 8(%rsp), %rcx; movq 16(%rsp), %r8; retq");
+}
+
+static void interpreter_native_test_swift_components(InterpreterNativeTestTally* tally)
+{
+    const uint64_t fields[4] = { 11, 23, 37, UINT64_C(0x1234567800000000) };
+    const uint16_t type = IR_PTR;
+    const InterpreterValue argument = { .low = (uintptr_t)fields };
+    const IrPassed passed = { .size = sizeof(fields), .location = { .kind = BUSTER_ABI_LOCATION_SWIFT_MIXED, .flags = 0x55, .registers = { 4, 0xf0 } } };
+    const AbiCall abi = {
+        .result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = BUSTER_ABI_RESULT_SWIFT_MIXED | 15u, .part_bytes = 0x55,
+                    .registers = { BUSTER_ABI_RAX, BUSTER_ABI_RDX, BUSTER_ABI_RCX, BUSTER_ABI_R8 } },
+        .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .stack_bytes = 16,
+    };
+    uint64_t object[4] = { 0 };
+    const InterpreterNativeBinding binding = { .address = (void*)interpreter_native_test_swift_component_callee };
+    const InterpreterNativeRequest request = {
+        .binding = &binding, .types = &type, .arguments = &argument, .argument_count = 1, .named_count = 1,
+        .abi = &abi, .passed = &passed, .result_type = IR_VOID, .result_size = sizeof(object), .destination = (uintptr_t)object,
+    };
+    InterpreterValue returned = { 0 };
+    const bool ok = interpreter_native_invoke(&request, &returned);
+    interpreter_native_test_expect(tally, ok && memcmp(object, fields, sizeof(object)) == 0, "four native Swift result words survive the register/stack boundary");
+}
+
+// A native Swift callee sees the ordinary argument in rdi and the separate result pointer in rax.
+static __attribute__((naked, noinline)) void interpreter_native_test_swift_indirect_callee(void)
+{
+    __asm__("movq %rdi, (%rax); movq %rdi, 32(%rax); retq");
+}
+
+static void interpreter_native_test_swift_indirect(InterpreterNativeTestTally* tally)
+{
+    const uint16_t type = IR_I64;
+    const InterpreterValue argument = { .low = 73 };
+    const IrPassed passed = { .location = { .kind = BUSTER_ABI_LOCATION_REGISTERS, .registers = { BUSTER_ABI_RDI, BUSTER_ABI_REGISTER_NONE } } };
+    const AbiCall abi = {
+        .result = { .kind = BUSTER_ABI_RESULT_MEMORY, .flags = BUSTER_ABI_RESULT_SWIFT_INDIRECT },
+        .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2,
+    };
+    uint64_t object[5] = { 0 };
+    const InterpreterNativeBinding binding = { .address = (void*)interpreter_native_test_swift_indirect_callee };
+    const InterpreterNativeRequest request = {
+        .binding = &binding, .types = &type, .arguments = &argument, .argument_count = 1, .named_count = 1,
+        .abi = &abi, .passed = &passed, .result_type = IR_VOID, .result_size = sizeof(object), .destination = (uintptr_t)object,
+    };
+    InterpreterValue returned = { 0 };
+    const bool ok = interpreter_native_invoke(&request, &returned);
+    interpreter_native_test_expect(tally, ok && object[0] == 73 && object[4] == 73, "Swift indirect result uses rax independently of ordinary arguments");
+}
+
 static void interpreter_native_test_rejections(InterpreterNativeTestTally* tally)
 {
     const InterpreterNativeBinding binding = {
@@ -956,6 +1011,8 @@ static __attribute__((unused)) int run_interpreter_native_tests(int argc, char**
     interpreter_native_test_rejections(&tally);
     interpreter_native_test_swift(&tally);
     interpreter_native_test_swift_records(&tally);
+    interpreter_native_test_swift_indirect(&tally);
+    interpreter_native_test_swift_components(&tally);
     interpreter_native_test_host_state(&tally);
     interpreter_native_test_host_files(&tally);
     printf("interpreter-native: %" PRIu64 " checks, %" PRIu64 " failures\n", tally.checks, tally.failures);

@@ -18,6 +18,11 @@ jq -e '.include == [{group:"block-0"}]' "$work/lexer.json" > /dev/null
 test "$(cat "$work/lexer/blocks.tsv")" = $'block-0\tlexer'
 grep -F 'benchmark-lexer src' "$work/lexer/step-000.sh" > /dev/null
 ! grep -R -F 'benchmark-checker' "$work/lexer" > /dev/null
+cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$root/tools/ci/bench.c" -lm -o "$work/bench"
+"$work/bench" select --mode named --selector compile_time --output "$work/portfolio-selection"
+"$work/bench-run" plan --mode named --selection "$work/portfolio-selection" --workflow "$root/.github/workflows/9700x.yml" \
+    --directory "$work/portfolio" > "$work/portfolio.json"
+test "$(cat "$work/portfolio/blocks.tsv")" = $'block-0\tcompile_time'
 "$work/bench-run" plan --mode full --selection "$work/selection" --workflow "$root/.github/workflows/9700x.yml" \
     --directory "$work/full" > "$work/full.json"
 jq -e '.include | length == 8' "$work/full.json" > /dev/null
@@ -31,6 +36,30 @@ for script in "$work/full/"*.sh; do bash -n "$script"; done
 ! grep -R -F '${{' "$work/full" > /dev/null
 ! grep -R -F /var/lib/buster-9700x/corpora "$work/full" > /dev/null
 test ! -e "$work/full/program-quality-block.txt"
+
+# The warmup and the sample share a checkout, but each gets its own scratch directory.
+mkdir -p "$work/dominators/build" "$work/dominators-warmup" "$work/dominators-sample"
+cat > "$work/dominators/build/compiler" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+    test-ir-source)
+        test "$2" = --dominators-cfg
+        set -o noclobber
+        printf 'fixture\n' > "$3" ;;
+    benchmark-dominators)
+        if [ "$#" -gt 1 ]; then test "$2" = --cfg && grep -qx fixture "$3"; fi ;;
+    *) exit 2 ;;
+esac
+SH
+chmod +x "$work/dominators/build/compiler"
+(
+    cd "$work/dominators"
+    for invocation in warmup sample; do
+        RUNNER_TEMP="$work/dominators-$invocation" BENCH_PLAN_DIR="$work/full" bash "$work/full/dominators.sh"
+    done
+)
+
 printf 'measure=,\nchecker=false\ntier1_programs=true\nhelpers=true\n' > "$work/program-selection"
 "$work/bench-run" plan --mode compare --selection "$work/program-selection" --workflow "$root/.github/workflows/9700x.yml" \
     --directory "$work/program" > /dev/null

@@ -469,6 +469,9 @@ static const Tier1BursPattern tier1_burs_patterns[] = {
 #define BUSTER_TIER1_BURS_BOUND 8u
 // The tables' bounds: the generator fails past them, which tier1_select_initialize reports.
 #define BUSTER_TIER1_BURS_MAX_STATES 1088u
+#define BUSTER_TIER1_BURS_STATE_SLOTS 2048u
+_Static_assert(BUSTER_TIER1_BURS_MAX_STATES < BUSTER_TIER1_BURS_STATE_SLOTS &&
+               (BUSTER_TIER1_BURS_STATE_SLOTS & (BUSTER_TIER1_BURS_STATE_SLOTS - 1)) == 0, "state lookup needs a free slot and a power of two");
 #define BUSTER_TIER1_BURS_MAX_REPRESENTERS 128u
 #define BUSTER_TIER1_BURS_MAX_RULES 512u
 // Maps contain one 16-bit representer per state. Each transition contains a 16-bit subtree state followed by its
@@ -694,6 +697,10 @@ struct Tier1BursBuilder
     uint8_t (*costs)[TIER1_BURS_NONTERMINALS];
     uint16_t (*rules)[TIER1_BURS_NONTERMINALS];
     uint32_t state_count;
+    // Open-addressed state numbers plus one, and rule lists in grammar order (the final list is for chains).
+    uint16_t state_slots[BUSTER_TIER1_BURS_STATE_SLOTS];
+    uint16_t first_rule[TIER1_BURS_OPERATORS + 1];
+    uint16_t next_rule[BUSTER_TIER1_BURS_MAX_RULES];
     // Per operator and position: the nonterminals its patterns read there (a bit each), its representers and the map.
     uint32_t relevant[2][TIER1_BURS_OPERATORS];
     uint8_t (*representers)[BUSTER_TIER1_BURS_MAX_REPRESENTERS][TIER1_BURS_NONTERMINALS];
@@ -715,10 +722,10 @@ static uint32_t tier1_burs_intern(Tier1BursBuilder* builder, uint8_t* costs, uin
     for (uint32_t round = 0; changed && round < TIER1_BURS_NONTERMINALS; round += 1)
     {
         changed = false;
-        for (uint32_t r = 1; r < tier1_burs_rule_count; r += 1)
+        for (uint32_t r = builder->first_rule[TIER1_BURS_OPERATORS]; r != 0; r = builder->next_rule[r])
         {
             const Tier1BursRule* rule = &tier1_burs_rules[r];
-            const uint32_t through = rule->op == BUSTER_TIER1_BURS_CHAIN && costs[rule->kids[0]] != BUSTER_TIER1_BURS_INFINITE ? (uint32_t)costs[rule->kids[0]] + rule->cost : UINT32_MAX;
+            const uint32_t through = costs[rule->kids[0]] != BUSTER_TIER1_BURS_INFINITE ? (uint32_t)costs[rule->kids[0]] + rule->cost : UINT32_MAX;
             if (through < costs[rule->lhs])
             {
                 costs[rule->lhs] = (uint8_t)(through > BUSTER_TIER1_BURS_SATURATED ? BUSTER_TIER1_BURS_SATURATED : through);
@@ -732,20 +739,30 @@ static uint32_t tier1_burs_intern(Tier1BursBuilder* builder, uint8_t* costs, uin
     {
         minimum = costs[k] < minimum ? costs[k] : minimum;
     }
+    uint32_t hash = 0;
     for (uint32_t k = 0; k < TIER1_BURS_NONTERMINALS; k += 1)
     {
         const uint32_t delta = costs[k] - minimum;
         costs[k] = costs[k] == BUSTER_TIER1_BURS_INFINITE ? BUSTER_TIER1_BURS_INFINITE : (uint8_t)(delta > BUSTER_TIER1_BURS_BOUND ? BUSTER_TIER1_BURS_BOUND : delta);
         rules[k] = costs[k] == BUSTER_TIER1_BURS_INFINITE ? 0 : rules[k];
+        hash = _mm_crc32_u32(hash, costs[k] | (uint32_t)rules[k] << 8);
     }
+    uint32_t slot = hash & (BUSTER_TIER1_BURS_STATE_SLOTS - 1);
     uint32_t found = UINT32_MAX;
-    for (uint32_t s = 0; found == UINT32_MAX && s < builder->state_count; s += 1)
+    while (builder->state_slots[slot] != 0)
     {
-        found = memcmp(builder->costs[s], costs, TIER1_BURS_NONTERMINALS) == 0 && memcmp(builder->rules[s], rules, TIER1_BURS_NONTERMINALS * sizeof(uint16_t)) == 0 ? s : UINT32_MAX;
+        const uint32_t state = builder->state_slots[slot] - 1u;
+        if (memcmp(builder->costs[state], costs, sizeof(builder->costs[state])) == 0 && memcmp(builder->rules[state], rules, sizeof(builder->rules[state])) == 0)
+        {
+            found = state;
+            break;
+        }
+        slot = (slot + 1) & (BUSTER_TIER1_BURS_STATE_SLOTS - 1);
     }
     if (found == UINT32_MAX && builder->state_count < BUSTER_TIER1_BURS_MAX_STATES)
     {
         found = builder->state_count;
+        builder->state_slots[slot] = (uint16_t)(found + 1);
         memcpy(builder->costs[found], costs, TIER1_BURS_NONTERMINALS);
         memcpy(builder->rules[found], rules, TIER1_BURS_NONTERMINALS * sizeof(uint16_t));
         builder->state_count += 1;
@@ -763,10 +780,11 @@ static uint32_t tier1_burs_derive(Tier1BursBuilder* builder, uint32_t op, const 
     memset(costs, BUSTER_TIER1_BURS_INFINITE, sizeof(costs));
     memset(rules, 0, sizeof(rules));
     const bool constant = op >= TIER1_BURS_OP_CONST && op < TIER1_BURS_OP_ALU;
-    for (uint32_t r = 1; r < tier1_burs_rule_count; r += 1)
+    const uint32_t list = constant ? TIER1_BURS_OP_CONST : op;
+    for (uint32_t r = builder->first_rule[list]; r != 0; r = builder->next_rule[r])
     {
         const Tier1BursRule* rule = &tier1_burs_rules[r];
-        const bool applies = constant ? rule->op == TIER1_BURS_OP_CONST && ((op - TIER1_BURS_OP_CONST) & rule->requires) == rule->requires : rule->op == op;
+        const bool applies = !constant || ((op - TIER1_BURS_OP_CONST) & rule->requires) == rule->requires;
         uint32_t cost = applies ? rule->cost : UINT32_MAX;
         for (uint32_t k = 0; cost != UINT32_MAX && k < tier1_burs_arity[op]; k += 1)
         {
@@ -889,6 +907,14 @@ static bool tier1_burs_build(uint8_t* working)
                 }
             }
         }
+    }
+    // Prepending in reverse keeps the first rule on equal costs, just as the grammar-order scan does.
+    for (uint32_t r = tier1_burs_rule_count - 1; r != 0; r -= 1)
+    {
+        const uint32_t op = tier1_burs_rules[r].op;
+        const uint32_t list = op == BUSTER_TIER1_BURS_CHAIN ? TIER1_BURS_OPERATORS : op;
+        builder.next_rule[r] = builder.first_rule[list];
+        builder.first_rule[list] = (uint16_t)r;
     }
     // The leaves' states, the REG leaf's first; then burg's fixpoint: each state's representers at every operator's
     // positions, and for each new representer, its table's pairs with the other position's representers.

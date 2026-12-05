@@ -323,6 +323,42 @@
           "}\n",
     },
     {
+        .name = "initialization of a record with a const member and assignment to its mutable member",
+        .argument = 5,
+        .expected = INT64_C(8),
+        .source =
+          "struct S { const long first; long second; };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct S source = { x, 2 };\n"
+          "    struct S copy = source;\n"
+          "    return ({\n"
+          "        struct S local = copy;\n"
+          "        local.second++;\n"
+          "        local.first + local.second;\n"
+          "    });\n"
+          "}\n",
+    },
+    {
+        .name = "writes through a const pointer and assignment of a record containing pointers to const",
+        .argument = 5,
+        .expected = INT64_C(10),
+        .source =
+          "struct S { const long first; };\n"
+          "struct T { const long* p; struct S* s; };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct S s = { 3 };\n"
+          "    struct T a = { &s.first, &s }, b = { &x, &s };\n"
+          "    long* const p = &x;\n"
+          "    *p += 2;\n"
+          "    b = a;\n"
+          "    const long* first = b.p;\n"
+          "    b.p = &x;\n"
+          "    return *first + *b.p;\n"
+          "}\n",
+    },
+    {
         .name = "runtime expressions with precedence warnings suppressed",
         .argument = 5,
         .expected = INT64_C(41),

@@ -2270,7 +2270,7 @@ static uint32_t asm_att_suffix(const X86MatchIndex* index, String8* name, bool* 
         const String8 base = { .pointer = name->pointer, .length = name->length - length };
         const bool suffixed = name->length > length && memcmp(name->pointer + base.length, floats[i], length) == 0;
         const bool integer = base.length > 2 && base.pointer[1] == 'i';
-        const bool known = suffixed && index->names[x86_match_bucket(index, base)].pointer != 0;
+        const bool known = suffixed && index->name_rows[x86_match_bucket(index, base)] != 0;
         const uint32_t widths[][2] = { { 0, 8 }, { 0, 8 }, { 4, 2 }, { 8, 4 }, { 10, 0 } };
         width = known ? widths[i][integer] : 0;
         if (width != 0)
@@ -2281,7 +2281,7 @@ static uint32_t asm_att_suffix(const X86MatchIndex* index, String8* name, bool* 
     }
     const char last = name->length > 1 ? name->pointer[name->length - 1] : 0;
     const String8 vector = { .pointer = name->pointer, .length = name->length - 1 };
-    if (width == 0 && (last == 'x' || last == 'y' || last == 'z') && index->names[x86_match_bucket(index, vector)].pointer != 0)
+    if (width == 0 && (last == 'x' || last == 'y' || last == 'z') && index->name_rows[x86_match_bucket(index, vector)] != 0)
     {
         width = last == 'x' ? 16 : last == 'y' ? 32 : 64;
         *name = vector;
@@ -2755,7 +2755,7 @@ static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
             // Strip suffixes only when the full mnemonic has no catalogue name, and movq's (mov's 64-bit form) unless an
             // XMM operand makes it SSE2's. A name whose forms the target refuses is still that instruction's.
             const uint32_t bucket = x86_match_bucket(parser->index, *name);
-            known = parser->index->names[bucket].pointer != 0 && (!x86_match_name(*name, "movq") || asm_vector_operands(parser, end));
+            known = parser->index->name_rows[bucket] != 0 && (!x86_match_name(*name, "movq") || asm_vector_operands(parser, end));
             if (!known)
             {
                 bool x87 = false;
@@ -3970,7 +3970,7 @@ static bool asm_parse_vector_batch(AsmParser* parser)
         // do the exchange, whose operands asm_instruction may swap, and the shifts and rotates, one operand of which
         // shifts by 1 there (#1134).
         const uint32_t bucket = x86_match_bucket(parser->index, mnemonic);
-        const bool named = parser->index->names[bucket].pointer != 0;
+        const bool named = parser->index->name_rows[bucket] != 0;
         static const char* const exact[] = { "sal", "xchg", "shl", "shr", "sar", "rol", "ror", "rcl", "rcr" };
         bool grammar = false;
         for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(exact); i += 1)
@@ -4208,7 +4208,7 @@ static const char* asm_unmatched(const AsmParser* parser, const AsmInstruction* 
 {
     const X86MatchIndex* index = parser->index;
     const uint32_t bucket = x86_match_bucket(index, instruction->request.mnemonic);
-    const bool named = index->names[bucket].pointer != 0;
+    const bool named = index->name_rows[bucket] != 0;
     const bool forms = index->begin[bucket] != index->begin[bucket + 1];
     const bool target = (index->excluded[bucket] & BUSTER_X86_MATCH_EXCLUDED_TARGET) != 0;
     X86MatchRequest unsized = instruction->request;

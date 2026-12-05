@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-# Ninja's link input for the hosted MSan owner. Publish only the verified bytes, including on an incremental build.
+# Ninja's link input for the hosted sanitizer owner. Publish only the verified bytes, including on an incremental build.
 set -euo pipefail
 ir=${1:?optimized checker IR}
 package=${2:?same-attempt object directory}

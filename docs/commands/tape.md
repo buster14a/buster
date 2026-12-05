@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 157 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 159 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -436,7 +436,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   is past its caller's and one that isn't, and a target string clang ignores
   with and without `-w`. A unit the features allow is the path's object; one
   they don't names its reason in the path's log and isn't.
-- **Refusals.** 443 units the path must leave (a syntax error, an
+- **Refusals.** 455 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -724,8 +724,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   with const after it, a const in a parameter's brackets, or const on a pointer's typedef (`const LP p`; a typedef or
   typeof of a pointer const itself carries it to its objects) marks the binding, a const record's pointer member,
   and a definition's parameter (`TapeCC.const_params`). Its address is a pointer to it where its handle carries the
-  pointer's own const, and leaves elsewhere but as a cast's or sizeof's operand (`(void *)&p`, which says the type). A record with a const field, an array of const elements, a pointer field
-  const itself or such a record inside (a union's too) can't be assigned (`BUSTER_TAPE_RECORD_CONST_ASSIGN`, clang's
+  pointer's own const, and leaves elsewhere but as a cast's or sizeof's operand (`(void *)&p`, which says the
+  type). A record with a const member, an array of const elements, a pointer member const itself, a const bit-field
+  or such a record inside (a union's too) can't be assigned (`BUSTER_TAPE_RECORD_CONST_ASSIGN`, clang's
   `hasConstFields`), and an automatic struct with one, through records but not arrays of them, needs an initializer
   (`BUSTER_TAPE_RECORD_CONST_INIT`, `-Wdefault-const-init-field-unsafe`, as an automatic pointer const itself does).
   A transparent union's parameter takes any member's type, unqualified. A value in

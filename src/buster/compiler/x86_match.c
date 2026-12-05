@@ -65,7 +65,9 @@ struct X86MatchIndex
     // Open-addressed mnemonic dictionary. Each occupied slot owns exactly one canonical name's contiguous forms.
     // More slots than the about 1,900 names the syntax admits (x86_match_supported); aliases movabs/pushw share mov/push's
     // slot.
-    String8 names[BUSTER_X86_MATCH_BUCKETS];
+    // A catalogue row plus one (zero is empty). Canonical names are prefixes of their rows' static mnemonics.
+    uint32_t name_rows[BUSTER_X86_MATCH_BUCKETS];
+    uint32_t name_lengths[BUSTER_X86_MATCH_BUCKETS];
     uint32_t begin[BUSTER_X86_MATCH_BUCKETS + 1];
     uint32_t forms[X86_FORM_COUNT];
     uint32_t counts[X86_FORM_COUNT];
@@ -318,11 +320,11 @@ static String8 x86_match_canonical(String8 name)
 {
     if (x86_match_name(name, "movabs"))
     {
-        name = BUSTER_S8("mov");
+        name.length = sizeof("mov") - 1;
     }
     else if (x86_match_name(name, "pushw"))
     {
-        name = BUSTER_S8("push");
+        name.length = sizeof("push") - 1;
     }
     return name;
 }
@@ -333,8 +335,8 @@ static uint32_t x86_match_bucket(const X86MatchIndex* index, String8 name)
     uint32_t at = x86_match_hash(name);
     for (uint32_t probes = 0; probes < BUSTER_X86_MATCH_BUCKETS; probes += 1)
     {
-        const String8 candidate = index->names[at];
-        if (candidate.pointer == 0 || (candidate.length == name.length && memcmp(candidate.pointer, name.pointer, name.length) == 0))
+        const uint32_t row = index->name_rows[at];
+        if (row == 0 || (index->name_lengths[at] == name.length && memcmp(x86_form_descriptions[row - 1].mnemonic, name.pointer, name.length) == 0))
         {
             break;
         }
@@ -485,7 +487,8 @@ static void x86_match_initialize(X86MatchIndex* index, const X86Target* target)
             // target refuses is still that instruction (its AT&T suffix isn't stripped), and its diagnostic says why.
             const String8 name = x86_match_canonical((String8){.pointer = (char*)form->mnemonic, .length = strlen(form->mnemonic)});
             const uint32_t bucket = x86_match_bucket(index, name);
-            index->names[bucket] = name;
+            index->name_rows[bucket] = f + 1;
+            index->name_lengths[bucket] = (uint32_t)name.length;
             admitted[f] = index->allowed[f] != 0;
             if (admitted[f])
             {

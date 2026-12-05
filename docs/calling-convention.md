@@ -2144,6 +2144,58 @@ scalar fields with at least one float, including a two-float array, also
 passes in two independent locations. Its fields are four bytes apart in
 memory and eight bytes apart when both spill to the stack.
 
+Records of aligned integer and floating fields, fixed arrays and nested
+records can use up to four independent components. Each floating component
+takes the next SSE register and each integer component takes the next general
+register. Either class can spill while the other still has registers free.
+The result uses xmm0 through xmm3 for floating components, and rax, rdx, rcx
+and r8 for integer components. Overlapping union fields with different
+representations use integer storage. Complex float and double fields contribute
+their real and imaginary parts, and four- or eight-byte GNU vectors with multiple
+elements contribute their scalar lanes. The layout records component offsets
+within the first 32 bytes, including holes, independently of trailing alignment
+padding. Integer bit-field storage coalesces with nearby integer fields.
+
+A naturally aligned wrapper around one 128-bit GNU vector, `__float128`,
+`__int128`, or `long double` uses that value's existing ABI on x86-64.
+The integer needs two general registers or a single aligned stack slot.
+The vector and quad-precision float use one SSE register or the stack.
+The extended-precision argument occupies an aligned stack slot and returns in st0.
+A naturally aligned wrapper around a single binary16 or bfloat16 value uses
+one SSE register or an eight-byte stack slot.
+Dense packed records up to sixteen bytes with integer or unaligned floating-point fields
+use integer argument and result registers. Each integer eightbyte can spill independently.
+In mixed records, a float or double at a naturally aligned offset keeps its SSE
+component even when the record has byte alignment. An unaligned floating-point
+field shares integer storage with adjacent integer fields.
+
+The x86-64 Linux `swiftcall` regression passes two three-byte records, each
+containing the signed bytes `{3, 4, 5}`, with one general argument register
+left. Adding the corresponding fields and the offsets 1, 2 and 3 returns
+`{7, 10, 13}` in every pairing of Buster’s scalar and vector paths in both
+native tiers. Clang 23.1.4 compiles both translation units without diagnostics.
+When it compiles and links its own caller and callee, the same source returns
+`{4, 10, 13}` at `-O0` and `{0, 0, 0}` at `-O2`.
+The Clang-only control also loses fields for packed five-, nine- and thirteen-byte
+arguments in the second fixture. Buster tests these field values across both native tiers.
+[Three-byte fixture](../tests/calling-convention/swift-three-byte.c) and
+[packed fixture](../tests/calling-convention/swift-packed-odd.c)
+
+A struct or union passes indirectly when its occupied scalar storage proves
+that more than four components are needed. Unaligned fields and whole bytes
+of bit-field storage contribute to the integer byte count. The lower bound accounts for
+nested records, repeated array elements, and overlapping union members.
+Five half-precision fields need an indirect result even when the record is only
+ten bytes. A naturally aligned 128-bit vector, extended-precision or quad-precision
+value contributes one component to this count, and a 128-bit integer contributes two.
+The caller copies each by-value argument to a separate object. A pointer to that copy occupies an ordinary argument location.
+For an indirect result, the caller supplies the destination in rax, leaving
+rdi available for the first ordinary argument. Both native tiers and the
+interpreter's native bridge use this register assignment. A `musttail` call
+requiring a private argument copy is diagnosed because the copy belongs to
+the departing frame. A tail call with an indirect result forwards the original
+destination in rax after staging its ordinary arguments and checking its stack guard.
+
 The interpreter's native bridge places Swift context arguments in their
 recorded registers and restores the host registers and stack after scalar
 Swift asynchronous calls.

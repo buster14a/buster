@@ -414,7 +414,7 @@ static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before, uint32_t
         // A record with a const field, however deep in its records, isn't assignable: clang's error (#3820).
         if (__builtin_expect(to == TAPE_CLASS_RECORD, 0) && declaration == 0 && (cc->types[place->type >> BUSTER_TAPE_TYPE_SHIFT].qualified & BUSTER_TAPE_RECORD_CONST_ASSIGN) != 0)
         {
-            tape_cc_bail(cc, "an assignment of a record with a const field");
+            tape_cc_bail(cc, "an assignment of a record with a const member");
         }
         const int64_t imm = value->imm;
         if (BUSTER_TAPE_TYPES_DIFFER(value->type, place->type))
