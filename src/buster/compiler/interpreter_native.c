@@ -229,7 +229,7 @@ static bool interpreter_native_put(const InterpreterNativeArea* area, AbiLocatio
     const bool prefix_valid = size <= UINT32_MAX && abi_location_prefix_valid(location, (uint32_t)size);
     size = size <= UINT32_MAX ? abi_location_size(location, (uint32_t)size) : size;
     bool result = location.kind == BUSTER_ABI_LOCATION_IGNORE;
-    if (location.kind == BUSTER_ABI_LOCATION_SWIFT_COMPONENTS)
+    if (abi_swift_direct_location(location))
     {
         if (!abi_swift_components_valid(location, size))
         {
@@ -240,12 +240,12 @@ static bool interpreter_native_put(const InterpreterNativeArea* area, AbiLocatio
         result = spills == 0 || (uint64_t)location.stack_offset + BUSTER_ABI_SLOT_BYTES * spills <= area->stack_capacity;
         for (uint32_t k = 0; result && k < abi_swift_part_count(location); k += 1)
         {
-            const bool stack = k >= registered;
-            const uint32_t offset = stack ? location.stack_offset + (k - registered) * BUSTER_ABI_SLOT_BYTES :
+            const bool stack = abi_swift_component_register(location, k) == BUSTER_ABI_REGISTER_NONE;
+            const uint32_t offset = stack ? location.stack_offset + abi_swift_spills_before(location, k) * BUSTER_ABI_SLOT_BYTES :
                                             interpreter_native_register_slot(abi_swift_component_register(location, k));
             uint8_t* map = stack ? area->stack_defined : area->registers_defined;
             interpreter_native_store((stack ? area->stack : area->registers) + offset, map == 0 ? 0 : map + offset,
-                                     bytes + k * abi_swift_part_bytes(location), defined == 0 ? 0 : defined + k * abi_swift_part_bytes(location), abi_swift_part_bytes(location));
+                                     bytes + abi_swift_part_offset(location, k), defined == 0 ? 0 : defined + abi_swift_part_offset(location, k), abi_swift_part_bytes(location, k));
         }
         return result;
     }
@@ -314,7 +314,7 @@ static bool interpreter_native_returns(AbiReturn returned, bool* x87)
 {
     bool result = returned.kind == BUSTER_ABI_RESULT_REGISTERS;
     *x87 = false;
-    if (returned.flags == BUSTER_ABI_RESULT_SWIFT_COMPONENTS)
+    if (abi_swift_direct_result(returned))
     {
         return abi_swift_result_components(returned) != 0;
     }
@@ -337,7 +337,7 @@ static void interpreter_native_returned(const InterpreterNativeFrame* frame, Abi
     for (uint32_t part = 0; part < BUSTER_ABI_RESULT_PARTS; part += 1)
     {
         const uint8_t r = returned.registers[part];
-        const uint64_t offset = first + (uint64_t)part * returned.part_bytes;
+        const uint64_t offset = abi_swift_direct_result(returned) ? abi_swift_result_offset(returned, part) : first + (uint64_t)part * returned.part_bytes;
         const uint8_t* source;
         switch (r)
         {
@@ -351,7 +351,7 @@ static void interpreter_native_returned(const InterpreterNativeFrame* frame, Abi
             case BUSTER_ABI_REGISTER_VECTOR + 3: source = (const uint8_t*)&frame->extra_results[3]; break;
             default: source = (const uint8_t*)&frame->x87_result; break;
         }
-        const uint64_t available = r == BUSTER_ABI_REGISTER_X87 ? 10 : returned.flags == BUSTER_ABI_FLAG_SWIFT_PAIR || returned.flags == BUSTER_ABI_RESULT_SWIFT_COMPONENTS ? returned.part_bytes : 8;
+        const uint64_t available = r == BUSTER_ABI_REGISTER_X87 ? 10 : abi_swift_direct_result(returned) ? abi_swift_result_width(returned, part) : returned.flags == BUSTER_ABI_FLAG_SWIFT_PAIR ? 4 : 8;
         const uint64_t take = r == BUSTER_ABI_REGISTER_NONE || offset >= size ? 0 : size - offset < available ? size - offset : available;
         if (take != 0)
         {
@@ -675,7 +675,7 @@ static bool interpreter_native_invoke(const InterpreterNativeRequest* request, I
             bool x87 = false;
             ok = (request->runtime == 0 || interpreter_native_range(request->runtime, request->destination, request->result_size, true, &destination)) &&
                  (abi->result.kind == BUSTER_ABI_RESULT_MEMORY || interpreter_native_returns(abi->result, &x87));
-            frame.result_mode = x87 ? 1 : abi->result.flags == BUSTER_ABI_RESULT_SWIFT_COMPONENTS ? 2 : 0;
+            frame.result_mode = x87 ? 1 : abi_swift_direct_result(abi->result) ? 2 : 0;
             if (abi->result.kind == BUSTER_ABI_RESULT_MEMORY && abi_hidden_register(abi->result) == BUSTER_ABI_RDI)
             {
                 memcpy(registers, &request->destination, sizeof(request->destination));

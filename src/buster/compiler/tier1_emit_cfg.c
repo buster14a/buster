@@ -1932,7 +1932,7 @@ static Tier1EmitError tier1_emit_cfg_entry(const Tier1SelectPlan* plan, Tier1Emi
         {
             const bool slot = parts[k].reg == BUSTER_ABI_REGISTER_NONE;
             const bool payload = slot && parts[k].bytes > 8;
-            const bool narrow = copied && (record->location.flags == BUSTER_ABI_FLAG_SWIFT_PAIR || (record->location.kind == BUSTER_ABI_LOCATION_SWIFT_COMPONENTS && parts[k].bytes == 4));
+            const bool narrow = copied && (abi_location_flags(record->location) == BUSTER_ABI_FLAG_SWIFT_PAIR || (abi_swift_direct_location(record->location) && parts[k].bytes == 4));
             const bool vector = payload || (!slot && (parts[k].reg & 0xe0) == BUSTER_ABI_REGISTER_VECTOR);
             const uint8_t data = payload ? (uint8_t)BUSTER_TIER1_SELECT_FLOAT_SCRATCH : (uint8_t)BUSTER_TIER1_SELECT_SCRATCH;
             uint8_t base = X86_REGISTER_RSP;

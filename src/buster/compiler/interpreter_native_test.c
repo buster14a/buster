@@ -892,9 +892,9 @@ static void interpreter_native_test_swift_components(InterpreterNativeTestTally*
     const uint64_t fields[4] = { 11, 23, 37, UINT64_C(0x1234567800000000) };
     const uint16_t type = IR_PTR;
     const InterpreterValue argument = { .low = (uintptr_t)fields };
-    const IrPassed passed = { .size = sizeof(fields), .location = { .kind = BUSTER_ABI_LOCATION_SWIFT_COMPONENTS, .registers = { 4, 4 | 8 } } };
+    const IrPassed passed = { .size = sizeof(fields), .location = { .kind = BUSTER_ABI_LOCATION_SWIFT_MIXED, .flags = 0x55, .registers = { 4, 0xf0 } } };
     const AbiCall abi = {
-        .result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = BUSTER_ABI_RESULT_SWIFT_COMPONENTS, .part_bytes = 8,
+        .result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = BUSTER_ABI_RESULT_SWIFT_MIXED | 15u, .part_bytes = 0x55,
                     .registers = { BUSTER_ABI_RAX, BUSTER_ABI_RDX, BUSTER_ABI_RCX, BUSTER_ABI_R8 } },
         .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .stack_bytes = 16,
     };

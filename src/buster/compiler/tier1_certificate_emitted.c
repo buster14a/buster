@@ -1116,7 +1116,7 @@ static bool tier1_cert_emitted_entry_steps(const Tier1CertEmittedBuild* build, u
             const bool slot = parts[k].reg == BUSTER_ABI_REGISTER_NONE;
             // A PAYLOAD slot's payload (#2798): the slot whole, its register's width, through the vector scratch register.
             const bool payload = slot && parts[k].bytes > 8;
-            const bool narrow = copied && (record->location.flags == BUSTER_ABI_FLAG_SWIFT_PAIR || (record->location.kind == BUSTER_ABI_LOCATION_SWIFT_COMPONENTS && parts[k].bytes == 4));
+            const bool narrow = copied && (abi_location_flags(record->location) == BUSTER_ABI_FLAG_SWIFT_PAIR || (abi_swift_direct_location(record->location) && parts[k].bytes == 4));
             const bool vector = payload || (!slot && (parts[k].reg & 0xe0) == BUSTER_ABI_REGISTER_VECTOR);
             const uint8_t reg = payload ? (uint8_t)BUSTER_TIER1_SELECT_FLOAT_SCRATCH : slot ? (uint8_t)BUSTER_TIER1_SELECT_SCRATCH : (uint8_t)(parts[k].reg & 0x1f);
             const uint8_t width = narrow ? 4 : tier1_cert_emitted_part_width(vector, parts[k].bytes, false);
@@ -3715,7 +3715,7 @@ static Tier1CertEmittedReason tier1_certificate_emitted_records(const Tier1Selec
     build.parameter_stride = 2;
     for (uint32_t p = 0; function->parameter_passed != 0 && p < function->parameter_count; p += 1)
     {
-        if (tier1_select_parameter_record(function, p)->location.kind == BUSTER_ABI_LOCATION_SWIFT_COMPONENTS)
+        if (abi_swift_direct_location(tier1_select_parameter_record(function, p)->location))
         {
             build.parameter_stride = BUSTER_ABI_SWIFT_MAX_PARTS;
             break;

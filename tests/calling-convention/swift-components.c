@@ -8,6 +8,10 @@ struct Floats { float x, y, z; };
 struct Doubles { double x[4]; };
 struct Words { long x[4]; };
 
+struct Mixed { struct { float x; int y; } first; union { float f; unsigned i; } word; double last; };
+
+SWIFT struct Mixed mixed(double, double, double, double, double, double, double,
+                         long, long, long, long, long, struct Mixed, struct Mixed);
 SWIFT struct Floats floats(struct Floats);
 SWIFT struct Doubles doubles(struct Doubles);
 ASYNC struct Words words(struct Words);
@@ -34,9 +38,25 @@ int main(void)
     {
         return 1;
     }
+    struct Mixed m = {{1.5f, 4}, {.i = 7}, 12.25};
+    struct Mixed n = mixed(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, m, m);
+    if (n.first.x != 29.5f || n.first.y != 54 || n.word.i != 15 || n.last != 27.5)
+    {
+        return 2;
+    }
     return split(1, 2, 3, 4, 5, 6, f, d, 12, 16, 20, 24, 28, w, 30) != w.x[3] + 211;
 }
 #else
+SWIFT struct Mixed mixed(double a, double b, double c, double d, double e, double f, double g,
+                         long h, long i, long j, long k, long l, struct Mixed x, struct Mixed y)
+{
+    x.first.x += a + b + c + d + e + f + g;
+    x.first.y += h + i + j + k + l;
+    x.word.i += y.word.i + 1;
+    x.last += y.last + 3;
+    return x;
+}
+
 SWIFT struct Floats floats(struct Floats f)
 {
     f.x += 3;
