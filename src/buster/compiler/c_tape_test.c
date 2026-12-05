@@ -397,6 +397,36 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    double _Complex z = x;\n    return (long)__real__ z;\n}\n",
     },
     {
+        .name = "a complex floating member of unknown layout",
+        .source = "struct S { char c; _Complex float value; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
+        .reason = "a member of a type that has no objects",
+    },
+    {
+        .name = "a typedef array of complex integers whose layout is unknown",
+        .source = "typedef _Complex short C;\nstruct S { char c; C value[2]; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
+        .reason = "an array of a type that has no objects",
+    },
+    {
+        .name = "a member declared with the atomic qualifier",
+        .source = "struct S { char c; _Atomic int value; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
+        .reason = "a member of a type that has no objects",
+    },
+    {
+        .name = "an atomic pointer member through a typedef",
+        .source = "typedef _Atomic(char *) P;\nstruct S { char c; P value; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
+        .reason = "a member of a type that has no objects",
+    },
+    {
+        .name = "a _Float16 member of unknown layout",
+        .source = "union U { char c; _Float16 value; };\nlong run(long x) { return x + sizeof(union U); }\n",
+        .reason = "a member of a type that has no objects",
+    },
+    {
+        .name = "a packed __bf16 member of unknown layout",
+        .source = "struct __attribute__((packed)) S { char c; __bf16 value; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
+        .reason = "a member of a type that has no objects",
+    },
+    {
         .name = "a vector_size attribute on a member (only a typedef's makes a vector)",
         .source = "struct S { int v __attribute__((vector_size(16))); };\nlong run(long x)\n{\n    struct S s;\n    (void)s;\n    return x;\n}\n",
     },
@@ -994,6 +1024,26 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a block extern of the same name as a static local in the block",
         .source = "void g(void) { static int x; extern int x; }\n",
         .reason = "conflicts with a local of the same scope",
+    },
+    {
+        .name = "a block extern of the same name as a typedef in the block",
+        .source = "void g(void) { typedef int T; extern int T; }\n",
+        .reason = "conflicts with a local of the same scope",
+    },
+    {
+        .name = "a block extern of the same name as an enumerator in the block",
+        .source = "void g(void) { enum { K = 1 }; extern int K; }\n",
+        .reason = "conflicts with a local of the same scope",
+    },
+    {
+        .name = "a block automatic declaration of the same name as an earlier extern",
+        .source = "void g(void) { extern int x; int x; x = 1; (void)x; }\n",
+        .reason = "a local declaration conflicts with a declaration with linkage in the same scope",
+    },
+    {
+        .name = "a block typedef of the same name as an earlier extern",
+        .source = "void g(void) { extern int T; typedef int T; }\n",
+        .reason = "a local declaration conflicts with a declaration with linkage in the same scope",
     },
     {
         .name = "an object declared thread-local, then not",

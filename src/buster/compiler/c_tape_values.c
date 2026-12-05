@@ -513,13 +513,6 @@ static const uint32_t tape_conversion_targets[TAPE_CLASS_COUNT] = {
      (((to) == TAPE_CLASS_PTR) & !(((v)->kind == TAPE_VALUE_IMM) & ((v)->imm == 0) & ((shape) == 0u))) | \
      ((((BUSTER_TAPE_CLASSES_INTEGER >> (to)) & 1u) != 0) & ((to) != TAPE_CLASS_BOOL) & (((from) == TAPE_CLASS_PTR) | ((from) == TAPE_CLASS_ARRAY) | ((from) == TAPE_CLASS_FUNCTION))))
 
-// Record typedefs can keep a separate layout for their alignment. Their original type index identifies the
-// declaration even where the type is anonymous.
-static inline uint32_t tape_record_origin(const TapeType* record, uint32_t index)
-{
-    return record->inner == 0 ? index : record->inner;
-}
-
 static inline bool tape_cc_record_copy_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
 {
     const uint32_t x = a >> BUSTER_TAPE_TYPE_SHIFT;

@@ -147,11 +147,13 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
             [TAPE_BASIC_UNSUPPORTED] = { TAPE_CLASS_UNSUPPORTED, 16 },
             [TAPE_BASIC_INT128] = { TAPE_CLASS_I128, 16 },
             [TAPE_BASIC_UINT128] = { TAPE_CLASS_U128, 16 },
+            [TAPE_BASIC_UNKNOWN_LAYOUT] = { TAPE_CLASS_UNSUPPORTED, 0 },
         };
-        for (uint32_t i = 0; i <= TAPE_BASIC_UINT128; i += 1)
+        for (uint32_t i = 0; i <= TAPE_BASIC_UNKNOWN_LAYOUT; i += 1)
         {
             const uint32_t cls = i == TAPE_BASIC_CHAR && cc->unsigned_char ? (uint32_t)TAPE_CLASS_U8 : basics[i].cls;
-            cc->types[i] = (TapeType){ .kind = TAPE_TYPE_BASIC, .flags = (uint8_t)(i == TAPE_BASIC_VOID ? 0 : BUSTER_TAPE_TYPE_COMPLETE), .abi = BUSTER_TAPE_ABI_MEMORY, .size = basics[i].size, .align = basics[i].size };
+            const uint32_t size = basics[i].size;
+            cc->types[i] = (TapeType){ .kind = TAPE_TYPE_BASIC, .flags = (uint8_t)(i == TAPE_BASIC_VOID || size == 0 ? 0 : BUSTER_TAPE_TYPE_COMPLETE), .abi = BUSTER_TAPE_ABI_MEMORY, .size = size, .align = size };
             cc->type_classes[i] = (uint8_t)cls;
         }
         // __builtin_va_list: an array of one record of 24 bytes.
@@ -1343,21 +1345,30 @@ static __attribute__((noinline)) void tape_cc_redeclaration(TapeCC* cc, uint32_t
     }
 }
 
+static inline bool tape_cc_linkage_binding(const TapeValue* binding, uint32_t sym)
+{
+    const uint32_t kind = binding->kind;
+    return sym != 0 && binding->sym == sym && (kind == TAPE_VALUE_GLOBAL || kind == TAPE_VALUE_GLOBAL_GOT || kind == TAPE_VALUE_TLS);
+}
+
+static __attribute__((noinline, cold)) bool tape_cc_binding_in_block(const TapeCC* cc, uint32_t name)
+{
+    const uint32_t mark = cc->control_count == 0 ? 0u : cc->controls[cc->control_count - 1u].undo_mark;
+    bool found = false;
+    for (uint32_t i = mark; i < cc->undo_count && !found; i += 1)
+    {
+        found = cc->undo[i].ident == name;
+    }
+    return found;
+}
+
 // A block declaration can hide an outer local. A binding without linkage declared in this block conflicts.
 static __attribute__((noinline, cold)) void tape_cc_block_linkage(TapeCC* cc, uint32_t name, uint32_t sym)
 {
     const TapeValue* const binding = cc->bindings + name;
-    if (binding->kind == TAPE_VALUE_LOCAL || binding->kind == TAPE_VALUE_IND_SLOT ||
-        ((binding->kind == TAPE_VALUE_GLOBAL || binding->kind == TAPE_VALUE_TLS) && binding->sym != sym))
+    if (binding->kind != TAPE_VALUE_NONE && !tape_cc_linkage_binding(binding, sym) && tape_cc_binding_in_block(cc, name))
     {
-        const uint32_t mark = cc->control_count == 0 ? 0u : cc->controls[cc->control_count - 1u].undo_mark;
-        for (uint32_t i = mark; i < cc->undo_count && cc->bail == NULL; i += 1)
-        {
-            if (cc->undo[i].ident == name)
-            {
-                tape_cc_bail(cc, "a declaration with linkage conflicts with a local of the same scope");
-            }
-        }
+        tape_cc_bail(cc, "a declaration with linkage conflicts with a local of the same scope");
     }
 }
 
@@ -3014,6 +3025,11 @@ static bool tape_cc_declaration(TapeCC* cc)
         else if (__builtin_expect(function_specified && (cls != TAPE_CLASS_FUNCTION || spec.storage == TAPE_STORAGE_TYPEDEF), 0))
         {
             tape_cc_bail(cc, "a function specifier outside a function declaration");
+        }
+        else if (__builtin_expect(local && (spec.storage == TAPE_STORAGE_TYPEDEF || (cls != TAPE_CLASS_FUNCTION && spec.storage != TAPE_STORAGE_EXTERN)) &&
+                                  tape_cc_linkage_binding(cc->bindings + name, cc->globals[name]), 0) && tape_cc_binding_in_block(cc, name))
+        {
+            tape_cc_bail(cc, "a local declaration conflicts with a declaration with linkage in the same scope");
         }
         else if (spec.storage == TAPE_STORAGE_TYPEDEF)
         {

@@ -2434,7 +2434,7 @@
     {
         .name = "compatible redeclarations, inherited internal linkage and an extern hiding an outer local",
         .argument = 7,
-        .expected = 15,
+        .expected = 24,
         .source =
           "static long state = 5;\n"
           "extern long state;\n"
@@ -2442,12 +2442,18 @@
           "long table[2] = { 2, 3 };\n"
           "static long read_value(const long* p);\n"
           "long read_value(const long* p) { return *p; }\n"
+          "struct Pair { long x, y; };\n"
+          "typedef struct Pair AlignedPair __attribute__((aligned(16)));\n"
+          "extern AlignedPair pair;\n"
+          "struct Pair pair = { 4, 5 };\n"
+          "static long read_pair(AlignedPair p);\n"
+          "long read_pair(struct Pair p) { return p.x + p.y; }\n"
           "long run(long n)\n"
           "{\n"
           "    long table = n;\n"
           "    long r = table;\n"
           "    { extern long table[]; r += table[1]; }\n"
-          "    return r + read_value(&state);\n"
+          "    return r + read_value(&state) + read_pair(pair);\n"
           "}\n",
     },
     {
@@ -3138,6 +3144,19 @@
           "        result += (long)magnitude(i - x);\n"
           "    }\n"
           "    return result;\n"
+          "}\n",
+    },
+    {
+        .name = "a record's __float128 member keeps its known layout",
+        .argument = 7,
+        .expected = 7,
+        .source =
+          "struct Q { char first; __float128 value; char last; };\n"
+          "static const struct Q rows[2] = { { .first = 11, .last = 23 }, { .first = 37, .last = 41 } };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return sizeof(struct Q) == 48 && _Alignof(struct Q) == 16 && __builtin_offsetof(struct Q, value) == 16\n"
+          "        && __builtin_offsetof(struct Q, last) == 32 && rows[x & 1].first + rows[x & 1].last == 78 ? x : -1;\n"
           "}\n",
     },
     {

@@ -498,6 +498,13 @@ static inline uint32_t tape_cc_pointee(const TapeCC* cc, uint32_t type)
     return (type & BUSTER_TAPE_TYPE_DEPTH) != 0 ? tape_cc_unqualified(type) - 1u : cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner;
 }
 
+// Record typedefs can keep a separate layout for their alignment. Their original type index identifies the
+// declaration even where the type is anonymous.
+static inline uint32_t tape_record_origin(const TapeType* record, uint32_t index)
+{
+    return record->inner == 0 ? index : record->inner;
+}
+
 // Whether two types are compatible, as far as the path tells types apart: the same handle, or arrays and functions
 // (whose records aren't shared) of the same shape, a function's parameters and result compared the same way (a
 // parameter's own qualifier doesn't count, #3820). Other qualifiers count. The pairs still to compare wait
@@ -570,6 +577,11 @@ static bool tape_cc_types_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
                     // Vectors of the same elements and size are one type, whatever typedef made the handle and
                     // whatever alignment it gave it: __m128i and __m128i_u, which _mm_loadu_si128's parameter is.
                     same = tx->size == ty->size && tape_cc_unqualified(tx->inner) == tape_cc_unqualified(ty->inner);
+                }
+                else if (difference == 0 && (tx->kind == TAPE_TYPE_STRUCT || tx->kind == TAPE_TYPE_UNION) && tx->kind == ty->kind)
+                {
+                    // Aligned aliases still name the same record. Only share a layout the path can use as one.
+                    same = tx->size == ty->size && tape_record_origin(tx, x >> BUSTER_TAPE_TYPE_SHIFT) == tape_record_origin(ty, y >> BUSTER_TAPE_TYPE_SHIFT);
                 }
             }
         }
@@ -1377,7 +1389,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
 #define BUSTER_TAPE_SPEC_UNSIGNED  0x0200u
 #define BUSTER_TAPE_SPEC_BOOL      0x0400u
 #define BUSTER_TAPE_SPEC_OTHER     0x0800u // a typedef's, a record's, an enum's or a refused type: TapeSpec.type has it
-#define BUSTER_TAPE_SPEC_REFUSED   0x1000u // _Complex, __float128, _Atomic
+#define BUSTER_TAPE_SPEC_REFUSED   0x1000u // _Complex, _Atomic, _Float16 and __bf16: no layout on Tape
 #define BUSTER_TAPE_SPEC_INT128    0x2000u
 
 #define BUSTER_TAPE_SPEC_CONST     0x01u
@@ -1444,7 +1456,7 @@ static uint32_t tape_cc_spec_type(TapeCC* cc, const TapeSpec* spec)
     uint32_t type = BUSTER_TAPE_T_INT;
     if ((bits & BUSTER_TAPE_SPEC_REFUSED) != 0)
     {
-        type = BUSTER_TAPE_T_UNSUPPORTED;
+        type = BUSTER_TAPE_T_UNKNOWN_LAYOUT;
     }
     else if ((bits & BUSTER_TAPE_SPEC_OTHER) != 0)
     {
@@ -1536,8 +1548,14 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
         case TAPE_KW_UNSIGNED: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & (BUSTER_TAPE_SPEC_SIGNED | BUSTER_TAPE_SPEC_UNSIGNED)) != 0); spec->bits |= BUSTER_TAPE_SPEC_UNSIGNED; cc->pos += 1; break;
         case TAPE_KW_BOOL: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_BOOL) != 0); spec->bits |= BUSTER_TAPE_SPEC_BOOL; cc->pos += 1; break;
         case TAPE_KW_INT128: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_INT128) != 0); spec->bits |= BUSTER_TAPE_SPEC_INT128; cc->pos += 1; break;
-        case TAPE_KW_COMPLEX:
         case TAPE_KW_FLOAT128:
+            BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_OTHER) != 0);
+            spec->bits |= BUSTER_TAPE_SPEC_OTHER;
+            spec->type = BUSTER_TAPE_T_UNSUPPORTED;
+            cc->pos += 1;
+            break;
+        case TAPE_KW_COMPLEX:
+        case TAPE_KW_SMALL_FLOAT:
         case TAPE_KW_ATOMIC:
             spec->bits |= BUSTER_TAPE_SPEC_REFUSED;
             cc->pos += 1;

@@ -66,9 +66,10 @@ typedef enum TapeBasic
     TAPE_BASIC_FLOAT,
     TAPE_BASIC_DOUBLE,
     TAPE_BASIC_LDOUBLE,
-    TAPE_BASIC_UNSUPPORTED,    // a type the path declares but can't compute with (_Complex, __float128)
+    TAPE_BASIC_UNSUPPORTED,    // __float128, whose size and alignment are known but whose values leave the path
     TAPE_BASIC_INT128,
     TAPE_BASIC_UINT128,
+    TAPE_BASIC_UNKNOWN_LAYOUT, // _Complex, _Atomic, _Float16 or __bf16: layout needs the full pipeline
     TAPE_BASIC_VA_TAG,         // the record of __builtin_va_list's one element
     TAPE_BASIC_VA_LIST,        // __builtin_va_list: an array of one of them
     TAPE_BASIC_COUNT
@@ -87,6 +88,7 @@ typedef enum TapeBasic
 #define BUSTER_TAPE_T_DOUBLE BUSTER_TAPE_TYPE(TAPE_BASIC_DOUBLE)
 #define BUSTER_TAPE_T_LDOUBLE BUSTER_TAPE_TYPE(TAPE_BASIC_LDOUBLE)
 #define BUSTER_TAPE_T_UNSUPPORTED BUSTER_TAPE_TYPE(TAPE_BASIC_UNSUPPORTED)
+#define BUSTER_TAPE_T_UNKNOWN_LAYOUT BUSTER_TAPE_TYPE(TAPE_BASIC_UNKNOWN_LAYOUT)
 #define BUSTER_TAPE_T_INT128 BUSTER_TAPE_TYPE(TAPE_BASIC_INT128)
 #define BUSTER_TAPE_T_UINT128 BUSTER_TAPE_TYPE(TAPE_BASIC_UINT128)
 #define BUSTER_TAPE_CLASSES_WIDE128 (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I128) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U128))
