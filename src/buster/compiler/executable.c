@@ -618,6 +618,8 @@ struct ExecutableOptions
     // place, each page of a mapped file would be copied on its first write. An output written in order (a FIFO) is
     // patched in place still.
     bool stage;
+    // A serial writer can stage a chunk in the unused tail of the caller's link arena.
+    Arena* workspace;
     // For a link whose runtime atoms' bytes are borrowed from a runtime snapshot's mapping (bind_begin_borrowed), the
     // mapping, or null: a chunk with a piece whose bytes are in it is staged, as with `stage`, and the others patched in
     // place, so that the snapshot is only read and a large program's own bytes are copied no more than before. An output
@@ -729,7 +731,7 @@ static const uint64_t executable_hash_constants[48] __attribute__((aligned(64)))
     0xcc06c31652ebf438ull, 0xecee65630a691e37ull, 0x3e84ecb1763e79adull, 0x690ed476743aae49ull,
 };
 
-static void executable_hash_begin(ExecutableHash* hash)
+static inline void executable_hash_begin(ExecutableHash* hash)
 {
     for (uint32_t i = 0; i < BUSTER_EXECUTABLE_HASH_LANES; i += 1)
     {
@@ -794,7 +796,7 @@ static void executable_hash_block(ExecutableHash* hash, const uint8_t* bytes, ui
 }
 
 // The next `length` bytes of the stream. Every load is within the bytes, or within the carry.
-static void executable_hash_bytes(ExecutableHash* hash, const uint8_t* bytes, uint64_t length)
+static inline void executable_hash_bytes(ExecutableHash* hash, const uint8_t* bytes, uint64_t length)
 {
     uint64_t used = 0;
     const uint64_t carried = hash->length % BUSTER_EXECUTABLE_HASH_BLOCK_BYTES;
@@ -830,7 +832,7 @@ static void executable_hash_bytes(ExecutableHash* hash, const uint8_t* bytes, ui
     hash->length += length;
 }
 
-static void executable_hash_end(ExecutableHash* hash, uint8_t* output)
+static inline void executable_hash_end(ExecutableHash* hash, uint8_t* output)
 {
     const uint64_t carried = hash->length % BUSTER_EXECUTABLE_HASH_BLOCK_BYTES;
     if (carried != 0)

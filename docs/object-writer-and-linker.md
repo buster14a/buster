@@ -799,8 +799,9 @@ without it, made private (mode 0700) when it is missing. Each holds its
 kind, which the loader checks: the other kind's file at its name is stale.
 
 - **The file** keeps the runtime's record widths and global ids, with each
-  directory region at a multiple of 64 bytes and each piece's packet and
-  columns at a multiple of 8 bytes (format 9, #2546), in two parts:
+  directory region at a multiple of 64 bytes. Format 10 starts each packet
+  on an eight-byte boundary and orders its columns by width for natural
+  alignment (#2546). The main regions are
   - **the directory,** what every link reads: a header (the counts, the paths
     and each region's place), then from the second page the probes,
     `libc.so.6`'s versions, the members, the strings, the pieces (the crt
@@ -811,11 +812,14 @@ kind, which the loader checks: the other kind's file at its name is stale.
     holds the piece's 24 binding columns (including the symbols' global
     names), followed by its name bytes and atom bytes. The crt objects'
     packets come first and together, preserving #490's compact prefix for
-    dynamic links; archive members follow in their existing order. The
-    first packet owns every table's record 0. After the packets are the
+    dynamic links. Static snapshots place startup members together, followed
+    by the remaining members. Logical member IDs preserve archive order.
+    The first packet owns every table's record 0. After the packets are the
     columns nothing reads of a loaded runtime (the atoms' addresses, the
     symbols' GOT slots, dynamic indices, versions and references, and the
-    bindings), whole. `runtime_piece_view` constructs a checked piece's
+    bindings), whole. Static snapshots also carry the prepared startup groups,
+    whose packets refer back to the original names and atom bytes.
+    `runtime_piece_view` constructs a checked piece's
     columns once per join, biased so that the runtime's unchanged global
     ids index them. A join keeps its symbol remap in scratch space for
     that piece alone, through its fixups, instead of a sparse array over
@@ -838,8 +842,8 @@ kind, which the loader checks: the other kind's file at its name is stale.
   `runtime_member_name`), so loading writes none of those columns' pages.
 - **It is trusted a piece at a time:**
   - the directory, whole, when it loads: its magic, version and size must be
-    right, its 128-bit hash (the build ID's chunk hash, over the file up to
-    the pieces' records with the hash's field as zeros) must be its bytes',
+    right, its 128-bit packet hash must match everything from the header's
+    file-size field to the end of the directory,
     the executable that wrote it must be this one, its kind the one asked for,
     and every probe as it was. The authenticated directory's packet bounds
     must be aligned, monotone and within the data region; their contiguous

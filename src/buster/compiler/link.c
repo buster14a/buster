@@ -1666,9 +1666,20 @@ static LinkError link_check_first(__mmask8 id, __mmask8 binding, __mmask8 record
                                             LINK_ERROR_RECORD;
 }
 
+typedef struct LinkCheckedRange LinkCheckedRange;
+struct LinkCheckedRange
+{
+    AtomId atom_begin;
+    AtomId atom_end;
+    FixupId fixup_begin;
+    FixupId fixup_end;
+    SymbolId symbol_begin;
+    SymbolId symbol_end;
+};
+
 // link_check's symbols, eight at a time (link_check_symbol's rules): the first error, by symbol. Reuse the loaded
 // columns to publish target facts when several fixups can share them.
-static LinkError link_check_symbols(const Link* link, uint64_t* targets)
+static LinkError link_check_symbols(const Link* link, uint64_t* targets, const LinkCheckedRange* ranges, uint32_t range_count)
 {
     const LinkSymbols* symbols = &link->symbols;
     const LinkAtoms* atoms = &link->atoms;
@@ -1678,13 +1689,32 @@ static LinkError link_check_symbols(const Link* link, uint64_t* targets)
     const uint64_t in_atom_sources = (1ull << BUSTER_LINK_SOURCE_PROGRAM) | (1ull << BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE) | (1ull << BUSTER_LINK_SOURCE_FOREIGN_OBJECT);
     const uint64_t tls_classes = (1ull << BUSTER_LINK_CLASS_TDATA) | (1ull << BUSTER_LINK_CLASS_TBSS);
     LinkError result = LINK_ERROR_NONE;
+    uint32_t range = 0;
     for (uint64_t first = 1; result == LINK_ERROR_NONE && first < symbols->count; first += BUSTER_LINK_CHECK_BATCH)
     {
-        const __mmask8 lanes = link_check_lanes_below(symbols->count - first);
+        __mmask8 lanes = link_check_lanes_below(symbols->count - first);
+        const __m128i bindings = _mm_maskz_loadu_epi8(lanes, symbols->flags + first);
+        if (range < range_count && targets == NULL)
+        {
+            while (range < range_count && ranges[range].symbol_end <= first)
+            {
+                range += 1;
+            }
+            // No later archive definition or application reference merges into a local symbol. Its
+            // validated name, atom, type and extent move together in a block join. Check all globals.
+            if (range < range_count && first >= ranges[range].symbol_begin && first + BUSTER_LINK_CHECK_BATCH <= ranges[range].symbol_end)
+            {
+                lanes &= _mm_test_epi8_mask(bindings, _mm_set1_epi8(BUSTER_LINK_SYMBOL_BINDING));
+                if (lanes == 0)
+                {
+                    continue;
+                }
+            }
+        }
         const __m512i names = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(lanes, symbols->name + first));
         const __m512i atom = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(lanes, symbols->atom + first));
         const __m512i source = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(lanes, symbols->source + first));
-        const __m512i flags = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(lanes, symbols->flags + first));
+        const __m512i flags = _mm512_cvtepu8_epi64(bindings);
         const __m512i value = _mm512_maskz_loadu_epi64(lanes, symbols->value + first);
         const __m512i size = _mm512_maskz_loadu_epi64(lanes, symbols->size + first);
         const __mmask8 id = _mm512_mask_cmpge_epu64_mask(lanes, names, name_count) | _mm512_mask_cmpge_epu64_mask(lanes, atom, atom_count) |
@@ -1803,14 +1833,23 @@ static LinkError link_check_atom_fixups(const Link* link, AtomId atom, uint64_t*
     return record ? LINK_ERROR_RECORD : binding ? LINK_ERROR_BINDING : LINK_ERROR_NONE;
 }
 
-static LinkError link_check(Link* link)
+// A checked relocatable packet owns all the fixups in this interval. All its fields
+// were validated before serialization; the binder verifies that its global targets
+// still have the required binding after the complete program has joined.
+
+static LinkError link_check_with_ranges(Link* link, const LinkCheckedRange* ranges, uint32_t range_count)
 {
     const LinkAtoms* atoms = &link->atoms;
     Scratch scratch = scratch_begin(0);
     uint64_t* owned = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, link->fixups.count / 64 + 1);
-    uint64_t* targets = owned != NULL && link->fixups.count > link->symbols.count ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, link->symbols.count) : NULL;
+    uint32_t remaining = link->fixups.count;
+    for (uint32_t i = 0; i < range_count; i += 1)
+    {
+        remaining -= ranges[i].fixup_end - ranges[i].fixup_begin;
+    }
+    uint64_t* targets = owned != NULL && remaining > link->symbols.count ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, link->symbols.count) : NULL;
     LinkError result = link_groups_valid(link) ? LINK_ERROR_NONE : LINK_ERROR_RECORD;
-    result = result == LINK_ERROR_NONE ? link_check_symbols(link, targets) : result;
+    result = result == LINK_ERROR_NONE ? link_check_symbols(link, targets, ranges, range_count) : result;
     result = result == LINK_ERROR_NONE ? link_check_priorities(link) : result;
 
     if (owned == 0)
@@ -1824,9 +1863,31 @@ static LinkError link_check(Link* link)
     // The atoms with fixups, 16 at a time (#3393): an atom without one passes link_check_atom_fixups as it is, and the
     // unit's data's atoms, its literals', mostly have none.
     uint64_t fixups = 0;
-    for (AtomId first = 1; result == LINK_ERROR_NONE && first < atoms->count; first += 16)
+    uint32_t range = 0;
+    for (AtomId first = 1; result == LINK_ERROR_NONE && first < atoms->count;)
     {
-        const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, atoms->count - first < 16 ? atoms->count - first : 16);
+        if (range < range_count && first == ranges[range].atom_begin)
+        {
+            const LinkCheckedRange checked = ranges[range++];
+            for (uint64_t f = checked.fixup_begin; f < checked.fixup_end;)
+            {
+                const uint32_t bit = (uint32_t)(f % 64);
+                const uint32_t count = (uint32_t)(checked.fixup_end - f < 64 - bit ? checked.fixup_end - f : 64 - bit);
+                const uint64_t mask = _bzhi_u64(UINT64_MAX, count) << bit;
+                if ((owned[f / 64] & mask) != 0)
+                {
+                    result = LINK_ERROR_RECORD;
+                }
+                owned[f / 64] |= mask;
+                f += count;
+            }
+            fixups += checked.fixup_end - checked.fixup_begin;
+            first = checked.atom_end;
+            continue;
+        }
+        const uint32_t limit = range < range_count ? ranges[range].atom_begin : atoms->count;
+        const uint32_t count = limit - first < 16 ? limit - first : 16;
+        const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, count);
         const __m512i counts = _mm512_maskz_loadu_epi32(lanes, atoms->fixup_count + first);
         fixups += (uint64_t)_mm512_reduce_add_epi64(_mm512_cvtepu32_epi64(_mm512_castsi512_si256(counts))) +
                   (uint64_t)_mm512_reduce_add_epi64(_mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(counts, 1)));
@@ -1834,6 +1895,7 @@ static LinkError link_check(Link* link)
         {
             result = link_check_atom_fixups(link, first + (AtomId)__builtin_ctz(fixed), owned, targets);
         }
+        first += count;
     }
     // Fixups in no atom's range.
     if (result == LINK_ERROR_NONE && fixups + 1 != link->fixups.count)
@@ -1846,6 +1908,11 @@ static LinkError link_check(Link* link)
         link_fail(link, result);
     }
     return result;
+}
+
+static LinkError link_check(Link* link)
+{
+    return link_check_with_ranges(link, NULL, 0);
 }
 
 // Whether symbol `symbol` passes link_check's rules for a symbol.
