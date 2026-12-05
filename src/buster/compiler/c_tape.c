@@ -19,6 +19,15 @@
 #include "buster/compiler/c_tape_base.c"
 #include "buster/compiler/c_tape_front.c"
 #include "buster/compiler/c_tape_pipe.c"
+
+// The generator's side of the pipe's contract (c_tape_pipe.c), held at compile time for everything after this line:
+// the generator, the object's writer, the entry and the tests. In a piped compile the generator's tape is the pipe's
+// view, whose own identifier table is empty and whose front is none: the unit's identifiers are Tape.names, and the
+// front's state is its thread's until the generator takes the unit's last window. So no code below names a tape's own
+// table (`idents`), the front's state (`TapeFront`) or the way to it from a tape (`tape_front_of`); a one-thread
+// compile would pass with either, and only a piped one would read the wrong table or race with the front's thread.
+#pragma GCC poison idents TapeFront tape_front_of
+
 #include "buster/compiler/c_tape_cc.c"
 
 #include <stdio.h>
