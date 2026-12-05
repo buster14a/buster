@@ -118,6 +118,7 @@ struct CTapeRequest
     bool quiet;                      // -w (suppress warnings)
     bool release;                    // release arenas before return (false for terminal CLI exit)
     bool avoid_huge_pages;           // busy host (#672/#1561): advise MADV_NOHUGEPAGE to avoid 8-core THP lock contention
+    bool tape_pipe;                  // the front on a thread of its own (c_tape_pipe.c, #3743), where the compile may run on two CPUs
     void (*mark_stage)(void* context, uint32_t stage_id);
     void* clock_context;
     uint32_t stage_setup;
@@ -126,6 +127,8 @@ struct CTapeRequest
     uint32_t stage_object_write;
     uint32_t* out_token_count;       // optional: receives preprocessed token count for --time-stages
     const char** out_bail_reason;    // optional: on a bailout, receives the rule that refused (a static string, #3577)
+    uint32_t* out_pipe_windows;      // optional: where the front ran on a thread of its own, receives the four counts of the
+                                     // windows its generator took (c_tape_pipe.c's ways)
     // The full pipeline's answer to a feature query on a name as written (CTapeQuery, #3577); NULL refuses them all.
     uint32_t (*feature_query)(void* context, uint32_t query, const uint8_t* name, uint32_t length);
     void* feature_context;

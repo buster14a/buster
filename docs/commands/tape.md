@@ -24,6 +24,8 @@ yet](../tape-path.md) are in its own document; this guide has the commands.
   lexer, names, directives, macros, includes).
 - `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_f80.c`,
   `c_tape_types.c`, `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
+- `c_tape_pipe.c` is the pipe: the front on a thread of its own and the
+  generator's view of its windows, where a compile asks for it (`--tape-pipe`).
 - `c_tape_g.c` is the same unit compiled a second time with
   `BUSTER_TAPE_DWARF` set: the path with `-g`, entered by
   `c_tape_try_compile_g`. `c_tape_dwarf.c` is its debug information's
@@ -54,6 +56,19 @@ each unit the path leaves. With `-MD` and its kin the path writes the dependency
 pipeline's byte for byte (and a unit it leaves goes to the full pipeline with
 them); any `-W` option but `-w` sends a unit to the full pipeline before this
 path is tried.
+
+`--tape-pipe`, or `BUSTER_TAPE_PIPE` set to anything but `0`, puts the path's
+front on a thread of its own, a few windows of tokens ahead of the generator
+(`c_tape_pipe.c`), and asks as `--tape` does: for a compile that may use a
+core's two hardware threads, or two cores. The object is the path's byte for
+byte, with `-g` too, and a unit is left for the same reason. A compile whose
+affinity holds it to one CPU stays on one thread.
+[What it measures and how it works](../tape-path.md#the-front-on-a-thread-of-its-own-3743).
+
+```sh
+./build/compiler -c --tape-pipe file.c -o file.o
+taskset -c 3,11 ./build/compiler -c --tape-pipe file.c -o file.o   # one core's two threads on the 9700X
+```
 
 With `-g` (any option that asks for source lines) a compile goes to the full
 pipeline unless `--tape` asks for this path (#3817's step 2), which writes DWARF 5:
@@ -428,6 +443,31 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   with spans that ask for huge pages, with spans mapped afresh at windows of
   {333, 47}, and with no huge pages (a busy host's compile, at {64, 5}): the
   same bytes each time, and `run`'s frozen result.
+- **The pipe** (#3743, `c_tape_pipe.c`). Every object above is compiled
+  again with the front on a thread of its own, at the path's windows and at
+  each of the others, and must be the same bytes; so is every `-g` object
+  below. Every refusal must answer as one thread does at the same windows and
+  for the same reason: the path's windows, and windows of one token, where
+  the front is still at work when the generator leaves. Four units are for
+  the ways the generator takes a window: an initializer of 3,000 elements
+  written out, which the generator holds across windows (more tokens than a
+  buffer has room for before its window, so the generator reads copies); the
+  same unit with the pipe's bound on held tokens made 4,096, which must leave
+  for that reason with the front's thread stopped in the middle of the unit;
+  one expansion of 40,000 tokens behind a few held ones (a window grown out
+  of its buffer); and 1,500 strings and 1,500 floating constants, whose
+  tables grow and move while the generator reads windows published before.
+  The test counts the windows its piped compiles took in place, behind kept
+  tokens in a buffer's room, as copies, and those the front had grown, prints
+  the four and fails where one is zero. Where the test may run on one CPU
+  alone no compile is piped, and its line says so. Nine faults planted in the
+  pipe each failed the test: a token short in the room's copy and in the
+  scratch arrays' copy, a window given back before the generator has read it,
+  a grown window taken for its buffer, each of the three tables read at the
+  first window's place, and the bound applied a window late. Under
+  ThreadSanitizer (`BUSTER_SANITIZER=thread ./build.sh --config Release`) the
+  test and a piped `sqlite3.c` report nothing; a window's descriptor written
+  after its publication, planted, reports 165 races.
 - **The driver's order.** Where the test runs in the compiler itself, three
   command lines by the driver, each in a child of the test's, on a unit the
   path leaves (an asm statement that is no template of this path's table): a

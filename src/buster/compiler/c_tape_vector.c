@@ -767,7 +767,7 @@ static __attribute__((noinline, cold)) void tape_cc_vector_builtins_bind(TapeCC*
 {
     for (uint32_t i = 0; i < TAPE_VB_COUNT; i += 1)
     {
-        const uint32_t id = tape_intern(&cc->tape->idents, tape_vector_builtin_names[i], (uint32_t)strlen(tape_vector_builtin_names[i]));
+        const uint32_t id = cc->vector_ids != NULL ? cc->vector_ids[i] : tape_intern(cc->tape->names, tape_vector_builtin_names[i], (uint32_t)strlen(tape_vector_builtin_names[i]));
         if (id == 0 || id >= cc->ident_capacity)
         {
             tape_cc_bail(cc, "the identifier table is full");

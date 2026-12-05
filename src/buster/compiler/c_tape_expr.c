@@ -937,7 +937,7 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
         request->feature_query != NULL)
     {
         const uint32_t marks = request->feature_query(request->feature_context, C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS,
-                                                      (const uint8_t*)tape_ident_text(&cc->tape->idents, symbol->ident), tape_ident_length(&cc->tape->idents, symbol->ident));
+                                                      (const uint8_t*)tape_ident_text(cc->tape->names, symbol->ident), tape_ident_length(cc->tape->names, symbol->ident));
         calls |= ((marks & BUSTER_C_TAPE_LIBRARY_PURE) != 0 ? BUSTER_TAPE_CALL_PURE : 0u) | ((marks & BUSTER_C_TAPE_LIBRARY_NORETURN) != 0 ? BUSTER_TAPE_CALL_NORETURN : 0u);
         if ((marks & BUSTER_C_TAPE_LIBRARY_FORMAT) != 0 && (calls & BUSTER_TAPE_CALL_FORMAT) == 0)
         {
@@ -953,8 +953,8 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
     {
         // The library's absolute value functions, by their names (#3820).
         static const char* const absolutes[] = { "abs", "labs", "llabs", "fabs", "fabsf", "fabsl" };
-        const char* const text = tape_ident_text(&cc->tape->idents, symbol->ident);
-        const uint32_t length = tape_ident_length(&cc->tape->idents, symbol->ident);
+        const char* const text = tape_ident_text(cc->tape->names, symbol->ident);
+        const uint32_t length = tape_ident_length(cc->tape->names, symbol->ident);
         for (uint32_t i = 0; i < sizeof(absolutes) / sizeof(absolutes[0]); i += 1)
         {
             calls |= strlen(absolutes[i]) == length && memcmp(absolutes[i], text, length) == 0 ? BUSTER_TAPE_CALL_ABS : 0u;
@@ -3010,7 +3010,7 @@ static __attribute__((noinline, cold)) void tape_cc_sizeof_pointer(TapeCC* cc, c
     {
         const uint32_t position = (uint32_t)(v - callee);
         const uint32_t ident = cc->compiled->syms[callee->sym].ident;
-        const char* const name = ident != 0 ? tape_ident_text(&cc->tape->idents, ident) : "";
+        const char* const name = ident != 0 ? tape_ident_text(cc->tape->names, ident) : "";
         bool same = false;
         for (uint32_t i = 0; i < sizeof(tape_memaccess) / sizeof(tape_memaccess[0]); i += 1)
         {
@@ -4076,8 +4076,8 @@ static __attribute__((noinline, cold)) void tape_cc_function_name_operand(TapeCC
 {
     TapeCompiled* const compiled = cc->compiled;
     TapeSectionBytes* const section = compiled->sections + TAPE_SECTION_STRINGS;
-    const char* const text = tape_ident_text(&cc->tape->idents, cc->pending_name);
-    const uint32_t length = tape_ident_length(&cc->tape->idents, cc->pending_name);
+    const char* const text = tape_ident_text(cc->tape->names, cc->pending_name);
+    const uint32_t length = tape_ident_length(cc->tape->names, cc->pending_name);
     const uint64_t start = section->used;
     if (start + length + 1u > section->capacity)
     {
