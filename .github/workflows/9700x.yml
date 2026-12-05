@@ -92,7 +92,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/145688222579/logs" > machine.log
-          sed -i 's/[[0-9;]*m//g' machine.log
+          sed -i 's/\x1b[[0-9;]*m//g' machine.log
           grep -E '##\[error\]|campaign:|doesn.t reproduce|faulted|exceeds|cycles.*expected' machine.log | tail -50
           find receipts/campaign-block-machine-1 -name 'c002*' -printf '%p %s\n'
           for log in receipts/campaign-block-machine-1/state/blocks/machine/attempts/*/c002.log; do
