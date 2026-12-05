@@ -74,7 +74,7 @@ set(BUSTER_FUZZ_ENTRY "" CACHE FILEPATH "The fuzzing entry's C file (src/buster/
 set(BUSTER_BAKE 1 CACHE STRING "0 leaves the backend's tables to be built when the executable runs")
 set(BUSTER_PGO 0 CACHE STRING "1 builds Release with a profile of the compiler's own compiles (Release alone)")
 set(BUSTER_PGO_TRAIN "" CACHE FILEPATH "A bash script that trains BUSTER_PGO's profile in place of the default compiles")
-set(BUSTER_PGO_CORPUS "" CACHE PATH "With BUSTER_PGO=1, the frozen corpus (tools/ci/fetch-corpus.sh) whose sqlite3.c trains the direct path's profile")
+set(BUSTER_PGO_CORPUS "" CACHE PATH "With BUSTER_PGO=1, the frozen corpus (tools/ci/fetch-corpus.sh) whose sqlite3.c trains the tape path's profile")
 set(BUSTER_PARALLEL_CODEGEN auto CACHE STRING "auto, 1 or 0: the two longest Release units' native code, and Develop's units, in parallel parts")
 set(BUSTER_DEVELOP_SOURCE_PIECES 1 CACHE BOOL "Compile the checker and backend in separate source pieces in Develop")
 set(BUSTER_CI_SANITIZER_CHECKER "" CACHE PATH "Verified same-run sanitizer checker package for the hosted product owner")
@@ -206,18 +206,18 @@ endif()
 # (BusterSettings.cmake), the Debug configuration's or the Develop configuration's (Release's optimization with line
 # tables), around the flags, then the definitions, as print-compile-flags prints them.
 # With BUSTER_PGO, the profile follows the flags, as -fprofile-instr-use; the trained profile is built before the
-# units and recompiles them when it changes. The direct path's unit (c_direct.c, #2850), whose code the compiler's own
-# compiles never run, takes the direct path's own profile, trained on the corpus (BUSTER_PGO_CORPUS), or none (#3582):
-# the compiler's profile, where every count of that code is zero, made sqlite3.c's -c take 4.8% more user cycles on
-# the 9700X.
+# units and recompiles them when it changes. The tape path's unit (c_tape.c, a plain -c's compiler since #3820), whose
+# code the compiler's own compiles never run, takes the path's own profile, trained on the corpus (BUSTER_PGO_CORPUS),
+# or none, as the direct path's unit it replaced did (#3582): the compiler's profile, where every count of that code was
+# zero, made sqlite3.c's -c by the direct path take 4.8% more user cycles on the 9700X.
 set(pgo "${CMAKE_BINARY_DIR}/pgo")
 set(profile_use "")
-set(direct_profile_use "")
-set(buster_direct_unit c_direct)
+set(tape_profile_use "")
+set(buster_tape_unit c_tape)
 if(buster_pgo)
     set(profile_use "-fprofile-instr-use=${pgo}/compiler.profdata")
     if(NOT buster_pgo_corpus STREQUAL "")
-        set(direct_profile_use "-fprofile-instr-use=${pgo}/direct.profdata")
+        set(tape_profile_use "-fprofile-instr-use=${pgo}/tape.profdata")
     endif()
 endif()
 buster_shell_group(develop_debug_group ${BUSTER_DEVELOP_CONFIGURATION_DEBUG} ${BUSTER_LINE_TABLES_CODEGEN})
@@ -414,8 +414,8 @@ foreach(index IN LISTS order)
         add_library(buster_${name} OBJECT "${source}")
     endif()
     set(unit_profile_use "${profile_use}")
-    if(name STREQUAL buster_direct_unit)
-        set(unit_profile_use "${direct_profile_use}")
+    if(name STREQUAL buster_tape_unit)
+        set(unit_profile_use "${tape_profile_use}")
     endif()
     buster_unit_options(buster_${name} "${defines_group}" "${unit_profile_use}")
     buster_codegen_split_unit("${name}" split)
@@ -606,44 +606,44 @@ if(buster_pgo)
         COMMENT "Merging the profile"
         VERBATIM)
     set(profiles_built "${pgo}/compiler.profdata")
-    # The direct path's profile (#3582): the instrumented executable's plain -c of the corpus's sqlite3.c, which takes
-    # the direct path as a build's -c of a unit does, with the corpus's own headers. None of the compiler's own
-    # compiles takes it: their -Wall and -Werror keep a unit off it, and without them all but one small test leave it
-    # at the clang intrinsic headers' #pragma clang diagnostic. It is the direct path's unit's alone, whose code no
-    # other compile runs, so that the compiler's profile, which the other units take, is the same with it and without.
+    # The tape path's profile (#3582's, the direct path's before #3820): the instrumented executable's plain -c of the
+    # corpus's sqlite3.c, which takes the tape path as a build's -c of a unit does, with the corpus's own headers. None
+    # of the compiler's own compiles takes it: their -Wall and -Werror keep a unit off it. It is the tape path's unit's
+    # alone, whose code no other compile runs, so that the compiler's profile, which the other units take, is the same
+    # with it and without.
     if(NOT buster_pgo_corpus STREQUAL "")
         set(corpus "${buster_pgo_corpus}")
-        set(profiles "${pgo}/direct/profiles")
-        add_custom_command(OUTPUT "${pgo}/direct/train.stamp"
+        set(profiles "${pgo}/tape/profiles")
+        add_custom_command(OUTPUT "${pgo}/tape/train.stamp"
             COMMAND "${CMAKE_COMMAND}" -E rm -rf "${profiles}"
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${profiles}/sqlite3"
             COMMAND "${CMAKE_COMMAND}" -E env "LLVM_PROFILE_FILE=${profiles}/sqlite3/%p.profraw" "${pgo}/compiler" -c
                 "${corpus}/sqlite/sqlite3.c" -std=gnu17 -nostdinc -isystem "${corpus}/headers/usr/lib/clang/23/include"
                 -isystem "${corpus}/headers/usr/local/include" -isystem "${corpus}/headers/usr/include"
                 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE
-                -o "${pgo}/direct/sqlite3.o"
-            COMMAND "${CMAKE_COMMAND}" -E touch "${pgo}/direct/train.stamp"
+                -o "${pgo}/tape/sqlite3.o"
+            COMMAND "${CMAKE_COMMAND}" -E touch "${pgo}/tape/train.stamp"
             DEPENDS "${pgo}/compiler" "${corpus}/sqlite/sqlite3.c"
             WORKING_DIRECTORY "${pgo}"
-            COMMENT "Training the direct path's profile on ${corpus}/sqlite/sqlite3.c"
+            COMMENT "Training the tape path's profile on ${corpus}/sqlite/sqlite3.c"
             VERBATIM)
-        add_custom_command(OUTPUT "${pgo}/direct.profdata"
+        add_custom_command(OUTPUT "${pgo}/tape.profdata"
             COMMAND "${CMAKE_COMMAND}" "-DLLVM_PROFDATA=${BUSTER_LLVM_PROFDATA}" "-DPROFILES=${profiles}"
-                "-DDIRECTORIES=sqlite3" "-DOUTPUT=${pgo}/direct.profdata"
+                "-DDIRECTORIES=sqlite3" "-DOUTPUT=${pgo}/tape.profdata"
                 -P "${CMAKE_SOURCE_DIR}/cmake/BusterMergeProfile.cmake"
-            DEPENDS "${pgo}/direct/train.stamp" "${CMAKE_SOURCE_DIR}/cmake/BusterMergeProfile.cmake"
-            COMMENT "Merging the direct path's profile"
+            DEPENDS "${pgo}/tape/train.stamp" "${CMAKE_SOURCE_DIR}/cmake/BusterMergeProfile.cmake"
+            COMMENT "Merging the tape path's profile"
             VERBATIM)
-        list(APPEND profiles_built "${pgo}/direct.profdata")
+        list(APPEND profiles_built "${pgo}/tape.profdata")
     endif()
     add_custom_target(pgo-profile DEPENDS ${profiles_built})
     foreach(name IN LISTS unit_names)
         list(FIND unit_names "${name}" index)
         list(GET BUSTER_SOURCES ${index} source)
-        if(NOT name STREQUAL buster_direct_unit)
+        if(NOT name STREQUAL buster_tape_unit)
             set_source_files_properties("${source}" PROPERTIES OBJECT_DEPENDS "${pgo}/compiler.profdata")
         elseif(NOT buster_pgo_corpus STREQUAL "")
-            set_source_files_properties("${source}" PROPERTIES OBJECT_DEPENDS "${pgo}/direct.profdata")
+            set_source_files_properties("${source}" PROPERTIES OBJECT_DEPENDS "${pgo}/tape.profdata")
         endif()
         # A unit a sanitizer tree leaves out has no target (#2639).
         if(TARGET buster_${name})

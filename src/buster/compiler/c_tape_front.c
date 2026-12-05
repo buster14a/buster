@@ -35,7 +35,7 @@
 #endif
 
 #include "buster/compiler/c_tape_base.c"
-#include "buster/compiler/c_direct.h"
+#include "buster/compiler/c_tape.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -126,7 +126,7 @@ typedef enum FrontBuiltin
     FRONT_BUILTIN_HAS_INCLUDE = FRONT_BUILTIN_FIRST_FUNCTION,
     FRONT_BUILTIN_HAS_INCLUDE_NEXT,
     FRONT_BUILTIN_PRAGMA,             // _Pragma
-    FRONT_BUILTIN_QUERY               // and the CDirectQuery added to it
+    FRONT_BUILTIN_QUERY               // and the CTapeQuery added to it
 } FrontBuiltin;
 
 typedef struct FrontMacro FrontMacro;
@@ -394,7 +394,7 @@ struct TapeFront
 {
     Tape* tape;
     TapeArena* arena;
-    const CDirectRequest* request;
+    const CTapeRequest* request;
 
     // The span: the main file's mapping at `text + main_offset`, then the heap.
     uint8_t* text;
@@ -10152,7 +10152,7 @@ static void tape_front_window(Tape* tape, uint32_t window_tokens, uint32_t segme
     F->any_pragma = any_pragma;
 }
 
-static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* request)
+static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* request)
 {
     memset(tape, 0, sizeof(*tape));
 #if !BUSTER_TAPE_DWARF
@@ -10264,20 +10264,20 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
             { "__has_include", FRONT_BUILTIN_HAS_INCLUDE },
             { "__has_include_next", FRONT_BUILTIN_HAS_INCLUDE_NEXT },
             { "_Pragma", FRONT_BUILTIN_PRAGMA },
-            { "__has_attribute", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_HAS_ATTRIBUTE },
-            { "__has_builtin", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_HAS_BUILTIN },
-            { "__has_feature", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_HAS_FEATURE },
-            { "__has_extension", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_HAS_EXTENSION },
-            { "__has_c_attribute", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_HAS_C_ATTRIBUTE },
-            { "__has_declspec_attribute", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_HAS_DECLSPEC_ATTRIBUTE },
-            { "__has_constexpr_builtin", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_HAS_CONSTEXPR_BUILTIN },
-            { "__is_target_arch", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_IS_TARGET_ARCH },
-            { "__is_target_vendor", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_IS_TARGET_VENDOR },
-            { "__is_target_os", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_IS_TARGET_OS },
-            { "__is_target_environment", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_IS_TARGET_ENVIRONMENT },
-            { "__is_target_variant_os", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_IS_TARGET_VARIANT_OS },
-            { "__is_target_variant_environment", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_IS_TARGET_VARIANT_ENVIRONMENT },
-            { "__building_module", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_BUILDING_MODULE },
+            { "__has_attribute", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_ATTRIBUTE },
+            { "__has_builtin", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_BUILTIN },
+            { "__has_feature", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_FEATURE },
+            { "__has_extension", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_EXTENSION },
+            { "__has_c_attribute", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_C_ATTRIBUTE },
+            { "__has_declspec_attribute", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_DECLSPEC_ATTRIBUTE },
+            { "__has_constexpr_builtin", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_HAS_CONSTEXPR_BUILTIN },
+            { "__is_target_arch", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_ARCH },
+            { "__is_target_vendor", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_VENDOR },
+            { "__is_target_os", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_OS },
+            { "__is_target_environment", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_ENVIRONMENT },
+            { "__is_target_variant_os", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_VARIANT_OS },
+            { "__is_target_variant_environment", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_IS_TARGET_VARIANT_ENVIRONMENT },
+            { "__building_module", FRONT_BUILTIN_QUERY + C_TAPE_QUERY_BUILDING_MODULE },
         };
         ok = F->id_defined != 0 && F->id_va_args != 0 && F->id_va_opt != 0;
         for (uint32_t i = 0; ok && i < sizeof(builtins) / sizeof(builtins[0]); i += 1)
@@ -10392,13 +10392,13 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
 
 // -MD and its kin (#3820): the files the unit read, as the request's dependencies callback takes them (the main file's
 // record read but not listed), or NULL when there is no room for them.
-static const CDirectDependency* tape_front_dependencies(Tape* tape, uint32_t* count)
+static const CTapeDependency* tape_front_dependencies(Tape* tape, uint32_t* count)
 {
     TapeFront* const F = tape_front_of(tape);
-    CDirectDependency* const files = (CDirectDependency*)front_heap(F, ((uint64_t)F->dependency_count + 1u) * sizeof(CDirectDependency), 64);
+    CTapeDependency* const files = (CTapeDependency*)front_heap(F, ((uint64_t)F->dependency_count + 1u) * sizeof(CTapeDependency), 64);
     for (uint32_t i = 0; files != NULL && i < F->dependency_count; i += 1)
     {
-        files[i] = (CDirectDependency){
+        files[i] = (CTapeDependency){
             .path = (const char*)(F->names + F->dependencies[i].path),
             .length = F->dependencies[i].length,
             .used = i + 1u != F->dependency_main,

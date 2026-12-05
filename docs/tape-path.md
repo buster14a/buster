@@ -282,9 +282,9 @@ The path is opt-in because of these, each a place to extend it:
 - **Evaluation order.** Where C leaves it open, the path's choice can differ from clang's: in `g - f()` with an `f`
   that writes `g`, it reads `g` after the call and clang reads it before. Parity with clang's objects' behaviour
   needs clang's order.
-- **Output.** No `-MD` (the direct path takes those units), `-O0`-style code only. A unit compiled with any `-W`
-  option but `-w` goes to the paths behind it without trying this one (the direct path's gate,
-  `check_driver_direct_warnings`, which this path shares). `-g` it takes: [Debug information](#debug-information-3743).
+- **Output.** `-O0`-style code only; `-MD` and its kin it takes since #3820, writing the full pipeline's rule. A unit
+  compiled with any `-W` option but `-w` goes to the full pipeline without trying this one
+  (`check_driver_tape_warnings`). `-g` it takes with `--tape`: [Debug information](#debug-information-3743).
 - **Spellings.** `__PRETTY_FUNCTION__` is the function's name, as GCC spells it in C; clang's has the function's
   type too (`long f(int)`), which an assertion's message shows.
 - **Tests in CI.** `test-tape` runs in the correctness inventory, and the tape path is a build of

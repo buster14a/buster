@@ -16,7 +16,7 @@
 #ifndef BUSTER_C_TAPE_X86_C
 #define BUSTER_C_TAPE_X86_C
 
-#include "buster/compiler/c_direct.h"
+#include "buster/compiler/c_tape.h"
 #include "buster/compiler/c_tape_elf.c"
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -561,7 +561,7 @@ _Static_assert(sizeof(TapeF80) == 16u, "a long double constant is a long double 
 
 #define BUSTER_TAPE_CALL_TABLE 1024u
 
-// TapeCC.sym_targets' bits (#3820): the features of the function's target attribute (BUSTER_C_DIRECT_FEATURE_*'s, the
+// TapeCC.sym_targets' bits (#3820): the features of the function's target attribute (BUSTER_C_TAPE_FEATURE_*'s, the
 // driver's reading of its string, READ's among them), whether it has one, and whether it is always_inline or flatten.
 // Clang's check of target features looks at a direct call of an always_inline function, or any one in a flatten
 // function, where either has a target attribute.
@@ -710,7 +710,7 @@ struct TapeCC
 
     Tape* tape;
     TapeCompiled* compiled;
-    const CDirectRequest* request;
+    const CTapeRequest* request;
     const char* bail;
     bool pic;
     bool unsigned_char;
@@ -747,7 +747,7 @@ struct TapeCC
     bool function_popcnt;      // the command-line target permits POPCNT and this function has no target override
     // Target features (#3820): beside each function symbol its always_inline, flatten and target attributes, the last
     // one's features (BUSTER_TAPE_TARGET_*) and its string's index from 1 (the high half); the unit's features and the
-    // function's being compiled (BUSTER_C_DIRECT_FEATURE_*, READ's bit set once known: the driver is asked at the first
+    // function's being compiled (BUSTER_C_TAPE_FEATURE_*, READ's bit set once known: the driver is asked at the first
     // need); the target strings read, by their bytes' hash, with their features; and the driver's answers of whether a
     // callee's features are its caller's, by the two strings.
     uint64_t* sym_targets;
@@ -892,7 +892,7 @@ static __attribute__((noinline, cold)) void tape_cc_bail(TapeCC* cc, const char*
     }
 }
 
-// The unit leaves for what the full pipeline only warns of, unless -w turned the warnings off (CDirectRequest.quiet):
+// The unit leaves for what the full pipeline only warns of, unless -w turned the warnings off (CTapeRequest.quiet):
 // the full pipeline is silent then too, and the unit stays. An error's check calls tape_cc_bail, and so does one whose
 // reason holds an error beside a warning (a pointer's conversion: -Wpointer-sign with -Wincompatible-pointer-types,
 // which -w keeps).

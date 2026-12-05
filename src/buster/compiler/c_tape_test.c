@@ -2708,7 +2708,7 @@ static bool tape_test_quiet = true;
 // Whether the compiles make position-independent code, as a refusal may ask (TapeTestRefusal.pic).
 static bool tape_test_pic;
 
-// Whether the compiles take no huge pages, as a busy host's do (CDirectRequest.avoid_huge_pages).
+// Whether the compiles take no huge pages, as a busy host's do (CTapeRequest.avoid_huge_pages).
 static bool tape_test_avoid_huge_pages;
 
 // The directories the compiles search, each for quoted and angled names alike: none, but for the search's own tests,
@@ -2721,7 +2721,7 @@ static const uint8_t* tape_test_directory_system;
 // refusal's that asks.
 static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens, uint32_t segment_tokens, const char** bail)
 {
-    const CDirectRequest request = {
+    const CTapeRequest request = {
         .input_path = paths->source,
         .output_path = paths->object,
         .directories = tape_test_directories,
@@ -3847,17 +3847,16 @@ static uint64_t tape_test_generate(char* text, uint64_t capacity, int64_t argume
 // the driver's check below is not run there.
 int main_source_command_pooled(int argc, char** argv) __attribute__((weak));
 
-// One command line by the driver, in a child of the test's whose environment names the two paths' logs of what they
-// left (BUSTER_TEST_TAPE_BAILS, BUSTER_TEST_DIRECT_BAILS): its exit status, or -1.
-static int tape_test_driver(char* const* arguments, int count, const char* tape_log, const char* direct_log)
+// One command line by the driver, in a child of the test's whose environment names the path's log of what it left
+// (BUSTER_TEST_TAPE_BAILS): its exit status, or -1.
+static int tape_test_driver(char* const* arguments, int count, const char* tape_log)
 {
     int status = -1;
     fflush(NULL);
     const pid_t child = fork();
     if (child == 0)
     {
-        const bool ready = setenv("BUSTER_TEST_TAPE_BAILS", tape_log, 1) == 0 && setenv("BUSTER_TEST_DIRECT_BAILS", direct_log, 1) == 0 && unsetenv("BUSTER_NO_DIRECT") == 0 &&
-                           unsetenv("SOURCE_DATE_EPOCH") == 0 && unsetenv("BUSTER_TAPE") == 0;
+        const bool ready = setenv("BUSTER_TEST_TAPE_BAILS", tape_log, 1) == 0 && unsetenv("BUSTER_NO_TAPE") == 0 && unsetenv("SOURCE_DATE_EPOCH") == 0;
         const int code = ready ? main_source_command_pooled(count, (char**)arguments) : 127;
         fflush(NULL);
         _exit(code & 0xff);
@@ -3870,8 +3869,8 @@ static int tape_test_driver(char* const* arguments, int count, const char* tape_
     return status;
 }
 
-// Match Clang's placement of standalone arrays, including completed array types, in both fast paths.
-static bool tape_test_array_alignment(TapeTestPaths* paths, const char* tape_log, const char* direct_log)
+// Match Clang's placement of standalone arrays, including completed array types: a plain -c's object, the path's.
+static bool tape_test_array_alignment(TapeTestPaths* paths, const char* tape_log)
 {
     static const char name[] = "standalone array alignment";
     static const char source[] =
@@ -3885,8 +3884,8 @@ static bool tape_test_array_alignment(TapeTestPaths* paths, const char* tape_log
         "const struct Pointer aligned_pointers[] = { { &before_data }, { &before_bss } };\n"
         "extern char stronger[] __attribute__((aligned(32)));\n"
         "char stronger[64];\n"
-        // Use data relocations for the tentative globals. Direct reaches them through the GOT in code until their
-        // definitions are emitted at the end of the unit, and the test loader applies only direct relocations.
+        // Use data relocations for the tentative globals: the test loader applies only direct relocations, not the
+        // GOT's.
         "static char* bss_address = &bss_array[0];\n"
         "static char* stronger_address = &stronger[0];\n"
         "struct Holder { char head; char member[32]; };\n"
@@ -3906,27 +3905,18 @@ static bool tape_test_array_alignment(TapeTestPaths* paths, const char* tape_log
         "           before_static == x && data_array[16] == 7 && initialized[7] == 8 &&\n"
         "           _Alignof(char[64]) == 1 && __builtin_offsetof(struct Holder, member) == 1;\n"
         "}\n";
-    static const char* const producers[] = { "buster direct", "buster tape" };
     bool ok = tape_test_write(paths->source, source, sizeof(source) - 1u);
-    for (uint32_t i = 0; ok && i < sizeof(producers) / sizeof(producers[0]); i += 1u)
+    char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-w", (char*)"-fno-pic", paths->source, (char*)"-o", paths->object, NULL };
+    (void)unlink(paths->object);
+    const int status = ok ? tape_test_driver(arguments, 7, tape_log) : -1;
+    uint64_t size = 0;
+    uint8_t* const object = ok ? tape_test_read(paths->object, &size) : NULL;
+    ok = status == 0 && object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL && tape_test_call(object, size, name, 5, 1);
+    if (!ok)
     {
-        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-w", (char*)"-fno-pic", paths->source, (char*)"-o", paths->object, NULL, NULL };
-        if (i != 0)
-        {
-            arguments[7] = (char*)"--tape";
-        }
-        (void)unlink(paths->object);
-        const int status = tape_test_driver(arguments, 7 + (int)i, tape_log, direct_log);
-        uint64_t size = 0;
-        uint8_t* const object = tape_test_read(paths->object, &size);
-        ok = status == 0 && object != NULL && memmem(object, (size_t)size, producers[i], strlen(producers[i])) != NULL &&
-             tape_test_call(object, size, name, 5, 1);
-        if (!ok)
-        {
-            fprintf(stderr, "test-tape: %s in %s, status %d\n", name, producers[i], status);
-        }
-        free(object);
+        fprintf(stderr, "test-tape: %s, by a plain -c: status %d\n", name, status);
     }
+    free(object);
     return ok;
 }
 
@@ -3939,7 +3929,7 @@ static bool tape_test_array_alignment(TapeTestPaths* paths, const char* tape_log
 // __has_include finds, and one it doesn't.
 static uint32_t tape_test_log_lines(const char* path, const char* word, bool* has_word);
 
-static bool tape_test_dependency_rules(TapeTestPaths* paths, const char* tape_log, const char* direct_log)
+static bool tape_test_dependency_rules(TapeTestPaths* paths, const char* tape_log)
 {
     char directory[sizeof(paths->source) + 16];
     char file[sizeof(paths->source) + 64];
@@ -4002,12 +3992,13 @@ static bool tape_test_dependency_rules(TapeTestPaths* paths, const char* tape_lo
         uint32_t tape_lines = 0;
         for (uint32_t path = 0; path < 2u; path += 1)
         {
-            char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-w", path == 0 ? (char*)"--tape" : (char*)"--no-direct", (char*)kinds[k], (char*)"-MF", rules[path], (char*)"-isystem", system,
-                                  (char*)"-include", forced, (char*)"--predefines", predefines, paths->source, (char*)"-o", paths->object, NULL };
+            // A plain -c, the tape path's, then the full pipeline's alone (--no-tape).
+            char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-w", (char*)kinds[k], (char*)"-MF", rules[path], (char*)"-isystem", system, (char*)"-include", forced,
+                                  (char*)"--predefines", predefines, paths->source, (char*)"-o", paths->object, path == 0 ? NULL : (char*)"--no-tape", NULL };
             (void)unlink(paths->object);
             (void)unlink(rules[path]);
             (void)unlink(tape_log);
-            const int status = tape_test_driver(arguments, 16, tape_log, direct_log);
+            const int status = tape_test_driver(arguments, 15 + (int)path, tape_log);
             texts[path] = status == 0 ? tape_test_read(rules[path], &sizes[path]) : NULL;
             if (path == 0)
             {
@@ -4043,7 +4034,7 @@ static bool tape_test_dependency_rules(TapeTestPaths* paths, const char* tape_lo
 }
 
 // The command-line target selects POPCNT. A function with an overriding declaration stays baseline-safe.
-static bool tape_test_popcount_target(TapeTestPaths* paths, const char* tape_log, const char* direct_log)
+static bool tape_test_popcount_target(TapeTestPaths* paths, const char* tape_log)
 {
     static const char source[] =
         "unsigned word(unsigned x) { return __builtin_popcount(x); }\n"
@@ -4058,11 +4049,10 @@ static bool tape_test_popcount_target(TapeTestPaths* paths, const char* tape_log
     bool ok = tape_test_write(paths->source, source, sizeof(source) - 1u);
     for (uint32_t i = 0; ok && i < 3u; i += 1)
     {
-        char* arguments[] = { (char*)"buster", (char*)"--tape", (char*)"-c", (char*)"-w",
-                              (char*)(i == 2u ? "-march=znver5" : "-march=x86-64"), (char*)(i == 1u ? "-mpopcnt" : "-mno-popcnt"),
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-w", (char*)(i == 2u ? "-march=znver5" : "-march=x86-64"), (char*)(i == 1u ? "-mpopcnt" : "-mno-popcnt"),
                               paths->source, (char*)"-o", paths->object, NULL };
         (void)unlink(paths->object);
-        const int status = tape_test_driver(arguments, 9, tape_log, direct_log);
+        const int status = tape_test_driver(arguments, 8, tape_log);
         uint64_t size = 0;
         uint8_t* const object = tape_test_read(paths->object, &size);
         ok = status == 0 && object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL &&
@@ -4105,7 +4095,7 @@ static uint32_t tape_test_log_lines(const char* path, const char* word, bool* ha
 // named: one whose code or calls clang's check of target features, or its AVX calling convention, takes otherwise than
 // the path would leaves the path for the reason given; one the features allow is the path's. (The full pipeline's
 // diagnostics of the units that leave aren't shown.)
-static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log, const char* direct_log)
+static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log)
 {
 #define BUSTER_TAPE_TEST_V8 "typedef int v8 __attribute__((vector_size(32)));\n"
 #define BUSTER_TAPE_TEST_V16 "typedef int v16 __attribute__((vector_size(64)));\n"
@@ -4141,8 +4131,7 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {
-        char* arguments[] = { (char*)"buster", (char*)"--tape", (char*)"-c", (char*)cases[i].march, (char*)(cases[i].quiet ? "-w" : "-O0"),
-                              paths->source, (char*)"-o", paths->object, NULL };
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)cases[i].march, (char*)(cases[i].quiet ? "-w" : "-O0"), paths->source, (char*)"-o", paths->object, NULL };
         (void)unlink(paths->object);
         int status = -1;
         if (tape_test_write(paths->source, cases[i].source, strlen(cases[i].source)))
@@ -4152,7 +4141,7 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
             const int quiet = open("/dev/null", O_WRONLY);
             if (saved >= 0 && quiet >= 0 && dup2(quiet, 2) == 2)
             {
-                status = tape_test_driver(arguments, 8, tape_log, direct_log);
+                status = tape_test_driver(arguments, 7, tape_log);
                 (void)dup2(saved, 2);
             }
             if (saved >= 0)
@@ -4169,8 +4158,6 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
         const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
         bool has_reason = false;
         const uint32_t lines = tape_test_log_lines(tape_log, cases[i].reason, &has_reason);
-        bool direct_word = false;
-        (void)tape_test_log_lines(direct_log, NULL, &direct_word);
         const bool passed = cases[i].reason == NULL ? status == 0 && by_tape && lines == 0 : !by_tape && lines == 1u && has_reason;
         if (!passed)
         {
@@ -4720,10 +4707,11 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             grew += passed;
         }
     }
-    // The driver's order (c_checker_driver.c). A unit the path reads and leaves goes to the full pipeline without the
-    // direct path's attempt, where a dependency rule is wanted too (#3820: the path writes one, and the full pipeline
-    // the rule of a unit it leaves); without --tape the direct path tries it. The unit is one both paths leave and the
-    // full pipeline compiles: an asm statement that is no template of this path's table.
+    // The driver's order (c_checker_driver.c, #3820): a plain -c goes to the path first, and a unit it reads and leaves
+    // goes to the full pipeline, which writes the dependency rule where one is wanted too (the path writes one of a
+    // unit it compiles); --no-tape sends it to the full pipeline alone, and so does -g, but where --tape asks (#3817's
+    // step 2). The unit is one the path leaves and the full pipeline compiles: an asm statement that is no template of
+    // this path's table.
     bool driver = false;
     if (ok && main_source_command_pooled != NULL)
     {
@@ -4731,21 +4719,21 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         static const struct
         {
             const char* name;
-            bool tape;
+            const char* option;
             bool rule;
+            bool debug;
             uint32_t tape_lines;
-            uint32_t direct_lines;
             const char* tape_word;
         } runs[] = {
-            { "--tape", true, false, 1, 0, "inline assembly" },
-            { "without --tape", false, false, 0, 1, NULL },
-            { "--tape with -MD", true, true, 1, 0, "inline assembly" },
+            { "a plain -c", NULL, false, false, 1, "inline assembly" },
+            { "--no-tape", "--no-tape", false, false, 0, NULL },
+            { "-MD", NULL, true, false, 1, "inline assembly" },
+            { "-g", NULL, false, true, 0, NULL },
+            { "--tape -g", "--tape", false, true, 1, "inline assembly" },
         };
         char tape_log[sizeof(paths.source) + 16];
-        char direct_log[sizeof(paths.source) + 16];
         char rule[sizeof(paths.source) + 16];
         snprintf(tape_log, sizeof(tape_log), "%s.tape.log", paths.source);
-        snprintf(direct_log, sizeof(direct_log), "%s.direct.log", paths.source);
         snprintf(rule, sizeof(rule), "%s.d", paths.source);
         driver = tape_test_write(paths.source, source, sizeof(source) - 1u);
         for (uint32_t r = 0; r < sizeof(runs) / sizeof(runs[0]) && driver; r += 1)
@@ -4755,9 +4743,13 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             arguments[count++] = (char*)"buster";
             arguments[count++] = (char*)"-c";
             arguments[count++] = (char*)"-w";
-            if (runs[r].tape)
+            if (runs[r].option != NULL)
             {
-                arguments[count++] = (char*)"--tape";
+                arguments[count++] = (char*)runs[r].option;
+            }
+            if (runs[r].debug)
+            {
+                arguments[count++] = (char*)"-g";
             }
             if (runs[r].rule)
             {
@@ -4771,31 +4763,29 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             arguments[count] = NULL;
             (void)unlink(paths.object);
             (void)unlink(tape_log);
-            (void)unlink(direct_log);
-            const int status = tape_test_driver(arguments, count, tape_log, direct_log);
+            (void)unlink(rule);
+            const int status = tape_test_driver(arguments, count, tape_log);
             uint64_t size = 0;
             uint8_t* const object = tape_test_read(paths.object, &size);
-            const bool by_full = object != NULL && memmem(object, (size_t)size, "buster tape", 11) == NULL && memmem(object, (size_t)size, "buster direct", 13) == NULL;
+            const bool by_full = object != NULL && memmem(object, (size_t)size, "buster tape", 11) == NULL;
             bool tape_word = false;
-            bool direct_word = false;
             const uint32_t tape_lines = tape_test_log_lines(tape_log, runs[r].tape_word, &tape_word);
-            const uint32_t direct_lines = tape_test_log_lines(direct_log, NULL, &direct_word);
             const bool rule_written = !runs[r].rule || access(rule, F_OK) == 0;
-            const bool passed = status == 0 && by_full && tape_lines == runs[r].tape_lines && direct_lines == runs[r].direct_lines && tape_word && rule_written;
+            const bool passed = status == 0 && by_full && tape_lines == runs[r].tape_lines && tape_word && rule_written;
             if (!passed)
             {
-                fprintf(stderr, "test-tape: the driver, %s: status %d, the object %s, %u lines of the tape path's reasons (expected %u%s), %u of the direct path's (expected %u)%s\n", runs[r].name, status,
-                        object == NULL ? "is missing" : by_full ? "is the full pipeline's" : "is a fast path's", tape_lines, runs[r].tape_lines, tape_word ? "" : ", with another reason", direct_lines,
-                        runs[r].direct_lines, rule_written ? "" : ", no dependency rule");
+                fprintf(stderr, "test-tape: the driver, %s: status %d, the object %s, %u lines of the tape path's reasons (expected %u%s)%s\n", runs[r].name, status,
+                        object == NULL ? "is missing" : by_full ? "is the full pipeline's" : "is the tape path's", tape_lines, runs[r].tape_lines, tape_word ? "" : ", with another reason",
+                        rule_written ? "" : ", no dependency rule");
             }
             free(object);
             driver = passed;
         }
         (void)unlink(rule);
-        driver = driver && tape_test_popcount_target(&paths, tape_log, direct_log);
-        driver = driver && tape_test_target_features(&paths, tape_log, direct_log);
-        driver = driver && tape_test_dependency_rules(&paths, tape_log, direct_log);
-        driver = driver && tape_test_array_alignment(&paths, tape_log, direct_log);
+        driver = driver && tape_test_popcount_target(&paths, tape_log);
+        driver = driver && tape_test_target_features(&paths, tape_log);
+        driver = driver && tape_test_dependency_rules(&paths, tape_log);
+        driver = driver && tape_test_array_alignment(&paths, tape_log);
         ok = ok && driver;
     }
     // -g: the same programs with debug information, and the programs that stop at lines they mark.

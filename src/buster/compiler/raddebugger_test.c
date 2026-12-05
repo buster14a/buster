@@ -14,8 +14,8 @@
 // options, which every build replaces by -w, and linked by clang as build.sh links them: with BLAKE3's assembly, which
 // clang assembles once for every build, -latomic, -lpthread -lm -lrt -ldl, and for raddbg X11, Xext, Xfixes, Xrandr, GL,
 // EGL and FreeType (pkg-config's). clang -O0 (--clang) builds the reference; --builds names the others, a
-// comma-separated list of `tier0` (-c --no-direct), `tier1` (-c --no-direct --tier1) and `tape` (-c --tape), `tape` by
-// default. The CI comparison requests all three. Each build compiles its units at once. The tape path's build checks
+// comma-separated list of `tier0` (-c --no-tape), `tier1` (-c --no-tape --tier1) and `tape` (-c --tape, which -g
+// needs), `tape` by default. The CI comparison requests all three. Each build compiles its units at once. The tape path's build checks
 // each object's .comment for the tape marker. For a unit the path leaves, the failure line gives the reason from
 // BUSTER_TEST_TAPE_BAILS. Each build then runs, in order:
 // - metagen over a copy of the tree's sources without their generated files, from its build directory, where build.sh
@@ -495,7 +495,7 @@ static bool rad_test_build(Arena* arena, RadTest* t, uint32_t b, char blake3[BUS
         arguments[count++] = "-c";
         if (b == RAD_TEST_TIER0 || b == RAD_TEST_TIER1)
         {
-            arguments[count++] = "--no-direct";
+            arguments[count++] = "--no-tape";
         }
         if (b == RAD_TEST_TIER1)
         {

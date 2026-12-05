@@ -58,7 +58,7 @@ typedef enum TapeControlKind
     TAPE_CONTROL_SWITCH        // a: the jump to the dispatch; b: the first of its cases; c: the value's slot; top: default + 1
 } TapeControlKind;
 
-static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirectRequest* request, TapeCompiled* compiled)
+static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRequest* request, TapeCompiled* compiled)
 {
     cc->tape = tape;
     cc->compiled = compiled;
@@ -5491,7 +5491,7 @@ static __attribute__((noinline, cold)) void tape_cc_deferred_run(TapeCC* cc)
     }
 }
 
-static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CDirectRequest* request, TapeCompiled* compiled)
+static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* request, TapeCompiled* compiled)
 {
     TapeCC* const cc = (TapeCC*)tape_arena_span(arena, sizeof(TapeCC));
     bool ok = cc != NULL && tape_object_init(compiled, arena, &tape->idents, request == NULL || request->unwind_tables) && tape_cc_init(cc, tape, arena, request, compiled);

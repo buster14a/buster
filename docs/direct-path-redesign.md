@@ -1,5 +1,8 @@
 # The direct path, redesigned: what one core can reach, and a unit on every core (#2850): design
 
+**The direct path was deleted in #3820**, when [the tape path](tape-path.md) became a plain `-c`'s first; this page
+is the record of its redesign's measurements.
+
 Status: design ([#3703](https://github.com/buster14a/buster/issues/3703)), with the kernels it rests on measured on
 2026-11-28. **Its first round is measured (["The first round"](#the-first-round)): steps 1, 2 and 3 are each refuted
 by their gate, and the two censuses that steps 4 and 5 waited on found nothing against them. One core's plan below

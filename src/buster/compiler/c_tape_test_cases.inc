@@ -5097,3 +5097,92 @@
           "}\n",
         .loud = true,
     },
+    {
+        .name = "a const record qualifies its members, a nested array's too, but a pointer member's pointee stays writable (test-direct's runtime fixture until #3820)",
+        .argument = 0,
+        .expected = INT64_C(63),
+        .source =
+          "struct Inner\n"
+          "{\n"
+          "    int value;\n"
+          "    int values[2];\n"
+          "};\n"
+          "\n"
+          "struct Outer\n"
+          "{\n"
+          "    struct Inner nested;\n"
+          "    int *pointer;\n"
+          "    unsigned bits : 4;\n"
+          "};\n"
+          "\n"
+          "// An outer const record qualifies its members, including a nested array, but a pointer member's\n"
+          "// pointee stays writable. These reads, a write through that pointer and ordinary mutable member stores sum to 63.\n"
+          "int strictness_run(void)\n"
+          "{\n"
+          "    int pointed = 5;\n"
+          "    struct Outer object;\n"
+          "    object.nested.value = 11;\n"
+          "    object.nested.values[0] = 13;\n"
+          "    object.nested.values[1] = 17;\n"
+          "    object.pointer = &pointed;\n"
+          "    object.bits = 3;\n"
+          "    const struct Outer *const p = &object;\n"
+          "    const int *values = ((void)0, p->nested.values);\n"
+          "    *p->pointer = 19;\n"
+          "    return p->nested.value + values[0] + values[1] + *p->pointer + (int)p->bits;\n"
+          "}\n"
+          "\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return strictness_run() + x;\n"
+          "}\n",
+    },
+    {
+        .name = "unsigned and signed __int128 compared with unequal high or low halves, as truth values and with zero (test-direct's runtime fixture until #3820)",
+        .argument = 0,
+        .expected = INT64_C(63),
+        .source =
+          "typedef unsigned __int128 U;\n"
+          "typedef __int128 S;\n"
+          "\n"
+          "// A bit for each group of comparisons. The volatile objects supply runtime values with unequal high or low halves.\n"
+          "int strictness_run(void)\n"
+          "{\n"
+          "    volatile U a = (U)1 << 64;\n"
+          "    volatile U b = (U)1 << 32;\n"
+          "    volatile U c = ((U)1 << 64) + 1;\n"
+          "    volatile S min = (S)((U)1 << 127);\n"
+          "    volatile U zero = (U)0;\n"
+          "    int bits = 0;\n"
+          "    if (a != b && a == ((U)1 << 64) && zero != a)\n"
+          "    {\n"
+          "        bits |= 1;\n"
+          "    }\n"
+          "    if (a > b && b < a && a >= b && b <= a)\n"
+          "    {\n"
+          "        bits |= 2;\n"
+          "    }\n"
+          "    if (a < c && !(a >= c) && c > a && !(c <= a))\n"
+          "    {\n"
+          "        bits |= 4;\n"
+          "    }\n"
+          "    if (min < -1 && min < (S)a && (U)min > a)\n"
+          "    {\n"
+          "        bits |= 8;\n"
+          "    }\n"
+          "    if (a && !zero && (_Bool)b && !(zero || !a))\n"
+          "    {\n"
+          "        bits |= 16;\n"
+          "    }\n"
+          "    if (a > 0 && 0 < b && zero <= 0 && 0 >= zero)\n"
+          "    {\n"
+          "        bits |= 32;\n"
+          "    }\n"
+          "    return bits;\n"
+          "}\n"
+          "\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return strictness_run() + x;\n"
+          "}\n",
+    },

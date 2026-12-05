@@ -202,8 +202,8 @@ static void tape_cc_skip_parens(TapeCC* cc)
     }
 }
 
-// A target attribute's string at token `at` (#3820): the features the driver reads it to (C_DIRECT_QUERY_TARGET_FEATURES,
-// BUSTER_C_DIRECT_FEATURE_*), kept by the bytes; or 0 for a string clang ignores with a warning (-Wignored-attributes),
+// A target attribute's string at token `at` (#3820): the features the driver reads it to (C_TAPE_QUERY_TARGET_FEATURES,
+// BUSTER_C_TAPE_FEATURE_*), kept by the bytes; or 0 for a string clang ignores with a warning (-Wignored-attributes),
 // whose attribute is no target attribute at all, and for one the path can't ask of.
 static __attribute__((noinline, cold)) uint32_t tape_cc_target_string(TapeCC* cc, uint32_t at)
 {
@@ -227,27 +227,27 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_target_string(TapeCC* cc
     }
     else if (!hit)
     {
-        answer = cc->request->feature_query(cc->request->feature_context, C_DIRECT_QUERY_TARGET_FEATURES, text, string->length);
+        answer = cc->request->feature_query(cc->request->feature_context, C_TAPE_QUERY_TARGET_FEATURES, text, string->length);
         cc->target_hashes[slot] = index + 1u;
         cc->target_answers[slot] = answer;
     }
-    if ((answer & BUSTER_C_DIRECT_FEATURE_READ) == 0)
+    if ((answer & BUSTER_C_TAPE_FEATURE_READ) == 0)
     {
         tape_cc_bail_warning(cc, "a target attribute clang ignores (-Wignored-attributes)");
     }
-    return (answer & BUSTER_C_DIRECT_FEATURE_READ) != 0 ? answer : 0u;
+    return (answer & BUSTER_C_TAPE_FEATURE_READ) != 0 ? answer : 0u;
 }
 
-// The unit's features (BUSTER_C_DIRECT_FEATURE_*), asked of the driver at the first need (#3820). Without its answer, a
+// The unit's features (BUSTER_C_TAPE_FEATURE_*), asked of the driver at the first need (#3820). Without its answer, a
 // target the path refuses nothing for.
 static __attribute__((noinline, cold)) uint32_t tape_cc_target_unit(TapeCC* cc)
 {
     if (cc->target_unit == 0)
     {
         cc->target_unit = cc->request->feature_query != NULL ?
-                              cc->request->feature_query(cc->request->feature_context, C_DIRECT_QUERY_TARGET_FEATURES, NULL, 0) :
-                              BUSTER_C_DIRECT_FEATURES | BUSTER_C_DIRECT_FEATURE_WITHIN_UNIT | BUSTER_C_DIRECT_FEATURE_HOLDS_UNIT;
-        cc->target_unit |= BUSTER_C_DIRECT_FEATURE_READ;
+                              cc->request->feature_query(cc->request->feature_context, C_TAPE_QUERY_TARGET_FEATURES, NULL, 0) :
+                              BUSTER_C_TAPE_FEATURES | BUSTER_C_TAPE_FEATURE_WITHIN_UNIT | BUSTER_C_TAPE_FEATURE_HOLDS_UNIT;
+        cc->target_unit |= BUSTER_C_TAPE_FEATURE_READ;
     }
     return cc->target_unit;
 }

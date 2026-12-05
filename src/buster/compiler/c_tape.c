@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// The tape path's translation unit (#3743): a one-core -c for a single C file, built for throughput. It owns
+// The tape path's translation unit (#3743): a plain -c of a single C file (#3820), built for throughput. It owns
 // c_tape_base.c (the contract), c_tape_front.c (bytes to windows of final tokens) and c_tape_cc.c (windows to x86-64
 // code and the object) privately, so that the three compile and inline as one unit and their symbols stay local.
 //
-// Entry point: c_tape_try_compile, which takes the direct path's request and answers as c_direct_try_compile does.
+// Entry point: c_tape_try_compile (c_tape.h), which compiles the driver's request or leaves it to the full pipeline.
 // docs/tape-path.md has the design and its measurements.
 //
 // c_tape_g.c is this unit again with BUSTER_TAPE_DWARF set: the path with its debug information's hooks compiled in,
@@ -49,9 +49,9 @@ static bool c_tape_default_output_path(const char* input_path, char* buffer, siz
 // The compile. `window_tokens` and `segment_tokens` are the tests' (0: the front's own sizes): a unit's object must
 // not depend on where its tokens fall in the windows.
 #if BUSTER_TAPE_DWARF
-int c_tape_compile_g(const CDirectRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
+int c_tape_compile_g(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
 #else
-static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
+static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
 #endif
 {
     int status = 1;
@@ -88,7 +88,7 @@ static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens,
                 // -MD and its kin (#3820): the files the front read, before the object is written, as the full pipeline
                 // publishes its rule after its object; a rule the callback can't take leaves the unit.
                 uint32_t count = 0;
-                const CDirectDependency* const files = tape_front_dependencies(&tape, &count);
+                const CTapeDependency* const files = tape_front_dependencies(&tape, &count);
                 compiled_ok = files != NULL && request->dependencies(request->dependency_context, files, count);
                 tape.bail = compiled_ok ? NULL : "a dependency rule the driver couldn't take";
             }
@@ -132,12 +132,12 @@ static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens,
 }
 
 #if BUSTER_TAPE_DWARF
-int c_tape_try_compile_g(const CDirectRequest* request)
+int c_tape_try_compile_g(const CTapeRequest* request)
 {
     return c_tape_compile_g(request, 0, 0);
 }
 #else
-int c_tape_try_compile(const CDirectRequest* request)
+int c_tape_try_compile(const CTapeRequest* request)
 {
     return c_tape_compile(request, 0, 0);
 }

@@ -158,12 +158,12 @@ typedef enum TapeVectorEncoding
     TAPE_V_EVEX
 } TapeVectorEncoding;
 
-// The function's features hold `needs` (BUSTER_C_DIRECT_FEATURE_*), or the unit leaves (#3820): an x86 builtin whose
+// The function's features hold `needs` (BUSTER_C_TAPE_FEATURE_*), or the unit leaves (#3820): an x86 builtin whose
 // features the function lacks is clang's error, and a vector past 16 bytes in a function without AVX (AVX512F past 32)
 // clang gives SSE code (or AVX's) and passes in memory (-Wpsabi). tape_v_needs says what an instruction needs.
 static __attribute__((noinline, cold)) void tape_cc_target_lacks(TapeCC* cc, uint32_t needs)
 {
-    if ((cc->function_features & BUSTER_C_DIRECT_FEATURE_READ) == 0)
+    if ((cc->function_features & BUSTER_C_TAPE_FEATURE_READ) == 0)
     {
         cc->function_features = tape_cc_target_unit(cc);
     }
@@ -199,11 +199,11 @@ static inline uint32_t tape_v_needs(uint32_t op, uint32_t encoding, uint32_t byt
     uint32_t needs = 0;
     if (encoding == TAPE_V_VEX && bytes == 32u)
     {
-        needs = BUSTER_C_DIRECT_FEATURE_AVX | (avx2 ? BUSTER_C_DIRECT_FEATURE_AVX2 : 0u);
+        needs = BUSTER_C_TAPE_FEATURE_AVX | (avx2 ? BUSTER_C_TAPE_FEATURE_AVX2 : 0u);
     }
     else if (encoding == TAPE_V_EVEX)
     {
-        needs = BUSTER_C_DIRECT_FEATURE_AVX512F | (bw ? BUSTER_C_DIRECT_FEATURE_AVX512BW : 0u);
+        needs = BUSTER_C_TAPE_FEATURE_AVX512F | (bw ? BUSTER_C_TAPE_FEATURE_AVX512BW : 0u);
     }
     return needs;
 }
@@ -669,32 +669,32 @@ static const char* const tape_vector_builtin_names[TAPE_VB_COUNT] = {
 // The features each builtin needs, clang's (its Builtins table's, clang_builtin_metadata_23_1_1.inc): a function
 // without them calling it is clang's error (#3820, err_builtin_needs_feature).
 static const uint16_t tape_vector_builtin_needs[TAPE_VB_COUNT] = {
-    [TAPE_VB_PMOVMSKB128] = BUSTER_C_DIRECT_FEATURE_SSE2,
-    [TAPE_VB_PMOVMSKB256] = BUSTER_C_DIRECT_FEATURE_AVX2,
-    [TAPE_VB_PTESTZ256] = BUSTER_C_DIRECT_FEATURE_AVX,
-    [TAPE_VB_PSHUFD] = BUSTER_C_DIRECT_FEATURE_SSE2,
-    [TAPE_VB_PALIGNR128] = BUSTER_C_DIRECT_FEATURE_SSSE3,
-    [TAPE_VB_SHA1RNDS4] = BUSTER_C_DIRECT_FEATURE_SHA,
-    [TAPE_VB_SHA1MSG1] = BUSTER_C_DIRECT_FEATURE_SHA,
-    [TAPE_VB_SHA1MSG2] = BUSTER_C_DIRECT_FEATURE_SHA,
-    [TAPE_VB_SHA1NEXTE] = BUSTER_C_DIRECT_FEATURE_SHA,
-    [TAPE_VB_SHA256MSG1] = BUSTER_C_DIRECT_FEATURE_SHA,
-    [TAPE_VB_SHA256MSG2] = BUSTER_C_DIRECT_FEATURE_SHA,
-    [TAPE_VB_SHA256RNDS2] = BUSTER_C_DIRECT_FEATURE_SHA,
-    [TAPE_VB_PSHUFB128] = BUSTER_C_DIRECT_FEATURE_SSSE3,
-    [TAPE_VB_PMULUDQ128] = BUSTER_C_DIRECT_FEATURE_SSE2,
-    [TAPE_VB_PSLLQI128] = BUSTER_C_DIRECT_FEATURE_SSE2,
-    [TAPE_VB_PSRLQI128] = BUSTER_C_DIRECT_FEATURE_SSE2,
-    [TAPE_VB_INSERT128I256] = BUSTER_C_DIRECT_FEATURE_AVX2,
-    [TAPE_VB_UCMPB512_MASK] = BUSTER_C_DIRECT_FEATURE_AVX512BW,
-    [TAPE_VB_VPERMI2VARQI512] = BUSTER_C_DIRECT_FEATURE_AVX512VBMI,
-    [TAPE_VB_SELECTB_512] = BUSTER_C_DIRECT_FEATURE_AVX512BW,
-    [TAPE_VB_LOADDQUQI512_MASK] = BUSTER_C_DIRECT_FEATURE_AVX512BW,
-    [TAPE_VB_BZHI_SI] = BUSTER_C_DIRECT_FEATURE_BMI2,
-    [TAPE_VB_BZHI_DI] = BUSTER_C_DIRECT_FEATURE_BMI2,
-    [TAPE_VB_XGETBV] = BUSTER_C_DIRECT_FEATURE_XSAVE,
-    [TAPE_VB_KMOVQ] = BUSTER_C_DIRECT_FEATURE_AVX512BW,
-    [TAPE_VB_KORTESTZDI] = BUSTER_C_DIRECT_FEATURE_AVX512BW,
+    [TAPE_VB_PMOVMSKB128] = BUSTER_C_TAPE_FEATURE_SSE2,
+    [TAPE_VB_PMOVMSKB256] = BUSTER_C_TAPE_FEATURE_AVX2,
+    [TAPE_VB_PTESTZ256] = BUSTER_C_TAPE_FEATURE_AVX,
+    [TAPE_VB_PSHUFD] = BUSTER_C_TAPE_FEATURE_SSE2,
+    [TAPE_VB_PALIGNR128] = BUSTER_C_TAPE_FEATURE_SSSE3,
+    [TAPE_VB_SHA1RNDS4] = BUSTER_C_TAPE_FEATURE_SHA,
+    [TAPE_VB_SHA1MSG1] = BUSTER_C_TAPE_FEATURE_SHA,
+    [TAPE_VB_SHA1MSG2] = BUSTER_C_TAPE_FEATURE_SHA,
+    [TAPE_VB_SHA1NEXTE] = BUSTER_C_TAPE_FEATURE_SHA,
+    [TAPE_VB_SHA256MSG1] = BUSTER_C_TAPE_FEATURE_SHA,
+    [TAPE_VB_SHA256MSG2] = BUSTER_C_TAPE_FEATURE_SHA,
+    [TAPE_VB_SHA256RNDS2] = BUSTER_C_TAPE_FEATURE_SHA,
+    [TAPE_VB_PSHUFB128] = BUSTER_C_TAPE_FEATURE_SSSE3,
+    [TAPE_VB_PMULUDQ128] = BUSTER_C_TAPE_FEATURE_SSE2,
+    [TAPE_VB_PSLLQI128] = BUSTER_C_TAPE_FEATURE_SSE2,
+    [TAPE_VB_PSRLQI128] = BUSTER_C_TAPE_FEATURE_SSE2,
+    [TAPE_VB_INSERT128I256] = BUSTER_C_TAPE_FEATURE_AVX2,
+    [TAPE_VB_UCMPB512_MASK] = BUSTER_C_TAPE_FEATURE_AVX512BW,
+    [TAPE_VB_VPERMI2VARQI512] = BUSTER_C_TAPE_FEATURE_AVX512VBMI,
+    [TAPE_VB_SELECTB_512] = BUSTER_C_TAPE_FEATURE_AVX512BW,
+    [TAPE_VB_LOADDQUQI512_MASK] = BUSTER_C_TAPE_FEATURE_AVX512BW,
+    [TAPE_VB_BZHI_SI] = BUSTER_C_TAPE_FEATURE_BMI2,
+    [TAPE_VB_BZHI_DI] = BUSTER_C_TAPE_FEATURE_BMI2,
+    [TAPE_VB_XGETBV] = BUSTER_C_TAPE_FEATURE_XSAVE,
+    [TAPE_VB_KMOVQ] = BUSTER_C_TAPE_FEATURE_AVX512BW,
+    [TAPE_VB_KORTESTZDI] = BUSTER_C_TAPE_FEATURE_AVX512BW,
 };
 
 // What a vector of `type` passed or returned needs of both functions (#3820): past 16 bytes AVX, past 32 AVX512F, as
@@ -702,7 +702,7 @@ static const uint16_t tape_vector_builtin_needs[TAPE_VB_COUNT] = {
 static uint32_t tape_cc_vector_convention(const TapeCC* cc, uint32_t type)
 {
     const uint32_t bytes = tape_cc_is_vector(cc, type) ? tape_cc_size(cc, type) : 0u;
-    return bytes > 32u ? BUSTER_C_DIRECT_FEATURE_AVX512F : (bytes > 16u ? BUSTER_C_DIRECT_FEATURE_AVX : 0u);
+    return bytes > 32u ? BUSTER_C_TAPE_FEATURE_AVX512F : (bytes > 16u ? BUSTER_C_TAPE_FEATURE_AVX : 0u);
 }
 
 // Whether a function whose target string is `callee` (its index from 1, 0: none) holds only features one whose string
@@ -744,7 +744,7 @@ static __attribute__((noinline, cold)) void tape_cc_target_call(TapeCC* cc, uint
         const uint32_t callee_features = (callee & BUSTER_TAPE_TARGET_ATTRIBUTE) != 0 ? (uint32_t)(callee & BUSTER_TAPE_TARGET_FEATURES) : unit;
         const uint32_t caller_features = (caller & BUSTER_TAPE_TARGET_ATTRIBUTE) != 0 ? (uint32_t)(caller & BUSTER_TAPE_TARGET_FEATURES) : unit;
         const bool inlined = ((callee & BUSTER_TAPE_TARGET_ALWAYS_INLINE) | (caller & BUSTER_TAPE_TARGET_FLATTEN)) != 0;
-        const bool plain = (callee_features & BUSTER_C_DIRECT_FEATURE_WITHIN_UNIT) != 0 && (caller_features & BUSTER_C_DIRECT_FEATURE_HOLDS_UNIT) != 0;
+        const bool plain = (callee_features & BUSTER_C_TAPE_FEATURE_WITHIN_UNIT) != 0 && (caller_features & BUSTER_C_TAPE_FEATURE_HOLDS_UNIT) != 0;
         uint32_t needs = tape_cc_vector_convention(cc, result_type);
         for (uint32_t i = 0; i < argc; i += 1)
         {

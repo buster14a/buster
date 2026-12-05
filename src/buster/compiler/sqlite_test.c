@@ -158,7 +158,7 @@ static int sqlite_test_spawn(char* const* argv, const char* directory, const cha
 }
 
 // Whether the object at `path` is the tape path's: its .comment says so ("buster tape"; the full pipeline's says
-// "buster", the direct path's "buster direct").
+// "buster", which --no-tape writes).
 static bool sqlite_test_tape_object(const char* path)
 {
     static const char mark[] = "buster tape";

@@ -14,10 +14,9 @@ yet](../tape-path.md) are in its own document; this guide has the commands.
 (statements batched by shape) and not built.
 
 - `src/buster/compiler/c_tape.c` is the unit and its entry,
-  `c_tape_try_compile` (`c_tape.h`), which takes the direct path's request
-  (`CDirectRequest`) and answers as `c_direct_try_compile` does: 0 with the
-  object written, 1 with nothing written for a unit it leaves, -1 for an
-  output error.
+  `c_tape_try_compile` (`c_tape.h`), which takes the driver's request
+  (`CTapeRequest`) and answers 0 with the object written, 1 with nothing
+  written for a unit it leaves, -1 for an output error.
 - `c_tape_base.c` is the contract between the two halves: the token kinds, the
   identifier table, the window of final tokens and `tape_refill`, and the
   arena.
@@ -36,29 +35,28 @@ yet](../tape-path.md) are in its own document; this guide has the commands.
 
 ## Compiling with it
 
-The path is opt-in: `--tape`, or `BUSTER_TAPE` set to anything but `0`, sends
-a plain `-c` there first. A unit it reads and leaves goes to the full
-pipeline, so the option never changes whether a unit compiles. It does not go
-through the direct path on the way: of the 164 of musl's units this path left
-when that was measured, the direct path took 4, and its attempt cost each of
-them a third of a millisecond.
+Since #3820 a plain `-c` goes to the path first ([the driver's
+paths](driver.md#a-plain--cs-paths-3820)). A unit it reads and leaves goes to
+the full pipeline, so the path never changes whether a unit compiles or what it
+prints: it leaves every unit the full pipeline would print anything for
+([Strictness](#strictness-3820)). `--no-tape` (or `BUSTER_NO_TAPE`) sends the
+unit to the full pipeline alone, the control.
 
 ```sh
-./build/compiler -c --tape file.c -o file.o
-BUSTER_TAPE=1 ./build/compiler -c file.c -o file.o
+./build/compiler -c file.c -o file.o
 readelf -p .comment file.o          # "buster tape" when the path wrote it
-BUSTER_TEST_TAPE_BAILS=bails.txt ./build/compiler -c --tape file.c -o file.o
+BUSTER_TEST_TAPE_BAILS=bails.txt ./build/compiler -c file.c -o file.o
+./build/compiler -c --no-tape file.c -o file.o   # the full pipeline alone
 ```
 
 `BUSTER_TEST_TAPE_BAILS=FILE` appends a line, the reason and the input, for
-each unit the path leaves. **The path prints no warnings yet**, and it accepts
-some programs the full pipeline rejects; it is not a default for that reason.
-With `-MD` and its kin the path writes the dependency rule itself, the full
+each unit the path leaves. With `-MD` and its kin the path writes the dependency rule itself, the full
 pipeline's byte for byte (and a unit it leaves goes to the full pipeline with
 them); any `-W` option but `-w` sends a unit to the full pipeline before this
 path is tried.
 
-With `-g` (any option that asks for source lines) the path writes DWARF 5:
+With `-g` (any option that asks for source lines) a compile goes to the full
+pipeline unless `--tape` asks for this path (#3817's step 2), which writes DWARF 5:
 
 ```sh
 ./build/compiler -c -g --tape file.c -o file.o
@@ -67,8 +65,7 @@ llvm-dwarfdump --verify file.o
 
 The object is the one without `-g` with `.debug_abbrev`, `.debug_info`,
 `.debug_line` and `.debug_addr` added (`llvm-objcopy --strip-debug` of it is
-that file). A unit the path leaves with `-g` goes to the full pipeline (the
-direct path writes no debug information).
+that file). A unit the path leaves with `-g` goes to the full pipeline.
 [What is in it, how it is made and what it costs](../tape-path.md#debug-information-3743).
 
 The RAD Debugger's Linux build compiles each unity unit from its `build/` directory with `build.sh`'s
@@ -120,7 +117,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 159 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 161 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -421,13 +418,12 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   {333, 47}, and with no huge pages (a busy host's compile, at {64, 5}): the
   same bytes each time, and `run`'s frozen result.
 - **The driver's order.** Where the test runs in the compiler itself, three
-  command lines by the driver, each in a child of the test's, on a unit both
-  fast paths leave (an asm statement that is no template of this path's
-  table): with `--tape` this path's log of reasons gets a line and the direct
-  path's none, and the object is the full pipeline's; without `--tape` the
-  direct path's log gets the line; with `--tape -MD` this path's log gets it
-  and the direct path's none, and the full pipeline writes the rule's file.
-  Four faults in that order: three fail it, and the fourth does not build.
+  command lines by the driver, each in a child of the test's, on a unit the
+  path leaves (an asm statement that is no template of this path's table): a
+  plain `-c` gives this path's log of reasons a line and the object is the full
+  pipeline's; `--no-tape` gives the log nothing; `-MD` gives it the line and the
+  full pipeline writes the rule's file; `-g` gives it nothing, and `--tape -g`
+  the line.
 - **Target features.** Twelve units by the driver, each for its `-march`
   (`tape_test_target_features`): 32- and 64-byte vectors with and without
   the features their instructions need, a function whose `target("avx2")`
@@ -644,27 +640,28 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 515 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 513 --list verdicts.txt tests -- "${H[@]}"
 ```
 
-- **The differential** (`c_paths_differential.c`, which `test-direct --differential` runs too) compiles every C file
-  under the directories with `--tape -c` and with `--no-direct -c`, in pooled worker processes, with the options after
+- **The differential** (`c_paths_differential.c`) compiles every C file
+  under the directories with a plain `-c` and with `--no-tape -c`, in pooled worker processes, with the options after
   `--` on both: the frozen corpus's pinned predefines and headers, so that its counts are every host's. A file
   differs where the two exit otherwise or print other bytes. The tape path writes a unit where its run exits 0 and its
   bail log (`BUSTER_TEST_TAPE_BAILS`) names nothing. `--tape-ceiling` is the most files that may differ and
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 515 and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
+  files") holds `tests/` at 0 and 513 (515 until #3820 moved two of its programs into `test-tape`) and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
-  pipeline prints, and one it can't tell yet leaves to the paths behind it. A change that makes the path leave
+  pipeline prints, and one it can't tell yet leaves to the full pipeline. A change that makes the path leave
   silent units on purpose, a check that is wider than the full pipeline's, lowers the floor by them and says so.
 - **The count before the merge** ([the CI guide](ci.md#the-compiles-count-before-the-merge)): the hosted row's
-  instrumented count of `--tape -c sqlite3.c`, judged against the change's base; a change that moves it states its
-  move in a file of its own in `tools/ci/compile-count/tape/`. #3817 holds a step's stated moves to zero or less.
-- **The 9700X's count after the merge**: "Hold sqlite3.c's compile to its instructions' baseline" holds the `--tape`
-  compile's user instructions to `tools/ci/compile-instructions-tape.txt`, as it holds the default compile's.
+  instrumented count of `-c sqlite3.c`, the tape path's since #3820, judged against the change's base; a change that
+  moves it states its move in a file of its own in `tools/ci/compile-count/` (`tools/ci/compile-count/tape/` holds
+  the statements of the tape path's own count before #3820). #3817 holds a step's stated moves to zero or less.
+- **The 9700X's count after the merge**: "Hold sqlite3.c's compile to its instructions' baseline" holds the default
+  compile's user instructions, the tape path's, to `tools/ci/compile-instructions.txt`.
 
 ## Strictness (#3820)
 
