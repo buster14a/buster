@@ -264,6 +264,16 @@ run_collect complete > "$temporary/complete.log"
 jq -e '.complete and .completed_blocks==2 and .required_blocks==2' "$RUNNER_TEMP/campaign-report/report.json" > /dev/null
 grep -qx paired=false "$GITHUB_OUTPUT"
 
+mv "$temporary/artifacts/campaign-prepare-1" "$temporary/missing-preparation"
+if BUSTER_CAMPAIGN_PREPARE_RESULT=failure run_collect missing-preparation-result > "$temporary/missing-preparation.log"; then
+    echo 'missing preparation passed' >&2
+    exit 1
+fi
+jq -e '.status=="incomplete" and (.complete|not) and .completed_blocks==0 and .preparation_result=="failure" and
+    .reason=="missing or ambiguous preparation artifact"' "$temporary/missing-preparation-result/campaign-report/report.json" > /dev/null
+grep -qx paired=false "$GITHUB_OUTPUT"
+mv "$temporary/missing-preparation" "$temporary/artifacts/campaign-prepare-1"
+
 # Re-run failed jobs keeps the preparation and successful block artifact from
 # attempt 1, but publishes the retried block at attempt 2.
 cp -a "$temporary/artifacts/campaign-block-frontend-1" "$temporary/artifacts/campaign-block-frontend-2"

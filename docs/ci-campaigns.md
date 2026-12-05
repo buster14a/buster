@@ -29,7 +29,9 @@ when that block reaches its existing limit.
 3. `benchmarks` is the hosted collector. Its historical job name remains
    `Native tests and benchmarks on Benchpress (Ryzen 7 9700X)` for the coverage
    interface. It verifies all required block receipts and reconstructs the
-   paired resource for the existing hosted performance reader.
+   paired resource for the existing hosted performance reader. If preparation
+   evidence is missing or ambiguous, it publishes an incomplete report with the
+   preparation job's outcome and fails the aggregate.
 
 The source of the inventory is
 [`tools/ci/campaign-inventory.tsv`](../tools/ci/campaign-inventory.tsv).

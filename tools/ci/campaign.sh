@@ -386,11 +386,17 @@ collect)
     evidence=$2
     report="$job_temp/campaign-report"
     mkdir "$report"
-    mkdir -p "$report/state/blocks"
-    compile_tool "$report/campaign"
     output paired false
     shopt -s nullglob
-    preparation=$(latest_artifact "$evidence" campaign-prepare-)
+    if ! preparation=$(latest_artifact "$evidence" campaign-prepare-); then
+        jq -n --arg preparation_result "${BUSTER_CAMPAIGN_PREPARE_RESULT:-unknown}" \
+            '{version:1,status:"incomplete",complete:false,completed_blocks:0,blocks:[],
+              preparation_result:$preparation_result,reason:"missing or ambiguous preparation artifact"}' |
+            tee "$report/report.json"
+        exit 1
+    fi
+    mkdir -p "$report/state/blocks"
+    compile_tool "$report/campaign"
     cp "$preparation/contract.json" "$report/contract.json"
     cp "$preparation/prepared.json" "$report/prepared.json"
     digest=$(hash < "$report/contract.json")
