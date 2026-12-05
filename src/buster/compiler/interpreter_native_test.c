@@ -925,6 +925,11 @@ static __attribute__((naked, noinline)) void interpreter_native_test_swift_vecto
     __asm__("movdqu 8(%rsp), %xmm0; paddd %xmm6, %xmm0; paddd %xmm7, %xmm0; retq $24");
 }
 
+static __attribute__((naked, noinline)) void interpreter_native_test_swift_three_vectors(void)
+{
+    __asm__("movdqa %xmm7, %xmm0; movdqu 8(%rsp), %xmm1; movdqa %xmm6, %xmm2; retq $24");
+}
+
 static void interpreter_native_test_swift_vector(InterpreterNativeTestTally* tally)
 {
     const uint32_t fields[3][4] = { { 1, 3, 5, 7 }, { 11, 13, 17, 19 }, { 23, 29, 31, 37 } };
@@ -950,6 +955,24 @@ static void interpreter_native_test_swift_vector(InterpreterNativeTestTally* tal
     InterpreterValue returned = { 0 };
     const bool ok = interpreter_native_invoke(&request, &returned);
     interpreter_native_test_expect(tally, ok && memcmp(object, expected, sizeof(object)) == 0, "native Swift vector wrappers preserve all 128 bits in registers and on the stack");
+
+    // The same locations carry the three fields of one Swift record. Rotate them on return.
+    passed[6] = (IrPassed){ .size = sizeof(fields), .location = { .kind = BUSTER_ABI_LOCATION_SWIFT_VECTOR, .flags = 0x15, .registers = { 0x60, 0x77 } } };
+    AbiCall combined = abi;
+    combined.result = (AbiReturn){ .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = BUSTER_ABI_RESULT_SWIFT_VECTOR | 7, .part_bytes = 0x15, .callee_pop_slots = 3,
+        .registers = { BUSTER_ABI_REGISTER_VECTOR, BUSTER_ABI_REGISTER_VECTOR + 1, BUSTER_ABI_REGISTER_VECTOR + 2, BUSTER_ABI_REGISTER_NONE } };
+    const InterpreterNativeBinding rotate = { .address = (void*)interpreter_native_test_swift_three_vectors };
+    uint32_t rotated[3][4] = { 0 };
+    InterpreterNativeRequest record = request;
+    record.argument_count = 7;
+    record.named_count = 7;
+    record.binding = &rotate;
+    record.abi = &combined;
+    record.result_size = sizeof(rotated);
+    record.destination = (uintptr_t)rotated;
+    const bool success = interpreter_native_invoke(&record, &returned);
+    interpreter_native_test_expect(tally, success && memcmp(rotated[0], fields[1], 16) == 0 && memcmp(rotated[1], fields[2], 16) == 0 && memcmp(rotated[2], fields[0], 16) == 0,
+        "an asynchronous Swift record crosses the stack boundary and returns every vector lane in xmm0 through xmm2");
 }
 
 // A native Swift callee sees the ordinary argument in rdi and the separate result pointer in rax.

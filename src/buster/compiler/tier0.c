@@ -1659,7 +1659,7 @@ static uint32_t tier0_location_parts(AbiLocation location, uint32_t size, Tier0P
             const uint8_t reg = abi_swift_component_register(location, k);
             parts[k] = (Tier0Part){ .reg = reg != BUSTER_ABI_REGISTER_NONE ? tier0_abi_register(reg) : BUSTER_TIER0_PART_STACK,
                 .offset = abi_swift_part_offset(location, k), .bytes = abi_swift_part_bytes(location, k), .load = BUSTER_TIER0_PART_EXACT,
-                .stack = reg != BUSTER_ABI_REGISTER_NONE ? 0 : (uint8_t)(abi_swift_spills_before(location, k) * BUSTER_ABI_SLOT_BYTES) };
+                .stack = reg != BUSTER_ABI_REGISTER_NONE ? 0 : (uint8_t)(abi_swift_stack_position(location, k) - location.stack_offset) };
         }
         return count;
     }
@@ -2029,7 +2029,7 @@ static bool tier0_place_valid(AbiLocation location, uint32_t size, uint64_t stac
         {
             *registers |= tier0_register_bit(abi_swift_component_register(location, k), allowed);
         }
-        return registered == abi_swift_part_count(location) || (uint64_t)location.stack_offset + (abi_swift_part_count(location) - registered) * BUSTER_ABI_SLOT_BYTES <= stack_bytes;
+        return registered == abi_swift_part_count(location) || abi_swift_stack_position(location, abi_swift_part_count(location)) <= stack_bytes;
     }
     const uint32_t first = tier0_register_bit(location.registers[0], allowed);
     bool valid = false;
@@ -2063,7 +2063,7 @@ static uint64_t tier0_incoming_bytes(const Tier0Function* function)
         const uint32_t size = tier0_is_object(function, p) ? function->local_sizes[p] : 0;
         const bool separate = location.kind == BUSTER_ABI_LOCATION_STACK_PARTS;
         const bool components = abi_swift_direct_location(location) && abi_swift_registered(location) < abi_swift_part_count(location);
-        const uint64_t slot = components ? (abi_swift_part_count(location) - abi_swift_registered(location)) * BUSTER_ABI_SLOT_BYTES : separate ? tier0_packed_parts_extent(location) :
+        const uint64_t slot = components ? abi_swift_stack_position(location, abi_swift_part_count(location)) - location.stack_offset : separate ? tier0_packed_parts_extent(location) :
                               size != 0 && tier0_aggregate_whole(location) ? tier0_whole_slot(location, size) : tier0_argument_slot(location);
         const bool stack = location.kind == BUSTER_ABI_LOCATION_STACK || location.kind == BUSTER_ABI_LOCATION_SPLIT || separate || components;
         const uint64_t reach = stack ? (uint64_t)location.stack_offset + slot : 0;
@@ -10903,10 +10903,12 @@ static void tier0_emit_prologue(const Tier0Function* function, const Tier0Frame*
                 {
                     const bool packed = tier0_argument_slot(location) == 4 || abi_location_flags(location) == BUSTER_ABI_FLAG_SWIFT_PAIR ||
                                         ((location.kind == BUSTER_ABI_LOCATION_STACK_PARTS || abi_swift_direct_location(location)) && parts[k].bytes == 4);
-                    const uint32_t load = packed ? X86_FORM_MOV_R32_RM32 : X86_FORM_MOV_R64_RM64;
-                    const uint32_t store = packed ? X86_FORM_MOV_RM32_R32 : X86_FORM_MOV_RM64_R64;
-                    tier0_put(writer, tier0_instruction(load, X86_REGISTER_RAX, base, BUSTER_X86_MEMORY_BASE, incoming + parts[k].stack, 0));
-                    tier0_put(writer, tier0_instruction(store, X86_REGISTER_RAX, homes[p].reg, homes[p].mode,
+                    const bool vector = abi_swift_direct_location(location) && parts[k].bytes == 16;
+                    const uint8_t reg = vector ? 15 : X86_REGISTER_RAX;
+                    const uint32_t load = vector ? X86_FORM_MOVUPS_X_XM : packed ? X86_FORM_MOV_R32_RM32 : X86_FORM_MOV_R64_RM64;
+                    const uint32_t store = vector ? X86_FORM_MOVUPS_XM_X : packed ? X86_FORM_MOV_RM32_R32 : X86_FORM_MOV_RM64_R64;
+                    tier0_put(writer, tier0_instruction(load, reg, base, BUSTER_X86_MEMORY_BASE, incoming + parts[k].stack, 0));
+                    tier0_put(writer, tier0_instruction(store, reg, homes[p].reg, homes[p].mode,
                                                        homes[p].displacement + parts[k].offset, 0));
                 }
             }

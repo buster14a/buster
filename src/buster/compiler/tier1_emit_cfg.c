@@ -3931,8 +3931,8 @@ static Tier1EmitCfgCapacity tier1_emit_cfg_capacity(const Tier1SelectPlan* plan,
         if (function->result_size != 0)
         {
             const uint32_t returns = (uint32_t)__builtin_popcountll(_mm512_mask_cmpeq_epi8_mask(lanes, ops, _mm512_set1_epi8(IR_RET)));
-            // Direct Swift results read at most four scalar components, independently of their separation.
-            const uint32_t bytes = abi_swift_direct_result(function->result_abi) ? BUSTER_ABI_RESULT_PARTS * BUSTER_ABI_SLOT_BYTES : function->result_size;
+            // Direct Swift results read at most four register components, independently of their separation.
+            const uint32_t bytes = abi_swift_direct_result(function->result_abi) ? BUSTER_ABI_RESULT_PARTS * BUSTER_ABI_REGISTER_BYTES : function->result_size;
             capacity.records += (uint64_t)returns * (bytes / 4u + 32u);
         }
         if (function->vector_constant_count != 0)

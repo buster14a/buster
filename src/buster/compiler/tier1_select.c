@@ -4971,7 +4971,7 @@ static uint32_t tier1_select_part_stack(AbiLocation location, uint32_t k)
 {
     if (abi_swift_direct_location(location))
     {
-        return location.stack_offset + abi_swift_spills_before(location, k) * BUSTER_ABI_SLOT_BYTES;
+        return (uint32_t)abi_swift_stack_position(location, k);
     }
     return location.stack_offset + (location.kind == BUSTER_ABI_LOCATION_STACK_PARTS ? k * BUSTER_ABI_SLOT_BYTES : 0);
 }

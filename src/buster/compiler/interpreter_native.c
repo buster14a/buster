@@ -243,11 +243,11 @@ static bool interpreter_native_put(const InterpreterNativeArea* area, AbiLocatio
         }
         const uint32_t registered = abi_swift_registered(location);
         const uint32_t spills = abi_swift_part_count(location) - registered;
-        result = spills == 0 || (uint64_t)location.stack_offset + BUSTER_ABI_SLOT_BYTES * spills <= area->stack_capacity;
+        result = spills == 0 || abi_swift_stack_position(location, abi_swift_part_count(location)) <= area->stack_capacity;
         for (uint32_t k = 0; result && k < abi_swift_part_count(location); k += 1)
         {
             const bool stack = abi_swift_component_register(location, k) == BUSTER_ABI_REGISTER_NONE;
-            const uint32_t offset = stack ? location.stack_offset + abi_swift_spills_before(location, k) * BUSTER_ABI_SLOT_BYTES :
+            const uint32_t offset = stack ? (uint32_t)abi_swift_stack_position(location, k) :
                                             interpreter_native_register_slot(abi_swift_component_register(location, k));
             uint8_t* map = stack ? area->stack_defined : area->registers_defined;
             interpreter_native_store((stack ? area->stack : area->registers) + offset, map == 0 ? 0 : map + offset,
