@@ -340,6 +340,16 @@ Benchpress.
 
 ## Shared row products
 
+On a merge group's first attempt, item 2 of each address and memory row can build the checker's
+native object while item 1 compiles the other link inputs and its own fully
+optimized, instrumented checker IR. The owner compares the repository, run,
+attempt, commit, hosted toolchain, configuration, native commands, start order
+and IR. The artifact name binds its manifest and both input and output hashes.
+Ninja verifies the local IR and native object before linking. If the helper is
+still pending after 30 seconds, the owner starts local code generation and takes
+the first available result. A mismatched identity also uses local code generation. The
+ordinary compiler build handles whole-unit configurations and reruns.
+
 A vector configuration builds its compiler once for its items (#2032, #2033):
 its item 1's holder, on a CPU its probe qualified. The x86-64 rows' `compiler`
 job, which built a portable row's compiler once for its shards, is gone with the
@@ -787,7 +797,7 @@ and execution into different jobs would lose the CPU qualification. The
 runtime artifact rendezvous retains the current assignment and product
 contract while removing REST polling.
 
-The trade-off is latency against one tested binary. A waiting item's runner
+The trade-off is latency against one tested binary. Outside the address and memory checker handoff, a waiting item's runner
 is idle while item 1 builds, as long as it would have taken to build its own;
 it then spends the pack, the upload, a poll and the install (about 20 s in the
 portable rows: 8 s of ownership check, 3 s of pack, 2 s of upload, 2 s of
@@ -1373,6 +1383,12 @@ that state's own. Its run name, `Nightly PURPOSE (admit|defer) of SHA
    full run and oracle audit, though an earlier cycle measured the same
    commit.
 
+While exactly one admitted run is visible, the window job checks that run
+at 30 and 60 seconds during the usual 90-second wait. A confirmed terminal
+response starts a fresh full plan using the complete run listing and ledger.
+An unsuccessful point request or a stale listing after an early wake falls
+back to the scheduled full refresh.
+
 **Historical worker windows.** A `nightly/SHA` dispatch runs that state's own
 workflow and tool. States before the window expansion still admit only
 04:00-07:00 Europe/Madrid. The coordinator reads each state's literal
@@ -1944,6 +1960,7 @@ multiple commands is not accepted.
 | --- | --- |
 | `/bench` | Existing `tools/ci/changes.c` selection for the pinned PR change. Documentation-only changes can select nothing; that is reported as unmeasured and schedules no native job. |
 | `/bench lexer` | The named benchmark or group from the existing selector vocabulary. Unknown names get the allowlist. Other examples include `parser`, `checker`, `ir`, and `tier1_programs`. |
+| `/bench compile_time` | The existing compile-time group plus the paired one-core SQLite shell and cold-runtime cases from the [compiler portfolio](commands/ci.md#end-to-end-compiler-portfolio), within the same request bound. |
 | `/bench compare` | The selected recipes on pinned base/head/base-control binaries, with matched warmups and repeated Williams ordering through the existing `time-runs` tool. |
 | `/bench full` | The comprehensive existing native measurement inventory, including conditioned and external-harness recipes. It does not rerun every hosted sanitizer just to collect optional numbers. |
 

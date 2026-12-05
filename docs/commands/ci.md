@@ -119,7 +119,9 @@ nothing, since the queue tested it before it landed.
 
   It takes its own run-id concurrency group. Like a pull request's run, it
   stops at its first failure (the owner's choice on 2026-11-12):
-  - its tests and fuzz campaigns wait for the policy job;
+  - its tests and fuzz campaigns wait for both policy and verified tool
+    preparation. Preparation can start as soon as the selector and evidence
+    jobs admit hosted work;
   - its rows, shards, vector draws and the fuzz campaigns' draws fail fast,
     each within its own matrix;
   - each shard stops at its first failing command (`parallel --fail-fast`,
@@ -1073,12 +1075,39 @@ SQLite debug objects matched the one-core reference within each block.
 The one-core references from different block directories have different
 digests. The archival evidence establishes equivalence within each block.
 
-Use the portfolio guide to run a specific case and CPU set on Benchpress
-through the existing host lock. On changes to the consumer workflow or its
-check, the hosted policy job regenerates the fixtures and verifies the pilot
-receipts at the exact pinned commit. Automated portfolio coverage still needs
-a bounded producer for nightly and `/bench` requests, with a calibrated
-paired plan that measures settled process-tree latency and CPU time.
+The paired producer uses the same recipes and independent output checks for
+both builds. Every observation must reproduce its build's one-core reference
+from the same working directory. Before each observation it removes the
+expected output files. The cold-runtime row also resets its private runtime
+cache. The profile keeps that row separate from warm compilation.
+
+The [fixed plan](../../tools/performance/plans/compiler-portfolio-v1.json)
+uses one discarded warmup per role and four six-round Williams blocks for
+each case and core count. Each round runs the base, candidate and the base
+binary again as a control. The existing paired reader evaluates the 3% settled
+latency budget with the same-base control and reports per-case intervals,
+total tree CPU time, driver peak RSS and useful work per second. It reports
+an inconclusive verdict when the same-base interval crosses the budget.
+The population is the selected host, CPU placement and executable pair.
+Instructions and cgroup peak memory remain separate diagnostic acquisitions
+through [the original portfolio harness](https://github.com/buster14a/buster-performance/blob/83cdd8b8c57a6988ca360dd1608cdfa196319325/docs/measurements/compiler-portfolio-2038/v1/README.md).
+
+The nightly snapshot runs 25 case/core pairs in four serial lock acquisitions,
+one per core count. The profile reuses the saved native campaign's compiler
+pair and corpus, and starts after its required coverage completes. Each job
+has a four-minute outer limit and a 150-second profile limit, with the
+existing five-minute cleanup allowance at nightly admission. The first-parent
+ledger records the required campaign. The portfolio has its own hosted report
+and acquires Benchpress after required measurement coverage completes.
+
+Use the portfolio guide for a specific case and CPU set under the existing
+host lock. `/bench compile_time` runs the two targeted one-core cases on the
+reviewed head and its pinned base. `/bench compare` includes them when it
+selects `compile_time`. A full manual dispatch with a reviewed `paired_base`
+and `compiler_portfolio=true` requests the nightly matrix. The hosted report
+replays the sealed observations and keeps missing or invalid coverage visible.
+On changes to the consumer workflow or harness, the hosted policy job also
+regenerates the fixtures and verifies the historical pilot at its exact pin.
 
 ## Requested and nightly paired checker reports
 

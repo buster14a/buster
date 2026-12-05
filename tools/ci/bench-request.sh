@@ -395,6 +395,18 @@ request()
 request_archive()
 {
     local run=$1 attempt=$2 destination=$3 listing id size member limit
+    local -a zip_names zip_read
+    # Benchpress has bsdtar, as used by the native bundle transport. Hosted
+    # jobs can also use unzip. Stream only the fixed member names below.
+    if command -v bsdtar > /dev/null; then
+        zip_names=(bsdtar -tf "$work/request.zip")
+        zip_read=(bsdtar -xOf "$work/request.zip")
+    elif command -v unzip > /dev/null; then
+        zip_names=(unzip -Z1 "$work/request.zip")
+        zip_read=(unzip -p "$work/request.zip")
+    else
+        fail 'bsdtar or unzip is required for the request archive'
+    fi
     mkdir -p "$destination"
     listing=$(api "repos/$repository/actions/runs/$run/artifacts?name=bench-request-$run-$attempt&per_page=100")
     id=$(jq -er --arg name "bench-request-$run-$attempt" --argjson run "$run" '
@@ -405,12 +417,12 @@ request_archive()
     api "repos/$repository/actions/artifacts/$id/zip" > "$work/request.zip"
     [ "$(stat -c %s "$work/request.zip")" -le 524288 ] || fail 'oversized archive'
     printf '%s\n' files.txt origin.tsv request.tsv selection.txt > "$work/expected-members"
-    unzip -Z1 "$work/request.zip" | LC_ALL=C sort > "$work/members"
+    "${zip_names[@]}" | LC_ALL=C sort > "$work/members"
     cmp "$work/members" "$work/expected-members" || fail 'unexpected archive members'
     for member in files.txt origin.tsv request.tsv selection.txt; do
         limit=16384
         if [ "$member" = files.txt ]; then limit=262144; fi
-        unzip -p "$work/request.zip" "$member" | head -c "$((limit + 1))" > "$destination/$member"
+        "${zip_read[@]}" "$member" | head -c "$((limit + 1))" > "$destination/$member"
         size=$(stat -c %s "$destination/$member")
         [ "$size" -le "$limit" ] || fail 'oversized request member'
     done
@@ -722,16 +734,15 @@ replay_result()
         jq -e --slurpfile replay "$work/replayed-values.json" '. == $replay[0]' "$work/claimed-values.json" > /dev/null || return 1
     done < <(jq -r '.metrics[] | select(.status == "complete") | .group' "$record")
 }
-# Read only bounded, explicitly named regular evidence members. The capture
-# manifest and reader verify their content identities before reporting.
-replay_program_quality()
+# Read only bounded evidence members below the expected artifact directory.
+# Extract by member name to a new regular file, never using archive metadata.
+replay_extract()
 {
-    local request=$1 destination=$2 member relative size total=0 count=0 controller
-    controller=$(kv "$request" controller)
+    local prefix=$1 destination=$2 member relative size total=0 count=0
     unzip -Z1 "$work/result.zip" > "$destination.entries" || return 1
     while IFS= read -r member; do
-        case "$member" in program-quality/|program-quality/*/) continue ;; program-quality/*) ;; *) continue ;; esac
-        relative=${member#program-quality/}
+        case "$member" in "$prefix/"|"$prefix/"*/) continue ;; "$prefix/"*) ;; *) continue ;; esac
+        relative=${member#"$prefix/"}
         [[ "$relative" =~ ^[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+){0,2}$ && "/$relative/" != */../* && "/$relative/" != */./* ]] || return 1
         [ ! -e "$destination/input/$relative" ] || return 1
         count=$((count + 1))
@@ -742,6 +753,14 @@ replay_program_quality()
         total=$((total + size))
         [ "$size" -le 8388608 ] && [ "$total" -le 67108864 ] || return 1
     done < "$destination.entries"
+    [ "$count" -gt 0 ]
+}
+
+replay_program_quality()
+{
+    local request=$1 destination=$2 controller
+    controller=$(kv "$request" controller)
+    replay_extract program-quality "$destination" || return 1
     mkdir -p "$destination/controller" || return 1
     git -C "$root" archive "$controller" tools/ci/program-quality.sh tools/performance \
         src/buster/compiler/profile_order.h docs/performance/buster-manifest-v1.schema.json |
@@ -758,6 +777,23 @@ replay_program_quality()
             (.verdict == "pass" or .verdict == "regression" or .verdict == "inconclusive" or .verdict == "invalid_incomplete" or .verdict == "not_measured")) |
         "Generated-program portfolio `generated-programs-v1` (targeted): **\(.verdict)**, \(.completed_cases)/5 cases complete."
     ' "$destination/program-quality-verdict.json"
+}
+
+replay_compiler_portfolio()
+{
+    local request=$1 destination=$2 controller
+    controller=$(kv "$request" controller)
+    replay_extract compiler-portfolio "$destination" || return 1
+    mkdir -p "$destination/controller" || return 1
+    git -C "$root" archive "$controller" tools/ci/compiler-portfolio-{run,profile}.sh tools/performance \
+        src/buster/compiler/profile_order.h docs/performance/buster-manifest-v1.schema.json |
+        tar -x -C "$destination/controller" || return 1
+    cc -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror "$destination/controller/tools/performance/paired.c" -lm \
+        -o "$destination/paired" || return 1
+    bash "$destination/controller/tools/ci/compiler-portfolio-profile.sh" replay targeted 1 \
+        "$(kv "$request" base)" "$(kv "$request" head)" "$destination/input" "$destination/paired" \
+        > "$destination/verdicts.jsonl" || return 1
+    bash "$destination/controller/tools/ci/compiler-portfolio-profile.sh" summary "$destination/verdicts.jsonl"
 }
 
 report()
@@ -802,10 +838,18 @@ report()
     api "repos/$repository/actions/runs/$run/artifacts?per_page=100" > "$work/artifacts.json"
     jq -e '.total_count <= 100' "$work/artifacts.json" > /dev/null || fail 'incomplete result artifact listing'
     : > "$work/rows.md"
-    local group name id quality_block= quality_summary= runtime= block_runtime seen_runtime=false
+    local group name id quality_block= quality_summary= portfolio_block= portfolio_summary=
+    local runtime= block_runtime seen_runtime=false
     if [ -f "$work/plan/program-quality-block.txt" ]; then
         quality_block=$(cat "$work/plan/program-quality-block.txt")
         quality_summary='Generated-program portfolio `generated-programs-v1` (targeted): **invalid_incomplete**, 0/5 cases verified.'
+    fi
+    local mode
+    mode=$(kv "$request" mode)
+    if { [ "$mode" = compare ] || { [ "$mode" = named ] && [ "$(kv "$request" selector)" = compile_time ]; }; } &&
+        git -C "$root" cat-file -e "$(kv "$request" controller):tools/ci/compiler-portfolio-profile.sh" 2> /dev/null; then
+        portfolio_block=$(awk -F '\t' '$2 == "compile_time" {print $1}' "$work/plan/blocks.tsv")
+        if [ -n "$portfolio_block" ]; then portfolio_summary='Targeted compiler portfolio v1 was incomplete or unavailable.'; fi
     fi
     while IFS= read -r group; do
         [[ "$group" =~ ^[a-z0-9_-]{1,64}$ ]] || fail 'invalid planned group'
@@ -858,6 +902,12 @@ report()
             invalid=$((invalid + 1))
             printf '| %s | incomplete | — | — | — | Build, smoke, capture or cleanup failed; partial rows are diagnostic |\n' "$group" >> "$work/rows.md"
         fi
+        if [ "$group" = "$portfolio_block" ] && [ "$(jq -r '.status' "$record")" = complete ]; then
+            local verified_portfolio
+            if verified_portfolio=$(replay_compiler_portfolio "$request" "$work/compiler-portfolio"); then
+                portfolio_summary=$verified_portfolio
+            fi
+        fi
         jq -r --arg mode "$(kv "$request" mode)" '
             .metrics[] |
             if .status != "complete" then
@@ -897,6 +947,7 @@ report()
         printf '| --- | ---: | ---: | ---: | ---: | --- |\n'
         cat "$work/rows.md"
         if [ -n "$quality_summary" ]; then printf '\n%s\n' "$quality_summary"; fi
+        if [ -n "$portfolio_summary" ]; then printf '\n#### Targeted compiler portfolio v1\n\n%s\n' "$portfolio_summary"; fi
         printf '\nRanges are observed minima/maxima, not confidence intervals. Repeated process samples share one build layout. Startup, internal validation/repetitions, and external reference tools are included. Kernel-level numeric output is retained in the raw logs.\n\n'
         printf '[Run and raw evidence artifacts](https://github.com/%s/actions/runs/%s) · [Request](https://github.com/%s/actions/runs/%s). Artifacts retain 90 days; preserve long-lived measurements in buster-performance.\n' "$repository" "$run" "$repository" "$dispatcher"
         footer "$request"

@@ -325,6 +325,48 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/count-base" HEAD^1
           bash tools/ci/compile-count.sh check "$RUNNER_TEMP/count-base" "$GITHUB_WORKSPACE" "$BUSTER_CORPUS" "$RUNNER_TEMP/compile-count"
 
+      - name: Build the sanitizer checker's native object
+        id: checker-build
+        if: github.event_name == 'merge_group' && github.run_attempt == '1' && inputs.host_arch == 'vector' && (env.BUSTER_VECTOR_ITEM == 'm2' || env.BUSTER_VECTOR_ITEM == 'a2')
+        run: bash tools/ci/hosted-product.sh checker-build
+
+      - name: Publish the same-attempt sanitizer checker object
+        if: steps.checker-build.outputs.digest != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sanitizer-checker-${{ env.BUSTER_SANITIZER }}-O${{ inputs.optimization }}-${{ github.run_attempt }}-${{ steps.checker-build.outputs.digest }}
+          path: ${{ runner.temp }}/sanitizer-checker/
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Build the other sanitizer link inputs and the owner's instrumented checker IR
+        id: checker-inputs
+        if: github.event_name == 'merge_group' && github.run_attempt == '1' && inputs.host_arch == 'vector' && (env.BUSTER_VECTOR_ITEM == 'm1' || env.BUSTER_VECTOR_ITEM == 'a1')
+        run: bash tools/ci/hosted-product.sh checker-inputs
+
+      - name: Look for the same-attempt sanitizer checker
+        id: checker
+        if: steps.checker-inputs.outputs.ready == 'true'
+        uses: ./.github/actions/vector-runtime
+        env:
+          CHECKER_TREE: ${{ steps.checker-inputs.outputs.tree }}
+        with:
+          script: bash tools/ci/vector-draw.sh checker-product "$CHECKER_TREE"
+
+      - name: Download the sanitizer checker object
+        if: steps.checker.outputs.name != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ steps.checker.outputs.name }}
+          path: ${{ runner.temp }}/sanitizer-checker
+
+      - name: Compare checker toolchains, build graphs and instrumented IR
+        if: steps.checker.outputs.name != ''
+        env:
+          CHECKER_DIGEST: ${{ steps.checker.outputs.digest }}
+        run: bash tools/ci/hosted-product.sh checker-select "$RUNNER_TEMP/sanitizer-checker" "$CHECKER_DIGEST"
+
       # A vector configuration's product (#2032): its item 1's holder builds it, on a CPU whose probe qualified (the
       # build runs the executable), and publishes it in this run alone, by a name that holds its attempt and its
       # SHA-256. Every other item waits for it here, after its own setup, and fails without it: when no candidate can

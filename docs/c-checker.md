@@ -10966,6 +10966,25 @@ arguments against the function. The checker now gives these as clang does.
   an undeclared name, which the walk builds no node of, gets it too, after the
   name's error, as clang reads it as an expression; a type name's doesn't
   (`check_input_alignof_undeclared`, #1946).
+- **alignof of a declaration** (#4134). An alignof of an expression that names
+  a variable or accesses a member answers its declaration's alignment, as
+  clang's `GetAlignOfExpr` and `ASTContext::getDeclAlign` do, not its type's.
+  A variable's aligned attribute (`_Alignas` too) gives it alone, even below
+  the type's. A member's is the larger of its attribute's and its type's, no
+  more than its record's alignment (an anonymous member's own record) and the
+  lowest set bit of its offset there; in a packed record, or for a packed
+  member, its attribute's alone, 1 without one (`#pragma pack` counts through
+  the record's alignment). Parentheses, `__extension__`, `_Generic` and
+  `__builtin_choose_expr` are looked through (the constant reader looks through
+  the first two), a comma isn't. The reader turns a name's query into one of
+  the type aligned so (`check_input_expression_act`, the constant reader's
+  `check_constant_object_alignment`); a member access's builder gives
+  `check_action_query` the access's base as alignof's otherwise unused operand
+  1 and the member's name (`check_graph_alignof_member`,
+  `check_constant_alignof_member`, the node machine's fallback action), and the
+  transitions' memo, which doesn't key on the record, leaves those nodes out.
+  Left: a function's aligned attribute, which clang answers and buster answers
+  as GNU's 4, and an attribute a variable inherits from an earlier declaration.
 - **`-Wgnu-designator`** (#2202, `check_input_gnu_designator`). GNU's designators
   get the warnings clang's parser gives as it reads them, where the reader
   prepares the initializer: an array designation of one designator without

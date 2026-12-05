@@ -30,14 +30,17 @@ struct InterpreterNativeFrame
     uint64_t vectors[BUSTER_ABI_VECTOR_ARGUMENTS];
     const uint8_t* stack;
     uint64_t stack_bytes;
-    uint64_t vector_count;
+    // Vector count for variadics, or the Swift indirect result pointer.
+    uint64_t call_rax;
     InterpreterValue integer_result;
     InterpreterValue vector_result;
     InterpreterValue x87_result;
-    uint64_t x87;
+    // 0 for ordinary results, 1 for st0 and 2 for the additional Swift result registers.
+    uint64_t result_mode;
     // The static chain (#148, InterpreterNativeRequest.chain), in r10 at the call.
     uint64_t chain;
     uint64_t contexts[2];
+    uint64_t extra_results[4];
 };
 
 _Static_assert(BUSTER_ABI_INTEGER_ARGUMENTS == 6 && BUSTER_ABI_VECTOR_ARGUMENTS == 8, "the native bridge implements SysV x86-64");
@@ -45,13 +48,15 @@ _Static_assert(offsetof(InterpreterNativeFrame, integers) == 8, "native gp offse
 _Static_assert(offsetof(InterpreterNativeFrame, vectors) == 56, "native xmm offset");
 _Static_assert(offsetof(InterpreterNativeFrame, stack) == 120, "native stack source offset");
 _Static_assert(offsetof(InterpreterNativeFrame, stack_bytes) == 128, "native stack size offset");
-_Static_assert(offsetof(InterpreterNativeFrame, vector_count) == 136, "native al offset");
+_Static_assert(offsetof(InterpreterNativeFrame, call_rax) == 136, "native call rax offset");
 _Static_assert(offsetof(InterpreterNativeFrame, integer_result) == 144, "native integer result offset");
 _Static_assert(offsetof(InterpreterNativeFrame, vector_result) == 160, "native xmm result offset");
 _Static_assert(offsetof(InterpreterNativeFrame, x87_result) == 176, "native st0 result offset");
-_Static_assert(offsetof(InterpreterNativeFrame, x87) == 192, "native st0 flag offset");
+_Static_assert(offsetof(InterpreterNativeFrame, result_mode) == 192, "native result mode offset");
 _Static_assert(offsetof(InterpreterNativeFrame, chain) == 200, "native static chain offset");
 _Static_assert(offsetof(InterpreterNativeFrame, contexts) == 208, "native Swift context offset");
+
+_Static_assert(offsetof(InterpreterNativeFrame, extra_results) == 224, "native extended Swift results offset");
 
 // r12 owns the frame across the foreign call, and rbp owns the original stack. rsp is aligned before the call and
 // the outgoing area starts exactly at rsp; the call's return address therefore precedes its first stack argument.
@@ -93,7 +98,15 @@ static __attribute__((naked, noinline)) void interpreter_native_bridge(Interpret
         "movq %xmm1, 168(%r12)\n"
         "cmpq $0, 192(%r12)\n"
         "je 1f\n"
+        "cmpq $2, 192(%r12)\n"
+        "je 2f\n"
         "fstpt 176(%r12)\n"
+        "jmp 1f\n"
+        "2:\n"
+        "movq %rcx, 224(%r12)\n"
+        "movq %r8, 232(%r12)\n"
+        "movq %xmm2, 240(%r12)\n"
+        "movq %xmm3, 248(%r12)\n"
         "1:\n"
         "leaq -8(%rbp), %rsp\n"
         "popq %r12\n"
@@ -216,7 +229,38 @@ static bool interpreter_native_put(const InterpreterNativeArea* area, AbiLocatio
     const bool prefix_valid = size <= UINT32_MAX && abi_location_prefix_valid(location, (uint32_t)size);
     size = size <= UINT32_MAX ? abi_location_size(location, (uint32_t)size) : size;
     bool result = location.kind == BUSTER_ABI_LOCATION_IGNORE;
-    if (prefix_valid && location.kind == BUSTER_ABI_LOCATION_STACK)
+    if (abi_swift_direct_location(location))
+    {
+        if (!abi_swift_components_valid(location, size))
+        {
+            return false;
+        }
+        const uint32_t registered = abi_swift_registered(location);
+        const uint32_t spills = abi_swift_part_count(location) - registered;
+        result = spills == 0 || (uint64_t)location.stack_offset + BUSTER_ABI_SLOT_BYTES * spills <= area->stack_capacity;
+        for (uint32_t k = 0; result && k < abi_swift_part_count(location); k += 1)
+        {
+            const bool stack = abi_swift_component_register(location, k) == BUSTER_ABI_REGISTER_NONE;
+            const uint32_t offset = stack ? location.stack_offset + abi_swift_spills_before(location, k) * BUSTER_ABI_SLOT_BYTES :
+                                            interpreter_native_register_slot(abi_swift_component_register(location, k));
+            uint8_t* map = stack ? area->stack_defined : area->registers_defined;
+            interpreter_native_store((stack ? area->stack : area->registers) + offset, map == 0 ? 0 : map + offset,
+                                     bytes + abi_swift_part_offset(location, k), defined == 0 ? 0 : defined + abi_swift_part_offset(location, k), abi_swift_part_bytes(location, k));
+        }
+        return result;
+    }
+    if (flags == BUSTER_ABI_FLAG_SWIFT_PAIR && location.kind == BUSTER_ABI_LOCATION_STACK_PARTS)
+    {
+        result = size == 8 && location.registers[0] == BUSTER_ABI_SLOT_BYTES &&
+                 (uint64_t)location.stack_offset + 2 * BUSTER_ABI_SLOT_BYTES <= area->stack_capacity;
+        for (uint32_t k = 0; result && k < 2; k += 1)
+        {
+            const uint32_t offset = location.stack_offset + k * BUSTER_ABI_SLOT_BYTES;
+            interpreter_native_store(area->stack + offset, area->stack_defined == 0 ? 0 : area->stack_defined + offset,
+                                     bytes + 4 * k, defined == 0 ? 0 : defined + 4 * k, 4);
+        }
+    }
+    else if (prefix_valid && location.kind == BUSTER_ABI_LOCATION_STACK)
     {
         // The whole value at its offset; or a part alone in its 8-byte slot (an eightbyte at a time, #765), the value's
         // high eightbyte (HIGH) or its low one (LOW), the other one not passed.
@@ -238,8 +282,9 @@ static bool interpreter_native_put(const InterpreterNativeArea* area, AbiLocatio
         result = size <= first + 16 && (size <= first + 8 || location.registers[1] != BUSTER_ABI_REGISTER_NONE || split);
         for (uint32_t part = 0; result && part < 2; part += 1)
         {
-            const uint64_t offset = first + 8 * part;
-            const uint64_t take = offset < size ? (size - offset < 8 ? size - offset : 8) : 0;
+            const uint64_t width = flags == BUSTER_ABI_FLAG_SWIFT_PAIR ? 4 : 8;
+            const uint64_t offset = first + width * part;
+            const uint64_t take = offset < size ? (size - offset < width ? size - offset : width) : 0;
             const uint8_t r = location.registers[part];
             const uint32_t slot = r == BUSTER_ABI_REGISTER_NONE ? UINT32_MAX : interpreter_native_register_slot(r);
             if (r != BUSTER_ABI_REGISTER_NONE)
@@ -269,12 +314,16 @@ static bool interpreter_native_returns(AbiReturn returned, bool* x87)
 {
     bool result = returned.kind == BUSTER_ABI_RESULT_REGISTERS;
     *x87 = false;
+    if (abi_swift_direct_result(returned))
+    {
+        return abi_swift_result_components(returned) != 0;
+    }
     for (uint32_t part = 0; result && part < BUSTER_ABI_RESULT_PARTS; part += 1)
     {
         const uint8_t r = returned.registers[part];
         const bool word = r == BUSTER_ABI_RAX || r == BUSTER_ABI_RDX || r == BUSTER_ABI_REGISTER_VECTOR || r == BUSTER_ABI_REGISTER_VECTOR + 1;
         const bool top = r == BUSTER_ABI_REGISTER_X87;
-        result = r == BUSTER_ABI_REGISTER_NONE || (word && returned.part_bytes == 8) || (top && returned.part_bytes == 16);
+        result = r == BUSTER_ABI_REGISTER_NONE || (word && (returned.part_bytes == 8 || (returned.flags == BUSTER_ABI_FLAG_SWIFT_PAIR && returned.part_bytes == 4))) || (top && returned.part_bytes == 16);
         *x87 = *x87 || top;
     }
     return result;
@@ -288,11 +337,21 @@ static void interpreter_native_returned(const InterpreterNativeFrame* frame, Abi
     for (uint32_t part = 0; part < BUSTER_ABI_RESULT_PARTS; part += 1)
     {
         const uint8_t r = returned.registers[part];
-        const uint64_t offset = first + (uint64_t)part * returned.part_bytes;
-        const uint8_t* source = r == BUSTER_ABI_RAX ? (const uint8_t*)&frame->integer_result.low : r == BUSTER_ABI_RDX ? (const uint8_t*)&frame->integer_result.high
-                              : r == BUSTER_ABI_REGISTER_VECTOR ? (const uint8_t*)&frame->vector_result.low : r == BUSTER_ABI_REGISTER_VECTOR + 1 ? (const uint8_t*)&frame->vector_result.high
-                                                                                                                                              : (const uint8_t*)&frame->x87_result;
-        const uint64_t available = r == BUSTER_ABI_REGISTER_X87 ? 10 : 8;
+        const uint64_t offset = abi_swift_direct_result(returned) ? abi_swift_result_offset(returned, part) : first + (uint64_t)part * returned.part_bytes;
+        const uint8_t* source;
+        switch (r)
+        {
+            case BUSTER_ABI_RAX: source = (const uint8_t*)&frame->integer_result.low; break;
+            case BUSTER_ABI_RDX: source = (const uint8_t*)&frame->integer_result.high; break;
+            case BUSTER_ABI_REGISTER_VECTOR: source = (const uint8_t*)&frame->vector_result.low; break;
+            case BUSTER_ABI_REGISTER_VECTOR + 1: source = (const uint8_t*)&frame->vector_result.high; break;
+            case BUSTER_ABI_RCX: source = (const uint8_t*)&frame->extra_results[0]; break;
+            case BUSTER_ABI_R8: source = (const uint8_t*)&frame->extra_results[1]; break;
+            case BUSTER_ABI_REGISTER_VECTOR + 2: source = (const uint8_t*)&frame->extra_results[2]; break;
+            case BUSTER_ABI_REGISTER_VECTOR + 3: source = (const uint8_t*)&frame->extra_results[3]; break;
+            default: source = (const uint8_t*)&frame->x87_result; break;
+        }
+        const uint64_t available = r == BUSTER_ABI_REGISTER_X87 ? 10 : abi_swift_direct_result(returned) ? abi_swift_result_width(returned, part) : returned.flags == BUSTER_ABI_FLAG_SWIFT_PAIR ? 4 : 8;
         const uint64_t take = r == BUSTER_ABI_REGISTER_NONE || offset >= size ? 0 : size - offset < available ? size - offset : available;
         if (take != 0)
         {
@@ -576,7 +635,8 @@ static bool interpreter_native_invoke(const InterpreterNativeRequest* request, I
         // flags takes none, and an aggregate result leaves the call no value of its own.
         ok = ok && (abi == 0 || (request->passed != 0 && request->binding->flags == 0 && abi->stack_bytes <= BUSTER_INTERPRETER_NATIVE_STACK_BYTES &&
                                 abi->stack_alignment_log2 <= BUSTER_ABI_STACK_ALIGNMENT_LOG2 && (request->result_size == 0 || request->result_type == IR_VOID)));
-        ok = ok && (callee_pop == 0 || (!request->variadic && request->result_size == 0 && callee_pop == abi_swift_callee_pop_slots(abi->stack_bytes)));
+        ok = ok && (callee_pop == 0 || (!request->variadic && (request->result_size == 0 || abi->result.kind == BUSTER_ABI_RESULT_REGISTERS || abi_hidden_register(abi->result) == BUSTER_ABI_RAX) &&
+                                             callee_pop == abi_swift_callee_pop_slots(abi->stack_bytes)));
     }
     InterpreterNativeFrame frame = {
         0
@@ -607,16 +667,16 @@ static bool interpreter_native_invoke(const InterpreterNativeRequest* request, I
         frame.address = request->binding->address;
         frame.chain = request->chain;
         frame.stack = stack;
-        frame.x87 = request->result_type == IR_F80;
+        frame.result_mode = request->result_type == IR_F80;
         if (aggregate_result)
         {
-            // The destination's bytes, which the callee writes through a hidden pointer, the first integer argument, or
-            // the bridge from the registers that return them.
+            // The callee writes a memory result through its hidden pointer (System V rdi or Swift rax).
+            // For a register result the bridge copies the returned parts into the destination.
             bool x87 = false;
             ok = (request->runtime == 0 || interpreter_native_range(request->runtime, request->destination, request->result_size, true, &destination)) &&
                  (abi->result.kind == BUSTER_ABI_RESULT_MEMORY || interpreter_native_returns(abi->result, &x87));
-            frame.x87 = x87;
-            if (abi->result.kind == BUSTER_ABI_RESULT_MEMORY)
+            frame.result_mode = x87 ? 1 : abi_swift_direct_result(abi->result) ? 2 : 0;
+            if (abi->result.kind == BUSTER_ABI_RESULT_MEMORY && abi_hidden_register(abi->result) == BUSTER_ABI_RDI)
             {
                 memcpy(registers, &request->destination, sizeof(request->destination));
             }
@@ -680,7 +740,7 @@ static bool interpreter_native_invoke(const InterpreterNativeRequest* request, I
         const uint64_t outgoing = abi != 0 ? abi->stack_bytes : stack_bytes;
         const uint64_t popped = (uint64_t)callee_pop * BUSTER_ABI_SLOT_BYTES;
         frame.stack_bytes = ((outgoing > popped ? outgoing : popped) + 15) & ~15ull;
-        frame.vector_count = abi != 0 ? abi->vector_registers : vectors;
+        frame.call_rax = abi != 0 && abi_hidden_register(abi->result) == BUSTER_ABI_RAX ? request->destination : abi != 0 ? abi->vector_registers : vectors;
         if (contexts != 0 || callee_pop != 0)
         {
             interpreter_native_swift_bridge(&frame, interpreter_native_bridge);

@@ -25,5 +25,7 @@
 # SQLITE_CORRUPT_PAGE and kin, glibc's assert), 160,777,635 (-1.08%). Runs of plain blocks lexed in a function of their
 # own, 158,127,280 (main 539c558f8 read 160,238,563 there, -1.32%). The names hashed in a pass of their own and the
 # files with #pragma once listed, 156,959,265 (#3980's tree read 158,432,963 there, -0.93%).
+# PR #4147's type checking and ABI layout fixes read 158,648,585 on the same native CI command
+# (main a8dcf3e14 read 156,992,251, +1.06%).
 # #3817 holds step 1's moves to zero or less.
-156959265
+158648585

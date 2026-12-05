@@ -346,6 +346,54 @@ pass
 FIXTURE_FIND_MISSES=2 product thread || { cat "$work/log"; fail 'a listed product the lookup serves late'; }
 [ "$(find_calls)" -eq 3 ] && [ "$(output name)" = "$products-1-thread-$sha" ] || fail "a late-served product: $(find_calls) lookups, $(output name)"
 grep -q 'lookup served thread.s product after' "$work/log" || fail 'a late-served product without its wait'
+checker_tree="$work/checker-build"
+mkdir -p "$checker_tree"
+cat > "$checker_tree/build-Release.ninja" <<'NINJA'
+rule local_checker
+  command = sh -c 'sleep "$${FIXTURE_CHECKER_SECONDS:-0}" && exit "$${FIXTURE_CHECKER_STATUS:-0}"'
+build Release/codegen/main_unit_checker/native.o: local_checker
+NINJA
+# The helper must belong to this exact attempt and optimization. An ambiguous listing fails closed.
+checker_product()
+{
+    : > "$GITHUB_OUTPUT"
+    reset_calls
+    BUSTER_SANITIZER=memory VECTOR_DRAW_CHECKER_LIMIT=0 bash "$draw_script" checker-product "$checker_tree" > "$work/log" 2>&1
+}
+artifacts "sanitizer-checker-memory-O3-1-$sha" "sanitizer-checker-memory-O3-2-$other" "sanitizer-checker-memory-O2-1-$other"
+checker_product && [ "$(output digest)" = "$sha" ] && [ ! -s "$FIXTURE/rest-calls" ] || fail 'same-attempt MSan checker selection'
+artifacts "sanitizer-checker-memory-O3-2-$other" "sanitizer-checker-address-O3-1-$sha"
+checker_product && [ -z "$(output name)" ] || fail 'a checker from another attempt or sanitizer must use local codegen'
+artifacts "sanitizer-checker-memory-O3-1-$sha" "sanitizer-checker-memory-O3-1-$other"
+if checker_product; then fail 'an ambiguous MSan checker'; fi
+[ -z "$(output name)" ] || fail 'an ambiguous MSan checker produced an artifact name'
+artifacts "sanitizer-checker-memory-O3-1-$sha"
+FIXTURE_CHECKER_SECONDS=60 FIXTURE_LATE_LISTINGS=2 FIXTURE_LATE="sanitizer-checker-memory-O3-1-$sha" checker_product &&
+    [ "$(output digest)" = "$sha" ] || fail 'a helper that arrives during local code generation'
+artifacts
+if FIXTURE_CHECKER_STATUS=1 checker_product; then fail 'a failed local checker without a helper'; fi
+pass
+# CMake's link input requires both the owner's optimized IR and the exact native object from that manifest.
+package="$work/msan-checker"
+mkdir "$package"
+printf 'instrumented IR' > "$package/ir"
+printf 'native code' > "$package/native.o"
+ir_hash=$(sha256sum "$package/ir")
+native_hash=$(sha256sum "$package/native.o")
+printf '%s  checker.bc\n%s  native.o\n' "${ir_hash%% *}" "${native_hash%% *}" > "$package/hashes"
+verify_checker()
+{
+    bash "$root/tools/ci/verified-checker.sh" "$package/ir" "$package" "$package/linked/native.o" > "$work/log" 2>&1
+}
+verify_checker && cmp "$package/native.o" "$package/linked/native.o" || fail 'a verified checker object'
+printf 'changed' >> "$package/native.o"
+if verify_checker; then fail 'a corrupt checker object'; fi
+cp "$package/linked/native.o" "$package/native.o"
+printf 'changed' >> "$package/ir"
+if verify_checker; then fail 'checker IR built with different inputs'; fi
+pass
+# Restore the normal product fixture for the lookup checks below.
+artifacts "$p-1-assign-1-m1x2-t2x3" "$p-1-assign-2-t1x4" "$products-1-thread-$sha" "$products-1-memory-$other"
 # The lookup never serves it, or always fails: it fails closed, naming no product for the download.
 for variant in misses fail; do
     if [ "$variant" = misses ]; then

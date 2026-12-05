@@ -578,6 +578,7 @@ struct CheckLowerAbi
     uint32_t* first;
     uint8_t* variadic;
     bool ocl;
+    bool swift_records;
     uint32_t count;
     uint32_t argument_count;
     uint32_t capacity;
@@ -884,6 +885,7 @@ struct CheckLowerWriter
     bool aggregates;
     const CheckProgramBody* body;
     TypeId result;
+    AbiReturn return_abi;
     // Every type's classification, made before the bodies, so that a function's own result (in registers, or through
     // the hidden pointer that is then local `hidden`, parameter 0) decides its returns.
     const AbiTable* abi_table;
@@ -1125,6 +1127,7 @@ static inline uint32_t check_lower_initializer_of(const CheckLowerWriter* writer
 #define BUSTER_CHECK_LOWER_VLA_NONE 0
 #define BUSTER_CHECK_LOWER_VLA_DECLARED 1
 #define BUSTER_CHECK_LOWER_VLA_ALLOCATED 2
+#define BUSTER_CHECK_LOWER_INDIRECT_PARAMETER 3
 
 // A writer's token that is an expression node's (check_lower_expand's and check_lower_plain's), the node marked by the top
 // bit (no unit has 2^31 nodes, and BUSTER_CHECK_NONE is no node), which a failure (check_lower_fail) and the part's end
@@ -1289,17 +1292,384 @@ static __attribute__((noinline)) uint16_t check_lower_place_contexts(CheckLowerA
     return registers;
 }
 
-static bool check_lower_swift_scalar_signature(const TypeTable* types, TypeId function)
+// Two adjacent four-byte scalar fields, at least one of them a float. Swift keeps the two
+// components separate, including the two elements of float[2]. Return the floating component mask.
+static uint32_t check_lower_swift_pair(const TypeTable* types, TypeId type)
+{
+    const TypeId base = type_unqualified(type_strip_aligned(types, type));
+    uint32_t floating = 0;
+    if (type_kind(types, base) == BUSTER_TYPE_KIND_STRUCT && type_size(types, base) == 8 &&
+        type_alignment_log2(types, type) >= 2 && type_alignment_log2(types, type) <= 3)
+    {
+        const uint32_t tag = types->types.index[type_index(base)];
+        const uint32_t first = types->tags.member_begin[tag];
+        const uint32_t count = types->tags.member_count[tag];
+        uint32_t lanes = 0;
+        for (uint32_t m = 0; m < count && count <= 2; m += 1)
+        {
+            const TypeId field = type_unqualified(type_strip_aligned(types, types->members.type[first + m]));
+            const bool array = type_kind(types, field) == BUSTER_TYPE_KIND_ARRAY;
+            const TypeId element = array ? type_unqualified(type_strip_aligned(types, type_element(types, field))) : field;
+            if (types->members.flags[first + m] == 0 && types->members.offset[first + m] == m * 32 &&
+                type_size(types, element) == 4 && check_lower_swift_scalar(types, element))
+            {
+                const uint32_t mask = count == 1 && array && type_size(types, field) == 8 ? 3u : type_size(types, field) == 4 ? 1u << m : 0;
+                lanes |= mask;
+                floating |= element == BUSTER_TYPE_FLOAT ? mask : 0;
+            }
+        }
+        floating = lanes == 3 ? floating : 0;
+    }
+    return floating;
+}
+
+// Swift coalesces integer fields in an eightbyte but passes each float separately. For these direct records
+// each occupied eightbyte holds one component. Bit k of floating identifies an SSE component at offset 8*k.
+static bool check_lower_swift_record(const TypeTable* types, TypeId type, uint32_t* floating)
+{
+    const TypeId base = type_unqualified(type_strip_aligned(types, type));
+    const uint64_t size = type_size(types, base);
+    bool supported = type_kind(types, base) == BUSTER_TYPE_KIND_STRUCT && type_is_complete(types, base) &&
+                     size != 0 && size <= 2 * BUSTER_ABI_SLOT_BYTES && type_alignment_log2(types, type) <= BUSTER_ABI_SLOT_LOG2;
+    uint32_t integers = 0;
+    uint32_t floats = 0;
+    if (supported)
+    {
+        const uint32_t tag = types->types.index[type_index(base)];
+        const uint32_t first = types->tags.member_begin[tag];
+        const uint32_t count = types->tags.member_count[tag];
+        for (uint32_t m = first; supported && m < first + count; m += 1)
+        {
+            const TypeId field = type_unqualified(type_strip_aligned(types, types->members.type[m]));
+            const bool array = type_kind(types, field) == BUSTER_TYPE_KIND_ARRAY;
+            const TypeId element = array ? type_unqualified(type_strip_aligned(types, type_element(types, field))) : field;
+            const uint64_t bytes = type_size(types, element);
+            const uint64_t extent = type_size(types, field);
+            const uint64_t offset = types->members.offset[m] / 8;
+            supported = types->members.flags[m] == 0 && check_lower_swift_scalar(types, element) && bytes != 0 && bytes <= 8 &&
+                        extent != 0 && extent <= size && offset <= size - extent && extent % bytes == 0 &&
+                        (offset & (bytes - 1)) == 0 && type_alignment_log2(types, base) >= type_alignment_log2(types, element);
+            for (uint64_t at = offset; supported && at < offset + extent; at += bytes)
+            {
+                const uint32_t bit = 1u << (at / 8);
+                if (element == BUSTER_TYPE_FLOAT || element == BUSTER_TYPE_DOUBLE)
+                {
+                    supported = (at % 8) == 0 && ((integers | floats) & bit) == 0;
+                    floats |= bit;
+                }
+                else
+                {
+                    supported = (floats & bit) == 0;
+                    integers |= bit;
+                }
+            }
+        }
+        supported = supported && (integers | floats) == (size > 8 ? 3u : 1u);
+    }
+    *floating = floats;
+    return supported || check_lower_swift_pair(types, type) != 0;
+}
+
+// Adding integer storage to a union overrides any floating component it overlaps.
+static void check_lower_swift_integer_bytes(uint32_t offset, uint32_t bytes, uint32_t* integers, uint32_t* starts, uint32_t* singles, uint32_t* doubles)
+{
+    const uint32_t last = offset + bytes - 1;
+    const uint32_t first_lane = offset / 4;
+    const uint32_t lanes = ((1u << (last / 4 + 1)) - 1u) & ~((1u << first_lane) - 1u);
+    const uint32_t overlapping = *doubles & (lanes | (lanes >> 1));
+    *starts |= (*singles & lanes) | overlapping | (overlapping << 1) | (lanes & ~(offset % 4 == 0 ? 0u : (1u << first_lane)));
+    *integers |= lanes | overlapping | (overlapping << 1);
+    *singles &= ~*integers;
+    *doubles &= ~overlapping;
+}
+
+// Complex values contribute their real and imaginary parts. Short GNU vectors with multiple
+// elements also decompose into scalars, while a legal 16-byte vector is one vector component.
+static TypeId check_lower_swift_element(const TypeTable* types, TypeId type, uint32_t kind)
+{
+    if (kind == BUSTER_TYPE_KIND_ARRAY || kind == BUSTER_TYPE_KIND_COMPLEX)
+    {
+        return type_element(types, type);
+    }
+    if (kind == BUSTER_TYPE_KIND_VECTOR)
+    {
+        const TypeId element = type_element(types, type);
+        const uint64_t size = type_size(types, type);
+        if ((size == 4 || size == 8) && type_size(types, element) < size && type_unqualified(element) != BUSTER_TYPE_BOOL)
+        {
+            return element;
+        }
+    }
+    return 0;
+}
+
+// Classify a record of aligned four- and eight-byte scalars in four-byte units. A union
+// preserves a floating component only when every overlapping member agrees on its type.
+static AbiSwiftLayout check_lower_swift_layout(const TypeTable* types, TypeId type)
+{
+    const TypeId base = type_unqualified(type_strip_aligned(types, type));
+    const uint32_t kind = type_kind(types, base);
+    const uint64_t size = type_size(types, base);
+    AbiSwiftLayout layout = { 0 };
+    if ((kind != BUSTER_TYPE_KIND_STRUCT && kind != BUSTER_TYPE_KIND_UNION) || size == 0 || size > UINT16_MAX || !type_is_complete(types, base))
+    {
+        return layout;
+    }
+    struct { TypeId type; uint32_t offset; } pending[32] = { { base, 0 } };
+    uint32_t left = 1;
+    uint32_t integers = 0;
+    uint32_t integer_starts = 0;
+    uint32_t singles = 0;
+    uint32_t doubles = 0;
+    uint32_t visits = 0;
+    while (left != 0)
+    {
+        if (++visits > 1024)
+        {
+            return layout;
+        }
+        left -= 1;
+        const TypeId field = type_unqualified(type_strip_aligned(types, pending[left].type));
+        const uint32_t offset = pending[left].offset;
+        const uint32_t field_kind = type_kind(types, field);
+        const uint64_t bytes = type_size(types, field);
+        const TypeId element = check_lower_swift_element(types, field, field_kind);
+        if (offset > size || bytes > size - offset || bytes == 0)
+        {
+            return layout;
+        }
+        if (field_kind == BUSTER_TYPE_KIND_STRUCT || field_kind == BUSTER_TYPE_KIND_UNION)
+        {
+            const uint32_t tag = types->types.index[type_index(field)];
+            const uint32_t first = types->tags.member_begin[tag];
+            const uint32_t count = types->tags.member_count[tag];
+            if (count > BUSTER_ARRAY_LENGTH(pending) - left)
+            {
+                return layout;
+            }
+            for (uint32_t m = first; m < first + count; m += 1)
+            {
+                const uint64_t bits = types->members.offset[m];
+                if (types->members.flags[m] == BUSTER_TYPE_MEMBER_BIT_FIELD)
+                {
+                    const uint32_t width = types->members.bit_width[m];
+                    if (bits > bytes * 8 || width > bytes * 8 - bits || (width != 0 && (uint64_t)offset * 8 + bits + width > 32u * 8u))
+                    {
+                        return layout;
+                    }
+                    if (width != 0)
+                    {
+                        check_lower_swift_integer_bytes(offset + (uint32_t)(bits / 8), (uint32_t)((bits % 8 + width + 7) / 8),
+                                                        &integers, &integer_starts, &singles, &doubles);
+                    }
+                    continue;
+                }
+                if (types->members.flags[m] != 0 || (bits & 7u) != 0 || bits / 8 > bytes)
+                {
+                    return layout;
+                }
+                pending[left].type = types->members.type[m];
+                pending[left++].offset = offset + (uint32_t)(bits / 8);
+            }
+        }
+        else if (element != 0)
+        {
+            const uint64_t item = type_size(types, element);
+            if (item == 0 || bytes % item != 0 || bytes / item > BUSTER_ARRAY_LENGTH(pending) - left)
+            {
+                return layout;
+            }
+            for (uint32_t at = 0; at < bytes; at += (uint32_t)item)
+            {
+                pending[left].type = element;
+                pending[left++].offset = offset + at;
+            }
+        }
+        else
+        {
+            if (offset + bytes > 32 || !check_lower_swift_scalar(types, field) || (bytes != 1 && bytes != 2 && bytes != 4 && bytes != 8) || offset % bytes != 0 ||
+                type_alignment_log2(types, base) < type_alignment_log2(types, field))
+            {
+                return layout;
+            }
+            const uint32_t start = 1u << (offset / 4);
+            const uint32_t occupied = bytes <= 4 ? start : start | (start << 1);
+            const uint32_t overlapping = doubles & (occupied | (occupied >> 1));
+            const bool single = field == BUSTER_TYPE_FLOAT && overlapping == 0 && (integers & occupied) == 0;
+            const bool wide = field == BUSTER_TYPE_DOUBLE && ((singles | integers) & occupied) == 0;
+            if (single)
+            {
+                singles |= start;
+            }
+            else if (wide)
+            {
+                doubles |= start;
+            }
+            else
+            {
+                check_lower_swift_integer_bytes(offset, (uint32_t)bytes, &integers, &integer_starts, &singles, &doubles);
+            }
+        }
+    }
+    uint32_t count = 0;
+    for (uint32_t k = 0; k < 8; k += 1)
+    {
+        const uint32_t bit = 1u << k;
+        if (((integers | singles | doubles) & bit) == 0)
+        {
+            continue;
+        }
+        const bool floating = ((singles | doubles) & bit) != 0;
+        const bool wide = (doubles & bit) != 0 || (!floating && (k & 1u) == 0 && (integers & (bit << 1)) != 0);
+        if ((!floating && (integer_starts & bit) == 0) || k * 4 + (wide ? 8u : 4u) > size)
+        {
+            return (AbiSwiftLayout){ 0 };
+        }
+        layout.starts |= (uint8_t)bit;
+        layout.floating |= (uint8_t)((uint32_t)floating << count);
+        layout.wide |= (uint8_t)((uint32_t)wide << count);
+        count += 1;
+        k += wide;
+    }
+    return layout;
+}
+
+static AbiSwiftLayout check_lower_swift_direct_layout(const TypeTable* types, TypeId type)
+{
+    const AbiSwiftLayout layout = check_lower_swift_layout(types, type);
+    return __builtin_popcount(layout.starts) <= BUSTER_ABI_SWIFT_MAX_PARTS ? layout : (AbiSwiftLayout){ 0 };
+}
+
+static AbiReturn check_lower_swift_mixed_result(AbiSwiftLayout layout)
+{
+    const uint32_t count = (uint32_t)__builtin_popcount(layout.starts);
+    AbiReturn result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = (uint8_t)(BUSTER_ABI_RESULT_SWIFT_MIXED | layout.wide), .part_bytes = layout.starts };
+    uint32_t general = 0;
+    uint32_t vector = 0;
+    for (uint32_t k = 0; k < BUSTER_ABI_RESULT_PARTS; k += 1)
+    {
+        result.registers[k] = k >= count ? BUSTER_ABI_REGISTER_NONE : (layout.floating & (1u << k)) != 0 ? (uint8_t)(BUSTER_ABI_REGISTER_VECTOR + vector++) : abi_swift_integer_results[general++];
+    }
+    return result;
+}
+
+// A lower bound in eighths of a Swift scalar component. An aligned float outside an
+// overlay consumes a whole component. Integer bytes can share one eightbyte. A union's
+// overlapping members contribute the largest guaranteed occupied byte count only.
+static uint32_t check_lower_swift_weight(const TypeTable* types, TypeId type)
+{
+    struct Fields { uint32_t next, end, size, alignment, factor, weight; bool shared, overlay; };
+    struct Fields fields[64];
+    uint32_t depth = 0;
+    uint32_t factor = 1;
+    bool overlay = false;
+    for (uint32_t visits = 0; visits < 1024; visits += 1)
+    {
+        const TypeId base = type_unqualified(type_strip_aligned(types, type));
+        const uint64_t size = type_size(types, base);
+        const uint32_t kind = type_kind(types, base);
+        if (size == 0 || size > UINT32_MAX)
+        {
+            return 0;
+        }
+        const TypeId element = check_lower_swift_element(types, base, kind);
+        if (element != 0)
+        {
+            const uint64_t stride = type_size(types, element);
+            if (stride == 0 || size % stride != 0 || type_alignment_log2(types, base) < type_alignment_log2(types, element))
+            {
+                return 0;
+            }
+            const uint64_t repeated = factor * (size / stride);
+            factor = repeated > 32 ? 33 : (uint32_t)repeated;
+            type = element;
+            continue;
+        }
+        uint32_t weight = 0;
+        if (check_lower_swift_scalar(types, base))
+        {
+            const uint32_t bytes = !overlay && (base == BUSTER_TYPE_FLOAT || base == BUSTER_TYPE_DOUBLE) ? 8u : (uint32_t)size;
+            weight = bytes * factor;
+        }
+        else
+        {
+            const bool shared = kind == BUSTER_TYPE_KIND_UNION;
+            if ((!shared && kind != BUSTER_TYPE_KIND_STRUCT) || !type_is_complete(types, base) || depth == BUSTER_ARRAY_LENGTH(fields))
+            {
+                return 0;
+            }
+            const uint32_t tag = types->types.index[type_index(base)];
+            const uint32_t first = types->tags.member_begin[tag];
+            if (types->tags.member_count[tag] == 0)
+            {
+                return 0;
+            }
+            fields[depth++] = (struct Fields){ .next = first, .end = first + types->tags.member_count[tag], .size = (uint32_t)size,
+                                               .alignment = type_alignment_log2(types, base), .factor = factor, .shared = shared, .overlay = overlay || shared };
+        }
+        while (depth != 0)
+        {
+            struct Fields* row = &fields[depth - 1];
+            row->weight = row->shared ? (weight > row->weight ? weight : row->weight) : row->weight + weight;
+            // Members of an ordinary struct cannot overlap the scalar storage already counted.
+            if (row->next == row->end || (!row->overlay && row->weight > 32))
+            {
+                weight = (row->weight > 32 ? 33u : row->weight) * row->factor;
+                depth -= 1;
+                continue;
+            }
+            const uint32_t m = row->next++;
+            type = types->members.type[m];
+            const uint64_t bits = types->members.offset[m];
+            const uint32_t align = type_alignment_log2(types, type_strip_aligned(types, type));
+            if (types->members.flags[m] != 0 || align > row->alignment || align >= 32 ||
+                (bits & ((8ull << align) - 1)) != 0 || bits / 8 > row->size || type_size(types, type) > row->size - bits / 8)
+            {
+                return 0;
+            }
+            factor = 1;
+            overlay = row->overlay;
+            break;
+        }
+        if (depth == 0)
+        {
+            return weight;
+        }
+    }
+    return 0;
+}
+
+static bool check_lower_swift_indirect(const TypeTable* types, TypeId type)
+{
+    const TypeId base = type_unqualified(type_strip_aligned(types, type));
+    const uint32_t kind = type_kind(types, base);
+    const uint64_t size = type_size(types, base);
+    return (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION) && size >= 20 &&
+           (check_lower_swift_weight(types, base) > 32 ||
+            (size <= 32 && __builtin_popcount(check_lower_swift_layout(types, type).starts) > 4));
+}
+
+static bool check_lower_swift_type(const TypeTable* types, TypeId type)
+{
+    const TypeFunctionABI convention = type_function_convention(types, type);
+    return convention == TYPE_FUNCTION_ABI_SWIFT || convention == TYPE_FUNCTION_ABI_SWIFT_ASYNC;
+}
+
+static bool check_lower_swift_signature(const TypeTable* types, TypeId function)
 {
     uint32_t count = 0;
     const TypeId* parameters = type_parameters(types, function, &count);
     const TypeId result = type_return(types, function);
     const uint8_t flags = types->types.flags[type_index(function)];
+    uint32_t floating = 0;
     bool supported = (flags & (BUSTER_TYPE_FLAG_PROTOTYPE | BUSTER_TYPE_FLAG_VARIADIC)) == BUSTER_TYPE_FLAG_PROTOTYPE &&
-                     (type_kind(types, result) == BUSTER_TYPE_KIND_VOID || check_lower_swift_scalar(types, result));
+                     (type_kind(types, result) == BUSTER_TYPE_KIND_VOID || check_lower_swift_scalar(types, result) ||
+                      check_lower_swift_record(types, result, &floating) || check_lower_swift_direct_layout(types, result).starts != 0 || check_lower_swift_indirect(types, result));
     for (uint32_t i = 0; supported && i < count; i += 1)
     {
-        supported = check_lower_swift_scalar(types, parameters[i]);
+        supported = check_lower_swift_scalar(types, parameters[i]) ||
+                    (type_parameter_abi(types, function, i) == TYPE_PARAMETER_ABI_ORDINARY &&
+                     (check_lower_swift_record(types, parameters[i], &floating) || check_lower_swift_direct_layout(types, parameters[i]).starts != 0 || check_lower_swift_indirect(types, parameters[i])));
     }
     return supported;
 }
@@ -1312,8 +1682,8 @@ static bool check_lower_swift_scalar_signature(const TypeTable* types, TypeId fu
 // (check_lower_preserve), and their calls are System V's, whose callees keep whatever a System V caller expects. The same
 // for a definition's type and a call's callee's. Intel OpenCL uses clang's System V type classifier and its own
 // argument placement (abi_assign_lanes). Tier 0 saves its clobbered rbp, r12 and r13 on AVX-512 (check_lower_call_ocl).
-// The Swift scalar subset uses the ordinary location plan, with context and error parameters placed independently and
-// asynchronous stack pops derived after assignment. Swift aggregates need separate lowering.
+// Swift context and error parameters have fixed registers. Direct record components are placed independently
+// before deriving asynchronous stack pops.
 static const char* check_lower_convention(const TypeTable* types, TypeId function)
 {
     // (no_caller_saved_registers beside a convention, #1447, is that convention's arguments.)
@@ -1326,10 +1696,10 @@ static const char* check_lower_convention(const TypeTable* types, TypeId functio
         case TYPE_FUNCTION_ABI_REG: result = "functions of the regcall calling convention"; break;
         case TYPE_FUNCTION_ABI_PRESERVE_NONE: result = "functions of the preserve_none calling convention"; break;
         case TYPE_FUNCTION_ABI_SWIFT:
-            result = check_lower_swift_scalar_signature(types, function) ? NULL : "functions of the swiftcall calling convention";
+            result = check_lower_swift_signature(types, function) ? NULL : "functions of the swiftcall calling convention";
             break;
         case TYPE_FUNCTION_ABI_SWIFT_ASYNC:
-            result = check_lower_swift_scalar_signature(types, function) ? NULL : "functions of the swiftasynccall calling convention";
+            result = check_lower_swift_signature(types, function) ? NULL : "functions of the swiftasynccall calling convention";
             break;
         case TYPE_FUNCTION_ABI_INTEL_OCL:
             if (type_function_has_parameter_abis(types, function))
@@ -1351,11 +1721,127 @@ static const char* check_lower_convention(const TypeTable* types, TypeId functio
     return result;
 }
 
+// A Swift signature with record arguments needs scalar assignment per component, independent of the
+// System V register rollback for an aggregate. Scalar-only signatures keep the ordinary batch assignment.
+#define BUSTER_CHECK_LOWER_SWIFT_RECORDS 0x04u
 static uint8_t check_lower_abi_flags(CheckLowerAbi* abi, const TypeTable* types, TypeId type, bool variadic)
 {
-    const bool ocl = type_function_convention(types, type) == TYPE_FUNCTION_ABI_INTEL_OCL;
+    const TypeFunctionABI convention = type_function_convention(types, type);
+    bool records = false;
+    if (convention == TYPE_FUNCTION_ABI_SWIFT || convention == TYPE_FUNCTION_ABI_SWIFT_ASYNC)
+    {
+        uint32_t count = 0;
+        const TypeId* parameters = type_parameters(types, type, &count);
+        const TypeId result = type_return(types, type);
+        records = check_lower_swift_pair(types, result) != 0 || check_lower_swift_direct_layout(types, result).starts != 0 || check_lower_swift_indirect(types, result);
+        for (uint32_t i = 0; !records && i < count; i += 1)
+        {
+            const uint32_t kind = type_kind(types, type_strip_aligned(types, parameters[i]));
+            records = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION;
+        }
+    }
+    const bool ocl = convention == TYPE_FUNCTION_ABI_INTEL_OCL;
     abi->ocl |= ocl;
-    return (variadic ? BUSTER_ABI_SIGNATURE_VARIADIC : 0) | (ocl ? BUSTER_ABI_SIGNATURE_INTEL_OCL : 0);
+    abi->swift_records |= records;
+    return (variadic ? BUSTER_ABI_SIGNATURE_VARIADIC : 0) | (ocl ? BUSTER_ABI_SIGNATURE_INTEL_OCL : 0) | (records ? BUSTER_CHECK_LOWER_SWIFT_RECORDS : 0);
+}
+
+static void check_lower_place_swift_records(const TypeTable* types, const CheckLowerAbi* abi, AbiLocation* locations, AbiCall* calls)
+{
+    for (uint32_t c = 0; c < abi->count; c += 1)
+    {
+        if ((abi->variadic[c] & BUSTER_CHECK_LOWER_SWIFT_RECORDS) == 0)
+        {
+            continue;
+        }
+        AbiCall* call = &calls[c];
+        const uint32_t result_pair = check_lower_swift_pair(types, abi->results[c]);
+        const AbiSwiftLayout result_layout = check_lower_swift_direct_layout(types, abi->results[c]);
+        if (result_layout.starts != 0)
+        {
+            call->result = check_lower_swift_mixed_result(result_layout);
+        }
+        else if (check_lower_swift_indirect(types, abi->results[c]))
+        {
+            call->result.flags = BUSTER_ABI_RESULT_SWIFT_INDIRECT;
+        }
+        else if (result_pair != 0)
+        {
+            const uint8_t first = (result_pair & 1u) != 0 ? BUSTER_ABI_REGISTER_VECTOR : BUSTER_ABI_RAX;
+            const uint8_t second = (result_pair & 2u) != 0 ? BUSTER_ABI_REGISTER_VECTOR + (result_pair & 1u) : BUSTER_ABI_RAX;
+            call->result = abi_registers_result(4, first, second, BUSTER_ABI_REGISTER_NONE);
+            call->result.flags = BUSTER_ABI_FLAG_SWIFT_PAIR;
+        }
+        call->integer_registers = 0;
+        call->vector_registers = 0;
+        call->stack_bytes = 0;
+        for (uint32_t i = abi->first[c]; i < abi->first[c] + abi->counts[c]; i += 1)
+        {
+            const TypeId type = type_unqualified(type_strip_aligned(types, abi->arguments[i]));
+            if (type == BUSTER_TYPE_VOID)
+            {
+                continue; // Static chain and fixed Swift registers are placed after the ordinary pieces.
+            }
+            const bool record = type_kind(types, type) == BUSTER_TYPE_KIND_STRUCT || type_kind(types, type) == BUSTER_TYPE_KIND_UNION;
+            const AbiSwiftLayout layout = record ? check_lower_swift_direct_layout(types, type) : (AbiSwiftLayout){ 0 };
+            if (layout.starts != 0)
+            {
+                const AbiLocation location = { .kind = BUSTER_ABI_LOCATION_SWIFT_MIXED, .flags = layout.starts, .stack_offset = call->stack_bytes,
+                    .registers = { (uint8_t)((call->vector_registers << 4) | call->integer_registers), (uint8_t)((layout.wide << 4) | layout.floating) } };
+                const uint32_t count = abi_swift_part_count(location);
+                for (uint32_t k = 0; k < count; k += 1)
+                {
+                    const uint8_t reg = abi_swift_component_register(location, k);
+                    call->stack_bytes += reg == BUSTER_ABI_REGISTER_NONE ? BUSTER_ABI_SLOT_BYTES : 0;
+                    call->integer_registers += reg < BUSTER_ABI_REGISTER_VECTOR;
+                    call->vector_registers += reg != BUSTER_ABI_REGISTER_NONE && (reg & 0xe0u) == BUSTER_ABI_REGISTER_VECTOR;
+                }
+                locations[i] = location;
+                continue;
+            }
+            const uint32_t pair = record ? check_lower_swift_pair(types, type) : 0;
+            const uint32_t parts = pair != 0 || (record && type_size(types, type) > BUSTER_ABI_SLOT_BYTES) ? 2 : 1;
+            uint32_t floating = type == BUSTER_TYPE_FLOAT || type == BUSTER_TYPE_DOUBLE;
+            if (pair != 0)
+            {
+                floating = pair;
+            }
+            else if (record)
+            {
+                (void)check_lower_swift_record(types, type, &floating); // Already admitted by check_lower_swift_signature.
+            }
+            AbiLocation location = { .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE },
+                                     .flags = pair != 0 ? BUSTER_ABI_FLAG_SWIFT_PAIR : record ? 0 : locations[i].flags & (BUSTER_ABI_FLAG_SIGN | BUSTER_ABI_FLAG_ZERO) };
+            uint32_t spilled = 0;
+            for (uint32_t k = 0; k < parts; k += 1)
+            {
+                const bool vector = (floating & (1u << k)) != 0;
+                if (vector && call->vector_registers < BUSTER_ABI_VECTOR_ARGUMENTS)
+                {
+                    location.registers[k] = BUSTER_ABI_REGISTER_VECTOR | call->vector_registers++;
+                }
+                else if (!vector && call->integer_registers < BUSTER_ABI_INTEGER_ARGUMENTS)
+                {
+                    location.registers[k] = abi_integer_arguments[call->integer_registers++];
+                }
+                else
+                {
+                    if (spilled++ == 0)
+                    {
+                        location.stack_offset = call->stack_bytes;
+                    }
+                    call->stack_bytes += BUSTER_ABI_SLOT_BYTES;
+                }
+            }
+            location.kind = spilled == 0 ? BUSTER_ABI_LOCATION_REGISTERS : spilled == parts ? BUSTER_ABI_LOCATION_STACK : BUSTER_ABI_LOCATION_SPLIT;
+            if (pair != 0 && spilled == 2)
+            {
+                location.kind = BUSTER_ABI_LOCATION_STACK_PARTS;
+                location.registers[0] = BUSTER_ABI_SLOT_BYTES;
+            }
+            locations[i] = location;
+        }
+    }
 }
 
 // AVX-512 intel_ocl_bicc can clobber rbp, r12 and r13 (LLVM's CSR_64_Intel_OCL_BI_AVX512).
@@ -3625,7 +4111,7 @@ static void check_lower_address(CheckLowerWriter* writer, uint32_t object, int64
         {
             // A variable-length array's address, which its local holds once its allocation came: the control stream
             // allocates an array at its declaration, before any code in its scope, which no jump enters.
-            if (writer->indirect[local] != BUSTER_CHECK_LOWER_VLA_ALLOCATED)
+            if (writer->indirect[local] != BUSTER_CHECK_LOWER_VLA_ALLOCATED && writer->indirect[local] != BUSTER_CHECK_LOWER_INDIRECT_PARAMETER)
             {
                 check_lower_fail(writer, CHECK_PROGRAM_INVALID);
             }
@@ -7630,8 +8116,16 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
     // What the parameters' and the arguments' types need that isn't lowered, the first one's (a struct or a union passes
     // its address, and its bytes go where abi_assign puts them), after the callee's calling convention.
     const char* passed = check_lower_convention(types, type);
+    const bool swift = !builtin && (flags & BUSTER_TYPE_FLAG_FUNCTION_INFO) != 0 && check_lower_swift_type(types, type);
     const bool contexts = !builtin && type_function_has_parameter_abis(types, type);
     const bool asynchronous = !builtin && (flags & BUSTER_TYPE_FLAG_FUNCTION_INFO) != 0 && type_function_convention(types, type) == TYPE_FUNCTION_ABI_SWIFT_ASYNC;
+    for (uint32_t p = 0; swift && tail && passed == NULL && p < parameters; p += 1)
+    {
+        if (check_lower_swift_indirect(types, parameter_types[p]))
+        {
+            passed = "a Swift musttail argument requiring a private indirect copy";
+        }
+    }
     if (passed == NULL && tail && writer->swift_error_parameter != 0)
     {
         passed = "musttail calls requiring swift_error_result writeback";
@@ -7790,8 +8284,9 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
                 class = aggregate ? BUSTER_TYPED_CLASS_U64 : member_class;
                 transparent = true;
             }
-            abi->arguments[abi->argument_count++] = check_lower_transparent_abi(writer, passed_type, ordinary_union);
-            writer->argument_sizes[writer->argument_count] = aggregate ? (uint32_t)type_size(types, passed_type) : vector != 0 ? vector : wide ? 16 : 0;
+            const bool indirect = swift && aggregate && check_lower_swift_indirect(types, passed_type);
+            abi->arguments[abi->argument_count++] = indirect ? BUSTER_TYPE_ULONG : check_lower_transparent_abi(writer, passed_type, ordinary_union);
+            writer->argument_sizes[writer->argument_count] = indirect ? 0 : aggregate ? (uint32_t)type_size(types, passed_type) : vector != 0 ? vector : wide ? 16 : 0;
             writer->aggregates |= aggregate || wide || vector != 0;
             writer->argument_classes[writer->argument_count++] = class;
         }
@@ -7831,6 +8326,18 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
                 const bool ordinary_union = !check_lower_transparent_active(writer, union_type, signature_point);
                 const TypeId own = ordinary_union || check_lower_passed_as(writer, union_type) == union_type ? union_type : 0;
                 check_lower_transparent_value(writer, node, a + 3, argument, ordinary_union ? union_type : member, own);
+            }
+            else if (swift && check_lower_swift_indirect(types, argument))
+            {
+                // Capture the value once before the call. The native callee may mutate or take
+                // the address of its parameter, including when another argument aliases the source.
+                const uint64_t bytes = type_size(types, argument);
+                const uint32_t local = check_lower_object(writer, bytes, type_alignment_log2(types, argument));
+                check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, local);
+                check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = bytes,
+                                 .volatile_copy = check_lower_copy_node_volatile(writer, graph->argument_nodes[first + a], argument) });
+                check_lower_operand(writer, node, a + 3, false, argument);
+                check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, local);
             }
             else if (atomic && check_lower_aggregate(writer, argument))
             {
@@ -18512,6 +19019,22 @@ static bool check_lower_forwards(CheckLowerWriter* writer)
 // one check_program_call_computed computes inline), in a body whose calls may (check_lower_forwards), whose result is the
 // function's own, of its unqualified type, its size and its ABI's hidden pointer, whose canonical alignment the caller's
 // storage has.
+static bool check_lower_call_memory_result(const CheckLowerWriter* writer, uint32_t call, TypeId result)
+{
+    const TypeTable* types = writer->program->types;
+    if (writer->abi_table->results[type_index(result)].kind != BUSTER_ABI_RESULT_MEMORY)
+    {
+        return false;
+    }
+    const uint32_t callee = writer->program->input->graph.operand0[call];
+    TypeId function = type_strip_aligned(types, check_stream_type(writer->program->stream, callee));
+    if (type_kind(types, function) == BUSTER_TYPE_KIND_POINTER)
+    {
+        function = type_strip_aligned(types, type_element(types, function));
+    }
+    return type_kind(types, function) != BUSTER_TYPE_KIND_FUNCTION || !check_lower_swift_type(types, function) || check_lower_swift_direct_layout(types, result).starts == 0;
+}
+
 static bool check_lower_call_forwards(const CheckLowerWriter* writer, uint32_t call)
 {
     const CheckProgram* program = writer->program;
@@ -18519,7 +19042,7 @@ static bool check_lower_call_forwards(const CheckLowerWriter* writer, uint32_t c
     const bool called = writer->forwards && check_program_call_computed(program, call, &writer->target) == BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS;
     const TypeId result = called ? check_stream_type(program->stream, call) : 0;
     return called && type_unqualified(type_strip_aligned(types, result)) == type_unqualified(type_strip_aligned(types, writer->result)) &&
-           type_size(types, result) == type_size(types, writer->result) && writer->abi_table->results[type_index(result)].kind == BUSTER_ABI_RESULT_MEMORY;
+           type_size(types, result) == type_size(types, writer->result) && check_lower_call_memory_result(writer, call, result);
 }
 
 // The call that a return of a struct or a union through the hidden pointer (`node` its value) passes that pointer on to
@@ -18603,7 +19126,7 @@ static bool check_lower_init_call(CheckLowerWriter* writer, const CheckInitializ
     const bool named = local == writer->named_result;
     const bool aligned = named ? single && check_lower_call_forwards(writer, part->node) : writer->local_alignments[local] >= type_alignment_log2(types, canonical);
     const bool inplace = single && type_unqualified(canonical) == type_unqualified(written) &&
-                         writer->abi_table->results[type_index(result)].kind == BUSTER_ABI_RESULT_MEMORY &&
+                         check_lower_call_memory_result(writer, part->node, result) &&
                          type_size(types, result) == writer->local_sizes[local] && plan->object_size == writer->local_sizes[local] && aligned &&
                          !check_lower_init_names_destination(writer, declaration) && !check_lower_init_relabelled(writer, declaration) &&
                          !check_lower_init_reentry(writer);
@@ -19155,7 +19678,7 @@ static void check_lower_return_aggregate(CheckLowerWriter* writer, uint32_t node
     const TypeTable* types = writer->program->types;
     const uint64_t size = type_size(types, writer->result);
     const uint64_t value_size = type_size(types, type_conversion_operand(types, writer->result));
-    const AbiReturn returned = writer->abi_table->results[type_index(writer->result)];
+    const AbiReturn returned = writer->return_abi;
     if (writer->hidden != BUSTER_CHECK_NONE)
     {
         const uint32_t forwarded = node != BUSTER_CHECK_NONE && writer->named_result == BUSTER_CHECK_NONE ? check_lower_return_forward(writer, node) : BUSTER_CHECK_NONE;
@@ -19910,7 +20433,7 @@ static void check_lower_result(CheckLowerWriter* writer, uint32_t node)
     const TypeTable* types = writer->program->types;
     const bool aggregate = check_lower_aggregate(writer, writer->result);
     const bool hidden = writer->hidden != BUSTER_CHECK_NONE;
-    const bool registers = aggregate && !hidden && writer->abi_table->results[type_index(writer->result)].kind == BUSTER_ABI_RESULT_REGISTERS;
+    const bool registers = aggregate && !hidden && writer->return_abi.kind == BUSTER_ABI_RESULT_REGISTERS;
     const uint8_t class = aggregate || writer->result_object != BUSTER_CHECK_NONE ? BUSTER_TYPED_CLASS_U64 : check_lower_class(writer, writer->result);
     writer->kept_class = aggregate && !hidden && !registers ? BUSTER_TYPED_CLASS_VOID : class;
     writer->kept_address = registers || (!hidden && !aggregate && writer->result_object != BUSTER_CHECK_NONE);
@@ -22173,6 +22696,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
     writer->label_symbol_capacity = shared->label_symbol_capacity + lowered->case_symbol_count - writer->label_symbol_used;
     abi->count = 0;
     abi->ocl = false;
+    abi->swift_records = false;
     abi->argument_count = 0;
     abi->chains = 0;
     abi->placed_count = 0;
@@ -22319,6 +22843,10 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         // A struct or union result goes through a hidden pointer (parameter 0, in rdi) or comes back in registers from
         // the address each return gives (Tier0Function.result_size).
         const bool aggregate_result = check_lower_aggregate(writer, result);
+        const bool object_result = aggregate_result || check_lower_vector_of(writer, result) != 0;
+        const AbiSwiftLayout result_layout = aggregate_result && !bare && check_lower_swift_type(types, type) ?
+                                            check_lower_swift_direct_layout(types, result) : (AbiSwiftLayout){ 0 };
+        writer->return_abi = result_layout.starts != 0 ? check_lower_swift_mixed_result(result_layout) : object_result ? table->results[type_index(result)] : (AbiReturn){ 0 };
         const char* returned = aggregate_result ? check_lower_by_value(writer, result, true) : check_lower_class(writer, result) == UINT8_MAX ? check_lower_type_feature(types, result) : NULL;
         const char* convention = bare ? NULL : check_lower_convention(types, type);
         if (body_target == BUSTER_CHECK_PROGRAM_TARGET_VERSIONS)
@@ -22338,8 +22866,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         {
             check_lower_unsupported(writer, returned);
         }
-        else if ((aggregate_result || check_lower_vector_of(writer, result) != 0) &&
-                 table->results[type_index(result)].kind == BUSTER_ABI_RESULT_MEMORY)
+        else if (object_result && writer->return_abi.kind == BUSTER_ABI_RESULT_MEMORY)
         {
             // An aggregate's hidden-pointer result, or a vector's whose width the target's registers can't hold
             // (abi_value_result's demotion): the caller's object the callee returns through parameter 0, its bytes and
@@ -22353,7 +22880,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             function->hidden_size = hidden_size <= UINT32_MAX ? (uint32_t)hidden_size : 0;
             function->hidden_alignment = (uint8_t)(declared_alignment > canonical_alignment ? declared_alignment : canonical_alignment);
         }
-        else if (aggregate_result && table->results[type_index(result)].kind == BUSTER_ABI_RESULT_REGISTERS)
+        else if (aggregate_result && writer->return_abi.kind == BUSTER_ABI_RESULT_REGISTERS)
         {
             function->result_size = (uint32_t)type_size(types, result);
         }
@@ -22375,6 +22902,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         uint32_t parameter_count = 0;
         const TypeId* parameter_types = type_parameters(types, type, &parameter_count);
         const bool fixed_parameters = !bare && type_function_has_parameter_abis(types, type);
+        const bool swift_parameters = !bare && check_lower_swift_type(types, type);
         uint32_t parameter = check_sparse_get(input->parameters, body.opening);
         for (uint32_t p = 0; !bare && p < parameter_count; p += 1)
         {
@@ -22387,6 +22915,28 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             const uint32_t info = !kr && writer->type_templates != NULL ? check_lower_type_info(writer, parameter_type) : UINT8_MAX;
             const bool plain = check_lower_plain_scalar(info, false) && ((info >> 8) & BUSTER_CHECK_LOWER_TYPE_ADDRESS) == 0;
             const CheckInputAttributes* plain_attributes = plain && named ? check_input_attributes_at(input, parameter) : NULL;
+            if (swift_parameters && check_lower_swift_indirect(types, parameter_type))
+            {
+                const uint32_t local = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+                const CheckInputAttributes* attributes = named ? check_input_attributes_at(input, parameter) : NULL;
+                if (attributes != NULL && attributes->alignment_log2 > type_alignment_log2(types, parameter_type) + 1u)
+                {
+                    check_lower_unsupported(writer, "an over-aligned indirect Swift parameter");
+                }
+                if (local < writer->local_count)
+                {
+                    writer->indirect[local] = BUSTER_CHECK_LOWER_INDIRECT_PARAMETER;
+                }
+                if (named)
+                {
+                    writer->local_map[input->objects[parameter]] = local;
+                    parameter = check_sparse_get(input->parameter_next, parameter);
+                }
+                abi->arguments[abi->argument_count++] = BUSTER_TYPE_ULONG;
+                function->parameter_count += 1;
+                declared += 1;
+                continue;
+            }
             if (fixed_parameters && type_parameter_abi(types, type, p) == TYPE_PARAMETER_ABI_SWIFT_ERROR_RESULT)
             {
                 // The incoming register contains the error value. Give it a distinct address and initialize the C
@@ -23192,6 +23742,10 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             .arguments = abi->arguments,
         };
         abi_assign(table, signature, locations, calls);
+        if (abi->swift_records)
+        {
+            check_lower_place_swift_records(program->types, abi, locations, calls);
+        }
         for (uint32_t k = 0; k < abi->asynchronous_count && status->status == CHECK_PROGRAM_OK; k += 1)
         {
             AbiCall* call = &calls[abi->asynchronous[k]];
@@ -23247,10 +23801,10 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             function->incoming_variadic = shared->incoming[b] ? calls + signature_index : 0;
             for (uint32_t c = 0; function->call_tails != NULL && c < function->call_count; c += 1)
             {
-                if (function->call_tails[c] == BUSTER_TIER0_TAIL_CALL && function->calls[c].result.callee_pop_slots != function->result.callee_pop_slots)
+                if (function->call_tails[c] == BUSTER_TIER0_TAIL_CALL && tier0_tail_delta(function, c) < -(int32_t)BUSTER_TIER0_SWIFT_TAIL_HEAD)
                 {
                     writer->token = program->bodies[b].declaration;
-                    check_lower_unsupported(writer, "Swift async musttail calls with different incoming and outgoing stack sizes");
+                    check_lower_unsupported(writer, "Swift async musttail calls growing the incoming area by more than 128 bytes");
                     break;
                 }
             }
@@ -23284,7 +23838,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
                 }
                 else
                 {
-                    parameters[0] = (AbiLocation){ .registers = { BUSTER_ABI_RDI, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS };
+                    parameters[0] = (AbiLocation){ .registers = { abi_hidden_register(function->result), BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS };
                     memcpy(parameters + 1, locations + first, (uint64_t)declared * sizeof(AbiLocation));
                     function->parameters = parameters;
                 }
