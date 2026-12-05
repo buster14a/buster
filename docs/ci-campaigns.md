@@ -5,9 +5,9 @@ hardware jobs, and verifies the retained evidence on a hosted runner. The
 existing runner hooks acquire and release the shared machine lock for each
 hardware job. There is no nested machine lock or second admission queue.
 
-The campaign preserves its original 77 measurement steps and their command bodies,
-selector conditions, CPU placements and inner timeouts. It changes their job
-boundaries and evidence transport. Native correctness still qualifies the
+The campaign preserves its original 77 measurement steps, selector conditions,
+CPU placements and inner timeouts. The whole-link case adds `--no-linker-fork`
+for supervised execution. Native correctness still qualifies the
 exact executable before measurements. Pull requests and merge-queue runs
 continue to use their existing hosted correctness policy and do not queue
 hardware jobs. The generated-program portfolio adds one case to the existing
@@ -179,7 +179,9 @@ cannot leave background maintenance behind. Use the same settings for both
 recipes when comparing a chunked run to an unchunked run. Historical results
 with the exit helper enabled measured a different process-exit recipe. The
 paired checker and generated-program manifests bind the exit-helper setting
-in their recipe digests.
+in their recipe digests. The whole-link case also keeps mold and wild in the
+foreground for warmups and measured invocations, so their timings include
+teardown. Use the same foreground setting for a paired recipe comparison.
 
 ## Evidence, reruns and coverage
 

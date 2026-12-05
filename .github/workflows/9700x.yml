@@ -1549,7 +1549,7 @@ jobs:
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          ./build/compiler benchmark-link --cpus "$cpu"
+          ./build/compiler benchmark-link --cpus "$cpu" --no-linker-fork
 
       - name: Benchmark the whole link by the direct path
         id: c028
