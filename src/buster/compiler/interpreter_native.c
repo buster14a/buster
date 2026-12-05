@@ -30,7 +30,8 @@ struct InterpreterNativeFrame
     uint64_t vectors[BUSTER_ABI_VECTOR_ARGUMENTS];
     const uint8_t* stack;
     uint64_t stack_bytes;
-    uint64_t vector_count;
+    // Vector count for variadics, or the Swift indirect result pointer.
+    uint64_t call_rax;
     InterpreterValue integer_result;
     InterpreterValue vector_result;
     InterpreterValue x87_result;
@@ -45,7 +46,7 @@ _Static_assert(offsetof(InterpreterNativeFrame, integers) == 8, "native gp offse
 _Static_assert(offsetof(InterpreterNativeFrame, vectors) == 56, "native xmm offset");
 _Static_assert(offsetof(InterpreterNativeFrame, stack) == 120, "native stack source offset");
 _Static_assert(offsetof(InterpreterNativeFrame, stack_bytes) == 128, "native stack size offset");
-_Static_assert(offsetof(InterpreterNativeFrame, vector_count) == 136, "native al offset");
+_Static_assert(offsetof(InterpreterNativeFrame, call_rax) == 136, "native call rax offset");
 _Static_assert(offsetof(InterpreterNativeFrame, integer_result) == 144, "native integer result offset");
 _Static_assert(offsetof(InterpreterNativeFrame, vector_result) == 160, "native xmm result offset");
 _Static_assert(offsetof(InterpreterNativeFrame, x87_result) == 176, "native st0 result offset");
@@ -588,7 +589,7 @@ static bool interpreter_native_invoke(const InterpreterNativeRequest* request, I
         // flags takes none, and an aggregate result leaves the call no value of its own.
         ok = ok && (abi == 0 || (request->passed != 0 && request->binding->flags == 0 && abi->stack_bytes <= BUSTER_INTERPRETER_NATIVE_STACK_BYTES &&
                                 abi->stack_alignment_log2 <= BUSTER_ABI_STACK_ALIGNMENT_LOG2 && (request->result_size == 0 || request->result_type == IR_VOID)));
-        ok = ok && (callee_pop == 0 || (!request->variadic && (request->result_size == 0 || abi->result.kind == BUSTER_ABI_RESULT_REGISTERS) &&
+        ok = ok && (callee_pop == 0 || (!request->variadic && (request->result_size == 0 || abi->result.kind == BUSTER_ABI_RESULT_REGISTERS || abi_hidden_register(abi->result) == BUSTER_ABI_RAX) &&
                                              callee_pop == abi_swift_callee_pop_slots(abi->stack_bytes)));
     }
     InterpreterNativeFrame frame = {
@@ -623,13 +624,13 @@ static bool interpreter_native_invoke(const InterpreterNativeRequest* request, I
         frame.x87 = request->result_type == IR_F80;
         if (aggregate_result)
         {
-            // The destination's bytes, which the callee writes through a hidden pointer, the first integer argument, or
-            // the bridge from the registers that return them.
+            // The callee writes a memory result through its hidden pointer (System V rdi or Swift rax).
+            // For a register result the bridge copies the returned parts into the destination.
             bool x87 = false;
             ok = (request->runtime == 0 || interpreter_native_range(request->runtime, request->destination, request->result_size, true, &destination)) &&
                  (abi->result.kind == BUSTER_ABI_RESULT_MEMORY || interpreter_native_returns(abi->result, &x87));
             frame.x87 = x87;
-            if (abi->result.kind == BUSTER_ABI_RESULT_MEMORY)
+            if (abi->result.kind == BUSTER_ABI_RESULT_MEMORY && abi_hidden_register(abi->result) == BUSTER_ABI_RDI)
             {
                 memcpy(registers, &request->destination, sizeof(request->destination));
             }
@@ -693,7 +694,7 @@ static bool interpreter_native_invoke(const InterpreterNativeRequest* request, I
         const uint64_t outgoing = abi != 0 ? abi->stack_bytes : stack_bytes;
         const uint64_t popped = (uint64_t)callee_pop * BUSTER_ABI_SLOT_BYTES;
         frame.stack_bytes = ((outgoing > popped ? outgoing : popped) + 15) & ~15ull;
-        frame.vector_count = abi != 0 ? abi->vector_registers : vectors;
+        frame.call_rax = abi != 0 && abi_hidden_register(abi->result) == BUSTER_ABI_RAX ? request->destination : abi != 0 ? abi->vector_registers : vectors;
         if (contexts != 0 || callee_pop != 0)
         {
             interpreter_native_swift_bridge(&frame, interpreter_native_bridge);

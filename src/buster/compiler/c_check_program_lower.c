@@ -1125,6 +1125,7 @@ static inline uint32_t check_lower_initializer_of(const CheckLowerWriter* writer
 #define BUSTER_CHECK_LOWER_VLA_NONE 0
 #define BUSTER_CHECK_LOWER_VLA_DECLARED 1
 #define BUSTER_CHECK_LOWER_VLA_ALLOCATED 2
+#define BUSTER_CHECK_LOWER_INDIRECT_PARAMETER 3
 
 // A writer's token that is an expression node's (check_lower_expand's and check_lower_plain's), the node marked by the top
 // bit (no unit has 2^31 nodes, and BUSTER_CHECK_NONE is no node), which a failure (check_lower_fail) and the part's end
@@ -1330,6 +1331,50 @@ static bool check_lower_swift_record(const TypeTable* types, TypeId type, uint32
     return supported || check_lower_swift_pair(types, type) != 0;
 }
 
+// More than four legal components are indirect in Swift. Each aligned float needs a component
+// and eight bytes of integer fields need at least one, independent of aggregate padding.
+static bool check_lower_swift_indirect(const TypeTable* types, TypeId type)
+{
+    const TypeId base = type_unqualified(type_strip_aligned(types, type));
+    const uint64_t size = type_size(types, base);
+    bool supported = type_kind(types, base) == BUSTER_TYPE_KIND_STRUCT && size >= 20 && size <= UINT32_MAX && type_is_complete(types, base);
+    uint64_t integer_bytes = 0;
+    uint64_t floating = 0;
+    if (supported)
+    {
+        const uint32_t tag = types->types.index[type_index(base)];
+        const uint32_t first = types->tags.member_begin[tag];
+        const uint32_t count = types->tags.member_count[tag];
+        for (uint32_t m = first; supported && m < first + count; m += 1)
+        {
+            const TypeId field = type_unqualified(type_strip_aligned(types, types->members.type[m]));
+            const bool array = type_kind(types, field) == BUSTER_TYPE_KIND_ARRAY;
+            const TypeId element = array ? type_unqualified(type_strip_aligned(types, type_element(types, field))) : field;
+            const uint64_t bytes = type_size(types, element);
+            const uint64_t extent = type_size(types, field);
+            const uint64_t offset = types->members.offset[m] / 8;
+            supported = types->members.flags[m] == 0 && check_lower_swift_scalar(types, element) && bytes != 0 && bytes <= 8 &&
+                        extent != 0 && extent <= size && offset <= size - extent && extent % bytes == 0 &&
+                        (offset & (bytes - 1)) == 0 && type_alignment_log2(types, base) >= type_alignment_log2(types, element);
+            if (supported && (element == BUSTER_TYPE_FLOAT || element == BUSTER_TYPE_DOUBLE))
+            {
+                floating += extent / bytes;
+            }
+            else
+            {
+                integer_bytes += extent;
+            }
+        }
+    }
+    return supported && floating + (integer_bytes + 7) / 8 > 4;
+}
+
+static bool check_lower_swift_type(const TypeTable* types, TypeId type)
+{
+    const TypeFunctionABI convention = type_function_convention(types, type);
+    return convention == TYPE_FUNCTION_ABI_SWIFT || convention == TYPE_FUNCTION_ABI_SWIFT_ASYNC;
+}
+
 static bool check_lower_swift_signature(const TypeTable* types, TypeId function)
 {
     uint32_t count = 0;
@@ -1339,11 +1384,12 @@ static bool check_lower_swift_signature(const TypeTable* types, TypeId function)
     uint32_t floating = 0;
     bool supported = (flags & (BUSTER_TYPE_FLAG_PROTOTYPE | BUSTER_TYPE_FLAG_VARIADIC)) == BUSTER_TYPE_FLAG_PROTOTYPE &&
                      (type_kind(types, result) == BUSTER_TYPE_KIND_VOID || check_lower_swift_scalar(types, result) ||
-                      check_lower_swift_record(types, result, &floating));
+                      check_lower_swift_record(types, result, &floating) || check_lower_swift_indirect(types, result));
     for (uint32_t i = 0; supported && i < count; i += 1)
     {
         supported = check_lower_swift_scalar(types, parameters[i]) ||
-                    (type_parameter_abi(types, function, i) == TYPE_PARAMETER_ABI_ORDINARY && check_lower_swift_record(types, parameters[i], &floating));
+                    (type_parameter_abi(types, function, i) == TYPE_PARAMETER_ABI_ORDINARY &&
+                     (check_lower_swift_record(types, parameters[i], &floating) || check_lower_swift_indirect(types, parameters[i])));
     }
     return supported;
 }
@@ -1406,7 +1452,8 @@ static uint8_t check_lower_abi_flags(CheckLowerAbi* abi, const TypeTable* types,
     {
         uint32_t count = 0;
         const TypeId* parameters = type_parameters(types, type, &count);
-        records = check_lower_swift_pair(types, type_return(types, type)) != 0;
+        const TypeId result = type_return(types, type);
+        records = check_lower_swift_pair(types, result) != 0 || check_lower_swift_indirect(types, result);
         for (uint32_t i = 0; !records && i < count; i += 1)
         {
             records = type_kind(types, type_strip_aligned(types, parameters[i])) == BUSTER_TYPE_KIND_STRUCT;
@@ -1428,7 +1475,11 @@ static void check_lower_place_swift_records(const TypeTable* types, const CheckL
         }
         AbiCall* call = &calls[c];
         const uint32_t result_pair = check_lower_swift_pair(types, abi->results[c]);
-        if (result_pair != 0)
+        if (check_lower_swift_indirect(types, abi->results[c]))
+        {
+            call->result.flags = BUSTER_ABI_RESULT_SWIFT_INDIRECT;
+        }
+        else if (result_pair != 0)
         {
             const uint8_t first = (result_pair & 1u) != 0 ? BUSTER_ABI_REGISTER_VECTOR : BUSTER_ABI_RAX;
             const uint8_t second = (result_pair & 2u) != 0 ? BUSTER_ABI_REGISTER_VECTOR + (result_pair & 1u) : BUSTER_ABI_RAX;
@@ -3758,7 +3809,7 @@ static void check_lower_address(CheckLowerWriter* writer, uint32_t object, int64
         {
             // A variable-length array's address, which its local holds once its allocation came: the control stream
             // allocates an array at its declaration, before any code in its scope, which no jump enters.
-            if (writer->indirect[local] != BUSTER_CHECK_LOWER_VLA_ALLOCATED)
+            if (writer->indirect[local] != BUSTER_CHECK_LOWER_VLA_ALLOCATED && writer->indirect[local] != BUSTER_CHECK_LOWER_INDIRECT_PARAMETER)
             {
                 check_lower_fail(writer, CHECK_PROGRAM_INVALID);
             }
@@ -7763,8 +7814,13 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
     // What the parameters' and the arguments' types need that isn't lowered, the first one's (a struct or a union passes
     // its address, and its bytes go where abi_assign puts them), after the callee's calling convention.
     const char* passed = check_lower_convention(types, type);
+    const bool swift = !builtin && (flags & BUSTER_TYPE_FLAG_FUNCTION_INFO) != 0 && check_lower_swift_type(types, type);
     const bool contexts = !builtin && type_function_has_parameter_abis(types, type);
     const bool asynchronous = !builtin && (flags & BUSTER_TYPE_FLAG_FUNCTION_INFO) != 0 && type_function_convention(types, type) == TYPE_FUNCTION_ABI_SWIFT_ASYNC;
+    if (passed == NULL && swift && tail && check_lower_swift_indirect(types, type_return(types, type)))
+    {
+        passed = "a Swift musttail indirect result";
+    }
     if (passed == NULL && tail && asynchronous)
     {
         passed = "swiftasynccall in a musttail call";
@@ -7923,8 +7979,13 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
                 class = aggregate ? BUSTER_TYPED_CLASS_U64 : member_class;
                 transparent = true;
             }
-            abi->arguments[abi->argument_count++] = check_lower_transparent_abi(writer, passed_type, ordinary_union);
-            writer->argument_sizes[writer->argument_count] = aggregate ? (uint32_t)type_size(types, passed_type) : vector != 0 ? vector : wide ? 16 : 0;
+            const bool indirect = swift && aggregate && check_lower_swift_indirect(types, passed_type);
+            if (indirect && tail)
+            {
+                check_lower_unsupported(writer, "a Swift musttail argument requiring a private indirect copy");
+            }
+            abi->arguments[abi->argument_count++] = indirect ? BUSTER_TYPE_ULONG : check_lower_transparent_abi(writer, passed_type, ordinary_union);
+            writer->argument_sizes[writer->argument_count] = indirect ? 0 : aggregate ? (uint32_t)type_size(types, passed_type) : vector != 0 ? vector : wide ? 16 : 0;
             writer->aggregates |= aggregate || wide || vector != 0;
             writer->argument_classes[writer->argument_count++] = class;
         }
@@ -7964,6 +8025,18 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
                 const bool ordinary_union = !check_lower_transparent_active(writer, union_type, signature_point);
                 const TypeId own = ordinary_union || check_lower_passed_as(writer, union_type) == union_type ? union_type : 0;
                 check_lower_transparent_value(writer, node, a + 3, argument, ordinary_union ? union_type : member, own);
+            }
+            else if (swift && check_lower_swift_indirect(types, argument))
+            {
+                // Capture the value once before the call. The native callee may mutate or take
+                // the address of its parameter, including when another argument aliases the source.
+                const uint64_t bytes = type_size(types, argument);
+                const uint32_t local = check_lower_object(writer, bytes, type_alignment_log2(types, argument));
+                check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, local);
+                check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = bytes,
+                                 .volatile_copy = check_lower_copy_node_volatile(writer, graph->argument_nodes[first + a], argument) });
+                check_lower_operand(writer, node, a + 3, false, argument);
+                check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, local);
             }
             else if (atomic && check_lower_aggregate(writer, argument))
             {
@@ -22507,6 +22580,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         uint32_t parameter_count = 0;
         const TypeId* parameter_types = type_parameters(types, type, &parameter_count);
         const bool fixed_parameters = !bare && type_function_has_parameter_abis(types, type);
+        const bool swift_parameters = !bare && check_lower_swift_type(types, type);
         uint32_t parameter = check_sparse_get(input->parameters, body.opening);
         for (uint32_t p = 0; !bare && p < parameter_count; p += 1)
         {
@@ -22519,6 +22593,28 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             const uint32_t info = !kr && writer->type_templates != NULL ? check_lower_type_info(writer, parameter_type) : UINT8_MAX;
             const bool plain = check_lower_plain_scalar(info, false) && ((info >> 8) & BUSTER_CHECK_LOWER_TYPE_ADDRESS) == 0;
             const CheckInputAttributes* plain_attributes = plain && named ? check_input_attributes_at(input, parameter) : NULL;
+            if (swift_parameters && check_lower_swift_indirect(types, parameter_type))
+            {
+                const uint32_t local = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+                const CheckInputAttributes* attributes = named ? check_input_attributes_at(input, parameter) : NULL;
+                if (attributes != NULL && attributes->alignment_log2 > type_alignment_log2(types, parameter_type) + 1u)
+                {
+                    check_lower_unsupported(writer, "an over-aligned indirect Swift parameter");
+                }
+                if (local < writer->local_count)
+                {
+                    writer->indirect[local] = BUSTER_CHECK_LOWER_INDIRECT_PARAMETER;
+                }
+                if (named)
+                {
+                    writer->local_map[input->objects[parameter]] = local;
+                    parameter = check_sparse_get(input->parameter_next, parameter);
+                }
+                abi->arguments[abi->argument_count++] = BUSTER_TYPE_ULONG;
+                function->parameter_count += 1;
+                declared += 1;
+                continue;
+            }
             if (fixed_parameters && type_parameter_abi(types, type, p) == TYPE_PARAMETER_ABI_SWIFT_ERROR_RESULT)
             {
                 // The incoming register contains the error value. Give it a distinct address and initialize the C
@@ -23398,7 +23494,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
                 }
                 else
                 {
-                    parameters[0] = (AbiLocation){ .registers = { BUSTER_ABI_RDI, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS };
+                    parameters[0] = (AbiLocation){ .registers = { abi_hidden_register(function->result), BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS };
                     memcpy(parameters + 1, locations + first, (uint64_t)declared * sizeof(AbiLocation));
                     function->parameters = parameters;
                 }

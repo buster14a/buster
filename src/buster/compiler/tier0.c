@@ -2121,7 +2121,7 @@ static bool tier0_call_valid(const Tier0Function* function, uint32_t c)
         const bool tail = function->call_tails != 0 && function->call_tails[c] != 0;
         valid = valid && !tail && result.kind == BUSTER_ABI_RESULT_MEMORY && function->result.kind == BUSTER_ABI_RESULT_MEMORY && function->result_size == 0 &&
                 function->parameter_count != 0 && function->hidden_size != 0 && function->hidden_alignment <= BUSTER_TIER0_MAX_OBJECT_ALIGNMENT_LOG2 &&
-                (taken >> X86_REGISTER_RDI & 1) == 0;
+                (taken >> abi_hidden_register(result) & 1) == 0;
     }
     else if (object != 0)
     {
@@ -2135,13 +2135,13 @@ static bool tier0_call_valid(const Tier0Function* function, uint32_t c)
         else
         {
             valid = valid && (result.kind == BUSTER_ABI_RESULT_MEMORY || result.kind == BUSTER_ABI_RESULT_IGNORE);
-            valid = valid && (result.kind != BUSTER_ABI_RESULT_MEMORY || (taken >> X86_REGISTER_RDI & 1) == 0);
+            valid = valid && (result.kind != BUSTER_ABI_RESULT_MEMORY || (taken >> abi_hidden_register(result) & 1) == 0);
         }
     }
     else
     {
         const bool tail = function->call_tails != 0 && function->call_tails[c] != 0;
-        valid = valid && (result.kind != BUSTER_ABI_RESULT_MEMORY || (tail && (taken >> X86_REGISTER_RDI & 1) == 0));
+        valid = valid && (result.kind != BUSTER_ABI_RESULT_MEMORY || (tail && (taken >> abi_hidden_register(result) & 1) == 0));
     }
     if (function->call_tails != 0 && function->call_tails[c] != 0)
     {
@@ -2175,8 +2175,9 @@ static bool tier0_parameters_valid(const Tier0Function* function)
     {
         const bool object = tier0_is_object(function, p);
         uint32_t registers = 0;
+        const uint32_t hidden = p == 0 && abi_hidden_register(function->result) == BUSTER_ABI_RAX ? 1u << BUSTER_ABI_RAX : 0;
         valid = (!object || (function->local_alignments != 0 && function->local_alignments[p] <= BUSTER_TIER0_MAX_OBJECT_ALIGNMENT_LOG2)) &&
-                tier0_place_valid(function->parameters[p], object ? function->local_sizes[p] : 0, incoming, BUSTER_TIER0_ARGUMENT_REGISTERS | BUSTER_TIER0_FIXED_ARGUMENT_REGISTERS, &registers) &&
+                tier0_place_valid(function->parameters[p], object ? function->local_sizes[p] : 0, incoming, hidden | BUSTER_TIER0_ARGUMENT_REGISTERS | BUSTER_TIER0_FIXED_ARGUMENT_REGISTERS, &registers) &&
                 (taken & registers) == 0;
         taken |= registers;
     }
@@ -2205,7 +2206,7 @@ static bool tier0_aggregates_valid(const Tier0Function* function)
     {
         const AbiLocation hidden = function->parameter_count != 0 ? function->parameters[0] : (AbiLocation){ 0 };
         valid = valid && function->parameter_count != 0 && !tier0_is_object(function, 0) && function->local_classes[0] == BUSTER_TYPED_CLASS_U64 &&
-                hidden.kind == BUSTER_ABI_LOCATION_REGISTERS && hidden.registers[0] == BUSTER_ABI_RDI;
+                hidden.kind == BUSTER_ABI_LOCATION_REGISTERS && hidden.registers[0] == abi_hidden_register(function->result);
     }
     return valid;
 }
@@ -6791,17 +6792,17 @@ static uint32_t tier0_tail_guard(const Tier0Function* function, const Tier0Entri
 // call passes on (BUSTER_TIER0_RESULT_HIDDEN, #2684), parameter 0's value from its home, which a function that calls has
 // in a callee-saved register or its slot (tier0_hidden_references gives it one), never an argument's register. One
 // record either way (tier0_result_object_records).
-static void tier0_emit_hidden_pointer(const Tier0Home* homes, uint32_t object, Tier0Writer* writer)
+static void tier0_emit_hidden_pointer(const Tier0Home* homes, uint32_t object, uint8_t reg, Tier0Writer* writer)
 {
     const bool forwarded = object == BUSTER_TIER0_RESULT_HIDDEN;
     const Tier0Home home = homes[forwarded ? 0 : object - 1];
     if (forwarded && home.is_register)
     {
-        tier0_move(writer, X86_REGISTER_RDI, home.reg);
+        tier0_move(writer, reg, home.reg);
     }
     else
     {
-        tier0_put(writer, tier0_instruction(forwarded ? X86_FORM_MOV_R64_RM64 : X86_FORM_LEA_R64_M, X86_REGISTER_RDI, home.reg, home.mode, home.displacement, 0));
+        tier0_put(writer, tier0_instruction(forwarded ? X86_FORM_MOV_R64_RM64 : X86_FORM_LEA_R64_M, reg, home.reg, home.mode, home.displacement, 0));
     }
 }
 
@@ -7672,7 +7673,7 @@ static inline __attribute__((always_inline)) void tier0_emit_call(const Tier0Fun
     {
         if (object != 0 && returned.kind == BUSTER_ABI_RESULT_MEMORY)
         {
-            tier0_emit_hidden_pointer(homes, object, writer);
+            tier0_emit_hidden_pointer(homes, object, abi_hidden_register(returned), writer);
         }
         if (function->call_variadic[call])
         {
@@ -10046,7 +10047,7 @@ static void tier0_emit_deep_call(const Tier0Function* function, const Tier0Entri
     {
         if (object != 0 && returned.kind == BUSTER_ABI_RESULT_MEMORY)
         {
-            tier0_emit_hidden_pointer(homes, object, writer);
+            tier0_emit_hidden_pointer(homes, object, abi_hidden_register(returned), writer);
         }
         if (function->call_variadic[call])
         {
@@ -10745,6 +10746,20 @@ static void tier0_emit_prologue(const Tier0Function* function, const Tier0Frame*
     {
         tier0_emit_realignment(frame, writer);
     }
+    // Capture Swift's result pointer before the guard and aggregate stack copies use rax as scratch.
+    const bool swift_hidden = abi_hidden_register(function->result) == BUSTER_ABI_RAX;
+    if (swift_hidden && (references[0] != 0 || (function->local_flags[0] & BUSTER_TYPED_LOCAL_ADDRESS_TAKEN) != 0))
+    {
+        const Tier0Home home = homes[0];
+        if (!home.is_register)
+        {
+            tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, X86_REGISTER_RAX, home.reg, home.mode, home.displacement, 0));
+        }
+        else if (home.reg != X86_REGISTER_RAX)
+        {
+            tier0_move(writer, home.reg, X86_REGISTER_RAX);
+        }
+    }
     // The stack protector's guard (#3558), once its place is reachable.
     if (frame->guard)
     {
@@ -10806,7 +10821,7 @@ static void tier0_emit_prologue(const Tier0Function* function, const Tier0Frame*
             }
         }
     }
-    for (uint32_t p = 0; p < function->parameter_count; p += 1)
+    for (uint32_t p = swift_hidden ? 1 : 0; p < function->parameter_count; p += 1)
     {
         const AbiLocation location = function->parameters[p];
         const uint32_t class = function->local_classes[p];

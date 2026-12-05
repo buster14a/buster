@@ -316,6 +316,13 @@ struct AbiReturn
 };
 _Static_assert(sizeof(AbiReturn) == 8, "a result is 8 bytes");
 
+// A Swift indirect result uses a dedicated pointer in rax independently of ordinary arguments.
+#define BUSTER_ABI_RESULT_SWIFT_INDIRECT 0x10u
+static inline __attribute__((unused)) uint8_t abi_hidden_register(AbiReturn result)
+{
+    return result.kind == BUSTER_ABI_RESULT_MEMORY && (result.flags & BUSTER_ABI_RESULT_SWIFT_INDIRECT) != 0 ? BUSTER_ABI_RAX : BUSTER_ABI_RDI;
+}
+
 // Swift asynchronous calls pad the argument area so its size plus the return address is a multiple of 16 bytes.
 static inline __attribute__((unused)) uint64_t abi_swift_callee_pop_slots(uint64_t stack_bytes)
 {

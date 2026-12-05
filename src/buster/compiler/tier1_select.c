@@ -4695,6 +4695,7 @@ static uint32_t tier1_select_argument_type(const IrFunction* function, const IrC
 #define BUSTER_TIER1_SELECT_CHAIN_INDEX 6
 #define BUSTER_TIER1_SELECT_CONTEXT_INDEX 7
 #define BUSTER_TIER1_SELECT_ASYNC_CONTEXT_INDEX 8
+#define BUSTER_TIER1_SELECT_SWIFT_RESULT_INDEX 9
 #define BUSTER_TIER1_PLACE_VECTOR 1
 #define BUSTER_TIER1_PLACE_STACK 2
 // A by-value aggregate's place (#789): its ABI record says where its bytes go (tier1_select_location_parts, or its stack
@@ -4809,7 +4810,8 @@ static Tier1SelectPlace tier1_select_record_place(const IrPassed* record)
     }
     index = reg == BUSTER_ABI_R10 ? BUSTER_TIER1_SELECT_CHAIN_INDEX :
             reg == BUSTER_ABI_R13 ? BUSTER_TIER1_SELECT_CONTEXT_INDEX :
-            reg == BUSTER_ABI_R14 ? BUSTER_TIER1_SELECT_ASYNC_CONTEXT_INDEX : index;
+            reg == BUSTER_ABI_R14 ? BUSTER_TIER1_SELECT_ASYNC_CONTEXT_INDEX :
+            reg == BUSTER_ABI_RAX ? BUSTER_TIER1_SELECT_SWIFT_RESULT_INDEX : index;
     const bool vector = reg != BUSTER_ABI_REGISTER_NONE && (reg & 0xe0) == BUSTER_ABI_REGISTER_VECTOR;
     const uint8_t kind = tier1_select_aggregate_record(record)                   ? BUSTER_TIER1_PLACE_AGGREGATE
                          : record->location.kind == BUSTER_ABI_LOCATION_STACK ? BUSTER_TIER1_PLACE_STACK
@@ -5260,7 +5262,7 @@ static bool tier1_select_result_supported(AbiReturn result, uint32_t size)
 {
     Tier1SelectPart parts[BUSTER_TIER1_SELECT_RESULT_PARTS];
     const uint32_t high = size != 0 ? BUSTER_ABI_FLAG_HIGH : 0;
-    const bool flags = (result.flags & ~(BUSTER_ABI_FLAG_SIGN | BUSTER_ABI_FLAG_ZERO | high)) == 0;
+    const bool flags = (result.kind == BUSTER_ABI_RESULT_MEMORY && result.flags == BUSTER_ABI_RESULT_SWIFT_INDIRECT) || (result.flags & ~(BUSTER_ABI_FLAG_SIGN | BUSTER_ABI_FLAG_ZERO | high)) == 0;
     const bool registers = tier1_select_result_parts(result, size, parts) != 0;
     return flags && (size == 0 || registers || tier1_select_x87_parts(result, size) != 0 || result.kind == BUSTER_ABI_RESULT_MEMORY || result.kind == BUSTER_ABI_RESULT_IGNORE);
 }
@@ -5641,7 +5643,8 @@ static bool tier1_select_call_supported(const IrFunction* function, uint32_t nod
         // object its into operand is the address of, as parts or through the hidden pointer (tier1_emit_call).
         // A chained indirect variadic call (#148) isn't one (#1411's review): its callee would wait in rax
         // (tier1_select_callee_register), which its al then overwrites; the typed stream's adapter refuses it too (ir_lower).
-        const bool clobbered = function->op[node] == IR_CALL_INDIRECT && call.variadic && tier1_select_call_chained(function, &call);
+        const bool swift_hidden = call.abi != 0 && call.abi <= function->abi_call_count && abi_hidden_register(function->abi_calls[call.abi - 1].call.result) == BUSTER_ABI_RAX;
+        const bool clobbered = function->op[node] == IR_CALL_INDIRECT && (call.variadic || swift_hidden) && tier1_select_call_chained(function, &call);
         supported = call.argument_count <= BUSTER_TIER1_SELECT_MAX_ARGUMENTS && tier1_select_call_arity(&call) && tier1_select_call_result(function->type[node]) &&
                     tier1_select_call_abi(function, node, &call) && !clobbered;
         // Argument staging is the frame planner's: calls past the red zone's capacity reserve a frame object. Selection
@@ -9368,7 +9371,10 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
         for (uint32_t p = 0; supported && p < function->parameter_count; p += 1)
         {
             const IrPassed* record = tier1_select_parameter_record(function, p);
-            supported = tier1_select_record_supported(record, function->parameter_types[p]) &&
+            const bool hidden = p == 0 && abi_hidden_register(function->result_abi) == BUSTER_ABI_RAX && function->parameter_types[p] == IR_I64 &&
+                                record->size == 0 && record->location.kind == BUSTER_ABI_LOCATION_REGISTERS && record->location.registers[0] == BUSTER_ABI_RAX &&
+                                record->location.registers[1] == BUSTER_ABI_REGISTER_NONE && record->location.flags == 0;
+            supported = (hidden || tier1_select_record_supported(record, function->parameter_types[p])) &&
                         !(record->location.kind == BUSTER_ABI_LOCATION_REGISTERS && record->location.registers[0] == BUSTER_ABI_R10);
         }
         error = supported ? error : TIER1_SELECT_ERROR_UNSUPPORTED;
@@ -9898,6 +9904,7 @@ static const uint8_t tier1_select_parameter_registers[] =
     X86_REGISTER_R10,
     X86_REGISTER_R13,
     X86_REGISTER_R14,
+    [BUSTER_TIER1_SELECT_SWIFT_RESULT_INDEX] = X86_REGISTER_RAX,
 };
 
 // The plan and allocation are validated internal compiler products. All records receive the same independent target,

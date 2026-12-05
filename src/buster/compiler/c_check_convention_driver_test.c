@@ -469,6 +469,7 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
     char object[512];
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-frame-record.c");
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-record.c");
+    check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-indirect.c");
     snprintf(path, sizeof(path), "%s/convention.c", directory);
     snprintf(object, sizeof(object), "%s/convention.o", directory);
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-scalar.c");
