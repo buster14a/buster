@@ -1585,7 +1585,10 @@ static bool snapshot_valid_header(const SnapshotHeader* header, uint64_t bytes, 
     {
         result = counts->first_members[a] <= counts->members && (a == 0 || counts->first_members[a - 1] <= counts->first_members[a]);
     }
-    snapshot_columns(runtime, counts, columns);
+    if (result)
+    {
+        snapshot_columns(runtime, counts, columns);
+    }
     uint64_t previous_end = sizeof(SnapshotHeader);
     for (uint32_t r = 0; result && r < SNAPSHOT_REGIONS; r += 1)
     {
