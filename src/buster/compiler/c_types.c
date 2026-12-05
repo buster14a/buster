@@ -1520,6 +1520,34 @@ static uint64_t type_size(const TypeTable* table, TypeId type)
     return table->types.size[type_resolved_index(table, type)];
 }
 
+// LLVM lays out x86_fp80 vector lanes at ten-byte intervals. For some extended
+// vectors this halves the allocated element size relative to C sizeof. Array
+// dimensions repeat that element, while a record retains its explicit C padding.
+static __attribute__((unused)) uint64_t type_storage_stride(const TypeTable* table, TypeId type)
+{
+    uint32_t index = type_resolved_index(table, type);
+    const uint64_t size = table->types.size[index];
+    while (table->types.kind[index] == BUSTER_TYPE_KIND_ARRAY)
+    {
+        index = type_resolved_index(table, table->types.base[index]);
+    }
+    const uint32_t kind = table->types.kind[index];
+    if ((kind == BUSTER_TYPE_KIND_VECTOR || kind == BUSTER_TYPE_KIND_EXT_VECTOR) &&
+        type_resolved_index(table, table->types.base[index]) == type_index(BUSTER_TYPE_LONG_DOUBLE) &&
+        table->types.extent[index] * 10 <= table->types.size[index] / 2)
+    {
+        return size / 2;
+    }
+    return size;
+}
+
+// A scalar x87 store writes the ten value bytes. Its six padding bytes can
+// contain the next vector lane when scalar initializers are replayed in order.
+static __attribute__((unused)) uint64_t type_store_bytes(const TypeTable* table, TypeId type)
+{
+    return type_resolved_index(table, type) == type_index(BUSTER_TYPE_LONG_DOUBLE) ? 10 : type_storage_stride(table, type);
+}
+
 // An ALIGNED type's own alignment; a QUALIFIED one's base's, which may be a tag completed later.
 static uint32_t type_alignment_log2(const TypeTable* table, TypeId type)
 {

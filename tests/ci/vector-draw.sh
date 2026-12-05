@@ -286,6 +286,19 @@ take()
 setting() { sed -n "s/^$1=//p" "$GITHUB_ENV"; }
 artifacts "$p-1-assign-1-n1x3-n2x5-n3x9-n4x12"
 jobs 1
+mkdir -p "$work/take-clock"
+printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "$SLEEPS"\n' > "$work/take-clock/sleep"
+chmod +x "$work/take-clock/sleep"
+for failures in 0 1; do
+    : > "$work/take-clock/sleeps"
+    SLEEPS="$work/take-clock/sleeps" PATH="$work/take-clock:$PATH" VECTOR_DRAW_POLL=15 VECTOR_DRAW_TAKE_LIMIT=60 \
+        FIXTURE_ARTIFACT_FAILURES="$failures" FIXTURE_LATE_LISTINGS=5 FIXTURE_LATE="$p-1-assign-1-n1x3-n2x5-n3x9-n4x12" take 1 9 qualified
+    expected='5 10 5 10 15 '
+    if [ "$failures" -eq 1 ]; then expected='30 15 15 15 15 '; fi
+    [ "$(tr '\n' ' ' < "$work/take-clock/sleeps")" = "$expected" ] && [ "$(rest_calls)" -eq 0 ] && \
+        [ "$(setting BUSTER_VECTOR_ITEM)" = n3 ] || fail 'early assignment polling or service-error backoff'
+done
+pass
 take 1 9 qualified || fail 'a candidate that takes its item'
 [ "$(rest_calls)" -eq 0 ] && [ "$(charged take)" -eq 0 ] || fail 'a first-attempt candidate uses REST'
 [ "$(setting BUSTER_VECTOR_ITEM)" = n3 ] && [ "$(setting BUSTER_SHARD)" = 3 ] && [ "$(setting BUSTER_SANITIZER)" = none ] || fail 'the item a candidate takes'

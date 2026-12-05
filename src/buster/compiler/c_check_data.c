@@ -1002,7 +1002,7 @@ static CheckDataStatus check_data_plan_object(const TypeTable* types, const Chec
         const uint64_t offset = part->bit_offset / 8;
         const uint32_t shift = (uint32_t)(part->bit_offset % 8);
         const bool valid_type = type_is_valid(types, part->type);
-        uint64_t size = part->kind == CHECK_INIT_VALUE && valid_type ? type_size(types, part->type) : part->byte_count;
+        uint64_t size = part->kind == CHECK_INIT_VALUE && valid_type ? type_store_bytes(types, part->type) : part->byte_count;
         bool part_nonzero = false;
         if (part->bit_width != 0)
         {
@@ -1094,7 +1094,7 @@ static CheckDataStatus check_data_plan_object(const TypeTable* types, const Chec
                     }
                     else
                     {
-                        check_data_copy_scalar(plan->bytes + offset, scalar.bytes, scalar.size);
+                        check_data_copy_scalar(plan->bytes + offset, scalar.bytes, (uint32_t)size);
                     }
                 }
                 else
@@ -1161,7 +1161,7 @@ static CheckDataStatus check_data_plan_object(const TypeTable* types, const Chec
         {
             const CheckInitPart* part = &initializer->parts[i];
             const uint64_t offset = part->bit_offset / 8;
-            const uint64_t size = part->kind == CHECK_INIT_VALUE ? type_size(types, part->type) : part->byte_count;
+            const uint64_t size = part->kind == CHECK_INIT_VALUE ? type_store_bytes(types, part->type) : part->byte_count;
             if (part->bit_width != 0)
             {
                 const uint32_t shift = (uint32_t)(part->bit_offset % 8);

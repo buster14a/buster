@@ -22,10 +22,49 @@ ASYNC struct Vec vec(double, double, double, double, double, double, double, dou
 struct Center { float left; long double middle; float right; };
 SYNC struct Center center(struct Center p, float delta);
 
+struct FirstPair { Word x; _Float16 f; short a, b; };
+struct LastPair { _Float16 f; short a, b; Word x; };
+SYNC struct LastPair pair_and_overlap(struct FirstPair v);
+struct Rounded { long double x; int a; signed char b; _Float16 c; };
+struct Shared { long double x; _Float16 a; short b, c; _Float16 d; };
+SYNC struct Shared shared(struct Rounded, struct Shared);
+struct Bookend { _Float16 a, b; long double head, tail; };
+struct Bytes { signed char a; _Float16 b; signed char c; long double x; };
+struct Window { long double head; struct { float a, b; } middle; long double tail; };
+SYNC struct Bookend halves(double, double, double, double, double, double, double, struct Bookend, struct Bookend);
+SYNC struct Bytes bytes(long, long, long, long, long, struct Bytes, long);
+SYNC struct Window window(struct Window, struct Window);
+
 #ifdef CALLER
 int main(void)
 {
     long double precise = 0x1.0000000000000002p0L;
+    Word high = ((Word)31 << 87) + 5;
+    struct LastPair last = pair_and_overlap((struct FirstPair){high, 1.5, 23, 37});
+    if (last.x != high + 23 || last.f != 3 || last.a != 60 || last.b != 37)
+    {
+        return 11;
+    }
+    struct Shared shared_value = shared((struct Rounded){precise, 1000, -5, 1.5}, (struct Shared){7, 0.25, 30, -40, 3.5});
+    if (shared_value.x != precise || shared_value.a != 1.75 || shared_value.b != 1030 || shared_value.c != -45 || shared_value.d != 5)
+    {
+        return 10;
+    }
+    struct Bookend h = halves(1, 2, 3, 4, 5, 6, 7, (struct Bookend){1.5, 3.25, 4, precise}, (struct Bookend){5.5, 6.25, precise, 11});
+    if (h.a != 10 || h.b != 34.5 || h.head != precise || h.tail != precise)
+    {
+        return 7;
+    }
+    struct Bytes b = bytes(1, 2, 3, 4, 5, (struct Bytes){-5, 7.25, 13, precise}, 17);
+    if (b.a != -4 || b.b != 21.25 || b.c != -4 || b.x != precise)
+    {
+        return 8;
+    }
+    struct Window w = window((struct Window){precise, {2.5, 4.25}, 13}, (struct Window){17, {7.5, 8.25}, precise});
+    if (w.head != precise || w.tail != precise || w.middle.a != 10.75 || w.middle.b != 11.75)
+    {
+        return 9;
+    }
     struct Center c = center((struct Center){3.5f, precise, 7.25f}, 2.0f);
     if (c.left != 9.25f || c.middle != precise || c.right != 1.5f)
     {
@@ -56,6 +95,34 @@ int main(void)
     return v.x != precise || v.v[0] != 36 || v.v[1] != 26 || v.n != 68;
 }
 #else
+SYNC struct LastPair pair_and_overlap(struct FirstPair v)
+{
+    return (struct LastPair){v.f + 1.5, v.a + v.b, v.b, v.x + (Word)v.a};
+}
+
+SYNC struct Shared shared(struct Rounded u, struct Shared v)
+{
+    return (struct Shared){u.x, v.a + u.c, v.b + u.a, v.c + u.b, v.d + u.c};
+}
+
+SYNC struct Bookend halves(double a, double b, double c, double d, double e, double f, double g, struct Bookend u, struct Bookend v)
+{
+    return (struct Bookend){u.a + v.a + a + b, u.b + v.b + c + d + e + f + g, v.head, u.tail};
+}
+
+SYNC struct Bytes bytes(long a, long b, long c, long d, long e, struct Bytes value, long z)
+{
+    value.a += a;
+    value.b += b + c + d + e;
+    value.c -= z;
+    return value;
+}
+
+SYNC struct Window window(struct Window u, struct Window v)
+{
+    return (struct Window){v.tail, {u.middle.a + v.middle.b, u.middle.b + v.middle.a}, u.head};
+}
+
 SYNC struct Center center(struct Center p, float delta)
 {
     return (struct Center){p.right + delta, p.middle, p.left - delta};

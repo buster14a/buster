@@ -12,7 +12,65 @@ root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 checks=0
-fail() { printf 'hosted-product fixture: %s\n' "$*" >&2; exit 1; }
+fail() { # Two different commits whose normal checker graph and optimized IR match. Exercise the helper,
+# owner comparison and export before giving the new helper its verified parent archive.
+export BUSTER_SANITIZER=address GITHUB_RUN_ATTEMPT=1
+mkdir "$work/commands" "$work/export"
+cat > "$work/commands/ninja" <<'NINJA'
+#!/usr/bin/env bash
+case "$*" in
+    *' -t query '*) exit 0 ;;
+    *' -t commands '*) echo "${FIXTURE_GRAPH:-native checker graph}" ;;
+    *) exit 2 ;;
+esac
+NINJA
+chmod +x "$work/commands/ninja"
+export PATH="$work/commands:$PATH"
+fresh_checker()
+{
+    fresh_runner "$1"
+    export GITHUB_SHA
+    GITHUB_SHA=$(git -C "$checkout" rev-parse HEAD)
+    mkdir "$RUNNER_TEMP/parent-objects"
+    echo 'image and packages' > "$RUNNER_TEMP/parent-objects/identity"
+}
+fresh_checker HEAD^
+run checker-build
+digest=$(sed -n 's/^digest=//p' "$GITHUB_OUTPUT")
+package="$RUNNER_TEMP/sanitizer-checker"
+tree="$checkout/build/cmake/fixture-vector-address"
+run checker-select "$package" "$digest"
+run checker-export "$tree" "$work/export"
+entry=$(cd "$work/export" && printf '%s' checker-*.zst)
+(cd "$work/export" && zip -q "$work/parent.zip" "$entry")
+# A helper result that the source owner did not link must never enter the archive.
+echo altered > "$tree/Release/codegen/main_unit_checker/native.o"
+if run checker-export "$tree" "$work/export"; then fail 'exported different link input'; fi
+pass
+export GITHUB_RUN_ID=43 BUSTER_PARENT_CHECKER_ENTRY="$entry"
+for mutation in unchanged ir graph packages corrupt; do
+    fresh_checker HEAD
+    cp "$work/parent.zip" "$RUNNER_TEMP/parent-objects/parent.zip"
+    case "$mutation" in
+        ir) export FIXTURE_IR='changed IR' ;;
+        graph) export FIXTURE_GRAPH='changed commands' ;;
+        packages) echo new >> "$RUNNER_TEMP/parent-objects/identity" ;;
+        corrupt)
+            printf bad | zstd -qc > "$work/export/$entry"
+            rm "$RUNNER_TEMP/parent-objects/parent.zip"
+            (cd "$work/export" && zip -q "$RUNNER_TEMP/parent-objects/parent.zip" "$entry") ;;
+    esac
+    run checker-build > "$work/log" 2>&1 || { cat "$work/log"; fail "$mutation checker build"; }
+    expected='native 43'
+    if [ "$mutation" = unchanged ]; then expected='native 42'; fi
+    grep -Fxq "$expected" "$package/native.o" || fail "$mutation checker bytes"
+    digest=$(sed -n 's/^digest=//p' "$GITHUB_OUTPUT")
+    run checker-select "$package" "$digest"
+    grep -Fq "BUSTER_VERIFIED_CHECKER=$package" "$GITHUB_ENV" || fail "$mutation current owner comparison"
+    unset FIXTURE_IR FIXTURE_GRAPH
+    pass
+done
+printf 'hosted-product fixture: %s\n' "$*" >&2; exit 1; }
 pass() { checks=$((checks + 1)); }
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 LC_ALL=C
@@ -70,6 +128,17 @@ case "$1" in
         if [ "${BUSTER_HOST_ARCH:-native}" = vector ]; then printf -- '-march=x86-64-v4\0-mavx512vbmi\0'; else printf -- '-march=%s\0' "${BUSTER_HOST_ARCH:-native}"; fi ;;
     --config)
         configure
+        if [ "${3:-}" = --target ]; then
+            ir="$tree/CMakeFiles/buster_main_unit_checker.dir/Release/src/buster/compiler/main_unit_checker.c.o"
+            mkdir -p "${ir%/*}" "$tree/Release/codegen/main_unit_checker"
+            printf '%s\n' "${FIXTURE_IR:-optimized IR}" > "$ir"
+            case "$4" in
+                Release/codegen/main_unit_checker/native.o) echo "native $GITHUB_RUN_ID" > "$tree/$4" ;;
+                CMakeFiles/buster_main_unit_checker.dir/Release/src/buster/compiler/main_unit_checker.c.o) ;;
+                *) exit 2 ;;
+            esac
+            exit 0
+        fi
         mkdir -p "$tree/Release"
         cat > "$tree/Release/compiler" <<'COMPILER'
 #!/usr/bin/env bash

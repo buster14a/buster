@@ -359,8 +359,14 @@ in range, its records are unavailable, or verification fails, the compiler runs 
 ccache 4.14.4 uses an empty local store and a read-only parent store. It hashes the current preprocessed input
 and compiler options, or the bitcode for a native part, with the compiler contents, hosted toolchain digest,
 runner image, package versions and build rules. The owner exports only self-contained result records whose
-decoded objects match the current build's CMake unit or native-part outputs. Each row keeps its artifact for
-one day. The current commit's link, post-link verification and sanitizer tests run on every candidate.
+decoded objects match the current build's CMake unit or native-part outputs. When an address or memory owner
+links a verified helper's checker, it can also include that joined object compressed with zstd. The owner
+compares its bytes with the link input and the instrumented IR with the manifest, and requires the helper's
+image and package identity to match its own. On a later candidate, item 2 produces the current optimized
+IR before it looks for an exact match of the IR, toolchain, build rules, native commands, configuration,
+start order and environment. It verifies the decompressed bytes against the original SHA-256 or generates
+native code locally. The current owner independently checks the same-attempt helper as usual. Each row
+keeps its artifact for one day. The current commit's link, post-link verification and sanitizer tests run on every candidate.
 
 A vector configuration builds its compiler once for its items (#2032, #2033):
 its item 1's holder, on a CPU its probe qualified. The x86-64 rows' `compiler`
@@ -639,7 +645,9 @@ draw, whose candidates would have waited 30 minutes for nothing) starts with
 its draw and polls the run's artifacts every 15 s through the same-run Results
 service used by `upload-artifact` and `download-artifact`. These lookups use the
 job's artifact runtime token and consume no repository REST requests (#2309).
-A failed listing doubles the pause, up to 60 s. A small local Node action,
+On the first attempt, a qualified first-draw candidate also checks for its assignment five seconds into
+each of the first two 15-second intervals. A failed listing ends those extra checks and doubles the
+normal pause, up to 60 s. A small local Node action,
 `.github/actions/vector-runtime`, runs the existing shell with the runtime
 credentials that GitHub supplies to JavaScript actions. It installs no npm
 packages, writes no token to files or workflow outputs, and has no REST

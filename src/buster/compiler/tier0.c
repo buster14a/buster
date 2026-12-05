@@ -5124,7 +5124,7 @@ static void tier0_assign_homes(const Tier0Function* function, Tier0Frame* frame,
                 const uint8_t reg = abi_swift_component_register(location, k);
                 arrivals |= reg == BUSTER_ABI_REGISTER_NONE ? 0 : 1u << tier0_abi_register(reg);
                 // Saving a half from xmm uses r11 for the exact two-byte store.
-                if (location.kind == BUSTER_ABI_LOCATION_SWIFT_HALF && reg != BUSTER_ABI_REGISTER_NONE &&
+                if (reg != BUSTER_ABI_REGISTER_NONE &&
                     (reg & BUSTER_ABI_REGISTER_VECTOR) != 0 && abi_swift_part_bytes(location, k) == 2)
                 {
                     arrivals |= 1u << X86_REGISTER_R11;
@@ -6090,14 +6090,14 @@ static uint32_t tier0_part_records(Tier0Part part)
 // register's value (tier0_payload_store).
 static void tier0_store_part(Tier0Writer* writer, uint8_t reg, uint32_t bytes, Tier0Home home, uint32_t offset, bool narrow)
 {
-    if (narrow && bytes == 2)
+    if (narrow && bytes <= 2)
     {
         if (reg >= 16)
         {
             tier0_put(writer, tier0_instruction(X86_FORM_MOVQ_RM64_X, (uint8_t)(reg & 15), X86_REGISTER_R11, BUSTER_X86_REGISTER_DIRECT, 0, 0));
             reg = X86_REGISTER_R11;
         }
-        tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM16_R16, reg, home.reg, home.mode, home.displacement + (int32_t)offset, 0));
+        tier0_put(writer, tier0_instruction(bytes == 1 ? X86_FORM_MOV_RM8_R8 : X86_FORM_MOV_RM16_R16, reg, home.reg, home.mode, home.displacement + (int32_t)offset, 0));
         return;
     }
     const uint32_t vector = bytes == 64   ? X86_FORM_VMOVDQU64_ZM512_Z
@@ -10932,7 +10932,7 @@ static void tier0_emit_prologue(const Tier0Function* function, const Tier0Frame*
                     const bool vector = abi_swift_direct_location(location) && parts[k].bytes == 16;
                     const uint8_t reg = vector ? 15 : X86_REGISTER_RAX;
                     const uint32_t load = vector ? X86_FORM_MOVUPS_X_XM : packed ? X86_FORM_MOV_R32_RM32 : X86_FORM_MOV_R64_RM64;
-                    const uint32_t store = abi_swift_direct_location(location) && parts[k].bytes == 2 ? X86_FORM_MOV_RM16_R16 : vector ? X86_FORM_MOVUPS_XM_X : packed ? X86_FORM_MOV_RM32_R32 : X86_FORM_MOV_RM64_R64;
+                    const uint32_t store = abi_swift_direct_location(location) && parts[k].bytes <= 2 ? (parts[k].bytes == 1 ? X86_FORM_MOV_RM8_R8 : X86_FORM_MOV_RM16_R16) : vector ? X86_FORM_MOVUPS_XM_X : packed ? X86_FORM_MOV_RM32_R32 : X86_FORM_MOV_RM64_R64;
                     tier0_put(writer, tier0_instruction(load, reg, base, BUSTER_X86_MEMORY_BASE, incoming + parts[k].stack, 0));
                     tier0_put(writer, tier0_instruction(store, reg, homes[p].reg, homes[p].mode,
                                                        homes[p].displacement + parts[k].offset, 0));

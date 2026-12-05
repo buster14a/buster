@@ -92,7 +92,7 @@ ancestor_distance()
 
 restore_parent()
 {
-    local parent=$1 repo sha run attempt row id digest extra entry key depth
+    local parent=$1 repo sha run attempt row id digest extra entry key depth checker=
     local receipt="${BUSTER_HOSTED_OFFLINE:?}/parent-objects/$BUSTER_SANITIZER"
     local api="repos/${GITHUB_REPOSITORY:?}/actions"
     [ -f "$receipt" ] && [ "${BUSTER_SANITIZER_OPTIMIZATION:?}" = 3 ] || return 1
@@ -104,13 +104,22 @@ restore_parent()
     printf '%s  %s\n' "${digest#sha256:}" "$root/parent.zip" | sha256sum --check --status || return 1
     # The publisher exports regular, self-contained result records. No cache configuration, manifests or inode cache.
     unzip -Z1 "$root/parent.zip" > "$root/entries" || return 1
-    [ -s "$root/entries" ] && ! grep -Evq '^([0-9a-f]/){2,4}[0-9a-f]+$' "$root/entries" || return 1
+    [ -s "$root/entries" ] || return 1
     while IFS= read -r entry; do
+        if [[ $entry =~ ^checker-[0-9a-f]{64}-[0-9a-f]{64}\.zst$ ]]; then
+            [[ -z $checker && $row != thread ]] || return 1
+            checker=$entry
+            continue
+        fi
+        [[ $entry =~ ^([0-9a-f]/){2,4}[0-9a-f]+$ ]] || return 1
         key=${entry//\//}
         [ "${#key}" = 40 ] && [ ! -e "$root/restored/$entry" ] || return 1
         mkdir -p -- "$root/restored/${entry%/*}" || return 1
         unzip -p "$root/parent.zip" "$entry" > "$root/restored/$entry" || return 1
     done < "$root/entries"
+    if [[ -n $checker && (${BUSTER_VECTOR_ITEM:?} = a2 || $BUSTER_VECTOR_ITEM = m2) ]]; then
+        printf 'BUSTER_PARENT_CHECKER_ENTRY=%s\n' "$checker" >> "$GITHUB_ENV"
+    fi
     printf 'CCACHE_REMOTE_STORAGE=file:%s @layout=local\n' "$root/restored" >> "$GITHUB_ENV"
     printf 'Using compiler objects from first-parent ancestor %s at distance %s, passing run %s attempt %s, archive %s\n' "$sha" "$depth" "$run" "$attempt" "$digest"
 }
@@ -185,6 +194,11 @@ publish()
             count=$((count + 1))
         fi
     done < <(find "$root/local" -type f -print0)
+    if [ -n "${BUSTER_VERIFIED_CHECKER:-}" ]; then
+        if ! bash tools/ci/hosted-product.sh checker-export "$tree" "$root/publish"; then
+            echo "Could not publish the linked checker. Keeping the verified compiler object records."
+        fi
+    fi
     "$launcher" --show-stats
     printf 'Confirmed %d of %d cache records against the product objects.\n' "$count" "$seen"
     [ "$count" -eq 0 ] || echo 'objects=true' >> "$GITHUB_OUTPUT"

@@ -3409,6 +3409,8 @@ static bool check_corpus_manifest(const char* path, const char* root, char** fil
 static int run_checker_corpus(int count, char** arguments)
 {
     const char* clang = "clang";
+    const char* clang_server = NULL;
+    bool differential = false;
     const char* report_path = 0;
     const char* selection_path = 0;
     const char* manifest = 0;
@@ -3453,7 +3455,7 @@ static int run_checker_corpus(int count, char** arguments)
     for (int i = 0; valid && i < count; i += 1)
     {
         const char* argument = arguments[i];
-        const bool value = strcmp(argument, "--clang") == 0 || strcmp(argument, "--report") == 0 || strcmp(argument, "--files-from") == 0 ||
+        const bool value = strcmp(argument, "--clang") == 0 || strcmp(argument, "--clang-server") == 0 || strcmp(argument, "--report") == 0 || strcmp(argument, "--files-from") == 0 ||
                            strcmp(argument, "--select-accepted") == 0 || strcmp(argument, "--semantic-rejections") == 0 ||
                            strcmp(argument, "--root") == 0 || strcmp(argument, "--reports") == 0 || strcmp(argument, "--limit") == 0 ||
                            strcmp(argument, "--random") == 0 || strcmp(argument, "--mutations") == 0 || strcmp(argument, "--semantic-mutations") == 0 ||
@@ -3468,6 +3470,11 @@ static int run_checker_corpus(int count, char** arguments)
                 if (strcmp(argument, "--clang") == 0)
                 {
                     clang = text;
+                }
+                else if (strcmp(argument, "--clang-server") == 0)
+                {
+                    clang_server = text;
+                    valid = *text != 0;
                 }
                 else if (strcmp(argument, "--report") == 0)
                 {
@@ -3507,6 +3514,10 @@ static int run_checker_corpus(int count, char** arguments)
                     symbols_requested |= destination == &symbols_minimum;
                 }
             }
+        }
+        else if (strcmp(argument, "--differential") == 0)
+        {
+            differential = true;
         }
         else if (strcmp(argument, "--keep") == 0)
         {
@@ -3646,7 +3657,11 @@ static int run_checker_corpus(int count, char** arguments)
     const int written = snprintf(directory, sizeof(directory), "%s/buster-check-corpus-XXXXXX", temporary);
     const bool made_directory = valid && written > 0 && written < (int)sizeof(directory) && mkdtemp(directory) != 0;
     valid = valid && made_directory;
-    valid = valid && check_corpus_oracle_controls(directory, clang);
+    valid = valid && (!differential || clang_server != NULL) && check_corpus_oracle_controls(directory, clang);
+    if (valid && clang_server != NULL)
+    {
+        oracle_serve(clang_server, clang, differential);
+    }
     char predefines[4160];
     snprintf(predefines, sizeof(predefines), "%s/predefines.h", directory);
     if (valid)
@@ -3742,6 +3757,7 @@ static int run_checker_corpus(int count, char** arguments)
             }
         }
     }
+    valid = oracle_serve_end("test-checker-corpus") && valid;
     const bool passed = mutant_count != 0 ? valid && minimized : valid && (tally.files != 0 || rejections) &&
                         tally.files + tally.excluded == selected + random_count + mutation_count + semantic_count + mutations.units &&
                         tally.acceptance_differences == 0 && tally.line_differences == 0 && tally.diagnostic_path_differences == 0 &&

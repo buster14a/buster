@@ -3295,7 +3295,7 @@ static bool check_constant_builtin_type(CheckConstantInput* input, uint32_t toke
                 if (valid)
                 {
                     type = type_element(reader->types, type);
-                    const uint64_t size = type_size(reader->types, type);
+                    const uint64_t size = type_storage_stride(reader->types, type);
                     valid = runtime || size == 0 || (uint64_t)index <= (UINT64_MAX - number) / size;
                     number += runtime ? 0 : (uint64_t)index * size;
                 }

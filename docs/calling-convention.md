@@ -2166,6 +2166,17 @@ eightbytes can return up to four components directly. When the fourth SSE
 component is a half, pinned Clang returns the record through a pointer in rax
 while its arguments retain their register and stack assignments. A spilled 128-bit component
 starts at a sixteen-byte boundary, including after an eight-byte scalar spill.
+Swift splits 32-byte and wider vectors of ordinary integer or floating lanes
+into 16-byte SSE components, independently of the caller's AVX setting.
+A 32-byte vector of 128-bit integers instead contributes two integer pairs.
+A record requiring more than four components uses private argument and result
+storage. When LLVM demotes an otherwise direct result, the hidden pointer
+can address a smaller coercion object. For example, a double, a 32-byte
+vector and a half occupy C offsets 0, 32 and 64. The hidden return stores
+the double at 0, the two vector parts at 16 and 32, and the half at 48.
+Buster packs the fields on return and restores their C offsets at the call.
+[Vector chunk fixture](../tests/calling-convention/swift-vector-chunks.c)
+
 An aligned 128-bit integer inside a record consumes two consecutive general
 registers together. With a single register left it spills to a sixteen-byte
 stack boundary, leaving the register available for a later scalar. Its result
@@ -2186,6 +2197,47 @@ eightbyte. Argument and result copies access each half at its
 two-byte offset. In a larger or sparsely aligned record, a half can occupy its
 own four-byte lane alongside the other scalar components. A fourth half in the SSE result sequence uses the hidden
 result pointer described above.
+
+When narrow fields and sixteen-byte fields cross the lane windows, their
+natural alignments can give each component's exact offset instead. This
+covers adjacent halves next to two extended-precision fields, byte integers
+separated by half fields, and a pair of floats between extended values.
+The callee stores each narrow field at its own width, including after a spill.
+A rounded integer component can also cover a neighboring half field. The
+integer and SSE registers both carry the overlapping bytes in source field
+order. The same offsets and widths apply to the interpreter's native bridge.
+
+For unions, bit-fields and packed or sparse records, overlapping value bytes
+determine which typed components survive. A union of a long double and a
+double passes the ten extended-precision value bytes in an eight-byte and a
+two-byte integer. A conflicting member can split a vector, leaving unaffected
+floating lanes in SSE registers. Empty records consume no argument or result
+registers. When the register representation has different offsets or extends
+past the C object, the caller and callee copy the value bytes into their
+respective layouts. This preserves holes and avoids reading past a packed
+object to fill its final register.
+[Storage fixture](../tests/calling-convention/swift-storage.c)
+
+On x86-64, GNU and extended vectors of `long double` store each lane’s ten
+value bytes consecutively. A scalar array of `long double` has a sixteen-byte
+stride. For a Swift record containing two vector lanes, the first lane passes
+as an x87 value on the stack. The remaining bytes pass in integer components
+starting at offsets eight and sixteen. The result uses st0, rax and edx.
+Buster uses the same ten-byte lane offsets in C initializers, subscripts,
+conversions and shuffles. Assignment to a three-lane vector writes its thirty
+value bytes. This preserves the following element in a Clang array.
+[Extended vector fixture](../tests/calling-convention/swift-x87-vectors.c)
+
+Arrays of three-lane extended vectors of `long double` use a 32-byte stride.
+Six-lane vectors use a 64-byte stride. Their C `sizeof` values are 64 and
+128 bytes, respectively. Fixed and variable-length array rows use the compact
+stride, including arrays inside a Swift record. Subsequent record fields keep
+their C offsets. Buster uses the physical stride for address constants, indexed
+`offsetof` and pointer differences. For a three-lane vector, pinned Clang
+23.1.4 emits a 64-byte addend for a constant pointer to the second element.
+Its dynamic pointer addresses that element at 32 bytes and subtracting the two
+successive typed pointers can yield zero at both `-O0` and `-O2`.
+[Array stride fixture](../tests/calling-convention/swift-x87-arrays.c)
 
 Dense packed records up to sixteen bytes with integer or unaligned floating-point fields
 use integer argument and result registers. Each integer eightbyte can spill independently.
@@ -2209,7 +2261,10 @@ native tiers. Clang 23.1.4 compiles both translation units without diagnostics.
 When it compiles and links its own caller and callee, the same source returns
 `{4, 10, 13}` at `-O0` and `{0, 0, 0}` at `-O2`.
 The Clang-only control also loses fields for packed five-, nine- and thirteen-byte
-arguments in the second fixture. Buster tests these field values across both native tiers.
+arguments in the second fixture. With two 21-byte packed arguments, its callee
+stores the second argument's final eight bytes across the first one's initial
+byte. A Buster caller and Clang callee produced 11 where the two input bytes
+7 and 11 should sum to 18. Buster tests these field values across both native tiers.
 [Three-byte fixture](../tests/calling-convention/swift-three-byte.c) and
 [packed fixture](../tests/calling-convention/swift-packed-odd.c)
 

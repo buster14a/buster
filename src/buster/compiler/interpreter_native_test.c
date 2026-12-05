@@ -1051,8 +1051,8 @@ static void interpreter_native_test_swift_extended(InterpreterNativeTestTally* t
     struct Values object = { 0 };
     const uint16_t type = IR_PTR;
     const InterpreterValue argument = { .low = (uintptr_t)&fields };
-    const IrPassed passed = { .size = sizeof(fields), .location = { .kind = BUSTER_ABI_LOCATION_SWIFT_X87_VECTOR + 5, .flags = 0x15, .registers = { 0x70, 2 } } };
-    const AbiCall abi = {
+    IrPassed passed = { .size = sizeof(fields), .location = { .kind = BUSTER_ABI_LOCATION_SWIFT_X87_VECTOR + 5, .flags = 0x15, .registers = { 0x70, 2 } } };
+    AbiCall abi = {
         .result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = BUSTER_ABI_RESULT_SWIFT_VECTOR, .part_bytes = 0x15,
                     .registers = { BUSTER_ABI_REGISTER_X87, BUSTER_ABI_REGISTER_VECTOR, BUSTER_ABI_REGISTER_X87 | 1, BUSTER_ABI_REGISTER_NONE } },
         .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .stack_bytes = 32,
@@ -1069,6 +1069,17 @@ static void interpreter_native_test_swift_extended(InterpreterNativeTestTally* t
         ok = interpreter_native_invoke(&request, &returned) && object.first == fields.last && object.middle == fields.middle && object.last == fields.first;
     }
     interpreter_native_test_expect(tally, ok, "native Swift results return st0, xmm0 and st1 with full precision and a balanced x87 stack");
+    passed.location.kind = BUSTER_ABI_LOCATION_SWIFT_NATURAL + 2;
+    passed.location.flags = 0x3b; // widths 16, 8, 16
+    abi.result.flags = BUSTER_ABI_RESULT_SWIFT_NATURAL;
+    abi.result.part_bytes = passed.location.flags;
+    object = (struct Values){ 0 };
+    interpreter_native_test_expect(tally, interpreter_native_invoke(&request, &returned) && object.first == fields.last && object.middle == fields.middle && object.last == fields.first,
+                                   "natural Swift component offsets preserve both extended values and the intervening SSE result");
+    passed.location.registers[1] |= 0x20;
+    interpreter_native_test_expect(tally, !abi_swift_components_valid(passed.location, sizeof(fields)), "a floating component cannot start an integer pair");
+    abi.result.flags |= 1;
+    interpreter_native_test_expect(tally, abi_swift_result_components(abi.result) == 0, "an x87 result cannot start an integer pair");
 }
 
 static __attribute__((naked, noinline)) void interpreter_native_test_swift_indirect_callee(void)

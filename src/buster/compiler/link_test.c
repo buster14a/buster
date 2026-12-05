@@ -2797,7 +2797,7 @@ static void link_test_print_attributes(FILE* file, const Link* link, SymbolId sy
 }
 
 // Bytes `begin` to `end` of an atom: .byte lines, or .zero for a zero-fill atom.
-static void link_test_print_bytes(FILE* file, const uint8_t* bytes, uint64_t begin, uint64_t end)
+void link_test_print_bytes(FILE* file, const uint8_t* bytes, uint64_t begin, uint64_t end)
 {
     if (bytes == 0 && end > begin)
     {

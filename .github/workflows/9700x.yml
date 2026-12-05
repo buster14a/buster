@@ -170,15 +170,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cc -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/changes" tools/ci/changes.c
+          # These five single-file tools read the same checkout independently. Start the three largest
+          # compiles beside the selector and qualification, then require each before running its fixtures.
+          awk -F ': ' '/^model name[[:space:]]*:/ { print "Selector CPU: " $2; exit }' /proc/cpuinfo
+          flags=(-std=c17 -O2 -Wall -Wextra -Werror)
+          compiles=()
+          for tool in nightly costs rerun; do
+              cc "${flags[@]}" -fno-strict-aliasing "tools/ci/$tool.c" -o "$RUNNER_TEMP/$tool" &
+              compiles+=("$!")
+          done
+          cc "${flags[@]}" -o "$RUNNER_TEMP/changes" tools/ci/changes.c
+          cc "${flags[@]}" -fno-strict-aliasing tools/ci/qualification.c -o "$RUNNER_TEMP/qualification"
+          for pid in "${compiles[@]}"; do wait "$pid"; done
           "$RUNNER_TEMP/changes" --self-test
-          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/costs.c -o "$RUNNER_TEMP/costs"
           "$RUNNER_TEMP/costs" --self-test --root .
-          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/qualification.c -o "$RUNNER_TEMP/qualification"
           "$RUNNER_TEMP/qualification" --self-test
-          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly.c -o "$RUNNER_TEMP/nightly"
           "$RUNNER_TEMP/nightly" --self-test
-          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/rerun.c -o "$RUNNER_TEMP/rerun"
           "$RUNNER_TEMP/rerun" --self-test --root .
 
       - id: files
