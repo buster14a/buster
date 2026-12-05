@@ -47,6 +47,7 @@ on:
         default: ''
 
 permissions:
+  contents: read
   actions: read
 
 jobs:
@@ -103,3 +104,31 @@ jobs:
             test -f "$log" || continue
             tail -30 "$log"
           done
+      - name: Check out the updated hosted collector
+        if: inputs.campaign_request == 'latest'
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: 77bc6f788392121aa9e2c5897efac5fe63a22150
+          path: verifier
+          persist-credentials: false
+      - name: Replay the completed native receipts and a failed preparation
+        if: inputs.campaign_request == 'latest'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          original_run=47542141834
+          original_attempt=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$original_run" --jq '.run_attempt')
+          original_status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$original_run" --jq '.conclusion')
+          test "$original_status" = success
+          export GITHUB_RUN_ATTEMPT="$original_attempt"
+          mkdir "$RUNNER_TEMP/replay" "$RUNNER_TEMP/failed-preparation" "$RUNNER_TEMP/empty-evidence"
+          RUNNER_TEMP="$RUNNER_TEMP/replay" BUSTER_CAMPAIGN_PREPARE_RESULT=success BUSTER_CAMPAIGN_BLOCKS_RESULT=success \
+            bash verifier/tools/ci/campaign.sh collect "$PWD/receipts"
+          jq -e '.complete and .completed_blocks == 10' "$RUNNER_TEMP/replay/campaign-report/report.json"
+          if RUNNER_TEMP="$RUNNER_TEMP/failed-preparation" BUSTER_CAMPAIGN_PREPARE_RESULT=failure \
+              bash verifier/tools/ci/campaign.sh collect "$RUNNER_TEMP/empty-evidence"; then
+            exit 1
+          fi
+          jq -e '.status == "incomplete" and .preparation_result == "failure" and (.complete | not)' \
+            "$RUNNER_TEMP/failed-preparation/campaign-report/report.json"
