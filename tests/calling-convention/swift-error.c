@@ -12,13 +12,19 @@ SWIFT long nested(void *context CONTEXT, void **error ERROR_RESULT);
 #ifdef CALLER
 static volatile int entries = 8;
 
+// This caller has a fixed frame. Its direct call also exercises Tier 1's emitted-code certificate.
+static __attribute__((noinline)) long call_update(long *value, void **error)
+{
+    return update(3, value, error, 5);
+}
+
 int main(void)
 {
     int array[entries];
     array[0] = 17;
     long value = array[0];
     void *error = (void *)7L;
-    if (update(3, &value, &error, 5) != 50 || error != (void *)10L)
+    if (call_update(&value, &error) != 50 || error != (void *)10L)
     {
         return 1;
     }
