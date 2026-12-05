@@ -63,16 +63,6 @@ static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens,
         ready = c_tape_default_output_path(request->input_path, default_output, sizeof(default_output));
         output = default_output;
     }
-    // What the path doesn't do yet leaves at once: a dependency rule's records. (The driver then gives the unit to
-    // the direct path, which writes them; a unit this path read and left it gives to the full pipeline.)
-    if (ready && request->dependencies != NULL)
-    {
-        ready = false;
-        if (request->out_bail_reason != NULL)
-        {
-            *request->out_bail_reason = "a dependency rule's records, which the path doesn't write";
-        }
-    }
     TapeArena arena = { 0 };
     if (ready && tape_arena_init(&arena, BUSTER_TAPE_RESERVATION))
     {
@@ -92,7 +82,16 @@ static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens,
                 request->mark_stage(request->clock_context, request->stage_setup);
             }
             TapeCompiled compiled;
-            const bool compiled_ok = tape_cc_compile(&tape, &arena, request, &compiled) && tape.bail == NULL;
+            bool compiled_ok = tape_cc_compile(&tape, &arena, request, &compiled) && tape.bail == NULL;
+            if (compiled_ok && request->dependencies != NULL)
+            {
+                // -MD and its kin (#3820): the files the front read, before the object is written, as the full pipeline
+                // publishes its rule after its object; a rule the callback can't take leaves the unit.
+                uint32_t count = 0;
+                const CDirectDependency* const files = tape_front_dependencies(&tape, &count);
+                compiled_ok = files != NULL && request->dependencies(request->dependency_context, files, count);
+                tape.bail = compiled_ok ? NULL : "a dependency rule the driver couldn't take";
+            }
             if (request->mark_stage != NULL)
             {
                 // One stage: the front's work happens inside the generator's pulls.

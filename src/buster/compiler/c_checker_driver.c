@@ -19270,8 +19270,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 };
                 // Where asked, the tape path first (#3743). A unit it read and left goes to the full pipeline: the
                 // direct path takes few of those (4 of the 164 of musl's units the tape path leaves) and its attempt
-                // costs each of them a third of a millisecond. One it never tried, a dependency rule's records being
-                // wanted, is the direct path's, which states its own reason where it leaves too.
+                // costs each of them a third of a millisecond. The tape path writes a dependency rule's records too
+                // (#3820), so a unit it leaves goes to the full pipeline with -MD as well.
                 if (tape_path)
                 {
                     // With -g, the path compiled with its debug information (c_tape_g.c), and nothing else of this
@@ -19290,7 +19290,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                         }
                     }
                 }
-                if (direct_status == 1 && !source_rows && (!tape_path || direct_req.dependencies != NULL))
+                if (direct_status == 1 && !source_rows && !tape_path)
                 {
                     direct_status = c_direct_try_compile(&direct_req);
                     direct_tried = true;

@@ -3772,6 +3772,115 @@ static bool tape_test_array_alignment(TapeTestPaths* paths, const char* tape_log
     return ok;
 }
 
+// -MD and -MMD (#3820): the rule the path writes with a unit is the full pipeline's, byte for byte, and the path wrote the
+// object. The files: a forced include and the predefines read before the main file; a header with #pragma once and a
+// guarded system header, each included twice (a skipped reading is recorded too); a system header's file read again
+// by a user file's quoted path (a user file's for -MMD), and the same file reached again through the system directory
+// by another spelling (one record, by device and inode); a file only a system header includes, by a quoted name; a file
+// #pragma GCC system_header marks, read again by a user file's __has_include (clang lists it for -MMD); and a file only
+// __has_include finds, and one it doesn't.
+static uint32_t tape_test_log_lines(const char* path, const char* word, bool* has_word);
+
+static bool tape_test_dependency_rules(TapeTestPaths* paths, const char* tape_log, const char* direct_log)
+{
+    char directory[sizeof(paths->source) + 16];
+    char file[sizeof(paths->source) + 64];
+    char forced[sizeof(paths->source) + 64];
+    char system[sizeof(paths->source) + 64];
+    char rules[2][sizeof(paths->source) + 16];
+    snprintf(directory, sizeof(directory), "%s.dir", paths->source);
+    snprintf(forced, sizeof(forced), "%s/forced.h", directory);
+    snprintf(system, sizeof(system), "%s/sys", directory);
+    snprintf(rules[0], sizeof(rules[0]), "%s.tape.d", paths->source);
+    snprintf(rules[1], sizeof(rules[1]), "%s.full.d", paths->source);
+    const char* const base = strrchr(directory, '/') != NULL ? strrchr(directory, '/') + 1 : directory;
+    static const struct
+    {
+        const char* name;
+        const char* text;
+    } headers[] = {
+        { "forced.h", "#define FORCED 2\n" },
+        { "user.h", "#pragma once\nlong user_value(long x);\n" },
+        { "sys/guarded.h", "#ifndef GUARDED_H\n#define GUARDED_H\n#include \"inner.h\"\n#include \"nested.h\"\n#endif\n" },
+        { "sys/nested.h", "#define NESTED 4\n" },
+        { "sys/probed.h", "#error\n" },
+        { "sys/inner.h", "#ifndef INNER\n#define INNER 3\n#endif\n" },
+        { "sys/marked.h", "#pragma GCC system_header\n#define MARKED 1\n" },
+    };
+    bool ok = mkdir(directory, 0700) == 0 || errno == EEXIST;
+    ok = ok && (mkdir(system, 0700) == 0 || errno == EEXIST);
+    for (uint32_t i = 0; ok && i < sizeof(headers) / sizeof(headers[0]); i += 1)
+    {
+        snprintf(file, sizeof(file), "%s/%s", directory, headers[i].name);
+        ok = tape_test_write(file, headers[i].text, strlen(headers[i].text));
+    }
+    char source[2048];
+    const int length = snprintf(source, sizeof(source),
+                                "#include \"%s/user.h\"\n"
+                                "#include \"%s/user.h\"\n"
+                                "#include <guarded.h>\n"
+                                "#include <guarded.h>\n"
+                                "#include \"%s/sys/inner.h\"\n"
+                                "#include <./inner.h>\n"
+                                "#include <marked.h>\n"
+                                "#if __has_include(<buster_missing.h>) || !__has_include(\"%s/sys/marked.h\") || !__has_include(<probed.h>)\n"
+                                "#error\n"
+                                "#endif\n"
+                                "long run(long x)\n"
+                                "{\n"
+                                "    return x + INNER + MARKED + FORCED;\n"
+                                "}\n",
+                                base, base, base, base);
+    ok = ok && length > 0 && (size_t)length < sizeof(source) && tape_test_write(paths->source, source, (uint64_t)length);
+    static const char* const kinds[] = { "-MD", "-MMD" };
+    for (uint32_t k = 0; ok && k < sizeof(kinds) / sizeof(kinds[0]); k += 1)
+    {
+        uint64_t sizes[2] = { 0, 0 };
+        uint8_t* texts[2] = { NULL, NULL };
+        bool by_tape = false;
+        uint32_t tape_lines = 0;
+        for (uint32_t path = 0; path < 2u; path += 1)
+        {
+            char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-w", path == 0 ? (char*)"--tape" : (char*)"--no-direct", (char*)kinds[k], (char*)"-MF", rules[path], (char*)"-isystem", system,
+                                  (char*)"-include", forced, paths->source, (char*)"-o", paths->object, NULL };
+            (void)unlink(paths->object);
+            (void)unlink(rules[path]);
+            (void)unlink(tape_log);
+            const int status = tape_test_driver(arguments, 14, tape_log, direct_log);
+            texts[path] = status == 0 ? tape_test_read(rules[path], &sizes[path]) : NULL;
+            if (path == 0)
+            {
+                uint64_t size = 0;
+                uint8_t* const object = tape_test_read(paths->object, &size);
+                by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+                bool word = false;
+                tape_lines = tape_test_log_lines(tape_log, NULL, &word);
+                free(object);
+            }
+        }
+        const bool same = texts[0] != NULL && texts[1] != NULL && sizes[0] == sizes[1] && memcmp(texts[0], texts[1], (size_t)sizes[0]) == 0;
+        ok = same && by_tape && tape_lines == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: %s: the tape path %s the unit (%u reasons), and its rule %s the full pipeline's\n%.*s---\n%.*s", kinds[k], by_tape ? "wrote" : "didn't write", tape_lines,
+                    same ? "is" : "isn't", texts[0] != NULL ? (int)sizes[0] : 0, texts[0] != NULL ? (const char*)texts[0] : "", texts[1] != NULL ? (int)sizes[1] : 0,
+                    texts[1] != NULL ? (const char*)texts[1] : "");
+        }
+        free(texts[0]);
+        free(texts[1]);
+    }
+    for (uint32_t i = 0; i < sizeof(headers) / sizeof(headers[0]); i += 1)
+    {
+        snprintf(file, sizeof(file), "%s/%s", directory, headers[i].name);
+        (void)unlink(file);
+    }
+    (void)rmdir(system);
+    (void)rmdir(directory);
+    (void)unlink(rules[0]);
+    (void)unlink(rules[1]);
+    return ok;
+}
+
 // The command-line target selects POPCNT. A function with an overriding declaration stays baseline-safe.
 static bool tape_test_popcount_target(TapeTestPaths* paths, const char* tape_log, const char* direct_log)
 {
@@ -4369,9 +4478,9 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         }
     }
     // The driver's order (c_checker_driver.c). A unit the path reads and leaves goes to the full pipeline without the
-    // direct path's attempt; without --tape the direct path tries it; and where a dependency rule is wanted, which this
-    // path doesn't write, the path does not read the unit and the direct path tries it first. The unit is one both
-    // paths leave and the full pipeline compiles: an asm statement that is no template of this path's table.
+    // direct path's attempt, where a dependency rule is wanted too (#3820: the path writes one, and the full pipeline
+    // the rule of a unit it leaves); without --tape the direct path tries it. The unit is one both paths leave and the
+    // full pipeline compiles: an asm statement that is no template of this path's table.
     bool driver = false;
     if (ok && main_source_command_pooled != NULL)
     {
@@ -4387,7 +4496,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         } runs[] = {
             { "--tape", true, false, 1, 0, "inline assembly" },
             { "without --tape", false, false, 0, 1, NULL },
-            { "--tape with -MD", true, true, 1, 1, "dependency" },
+            { "--tape with -MD", true, true, 1, 0, "inline assembly" },
         };
         char tape_log[sizeof(paths.source) + 16];
         char direct_log[sizeof(paths.source) + 16];
@@ -4441,6 +4550,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         }
         (void)unlink(rule);
         driver = driver && tape_test_popcount_target(&paths, tape_log, direct_log);
+        driver = driver && tape_test_dependency_rules(&paths, tape_log, direct_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log, direct_log);
         ok = ok && driver;
     }

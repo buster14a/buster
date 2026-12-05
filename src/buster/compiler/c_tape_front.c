@@ -267,6 +267,7 @@ struct FrontFileInfo
     uint8_t loaded;
     uint8_t identified;    // device and inode are known
     uint32_t file_string;  // __FILE__'s string for it, + 1 (0: not made)
+    uint32_t dependency;   // its record of the files the unit read (-MD), + 1 (0: none yet)
 #if BUSTER_TAPE_DWARF
     uint32_t source_file;  // its place among the tape's files (Tape.files), + 1 (0: no token came from it yet)
 #endif
@@ -284,6 +285,7 @@ struct FrontFile
     uint8_t guard_state;         // BUSTER_FRONT_GUARD_*
     uint8_t system;
     uint8_t synthetic;           // the predefines, the command line's macros
+    uint8_t observe;             // a file the command line names, read once it is the top file (-MD's record)
     const uint8_t* line_anchor;  // a place whose line number is known, for __LINE__
     uint32_t line_number;
     uint32_t presumed;           // #line's name for the file: its string + 1, or 0
@@ -320,6 +322,24 @@ struct FrontIncludeEntry
     uint32_t name_length;
     uint32_t context;
     uint32_t file;         // FrontFileInfo index + 1; 0: the search found nothing
+    uint32_t directory;    // the search directory that found it, or UINT32_MAX (the includer's, or an absolute name)
+};
+
+// -MD and its kin (#3820): a file the unit read, by its device and inode (four to a vector), and its record: the first
+// path that read it and whether every reading of it was a system header's.
+typedef struct FrontDependencyId FrontDependencyId;
+struct FrontDependencyId
+{
+    uint64_t device;
+    uint64_t inode;
+};
+
+typedef struct FrontDependency FrontDependency;
+struct FrontDependency
+{
+    uint32_t path;   // in TapeFront.names, NUL terminated
+    uint32_t length;
+    uint32_t system;
 };
 
 #define BUSTER_FRONT_CONTEXT_RAW 0u
@@ -509,6 +529,15 @@ struct TapeFront
     uint32_t* once_infos;      // the files with #pragma once, by their infos' indices
     uint32_t once_count;
     uint32_t once_capacity;
+    // -MD and its kin (#3820): the files the unit read, a record each in the order of their first reading, as the full
+    // pipeline's pp_dependency_observe keeps them; the request takes them once the unit has compiled.
+    bool collecting;
+    FrontDependencyId* dependency_ids;
+    FrontDependency* dependencies;
+    uint32_t dependency_count;
+    uint32_t dependency_id_capacity;
+    uint32_t dependency_capacity;
+    uint32_t dependency_main;  // the main file's record + 1
 
     FrontConditional conditionals[BUSTER_FRONT_CONDITIONALS];
     uint32_t conditional_count;
@@ -1020,6 +1049,9 @@ static int32_t front_escape(const uint8_t** cursor, const uint8_t* end)
             case '\'': value = '\''; break;
             case '"': value = '"'; break;
             case '?': value = '?'; break;
+            // GNU's escape character (clang's -Wpedantic alone warns of it).
+            case 'e': value = 0x1b; break;
+            case 'E': value = 0x1b; break;
             case 'x':
             {
                 uint32_t hex = 0;
@@ -7595,6 +7627,81 @@ static uint32_t front_info_add(TapeFront* F, const uint8_t* path, uint32_t lengt
     return index;
 }
 
+// A file's device and inode from a stat of it.
+static inline void front_identify(TapeFront* F, uint32_t info_index, const struct stat* status)
+{
+    FrontFileInfo* const info = F->infos + info_index;
+    info->device = (uint64_t)status->st_dev;
+    info->inode = (uint64_t)status->st_ino;
+    info->identified = 1;
+}
+
+// -MD and its kin (#3820): a reading of the file `info_index`, as a system header's or not, as the full pipeline's
+// pp_dependency_observe and clang have it: a new record under this path, or the file's by its device and inode, which a
+// reading as a user file's makes a user file's. (#pragma GCC system_header marks what the file reads after it, not a
+// later reading of the file: clang lists one a user file reads again, where the direct path didn't.) Returns the
+// record + 1; a file that can't be identified leaves.
+static __attribute__((cold, noinline)) uint32_t front_dependency_observe(TapeFront* F, uint32_t info_index, bool system)
+{
+    FrontFileInfo* const info = F->infos + info_index;
+    uint32_t record = info->dependency;
+    if (record == 0)
+    {
+        struct stat status;
+        if (info->identified == 0 && stat((const char*)(F->names + info->path), &status) == 0)
+        {
+            front_identify(F, info_index, &status);
+        }
+        if (info->identified != 0)
+        {
+            // Four records a step, each a pair of 64-bit lanes: a record is the file where both of its lanes are.
+            const __m512i want = _mm512_set_epi64((long long)info->inode, (long long)info->device, (long long)info->inode, (long long)info->device, (long long)info->inode,
+                                                  (long long)info->device, (long long)info->inode, (long long)info->device);
+            for (uint32_t i = 0; record == 0 && i < F->dependency_count; i += 4u)
+            {
+                const uint32_t left = F->dependency_count - i;
+                const __mmask8 live = left >= 4u ? (__mmask8)0xffu : (__mmask8)((1u << (2u * left)) - 1u);
+                const __m512i ids = _mm512_maskz_loadu_epi64(live, (const void*)(F->dependency_ids + i));
+                const uint32_t same = (uint32_t)_mm512_mask_cmpeq_epi64_mask(live, ids, want);
+                const uint32_t pairs = same & (same >> 1) & 0x55u;
+                record = pairs != 0 ? i + ((uint32_t)__builtin_ctz(pairs) >> 1) + 1u : 0u;
+            }
+            const uint32_t count = F->dependency_count;
+            if (record == 0 && front_reserve(F, &F->dependency_ids, &F->dependency_id_capacity, count, (uint64_t)count + 1u, sizeof(FrontDependencyId), 0) &&
+                front_reserve(F, &F->dependencies, &F->dependency_capacity, count, (uint64_t)count + 1u, sizeof(FrontDependency), 0))
+            {
+                F->dependency_ids[count] = (FrontDependencyId){ .device = info->device, .inode = info->inode };
+                F->dependencies[count] = (FrontDependency){ .path = info->path, .length = info->path_length, .system = 1 };
+                F->dependency_count = count + 1u;
+                record = count + 1u;
+            }
+        }
+        info->dependency = record;
+        if (record == 0 && !F->bailed)
+        {
+            front_bail(F, "a file a dependency rule can't name");
+        }
+    }
+    if (record != 0)
+    {
+        F->dependencies[record - 1u].system &= (uint32_t)system;
+    }
+    return record;
+}
+
+// -MD: a file the command line names (the predefines' file, a forced include, the main file) is read once it is the
+// top file, after the files above it, and recorded then; the main file's record isn't listed.
+static __attribute__((cold, noinline)) void front_dependency_surface(TapeFront* F)
+{
+    FrontFile* const top = F->files + (F->file_depth - 1u);
+    if (top->observe != 0)
+    {
+        top->observe = 0;
+        const uint32_t record = front_dependency_observe(F, top->info, top->system != 0);
+        F->dependency_main = F->file_depth == 1u ? record : F->dependency_main;
+    }
+}
+
 // A file's bytes read into the heap behind its text's padding: the descriptor is closed. False when it can't be read.
 static bool front_file_read(TapeFront* F, int fd, uint32_t info_index)
 {
@@ -7643,7 +7750,13 @@ static bool front_file_read(TapeFront* F, int fd, uint32_t info_index)
 static bool front_file_map(TapeFront* F, int fd, uint32_t info_index)
 {
     struct stat status;
-    bool ok = fstat(fd, &status) == 0 && S_ISREG(status.st_mode) && status.st_size >= (off_t)BUSTER_FRONT_MAPPED_BYTES && status.st_size < (off_t)(UINT64_C(1) << 31);
+    const bool stated = fstat(fd, &status) == 0;
+    if (stated)
+    {
+        // Its device and inode, which #pragma once's test and -MD's records read, from the stat it has anyway.
+        front_identify(F, info_index, &status);
+    }
+    bool ok = stated && S_ISREG(status.st_mode) && status.st_size >= (off_t)BUSTER_FRONT_MAPPED_BYTES && status.st_size < (off_t)(UINT64_C(1) << 31);
     const uint64_t length = ok ? (uint64_t)status.st_size : 0;
     const uint64_t reserve = ((length + BUSTER_FRONT_TEXT_PAD + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u)) + BUSTER_TAPE_PAGE;
     // (The heap keeps a huge page's room below the mapped files.)
@@ -7948,14 +8061,17 @@ static uint64_t front_include_hash(const uint8_t* name, uint32_t length, uint32_
 // The file an include names, by the search: the including file's directory for a quoted name, then the search
 // directories (from the first angled one for an angled name; from the one after the including file's for
 // #include_next). A file is opened only when the unit hasn't read it: a path it has is known to exist. The answer is
-// kept by who asked and the name. UINT32_MAX when there is none; `fd` is the open descriptor of a file found now.
-static uint32_t front_include_find(TapeFront* F, const uint8_t* name, uint32_t length, bool angled, bool next, int* fd)
+// kept by who asked and the name. UINT32_MAX when there is none; `fd` is the open descriptor of a file found now, and
+// `way` the search directory that found it (UINT32_MAX: the includer's directory or an absolute name), whose system
+// mark a reading of the file has (-MD's records: one path reached both ways is the same file).
+static uint32_t front_include_find(TapeFront* F, const uint8_t* name, uint32_t length, bool angled, bool next, int* fd, uint32_t* way)
 {
     const FrontFile* const includer = F->files + (F->file_depth - 1u);
     const uint32_t includer_info = includer->info;
     const uint32_t context = (angled && !next ? 0u : includer_info + 1u) | (angled ? 0x40000000u : 0u) | (next ? 0x80000000u : 0u);
     const uint64_t hash = front_include_hash(name, length, context);
     uint32_t found = UINT32_MAX;
+    uint32_t found_way = UINT32_MAX;
     *fd = -1;
     uint32_t at = (uint32_t)hash & (F->include_capacity - 1u);
     bool cached = false;
@@ -7966,6 +8082,7 @@ static uint32_t front_include_find(TapeFront* F, const uint8_t* name, uint32_t l
         {
             cached = true;
             found = entry->file != 0 ? entry->file - 1u : UINT32_MAX;
+            found_way = entry->directory;
         }
         else
         {
@@ -8061,6 +8178,7 @@ static uint32_t front_include_find(TapeFront* F, const uint8_t* name, uint32_t l
                         front_directory_missed(F, d);
                     }
                 }
+                found_way = found != UINT32_MAX ? d : UINT32_MAX;
                 searching = found == UINT32_MAX;
             }
         }
@@ -8097,10 +8215,11 @@ static uint32_t front_include_find(TapeFront* F, const uint8_t* name, uint32_t l
             {
                 at = (at + 1u) & (F->include_capacity - 1u);
             }
-            F->includes[at] = (FrontIncludeEntry){ .hash = hash, .name = name_offset, .name_length = length, .context = context, .file = found != UINT32_MAX ? found + 1u : 0 };
+            F->includes[at] = (FrontIncludeEntry){ .hash = hash, .name = name_offset, .name_length = length, .context = context, .file = found != UINT32_MAX ? found + 1u : 0, .directory = found_way };
             F->include_count += 1;
         }
     }
+    *way = found_way;
     return found;
 }
 
@@ -8111,7 +8230,8 @@ static uint32_t front_include_find(TapeFront* F, const uint8_t* name, uint32_t l
 static bool front_include_exists(TapeFront* F, const uint8_t* name, uint32_t length, bool angled, bool next)
 {
     int fd = -1;
-    const uint32_t found = front_include_find(F, name, length, angled, next, &fd);
+    uint32_t way = UINT32_MAX;
+    const uint32_t found = front_include_find(F, name, length, angled, next, &fd, &way);
     bool exists = found != UINT32_MAX;
     if (fd >= 0)
     {
@@ -8122,6 +8242,15 @@ static bool front_include_exists(TapeFront* F, const uint8_t* name, uint32_t len
         {
             front_bail(F, "a file __has_include found can't be read");
         }
+        else
+        {
+            front_identify(F, found, &status);
+        }
+    }
+    if (__builtin_expect(F->collecting, 0) && exists && !F->bailed)
+    {
+        // -MD: a __has_include that finds a file reads it, as the full pipeline's pp_builtin_value observes it.
+        (void)front_dependency_observe(F, found, (way != UINT32_MAX && F->directory_system[way] != 0) || F->files[F->file_depth - 1u].system != 0);
     }
     return exists;
 }
@@ -8245,7 +8374,15 @@ static void front_include(TapeFront* F, FrontFile* file, const uint8_t* at, bool
     else
     {
         int fd = -1;
-        const uint32_t found = front_include_find(F, name, length, angled, next, &fd);
+        uint32_t way = UINT32_MAX;
+        const uint32_t found = front_include_find(F, name, length, angled, next, &fd, &way);
+        if (__builtin_expect(F->collecting, 0) && found != UINT32_MAX && !F->bailed)
+        {
+            // -MD: the reading is recorded whether or not its guard or #pragma once skips it, as the full pipeline's
+            // pp_enter_file observes a file before its guard: a system header's where the search directory that found
+            // it or the includer is one's.
+            (void)front_dependency_observe(F, found, (way != UINT32_MAX && F->directory_system[way] != 0) || file->system != 0);
+        }
         if (F->bailed)
         {
             if (fd >= 0)
@@ -8320,6 +8457,10 @@ static void front_file_end(TapeFront* F)
         if (F->file_depth == 0)
         {
             F->unit_done = true;
+        }
+        else if (__builtin_expect(F->collecting, 0))
+        {
+            front_dependency_surface(F);
         }
     }
 }
@@ -10012,12 +10153,6 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
 #endif
     tape->arena = arena;
     bool ok = request != NULL && request->input_path != NULL;
-    if (ok && request->dependencies != NULL)
-    {
-        // The files the unit read aren't collected yet.
-        tape->bail = "dependency output";
-        ok = false;
-    }
     // The main file: its size sets the tables' first sizes, and its mapping is the span's start.
     const int main_fd = ok ? open(request->input_path, O_RDONLY | O_CLOEXEC) : -1;
     struct stat status;
@@ -10164,7 +10299,11 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
             F->infos[info].text = F->main_offset;
             F->infos[info].text_length = (uint32_t)main_size;
             F->infos[info].loaded = 1;
+            front_identify(F, info, &status);
             front_file_enter(F, info, false);
+            // -MD and its kin (#3820): the files the unit reads, recorded as it reads them.
+            F->collecting = request->dependencies != NULL;
+            F->files[F->file_depth - 1u].observe = (uint8_t)F->collecting;
 #if BUSTER_TAPE_DWARF
             // The main file is the first of the tape's files, whatever is read before it.
             tape->files = (TapeSourceFile*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_SOURCE_FILES_MAX * sizeof(TapeSourceFile));
@@ -10187,6 +10326,7 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
         if (path != NULL && path[0] != 0)
         {
             ok = front_named_file(F, path, false, false);
+            F->files[F->file_depth - 1u].observe = (uint8_t)(F->collecting && ok);
         }
     }
     if (ok && request->macro_count != 0)
@@ -10224,16 +10364,42 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
     if (ok && request->predefines_path != NULL)
     {
         ok = front_named_file(F, request->predefines_path, true, true);
+        F->files[F->file_depth - 1u].observe = (uint8_t)(F->collecting && ok);
     }
     else if (ok && request->predefines_text != NULL && request->predefines_length != 0)
     {
         ok = front_synthetic(F, "<built-in>", request->predefines_text, request->predefines_length);
+    }
+    if (ok && F->collecting)
+    {
+        // The top file is read first.
+        front_dependency_surface(F);
+        ok = !F->bailed;
     }
     if (!ok && tape->bail == NULL)
     {
         tape->bail = "the front's setup or the input";
     }
     return ok;
+}
+
+// -MD and its kin (#3820): the files the unit read, as the request's dependencies callback takes them (the main file's
+// record read but not listed), or NULL when there is no room for them.
+static const CDirectDependency* tape_front_dependencies(Tape* tape, uint32_t* count)
+{
+    TapeFront* const F = tape_front_of(tape);
+    CDirectDependency* const files = (CDirectDependency*)front_heap(F, ((uint64_t)F->dependency_count + 1u) * sizeof(CDirectDependency), 64);
+    for (uint32_t i = 0; files != NULL && i < F->dependency_count; i += 1)
+    {
+        files[i] = (CDirectDependency){
+            .path = (const char*)(F->names + F->dependencies[i].path),
+            .length = F->dependencies[i].length,
+            .used = i + 1u != F->dependency_main,
+            .system = F->dependencies[i].system != 0,
+        };
+    }
+    *count = files != NULL ? F->dependency_count : 0;
+    return files;
 }
 
 static void tape_front_close(Tape* tape)
