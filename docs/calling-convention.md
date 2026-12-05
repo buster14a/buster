@@ -2139,10 +2139,12 @@ Scalar `swiftasynccall` definitions and ordinary calls share the scalar
 argument locations and fixed-context placements. The callee pops the stack
 argument area padded so its size plus the return address is a multiple of 16.
 The caller keeps a frame pointer across the stack adjustment and preserves
-r13 and r14, which an asynchronous callee may overwrite. A `musttail` call
-with the asynchronous convention still needs the return-address relocation
-for a callee-popped frame. A `musttail` call with a fixed Swift parameter
-needs its own teardown and argument transport. `check_lower_convention`
+r13 and r14, which an asynchronous callee may overwrite. An asynchronous `musttail` jump reuses the incoming stack area when the two
+signatures pop the same number of slots. The jump forwards the new r13 and r14
+context values through teardown. A synchronous Swift tail call can forward
+its caller's unchanged context. Its convention preserves the incoming context
+registers. Different asynchronous pop sizes and Swift error-result writeback
+still need separate tail handling. `check_lower_convention`
 refuses Swift aggregates, `ms_abi`, `vectorcall`, `regcall` and `preserve_none`.
 
 `intel_ocl_bicc` uses clang's System V type classifier on x86-64 Linux.
