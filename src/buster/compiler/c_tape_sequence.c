@@ -286,6 +286,21 @@ struct TapeSeqNode
     uint32_t next;             // the next operand of the parent's list
 };
 
+// A function of the parser's at the place it goes on from (tape_seq_parse).
+typedef struct TapeSeqFrame TapeSeqFrame;
+struct TapeSeqFrame
+{
+    uint8_t state;             // TapeSeqState
+    uint8_t kind;              // a token kind it keeps: an operator's, a keyword's
+    bool range;                // a list's element: its designator is a range
+    uint32_t depth;            // the depth it puts back
+    uint32_t node;             // its value so far (its operand, where it was called with one)
+    uint32_t other;            // a binary operator's lowest precedence, a conditional's middle operand
+    uint32_t head;             // a list of operands being made
+    uint32_t tail;
+    uint32_t close;            // the bracket that ends what it reads
+};
+
 typedef struct TapeSeqParse TapeSeqParse;
 struct TapeSeqParse
 {
@@ -299,16 +314,14 @@ struct TapeSeqParse
     TapeSeqNode* nodes;
     uint32_t node_count;
     uint32_t node_capacity;
-    uint32_t* blocks;          // the statement expressions met: each one's `{`
-    uint32_t block_count;
+    uint32_t* blocks;          // the statement expressions met whose statements wait: each one's `{` and the depth to
+    uint32_t block_count;      // read them at (the look's one list, tape_seq_tree's)
+    uint32_t block_capacity;
+    TapeSeqFrame* frames;      // the parser's stack (tape_seq_parse)
+    uint32_t frame_capacity;
     uint32_t depth;
     bool failed;
 };
-
-static uint32_t tape_seq_expr(TapeSeqParse* p);
-static uint32_t tape_seq_assign(TapeSeqParse* p);
-static uint32_t tape_seq_unary(TapeSeqParse* p);
-static void tape_seq_full(TapeSeqParse* outer, uint32_t start, uint32_t end);
 
 static uint32_t tape_seq_kind(const TapeSeqParse* p, uint32_t ahead)
 {
@@ -383,8 +396,9 @@ static uint32_t tape_seq_ops(TapeSeqParse* p, uint32_t first, uint32_t second)
     return result;
 }
 
-// One level deeper (a nested construct, or one more link of a chain the walk recurses along): past
-// BUSTER_TAPE_SEQ_DEPTH the parse fails, so that neither it nor the walk recurses without bound.
+// One level deeper (a nested construct, or one more link of a chain the walk goes down): past BUSTER_TAPE_SEQ_DEPTH
+// the parse fails, which bounds the parser's and the statements' stacks (no function here calls itself: each walks its
+// nesting by a stack of its own).
 static void tape_seq_enter(TapeSeqParse* p)
 {
     p->depth += 1;
@@ -429,354 +443,584 @@ static uint32_t tape_seq_scan(const TapeSeqParse* p, uint32_t at, uint32_t to, u
     return i < to ? i : to;
 }
 
-// A brace list at `{`: its elements in order, a designator's brackets skipped (a range's value counted twice).
-static uint32_t tape_seq_list(TapeSeqParse* p)
-{
-    const uint32_t close = tape_seq_partner(p, p->pos);
-    uint32_t head = BUSTER_TAPE_SEQ_NONE;
-    uint32_t tail = BUSTER_TAPE_SEQ_NONE;
-    tape_seq_enter(p);
-    p->pos += 1;
-    while (p->pos < close && !p->failed)
-    {
-        bool designated = false;
-        bool range = false;
-        bool designating = true;
-        while (designating)
-        {
-            const uint32_t kind = tape_seq_kind(p, 0);
-            if (kind == TAPE_DOT && tape_seq_kind(p, 1) == TAPE_IDENT)
-            {
-                p->pos += 2;
-                designated = true;
-            }
-            else if (kind == TAPE_LBRACKET)
-            {
-                const uint32_t bracket = tape_seq_partner(p, p->pos);
-                range |= tape_seq_scan(p, p->pos + 1u, bracket, UINT64_C(1) << TAPE_ELLIPSIS) != bracket;
-                p->pos = bracket + 1u;
-                designated = true;
-            }
-            else
-            {
-                designating = false;
-            }
-        }
-        if (designated)
-        {
-            p->pos += tape_seq_kind(p, 0) == TAPE_ASSIGN;
-        }
-        else if (tape_seq_kind(p, 0) == TAPE_IDENT && tape_seq_kind(p, 1) == TAPE_COLON)
-        {
-            // GNU's `member: value`.
-            p->pos += 2;
-        }
-        const uint32_t element = tape_seq_kind(p, 0) == TAPE_LBRACE ? tape_seq_list(p) : tape_seq_assign(p);
-        if (range && element != BUSTER_TAPE_SEQ_NONE)
-        {
-            p->nodes[element].flags |= BUSTER_TAPE_SEQ_TWICE;
-        }
-        tape_seq_append(p, &head, &tail, element);
-        if (p->pos < close)
-        {
-            tape_seq_expect(p, TAPE_COMMA);
-        }
-    }
-    p->failed |= p->pos != close;
-    p->pos = close + 1u;
-    p->depth -= 1;
-    return head == BUSTER_TAPE_SEQ_NONE ? BUSTER_TAPE_SEQ_NONE : tape_seq_node(p, TAPE_SEQ_OPS, head, tail, 0);
-}
-
-// Operators after an operand: subscripts, calls, members, postfix ++ and --.
-static uint32_t tape_seq_postfix(TapeSeqParse* p, uint32_t operand)
-{
-    const uint32_t depth = p->depth;
-    uint32_t node = operand;
-    bool more = true;
-    while (more && !p->failed)
-    {
-        tape_seq_enter(p);
-        const uint32_t kind = tape_seq_kind(p, 0);
-        if (kind == TAPE_LBRACKET)
-        {
-            p->pos += 1;
-            const uint32_t index = tape_seq_expr(p);
-            tape_seq_expect(p, TAPE_RBRACKET);
-            node = tape_seq_ops(p, node, index);
-        }
-        else if (kind == TAPE_LPAREN)
-        {
-            const uint32_t close = tape_seq_partner(p, p->pos);
-            uint32_t head = BUSTER_TAPE_SEQ_NONE;
-            uint32_t tail = BUSTER_TAPE_SEQ_NONE;
-            tape_seq_append(p, &head, &tail, node);
-            p->pos += 1;
-            while (p->pos < close && !p->failed)
-            {
-                tape_seq_append(p, &head, &tail, tape_seq_assign(p));
-                if (p->pos < close)
-                {
-                    tape_seq_expect(p, TAPE_COMMA);
-                }
-            }
-            p->failed |= p->pos != close;
-            p->pos = close + 1u;
-            // A call: its side effects are complete when it is, whatever it calls.
-            node = tape_seq_node(p, TAPE_SEQ_CALL, head, 0, 0);
-        }
-        else if ((kind == TAPE_DOT || kind == TAPE_ARROW) && tape_seq_kind(p, 1) == TAPE_IDENT)
-        {
-            p->pos += 2;
-            node = kind == TAPE_DOT ? (node == BUSTER_TAPE_SEQ_NONE ? node : tape_seq_node(p, TAPE_SEQ_LVALUE, node, 0, 0)) : tape_seq_ops(p, node, BUSTER_TAPE_SEQ_NONE);
-        }
-        else if (kind == TAPE_INC || kind == TAPE_DEC)
-        {
-            p->pos += 1;
-            node = tape_seq_node(p, TAPE_SEQ_INCDEC, node, 0, 0);
-        }
-        else
-        {
-            more = false;
-        }
-    }
-    p->depth = depth;
-    return node;
-}
-
-// A primary expression: a name, a constant, a string, a parenthesized expression, a statement expression (opaque here:
-// its statements are checked after), or a keyword's expression.
-static uint32_t tape_seq_primary(TapeSeqParse* p)
-{
-    uint32_t node = BUSTER_TAPE_SEQ_NONE;
-    const uint32_t kind = tape_seq_kind(p, 0);
-    if (kind == TAPE_IDENT)
-    {
-        p->failed |= tape_seq_type_at(p, p->pos);
-        node = tape_seq_node(p, TAPE_SEQ_NAME, p->data[p->pos], BUSTER_TAPE_SEQ_NONE, 0);
-        p->pos += 1;
-    }
-    else if (kind == TAPE_INT || kind == TAPE_NUMBER || kind == TAPE_KW_FUNC_NAME)
-    {
-        p->pos += 1;
-    }
-    else if (kind == TAPE_STRING)
-    {
-        while (tape_seq_kind(p, 0) == TAPE_STRING)
-        {
-            p->pos += 1;
-        }
-    }
-    else if (kind == TAPE_LPAREN && tape_seq_kind(p, 1) == TAPE_LBRACE)
-    {
-        const uint32_t close = tape_seq_partner(p, p->pos);
-        const uint32_t brace = p->pos + 1u;
-        p->failed |= tape_seq_partner(p, brace) + 1u != close;
-        p->blocks[p->block_count] = brace;
-        p->block_count += 1;
-        p->pos = close + 1u;
-    }
-    else if (kind == TAPE_LPAREN)
-    {
-        const uint32_t close = tape_seq_partner(p, p->pos);
-        p->pos += 1;
-        node = tape_seq_expr(p);
-        p->failed |= p->pos != close;
-        p->pos = close + 1u;
-    }
-    else if (kind == TAPE_KW_GENERIC || kind == TAPE_KW_CHOOSE_EXPR)
-    {
-        // Each operand that may be the value as a conditional's arm; _Generic's first and the choice's condition
-        // aren't evaluated (the choice's is a constant).
-        uint32_t head = BUSTER_TAPE_SEQ_NONE;
-        uint32_t tail = BUSTER_TAPE_SEQ_NONE;
-        p->pos += 1;
-        p->failed |= tape_seq_kind(p, 0) != TAPE_LPAREN;
-        const uint32_t close = p->failed ? p->pos : tape_seq_partner(p, p->pos);
-        p->pos += 1;
-        (void)tape_seq_assign(p);
-        while (p->pos < close && !p->failed)
-        {
-            tape_seq_expect(p, TAPE_COMMA);
-            if (kind == TAPE_KW_GENERIC)
-            {
-                p->pos = tape_seq_kind(p, 0) == TAPE_KW_DEFAULT ? p->pos + 1u : tape_seq_scan(p, p->pos, close, UINT64_C(1) << TAPE_COLON);
-                tape_seq_expect(p, TAPE_COLON);
-            }
-            tape_seq_append(p, &head, &tail, tape_seq_assign(p));
-        }
-        p->failed |= p->pos != close;
-        p->pos = close + 1u;
-        node = head == BUSTER_TAPE_SEQ_NONE ? head : tape_seq_node(p, TAPE_SEQ_ARMS, head, 0, 0);
-    }
-    else if (kind == TAPE_KW_VA_ARG || kind == TAPE_KW_OFFSETOF || kind == TAPE_KW_TYPES_COMPATIBLE)
-    {
-        // Types, and a va_list's array (which isn't read as a whole).
-        p->pos += 1;
-        p->failed |= tape_seq_kind(p, 0) != TAPE_LPAREN;
-        p->pos = p->failed ? p->pos : tape_seq_partner(p, p->pos) + 1u;
-    }
-    else
-    {
-        p->failed = true;
-    }
-    return node;
-}
-
-// A cast expression: unary operators, casts, compound literals, sizeof and _Alignof (whose operands are dropped).
-static uint32_t tape_seq_unary(TapeSeqParse* p)
-{
-    uint32_t node = BUSTER_TAPE_SEQ_NONE;
-    const uint32_t kind = tape_seq_kind(p, 0);
-    tape_seq_enter(p);
-    if (p->failed)
-    {
-        p->pos = p->end;
-    }
-    else if (kind == TAPE_LPAREN && tape_seq_type_at(p, p->pos + 1u))
-    {
-        p->pos = tape_seq_partner(p, p->pos) + 1u;
-        if (tape_seq_kind(p, 0) == TAPE_LBRACE)
-        {
-            node = tape_seq_postfix(p, tape_seq_list(p));
-        }
-        else
-        {
-            node = tape_seq_ops(p, tape_seq_unary(p), BUSTER_TAPE_SEQ_NONE);
-        }
-    }
-    else if (kind == TAPE_INC || kind == TAPE_DEC)
-    {
-        p->pos += 1;
-        node = tape_seq_node(p, TAPE_SEQ_INCDEC, tape_seq_unary(p), 0, 0);
-    }
-    else if (kind == TAPE_AMP)
-    {
-        p->pos += 1;
-        const uint32_t operand = tape_seq_unary(p);
-        node = operand == BUSTER_TAPE_SEQ_NONE ? operand : tape_seq_node(p, TAPE_SEQ_LVALUE, operand, 0, 0);
-    }
-    else if (kind == TAPE_STAR || kind == TAPE_PLUS || kind == TAPE_MINUS || kind == TAPE_TILDE || kind == TAPE_BANG)
-    {
-        p->pos += 1;
-        node = tape_seq_ops(p, tape_seq_unary(p), BUSTER_TAPE_SEQ_NONE);
-    }
-    else if (kind == TAPE_AMPAMP)
-    {
-        // A label's address.
-        p->pos += 2;
-    }
-    else if (kind == TAPE_KW_SIZEOF || kind == TAPE_KW_ALIGNOF)
-    {
-        p->pos += 1;
-        if (tape_seq_kind(p, 0) == TAPE_LPAREN && tape_seq_type_at(p, p->pos + 1u))
-        {
-            p->pos = tape_seq_partner(p, p->pos) + 1u;
-            if (tape_seq_kind(p, 0) == TAPE_LBRACE)
-            {
-                (void)tape_seq_postfix(p, tape_seq_list(p));
-            }
-        }
-        else
-        {
-            (void)tape_seq_unary(p);
-        }
-    }
-    else if (kind == TAPE_KW_EXTENSION)
-    {
-        p->pos += 1;
-        node = tape_seq_unary(p);
-    }
-    else
-    {
-        node = tape_seq_postfix(p, tape_seq_primary(p));
-    }
-    p->depth -= 1;
-    return node;
-}
-
 // The binary operators' precedence, from TAPE_STAR to TAPE_PIPEPIPE in TapeKind's order.
 static const uint8_t tape_seq_precedence[TAPE_PIPEPIPE - TAPE_STAR + 1] = { 10, 10, 10, 9, 9, 8, 8, 5, 4, 3, 7, 7, 7, 7, 6, 6, 2, 1 };
 _Static_assert(TAPE_PIPEPIPE - TAPE_STAR == 17 && TAPE_AMP - TAPE_STAR == 7 && TAPE_LT - TAPE_STAR == 10 && TAPE_AMPAMP - TAPE_STAR == 16,
                "the precedence table follows the binary operators' kinds");
 
-static uint32_t tape_seq_binary(TapeSeqParse* p, uint32_t lowest)
+// The parser's functions, and the places each goes on from after a call it made returns: the states of tape_seq_parse's
+// loop, whose stack of frames holds what a recursive descent's calls would (the coding style's rule against recursion).
+typedef enum TapeSeqState
 {
-    const uint32_t depth = p->depth;
-    uint32_t left = tape_seq_unary(p);
-    bool more = true;
-    while (more && !p->failed)
+    TAPE_SEQ_P_EXPR,           // an expression: assignment expressions joined by commas
+    TAPE_SEQ_P_EXPR_FIRST,
+    TAPE_SEQ_P_EXPR_TEST,
+    TAPE_SEQ_P_EXPR_NEXT,
+    TAPE_SEQ_P_ASSIGN,         // an assignment expression
+    TAPE_SEQ_P_ASSIGN_TARGET,
+    TAPE_SEQ_P_ASSIGN_VALUE,
+    TAPE_SEQ_P_CONDITIONAL,    // a conditional expression
+    TAPE_SEQ_P_CONDITIONAL_CONDITION,
+    TAPE_SEQ_P_CONDITIONAL_THEN,
+    TAPE_SEQ_P_CONDITIONAL_ELSE,
+    TAPE_SEQ_P_BINARY,         // binary operators of precedence `other` or higher
+    TAPE_SEQ_P_BINARY_LEFT,
+    TAPE_SEQ_P_BINARY_TEST,
+    TAPE_SEQ_P_BINARY_RIGHT,
+    TAPE_SEQ_P_UNARY,          // a cast expression
+    TAPE_SEQ_P_UNARY_LITERAL,  // a compound literal's list read: its postfix operators next
+    TAPE_SEQ_P_UNARY_DROPPED_LIST, // sizeof's compound literal's list read: its postfix operators next, all dropped
+    TAPE_SEQ_P_UNARY_CAST,
+    TAPE_SEQ_P_UNARY_INCDEC,
+    TAPE_SEQ_P_UNARY_ADDRESS,
+    TAPE_SEQ_P_UNARY_DROPPED,  // sizeof's and _Alignof's operand: dropped
+    TAPE_SEQ_P_UNARY_PRIMARY,  // a primary expression read: its postfix operators next
+    TAPE_SEQ_P_UNARY_VALUE,    // the value is the call's
+    TAPE_SEQ_P_POSTFIX,        // postfix operators after the operand `node`
+    TAPE_SEQ_P_POSTFIX_TEST,
+    TAPE_SEQ_P_POSTFIX_INDEX,
+    TAPE_SEQ_P_POSTFIX_ARGUMENTS,
+    TAPE_SEQ_P_POSTFIX_ARGUMENT,
+    TAPE_SEQ_P_PRIMARY,        // a primary expression
+    TAPE_SEQ_P_PRIMARY_PAREN,
+    TAPE_SEQ_P_PRIMARY_CONTROL, // _Generic's controlling operand or __builtin_choose_expr's condition, dropped
+    TAPE_SEQ_P_PRIMARY_ARMS,
+    TAPE_SEQ_P_PRIMARY_ARM,
+    TAPE_SEQ_P_LIST,           // a brace list at `{`: its elements in order
+    TAPE_SEQ_P_LIST_TEST,
+    TAPE_SEQ_P_LIST_ELEMENT,
+} TapeSeqState;
+
+// A brace list's element: its designators skipped (a range's value counted twice, `range`), then the element's state.
+static uint32_t tape_seq_list_element(TapeSeqParse* p, bool* range)
+{
+    bool designated = false;
+    bool designating = true;
+    *range = false;
+    while (designating)
     {
         const uint32_t kind = tape_seq_kind(p, 0);
-        const uint32_t precedence = kind >= TAPE_STAR && kind <= TAPE_PIPEPIPE ? tape_seq_precedence[kind - TAPE_STAR] : 0u;
-        if (precedence == 0 || precedence < lowest)
+        if (kind == TAPE_DOT && tape_seq_kind(p, 1) == TAPE_IDENT)
         {
-            more = false;
+            p->pos += 2;
+            designated = true;
+        }
+        else if (kind == TAPE_LBRACKET)
+        {
+            const uint32_t bracket = tape_seq_partner(p, p->pos);
+            *range |= tape_seq_scan(p, p->pos + 1u, bracket, UINT64_C(1) << TAPE_ELLIPSIS) != bracket;
+            p->pos = bracket + 1u;
+            designated = true;
         }
         else
         {
-            p->pos += 1;
-            const uint32_t right = tape_seq_binary(p, precedence + 1u);
-            if (kind == TAPE_AMPAMP || kind == TAPE_PIPEPIPE)
-            {
-                // Each link of a chain of them a level deeper in the tree.
-                tape_seq_enter(p);
-                left = tape_seq_node(p, TAPE_SEQ_LOGICAL, left, right, 0);
-            }
-            else
-            {
-                left = tape_seq_ops(p, left, right);
-            }
+            designating = false;
         }
     }
-    p->depth = depth;
-    return left;
+    if (designated)
+    {
+        p->pos += tape_seq_kind(p, 0) == TAPE_ASSIGN;
+    }
+    else if (tape_seq_kind(p, 0) == TAPE_IDENT && tape_seq_kind(p, 1) == TAPE_COLON)
+    {
+        // GNU's `member: value`.
+        p->pos += 2;
+    }
+    return tape_seq_kind(p, 0) == TAPE_LBRACE ? TAPE_SEQ_P_LIST : TAPE_SEQ_P_ASSIGN;
 }
 
-static uint32_t tape_seq_conditional(TapeSeqParse* p)
+// An expression from p->pos (a brace list where `list`): its tree's root, or NONE. One loop over a stack of frames,
+// each a function of the recursive descent's at the place it goes on from: a call pushes the callee's frame (`call`,
+// its operand `operand`), a return pops the frame and hands its `node` to the frame below (`value`). The stack's room
+// is the depth limit's: no frame pushes past it without a level more (tape_seq_enter), and a full stack fails.
+static uint32_t tape_seq_parse(TapeSeqParse* p, bool list)
 {
-    uint32_t node = tape_seq_binary(p, 1);
-    if (tape_seq_kind(p, 0) == TAPE_QUESTION && !p->failed)
+    TapeSeqFrame* const stack = p->frames;
+    uint32_t top = 1;
+    uint32_t value = BUSTER_TAPE_SEQ_NONE;
+    stack[0] = (TapeSeqFrame){ .state = (uint8_t)(list ? TAPE_SEQ_P_LIST : TAPE_SEQ_P_EXPR), .node = BUSTER_TAPE_SEQ_NONE };
+    while (top != 0)
     {
-        tape_seq_enter(p);
-        p->pos += 1;
-        const uint32_t then = tape_seq_kind(p, 0) == TAPE_COLON ? BUSTER_TAPE_SEQ_NONE : tape_seq_expr(p);
-        tape_seq_expect(p, TAPE_COLON);
-        const uint32_t otherwise = tape_seq_conditional(p);
-        node = tape_seq_node(p, TAPE_SEQ_CONDITIONAL, node, then, otherwise);
-        p->depth -= 1;
+        TapeSeqFrame* const f = stack + top - 1u;
+        uint32_t call = UINT32_MAX;
+        uint32_t operand = BUSTER_TAPE_SEQ_NONE;
+        bool done = false;
+        switch (f->state)
+        {
+            case TAPE_SEQ_P_EXPR:
+                f->depth = p->depth;
+                f->state = TAPE_SEQ_P_EXPR_FIRST;
+                call = TAPE_SEQ_P_ASSIGN;
+                break;
+            case TAPE_SEQ_P_EXPR_FIRST:
+                f->node = value;
+                f->state = TAPE_SEQ_P_EXPR_TEST;
+                break;
+            case TAPE_SEQ_P_EXPR_TEST:
+                if (tape_seq_kind(p, 0) == TAPE_COMMA && !p->failed)
+                {
+                    tape_seq_enter(p);
+                    p->pos += 1;
+                    f->state = TAPE_SEQ_P_EXPR_NEXT;
+                    call = TAPE_SEQ_P_ASSIGN;
+                }
+                else
+                {
+                    p->depth = f->depth;
+                    done = true;
+                }
+                break;
+            case TAPE_SEQ_P_EXPR_NEXT:
+                f->node = tape_seq_node(p, TAPE_SEQ_COMMA, f->node, value, 0);
+                f->state = TAPE_SEQ_P_EXPR_TEST;
+                break;
+            case TAPE_SEQ_P_ASSIGN:
+                f->state = TAPE_SEQ_P_ASSIGN_TARGET;
+                call = TAPE_SEQ_P_CONDITIONAL;
+                break;
+            case TAPE_SEQ_P_ASSIGN_TARGET:
+            {
+                f->node = value;
+                const uint32_t kind = tape_seq_kind(p, 0);
+                if (kind >= TAPE_ASSIGN && kind <= TAPE_PIPE_ASSIGN && !p->failed)
+                {
+                    tape_seq_enter(p);
+                    p->pos += 1;
+                    f->kind = (uint8_t)kind;
+                    f->state = TAPE_SEQ_P_ASSIGN_VALUE;
+                    call = TAPE_SEQ_P_ASSIGN;
+                }
+                else
+                {
+                    done = true;
+                }
+                break;
+            }
+            case TAPE_SEQ_P_ASSIGN_VALUE:
+                f->node = tape_seq_node(p, TAPE_SEQ_ASSIGN, f->node, value, (uint32_t)(f->kind != TAPE_ASSIGN));
+                p->depth -= 1;
+                done = true;
+                break;
+            case TAPE_SEQ_P_CONDITIONAL:
+                f->state = TAPE_SEQ_P_CONDITIONAL_CONDITION;
+                call = TAPE_SEQ_P_BINARY;
+                operand = 1;
+                break;
+            case TAPE_SEQ_P_CONDITIONAL_CONDITION:
+                f->node = value;
+                if (tape_seq_kind(p, 0) == TAPE_QUESTION && !p->failed)
+                {
+                    tape_seq_enter(p);
+                    p->pos += 1;
+                    if (tape_seq_kind(p, 0) == TAPE_COLON)
+                    {
+                        // GNU's a ?: c.
+                        value = BUSTER_TAPE_SEQ_NONE;
+                        f->state = TAPE_SEQ_P_CONDITIONAL_THEN;
+                    }
+                    else
+                    {
+                        f->state = TAPE_SEQ_P_CONDITIONAL_THEN;
+                        call = TAPE_SEQ_P_EXPR;
+                    }
+                }
+                else
+                {
+                    done = true;
+                }
+                break;
+            case TAPE_SEQ_P_CONDITIONAL_THEN:
+                f->other = value;
+                tape_seq_expect(p, TAPE_COLON);
+                f->state = TAPE_SEQ_P_CONDITIONAL_ELSE;
+                call = TAPE_SEQ_P_CONDITIONAL;
+                break;
+            case TAPE_SEQ_P_CONDITIONAL_ELSE:
+                f->node = tape_seq_node(p, TAPE_SEQ_CONDITIONAL, f->node, f->other, value);
+                p->depth -= 1;
+                done = true;
+                break;
+            case TAPE_SEQ_P_BINARY:
+                f->depth = p->depth;
+                f->state = TAPE_SEQ_P_BINARY_LEFT;
+                call = TAPE_SEQ_P_UNARY;
+                break;
+            case TAPE_SEQ_P_BINARY_LEFT:
+                f->node = value;
+                f->state = TAPE_SEQ_P_BINARY_TEST;
+                break;
+            case TAPE_SEQ_P_BINARY_TEST:
+            {
+                const uint32_t kind = tape_seq_kind(p, 0);
+                const uint32_t precedence = kind >= TAPE_STAR && kind <= TAPE_PIPEPIPE ? tape_seq_precedence[kind - TAPE_STAR] : 0u;
+                if (p->failed || precedence == 0 || precedence < f->other)
+                {
+                    p->depth = f->depth;
+                    done = true;
+                }
+                else
+                {
+                    p->pos += 1;
+                    f->kind = (uint8_t)kind;
+                    f->state = TAPE_SEQ_P_BINARY_RIGHT;
+                    call = TAPE_SEQ_P_BINARY;
+                    operand = precedence + 1u;
+                }
+                break;
+            }
+            case TAPE_SEQ_P_BINARY_RIGHT:
+                if (f->kind == TAPE_AMPAMP || f->kind == TAPE_PIPEPIPE)
+                {
+                    // Each link of a chain of them a level deeper in the tree.
+                    tape_seq_enter(p);
+                    f->node = tape_seq_node(p, TAPE_SEQ_LOGICAL, f->node, value, 0);
+                }
+                else
+                {
+                    f->node = tape_seq_ops(p, f->node, value);
+                }
+                f->state = TAPE_SEQ_P_BINARY_TEST;
+                break;
+            case TAPE_SEQ_P_UNARY:
+            {
+                // Unary operators, casts, compound literals, sizeof and _Alignof (whose operands are dropped).
+                const uint32_t kind = tape_seq_kind(p, 0);
+                tape_seq_enter(p);
+                done = true;
+                if (p->failed)
+                {
+                    p->pos = p->end;
+                }
+                else if (kind == TAPE_LPAREN && tape_seq_type_at(p, p->pos + 1u))
+                {
+                    p->pos = tape_seq_partner(p, p->pos) + 1u;
+                    const bool literal = tape_seq_kind(p, 0) == TAPE_LBRACE;
+                    f->state = literal ? TAPE_SEQ_P_UNARY_LITERAL : TAPE_SEQ_P_UNARY_CAST;
+                    call = literal ? TAPE_SEQ_P_LIST : TAPE_SEQ_P_UNARY;
+                    done = false;
+                }
+                else if (kind == TAPE_INC || kind == TAPE_DEC || kind == TAPE_AMP || kind == TAPE_STAR || kind == TAPE_PLUS || kind == TAPE_MINUS ||
+                         kind == TAPE_TILDE || kind == TAPE_BANG || kind == TAPE_KW_EXTENSION)
+                {
+                    p->pos += 1;
+                    f->state = kind == TAPE_INC || kind == TAPE_DEC ? TAPE_SEQ_P_UNARY_INCDEC
+                               : kind == TAPE_AMP                   ? TAPE_SEQ_P_UNARY_ADDRESS
+                               : kind == TAPE_KW_EXTENSION          ? TAPE_SEQ_P_UNARY_VALUE
+                                                                    : TAPE_SEQ_P_UNARY_CAST;
+                    call = TAPE_SEQ_P_UNARY;
+                    done = false;
+                }
+                else if (kind == TAPE_AMPAMP)
+                {
+                    // A label's address.
+                    p->pos += 2;
+                }
+                else if (kind == TAPE_KW_SIZEOF || kind == TAPE_KW_ALIGNOF)
+                {
+                    p->pos += 1;
+                    if (tape_seq_kind(p, 0) == TAPE_LPAREN && tape_seq_type_at(p, p->pos + 1u))
+                    {
+                        p->pos = tape_seq_partner(p, p->pos) + 1u;
+                        if (tape_seq_kind(p, 0) == TAPE_LBRACE)
+                        {
+                            f->state = TAPE_SEQ_P_UNARY_DROPPED_LIST;
+                            call = TAPE_SEQ_P_LIST;
+                            done = false;
+                        }
+                    }
+                    else
+                    {
+                        f->state = TAPE_SEQ_P_UNARY_DROPPED;
+                        call = TAPE_SEQ_P_UNARY;
+                        done = false;
+                    }
+                }
+                else
+                {
+                    f->state = TAPE_SEQ_P_UNARY_PRIMARY;
+                    call = TAPE_SEQ_P_PRIMARY;
+                    done = false;
+                }
+                p->depth -= (uint32_t)done;
+                break;
+            }
+            case TAPE_SEQ_P_UNARY_LITERAL:
+            case TAPE_SEQ_P_UNARY_PRIMARY:
+                f->state = TAPE_SEQ_P_UNARY_VALUE;
+                call = TAPE_SEQ_P_POSTFIX;
+                operand = value;
+                break;
+            case TAPE_SEQ_P_UNARY_DROPPED_LIST:
+                f->state = TAPE_SEQ_P_UNARY_DROPPED;
+                call = TAPE_SEQ_P_POSTFIX;
+                operand = value;
+                break;
+            case TAPE_SEQ_P_UNARY_CAST:
+                f->node = tape_seq_ops(p, value, BUSTER_TAPE_SEQ_NONE);
+                p->depth -= 1;
+                done = true;
+                break;
+            case TAPE_SEQ_P_UNARY_INCDEC:
+                f->node = tape_seq_node(p, TAPE_SEQ_INCDEC, value, 0, 0);
+                p->depth -= 1;
+                done = true;
+                break;
+            case TAPE_SEQ_P_UNARY_ADDRESS:
+                f->node = value == BUSTER_TAPE_SEQ_NONE ? value : tape_seq_node(p, TAPE_SEQ_LVALUE, value, 0, 0);
+                p->depth -= 1;
+                done = true;
+                break;
+            case TAPE_SEQ_P_UNARY_DROPPED:
+                p->depth -= 1;
+                done = true;
+                break;
+            case TAPE_SEQ_P_UNARY_VALUE:
+                f->node = value;
+                p->depth -= 1;
+                done = true;
+                break;
+            case TAPE_SEQ_P_POSTFIX:
+                // Subscripts, calls, members, postfix ++ and --.
+                f->depth = p->depth;
+                f->state = TAPE_SEQ_P_POSTFIX_TEST;
+                break;
+            case TAPE_SEQ_P_POSTFIX_TEST:
+            {
+                const uint32_t kind = tape_seq_kind(p, 0);
+                if (!p->failed)
+                {
+                    tape_seq_enter(p);
+                }
+                if (p->failed)
+                {
+                    p->depth = f->depth;
+                    done = true;
+                }
+                else if (kind == TAPE_LBRACKET)
+                {
+                    p->pos += 1;
+                    f->state = TAPE_SEQ_P_POSTFIX_INDEX;
+                    call = TAPE_SEQ_P_EXPR;
+                }
+                else if (kind == TAPE_LPAREN)
+                {
+                    f->close = tape_seq_partner(p, p->pos);
+                    f->head = BUSTER_TAPE_SEQ_NONE;
+                    f->tail = BUSTER_TAPE_SEQ_NONE;
+                    tape_seq_append(p, &f->head, &f->tail, f->node);
+                    p->pos += 1;
+                    f->state = TAPE_SEQ_P_POSTFIX_ARGUMENTS;
+                }
+                else if ((kind == TAPE_DOT || kind == TAPE_ARROW) && tape_seq_kind(p, 1) == TAPE_IDENT)
+                {
+                    p->pos += 2;
+                    f->node = kind == TAPE_DOT ? (f->node == BUSTER_TAPE_SEQ_NONE ? f->node : tape_seq_node(p, TAPE_SEQ_LVALUE, f->node, 0, 0)) : tape_seq_ops(p, f->node, BUSTER_TAPE_SEQ_NONE);
+                }
+                else if (kind == TAPE_INC || kind == TAPE_DEC)
+                {
+                    p->pos += 1;
+                    f->node = tape_seq_node(p, TAPE_SEQ_INCDEC, f->node, 0, 0);
+                }
+                else
+                {
+                    p->depth = f->depth;
+                    done = true;
+                }
+                break;
+            }
+            case TAPE_SEQ_P_POSTFIX_INDEX:
+                tape_seq_expect(p, TAPE_RBRACKET);
+                f->node = tape_seq_ops(p, f->node, value);
+                f->state = TAPE_SEQ_P_POSTFIX_TEST;
+                break;
+            case TAPE_SEQ_P_POSTFIX_ARGUMENTS:
+                if (p->pos < f->close && !p->failed)
+                {
+                    f->state = TAPE_SEQ_P_POSTFIX_ARGUMENT;
+                    call = TAPE_SEQ_P_ASSIGN;
+                }
+                else
+                {
+                    p->failed |= p->pos != f->close;
+                    p->pos = f->close + 1u;
+                    // A call: its side effects are complete when it is, whatever it calls.
+                    f->node = tape_seq_node(p, TAPE_SEQ_CALL, f->head, 0, 0);
+                    f->state = TAPE_SEQ_P_POSTFIX_TEST;
+                }
+                break;
+            case TAPE_SEQ_P_POSTFIX_ARGUMENT:
+                tape_seq_append(p, &f->head, &f->tail, value);
+                if (p->pos < f->close)
+                {
+                    tape_seq_expect(p, TAPE_COMMA);
+                }
+                f->state = TAPE_SEQ_P_POSTFIX_ARGUMENTS;
+                break;
+            case TAPE_SEQ_P_PRIMARY:
+            {
+                // A name, a constant, a string, a parenthesized expression, a statement expression (opaque here: its
+                // statements are checked after), or a keyword's expression.
+                const uint32_t kind = tape_seq_kind(p, 0);
+                done = true;
+                if (kind == TAPE_IDENT)
+                {
+                    p->failed |= tape_seq_type_at(p, p->pos);
+                    f->node = tape_seq_node(p, TAPE_SEQ_NAME, p->data[p->pos], BUSTER_TAPE_SEQ_NONE, 0);
+                    p->pos += 1;
+                }
+                else if (kind == TAPE_INT || kind == TAPE_NUMBER || kind == TAPE_KW_FUNC_NAME)
+                {
+                    p->pos += 1;
+                }
+                else if (kind == TAPE_STRING)
+                {
+                    while (tape_seq_kind(p, 0) == TAPE_STRING)
+                    {
+                        p->pos += 1;
+                    }
+                }
+                else if (kind == TAPE_LPAREN && tape_seq_kind(p, 1) == TAPE_LBRACE)
+                {
+                    const uint32_t close = tape_seq_partner(p, p->pos);
+                    const uint32_t brace = p->pos + 1u;
+                    p->failed |= tape_seq_partner(p, brace) + 1u != close || p->block_count >= p->block_capacity;
+                    if (!p->failed)
+                    {
+                        p->blocks[p->block_count * 2u] = brace;
+                        p->block_count += 1;
+                    }
+                    p->pos = close + 1u;
+                }
+                else if (kind == TAPE_LPAREN)
+                {
+                    f->close = tape_seq_partner(p, p->pos);
+                    p->pos += 1;
+                    f->state = TAPE_SEQ_P_PRIMARY_PAREN;
+                    call = TAPE_SEQ_P_EXPR;
+                    done = false;
+                }
+                else if (kind == TAPE_KW_GENERIC || kind == TAPE_KW_CHOOSE_EXPR)
+                {
+                    // Each operand that may be the value as a conditional's arm; _Generic's first and the choice's
+                    // condition aren't evaluated (the choice's is a constant).
+                    f->head = BUSTER_TAPE_SEQ_NONE;
+                    f->tail = BUSTER_TAPE_SEQ_NONE;
+                    f->kind = (uint8_t)kind;
+                    p->pos += 1;
+                    p->failed |= tape_seq_kind(p, 0) != TAPE_LPAREN;
+                    f->close = p->failed ? p->pos : tape_seq_partner(p, p->pos);
+                    p->pos += 1;
+                    f->state = TAPE_SEQ_P_PRIMARY_CONTROL;
+                    call = TAPE_SEQ_P_ASSIGN;
+                    done = false;
+                }
+                else if (kind == TAPE_KW_VA_ARG || kind == TAPE_KW_OFFSETOF || kind == TAPE_KW_TYPES_COMPATIBLE)
+                {
+                    // Types, and a va_list's array (which isn't read as a whole).
+                    p->pos += 1;
+                    p->failed |= tape_seq_kind(p, 0) != TAPE_LPAREN;
+                    p->pos = p->failed ? p->pos : tape_seq_partner(p, p->pos) + 1u;
+                }
+                else
+                {
+                    p->failed = true;
+                }
+                break;
+            }
+            case TAPE_SEQ_P_PRIMARY_PAREN:
+                f->node = value;
+                p->failed |= p->pos != f->close;
+                p->pos = f->close + 1u;
+                done = true;
+                break;
+            case TAPE_SEQ_P_PRIMARY_CONTROL:
+                f->state = TAPE_SEQ_P_PRIMARY_ARMS;
+                break;
+            case TAPE_SEQ_P_PRIMARY_ARMS:
+                if (p->pos < f->close && !p->failed)
+                {
+                    tape_seq_expect(p, TAPE_COMMA);
+                    if (f->kind == TAPE_KW_GENERIC)
+                    {
+                        p->pos = tape_seq_kind(p, 0) == TAPE_KW_DEFAULT ? p->pos + 1u : tape_seq_scan(p, p->pos, f->close, UINT64_C(1) << TAPE_COLON);
+                        tape_seq_expect(p, TAPE_COLON);
+                    }
+                    f->state = TAPE_SEQ_P_PRIMARY_ARM;
+                    call = TAPE_SEQ_P_ASSIGN;
+                }
+                else
+                {
+                    p->failed |= p->pos != f->close;
+                    p->pos = f->close + 1u;
+                    f->node = f->head == BUSTER_TAPE_SEQ_NONE ? f->head : tape_seq_node(p, TAPE_SEQ_ARMS, f->head, 0, 0);
+                    done = true;
+                }
+                break;
+            case TAPE_SEQ_P_PRIMARY_ARM:
+                tape_seq_append(p, &f->head, &f->tail, value);
+                f->state = TAPE_SEQ_P_PRIMARY_ARMS;
+                break;
+            case TAPE_SEQ_P_LIST:
+                f->close = tape_seq_partner(p, p->pos);
+                f->head = BUSTER_TAPE_SEQ_NONE;
+                f->tail = BUSTER_TAPE_SEQ_NONE;
+                tape_seq_enter(p);
+                p->pos += 1;
+                f->state = TAPE_SEQ_P_LIST_TEST;
+                break;
+            case TAPE_SEQ_P_LIST_TEST:
+                if (p->pos < f->close && !p->failed)
+                {
+                    bool range = false;
+                    call = tape_seq_list_element(p, &range);
+                    f->range = range;
+                    f->state = TAPE_SEQ_P_LIST_ELEMENT;
+                }
+                else
+                {
+                    p->failed |= p->pos != f->close;
+                    p->pos = f->close + 1u;
+                    p->depth -= 1;
+                    f->node = f->head == BUSTER_TAPE_SEQ_NONE ? BUSTER_TAPE_SEQ_NONE : tape_seq_node(p, TAPE_SEQ_OPS, f->head, f->tail, 0);
+                    done = true;
+                }
+                break;
+            case TAPE_SEQ_P_LIST_ELEMENT:
+                if (f->range && value != BUSTER_TAPE_SEQ_NONE)
+                {
+                    p->nodes[value].flags |= BUSTER_TAPE_SEQ_TWICE;
+                }
+                tape_seq_append(p, &f->head, &f->tail, value);
+                if (p->pos < f->close)
+                {
+                    tape_seq_expect(p, TAPE_COMMA);
+                }
+                f->state = TAPE_SEQ_P_LIST_TEST;
+                break;
+            default:
+                p->failed = true;
+                done = true;
+                break;
+        }
+        if (done)
+        {
+            value = f->node;
+            top -= 1;
+        }
+        else if (call != UINT32_MAX && top < p->frame_capacity)
+        {
+            stack[top] = (TapeSeqFrame){ .state = (uint8_t)call, .node = operand, .other = operand };
+            top += 1;
+        }
+        else if (call != UINT32_MAX)
+        {
+            // (Past the stack's room: the depth limit's, which the parse fails at first.)
+            p->failed = true;
+            value = BUSTER_TAPE_SEQ_NONE;
+            top = 0;
+        }
     }
-    return node;
-}
-
-static uint32_t tape_seq_assign(TapeSeqParse* p)
-{
-    uint32_t node = tape_seq_conditional(p);
-    const uint32_t kind = tape_seq_kind(p, 0);
-    if (kind >= TAPE_ASSIGN && kind <= TAPE_PIPE_ASSIGN && !p->failed)
-    {
-        tape_seq_enter(p);
-        p->pos += 1;
-        const uint32_t value = tape_seq_assign(p);
-        node = tape_seq_node(p, TAPE_SEQ_ASSIGN, node, value, (uint32_t)(kind != TAPE_ASSIGN));
-        p->depth -= 1;
-    }
-    return node;
-}
-
-static uint32_t tape_seq_expr(TapeSeqParse* p)
-{
-    const uint32_t depth = p->depth;
-    uint32_t node = tape_seq_assign(p);
-    while (tape_seq_kind(p, 0) == TAPE_COMMA && !p->failed)
-    {
-        tape_seq_enter(p);
-        p->pos += 1;
-        const uint32_t right = tape_seq_assign(p);
-        node = tape_seq_node(p, TAPE_SEQ_COMMA, node, right, 0);
-    }
-    p->depth = depth;
-    return node;
+    return value;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -903,238 +1147,296 @@ static uint32_t tape_seq_object(const TapeSeqCheck* s, uint32_t node)
     return node != BUSTER_TAPE_SEQ_NONE && s->nodes[node].kind == TAPE_SEQ_NAME ? s->nodes[node].b : BUSTER_TAPE_SEQ_NONE;
 }
 
-static void tape_seq_visit(TapeSeqCheck* s, uint32_t node, bool lvalue)
+// The walk's places to go on from after an operand's walk returns (tape_seq_walk's states).
+typedef enum TapeSeqWalkState
 {
-    if (node != BUSTER_TAPE_SEQ_NONE && !s->warned)
+    TAPE_SEQ_W_NODE,           // a node's start
+    TAPE_SEQ_W_OPS,            // the next operand of a list read in order
+    TAPE_SEQ_W_OPS_ONCE,       // an operand walked: a range designator's value is walked again
+    TAPE_SEQ_W_OPS_TWICE,
+    TAPE_SEQ_W_CALL,           // the next of a call's operands
+    TAPE_SEQ_W_CALL_NEXT,
+    TAPE_SEQ_W_ASSIGN_TARGET,  // an assignment's target walked: its value next
+    TAPE_SEQ_W_ASSIGN_VALUE,
+    TAPE_SEQ_W_FIRST,          // a comma's, a logical operator's or a conditional's first operand walked
+    TAPE_SEQ_W_SECOND,
+    TAPE_SEQ_W_THIRD,
+    TAPE_SEQ_W_ARMS,           // the next of operands one of which is evaluated
+    TAPE_SEQ_W_ARMS_NEXT,
+} TapeSeqWalkState;
+
+typedef struct TapeSeqWalk TapeSeqWalk;
+struct TapeSeqWalk
+{
+    uint8_t state;             // TapeSeqWalkState
+    bool lvalue;               // the node isn't read as a whole
+    uint32_t node;
+    uint32_t operand;          // the operand being walked
+    uint32_t frame;            // a sequenced subexpression's (tape_seq_sequenced_begin)
+    uint32_t old;              // the region to put back
+    uint32_t first;            // the first of the operands' regions
+    uint32_t count;            // the operands' regions: an operator's arms, or the arms' count
+    uint32_t index;            // the arm being walked
+    uint32_t object;           // an assignment's modified name's slot, or NONE
+};
+
+// The walk from `root`, as clang's SequenceChecker visits: one loop over a stack of a frame for each node being walked,
+// each at the place it goes on from (TapeSeqWalkState); an operand's walk pushes its frame, and its end pops it. The
+// tree is less deep than its nodes are many: `stack` has `capacity` frames, one for each and two more.
+static void tape_seq_walk(TapeSeqCheck* s, TapeSeqWalk* stack, uint32_t capacity, uint32_t root)
+{
+    uint32_t top = 1;
+    stack[0] = (TapeSeqWalk){ .state = TAPE_SEQ_W_NODE, .node = root };
+    while (top != 0)
     {
-        const TapeSeqNode n = s->nodes[node];
-        switch (n.kind)
+        TapeSeqWalk* const f = stack + top - 1u;
+        uint32_t child = UINT32_MAX;
+        bool child_lvalue = false;
+        bool done = false;
+        const TapeSeqNode n = f->node != BUSTER_TAPE_SEQ_NONE ? s->nodes[f->node] : (TapeSeqNode){ 0 };
+        switch (f->state)
         {
-            case TAPE_SEQ_NAME:
-                // A read (an lvalue-to-rvalue conversion): its use conflicts with modifications.
-                if (!lvalue && n.b != BUSTER_TAPE_SEQ_NONE)
+            case TAPE_SEQ_W_NODE:
+                done = true;
+                if (f->node != BUSTER_TAPE_SEQ_NONE && !s->warned)
                 {
-                    tape_seq_check_usage(s, n.b, BUSTER_TAPE_SEQ_VALUE);
-                    tape_seq_check_usage(s, n.b, BUSTER_TAPE_SEQ_EFFECT);
-                    tape_seq_add_usage(s, n.b, BUSTER_TAPE_SEQ_USE);
-                }
-                break;
-            case TAPE_SEQ_LVALUE:
-                tape_seq_visit(s, n.a, true);
-                break;
-            case TAPE_SEQ_OPS:
-                for (uint32_t c = n.a; c != BUSTER_TAPE_SEQ_NONE && !s->warned; c = s->nodes[c].next)
-                {
-                    tape_seq_visit(s, c, false);
-                    if ((s->nodes[c].flags & BUSTER_TAPE_SEQ_TWICE) != 0)
+                    switch (n.kind)
                     {
-                        tape_seq_visit(s, c, false);
+                        case TAPE_SEQ_NAME:
+                            // A read (an lvalue-to-rvalue conversion): its use conflicts with modifications.
+                            if (!f->lvalue && n.b != BUSTER_TAPE_SEQ_NONE)
+                            {
+                                tape_seq_check_usage(s, n.b, BUSTER_TAPE_SEQ_VALUE);
+                                tape_seq_check_usage(s, n.b, BUSTER_TAPE_SEQ_EFFECT);
+                                tape_seq_add_usage(s, n.b, BUSTER_TAPE_SEQ_USE);
+                            }
+                            break;
+                        case TAPE_SEQ_LVALUE:
+                            // (The operand's walk in this frame's place: nothing is left to do after it.)
+                            f->node = n.a;
+                            f->lvalue = true;
+                            done = false;
+                            break;
+                        case TAPE_SEQ_OPS:
+                            f->operand = n.a;
+                            f->state = TAPE_SEQ_W_OPS;
+                            done = false;
+                            break;
+                        case TAPE_SEQ_CALL:
+                            f->frame = tape_seq_sequenced_begin(s);
+                            f->operand = n.a;
+                            f->state = TAPE_SEQ_W_CALL;
+                            done = false;
+                            break;
+                        case TAPE_SEQ_ASSIGN:
+                        {
+                            // The store is sequenced after both operands' values, which aren't with each other.
+                            const uint32_t object = tape_seq_object(s, n.a);
+                            if (object != BUSTER_TAPE_SEQ_NONE)
+                            {
+                                tape_seq_check_usage(s, object, BUSTER_TAPE_SEQ_VALUE);
+                                tape_seq_check_usage(s, object, BUSTER_TAPE_SEQ_USE);
+                            }
+                            f->object = object;
+                            f->state = TAPE_SEQ_W_ASSIGN_TARGET;
+                            child = n.a;
+                            child_lvalue = true;
+                            done = false;
+                            break;
+                        }
+                        case TAPE_SEQ_INCDEC:
+                        {
+                            const uint32_t object = tape_seq_object(s, n.a);
+                            if (object == BUSTER_TAPE_SEQ_NONE)
+                            {
+                                f->node = n.a;
+                                f->lvalue = true;
+                                done = false;
+                            }
+                            else
+                            {
+                                tape_seq_check_usage(s, object, BUSTER_TAPE_SEQ_VALUE);
+                                tape_seq_check_usage(s, object, BUSTER_TAPE_SEQ_USE);
+                                tape_seq_check_usage(s, object, BUSTER_TAPE_SEQ_EFFECT);
+                                tape_seq_add_usage(s, object, BUSTER_TAPE_SEQ_EFFECT);
+                            }
+                            break;
+                        }
+                        case TAPE_SEQ_COMMA:
+                        case TAPE_SEQ_LOGICAL:
+                        case TAPE_SEQ_CONDITIONAL:
+                        {
+                            // The first operand in a sequenced region of its own, before the others' (siblings, so a
+                            // conditional's arms are sequenced with each other); all merged back after.
+                            f->old = s->region;
+                            f->count = n.kind == TAPE_SEQ_CONDITIONAL ? 2u : 1u;
+                            f->first = tape_seq_region(s, 1u + f->count);
+                            if (!s->warned)
+                            {
+                                f->frame = tape_seq_sequenced_begin(s);
+                                s->region = f->first;
+                                f->state = TAPE_SEQ_W_FIRST;
+                                child = n.a;
+                                done = false;
+                            }
+                            break;
+                        }
+                        case TAPE_SEQ_ARMS:
+                        {
+                            uint32_t count = 0;
+                            for (uint32_t c = n.a; c != BUSTER_TAPE_SEQ_NONE; c = s->nodes[c].next)
+                            {
+                                count += 1;
+                            }
+                            f->old = s->region;
+                            f->count = count;
+                            f->first = tape_seq_region(s, count);
+                            f->index = 0;
+                            f->operand = n.a;
+                            f->state = TAPE_SEQ_W_ARMS;
+                            done = false;
+                            break;
+                        }
+                        default:
+                            break;
                     }
                 }
                 break;
-            case TAPE_SEQ_CALL:
-            {
-                const uint32_t frame = tape_seq_sequenced_begin(s);
-                for (uint32_t c = n.a; c != BUSTER_TAPE_SEQ_NONE && !s->warned; c = s->nodes[c].next)
+            case TAPE_SEQ_W_OPS:
+                if (f->operand != BUSTER_TAPE_SEQ_NONE && !s->warned)
                 {
-                    tape_seq_visit(s, c, false);
-                }
-                tape_seq_sequenced_end(s, frame);
-                break;
-            }
-            case TAPE_SEQ_ASSIGN:
-            {
-                // The store is sequenced after both operands' values, which aren't with each other.
-                const uint32_t object = tape_seq_object(s, n.a);
-                if (object != BUSTER_TAPE_SEQ_NONE)
-                {
-                    tape_seq_check_usage(s, object, BUSTER_TAPE_SEQ_VALUE);
-                    tape_seq_check_usage(s, object, BUSTER_TAPE_SEQ_USE);
-                }
-                tape_seq_visit(s, n.a, true);
-                if (object != BUSTER_TAPE_SEQ_NONE && n.c != 0)
-                {
-                    tape_seq_check_usage(s, object, BUSTER_TAPE_SEQ_EFFECT);
-                    tape_seq_add_usage(s, object, BUSTER_TAPE_SEQ_USE);
-                }
-                tape_seq_visit(s, n.b, false);
-                if (object != BUSTER_TAPE_SEQ_NONE)
-                {
-                    tape_seq_check_usage(s, object, BUSTER_TAPE_SEQ_EFFECT);
-                    tape_seq_add_usage(s, object, BUSTER_TAPE_SEQ_EFFECT);
-                }
-                break;
-            }
-            case TAPE_SEQ_INCDEC:
-            {
-                const uint32_t object = tape_seq_object(s, n.a);
-                if (object == BUSTER_TAPE_SEQ_NONE)
-                {
-                    tape_seq_visit(s, n.a, true);
+                    f->state = TAPE_SEQ_W_OPS_ONCE;
+                    child = f->operand;
                 }
                 else
                 {
-                    tape_seq_check_usage(s, object, BUSTER_TAPE_SEQ_VALUE);
-                    tape_seq_check_usage(s, object, BUSTER_TAPE_SEQ_USE);
-                    tape_seq_check_usage(s, object, BUSTER_TAPE_SEQ_EFFECT);
-                    tape_seq_add_usage(s, object, BUSTER_TAPE_SEQ_EFFECT);
+                    done = true;
                 }
                 break;
-            }
-            case TAPE_SEQ_COMMA:
-            case TAPE_SEQ_LOGICAL:
-            case TAPE_SEQ_CONDITIONAL:
-            {
-                // The first operand in a sequenced region of its own, before the others' (siblings, so a
-                // conditional's arms are sequenced with each other); all merged back after.
-                const uint32_t old = s->region;
-                const uint32_t arms = n.kind == TAPE_SEQ_CONDITIONAL ? 2u : 1u;
-                const uint32_t first = tape_seq_region(s, 1u + arms);
-                if (!s->warned)
+            case TAPE_SEQ_W_OPS_ONCE:
+                if ((s->nodes[f->operand].flags & BUSTER_TAPE_SEQ_TWICE) != 0)
                 {
-                    const uint32_t frame = tape_seq_sequenced_begin(s);
-                    s->region = first;
-                    tape_seq_visit(s, n.a, false);
-                    tape_seq_sequenced_end(s, frame);
-                    s->region = first + 1u;
-                    tape_seq_visit(s, n.b, false);
-                    s->region = first + arms;
-                    tape_seq_visit(s, arms == 2u ? n.c : BUSTER_TAPE_SEQ_NONE, false);
-                    s->region = old;
-                    for (uint32_t i = 0; i <= arms; i += 1)
+                    f->state = TAPE_SEQ_W_OPS_TWICE;
+                    child = f->operand;
+                }
+                else
+                {
+                    f->operand = s->nodes[f->operand].next;
+                    f->state = TAPE_SEQ_W_OPS;
+                }
+                break;
+            case TAPE_SEQ_W_OPS_TWICE:
+                f->operand = s->nodes[f->operand].next;
+                f->state = TAPE_SEQ_W_OPS;
+                break;
+            case TAPE_SEQ_W_CALL:
+                if (f->operand != BUSTER_TAPE_SEQ_NONE && !s->warned)
+                {
+                    f->state = TAPE_SEQ_W_CALL_NEXT;
+                    child = f->operand;
+                }
+                else
+                {
+                    tape_seq_sequenced_end(s, f->frame);
+                    done = true;
+                }
+                break;
+            case TAPE_SEQ_W_CALL_NEXT:
+                f->operand = s->nodes[f->operand].next;
+                f->state = TAPE_SEQ_W_CALL;
+                break;
+            case TAPE_SEQ_W_ASSIGN_TARGET:
+                if (f->object != BUSTER_TAPE_SEQ_NONE && n.c != 0)
+                {
+                    tape_seq_check_usage(s, f->object, BUSTER_TAPE_SEQ_EFFECT);
+                    tape_seq_add_usage(s, f->object, BUSTER_TAPE_SEQ_USE);
+                }
+                f->state = TAPE_SEQ_W_ASSIGN_VALUE;
+                child = n.b;
+                break;
+            case TAPE_SEQ_W_ASSIGN_VALUE:
+                if (f->object != BUSTER_TAPE_SEQ_NONE)
+                {
+                    tape_seq_check_usage(s, f->object, BUSTER_TAPE_SEQ_EFFECT);
+                    tape_seq_add_usage(s, f->object, BUSTER_TAPE_SEQ_EFFECT);
+                }
+                done = true;
+                break;
+            case TAPE_SEQ_W_FIRST:
+                tape_seq_sequenced_end(s, f->frame);
+                s->region = f->first + 1u;
+                f->state = TAPE_SEQ_W_SECOND;
+                child = n.b;
+                break;
+            case TAPE_SEQ_W_SECOND:
+                s->region = f->first + f->count;
+                f->state = TAPE_SEQ_W_THIRD;
+                child = f->count == 2u ? n.c : BUSTER_TAPE_SEQ_NONE;
+                break;
+            case TAPE_SEQ_W_THIRD:
+                s->region = f->old;
+                for (uint32_t i = 0; i <= f->count; i += 1)
+                {
+                    s->regions[f->first + i] |= BUSTER_TAPE_SEQ_MERGED;
+                }
+                done = true;
+                break;
+            case TAPE_SEQ_W_ARMS:
+                if (f->operand != BUSTER_TAPE_SEQ_NONE && !s->warned)
+                {
+                    s->region = f->first + f->index;
+                    f->state = TAPE_SEQ_W_ARMS_NEXT;
+                    child = f->operand;
+                }
+                else
+                {
+                    s->region = f->old;
+                    for (uint32_t j = 0; j < f->count && !s->warned; j += 1)
                     {
-                        s->regions[first + i] |= BUSTER_TAPE_SEQ_MERGED;
+                        s->regions[f->first + j] |= BUSTER_TAPE_SEQ_MERGED;
                     }
+                    done = true;
                 }
                 break;
-            }
-            case TAPE_SEQ_ARMS:
-            {
-                const uint32_t old = s->region;
-                uint32_t count = 0;
-                for (uint32_t c = n.a; c != BUSTER_TAPE_SEQ_NONE; c = s->nodes[c].next)
-                {
-                    count += 1;
-                }
-                const uint32_t first = tape_seq_region(s, count);
-                uint32_t i = 0;
-                for (uint32_t c = n.a; c != BUSTER_TAPE_SEQ_NONE && !s->warned; c = s->nodes[c].next)
-                {
-                    s->region = first + i;
-                    tape_seq_visit(s, c, false);
-                    i += 1;
-                }
-                s->region = old;
-                for (uint32_t j = 0; j < count && !s->warned; j += 1)
-                {
-                    s->regions[first + j] |= BUSTER_TAPE_SEQ_MERGED;
-                }
+            case TAPE_SEQ_W_ARMS_NEXT:
+                f->index += 1;
+                f->operand = s->nodes[f->operand].next;
+                f->state = TAPE_SEQ_W_ARMS;
                 break;
-            }
             default:
+                done = true;
                 break;
         }
+        if (done)
+        {
+            top -= 1;
+        }
+        else if (child != UINT32_MAX && top < capacity)
+        {
+            stack[top] = (TapeSeqWalk){ .state = TAPE_SEQ_W_NODE, .lvalue = child_lvalue, .node = child };
+            top += 1;
+        }
+        else if (child != UINT32_MAX)
+        {
+            // (A tree is less deep than its nodes are many, so this isn't reached: were it, the unit would leave.)
+            s->warned = true;
+            top = 0;
+        }
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Statement expressions' statements: each full expression in them on its own.
+// One full expression: parsed, its modified names given slots, walked. Its statement expressions join the look's list
+// of blocks whose statements wait, each with the depth to read them at (`outer`'s list: tape_seq_tree reads them).
+// `outer` carries the tokens and the brackets' partners.
 
-static uint32_t tape_seq_statement(TapeSeqParse* p, uint32_t at, uint32_t to);
-
-static void tape_seq_statements(TapeSeqParse* p, uint32_t from, uint32_t to)
-{
-    uint32_t at = from;
-    while (at < to && !p->failed)
-    {
-        at = tape_seq_statement(p, at, to);
-    }
-}
-
-// The statement at `at` (before `to`): the token after it. The path takes blocks, empty statements, if, do,
-// declarations and expressions in a statement expression (tape_cc_stmt_expr_statements); anything else fails here.
-static uint32_t tape_seq_statement(TapeSeqParse* p, uint32_t at, uint32_t to)
-{
-    uint32_t next = to;
-    const uint32_t kind = p->kinds[at];
-    tape_seq_enter(p);
-    const uint64_t semicolon = UINT64_C(1) << TAPE_SEMI;
-    if (kind == TAPE_LBRACE)
-    {
-        const uint32_t close = tape_seq_partner(p, at);
-        tape_seq_statements(p, at + 1u, close);
-        next = close + 1u;
-    }
-    else if (kind == TAPE_SEMI)
-    {
-        next = at + 1u;
-    }
-    else if (kind == TAPE_KW_EXTENSION)
-    {
-        next = tape_seq_statement(p, at + 1u, to);
-    }
-    else if (kind == TAPE_KW_IF && at + 1u < to && p->kinds[at + 1u] == TAPE_LPAREN)
-    {
-        const uint32_t close = tape_seq_partner(p, at + 1u);
-        tape_seq_full(p, at + 2u, close);
-        next = close + 1u < to ? tape_seq_statement(p, close + 1u, to) : to;
-        if (next < to && p->kinds[next] == TAPE_KW_ELSE)
-        {
-            next = next + 1u < to ? tape_seq_statement(p, next + 1u, to) : to;
-        }
-    }
-    else if (kind == TAPE_KW_DO && at + 1u < to)
-    {
-        const uint32_t body = tape_seq_statement(p, at + 1u, to);
-        p->failed |= body + 3u >= to || p->kinds[body] != TAPE_KW_WHILE || p->kinds[body + 1u] != TAPE_LPAREN;
-        if (!p->failed)
-        {
-            const uint32_t close = tape_seq_partner(p, body + 1u);
-            tape_seq_full(p, body + 2u, close);
-            next = close + 2u;
-        }
-    }
-    else if ((kind >= TAPE_KW_VOID && kind <= TAPE_KW_STATIC_ASSERT) || (kind == TAPE_IDENT && tape_seq_type_at(p, at)))
-    {
-        // A declaration: each declarator's initializer a full expression.
-        const uint64_t declarator = (UINT64_C(1) << TAPE_ASSIGN) | (UINT64_C(1) << TAPE_COMMA) | semicolon;
-        uint32_t i = tape_seq_scan(p, at, to, declarator);
-        while (i < to && p->kinds[i] != TAPE_SEMI && !p->failed)
-        {
-            if (p->kinds[i] == TAPE_ASSIGN)
-            {
-                const uint32_t value_end = tape_seq_scan(p, i + 1u, to, (UINT64_C(1) << TAPE_COMMA) | semicolon);
-                tape_seq_full(p, i + 1u, value_end);
-                i = value_end;
-            }
-            else
-            {
-                i = tape_seq_scan(p, i + 1u, to, declarator);
-            }
-        }
-        p->failed |= i >= to;
-        next = i + 1u;
-    }
-    else
-    {
-        const uint32_t end = tape_seq_scan(p, at, to, semicolon);
-        p->failed |= end >= to;
-        tape_seq_full(p, at, end);
-        next = end + 1u;
-    }
-    p->depth -= 1;
-    return next;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// One full expression: parsed, its modified names given slots, walked; then its statement expressions' statements.
-// `outer` carries the tokens and the brackets' partners (its pos, end and tables are its own).
-
-static void tape_seq_full(TapeSeqParse* outer, uint32_t start, uint32_t end)
+static void tape_seq_full(TapeSeqParse* outer, uint32_t start, uint32_t end, uint32_t depth)
 {
     TapeCC* const cc = outer->cc;
     const uint32_t count = end - start;
     const uint32_t capacity = 2u * count + 8u;
+    // (The parser's stack: a level more takes a token, and fewer than 24 frames come between two levels.)
+    const uint32_t frames = 24u * ((count < BUSTER_TAPE_SEQ_DEPTH ? count : BUSTER_TAPE_SEQ_DEPTH) + 2u);
     const uint64_t mark = cc->seq_scratch_used;
     const uint8_t* const scratch = cc->seq_scratch;
     TapeSeqParse p = {
@@ -1147,13 +1449,17 @@ static void tape_seq_full(TapeSeqParse* outer, uint32_t start, uint32_t end)
         .end = end,
         .nodes = (TapeSeqNode*)tape_seq_alloc(cc, (uint64_t)capacity * sizeof(TapeSeqNode)),
         .node_capacity = capacity,
-        .blocks = (uint32_t*)tape_seq_alloc(cc, (uint64_t)count * 4u + 4u),
-        .depth = outer->depth + 1u,
+        .blocks = outer->blocks,
+        .block_count = outer->block_count,
+        .block_capacity = outer->block_capacity,
+        .frames = (TapeSeqFrame*)tape_seq_alloc(cc, (uint64_t)frames * sizeof(TapeSeqFrame)),
+        .frame_capacity = frames,
+        .depth = depth,
     };
-    p.failed = outer->failed || p.nodes == NULL || p.blocks == NULL || end < start || p.depth > BUSTER_TAPE_SEQ_DEPTH;
+    p.failed = outer->failed || p.nodes == NULL || p.frames == NULL || end < start || p.depth > BUSTER_TAPE_SEQ_DEPTH;
     if (!p.failed && count != 0)
     {
-        const uint32_t root = p.kinds[start] == TAPE_LBRACE ? tape_seq_list(&p) : tape_seq_expr(&p);
+        const uint32_t root = tape_seq_parse(&p, p.kinds[start] == TAPE_LBRACE);
         p.failed |= p.pos != end;
         // The modified names: a slot each, given to every node that mentions it.
         uint32_t* const ids = (uint32_t*)tape_seq_alloc(cc, (uint64_t)p.node_count * 4u + 4u);
@@ -1196,33 +1502,231 @@ static void tape_seq_full(TapeSeqParse* outer, uint32_t start, uint32_t end)
                 .uses = (uint32_t*)tape_seq_alloc(cc, (uint64_t)slots * 12u),
                 .saved = (uint32_t*)tape_seq_alloc(cc, (uint64_t)p.node_count * 16u + 8u),
             };
-            p.failed |= s.regions == NULL || s.uses == NULL || s.saved == NULL;
+            TapeSeqWalk* const walk = (TapeSeqWalk*)tape_seq_alloc(cc, ((uint64_t)p.node_count + 2u) * sizeof(TapeSeqWalk));
+            p.failed |= s.regions == NULL || s.uses == NULL || s.saved == NULL || walk == NULL;
             if (!p.failed)
             {
                 s.regions[0] = 0;
                 memset(s.uses, 0xff, (size_t)slots * 12u);
-                tape_seq_visit(&s, root, false);
+                tape_seq_walk(&s, walk, p.node_count + 2u, root);
                 if (s.warned)
                 {
                     tape_cc_bail_warning(cc, BUSTER_TAPE_SEQ_REASON);
                 }
             }
         }
-        // Each statement expression's statements, as full expressions of their own.
-        for (uint32_t i = 0; i < p.block_count && !p.failed && cc->bail == NULL; i += 1)
+        // Its statement expressions' blocks wait, to be read at this depth.
+        for (uint32_t i = outer->block_count; i < p.block_count; i += 1)
         {
-            const uint32_t brace = p.blocks[i];
-            tape_seq_statements(&p, brace + 1u, tape_seq_partner(&p, brace));
+            p.blocks[i * 2u + 1u] = depth;
         }
     }
     outer->failed |= p.failed;
+    outer->block_count = p.failed ? outer->block_count : p.block_count;
     if (cc->seq_scratch == scratch)
     {
         cc->seq_scratch_used = mark;
     }
 }
 
-// The second look at the tokens from `start` to `end`, which the first found may be -Wunsequenced's.
+// ---------------------------------------------------------------------------------------------------------------------
+// Statement expressions' statements: each full expression in them on its own. The path takes blocks, empty statements,
+// if, do, declarations and expressions in a statement expression (tape_cc_stmt_expr_statements); anything else fails.
+
+// A statement's places to go on from after a statement in it is read (tape_seq_statements' states).
+typedef enum TapeSeqStatementState
+{
+    TAPE_SEQ_S_LIST,           // the statements from `at` to `to`
+    TAPE_SEQ_S_LIST_NEXT,
+    TAPE_SEQ_S_STATEMENT,      // the statement at `at`
+    TAPE_SEQ_S_BLOCK,          // a block's statements read
+    TAPE_SEQ_S_VALUE,          // the statement in it read: it ends where that one does
+    TAPE_SEQ_S_IF_THEN,
+    TAPE_SEQ_S_DO_BODY,
+} TapeSeqStatementState;
+
+typedef struct TapeSeqStatement TapeSeqStatement;
+struct TapeSeqStatement
+{
+    uint8_t state;             // TapeSeqStatementState
+    uint32_t at;
+    uint32_t to;               // the end of what holds it
+    uint32_t close;            // a block's `}`
+    uint32_t depth;            // the parser's depth (a statement's own, once read: one more than its holder's)
+};
+
+// The statements of a statement expression's block, from `from` to `to`, read at `depth`. One loop over a stack of a
+// frame for each statement being read and each list of them (TapeSeqStatementState); a statement's end is the token
+// after it (`next`), which the frame below goes on from. Its room is the depth limit's: every statement is a level.
+static void tape_seq_statements(TapeSeqParse* p, TapeSeqStatement* stack, uint32_t capacity, uint32_t from, uint32_t to, uint32_t depth)
+{
+    const uint64_t semicolon = UINT64_C(1) << TAPE_SEMI;
+    uint32_t top = 1;
+    uint32_t next = to;
+    stack[0] = (TapeSeqStatement){ .state = TAPE_SEQ_S_LIST, .at = from, .to = to, .depth = depth };
+    while (top != 0)
+    {
+        TapeSeqStatement* const f = stack + top - 1u;
+        uint32_t call_at = UINT32_MAX;
+        uint32_t call_state = TAPE_SEQ_S_STATEMENT;
+        bool done = false;
+        switch (f->state)
+        {
+            case TAPE_SEQ_S_LIST:
+                if (f->at < f->to && !p->failed)
+                {
+                    f->state = TAPE_SEQ_S_LIST_NEXT;
+                    call_at = f->at;
+                }
+                else
+                {
+                    done = true;
+                }
+                break;
+            case TAPE_SEQ_S_LIST_NEXT:
+                f->at = next;
+                f->state = TAPE_SEQ_S_LIST;
+                break;
+            case TAPE_SEQ_S_STATEMENT:
+            {
+                const uint32_t at = f->at;
+                const uint32_t kind = p->kinds[at];
+                f->depth += 1;
+                p->failed |= f->depth > BUSTER_TAPE_SEQ_DEPTH;
+                next = f->to;
+                done = true;
+                if (kind == TAPE_LBRACE)
+                {
+                    f->close = tape_seq_partner(p, at);
+                    f->state = TAPE_SEQ_S_BLOCK;
+                    call_at = at + 1u;
+                    call_state = TAPE_SEQ_S_LIST;
+                    done = false;
+                }
+                else if (kind == TAPE_SEMI)
+                {
+                    next = at + 1u;
+                }
+                else if (kind == TAPE_KW_EXTENSION)
+                {
+                    f->state = TAPE_SEQ_S_VALUE;
+                    call_at = at + 1u;
+                    done = false;
+                }
+                else if (kind == TAPE_KW_IF && at + 1u < f->to && p->kinds[at + 1u] == TAPE_LPAREN)
+                {
+                    const uint32_t close = tape_seq_partner(p, at + 1u);
+                    tape_seq_full(p, at + 2u, close, f->depth + 1u);
+                    if (close + 1u < f->to)
+                    {
+                        f->state = TAPE_SEQ_S_IF_THEN;
+                        call_at = close + 1u;
+                        done = false;
+                    }
+                }
+                else if (kind == TAPE_KW_DO && at + 1u < f->to)
+                {
+                    f->state = TAPE_SEQ_S_DO_BODY;
+                    call_at = at + 1u;
+                    done = false;
+                }
+                else if ((kind >= TAPE_KW_VOID && kind <= TAPE_KW_STATIC_ASSERT) || (kind == TAPE_IDENT && tape_seq_type_at(p, at)))
+                {
+                    // A declaration: each declarator's initializer a full expression.
+                    const uint64_t declarator = (UINT64_C(1) << TAPE_ASSIGN) | (UINT64_C(1) << TAPE_COMMA) | semicolon;
+                    uint32_t i = tape_seq_scan(p, at, f->to, declarator);
+                    while (i < f->to && p->kinds[i] != TAPE_SEMI && !p->failed)
+                    {
+                        if (p->kinds[i] == TAPE_ASSIGN)
+                        {
+                            const uint32_t value_end = tape_seq_scan(p, i + 1u, f->to, (UINT64_C(1) << TAPE_COMMA) | semicolon);
+                            tape_seq_full(p, i + 1u, value_end, f->depth + 1u);
+                            i = value_end;
+                        }
+                        else
+                        {
+                            i = tape_seq_scan(p, i + 1u, f->to, declarator);
+                        }
+                    }
+                    p->failed |= i >= f->to;
+                    next = i + 1u;
+                }
+                else
+                {
+                    const uint32_t end = tape_seq_scan(p, at, f->to, semicolon);
+                    p->failed |= end >= f->to;
+                    tape_seq_full(p, at, end, f->depth + 1u);
+                    next = end + 1u;
+                }
+                break;
+            }
+            case TAPE_SEQ_S_BLOCK:
+                next = f->close + 1u;
+                done = true;
+                break;
+            case TAPE_SEQ_S_VALUE:
+                done = true;
+                break;
+            case TAPE_SEQ_S_IF_THEN:
+                if (next < f->to && p->kinds[next] == TAPE_KW_ELSE)
+                {
+                    if (next + 1u < f->to)
+                    {
+                        f->state = TAPE_SEQ_S_VALUE;
+                        call_at = next + 1u;
+                    }
+                    else
+                    {
+                        next = f->to;
+                        done = true;
+                    }
+                }
+                else
+                {
+                    done = true;
+                }
+                break;
+            case TAPE_SEQ_S_DO_BODY:
+            {
+                const uint32_t body = next;
+                p->failed |= body + 3u >= f->to || p->kinds[body] != TAPE_KW_WHILE || p->kinds[body + 1u] != TAPE_LPAREN;
+                next = f->to;
+                if (!p->failed)
+                {
+                    const uint32_t close = tape_seq_partner(p, body + 1u);
+                    tape_seq_full(p, body + 2u, close, f->depth + 1u);
+                    next = close + 2u;
+                }
+                done = true;
+                break;
+            }
+            default:
+                p->failed = true;
+                done = true;
+                break;
+        }
+        if (done)
+        {
+            top -= 1;
+        }
+        else if (call_at != UINT32_MAX && top < capacity)
+        {
+            // A statement in this one, or a block's list: read at this one's depth.
+            const uint32_t holder = call_state == TAPE_SEQ_S_LIST ? f->close : f->to;
+            stack[top] = (TapeSeqStatement){ .state = (uint8_t)call_state, .at = call_at, .to = holder, .depth = f->depth };
+            top += 1;
+        }
+        else if (call_at != UINT32_MAX)
+        {
+            p->failed = true;
+            top = 0;
+        }
+    }
+}
+
+// The second look at the tokens from `start` to `end`, which the first found may be -Wunsequenced's: the full
+// expression, then the statements of each statement expression met, in their blocks, as full expressions of their
+// own (a list of blocks waiting, not a call into each).
 static __attribute__((noinline, cold)) void tape_seq_tree(TapeCC* cc, uint32_t start, uint32_t end)
 {
     cc->seq_scratch_used = 0;
@@ -1232,7 +1736,10 @@ static __attribute__((noinline, cold)) void tape_seq_tree(TapeCC* cc, uint32_t s
     const uint32_t count = end - start;
     uint32_t* const match = (uint32_t*)tape_seq_alloc(cc, (uint64_t)count * 4u);
     uint32_t* const open = (uint32_t*)tape_seq_alloc(cc, (uint64_t)count * 4u);
-    bool failed = match == NULL || open == NULL;
+    uint32_t* const blocks = (uint32_t*)tape_seq_alloc(cc, (uint64_t)count * 8u + 8u);
+    const uint32_t statement_capacity = 2u * (BUSTER_TAPE_SEQ_DEPTH + 4u);
+    TapeSeqStatement* const statements = (TapeSeqStatement*)tape_seq_alloc(cc, (uint64_t)statement_capacity * sizeof(TapeSeqStatement));
+    bool failed = match == NULL || open == NULL || blocks == NULL || statements == NULL;
     uint32_t depth = 0;
     for (uint32_t i = start; i < end && !failed; i += 1)
     {
@@ -1253,8 +1760,25 @@ static __attribute__((noinline, cold)) void tape_seq_tree(TapeCC* cc, uint32_t s
             }
         }
     }
-    TapeSeqParse top = { .cc = cc, .kinds = kinds, .data = data, .match = match, .base = start, .failed = failed || depth != 0 };
-    tape_seq_full(&top, start, end);
+    TapeSeqParse top = {
+        .cc = cc,
+        .kinds = kinds,
+        .data = data,
+        .match = match,
+        .base = start,
+        .end = end,
+        .blocks = blocks,
+        .block_capacity = count + 1u,
+        .failed = failed || depth != 0,
+    };
+    tape_seq_full(&top, start, end, 1);
+    while (top.block_count != 0 && !top.failed && cc->bail == NULL)
+    {
+        top.block_count -= 1;
+        const uint32_t brace = top.blocks[top.block_count * 2u];
+        const uint32_t at = top.blocks[top.block_count * 2u + 1u];
+        tape_seq_statements(&top, statements, statement_capacity, brace + 1u, tape_seq_partner(&top, brace), at);
+    }
     if (top.failed)
     {
         // Something the parser doesn't take: the full pipeline decides.

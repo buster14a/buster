@@ -2922,14 +2922,11 @@ struct TapeDeclarator
 #endif
 };
 
-// A qualifier keyword's bit for the star it follows (three bits a star: ten stars fit a word).
-// `_Static_assert ( constant-expression [, string-literal...] ) ;` at the current token: at file scope, in a block or
-// among a record's members. One that fails is clang's error; its message is an unevaluated string.
-static __attribute__((noinline)) void tape_cc_static_assertion(TapeCC* cc)
+// A static assertion after its expression, whose value `holds` or not: one that fails is clang's error; its message is
+// an unevaluated string.
+static void tape_cc_static_assertion_end(TapeCC* cc, bool holds)
 {
-    cc->pos += 1;
-    tape_cc_expect(cc, TAPE_LPAREN, "expected ( after _Static_assert");
-    if (tape_cc_constant_int(cc) == 0)
+    if (!holds)
     {
         tape_cc_bail(cc, "a static assertion that fails");
     }
@@ -2945,6 +2942,27 @@ static __attribute__((noinline)) void tape_cc_static_assertion(TapeCC* cc)
     tape_cc_expect(cc, TAPE_SEMI, "expected ; after _Static_assert");
 }
 
+// `_Static_assert ( constant-expression [, string-literal...] ) ;` at the current token, at file scope or in a block.
+static __attribute__((noinline)) void tape_cc_static_assertion(TapeCC* cc)
+{
+    cc->pos += 1;
+    tape_cc_expect(cc, TAPE_LPAREN, "expected ( after _Static_assert");
+    tape_cc_static_assertion_end(cc, tape_cc_constant_int(cc) != 0);
+}
+
+// One among a record's members (C11's member declaration, #3820), whose expression is read as a type's own constants
+// are (tape_cc_const_int): a record's definition never reaches the expression's engine, whose statement expressions
+// read declarations (no cycle of calls, as this file's top says). One that reads past it fails here (wider).
+static __attribute__((noinline)) void tape_cc_member_assertion(TapeCC* cc)
+{
+    cc->pos += 1;
+    tape_cc_expect(cc, TAPE_LPAREN, "expected ( after _Static_assert");
+    TapeConst value;
+    const bool read = tape_cc_const_int(cc, &value);
+    tape_cc_static_assertion_end(cc, read && value.value != 0);
+}
+
+// A qualifier keyword's bit for the star it follows (three bits a star: ten stars fit a word).
 static inline uint32_t tape_cc_star_qualifier(uint32_t kind, uint32_t stars)
 {
     const uint32_t bit = kind == TAPE_KW_CONST ? BUSTER_TAPE_QUALIFIER_CONST : kind == TAPE_KW_VOLATILE ? BUSTER_TAPE_QUALIFIER_VOLATILE : kind == TAPE_KW_RESTRICT ? BUSTER_TAPE_QUALIFIER_RESTRICT : 0u;
@@ -4562,7 +4580,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
             else if (tape_cc_peek(cc, 0) == TAPE_KW_STATIC_ASSERT && !any)
             {
                 // A static assertion among the members (C11's member declaration, #3820).
-                tape_cc_static_assertion(cc);
+                tape_cc_member_assertion(cc);
             }
             else if (!any || (spec.bits == 0 && spec.flags == 0 && spec.storage == 0))
             {
