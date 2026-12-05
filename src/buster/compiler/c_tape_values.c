@@ -85,6 +85,9 @@ static inline bool tape_cc_diagnosed(const TapeCC* cc)
 #define BUSTER_TAPE_LAST_MODIFIED 0x40000u
 #define BUSTER_TAPE_LAST_MODIFIED_SHIFT 18u
 _Static_assert(BUSTER_TAPE_LAST_MODIFIED == 1u << BUSTER_TAPE_LAST_MODIFIED_SHIFT, "the shift finds the bit");
+#define BUSTER_TAPE_LAST_SIZEOF 0x80000u
+#define BUSTER_TAPE_LAST_NULL_CHAR 0x100000u
+#define BUSTER_TAPE_LAST_SIZEOF_OBJECT 0x200000u
 // Whether a statement's condition (an if's, a while's, a do's, a for's) is a plain assignment, or an == in parentheses
 // whose left operand is an object: clang's -Wparentheses and -Wparentheses-equality, which leave the unit (#3820).
 #define BUSTER_TAPE_CONDITION_QUESTIONED(cc) (((cc)->last & (BUSTER_TAPE_LAST_ASSIGN | BUSTER_TAPE_LAST_PAREN_EQ)) != 0)

@@ -5106,11 +5106,16 @@ static uint32_t tier1_select_result_parts(AbiReturn result, uint32_t size, Tier1
         {
             return 0;
         }
+        uint32_t placed = 0;
         for (uint32_t k = 0; k < count; k += 1)
         {
-            parts[k] = (Tier1SelectPart){ .reg = result.registers[k], .offset = abi_swift_result_offset(result, k), .bytes = abi_swift_result_width(result, k) };
+            if (abi_x87_register(result.registers[k]))
+            {
+                continue;
+            }
+            parts[placed++] = (Tier1SelectPart){ .reg = result.registers[k], .offset = abi_swift_result_offset(result, k), .bytes = abi_swift_result_width(result, k) };
         }
-        return count;
+        return placed;
     }
     uint32_t vectors = 0;
     while (vectors < BUSTER_ABI_RESULT_PARTS && result.registers[vectors] == (uint8_t)(BUSTER_ABI_REGISTER_VECTOR | vectors))
@@ -5296,6 +5301,10 @@ static bool tier1_select_record_supported(const IrPassed* record, uint32_t type)
 // packs into 10 bytes, isn't one). How many parts, or 0.
 static uint32_t tier1_select_x87_parts(AbiReturn result, uint32_t size)
 {
+    if (abi_swift_direct_result(result))
+    {
+        return size >= abi_swift_result_extent(result) ? abi_swift_x87_results(result) : 0;
+    }
     const bool first = result.kind == BUSTER_ABI_RESULT_REGISTERS && result.registers[0] == BUSTER_ABI_REGISTER_X87 && result.part_bytes == 16 && result.registers[2] == BUSTER_ABI_REGISTER_NONE &&
                        result.registers[3] == BUSTER_ABI_REGISTER_NONE;
     const uint32_t count = !first ? 0 : result.registers[1] == (BUSTER_ABI_REGISTER_X87 | 1) ? 2 : result.registers[1] == BUSTER_ABI_REGISTER_NONE ? 1 : 0;

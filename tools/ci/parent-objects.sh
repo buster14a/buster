@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 # On a merge group's vector sanitizer row, ccache preprocesses with the current compiler. Its only remote store is
-# a read-only directory from the exact first parent's successful queue run. Every run starts an empty local store.
+# a read-only directory from a passing first-parent ancestor's queue run. Every run starts an empty local store.
 set -euo pipefail
 shopt -s inherit_errexit
 root=${RUNNER_TEMP:?}/parent-objects
@@ -10,11 +10,12 @@ launcher=$root/bin/ccache
 
 release=ccache-4.14.4-linux-x86_64-glibc
 release_sha=239cfd2344a3de92629c7a517fea55f6d81f72bfcfae16075e6415628a57202a
+max_parents=8
 
 # A depth-one checkout still has the full commit object. Its first parent follows the tree header.
 first_parent()
 {
-    git cat-file commit HEAD | sed -n '2s/^parent //p'
+    sed -n '2s/^parent //p'
 }
 
 prepare()
@@ -31,21 +32,29 @@ prepare()
     fi
 }
 
-# Preparation's run-specific handoff carries the three archive receipts. Resolving each row once bounds the
-# entire feature to four metadata requests, followed by at most one download on each of five builders.
+# Query exact SHAs, nearest first, until one has passed. Only its three row archives are looked up.
+# The shallow consumers can reproduce every link using the intervening raw Git commit objects in their handoff.
 discover()
 {
-    local directory=$1 parent run attempt name id digest runs fields artifact row
+    local directory=$1 parent run attempt name id digest runs fields artifact row depth proof
     local api="repos/${GITHUB_REPOSITORY:?}/actions"
-    parent=$(first_parent) || return 1
-    [[ $parent =~ ^[0-9a-f]{40}$ ]] || return 0
+    parent=$(git cat-file commit HEAD | first_parent) || return 1
     [ "$(git rev-parse HEAD)" = "${GITHUB_SHA:?}" ] || return 1
-    runs=$(timeout 5s gh api "$api/workflows/9700x.yml/runs?event=merge_group&status=success&head_sha=$parent&per_page=5") || return 0
-    fields=$(jq -er --arg sha "$parent" --arg repo "${GITHUB_REPOSITORY_ID:?}" '
-        first(.workflow_runs[] | select(.status=="completed" and .conclusion=="success" and .event=="merge_group"
-          and .path==".github/workflows/9700x.yml" and .head_sha==$sha and (.head_branch|startswith("gh-readonly-queue/main/"))
-          and (.repository.id|tostring)==$repo and (.head_repository.id|tostring)==$repo)
-          | [.id,.run_attempt] | @tsv)' <<< "$runs") || return 0
+    for ((depth = 1; depth <= max_parents; depth++)); do
+        [[ $parent =~ ^[0-9a-f]{40}$ ]] || return 0
+        runs=$(timeout 5s gh api "$api/workflows/9700x.yml/runs?event=merge_group&status=success&head_sha=$parent&per_page=5") || return 0
+        if fields=$(jq -er --arg sha "$parent" --arg repo "${GITHUB_REPOSITORY_ID:?}" --arg current "${GITHUB_RUN_ID:?}" '
+            first(.workflow_runs[] | select(.status=="completed" and .conclusion=="success" and .event=="merge_group"
+              and .path==".github/workflows/9700x.yml" and .head_sha==$sha and (.head_branch|startswith("gh-readonly-queue/main/"))
+              and (.repository.id|tostring)==$repo and (.head_repository.id|tostring)==$repo and (.id|tostring)!=$current)
+              | [.id,.run_attempt] | @tsv)' <<< "$runs"); then
+            break
+        fi
+        ((depth < max_parents)) || return 0
+        proof="$directory/$parent.commit"
+        git cat-file commit "$parent" > "$proof" 2>/dev/null || return 0
+        parent=$(first_parent < "$proof")
+    done
     read -r run attempt <<< "$fields"
     [[ $run =~ ^[0-9]+$ && $attempt =~ ^[0-9]+$ ]] || return 0
     mkdir -p -- "$directory"
@@ -62,15 +71,35 @@ discover()
     done
 }
 
+# Start with the first parent named in the consumer's checkout. Each intermediate object must hash to the
+# commit just named. A second parent, a disconnected commit or a ninth hop cannot reach the receipt.
+ancestor_distance()
+{
+    local current=$1 source=$2 directory=$3 depth proof
+    for ((depth = 1; depth <= max_parents; depth++)); do
+        [[ $current =~ ^[0-9a-f]{40}$ ]] || return 1
+        if [ "$current" = "$source" ]; then
+            printf '%d\n' "$depth"
+            return 0
+        fi
+        ((depth < max_parents)) || return 1
+        proof="$directory/$current.commit"
+        [ -f "$proof" ] && [ ! -L "$proof" ] && [ "$(git hash-object -t commit --stdin < "$proof")" = "$current" ] || return 1
+        current=$(first_parent < "$proof")
+    done
+    return 1
+}
+
 restore_parent()
 {
-    local parent=$1 repo sha run attempt row id digest extra entry key
+    local parent=$1 repo sha run attempt row id digest extra entry key depth
     local receipt="${BUSTER_HOSTED_OFFLINE:?}/parent-objects/$BUSTER_SANITIZER"
     local api="repos/${GITHUB_REPOSITORY:?}/actions"
     [ -f "$receipt" ] && [ "${BUSTER_SANITIZER_OPTIMIZATION:?}" = 3 ] || return 1
     read -r repo sha run attempt row id digest extra < "$receipt" || return 1
-    [[ -z $extra && $repo = "$GITHUB_REPOSITORY_ID" && $sha = "$parent" && $row = "$BUSTER_SANITIZER" &&
-       $run =~ ^[0-9]+$ && $attempt =~ ^[0-9]+$ && $id =~ ^[0-9]+$ && $digest =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+    [[ -z $extra && $repo = "$GITHUB_REPOSITORY_ID" && $sha =~ ^[0-9a-f]{40}$ && $row = "$BUSTER_SANITIZER" &&
+       $run =~ ^[0-9]+$ && $run != "${GITHUB_RUN_ID:?}" && $attempt =~ ^[0-9]+$ && $id =~ ^[0-9]+$ && $digest =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+    depth=$(ancestor_distance "$parent" "$sha" "${receipt%/*}") || return 1
     timeout 35s gh api "$api/artifacts/$id/zip" > "$root/parent.zip" 2>/dev/null || return 1
     printf '%s  %s\n' "${digest#sha256:}" "$root/parent.zip" | sha256sum --check --status || return 1
     # The publisher exports regular, self-contained result records. No cache configuration, manifests or inode cache.
@@ -83,7 +112,7 @@ restore_parent()
         unzip -p "$root/parent.zip" "$entry" > "$root/restored/$entry" || return 1
     done < "$root/entries"
     printf 'CCACHE_REMOTE_STORAGE=file:%s @layout=local\n' "$root/restored" >> "$GITHUB_ENV"
-    printf 'Using compiler objects from first parent %s, passing run %s attempt %s, archive %s\n' "$parent" "$run" "$attempt" "$digest"
+    printf 'Using compiler objects from first-parent ancestor %s at distance %s, passing run %s attempt %s, archive %s\n' "$sha" "$depth" "$run" "$attempt" "$digest"
 }
 
 setup()
@@ -122,7 +151,7 @@ setup()
         printf 'CCACHE_NODIRECT=1\nCCACHE_COMPILERCHECK=content\nCCACHE_NOHARDLINK=1\nCCACHE_NOFILECLONE=1\n'
     } >> "$GITHUB_ENV"
     local parent
-    parent=$(first_parent)
+    parent=$(git cat-file commit HEAD | first_parent)
     if ! restore_parent "$parent"; then
         printf 'No verified first-parent objects for %s. Compiling locally.\n' "$parent"
     fi

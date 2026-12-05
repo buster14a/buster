@@ -2428,9 +2428,24 @@ struct ExecutableSymbolCounts
     uint64_t padding[6];
 };
 
+// A single lane counting a static link already has each atom's offset within its bucket.
+// A file piece uses that bucket's piece ordinal plus one. Zero denotes a memory-only atom.
+typedef struct ExecutablePosition
+{
+    uint64_t offset;
+    uint32_t piece;
+    uint8_t bucket;
+    uint8_t section;
+    uint16_t alignment_mask;
+} ExecutablePosition;
+
+_Static_assert(BUSTER_EXECUTABLE_BUCKETS <= UINT8_MAX && BUSTER_EXECUTABLE_PAGE_LOG2 <= 16,
+               "a saved atom position fits its bucket and ordered alignment mask");
+
 struct ExecutableShared
 {
     ExecutableCounts* counts;
+    ExecutablePosition* positions;
     // Whether the executable links the C runtime (a PIE, or a static executable with it: ExecutableLayout.crt); whether it links the static runtime (a static
     // executable with the C runtime, or a static PIE: ExecutableLayout.runtime); and which symbols are dynamic, its
     // scope (BUSTER_EXECUTABLE_SCOPE_*: none, a dynamic PIE's or a shared library's). Every executable's bitset of the
@@ -3812,7 +3827,7 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
     for (AtomId block = (AtomId)atom_range.begin + 1; block < atom_end; block += 16)
     {
         const AtomId block_end = atom_end - block > 16 ? block + 16 : atom_end;
-        const ExecutableAtomBlock taken = executable_atom_block(atoms, shared->bound, block, executable_block_lanes(block, atom_end));
+        const ExecutableAtomBlock taken = shared->positions == NULL ? executable_atom_block(atoms, shared->bound, block, executable_block_lanes(block, atom_end)) : (ExecutableAtomBlock){ 0 };
         if (taken.taken)
         {
             if (taken.bucket != run)
@@ -3843,6 +3858,10 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
             }
             else if (prioritized)
             {
+                if (shared->positions != NULL)
+                {
+                    shared->positions[atom].bucket = UINT8_MAX;
+                }
                 // Entries, which executable_alignment_log2 took: no padding.
                 counts->prioritized_bytes[executable_array_index(class)] += size;
                 counts->prioritized_pieces[executable_array_index(class)] += executable_in_file(class, size) ? 1 : 0;
@@ -3857,6 +3876,17 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
                     run = bucket;
                     run_bytes = 0;
                     run_pieces = 0;
+                }
+                if (shared->positions != NULL)
+                {
+                    const uint32_t required = class == BUSTER_LINK_CLASS_EH_FRAME && alignment_of[atom] > 2 ? 2 : alignment_of[atom];
+                    shared->positions[atom] = (ExecutablePosition){
+                        .offset = counts->bytes[bucket] + run_bytes,
+                        .piece = executable_in_file(class, size) ? (uint32_t)(counts->pieces[bucket] + run_pieces + 1) : 0,
+                        .bucket = (uint8_t)bucket,
+                        .section = executable_class_section(class, shared->crt),
+                        .alignment_mask = executable_class_is_ordered(class, shared->crt) ? (uint16_t)((1u << required) - 1) : 0,
+                    };
                 }
                 // A bound section's atom starts where its own alignment puts it inside the run — the gaps before and,
                 // for the bucket's last one, after it are executable_bound_sections' — and only its size counts
@@ -4908,7 +4938,34 @@ static void executable_place(Link* link, ExecutableShared* shared, const Executa
     // in vectors: each atom's address is the run's plus the padded sizes before it (prefix sums), and its piece's file
     // offset that address's place in the block's section. Another block goes one atom at a time.
     const __m512i lane_ids = _mm512_setr_epi64(0, 1, 2, 3, 4, 5, 6, 7);
-    for (AtomId block = (AtomId)atom_range.begin + 1; block < atom_end; block += 16)
+    if (shared->positions != NULL)
+    {
+        for (AtomId atom = 1; atom < atom_end; atom += 1)
+        {
+            const ExecutablePosition position = shared->positions[atom];
+            if (position.bucket == UINT8_MAX)
+            {
+                continue;
+            }
+            const uint64_t address = layout->bucket_address[position.bucket] + position.offset;
+            address_of[atom] = address;
+            if ((address & position.alignment_mask) != 0)
+            {
+                executable_lane_fail_detail(error, EXECUTABLE_ERROR_LAYOUT, EXECUTABLE_CAUSE_ATOM_ORDER, address, (uint32_t)position.alignment_mask + 1, atom, 0, 0);
+            }
+            if (position.piece != 0)
+            {
+                if (address > UINT32_MAX)
+                {
+                    executable_lane_fail_detail(error, EXECUTABLE_ERROR_LAYOUT, EXECUTABLE_CAUSE_ATOM_FAR, address, UINT32_MAX, atom, 0, 0);
+                }
+                placed[layout->bucket_piece[position.bucket] + position.piece - 1] = (ExecutablePiece){
+                    .offset = executable_file_offset(layout, position.section, address), .size = size_of[atom], .bytes = bytes_of[atom], .atom = atom,
+                };
+            }
+        }
+    }
+    for (AtomId block = shared->positions == NULL ? (AtomId)atom_range.begin + 1 : atom_end; block < atom_end; block += 16)
     {
         const AtomId block_end = atom_end - block > 16 ? block + 16 : atom_end;
         const __mmask16 lanes = executable_block_lanes(block, atom_end);
@@ -6078,6 +6135,10 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
     {
         memset(shared->errors, 0, (uint64_t)lanes * EXECUTABLE_PHASES * sizeof(ExecutableLaneError));
     }
+    if (fits && arena == options->workspace && lanes == 1 && shared->runtime && dynamic == NULL && !link->has_section_names)
+    {
+        shared->positions = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutablePosition, link->atoms.count);
+    }
     return fits ? shared : 0;
 }
 
@@ -6207,7 +6268,10 @@ static void executable_chunk(Link* link, ExecutableShared* shared, const Executa
     const uint64_t begin = shared->boundaries[chunk];
     const uint64_t end = shared->boundaries[chunk + 1];
     const bool staged = file >= 0 && (options->stage || executable_chunk_borrows(shared->pieces, layout->piece_count, begin, end, options->borrowed, options->borrowed_bytes));
-    Scratch scratch = scratch_begin(0);
+    Arena* workspace = lane_count() == 1 && staged ? options->workspace : NULL;
+    const uint64_t room = workspace != NULL ? workspace->capacity - workspace->length : 0;
+    const bool reuse = room >= 64 + _Alignof(struct iovec) + sizeof(struct iovec) && end - begin <= room - 64 - _Alignof(struct iovec) - sizeof(struct iovec);
+    Scratch scratch = reuse ? (Scratch){ .arena = workspace, .length = workspace->length } : scratch_begin(0);
     uint8_t* staged_bytes = staged ? arena_push(scratch.arena, end - begin, 64) : 0;
     const FixupId failed = staged ? (staged_bytes != 0 ? executable_stage_chunk(link, layout, patch, shared->pieces, layout->piece_count, begin, end, staged_bytes) : 0)
                                   : executable_patch_chunk(link, patch, shared->pieces, layout->piece_count, begin, end);
@@ -6855,18 +6919,20 @@ static void executable_debug_sections(const Link* link, const ExecutableLayout* 
     }
 }
 
-BUSTER_LINKER_ENTRY bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result)
+BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* options, ExecutableResult* result, bool plain_static)
 {
     const ExecutableSymbols selected = executable_symbol_list(options);
     const bool symbols = options->symbols != 0 || options->debug != 0;
     const uint32_t lane = lane_index();
     const uint32_t lanes = lane_count();
-    const ExecutableDynamic* dynamic_options = options->dynamic;
+    const ExecutableDynamic* dynamic_options = plain_static ? NULL : options->dynamic;
     // A PIE (dynamic, or with the static runtime a static PIE), and the static runtime (a static executable with the C
     // runtime, or a static PIE): its IFUNCs, its TLS accesses' relaxation and the names its startup looks for.
     const bool dynamic = dynamic_options != 0;
-    const bool runtime = options->runtime != 0;
+    const bool runtime = plain_static || options->runtime != 0;
     Scratch scratch = scratch_begin(0);
+    Arena* workspace = lanes == 1 ? options->workspace : NULL;
+    const uint64_t workspace_mark = workspace != NULL ? workspace->length : 0;
     ExecutableShared* allocated = 0;
     if (lane == 0)
     {
@@ -6874,7 +6940,18 @@ BUSTER_LINKER_ENTRY bool executable_write(Link* link, const ExecutableOptions* o
         result->start_time = executable_now();
         // A position-dependent image is an executable's alone, and the static runtime's image is a static PIE.
         const bool valid = executable_dynamic_valid(link, dynamic_options) && (dynamic_options == 0 || !dynamic_options->position_dependent || options->runtime == 0);
-        allocated = valid ? executable_allocate(scratch.arena, link, lanes, options) : 0;
+        if (valid && workspace != NULL)
+        {
+            allocated = executable_allocate(workspace, link, lanes, options);
+            if (allocated == NULL)
+            {
+                arena_pop_to(workspace, workspace_mark);
+            }
+        }
+        if (valid && allocated == NULL)
+        {
+            allocated = executable_allocate(scratch.arena, link, lanes, options);
+        }
         if (allocated != 0)
         {
             const bool sections = !link->has_section_names || executable_bound_sections(link, dynamic_options != 0 || options->runtime != 0, scratch.arena, allocated, result);
@@ -7371,6 +7448,20 @@ BUSTER_LINKER_ENTRY bool executable_write(Link* link, const ExecutableOptions* o
         result->phase_times[EXECUTABLE_PHASE_FINISH] = executable_now();
     }
     succeeded = lane_broadcast(succeeded, 0) != 0;
+    if (workspace != NULL)
+    {
+        arena_pop_to(workspace, workspace_mark);
+    }
     scratch_end(scratch);
     return succeeded;
+}
+
+// Keep the serial static executable's hot path independent of the dynamic loader's symbol and relocation tables.
+BUSTER_LINKER_ENTRY bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result)
+{
+    if (options->runtime != NULL && options->dynamic == NULL)
+    {
+        return executable_write_kind(link, options, result, true);
+    }
+    return executable_write_kind(link, options, result, false);
 }

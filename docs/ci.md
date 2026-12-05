@@ -351,9 +351,11 @@ the first available result. A mismatched identity also uses local code generatio
 ordinary compiler build handles whole-unit configurations and reruns.
 
 On the first attempt, a vector sanitizer owner and the address and memory checker helpers can reuse compiler
-objects from the exact first parent. The lookup requires a completed successful merge-group run in this
-repository's queue workflow for that SHA. The runner verifies the artifact's run, SHA, row, attempt and GitHub
-archive digest. If that parent has yet to pass, has no records, or fails verification, the compiler runs locally.
+objects from the nearest passing commit within eight first-parent links. Preparation checks each SHA in order
+for a completed successful merge-group run in this repository's queue workflow. Each builder starts at its own
+checkout and verifies the Git object hash of every intervening commit before following its first parent.
+It then verifies the artifact's run, SHA, row, attempt and GitHub archive digest. If there is no passing source
+in range, its records are unavailable, or verification fails, the compiler runs locally.
 ccache 4.14.4 uses an empty local store and a read-only parent store. It hashes the current preprocessed input
 and compiler options, or the bitcode for a native part, with the compiler contents, hosted toolchain digest,
 runner image, package versions and build rules. The owner exports only self-contained result records whose

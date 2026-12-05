@@ -369,6 +369,22 @@
           "}\n",
     },
     {
+        .name = "valid sizeof divisions with warnings enabled",
+        .argument = 5,
+        .expected = INT64_C(13),
+        .source =
+          "static long sizes[4];\n"
+          "long run(long x)\n"
+          "{\n"
+          "    unsigned long array[3];\n"
+          "    long* p = &sizes[0];\n"
+          "    return x + (long)(sizeof sizes / sizeof sizes[0])\n"
+          "             + (long)(sizeof array / sizeof(double))\n"
+          "             + (long)(sizeof p / sizeof(double));\n"
+          "}\n",
+        .loud = true,
+    },
+    {
         .name = "operands that aren't evaluated",
         .argument = 5,
         .expected = INT64_C(29),

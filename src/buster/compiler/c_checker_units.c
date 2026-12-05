@@ -2986,7 +2986,7 @@ static int check_driver_units(const CheckDriverCommand* command, char** inputs, 
                 CheckProgramLanes writers = { .lanes = active, .budget = lanes->budget, .units_flow = lanes->units_flow };
                 const bool linked = command->mixed_inputs ? check_driver_mixed_link(command, units, count, lanes) :
                     check_driver_executable(NULL, NULL, NULL, NULL, NULL, command->output != NULL ? command->output : "a.out", command->scalar,
-                                            command->verify, command->source_rows, command->unwind_tables, command->libraries, &writers, &arena,
+                                            command->verify, command->source_rows, command->unwind_tables, command->libraries, &writers, NULL, &arena,
                                             stage_clock, units, count, command->runtime_kind);
                 result = linked ? 0 : 1;
             }

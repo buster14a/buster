@@ -495,7 +495,7 @@ struct TapeControl
 {
     uint8_t kind;              // TapeControlKind
     uint8_t flags;
-    uint16_t pad;
+    uint8_t switch_class;      // the selector before its integer promotion
     uint32_t break_list;       // jumps to its end
     uint32_t continue_list;    // jumps to its continue point, for a loop whose point comes later
     uint32_t top;              // a loop's head, where its back edge goes
@@ -624,6 +624,7 @@ struct TapeCC
     // operand discards a value that has no effect only where the full pipeline says so (-Wunused-value), and a call of
     // a noreturn function as a whole statement ends what follows it.
     uint32_t last;
+    uint32_t last_sizeof_type; // the queried type when last holds BUSTER_TAPE_LAST_SIZEOF
 
     // An expression's stacks.
     TapeValue* vtop;           // the top operand

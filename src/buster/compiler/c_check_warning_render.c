@@ -133,6 +133,10 @@ static void check_warning_note_edits(const Parser* parser, const CheckWarningEve
         fixit.range.pending = PP_RANGE_INSERT_BEFORE;
         fixit.text = "static ";
     }
+    else if (note->kind == CHECK_WARNING_NOTE_MAIN_RETURN_TYPE && note->payload.data != 0)
+    {
+        fixit.text = "int";
+    }
     else if (note->kind == CHECK_WARNING_NOTE_COMPARISON_ASSIGNMENT)
     {
         fixit.text = note->payload.data == BUSTER_CHECK_UNUSED_EQUALITY ? "=" : "|=";
@@ -3362,6 +3366,7 @@ static const char* check_driver_warning_note(const Parser* parser, Preprocessor*
         case CHECK_WARNING_NOTE_INLINE_LINKAGE:
             result = check_warning_text(scratch, "use 'static' to give inline function '%.*s' internal linkage", (int)name.length, name.pointer);
             break;
+        case CHECK_WARNING_NOTE_MAIN_RETURN_TYPE: result = "change return type to 'int'"; break;
         case CHECK_WARNING_NOTE_USED_HERE: result = "used here"; break;
         case CHECK_WARNING_NOTE_LOGICAL_BITWISE:
             result = note->payload.data != 0 ? "use '|' for a bitwise operation" : "use '&' for a bitwise operation";
