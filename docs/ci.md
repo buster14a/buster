@@ -350,6 +350,16 @@ still pending after 30 seconds, the owner starts local code generation and takes
 the first available result. A mismatched identity also uses local code generation. The
 ordinary compiler build handles whole-unit configurations and reruns.
 
+On the first attempt, a vector sanitizer owner and the address and memory checker helpers can reuse compiler
+objects from the exact first parent. The lookup requires a completed successful merge-group run in this
+repository's queue workflow for that SHA. The runner verifies the artifact's run, SHA, row, attempt and GitHub
+archive digest. If that parent has yet to pass, has no records, or fails verification, the compiler runs locally.
+ccache 4.14.4 uses an empty local store and a read-only parent store. It hashes the current preprocessed input
+and compiler options, or the bitcode for a native part, with the compiler contents, hosted toolchain digest,
+runner image, package versions and build rules. The owner exports only self-contained result records whose
+decoded objects match the current build's CMake unit or native-part outputs. Each row keeps its artifact for
+one day. The current commit's link, post-link verification and sanitizer tests run on every candidate.
+
 A vector configuration builds its compiler once for its items (#2032, #2033):
 its item 1's holder, on a CPU its probe qualified. The x86-64 rows' `compiler`
 job, which built a portable row's compiler once for its shards, is gone with the
@@ -742,7 +752,10 @@ AVX-512 job (`drawn.yml`) has none either: at most 10, the fuzz campaigns'
 bound 14. So a pull request that runs the build regressions, the self-host
 bootstrap and Tier 1's problem interchange beside its vector row adds at most
 30, and a merge-queue candidate that calls all three and runs the campaigns
-beside its two rows makes at most 98 (34 + 10 + 14 + 30) in its first attempt. Job lists larger than their allowance remain unknown; they do not
+beside its two rows uses at most 88 requests for the draws (34 + 10 + 14 + 30).
+The optional first-parent object handoff adds at most nine on the first attempt, bringing the candidate total
+to 97. Preparation looks up one completed queue run and up to three named row artifacts. Each of the five
+eligible builders downloads one archive at most. A miss takes the cold build path without polling. Job lists larger than their allowance remain unknown; they do not
 extend the budget or permit a partial list to establish that a job is absent.
 
 Failed-job and full reruns need additional job identity reads: the jobs API
