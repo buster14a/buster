@@ -2875,6 +2875,25 @@ static __attribute__((noinline, cold)) void tape_cc_sizeof_pointer(TapeCC* cc, c
     }
 }
 
+// A bare sizeof of a named array can be divided by another sizeof of the same element size.
+// Only the pointer rule compares types. The denominator's value already supplies its size.
+static __attribute__((noinline, cold)) void tape_cc_sizeof_division(TapeCC* cc, uint32_t object, uint32_t divisor, uint64_t size)
+{
+    const uint32_t element = tape_cc_pointee(cc, object);
+    if (tape_cc_class(cc, object) == TAPE_CLASS_ARRAY)
+    {
+        const uint64_t element_size = tape_cc_size(cc, element);
+        if (element_size > 1u && element_size != size)
+        {
+            tape_cc_bail_warning(cc, "a sizeof division using the wrong array element size (-Wsizeof-array-div)");
+        }
+    }
+    else if (tape_cc_types_compatible(cc, tape_cc_unqualified(element), tape_cc_unqualified(divisor)))
+    {
+        tape_cc_bail_warning(cc, "a pointer size divided by its pointee's size (-Wsizeof-pointer-div)");
+    }
+}
+
 static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
 {
     const TapeOp op = *cc->otop;
@@ -2901,11 +2920,14 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             }
             const TapeValue* a = cc->vtop - 1;
             const TapeValue* b = cc->vtop;
-            if ((op.token == TAPE_SLASH && ((op.a & before) & BUSTER_TAPE_LAST_SIZEOF) != 0) ||
-                (op.token == TAPE_CARET && a->kind == TAPE_VALUE_IMM && b->kind == TAPE_VALUE_IMM &&
-                 (a->imm == 10 || (a->imm == 2 && (uint64_t)b->imm <= 64))))
+            if (op.token == TAPE_SLASH && op.b != 0 && (before & BUSTER_TAPE_LAST_SIZEOF) != 0)
             {
-                tape_cc_bail_warning(cc, "a sizeof division or literal XOR the full pipeline checks");
+                tape_cc_sizeof_division(cc, op.b, cc->last_sizeof_type, (uint64_t)b->imm);
+            }
+            else if (op.token == TAPE_CARET && a->kind == TAPE_VALUE_IMM && b->kind == TAPE_VALUE_IMM &&
+                     (a->imm == 10 || (a->imm == 2 && (uint64_t)b->imm <= 64)))
+            {
+                tape_cc_bail_warning(cc, "literal XOR the full pipeline checks (-Wxor-used-as-pow)");
             }
             tape_cc_binary(cc, op.token, cc->vtop - 1, cc->vtop);
             cc->vtop -= 1;
@@ -3274,10 +3296,13 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             {
                 value = op.token == TAPE_KW_SIZEOF ? tape_cc_size(cc, v->type) : tape_cc_align(cc, v->type);
             }
+            cc->last_sizeof_type = v->type;
+            const bool object = (cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_PTR) &&
+                                (v->kind == TAPE_VALUE_LOCAL || v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT || v->kind == TAPE_VALUE_TLS);
             tape_cc_discard(cc, v);
             tape_cc_dead_leave(cc);
             cc->unevaluated -= 1;
-            cc->last = op.token == TAPE_KW_SIZEOF ? BUSTER_TAPE_LAST_SIZEOF : 0;
+            cc->last = op.token == TAPE_KW_SIZEOF ? BUSTER_TAPE_LAST_SIZEOF | (uint32_t)object * BUSTER_TAPE_LAST_SIZEOF_OBJECT : 0;
             *v = (TapeValue){ .type = BUSTER_TAPE_T_ULONG, .kind = TAPE_VALUE_IMM, .imm = (int64_t)value };
             break;
         }
@@ -3455,8 +3480,9 @@ static inline __attribute__((always_inline)) void tape_expr_binary(TapeCC* cc, u
         {
             tape_cc_flags_to_reg(cc, cc->vtop);
         }
-        // (The left operand's shape waits in the operator for its right one's, #3820.)
-        tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_BINARY, .prec = (uint8_t)prec, .token = (uint8_t)token, .a = cc->last });
+        // The left operand's shape, and a sizeof numerator's queried type, wait for the right operand.
+        const uint32_t sized = token == TAPE_SLASH && (cc->last & BUSTER_TAPE_LAST_SIZEOF_OBJECT) != 0 ? cc->last_sizeof_type : 0;
+        tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_BINARY, .prec = (uint8_t)prec, .token = (uint8_t)token, .a = cc->last, .b = sized });
     }
 }
 
@@ -4044,6 +4070,7 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
                 {
                     value = kind == TAPE_KW_SIZEOF ? tape_cc_size(cc, type) : tape_cc_align(cc, type);
                 }
+                cc->last_sizeof_type = type;
                 cc->last = kind == TAPE_KW_SIZEOF ? BUSTER_TAPE_LAST_SIZEOF : 0;
                 *v = (TapeValue){ .type = BUSTER_TAPE_T_ULONG, .kind = TAPE_VALUE_IMM, .imm = (int64_t)value };
                 cc->vtop = v;

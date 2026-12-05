@@ -564,6 +564,7 @@ struct TapeCC
     // operand discards a value that has no effect only where the full pipeline says so (-Wunused-value), and a call of
     // a noreturn function as a whole statement ends what follows it.
     uint32_t last;
+    uint32_t last_sizeof_type; // the queried type when last holds BUSTER_TAPE_LAST_SIZEOF
 
     // An expression's stacks.
     TapeValue* vtop;           // the top operand
