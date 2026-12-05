@@ -37,12 +37,12 @@ The source of the inventory is
 | Block | Cases | Measurement bound | Hardware job timeout |
 | --- | ---: | ---: | ---: |
 | `machine` | 11 | 300 s | 7 min |
-| `object` | 18 | 300 s | 7 min |
+| `object` | 16 | 300 s | 7 min |
 | `frontend` | 20 | 300 s | 7 min |
 | `paired` | 1 | 150 s | 5 min |
 | `checker-compare` | 1 | 420 s | 9 min |
 | `compiler` | 10 | 300 s | 7 min |
-| `backend` | 12 | 300 s | 7 min |
+| `backend` | 14 | 420 s | 9 min |
 | `programs` | 2 | 360 s | 8 min |
 | `vectors` | 1 | 420 s | 9 min |
 | `helpers` | 1 | 360 s | 8 min |
@@ -57,6 +57,14 @@ steps. Before setup, the Madrid check requires that timeout plus the existing
 five-minute cleanup allowance to fit before the cycle's 08:00 deadline.
 Preparation keeps its existing 20-minute backlog or 25-minute full timeout
 and its existing admission bound. It is not part of the measurement budget.
+
+The December 1 unchunked snapshot spent 243 seconds on whole-link measurement
+and 54 seconds on floors. The December 5 campaign receipts added about six
+seconds per case outside the measured process. The whole-link variants run
+in `backend` so neither block has to fit both the full link and floors
+measurements. The 420-second backend bound allows about 80 seconds above the
+historical step costs and observed per-case overhead for its full selection.
+[Unchunked snapshot](https://github.com/buster14a/buster/actions/runs/46550395145) · [Campaign receipts](https://github.com/buster14a/buster/actions/runs/47516949997)
 
 The cumulative measurement budget is 1,200 seconds for a backlog campaign
 and 1,500 seconds for a full campaign, across all retained attempts. These
