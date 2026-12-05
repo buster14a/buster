@@ -57,7 +57,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.campaign_request == 'latest' && '47529108714' || '47518801873' }}
+          run-id: ${{ inputs.campaign_request == 'latest' && '47535839861' || '47518801873' }}
           pattern: campaign-*
           path: receipts
       - name: Emit campaign receipts and paired observations
@@ -75,15 +75,18 @@ jobs:
           done
           find receipts -path '*/campaign-block-*/state/blocks/*' -name '*.result.json' -print0 | sort -z |
             xargs -0 -r jq -cr '"CAMPAIGN_case \(.record|tojson)"'
+          find receipts -path '*/campaign-block-*/state/blocks/*' -name complete.json -print0 | sort -z |
+            xargs -0 -r jq -cr '"CAMPAIGN_complete \(input_filename) \(tojson)"'
           while IFS= read -r -d '' receipt; do
             if jq -e '.record.status != 0' "$receipt" > /dev/null; then
               printf 'FAILED_CASE %s\n' "$receipt"
               tail -30 "${receipt%.result.json}.log"
             fi
           done < <(find receipts -path '*/campaign-block-*/state/blocks/*' -name '*.result.json' -print0)
-          for resource in receipts/campaign-block-paired-*/raw/*/paired-checker/{manifest.bmf.json,observations.txt}; do
+          for resource in receipts/campaign-block-paired-*/raw/*/paired-checker/{manifest.bmf.json,observations.txt} \
+              receipts/campaign-block-programs-*/raw/*/program-quality/capture/manifest.bmf.json; do
             test -f "$resource" || continue
-            printf 'CAMPAIGN_RESOURCE %s\n' "$(basename "$resource")"
+            printf 'CAMPAIGN_RESOURCE %s\n' "$resource"
             base64 -w 512 "$resource" | sed 's/^/CAMPAIGN_DATA /'
           done
       - name: Inspect the incomplete machine case log
