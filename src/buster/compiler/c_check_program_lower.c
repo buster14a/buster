@@ -1556,64 +1556,87 @@ static AbiReturn check_lower_swift_mixed_result(AbiSwiftLayout layout)
 // A lower bound in eighths of a Swift scalar component. An aligned float outside an
 // overlay consumes a whole component. Integer bytes can share one eightbyte. A union's
 // overlapping members contribute the largest guaranteed occupied byte count only.
-static uint32_t check_lower_swift_weight(const TypeTable* types, TypeId type, bool overlay, uint32_t depth, uint32_t* budget)
+static uint32_t check_lower_swift_weight(const TypeTable* types, TypeId type)
 {
-    const TypeId base = type_unqualified(type_strip_aligned(types, type));
-    const uint64_t size = type_size(types, base);
-    const uint32_t kind = type_kind(types, base);
-    if (*budget == 0 || depth >= 64 || size == 0 || size > UINT32_MAX)
+    struct Fields { uint32_t next, end, size, alignment, factor, weight; bool shared, overlay; };
+    struct Fields fields[64];
+    uint32_t depth = 0;
+    uint32_t factor = 1;
+    bool overlay = false;
+    for (uint32_t visits = 0; visits < 1024; visits += 1)
     {
-        return 0;
-    }
-    *budget -= 1;
-    if (check_lower_swift_scalar(types, base))
-    {
-        return !overlay && (base == BUSTER_TYPE_FLOAT || base == BUSTER_TYPE_DOUBLE) ? 8u : (uint32_t)size;
-    }
-    const TypeId element = check_lower_swift_element(types, base, kind);
-    if (element != 0)
-    {
-        const uint64_t stride = type_size(types, element);
-        if (stride == 0 || size % stride != 0 || type_alignment_log2(types, base) < type_alignment_log2(types, element))
+        const TypeId base = type_unqualified(type_strip_aligned(types, type));
+        const uint64_t size = type_size(types, base);
+        const uint32_t kind = type_kind(types, base);
+        if (size == 0 || size > UINT32_MAX)
         {
             return 0;
         }
-        const uint64_t weight = (size / stride) * check_lower_swift_weight(types, element, overlay, depth + 1, budget);
-        return weight > 32 ? 33 : (uint32_t)weight;
-    }
-    const bool shared = kind == BUSTER_TYPE_KIND_UNION;
-    if ((!shared && kind != BUSTER_TYPE_KIND_STRUCT) || !type_is_complete(types, base))
-    {
-        return 0;
-    }
-    const uint32_t tag = types->types.index[type_index(base)];
-    const uint32_t first = types->tags.member_begin[tag];
-    const uint32_t count = types->tags.member_count[tag];
-    uint32_t total = 0;
-    for (uint32_t m = first; m < first + count; m += 1)
-    {
-        const TypeId field = types->members.type[m];
-        const uint64_t bits = types->members.offset[m];
-        const uint64_t bytes = type_size(types, field);
-        const uint32_t align = type_alignment_log2(types, type_strip_aligned(types, field));
-        if (types->members.flags[m] != 0 || align > type_alignment_log2(types, base) || align >= 32 ||
-            (bits & ((8ull << align) - 1)) != 0 || bits / 8 > size || bytes > size - bits / 8)
+        const TypeId element = check_lower_swift_element(types, base, kind);
+        if (element != 0)
         {
-            return 0;
+            const uint64_t stride = type_size(types, element);
+            if (stride == 0 || size % stride != 0 || type_alignment_log2(types, base) < type_alignment_log2(types, element))
+            {
+                return 0;
+            }
+            const uint64_t repeated = factor * (size / stride);
+            factor = repeated > 32 ? 33 : (uint32_t)repeated;
+            type = element;
+            continue;
         }
-        const uint32_t weight = check_lower_swift_weight(types, field, overlay || shared, depth + 1, budget);
-        if (weight == 0)
+        uint32_t weight = 0;
+        if (check_lower_swift_scalar(types, base))
         {
-            return 0;
+            const uint32_t bytes = !overlay && (base == BUSTER_TYPE_FLOAT || base == BUSTER_TYPE_DOUBLE) ? 8u : (uint32_t)size;
+            weight = bytes * factor;
         }
-        total = shared ? (weight > total ? weight : total) : total + weight;
-        if (!overlay && !shared && total > 32)
+        else
         {
-            // Later members of a struct cannot overlap the scalar storage already counted.
-            return 33;
+            const bool shared = kind == BUSTER_TYPE_KIND_UNION;
+            if ((!shared && kind != BUSTER_TYPE_KIND_STRUCT) || !type_is_complete(types, base) || depth == BUSTER_ARRAY_LENGTH(fields))
+            {
+                return 0;
+            }
+            const uint32_t tag = types->types.index[type_index(base)];
+            const uint32_t first = types->tags.member_begin[tag];
+            if (types->tags.member_count[tag] == 0)
+            {
+                return 0;
+            }
+            fields[depth++] = (struct Fields){ .next = first, .end = first + types->tags.member_count[tag], .size = (uint32_t)size,
+                                               .alignment = type_alignment_log2(types, base), .factor = factor, .shared = shared, .overlay = overlay || shared };
+        }
+        while (depth != 0)
+        {
+            struct Fields* row = &fields[depth - 1];
+            row->weight = row->shared ? (weight > row->weight ? weight : row->weight) : row->weight + weight;
+            // Members of an ordinary struct cannot overlap the scalar storage already counted.
+            if (row->next == row->end || (!row->overlay && row->weight > 32))
+            {
+                weight = (row->weight > 32 ? 33u : row->weight) * row->factor;
+                depth -= 1;
+                continue;
+            }
+            const uint32_t m = row->next++;
+            type = types->members.type[m];
+            const uint64_t bits = types->members.offset[m];
+            const uint32_t align = type_alignment_log2(types, type_strip_aligned(types, type));
+            if (types->members.flags[m] != 0 || align > row->alignment || align >= 32 ||
+                (bits & ((8ull << align) - 1)) != 0 || bits / 8 > row->size || type_size(types, type) > row->size - bits / 8)
+            {
+                return 0;
+            }
+            factor = 1;
+            overlay = row->overlay;
+            break;
+        }
+        if (depth == 0)
+        {
+            return weight;
         }
     }
-    return total;
+    return 0;
 }
 
 static bool check_lower_swift_indirect(const TypeTable* types, TypeId type)
@@ -1621,9 +1644,8 @@ static bool check_lower_swift_indirect(const TypeTable* types, TypeId type)
     const TypeId base = type_unqualified(type_strip_aligned(types, type));
     const uint32_t kind = type_kind(types, base);
     const uint64_t size = type_size(types, base);
-    uint32_t budget = 1024;
     return (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION) && size >= 20 &&
-           (check_lower_swift_weight(types, base, false, 0, &budget) > 32 ||
+           (check_lower_swift_weight(types, base) > 32 ||
             (size <= 32 && __builtin_popcount(check_lower_swift_layout(types, type).starts) > 4));
 }
 
