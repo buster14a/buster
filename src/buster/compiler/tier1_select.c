@@ -4879,8 +4879,8 @@ static uint32_t tier1_select_call_stack_bytes(const IrFunction* function, const 
 typedef struct Tier1SelectPart Tier1SelectPart;
 struct Tier1SelectPart
 {
+    uint16_t offset;
     uint8_t reg;
-    uint8_t offset;
     uint8_t bytes;
 };
 
@@ -9425,7 +9425,8 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
     if (error == TIER1_SELECT_OK && function->parameter_passed != 0)
     {
         bool supported = function->parameter_count <= BUSTER_TIER1_SELECT_MAX_ARGUMENTS && tier1_select_result_supported(function->result_abi, function->result_size) &&
-                         (function->result_size == 0 || function->result_type == IR_PTR) && function->result_size <= BUSTER_TIER1_SELECT_MAX_RESULT_COPY;
+                         (function->result_size == 0 || function->result_type == IR_PTR) &&
+                         (function->result_size <= BUSTER_TIER1_SELECT_MAX_RESULT_COPY || abi_swift_direct_result(function->result_abi));
         // A parameter's record never r10, a static chain's (#148), which only a call's argument may be.
         for (uint32_t p = 0; supported && p < function->parameter_count; p += 1)
         {
