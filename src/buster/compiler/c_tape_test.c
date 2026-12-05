@@ -514,6 +514,46 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "-Wincompatible-pointer-types-discards-qualifiers",
     },
     {
+        .name = "a volatile record's member's address returned as a pointer to non-volatile (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "struct S\n{\n    unsigned value;\n};\nstatic unsigned* address(volatile struct S* p)\n{\n    return &p->value;\n}\nlong run(long x)\n{\n    struct S s = { 1 };\n    return x + *address(&s);\n}\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "a volatile array passed for a void * (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "void* memset(void* p, int c, unsigned long n);\nstatic volatile char buffer[8];\nlong run(long x)\n{\n    memset(buffer, 0, 8);\n    return x;\n}\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "a conditional of a pointer to volatile and one to non-volatile made the latter (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "long run(long x)\n{\n    volatile long v = x;\n    long* p = x > 0 ? &v : &x;\n    return *p;\n}\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "a conditional whose second arm points to volatile, made a pointer to non-volatile (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "long run(long x)\n{\n    volatile long v = x;\n    long* p = x > 0 ? &x : &v;\n    return *p;\n}\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "a constant conditional whose other arm points to volatile, made a pointer to non-volatile (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "long run(long x)\n{\n    volatile long v = x;\n    long* p = 1 ? &x : &v;\n    return *p;\n}\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "a nested pointer's volatile dropped (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "long run(long x)\n{\n    volatile long* a = &x;\n    volatile long** b = &a;\n    long** c = b;\n    return **c;\n}\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "a const volatile object's address made a pointer to const alone (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "static const volatile long table[2] = { 1, 2 };\nlong run(long x)\n{\n    const long* p = table;\n    return x + p[1];\n}\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "a volatile record's array member returned as a pointer to non-volatile (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "struct S\n{\n    long a[2];\n};\nstatic long* first(volatile struct S* s)\n{\n    return s->a;\n}\nlong run(long x)\n{\n    struct S s = { { 1, 2 } };\n    return x + *first(&s);\n}\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
         .name = "an indirect pointer's own const discarded by a conversion",
         .source = "int** f(int* const* p) { return p; }\n",
         .reason = "-Wincompatible-pointer-types-discards-qualifiers",

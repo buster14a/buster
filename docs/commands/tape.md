@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 144 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 154 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -428,7 +428,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   direct path's log gets the line; with `--tape -MD` both get one, this
   path's naming the dependency rule, and the rule's file is written. Four
   faults in that order: three fail it, and the fourth does not build.
-- **Refusals.** 351 units the path must leave (a syntax error, an
+- **Refusals.** 421 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -636,7 +636,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 159 --tape-floor 485 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 511 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`, which `test-direct --differential` runs too) compiles every C file
@@ -647,10 +647,10 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 159 and 485 (139 differ after step 1's checks so far, the strictness below: the ceiling
-  has 20 of room for fixtures other changes add) and c-testsuite's programs at 3 and 198. A change of the path may lower
-  the ceiling and raise the floor (the run prints the values it could take), never the reverse: a unit the path writes must print what the
-  full pipeline prints, and one it can't tell yet leaves to the paths behind it. A change that makes the path leave
+  files") holds `tests/` at 0 and 511 and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
+  differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
+  value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
+  pipeline prints, and one it can't tell yet leaves to the paths behind it. A change that makes the path leave
   silent units on purpose, a check that is wider than the full pipeline's, lowers the floor by them and says so.
 - **The count before the merge** ([the CI guide](ci.md#the-compiles-count-before-the-merge)): the hosted row's
   instrumented count of `--tape -c sqlite3.c`, judged against the change's base; a change that moves it states its
@@ -702,22 +702,25 @@ is one test where the code is hot, without a branch inside, and a cold function 
   conditional's and a logical operator's, asks too).
 - **Qualifiers**: an assignment, `++` or `--` of a const object (a const record's members and a const array's
   elements are const: member access and an array's decay keep the bit), and a pointer's implicit conversion that drops
-  its pointee's const (`-Wincompatible-pointer-types-discards-qualifiers`, nested pointers' too), tested where the two
-  types' const bits differ. The same test, a pointer's target of another type, finds a pointer converted to an
+  its pointee's const or volatile (`-Wincompatible-pointer-types-discards-qualifiers`, nested pointers' too), tested
+  where the two types' qualifier bits differ: a handle keeps const and volatile for its base and its first two pointer
+  levels (`tape_cc_qualify`; a qualified pointer above them leaves), from the specifiers, the declarator's stars, a
+  qualified record's member, an array's decay and a conditional's arms, and a const volatile object isn't folded as a
+  const divisor is. The same test, a pointer's target of another type, finds a pointer converted to an
   incompatible one (`-Wincompatible-pointer-types`, `-Wpointer-sign` between signednesses; `void *` takes and gives
   any), and the conversion table finds an integer made a pointer, but for a constant 0, or a pointer made an integer
-  (`-Wint-conversion`). The handle's const bit is the base's, so a pointer's own const (`int *const p`) rides on its
-  object instead (`BUSTER_TAPE_VALUE_OWN_CONST`, a memory value's flag a load clears): its declarator's last star
+  (`-Wint-conversion`). The assignment check reads a pointer's own const (`int *const p`) from its object
+  (`BUSTER_TAPE_VALUE_OWN_CONST`, a memory value's flag a load clears): its declarator's last star
   with const after it, a const in a parameter's brackets, or const on a pointer's typedef (`const LP p`; a typedef or
   typeof of a pointer const itself carries it to its objects) marks the binding, a const record's pointer member,
-  and a definition's parameter (`TapeCC.const_params`). Its address leaves but as a cast's or sizeof's operand
-  (`(void *)&p`, which says the type). A record with a const field, an array of const elements, a pointer field
+  and a definition's parameter (`TapeCC.const_params`). Its address is a pointer to it where its handle carries the
+  pointer's own const, and leaves elsewhere but as a cast's or sizeof's operand (`(void *)&p`, which says the type). A record with a const field, an array of const elements, a pointer field
   const itself or such a record inside (a union's too) can't be assigned (`BUSTER_TAPE_RECORD_CONST_ASSIGN`, clang's
   `hasConstFields`), and an automatic struct with one, through records but not arrays of them, needs an initializer
   (`BUSTER_TAPE_RECORD_CONST_INIT`, `-Wdefault-const-init-field-unsafe`, as an automatic pointer const itself does).
   Still misses: const between stars (`char *const *argv`, whose pointee is a pointer const itself: musl's exec
   family has it), an array's elements that are pointers const themselves, and a non-const record's member that is
-  one, reached by `.` or `->`; and `volatile`. A transparent union's parameter takes any member's type. A value in
+  one, reached by `.` or `->`. A transparent union's parameter takes any member's type, unqualified. A value in
   memory that is no object (`BUSTER_TAPE_VALUE_TEMPORARY`, `tape_cc_not_object`, cold): a record a call, a conditional
   or an assignment gave, a comma's value, a cast's and a unary `+`'s, can't be assigned, incremented or addressed
   (clang's errors); a member keeps the mark, an array's decay drops it (its elements are objects), and a load clears it.

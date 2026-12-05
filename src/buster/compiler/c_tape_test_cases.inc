@@ -716,6 +716,44 @@
           "}\n",
     },
     {
+        .name = "volatile objects: a volatile record's copy and members, a pointer to volatile in _Generic, const volatile zeros no division warns of",
+        .argument = 5,
+        .expected = INT64_C(40524),
+        .source =
+          "struct S { int a; volatile int b; };\n"
+          "static volatile int g = 5;\n"
+          "static const volatile int seven = 7;\n"
+          "static const volatile int nothing = 0;\n"
+          "static int pick(volatile int *p)\n"
+          "{\n"
+          "    return _Generic(p, volatile int *: 1, int *: 3, default: 2);\n"
+          "}\n"
+          "static int pick2(void)\n"
+          "{\n"
+          "    return _Generic(g, int: 10, default: 20);\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    volatile int t = (int)x;\n"
+          "    t *= 3;\n"
+          "    t += g;\n"
+          "    struct S s = { 1, 2 };\n"
+          "    volatile struct S vs = s;\n"
+          "    s.b += vs.a + vs.b;\n"
+          "    volatile int *p = &t;\n"
+          "    int sum = *p + *p;\n"
+          "    int quotient = (int)x / (seven - 6);\n"
+          "    const volatile int zero = 0;\n"
+          "    int c = x > 3 ? zero + 1 : zero + 2;\n"
+          "    if (x < 0)\n"
+          "    {\n"
+          "        c = (int)x / zero + (int)x / nothing;\n"
+          "    }\n"
+          "    return sum * 1000 + s.b * 100 + pick(p) + pick2() + quotient + seven + c;\n"
+          "}\n",
+        .loud = true,
+    },
+    {
         .name = "arithmetic, shifts, unary operators and conditionals keep long long rank",
         .argument = 5,
         .expected = 0,
