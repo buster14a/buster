@@ -274,6 +274,16 @@ jq -e '.status=="incomplete" and (.complete|not) and .completed_blocks==0 and .p
 grep -qx paired=false "$GITHUB_OUTPUT"
 mv "$temporary/missing-preparation" "$temporary/artifacts/campaign-prepare-1"
 
+mv "$temporary/artifacts/campaign-prepare-1/contract.json" "$temporary/partial-preparation-contract"
+if run_collect partial-preparation > "$temporary/partial-preparation.log" 2>&1; then
+    echo 'partial preparation passed' >&2
+    exit 1
+fi
+jq -e '.status=="incomplete" and (.complete|not) and .completed_blocks==0 and
+    .reason=="unverifiable preparation artifact"' "$temporary/partial-preparation/campaign-report/report.json" > /dev/null
+grep -qx paired=false "$GITHUB_OUTPUT"
+mv "$temporary/partial-preparation-contract" "$temporary/artifacts/campaign-prepare-1/contract.json"
+
 # Re-run failed jobs keeps the preparation and successful block artifact from
 # attempt 1, but publishes the retried block at attempt 2.
 cp -a "$temporary/artifacts/campaign-block-frontend-1" "$temporary/artifacts/campaign-block-frontend-2"

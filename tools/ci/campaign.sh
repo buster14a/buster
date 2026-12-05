@@ -142,6 +142,20 @@ latest_artifact()
     if [ -n "$latest" ]; then printf '%s\n' "$latest"; else return 1; fi
 }
 
+verify_preparation_artifact()
+{
+    local preparation=$1 report=$2 digest prepared_digest environment_digest
+    cp -- "$preparation/contract.json" "$preparation/prepared.json" "$report/" || return 1
+    digest=$(hash < "$report/contract.json") || return 1
+    prepared_digest=$(jq -er .campaign "$report/prepared.json") || return 1
+    [ "$digest" = "$prepared_digest" ] || return 1
+    [ -z "${BUSTER_CAMPAIGN_ID:-}" ] || [ "$digest" = "$BUSTER_CAMPAIGN_ID" ] || return 1
+    environment_digest=$(jq -er '.inputs[] | select(.path|endswith("/environment.json")) | .sha256' "$report/contract.json") || return 1
+    [ "$(hash < "$preparation/environment.json")" = "$environment_digest" ] || return 1
+    jq -S '{host,native,environment}' "$report/prepared.json" > "$report/environment.json" || return 1
+    cmp "$report/environment.json" "$preparation/environment.json"
+}
+
 case "$action" in
 prepare-tree)
     [ "$#" -eq 1 ]
@@ -388,25 +402,25 @@ collect)
     mkdir "$report"
     output paired false
     shopt -s nullglob
+    preparation_error=
     if ! preparation=$(latest_artifact "$evidence" campaign-prepare-); then
-        jq -n --arg preparation_result "${BUSTER_CAMPAIGN_PREPARE_RESULT:-unknown}" \
+        preparation_error='missing or ambiguous preparation artifact'
+    elif ! verify_preparation_artifact "$preparation" "$report"; then
+        preparation_error='unverifiable preparation artifact'
+    else
+        mkdir -p "$report/state/blocks"
+        compile_tool "$report/campaign"
+        if ! "$report/campaign" init "$report/contract.json" "$report/state"; then
+            preparation_error='unverifiable preparation artifact'
+        fi
+    fi
+    if [ -n "$preparation_error" ]; then
+        jq -n --arg preparation_result "${BUSTER_CAMPAIGN_PREPARE_RESULT:-unknown}" --arg reason "$preparation_error" \
             '{version:1,status:"incomplete",complete:false,completed_blocks:0,blocks:[],
-              preparation_result:$preparation_result,reason:"missing or ambiguous preparation artifact"}' |
+              preparation_result:$preparation_result,reason:$reason}' |
             tee "$report/report.json"
         exit 1
     fi
-    mkdir -p "$report/state/blocks"
-    compile_tool "$report/campaign"
-    cp "$preparation/contract.json" "$report/contract.json"
-    cp "$preparation/prepared.json" "$report/prepared.json"
-    digest=$(hash < "$report/contract.json")
-    test "$digest" = "$(jq -r .campaign "$report/prepared.json")"
-    if [ -n "${BUSTER_CAMPAIGN_ID:-}" ]; then test "$digest" = "$BUSTER_CAMPAIGN_ID"; fi
-    environment_digest=$(jq -er '.inputs[] | select(.path|endswith("/environment.json")) | .sha256' "$report/contract.json")
-    test "$(hash < "$preparation/environment.json")" = "$environment_digest"
-    jq -S '{host,native,environment}' "$report/prepared.json" > "$report/environment.json"
-    cmp "$report/environment.json" "$preparation/environment.json"
-    "$report/campaign" init "$report/contract.json" "$report/state"
     complete=true
     while IFS= read -r block; do
         if ! artifact=$(latest_artifact "$evidence" "campaign-block-$block-"); then
