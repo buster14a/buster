@@ -270,6 +270,13 @@ zero masks to `x86_zen5_rows.c`, build, and on the 9700X run `measure-x86-zen5
 file. CI reproduces three eighths of the rows on the 9700X (`--check --sample 8`
 with `--offset` 0, 1 and 2).
 
+The register `KORTESTD` check accepts the documented half-cycle mode when all
+independent passes stay within 1/32 cycle of it and the independent loop has
+the archived code hash. The model still uses its committed one-cycle value,
+and the check still requires the other columns. The original measurements
+record both modes for those loop bytes. Two full-request invocations recorded
+the half-cycle mode throughout. [Original measurements](https://github.com/buster14a/buster-performance/tree/bc0d91079228ea73939dea045226c73ccd3fe7dd/docs/measurements/x86-zen5-181-2026-11-07/logs-e9c2e280) · [Full-request evidence](https://github.com/buster14a/buster/actions/runs/47527090046/artifacts/15936463457)
+
 ## The 9700X record
 
 The record, with the scripts, every process's output, the receipt and the
