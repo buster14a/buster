@@ -26,6 +26,17 @@ yet](../tape-path.md) are in its own document; this guide has the commands.
   `c_tape_types.c`, `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
 - `c_tape_pipe.c` is the pipe: the front on a thread of its own and the
   generator's view of its windows, where a compile asks for it (`--tape-pipe`).
+  The generator then reads the pipe's view of the tape, whose own identifier
+  table is empty and whose front is none, so `c_tape.c` poisons
+  (`#pragma GCC poison`) for everything included after the pipe a tape's own
+  table (`idents`: the unit's identifiers are `Tape.names`), the front's state
+  (`TapeFront`) and the way to it (`tape_front_of`): a compile on one thread
+  would pass with either, and only a piped one would read the wrong table or
+  race with the front's thread. The inventory's row "Hold the tape path's
+  generator to the pipe's identifiers" plants each in a copy of `c_tape_cc.c`
+  that `-I` finds first: clang, with the build's flags, must refuse the unit on
+  that name alone, and must compile the three plants with the pragma taken out
+  of a copy of `c_tape.c` (about 2.5 s).
 - `c_tape_g.c` is the same unit compiled a second time with
   `BUSTER_TAPE_DWARF` set: the path with `-g`, entered by
   `c_tape_try_compile_g`. `c_tape_dwarf.c` is its debug information's
@@ -64,6 +75,17 @@ core's two hardware threads, or two cores. The object is the path's byte for
 byte, with `-g` too, and a unit is left for the same reason. A compile whose
 affinity holds it to one CPU stays on one thread.
 [What it measures and how it works](../tape-path.md#the-front-on-a-thread-of-its-own-3743).
+`BUSTER_TEST_TAPE_PIPED=FILE` appends a line for each compile that asked for
+the pipe: the generator's windows taken in place, behind kept tokens, as copies
+and grown past their buffers (all 0 where it stayed on one thread), then the
+input. Besides `test-tape`, every check that compiles by `--tape-pipe` says by
+it whether it piped: `test-sqlite`, `test-sqlite-testfixture` and
+`test-raddebugger` compile each unit the tape path wrote again by
+`-c --tape-pipe`, which must write `--tape`'s bytes
+([the harnesses](c-testsuite.md#sqlites-tests-146)), and the differential compiles every
+file a third time so (below). Their negative cases set
+`BUSTER_TEST_PIPE_FAULT=MACRO`, which the harnesses pass as `-DMACRO` to their
+piped compiles alone, on stand-in sources that `#ifdef MACRO` changes.
 
 ```sh
 ./build/compiler -c --tape-pipe file.c -o file.o
@@ -458,7 +480,14 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   first window's place, and the bound applied a window late. Under
   ThreadSanitizer (`BUSTER_SANITIZER=thread ./build.sh --config Release`) the
   test and a piped `sqlite3.c` report nothing; a window's descriptor written
-  after its publication, planted, reports 165 races.
+  after its publication, planted, reports 165 races. CI's runs this test so
+  too: the thread configuration of the hosted `vector` row (merge-queue,
+  daily and dispatched runs, not pull requests) runs the inventory's row with
+  the instrumented compiler on its 4 CPUs, unpinned, so the test pipes there,
+  and nothing in that row excludes it. Merge-queue run 47577710261's thread
+  draw that ran it (job 145855065893) passed in 68.3 s and printed the pipe's
+  line, 30,012 windows taken in place. The harnesses' and the differential's
+  piped compiles (above) run in the same rows.
 - **The driver's order.** Where the test runs in the compiler itself, three
   command lines by the driver, each in a child of the test's, on a unit the
   path leaves (an asm statement that is no template of this path's table): a
@@ -698,6 +727,16 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
   pipeline prints, and one it can't tell yet leaves to the full pipeline. A change that makes the path leave
   silent units on purpose, a check that is wider than the full pipeline's, lowers the floor by them and says so.
+  Each file is compiled a third time by `--tape-pipe -c` (#3743), which must be the default compile: the same exit,
+  output and bail log, and, where the tape path wrote the object, the same bytes (two objects whose `__TIME__` or
+  `__DATE__` read another second aren't compared, and the line counts them). Each piped compile's log
+  (`BUSTER_TEST_TAPE_PIPED`) says whether it piped; the run's line counts the written objects that did, and the
+  row requires every one (`the same object for N of the tape path's N, N of those piped`). `--list` gives the
+  piped run's verdict too: `differs`, `piped`, `unpiped` or `clocked`. The row's negative case runs first, on three
+  stand-in files with `BUSTER_TEST_PIPE_FAULT=BUSTER_PIPE_FAULT`: one whose piped object gains a variable, one whose
+  piped compile prints a `#warning` (and leaves the path), each named on a `DIFF` line, and the run fails. The
+  third run costs what the default one does: on a 4-CPU container, `tests/` went from 5.3 s to 9.0 s (12.4 to 20.2
+  s of system time) and c-testsuite's programs from 0.2 to 0.3 s.
 - **The count before the merge** ([the CI guide](ci.md#the-compiles-count-before-the-merge)): the hosted row's
   instrumented count of `-c sqlite3.c`, the tape path's since #3820, judged against the change's base; a change that
   moves it states its move in a file of its own in `tools/ci/compile-count/` (`tools/ci/compile-count/tape/` holds

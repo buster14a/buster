@@ -259,7 +259,9 @@ it, as do the options the driver lists beside the path's call
 full pipeline alone, the control the tape path is compared with. `-g` goes to
 the full pipeline unless `--tape` asks for the tape path (#3817's step 2), whose
 second unit, `c_tape_g.c`, writes [its debug information](../tape-path.md#debug-information-3743).
-`BUSTER_TEST_TAPE_BAILS=FILE` appends the reason the path leaves a unit.
+`BUSTER_TEST_TAPE_BAILS=FILE` appends the reason the path leaves a unit, and
+`BUSTER_TEST_TAPE_PIPED=FILE` the windows a compile by `--tape-pipe` took
+through the pipe ([the tape guide](tape.md)).
 
 `test-tape --differential` (#3818, [the guide](tape.md)) compiles every C file
 under some directories both ways and holds the two to the same exit and bytes;
