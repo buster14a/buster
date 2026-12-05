@@ -3982,7 +3982,7 @@ static __attribute__((noinline)) void tape_cc_switch_check_many(TapeCC* cc, cons
         __mmask8 duplicates = 0;
         for (uint32_t i = 1; i < count; i += 8u)
         {
-            const __mmask8 live = (__mmask8)_bzhi_u32(0xffu, count - i);
+            const __mmask8 live = tape_lanes8(count - i);
             const __m512i previous = _mm512_maskz_loadu_epi64(live, from + i - 1u);
             const __m512i current = _mm512_maskz_loadu_epi64(live, from + i);
             duplicates |= _mm512_mask_cmpeq_epi64_mask(live, previous, current);
