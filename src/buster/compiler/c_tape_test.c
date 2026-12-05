@@ -427,6 +427,8 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "an extern array compared with null, its address loaded through the GOT (-Wtautological-pointer-compare)",
         .source = "extern int table[];\nlong run(long x)\n{\n    return x + (table != 0);\n}\n",
+        .reason = "-Wtautological-pointer-compare",
+        .loud = true,
     },
     {
         .name = "a char compared with a constant it can't hold (-Wtautological-constant-out-of-range-compare)",
@@ -808,11 +810,105 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "an if whose unbraced body's if has an else (-Wdangling-else)",
         .source = "long run(long x)\n{\n    if (x > 1)\n        if (x > 2)\n            x += 1;\n        else\n            x -= 1;\n    return x;\n}\n",
         .reason = "-Wdangling-else",
+        .loud = true,
     },
     {
         .name = "an if whose unbraced loop's if has an else (-Wdangling-else)",
         .source = "long run(long x)\n{\n    if (x > 1)\n        while (x > 10)\n            if (x > 20)\n                x -= 2;\n            else\n                x -= 1;\n    return x;\n}\n",
         .reason = "-Wdangling-else",
+        .loud = true,
+    },
+    {
+        .name = "a string literal added to (-Wstring-plus-int)",
+        .source = "long run(long x)\n{\n    const char* s = \"abcdef\" + 2;\n    return x + s[0];\n}\n",
+        .reason = "-Wstring-plus-int",
+        .loud = true,
+    },
+    {
+        .name = "a string literal compared (-Wstring-compare)",
+        .source = "long run(long x)\n{\n    const char* s = x > 3 ? \"a\" : \"b\";\n    return s == \"a\";\n}\n",
+        .reason = "-Wstring-compare",
+        .loud = true,
+    },
+    {
+        .name = "an object's address compared with null (-Wtautological-pointer-compare)",
+        .source = "long run(long x)\n{\n    long y = x;\n    return &y != 0;\n}\n",
+        .reason = "-Wtautological-pointer-compare",
+        .loud = true,
+    },
+    {
+        .name = "an if's condition that is an assignment (-Wparentheses)",
+        .source = "long run(long x)\n{\n    long y = 0;\n    if (y = x)\n        return y;\n    return 0;\n}\n",
+        .reason = "-Wparentheses",
+        .loud = true,
+    },
+    {
+        .name = "a while's condition that is an assignment (-Wparentheses)",
+        .source = "long run(long x)\n{\n    long r = 0;\n    while (x = x - 1)\n        r += 1;\n    return r;\n}\n",
+        .reason = "-Wparentheses",
+        .loud = true,
+    },
+    {
+        .name = "a do statement's condition in extraneous parentheses (-Wparentheses-equality)",
+        .source = "long run(long x)\n{\n    do\n        x += 1;\n    while ((x == 3));\n    return x;\n}\n",
+        .reason = "-Wparentheses-equality",
+        .loud = true,
+    },
+    {
+        .name = "a for statement's condition in extraneous parentheses (-Wparentheses-equality)",
+        .source = "long run(long x)\n{\n    for (long i = 0; (i == 0); i += 1)\n        x += 1;\n    return x;\n}\n",
+        .reason = "-Wparentheses-equality",
+        .loud = true,
+    },
+    {
+        .name = "an automatic object with a weak attribute (clang's error: no linkage)",
+        .source = "long run(long x)\n{\n    long y __attribute__((weak)) = x;\n    return y;\n}\n",
+        .reason = "a weak declaration without linkage",
+    },
+    {
+        .name = "an automatic object with a weak attribute among its specifiers (clang's error: no linkage)",
+        .source = "long run(long x)\n{\n    __attribute__((weak)) long y = x;\n    return y;\n}\n",
+        .reason = "a weak declaration without linkage",
+    },
+    {
+        .name = "an automatic object named __func__ (clang's error: a keyword)",
+        .source = "long run(long x)\n{\n    long __func__ = x;\n    return __func__;\n}\n",
+        .reason = "a declaration without a name",
+    },
+    {
+        .name = "an object named __PRETTY_FUNCTION__ at file scope (clang's error: a keyword)",
+        .source = "long __PRETTY_FUNCTION__;\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a declaration without a name",
+    },
+    {
+        .name = "a prototype's parameter named __func__ (clang's error: a keyword)",
+        .source = "long f(long __func__);\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a parameter without a type",
+    },
+    {
+        .name = "a parameter named __FUNCTION__ (clang's error: a keyword)",
+        .source = "static long f(long __FUNCTION__)\n{\n    return 1;\n}\nlong run(long x)\n{\n    return f(x);\n}\n",
+        .reason = "a parameter without a type",
+    },
+    {
+        .name = "a prototype's parameters named alike (clang's redefinition)",
+        .source = "long twice(long a, long b, long a);\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "names two parameters alike",
+    },
+    {
+        .name = "a function pointer's parameters named alike, in a parameter (clang's redefinition)",
+        .source = "long apply(long (*f)(long v, long w, long v), long x);\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "names two parameters alike",
+    },
+    {
+        .name = "the 17th parameter named as the 2nd (clang's redefinition)",
+        .source = "long many(int a, int b, int c, int d, int e, int f, int g, int h, int i, int j, int k, int l, int m, int n, int o, int p, int b);\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "names two parameters alike",
+    },
+    {
+        .name = "a parameter list with a comma before its ) (clang's error)",
+        .source = "void accept(void (*callback)(int,));\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a comma before its )",
     },
     {
         .name = "a 0 an operation made, made a pointer (-Wnon-literal-null-conversion)",
@@ -902,7 +998,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a parameter named twice in a definition (clang's redefinition)",
         .source = "static long twice(long a, long a)\n{\n    return a;\n}\nlong run(long x)\n{\n    return twice(x, x);\n}\n",
-        .reason = "a parameter named twice",
+        .reason = "names two parameters alike",
     },
     {
         .name = "the address of a packed record's member as a long*, without -w (-Waddress-of-packed-member)",

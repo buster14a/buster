@@ -2445,7 +2445,8 @@ static __attribute__((noinline)) void tape_cc_binary_special(TapeCC* cc, uint32_
 
 // Pointer arithmetic and comparison: p + i, i + p, p - i, p - q, and the comparisons of pointers.
 // A string literal's address added to or compared (-Wstring-plus-int, -Wstring-compare), and an address clang knows
-// isn't null compared with a null pointer constant (-Wtautological-pointer-compare): the unit leaves (#3820).
+// isn't null compared with a null pointer constant (-Wtautological-pointer-compare): the unit leaves (#3820), but
+// under -w, which turns all three off.
 static __attribute__((noinline, cold)) void tape_cc_pointer_check(TapeCC* cc, uint32_t token, const TapeValue* a, const TapeValue* b)
 {
     const bool strings = tape_cc_string_address(cc, a) || tape_cc_string_address(cc, b);
@@ -2455,7 +2456,7 @@ static __attribute__((noinline, cold)) void tape_cc_pointer_check(TapeCC* cc, ui
     // (A string literal compared with a null constant isn't -Wstring-compare's.)
     if ((strings && (token == TAPE_PLUS || (compare && !null))) || ((token == TAPE_EQ || token == TAPE_NE) && null && known))
     {
-        tape_cc_bail(cc, "a string literal added to or compared, or an address compared with null (-Wstring-plus-int, -Wstring-compare, -Wtautological-pointer-compare)");
+        tape_cc_bail_warning(cc, "a string literal added to or compared, or an address compared with null (-Wstring-plus-int, -Wstring-compare, -Wtautological-pointer-compare)");
     }
 }
 
@@ -3040,7 +3041,7 @@ static __attribute__((noinline, cold)) void tape_cc_binary_designators(TapeCC* c
     const bool b_designator = (cb == TAPE_CLASS_ARRAY || cb == TAPE_CLASS_FUNCTION) && tape_cc_designator_known(cc, b);
     if (equality && ((a_designator && b_null) || (b_designator && a_null)))
     {
-        tape_cc_bail(cc, "an array or a function compared with null (-Wtautological-pointer-compare)");
+        tape_cc_bail_warning(cc, "an array or a function compared with null (-Wtautological-pointer-compare)");
     }
 }
 

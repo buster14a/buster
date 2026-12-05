@@ -2624,10 +2624,12 @@ static __attribute__((noinline, cold)) void tape_cc_precedence_check(TapeCC* cc,
     const TapeValue* const b = cc->vtop;
     const bool null = (token == TAPE_EQ || token == TAPE_NE) && (((left & BUSTER_TAPE_LAST_ADDRESS) != 0 && b->kind == TAPE_VALUE_IMM && b->imm == 0) ||
                                                                  ((right & BUSTER_TAPE_LAST_ADDRESS) != 0 && a->kind == TAPE_VALUE_IMM && a->imm == 0));
-    // -w suppresses the precedence warnings, but clang rejects chained relational comparisons even with -w.
-    if (chained || null || (!cc->request->quiet && (questioned || shifted || negated)))
+    // -w suppresses the precedence warnings and -Wtautological-pointer-compare, but clang rejects chained relational
+    // comparisons even with -w.
+    if (chained || (!cc->request->quiet && (questioned || shifted || negated || null)))
     {
-        tape_cc_bail(cc, "an operator's precedence clang questions (-Wparentheses, -Wshift-op-parentheses, -Wlogical-not-parentheses)");
+        tape_cc_bail(cc, null ? "an address compared with null (-Wtautological-pointer-compare)" :
+                     "an operator's precedence clang questions (-Wparentheses, -Wshift-op-parentheses, -Wlogical-not-parentheses)");
     }
 }
 
@@ -3831,24 +3833,8 @@ static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, Tap
             tape_cc_tls_address(cc, v);
             break;
         case TAPE_VALUE_NONE:
-            if (ident == cc->id_func || ident == cc->id_function || ident == cc->id_pretty_function)
-            {
-                // The function's name, a string literal of its own. (__PRETTY_FUNCTION__ too, as GCC spells it in C:
-                // clang's spells the function's type with it, `long f(int)`, which only an assertion's message shows.)
-                if (cc->scope_depth == 0)
-                {
-                    tape_cc_bail(cc, "__func__ outside a function");
-                }
-                else
-                {
-                    tape_cc_function_name_operand(cc, v);
-                }
-            }
-            else
-            {
-                tape_cc_bail(cc, "a name that isn't declared");
-                *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
-            }
+            tape_cc_bail(cc, "a name that isn't declared");
+            *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
             break;
         default:
             tape_cc_bail(cc, "a type's name where an expression is expected");
@@ -3907,6 +3893,21 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
         case TAPE_KW_EXTENSION:
             cc->pos += 1;
             state = TAPE_EXPR_OPERAND;
+            break;
+        case TAPE_KW_FUNC_NAME:
+            // The function's name, a string literal of its own. (__PRETTY_FUNCTION__ too, as GCC spells it in C: clang's
+            // spells the function's type with it, `long f(int)`, which only an assertion's message shows.)
+            if (cc->scope_depth == 0)
+            {
+                tape_cc_bail(cc, "__func__ outside a function");
+                *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+            }
+            else
+            {
+                tape_cc_function_name_operand(cc, v);
+            }
+            cc->vtop = v;
+            cc->pos += 1;
             break;
         case TAPE_KW_SIZEOF:
         case TAPE_KW_ALIGNOF:
@@ -4456,6 +4457,7 @@ static const uint8_t tape_expr_leads[256] = {
     [TAPE_KW_OFFSETOF] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_KW_TYPES_COMPATIBLE] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_KW_CHOOSE_EXPR] = BUSTER_TAPE_LEAD_SINGLE + 4,
+    [TAPE_KW_FUNC_NAME] = BUSTER_TAPE_LEAD_SINGLE + 4,
 };
 
 // Every token's operand case at once: pairs[i] is tape_expr_leads[kinds[i]], plus tape_expr_follows[kinds[i + 1]] where

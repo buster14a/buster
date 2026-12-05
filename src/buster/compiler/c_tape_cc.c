@@ -163,12 +163,9 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
 
         TapeIdents* const idents = &tape->idents;
         cc->id_va_list = tape_intern(idents, "__builtin_va_list", 17);
-        cc->id_func = tape_intern(idents, "__func__", 8);
-        cc->id_function = tape_intern(idents, "__FUNCTION__", 12);
-        cc->id_pretty_function = tape_intern(idents, "__PRETTY_FUNCTION__", 19);
         cc->id_main = tape_intern(idents, "main", 4);
         cc->id_c11_alignof = tape_intern(idents, "_Alignof", 8);
-        ok = cc->id_va_list != 0 && cc->id_func != 0 && cc->id_function != 0 && cc->id_pretty_function != 0 && cc->id_main != 0 && cc->id_c11_alignof != 0;
+        ok = cc->id_va_list != 0 && cc->id_main != 0 && cc->id_c11_alignof != 0;
         const uint32_t id_int128 = tape_intern(idents, "__int128_t", 10);
         const uint32_t id_uint128 = tape_intern(idents, "__uint128_t", 11);
         ok = ok && id_int128 != 0 && id_uint128 != 0;
@@ -2426,7 +2423,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_close(Tap
     {
         if (__builtin_expect(BUSTER_TAPE_CONDITION_QUESTIONED(cc), 0))
         {
-            tape_cc_bail(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
+            tape_cc_bail_warning(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
         }
         const uint32_t cls = tape_cc_decay_truth(cc, v);
         if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR))
@@ -2960,9 +2957,14 @@ static bool tape_cc_declaration(TapeCC* cc)
         else if (local && spec.storage != TAPE_STORAGE_STATIC && spec.storage != TAPE_STORAGE_EXTERN)
         {
             // An automatic object: a slot of the frame. A name that is a local already may be one of this scope's
-            // (tape_cc_local_again).
-            if (__builtin_expect(cc->bindings[name].kind == TAPE_VALUE_LOCAL, 0))
+            // (tape_cc_local_again). A weak one is clang's error, as its name has no linkage (#3820); one test finds both.
+            const uint32_t weak = (spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_WEAK;
+            if (__builtin_expect((uint32_t)(cc->bindings[name].kind == TAPE_VALUE_LOCAL) | weak, 0))
             {
+                if (weak != 0)
+                {
+                    tape_cc_bail(cc, "a weak declaration without linkage");
+                }
                 tape_cc_local_again(cc, name);
             }
             const bool flexible = cls == TAPE_CLASS_ARRAY && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
@@ -3156,7 +3158,7 @@ static uint32_t tape_cc_condition(TapeCC* cc)
     tape_cc_expr(cc, 0);
     if (__builtin_expect(BUSTER_TAPE_CONDITION_QUESTIONED(cc), 0))
     {
-        tape_cc_bail(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
+        tape_cc_bail_warning(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
     }
     TapeValue* const v = cc->vtop;
     const uint32_t cls = tape_cc_decay_truth(cc, v);
@@ -3481,7 +3483,7 @@ static void tape_cc_statement_end(TapeCC* cc)
                 {
                     if (__builtin_expect((control->flags & BUSTER_TAPE_CONTROL_DANGLING) != 0, 0))
                     {
-                        tape_cc_bail(cc, "an if whose body's if has the else it could mean (-Wdangling-else)");
+                        tape_cc_bail_warning(cc, "an if whose body's if has the else it could mean (-Wdangling-else)");
                     }
                     tape_cc_patch_chain(cc, control->a, tape_cc_here(cc));
                     cc->unreachable = (uint32_t)(cc->unreachable != 0) & (entry | (uint32_t)(condition == BUSTER_TAPE_CONDITION_TRUE));
@@ -3517,7 +3519,7 @@ static void tape_cc_statement_end(TapeCC* cc)
                 tape_cc_expr(cc, 0);
                 if (__builtin_expect(BUSTER_TAPE_CONDITION_QUESTIONED(cc), 0))
                 {
-                    tape_cc_bail(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
+                    tape_cc_bail_warning(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
                 }
                 TapeValue* const v = cc->vtop;
                 const uint32_t cls = tape_cc_decay_truth(cc, v);
@@ -3827,7 +3829,7 @@ static void tape_cc_for_head(TapeCC* cc)
         tape_cc_expr(cc, 0);
         if (__builtin_expect(BUSTER_TAPE_CONDITION_QUESTIONED(cc), 0))
         {
-            tape_cc_bail(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
+            tape_cc_bail_warning(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
         }
         TapeValue* const v = cc->vtop;
         const uint32_t cls = tape_cc_decay_truth(cc, v);
@@ -3932,11 +3934,7 @@ static void tape_cc_parameters(TapeCC* cc, const TapeType* function)
         {
             tape_cc_bail(cc, "a definition's unnamed parameter (-Wc23-extensions)");
         }
-        // (A name a parameter before it took is a local already: clang's redefinition of a parameter.)
-        if (__builtin_expect(name != 0 && cc->bindings[name].kind == TAPE_VALUE_LOCAL, 0))
-        {
-            tape_cc_bail(cc, "a parameter named twice (clang's redefinition)");
-        }
+        // (A name two parameters have left at the list's end: tape_cc_params_named_twice.)
         TapeValue binding = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .sym = i < 32u ? ((cc->register_params >> i) & 1u) * BUSTER_TAPE_LOCAL_REGISTER : 0u };
         if (cls == TAPE_CLASS_RECORD)
         {

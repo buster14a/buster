@@ -1135,7 +1135,9 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                             case TAPE_ATTRIBUTE_PURE: attributes->flags |= BUSTER_TAPE_ATTR_PURE; break;
                             case TAPE_ATTRIBUTE_MUST_USE: attributes->flags |= BUSTER_TAPE_ATTR_MUST_USE; break;
                             case TAPE_ATTRIBUTE_DEPRECATED: attributes->flags |= BUSTER_TAPE_ATTR_DEPRECATED; break;
-                            case TAPE_ATTRIBUTE_WEAK: attributes->flags |= BUSTER_TAPE_ATTR_WEAK; break;
+                            case TAPE_ATTRIBUTE_WEAK:
+                                attributes->flags |= BUSTER_TAPE_ATTR_WEAK;
+                                break;
                             case TAPE_ATTRIBUTE_USED: attributes->flags |= BUSTER_TAPE_ATTR_USED; break;
                             case TAPE_ATTRIBUTE_MODE: attributes->flags |= BUSTER_TAPE_ATTR_MODE; break;
                             case TAPE_ATTRIBUTE_FALLTHROUGH:
@@ -2856,6 +2858,42 @@ static __attribute__((noinline, cold)) bool tape_cc_register_param(TapeCC* cc, c
     return ok;
 }
 
+// A long parameter list's names, a pair at a time: whether two are alike (0, an unnamed parameter's, aside).
+static __attribute__((noinline, cold)) bool tape_cc_long_list_named_twice(const uint32_t* names, uint32_t count)
+{
+    bool twice = false;
+    for (uint32_t i = 1; i < count && !twice; i += 1)
+    {
+        for (uint32_t j = 0; j < i && !twice; j += 1)
+        {
+            twice = names[i] != 0 && names[i] == names[j];
+        }
+    }
+    return twice;
+}
+
+// A parameter list's names (0 for an unnamed parameter): one that two parameters have is clang's redefinition
+// (#3820). AVX-512's conflict detection compares each of up to 16 names with those before it at once; a longer list
+// is compared a pair at a time.
+static inline void tape_cc_params_named_twice(TapeCC* cc, const uint32_t* names, uint32_t count)
+{
+    bool twice = false;
+    if (__builtin_expect(count <= 16u, 1))
+    {
+        const __m512i block = _mm512_maskz_loadu_epi32((__mmask16)((1u << count) - 1u), names);
+        const __m512i conflicts = _mm512_maskz_conflict_epi32(_mm512_test_epi32_mask(block, block), block);
+        twice = _mm512_test_epi32_mask(conflicts, conflicts) != 0;
+    }
+    else
+    {
+        twice = tape_cc_long_list_named_twice(names, count);
+    }
+    if (__builtin_expect(twice, 0))
+    {
+        tape_cc_bail(cc, "a parameter list that names two parameters alike (clang's redefinition)");
+    }
+}
+
 // A declarator from `base`, abstract or not, with its parameter lists: its type and name.
 static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
 {
@@ -2903,8 +2941,18 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
             // Between parameters of an open list: a parameter starts, or the list ends.
             if (kind == TAPE_RPAREN)
             {
+                // (A comma before it, `f(int,)`, is clang's error; so is a name two parameters have, which
+                // tape_cc_params_named_twice finds 16 names at a time, #3820.)
+                if (__builtin_expect(cc->pos != 0 && cc->kinds[cc->pos - 1u] == TAPE_COMMA, 0))
+                {
+                    tape_cc_bail(cc, "a parameter list with a comma before its )");
+                }
                 cc->pos += 1;
                 const uint32_t count = staged - f->param_base;
+                if (count >= 2u)
+                {
+                    tape_cc_params_named_twice(cc, staged_names + f->param_base, count);
+                }
                 uint32_t first = cc->param_count;
                 if (cc->param_count + count > cc->param_capacity || suffix_count >= BUSTER_TAPE_DECLARATOR_SUFFIXES)
                 {

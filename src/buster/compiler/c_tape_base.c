@@ -157,7 +157,8 @@ typedef enum TapeKind
     TAPE_KW_OFFSETOF,      // __builtin_offsetof
     TAPE_KW_TYPES_COMPATIBLE, // __builtin_types_compatible_p
     TAPE_KW_CHOOSE_EXPR,   // __builtin_choose_expr
-    TAPE_KW_LAST = TAPE_KW_CHOOSE_EXPR,
+    TAPE_KW_FUNC_NAME,     // __func__, __FUNCTION__ and __PRETTY_FUNCTION__: clang's keywords, no declaration's name (#3820)
+    TAPE_KW_LAST = TAPE_KW_FUNC_NAME,
     TAPE_PRAGMA_PACK,      // #pragma pack, at file scope: data the alignment records' members are packed to from here
                            // on, 1, or 0 for their own (the front's pragma stack, front_pragma_pack)
     TAPE_PRAGMA_LOOP,      // #pragma clang loop: data its hints (tape_loop_hints_combine); a loop must follow (#3820)
@@ -297,6 +298,7 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_KW_OFFSETOF] = "__builtin_offsetof",
     [TAPE_KW_TYPES_COMPATIBLE] = "__builtin_types_compatible_p",
     [TAPE_KW_CHOOSE_EXPR] = "__builtin_choose_expr",
+    [TAPE_KW_FUNC_NAME] = "__func__",
     [TAPE_PRAGMA_PACK] = "#pragma pack",
     [TAPE_PRAGMA_LOOP] = "#pragma clang loop",
 };
@@ -397,6 +399,9 @@ static const TapeKeyword tape_keywords[] = {
     { "__builtin_offsetof", TAPE_KW_OFFSETOF, 0 },
     { "__builtin_types_compatible_p", TAPE_KW_TYPES_COMPATIBLE, 0 },
     { "__builtin_choose_expr", TAPE_KW_CHOOSE_EXPR, 0 },
+    { "__func__", TAPE_KW_FUNC_NAME, 0 },
+    { "__FUNCTION__", TAPE_KW_FUNC_NAME, 0 },
+    { "__PRETTY_FUNCTION__", TAPE_KW_FUNC_NAME, 0 },
 };
 
 #define BUSTER_TAPE_KEYWORD_SPELLINGS ((uint32_t)(sizeof(tape_keywords) / sizeof(tape_keywords[0])))

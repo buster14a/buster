@@ -1,4 +1,36 @@
     {
+        .name = "warnings' checks under -w: strings added to, assignments and parentheses as conditions, a dangling else, addresses compared with null; a weak extern declaration in a body",
+        .argument = 5,
+        .expected = INT64_C(123),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    extern long w __attribute__((weak));\n"
+          "    const char* s = \"abcdef\" + 2;\n"
+          "    long y = 0;\n"
+          "    long r = s[1];\n"
+          "    long a[2] = { 1, 2 };\n"
+          "    long n = 3;\n"
+          "    if (y = x - 4)\n"
+          "        r += 1;\n"
+          "    while (n = n - 1)\n"
+          "        r += 2;\n"
+          "    do\n"
+          "        r += 3;\n"
+          "    while ((n == 7));\n"
+          "    for (long i = 0; (i == 0); i += 1)\n"
+          "        r += 4;\n"
+          "    if (x > 1)\n"
+          "        if (x > 2)\n"
+          "            r += 10;\n"
+          "        else\n"
+          "            r += 20;\n"
+          "    r += &y == 0;\n"
+          "    r += a == 0;\n"
+          "    return r + y;\n"
+          "}\n",
+    },
+    {
         .name = "runtime expressions with precedence warnings suppressed",
         .argument = 5,
         .expected = INT64_C(41),

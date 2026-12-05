@@ -690,9 +690,6 @@ struct TapeCC
     uint32_t id_va_copy;
     uint32_t id_va_list;
     uint32_t id_expect;
-    uint32_t id_func;
-    uint32_t id_function;
-    uint32_t id_pretty_function;
     uint32_t id_alloca;
     uint32_t id_unreachable;
     uint32_t id_inff;

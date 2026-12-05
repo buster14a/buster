@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 114 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 120 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -684,8 +684,12 @@ is one test where the code is hot, without a branch inside, and a cold function 
   automatic object without an initializer (`-Wdefault-const-init-var-unsafe`), a specifier
   repeated or
   that doesn't combine, specifiers without a type, a declaration that declares nothing (or a tag's with a storage
-  class or a qualifier), a register object's address, a weak declaration with internal linkage, an unnamed parameter
-  in a definition before C23, and a noreturn function's return or reachable end.
+  class or a qualifier), a register object's address, a weak declaration with internal linkage or none (an automatic
+  object's: one test with the redeclaration's), an unnamed parameter in a definition before C23, a noreturn
+  function's return or reachable end, a parameter list with a comma before its `)`, and one that names two parameters
+  alike (`tape_cc_params_named_twice`: AVX-512 CD's conflict detection over the list's names, 16 at once, after the
+  `)`). `__func__`, `__FUNCTION__` and `__PRETTY_FUNCTION__` are keywords, as clang's are (`TAPE_KW_FUNC_NAME`), so no
+  declaration, member, label or parameter takes one as its name.
 - **Addresses and strings**: an array's or a function's designator, or `&x`, as a truth or compared with null (not a
   string literal's, not a weak symbol's), and a string literal compared or added to.
 - **Precedence** (`TapeCC.last`'s shapes): `-Wparentheses`' bitwise and comparison mix and its assignment as a
@@ -866,10 +870,12 @@ is one test where the code is hot, without a branch inside, and a cold function 
   (`-Wsizeof-pointer-memaccess`: `tape_cc_sizeof_pointer`, cold, finds the call's frame and its arguments, which
   wait unevaluated on the value stack; wider where the sizeof is only part of the length).
 
-**Under `-w`** the full pipeline prints no warning, so a check of a warning alone must not leave the unit there. Three
+**Under `-w`** the full pipeline prints no warning, so a check of a warning alone must not leave the unit there. These
 checks ask (`tape_cc_bail_warning`, which reads `CDirectRequest.quiet`): a statement's value without an effect, a
-comma's left operand without one, and an object compared with itself. The RAD Debugger's units have hundreds of each,
-and the paths behind this one can't compile those units. Every other check leaves the unit with `-w` as without it.
+comma's left operand without one, an object compared with itself (the RAD Debugger's units have hundreds of each), an
+assignment or a parenthesized equality as a condition, a dangling else, a string literal added to or compared, and an
+address, an array or a function compared with null (musl's units have these). Every other check leaves the unit with
+`-w` as without it.
 That is right for an error and wider for a warning. A check moves to the same gate once its reason holds no error: a
 pointer's conversion holds `-Wpointer-sign` beside `-Wincompatible-pointer-types`, which is an error by default and
 which `-w` keeps. The differential above compiles without `-w` and says nothing of this; `test-tape`'s program and
