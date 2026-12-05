@@ -348,6 +348,9 @@ static inline __attribute__((unused)) uint64_t abi_swift_callee_pop_slots(uint64
 #define BUSTER_ABI_LOCATION_STACK_PARTS 4
 #define BUSTER_ABI_FLAG_SIGN 0x01
 #define BUSTER_ABI_FLAG_ZERO 0x02
+// The two scalar extension flags are mutually exclusive. Together on an aggregate they mark two
+// four-byte Swift components, independently passed in registers or eight-byte stack slots.
+#define BUSTER_ABI_FLAG_SWIFT_PAIR (BUSTER_ABI_FLAG_SIGN | BUSTER_ABI_FLAG_ZERO)
 #define BUSTER_ABI_FLAG_HIGH 0x04
 #define BUSTER_ABI_FLAG_DEMOTED 0x08
 // The same bit in an AbiLocation marks a four-byte intel_ocl_bicc stack slot.

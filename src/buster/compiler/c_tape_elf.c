@@ -66,6 +66,7 @@ struct TapeSectionBytes
 #define BUSTER_TAPE_SYM_TRANSPARENT_UNION 0x08u // a function declared with a transparent union's typedef's parameter,
 #define BUSTER_TAPE_SYM_TRANSPARENT_PLAIN 0x10u // and with its first member's type (tape_cc_transparent_spelling, #3820)
 #define BUSTER_TAPE_SYM_TARGET        0x20u // a target attribute on the function or an earlier declaration
+#define BUSTER_TAPE_SYM_ARRAY_ALIGN   0x40u // the array object's alignment came from one of its declarations
 
 // What a function's calls are to the full pipeline's checks (TapeCompiled.sym_calls, #3820): one of a noreturn function
 // ends what follows it; one of a const or pure function has no effect; a warn_unused_result one's value must be used.
@@ -93,7 +94,7 @@ struct TapeObjSym
     uint32_t ident;            // its name's identifier, or 0 where `name` spells it
     uint32_t name;             // offset in TapeCompiled.names of a name no identifier spells (an asm label, a local static's)
     uint32_t type;             // the generator's type handle
-    uint32_t align;            // a tentative object's alignment
+    uint32_t align;            // a tentative object's alignment, or an array declaration's explicit alignment
     uint8_t section;           // TapeSection
     uint8_t flags;             // BUSTER_TAPE_SYM_*
     uint8_t tls;               // a thread-local object's (STT_TLS), defined here or not

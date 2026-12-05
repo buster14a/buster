@@ -224,7 +224,8 @@ Native measurements follow the [shared-host rules](../../AGENTS.md#sharing-the-9
 
 A nightly snapshot or explicit full comparison with a pinned base selects all
 seven cases. A selected backlog comparison uses the targeted profile. The
-campaign archives raw evidence from the `programs` block and validates its
+campaign hashes its verified host label for the producer's SHA-256 identity.
+It archives raw evidence from the `programs` block and validates its
 accepted attempt and manifest digest before hosted replay. The hosted aggregate
 publishes `program-quality-verdict-ATTEMPT`. A missing capture produces an
 explicit incomplete verdict. This verdict is separate from legacy campaign

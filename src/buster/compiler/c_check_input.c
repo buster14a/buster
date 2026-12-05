@@ -18956,15 +18956,21 @@ static __attribute__((noinline)) void check_input_expression_act(CheckInputReade
         if (op == CHECK_OP_ALIGNOF && reader->query_types[token] == 0 && a != BUSTER_CHECK_NONE)
         {
             check_input_alignof_expression(reader, token);
-            const uint32_t operand = graph->tokens[a];
+            // A name's alignment is its declaration's (clang's getDeclAlign, #4134), through the selections clang's
+            // IgnoreParens looks past (check_graph_alignof_access): an aligned attribute's alone, which may be less than
+            // the type's, as a query of the type aligned so. A function's type takes no alignment, so its stays GNU's 4.
+            uint32_t named = a;
+            while (named < graph->count && graph->ops[named] == CHECK_OP_SELECT)
+            {
+                named = graph->operand0[named];
+            }
+            const uint32_t operand = named < graph->count && graph->ops[named] == CHECK_OP_VALUE ? graph->tokens[named] : BUSTER_CHECK_NONE;
             const uint32_t declaration = operand < parser->tokens.count ? reader->output->declarations[operand] : BUSTER_CHECK_NONE;
             CheckInputAttributes* attributes = declaration < parser->tokens.count ? check_input_attributes_at(reader->output, declaration) : 0;
-            if (attributes != 0 && attributes->alignment_log2 != 0)
+            const TypeId type = attributes != 0 && attributes->alignment_log2 != 0 ? reader->declared_types[declaration] : 0;
+            if (type != 0 && type_kind(reader->types, type_strip_aligned(reader->types, type)) != BUSTER_TYPE_KIND_FUNCTION)
             {
-                const TypeId type = reader->declared_types[declaration];
-                const uint32_t requested = attributes->alignment_log2 - 1;
-                const uint32_t natural = type_alignment_log2(reader->types, type);
-                reader->query_types[token] = check_input_type_result(reader, type_aligned(reader->types, type, requested > natural ? requested : natural));
+                reader->query_types[token] = check_input_type_result(reader, type_aligned(reader->types, type, attributes->alignment_log2 - 1));
             }
         }
         const bool arguments = check_graph_has_arguments(op) && op != CHECK_OP_CALL;

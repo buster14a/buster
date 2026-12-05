@@ -1631,11 +1631,33 @@ static uint64_t tier0_whole_slot(AbiLocation location, uint32_t size)
     return slot == 4 ? slot : payload || prefix ? abi_vector_register_bytes(abi_vector_payload_bytes(size)) : ((uint64_t)size + 7) & ~UINT64_C(7);
 }
 
+// Two four-byte Swift components occupy separate machine locations. Their stack slots are eight
+// bytes apart when both spill, while their C object offsets stay zero and four.
+static void tier0_swift_pair_parts(const uint8_t* registers, bool stacked, Tier0Part* parts)
+{
+    for (uint32_t k = 0; k < 2; k += 1)
+    {
+        const uint8_t reg = stacked ? BUSTER_ABI_REGISTER_NONE : registers[k];
+        parts[k] = (Tier0Part){
+            .reg = reg != BUSTER_ABI_REGISTER_NONE ? tier0_abi_register(reg) : BUSTER_TIER0_PART_STACK,
+            .offset = (uint8_t)(4 * k),
+            .bytes = 4,
+            .stack = stacked ? (uint8_t)(BUSTER_ABI_SLOT_BYTES * k) : 0,
+            .load = BUSTER_TIER0_PART_EXACT,
+        };
+    }
+}
+
 // The parts of an aggregate argument or parameter of `size` bytes at `location` (none on the stack whole or ignored).
 static uint32_t tier0_location_parts(AbiLocation location, uint32_t size, Tier0Part* parts)
 {
     size = tier0_location_size(location, size);
     const uint8_t flags = abi_location_flags(location);
+    if (flags == BUSTER_ABI_FLAG_SWIFT_PAIR)
+    {
+        tier0_swift_pair_parts(location.registers, location.kind == BUSTER_ABI_LOCATION_STACK_PARTS, parts);
+        return 2;
+    }
     if (location.kind == BUSTER_ABI_LOCATION_STACK_PARTS)
     {
         parts[0] = (Tier0Part){ .reg = BUSTER_TIER0_PART_STACK, .bytes = (flags & BUSTER_ABI_FLAG_LOW) != 0 ? 4 : 8 };
@@ -1726,6 +1748,11 @@ static bool tier0_element_x87(AbiReturn result)
 // (tier0_vector_result_parts), or as eightbytes.
 static uint32_t tier0_result_parts(AbiReturn result, uint32_t size, Tier0Part* parts)
 {
+    if (result.flags == BUSTER_ABI_FLAG_SWIFT_PAIR)
+    {
+        tier0_swift_pair_parts(result.registers, false, parts);
+        return 2;
+    }
     const uint32_t elements = tier0_element_parts(result, size) != 0 ? (tier0_element_x87(result) ? 2u : 3u) : 0u;
     for (uint32_t k = 0; k < elements; k += 1)
     {
@@ -1839,6 +1866,16 @@ static bool tier0_parts_valid(const uint8_t* registers, bool high, bool split, u
 static bool tier0_aggregate_location_valid(AbiLocation location, uint32_t size, uint64_t stack_bytes, uint32_t allowed)
 {
     const uint8_t flags = abi_location_flags(location);
+    if (flags == BUSTER_ABI_FLAG_SWIFT_PAIR)
+    {
+        const bool stacked = location.kind == BUSTER_ABI_LOCATION_STACK_PARTS;
+        const bool split = location.kind == BUSTER_ABI_LOCATION_SPLIT;
+        const uint64_t end = (uint64_t)location.stack_offset + (stacked ? 2u : 1u) * BUSTER_ABI_SLOT_BYTES;
+        const bool regs = location.kind == BUSTER_ABI_LOCATION_REGISTERS && location.registers[1] != BUSTER_ABI_REGISTER_NONE;
+        return size == 8 && (regs || ((stacked || split) && location.stack_offset % BUSTER_ABI_SLOT_BYTES == 0 && end <= stack_bytes)) &&
+               (stacked ? location.registers[0] == BUSTER_ABI_SLOT_BYTES && location.registers[1] == BUSTER_ABI_REGISTER_NONE :
+                          tier0_parts_valid(location.registers, false, split, 16, BUSTER_TIER0_ARGUMENT_REGISTERS));
+    }
     if (location.kind == BUSTER_ABI_LOCATION_STACK_PARTS)
     {
         const uint32_t first = flags == BUSTER_ABI_FLAG_LOW ? 4 : 8;
@@ -1905,6 +1942,12 @@ static bool tier0_x87_result_valid(AbiReturn result, uint32_t size)
 // record's payload in one vector register (#2113) is its part_bytes.
 static bool tier0_aggregate_result_valid(AbiReturn result, uint32_t size)
 {
+    if (result.flags == BUSTER_ABI_FLAG_SWIFT_PAIR)
+    {
+        return size == 8 && result.kind == BUSTER_ABI_RESULT_REGISTERS && result.part_bytes == 4 &&
+               result.registers[1] != BUSTER_ABI_REGISTER_NONE && result.registers[2] == BUSTER_ABI_REGISTER_NONE &&
+               result.registers[3] == BUSTER_ABI_REGISTER_NONE && tier0_parts_valid(result.registers, false, false, 16, BUSTER_TIER0_RESULT_REGISTERS);
+    }
     const bool high = (result.flags & BUSTER_ABI_FLAG_HIGH) != 0;
     const bool payload = tier0_vector_bytes_valid(result.part_bytes) || tier0_vector_payload(result.part_bytes);
     const bool vector = payload && result.registers[1] == BUSTER_ABI_REGISTER_NONE && (result.registers[0] & BUSTER_ABI_REGISTER_VECTOR) != 0 && !high && size >= 16 &&
@@ -1926,7 +1969,7 @@ static uint32_t tier0_result_extent(AbiReturn result)
     const bool high = (result.flags & BUSTER_ABI_FLAG_HIGH) != 0;
     const uint32_t x87 = tier0_x87_parts(result);
     const uint32_t split = tier0_vector_result_parts(result);
-    return tier0_element_parts(result, 32) != 0 ? 24
+    return result.flags == BUSTER_ABI_FLAG_SWIFT_PAIR ? 8 : tier0_element_parts(result, 32) != 0 ? 24
            : x87 != 0                     ? 16 * x87
            : split != 0                 ? split * result.part_bytes
            : result.part_bytes >= 16    ? result.part_bytes
@@ -1938,7 +1981,7 @@ static uint32_t tier0_result_extent(AbiReturn result)
 // part's 16, 32 or 64 or its payload (#2113), or an eightbyte's 8.
 static uint32_t tier0_result_part_bytes(AbiReturn result)
 {
-    return result.part_bytes >= 16 ? result.part_bytes : 8;
+    return result.flags == BUSTER_ABI_FLAG_SWIFT_PAIR || result.part_bytes >= 16 ? result.part_bytes : 8;
 }
 
 // Whether a call's argument or a parameter at `location`, an aggregate of `size` bytes (0 for a value), is one the
@@ -5980,13 +6023,14 @@ static uint32_t tier0_part_records(Tier0Part part)
 // 32 or 64 for its YMM or ZMM register (vmovdqu, which AVX has, for 32; vmovdqu64, AVX-512F's, for 64, a ZMM register
 // being AVX-512F's); a payload that no register is as wide as (#2113) in pieces that stay inside it, which lose the
 // register's value (tier0_payload_store).
-static void tier0_store_part(Tier0Writer* writer, uint8_t reg, uint32_t bytes, Tier0Home home, uint32_t offset)
+static void tier0_store_part(Tier0Writer* writer, uint8_t reg, uint32_t bytes, Tier0Home home, uint32_t offset, bool narrow_pair)
 {
     const uint32_t vector = bytes == 64   ? X86_FORM_VMOVDQU64_ZM512_Z
                             : bytes == 32 ? X86_FORM_VMOVDQU_YM256_Y
                             : bytes == 16 ? X86_FORM_MOVUPS_XM_X
+                            : narrow_pair ? X86_FORM_MOVSS_XM32_X
                                           : X86_FORM_MOVSD_XM64_X;
-    const uint32_t form = reg >= 16 ? vector : X86_FORM_MOV_RM64_R64;
+    const uint32_t form = reg >= 16 ? vector : narrow_pair ? X86_FORM_MOV_RM32_R32 : X86_FORM_MOV_RM64_R64;
     X86Instruction records[4];
     const uint32_t count = reg >= 16 && tier0_vector_payload(bytes) ? tier0_payload_store((uint8_t)(reg & 15), bytes, home.reg, home.mode, home.displacement + (int32_t)offset, records) : 0;
     for (uint32_t k = 0; k < count; k += 1)
@@ -6180,7 +6224,7 @@ static __attribute__((noinline)) void tier0_store_result(Tier0Writer* writer, Ab
         }
         else if (returned.registers[k] != BUSTER_ABI_REGISTER_NONE)
         {
-            tier0_store_part(writer, tier0_abi_register(returned.registers[k]), bytes, home, high ? 8 : k * bytes);
+            tier0_store_part(writer, tier0_abi_register(returned.registers[k]), bytes, home, high ? 8 : k * bytes, returned.flags == BUSTER_ABI_FLAG_SWIFT_PAIR);
         }
     }
 }
@@ -10793,7 +10837,7 @@ static void tier0_emit_prologue(const Tier0Function* function, const Tier0Frame*
             {
                 if (parts[k].reg == BUSTER_TIER0_PART_STACK)
                 {
-                    const bool packed = tier0_argument_slot(location) == 4 ||
+                    const bool packed = tier0_argument_slot(location) == 4 || location.flags == BUSTER_ABI_FLAG_SWIFT_PAIR ||
                                         (location.kind == BUSTER_ABI_LOCATION_STACK_PARTS && parts[k].bytes == 4);
                     const uint32_t load = packed ? X86_FORM_MOV_R32_RM32 : X86_FORM_MOV_R64_RM64;
                     const uint32_t store = packed ? X86_FORM_MOV_RM32_R32 : X86_FORM_MOV_RM64_R64;
@@ -10821,7 +10865,7 @@ static void tier0_emit_prologue(const Tier0Function* function, const Tier0Frame*
             {
                 if (parts[k].reg != BUSTER_TIER0_PART_STACK)
                 {
-                    tier0_store_part(writer, parts[k].reg, parts[k].bytes, homes[p], parts[k].offset);
+                    tier0_store_part(writer, parts[k].reg, parts[k].bytes, homes[p], parts[k].offset, location.flags == BUSTER_ABI_FLAG_SWIFT_PAIR);
                 }
             }
         }

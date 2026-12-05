@@ -194,6 +194,14 @@ static FastBodyScan fast_cc_prescan_body(const FastCCState* cc, uint32_t start_p
 
 #define BUSTER_FDIRECT_MAX_FRAME UINT64_C(0x10000000)
 
+// The x86-64 ABI gives a standalone large array 16-byte alignment by default (#978).
+static inline uint32_t fast_cc_object_align(const FastCCState* cc, FastType type, uint32_t size, uint32_t wanted)
+{
+    const uint32_t natural = ftype_align(cc, type);
+    const uint32_t alignment = wanted == 0 && size >= 16u && ftype_is_array(type) ? 16u : wanted;
+    return alignment > natural ? alignment : natural;
+}
+
 static inline int32_t fast_cc_alloc_local(FastCCState* cc, uint32_t size, uint32_t align)
 {
     int32_t result = 0;
@@ -1030,8 +1038,27 @@ static __attribute__((noinline)) FastStaticConst fast_cc_eval_static_const(FastC
                     fast_cc_peek_at(cc, 1u) == FTOK_LPAREN)
                 {
                     cc->pos += 2u;
-                    while (cc->pos < cc->tcount && fast_cc_peek(cc) != FTOK_RPAREN) { cc->pos += 1u; }
-                    if (fast_cc_peek(cc) == FTOK_RPAREN) { cc->pos += 1u; }
+                    if (id == cc->id_builtin_nanf || id == cc->id_builtin_nan)
+                    {
+                        uint32_t length = 0;
+                        if (fast_cc_peek(cc) != FTOK_STR_LIT)
+                        {
+                            fast_cc_bail(cc, "a NaN builtin without an empty string payload");
+                            break;
+                        }
+                        (void)fast_cc_parse_string_lit(cc, &length);
+                        if (length != 0)
+                        {
+                            fast_cc_bail(cc, "a NaN builtin without an empty string payload");
+                            break;
+                        }
+                    }
+                    if (fast_cc_peek(cc) != FTOK_RPAREN)
+                    {
+                        fast_cc_bail(cc, "a floating constant builtin's argument count");
+                        break;
+                    }
+                    cc->pos += 1u;
                     FastStaticConst fc = { 0 };
                     if (id == cc->id_builtin_inff || id == cc->id_builtin_huge_valf) { fc.val = (int64_t)UINT32_C(0x7f800000); fc.is_float = 1u; fc.type = FTYPE_F32; }
                     else if (id == cc->id_builtin_inf || id == cc->id_builtin_huge_val) { fc.val = (int64_t)UINT64_C(0x7ff0000000000000); fc.is_float = 2u; fc.type = FTYPE_F64; }
@@ -1511,7 +1538,7 @@ static __attribute__((cold, noinline)) uint32_t fast_cc_incomplete_array_count(c
 
 // Iterative static/global initializer: allocates storage in `.rodata` / `.data.rel.ro` / `.data`,
 // sizes incomplete arrays (`int a[] = {...}` or `char s[] = "..."`), and emits bytes + relocations!
-static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, FastType* io_type, FastSecId sec, uint32_t align)
+static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, FastType* io_type, FastSecId sec, uint32_t wanted_align)
 {
     typedef struct SInitFrame SInitFrame;
     struct SInitFrame
@@ -1532,8 +1559,7 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
 
     FastByteBuf* buf = sec == FSEC_DATA ? &cc->obj->data :
                        sec == FSEC_RODATA ? &cc->obj->rodata : &cc->obj->data_rel_ro;
-    const uint32_t type_align = ftype_align(cc, root_t);
-    if (align < type_align) { align = type_align; }
+    const uint32_t align = fast_cc_object_align(cc, root_t, ftype_size(cc, root_t), wanted_align);
 
     // Fast path 1: `char s[] = "hello"` or `char s[N] = "hello"` (optionally braced `{"hello"}`)
     const bool is_arr = ftype_is_array(root_t);
@@ -1561,7 +1587,7 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
         // #3577: a string longer than its array (but for the null) is the full pipeline's -Wexcess-initializers.
         if (slen > ar->size) { fast_cc_bail(cc, "a string initializer longer than its array"); return 0; }
         uint8_t* dst = NULL;
-        const uint32_t off = fast_obj_alloc_section(cc->obj, sec, ar->size, align, &dst);
+        const uint32_t off = fast_obj_alloc_section(cc->obj, sec, ar->size, fast_cc_object_align(cc, root_t, ar->size, wanted_align), &dst);
         if (dst != NULL)
         {
             const uint32_t cpy = slen < ar->size ? slen : ar->size;
@@ -1598,7 +1624,11 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
     // An array of unknown size starts as an allocation of no bytes, which grows in place as its elements come
     // (fast_obj_grow).
     const bool inc_arr = is_arr && cc->ctypes[root_t & BUSTER_FTYPE_CIDX_MASK].count == UINT32_MAX;
-    const uint32_t root_off = fast_obj_alloc_section(cc->obj, sec, inc_arr ? 0u : ftype_size(cc, root_t), align, NULL);
+    const bool may_realign = inc_arr && wanted_align == 0 && align < 16u;
+    const uint32_t previous_end = buf->len;
+    FastRelaBuf* const relocs = sec == FSEC_DATA ? &cc->obj->rela_data : sec == FSEC_RODATA ? &cc->obj->rela_rodata : &cc->obj->rela_data_rel_ro;
+    const uint32_t previous_relocs = may_realign ? relocs->count : 0u;
+    uint32_t root_off = fast_obj_alloc_section(cc->obj, sec, inc_arr ? 0u : ftype_size(cc, root_t), may_realign ? 16u : align, NULL);
 
     SInitFrame st[32];
     uint32_t sp = 0;
@@ -1895,6 +1925,22 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
     if (inc_arr && !cc->bailout)
     {
         *io_type = fast_cc_completed_array(cc, root_t, st[0].max_elem);
+        if (may_realign && !cc->obj->overflow && ftype_size(cc, *io_type) < 16u)
+        {
+            // The initializer grew the last allocation in place. Give its provisional padding back for a small array.
+            FastAlloc* const allocation = cc->obj->allocs + cc->obj->alloc_count - 1u;
+            const uint32_t natural_off = (previous_end + align - 1u) & ~(align - 1u);
+            const uint32_t padding = root_off - natural_off;
+            memmove(buf->data + natural_off, buf->data + root_off, allocation->size);
+            for (uint32_t i = previous_relocs; i < relocs->count; i += 1u)
+            {
+                relocs->data[i].r_offset -= padding;
+            }
+            allocation->offset = natural_off;
+            allocation->align = align;
+            buf->len -= padding;
+            root_off = natural_off;
+        }
     }
     return root_off;
 }
@@ -5996,11 +6042,23 @@ static __attribute__((noinline)) void fval_emit_builtin_call(FastExprCtx* ex, ui
     }
     if (id == cc->id_builtin_inff || id == cc->id_builtin_huge_valf) { *out = (FastVal){ .type = FTYPE_F32, .kind = FVAL_FIMM, .imm = (int64_t)UINT32_C(0x7f800000) }; return; }
     if (id == cc->id_builtin_inf || id == cc->id_builtin_huge_val)  { *out = (FastVal){ .type = FTYPE_F64, .kind = FVAL_FIMM, .imm = (int64_t)UINT64_C(0x7ff0000000000000) }; return; }
-    if (id == cc->id_builtin_nanf) { for (uint32_t i = 0; i < argc; i += 1) fval_release(ex, &args[i]); *out = (FastVal){ .type = FTYPE_F32, .kind = FVAL_FIMM, .imm = (int64_t)UINT32_C(0x7fc00000) }; return; }
-    if (id == cc->id_builtin_nan)  { for (uint32_t i = 0; i < argc; i += 1) fval_release(ex, &args[i]); *out = (FastVal){ .type = FTYPE_F64, .kind = FVAL_FIMM, .imm = (int64_t)UINT64_C(0x7ff8000000000000) }; return; }
+    if (id == cc->id_builtin_nanf || id == cc->id_builtin_nan)
+    {
+        // Check the builtin's const char* parameter before folding its result.
+        const FastType character = (cc->unsigned_char ? FTYPE_U8 : FTYPE_I8) | BUSTER_FTYPE_SCALAR_CHAR;
+        fast_cc_check_implicit_conv(cc, ftype_make_ptr(cc, ftype_with_const(character)), args);
+        if (!cc->bailout)
+        {
+            fval_release(ex, &args[0]);
+            const bool narrow = id == cc->id_builtin_nanf;
+            *out = (FastVal){ .type = narrow ? FTYPE_F32 : FTYPE_F64, .kind = FVAL_FIMM,
+                              .imm = narrow ? (int64_t)UINT32_C(0x7fc00000) : (int64_t)UINT64_C(0x7ff8000000000000) };
+        }
+        return;
+    }
     if (id == cc->id_builtin_clzll || id == cc->id_builtin_clz || id == cc->id_builtin_ctzll || id == cc->id_builtin_ctz)
     {
-        if (argc < 1u) { fast_cc_bail(cc, "builtin clz/ctz argc"); return; }
+        if (!ftype_is_int(args[0].type) && !ftype_is_float(args[0].type)) { fast_cc_bail(cc, "a bit builtin of a non-arithmetic argument"); return; }
         const bool is64 = (id == cc->id_builtin_clzll || id == cc->id_builtin_ctzll);
         const bool is_clz = (id == cc->id_builtin_clzll || id == cc->id_builtin_clz);
         if (ex->eval_only > 0) { *out = (FastVal){ .type = FTYPE_I32, .kind = FVAL_REG }; return; }
@@ -6020,7 +6078,7 @@ static __attribute__((noinline)) void fval_emit_builtin_call(FastExprCtx* ex, ui
     }
     if (id == cc->id_builtin_bswap16 || id == cc->id_builtin_bswap32 || id == cc->id_builtin_bswap64)
     {
-        if (argc < 1u) { fast_cc_bail(cc, "builtin bswap argc"); return; }
+        if (!ftype_is_int(args[0].type) && !ftype_is_float(args[0].type)) { fast_cc_bail(cc, "a bit builtin of a non-arithmetic argument"); return; }
         const FastType rt = id == cc->id_builtin_bswap16 ? FTYPE_U16 : id == cc->id_builtin_bswap32 ? FTYPE_U32 : FTYPE_U64;
         if (ex->eval_only > 0) { *out = (FastVal){ .type = rt, .kind = FVAL_REG }; return; }
         fval_convert(ex, &args[0], rt);
@@ -6041,7 +6099,7 @@ static __attribute__((noinline)) void fval_emit_builtin_call(FastExprCtx* ex, ui
     }
     if (id == cc->id_builtin_popcount || id == cc->id_builtin_popcountll)
     {
-        if (argc < 1u) { fast_cc_bail(cc, "builtin popcount argc"); return; }
+        if (!ftype_is_int(args[0].type) && !ftype_is_float(args[0].type)) { fast_cc_bail(cc, "a bit builtin of a non-arithmetic argument"); return; }
         const bool is64 = id == cc->id_builtin_popcountll;
         if (ex->eval_only > 0) { *out = (FastVal){ .type = FTYPE_I32, .kind = FVAL_REG }; return; }
         fval_convert(ex, &args[0], is64 ? FTYPE_U64 : FTYPE_U32);
@@ -10103,8 +10161,7 @@ static __attribute__((noinline)) int32_t fast_cc_init_local(FastCCState* cc, Fas
 
     FastType root_t = *io_type;
     if (ftype_is_unsupported(root_t)) { return fast_cc_checked_long_double_local(cc, root_t, extra_align); }
-    uint32_t al = ftype_align(cc, root_t);
-    if (extra_align > al) { al = extra_align; }
+    const uint32_t al = fast_cc_object_align(cc, root_t, ftype_size(cc, root_t), extra_align);
 
     // Fast path 1: `char s[] = "hello"` or `char s[N] = "hello"` (optionally braced)
     const bool is_arr = ftype_is_array(root_t);
@@ -10131,7 +10188,7 @@ static __attribute__((noinline)) int32_t fast_cc_init_local(FastCCState* cc, Fas
         const FastComplexType* ar = cc->ctypes + (root_t & BUSTER_FTYPE_CIDX_MASK);
         // #3577: a string longer than its array (but for the null) is the full pipeline's -Wexcess-initializers.
         if (slen > ar->size) { fast_cc_bail(cc, "a string initializer longer than its array"); return 0; }
-        const int32_t off = fast_cc_alloc_local(cc, ar->size, al);
+        const int32_t off = fast_cc_alloc_local(cc, ar->size, fast_cc_object_align(cc, root_t, ar->size, extra_align));
         const uint32_t ro_off = fast_obj_add_string_lit(cc->obj, sp, slen);
         const uint32_t cpy = (slen + 1u) < ar->size ? (slen + 1u) : ar->size;
         x86_lea_sym(cc->obj, FREG_R10, cc->obj->sec_sym_rodata_str, (int64_t)ro_off);
@@ -10182,7 +10239,7 @@ static __attribute__((noinline)) int32_t fast_cc_init_local(FastCCState* cc, Fas
     }
 
     const uint32_t total_sz = ftype_size(cc, root_t);
-    const int32_t root_off = fast_cc_alloc_local(cc, total_sz, al);
+    const int32_t root_off = fast_cc_alloc_local(cc, total_sz, fast_cc_object_align(cc, root_t, total_sz, extra_align));
     // Zero-initialize the entire local aggregate first (handles `{ 0 }`, partial init, and padding in 1 shot!)
     x86_emit_memzero_inline(cc->obj, FREG_RBP, root_off, total_sz);
 
@@ -13636,7 +13693,8 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                             fast_cc_bail(cc, "uninitialized const object or const member");
                             break;
                         }
-                        loff = fast_cc_alloc_local(cc, ftype_size(cc, dr.type), ftype_align(cc, dr.type));
+                        const uint32_t size = ftype_size(cc, dr.type);
+                        loff = fast_cc_alloc_local(cc, size, fast_cc_object_align(cc, dr.type, size, 0u));
                     }
                     if (lsi != 0)
                     {
@@ -14009,9 +14067,8 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                     }
                     else
                     {
-                        uint32_t al = ftype_align(cc, dr.type);
-                        if (extra_al > al) { al = extra_al; }
-                        sec_off = fast_obj_alloc_section(obj, FSEC_BSS, ftype_size(cc, dr.type), al, NULL);
+                        const uint32_t size = ftype_size(cc, dr.type);
+                        sec_off = fast_obj_alloc_section(obj, FSEC_BSS, size, fast_cc_object_align(cc, dr.type, size, extra_al), NULL);
                     }
                     if (osym != 0)
                     {
@@ -14064,9 +14121,8 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                             fast_cc_bail(cc, "uninitialized const object or const member");
                             break;
                         }
-                        uint32_t al = ftype_align(cc, dr.type);
-                        if (extra_al > al) { al = extra_al; }
-                        loff = fast_cc_alloc_local(cc, ftype_size(cc, dr.type), al);
+                        const uint32_t size = ftype_size(cc, dr.type);
+                        loff = fast_cc_alloc_local(cc, size, fast_cc_object_align(cc, dr.type, size, extra_al));
                     }
                     if (lsi != 0)
                     {
@@ -14783,6 +14839,15 @@ static bool fast_cc_compile_unit(FastCCState* cc)
                     if (cc->bailout) { break; }
                 }
 
+                FastSym* const symbol = cc->syms + si;
+                if (ftype_is_array(dr.type) && extra_al != 0)
+                {
+                    const uint8_t log2 = (uint8_t)(__builtin_ctz(extra_al) + 1u);
+                    if (log2 > symbol->array_align_log2)
+                    {
+                        symbol->array_align_log2 = log2;
+                    }
+                }
                 if (has_init)
                 {
                     if (cc->syms[si].defined != 0)
@@ -14796,7 +14861,12 @@ static bool fast_cc_compile_unit(FastCCState* cc)
                     cc->pos += 1u; // '='
                     const bool is_ro = ftype_is_object_const(cc, dr.type);
                     const FastSecId sec = is_ro ? (ftype_contains_ptr(cc, dr.type) ? FSEC_DATA_REL_RO : FSEC_RODATA) : FSEC_DATA;
-                    const uint32_t sec_off = fast_cc_init_static(cc, &dr.type, sec, extra_al);
+                    if (ftype_is_array(dr.type) && !cc->ctypes[dr.type & BUSTER_FTYPE_CIDX_MASK].complete)
+                    {
+                        dr.type = symbol->type;
+                    }
+                    const uint32_t wanted = symbol->array_align_log2 != 0 ? 1u << (symbol->array_align_log2 - 1u) : extra_al;
+                    const uint32_t sec_off = fast_cc_init_static(cc, &dr.type, sec, wanted);
                     cc->syms[si].type = dr.type;
                     cc->syms[si].defined = 1u;
                     if (sec != FSEC_DATA) { cc->syms[si].pad_sym[1] = fast_cc_static_fold_class(cc, dr.type, sec, sec_off); }
@@ -14884,7 +14954,8 @@ static bool fast_cc_compile_unit(FastCCState* cc)
             if ((s->use_flags & BUSTER_FSYM_UNSUPPORTED) != 0) { fast_cc_bail(cc, "tentative unsupported global"); break; }
             if (BUSTER_FAST_OBJECT_INCOMPLETE(cc, s->type, 0u) != 0) { fast_cc_bail(cc, "tentative definition of an incomplete type"); break; }
             const uint32_t sz = ftype_size(cc, s->type);
-            const uint32_t al = ftype_align(cc, s->type);
+            const uint32_t wanted = s->array_align_log2 != 0 ? 1u << (s->array_align_log2 - 1u) : 0u;
+            const uint32_t al = fast_cc_object_align(cc, s->type, sz, wanted);
             const uint32_t boff = fast_obj_alloc_section(obj, FSEC_BSS, sz, al, NULL);
             s->defined = 1u;
             s->section = FSEC_BSS;
