@@ -2087,7 +2087,8 @@ static void x86_zen5_print_observation(const char* name, const char* experiment,
 // Whether `measured` reproduces the table's row `entry`: the same masks, each latency within half a cycle or 10%, each
 // throughput within a 32nd of a cycle or 10% of this run's median or inside its passes' range (`independent`'s least
 // and greatest: kortest's and ktest's passes are 0.5 or 1.0 cycles, either way in one process), each op count within an
-// eighth or 5%. The pipes are reported, not required: a bit near its threshold can change between processes
+// eighth or 5%. The recorded KORTESTD fixture can also stay in its half-cycle mode for every pass. The pipes are
+// reported, not required: a bit near its threshold can change between processes
 // (docs/x86-zen5.md).
 static bool x86_zen5_reproduces(const X86CostCase* entry, const X86CostRow* measured, const X86CostObservation* independent)
 {
@@ -2116,6 +2117,12 @@ static bool x86_zen5_reproduces(const X86CostCase* entry, const X86CostRow* meas
         {
             const double cycles = table / BUSTER_X86_COST_SCALE;
             within = cycles >= independent->minimum * 0.9 - 1.0 / 32 && cycles <= independent->maximum * 1.1 + 1.0 / 32;
+            // The original calibration and the #1432 run observed this mode with the same independent-loop bytes.
+            const bool kortestd_half = entry->form == X86_FORM_KORTESTD_K_K && entry->operands == X86_COST_REGISTER &&
+                                      independent->hash == UINT64_C(0x1221a01de60281c3) && table == BUSTER_X86_COST_SCALE &&
+                                      value == BUSTER_X86_COST_SCALE / 2 && independent->minimum >= 0.5 - 1.0 / 32 &&
+                                      independent->maximum <= 0.5 + 1.0 / 32;
+            within |= kortestd_half;
         }
         same = within;
     }

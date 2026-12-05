@@ -373,6 +373,34 @@ static bool x86_zen5_test_programs(void)
     return valid;
 }
 
+static bool x86_zen5_test_kortestd_modes(void)
+{
+    const X86CostCase* entry = &x86_zen5_cases[X86_COST_CASE_KORTESTD_K_K_REGISTER];
+    X86CostRow measured = { .measured = entry->measured, .derived = entry->derived, .absent = entry->absent };
+    memcpy(measured.values, entry->values, sizeof(measured.values));
+    X86CostObservation independent = { .ran = true, .cycles = 1.0, .minimum = 1.0, .maximum = 1.0, .hash = UINT64_C(0x1221a01de60281c3) };
+    bool valid = x86_zen5_test_expect(x86_zen5_reproduces(entry, &measured, &independent), "KORTESTD reproduces its table mode");
+
+    measured.values[X86_COST_THROUGHPUT] = BUSTER_X86_COST_SCALE / 2;
+    independent.cycles = independent.minimum = 0.500062;
+    independent.maximum = 0.500601;
+    valid &= x86_zen5_test_expect(x86_zen5_reproduces(entry, &measured, &independent), "KORTESTD reproduces the recorded half-cycle mode");
+    independent.hash ^= 1;
+    valid &= x86_zen5_test_expect(!x86_zen5_reproduces(entry, &measured, &independent), "the alternate mode requires the recorded loop bytes");
+    independent.hash ^= 1;
+
+    X86CostCase other = *entry;
+    other.form = X86_FORM_KORTESTW_K_K;
+    valid &= x86_zen5_test_expect(!x86_zen5_reproduces(&other, &measured, &independent), "the alternate mode belongs to the dword register fixture");
+    measured.values[X86_COST_RETIRED_OPS] += BUSTER_X86_COST_SCALE;
+    valid &= x86_zen5_test_expect(!x86_zen5_reproduces(entry, &measured, &independent), "the alternate throughput must reproduce the other columns");
+    measured.values[X86_COST_RETIRED_OPS] = entry->values[X86_COST_RETIRED_OPS];
+    measured.values[X86_COST_THROUGHPUT] = 3 * BUSTER_X86_COST_SCALE / 4;
+    independent.cycles = independent.minimum = independent.maximum = 0.75;
+    valid &= x86_zen5_test_expect(!x86_zen5_reproduces(entry, &measured, &independent), "a throughput between the recorded modes does not reproduce the row");
+    return valid;
+}
+
 static int run_x86_zen5_tests(void)
 {
     bool valid = x86_encoder_initialize() && x86_semantics_initialize() && x86_zen5_initialize();
@@ -381,6 +409,7 @@ static int run_x86_zen5_tests(void)
     valid &= x86_zen5_test_packed_numeric();
     valid &= x86_zen5_test_programs();
     valid &= x86_zen5_test_table();
+    valid &= x86_zen5_test_kortestd_modes();
     return valid ? 0 : 1;
 }
 

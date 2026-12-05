@@ -4,8 +4,8 @@
 // The closed identity and file contract for hosted Zen 5 measurement bundles (#2035).
 // `seal ROOT IDENTITY` records a complete, regular-file-only tree. `verify ROOT EXPECTED`
 // compares its independently supplied identity and regenerates the exact file manifest.
-// `archive FILE` accepts only bounded, unambiguous ustar files under bundle/, before
-// the shell extracts them. No executable from a bundle runs in this verifier.
+// `archive FILE` or `archive - BYTES` checks bounded, unambiguous ustar archives
+// under bundle/ before extraction. No executable from a bundle runs here.
 // This administrative reader is outside compiler and measurement hot paths. SHA-256
 // is the performance tools' existing first-party implementation, streamed per file.
 #define _GNU_SOURCE
@@ -889,23 +889,48 @@ static bool bundle_tar_name(const unsigned char header[512], bool directory, cha
     return valid;
 }
 
-static bool bundle_archive(const char* path)
+static bool bundle_discard(FILE* file, uint64_t length)
 {
-    const int descriptor = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    FILE* file = descriptor >= 0 ? fdopen(descriptor, "rb") : NULL;
-    if (file == NULL && descriptor >= 0)
+    unsigned char block[65536];
+    while (length != 0)
     {
-        close(descriptor);
+        const size_t count = length < sizeof(block) ? (size_t)length : sizeof(block);
+        if (fread(block, 1, count, file) != count)
+        {
+            return false;
+        }
+        length -= count;
     }
-    struct stat status;
-    bool valid = file != NULL && fstat(fileno(file), &status) == 0 && S_ISREG(status.st_mode) &&
-                 status.st_size >= 1024 && (uint64_t)status.st_size <= BUSTER_BUNDLE_ARCHIVE_LIMIT && status.st_size % 512 == 0;
+    return true;
+}
+
+static bool bundle_archive(const char* path, uint64_t stream_bytes)
+{
+    const bool streaming = path == NULL;
+    FILE* file = stdin;
+    uint64_t remaining = stream_bytes;
+    bool valid = true;
+    if (!streaming)
+    {
+        const int descriptor = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        file = descriptor >= 0 ? fdopen(descriptor, "rb") : NULL;
+        if (file == NULL && descriptor >= 0)
+        {
+            close(descriptor);
+        }
+        struct stat status;
+        valid = file != NULL && fstat(fileno(file), &status) == 0 && S_ISREG(status.st_mode) && status.st_size >= 0;
+        if (valid)
+        {
+            remaining = (uint64_t)status.st_size;
+        }
+    }
+    valid = valid && remaining >= 1024 && remaining <= BUSTER_BUNDLE_ARCHIVE_LIMIT && remaining % 512 == 0;
     BundleTree members =
     {
         0
     };
     bool ended = false;
-    uint64_t remaining = valid ? (uint64_t)status.st_size : 0;
     while (valid && remaining >= 512 && !ended)
     {
         unsigned char header[512];
@@ -950,11 +975,10 @@ static bool bundle_archive(const char* path)
             valid = valid && padded <= remaining;
             if (valid)
             {
-                // Skip complete content blocks without reading them twice. The caller has
-                // checked the external archive SHA-256; verify checks extracted contents.
-                // Still reject nonzero file padding, which no producer writes.
+                // Skip content blocks. The caller checks the archive SHA-256 and verify
+                // checks extracted contents. Padding must still contain only zeros.
                 const uint64_t complete = size & ~UINT64_C(511);
-                valid = fseeko(file, (off_t)complete, SEEK_CUR) == 0;
+                valid = streaming ? bundle_discard(file, complete) : fseeko(file, (off_t)complete, SEEK_CUR) == 0;
                 if (valid && complete != padded)
                 {
                     unsigned char tail[512];
@@ -985,14 +1009,18 @@ static bool bundle_archive(const char* path)
             }
         }
     }
-    if (file != NULL)
+    if (streaming)
+    {
+        valid = valid && fgetc(file) == EOF && !ferror(file);
+    }
+    else if (file != NULL)
     {
         valid = fclose(file) == 0 && valid;
     }
     bundle_free(&members);
     if (!valid)
     {
-        bundle_error("archive is not a complete, unambiguous regular-file ustar bundle", path);
+        bundle_error("archive is not a complete, unambiguous regular-file ustar bundle", streaming ? "stdin" : path);
     }
     return valid;
 }
@@ -1006,7 +1034,13 @@ int main(int argc, char** argv)
     }
     else if (argc == 3 && strcmp(argv[1], "archive") == 0)
     {
-        valid = bundle_archive(argv[2]);
+        valid = bundle_archive(argv[2], 0);
+    }
+    else if (argc == 4 && strcmp(argv[1], "archive") == 0 && strcmp(argv[2], "-") == 0)
+    {
+        const size_t length = strlen(argv[3]);
+        const bool bounded = length > 0 && length <= 11 && strspn(argv[3], "0123456789") == length;
+        valid = bundle_archive(NULL, bounded ? strtoull(argv[3], NULL, 10) : 0);
     }
     else if (argc == 3 && strcmp(argv[1], "verify-identity") == 0)
     {
@@ -1031,7 +1065,7 @@ int main(int argc, char** argv)
     }
     else
     {
-        fprintf(stderr, "usage: measurement-bundle seal ROOT IDENTITY | verify ROOT EXPECTED_IDENTITY | verify-identity IDENTITY | archive TAR | tree-digest ROOT\n");
+        fprintf(stderr, "usage: measurement-bundle seal ROOT IDENTITY | verify ROOT EXPECTED_IDENTITY | verify-identity IDENTITY | archive TAR | archive - BYTES | tree-digest ROOT\n");
     }
     return valid ? 0 : 1;
 }

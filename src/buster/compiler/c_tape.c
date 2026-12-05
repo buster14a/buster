@@ -3,7 +3,8 @@
 //
 // The tape path's translation unit (#3743): a plain -c of a single C file (#3820), built for throughput. It owns
 // c_tape_base.c (the contract), c_tape_front.c (bytes to windows of final tokens) and c_tape_cc.c (windows to x86-64
-// code and the object) privately, so that the three compile and inline as one unit and their symbols stay local.
+// code and the object) privately, so that the three compile and inline as one unit and their symbols stay local;
+// and c_tape_pipe.c, which runs the front on a thread of its own where a compile asks for that.
 //
 // Entry point: c_tape_try_compile (c_tape.h), which compiles the driver's request or leaves it to the full pipeline.
 // docs/tape-path.md has the design and its measurements.
@@ -17,6 +18,7 @@
 
 #include "buster/compiler/c_tape_base.c"
 #include "buster/compiler/c_tape_front.c"
+#include "buster/compiler/c_tape_pipe.c"
 #include "buster/compiler/c_tape_cc.c"
 
 #include <stdio.h>
@@ -65,6 +67,7 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
     {
         // (Whether the unit is large, the front decides from the main file it opens.)
         arena.huge_way = request->avoid_huge_pages ? BUSTER_TAPE_HUGE_NONE : BUSTER_TAPE_HUGE_UNREAD;
+        arena.piped = request->tape_pipe;
         Tape tape = { 0 };
         const char* bail = NULL;
         if (tape_front_open(&tape, &arena, request))
@@ -77,8 +80,16 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
             {
                 request->mark_stage(request->clock_context, request->stage_setup);
             }
+            // Where asked, and the compile may run on two CPUs, the front on a thread of its own: the generator
+            // reads the pipe's view of the tape then (c_tape_pipe.c).
+            Tape* const view = request->tape_pipe ? tape_pipe_open(&tape, &arena) : NULL;
             TapeCompiled compiled;
-            bool compiled_ok = tape_cc_compile(&tape, &arena, request, &compiled) && tape.bail == NULL;
+            bool compiled_ok = tape_cc_compile(view != NULL ? view : &tape, &arena, request, &compiled);
+            if (view != NULL)
+            {
+                tape_pipe_close(view, request->out_pipe_windows);
+            }
+            compiled_ok = compiled_ok && tape.bail == NULL;
             if (compiled_ok && request->dependencies != NULL)
             {
                 // -MD and its kin (#3820): the files the front read, before the object is written, as the full pipeline
@@ -90,7 +101,7 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
             }
             if (request->mark_stage != NULL)
             {
-                // One stage: the front's work happens inside the generator's pulls.
+                // One stage: the front's work happens inside the generator's pulls, or beside them.
                 request->mark_stage(request->clock_context, request->stage_codegen);
             }
             if (compiled_ok)

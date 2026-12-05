@@ -260,6 +260,16 @@ reject 'extra placement' "$reader" seal "$bundle" "$work/expected.tsv"
 fresh
 tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --blocking-factor=1 -C "$work/stage" -cf "$work/plain.tar" bundle
 accept 'regular-file ustar archive' "$reader" archive "$work/plain.tar"
+stream_archive()
+{
+    cat -- "$1" | "$reader" archive - "$2"
+}
+tar_bytes=$(stat -c %s -- "$work/plain.tar")
+accept 'regular-file ustar archive through a pipe' stream_archive "$work/plain.tar" "$tar_bytes"
+reject 'short stream' stream_archive "$work/plain.tar" "$((tar_bytes + 512))"
+cp -- "$work/plain.tar" "$work/long.tar"
+printf extra >> "$work/long.tar"
+reject 'data beyond declared archive size' stream_archive "$work/long.tar" "$tar_bytes"
 mkfifo "$work/archive-fifo"
 reject 'FIFO instead of an archive' timeout 5s "$reader" archive "$work/archive-fifo"
 ln -s "$work/plain.tar" "$work/archive-link"
@@ -273,6 +283,7 @@ tar --format=ustar -C "$work/stage" -cf "$work/outside.tar" bundle outside
 reject 'outside archive root' "$reader" archive "$work/outside.tar"
 tar --format=ustar --transform='s|^bundle/head|bundle/../head|' -C "$work/stage" -cf "$work/traversal.tar" bundle
 reject 'archive parent traversal' "$reader" archive "$work/traversal.tar"
+reject 'archive parent traversal through a pipe' stream_archive "$work/traversal.tar" "$(stat -c %s -- "$work/traversal.tar")"
 tar --format=ustar --transform='s|^bundle|/bundle|' -C "$work/stage" -cf "$work/absolute.tar" bundle
 reject 'absolute archive path' "$reader" archive "$work/absolute.tar"
 ln -s head/build/compiler "$bundle/link"
@@ -306,6 +317,7 @@ printf a > "$work/tiny/bundle/file"
 tar --format=ustar --blocking-factor=1 -C "$work/tiny" -cf "$work/padding.tar" bundle
 printf X | dd of="$work/padding.tar" bs=1 seek=1025 conv=notrunc status=none
 reject 'nonzero file padding' "$reader" archive "$work/padding.tar"
+reject 'nonzero file padding through a pipe' stream_archive "$work/padding.tar" "$(stat -c %s -- "$work/padding.tar")"
 
 # Public shell contract: immutable publication, independent run identity, closed
 # extraction and no execution of an incoming compiler/oracle on a hosted CPU.
@@ -336,8 +348,124 @@ reject 'another run' env GITHUB_RUN_ID=43 bash "$root/tools/ci/zen5-bundle.sh" i
 reject 'another attempt' env BUSTER_BUNDLE_ATTEMPT=2 bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
 reject 'another head' env GITHUB_SHA="$base" bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
 reject 'another base' env BUSTER_BUNDLE_BASE="$base" bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
+reject 'another placement selection' env BUSTER_BUNDLE_CHECKER=true bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
+mkdir "$work/no-space-bin"
+cat > "$work/no-space-bin/df" <<'DF'
+#!/bin/sh
+printf 'Avail\n0\n'
+DF
+chmod +x "$work/no-space-bin/df"
+reject 'install needs available space before expanding the archive' env PATH="$work/no-space-bin:$PATH" \
+    bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
+grep -q 'staging needs .* bytes including runner headroom' "$work/log" || fail 'installer did not report the space requirement'
+accept 'requested source can differ from workflow source' env GITHUB_SHA="$base" BUSTER_BUNDLE_HEAD="$head" \
+    BUSTER_BUNDLE_CHECKER=false bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/requested"
 test ! -e "$work/refused" || fail 'failed consumer installed a tree'
 pass
+
+mkdir "$work/runtime"
+printf 'verified and baked compiler\n' > "$work/runtime/compiler"
+sha256sum "$work/runtime/compiler" > "$work/runtime/runtime.sha256"
+runtime_digest=$(sha256sum < "$work/runtime/runtime.sha256" | cut -c 1-64)
+accept 'sealed installed runtime' bash "$root/tools/ci/zen5-bundle.sh" verify-runtime "$work/runtime" "$runtime_digest"
+printf 'changed compiler\n' > "$work/runtime/compiler"
+reject 'changed installed executable' bash "$root/tools/ci/zen5-bundle.sh" verify-runtime "$work/runtime" "$runtime_digest"
+sha256sum "$work/runtime/compiler" > "$work/runtime/runtime.sha256"
+reject 'replacement runtime manifest' bash "$root/tools/ci/zen5-bundle.sh" verify-runtime "$work/runtime" "$runtime_digest"
+
+# Benchpress starts with a shallow head. A comparison commit fetched by SHA
+# may exist only at FETCH_HEAD, so its runtime worktree must use that object
+# store directly. Stop at capability admission before any fixture can execute.
+(
+    work="$work/shallow-regression"
+    bundle="$work/stage/bundle"
+    mkdir "$work"
+    fixture "$base" checker
+    git init --quiet "$work/upstream"
+    cp -a -- "$bundle/base/src" "$work/upstream/"
+    git -C "$work/upstream" add src
+    git -C "$work/upstream" -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m base
+    base=$(git -C "$work/upstream" rev-parse HEAD)
+    printf 'head resource\n' >> "$work/upstream/src/buster/include/stddef.h"
+    git -C "$work/upstream" -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -am head
+    head=$(git -C "$work/upstream" rev-parse HEAD)
+    git clone --quiet --depth=1 "file://$work/upstream" "$work/shallow"
+    ! git -C "$work/shallow" cat-file -e "$base^{commit}" 2>/dev/null || fail 'comparison present before the fixture fetch'
+    identity "$base" checker
+    sed -i "s/^head_tree.*/head_tree\t$(git -C "$work/upstream" rev-parse "$head^{tree}")/;s/^base_tree.*/base_tree\t$(git -C "$work/upstream" rev-parse "$base^{tree}")/" "$work/expected.tsv"
+    mkdir -p "$bundle/inputs/raddebugger/src/raddbg" "$bundle/harness/program-quality/docs/measurements/generated-programs-2039-2026-12-02"
+    touch "$bundle/inputs/raddebugger/src/raddbg/raddbg_main.c" "$bundle/harness/program-quality/docs/measurements/generated-programs-2039-2026-12-02/capture.c"
+    printf '%s\n' "$head" > "$bundle/inputs/raddebugger.REVISION"
+    printf 'hosted_preparation_seconds\t1\n' > "$bundle/records/preparation.tsv"
+    for side in head base; do printf 'passed\n' > "$bundle/records/$side-ownership"; done
+    export GITHUB_SHA=$head BUSTER_BUNDLE_BASE=$base GITHUB_OUTPUT="$work/shallow-output"
+    bash "$root/tools/ci/zen5-bundle.sh" pack "$bundle" "$work/expected.tsv" "$work/shallow-product"
+    archive=$(sed -n 's/^digest=//p' "$GITHUB_OUTPUT")
+    identity_sha=$(sed -n 's/^identity_digest=//p' "$GITHUB_OUTPUT")
+    mkdir "$work/capability-stop"
+    export REAL_CC=$(command -v cc)
+    cat > "$work/capability-stop/cc" <<'CC'
+#!/usr/bin/env bash
+set -euo pipefail
+for argument; do
+    if [[ "$argument" == */zen5-capabilities.c ]]; then
+        printf '#!/bin/sh\nexit 73\n' > "${@: -1}"
+        chmod 755 "${@: -1}"
+        exit 0
+    fi
+done
+exec "$REAL_CC" "$@"
+CC
+    chmod 755 "$work/capability-stop/cc"
+    status=0
+    PATH="$work/capability-stop:$PATH" bash "$root/tools/ci/zen5-bundle.sh" install-runtime "$work/shallow-product" \
+        "$archive" "$identity_sha" "$work/shallow-installed" "$work/shallow" "$work/shallow-runtime" || status=$?
+    test "$status" -eq 73 && test "$(git -C "$work/shallow-runtime/base" rev-parse HEAD)" = "$base" || fail 'shallow comparison did not reach admission'
+    test ! -e "$FIXTURE_EXECUTION" && test ! -e "$work/shallow-runtime/runtime.sha256" || fail 'failed activation executed or published a runtime'
+
+    mkdir "$work/full-volume" "$work/mount-fixture"
+    export FIXTURE_FULL_VOLUME="$work/full-volume" REAL_DF REAL_AWK
+    REAL_DF=$(command -v df)
+    REAL_AWK=$(command -v awk)
+    cat > "$work/mount-fixture/df" <<'DF'
+#!/usr/bin/env bash
+case "${@: -1}" in
+    "${FIXTURE_FULL_VOLUME:-}"|"${FIXTURE_FULL_SPOOL:-}"/zen5-transport.*) printf 'Avail\n0\n' ;;
+    /tmp) printf 'Avail\n20000000000\n' ;;
+    *) exec "$REAL_DF" "$@" ;;
+esac
+DF
+    cat > "$work/mount-fixture/awk" <<'AWK'
+#!/usr/bin/env bash
+if [[ "${@: -1}" == /proc/meminfo ]]; then
+    printf '%s\n' "${FIXTURE_AVAILABLE_MEMORY:-16000000000}"
+else
+    exec "$REAL_AWK" "$@"
+fi
+AWK
+    cat > "$work/mount-fixture/findmnt" <<'FINDMNT'
+#!/bin/sh
+printf 'tmpfs %s\n' "${FIXTURE_MOUNT_OPTIONS:-rw,nosuid,nodev}"
+FINDMNT
+    chmod +x "$work/mount-fixture/"*
+    git clone --quiet --depth=1 "file://$work/upstream" "$work/shallow-alternate"
+    arguments=("$work/shallow-product" "$archive" "$identity_sha" "$work/full-volume/installed"
+        "$work/shallow-alternate" "$work/alternate-runtime")
+    reject 'alternate runtime staging must allow executable mapping' env PATH="$work/mount-fixture:$PATH" \
+        FIXTURE_MOUNT_OPTIONS=rw,noexec bash "$root/tools/ci/zen5-bundle.sh" install-runtime "${arguments[@]}"
+    grep -q 'requires an executable tmpfs' "$work/log" || fail 'installer did not report the mount requirement'
+    reject 'alternate runtime staging needs memory headroom' env PATH="$work/mount-fixture:$PATH" \
+        FIXTURE_AVAILABLE_MEMORY=0 bash "$root/tools/ci/zen5-bundle.sh" install-runtime "${arguments[@]}"
+    grep -q 'insufficient available memory' "$work/log" || fail 'installer did not report the memory requirement'
+    status=0
+    PATH="$work/mount-fixture:$work/capability-stop:$PATH" bash "$root/tools/ci/zen5-bundle.sh" install-runtime \
+        "${arguments[@]}" > "$work/log" 2>&1 || status=$?
+    staging=$(sed -n 's/^zen5-bundle: using job-owned runtime staging at //p' "$work/log")
+    test "$status" -eq 73 && test "$(git -C "$work/alternate-runtime/base" rev-parse HEAD)" = "$base" || { cat "$work/log"; fail 'alternate staging did not reach admission'; }
+    [[ "$staging" == /tmp/buster-zen5-runtime.* && ! -e "$staging" && ! -e "$work/full-volume/installed" ]] ||
+        fail 'failed alternate staging left installation files behind'
+)
+checks=$((checks + 4))
 # The GitHub ZIP transport must assemble multiple ranges in byte order and
 # publish only the two expected entries, without extracting names from the ZIP.
 mkdir "$work/transport-bin" "$work/transport-source"
@@ -372,9 +500,22 @@ artifact_metadata()
 }
 (cd "$work/transport-source" && zip -0q "$FIXTURE_ARTIFACT_ZIP" bundle.tar.zst identity.tsv)
 artifact_metadata
+reject 'download needs available space before requesting ranges' env PATH="$work/no-space-bin:$work/transport-bin:$PATH" \
+    bash "$root/tools/ci/zen5-bundle.sh" download zen5-bundle-42-1 "$work/refused"
+grep -q 'staging needs .* bytes including runner headroom' "$work/log" || fail 'transport did not report the space requirement'
 accept 'multi-range ZIP transport' "${transport[@]}" zen5-bundle-42-1 "$work/downloaded"
 accept 'ordered range assembly' cmp -- "$work/transport-source/bundle.tar.zst" "$work/downloaded/bundle.tar.zst"
 accept 'transport preserves identity' cmp -- "$work/transport-source/identity.tsv" "$work/downloaded/identity.tsv"
+alternate_transport=(env PATH="$work/shallow-regression/mount-fixture:$work/transport-bin:$PATH"
+    REAL_DF="$(command -v df)" REAL_AWK="$(command -v awk)" FIXTURE_FULL_SPOOL="$RUNNER_TEMP"
+    FIXTURE_MOUNT_OPTIONS=rw,noexec bash "$root/tools/ci/zen5-bundle.sh" download)
+accept 'ZIP transfer uses data-only tmpfs when runner staging is full' "${alternate_transport[@]}" zen5-bundle-42-1 "$work/alternate-download"
+staging=$(sed -n 's/^zen5-bundle: using job-owned transfer staging at //p' "$work/log")
+[[ "$staging" == /tmp/buster-zen5-transfer.* && ! -e "$staging" ]] || fail 'ZIP transfer left temporary staging behind'
+accept 'alternate ZIP assembly preserves the compressed archive' cmp -- "$work/transport-source/bundle.tar.zst" "$work/alternate-download/bundle.tar.zst"
+accept 'alternate ZIP assembly preserves identity' cmp -- "$work/transport-source/identity.tsv" "$work/alternate-download/identity.tsv"
+reject 'alternate ZIP staging needs enough memory' env FIXTURE_AVAILABLE_MEMORY=0 "${alternate_transport[@]}" zen5-bundle-42-1 "$work/refused"
+grep -q 'insufficient available memory for transfer staging' "$work/log" || fail 'transport did not report the memory requirement'
 reject 'short range' env FIXTURE_SHORT_RANGE=1 "${transport[@]}" zen5-bundle-42-1 "$work/refused"
 reject 'ZIP from different source' env GITHUB_SHA="$base" "${transport[@]}" zen5-bundle-42-1 "$work/refused"
 reject 'ZIP from another run' "${transport[@]}" zen5-bundle-43-1 "$work/refused"

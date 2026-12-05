@@ -210,6 +210,15 @@ oracle_runtime()
     fi
 }
 
+probe_oracle()
+{
+    local directory=$1 output=$2
+    supervise "$output/oracle-loader" 15 env -i "PATH=$PATH" LC_ALL=C "$directory/bin/loader" \
+        --inhibit-cache --library-path "$directory/lib" --list "$directory/bin/oracle"
+    printf 'format\tbuster-zen5-oracle-runtime-v1\nroot\t%s\nstatus\t%s\n' "$directory" "$command_status" > "$output/oracle-runtime.tsv"
+    oracle_runtime "$output" yes
+}
+
 validate_records()
 {
     local output=$1 name side variant product
@@ -337,9 +346,7 @@ PRAGMA
     # A --library-path hint alone permits a fallback into the consumer's system directories. Admit the actual
     # startup resolution before invoking the oracle, with loader injection variables absent from both commands.
     loader=(env -i "PATH=$PATH" LC_ALL=C "$bundle/oracle/bin/loader" --inhibit-cache --library-path "$bundle/oracle/lib")
-    supervise "$output/oracle-loader" 15 "${loader[@]}" --list "$bundle/oracle/bin/oracle"
-    printf 'format\tbuster-zen5-oracle-runtime-v1\nroot\t%s\nstatus\t%s\n' "$bundle/oracle" "$command_status" > "$output/oracle-runtime.tsv"
-    oracle_runtime "$output" yes
+    probe_oracle "$bundle/oracle" "$output"
     for product in reference prepared; do
         oracle=(env -i "PATH=$PATH" LC_ALL=C "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" "${BUSTER_PPF_PRAGMA_ORACLE:?}")
         if [ "$product" = prepared ]; then
@@ -475,5 +482,11 @@ report()
 case "${1:-}" in
     capture) [ "$#" -eq 3 ]; capture "$2" "$3" ;;
     report) [ "$#" -eq 2 ]; report "$2" ;;
-    *) echo 'usage: zen5-qualify.sh capture BUNDLE OUTPUT | report OUTPUT' >&2; exit 2 ;;
+    oracle)
+        [ "$#" -eq 3 ]
+        work=$(mktemp -d "${RUNNER_TEMP:?}/zen5-oracle.XXXXXXXX")
+        cc -std=c17 -O2 -Wall -Wextra -Werror -march=x86-64 -mtune=generic "$root/tools/ci/build-budget.c" -o "$work/build-budget"
+        probe_oracle "$(realpath "$2")" "$3"
+        ;;
+    *) echo 'usage: zen5-qualify.sh capture BUNDLE OUTPUT | report OUTPUT | oracle DIRECTORY OUTPUT' >&2; exit 2 ;;
 esac
