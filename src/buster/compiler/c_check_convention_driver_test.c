@@ -261,7 +261,7 @@ static void check_test_driver_ocl_avx512(CheckTest* test, const char* clang, con
     unlink(linked);
 }
 
-static void check_test_driver_swift_abi_paths(CheckTest* test, const char* clang, const char* executable, const char* directory, const char* fixture, bool tier1)
+static void check_test_driver_swift_abi_paths(CheckTest* test, const char* clang, const char* executable, const char* directory, const char* fixture, bool tier1, bool clang_interop)
 {
     char source[PATH_MAX];
     if (!check_test_fixture_path(source, sizeof(source), fixture))
@@ -315,13 +315,12 @@ static void check_test_driver_swift_abi_paths(CheckTest* test, const char* clang
         }
         free(text);
     }
-    // Both mixed directions and the Clang reference run. An all-Buster executable could agree with itself on a
-    // misplaced register or stack slot, so the mixed runs are the ABI check.
+    // Cross-link Clang in both directions for interop, or cross-link all Buster paths for a value regression.
     for (uint32_t caller = 0; compiled && caller < compiler_count; caller += 1)
     {
         for (uint32_t callee = 0; callee < compiler_count; callee += 1)
         {
-            if (caller != 0 && callee != 0)
+            if ((caller == 0 || callee == 0) != clang_interop)
             {
                 continue;
             }
@@ -352,7 +351,7 @@ static void check_test_driver_swift_abi_paths(CheckTest* test, const char* clang
 
 static void check_test_driver_swift_abi(CheckTest* test, const char* clang, const char* executable, const char* directory, const char* fixture)
 {
-    check_test_driver_swift_abi_paths(test, clang, executable, directory, fixture, true);
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, fixture, true, true);
 }
 
 // Cross-link the same fixtures in both directions. Keep the ordinary System V control alongside Intel OpenCL's
@@ -471,7 +470,9 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-record.c");
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-indirect.c");
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-components.c");
-    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-wide.c", true);
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-wide.c", true, true);
+    // Pinned Clang loses fields in the Clang-only control. Exercise all Buster caller/callee pairs.
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-three-byte.c", true, false);
     snprintf(path, sizeof(path), "%s/convention.c", directory);
     snprintf(object, sizeof(object), "%s/convention.o", directory);
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-scalar.c");
@@ -479,7 +480,7 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-async.c");
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-tail.c");
     check_test_driver_swift_abi(test, clang, executable, directory, "calling-convention/swift-tail-result.c");
-    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-error.c", false);
+    check_test_driver_swift_abi_paths(test, clang, executable, directory, "calling-convention/swift-error.c", false, true);
     for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(conventions); c += 1)
     {
         // The definition, a direct call and a call through a pointer, each a unit of its own.

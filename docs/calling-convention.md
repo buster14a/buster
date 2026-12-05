@@ -2163,6 +2163,15 @@ A dense packed record of eight or sixteen bytes can use integer registers when
 its fields are integers or unaligned floating-point values. Each integer eightbyte
 can spill independently.
 
+The x86-64 Linux `swiftcall` regression passes two three-byte records, each
+containing the signed bytes `{3, 4, 5}`, with one general argument register
+left. Adding the corresponding fields and the offsets 1, 2 and 3 returns
+`{7, 10, 13}` in every pairing of Buster’s scalar and vector paths in both
+native tiers. Clang 23.1.4 compiles both translation units without diagnostics.
+When it compiles and links its own caller and callee, the same source returns
+`{4, 10, 13}` at `-O0` and `{0, 0, 0}` at `-O2`.
+[Regression fixture](../tests/calling-convention/swift-three-byte.c)
+
 A struct or union passes indirectly when its occupied scalar storage proves
 that more than four components are needed. Unaligned fields and whole bytes
 of bit-field storage contribute to the integer byte count. The lower bound accounts for
