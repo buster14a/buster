@@ -197,7 +197,8 @@ says to leave it:
   leave no output;
 - section bounds (#1122) cover interleaved sections sharing a bucket,
   members with different alignments, a singleton and a section with an aligned
-  empty last member. The test checks `__start_` and `__stop_` against each
+  empty last member. The first start/stop pair straddles a 64-symbol scan
+  boundary. The test counts all linker-defined bounds and checks `__start_` and `__stop_` against each
   section's span, checks that a missing weak reference resolves to zero, and
   compares and runs the executables across lane counts.
 - the unwind scanner: `.eh_frame` atoms of each CIE `.eh_frame_hdr` indexes

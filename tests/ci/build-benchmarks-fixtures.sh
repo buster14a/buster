@@ -247,6 +247,20 @@ directory=$(sed -n 's/^BUSTER_BENCHMARK_BUILDS=//p' "$GITHUB_ENV")
 test "$(git -C "$directory/base" rev-parse HEAD)" = "$PAIRED_BASE"
 bash "$helper" cleanup "$directory"
 unset PAIRED_BASE
+reset_case program-quality-dispatch
+export PROGRAM_QUALITY_BASE="$base_sha" AB_CHECKER=false AB_TIER1=true
+bash "$helper"
+directory=$(sed -n 's/^BUSTER_BENCHMARK_BUILDS=//p' "$GITHUB_ENV")
+test "$(git -C "$directory/base" rev-parse HEAD)" = "$PROGRAM_QUALITY_BASE"
+grep -qx 'BUSTER_CHECKER_PLACEMENTS=none' "$GITHUB_ENV"
+test ! -e "$directory/main/compiler-0"
+test ! -e "$directory/head/compiler-0"
+bash "$helper" cleanup "$directory"
+reset_case program-quality-wrong-base
+export PROGRAM_QUALITY_BASE="$new_sha"
+if bash "$helper"; then echo "mismatched program-quality base was accepted" >&2; exit 1; fi
+test ! -s "$GITHUB_ENV"
+unset PROGRAM_QUALITY_BASE
 export GITHUB_EVENT_NAME=pull_request
 
 for side in head base oracle; do
