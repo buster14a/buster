@@ -36,6 +36,30 @@ for script in "$work/full/"*.sh; do bash -n "$script"; done
 ! grep -R -F '${{' "$work/full" > /dev/null
 ! grep -R -F /var/lib/buster-9700x/corpora "$work/full" > /dev/null
 test ! -e "$work/full/program-quality-block.txt"
+
+# The warmup and the sample share a checkout, but each gets its own scratch directory.
+mkdir -p "$work/dominators/build" "$work/dominators-warmup" "$work/dominators-sample"
+cat > "$work/dominators/build/compiler" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+    test-ir-source)
+        test "$2" = --dominators-cfg
+        set -o noclobber
+        printf 'fixture\n' > "$3" ;;
+    benchmark-dominators)
+        if [ "$#" -gt 1 ]; then test "$2" = --cfg && grep -qx fixture "$3"; fi ;;
+    *) exit 2 ;;
+esac
+SH
+chmod +x "$work/dominators/build/compiler"
+(
+    cd "$work/dominators"
+    for invocation in warmup sample; do
+        RUNNER_TEMP="$work/dominators-$invocation" BENCH_PLAN_DIR="$work/full" bash "$work/full/dominators.sh"
+    done
+)
+
 printf 'measure=,\nchecker=false\ntier1_programs=true\nhelpers=true\n' > "$work/program-selection"
 "$work/bench-run" plan --mode compare --selection "$work/program-selection" --workflow "$root/.github/workflows/9700x.yml" \
     --directory "$work/program" > /dev/null
