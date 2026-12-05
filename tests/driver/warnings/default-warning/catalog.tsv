@@ -720,3 +720,8 @@ wc-compat-by-source-pragma	wc-compat-by-source-pragma.c	1	0	0	-	-	-Wc++-compat b
 # A tentative definition's -Wdefault-const-init-var at the unit's end, after the undefined internal functions'
 # and before the unused declarations'.
 tentative-definitions-const-objects-at-the-unit-s-end	tentative-definitions-const-objects-at-the-unit-s-end.c	7	0	1	-	-Wall -Wdefault-const-init -Wunused	tentative definitions' const objects at the unit's end
+complex-component-init-default	complex-component-initializers.c	1	0	0	warning-text	-	only the third complex initializer element is excess by default
+complex-component-init-pedantic	complex-component-initializers.c	3	0	0	warning-text	-pedantic	only component lists get the pedantic extension diagnostic
+complex-component-init-named	complex-component-initializers.c	2	0	0	warning-text	-Wcomplex-component-init -Wno-excess-initializers	the named extension warning is independent of excess elements
+complex-component-init-disabled	complex-component-initializers.c	1	0	0	warning-text	-pedantic -Wno-complex-component-init	the extension warning can be disabled independently
+constexpr-complex-component-init	constexpr-complex-component-init.c	0	0	0	c23	-	a C23 constexpr complex component list initializes both parts
