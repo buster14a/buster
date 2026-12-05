@@ -1502,8 +1502,8 @@ static bool tier0_vector_payload(uint64_t bytes)
 typedef struct Tier0Part Tier0Part;
 struct Tier0Part
 {
+    uint16_t offset;
     uint8_t reg;
-    uint8_t offset;
     uint8_t bytes;
     uint8_t load;
     uint8_t stack;

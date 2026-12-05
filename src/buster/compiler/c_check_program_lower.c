@@ -1445,6 +1445,23 @@ static TypeId check_lower_swift_element(const TypeTable* types, TypeId type, uin
     return 0;
 }
 
+// Map occupied bytes to the two sixteen-byte regions encoded in a Swift layout. Sparse
+// records can have a large alignment gap between these regions. A leaf must fit in full.
+static uint32_t check_lower_swift_region(uint32_t offset, uint32_t bytes, uint32_t* upper)
+{
+    if (offset + bytes <= 16)
+    {
+        return offset;
+    }
+    const uint32_t base = offset < 16 ? 16u : 1u << (31u - (uint32_t)__builtin_clz(offset));
+    if ((*upper != 0 && *upper != base) || base > (16u << BUSTER_ABI_SWIFT_MAX_UPPER_SHIFT) || offset + bytes > base + 16)
+    {
+        return UINT32_MAX;
+    }
+    *upper = base;
+    return 16 + offset - base;
+}
+
 // Classify a record in four-byte units. An unaligned scalar contributes integer bytes. A union
 // preserves a floating component only when every overlapping member agrees on its type.
 static AbiSwiftLayout check_lower_swift_layout(const TypeTable* types, TypeId type)
@@ -1461,6 +1478,7 @@ static AbiSwiftLayout check_lower_swift_layout(const TypeTable* types, TypeId ty
     uint32_t left = 1;
     uint32_t integers = 0;
     uint32_t integer_starts = 0;
+    uint32_t upper = 0;
     uint32_t singles = 0;
     uint32_t doubles = 0;
     uint32_t visits = 0;
@@ -1495,14 +1513,19 @@ static AbiSwiftLayout check_lower_swift_layout(const TypeTable* types, TypeId ty
                 if (types->members.flags[m] == BUSTER_TYPE_MEMBER_BIT_FIELD)
                 {
                     const uint32_t width = types->members.bit_width[m];
-                    if (bits > bytes * 8 || width > bytes * 8 - bits || (width != 0 && (uint64_t)offset * 8 + bits + width > 32u * 8u))
+                    if (bits > bytes * 8 || width > bytes * 8 - bits)
                     {
                         return layout;
                     }
                     if (width != 0)
                     {
-                        check_lower_swift_integer_bytes(offset + (uint32_t)(bits / 8), (uint32_t)((bits % 8 + width + 7) / 8),
-                                                        &integers, &integer_starts, &singles, &doubles);
+                        const uint32_t span = (uint32_t)((bits % 8 + width + 7) / 8);
+                        const uint32_t at = check_lower_swift_region(offset + (uint32_t)(bits / 8), span, &upper);
+                        if (at == UINT32_MAX)
+                        {
+                            return layout;
+                        }
+                        check_lower_swift_integer_bytes(at, span, &integers, &integer_starts, &singles, &doubles);
                     }
                     continue;
                 }
@@ -1529,11 +1552,12 @@ static AbiSwiftLayout check_lower_swift_layout(const TypeTable* types, TypeId ty
         }
         else
         {
-            if (offset + bytes > 32 || !check_lower_swift_scalar(types, field) || (bytes != 1 && bytes != 2 && bytes != 4 && bytes != 8))
+            const uint32_t at = check_lower_swift_region(offset, (uint32_t)bytes, &upper);
+            if (at == UINT32_MAX || !check_lower_swift_scalar(types, field) || (bytes != 1 && bytes != 2 && bytes != 4 && bytes != 8))
             {
                 return layout;
             }
-            const uint32_t start = 1u << (offset / 4);
+            const uint32_t start = 1u << (at / 4);
             const uint32_t occupied = bytes <= 4 ? start : start | (start << 1);
             const uint32_t overlapping = doubles & (occupied | (occupied >> 1));
             const bool single = field == BUSTER_TYPE_FLOAT && offset % bytes == 0 && overlapping == 0 && (integers & occupied) == 0;
@@ -1548,10 +1572,11 @@ static AbiSwiftLayout check_lower_swift_layout(const TypeTable* types, TypeId ty
             }
             else
             {
-                check_lower_swift_integer_bytes(offset, (uint32_t)bytes, &integers, &integer_starts, &singles, &doubles);
+                check_lower_swift_integer_bytes(at, (uint32_t)bytes, &integers, &integer_starts, &singles, &doubles);
             }
         }
     }
+    layout.upper_shift = upper == 0 ? 0 : (uint8_t)(__builtin_ctz(upper) - 4);
     uint32_t count = 0;
     for (uint32_t k = 0; k < 8; k += 1)
     {
@@ -1562,7 +1587,7 @@ static AbiSwiftLayout check_lower_swift_layout(const TypeTable* types, TypeId ty
         }
         const bool floating = ((singles | doubles) & bit) != 0;
         const bool wide = (doubles & bit) != 0 || (!floating && (k & 1u) == 0 && (integers & (bit << 1)) != 0);
-        if ((!floating && (integer_starts & bit) == 0) || k * 4 + (wide ? 8u : 4u) > size)
+        if ((!floating && (integer_starts & bit) == 0) || abi_swift_lane_offset(k, layout.upper_shift) + (wide ? 8u : 4u) > size)
         {
             return (AbiSwiftLayout){ 0 };
         }
@@ -1584,7 +1609,7 @@ static AbiSwiftLayout check_lower_swift_direct_layout(const TypeTable* types, Ty
 static AbiReturn check_lower_swift_mixed_result(AbiSwiftLayout layout)
 {
     const uint32_t count = (uint32_t)__builtin_popcount(layout.starts);
-    AbiReturn result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = (uint8_t)(BUSTER_ABI_RESULT_SWIFT_MIXED | layout.wide), .part_bytes = layout.starts };
+    AbiReturn result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = (uint8_t)((BUSTER_ABI_RESULT_SWIFT_MIXED + (layout.upper_shift << 4)) | layout.wide), .part_bytes = layout.starts };
     uint32_t general = 0;
     uint32_t vector = 0;
     for (uint32_t k = 0; k < BUSTER_ABI_RESULT_PARTS; k += 1)
@@ -1705,7 +1730,7 @@ static bool check_lower_swift_indirect(const TypeTable* types, TypeId type)
     const uint64_t size = type_size(types, base);
     return (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION) && size >= 10 &&
            (check_lower_swift_weight(types, base) > 32 ||
-            (size <= 32 && __builtin_popcount(check_lower_swift_layout(types, type).starts) > 4));
+            __builtin_popcount(check_lower_swift_layout(types, type).starts) > 4);
 }
 
 static bool check_lower_swift_type(const TypeTable* types, TypeId type)
@@ -1907,7 +1932,7 @@ static void check_lower_place_swift_records(const TypeTable* types, const CheckL
             const AbiSwiftLayout layout = record ? check_lower_swift_direct_layout(types, type) : (AbiSwiftLayout){ 0 };
             if (layout.starts != 0)
             {
-                const AbiLocation location = { .kind = BUSTER_ABI_LOCATION_SWIFT_MIXED, .flags = layout.starts, .stack_offset = call->stack_bytes,
+                const AbiLocation location = { .kind = (uint8_t)(BUSTER_ABI_LOCATION_SWIFT_MIXED + layout.upper_shift), .flags = layout.starts, .stack_offset = call->stack_bytes,
                     .registers = { (uint8_t)((call->vector_registers << 4) | call->integer_registers), (uint8_t)((layout.wide << 4) | layout.floating) } };
                 const uint32_t count = abi_swift_part_count(location);
                 for (uint32_t k = 0; k < count; k += 1)

@@ -2152,9 +2152,10 @@ The result uses xmm0 through xmm3 for floating components, and rax, rdx, rcx
 and r8 for integer components. Overlapping union fields with different
 representations use integer storage. Complex float and double fields contribute
 their real and imaginary parts, and four- or eight-byte GNU vectors with multiple
-elements contribute their scalar lanes. The layout records component offsets
-within the first 32 bytes, including holes, independently of trailing alignment
-padding. Integer bit-field storage coalesces with nearby integer fields.
+elements contribute their scalar lanes. The layout records field offsets independently of trailing padding.
+The first sixteen bytes and a second sixteen-byte region beginning at a
+power-of-two offset can each contain integer or floating components. This covers
+both the first 32 bytes of an ordinary record and gaps from explicit member alignment. Integer bit-field storage coalesces with nearby integer fields.
 
 A naturally aligned wrapper around one 128-bit GNU vector, `__float128`,
 `__int128`, or `long double` uses that value's existing ABI on x86-64.
