@@ -289,11 +289,10 @@ static uint32_t tape_cc_load_copy(TapeCC* cc, TapeValue* place, TapeValue* out)
     return cls;
 }
 
-// An assignment, ++ or -- of a const object: clang's error (#3820). The handle's const bit is the object's own where
-// it isn't a pointer (a const record's members and a const array's elements have it too).
+// An assignment, ++ or -- checks the object's own qualifier, at the outermost level of its type handle.
 static inline void tape_cc_const_place_check(TapeCC* cc, const TapeValue* place)
 {
-    if (__builtin_expect((place->type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST, 0))
+    if (__builtin_expect((tape_cc_own_qualifiers(place->type) & BUSTER_TAPE_QUALIFIER_CONST) != 0, 0))
     {
         tape_cc_bail(cc, "an assignment, ++ or -- of a const object");
     }
@@ -395,6 +394,10 @@ static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before, uint32_t
         TapeValue* const value = cc->vtop;
         const uint32_t to = tape_cc_class(cc, place->type);
         const uint32_t from = tape_cc_class(cc, value->type);
+        if (to == TAPE_CLASS_RECORD && declaration == 0 && cc->types[place->type >> BUSTER_TAPE_TYPE_SHIFT].has_const_member)
+        {
+            tape_cc_bail(cc, "an assignment of a record with a const member");
+        }
         const bool constant = value->kind == TAPE_VALUE_IMM && tape_class_in(to, BUSTER_TAPE_CLASSES_GP) && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER);
         const int64_t imm = value->imm;
         if (BUSTER_TAPE_TYPES_DIFFER(value->type, place->type))
