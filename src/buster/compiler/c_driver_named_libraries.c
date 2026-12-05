@@ -45,18 +45,36 @@ static bool check_driver_named_archives(CheckDriverLibraries* libraries, Runtime
     {
         fprintf(stderr, "error: can't find the C runtime inputs%s%s\n", runtime.failed_file[0] != 0 ? ": " : "", runtime.failed_file);
     }
-    for (uint32_t i = 0; ready && i < libraries->argument_count; i += 1)
+    // A -l name an earlier one repeats under the same -Bstatic finds the same file (#4210): it takes the first one's
+    // route, rewritten to the same path, with no search or probe of its own. The names are the arguments' before any
+    // is rewritten.
+    const uint32_t count = libraries->argument_count;
+    const uint8_t searched = BUSTER_FOREIGN_INPUT_LIBRARY | BUSTER_FOREIGN_INPUT_STATIC;
+    String8* names = ready ? BUSTER_ARENA_PUSH_ARRAY(arena, String8, (uint64_t)count + 1) : NULL;
+    uint8_t* kinds = ready ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)count + 1) : NULL;
+    for (uint32_t i = 0; names != NULL && kinds != NULL && i < count; i += 1)
+    {
+        names[i] = libraries->arguments[i].name;
+        kinds[i] = libraries->arguments[i].flags & searched;
+    }
+    const uint32_t* first = names != NULL && kinds != NULL ? runtime_names_first(names, kinds, count, arena) : NULL;
+    ready = ready && first != NULL;
+    for (uint32_t i = 0; ready && i < count; i += 1)
     {
         ForeignArgument* argument = &libraries->arguments[i];
-        if ((argument->flags & BUSTER_FOREIGN_INPUT_LIBRARY) != 0)
+        const ForeignArgument* earlier = &libraries->arguments[first[i]];
+        if ((kinds[i] & BUSTER_FOREIGN_INPUT_LIBRARY) != 0 && first[i] != i)
         {
-            const bool exact = argument->name.length > 1 && argument->name.pointer[0] == ':';
-            const String8 name = { .pointer = argument->name.pointer + exact, .length = argument->name.length - exact };
+            argument->name = earlier->name;
+            argument->flags = (earlier->flags & BUSTER_FOREIGN_INPUT_LIBRARY) != 0 ? argument->flags : (uint8_t)(argument->flags & ~BUSTER_FOREIGN_INPUT_LIBRARY);
+        }
+        else if ((kinds[i] & BUSTER_FOREIGN_INPUT_LIBRARY) != 0)
+        {
             const bool static_only = (argument->flags & BUSTER_FOREIGN_INPUT_STATIC) != 0;
             char path[BUSTER_RUNTIME_PATH_BYTES];
             bool archive = false;
-            const bool found = runtime_libraries_search(&runtime, name, exact, static_only, libraries->directories,
-                                                        libraries->directory_count, path, &archive);
+            const bool found = runtime_libraries_find(&runtime, argument->name, libraries->directories, libraries->directory_count, path, &archive,
+                                                      static_only);
             if (found && check_driver_library_archive(path, archive))
             {
                 const uint64_t length = strlen(path);
@@ -71,6 +89,10 @@ static bool check_driver_named_archives(CheckDriverLibraries* libraries, Runtime
                 }
             }
         }
+    }
+    if (discovered == RUNTIME_ERROR_NONE && first == NULL)
+    {
+        arena_report_failure(stderr, "the libraries' names", (uint64_t)count * (sizeof(String8) + 1));
     }
     runtime_release(&runtime);
     return ready;

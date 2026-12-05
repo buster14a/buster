@@ -197,10 +197,127 @@ static void bind_test_gcc_search(BindTestTally* tally, const Runtime* runtime, c
     libraries = (RuntimeLibraries){ 0 };
     error = changed ? runtime_libraries_import(&libraries, &selected, &cwd_name, 1, 0, 0) : RUNTIME_ERROR_FILE;
     snprintf(path, sizeof(path), "%s/libbuster_1119_cwd_only.so", root);
-    const bool imported = changed && error == RUNTIME_ERROR_NONE && libraries.count == 1 && bind_test_gcc_same_file(libraries.paths[0].pointer, path);
+    // The input is named as it was opened, without a ./ that a DT_NEEDED entry would spell (#4195).
+    const bool imported = changed && error == RUNTIME_ERROR_NONE && libraries.count == 1 && bind_test_gcc_same_file(libraries.paths[0].pointer, path) &&
+                          strcmp(libraries.paths[0].pointer, "libbuster_1119_cwd_only.so") == 0;
     const bool restored = changed ? chdir(original) == 0 : have_cwd;
     bind_test_expect(tally, imported && restored, "script's relative input found in the current directory", 0);
     runtime_libraries_release(&libraries);
+    arena_release(&arena);
+}
+
+// Whether library `l`'s DT_NEEDED name (runtime_libraries_name) is `expected`.
+static bool bind_test_needed_as(const RuntimeLibraries* libraries, uint32_t l, const char* expected)
+{
+    const String8 name = l < libraries->count ? runtime_libraries_name(libraries, l) : (String8){ 0 };
+    return name.length == strlen(expected) && memcmp(name.pointer, expected, name.length) == 0;
+}
+
+// The direct route's libraries as GNU ld and the foreign route link them: a script's sibling without a soname named by
+// its path (#4195), -l:<file> on the command line and in a script (#4197), a library repeated without a soname linked
+// once whatever the count, with the retention of any of its places (#4198), and a repeated library read once (#4210).
+static void bind_test_named_repeats(BindTestTally* tally, const Runtime* runtime, const char* root)
+{
+    char directory[BUSTER_RUNTIME_PATH_BYTES];
+    snprintf(directory, sizeof(directory), "%s/named", root);
+    Arena arena = arena_reserve(1u << 20);
+    const BindTestLibraryFile anonymous = {
+        .name = "buster_4198",
+        .export = "buster_4198_marker",
+    };
+    const BindTestLibraryFile sibling = {
+        .name = "buster_4195_sibling",
+        .export = "buster_4195_marker",
+    };
+    char script[BUSTER_RUNTIME_PATH_BYTES];
+    char exact[BUSTER_RUNTIME_PATH_BYTES];
+    char empty[BUSTER_RUNTIME_PATH_BYTES];
+    char expected[BUSTER_RUNTIME_PATH_BYTES];
+    snprintf(script, sizeof(script), "%s/libbuster_4195.so", directory);
+    snprintf(exact, sizeof(exact), "%s/libbuster_4197.so", directory);
+    snprintf(empty, sizeof(empty), "%s/empty-4197.data", directory);
+    snprintf(expected, sizeof(expected), "%s/libbuster_4195_sibling.so", directory);
+    static const char script_body[] = "INPUT ( libbuster_4195_sibling.so )\n";
+    static const char exact_body[] = "INPUT ( -l:libbuster_4195_sibling.so )\n";
+    const bool ready = arena.base != 0 && mkdir(directory, 0700) == 0 && bind_test_write_library(directory, &anonymous, &arena) &&
+                       bind_test_write_library(directory, &sibling, &arena) && bind_test_write_file(script, script_body, sizeof(script_body) - 1) &&
+                       bind_test_write_file(exact, exact_body, sizeof(exact_body) - 1) && bind_test_write_file(empty, "!<arch>\n", 8);
+    bind_test_expect(tally, ready, "libraries without sonames and their scripts created", 0);
+    const String8 directories[] = { bind_test_gcc_string(directory) };
+
+    RuntimeLibraries libraries = { 0 };
+    const String8 script_name = bind_test_gcc_string("buster_4195");
+    RuntimeError error = ready ? runtime_libraries_import(&libraries, runtime, &script_name, 1, directories, 1) : RUNTIME_ERROR_FILE;
+    bind_test_expect(tally, error == RUNTIME_ERROR_NONE && bind_test_needed_as(&libraries, 0, expected), "a script's sibling without a soname keeps its path", 0);
+    runtime_libraries_release(&libraries);
+
+    const String8 exact_names[] = { bind_test_gcc_string(":libbuster_4195_sibling.so"), bind_test_gcc_string("buster_4197") };
+    for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(exact_names); c += 1)
+    {
+        libraries = (RuntimeLibraries){ 0 };
+        error = ready ? runtime_libraries_import(&libraries, runtime, &exact_names[c], 1, directories, 1) : RUNTIME_ERROR_FILE;
+        bind_test_expect(tally, error == RUNTIME_ERROR_NONE && libraries.count == 1 && bind_test_needed_as(&libraries, 0, "libbuster_4195_sibling.so"),
+                         "-l:<file> finds the file itself and names it by its name", c);
+        runtime_libraries_release(&libraries);
+    }
+    // An empty archive by -l:<file>, whatever its name, adds nothing.
+    const String8 empty_name = bind_test_gcc_string(":empty-4197.data");
+    libraries = (RuntimeLibraries){ 0 };
+    error = ready ? runtime_libraries_import(&libraries, runtime, &empty_name, 1, directories, 1) : RUNTIME_ERROR_FILE;
+    bind_test_expect(tally, error == RUNTIME_ERROR_NONE && libraries.count == 0, "-l:<file> takes an empty archive", 0);
+    runtime_libraries_release(&libraries);
+
+    // 33 places, more than the libraries' slots, of one library without a soname, and one by its file's name: one
+    // library, retained where any place is.
+    String8 names[BUSTER_RUNTIME_LIBRARIES + 2];
+    bool required[BUSTER_RUNTIME_LIBRARIES + 2] = { 0 };
+    for (uint32_t n = 0; n < BUSTER_ARRAY_LENGTH(names); n += 1)
+    {
+        names[n] = bind_test_gcc_string(n + 1 < BUSTER_ARRAY_LENGTH(names) ? "buster_4198" : ":libbuster_4198.so");
+    }
+    for (uint32_t retained = 0; retained < 3; retained += 1)
+    {
+        const uint32_t place = retained == 0 ? UINT32_MAX : retained == 1 ? BUSTER_RUNTIME_LIBRARIES : BUSTER_RUNTIME_LIBRARIES + 1;
+        for (uint32_t n = 0; n < BUSTER_ARRAY_LENGTH(names); n += 1)
+        {
+            required[n] = n == place;
+        }
+        libraries = (RuntimeLibraries){ 0 };
+        error = ready ? runtime_libraries_import_options(&libraries, runtime, names, BUSTER_ARRAY_LENGTH(names), directories, 1, required) : RUNTIME_ERROR_FILE;
+        bind_test_expect(tally, error == RUNTIME_ERROR_NONE && libraries.count == 1 && bind_test_needed_as(&libraries, 0, "libbuster_4198.so") &&
+                                    libraries.required == (retained != 0 ? 1u : 0u),
+                         "a library without a soname repeated past the slots links once", retained);
+        runtime_libraries_release(&libraries);
+    }
+
+    // -lm's script and libm.so.6 are read once for 16 places and for -l:libm.so beside -lm: the arena grows by the
+    // names' index and the script, never by another libm.so.6.
+    RuntimeLibraries once = { 0 };
+    const String8 m = bind_test_gcc_string("m");
+    const RuntimeError once_error = runtime_libraries_import(&once, runtime, &m, 1, 0, 0);
+    String8 repeated[16];
+    for (uint32_t n = 0; n < BUSTER_ARRAY_LENGTH(repeated); n += 1)
+    {
+        repeated[n] = m;
+    }
+    const String8 spelled[] = { m, bind_test_gcc_string(":libm.so") };
+    const String8* const lists[] = { repeated, spelled };
+    const uint32_t counts[] = { BUSTER_ARRAY_LENGTH(repeated), BUSTER_ARRAY_LENGTH(spelled) };
+    for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(lists); c += 1)
+    {
+        RuntimeLibraries again = { 0 };
+        const RuntimeError again_error = runtime_libraries_import(&again, runtime, lists[c], counts[c], 0, 0);
+        const bool read_once = once_error == RUNTIME_ERROR_NONE && again_error == RUNTIME_ERROR_NONE && again.count == once.count &&
+                               again.arena.length < once.arena.length + (UINT64_C(64) << 10);
+        bind_test_expect(tally, read_once, "a repeated library is read once", c);
+        if (!read_once)
+        {
+            printf("  %u libraries in %llu bytes for one -lm, %u in %llu bytes\n", once.count, (unsigned long long)once.arena.length, again.count,
+                   (unsigned long long)again.arena.length);
+        }
+        runtime_libraries_release(&again);
+    }
+    runtime_libraries_release(&once);
     arena_release(&arena);
 }
 
@@ -337,6 +454,7 @@ static bool bind_test_gcc_libraries(const Runtime* runtime, const char* director
     {
         bind_test_gcc_search(&tally, runtime, root);
         bind_test_gcc_installed(&tally, runtime);
+        bind_test_named_repeats(&tally, runtime, root);
         if (cross_check)
         {
             bind_test_gcc_atomics(&tally, root);

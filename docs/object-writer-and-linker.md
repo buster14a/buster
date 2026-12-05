@@ -2719,15 +2719,20 @@ A program that calls a library besides the C runtime's (libm's `sin`, #145's c-t
 names it to GCC's driver: `-lNAME`, with `-LDIR` for directories to search first. `runtime_libraries_import`
 (`runtime.c`) finds each as GNU ld does, `libNAME.so` or else `libNAME.a` in the first directory that has one, the
 `-L` ones, then the runtime's selected GCC installation and the native prefix's `lib64`, then glibc's library
-directories; a static executable considers only `libNAME.a`. It imports what it finds with the same readers the runtime's
+directories; a static executable considers only `libNAME.a`. `-l:FILE`, on the line or in a script, is the file
+itself in the same directories, and an archive by its bytes whatever its name (#4197). It imports what it finds with the same readers the runtime's
 libraries take: a shared library by `import_library`, its exports indexed, and a linker script (glibc's `libm.so`,
 `GROUP ( libm.so.6 AS_NEEDED ( libmvec.so.1 ) )`) by `import_script`, standing for the libraries it names, by
 absolute path, relative path or `-l` name. A relative input is searched in the script's directory, the current
 directory, then the library search; only the selected `libgcc.a` is reused, by device/inode, and other archives and
 nested scripts are refused. Each library's version indices move past the runtime's (libc.so.6's, then the loader's) and the
 libraries' before it, as `runtime_move_loader_versions` moves the loader's, so that an index names one library's
-version in the link's symbols. A library named twice (its soname) is linked once. Each library's `DT_NEEDED`
-entries are read too, for the rule below.
+version in the link's symbols. A library that gives the `DT_NEEDED` name of one before it (its soname, or without one
+its file's name or path, below) is that library, linked once at its first place as GNU ld links it, and takes none of
+the 32 places, whatever the count (#4198); it passes on only its retention (`--no-as-needed`). A name the line repeats
+isn't searched again, and a file already read from the same place isn't read again (`runtime_names_first`,
+`runtime_libraries_again`, #4210): the driver's archive probe, which picks the route, takes the same name's first
+outcome. Each library's `DT_NEEDED` entries are read too, for the rule below.
 
 Binding (`bind.c`, `Bind.libraries`, which the caller sets between `bind_begin` and `bind_end`) takes a name that
 nothing in the link defines from the libraries before `libc.so.6`, where GCC's driver puts `-l` libraries on the
@@ -2781,8 +2786,11 @@ needs is left to nothing (`bind_keep_libraries`, as `bind_keep_loader` leaves th
 a needed library defines or refers to (`bind_library_exports`), as GNU ld and lld export a definition a shared
 library on the line defines or refers to. `dynamic_inputs` lists the libraries before `libc.so.6` in `DT_NEEDED`,
 each required exactly when needed, and their versions in `.gnu.version_r`. A library's `DT_NEEDED` name is its
-soname, or without one, as GNU ld and lld name it, its file's name where the `-l` search found it, its basename where
-a script names it relatively, and its path where a script names it absolutely (`runtime_libraries_name`).
+soname, or without one, as GNU ld, lld and the foreign route name it, its file's name where the `-l` search found it,
+and otherwise the path a script's input was found at: as the script names it absolutely, beside the script (its
+directory's path then the name), as the name alone in the current directory, or in a library directory
+(`runtime_libraries_name`, #4195). A relative name beside the script, the issue's shape, then loads where the
+script's directory is absolute, as it does with GNU ld and lld.
 
 Which export a versioned reference binds to is the first named library's at its version, whatever library its need
 names, as GNU ld and lld bind it and the loader looks it up. The loader also checks each loaded library's version needs

@@ -17,6 +17,96 @@ static void cc_mixed_library_needed(CCCompatibilityTest* test, const char* expec
     cc_compat_release(&needed);
 }
 
+// How many of the program's DT_NEEDED entries are `expected` ("[name]"), as readelf -d prints them.
+static uint32_t cc_mixed_library_needed_count(CCCompatibilityTest* test, const char* expected)
+{
+    const char* const dynamic[] = { "-d", "program", NULL };
+    CCCompatibilityRun needed = cc_compat_run(test, "readelf", NULL, dynamic);
+    uint32_t count = 0;
+    const uint64_t length = strlen(expected);
+    for (const char* at = needed.status == 0 && needed.output != NULL ? strstr(needed.output, expected) : NULL; at != NULL; at = strstr(at + length, expected))
+    {
+        count += 1;
+    }
+    cc_compat_release(&needed);
+    return count;
+}
+
+// Named libraries the direct route links as GNU ld and the foreign route (with an object beside the source) do: a
+// script's sibling without a soname by its path (#4195), -l:<file> for an empty archive and in a script (#4197), and a
+// library without a soname repeated past the direct route's 32 libraries, once (#4198). A repeated name takes its
+// first's route (#4210).
+static void cc_mixed_named_repeats(CCCompatibilityTest* test)
+{
+    const bool files = cc_compat_write(test, "payload4195.c", "int payload(void) { return 37; }\n") &&
+                       cc_compat_write(test, "main4195.c", "extern int payload(void); int main(void) { return payload() != 37; }\n") &&
+                       cc_compat_write(test, "zero4197.c", "int main(void) { return 0; }\n") &&
+                       cc_compat_write(test, "empty4195.s", ".section .note.GNU-stack,\"\",@progbits\n") &&
+                       cc_compat_write(test, "libscript4195.so", "INPUT ( libpayload4195.so.1 )\n") &&
+                       cc_compat_write(test, "libexact4197.so", "INPUT ( -l:libpayload4195.so.1 )\n");
+    cc_compat_expect(test, files, "write repeated and exact named-library fixtures");
+    const char* const objects[][8] = {
+        { "-shared", "-fPIC", "-nostdlib", "payload4195.c", "-o", "libpayload4195.so.1", NULL },
+        { "-c", "empty4195.s", "-o", "empty4195.o", NULL },
+    };
+    for (uint32_t i = 0; i < sizeof(objects) / sizeof(objects[0]); i += 1)
+    {
+        CCCompatibilityRun oracle = cc_compat_run(test, test->clang, NULL, objects[i]);
+        cc_compat_expect(test, oracle.status == 0, "Clang produces a library without a soname and an empty object");
+        cc_compat_release(&oracle);
+    }
+    // An absolute -L, as the issue's: the sibling's path, kept, loads without a runpath.
+    char directory[PATH_MAX + 2];
+    char sibling[PATH_MAX + 32];
+    snprintf(directory, sizeof(directory), "-L%s", test->directory);
+    snprintf(sibling, sizeof(sibling), "[%s/libpayload4195.so.1]", test->directory);
+    const char* const script[][8] = {
+        { "main4195.c", directory, "-lscript4195", "-o", "program", NULL },
+        { "main4195.c", "empty4195.o", directory, "-lscript4195", "-o", "program", NULL },
+    };
+    for (uint32_t i = 0; i < sizeof(script) / sizeof(script[0]); i += 1)
+    {
+        cc_mixed_command(test, i == 0 ? "a script's sibling without a soname links directly" : "a script's sibling without a soname links mixed",
+                         script[i], NULL, true);
+        cc_compat_expect(test, cc_mixed_library_needed_count(test, sibling) == 1, "a script's sibling without a soname is needed by its path");
+    }
+    const char* const exact[][10] = {
+        { "zero4197.c", "-L.", "-l:libempty1470.a", "-o", "program", NULL },
+        { "main4195.c", "-L.", "-lexact4197", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL },
+        { "main4195.c", "empty4195.o", "-L.", "-lexact4197", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL },
+    };
+    for (uint32_t i = 0; i < sizeof(exact) / sizeof(exact[0]); i += 1)
+    {
+        cc_mixed_command(test, "-l:<file> names an empty archive or a script's library", exact[i], NULL, true);
+        cc_compat_expect(test, i == 0 || cc_mixed_library_needed_count(test, "[libpayload4195.so.1]") == 1, "a script's -l:<file> is needed by its name");
+    }
+    // 2 and 33 places of one library without a soname, retained: one library, needed once.
+    const char* repeated[48] = { "named-main.c", "-L.", "-Wl,--no-as-needed", NULL };
+    for (uint32_t places = 2; places <= 33; places += 31)
+    {
+        uint32_t count = 3;
+        for (uint32_t p = 0; p < places; p += 1)
+        {
+            repeated[count++] = "-lnoname1470";
+        }
+        repeated[count++] = "-Wl,-rpath,$ORIGIN";
+        repeated[count++] = "-o";
+        repeated[count++] = "program";
+        repeated[count] = NULL;
+        cc_mixed_command(test, "a library without a soname repeated links once", repeated, NULL, true);
+        cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libnoname1470.so]") == 1, "a library without a soname repeated is needed once");
+    }
+    // A repeated archive's name takes its first's route.
+    const char* const archives[][12] = {
+        { "named-main.c", "-DEXPECTED=17", "-static", "-L.", "-lchoice1470", "-lchoice1470", "-o", "program", NULL },
+        { "main.c", "-L.", "-lhead1470", "-ltail1470", "-lhead1470", "-ltail1470", "-o", "program", NULL },
+    };
+    for (uint32_t i = 0; i < sizeof(archives) / sizeof(archives[0]); i += 1)
+    {
+        cc_mixed_command(test, "a repeated archive's name links", archives[i], NULL, true);
+    }
+}
+
 static void cc_mixed_named_libraries(CCCompatibilityTest* test)
 {
     bool files = cc_compat_write(test, "named-main.c", "#ifndef EXPECTED\n#define EXPECTED 42\n#endif\nextern int answer(void); int main(void) { return answer() != EXPECTED; }\n") &&
@@ -143,4 +233,5 @@ static void cc_mixed_named_libraries(CCCompatibilityTest* test)
         fclose(file);
     }
     cc_compat_expect(test, emitted, "compile-only with an unresolved library still emits an ELF object");
+    cc_mixed_named_repeats(test);
 }

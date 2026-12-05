@@ -2397,28 +2397,72 @@ static RuntimeError runtime_library_versions(const ImportLibrary* library, Strin
     return result;
 }
 
+// The name a DT_NEEDED entry gives a library (runtime_libraries_name): its soname, or without one the basename of
+// `path` where the -l search found it (`searched`), and `path` itself otherwise, as GNU ld and lld name it and as the
+// foreign route does (foreign_library_name).
+static String8 runtime_libraries_needed_name(String8 soname, String8 path, bool searched)
+{
+    String8 result = soname.length != 0 || searched ? soname : path;
+    for (uint64_t i = 0; result.length == 0 && i < path.length; i += 1)
+    {
+        const uint64_t at = path.length - 1 - i;
+        result = path.pointer[at] == '/' || at == 0 ? (String8){
+            .pointer = path.pointer + at + (path.pointer[at] == '/' ? 1 : 0),
+            .length = path.length - at - (path.pointer[at] == '/' ? 1 : 0),
+        } : result;
+    }
+    return result;
+}
+
+// The library linked already that a DT_NEEDED entry gives `name` (runtime_libraries_name), or UINT32_MAX: a pass over
+// the libraries, at most BUSTER_RUNTIME_LIBRARIES, since a repeated one takes no slot.
+static uint32_t runtime_libraries_named(const RuntimeLibraries* libraries, String8 name)
+{
+    uint32_t result = UINT32_MAX;
+    for (uint32_t l = 0; result == UINT32_MAX && l < libraries->count; l += 1)
+    {
+        const String8 other = runtime_libraries_name(libraries, l);
+        result = other.length == name.length && memcmp(other.pointer, name.pointer, name.length) == 0 ? l : UINT32_MAX;
+    }
+    return result;
+}
+
+// Whether the file at `path`, which the -l search found when `searched`, is a library linked already: then it gives
+// that one's DT_NEEDED name, and only a retention (--no-as-needed, `required`) passes to it, without a read of the
+// file (#4210).
+static bool runtime_libraries_again(RuntimeLibraries* libraries, const char* path, bool searched, bool required)
+{
+    const uint64_t length = strlen(path);
+    uint32_t found = UINT32_MAX;
+    for (uint32_t l = 0; found == UINT32_MAX && l < libraries->count; l += 1)
+    {
+        const String8 other = libraries->paths[l];
+        found = libraries->searched[l] == searched && other.length == length && memcmp(other.pointer, path, length) == 0 ? l : UINT32_MAX;
+    }
+    libraries->required |= found != UINT32_MAX && required ? UINT32_C(1) << found : 0;
+    return found != UINT32_MAX;
+}
+
 // Imports the shared library `bytes` (at `path`, which the -l search found when `searched`) as the next library, its
 // version indices moved past `*base`, which moves past its own; with an index of the names it refers to and the names
-// its DT_NEEDED entries give. A library named twice (by its soname, whatever the
-// path) is linked once, at its first place, as GNU ld loads it once.
+// its DT_NEEDED entries give. A library that gives the DT_NEEDED name of one linked already (#4198: its soname, or
+// without one its name or path, whatever file it is) is that one, linked once at its first place as GNU ld links it,
+// and takes no slot; only its retention passes to the first.
 static RuntimeError runtime_libraries_add(RuntimeLibraries* libraries, const char* path, bool searched, String8 bytes, uint16_t* base, bool required)
 {
-    RuntimeError result = libraries->count < BUSTER_RUNTIME_LIBRARIES ? RUNTIME_ERROR_NONE : RUNTIME_ERROR_MEMORY;
-    ImportLibrary* library = &libraries->libraries[libraries->count];
-    if (result == RUNTIME_ERROR_NONE)
-    {
-        libraries->import = import_library(library, bytes, &libraries->arena);
-        result = libraries->import.error == IMPORT_ERROR_NONE ? result : RUNTIME_ERROR_IMPORT;
-    }
-    bool repeated = false;
-    for (uint32_t l = 0; result == RUNTIME_ERROR_NONE && l < libraries->count; l += 1)
-    {
-        const String8 soname = libraries->libraries[l].soname;
-        const bool same = soname.length != 0 && soname.length == library->soname.length && memcmp(soname.pointer, library->soname.pointer, soname.length) == 0;
-        repeated |= same;
-        libraries->required |= same && required ? UINT32_C(1) << l : 0;
-    }
-    const uint16_t top = result == RUNTIME_ERROR_NONE ? runtime_libraries_top(library) : 0;
+    ImportLibrary imported = { 0 };
+    libraries->import = import_library(&imported, bytes, &libraries->arena);
+    RuntimeError result = libraries->import.error == IMPORT_ERROR_NONE ? RUNTIME_ERROR_NONE : RUNTIME_ERROR_IMPORT;
+    const String8 file = {
+        .pointer = (char*)path,
+        .length = strlen(path),
+    };
+    const uint32_t earlier = result == RUNTIME_ERROR_NONE ? runtime_libraries_named(libraries, runtime_libraries_needed_name(imported.soname, file, searched)) : UINT32_MAX;
+    const bool repeated = earlier != UINT32_MAX;
+    libraries->required |= repeated && required ? UINT32_C(1) << earlier : 0;
+    result = result == RUNTIME_ERROR_NONE && !repeated && libraries->count >= BUSTER_RUNTIME_LIBRARIES ? RUNTIME_ERROR_MEMORY : result;
+    ImportLibrary* library = &imported;
+    const uint16_t top = result == RUNTIME_ERROR_NONE && !repeated ? runtime_libraries_top(library) : 0;
     if (result == RUNTIME_ERROR_NONE && (uint32_t)*base + top >= 0x8000)
     {
         // Version indices are 15 bits.
@@ -2456,15 +2500,15 @@ static RuntimeError runtime_libraries_add(RuntimeLibraries* libraries, const cha
     }
     if (result == RUNTIME_ERROR_NONE && !repeated)
     {
-        const uint64_t length = strlen(path);
-        char* copy = arena_push(&libraries->arena, length + 1, 1);
+        char* copy = arena_push(&libraries->arena, file.length + 1, 1);
         result = copy != 0 ? result : RUNTIME_ERROR_MEMORY;
         if (copy != 0)
         {
-            memcpy(copy, path, length + 1);
+            memcpy(copy, path, file.length + 1);
+            libraries->libraries[libraries->count] = imported;
             libraries->paths[libraries->count] = (String8){
                 .pointer = copy,
-                .length = length,
+                .length = file.length,
             };
             libraries->searched[libraries->count] = searched;
             libraries->required |= required ? UINT32_C(1) << libraries->count : 0;
@@ -2486,6 +2530,39 @@ static bool runtime_libraries_elf(String8 bytes)
 
 #include "runtime_library_search.c"
 
+// For each of `count` names, the first of them that is the same name with the same `kinds` byte (`kinds` may be null),
+// itself for the first: an index of their hashes (link_hash, import_index_build) and a comparison per place of the
+// name's bucket, about one each, rather than one with every earlier name (#4210). Null without the memory.
+static uint32_t* runtime_names_first(const String8* names, const uint8_t* kinds, uint32_t count, Arena* arena)
+{
+    uint64_t* hashes = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, (uint64_t)count + 1);
+    uint32_t* first = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)count + 1);
+    ImportNameIndex index = { 0 };
+    bool ready = hashes != 0 && first != 0;
+    for (uint32_t n = 0; ready && n < count; n += 1)
+    {
+        const uint64_t kind = kinds != 0 ? kinds[n] : 0;
+        hashes[n] = link_hash((const uint8_t*)names[n].pointer, names[n].length) ^ (kind * UINT64_C(0x9e3779b97f4a7c15));
+    }
+    ready = ready && (count == 0 || import_index_build(&index, hashes, count, arena));
+    for (uint32_t n = 0; ready && n < count; n += 1)
+    {
+        uint32_t begin = 0;
+        uint32_t end = 0;
+        import_index_bucket(&index, hashes[n], &begin, &end);
+        first[n] = n;
+        // The bucket's places are in the names' order: the first that matches is the first such name.
+        for (uint32_t place = begin; first[n] == n && place < end; place += 1)
+        {
+            const uint32_t m = index.order[place];
+            const bool same = m < n && index.hash[place] == hashes[n] && names[m].length == names[n].length && (kinds == 0 || kinds[m] == kinds[n]) &&
+                              (names[n].length == 0 || memcmp(names[m].pointer, names[n].pointer, names[n].length) == 0);
+            first[n] = same ? m : n;
+        }
+    }
+    return ready ? first : 0;
+}
+
 BUSTER_LINKER_ENTRY RuntimeError runtime_libraries_import_options(RuntimeLibraries* libraries, const Runtime* runtime, const String8* names, uint32_t name_count,
                                                                  const String8* directories, uint32_t directory_count, const bool* required)
 {
@@ -2496,36 +2573,48 @@ BUSTER_LINKER_ENTRY RuntimeError runtime_libraries_import_options(RuntimeLibrari
     const ImportLibrary* const runtime_libraries[] = { &runtime->libc, &runtime->loader, &runtime->gcc_s };
     uint16_t base = runtime_versions_top(runtime_libraries, BUSTER_ARRAY_LENGTH(runtime_libraries));
     const bool static_only = runtime->kind == RUNTIME_KIND_STATIC || runtime->kind == RUNTIME_KIND_STATIC_PIE;
+    const uint32_t* first = result == RUNTIME_ERROR_NONE ? runtime_names_first(names, 0, name_count, &libraries->arena) : 0;
+    result = result == RUNTIME_ERROR_NONE && first == 0 ? RUNTIME_ERROR_MEMORY : result;
     for (uint32_t n = 0; result == RUNTIME_ERROR_NONE && n < name_count; n += 1)
     {
+        const bool retained = required != NULL && required[n];
+        // A name an earlier one repeats finds the same file, whose libraries that one linked (#4210): it is searched
+        // for and read again only to retain them where the first didn't, and then a library linked already isn't read
+        // (runtime_libraries_again).
+        const bool repeated = first[n] != n && (!retained || required[first[n]]);
         char path[BUSTER_RUNTIME_PATH_BYTES];
         bool archive = false;
-        if (!runtime_libraries_find(runtime, names[n], directories, directory_count, path, &archive, static_only))
+        const bool found = !repeated && runtime_libraries_find(runtime, names[n], directories, directory_count, path, &archive, static_only);
+        if (!repeated && !found)
         {
             result = RUNTIME_ERROR_MISSING;
             snprintf(libraries->failed, sizeof(libraries->failed), "-l%.*s", (int)names[n].length, names[n].pointer);
         }
-        const String8 bytes = result == RUNTIME_ERROR_NONE ? runtime_libraries_read(libraries, path, &result) : (String8){ 0 };
+        const bool read = found && !runtime_libraries_again(libraries, path, true, retained);
+        const String8 bytes = read ? runtime_libraries_read(libraries, path, &result) : (String8){ 0 };
         // An archive without members (glibc's libpthread.a, libdl.a and librt.a since 2.34) adds nothing, as GNU ld links
-        // it; one with members is refused.
+        // it; one with members is refused. -l:<file> names an archive by its bytes, whatever its name (#4197).
         const uint64_t magic = sizeof(BUSTER_IMPORT_ARCHIVE_MAGIC) - 1;
-        const bool empty = archive && bytes.length == magic && memcmp(bytes.pointer, BUSTER_IMPORT_ARCHIVE_MAGIC, magic) == 0;
-        if (result == RUNTIME_ERROR_NONE && archive && !empty)
+        const bool archived = bytes.length >= magic && (memcmp(bytes.pointer, BUSTER_IMPORT_ARCHIVE_MAGIC, magic) == 0 ||
+                                                         memcmp(bytes.pointer, BUSTER_IMPORT_THIN_ARCHIVE_MAGIC, magic) == 0);
+        archive = archive || archived;
+        const bool empty = archived && bytes.length == magic;
+        if (result == RUNTIME_ERROR_NONE && read && archive && !empty)
         {
             result = RUNTIME_ERROR_ARCHIVE;
             snprintf(libraries->failed, sizeof(libraries->failed), "%s", path);
         }
-        if (result == RUNTIME_ERROR_NONE && archive)
+        if (result != RUNTIME_ERROR_NONE || !read || archive)
         {
-            // The empty archive.
+            // A repeated name, a library linked already, a failure or the empty archive.
         }
-        else if (result == RUNTIME_ERROR_NONE && runtime_libraries_elf(bytes))
+        else if (runtime_libraries_elf(bytes))
         {
-            result = runtime_libraries_add(libraries, path, true, bytes, &base, required != NULL && required[n]);
+            result = runtime_libraries_add(libraries, path, true, bytes, &base, retained);
         }
-        else if (result == RUNTIME_ERROR_NONE)
+        else
         {
-            result = runtime_libraries_script(libraries, runtime, path, bytes, directories, directory_count, static_only, required != NULL && required[n], &base);
+            result = runtime_libraries_script(libraries, runtime, path, bytes, directories, directory_count, static_only, retained, &base);
         }
     }
     return result;
@@ -2557,18 +2646,7 @@ static uint32_t runtime_libraries_export(const RuntimeLibraries* libraries, cons
 
 static String8 runtime_libraries_name(const RuntimeLibraries* libraries, uint32_t l)
 {
-    const String8 path = libraries->paths[l];
-    const String8 soname = libraries->libraries[l].soname;
-    String8 result = soname.length != 0 || libraries->searched[l] ? soname : path;
-    for (uint64_t i = 0; result.length == 0 && i < path.length; i += 1)
-    {
-        const uint64_t at = path.length - 1 - i;
-        result = path.pointer[at] == '/' || at == 0 ? (String8){
-            .pointer = path.pointer + at + (path.pointer[at] == '/' ? 1 : 0),
-            .length = path.length - at - (path.pointer[at] == '/' ? 1 : 0),
-        } : result;
-    }
-    return result;
+    return runtime_libraries_needed_name(libraries->libraries[l].soname, libraries->paths[l], libraries->searched[l]);
 }
 
 static uint32_t runtime_libraries_export_at(const RuntimeLibraries* libraries, const uint8_t* name, uint32_t length, uint64_t hash, String8 version)
