@@ -29,6 +29,14 @@ static bool check_input_vla_runtime_size(const TypeTable* types, TypeId type)
     return runtime;
 }
 
+// The parser also parents declarators following a record definition under its closing brace. Only a brace after
+// the array opener can enclose a member's bound.
+static uint8_t check_input_vla_context_role(const Parser* parser, uint32_t open, uint32_t token)
+{
+    const uint8_t role = parser->tree.roles[token];
+    return role == PARSE_ROLE_CLOSE_STRUCT && token < open ? PARSE_ROLE_NONE : role;
+}
+
 // A known non-ICE value still denotes a VLA in block/prototype/type-name contexts. File declarations and
 // record members instead use Clang's constant-array folding extension, with its default-on context warning.
 // The `(` of the compound literal whose type name holds the declarator `open` opens, or BUSTER_CHECK_NONE: a compound literal
@@ -40,7 +48,7 @@ static uint32_t check_input_vla_compound(const CheckInputReader* reader, uint32_
     uint32_t compound = BUSTER_CHECK_NONE;
     for (uint32_t token = open, steps = 0; token < parser->tokens.count && steps < parser->tokens.count; steps += 1)
     {
-        const uint8_t role = parser->tree.roles[token];
+        const uint8_t role = check_input_vla_context_role(parser, open, token);
         const bool other = role == PARSE_ROLE_CLOSE_STRUCT || role == PARSE_ROLE_CLOSE_SIZEOF || role == PARSE_ROLE_CLOSE_CAST ||
                            role == PARSE_ROLE_CLOSE_SPECIFIER || role == PARSE_ROLE_CLOSE_KEYWORD || role == PARSE_ROLE_CLOSE_BODY ||
                            role == PARSE_ROLE_CLOSE_BLOCK;
@@ -64,7 +72,7 @@ static bool check_input_vla_force_constant(const CheckInputReader* reader, uint3
                                 reader->declarator_storage == C_NAME_EXTERN);
     for (uint32_t token = open, steps = 0; !parameter && token < parser->tokens.count && steps < parser->tokens.count; steps += 1)
     {
-        const uint8_t role = parser->tree.roles[token];
+        const uint8_t role = check_input_vla_context_role(parser, open, token);
         if (role == PARSE_ROLE_CLOSE_STRUCT || role == PARSE_ROLE_CLOSE_COMPOUND)
         {
             force = true;
@@ -235,7 +243,7 @@ static uint8_t check_input_vla_context(const CheckInputReader* reader, uint32_t 
     *context_token = BUSTER_CHECK_NONE;
     for (uint32_t token = open, steps = 0; token < parser->tokens.count && steps < parser->tokens.count; steps += 1)
     {
-        const uint8_t role = parser->tree.roles[token];
+        const uint8_t role = check_input_vla_context_role(parser, open, token);
         if (role == PARSE_ROLE_CLOSE_STRUCT || role == PARSE_ROLE_CLOSE_SIZEOF || role == PARSE_ROLE_CLOSE_CAST || role == PARSE_ROLE_CLOSE_SPECIFIER ||
             role == PARSE_ROLE_CLOSE_KEYWORD || role == PARSE_ROLE_CLOSE_BODY || role == PARSE_ROLE_CLOSE_BLOCK)
         {
