@@ -204,14 +204,17 @@ static int bake_read_image(BakeImage* image)
     else
     {
         image->length = (uint64_t)status.st_size;
-        image->bytes = malloc(image->length);
-        uint64_t done = 0;
-        while (image->bytes && done < image->length)
+        // A verifier at the baker's mapping needs just the headers and table bytes. A private file mapping
+        // also lets the baker edit its copy of the tables and build ID without changing the linked input.
+        void* mapping = mmap(NULL, image->length, PROT_READ | PROT_WRITE, MAP_PRIVATE, file, 0);
+        if (mapping == MAP_FAILED)
         {
-            const ssize_t got = pread(file, image->bytes + done, image->length - done, (off_t)done);
-            done = got > 0 ? done + (uint64_t)got : image->length + 1;
+            result = 1;
         }
-        result = image->bytes && done == image->length ? 0 : 1;
+        else
+        {
+            image->bytes = mapping;
+        }
     }
     if (file >= 0)
     {
@@ -582,7 +585,10 @@ static int run_bake_command(int argc, char** argv)
             }
         }
     }
-    free(image.bytes);
+    if (image.bytes)
+    {
+        munmap(image.bytes, image.length);
+    }
     return result;
 }
 
@@ -652,6 +658,9 @@ static int run_baked_tables_test(int argc, char** argv)
         result = built_twice && same && current && build_id && (!verify_pie || complete) ? 0 : 1;
     }
     free(first);
-    free(image.bytes);
+    if (image.bytes)
+    {
+        munmap(image.bytes, image.length);
+    }
     return result;
 }

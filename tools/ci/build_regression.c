@@ -3782,7 +3782,10 @@ static void check_post_link_pie(void)
         const char* product;
     } cases[] = {
         { { "BAKER=78", "ADDRESS=0x1234", "EQUAL=2", "VERIFIER=0", 0 }, 3, "staged" },
-        { { "BAKER=78", "ADDRESS=0x1234", "EQUAL=8", "VERIFIER=0", 0 }, 8, "linked" },
+        { { "BAKER=78", "ADDRESS=0x1234", "EQUAL=8", "VERIFIER=0", 0 }, 9, "staged" },
+        { { "BAKER=78", "ADDRESS=0x1234", "EQUAL=31", "VERIFIER=0", 0 }, 32, "staged" },
+        { { "BAKER=78", "ADDRESS=0x1234", "EQUAL=32", "VERIFIER=0", 0 }, 32, "linked" },
+        { { "BAKER=78", "ADDRESS=0x1234", "EQUAL=15", "VERIFIER=1", 0 }, 16, 0 },
         { { "BAKER=78", "ADDRESS=0x1234", "EQUAL=1", "VERIFIER=1", 0 }, 2, 0 },
         { { "BAKER=78", "ADDRESS=bad", "EQUAL=0", "VERIFIER=0", 0 }, 0, 0 },
         { { "BAKER=77", "ADDRESS=", "EQUAL=0", "VERIFIER=0", 0 }, 0, "linked" },
