@@ -5202,3 +5202,23 @@
           "    return strictness_run() + x;\n"
           "}\n",
     },
+    {
+        .name = "atomic stores and loads of a volatile object, a const object loaded, a pointer compared with null constants and a pointer to const, offsetof of arrays' elements, without -w (#4214, #4215, #4216)",
+        .argument = 5,
+        .expected = INT64_C(3880),
+        .loud = true,
+        .source =
+          "struct T { long a; long b[3]; struct { long c[2]; } d[2]; };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    volatile long v = 0;\n"
+          "    long cell = x;\n"
+          "    long* p = &cell;\n"
+          "    const long* c = &cell;\n"
+          "    __atomic_store_n(&v, x + 1, 5);\n"
+          "    __atomic_store_n(&v, __atomic_load_n(&v, 0) * 2, 0);\n"
+          "    long r = __atomic_load_n(&v, 5) + __atomic_load_n(c, 5) + __atomic_fetch_add(&v, 3, 5);\n"
+          "    r += (p != 0) + (p == (long*)0) * 2 + (0 == p) * 4 + (p == c) * 8;\n"
+          "    return r * 100 + (long)__builtin_offsetof(struct T, d[1].c[1]) + (long)__builtin_offsetof(struct T, b[2]);\n"
+          "}\n",
+    },

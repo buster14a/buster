@@ -19389,6 +19389,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             }
             else if (tape_status < 0)
             {
+                // The object couldn't be written (c_tape.c's -1): the full pipeline's error, naming the file (#4217).
+                const char* written = output != 0 ? output : check_driver_object_name(&arena, path, ".o");
+                fprintf(stderr, "error: could not write object file %s\n", written != 0 ? written : path);
                 result = 1;
             }
             else

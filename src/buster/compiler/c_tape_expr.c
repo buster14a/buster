@@ -1982,7 +1982,7 @@ static uint32_t tape_cc_atomic_object(TapeCC* cc, TapeValue* p, bool wide_ok)
         tape_cc_ready(cc, p);
         const uint32_t object = tape_cc_class(cc, p->type);
         // (The builtins that come here change the object: a const one is clang's error, #3820.)
-        if ((p->type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST)
+        if ((tape_cc_own_qualifiers(p->type) & BUSTER_TAPE_QUALIFIER_CONST) != 0)
         {
             tape_cc_bail(cc, "an atomic builtin that changes a const object");
         }
@@ -2285,6 +2285,12 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
             {
                 tape_cc_bail(cc, "an atomic compare-exchange whose expected value isn't the object's type");
             }
+            else if (tape_cc_own_qualifiers(expected->type) != 0)
+            {
+                // A const or volatile expected object discards its qualifiers: clang's warning (#4214). Left under -w
+                // too: the path doesn't write back to a qualified object here.
+                tape_cc_bail(cc, "an atomic compare-exchange whose expected object is qualified");
+            }
             else if (wide)
             {
                 tape_cc_ready(cc, desired);
@@ -2542,6 +2548,11 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
                 if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_GP))
                 {
                     tape_cc_bail(cc, "an atomic builtin on an object that isn't an integer or a pointer");
+                }
+                else if (is_store && (tape_cc_own_qualifiers(args->type) & BUSTER_TAPE_QUALIFIER_CONST) != 0)
+                {
+                    // clang's error: the address must point to a non-const object (#4214).
+                    tape_cc_bail(cc, "an atomic store to a const object");
                 }
                 else if (is_store)
                 {
