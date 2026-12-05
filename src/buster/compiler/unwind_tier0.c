@@ -386,6 +386,45 @@ static bool unwind_tier0_swift_release(const X86Instruction* record)
     return unwind_tier0_adjustment(record, false, &adjustment) && adjustment == BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES;
 }
 
+// Recognize the complete post-teardown sequence that moves an async tail jump's return slot.
+static uint32_t unwind_tier0_swift_tail(const Tier0Code* code, uint32_t jump, int32_t* delta)
+{
+    *delta = 0;
+    uint32_t start = jump;
+    if (code->return_pop_slots != 0 && code->records != NULL && jump >= 4 && jump < code->count)
+    {
+        const X86Instruction* records = code->records;
+        uint32_t at = jump;
+        uint32_t amount = 0;
+        while (at > 0 && jump - at < BUSTER_TIER0_SWIFT_TAIL_HEAD / 16 &&
+               x86_vex_canonical(records[at - 1]).form == X86_FORM_MOVUPS_XM_X)
+        {
+            at -= 1;
+        }
+        const uint32_t held = jump - at;
+        const bool grow = held != 0 && at >= 3 && unwind_tier0_adjustment(&records[at - 2], true, &amount) && amount == 16 * held;
+        const bool shrink = held == 0 && unwind_tier0_adjustment(&records[jump - 1], false, &amount) && amount % 16 == 0;
+        if (grow || shrink)
+        {
+            start = grow ? at - 3 : jump - 4;
+            const X86Instruction load = tier0_instruction(X86_FORM_MOV_R64_RM64, X86_REGISTER_RAX, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, 0, 0);
+            const X86Instruction store = tier0_instruction(X86_FORM_MOV_RM64_R64, X86_REGISTER_RAX, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, shrink ? (int32_t)amount : 0, 0);
+            const X86Instruction base = tier0_instruction(X86_FORM_MOV_R64_RM64, X86_REGISTER_RAX, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, 0);
+            bool valid = memcmp(&records[start], &load, sizeof(load)) == 0 && memcmp(&records[start + (grow ? 2 : 1)], &store, sizeof(store)) == 0 &&
+                         (grow || memcmp(&records[start + 2], &base, sizeof(base)) == 0);
+            for (uint32_t k = 0; valid && k < held; k += 1)
+            {
+                const X86Instruction expected = tier0_instruction(X86_FORM_MOVUPS_XM_X, (uint8_t)(8 + k), X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, (int32_t)(8 + 16 * k), 0);
+                const X86Instruction actual = x86_vex_canonical(records[at + k]);
+                valid = memcmp(&expected, &actual, sizeof(expected)) == 0;
+            }
+            *delta = valid ? (grow ? -(int32_t)amount : (int32_t)amount) : 0;
+            start = valid ? start : jump;
+        }
+    }
+    return start;
+}
+
 // The descriptor of a function from the frame its producer published (Tier0Code.frame_saved, frame_size, frame_pointer,
 // frame_alignment_log2 and frame_base, #395), with no pass over its body: tier0_emit_prologue's pushes (rbp's and its mov
 // first with a frame pointer), reservation and realignment (a realigned frame's and of rsp, and its base's mov to r15)
@@ -621,9 +660,11 @@ static UnwindError unwind_tier0_frame_tails(const Tier0Code* code, const uint32_
         // in an eh_return function (#148), whose jump has rbp's pop before it, steps over them as the epilogue does.
         const bool unwinding = eh && jump > 0 && jump < code->count && records != 0 && records[jump - 1].form == X86_FORM_MOV_RM64_R64 &&
                                records[jump - 1].reg == X86_REGISTER_RCX && records[jump - 1].rm == X86_REGISTER_RSP;
+        int32_t delta = 0;
+        const uint32_t release = unwind_tier0_swift_tail(code, jump, &delta);
         const uint32_t torn = teardown + (unwinding ? eh_pushes + 1 : 0);
-        error = jump >= next && jump - next >= torn + (unwinding ? 1 : 0) && jump < code->count - epilogue ? UNWIND_OK : UNWIND_ERROR_INVALID;
-        uint32_t record = error == UNWIND_OK ? jump - torn : 0;
+        error = release >= next && release - next >= torn + (unwinding ? 1 : 0) && jump < code->count - epilogue ? UNWIND_OK : UNWIND_ERROR_INVALID;
+        uint32_t record = error == UNWIND_OK ? release - torn : 0;
         const X86Instruction* cfa = error == UNWIND_OK && unwinding ? &records[record - 1] : 0;
         error = cfa == 0 || (cfa->form == X86_FORM_LEA_R64_M && cfa->reg == X86_REGISTER_RCX && cfa->rm == X86_REGISTER_RBP && cfa->index == X86_REGISTER_RCX &&
                              cfa->mode == BUSTER_X86_MEMORY_BASE_INDEX(0) && cfa->displacement == 16) ? error : UNWIND_ERROR_UNSUPPORTED;
