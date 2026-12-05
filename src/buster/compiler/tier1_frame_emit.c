@@ -30,7 +30,8 @@
 // follow it (both callers append the ret right after it), so that the body's rules hold again after an early return;
 // a consumer drops the bracket of an epilogue whose ret ends the function (unwind_rows_canonical). An epilogue's state
 // is the prologue's, replayed from the plan. A realignment without a frame pointer has no rule and is refused (INVALID)
-// when events are asked for. Each step makes at most three events, and each epilogue two more.
+// when events are asked for. Each step makes at most three events, or four for the Swift frame pointer step.
+// Each epilogue may have two extra events around its records.
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -40,7 +41,7 @@
 #define BUSTER_TIER1_FRAME_EMIT_SCRATCH X86_REGISTER_R11
 #define BUSTER_TIER1_FRAME_EMIT_RECORDS (BUSTER_TIER1_FRAME_STEP_CAPACITY * 12u)
 #define BUSTER_TIER1_FRAME_EMIT_BRANCHES (BUSTER_TIER1_FRAME_STEP_CAPACITY * 2u)
-#define BUSTER_TIER1_FRAME_EMIT_EVENTS (BUSTER_TIER1_FRAME_STEP_CAPACITY * 3u + 2u)
+#define BUSTER_TIER1_FRAME_EMIT_EVENTS (BUSTER_TIER1_FRAME_STEP_CAPACITY * 3u + 3u)
 
 typedef struct Tier1EmitBuffer Tier1EmitBuffer;
 struct Tier1EmitBuffer
@@ -115,6 +116,25 @@ static X86Instruction tier1_frame_emit_memory(uint16_t form, uint32_t reg, uint3
         .displacement = offset,
     };
     return record;
+}
+
+#define BUSTER_TIER1_SWIFT_FRAME_RECORDS 5
+
+// Swift's frame record at rbp: tagged caller rbp, the context at -8, and a canonical saved rbp at -16.
+static X86Instruction tier1_frame_emit_swift_record(uint32_t record)
+{
+    const int32_t bytes = BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES;
+    if (record < 3)
+    {
+        return tier1_frame_emit_register(X86_FORM_PUSH_R64, 0, record == 1 ? X86_REGISTER_R14 : X86_REGISTER_RBP);
+    }
+    if (record == 3)
+    {
+        X86Instruction tag = tier1_frame_emit_memory(X86_FORM_OR_RM8_IMM8, 0, X86_REGISTER_RSP, bytes + BUSTER_ABI_SWIFT_CONTEXT_FRAME_TAG_BIT / 8);
+        tag.immediate = 1u << (BUSTER_ABI_SWIFT_CONTEXT_FRAME_TAG_BIT % 8);
+        return tag;
+    }
+    return tier1_frame_emit_memory(X86_FORM_LEA_R64_M, X86_REGISTER_RBP, X86_REGISTER_RSP, bytes);
 }
 
 // An immediate's form: the sign-extended imm8 where the value fits it, which the unwind tables' reader takes as the
@@ -206,7 +226,7 @@ static bool tier1_frame_emit_cfa(const Tier1FrameStep* step, Tier1FrameCfa* cfa,
 {
     bool valid = true;
     const bool rsp = cfa->reg == X86_REGISTER_RSP;
-    EmissionFrameEvent ignored[3];
+    EmissionFrameEvent ignored[4];
     uint32_t ignored_count = 0;
     EmissionFrameEvent* out = events != 0 ? events : ignored;
     uint32_t* out_count = events != 0 ? event_count : &ignored_count;
@@ -225,8 +245,18 @@ static bool tier1_frame_emit_cfa(const Tier1FrameStep* step, Tier1FrameCfa* cfa,
         break;
     case TIER1_FRAME_SET_POINTER:
         valid = rsp && cfa->depth_known;
+        if (step->offset != 0)
+        {
+            cfa->depth += step->offset;
+            if (events != 0)
+            {
+                tier1_frame_emit_event(out, out_count, last - 3, EMISSION_FRAME_CFA_OFFSET, 0, cfa->depth - BUSTER_ABI_SLOT_BYTES);
+                tier1_frame_emit_event(out, out_count, last - 2, EMISSION_FRAME_CFA_OFFSET, 0, cfa->depth);
+                tier1_frame_emit_event(out, out_count, last - 2, EMISSION_FRAME_OFFSET, BUSTER_EMISSION_X86_RBP, -cfa->depth);
+            }
+        }
         cfa->reg = X86_REGISTER_RBP;
-        cfa->offset = cfa->depth;
+        cfa->offset = cfa->depth - step->offset;
         tier1_frame_emit_event(out, out_count, last, EMISSION_FRAME_CFA, BUSTER_EMISSION_X86_RBP, cfa->offset);
         break;
     case TIER1_FRAME_ALIGN_STACK:
@@ -283,7 +313,7 @@ static bool tier1_frame_emit_cfa(const Tier1FrameStep* step, Tier1FrameCfa* cfa,
         break;
     case TIER1_FRAME_POP_POINTER:
         cfa->depth -= 8;
-        valid = cfa->depth_known && cfa->depth == 8;
+        valid = cfa->depth_known && cfa->depth == 8 + step->offset;
         cfa->reg = X86_REGISTER_RSP;
         cfa->offset = cfa->depth;
         tier1_frame_emit_event(out, out_count, last, EMISSION_FRAME_CFA, BUSTER_EMISSION_X86_RSP, cfa->offset);
@@ -340,6 +370,7 @@ static bool tier1_frame_emit_step_valid(const Tier1FrameStep* step, bool epilogu
     case TIER1_FRAME_POP_POINTER:
         valid &= step->reg == X86_REGISTER_RBP && step->base == X86_REGISTER_RSP && step->amount == 8;
         valid &= epilogue == (step->kind == TIER1_FRAME_POP_POINTER);
+        valid &= !epilogue || step->offset == 0 || step->offset == BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES;
         break;
     case TIER1_FRAME_PUSH_REGISTER:
     case TIER1_FRAME_POP_REGISTER:
@@ -348,12 +379,13 @@ static bool tier1_frame_emit_step_valid(const Tier1FrameStep* step, bool epilogu
         break;
     case TIER1_FRAME_SET_POINTER:
         valid &= !epilogue && step->reg == X86_REGISTER_RBP && step->base == X86_REGISTER_RSP;
+        valid &= step->offset == 0 || step->offset == BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES;
         break;
     case TIER1_FRAME_SET_REALIGN_BASE:
         valid &= !epilogue && step->reg == BUSTER_TIER1_FRAME_REALIGN_BASE && step->base == X86_REGISTER_RSP;
         break;
     case TIER1_FRAME_RESET_STACK:
-        valid &= epilogue && step->reg == X86_REGISTER_RSP && step->base == X86_REGISTER_RBP && step->offset <= 0 && step->offset >= -8 * 6 && (step->offset & 7) == 0;
+        valid &= epilogue && step->reg == X86_REGISTER_RSP && step->base == X86_REGISTER_RBP && step->offset <= 0 && step->offset >= -8 * 6 - BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES && (step->offset & 7) == 0;
         break;
     case TIER1_FRAME_ALIGN_STACK:
     case TIER1_FRAME_PROBE_ALIGN:
@@ -446,8 +478,18 @@ static Tier1FrameEmitError tier1_frame_emit(const Tier1Frame* frame, bool epilog
             }
             case TIER1_FRAME_SET_POINTER:
             case TIER1_FRAME_SET_REALIGN_BASE:
-                // mov reg, rsp in Tier 0's form: rsp the ModRM reg operand's source.
-                tier1_frame_emit_add(&temporary, tier1_frame_emit_register(X86_FORM_MOV_RM64_R64, step.base, step.reg));
+                if (step.kind == TIER1_FRAME_SET_POINTER && step.offset != 0)
+                {
+                    for (uint32_t r = 1; r < BUSTER_TIER1_SWIFT_FRAME_RECORDS; r += 1)
+                    {
+                        tier1_frame_emit_add(&temporary, tier1_frame_emit_swift_record(r));
+                    }
+                }
+                else
+                {
+                    // mov reg, rsp in Tier 0's form: rsp the ModRM reg operand's source.
+                    tier1_frame_emit_add(&temporary, tier1_frame_emit_register(X86_FORM_MOV_RM64_R64, step.base, step.reg));
+                }
                 break;
             case TIER1_FRAME_RESET_STACK:
                 // rsp back to the last push: `lea rsp, [rbp - 8n]`, or `mov rsp, rbp` with no pushes.

@@ -147,7 +147,8 @@ static uint32_t tape_cc_vector_signed(uint32_t size)
 
 // An opcode with its map (1 0F, 2 0F38, 3 0F3A), its mandatory prefix (0 none, 1 66, 2 F3, 3 F2) and W.
 #define TAPE_V_OP(map, pp, w, op) ((uint32_t)(op) | ((uint32_t)(map) << 8) | ((uint32_t)(pp) << 10) | ((uint32_t)(w) << 12))
-#define TAPE_V_MEM 0xffu       // an operand that is the memory at [r11]
+#define TAPE_V_MEMORY 0x100u   // the low byte carries the ModRM mode and the full base register
+#define TAPE_V_MEM_R11 (TAPE_V_MEMORY | TAPE_R11)
 #define TAPE_V_NO_IMM (-1)
 
 typedef enum TapeVectorEncoding
@@ -158,7 +159,7 @@ typedef enum TapeVectorEncoding
 } TapeVectorEncoding;
 
 // One instruction: `reg` the ModRM reg field (a register or an opcode's extension), `vvvv` VEX's and EVEX's other
-// source (0 where the instruction has none), `rm` a register or TAPE_V_MEM, `mask` EVEX's opmask (0 none),
+// source (0 where the instruction has none), `rm` a register or a memory base and ModRM mode, `mask` EVEX's opmask (0 none),
 // `zeroing` its {z}. `bytes` is the vector length: 16, 32 or 64. Registers are 0 to 15.
 static void tape_v_emit(TapeCC* cc, uint32_t op, uint32_t encoding, uint32_t bytes, uint32_t reg, uint32_t vvvv, uint32_t rm, uint32_t mask, bool zeroing, int32_t imm)
 {
@@ -167,8 +168,9 @@ static void tape_v_emit(TapeCC* cc, uint32_t op, uint32_t encoding, uint32_t byt
     const uint32_t pp = (op >> 10) & 3u;
     const uint32_t w = (op >> 12) & 1u;
     const uint32_t r = (reg >> 3) & 1u;
-    const uint32_t b = rm == TAPE_V_MEM ? 1u : (rm >> 3) & 1u;
-    const uint32_t modrm = rm == TAPE_V_MEM ? (((reg & 7u) << 3) | 3u) : (0xc0u | ((reg & 7u) << 3) | (rm & 7u));
+    const uint32_t b = (rm >> 3) & 1u;
+    const uint32_t mode = (rm & TAPE_V_MEMORY) != 0 ? rm & 0xc0u : 0xc0u;
+    const uint32_t modrm = mode | ((reg & 7u) << 3) | (rm & 7u);
     if (encoding == TAPE_V_LEGACY)
     {
         static const uint8_t prefixes[4] = { 0, 0x66, 0xf3, 0xf2 };
@@ -226,18 +228,46 @@ static void tape_v_op(TapeCC* cc, uint32_t op, uint32_t bytes, uint32_t reg, uin
     tape_v_emit(cc, op, tape_v_encoding(bytes), bytes, reg, reg, rm, 0, false, imm);
 }
 
-// movdqu, vmovdqu, vmovdqu64 between a register and the memory at [r11] (`store` writes the memory).
-static void tape_v_move(TapeCC* cc, uint32_t reg, uint32_t bytes, bool store)
-{
-    const uint32_t op = TAPE_V_OP(1, 2, bytes == 64u ? 1u : 0u, store ? 0x7fu : 0x6fu);
-    tape_v_emit(cc, op, tape_v_encoding(bytes), bytes, reg, 0, TAPE_V_MEM, 0, false, TAPE_V_NO_IMM);
-}
-
-// A vector object's address in r11.
-static void tape_v_address(TapeCC* cc, TapeValue* v)
+// Move a whole unaligned vector. SSE shares the scalar emitter's memory addressing, including indexed and
+// RIP-relative objects. The wider moves encode a base and displacement directly; EVEX's disp8 counts whole vectors.
+static void tape_v_move(TapeCC* cc, uint32_t reg, uint32_t bytes, bool store, TapeValue* v)
 {
     tape_cc_ready(cc, v);
-    tape_x_rm(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, v, 0);
+    const uint32_t opcode = store ? 0x7fu : 0x6fu;
+    if (bytes == 16u)
+    {
+        tape_x_rm(cc, opcode | BUSTER_TAPE_X_F3 | BUSTER_TAPE_X_0F, reg, v, 0);
+    }
+    else
+    {
+        const uint32_t op = TAPE_V_OP(1, 2, bytes == 64u, opcode);
+        if ((v->kind == TAPE_VALUE_LOCAL || v->kind == TAPE_VALUE_IND) && v->index == 0 && (v->reg & 7u) != 4u)
+        {
+            const int32_t disp = v->disp;
+            const int32_t scale = bytes == 64u ? 64 : 1;
+            const int32_t scaled = disp / scale;
+            const bool none = disp == 0 && (v->reg & 7u) != 5u;
+            const bool small = scaled == (int8_t)scaled && scaled * scale == disp;
+            const uint32_t mode = none ? 0u : (small ? 0x40u : 0x80u);
+            tape_v_emit(cc, op, tape_v_encoding(bytes), bytes, reg, 0, TAPE_V_MEMORY | mode | v->reg, 0, false, TAPE_V_NO_IMM);
+            if (!none)
+            {
+                if (small) { tape_x_imm8(cc, scaled); }
+                else { tape_x_imm32(cc, disp); }
+            }
+        }
+        else
+        {
+            tape_x_rm(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, v, 0);
+            tape_v_emit(cc, op, tape_v_encoding(bytes), bytes, reg, 0, TAPE_V_MEM_R11, 0, false, TAPE_V_NO_IMM);
+        }
+    }
+}
+
+static void tape_v_store_slot(TapeCC* cc, uint32_t reg, uint32_t bytes, int32_t slot)
+{
+    TapeValue target = { .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
+    tape_v_move(cc, reg, bytes, true, &target);
 }
 
 // A vector value into a vector register of its own; the value's own registers are free after it.
@@ -250,9 +280,8 @@ static uint32_t tape_v_to_reg(TapeCC* cc, TapeValue* v, uint32_t bytes)
     }
     else
     {
-        tape_v_address(cc, v);
+        tape_v_move(cc, reg, bytes, false, v);
         tape_cc_release(cc, v);
-        tape_v_move(cc, reg, bytes, false);
     }
     v->kind = TAPE_VALUE_VOID;
     return reg;
@@ -262,8 +291,7 @@ static uint32_t tape_v_to_reg(TapeCC* cc, TapeValue* v, uint32_t bytes)
 static void tape_v_result(TapeCC* cc, TapeValue* into, uint32_t type, uint32_t reg, uint32_t bytes)
 {
     const int32_t slot = tape_cc_temp_slot(cc, bytes, 16);
-    tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot);
-    tape_v_move(cc, reg, bytes, true);
+    tape_v_store_slot(cc, reg, bytes, slot);
     cc->xmm_free |= 1u << reg;
     *into = (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
 }
@@ -494,23 +522,20 @@ static __attribute__((noinline, cold)) bool tape_cc_vector_cast(TapeCC* cc, Tape
 static __attribute__((noinline, cold)) void tape_cc_vector_arg_load(TapeCC* cc, TapeValue* v, uint32_t reg)
 {
     const uint32_t bytes = tape_cc_size(cc, v->type);
-    tape_v_address(cc, v);
+    tape_v_move(cc, reg, bytes, false, v);
     tape_cc_release(cc, v);
-    tape_v_move(cc, reg, bytes, false);
 }
 
 // A call's result from its first register to its slot.
 static __attribute__((noinline, cold)) void tape_cc_vector_result(TapeCC* cc, uint32_t type, int32_t slot)
 {
-    tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot);
-    tape_v_move(cc, 0, tape_cc_size(cc, type), true);
+    tape_v_store_slot(cc, 0, tape_cc_size(cc, type), slot);
 }
 
 // A parameter from its register to its slot.
 static __attribute__((noinline, cold)) void tape_cc_vector_param(TapeCC* cc, uint32_t type, uint32_t reg, int32_t slot)
 {
-    tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot);
-    tape_v_move(cc, reg, tape_cc_size(cc, type), true);
+    tape_v_store_slot(cc, reg, tape_cc_size(cc, type), slot);
 }
 
 // A return's value into the first register.
@@ -680,7 +705,92 @@ static void tape_cc_vector_take_xmm0(TapeCC* cc)
     cc->xmm_free &= ~1u;
 }
 
-// __builtin_shufflevector(a, b, indices...): the result's elements copied one by one from either operand.
+// The four 32-bit lanes of a register in immediate order. 0xe4 selects 0,1,2,3.
+static void tape_v_permute_words(TapeCC* cc, uint32_t reg, uint32_t lanes)
+{
+    if (lanes != 0xe4)
+    {
+        tape_v_emit(cc, TAPE_V_OP(1, 1, 0, 0x70), TAPE_V_LEGACY, 16, reg, 0, reg, 0, false, (int32_t)lanes);
+    }
+}
+
+// Any four defined 32-bit lanes take at most two SSE2 shuffles. These move integer and floating-point bits alike.
+static bool tape_cc_shuffle4x32(TapeCC* cc, TapeValue* args, uint32_t type, TapeValue* result)
+{
+    uint32_t positions[2][4]; // each input's selected result positions, in order
+    uint32_t counts[2] = { 0, 0 };
+    uint32_t lane[4];
+    uint32_t sources = 0;
+    uint32_t lanes = 0;
+    bool defined = true;
+    for (uint32_t k = 0; k < 4 && defined; k += 1)
+    {
+        const TapeValue* const index = &args[2 + k];
+        defined = index->kind == TAPE_VALUE_IMM && (uint64_t)index->imm < 8;
+        if (defined)
+        {
+            const uint32_t input = (uint32_t)index->imm >> 2;
+            positions[input][counts[input]++] = k;
+            lane[k] = (uint32_t)index->imm & 3u;
+            sources |= input << k;
+            lanes |= lane[k] << (2u * k);
+        }
+    }
+    if (defined)
+    {
+        const uint32_t first = sources & 1u;
+        const uint32_t second = first ^ 1u;
+        uint32_t reg = tape_v_to_reg(cc, &args[first], 16);
+        if (counts[first] == 4)
+        {
+            tape_cc_release(cc, &args[second]);
+            args[second].kind = TAPE_VALUE_VOID;
+            tape_v_permute_words(cc, reg, lanes);
+        }
+        else
+        {
+            uint32_t other = tape_v_to_reg(cc, &args[second], 16);
+            // UNPCKLPS and UNPCKHPS alternate sources, taking lanes 0,0,1,1 and 2,2,3,3 respectively.
+            if ((sources == 5 || sources == 10) && (lanes == 0x50 || lanes == 0xfa))
+            {
+                tape_v_op(cc, TAPE_V_OP(1, 0, 0, lanes == 0x50 ? 0x14u : 0x15u), 16, reg, other, TAPE_V_NO_IMM);
+            }
+            else if (counts[first] == 2)
+            {
+                // SHUFPS puts the first input's two selections in the low half and the other's in the high half.
+                // When the result interleaves them, PSHUFD puts those four selections back in result order.
+                const uint32_t a = positions[first][0];
+                const uint32_t b = positions[first][1];
+                const uint32_t c = positions[second][0];
+                const uint32_t d = positions[second][1];
+                const uint32_t gather = lane[a] | (lane[b] << 2) | (lane[c] << 4) | (lane[d] << 6);
+                tape_v_op(cc, TAPE_V_OP(1, 0, 0, 0xc6), 16, reg, other, (int32_t)gather);
+                tape_v_permute_words(cc, reg, (1u << (2u * b)) | (2u << (2u * c)) | (3u << (2u * d)));
+            }
+            else
+            {
+                // The lone selection and its neighbor go in slots 0 and 2 of a scratch register. The other output
+                // pair comes straight from the three-selection input, which the first SHUFPS leaves intact.
+                const bool lone_first = counts[first] == 1;
+                const uint32_t lone = positions[lone_first ? first : second][0];
+                const uint32_t scratch = lone_first ? reg : other;
+                const uint32_t common = lone_first ? other : reg;
+                tape_v_op(cc, TAPE_V_OP(1, 0, 0, 0xc6), 16, scratch, common, (int32_t)(lane[lone] | (lane[lone ^ 1u] << 4)));
+                const uint32_t shift = (lone & 2u) * 2u;
+                const uint32_t pair = (lone & 1u) == 0 ? 8u : 2u;
+                const uint32_t combine = (lanes & ~(15u << shift)) | (pair << shift);
+                reg = lone < 2 ? scratch : common;
+                other = lone < 2 ? common : scratch;
+                tape_v_op(cc, TAPE_V_OP(1, 0, 0, 0xc6), 16, reg, other, (int32_t)combine);
+            }
+            cc->xmm_free |= 1u << other;
+        }
+        tape_v_result(cc, result, type, reg, 16);
+    }
+    return defined;
+}
+
+// __builtin_shufflevector(a, b, indices...): a packed shuffle where the selector fits, otherwise individual elements.
 static TapeValue tape_cc_vector_shuffle(TapeCC* cc, TapeValue* args, uint32_t argc)
 {
     TapeValue result = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
@@ -696,6 +806,10 @@ static TapeValue tape_cc_vector_shuffle(TapeCC* cc, TapeValue* args, uint32_t ar
     const uint32_t count = argc - 2u;
     const uint32_t type = tape_cc_vector_type(cc, element >> BUSTER_TAPE_TYPE_SHIFT << BUSTER_TAPE_TYPE_SHIFT, count);
     if (cc->bail != NULL)
+    {
+        return result;
+    }
+    if (bytes == 16 && size == 4 && count == 4 && tape_cc_shuffle4x32(cc, args, type, &result))
     {
         return result;
     }
@@ -866,9 +980,8 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_vector(TapeCC* 
                 if (third)
                 {
                     tape_cc_vector_take_xmm0(cc);
-                    tape_v_address(cc, args + 2);
+                    tape_v_move(cc, 0, 16, false, args + 2);
                     tape_cc_release(cc, args + 2);
-                    tape_v_move(cc, 0, 16, false);
                     args[2].kind = TAPE_VALUE_VOID;
                 }
                 const uint32_t a = tape_v_to_reg(cc, args, 16);
@@ -969,7 +1082,7 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_vector(TapeCC* 
                 tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, pointer);
                 cc->gp_free |= (1u << pointer) & BUSTER_TAPE_GP_TEMPS;
                 args[0].kind = TAPE_VALUE_VOID;
-                tape_v_emit(cc, TAPE_V_OP(1, 3, 0, 0x6f), TAPE_V_EVEX, 64, v, 0, TAPE_V_MEM, masked ? 1u : 0u, false, TAPE_V_NO_IMM);
+                tape_v_emit(cc, TAPE_V_OP(1, 3, 0, 0x6f), TAPE_V_EVEX, 64, v, 0, TAPE_V_MEM_R11, masked ? 1u : 0u, false, TAPE_V_NO_IMM);
                 tape_v_result(cc, &result, type, v, 64);
             }
             else

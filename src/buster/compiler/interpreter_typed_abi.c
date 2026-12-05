@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// Typed-stream call metadata at the shared SysV bridge. Include after interpreter_native.c. No IR is built or executed.
+// Typed-stream call metadata at the shared native bridge. Include after interpreter_native.c. No IR is built or executed.
 
 static bool interpreter_typed_native(const InterpreterNativeRequest* request, const Tier0Function* function, uint32_t call, uint32_t first, uint64_t destination, uint32_t result_size, InterpreterValue* result)
 {
     InterpreterNativeRequest native = *request;
     IrPassed places[BUSTER_TIER0_MAX_CALL_ARGUMENTS];
     uint16_t types[BUSTER_TIER0_MAX_CALL_ARGUMENTS];
-    bool records = result_size != 0;
+    const bool fixed = function->context_call_registers != 0;
+    bool records = result_size != 0 || (function->calls != 0 && function->calls[call].result.callee_pop_slots != 0);
     for (uint32_t a = 0; a < request->argument_count; a += 1)
     {
         records |= function->argument_sizes != 0 && function->argument_sizes[first + a] != 0;
-        records |= function->argument_locations != 0 && function->argument_locations[first + a].kind == BUSTER_ABI_LOCATION_IGNORE;
+        if (function->argument_locations != 0)
+        {
+            const AbiLocation location = function->argument_locations[first + a];
+            records |= location.kind == BUSTER_ABI_LOCATION_IGNORE || (fixed && interpreter_native_context_register(location) != BUSTER_ABI_REGISTER_NONE);
+        }
     }
     bool valid = !records || (function->calls != 0 && (request->argument_count == 0 || function->argument_locations != 0));
     if (request->result_type == IR_VOID && function->calls != 0 && function->calls[call].result.kind == BUSTER_ABI_RESULT_REGISTERS &&

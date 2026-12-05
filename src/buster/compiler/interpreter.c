@@ -1393,6 +1393,10 @@ static uint64_t interpreter_typed_local_address(const Tier0Function* function, I
 
 static InterpreterStatus interpreter_typed_enter(const Tier0Function* function, InterpreterValue* locals, uint8_t* defined, uint32_t local_base, const InterpreterValue* arguments, uint32_t count, const InterpreterTypedIncoming* incoming, InterpreterRuntime* runtime, uint32_t owner, Arena* arena)
 {
+    if (function->swift_error_parameter != 0)
+    {
+        return INTERPRETER_INVALID;
+    }
     const uint64_t mark = arena->length;
     const uint32_t local_count = function->local_count;
     const bool check_undefined = runtime->check_undefined;
@@ -1807,7 +1811,7 @@ static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId en
         uint32_t pushed = (traits & BUSTER_INTERPRETER_TYPED_PUSHED) != 0;
         if (kind == BUSTER_TYPED_CALL)
         {
-            if (value >= function->call_count)
+            if (value >= function->call_count || tier0_call_swift_error(function, (uint32_t)value))
             {
                 status = INTERPRETER_INVALID;
                 break;
@@ -2350,7 +2354,9 @@ static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId en
                     .chain = chain_value,
                 };
                 InterpreterValue returned = { 0 };
-                if (binding == 0 || !interpreter_typed_native_arguments(program, function, first, stack + argument_base, count) ||
+                // The native bridge keeps its frame and call state in rbp and r12, which AVX-512 OpenCL may clobber.
+                if (binding == 0 || tier0_call_avx512_ocl(function, (uint32_t)value) ||
+                    !interpreter_typed_native_arguments(program, function, first, stack + argument_base, count) ||
                     !interpreter_typed_native(&request, function, (uint32_t)value, first, destination, result_size, &returned))
                 {
                     status = binding == 0 ? INTERPRETER_SYMBOL : INTERPRETER_NATIVE;

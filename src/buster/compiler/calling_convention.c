@@ -170,6 +170,10 @@ static const uint8_t abi_integer_results[BUSTER_ABI_INTEGER_RESULTS] = {
 #define BUSTER_ABI_STACK_ALIGNMENT_LOG2 4
 // A stack argument's slot: its size rounded up to this, aligned to this or to its alignment if larger.
 #define BUSTER_ABI_SLOT_BYTES 8
+// Swift's extended frame adds the context and a second word below the tagged frame pointer.
+#define BUSTER_ABI_SWIFT_CONTEXT_FRAME_SLOTS 2
+#define BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES (BUSTER_ABI_SWIFT_CONTEXT_FRAME_SLOTS * BUSTER_ABI_SLOT_BYTES)
+#define BUSTER_ABI_SWIFT_CONTEXT_FRAME_TAG_BIT 60
 #define BUSTER_ABI_SLOT_LOG2 3
 // A variadic call sets al to the number of vector registers its arguments use (an upper bound, 0 to 8).
 #define BUSTER_ABI_VARIADIC_COUNT_REGISTER BUSTER_ABI_RAX
@@ -268,6 +272,7 @@ _Static_assert(sizeof(AbiVaList) == 24, "the psABI's va_list element is 24 bytes
 #define BUSTER_ABI_PASS_CLASSIFIED 0x8000u
 #define BUSTER_ABI_PASS_VALUE_SHIFT 16
 #define BUSTER_ABI_PASS_VALUE (7u << BUSTER_ABI_PASS_VALUE_SHIFT)
+#define BUSTER_ABI_PASS_HIGH_I32 0x00080000u
 #define BUSTER_ABI_PASS_ALIGNMENT_SHIFT 20
 #define BUSTER_ABI_PASS_ALIGNMENT (63u << BUSTER_ABI_PASS_ALIGNMENT_SHIFT)
 #define BUSTER_ABI_PASS_EMPTY 0x04000000u
@@ -275,6 +280,7 @@ _Static_assert(sizeof(AbiVaList) == 24, "the psABI's va_list element is 24 bytes
 #define BUSTER_ABI_PASS_GROWN 0x10000000u
 #define BUSTER_ABI_PASS_LARGER 0x20000000u
 #define BUSTER_ABI_PASS_SMALLER 0x40000000u
+#define BUSTER_ABI_PASS_LOW_I32 0x80000000u
 #define BUSTER_ABI_VALUE_NONE 0
 #define BUSTER_ABI_VALUE_GENERAL 1
 #define BUSTER_ABI_VALUE_PAIR 2
@@ -300,9 +306,21 @@ struct AbiReturn
     uint8_t flags;
     uint8_t part_bytes;
     uint8_t registers[BUSTER_ABI_RESULT_PARTS];
-    uint8_t padding;
+    union
+    {
+        // The generated ordinary ABI catalogue initializes this byte as padding.
+        uint8_t padding;
+        // Number of 8-byte caller stack slots popped by a Swift asynchronous return.
+        uint8_t callee_pop_slots;
+    };
 };
 _Static_assert(sizeof(AbiReturn) == 8, "a result is 8 bytes");
+
+// Swift asynchronous calls pad the argument area so its size plus the return address is a multiple of 16 bytes.
+static inline __attribute__((unused)) uint64_t abi_swift_callee_pop_slots(uint64_t stack_bytes)
+{
+    return (stack_bytes + BUSTER_ABI_SLOT_BYTES - 1) / BUSTER_ABI_SLOT_BYTES | 1;
+}
 
 // An argument: IGNORE (nothing passed), REGISTERS (registers[0] holds its first part and registers[1] its second, or
 // NONE: eightbytes, or a vector register for a VECTOR, two general ones for a PAIR), STACK (the whole value at
@@ -325,10 +343,15 @@ _Static_assert(sizeof(AbiReturn) == 8, "a result is 8 bytes");
 #define BUSTER_ABI_LOCATION_REGISTERS 1
 #define BUSTER_ABI_LOCATION_STACK 2
 #define BUSTER_ABI_LOCATION_SPLIT 3
+// Two stack parts, one packed. registers[0] gives their byte separation instead of a register; LOW or HIGH says
+// which part uses four bytes. Their offsets in the C value are zero and eight, independent of the stack layout.
+#define BUSTER_ABI_LOCATION_STACK_PARTS 4
 #define BUSTER_ABI_FLAG_SIGN 0x01
 #define BUSTER_ABI_FLAG_ZERO 0x02
 #define BUSTER_ABI_FLAG_HIGH 0x04
 #define BUSTER_ABI_FLAG_DEMOTED 0x08
+// The same bit in an AbiLocation marks a four-byte intel_ocl_bicc stack slot.
+#define BUSTER_ABI_FLAG_PACKED_I32 0x08
 #define BUSTER_ABI_FLAG_LOW 0x10
 #define BUSTER_ABI_FLAG_PAYLOAD 0x20
 #define BUSTER_ABI_FLAG_FIRST 0x40
@@ -345,10 +368,14 @@ struct AbiLocation
 };
 _Static_assert(sizeof(AbiLocation) == 8, "a location is 8 bytes");
 
-// A call's (or a function entry's) totals and result: the size of its argument area (a multiple of 8), whose start
+// A call's (or a function entry's) totals and result: the size of its argument area, whose start
 // is rsp at the call, aligned to 2^stack_alignment_log2 (16, or more for an argument aligned more); the general and the
 // vector registers its arguments use (the hidden pointer's among the former; al is vector_registers in a variadic call,
 // and va_start's gp_offset and fp_offset start at 8 times the first and 48 plus 16 times the second).
+// OpenCL's register form of byval and variadic signatures with packed integers cannot be consumed by the ordinary C ABI machinery.
+#define BUSTER_ABI_OCL_BYVAL_REGISTER 0x01u
+#define BUSTER_ABI_OCL_VARIADIC_I32 0x02u
+
 typedef struct AbiCall AbiCall;
 struct AbiCall
 {
@@ -356,7 +383,7 @@ struct AbiCall
     uint8_t stack_alignment_log2;
     uint8_t integer_registers;
     uint8_t vector_registers;
-    uint8_t padding;
+    uint8_t flags;
     AbiReturn result;
 };
 _Static_assert(sizeof(AbiCall) == 16, "a call is 16 bytes");
@@ -365,7 +392,10 @@ _Static_assert(sizeof(AbiCall) == 16, "a call is 16 bytes");
 // named[c] of them named (the rest are a variadic call's, after the default argument promotions); variadic[c] says
 // whether the callee's type has "...", which LLVM's assignment depends on even where the call passes nothing past the
 // named arguments (a call with unnamed ones must say variadic). Its arguments' types follow those of call c - 1 in
-// `arguments`, which holds the sum of the counts. A function's entry is the call of its own type.
+// `arguments`, which holds the sum of the counts. A function's entry is the call of its own type. The variadic column
+// also carries the optional intel_ocl_bicc argument rules; a plain variadic flag remains 0 or 1.
+#define BUSTER_ABI_SIGNATURE_VARIADIC 0x01u
+#define BUSTER_ABI_SIGNATURE_INTEL_OCL 0x02u
 typedef struct AbiSignatures AbiSignatures;
 struct AbiSignatures
 {
@@ -421,6 +451,8 @@ typedef struct AbiTable AbiTable;
 #define BUSTER_ABI_STORAGE_I128 0x10u
 #define BUSTER_ABI_STORAGE_EMPTY 0x20u
 #define BUSTER_ABI_STORAGE_INEXACT 0x40u
+// An indirect argument Clang can coerce to a 24- or 32-bit integer when all of its general registers are counted.
+#define BUSTER_ABI_STORAGE_FALLBACK_I32 0x80u
 
 // AbiTable.layout: the scalars of clang's LLVM type of each type in its first 16 bytes, as GetSSETypeAtOffset and
 // GetINTEGERTypeAtOffset find them (abi_layout): 4 bits for each even offset (bits 0 to 31: the kind of the scalar that
@@ -1488,14 +1520,13 @@ static uint32_t abi_sse_part(uint64_t layout, uint64_t base, uint64_t size, bool
 // (GetINTEGERTypeAtOffset): the i64 or pointer that starts it; the i8, i16 or i32 that does when no data follows it in
 // the eightbyte; otherwise an integer of the bytes left, at most 8 (LLVM aligns an i24 as an i32, an i40 to i56 as an
 // i64).
-static uint32_t abi_integer_part(uint64_t layout, uint64_t size)
+static uint32_t abi_integer_part(uint64_t layout, uint64_t size, uint32_t offset)
 {
-    const uint32_t leaf = abi_leaf(layout, 8);
-    const uint64_t data = layout >> BUSTER_ABI_LAYOUT_DATA_SHIFT;
+    const uint32_t leaf = abi_leaf(layout, offset);
+    const uint64_t data = (layout >> (BUSTER_ABI_LAYOUT_DATA_SHIFT + offset)) & 0xffu;
     const uint32_t bytes_log2 = leaf == BUSTER_ABI_LEAF_I8 ? 0 : leaf == BUSTER_ABI_LEAF_I16 ? 1 : 2;
-    const uint64_t after = 0xffffu & ~((1ull << (8 + (1u << bytes_log2))) - 1);
-    const bool alone = leaf >= BUSTER_ABI_LEAF_I8 && leaf <= BUSTER_ABI_LEAF_I32 && (data & after) == 0;
-    const uint64_t left = size - 8 < 8 ? size - 8 : 8;
+    const bool alone = leaf >= BUSTER_ABI_LEAF_I8 && leaf <= BUSTER_ABI_LEAF_I32 && (data >> (1u << bytes_log2)) == 0;
+    const uint64_t left = size - offset < 8 ? size - offset : 8;
     const uint32_t fallback = left <= 1 ? 0 : left == 2 ? 1 : left <= 4 ? 2 : 3;
     return leaf == BUSTER_ABI_LEAF_I64 ? 3 : alone ? bytes_log2 : fallback;
 }
@@ -1516,7 +1547,7 @@ static bool abi_low_general(const AbiTable* abi, const TypeTable* table, uint32_
     if (low == BUSTER_ABI_SSE && (high == BUSTER_ABI_INTEGER || high == BUSTER_ABI_SSE) && size > 8)
     {
         abi_sse_part(layout, 0, size, &narrow);
-        const uint32_t high_alignment_log2 = high == BUSTER_ABI_INTEGER ? abi_integer_part(layout, size) : abi_sse_part(layout, 8, size, &high_narrow);
+        const uint32_t high_alignment_log2 = high == BUSTER_ABI_INTEGER ? abi_integer_part(layout, size, 8) : abi_sse_part(layout, 8, size, &high_narrow);
         result = (narrow && high_alignment_log2 < 3) || abi_leaf(layout, 0) == BUSTER_ABI_LEAF_FP128;
     }
     return result;
@@ -2094,6 +2125,8 @@ __attribute__((cold, noinline)) static AbiRare abi_vector_llvm(AbiTable* abi, co
     // The result, where LLVM breaks up the value clang returns.
     const bool odd = (count & (count - 1)) != 0;
     const bool held = in_vector || in_memory;
+    // In a general register a 17- to 32-element boolean vector coerces to an integer LLVM legalizes to i32.
+    result.pass |= bits && !held && integer_log2 == 2 ? BUSTER_ABI_PASS_LOW_I32 : 0;
     if ((bits && held) || (narrow && in_memory) || (wide && held) || (i128 && in_memory) || ((x87 || quad) && count > 2))
     {
         abi->results[index] = abi_demoted_result();
@@ -2300,6 +2333,21 @@ static void abi_finish_passing(AbiTable* abi, const TypeTable* table, uint32_t i
         pass |= abi_low_general(abi, table, index, low, high) ? BUSTER_ABI_PASS_LOW_GENERAL : 0;
     }
     pass |= aggregate || illegal_vector ? BUSTER_ABI_PASS_AGGREGATE : 0;
+    if ((aggregate || illegal_vector) && (pass & BUSTER_ABI_PASS_PAIR) == 0)
+    {
+        const uint64_t layout = abi->layout[index];
+        bool narrow = false;
+        const uint32_t high_alignment = high == BUSTER_ABI_INTEGER && size > 8 ? abi_integer_part(layout, size, 8) :
+                                        high == BUSTER_ABI_SSE && size > 8 ? abi_sse_part(layout, 8, size, &narrow) : 3;
+        // Clang widens the low coercion when an aggregate's second part would otherwise start before byte eight.
+        pass |= low == BUSTER_ABI_INTEGER && high_alignment >= 3 && abi_integer_part(layout, size, 0) == 2 ? BUSTER_ABI_PASS_LOW_I32 : 0;
+        pass |= high == BUSTER_ABI_INTEGER && high_alignment == 2 ? BUSTER_ABI_PASS_HIGH_I32 : 0;
+    }
+    else if (!aggregate && (pass & BUSTER_ABI_PASS_PAIR) == 0)
+    {
+        const uint32_t value = abi_value_type(table, index);
+        pass |= abi_leaf(abi->layout[value], 0) == BUSTER_ABI_LEAF_I32 && table->types.size[value] == 4 ? BUSTER_ABI_PASS_LOW_I32 : 0;
+    }
     // A type MEMORY at 0 is at 16 too (and a record with a flexible array member, whose members may not be classified
     // yet, is).
     pass |= size == 0 && classes != BUSTER_ABI_IN_MEMORY && abi_end_memory(abi, table, index) ? BUSTER_ABI_PASS_END_MEMORY : 0;
@@ -2322,6 +2370,8 @@ static void abi_finish_passing(AbiTable* abi, const TypeTable* table, uint32_t i
     {
         rare = abi_finish_rare(abi, table, index, rare, own_alignment_log2);
     }
+    abi->storage[index] = (uint8_t)((abi->storage[index] & ~BUSTER_ABI_STORAGE_FALLBACK_I32) |
+                                   ((aggregate || illegal_vector) && size >= 3 && size <= 4 ? BUSTER_ABI_STORAGE_FALLBACK_I32 : 0));
     abi->stack_bytes[index] = rare.slot > UINT32_MAX ? UINT32_MAX : (uint32_t)rare.slot;
     abi->pass[index] = rare.pass;
     abi->transparent[index] = kind == BUSTER_TYPE_KIND_UNION ? abi_finish_transparent(abi, table, index) : 0;
@@ -3483,6 +3533,7 @@ struct AbiLanesArguments
     __mmask16 value_halves;
     __mmask16 late_vector;
     __mmask16 late_general;
+    __mmask16 late_pair;
     __mmask16 integer;
     __mmask16 integer_register;
     __mmask16 wholes;
@@ -3490,6 +3541,9 @@ struct AbiLanesArguments
     __mmask16 pair;
     __mmask16 low_general;
     __mmask16 low_vector;
+    __mmask16 packed_low;
+    __mmask16 packed_high;
+    __mmask16 packed_fallback;
     __mmask16 high_general;
     __mmask16 high_vector;
 };
@@ -3543,10 +3597,12 @@ static AbiLanesDecision abi_lanes_decide(const AbiLanesArguments* arguments, __m
     const __mmask16 clang_short_integers = _mm512_cmpgt_epu32_mask(_mm512_add_epi32(clang_integers, arguments->need_integers), _mm512_set1_epi32(BUSTER_ABI_INTEGER_ARGUMENTS));
     const __mmask16 clang_short_vectors = _mm512_cmpgt_epu32_mask(_mm512_add_epi32(clang_vectors, arguments->need_vectors), _mm512_set1_epi32(BUSTER_ABI_VECTOR_ARGUMENTS));
     const __mmask16 clang_none = _mm512_cmpge_epu32_mask(clang_integers, _mm512_set1_epi32(BUSTER_ABI_INTEGER_ARGUMENTS));
+    const __mmask16 ocl_free = _mm512_cmplt_epu32_mask(integers, _mm512_set1_epi32(4));
+    const __mmask16 general_free = integers_free & ((__mmask16)~arguments->packed_low | ocl_free);
     AbiLanesDecision result;
     // UNCOUNTED in memory: the value LLVM gets, in the registers it has (HALVES: each half a general register while one
     // is left).
-    result.value_general = arguments->value_general & integers_free;
+    result.value_general = arguments->value_general & general_free;
     result.value_pair = arguments->value_pair & pair_free;
     result.value_vector = arguments->value_vector & vectors_free;
     result.value_low = arguments->value_halves & integers_free;
@@ -3555,25 +3611,31 @@ static AbiLanesDecision abi_lanes_decide(const AbiLanesArguments* arguments, __m
     // counted and LLVM put on the stack: clang leaves it to LLVM as a value, which gives it the register it has. The same
     // for a general register, after a PAIR that clang counted two for and LLVM put on the stack.
     result.late_vector = arguments->late_vector & clang_short_vectors & vectors_free;
-    result.late_general = arguments->late_general & clang_none & integers_free;
-    const __mmask16 rest = arguments->counted & (__mmask16)~(result.late_vector | result.late_general);
+    result.late_general = arguments->late_general & clang_none & general_free;
+    // Clang's getIndirectResult keeps a scalar __int128 direct even when its frontend count has no pair. OpenCL's
+    // earlier packed i32 slots can leave two physical registers for it. A by-value aggregate still takes its slot.
+    const __mmask16 late_pair = arguments->late_pair & clang_short_integers;
+    const __mmask16 rest = arguments->counted & (__mmask16)~(result.late_vector | result.late_general | late_pair);
     // In memory, or with too few registers as clang counts them; else what clang counts registers for: one value (a
     // vector register, or two general ones) or an eightbyte at a time.
     result.memory = rest & (arguments->in_memory | clang_short_integers | clang_short_vectors);
     const __mmask16 taken = rest & (__mmask16)~result.memory;
-    result.whole = taken & arguments->wholes;
+    result.whole = (taken | late_pair) & arguments->wholes;
     result.halves = taken & (__mmask16)~arguments->wholes;
     // With no general register free as clang counts them, an integer (getIndirectResult) in the general register LLVM
     // has left.
     result.integer = result.memory & clang_none & arguments->integer;
-    result.in_register = result.integer & arguments->integer_register & integers_free;
+    result.in_register = result.integer & arguments->integer_register & integers_free & ((__mmask16)~arguments->packed_fallback | ocl_free);
     // One value, in its vector register or its two general ones if LLVM has them.
     result.in_vector = result.whole & arguments->whole_vector & vectors_free;
     result.in_pair = result.whole & (__mmask16)~result.in_vector & arguments->pair & pair_free;
     // An eightbyte at a time: the low one, then the high one in the next register LLVM has of its class.
-    result.low_in_general = result.halves & arguments->low_general & integers_free;
+    result.low_in_general = result.halves & arguments->low_general & general_free;
     result.low_in_vector = result.halves & arguments->low_vector & vectors_free;
-    result.high_in_general = result.halves & arguments->high_general & ((arguments->low_general & pair_free) | ((__mmask16)~arguments->low_general & integers_free));
+    const __mmask16 high_gp = (result.low_in_general & pair_free) | ((__mmask16)~result.low_in_general & integers_free);
+    const __mmask16 ocl_pair_free = _mm512_cmplt_epu32_mask(integers, _mm512_set1_epi32(3));
+    const __mmask16 ocl_high_free = (result.low_in_general & ocl_pair_free) | ((__mmask16)~result.low_in_general & ocl_free);
+    result.high_in_general = result.halves & arguments->high_general & high_gp & ((__mmask16)~arguments->packed_high | ocl_high_free);
     result.high_in_vector = result.halves & arguments->high_vector & ((arguments->low_vector & two_vectors_free) | ((__mmask16)~arguments->low_vector & vectors_free));
     // What each lane adds to the counts: a general register LLVM uses, a second one, a vector one, a second one, and
     // clang's count of what it gave registers.
@@ -3646,6 +3708,28 @@ static void abi_lanes_place(__mmask16 placed, __m512i bytes, __m512i log2, uint6
     *high = _mm512_maskz_mov_epi64(high_placed, high_offsets);
 }
 
+// A flattened OpenCL argument can put both parts on the stack, one in a 4-byte slot. Interleave those slots
+// with the other arguments' single slots, then project each part's offset back into its argument's lane.
+static void abi_lanes_place_ocl(__mmask16 placed, __mmask16 second, __m512i bytes, __m512i log2, __m512i bytes_second, __m512i log2_second,
+                                uint64_t* stack, uint32_t* area, __m512i* low, __m512i* high, __m512i* gap)
+{
+    const __m512i first_indices = _mm512_setr_epi32(0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
+    const __m512i second_indices = _mm512_add_epi32(first_indices, _mm512_set1_epi32(8));
+    const __m512i first_parts = _mm512_setr_epi64(0, 2, 4, 6, 8, 10, 12, 14);
+    const __m512i second_parts = _mm512_add_epi64(first_parts, _mm512_set1_epi64(1));
+    const uint32_t active = _pdep_u32(placed, 0x55555555u) | _pdep_u32(second, 0xaaaaaaaau);
+    __m512i offsets[4];
+    abi_lanes_place((__mmask16)active, _mm512_permutex2var_epi32(bytes, first_indices, bytes_second),
+                    _mm512_permutex2var_epi32(log2, first_indices, log2_second), stack, area, offsets, offsets + 1);
+    abi_lanes_place((__mmask16)(active >> 16), _mm512_permutex2var_epi32(bytes, second_indices, bytes_second),
+                    _mm512_permutex2var_epi32(log2, second_indices, log2_second), stack, area, offsets + 2, offsets + 3);
+    *low = _mm512_permutex2var_epi64(offsets[0], first_parts, offsets[1]);
+    *high = _mm512_permutex2var_epi64(offsets[2], first_parts, offsets[3]);
+    const __m512i gap_low = _mm512_sub_epi64(_mm512_permutex2var_epi64(offsets[0], second_parts, offsets[1]), *low);
+    const __m512i gap_high = _mm512_sub_epi64(_mm512_permutex2var_epi64(offsets[2], second_parts, offsets[3]), *high);
+    *gap = _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi64_epi32(gap_low)), _mm512_cvtepi64_epi32(gap_high), 1);
+}
+
 // A call the prefix sums can't assign (`call`, its first argument at `first`), its arguments 16 at a time: each lane's
 // counts are the sums of what the lanes before it add, which abi_lanes_decide works out from those counts, so the
 // rules decide again from the sums of their last decisions until those are the same. A lane's counts are right once
@@ -3656,7 +3740,8 @@ static void abi_assign_lanes(const AbiTable* abi, AbiSignatures signatures, uint
 {
     const uint32_t count = signatures.counts[call];
     const uint32_t named = signatures.named[call] < count ? signatures.named[call] : count;
-    const bool variadic = signatures.variadic[call] != 0;
+    const bool variadic = (signatures.variadic[call] & BUSTER_ABI_SIGNATURE_VARIADIC) != 0;
+    const bool ocl = (signatures.variadic[call] & BUSTER_ABI_SIGNATURE_INTEL_OCL) != 0;
     const AbiReturn result = abi->results[signatures.results[call] >> BUSTER_TYPE_INDEX_SHIFT];
     const bool hidden = result.kind == BUSTER_ABI_RESULT_MEMORY;
     const bool demoted = hidden && (result.flags & BUSTER_ABI_FLAG_DEMOTED) != 0;
@@ -3664,6 +3749,7 @@ static void abi_assign_lanes(const AbiTable* abi, AbiSignatures signatures, uint
     uint32_t counts = (hidden ? BUSTER_ABI_LANES_ONE : 0) | (hidden && !demoted ? BUSTER_ABI_LANES_CLANG_INTEGER : 0);
     uint64_t stack = 0;
     uint32_t area = BUSTER_ABI_STACK_ALIGNMENT_LOG2;
+    uint8_t call_flags = 0;
     const __m512i zero = _mm512_setzero_si512();
     const __m512i one = _mm512_set1_epi32(1);
     const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
@@ -3737,6 +3823,7 @@ static void abi_assign_lanes(const AbiTable* abi, AbiSignatures signatures, uint
         arguments.value_halves = uncounted & _mm512_cmpeq_epi32_mask(value, _mm512_set1_epi32(BUSTER_ABI_VALUE_HALVES));
         arguments.late_vector = counted & (__mmask16)~in_memory & (__mmask16)~aggregate & no_integers & (__mmask16)~wide_variadic;
         arguments.late_general = counted & (__mmask16)~in_memory & (__mmask16)~(aggregate | pair) & no_vectors & _mm512_cmpeq_epi32_mask(need_integers, one);
+        arguments.late_pair = ocl ? counted & pair & (__mmask16)~(aggregate | in_memory) : 0;
         // With no general register free, clang passes an aggregate of 8 bytes or less, aligned to 8 or less, as an
         // integer of its size, MEMORY or not (a GROWN one's copy takes more, a transparent union's GROWN member's too,
         // #3400); one of no size is an i0, which takes none (EMPTY).
@@ -3747,6 +3834,14 @@ static void abi_assign_lanes(const AbiTable* abi, AbiSignatures signatures, uint
         arguments.pair = pair;
         arguments.low_general = BUSTER_ABI_LANES_TEST(pass, BUSTER_ABI_PASS_LOW_INTEGER | BUSTER_ABI_PASS_LOW_GENERAL);
         arguments.low_vector = (__mmask16)~arguments.low_general & BUSTER_ABI_LANES_TEST(pass, BUSTER_ABI_PASS_LOW_SSE);
+        arguments.packed_low = ocl ? BUSTER_ABI_LANES_TEST(pass, BUSTER_ABI_PASS_LOW_I32) : 0;
+        arguments.packed_high = ocl ? BUSTER_ABI_LANES_TEST(pass, BUSTER_ABI_PASS_HIGH_I32) : 0;
+        arguments.packed_fallback = 0;
+        if (ocl)
+        {
+            const __m512i storage = _mm512_mask_i32gather_epi32(zero, valid, index, (const void*)abi->storage, 1);
+            arguments.packed_fallback = BUSTER_ABI_LANES_TEST(storage, BUSTER_ABI_STORAGE_FALLBACK_I32);
+        }
         arguments.high_general = BUSTER_ABI_LANES_TEST(pass, BUSTER_ABI_PASS_HIGH_INTEGER);
         arguments.high_vector = (__mmask16)~arguments.high_general & BUSTER_ABI_LANES_TEST(pass, BUSTER_ABI_PASS_HIGH_SSE);
         // The rules decide from the sums of their last decisions until those are the same, starting from what the
@@ -3840,10 +3935,44 @@ static void abi_assign_lanes(const AbiTable* abi, AbiSignatures signatures, uint
         // A PAIR LLVM puts on the stack as an i128, aligned to 16 whatever the record's alignment.
         log2 = _mm512_mask_mov_epi32(log2, pair_stack, _mm512_max_epu32(alignment_log2, _mm512_set1_epi32(4)));
         log2 = _mm512_mask_mov_epi32(log2, vector_stack, width_log2);
+        const __mmask16 packed_low = (arguments.packed_low & (value_stack | low_out | (memory_stacked & arguments.late_general))) |
+                                      (arguments.packed_fallback & memory_stacked & decision.integer);
+        const __mmask16 packed_high = arguments.packed_high & halves & high_out;
+        const __mmask16 packed = (packed_low & (__mmask16)~high_out) | (packed_high & (__mmask16)~low_out);
+        if (ocl)
+        {
+            // Clang's byval pointer meets the OpenCL rule before System V's byval stack-copy rule. A pointer assigned
+            // to an early register supplies no by-value object for the callee. A packed argument also disagrees with
+            // the register and stack offsets a C variadic function's va_start and va_arg use.
+            const __mmask16 early = _mm512_cmplt_epu32_mask(integers, _mm512_set1_epi32(4));
+            const __mmask16 byval = memory_stacked & aggregate & (__mmask16)~decision.integer;
+            call_flags |= (early & byval) != 0 ? BUSTER_ABI_OCL_BYVAL_REGISTER : 0;
+            call_flags |= variadic && (packed_low | packed_high) != 0 ? BUSTER_ABI_OCL_VARIADIC_I32 : 0;
+        }
+        slot = _mm512_mask_mov_epi32(slot, packed, _mm512_set1_epi32(4));
+        log2 = _mm512_mask_mov_epi32(log2, packed, _mm512_set1_epi32(2));
         const __mmask16 placed = value_stack | value_out | memory_stacked | pair_stack | vector_stack | (halves & stacked);
         __m512i low_offsets;
         __m512i high_offsets;
-        abi_lanes_place(placed, slot, log2, &stack, &area, &low_offsets, &high_offsets);
+        const __mmask16 separate = (packed_low | packed_high) & low_out & high_out;
+        if (separate != 0)
+        {
+            const __m512i four = _mm512_set1_epi32(4);
+            const __m512i two = _mm512_set1_epi32(2);
+            const __m512i first_slot = _mm512_mask_blend_epi32(packed_low, slot_bytes, four);
+            const __m512i first_log2 = _mm512_mask_blend_epi32(packed_low, slot_log2, two);
+            const __m512i second_slot = _mm512_mask_blend_epi32(packed_high, slot_bytes, four);
+            const __m512i second_log2 = _mm512_mask_blend_epi32(packed_high, slot_log2, two);
+            __m512i gap;
+            abi_lanes_place_ocl(placed, separate, _mm512_mask_mov_epi32(slot, separate, first_slot),
+                                _mm512_mask_mov_epi32(log2, separate, first_log2), second_slot, second_log2,
+                                &stack, &area, &low_offsets, &high_offsets, &gap);
+            first_register = _mm512_mask_mov_epi32(first_register, separate, gap);
+        }
+        else
+        {
+            abi_lanes_place(placed, slot, log2, &stack, &area, &low_offsets, &high_offsets);
+        }
         // The kinds.
         const __m512i registers_kind = _mm512_set1_epi32(BUSTER_ABI_LOCATION_REGISTERS);
         const __m512i stack_kind = _mm512_set1_epi32(BUSTER_ABI_LOCATION_STACK);
@@ -3854,6 +3983,7 @@ static void abi_assign_lanes(const AbiTable* abi, AbiSignatures signatures, uint
         __m512i kind = _mm512_maskz_mov_epi32(in_registers, registers_kind);
         kind = _mm512_mask_mov_epi32(kind, on_stack, stack_kind);
         kind = _mm512_mask_mov_epi32(kind, split, split_kind);
+        kind = _mm512_mask_mov_epi32(kind, separate, _mm512_set1_epi32(BUSTER_ABI_LOCATION_STACK_PARTS));
         // The flags: the extension, then LOW (an integer of 8 bytes, the low eightbyte alone of a transparent union larger
         // than it, or the low eightbyte alone in its slot, of a value larger than it), PAYLOAD, HIGH and FIRST (a
         // transparent union past 16 bytes in its member's registers, eightbytes' slots or value's slot: those of its
@@ -3870,14 +4000,18 @@ static void abi_assign_lanes(const AbiTable* abi, AbiSignatures signatures, uint
                                       _mm512_cmpgt_epu32_mask(own_bytes, _mm512_set1_epi32(BUSTER_ABI_REGISTER_BYTES));
         __m512i flags = _mm512_and_si512(_mm512_srli_epi32(pass, 10), _mm512_set1_epi32(BUSTER_ABI_FLAG_SIGN | BUSTER_ABI_FLAG_ZERO));
         flags = _mm512_mask_or_epi32(flags, integer_low | halves_low, flags, _mm512_set1_epi32(BUSTER_ABI_FLAG_LOW));
+        flags = _mm512_mask_or_epi32(flags, packed, flags, _mm512_set1_epi32(BUSTER_ABI_FLAG_PACKED_I32));
         flags = _mm512_mask_or_epi32(flags, vector_stack & _mm512_cmplt_epu32_mask(payload, bytes), flags, _mm512_set1_epi32(BUSTER_ABI_FLAG_PAYLOAD));
         flags = _mm512_mask_or_epi32(flags, halves & (__mmask16)~low, flags, _mm512_set1_epi32(BUSTER_ABI_FLAG_HIGH));
         flags = _mm512_mask_or_epi32(flags, first_bytes, flags, _mm512_set1_epi32(BUSTER_ABI_FLAG_FIRST));
         // One scalar or vector value, in a register or LLVM's own slot, carries its exact prefix. This includes atomic
         // scalars whose MEMORY class clang leaves to LLVM, and wide vectors in named variadic calls. Ordinary byval
         // slots still copy the union whole. Pairs and split halves keep FIRST and their eightbyte flags.
-        const __mmask16 prefix = transparent & single_value & (in_registers | placed) & (__mmask16)~own_slot & _mm512_cmpgt_epu32_mask(own_bytes, payload);
+        const __mmask16 prefix = transparent & single_value & (in_registers | placed) & (__mmask16)~(own_slot | packed) &
+                                 _mm512_cmpgt_epu32_mask(own_bytes, payload);
         flags = _mm512_mask_mov_epi32(flags, prefix, _mm512_or_si512(payload, _mm512_set1_epi32(BUSTER_ABI_FLAG_PREFIX)));
+        flags = _mm512_mask_mov_epi32(flags, separate, _mm512_mask_blend_epi32(packed_high, _mm512_set1_epi32(BUSTER_ABI_FLAG_LOW),
+                                                                            _mm512_set1_epi32(BUSTER_ABI_FLAG_HIGH)));
         // The locations: the offset, then the registers, kind and flags, a byte each.
         const __m512i fields = _mm512_or_si512(_mm512_or_si512(first_register, _mm512_slli_epi32(second_register, 8)), _mm512_or_si512(_mm512_slli_epi32(kind, 16), _mm512_slli_epi32(flags, 24)));
         const __m512i offsets = _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi64_epi32(low_offsets)), _mm512_cvtepi64_epi32(high_offsets), 1);
@@ -3890,6 +4024,7 @@ static void abi_assign_lanes(const AbiTable* abi, AbiSignatures signatures, uint
     totals->stack_alignment_log2 = (uint8_t)area;
     totals->integer_registers = (uint8_t)(counts & 0xff);
     totals->vector_registers = (uint8_t)(counts >> 8 & 0xff);
+    totals->flags = call_flags;
 }
 
 // The arguments abi_assign marks at a time, on its stack, and the calls it leaves to abi_assign_lanes at a time.
@@ -3987,11 +4122,11 @@ static void abi_assign(const AbiTable* abi, AbiSignatures signatures, AbiLocatio
                 .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2,
                 .integer_registers = hidden ? 1 : 0,
                 .vector_registers = 0,
-                .padding = 0,
+                .flags = 0,
                 .result = result,
             };
             const uint32_t starting = BUSTER_ABI_LANE_START | (hidden ? BUSTER_ABI_LANE_HIDDEN : 0) | (demoted ? BUSTER_ABI_LANE_DEMOTED : 0) |
-                                      (signatures.variadic[setup] != 0 ? BUSTER_ABI_LANE_VARIADIC : 0) | (count > BUSTER_ABI_COUNTED_ARGUMENTS ? BUSTER_ABI_LANE_LONG : 0);
+                                      ((signatures.variadic[setup] & BUSTER_ABI_SIGNATURE_VARIADIC) != 0 ? BUSTER_ABI_LANE_VARIADIC : 0) | (count > BUSTER_ABI_COUNTED_ARGUMENTS ? BUSTER_ABI_LANE_LONG : 0);
             marks[setup_first - window] |= (uint8_t)(count != 0 ? starting : 0);
             const uint64_t unnamed = setup_first + named;
             // Without a branch, which a quarter of the calls (variadic, at random) mispredict: an unnamed mark outside
@@ -4130,7 +4265,8 @@ static void abi_assign(const AbiTable* abi, AbiSignatures signatures, AbiLocatio
             call->vector_registers = has ? (uint8_t)(vectors < BUSTER_ABI_VECTOR_ARGUMENTS ? vectors : BUSTER_ABI_VECTOR_ARGUMENTS) : 0;
             deferred[deferred_count] = ending;
             deferred_firsts[deferred_count] = ending_first;
-            deferred_count += has && (alignment & BUSTER_ABI_LANE_DEFERRED) != 0 ? 1 : 0;
+            const bool ocl = (signatures.variadic[ending] & BUSTER_ABI_SIGNATURE_INTEL_OCL) != 0;
+            deferred_count += has && ((alignment & BUSTER_ABI_LANE_DEFERRED) != 0 || ocl) ? 1 : 0;
             ending_first += count;
             ending += 1;
             if (deferred_count == BUSTER_ABI_ASSIGN_DEFERRED)
@@ -4151,7 +4287,7 @@ static void abi_assign(const AbiTable* abi, AbiSignatures signatures, AbiLocatio
             .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2,
             .integer_registers = hidden ? 1 : 0,
             .vector_registers = 0,
-            .padding = 0,
+            .flags = 0,
             .result = result,
         };
     }

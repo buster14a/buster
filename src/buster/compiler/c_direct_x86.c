@@ -1557,6 +1557,13 @@ static inline __attribute__((always_inline)) void x86_alu_rr(FastObj* obj, bool 
     fast_text_end(obj, x86w_alu_rr(fast_text_begin(obj), w64, op, dst, src));
 }
 
+// 64-bit integer ALU with a memory source: OR, SBB, XOR and CMP use the register-destination encoding.
+static inline __attribute__((always_inline)) void x86_alu_memory64(FastObj* obj, uint8_t opcode, uint32_t dst, uint32_t base, int32_t disp)
+{
+    const uint64_t head = x86w_rex_byte(true, dst, 0, base) | ((uint64_t)opcode << 8);
+    fast_text_end(obj, x86w_op_mem(fast_text_begin(obj), head, 2u, dst, base, disp));
+}
+
 // Integer ALU reg, imm32 (ext: 0=ADD, 1=OR, 4=AND, 5=SUB, 6=XOR, 7=CMP)
 static inline __attribute__((always_inline)) void x86_alu_ri(FastObj* obj, bool w64, uint8_t ext, uint32_t dst, int32_t imm)
 {

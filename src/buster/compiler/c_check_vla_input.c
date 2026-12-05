@@ -404,7 +404,13 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
         }
         // A job that stopped at a definition has no value yet.
         const bool evaluated = *definition == BUSTER_CHECK_NONE;
-        const bool constructing = evaluated && !discard_type;
+        const bool dependent = valid && evaluated && type_has_error(reader->types, value.type);
+        const bool constructing = evaluated && !discard_type && !dependent;
+        if (__builtin_expect(dependent && !discard_type, 0))
+        {
+            *kind = BUSTER_TYPE_KIND_INCOMPLETE_ARRAY;
+            *extent = (uint64_t)first + 1;
+        }
         valid = valid && (!constructing || walked || check_input_const_rvalue(reader, end, &value));
         // A bound of another type than an integer's (#2170): clang's error naming it, which drops the declaration.
         const bool non_integer = valid && constructing && !walked && value.type != 0 && !check_action_is_integer(reader->types, value.type);

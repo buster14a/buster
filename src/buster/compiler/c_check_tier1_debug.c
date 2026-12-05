@@ -518,14 +518,30 @@ static bool check_tier1_debug_frame_base(const Tier1EmitResult* emitted, const u
     const uint32_t count = emitted->code.count;
     const uint32_t base = frame->base_register;
     const uint32_t expected_pushes = frame->saved_registers | (frame->frame_pointer ? 1u << X86_REGISTER_RBP : 0);
-    const int64_t expected_stack = -(int64_t)frame->stack_adjust_bytes - 8 * (int64_t)__builtin_popcount(expected_pushes);
+    const int32_t swift_bytes = frame->swift_async ? BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES : 0;
+    const int64_t expected_stack = -(int64_t)frame->stack_adjust_bytes - 8 * (int64_t)__builtin_popcount(expected_pushes) - swift_bytes;
     int64_t stack = 0;
     uint32_t pushed = 0;
     bool pointer = false;
     bool aligned = false;
     bool captured = false;
     bool valid = body <= count && base < 16 && (count == 0 || (records != NULL && emitted->origins != NULL));
-    for (uint32_t r = 0; valid && r < body; r += 1)
+    uint32_t prefix = 0;
+    if (frame->swift_async)
+    {
+        prefix = BUSTER_TIER1_SWIFT_FRAME_RECORDS;
+        valid = valid && frame->frame_pointer && body >= prefix;
+        for (uint32_t r = 0; valid && r < prefix; r += 1)
+        {
+            const uint32_t old = record_order != NULL ? record_order[r] : r;
+            const X86Instruction expected = tier1_frame_emit_swift_record(r);
+            valid = old < count && memcmp(&records[old], &expected, sizeof(expected)) == 0;
+        }
+        stack = -8 - swift_bytes;
+        pushed |= 1u << X86_REGISTER_RBP;
+        pointer = true;
+    }
+    for (uint32_t r = prefix; valid && r < body; r += 1)
     {
         const uint32_t old = record_order != NULL ? record_order[r] : r;
         valid = old < count;
@@ -645,7 +661,9 @@ static bool check_tier1_debug_home(const Tier0Function* function, const IrFuncti
     const uint32_t row = tier1_emit_cfg_object_row(emitted, slot);
     const uint32_t bytes = function->local_sizes != NULL && function->local_sizes[local] != 0 ? function->local_sizes[local] : tier0_class_bytes(function->local_classes[local]);
     const uint32_t pushes = (uint32_t)__builtin_popcount(frame->saved_registers);
-    const int64_t bias = frame->red_zone ? -(int64_t)frame->red_zone_bytes : frame->base_register == X86_REGISTER_RBP ? -(int64_t)frame->stack_adjust_bytes - 8 * (int64_t)pushes : 0;
+    const int32_t swift_bytes = frame->swift_async ? BUSTER_ABI_SWIFT_CONTEXT_FRAME_BYTES : 0;
+    const int64_t bias = frame->red_zone ? -(int64_t)frame->red_zone_bytes :
+                         frame->base_register == X86_REGISTER_RBP ? -(int64_t)frame->stack_adjust_bytes - 8 * (int64_t)pushes - swift_bytes : 0;
     int32_t displacement = 0;
     const bool special = (object.flags & (BUSTER_IR_SLOT_REGISTER_SAVE_AREA | BUSTER_IR_SLOT_OVERFLOW_AREA)) != 0;
     bool valid = !special && bytes != 0 && bytes <= object.size && object.size <= INT32_MAX && row < frame->count;

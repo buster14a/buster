@@ -131,21 +131,23 @@ static uint64_t abi_test_hash(uint64_t hash, const void* data, uint64_t bytes)
     return hash;
 }
 
-// The classification of the types below `count`, field by field: every type's pass bits, and a classified type's row,
-// stack bytes, alignment, storage, layout and result.
+// The System V classification of the types below `count`, field by field: every type's pass bits, and a classified
+// type's row, stack bytes, alignment, storage, layout and result. OpenCL's placement bits are tested separately.
 static uint64_t abi_test_table_digest(const AbiTable* abi, uint32_t count)
 {
     uint64_t hash = UINT64_C(0xcbf29ce484222325);
     for (uint32_t index = 1; index < count; index += 1)
     {
-        hash = abi_test_hash(hash, &abi->pass[index], sizeof(abi->pass[index]));
-        if ((abi->pass[index] & BUSTER_ABI_PASS_CLASSIFIED) != 0)
+        const uint32_t pass = abi->pass[index] & ~(BUSTER_ABI_PASS_LOW_I32 | BUSTER_ABI_PASS_HIGH_I32);
+        hash = abi_test_hash(hash, &pass, sizeof(pass));
+        if ((pass & BUSTER_ABI_PASS_CLASSIFIED) != 0)
         {
             const AbiReturn result = abi->results[index];
             hash = abi_test_hash(hash, abi->rows + (uint64_t)index * BUSTER_ABI_ROW_BYTES, BUSTER_ABI_ROW_BYTES);
             hash = abi_test_hash(hash, &abi->stack_bytes[index], sizeof(abi->stack_bytes[index]));
             hash = abi_test_hash(hash, &abi->alignment_log2[index], sizeof(abi->alignment_log2[index]));
-            hash = abi_test_hash(hash, &abi->storage[index], sizeof(abi->storage[index]));
+            const uint8_t storage = (uint8_t)(abi->storage[index] & ~BUSTER_ABI_STORAGE_FALLBACK_I32);
+            hash = abi_test_hash(hash, &storage, sizeof(storage));
             hash = abi_test_hash(hash, &abi->layout[index], sizeof(abi->layout[index]));
             hash = abi_test_hash(hash, &result.kind, sizeof(result.kind));
             hash = abi_test_hash(hash, &result.flags, sizeof(result.flags));
@@ -225,7 +227,7 @@ static void abi_test_assign_starved(const AbiTable* abi, AbiSignatures signature
             .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2,
             .integer_registers = result.kind == BUSTER_ABI_RESULT_MEMORY ? 1 : 0,
             .vector_registers = 0,
-            .padding = 0,
+            .flags = 0,
             .result = result,
         };
         group[grouped] = c;
@@ -4597,7 +4599,8 @@ static bool abi_test_dependency_graph(uint32_t count, bool reverse, bool fallbac
                 valid = abi_is_classified(&tables.abi, records[i]) == (i < completed);
                 if (valid && i < completed)
                 {
-                    valid = tables.abi.stack_bytes[index] == 8 && tables.abi.storage[index] == 2 &&
+                    valid = tables.abi.stack_bytes[index] == 8 && tables.abi.storage[index] == (2 | BUSTER_ABI_STORAGE_FALLBACK_I32) &&
+                            (tables.abi.pass[index] & BUSTER_ABI_PASS_LOW_I32) != 0 &&
                             tables.abi.results[index].kind == BUSTER_ABI_RESULT_REGISTERS && tables.abi.results[index].registers[0] == BUSTER_ABI_RAX &&
                             (tables.abi.pass[index] & BUSTER_ABI_PASS_UNSUPPORTED) == 0;
                     for (uint32_t offset = 0; valid && offset < BUSTER_ABI_ROW_BYTES; offset += 1)
@@ -4755,7 +4758,7 @@ static bool abi_test_fixtures(void)
                                              (result.kind == e.result_kind && (e.result_kind != BUSTER_ABI_RESULT_REGISTERS ||
                                                                                (result.registers[0] == e.result[0] && result.registers[1] == e.result[1])));
                     const bool same_detail = !e.detail || (result.flags == e.result_flags && result.part_bytes == e.part_bytes && result.registers[2] == e.third);
-                    const uint8_t storage = classified ? tables.abi.storage[index] : 0;
+                    const uint8_t storage = classified ? (uint8_t)(tables.abi.storage[index] & ~BUSTER_ABI_STORAGE_FALLBACK_I32) : 0;
                     const uint32_t leaves = classified ? (uint32_t)tables.abi.layout[index] : 0;
                     const bool same = classified && abi_classes(&tables.abi, e.type, true) == e.named && abi_classes(&tables.abi, e.type, false) == e.unnamed &&
                                       (pass & e.set) == e.set && (pass & e.clear) == 0 && same_result && same_detail &&
@@ -6757,7 +6760,7 @@ static void abi_test_mask_unpassed(const AbiTable* abi, const TypeTable* table, 
         const uint64_t layout = abi->layout[index];
         bool narrow = false;
         const uint64_t low_bytes = low == BUSTER_ABI_SSE ? 1ull << abi_sse_part(layout, 0, size, &narrow) : 8;
-        const uint32_t high_alignment_log2 = high == BUSTER_ABI_SSE ? abi_sse_part(layout, 8, size, &narrow) : high == BUSTER_ABI_INTEGER ? abi_integer_part(layout, size) : 3;
+        const uint32_t high_alignment_log2 = high == BUSTER_ABI_SSE ? abi_sse_part(layout, 8, size, &narrow) : high == BUSTER_ABI_INTEGER ? abi_integer_part(layout, size, 8) : 3;
         const uint64_t high_alignment = 1ull << high_alignment_log2;
         const bool paired = size > 8 && (high == BUSTER_ABI_SSE || high == BUSTER_ABI_INTEGER) && low != BUSTER_ABI_NO_CLASS;
         const bool widened = paired && (low_bytes + high_alignment - 1) / high_alignment * high_alignment != 8;

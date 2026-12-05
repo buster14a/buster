@@ -200,6 +200,14 @@ static void check_input_constant_failure_report(CheckInputReader* reader, const 
         }
         report->note_token = mapped.note_token;
         report->note_kind = mapped.note_kind;
+        if (mapped.error == CHECK_ARGUMENT_EXPRESSION_BINARY && failure->operands[0].end == failure->token &&
+            failure->operands[0].first < failure->token && failure->operands[1].first > failure->token &&
+            failure->operands[1].first < failure->operands[1].end)
+        {
+            report->binary_left_first = failure->operands[0].first;
+            report->binary_right_first = failure->operands[1].first;
+            report->binary_right_end = failure->operands[1].end;
+        }
     }
 }
 
@@ -276,6 +284,21 @@ static bool check_input_attribute_literal_zero(CheckInputReader* reader, uint32_
 
 #define BUSTER_CHECK_ATTRIBUTE_UNUSED_PENDING 64
 
+// A discarded reference to a volatile object still performs a read. Consult its established
+// binding so typedef qualifiers count and array decay does not look like a volatile read.
+static bool check_input_attribute_volatile_reference(const CheckInputReader* reader, uint32_t token)
+{
+    const CheckInput* input = reader->output;
+    const uint32_t bound = input->declarations != NULL && token < input->token_count ? input->declarations[token] : BUSTER_CHECK_NONE;
+    const bool resolved = bound != 0 && bound < input->token_count;
+    const uint32_t handle = resolved ? 0 : c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, reader->parser->tokens.names[token]);
+    const uint32_t declaration = resolved ? bound : handle != 0 ? reader->bindings.declaration[handle - 1] : BUSTER_CHECK_NONE;
+    const bool object = declaration < input->token_count && input->declaration_kinds != NULL && input->declared_types != NULL &&
+                        input->declaration_kinds[declaration] == C_BINDING_OBJECT;
+    const TypeId type = object ? type_strip_aligned(reader->types, input->declared_types[declaration]) : 0;
+    return type != 0 && (type_qualifiers(type) & BUSTER_TYPE_VOLATILE) != 0 && !type_kind_is_array(type_kind(reader->types, type));
+}
+
 // One step of check_input_attribute_unused_of at `node`: the operand its warning is (a group's, a comma's right
 // operand's, a conditional's else arm's), or BUSTER_CHECK_NONE with `*leaf` its own; the operands that must warn as well
 // (a conditional's then arm, a logical operator's operands) go on `pending`, and `*fits` turns false where they do not.
@@ -313,6 +336,10 @@ static uint32_t check_input_attribute_unused_step(CheckInputReader* reader, uint
         pending[*fits ? *pending_count : 0] = operands[0];
         pending[*fits ? *pending_count + 1 : 1] = operands[1];
         *pending_count += *fits ? 2u : 0u;
+    }
+    else if (role == PARSE_ROLE_OPERAND && kind == PARSE_KIND_IDENTIFIER && count == 0 && check_input_attribute_volatile_reference(reader, node))
+    {
+        leaf->token = BUSTER_CHECK_NONE;
     }
     else if (role == PARSE_ROLE_CLOSE_CALL || role == PARSE_ROLE_ASSIGN || kind == PARSE_KIND_PLUSPLUS || kind == PARSE_KIND_MINUSMINUS)
     {

@@ -567,6 +567,7 @@ struct TapeIdents
     TapeSlot* slots;       // capacity of them, a power of two; linear probing
     TapeSlot* other;       // the span the table grows into next, and how many of its slots an earlier table wrote
     uint32_t other_used;
+    TapeSlot* spare;       // while the first table is the caller's block: the span the second growth takes
     uint32_t* slot_of;     // id -> its slot's index
     uint8_t* bytes;        // the names, each followed by a NUL (for the object's string table and libc's boundaries)
     uint32_t capacity;
@@ -576,6 +577,8 @@ struct TapeIdents
     uint32_t bytes_used;
     uint32_t bytes_capacity;
     uint32_t id_capacity;
+    uint8_t grown_way;     // how a grown table of a huge page or more is given huge pages: none where the spans are
+                           // of huge pages already or the compile takes none (tape_huge_way)
 };
 
 #define BUSTER_TAPE_IDENT_SLOTS_MAX (UINT32_C(1) << 21)
@@ -605,7 +608,11 @@ static inline uint32_t tape_ident_hash(__m128i folded, uint32_t length)
 
 #define BUSTER_TAPE_MADV_POPULATE_WRITE 23 // MADV_POPULATE_WRITE (Linux 5.14), which older headers don't name
 
-static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t first_capacity)
+// `first`, where the caller gives it, is the first table: a page-aligned block of `first_capacity` slots (a power of
+// two of at least 1024) that the caller has not written. The front gives a block of its heap, whose first huge page
+// its own state's first write has already taken and cleared: a span of the table's own was 64 base pages more that
+// every small unit populated, 60 K of its 1 M kernel cycles on the 9700X (#3743).
+static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t first_capacity, TapeSlot* first)
 {
     uint32_t capacity = 1024;
     while (capacity < first_capacity && capacity < BUSTER_TAPE_IDENT_SLOTS_MAX)
@@ -613,13 +620,16 @@ static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t firs
         capacity <<= 1;
     }
     memset(idents, 0, sizeof(*idents));
-    // The spans are the largest the table may reach; only what a unit uses is ever written.
+    // The spans are the largest the table may reach; only what a unit uses is ever written. With the caller's block
+    // as the first table, they take the second and the third, and the tables after alternate between them.
     // (Probed at hashed places: of huge pages in a large unit, one fault and one TLB entry for the megabyte in use.)
-    idents->slots = (TapeSlot*)tape_arena_span_huge(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
+    TapeSlot* const span = (TapeSlot*)tape_arena_span_huge(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
+    idents->slots = first != NULL ? first : span;
+    idents->spare = first != NULL ? span : NULL;
     idents->other = (TapeSlot*)tape_arena_span_huge(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
     idents->slot_of = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint32_t));
     idents->bytes = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_IDENT_BYTES_MAX);
-    const bool ok = idents->slots != NULL && idents->other != NULL && idents->slot_of != NULL && idents->bytes != NULL;
+    const bool ok = span != NULL && idents->other != NULL && idents->slot_of != NULL && idents->bytes != NULL;
     if (ok)
     {
         idents->capacity = capacity;
@@ -628,38 +638,50 @@ static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t firs
         idents->bytes_capacity = BUSTER_TAPE_IDENT_BYTES_MAX;
         idents->id_capacity = BUSTER_TAPE_IDENT_SLOTS_MAX;
         idents->bytes_used = 16; // offset 0 is no name
+        idents->grown_way = arena->huge ? BUSTER_TAPE_HUGE_NONE : arena->huge_way;
         // The first table's pages in one call. A name's lookup reads its slot before the name is written there, so a
         // page of the table costs two faults as they come (the zero page's, then the write's), and the smallest unit
         // reaches every page: the keywords' and the predefined macros' names are some 700, at hashed places. One call
         // for all of them is a fifth of that on the 9700X. A kernel before Linux 5.14 answers EINVAL, and the pages
-        // come as before.
+        // come as before. (A block in a huge page that is mapped already costs the call a walk of one entry.)
         (void)madvise(idents->slots, (uint64_t)capacity * sizeof(TapeSlot), BUSTER_TAPE_MADV_POPULATE_WRITE);
     }
     return ok;
 }
 
-// The table doubled, into the other of its two spans (cleared where an earlier generation used it). Ids, and every
-// table indexed by them, are unchanged; slot addresses are not.
+// The table doubled, into the other of its two spans (cleared where an earlier generation used it; the first growth
+// from a caller's block takes the spans one after the other). Ids, and every table indexed by them, are unchanged;
+// slot addresses are not.
 static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
 {
     const uint32_t old_capacity = idents->capacity;
-    const bool ok = old_capacity < BUSTER_TAPE_IDENT_SLOTS_MAX;
+    bool ok = old_capacity < BUSTER_TAPE_IDENT_SLOTS_MAX;
+    // A table of fewer than BUSTER_TAPE_IDENT_GROWN slots grows to that many at once: a unit that outgrows its first
+    // table reads headers by the dozen, and the RAD Debugger's units grew three times to 65,536 slots, each growth
+    // inserting every name again (34,401 in all, some 41 cycles each), and cleared each table between (#3743).
+    const uint32_t capacity = old_capacity < BUSTER_TAPE_IDENT_GROWN ? BUSTER_TAPE_IDENT_GROWN : old_capacity * 2u;
+    TapeSlot* const slots = idents->other;
+    uint32_t used = idents->other_used;
+    // The new table is written whole, so where the spans are of base pages (a unit of a small main file: the RAD
+    // Debugger's grow to 65,536 slots and raddbg_main.c's to 131,072, a few of musl's and Lua's to 65,536) a table of
+    // a huge page or more takes huge pages: 20 us a 2 MB, where 512 base pages took 100 to 140 us to populate. A
+    // fresh mapping (tape_huge_span's own) reads as zero, so what an earlier table left in it needs no clearing.
+    if (ok && idents->grown_way != BUSTER_TAPE_HUGE_NONE && (uint64_t)capacity * sizeof(TapeSlot) >= BUSTER_TAPE_HUGE_PAGE)
+    {
+        ok = tape_huge_span(slots, (uint64_t)capacity * sizeof(TapeSlot), idents->grown_way);
+        used = idents->grown_way == BUSTER_TAPE_HUGE_PLAIN ? 0u : used;
+    }
     if (ok)
     {
-        // A table of fewer than BUSTER_TAPE_IDENT_GROWN slots grows to that many at once: a unit that outgrows its first
-        // table reads headers by the dozen, and the RAD Debugger's units grew three times to 65,536 slots, each growth
-        // inserting every name again (34,401 in all, some 41 cycles each), and cleared each table between (#3743).
-        const uint32_t capacity = old_capacity < BUSTER_TAPE_IDENT_GROWN ? BUSTER_TAPE_IDENT_GROWN : old_capacity * 2u;
         const uint32_t mask = capacity - 1u;
         const TapeSlot* const old_slots = idents->slots;
-        TapeSlot* const slots = idents->other;
-        if (idents->other_used != 0)
+        if (used != 0)
         {
-            memset(slots, 0, (uint64_t)idents->other_used * sizeof(TapeSlot));
+            memset(slots, 0, (uint64_t)used * sizeof(TapeSlot));
         }
         // The rest of the new table's pages in one call, as the first table's (tape_idents_init): the loop below reads
         // a slot before it writes one, so each fresh page would cost two faults.
-        (void)madvise(slots + idents->other_used, (uint64_t)(capacity - idents->other_used) * sizeof(TapeSlot), BUSTER_TAPE_MADV_POPULATE_WRITE);
+        (void)madvise(slots + used, (uint64_t)(capacity - used) * sizeof(TapeSlot), BUSTER_TAPE_MADV_POPULATE_WRITE);
         // The old table 16 slots at a time (a capacity is a power of two of at least 1024): which of them hold a name,
         // from their ids in one gather; each name's hash, whose loads of name bytes wait on nothing before them; then
         // the names into the new table in the old order, so it is the table one insertion at a time would make. A
@@ -695,12 +717,20 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
                 idents->slot_of[block[k].id] = at;
             }
         }
-        idents->other = idents->slots;
-        idents->other_used = old_capacity;
+        // The next growth takes the spare span while the old table is the caller's block, which is too small for it.
+        idents->other = idents->spare != NULL ? idents->spare : idents->slots;
+        idents->other_used = idents->spare != NULL ? 0u : old_capacity;
+        idents->spare = NULL;
         idents->slots = slots;
         idents->capacity = capacity;
         idents->mask = mask;
         idents->limit = capacity / 5u * 3u;
+    }
+    // A table that can't grow takes names until two of its slots are left empty, so that every probe ends: at the
+    // largest capacity, ids end there anyway; below it, the kernel refused the new table's mapping.
+    if (!ok && old_capacity < idents->id_capacity)
+    {
+        idents->id_capacity = old_capacity;
     }
     return ok;
 }

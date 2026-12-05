@@ -542,6 +542,8 @@ struct TapeFront
     uint32_t source_last_line;
     uint16_t source_last_file;
     uint16_t source_segment_file; // the file the raw segment's tokens came from
+    uint16_t* source_file_slots;  // newest file index plus one by exact name, once #line needs a larger table
+    uint32_t source_slot_count;
 #endif
 };
 
@@ -8261,34 +8263,71 @@ static void front_file_end(TapeFront* F)
 // one compress. A segment's resolution then copies the lines of the tokens it copies and gives an expansion's tokens
 // the line of the name that was expanded.
 
-// A name's place among the tape's files, made where it is new. A #line's name is met again and again (a generated
-// parser names its grammar and itself in turn), so it is looked for first, from the newest; a file's own is new.
+// The newest file of this name, or an empty slot. A physical file always gets a new row, even when #line already
+// named it; keeping the latest index reproduces the backward search when a later #line names that file again.
+static uint16_t* front_source_slot(const Tape* tape, uint16_t* slots, uint32_t count, const uint8_t* name, uint32_t length)
+{
+    uint32_t at = front_path_hash(name, length) & (count - 1u);
+    while (slots[at] != 0)
+    {
+        const TapeSourceFile* const file = tape->files + (slots[at] - 1u);
+        if (file->length == length && memcmp(tape->file_names + file->name, name, length) == 0) { break; }
+        at = (at + 1u) & (count - 1u);
+    }
+    return slots + at;
+}
+
+// A debug build with enough files to need an index. The slots stay at most half full. Replaying the rows in
+// insertion order also handles a physical and a presumed file with the same spelling.
+static bool front_source_grow_slots(TapeFront* F)
+{
+    Tape* const tape = F->tape;
+    const uint32_t count = 1u << (32u - (uint32_t)__builtin_clz(2u * tape->file_count + 1u));
+    uint16_t* const slots = (uint16_t*)front_heap(F, (uint64_t)count * sizeof(*slots), 64);
+    if (slots == NULL) { return false; }
+    for (uint32_t i = 0; i < tape->file_count; i += 1)
+    {
+        const TapeSourceFile* const file = tape->files + i;
+        *front_source_slot(tape, slots, count, tape->file_names + file->name, file->length) = (uint16_t)(i + 1u);
+    }
+    F->source_file_slots = slots;
+    F->source_slot_count = count;
+    return true;
+}
+
+// A name's place among the tape's files. A small generated parser often alternates just its own name and its
+// grammar's; the backward search also leaves units without named #line directives free of any index upkeep.
 static uint32_t front_source_file(TapeFront* F, const uint8_t* name, uint32_t length, bool system, bool search)
 {
     Tape* const tape = F->tape;
-    uint32_t index = UINT32_MAX;
-    for (uint32_t i = search ? tape->file_count : 0; i != 0 && index == UINT32_MAX; i -= 1)
+    uint16_t* slot = NULL;
+    if (F->source_file_slots != NULL || (search && tape->file_count >= 16u))
     {
-        const TapeSourceFile* const file = tape->files + (i - 1u);
-        index = file->length == length && memcmp(tape->file_names + file->name, name, length) == 0 ? i - 1u : index;
+        if ((tape->file_count + 1u) * 2u > F->source_slot_count && !front_source_grow_slots(F)) { return 0; }
+        slot = front_source_slot(tape, F->source_file_slots, F->source_slot_count, name, length);
+        if (search && *slot != 0) { return *slot - 1u; }
     }
-    if (index == UINT32_MAX)
+    else if (search)
     {
-        if (tape->file_count + 1u >= tape->file_capacity || (uint64_t)tape->file_names_used + length + 1u > tape->file_names_capacity || length == 0)
+        for (uint32_t i = tape->file_count; i != 0; i -= 1)
         {
-            front_bail(F, "more source files than the debug information's tables hold, or one without a name");
-            index = 0;
-        }
-        else
-        {
-            index = tape->file_count;
-            tape->files[index] = (TapeSourceFile){ .name = tape->file_names_used, .length = length, .system = (uint8_t)system };
-            memcpy(tape->file_names + tape->file_names_used, name, length);
-            tape->file_names[tape->file_names_used + length] = 0;
-            tape->file_names_used += length + 1u;
-            tape->file_count = index + 1u;
+            const TapeSourceFile* const file = tape->files + (i - 1u);
+            if (file->length == length && memcmp(tape->file_names + file->name, name, length) == 0) { return i - 1u; }
         }
     }
+    if (tape->file_count + 1u >= tape->file_capacity || (uint64_t)tape->file_names_used + length + 1u > tape->file_names_capacity || length == 0)
+    {
+        front_bail(F, "more source files than the debug information's tables hold, or one without a name");
+        return 0;
+    }
+    const uint32_t index = tape->file_count;
+    tape->files[index] = (TapeSourceFile){ .name = tape->file_names_used, .length = length, .system = (uint8_t)system };
+    memcpy(tape->file_names + tape->file_names_used, name, length);
+    tape->file_names[tape->file_names_used + length] = 0;
+    tape->file_names_used += length + 1u;
+    tape->file_count = index + 1u;
+    _Static_assert(BUSTER_TAPE_SOURCE_FILES_MAX <= UINT16_MAX + 1u, "every file row plus one fits a debug name slot");
+    if (slot != NULL) { *slot = (uint16_t)(index + 1u); }
     return index;
 }
 
@@ -9924,7 +9963,6 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
     {
         slots *= 2u;
     }
-    ok = ok && tape_idents_init(&tape->idents, arena, slots) && tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23);
     uint8_t* span = ok ? (uint8_t*)tape_arena_span(arena, BUSTER_FRONT_SPAN_BYTES + BUSTER_FRONT_HUGE) : NULL;
     ok = ok && span != NULL;
     TapeFront* F = NULL;
@@ -9957,6 +9995,11 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
     {
         (void)close(main_fd);
     }
+    // The identifier table's first slots are the heap's block after the state, in the huge page the state's first
+    // write took (tape_idents_init).
+    const uint32_t first_capacity = slots < BUSTER_TAPE_IDENT_SLOTS_MAX ? slots : BUSTER_TAPE_IDENT_SLOTS_MAX;
+    TapeSlot* const first_slots = ok ? (TapeSlot*)front_heap(F, (uint64_t)first_capacity * sizeof(TapeSlot), BUSTER_TAPE_PAGE) : NULL;
+    ok = ok && first_slots != NULL && tape_idents_init(&tape->idents, arena, first_capacity, first_slots) && tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23);
     if (ok)
     {
         front_tables(F);
@@ -9968,9 +10011,13 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
         F->info_paths = (uint32_t*)front_heap(F, (uint64_t)F->info_path_capacity * 4u, 64);
         F->names_used = 1;
         // The tables' first sizes, by the main file's: a unit of sqlite3.c's size fills them once, without a move.
+        // The tape's are two windows' (room for 49,152 tokens): the most it held was 46,958 in raddbg_main.c, 40,203
+        // in Lua's lvm.c and 19,137 in sqlite3.c, and room for four took 240 KB more of the heap's first huge page,
+        // which most of Lua's units filled to within 0.25 MB of its end before the identifier table's first slots
+        // came into it (#3743). A unit that holds more grows the tape (front_tape_grow).
         const uint32_t scale = (uint32_t)(main_size >> 10) + 64u;
         ok = F->includes != NULL && F->info_paths != NULL && front_sink_init(F, &F->raw, BUSTER_FRONT_SEGMENT_TOKENS * 2u, true) && front_sink_init(F, &F->line, 1024, false) && front_sink_init(F, &F->paste, 64, false) &&
-             front_tape_reserve(F, BUSTER_FRONT_WINDOW_TOKENS * 4u) && front_reserve(F, &F->names, &F->names_capacity, 0, 16384, 1, 0) &&
+             front_tape_reserve(F, BUSTER_FRONT_WINDOW_TOKENS * 2u) && front_reserve(F, &F->names, &F->names_capacity, 0, 16384, 1, 0) &&
              front_reserve(F, &F->macros, &F->macro_capacity, 0, scale + 512u, sizeof(FrontMacro), 0) && front_body_reserve(F, scale * 8u + 4096u) &&
              front_reserve(F, &F->macro_of, &F->macro_of_capacity, 0, slots, 4, 0) && front_reserve(F, &F->xbuf, &F->xbuf_capacity, 0, 4096, sizeof(FrontTok), 0) &&
              front_reserve(F, &F->obuf, &F->obuf_capacity, 0, 4096, sizeof(FrontTok), 0) && front_reserve(F, &F->contexts, &F->context_capacity, 0, 64, sizeof(FrontContext), 0) &&

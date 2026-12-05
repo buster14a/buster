@@ -231,8 +231,8 @@ _Static_assert(BUSTER_TYPE_KIND_QUALIFIED == BUSTER_TYPE_KIND_ALIGNED + 1 && BUS
 // A complete object type: its size and alignment are known (a variable length array's size only at run time).
 #define BUSTER_TYPE_FLAG_COMPLETE 0x04
 #define BUSTER_TYPE_FLAG_VARIABLY_MODIFIED 0x08
-// The type is or contains an ALIGNED type, so its canonical form (clang's, which has no typedefs) is another type.
-#define BUSTER_TYPE_FLAG_ALIGNED_INSIDE 0x10
+// The type contains a layout variant, or is one. Canonical comparisons look through alignment and enum layout variants.
+#define BUSTER_TYPE_FLAG_LAYOUT_VARIANT 0x10
 // A struct or union whose members are set, whether or not it has been laid out yet.
 #define BUSTER_TYPE_FLAG_DEFINED 0x20
 // A struct or union whose last member is a flexible array member.
@@ -409,10 +409,12 @@ typedef enum TypeError
 } TypeError;
 
 // Per type, by index. What base, index and extent hold depends on the kind:
-//   - POINTER: base is the pointee, with its qualifiers.
+//   - POINTER: base is the pointee, with its qualifiers. An error-dependent array parameter's adjusted pointer
+//     has the original array TypeId as its extent, separate from ordinary pointers to the same pointee.
 //   - ARRAY, INCOMPLETE_ARRAY, VARIABLE_ARRAY: base is the element without qualifiers, which go in the array's TypeId
 //     instead, as clang's canonical types hoist them (a const int[3] and an array of const int are one TypeId).
-//     extent is an ARRAY's length, and a VARIABLE_ARRAY's size expression (the caller's id for it; 0 is [*]).
+//     extent is an ARRAY's length, a VARIABLE_ARRAY's size expression (the caller's id for it; 0 is [*]), or the
+//     source token plus one of a recovered bound for an error-dependent INCOMPLETE_ARRAY.
 //   - FUNCTION: base is the return type, with its qualifiers (clang keeps them: int (void) and const int (void) are
 //     incompatible); index is the first parameter in TypeParameters and extent their count. Parameters are adjusted
 //     and unqualified, as C 6.7.6.3p15 and clang's canonical function types have them.
@@ -574,6 +576,9 @@ struct TypeTable
     // Whether an atomic struct/union has been made, monotonic like ext_vectors: only such a unit needs the
     // -Watomic-access member candidates in the common runtime-warning walk.
     bool atomic_records;
+    // Error-dependent types are recorded only during source-order recovery. A unit with an invalid declaration
+    // never merges a deferred type view, so ordinary units and deferred tables have no extra column.
+    uint64_t* recovery_types;
 };
 
 // How many records of each table there is room for: types besides the builtin ones, tags and members besides record 0,
@@ -628,13 +633,16 @@ struct TypeRecordAttributes
 // A change is what a mutating call did: DERIVE a derived type (type_find_or_add's request, normalized already, so that
 // the replay normalizes nothing), TAG a tag (type_tag), DEFINE a record's members (type_record_define), LAYOUT a
 // record's layout and completion (type_finish_record), ENUM an enum's completion (type_enum_complete) and TRANSPARENT a
-// union made transparent. A request that fails changes nothing but last_error, of which a record keeps the last write.
+// union made transparent. ENUM_MODE changes a completed enum's integer type and, if still unobserved, its layout.
+// A request that fails changes nothing but last_error, of which a record keeps the last write.
 #define BUSTER_TYPE_CHANGE_DERIVE 1
 #define BUSTER_TYPE_CHANGE_TAG 2
 #define BUSTER_TYPE_CHANGE_DEFINE 3
 #define BUSTER_TYPE_CHANGE_LAYOUT 4
 #define BUSTER_TYPE_CHANGE_ENUM 5
 #define BUSTER_TYPE_CHANGE_TRANSPARENT 6
+#define BUSTER_TYPE_CHANGE_ENUM_MODE 7
+#define BUSTER_TYPE_CHANGE_ENUM_LAYOUT 8
 // The largest mark of a predefined type (TypeChanges.predefined) a replay keeps apart.
 #define BUSTER_TYPE_PREDEFINED_MARKS 32
 
@@ -649,17 +657,17 @@ struct TypeChange
     uint8_t kind;
     uint8_t flags;
     uint8_t alignment_log2;
-    // DERIVE: the request's base; ENUM: the underlying type.
+    // DERIVE: the request's base; ENUM: the underlying type; ENUM_LAYOUT: the enum whose identity the view shares.
     TypeId base;
-    // DERIVE: the request's extent (a FUNCTION's parameter count).
+    // DERIVE: the request's extent (a FUNCTION's parameter count). ENUM_MODE: the prior size.
     uint64_t extent;
     // A FUNCTION's DERIVE: its first parameter in TypeChanges.parameters. DEFINE: its first member in
-    // TypeChanges.members, and how many.
+    // TypeChanges.members, and how many. ENUM_MODE: the prior integer type and natural alignment.
     uint32_t first;
     uint32_t count;
     // The type made (DERIVE, TAG) or changed (DEFINE, LAYOUT, ENUM, TRANSPARENT), in the recording table's ids.
     TypeId type;
-    // TAG: the tag's name, and its mark (TypeChanges.predefined), 0 for none.
+    // TAG: the tag's name, and its mark (TypeChanges.predefined), 0 for none. ENUM_MODE: the prior explicit alignment.
     uint32_t name;
     uint32_t predefined;
     // TAG, DEFINE, LAYOUT, ENUM and TRANSPARENT: the tag's index in the recording table.
@@ -1533,6 +1541,12 @@ static bool type_is_complete(const TypeTable* table, TypeId type)
     return (table->types.flags[type_resolved_index(table, type)] & BUSTER_TYPE_FLAG_COMPLETE) != 0;
 }
 
+static inline bool type_has_error(const TypeTable* table, TypeId type)
+{
+    const uint32_t index = type_index(type);
+    return __builtin_expect(table->recovery_types != NULL, 0) && index < table->types.count && ((table->recovery_types[index / 64] >> (index % 64)) & 1u) != 0;
+}
+
 static uint8_t type_arithmetic_code(const TypeTable* table, TypeId type)
 {
     return table->types.code[type_resolved_index(table, type)];
@@ -1650,7 +1664,7 @@ static TypeId type_return(const TypeTable* table, TypeId function)
 // The flags a derived type inherits from what it is derived from.
 static uint8_t type_inherited_flags(const TypeTable* table, TypeId type)
 {
-    return table->types.flags[type >> BUSTER_TYPE_INDEX_SHIFT] & (BUSTER_TYPE_FLAG_VARIABLY_MODIFIED | BUSTER_TYPE_FLAG_ALIGNED_INSIDE);
+    return table->types.flags[type >> BUSTER_TYPE_INDEX_SHIFT] & (BUSTER_TYPE_FLAG_VARIABLY_MODIFIED | BUSTER_TYPE_FLAG_LAYOUT_VARIANT);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1884,6 +1898,7 @@ struct TypeProperties
     uint8_t alignment_log2;
     uint8_t code;
     uint8_t flags;
+    bool recovery;
 };
 
 static uint64_t type_bit_ceil(uint64_t value)
@@ -1948,10 +1963,12 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
     }
     else if (kind == BUSTER_TYPE_KIND_POINTER)
     {
-        result = flags == 0 && extent == 0 ? TYPE_ERROR_NONE : TYPE_ERROR_OPERAND;
+        result = flags == 0 && (extent == 0 || (extent <= UINT32_MAX && type_is_valid(table, (TypeId)extent) && type_has_error(table, (TypeId)extent))) ?
+                 TYPE_ERROR_NONE : TYPE_ERROR_OPERAND;
         properties->size = 8;
         properties->alignment_log2 = 3;
         properties->flags = BUSTER_TYPE_FLAG_COMPLETE | type_inherited_flags(table, base);
+        properties->recovery = extent != 0;
     }
     else if (type_kind_is_array(kind))
     {
@@ -1959,9 +1976,16 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
         const uint64_t element_size = type_size(table, base);
         const uint32_t element_alignment_log2 = type_alignment_log2(table, base);
         uint64_t size = 0;
-        if (flags != 0 || (kind == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY && extent != 0) || (kind == BUSTER_TYPE_KIND_VARIABLE_ARRAY && extent > UINT32_MAX))
+        const bool recovery = kind == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY && extent != 0 && table->recovery_types != NULL;
+        const bool dependent_element = type_has_error(table, base);
+        if (flags != 0 || (kind == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY && extent != 0 && !recovery) ||
+            (kind == BUSTER_TYPE_KIND_VARIABLE_ARRAY && extent > UINT32_MAX))
         {
             result = TYPE_ERROR_OPERAND;
+        }
+        else if (dependent_element)
+        {
+            // The element has no size to use to check or lay out a containing array.
         }
         else if (element_kind == BUSTER_TYPE_KIND_VOID || element_kind == BUSTER_TYPE_KIND_FUNCTION || !type_is_complete(table, base))
         {
@@ -1978,7 +2002,7 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
         properties->size = size;
         properties->alignment_log2 = (uint8_t)element_alignment_log2;
         properties->flags = type_inherited_flags(table, base);
-        if (kind != BUSTER_TYPE_KIND_INCOMPLETE_ARRAY)
+        if (kind != BUSTER_TYPE_KIND_INCOMPLETE_ARRAY && !dependent_element)
         {
             properties->flags |= BUSTER_TYPE_FLAG_COMPLETE;
         }
@@ -1986,6 +2010,7 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
         {
             properties->flags |= BUSTER_TYPE_FLAG_VARIABLY_MODIFIED;
         }
+        properties->recovery = recovery;
     }
     else if (kind == BUSTER_TYPE_KIND_FUNCTION)
     {
@@ -2027,7 +2052,8 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
         {
             result = TYPE_ERROR_OPERAND;
         }
-        else if (type_kind_is_array(result_kind) || result_kind == BUSTER_TYPE_KIND_FUNCTION || type_unqualified(result_type) == BUSTER_TYPE_HALF)
+        else if ((type_kind_is_array(result_kind) || result_kind == BUSTER_TYPE_KIND_FUNCTION || type_unqualified(result_type) == BUSTER_TYPE_HALF) &&
+                 !type_has_error(table, result_type))
         {
             result = TYPE_ERROR_RETURN;
         }
@@ -2050,7 +2076,8 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
                 {
                     result = TYPE_ERROR_PARAMETER;
                 }
-                properties->flags |= type_inherited_flags(table, parameter) & BUSTER_TYPE_FLAG_ALIGNED_INSIDE;
+                properties->flags |= type_inherited_flags(table, parameter) & BUSTER_TYPE_FLAG_LAYOUT_VARIANT;
+                properties->recovery |= type_has_error(table, parameter);
             }
         }
     }
@@ -2146,7 +2173,7 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
             result = TYPE_ERROR_ALIGNMENT;
         }
         properties->alignment_log2 = (uint8_t)extent;
-        properties->flags = BUSTER_TYPE_FLAG_ALIGNED_INSIDE | (type_inherited_flags(table, base) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED);
+        properties->flags = BUSTER_TYPE_FLAG_LAYOUT_VARIANT | (type_inherited_flags(table, base) & BUSTER_TYPE_FLAG_VARIABLY_MODIFIED);
     }
     else if (kind == BUSTER_TYPE_KIND_BIT_INT)
     {
@@ -2189,6 +2216,7 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
             properties->flags = BUSTER_TYPE_FLAG_COMPLETE;
         }
     }
+    properties->recovery |= result == TYPE_ERROR_NONE && type_has_error(table, base);
     return result;
 }
 
@@ -2222,6 +2250,12 @@ static uint32_t type_append(TypeTable* table, uint8_t kind, uint8_t flags, TypeI
         types->extent[result] = extent;
         types->size[result] = properties.size;
         types->hash[result] = hash;
+        if (__builtin_expect(table->recovery_types != NULL, 0))
+        {
+            uint64_t* word = table->recovery_types + result / 64;
+            const uint64_t bit = 1ull << (result % 64);
+            *word = (*word & ~bit) | (properties.recovery ? bit : 0);
+        }
         types->count += 1;
         if (parameter_count != 0)
         {
@@ -2375,6 +2409,26 @@ static TypeId type_array(TypeTable* table, TypeId element, uint64_t length)
 static TypeId type_incomplete_array(TypeTable* table, TypeId element)
 {
     return type_derive(table, BUSTER_TYPE_KIND_INCOMPLETE_ARRAY, 0, element, 0);
+}
+
+// Give the array with a failed bound its own type. An ordinary incomplete array can be completed by an initializer;
+// this one records a source expression whose error prevents choosing an extent or computing a layout.
+static __attribute__((unused)) TypeId type_recovery_array(TypeTable* table, Arena* arena, TypeId element, uint32_t bound)
+{
+    if (table->recovery_types == NULL)
+    {
+        const uint64_t words = ((uint64_t)table->types.capacity + 63) / 64;
+        table->recovery_types = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, words);
+        if (table->recovery_types != NULL)
+        {
+            memset(table->recovery_types, 0, words * sizeof(uint64_t));
+        }
+        else
+        {
+            type_set_error(table, TYPE_ERROR_FULL);
+        }
+    }
+    return table->recovery_types != NULL ? type_derive(table, BUSTER_TYPE_KIND_INCOMPLETE_ARRAY, 0, element, (uint64_t)bound + 1) : 0;
 }
 
 static TypeId type_variable_array(TypeTable* table, TypeId element, uint32_t expression)
@@ -3210,7 +3264,9 @@ static inline __attribute__((always_inline)) TypeId type_adjust_parameter(TypeTa
     const uint8_t kind = type_kind(table, result);
     if (type_kind_is_array(kind))
     {
-        result = type_pointer(table, type_element(table, result));
+        const TypeId element = type_element(table, result);
+        // Keep the failed bound's dependence in an adjusted parameter, even when its pointee is valid.
+        result = type_has_error(table, result) ? type_derive(table, BUSTER_TYPE_KIND_POINTER, 0, element, result) : type_pointer(table, element);
     }
     else if (kind == BUSTER_TYPE_KIND_FUNCTION)
     {
@@ -3799,6 +3855,20 @@ static TypeId type_enum_underlying(bool packed, uint32_t negative_bits, uint32_t
 // The underlying type loses its qualifiers and ALIGNED, as clang's (with a warning, in C23) and its getTypeInfo for an
 // enum do; it may be bool but not a _BitInt or another enum. The enum's size is its underlying type's, and its alignment
 // the aligned attribute's if it has one, which may lower it.
+static void type_enum_layout(TypeTable* table, TypeId enumeration, TypeId integer, uint8_t alignment_log2, bool keep_layout)
+{
+    TypeColumns* types = &table->types;
+    const uint32_t index = type_index(enumeration);
+    types->base[index] = integer;
+    types->code[index] = types->code[type_index(integer)];
+    if (!keep_layout)
+    {
+        types->size[index] = types->size[type_index(integer)];
+        types->alignment_log2[index] = alignment_log2 != 0 ? (uint8_t)(alignment_log2 - 1) : types->alignment_log2[type_index(integer)];
+        table->tags.alignment_log2[types->index[index]] = alignment_log2;
+    }
+}
+
 static bool type_enum_complete(TypeTable* table, TypeId enumeration, TypeId underlying, uint8_t alignment_log2)
 {
     TypeError error = TYPE_ERROR_NONE;
@@ -3819,12 +3889,8 @@ static bool type_enum_complete(TypeTable* table, TypeId enumeration, TypeId unde
         TypeColumns* types = &table->types;
         const uint32_t index = type_index(enumeration);
         const TypeId integer = type_unqualified(type_strip_aligned(table, underlying));
-        types->base[index] = integer;
-        types->code[index] = types->code[type_index(integer)];
-        types->size[index] = types->size[type_index(integer)];
-        types->alignment_log2[index] = alignment_log2 != 0 ? (uint8_t)(alignment_log2 - 1) : types->alignment_log2[type_index(integer)];
+        type_enum_layout(table, enumeration, integer, alignment_log2, false);
         types->flags[index] |= BUSTER_TYPE_FLAG_COMPLETE;
-        table->tags.alignment_log2[types->index[index]] = alignment_log2;
         table->tags.completions += 1;
         table->tags.completion[types->index[index]] = table->tags.completions;
         const TypeChange change = {
@@ -3841,6 +3907,91 @@ static bool type_enum_complete(TypeTable* table, TypeId enumeration, TypeId unde
         type_set_error(table, error);
     }
     return error == TYPE_ERROR_NONE;
+}
+
+// A mode on a completed fixed enum is part of the type history. Layout queries may have cached the original width,
+// even though later operations and enumerators use the new integer type.
+static void type_enum_remode(TypeTable* table, TypeId enumeration, TypeId integer, uint8_t alignment_log2, bool keep_layout)
+{
+    const uint32_t index = type_index(enumeration);
+    const uint32_t tag = table->types.index[index];
+    const TypeChange change = {
+        .operation = BUSTER_TYPE_CHANGE_ENUM_MODE,
+        .flags = keep_layout,
+        .alignment_log2 = alignment_log2,
+        .base = integer,
+        .extent = table->types.size[index],
+        .first = table->types.base[index],
+        .count = table->types.alignment_log2[index],
+        .type = enumeration,
+        .name = table->tags.alignment_log2[tag],
+        .tag = tag,
+    };
+    type_enum_layout(table, enumeration, integer, alignment_log2, keep_layout);
+    type_change_record(table, change, 0, 0, 0, 0);
+}
+
+static __attribute__((unused)) void type_enum_unmode(TypeTable* table, const TypeChange* change)
+{
+    const uint32_t index = type_index(change->type);
+    table->types.base[index] = change->first;
+    table->types.code[index] = table->types.code[type_index(change->first)];
+    table->types.size[index] = change->extent;
+    table->types.alignment_log2[index] = (uint8_t)change->count;
+    table->tags.alignment_log2[change->tag] = (uint8_t)change->name;
+}
+
+// A constant declared by a fixed enum gets the final layout, which can differ from a layout already read by a tag
+// type name. Both types have the same tag identity. A view needs no tag allocation or entry in the derived-type index.
+static TypeId type_enum_layout_view(TypeTable* table, TypeId enumeration, uint8_t alignment_log2)
+{
+    TypeColumns* types = &table->types;
+    const uint32_t source = type_index(enumeration);
+    const TypeId integer = types->base[source];
+    const uint64_t size = types->size[type_index(integer)];
+    const uint8_t alignment = alignment_log2 != 0 ? (uint8_t)(alignment_log2 - 1) : types->alignment_log2[type_index(integer)];
+    TypeId result = enumeration;
+    if (types->size[source] != size || types->alignment_log2[source] != alignment)
+    {
+        result = 0;
+        if (types->count == types->capacity)
+        {
+            type_set_error(table, TYPE_ERROR_FULL);
+        }
+        else
+        {
+            const uint32_t index = types->count++;
+            result = (TypeId)index << BUSTER_TYPE_INDEX_SHIFT;
+            types->kind[index] = BUSTER_TYPE_KIND_ENUM;
+            types->code[index] = types->code[source];
+            types->flags[index] = BUSTER_TYPE_FLAG_COMPLETE | BUSTER_TYPE_FLAG_LAYOUT_VARIANT;
+            types->alignment_log2[index] = alignment;
+            types->base[index] = integer;
+            types->index[index] = types->index[source];
+            types->extent[index] = 0;
+            types->size[index] = size;
+            types->hash[index] = 0;
+            const TypeChange change = {
+                .operation = BUSTER_TYPE_CHANGE_ENUM_LAYOUT,
+                .alignment_log2 = alignment_log2,
+                .base = enumeration,
+                .type = result,
+                .tag = types->index[source],
+            };
+            type_change_record(table, change, 0, 0, 0, 0);
+        }
+    }
+    return result;
+}
+
+static bool type_enum_same_tag(const TypeTable* table, TypeId left, TypeId right)
+{
+    const TypeId l = type_strip_aligned(table, left);
+    const TypeId r = type_strip_aligned(table, right);
+    const uint32_t a = type_index(l);
+    const uint32_t b = type_index(r);
+    return table->types.kind[a] == BUSTER_TYPE_KIND_ENUM && table->types.kind[b] == BUSTER_TYPE_KIND_ENUM &&
+           table->types.index[a] == table->types.index[b];
 }
 
 // A fixed enum's aligned attribute after its body (#1447), where nothing has asked its layout since its completion at the
@@ -5712,6 +5863,10 @@ static bool type_merge_shallow(const TypeTable* table, TypeId left, TypeId right
         result = type_qualifiers(l) == 0 && ((left_kind == BUSTER_TYPE_KIND_ENUM && type_enum_matches(table, l, r)) ||
                                              (right_kind == BUSTER_TYPE_KIND_ENUM && type_enum_matches(table, r, l)));
     }
+    else if (left_kind == BUSTER_TYPE_KIND_ENUM)
+    {
+        result = table->types.index[type_index(l)] == table->types.index[type_index(r)];
+    }
     else if (left_kind == BUSTER_TYPE_KIND_POINTER || left_kind == BUSTER_TYPE_KIND_ATOMIC)
     {
         *leaf = false;
@@ -5907,7 +6062,7 @@ static bool type_canonical_shallow(const TypeTable* table, TypeId l, TypeId r)
     const uint32_t li = type_index(l);
     const uint32_t ri = type_index(r);
     const uint8_t kind = types->kind[li];
-    const bool inside = ((types->flags[li] | types->flags[ri]) & BUSTER_TYPE_FLAG_ALIGNED_INSIDE) != 0;
+    const bool inside = ((types->flags[li] | types->flags[ri]) & BUSTER_TYPE_FLAG_LAYOUT_VARIANT) != 0;
     return inside && type_qualifiers(l) == type_qualifiers(r) && kind == types->kind[ri] && type_key_flags(kind, types->flags[li]) == type_key_flags(kind, types->flags[ri]) &&
            types->extent[li] == types->extent[ri] && (kind == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(kind) || kind == BUSTER_TYPE_KIND_FUNCTION || kind == BUSTER_TYPE_KIND_ATOMIC) &&
            (kind != BUSTER_TYPE_KIND_FUNCTION || (type_function_info(table, li) == type_function_info(table, ri) &&
@@ -5923,9 +6078,9 @@ static bool type_canonical_shallow(const TypeTable* table, TypeId l, TypeId r)
 // or in `arena` when nothing shares it. TYPE_ANSWER_FULL if the stacks or `known` couldn't grow.
 static TypeAnswer type_canonical_compare(const TypeTable* table, TypeId left, TypeId right, TypePairMemo* known, Arena* arena)
 {
-    const uint8_t aligned = (table->types.flags[type_index(left)] | table->types.flags[type_index(right)]) & BUSTER_TYPE_FLAG_ALIGNED_INSIDE;
+    const uint8_t variants = (table->types.flags[type_index(left)] | table->types.flags[type_index(right)]) & BUSTER_TYPE_FLAG_LAYOUT_VARIANT;
     TypeAnswer result = left == right ? TYPE_ANSWER_YES : TYPE_ANSWER_NO;
-    if (left != right && aligned != 0)
+    if (left != right && variants != 0)
     {
         const Scratch stacks = {
             .arena = arena,
@@ -5963,7 +6118,7 @@ static TypeAnswer type_canonical_compare(const TypeTable* table, TypeId left, Ty
                 {
                     same = false;
                 }
-                else if (l == r)
+                else if (l == r || (type_qualifiers(l) == type_qualifiers(r) && type_enum_same_tag(table, l, r)))
                 {
                     same = true;
                 }
@@ -7199,7 +7354,7 @@ static void type_print_step(TypePrinter* printer, TypePrintFrame frame)
         {
             type_print_text(printer, " __attribute__((noreturn))");
         }
-        if (abi != TYPE_FUNCTION_ABI_NO_CALLER_SAVED && type_function_keeps_registers(table, frame.type))
+        if ((abi != TYPE_FUNCTION_ABI_NO_CALLER_SAVED || inside) && type_function_keeps_registers(table, frame.type))
         {
             type_print_text(printer, " __attribute__((no_caller_saved_registers))");
         }
@@ -7682,6 +7837,19 @@ static bool type_replay_change(TypeTable* table, TypeReplayPart* part, const Typ
     else if (change->operation == BUSTER_TYPE_CHANGE_ENUM)
     {
         valid = type_enum_complete(table, type_replay_type(part, change->type), type_replay_type(part, change->base), change->alignment_log2);
+    }
+    else if (change->operation == BUSTER_TYPE_CHANGE_ENUM_MODE)
+    {
+        type_enum_remode(table, type_replay_type(part, change->type), type_replay_type(part, change->base), change->alignment_log2, change->flags != 0);
+    }
+    else if (change->operation == BUSTER_TYPE_CHANGE_ENUM_LAYOUT)
+    {
+        const TypeId made = type_enum_layout_view(table, type_replay_type(part, change->base), change->alignment_log2);
+        valid = made != 0 && local >= part->base;
+        if (valid)
+        {
+            part->types[local - part->base] = type_index(made);
+        }
     }
     else if (change->operation == BUSTER_TYPE_CHANGE_TRANSPARENT)
     {
