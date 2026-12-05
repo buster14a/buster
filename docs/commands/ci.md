@@ -119,7 +119,9 @@ nothing, since the queue tested it before it landed.
 
   It takes its own run-id concurrency group. Like a pull request's run, it
   stops at its first failure (the owner's choice on 2026-11-12):
-  - its tests and fuzz campaigns wait for the policy job;
+  - its tests and fuzz campaigns wait for both policy and verified tool
+    preparation. Preparation can start as soon as the selector and evidence
+    jobs admit hosted work;
   - its rows, shards, vector draws and the fuzz campaigns' draws fail fast,
     each within its own matrix;
   - each shard stops at its first failing command (`parallel --fail-fast`,

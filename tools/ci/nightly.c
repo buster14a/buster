@@ -2392,7 +2392,8 @@ struct NightlyCycleState
     const char* substitute_reason;
     uint32_t preparations_in_flight;
     uint32_t preparations_this_cycle;
-    bool admit_in_flight;
+    uint32_t admits_in_flight;
+    uint64_t visible_admit_run;
     // The state this cycle's comprehensive run measured or measures (-1: none yet).
     int64_t measured;
     uint32_t selected;
@@ -2532,7 +2533,14 @@ static void nightly_fold(const NightlyPlanInput* input, NightlyCycleState* cycle
                 state->admit_since = since;
             }
         }
-        cycle->admit_in_flight |= admit;
+        if (admit)
+        {
+            cycle->admits_in_flight += 1;
+            if (is_run)
+            {
+                cycle->visible_admit_run = run->id;
+            }
+        }
         cycle->preparations_in_flight += !admit && purpose == NIGHTLY_PURPOSE_BACKLOG;
         if (this_cycle && purpose == NIGHTLY_PURPOSE_SNAPSHOT)
         {
@@ -3158,14 +3166,19 @@ static void nightly_plan(const NightlyPlanInput* input, FILE* output, FILE* repo
             verdict = "prepared; the window job admits hardware";
             done = true;
         }
-        else if (inside && cycle.admit_in_flight && !nightly_fits(input, &cycle, now, input->backlog_bound))
+        else if (inside && cycle.admits_in_flight != 0 && !nightly_fits(input, &cycle, now, input->backlog_bound))
         {
             verdict = "a hardware run is in flight, and no more hardware work fits before 08:00";
             done = true;
         }
-        else if (inside && cycle.admit_in_flight)
+        else if (inside && cycle.admits_in_flight != 0)
         {
             verdict = "a hardware run is in flight";
+            // A point lookup can wake the next full plan. Only identify an unambiguous admitted run already in the listing.
+            if (input->run && cycle.admits_in_flight == 1 && cycle.visible_admit_run != 0)
+            {
+                fprintf(output, "watch-run\t%llu\n", (unsigned long long)cycle.visible_admit_run);
+            }
         }
         else if (inside)
         {
@@ -4345,13 +4358,19 @@ static void nightly_test_plan(NightlyTest* test)
     nightly_scenario_flying(scenario, 300, "snapshot", "admit", 5, "20261104.900.1.admit", opening);
     nightly_scenario_plan(scenario, opening + 60);
     nightly_expect(test, nightly_count(scenario, "dispatch\t") == 0 && nightly_has(scenario, "wait\ta hardware run is in flight"), "one hardware run at a time");
+    nightly_expect(test, nightly_has(scenario, "watch-run\t300\n"), "the single visible admitted run can wake the next plan");
     // Once no backlog run could follow the one in flight before 08:00, the job ends instead of waiting (GitHub's six
     // hours for the window job); the run in flight ends by 08:00 under its own bound.
     nightly_scenario_plan(scenario, nightly_test_madrid(2026, 11, 4, 7, 40));
     nightly_expect(test, nightly_count(scenario, "dispatch\t") == 0 && nightly_has(scenario, "done\ta hardware run is in flight, and no more hardware work fits before 08:00"), "a run in flight with no room after it ends the job");
+    nightly_expect(test, nightly_count(scenario, "watch-run\t") == 0, "an ending window does not watch its final admitted run");
     // A lost lease is cancelled.
     nightly_scenario_plan(scenario, opening + 7300);
     nightly_expect(test, nightly_has(scenario, "cancel\t300\tlease-expired"), "an admitted run past its lease is cancelled");
+    nightly_scenario_flying(scenario, 304, "backlog", "admit", 2, "20261104.900.8.admit", opening + 60);
+    nightly_scenario_plan(scenario, opening + 120);
+    nightly_expect(test, nightly_count(scenario, "watch-run\t") == 0 && nightly_count(scenario, "dispatch\t") == 0,
+                   "multiple visible admitted runs keep the full refresh and block admission");
     // The snapshot measured fully; the oldest state is blocked by its plain rows; the next is dispatched.
     scenario->runs.length = 0;
     nightly_scenario_row(scenario, 301, 5, NIGHTLY_PURPOSE_SNAPSHOT, "20261104.900.1.admit", NIGHTLY_PLAIN_NONE, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
@@ -4404,6 +4423,7 @@ static void nightly_test_plan(NightlyTest* test)
     scenario->pending_count = 1;
     nightly_scenario_plan(scenario, opening + 1800);
     nightly_expect(test, nightly_count(scenario, "dispatch\t") == 0 && nightly_has(scenario, "wait\ta hardware run is in flight"), "a dispatch not yet visible as a run isn't repeated");
+    nightly_expect(test, nightly_count(scenario, "watch-run\t") == 0, "an unseen dispatch has no run to watch");
     nightly_scenario_plan(scenario, opening + 1790 + BUSTER_NIGHTLY_PENDING_AGE + 1);
     nightly_expect(test, nightly_count(scenario, "dispatch\tbacklog\tadmit") == 1, "a dispatch that never appeared expires");
     scenario->pending_count = 0;
