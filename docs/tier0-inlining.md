@@ -121,7 +121,7 @@ the IR. There are three places an inliner could go.
    constants appended to the caller's tables, and its indices rebased.
 
 This design takes the third. The typed stream's contract
-(`tier0.c`, "The kinds") is small and fixed. Every entry's `value` column has one
+(`typed_stream.h`, "The kinds") is small and fixed. Every entry's `value` column has one
 meaning per kind and class, so the splice needs no knowledge of C.
 `tier0_validate` checks the result exactly as it checks the lowering's output, so
 a splice that would break the contract is caught and the call kept. It is also
@@ -228,7 +228,7 @@ not infer that classification from vector width alone.
 ### Rebasing the callee's entries
 
 Each copied entry's `value` means one of a few things, by its kind and, for
-`CONST`, its class (`tier0.c`, "The kinds"). The copy adds one base per meaning,
+`CONST`, its class (`typed_stream.h`, "The kinds"). The copy adds one base per meaning,
 from a table:
 
 | meaning | kinds | the base |
@@ -586,7 +586,7 @@ emission, as above, with these differences, each found while building it.
 
 **Each argument is bound right after its own evaluation**, not all at the call.
 Tier 0 reads an entry's last operand's class from the entry before it
-(`tier0.c`, "The kinds"), so `SET_LOCAL p1` right after `SET_LOCAL p2` reads
+(`typed_stream.h`, "The kinds"), so `SET_LOCAL p1` right after `SET_LOCAL p2` reads
 p2's class for p1's operand: `_mm_slli_epi32(__m128i, int)`'s two bindings would
 be refused. A binding goes before the next argument's first entry, which
 `tier0_inline_starts` finds by scanning back from that argument's root, counting

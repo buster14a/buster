@@ -88,8 +88,8 @@ Generated programs (below) stand in for #142's random programs.
 
 ## The typed stream (#133 → #136)
 
-**A function** is three columns over its `count` entries, in evaluation order (`Tier0Function` in `tier0.c` has the
-exact rules):
+**A function** is three columns over its `count` entries, in evaluation order (`Tier0Function` in `typed_stream.h` has
+the exact rules):
 
 - `kinds`: `BUSTER_TYPED_*`, below 64;
 - `classes`: `BUSTER_TYPED_CLASS_*`, the machine class;
