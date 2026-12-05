@@ -976,6 +976,35 @@ static void interpreter_native_test_swift_vector(InterpreterNativeTestTally* tal
 }
 
 // A native Swift callee sees the ordinary argument in rdi and the separate result pointer in rax.
+// Rotate the last available SSE argument and two halfwords in separate stack slots.
+static __attribute__((naked, noinline)) void interpreter_native_test_half_callee(void)
+{
+    __asm__("movd 16(%rsp), %xmm0; movaps %xmm7, %xmm1; movd 8(%rsp), %xmm2; retq");
+}
+
+static void interpreter_native_test_swift_halves(InterpreterNativeTestTally* tally)
+{
+    const uint16_t fields[] = { 0x3c00, 0x4000, 0x4200 };
+    uint16_t object[] = { 0, 0, 0, 0xbeef };
+    const uint16_t type = IR_PTR;
+    const InterpreterValue argument = { .low = (uintptr_t)fields };
+    const IrPassed passed = { .size = sizeof(fields), .location = { .kind = BUSTER_ABI_LOCATION_SWIFT_HALF, .flags = 7, .registers = { 0x70, 7 } } };
+    const AbiCall abi = {
+        .result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = BUSTER_ABI_RESULT_SWIFT_HALF, .part_bytes = 7,
+                    .registers = { BUSTER_ABI_REGISTER_VECTOR, BUSTER_ABI_REGISTER_VECTOR + 1, BUSTER_ABI_REGISTER_VECTOR + 2, BUSTER_ABI_REGISTER_NONE } },
+        .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .stack_bytes = 16,
+    };
+    const InterpreterNativeBinding binding = { .address = (void*)interpreter_native_test_half_callee };
+    const InterpreterNativeRequest request = {
+        .binding = &binding, .types = &type, .arguments = &argument, .argument_count = 1, .named_count = 1,
+        .abi = &abi, .passed = &passed, .result_type = IR_VOID, .result_size = sizeof(fields), .destination = (uintptr_t)object,
+    };
+    InterpreterValue returned = { 0 };
+    const bool ok = interpreter_native_invoke(&request, &returned);
+    interpreter_native_test_expect(tally, ok && object[0] == fields[2] && object[1] == fields[0] && object[2] == fields[1] && object[3] == 0xbeef,
+                                   "native Swift half components preserve adjacent fields and the result boundary");
+}
+
 static __attribute__((naked, noinline)) void interpreter_native_test_swift_indirect_callee(void)
 {
     __asm__("movq %rdi, (%rax); movq %rdi, 32(%rax); retq");
@@ -1080,6 +1109,7 @@ static __attribute__((unused)) int run_interpreter_native_tests(int argc, char**
     interpreter_native_test_swift_indirect(&tally);
     interpreter_native_test_swift_components(&tally);
     interpreter_native_test_swift_vector(&tally);
+    interpreter_native_test_swift_halves(&tally);
     interpreter_native_test_host_state(&tally);
     interpreter_native_test_host_files(&tally);
     printf("interpreter-native: %" PRIu64 " checks, %" PRIu64 " failures\n", tally.checks, tally.failures);
