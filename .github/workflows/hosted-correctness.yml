@@ -428,7 +428,9 @@ jobs:
         run: |
           sqlite="$BUSTER_CORPUS/sqlite"
           options=(-c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE "-I$sqlite" "$sqlite/sqlite3.c")
-          "$RUNNER_TEMP/sqlite-base/build/compiler" "${options[@]}" -o "$RUNNER_TEMP/base-sqlite.o"
+          # The base asks for the tape path (--tape), which a plain -c takes by default since #3820, so that the switch
+          # compares its own path's objects; after it, --tape asks a plain -c for nothing more.
+          "$RUNNER_TEMP/sqlite-base/build/compiler" --tape "${options[@]}" -o "$RUNNER_TEMP/base-sqlite.o"
           "$BUSTER_COMPILER" "${options[@]}" -o "$RUNNER_TEMP/pr-sqlite.o"
           bash tools/ci/compare-sqlite-objects.sh "$RUNNER_TEMP/base-sqlite.o" "$RUNNER_TEMP/pr-sqlite.o" "$SQLITE_EXPECT_STABLE"
 

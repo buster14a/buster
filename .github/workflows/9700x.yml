@@ -1914,7 +1914,8 @@ jobs:
                   ;;
               *) echo "::error::missing checker placement manifest"; exit 1 ;;
           esac
-          "$ab/main/compiler-0" "${options[@]}" -o "$ab/main.o"
+          # The base asks for the tape path, a plain -c's since #3820 (as the hosted comparison's base does).
+          "$ab/main/compiler-0" --tape "${options[@]}" -o "$ab/main.o"
           "$ab/head/compiler-0" "${options[@]}" -o "$ab/head.o"
           bash tools/ci/compare-sqlite-objects.sh "$ab/main.o" "$ab/head.o" "$SQLITE_EXPECT_STABLE"
           builds=()
