@@ -1412,12 +1412,16 @@ static bool check_lower_swift_record(const TypeTable* types, TypeId type, uint32
     return supported || check_lower_swift_pair(types, type) != 0 || check_lower_swift_packed_bytes(types, type) != 0;
 }
 
+static uint32_t check_lower_swift_touched_lanes(uint32_t offset, uint32_t bytes)
+{
+    return ((1u << ((offset + bytes + 3) / 4)) - 1u) & ~((1u << (offset / 4)) - 1u);
+}
+
 // Adding integer storage to a union overrides any floating component it overlaps.
 static void check_lower_swift_integer_bytes(uint32_t offset, uint32_t bytes, uint32_t* integers, uint32_t* starts, uint32_t* singles, uint32_t* doubles)
 {
-    const uint32_t last = offset + bytes - 1;
     const uint32_t first_lane = offset / 4;
-    const uint32_t lanes = ((1u << (last / 4 + 1)) - 1u) & ~((1u << first_lane) - 1u);
+    const uint32_t lanes = check_lower_swift_touched_lanes(offset, bytes);
     const uint32_t overlapping = *doubles & (lanes | (lanes >> 1));
     *starts |= (*singles & lanes) | overlapping | (overlapping << 1) | (lanes & ~(offset % 4 == 0 ? 0u : (1u << first_lane)));
     *integers |= lanes | overlapping | (overlapping << 1);
@@ -1487,6 +1491,7 @@ static AbiSwiftLayout check_lower_swift_layout_units(const TypeTable* types, Typ
     uint32_t visits = 0;
     bool has_vector = false;
     uint32_t half_integer_slots = 0;
+    uint32_t full_eightbytes = 0;
     while (left != 0)
     {
         if (++visits > 1024)
@@ -1526,7 +1531,7 @@ static AbiSwiftLayout check_lower_swift_layout_units(const TypeTable* types, Typ
                     {
                         const uint32_t span = (uint32_t)((bits % 8 + width + 7) / 8);
                         const uint32_t at = check_lower_swift_region(offset + (uint32_t)(bits / 8), span, &upper);
-                        if (at == UINT32_MAX)
+                        if (at == UINT32_MAX || (halves != 0 && (halves & check_lower_swift_touched_lanes(at, span)) != 0))
                         {
                             return layout;
                         }
@@ -1578,13 +1583,13 @@ static AbiSwiftLayout check_lower_swift_layout_units(const TypeTable* types, Typ
                     singles |= bit;
                     halves |= bit;
                 }
-                else if (field == BUSTER_TYPE_FLOAT)
+                else if (field == BUSTER_TYPE_FLOAT || field == BUSTER_TYPE_DOUBLE)
                 {
                     doubles |= bit;
                 }
-                else if (ordinary && (bytes == 2 || bytes == 4) && (half_integer_slots & slot) == 0)
+                else if (ordinary && (half_integer_slots & slot) == 0 && offset % 2 == 0)
                 {
-                    integers |= bytes == 4 ? bit | (bit << 1) : bit;
+                    integers |= bytes >= 4 ? bit | (bit << 1) : bit;
                     integer_starts |= bit;
                     half_integer_slots |= slot;
                 }
@@ -1592,22 +1597,34 @@ static AbiSwiftLayout check_lower_swift_layout_units(const TypeTable* types, Typ
                 {
                     return layout;
                 }
+                full_eightbytes |= bytes == 8 ? bit : 0;
                 continue;
             }
             // In a record containing a full vector, a scalar can occupy the low bytes of a whole
             // eightbyte. Requiring every scalar to start at that boundary keeps its padding separate.
-            const bool fits = vector_parts ? (vector || ordinary || half) && offset % (vector ? 16u : 8u) == 0 : ordinary;
+            const bool fits = vector_parts ? (vector || ordinary || half) && offset % (vector ? 16u : 8u) == 0 : ordinary || (size > 16 && half && offset % 4 == 0);
             const uint32_t extent = vector_parts ? (vector ? 8u : 4u) : (uint32_t)bytes;
             const uint32_t at = check_lower_swift_region(vector_parts ? offset / 2u : offset, extent, &upper);
             if (!fits || at == UINT32_MAX)
             {
                 return layout;
             }
+            // A half alone in a four-byte lane can use the scalar layout. If a
+            // different field shares those bytes, try the exact two-byte layout.
+            if (!vector_parts && (half || halves != 0))
+            {
+                const uint32_t touched = check_lower_swift_touched_lanes(at, extent);
+                const uint32_t occupied = integers | singles | doubles | (doubles << 1);
+                if ((touched & (half ? occupied : halves)) != 0)
+                {
+                    return layout;
+                }
+            }
             has_vector |= vector;
             const uint32_t start = 1u << (at / 4);
             const uint32_t occupied = extent <= 4 ? start : start | (start << 1);
             const uint32_t overlapping = doubles & (occupied | (occupied >> 1));
-            const bool single = (field == BUSTER_TYPE_FLOAT || (vector_parts && (field == BUSTER_TYPE_DOUBLE || half))) && offset % bytes == 0 && overlapping == 0 && (integers & occupied) == 0;
+            const bool single = (half || field == BUSTER_TYPE_FLOAT || (vector_parts && field == BUSTER_TYPE_DOUBLE)) && offset % bytes == 0 && overlapping == 0 && (integers & occupied) == 0;
             const bool wide = (vector_parts ? vector : field == BUSTER_TYPE_DOUBLE) && offset % bytes == 0 && ((singles | integers) & occupied) == 0;
             if (single)
             {
@@ -1640,7 +1657,8 @@ static AbiSwiftLayout check_lower_swift_layout_units(const TypeTable* types, Typ
         }
         const bool floating = ((singles | doubles) & bit) != 0;
         const bool wide = (doubles & bit) != 0 || (!vector_parts && !floating && (k & 1u) == 0 && (integers & (bit << 1)) != 0);
-        if ((!floating && (integer_starts & bit) == 0) || (abi_swift_lane_offset(k, layout.upper_shift) / 4u + (wide ? 2u : 1u)) * unit_bytes > size)
+        const uint32_t lanes = (full_eightbytes & bit) != 0 ? 4u : wide ? 2u : 1u;
+        if ((!floating && (integer_starts & bit) == 0) || (abi_swift_lane_offset(k, layout.upper_shift) / 4u + lanes) * unit_bytes > size)
         {
             return (AbiSwiftLayout){ 0 };
         }
@@ -1648,9 +1666,9 @@ static AbiSwiftLayout check_lower_swift_layout_units(const TypeTable* types, Typ
         layout.indirect_result |= floating && (halves & bit) != 0 && __builtin_popcount(layout.floating) == 3;
         layout.starts |= (uint8_t)bit;
         layout.floating |= (uint8_t)((uint32_t)floating << count);
-        layout.wide |= (uint8_t)((uint32_t)wide << count);
+        layout.wide |= half_parts ? (uint8_t)((lanes / 2) << (k / 2)) : (uint8_t)((uint32_t)wide << count);
         count += 1;
-        k += wide;
+        k += lanes - 1;
     }
     return unit_bytes != 4 && count < 2 ? (AbiSwiftLayout){ 0 } : layout;
 }

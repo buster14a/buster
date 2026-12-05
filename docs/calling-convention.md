@@ -2168,9 +2168,10 @@ The extended-precision argument occupies an aligned stack slot and returns in st
 A naturally aligned wrapper around a single binary16 or bfloat16 value uses
 one SSE register or an eight-byte stack slot. Adjacent half fields in a
 record up to sixteen bytes keep independent SSE registers or stack slots.
-Such a record can include aligned floats and an isolated two- or four-byte
-integer per eightbyte. Argument and result copies access each half at its
-two-byte offset. A fourth half in the SSE result sequence uses the hidden
+Such a record can include aligned floats, doubles and an isolated integer per
+eightbyte. Argument and result copies access each half at its
+two-byte offset. In a larger or sparsely aligned record, a half can occupy its
+own four-byte lane alongside the other scalar components. A fourth half in the SSE result sequence uses the hidden
 result pointer described above.
 
 Dense packed records up to sixteen bytes with integer or unaligned floating-point fields

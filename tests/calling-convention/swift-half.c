@@ -9,6 +9,9 @@ struct Pair { _Float16 x, y; };
 struct Triple { _Float16 v[3]; };
 struct Four { __bf16 a, b, c, d; };
 struct Mixed { _Float16 a; short b; float c; _Float16 d; };
+struct WithDouble { _Float16 a, b; double c; };
+struct WithLong { long a; _Float16 b, c; };
+struct Spaced { double a; _Float16 b; _Alignas(32) long c; };
 struct Many { _Float16 v[5]; };
 typedef int V __attribute__((vector_size(16)));
 struct Vectors { V v[5]; };
@@ -22,6 +25,8 @@ SYNC struct Pair pair(double, double, double, double, double, double, double, st
 ASYNC struct Triple triple(double, double, double, double, double, double, double, double, struct Triple, struct Triple);
 SYNC struct Four four(double, double, double, double, double, double, double, long, long, long, long, long, struct Four, struct Four, long);
 ASYNC struct Mixed mixed(struct Mixed, struct Mixed);
+SYNC struct WithLong wider(struct WithDouble, struct WithLong);
+ASYNC struct Spaced spaced(struct Spaced, struct Spaced);
 SYNC struct Many half_copy(struct Many, struct Half);
 ASYNC struct Vectors vectors(struct Vectors, int);
 SYNC struct Ints ints(struct Ints, long);
@@ -67,6 +72,18 @@ int main(void)
     if (mix.a != 18 || mix.b != 16 || mix.c != 22 || mix.d != 21)
     {
         return 7;
+    }
+
+    struct WithLong wide = wider((struct WithDouble){3, 5, 2.25}, (struct WithLong){0x102030405060708L, 7, 11});
+    if (wide.a != 0x102030405060709L || wide.b != 10 || wide.c != 16)
+    {
+        return 8;
+    }
+
+    struct Spaced apart = spaced((struct Spaced){3.25, 4, 9}, (struct Spaced){5.125, 6, 12});
+    if (apart.a != 8.375 || apart.b != 10 || apart.c != 21)
+    {
+        return 9;
     }
 
     struct Many m = { {1, 2, 3, 4, 5} };
@@ -121,6 +138,19 @@ SYNC struct Four four(double a, double b, double c, double d, double e, double f
 ASYNC struct Mixed mixed(struct Mixed p, struct Mixed q)
 {
     return (struct Mixed){p.d + q.a, p.b + q.b, p.c + q.c, p.a + q.d};
+}
+
+SYNC struct WithLong wider(struct WithDouble x, struct WithLong y)
+{
+    y.a += x.c == 2.25;
+    y.b += x.a;
+    y.c += x.b;
+    return y;
+}
+
+ASYNC struct Spaced spaced(struct Spaced x, struct Spaced y)
+{
+    return (struct Spaced){x.a + y.a, x.b + y.b, x.c + y.c};
 }
 
 SYNC struct Many half_copy(struct Many m, struct Half h)
