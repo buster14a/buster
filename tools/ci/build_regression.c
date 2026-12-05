@@ -854,8 +854,8 @@ static void ownership_object(char* object, size_t size, const char* name, const 
 
 // Ninja supplies a flat transitive set. Retain all repository paths so arbitrary fixture descendants can be
 // classified after reading the graph. Validate the declared record size and self-source as well as VALID/mtime.
-// `objects` are the units' objects whose records the capture holds, index for index with `units`.
-static OwnershipIssue ownership_read(char* text, const char* directory, const OwnershipUnits* units, const char (*objects)[PATH_MAX], OwnershipGraph* graph)
+// `outputs` are the units' objects or source-piece stamps, index for index with `units`.
+static OwnershipIssue ownership_read(char* text, const char* directory, const OwnershipUnits* units, const char (*outputs)[PATH_MAX], OwnershipGraph* graph)
 {
     OwnershipIssue issue = { 0 };
     memset(graph, 0, sizeof(*graph));
@@ -882,41 +882,41 @@ static OwnershipIssue ownership_read(char* text, const char* directory, const Ow
             if (marker != 0 && issue.reason == 0)
             {
                 *marker = 0;
+                uint32_t unit = 0;
+                while (unit < units->count && strcmp(line, outputs[unit]) != 0)
+                {
+                    unit += 1;
+                }
                 char* slash = strrchr(line, '/');
                 char* name = slash != 0 ? slash + 1 : line;
-                if (ownership_suffix(name, ".c.o"))
+                bool unity = unit < units->count || (strcmp(name, "source.stamp") == 0 && strstr(line, "/source-pieces/") != 0);
+                if (!unity && ownership_suffix(name, ".c.o"))
                 {
                     name[strlen(name) - 2] = 0;
-                    if (ownership_unit_name(name))
+                    unity = ownership_unit_name(name);
+                }
+                if (unity)
+                {
+                    char* end = 0;
+                    errno = 0;
+                    const unsigned long count = strtoul(marker + 8, &end, 10);
+                    if (unit == units->count || strstr(marker + 8, " (VALID)") == 0 || end == marker + 8 || *end != ',' || errno != 0 || count == 0 ||
+                        count > UINT32_MAX)
                     {
-                        uint32_t unit = 0;
-                        while (unit < units->count && strcmp(name, units->names[unit]) != 0)
+                        issue = (OwnershipIssue){ .reason = "invalid or stale unity dependency record", .path = line };
+                    }
+                    else
+                    {
+                        owner = UINT64_C(1) << unit;
+                        declared = (uint32_t)count;
+                        dependencies = 0;
+                        self = false;
+                        unit_name = units->names[unit];
+                        if ((graph->seen & owner) != 0)
                         {
-                            unit += 1;
+                            issue = (OwnershipIssue){ .reason = "duplicate unity dependency record", .path = unit_name };
                         }
-                        // The record's object without its .o, as the line now reads.
-                        const size_t expected = unit < units->count ? strlen(objects[unit]) - 2 : 0;
-                        char* end = 0;
-                        errno = 0;
-                        const unsigned long count = strtoul(marker + 8, &end, 10);
-                        if (unit == units->count || strlen(line) != expected || strncmp(line, objects[unit], expected) != 0 || strstr(marker + 8, " (VALID)") == 0 ||
-                            end == marker + 8 || *end != ',' || errno != 0 || count == 0 || count > UINT32_MAX)
-                        {
-                            issue = (OwnershipIssue){ .reason = "invalid or stale unity dependency record", .path = name };
-                        }
-                        else
-                        {
-                            owner = UINT64_C(1) << unit;
-                            declared = (uint32_t)count;
-                            dependencies = 0;
-                            self = false;
-                            unit_name = units->names[unit];
-                            if ((graph->seen & owner) != 0)
-                            {
-                                issue = (OwnershipIssue){ .reason = "duplicate unity dependency record", .path = name };
-                            }
-                            graph->seen |= owner;
-                        }
+                        graph->seen |= owner;
                     }
                 }
             }
@@ -1303,7 +1303,7 @@ static void check_ownership_fixtures(void)
         const char* error;
     } cases[] = {
         { "private and exact shared sources", { "driver_test.c", "new_test.c shared_test.c", "shared_test.c" }, true,
-          "CMakeFiles/buster_other_benchmark.dir/Release/src/buster/compiler/other_benchmark.c.o: #deps 1, deps mtime 1 (VALID)\n"
+          "CMakeFiles/buster_other_benchmark.dir/Develop/src/buster/compiler/other_benchmark.c.o: #deps 1, deps mtime 1 (VALID)\n"
           "    /fixture/src/buster/compiler/new_test.c\n", 0 },
         { "new direct test leak", { "new_test.c", "new_test.c", "" }, false, "", "private fixture has multiple unity owners" },
         { "new nested benchmark leak", { "", "shared_test.c nested/new_benchmark.c", "shared_test.c nested/new_benchmark.c" }, true, "",
@@ -1321,27 +1321,39 @@ static void check_ownership_fixtures(void)
         { "missing unity record", { "", "", 0 }, false, "", "missing unity dependency records" },
         { "empty dependency capture", { 0, 0, 0 }, false, "", "missing unity dependency records" },
         { "duplicate unity record", { "", "", "" }, false,
-          "CMakeFiles/buster_main.dir/Release/src/buster/compiler/main.c.o: #deps 1, deps mtime 1 (VALID)\n", "duplicate unity dependency record" },
+          "CMakeFiles/buster_main.dir/Develop/src/buster/compiler/main.c.o: #deps 1, deps mtime 1 (VALID)\n", "duplicate unity dependency record" },
         { "truncated complete header set", { "", "", 0 }, false,
-          "CMakeFiles/buster_main_unit_frontend.dir/Release/src/buster/compiler/main_unit_frontend.c.o: #deps 2, deps mtime 1 (VALID)\n"
+          "CMakeFiles/buster_main_unit_frontend.dir/Develop/src/buster/compiler/main_unit_frontend.c.o: #deps 2, deps mtime 1 (VALID)\n"
           "    /fixture/src/buster/compiler/main_unit_frontend.c\n", "incomplete unity dependency record" },
         { "missing self-source", { "", "", 0 }, false,
-          "CMakeFiles/buster_main_unit_frontend.dir/Release/src/buster/compiler/main_unit_frontend.c.o: #deps 1, deps mtime 1 (VALID)\n"
+          "CMakeFiles/buster_main_unit_frontend.dir/Develop/src/buster/compiler/main_unit_frontend.c.o: #deps 1, deps mtime 1 (VALID)\n"
           "    /fixture/src/buster/compiler/new_test.c\n", "incomplete unity dependency record" },
         { "understated dependency count", { "", "", 0 }, false,
-          "CMakeFiles/buster_main_unit_frontend.dir/Release/src/buster/compiler/main_unit_frontend.c.o: #deps 1, deps mtime 1 (VALID)\n"
+          "CMakeFiles/buster_main_unit_frontend.dir/Develop/src/buster/compiler/main_unit_frontend.c.o: #deps 1, deps mtime 1 (VALID)\n"
           "    /fixture/src/buster/compiler/main_unit_frontend.c\n    /fixture/src/buster/compiler/new_test.c\n", "incomplete unity dependency record" },
         { "stale unity record", { "", "", 0 }, false,
-          "CMakeFiles/buster_main_unit_frontend.dir/Release/src/buster/compiler/main_unit_frontend.c.o: #deps 0, deps mtime 1 (STALE)\n",
+          "CMakeFiles/buster_main_unit_frontend.dir/Develop/src/buster/compiler/main_unit_frontend.c.o: #deps 0, deps mtime 1 (STALE)\n",
           "invalid or stale unity dependency record" },
         { "wrong configuration", { "", "", 0 }, false,
           "CMakeFiles/buster_main_unit_frontend.dir/Debug/src/buster/compiler/main_unit_frontend.c.o: #deps 0, deps mtime 1 (VALID)\n",
           "invalid or stale unity dependency record" },
         { "unknown unity record", { "", "", "" }, false,
-          "CMakeFiles/buster_main_unit_unknown.dir/Release/src/buster/compiler/main_unit_unknown.c.o: #deps 0, deps mtime 1 (VALID)\n",
+          "CMakeFiles/buster_main_unit_unknown.dir/Develop/src/buster/compiler/main_unit_unknown.c.o: #deps 0, deps mtime 1 (VALID)\n",
           "invalid or stale unity dependency record" },
+        { "wrong source-piece configuration", { "", 0, "" }, false,
+          "Release/source-pieces/main_unit_backend/source.stamp: #deps 1, deps mtime 1 (VALID)\n"
+          "    /fixture/src/buster/compiler/main_unit_backend.c\n", "invalid or stale unity dependency record" },
+        { "source-piece stamp missing self-source", { "", 0, "" }, false,
+          "Develop/source-pieces/main_unit_backend/source.stamp: #deps 1, deps mtime 1 (VALID)\n"
+          "    /fixture/src/buster/compiler/new_test.c\n", "incomplete unity dependency record" },
     };
     static OwnershipGraph graph;
+    static char outputs[BUSTER_OWNERSHIP_UNITS][PATH_MAX];
+    for (uint32_t unit = 0; unit < units.count; unit += 1)
+    {
+        ownership_object(outputs[unit], sizeof(outputs[unit]), units.names[unit], "Develop");
+    }
+    snprintf(outputs[1], sizeof(outputs[1]), "Develop/source-pieces/main_unit_backend/source.stamp");
     for (uint32_t test = 0; test < sizeof(cases) / sizeof(cases[0]); test += 1)
     {
         char text[4096];
@@ -1358,9 +1370,9 @@ static void check_ownership_fixtures(void)
                     name += bytes + (name[bytes] == ' ');
                 }
                 ownership_fixture_append(text, sizeof(text), &length,
-                                         "CMakeFiles/buster_%.*s.dir/Release/src/buster/compiler/%s.o: #deps %u, deps mtime 1 (VALID)\n"
+                                         "%s: #deps %u, deps mtime 1 (VALID)\n"
                                          "    /fixture/src/buster/compiler/%s\n",
-                                         (int)strlen(units.names[unit]) - 2, units.names[unit], units.names[unit], dependencies, units.names[unit]);
+                                         outputs[unit], dependencies, units.names[unit]);
                 const char* file = cases[test].files[unit];
                 while (*file != 0)
                 {
@@ -1371,12 +1383,7 @@ static void check_ownership_fixtures(void)
             }
         }
         ownership_fixture_append(text, sizeof(text), &length, "%s", cases[test].extra);
-        static char objects[BUSTER_OWNERSHIP_UNITS][PATH_MAX];
-        for (uint32_t unit = 0; unit < units.count; unit += 1)
-        {
-            ownership_object(objects[unit], sizeof(objects[unit]), units.names[unit], "Release");
-        }
-        OwnershipIssue issue = ownership_read(text, "/fixture", &units, (const char (*)[PATH_MAX])objects, &graph);
+        OwnershipIssue issue = ownership_read(text, "/fixture", &units, (const char (*)[PATH_MAX])outputs, &graph);
         if (issue.reason == 0)
         {
             issue = ownership_check(&units, &graph, shared, cases[test].shared);
@@ -1704,35 +1711,43 @@ static void check_ownership(const char* directory, const char* config)
     char* sources_argv[] = { "./build.sh", "print-sources", 0 };
     Text sources = capture(sources_argv);
     const OwnershipUnits units = ownership_units(sources);
-    // Debug and Release share .ninja_deps. Ask for the selected objects explicitly in this one capture so no
+    // Configurations share .ninja_deps. Ask for the selected outputs explicitly in this one capture so no
     // unrelated configuration's record can hide a missing selected record or count as another owner. A unit the
     // configuration's link takes from the previous stage (BUSTER_SELF_BUILT, Develop/self/NAME.c.o) has its record
-    // there, the previous stage's dependency file's.
+    // there, the previous stage's dependency file's. For a source-piece unit the preprocessor's stamp owns the
+    // includes, since individual pieces compile preprocessed input.
     char link_output[64];
     snprintf(link_output, sizeof(link_output), "%s/compiler.link", config);
     char* query_argv[] = { "ninja", "-C", (char*)directory, "-f", ninja_file, "-t", "query", link_output, 0 };
     Text link = capture(query_argv);
-    static char objects[BUSTER_OWNERSHIP_UNITS][PATH_MAX];
+    static char outputs[BUSTER_OWNERSHIP_UNITS][PATH_MAX];
     char* deps_argv[BUSTER_OWNERSHIP_UNITS + 8] = { "ninja", "-C", (char*)directory, "-f", ninja_file, "-t", "deps" };
     for (uint32_t i = 0; i < units.count; i += 1)
     {
         char self_built[PATH_MAX];
+        char source_pieces[PATH_MAX];
+        const int unit_length = (int)strlen(units.names[i]) - 2;
         snprintf(self_built, sizeof(self_built), " %s/self/%s.o\n", config, units.names[i]);
+        snprintf(source_pieces, sizeof(source_pieces), " %s/source-pieces/%.*s/native.o\n", config, unit_length, units.names[i]);
         if (strstr(link.data, self_built) != 0)
         {
-            snprintf(objects[i], sizeof(objects[i]), "%s/self/%s.o", config, units.names[i]);
+            snprintf(outputs[i], sizeof(outputs[i]), "%s/self/%s.o", config, units.names[i]);
+        }
+        else if (strstr(link.data, source_pieces) != 0)
+        {
+            snprintf(outputs[i], sizeof(outputs[i]), "%s/source-pieces/%.*s/source.stamp", config, unit_length, units.names[i]);
         }
         else
         {
-            ownership_object(objects[i], sizeof(objects[i]), units.names[i], config);
+            ownership_object(outputs[i], sizeof(outputs[i]), units.names[i], config);
         }
-        deps_argv[7 + i] = objects[i];
+        deps_argv[7 + i] = outputs[i];
     }
     deps_argv[7 + units.count] = 0;
     free(link.data);
     Text deps = capture(deps_argv);
     static OwnershipGraph graph;
-    ownership_report(&units, ownership_read(deps.data, root, &units, (const char (*)[PATH_MAX])objects, &graph));
+    ownership_report(&units, ownership_read(deps.data, root, &units, (const char (*)[PATH_MAX])outputs, &graph));
     ownership_classify(&graph);
     OwnershipException active[sizeof(ownership_exceptions) / sizeof(ownership_exceptions[0])];
     const uint32_t exceptions = ownership_active_exceptions(fuzz, active);

@@ -739,12 +739,13 @@ cc -std=c17 -O2 -Wall -Wextra -Werror -o /tmp/buster-build-regression tools/ci/b
 /tmp/buster-build-regression --ownership-only "$(./build.sh print-output --config Release)"
 ```
 
-Pass the Debug output path to check Debug instead. The check refuses an
-incomplete graph or pending build work, rather than accepting old dependency
-data after an unbuilt edit. Each unity record must be VALID, have its declared
-number of dependencies and contain its own source; missing, duplicate, stale
-or wrong-configuration records fail. It also preprocesses internally guarded
-roots without a unity selector. It reads one dependency snapshot and does not
+Pass the Debug or Develop output path to check that configuration. The
+preprocessing stamp records the shared include graph for a Develop source-piece
+unit. The check requires a complete graph and an up-to-date build. Each unity
+record must be VALID, have its declared number of dependencies and contain its
+own source. Missing, duplicate, stale or wrong-configuration records fail.
+It also preprocesses internally guarded roots without a unity selector.
+It reads one dependency snapshot and does not
 rebuild the compiler. The ordinary correctness inventory runs it against its
 own compiler, including on source-only PRs that do not trigger the separate
 build-regression workflow. Representative edit-plan checks remain in the full
