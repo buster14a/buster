@@ -1155,10 +1155,12 @@ capacity evidence remain outstanding.
 on hosted runners without executing target code. `9700x.yml`'s optional
 `measurement_bundle=qualify` dispatch waits for that preparation before
 requesting the measurement runner, then captures compatibility under the
-existing lock and compares it in a hosted job. Ordinary requests, merge
-qualification, nightly inventories and production measurements retain their
-current path. Missing/corrupt/mismatched bundles and incomplete captures fail;
-there is no fallback build that silently passes qualification.
+existing lock and compares it in a hosted job. Merge qualification and nightly
+correctness retain their existing admission and coverage rules.
+`measurement_bundle=bundle` exercises the measurement consumer.
+`BUSTER_ZEN5_BUNDLES=on` enables it for eligible nightly and requested campaigns
+after the runner-hook review. Missing, corrupt or mismatched bundles and
+incomplete captures fail the selected path.
 
 The capture runs inside `benchmark-prepare`, against the campaign's saved
 source and host-built binaries. Resuming that preparation still captures the

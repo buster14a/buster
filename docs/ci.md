@@ -2138,13 +2138,14 @@ lost lock-time eligibility or exhausted block budget produces no passing
 performance result. The existing manual full dispatch and nightly paths remain
 available.
 
-The implementation keeps preparation under the host lock until #2035's
-immutable prepared bundles are qualified. It yields between complete jobs but
-does not claim #2036's resumable transport, block-cost qualification or hardware
-fairness evidence. Those packages remain separate work; no second artifact
-service or scheduling controller is introduced here. Production acceptance of
-#1432 still requires real selective/named/comparison/full requests, their
-returned evidence, and observation of the shared runner and nightly obligations.
+With `BUSTER_ZEN5_BUNDLES=on`, eligible requests prepare one immutable head/base
+pair on hosted runners, then verify and install it during a bounded Benchpress
+job. Every block verifies that installation and releases the shared lock when
+it ends. The hosted report checks that the blocks used the same runtime
+digest. See [the bundle rollout gate](ci-builds.md#nightly-and-requested-benchmark-consumers).
+Production acceptance of #1432 still requires real selective, named, comparison
+and full requests, their returned evidence, and observation of the shared
+runner and nightly obligations.
 
 Run the network-free request/selection, workflow-boundary, evidence-replay and
 recipe fixtures locally or in the existing hosted CI glue job:

@@ -657,6 +657,8 @@ TIMING
              "The A/A difference is descriptive; this recipe has no calibrated stability threshold",
              "Observed ranges are not confidence intervals; no calibrated regression budget is applied"]}]}' > "$state/result/record.json"
     case "$name" in
+        hosted-runtime) jq '.bundle_runtime_sha256=("d" * 64)' "$state/result/record.json" > "$state/result/record.tmp" ;;
+        invalid-runtime) jq '.bundle_runtime_sha256=false' "$state/result/record.json" > "$state/result/record.tmp" ;;
         wrong-head) jq --arg head "$base" '.head=$head' "$state/result/record.json" > "$state/result/record.tmp" ;;
         wrong-tree) jq '.control_tree="ffffffffffffffffffffffffffffffffffffffff"' "$state/result/record.json" > "$state/result/record.tmp" ;;
         malformed-metric) jq '.metrics[0].values.head.median="<script>unsafe</script>"' "$state/result/record.json" > "$state/result/record.tmp" ;;
@@ -694,12 +696,18 @@ TIMING
             jq -e '.body | contains("**Stale:**")' "$state/updated.json" > /dev/null || fail "$name: historical result lacks stale warning"
             checked
         fi
+        if [ "$name" = hosted-runtime ]; then
+            jq -e '.body | contains("Verified installed runtime SHA-256 `" + ("d" * 64) + "`.")' "$state/updated.json" > /dev/null ||
+                fail 'report omitted the installed bundle identity'
+            checked
+        fi
     fi
     if grep -E '^(POST|DELETE) ' "$state/calls" > /dev/null; then fail "$name: report created a new comment or allocated work"; fi
     checked
 }
 report_case complete completed
-for name in absent-evidence wrong-head wrong-tree malformed-metric false-median duplicate-metric failed-build missing-timing changed-timing worker-failure; do report_case "$name" failed; done
+report_case hosted-runtime completed
+for name in absent-evidence invalid-runtime wrong-head wrong-tree malformed-metric false-median duplicate-metric failed-build missing-timing changed-timing worker-failure; do report_case "$name" failed; done
 report_case duplicate-worker untouched
 for name in closed edited deleted; do report_case "$name" completed; done
 
@@ -712,20 +720,28 @@ workflow_job()
 }
 workflow_policy()
 {
-    local directory=$1 native probe request triggers report
+    local directory=$1 native install prepare probe request triggers report
     native=$(workflow_job "$directory/bench-run.yml" native)
+    install=$(workflow_job "$directory/bench-run.yml" install-zen5)
+    prepare=$(workflow_job "$directory/bench-run.yml" prepare-zen5)
     probe=$(workflow_job "$directory/bench-request.yml" probe)
     request=$(workflow_job "$directory/bench-request.yml" request)
     report=$(workflow_job "$directory/bench-report.yml" report)
     [[ -n "$native" && -n "$probe" && -n "$request" && -n "$report" ]] || return 1
-    [[ "$native" == *'if: needs.claim.outputs.admitted == '\''true'\'''* ]] || return 1
-    [[ "$native" == *'needs: [resolve, claim]'* ]] || return 1
+    [[ "$native" == *"needs.claim.outputs.admitted == 'true'"* ]] || return 1
+    [[ "$native" == *'needs: [resolve, claim, install-zen5]'* ]] || return 1
+    [[ "$native" == *"(needs.resolve.outputs.bundle != 'true' || needs.install-zen5.result == 'success')"* ]] || return 1
+    [[ "$prepare" == *"if: needs.claim.outputs.admitted == 'true' && needs.resolve.outputs.bundle == 'true'"* ]] || return 1
+    [[ "$prepare" == *'uses: ./.github/workflows/prepare-zen5-bundle.yml'* ]] || return 1
+    [[ "$install" == *"if: needs.prepare-zen5.result == 'success'"* ]] || return 1
+    [[ "$install" == *'ref: ${{ needs.resolve.outputs.controller }}'* && "$install" == *'persist-credentials: false'* ]] || return 1
+    [[ "$install" == *'run: bash tools/ci/bench-request.sh preflight '* ]] || return 1
     [[ "$native" == *'group: buster-9700x-service-dispatch'* ]] || return 1
     [[ "$native" == *'max-parallel: 1'* ]] || return 1
     [[ "$native" == *'ref: ${{ needs.resolve.outputs.controller }}'* ]] || return 1
     [[ "$native" == *'persist-credentials: false'* ]] || return 1
     [[ "$native" == *'run: bash tools/ci/bench-request.sh preflight '* ]] || return 1
-    if grep -E ':[[:space:]]*write([[:space:]]|$)|secrets\.|persist-credentials: true' <<< "$native" > /dev/null; then return 1; fi
+    if grep -E ':[[:space:]]*write([[:space:]]|$)|secrets\.|persist-credentials: true' <<< "$native$install$prepare" > /dev/null; then return 1; fi
     [[ "$probe" != *'concurrency:'* ]] || return 1
     [[ "$request" == *'needs: probe'* && "$request" == *'if: needs.probe.outputs.eligible == '\''true'\'''* ]] || return 1
     [[ "$probe" == *'revision_pin: ${{ steps.probe.outputs.revision_pin }}'* ]] || return 1
@@ -754,7 +770,9 @@ workflow_mutant()
 workflow_mutant native-writer bench-run.yml '/^  native:/,$s/pull-requests: read/pull-requests: write/'
 workflow_mutant persisted-token bench-run.yml '/^  native:/,$s/persist-credentials: false/persist-credentials: true/'
 workflow_mutant no-preflight bench-run.yml 's@run: bash tools/ci/bench-request.sh preflight .*@run: true@'
-workflow_mutant bypass-claim bench-run.yml "s/if: needs.claim.outputs.admitted == 'true'/if: true/"
+workflow_mutant bypass-claim bench-run.yml "/^  native:/,\$s/needs.claim.outputs.admitted == 'true'/true/"
+workflow_mutant bypass-install bench-run.yml "/^  native:/,\$s/needs.install-zen5.result == 'success'/true/"
+workflow_mutant install-without-producer bench-run.yml "s/if: needs.prepare-zen5.result == 'success'/if: true/"
 workflow_mutant candidate-control bench-run.yml '/^  native:/,$s/needs.resolve.outputs.controller/github.event.pull_request.head.sha/'
 workflow_mutant automatic-hardware bench-run.yml '/^on:$/a\  pull_request: {}'
 workflow_mutant bypass-probe bench-request.yml "s/if: needs.probe.outputs.eligible == 'true'/if: true/"

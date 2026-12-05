@@ -41,8 +41,9 @@ jobs:
     needs: tools
     uses: ./.github/workflows/prepare-zen5-bundle.yml
     with:
-      # On PRs, the same revision in both worktrees exercises the complete paired/placement transport before an
-      # older main has the sysroot interface. This is a build fixture, not evidence of cross-host equivalence.
+      # On PRs, use the exact PR head with the merge checkout as the controller and comparison base. This
+      # exercises requested-run source identity as well as paired transport on hosted CPUs.
+      head: ${{ github.event.pull_request.head.sha || github.sha }}
       base: ${{ github.event_name == 'pull_request' && github.sha || inputs.base || 'none' }}
       checker: ${{ github.event_name == 'pull_request' || (inputs.base != '' && inputs.base != 'none') }}
       tier1: false
@@ -67,7 +68,13 @@ jobs:
           DIGEST: ${{ needs.prepare.outputs.digest }}
           IDENTITY_DIGEST: ${{ needs.prepare.outputs.identity_digest }}
           BUSTER_BUNDLE_ATTEMPT: ${{ needs.prepare.outputs.producer_attempt }}
+          BUSTER_BUNDLE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           BUSTER_BUNDLE_BASE: ${{ github.event_name == 'pull_request' && github.sha || inputs.base || 'none' }}
         run: bash tools/ci/zen5-bundle.sh install "$RUNNER_TEMP/download" "$DIGEST" "$IDENTITY_DIGEST" "$RUNNER_TEMP/installed"
       - name: Report hosted preparation and offline verification separately
-        run: cat "$RUNNER_TEMP/installed/records/preparation.tsv" "$RUNNER_TEMP/installed.verification.tsv" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          test "$(head -n 1 "$RUNNER_TEMP/installed/records/head-ownership")" = passed
+          if [ -d "$RUNNER_TEMP/installed/base" ]; then
+              test "$(head -n 1 "$RUNNER_TEMP/installed/records/base-ownership")" = passed
+          fi
+          cat "$RUNNER_TEMP/installed/records/preparation.tsv" "$RUNNER_TEMP/installed.verification.tsv" >> "$GITHUB_STEP_SUMMARY"

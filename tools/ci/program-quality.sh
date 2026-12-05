@@ -13,7 +13,11 @@ action=${1:-capture}
 compile_capture()
 {
     local evidence=$1 destination=$2
-    test "$(git -C "$evidence" rev-parse HEAD)" = "$performance_commit"
+    if [ -n "${BUSTER_BUNDLE_RUNTIME_DIGEST:-}" ] && [ "$evidence" = "${BUSTER_BENCHMARK_BUILDS:?}/harness/program-quality" ]; then
+        test "$(cat "$evidence/REVISION")" = "$performance_commit"
+    else
+        test "$(git -C "$evidence" rev-parse HEAD)" = "$performance_commit"
+    fi
     timeout --kill-after=5s 30s "${CC:-clang}" -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror \
         -I "$root/tools/performance" -I "$root/src/buster/compiler" \
         "$evidence/$performance_directory/capture.c" -lm -o "$destination"
@@ -121,8 +125,12 @@ case "$action" in
         fi
         evidence="$RUNNER_TEMP/program-quality-evidence"
         failure_reason='The reviewed capture harness could not be fetched within its preparation budget.'
-        timeout --kill-after=5s 30s bash tools/ci/fetch-performance.sh "$performance_commit" "$performance_directory" "$evidence" \
-            > "$output/preparation.log" 2>&1
+        if [ -n "${BUSTER_BUNDLE_RUNTIME_DIGEST:-}" ]; then
+            evidence="$BUSTER_BENCHMARK_BUILDS/harness/program-quality"
+        else
+            timeout --kill-after=5s 30s bash tools/ci/fetch-performance.sh "$performance_commit" "$performance_directory" "$evidence" \
+                > "$output/preparation.log" 2>&1
+        fi
         capture="$RUNNER_TEMP/program-quality-capture"
         failure_reason='The reviewed capture harness could not be built within its preparation budget.'
         compile_capture "$evidence" "$capture" >> "$output/preparation.log" 2>&1
