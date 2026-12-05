@@ -137,6 +137,19 @@ static bool tier1_emit_cfg_register(uint8_t reg)
     return tier1_select_register_allowed(reg) || (reg < 16 && ((BUSTER_TIER1_EMIT_CFG_CALLEE >> reg) & 1) != 0);
 }
 
+// A stack parameter or a Swift context pointer may go directly to a spill slot at entry.
+static bool tier1_emit_cfg_entry_spillable(const IrFunction* function, uint32_t node)
+{
+    if (function->op[node] != IR_PARAM)
+    {
+        return false;
+    }
+    const Tier1SelectPlace place = tier1_select_parameter_place(function, function->a[node]);
+    return place.kind == BUSTER_TIER1_PLACE_STACK ||
+           (place.kind == BUSTER_TIER1_PLACE_GENERAL && (function->type[node] == IR_PTR || function->type[node] == IR_I64) &&
+            (place.index == BUSTER_TIER1_SELECT_CONTEXT_INDEX || place.index == BUSTER_TIER1_SELECT_ASYNC_CONTEXT_INDEX));
+}
+
 // Whether a location is an allocatable vector register. Each value's actual allowed mask also excludes target-illegal
 // registers and the function's row/call reservations; xmm15 remains the class's scratch.
 static bool tier1_emit_cfg_vector_location(uint32_t location)
@@ -1035,7 +1048,7 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
             if (defined != BUSTER_TIER1_CFG_NONE && tier1_select_entry_parameter(function, node))
             {
                 use_positions[use_cursors[defined]] = 0;
-                use_required[use_cursors[defined]] = tier1_select_parameter_place(function, function->a[node]).kind != BUSTER_TIER1_PLACE_STACK;
+                use_required[use_cursors[defined]] = !tier1_emit_cfg_entry_spillable(function, node);
                 use_registers[use_cursors[defined]] = UINT8_MAX;
                 use_cursors[defined] += 1;
             }
@@ -1919,8 +1932,8 @@ static Tier1EmitError tier1_emit_cfg_entry(const Tier1SelectPlan* plan, Tier1Emi
     const IrFunction* function = plan->function;
     const Tier1CfgInput* input = &emitted->cfg_input;
     const Tier1Allocation* allocation = &emitted->cfg.allocation;
-    uint32_t sources[BUSTER_ABI_INTEGER_ARGUMENTS + 2];
-    uint32_t destinations[BUSTER_ABI_INTEGER_ARGUMENTS + 2];
+    uint32_t sources[BUSTER_TIER1_EMIT_GENERAL_REGISTERS];
+    uint32_t destinations[BUSTER_TIER1_EMIT_GENERAL_REGISTERS];
     uint32_t vector_sources[BUSTER_ABI_VECTOR_ARGUMENTS];
     uint32_t vector_destinations[BUSTER_ABI_VECTOR_ARGUMENTS];
     uint32_t count = 0;
@@ -1939,7 +1952,7 @@ static Tier1EmitError tier1_emit_cfg_entry(const Tier1SelectPlan* plan, Tier1Emi
         const bool copied = tier1_emit_cfg_record_copied(record);
         const bool hidden = p == function->parameter_count && function->result_size != 0 && function->result_abi.kind == BUSTER_ABI_RESULT_MEMORY;
         const bool swift_error = tier1_select_swift_error(record);
-        Tier1SelectPart parts[2] = { { .reg = swift_error ? BUSTER_ABI_R12 : BUSTER_ABI_RDI, .offset = 0, .bytes = 8 } };
+        Tier1SelectPart parts[2] = { { .reg = swift_error ? BUSTER_ABI_R12 : abi_hidden_register(function->result_abi), .offset = 0, .bytes = 8 } };
         const uint32_t part_count = copied ? tier1_select_location_parts(record->location, record->size, parts) : hidden || swift_error ? 1 : 0;
         int32_t offset = 0;
         error = (!copied && !hidden && !swift_error) || (part_count != 0 && tier1_emit_cfg_object(function, emitted, function->slot_count + p, &offset)) ? error : TIER1_EMIT_FRAME;
@@ -1975,8 +1988,18 @@ static Tier1EmitError tier1_emit_cfg_entry(const Tier1SelectPlan* plan, Tier1Emi
         const uint32_t interval = free ? tier1_cfg_interval_at(&emitted->cfg, v, 0) : BUSTER_TIER1_CFG_NONE;
         const uint32_t fragment = interval != BUSTER_TIER1_CFG_NONE ? allocation->fragment_offsets[interval] : 0;
         const bool room = general ? count < BUSTER_ARRAY_LENGTH(sources) : vectors < BUSTER_ABI_VECTOR_ARGUMENTS;
-        error = !free || (!general && !vector) || (interval != BUSTER_TIER1_CFG_NONE && allocation->kinds[fragment] == BUSTER_TIER1_ALLOCATE_REGISTER && room) ? error : TIER1_EMIT_ALLOCATION;
-        if (free && general && error == TIER1_EMIT_OK && allocation->registers[fragment] != tier1_select_parameter_registers[place.index])
+        const bool spilled = free && general && interval != BUSTER_TIER1_CFG_NONE && allocation->kinds[fragment] == BUSTER_TIER1_ALLOCATE_SPILL;
+        error = !free || (!general && !vector) || spilled || (interval != BUSTER_TIER1_CFG_NONE && allocation->kinds[fragment] == BUSTER_TIER1_ALLOCATE_REGISTER && room) ? error : TIER1_EMIT_ALLOCATION;
+        if (spilled)
+        {
+            int32_t slot = 0;
+            const bool found = tier1_emit_cfg_slot(emitted, BUSTER_TIER1_CFG_SPILL + allocation->spill_ids[v], &slot);
+            const X86Instruction store = { .form = X86_FORM_MOV_RM64_R64, .reg = tier1_select_parameter_registers[place.index],
+                                           .rm = (uint8_t)emitted->frame.base_register, .mode = BUSTER_X86_MEMORY_BASE, .displacement = slot };
+            error = !found ? TIER1_EMIT_FRAME : tier1_emit_append(buffer, store) ? error : TIER1_EMIT_MEMORY;
+            emitted->spill_stores += error == TIER1_EMIT_OK;
+        }
+        else if (free && general && error == TIER1_EMIT_OK && allocation->registers[fragment] != tier1_select_parameter_registers[place.index])
         {
             sources[count] = tier1_select_parameter_registers[place.index];
             destinations[count] = allocation->registers[fragment];
@@ -4770,8 +4793,7 @@ static inline __attribute__((always_inline)) Tier1EmitError tier1_emit_cfg_recor
             const uint32_t start = cfg->intervals.starts[i];
             // A definition writes a register, but a parameter past its class's registers', which the entry loads from its
             // incoming slot into its first fragment's place, a register or its own slot (tier1_emit_cfg_entry, #141).
-            const bool stacked = function->op[node] == IR_PARAM && tier1_select_parameter_place(function, function->a[node]).kind == BUSTER_TIER1_PLACE_STACK;
-            const bool defines = start == input->definitions[v] && function->op[node] != IR_PHI && !stacked;
+            const bool defines = start == input->definitions[v] && function->op[node] != IR_PHI && !tier1_emit_cfg_entry_spillable(function, node);
             // A recipe's definition may have none (#2618), and is then left out (tier1_emit_cfg_dead_definition).
             const bool recomputed = allocation->kinds[first] == BUSTER_TIER1_ALLOCATE_REMATERIALIZE && input->rematerializable != 0 && input->rematerializable[v] != 0;
             const bool snapshot = plan->patterns[node].rule == TIER1_RULE_ASM || function->op[node] == IR_ASM_RESULT;

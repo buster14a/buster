@@ -367,7 +367,7 @@ static uint32_t emitted_tier0_eh_rows(const Tier0Code* code, EmissionFrameRow* r
 }
 
 // The return slot is relative to the original CFA on both sides of the transfer. When growing the
-// argument area, the CFA offset grows with it. When shrinking, rax keeps the original stack base.
+// argument area, the CFA offset grows with it. When shrinking, the relocation scratch register keeps the original stack base.
 static uint32_t emitted_tier0_tail_slot_rows(const Tier0Code* code, EmissionFrameRow* rows, uint32_t count)
 {
     for (uint32_t t = 0; t < code->tail_count; t += 1)
@@ -379,7 +379,7 @@ static uint32_t emitted_tier0_tail_slot_rows(const Tier0Code* code, EmissionFram
             const bool grow = delta < 0;
             count = emitted_insert_row(rows, count, (EmissionFrameRow){
                 .offset = start + (grow ? 2 : 3), .value = grow ? 8 - delta : 8,
-                .reg = grow ? 0 : emission_x86_registers[X86_REGISTER_RAX], .kind = grow ? EMISSION_FRAME_CFA_OFFSET : EMISSION_FRAME_CFA,
+                .reg = grow ? 0 : emission_x86_registers[code->records[start].reg], .kind = grow ? EMISSION_FRAME_CFA_OFFSET : EMISSION_FRAME_CFA,
             });
             count = emitted_insert_row(rows, count, (EmissionFrameRow){
                 .offset = start + (grow ? 3 : 2), .value = delta - 8, .reg = BUSTER_EMISSION_X86_RETURN, .kind = EMISSION_FRAME_OFFSET,
@@ -959,14 +959,14 @@ static void emitted_transfer(const X86Instruction* record, EmittedState* state, 
         state->holds[target] = state->holds[source];
         emitted_release_slots(state);
     }
-    else if (form == X86_FORM_MOV_R64_RM64 && record->mode == BUSTER_X86_MEMORY_BASE && record->rm == rsp && record->reg == X86_REGISTER_RAX &&
+    else if (form == X86_FORM_MOV_R64_RM64 && record->mode == BUSTER_X86_MEMORY_BASE && record->rm == rsp && (record->reg == X86_REGISTER_RAX || record->reg == X86_REGISTER_R10) &&
              state->value[rsp] != BUSTER_EMITTED_UNKNOWN && state->slots[16] == emitted_add(state->value[rsp], record->displacement))
     {
-        emitted_forget(state, X86_REGISTER_RAX);
-        state->holds[X86_REGISTER_RAX] = 16;
+        emitted_forget(state, record->reg);
+        state->holds[record->reg] = 16;
     }
-    else if (return_store && form == X86_FORM_MOV_RM64_R64 && record->mode == BUSTER_X86_MEMORY_BASE && record->rm == rsp && record->reg == X86_REGISTER_RAX &&
-             state->holds[X86_REGISTER_RAX] == 16 && state->value[rsp] != BUSTER_EMITTED_UNKNOWN)
+    else if (return_store && form == X86_FORM_MOV_RM64_R64 && record->mode == BUSTER_X86_MEMORY_BASE && record->rm == rsp && (record->reg == X86_REGISTER_RAX || record->reg == X86_REGISTER_R10) &&
+             state->holds[record->reg] == 16 && state->value[rsp] != BUSTER_EMITTED_UNKNOWN)
     {
         const int64_t address = emitted_add(state->value[rsp], record->displacement);
         emitted_clobber_slots(state, address, 8);

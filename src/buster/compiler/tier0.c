@@ -2066,7 +2066,8 @@ static bool tier0_tail_call_valid(const Tier0Function* function, uint32_t c)
     const bool same = result.kind == own.kind && result.flags == own.flags && result.part_bytes == own.part_bytes &&
                       memcmp(result.registers, own.registers, sizeof(result.registers)) == 0;
     const uint32_t object = function->call_result_objects != 0 ? function->call_result_objects[c] : 0;
-    return same && object == 0 && !function->call_variadic[c] && (eh || function->incoming_variadic == 0) &&
+    const bool chain_conflict = abi_hidden_register(result) == BUSTER_ABI_RAX && tier0_tail_delta(function, c) != 0 && tier0_call_chain(function, c) != 0;
+    return same && !chain_conflict && object == 0 && !function->call_variadic[c] && (eh || function->incoming_variadic == 0) &&
            (eh || ((result.callee_pop_slots == 0) == (own.callee_pop_slots == 0) && tier0_tail_delta(function, c) >= -(int32_t)BUSTER_TIER0_SWIFT_TAIL_HEAD)) &&
            function->calls[c].stack_bytes <= (own.callee_pop_slots != 0 ? (uint64_t)result.callee_pop_slots * BUSTER_ABI_SLOT_BYTES : tier0_incoming_bytes(function)) && (!eh || function->eh_return) &&
            (!eh || (function->call_targets[c] == 0 && offset && function->calls[c].stack_bytes == 0));
@@ -2131,7 +2132,7 @@ static bool tier0_call_valid(const Tier0Function* function, uint32_t c)
         const bool tail = function->call_tails != 0 && function->call_tails[c] != 0;
         valid = valid && !tail && result.kind == BUSTER_ABI_RESULT_MEMORY && function->result.kind == BUSTER_ABI_RESULT_MEMORY && function->result_size == 0 &&
                 function->parameter_count != 0 && function->hidden_size != 0 && function->hidden_alignment <= BUSTER_TIER0_MAX_OBJECT_ALIGNMENT_LOG2 &&
-                (taken >> X86_REGISTER_RDI & 1) == 0;
+                (taken >> abi_hidden_register(result) & 1) == 0;
     }
     else if (object != 0)
     {
@@ -2145,13 +2146,13 @@ static bool tier0_call_valid(const Tier0Function* function, uint32_t c)
         else
         {
             valid = valid && (result.kind == BUSTER_ABI_RESULT_MEMORY || result.kind == BUSTER_ABI_RESULT_IGNORE);
-            valid = valid && (result.kind != BUSTER_ABI_RESULT_MEMORY || (taken >> X86_REGISTER_RDI & 1) == 0);
+            valid = valid && (result.kind != BUSTER_ABI_RESULT_MEMORY || (taken >> abi_hidden_register(result) & 1) == 0);
         }
     }
     else
     {
         const bool tail = function->call_tails != 0 && function->call_tails[c] != 0;
-        valid = valid && (result.kind != BUSTER_ABI_RESULT_MEMORY || (tail && (taken >> X86_REGISTER_RDI & 1) == 0));
+        valid = valid && (result.kind != BUSTER_ABI_RESULT_MEMORY || (tail && (taken >> abi_hidden_register(result) & 1) == 0));
     }
     if (function->call_tails != 0 && function->call_tails[c] != 0)
     {
@@ -2185,8 +2186,9 @@ static bool tier0_parameters_valid(const Tier0Function* function)
     {
         const bool object = tier0_is_object(function, p);
         uint32_t registers = 0;
+        const uint32_t hidden = p == 0 && abi_hidden_register(function->result) == BUSTER_ABI_RAX ? 1u << BUSTER_ABI_RAX : 0;
         valid = (!object || (function->local_alignments != 0 && function->local_alignments[p] <= BUSTER_TIER0_MAX_OBJECT_ALIGNMENT_LOG2)) &&
-                tier0_place_valid(function->parameters[p], object ? function->local_sizes[p] : 0, incoming, BUSTER_TIER0_ARGUMENT_REGISTERS | BUSTER_TIER0_FIXED_ARGUMENT_REGISTERS, &registers) &&
+                tier0_place_valid(function->parameters[p], object ? function->local_sizes[p] : 0, incoming, hidden | BUSTER_TIER0_ARGUMENT_REGISTERS | BUSTER_TIER0_FIXED_ARGUMENT_REGISTERS, &registers) &&
                 (taken & registers) == 0;
         taken |= registers;
     }
@@ -2215,7 +2217,7 @@ static bool tier0_aggregates_valid(const Tier0Function* function)
     {
         const AbiLocation hidden = function->parameter_count != 0 ? function->parameters[0] : (AbiLocation){ 0 };
         valid = valid && function->parameter_count != 0 && !tier0_is_object(function, 0) && function->local_classes[0] == BUSTER_TYPED_CLASS_U64 &&
-                hidden.kind == BUSTER_ABI_LOCATION_REGISTERS && hidden.registers[0] == BUSTER_ABI_RDI;
+                hidden.kind == BUSTER_ABI_LOCATION_REGISTERS && hidden.registers[0] == abi_hidden_register(function->result);
     }
     return valid;
 }
@@ -6574,21 +6576,16 @@ static X86Instruction tier0_x87_register(uint32_t form, uint32_t i)
     return tier0_instruction(form, 0, (uint8_t)i, BUSTER_X86_REGISTER_DIRECT, 0, 0);
 }
 
-// The registers a tail call writes when nothing of the function's is live but what it passes on (tier0_emit_tail's): its
-// argument registers but rdi, and r11, which a function whose tail calls pass its own hidden pointer on keeps that
-// pointer's home out of (parameter 0's, which the call reads after its moves: rdi, where it may stay, they never write).
-// A tail call's moves write the argument registers when the function's values are dead, so it touches nothing else.
-#define BUSTER_TIER0_TAIL_CLOBBERS                                                                                     \
-    (1u << X86_REGISTER_RSI | 1u << X86_REGISTER_RDX | 1u << X86_REGISTER_RCX | 1u << X86_REGISTER_R8 |               \
-     1u << X86_REGISTER_R9 | 1u << X86_REGISTER_R11)
-
-// What tail call entry i touches, both selections': BUSTER_TIER0_TAIL_CLOBBERS where its result goes through the hidden
-// pointer, and otherwise nothing. Unlike a call it saves nothing (nothing is left under its operands) and makes the
-// function no caller: its frame keeps no alignment for it, since it releases the frame before it jumps.
+// A memory-result tail call reads parameter 0 after placing its arguments and copying the outgoing
+// stack area. Keep its home clear of their registers, the indirect target and the copy scratch.
 static uint32_t tier0_tail_clobbers(const Tier0Function* function, uint32_t i)
 {
     const uint32_t call = (uint32_t)function->values[i];
-    return function->calls[call].result.kind == BUSTER_ABI_RESULT_MEMORY ? BUSTER_TIER0_TAIL_CLOBBERS : 0;
+    const AbiReturn result = function->calls[call].result;
+    const uint32_t arguments = 1u << X86_REGISTER_RSI | 1u << X86_REGISTER_RDX | 1u << X86_REGISTER_RCX |
+                               1u << X86_REGISTER_R8 | 1u << X86_REGISTER_R9 | 1u << X86_REGISTER_R11;
+    const uint32_t swift = abi_hidden_register(result) == BUSTER_ABI_RAX ? 1u << X86_REGISTER_RDI | 1u << X86_REGISTER_RAX : 0;
+    return result.kind == BUSTER_ABI_RESULT_MEMORY ? arguments | swift : 0;
 }
 
 // How many moves tier0_emit_preserve writes for a preserving function's `vectors` (a bit per vector register) and mask
@@ -6773,14 +6770,14 @@ static bool tier0_tail_zeroes_upper(const Tier0Function* function)
 }
 
 // The records a function's tail calls end with besides their stack arguments' copy (tier0_emit_tail's): the hidden
-// pointer's move or load into rdi where the function's result goes through one (none where parameter 0 stays in rdi),
+// pointer's move or load into its ABI register (none where parameter 0 stays in that register),
 // the teardown and the jump. The same for every musttail call of a function, whose results are all its own, and for
 // every __builtin_eh_return of one (`eh`); measuring's, once the homes and the frame are known (Tier0Entries.tail_finish
 // and eh_finish).
 static uint32_t tier0_count_tail_finish(const Tier0Function* function, const Tier0Frame* frame, const Tier0Home* homes, bool eh)
 {
     const bool hidden = function->result.kind == BUSTER_ABI_RESULT_MEMORY && function->local_count != 0 &&
-                        !(homes[0].is_register && homes[0].reg == X86_REGISTER_RDI);
+                        !(homes[0].is_register && homes[0].reg == abi_hidden_register(function->result));
     // __builtin_eh_return's (Tier0Frame.eh_return): the CFA's lea, the teardown with rax's and rdx's pops, rsp's mov and
     // the jump (tier0_emit_tail). A guarded frame's musttail call checks its guard first (#3558, tier0_emit_guard_check);
     // __builtin_eh_return doesn't, as clang's code checks only before its returns and musttail calls.
@@ -6811,35 +6808,31 @@ static uint32_t tier0_tail_guard(const Tier0Function* function, const Tier0Entri
 // call passes on (BUSTER_TIER0_RESULT_HIDDEN, #2684), parameter 0's value from its home, which a function that calls has
 // in a callee-saved register or its slot (tier0_hidden_references gives it one), never an argument's register. One
 // record either way (tier0_result_object_records).
-static void tier0_emit_hidden_pointer(const Tier0Home* homes, uint32_t object, Tier0Writer* writer)
+static void tier0_emit_hidden_pointer(const Tier0Home* homes, uint32_t object, uint8_t reg, Tier0Writer* writer)
 {
     const bool forwarded = object == BUSTER_TIER0_RESULT_HIDDEN;
     const Tier0Home home = homes[forwarded ? 0 : object - 1];
     if (forwarded && home.is_register)
     {
-        tier0_move(writer, X86_REGISTER_RDI, home.reg);
+        tier0_move(writer, reg, home.reg);
     }
     else
     {
-        tier0_put(writer, tier0_instruction(forwarded ? X86_FORM_MOV_R64_RM64 : X86_FORM_LEA_R64_M, X86_REGISTER_RDI, home.reg, home.mode, home.displacement, 0));
+        tier0_put(writer, tier0_instruction(forwarded ? X86_FORM_MOV_R64_RM64 : X86_FORM_LEA_R64_M, reg, home.reg, home.mode, home.displacement, 0));
     }
 }
 
-// A musttail call's last records (tier0_emit_tail's): the hidden pointer, the stack arguments' copy, the teardown and the
+// A musttail call's last records (tier0_emit_tail's): the stack arguments' copy, the hidden pointer, the teardown and the
 // jump.
 static void tier0_emit_tail_jump(const Tier0Function* function, const Tier0Frame* frame, const Tier0Home* homes, uint32_t call, Tier0Writer* writer)
 {
-    if (function->result.kind == BUSTER_ABI_RESULT_MEMORY && function->local_count != 0)
+    const uint8_t result_reg = abi_hidden_register(function->result);
+    const bool forwarded = function->result.kind == BUSTER_ABI_RESULT_MEMORY && function->local_count != 0 &&
+                           !(homes[0].is_register && homes[0].reg == result_reg);
+    // System V places the hidden pointer before the copy. Swift uses the copy and guard scratch.
+    if (forwarded && result_reg == X86_REGISTER_RDI)
     {
-        const Tier0Home home = homes[0];
-        if (!home.is_register)
-        {
-            tier0_put(writer, tier0_instruction(X86_FORM_MOV_R64_RM64, X86_REGISTER_RDI, home.reg, home.mode, home.displacement, 0));
-        }
-        else if (home.reg != X86_REGISTER_RDI)
-        {
-            tier0_move(writer, X86_REGISTER_RDI, home.reg);
-        }
+        tier0_emit_hidden_pointer(homes, BUSTER_TIER0_RESULT_HIDDEN, result_reg, writer);
     }
     const int32_t delta = tier0_tail_delta(function, call);
     const uint32_t head = delta < 0 ? (uint32_t)(-delta) : 0;
@@ -6859,6 +6852,10 @@ static void tier0_emit_tail_jump(const Tier0Function* function, const Tier0Frame
     {
         tier0_emit_guard_check(function, frame, X86_REGISTER_RAX, writer);
     }
+    if (forwarded && result_reg == X86_REGISTER_RAX)
+    {
+        tier0_emit_hidden_pointer(homes, BUSTER_TIER0_RESULT_HIDDEN, result_reg, writer);
+    }
     // A dirty upper state cleared before the teardown (#3335), so that the unwind tables still find it right before the
     // jump, but where an argument is live in a ymm or zmm register.
     if (tier0_tail_zeroes_upper(function))
@@ -6868,13 +6865,14 @@ static void tier0_emit_tail_jump(const Tier0Function* function, const Tier0Frame
     tier0_emit_teardown(frame, false, writer);
     if (delta != 0)
     {
-        tier0_put(writer, tier0_instruction(X86_FORM_MOV_R64_RM64, X86_REGISTER_RAX, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, 0, 0));
+        const uint8_t scratch = result_reg == X86_REGISTER_RAX ? X86_REGISTER_R10 : X86_REGISTER_RAX;
+        tier0_put(writer, tier0_instruction(X86_FORM_MOV_R64_RM64, scratch, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, 0, 0));
         if (delta < 0)
         {
             // Reserve before writing below rsp. CFA remains the caller's entry rsp + 8 throughout.
             const uint32_t form = tier0_immediate_form(X86_FORM_SUB_RM64_IMM8, X86_FORM_SUB_RM64_IMM32, head);
             tier0_put(writer, tier0_instruction(form, 0, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, (int32_t)head));
-            tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, X86_REGISTER_RAX, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, 0, 0));
+            tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, scratch, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, 0, 0));
             for (uint32_t offset = 0; offset < head; offset += 16)
             {
                 tier0_put(writer, tier0_instruction(X86_FORM_MOVUPS_XM_X, (uint8_t)(8 + offset / 16), X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, (int32_t)(8 + offset), 0));
@@ -6882,9 +6880,9 @@ static void tier0_emit_tail_jump(const Tier0Function* function, const Tier0Frame
         }
         else
         {
-            // Keep the original CFA base in rax when the shortened frame moves rsp above it.
-            tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, X86_REGISTER_RAX, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, delta, 0));
-            tier0_move(writer, X86_REGISTER_RAX, X86_REGISTER_RSP);
+            // Keep the original CFA base in the scratch register when the shortened frame moves rsp above it.
+            tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, scratch, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, delta, 0));
+            tier0_move(writer, scratch, X86_REGISTER_RSP);
             const uint32_t form = tier0_immediate_form(X86_FORM_ADD_RM64_IMM8, X86_FORM_ADD_RM64_IMM32, delta);
             tier0_put(writer, tier0_instruction(form, 0, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, delta));
         }
@@ -6910,7 +6908,7 @@ static void tier0_emit_tail_jump(const Tier0Function* function, const Tier0Frame
     }
 }
 
-// A tail call's last records, once its arguments are where its callee's parameters arrive (tier0_emit_call's): rdi set to
+// A tail call's last records, once its arguments are where its callee's parameters arrive (tier0_emit_call's): the ABI result register set to
 // the function's own hidden pointer (parameter 0's home) for a result through one, which the callee then writes and
 // returns; the call's stack arguments copied from the outgoing area, where the call put them, to the function's own
 // incoming ones, where its callee's arrive (through rax and xmm15, no argument's register: neither the call nor the
@@ -7719,7 +7717,7 @@ static inline __attribute__((always_inline)) void tier0_emit_call(const Tier0Fun
     {
         if (object != 0 && returned.kind == BUSTER_ABI_RESULT_MEMORY)
         {
-            tier0_emit_hidden_pointer(homes, object, writer);
+            tier0_emit_hidden_pointer(homes, object, abi_hidden_register(returned), writer);
         }
         if (function->call_variadic[call])
         {
@@ -10093,7 +10091,7 @@ static void tier0_emit_deep_call(const Tier0Function* function, const Tier0Entri
     {
         if (object != 0 && returned.kind == BUSTER_ABI_RESULT_MEMORY)
         {
-            tier0_emit_hidden_pointer(homes, object, writer);
+            tier0_emit_hidden_pointer(homes, object, abi_hidden_register(returned), writer);
         }
         if (function->call_variadic[call])
         {
@@ -10791,6 +10789,20 @@ static void tier0_emit_prologue(const Tier0Function* function, const Tier0Frame*
     {
         tier0_emit_realignment(frame, writer);
     }
+    // Capture Swift's result pointer before the guard and aggregate stack copies use rax as scratch.
+    const bool swift_hidden = abi_hidden_register(function->result) == BUSTER_ABI_RAX;
+    if (swift_hidden && (references[0] != 0 || (function->local_flags[0] & BUSTER_TYPED_LOCAL_ADDRESS_TAKEN) != 0))
+    {
+        const Tier0Home home = homes[0];
+        if (!home.is_register)
+        {
+            tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, X86_REGISTER_RAX, home.reg, home.mode, home.displacement, 0));
+        }
+        else if (home.reg != X86_REGISTER_RAX)
+        {
+            tier0_move(writer, home.reg, X86_REGISTER_RAX);
+        }
+    }
     // The stack protector's guard (#3558), once its place is reachable.
     if (frame->guard)
     {
@@ -10852,7 +10864,7 @@ static void tier0_emit_prologue(const Tier0Function* function, const Tier0Frame*
             }
         }
     }
-    for (uint32_t p = 0; p < function->parameter_count; p += 1)
+    for (uint32_t p = swift_hidden ? 1 : 0; p < function->parameter_count; p += 1)
     {
         const AbiLocation location = function->parameters[p];
         const uint32_t class = function->local_classes[p];

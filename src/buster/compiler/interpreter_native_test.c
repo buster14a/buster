@@ -880,6 +880,32 @@ static void interpreter_native_test_swift_records(InterpreterNativeTestTally* ta
     interpreter_native_test_expect(tally, ok && object.sum == 30.0f && object.sentinel == 179, "Swift record components reach their native slots and return registers");
 }
 
+// A native Swift callee sees the ordinary argument in rdi and the separate result pointer in rax.
+static __attribute__((naked, noinline)) void interpreter_native_test_swift_indirect_callee(void)
+{
+    __asm__("movq %rdi, (%rax); movq %rdi, 32(%rax); retq");
+}
+
+static void interpreter_native_test_swift_indirect(InterpreterNativeTestTally* tally)
+{
+    const uint16_t type = IR_I64;
+    const InterpreterValue argument = { .low = 73 };
+    const IrPassed passed = { .location = { .kind = BUSTER_ABI_LOCATION_REGISTERS, .registers = { BUSTER_ABI_RDI, BUSTER_ABI_REGISTER_NONE } } };
+    const AbiCall abi = {
+        .result = { .kind = BUSTER_ABI_RESULT_MEMORY, .flags = BUSTER_ABI_RESULT_SWIFT_INDIRECT },
+        .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2,
+    };
+    uint64_t object[5] = { 0 };
+    const InterpreterNativeBinding binding = { .address = (void*)interpreter_native_test_swift_indirect_callee };
+    const InterpreterNativeRequest request = {
+        .binding = &binding, .types = &type, .arguments = &argument, .argument_count = 1, .named_count = 1,
+        .abi = &abi, .passed = &passed, .result_type = IR_VOID, .result_size = sizeof(object), .destination = (uintptr_t)object,
+    };
+    InterpreterValue returned = { 0 };
+    const bool ok = interpreter_native_invoke(&request, &returned);
+    interpreter_native_test_expect(tally, ok && object[0] == 73 && object[4] == 73, "Swift indirect result uses rax independently of ordinary arguments");
+}
+
 static void interpreter_native_test_rejections(InterpreterNativeTestTally* tally)
 {
     const InterpreterNativeBinding binding = {
@@ -956,6 +982,7 @@ static __attribute__((unused)) int run_interpreter_native_tests(int argc, char**
     interpreter_native_test_rejections(&tally);
     interpreter_native_test_swift(&tally);
     interpreter_native_test_swift_records(&tally);
+    interpreter_native_test_swift_indirect(&tally);
     interpreter_native_test_host_state(&tally);
     interpreter_native_test_host_files(&tally);
     printf("interpreter-native: %" PRIu64 " checks, %" PRIu64 " failures\n", tally.checks, tally.failures);

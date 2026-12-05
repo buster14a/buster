@@ -1058,10 +1058,10 @@ static bool tier1_cert_emitted_call_steps(const Tier1CertEmittedBuild* build, ui
     {
         valid = n < BUSTER_CERT_EMITTED_STEPS;
         steps[valid ? n : 0] = (Tier1CertEmittedStep){
-            .record = { .displacement = into, .reg = X86_REGISTER_RDI, .rm = build->base, .mode = BUSTER_X86_MEMORY_BASE, .form = X86_FORM_LEA_R64_M },
+            .record = { .displacement = into, .reg = abi_hidden_register(abi->call.result), .rm = build->base, .mode = BUSTER_X86_MEMORY_BASE, .form = X86_FORM_LEA_R64_M },
             .pseudo = pseudo,
             .kind = TIER1_CERT_STEP_HIDDEN,
-            .reg = X86_REGISTER_RDI,
+            .reg = abi_hidden_register(abi->call.result),
             .width = 8,
         };
         pseudo += 1;
@@ -1108,7 +1108,7 @@ static bool tier1_cert_emitted_entry_steps(const Tier1CertEmittedBuild* build, u
         const bool copied = tier1_emit_cfg_record_copied(record);
         const bool hidden = p == function->parameter_count && function->result_size != 0 && function->result_abi.kind == BUSTER_ABI_RESULT_MEMORY;
         const bool swift_error = tier1_select_swift_error(record);
-        Tier1SelectPart parts[2] = { { .reg = swift_error ? BUSTER_ABI_R12 : BUSTER_ABI_RDI, .offset = 0, .bytes = 8 } };
+        Tier1SelectPart parts[2] = { { .reg = swift_error ? BUSTER_ABI_R12 : abi_hidden_register(function->result_abi), .offset = 0, .bytes = 8 } };
         const uint32_t part_count = copied ? tier1_select_location_parts(record->location, record->size, parts) : hidden || swift_error ? 1 : 0;
         int32_t offset = 0;
         valid = (!copied && !hidden && !swift_error) || (part_count != 0 && tier1_emit_cfg_object(function, emitted, function->slot_count + p, &offset));
@@ -1337,7 +1337,7 @@ static bool tier1_cert_emitted_step(Tier1CertEmittedBuild* build, uint32_t node,
     }
     else if (valid && step->kind == TIER1_CERT_STEP_HIDDEN)
     {
-        valid = tier1_cert_emitted_define(build, node, step->pseudo, tier1_cert_emitted_gpr(X86_REGISTER_RDI, 8));
+        valid = tier1_cert_emitted_define(build, node, step->pseudo, tier1_cert_emitted_gpr(step->reg, 8));
     }
     *r = at;
     return valid || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_KERNEL, *r);
@@ -1448,7 +1448,7 @@ static bool tier1_cert_emitted_call(Tier1CertEmittedBuild* build, uint32_t node,
     if (valid && pointer)
     {
         const uint32_t value = emitted->node_values[build->plan->effective_use_values[offset + call->argument_count + (indirect ? 1u : 0u)]];
-        valid = value != BUSTER_TIER1_CFG_NONE && tier1_cert_emitted_add_use(kernel, value, tier1_cert_emitted_register(build, value, X86_REGISTER_RDI));
+        valid = value != BUSTER_TIER1_CFG_NONE && tier1_cert_emitted_add_use(kernel, value, tier1_cert_emitted_register(build, value, abi_hidden_register(abi->call.result)));
     }
     const uint32_t vector_count = abi != 0 ? abi->call.vector_registers : vectors;
     kernel->outgoing = tier1_select_call_stack_bytes(function, call);

@@ -2144,6 +2144,17 @@ scalar fields with at least one float, including a two-float array, also
 passes in two independent locations. Its fields are four bytes apart in
 memory and eight bytes apart when both spill to the stack.
 
+A flat, naturally aligned struct requiring more than four scalar components
+passes indirectly when its float fields and integer bytes alone establish
+that lower bound. The caller copies each by-value argument to a separate
+object. A pointer to that copy occupies an ordinary argument location.
+For an indirect result, the caller supplies the destination in rax, leaving
+rdi available for the first ordinary argument. Both native tiers and the
+interpreter's native bridge use this register assignment. A `musttail` call
+requiring a private argument copy is diagnosed because the copy belongs to
+the departing frame. A tail call with an indirect result forwards the original
+destination in rax after staging its ordinary arguments and checking its stack guard.
+
 The interpreter's native bridge places Swift context arguments in their
 recorded registers and restores the host registers and stack after scalar
 Swift asynchronous calls.
