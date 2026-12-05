@@ -1834,7 +1834,7 @@ static const TapeDebugCase tape_debug_cases[] = {
 // One compile of the source file by the path with -g (tape_test_compile's request).
 static int tape_debug_compile(const TapeTestPaths* paths, uint32_t window_tokens, uint32_t segment_tokens, const char** bail)
 {
-    const CDirectRequest request = {
+    const CTapeRequest request = {
         .input_path = paths->source,
         .output_path = paths->object,
         .predefines_text = "",

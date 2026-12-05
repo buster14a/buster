@@ -47,7 +47,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-differential, test-differential-harness` | `differential.c` | [differential](differential.md) |
 | `test-dominators, benchmark-dominators` | `dominators.c` | [dominators](dominators.md) |
 | `test-emission-metadata` | `emission_metadata.c` | [emission-metadata](emission-metadata.md) |
-| `-E, parse, -fsyntax-only, -c, -S, test-direct` | `main.c`, `c_direct.c` | [driver](driver.md) |
+| `-E, parse, -fsyntax-only, -c, -S, --no-tape` | `main.c`, `c_checker_driver.c` | [driver](driver.md) |
 | `test-assembly-output` (the assembly sink) | `assembly_output.c` | [driver](driver.md#the-assembly-sink-1362) |
 | `test-emitted-code` | `emitted_code.c` | [emission](emission.md) |
 | `test-executable, test-dynamic, test-static` | `executable.c` | [executable](executable.md) |
@@ -90,7 +90,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-snapshot, benchmark-snapshot` | `snapshot.c` | [snapshot](snapshot.md) |
 | `test-ssa, test-ssa-ir, test-ssa-source` | `ssa.c` | [ssa](ssa.md) |
 | `test-streaming, benchmark-streaming` | `streaming.c` | [streaming](streaming.md) |
-| `--tape, test-tape` (the tape path) | `c_tape.c` | [tape](tape.md) |
+| `test-tape`, `--tape` (the tape path, a plain `-c`'s first) | `c_tape.c` | [tape](tape.md) |
 | `test-tier0, test-tier0-inline, benchmark-backend, benchmark-backend-source, measure-tier0-entries` | `tier0.c`, `tier0_inline.c`, `tier0_entries_measure.c` | [tier0](tier0.md) |
 | `test-tier1-select, test-tier1-pipeline, test-tier1-masks, measure-tier1-programs, measure-tier1-rows` | `tier1_select.c`, `tier1_programs_measure.c`, `tier1_rows_measure.c` | [tier1](tier1.md) |
 | `test-tier1-allocation, benchmark-tier1-allocation` | `tier1_allocate.c` | [tier1-allocation](tier1-allocation.md) |
@@ -115,8 +115,7 @@ The original section titles are retained in their owning guides.
 
 - [C driver build-system integration](../cc-driver.md).
 - [The assembly sink (#1362)](driver.md#the-assembly-sink-1362).
-- [The direct path's diagnostics and `test-direct --differential` (#3577)](driver.md#the-direct-paths-diagnostics-3577).
-- [The direct path's sink, image and join (#3703, step 5)](driver.md#the-direct-paths-sink-image-and-join-3703-step-5).
+- [A plain -c's paths: the tape path first, the full pipeline behind it (#3820)](driver.md#a-plain--cs-paths-3820).
 - [Early hosted feedback and reproductions (#1427)](ci.md#early-hosted-feedback-and-reproductions-1427).
 - [The merge queue](ci.md#the-merge-queue).
 - [Sharing the 9700X](ci.md#sharing-the-9700x).

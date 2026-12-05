@@ -194,8 +194,7 @@ int run_lane_benchmark(int argc, char** argv);
 int run_dataflow_benchmark(int argc, char** argv);
 // The tier-neutral emission metadata protocol's tests, for test-emission-metadata.
 int run_emission_metadata_tests(int argc, char** argv);
-// Fused AVX-512 direct-to-ELF64 C17 compiler (#2850).
-#include "buster/compiler/c_direct.h"
+// The tape path, a plain -c's compiler (#3743, #3820).
 #include "buster/compiler/c_tape.h"
 
 // Entry-rooted dominance, frontiers and natural loops over borrowed CFG columns.
@@ -2584,12 +2583,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-direct") == 0)
-    {
-        result = run_c_direct_tests(argc - 2, argv + 2);
-    }
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-tape") == 0)
     {
         result = run_c_tape_tests(argc - 2, argv + 2);
@@ -2657,7 +2650,7 @@ int main_source_command_reusable(int argc, char** argv)
 static ArenaPool main_source_pool;
 
 // main_source_command_reusable for a caller that runs many command lines one after another in this process, one thread
-// at a time (#2658): test-checker-driver's in-process runs and test-direct --differential's workers. The runs share a
+// at a time (#2658): test-checker-driver's in-process runs and test-tape --differential's workers. The runs share a
 // pool (lane.c's ArenaPool), the thread's while a run lasts, so that a run takes the arenas the runs before it released
 // rather than reserving its own and unmapping them at its end. A run reserved about 140 arenas, most of 64 GiB of
 // address space; under TSan and MSan each mmap and munmap also resets its range's shadow, whose pages the next run

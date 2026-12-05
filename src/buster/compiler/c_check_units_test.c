@@ -3111,15 +3111,15 @@ static int run_check_units_tests(int argc, char** argv)
     const bool made = parsed && mkdtemp(directory) != NULL;
     check_units_test_expect(&tally, made, "make the test's directory", directory);
     // Multi-unit invariance checks compare Tier 0 single-unit objects against Tier 0 multi-unit/lane objects
-    // byte-for-byte; disable the separate direct-to-ELF64 fast path (#2850) while this suite runs.
-    const char* prev_no_direct = getenv("BUSTER_NO_DIRECT");
-    const bool had_no_direct = prev_no_direct != NULL;
-    char saved_no_direct[64] = { 0 };
-    if (had_no_direct)
+    // byte-for-byte; disable the tape path, a plain -c's first (#3820), while this suite runs.
+    const char* prev_no_tape = getenv("BUSTER_NO_TAPE");
+    const bool had_no_tape = prev_no_tape != NULL;
+    char saved_no_tape[64] = { 0 };
+    if (had_no_tape)
     {
-        snprintf(saved_no_direct, sizeof(saved_no_direct), "%s", prev_no_direct);
+        snprintf(saved_no_tape, sizeof(saved_no_tape), "%s", prev_no_tape);
     }
-    setenv("BUSTER_NO_DIRECT", "1", 1);
+    setenv("BUSTER_NO_TAPE", "1", 1);
     if (made && corpus != NULL)
     {
         check_units_test_corpus(&tally, executable, corpus, options, option_count, directory);
@@ -3165,13 +3165,13 @@ static int run_check_units_tests(int argc, char** argv)
         printf("  kept %s\n", directory);
     }
     printf("check units: %llu checks, %llu failures\n", (unsigned long long)tally.checks, (unsigned long long)tally.failures);
-    if (had_no_direct)
+    if (had_no_tape)
     {
-        setenv("BUSTER_NO_DIRECT", saved_no_direct, 1);
+        setenv("BUSTER_NO_TAPE", saved_no_tape, 1);
     }
     else
     {
-        unsetenv("BUSTER_NO_DIRECT");
+        unsetenv("BUSTER_NO_TAPE");
     }
     return tally.failures == 0 ? 0 : 1;
 }
