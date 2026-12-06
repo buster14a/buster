@@ -720,15 +720,16 @@ leaves the comparison to run, both arguments evaluated in order.
 
 The producer lowers them with quiet compares, as clang -O0's are (`ucomiss`,
 `ucomisd`, `fucomip`), so a quiet NaN raises no exception
-(`check_lower_floating_compare`). Tier 0's `EQ` and `NE` are quiet in every
-class. Its `LT` and `LE` of floats and doubles signal (`cmpsd`'s `LT_OS` and
-`LE_OS`, which C's relational operators take). The first four retain their
+(`check_lower_floating_compare`). `EQ` and `NE` are quiet in every class. `LT`,
+`LE`, `GT` and `GE`, which C's relational operators take, signal: Tier 0's of
+floats and doubles (`cmpsd`'s `LT_OS` and `LE_OS`) and Tier 1's of every class
+(`comis`, and the x87's `fcomip`, #4233). The first four retain their
 common format: both arguments finish in temporaries before eager quiet
 `(a == a) & (b == b)` tests guard the ordered comparison. Either signaling
 NaN therefore raises invalid, including one beside a quiet NaN. A float's or
 double's comparison retains MXCSR's DAZ policy, and a second argument that
 clears exceptions finishes before the comparison raises one. Long double's
-ordered comparisons use its quiet `fucomip` directly. `islessgreater` is
+take the same guard. `islessgreater` is
 `(a == a) & (b == b) & (a != b)` and `isunordered` `(a != a) | (b != b)`, of
 temporaries that hold the two.
 

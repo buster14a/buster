@@ -130,3 +130,84 @@ static void tier1_schedule_ir_test_segment(IrOptimizeTest* test)
         }
     }
 }
+
+// #4231: the pre scheduler moves values a barrier after the segment keeps in extra, perm.c's vpermi2b table (a ^ b, of
+// least height, placed after b + c and a + c) and a scatter's stored vector and its mask (after the multiply's chain),
+// each of which then named another value until the renaming read ir_extra_value_count's values. tier1_sink_ir_test.c's
+// runner checks the order, the SSA and the interpreted results.
+static const Tier1ScheduleIrExtraFixture tier1_schedule_ir_test_extra_fixtures[] = {
+    {
+        .name = "preschedule permute2",
+        .text = "function (i64) -> i64 {\n"
+                "  slot $0 size=16 align=16 type=void flags=0x01\n"
+                "b0:\n"
+                "  %0 = param.i64 0\n"
+                "  %1 = intrinsic.v4i32 %0 splat\n"
+                "  %2 = vconst.v4i32 0x2d2a2724211e1b1815120f0c09060300\n"
+                "  %3 = vconst.v4i32 0x3633302d2a2724211e1b1815120f0c09\n"
+                "  %4 = vconst.v4i32 0x3f3c393633302d2a2724211e1b181512\n"
+                "  %5 = add.v16i8 %2, %1\n"
+                "  %6 = xor.v4i32 %5, %3\n"
+                "  %7 = add.v16i8 %3, %4\n"
+                "  %8 = add.v16i8 %5, %4\n"
+                "  %9 = xor.v4i32 %7, %8\n"
+                "  %10 = intrinsic.v4i32 %5, %9, %6 permute2 0\n"
+                "  %11 = stack_addr.ptr $0\n"
+                "  %12 = store.void %11, %10 align=16\n"
+                "  %13 = load.i64 %11 align=8\n"
+                "  %14 = address.ptr %11 offset=8\n"
+                "  %15 = load.i64 %14 align=8\n"
+                "  %16 = const.i64 0x00000000000000000000000000000003\n"
+                "  %17 = mul.i64 %15, %16\n"
+                "  %18 = xor.i64 %13, %17\n"
+                "  %19 = ret.void %18\n"
+                "}\n",
+        .sink = false,
+        .moved = 8,
+    },
+    {
+        .name = "preschedule scatter",
+        .text = "function (i64) -> i64 {\n"
+                "  slot $0 size=16 align=16 type=void flags=0x01\n"
+                "b0:\n"
+                "  %0 = param.i64 0\n"
+                "  %1 = stack_addr.ptr $0\n"
+                "  %2 = vconst.v4i32 0x00000000000000000000000000000000\n"
+                "  %3 = store.void %1, %2 align=16\n"
+                "  %4 = intrinsic.v4i32 %0 splat\n"
+                "  %5 = vconst.v4i32 0x00000001000000030000000000000002\n"
+                "  %6 = vconst.v4i32 0xc2b2ae3585ebca6b7f4a7c159e3779b9\n"
+                "  %7 = xor.v4i32 %4, %6\n"
+                "  %8 = vconst.v4i32 0xfd7046c5d3a2646c165667b127d4eb2f\n"
+                "  %9 = add.v4i32 %4, %8\n"
+                "  %10 = mul.v4i32 %9, %9\n"
+                "  %11 = vcmp.m8 %10, %6 ugt lanes=i32\n"
+                "  %12 = scatter.void %1, %5, %7, %11 scale=4 lanes=i32\n"
+                "  %13 = load.i64 %1 align=8\n"
+                "  %14 = address.ptr %1 offset=8\n"
+                "  %15 = load.i64 %14 align=8\n"
+                "  %16 = const.i64 0x00000000000000000000000000000003\n"
+                "  %17 = mul.i64 %15, %16\n"
+                "  %18 = xor.i64 %13, %17\n"
+                "  %19 = ret.void %18\n"
+                "}\n",
+        .sink = false,
+        .moved = 9,
+    },
+};
+
+static void tier1_schedule_ir_test_extra_values(IrOptimizeTest* test)
+{
+    Arena input = arena_reserve(4ull << 20);
+    Arena copies = arena_reserve(4ull << 20);
+    Arena scratch = arena_reserve(16ull << 20);
+    const bool ready = input.base != 0 && copies.base != 0 && scratch.base != 0;
+    ir_optimize_test_expect(test, ready, "preschedule: extra operand fixture arenas");
+    for (uint32_t k = 0; ready && k < BUSTER_ARRAY_LENGTH(tier1_schedule_ir_test_extra_fixtures); k += 1)
+    {
+        tier1_schedule_ir_test_extra(test, &tier1_schedule_ir_test_extra_fixtures[k], &input, &copies, &scratch);
+    }
+    arena_release(&scratch);
+    arena_release(&copies);
+    arena_release(&input);
+}

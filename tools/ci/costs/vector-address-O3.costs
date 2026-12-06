@@ -24,6 +24,7 @@
 #: cpu 9 1.00 AMD EPYC 9V74 80-Core Processor
 #: cpu 2 0.82 Intel(R) Xeon(R) 6973P-C
 #: unmeasured Hold the tape path's generator to the pipe's identifiers [1 CPU]
+#: unmeasured Test Tier 1 floating comparisons' exception flags against Clang under FENV_ACCESS
 #: peak 82 Test the early driver feedback corpus
 #: peak 194 Test deterministic work and growth contracts [1 CPU]
 #: peak 128 Test runtime fixture roots and catalog contracts [1 CPU]
@@ -362,6 +363,7 @@
 0.4 Test scoped name-resolution kernels
 3.8 Test the partial Zen 5 model and instruction harness
 1.0 Test Tier 1 integer truth round trips against native and instruction-shape oracles
+20.7 Test Tier 1 floating comparisons' exception flags against Clang under FENV_ACCESS
 5.8 Test Tier 1's truth values across blocks, stored constants, identities and computed-goto dispatch against native and shape oracles
 1.1 Test Tier 1's rip-relative symbols against a linked native oracle and their instruction shapes
 7.5 Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects

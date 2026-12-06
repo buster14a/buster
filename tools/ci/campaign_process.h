@@ -32,6 +32,26 @@ struct CampaignProcessResult
 };
 
 static volatile sig_atomic_t campaign_process_signal;
+static volatile sig_atomic_t campaign_process_owner;
+
+static void campaign_process_parent_exited(int number)
+{
+    (void)number;
+    // Linux also sends the parent-death signal when the thread that forked us exits. The runner's process can still
+    // own this step through another thread. Only loss of the parent process cancels the command.
+    if (getppid() != campaign_process_owner)
+    {
+        const int error = errno;
+        kill(getpid(), SIGTERM);
+        errno = error;
+    }
+}
+
+static bool campaign_process_watch_parent(pid_t owner)
+{
+    campaign_process_owner = owner;
+    return owner > 1 && prctl(PR_SET_PDEATHSIG, SIGUSR1) == 0 && getppid() == owner;
+}
 
 static void campaign_process_interrupted(int number)
 {
@@ -125,9 +145,10 @@ static CampaignProcessResult campaign_process_run(char** arguments, const char* 
         SIGINT,
         SIGTERM,
         SIGHUP,
-        SIGCHLD
+        SIGCHLD,
+        SIGUSR1
     };
-    struct sigaction original[4];
+    struct sigaction original[sizeof(signals) / sizeof(*signals)];
     size_t installed = 0;
     int original_reaper = 0;
     int original_parent_signal = 0;
@@ -135,6 +156,7 @@ static CampaignProcessResult campaign_process_run(char** arguments, const char* 
     bool saved_mask = false;
     bool saved_reaper = false;
     bool saved_parent_signal = false;
+    const sig_atomic_t original_owner = campaign_process_owner;
     campaign_process_signal = 0;
     if (valid)
     {
@@ -146,8 +168,16 @@ static CampaignProcessResult campaign_process_run(char** arguments, const char* 
     for (size_t i = 0; valid && i < sizeof(signals) / sizeof(*signals); i += 1)
     {
         struct sigaction action = {
-            .sa_handler = signals[i] == SIGCHLD ? SIG_DFL : campaign_process_interrupted
+            .sa_handler = campaign_process_interrupted
         };
+        if (signals[i] == SIGCHLD)
+        {
+            action.sa_handler = SIG_DFL;
+        }
+        else if (signals[i] == SIGUSR1)
+        {
+            action.sa_handler = campaign_process_parent_exited;
+        }
         sigemptyset(&action.sa_mask);
         valid = sigaction(signals[i], &action, &original[i]) == 0;
         installed += valid;
@@ -160,7 +190,7 @@ static CampaignProcessResult campaign_process_run(char** arguments, const char* 
         {
             sigaddset(&monitored, signals[i]);
         }
-        valid = sigprocmask(SIG_UNBLOCK, &monitored, NULL) == 0 && prctl(PR_SET_PDEATHSIG, SIGTERM) == 0;
+        valid = sigprocmask(SIG_UNBLOCK, &monitored, NULL) == 0 && campaign_process_watch_parent(owner);
         if (getppid() != owner)
         {
             campaign_process_signal = SIGTERM;
@@ -327,6 +357,7 @@ static CampaignProcessResult campaign_process_run(char** arguments, const char* 
     {
         valid = sigaction(signals[i], &original[i], NULL) == 0 && valid;
     }
+    campaign_process_owner = original_owner;
     if (!valid && result.status == 0)
     {
         result.status = 125;

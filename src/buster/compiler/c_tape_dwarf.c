@@ -1734,6 +1734,24 @@ static inline uint8_t* tape_dwarf_frame_location(uint8_t* p, int32_t disp, bool 
     return q + (through ? 1 : 0);
 }
 
+// A local's or a parameter's location: its home's register (#3820: DW_OP_reg3 for rbx, DW_OP_reg12 to 15 for r12 to
+// r15, the DWARF numbers those registers have), or its place in the frame.
+static inline uint8_t* tape_dwarf_object_location(uint8_t* p, const TapeValue* binding)
+{
+    uint8_t* result;
+    if (binding->reg != TAPE_RBP)
+    {
+        p[0] = 1;
+        p[1] = (uint8_t)(0x50u + binding->reg);
+        result = p + 2;
+    }
+    else
+    {
+        result = tape_dwarf_frame_location(p, binding->disp, false);
+    }
+    return result;
+}
+
 // The function's parameter `index`, bound as `binding` (in the frame, or where the caller pushed it).
 static void tape_dwarf_parameter(TapeCC* cc, const TapeType* function, uint32_t index, uint32_t name, const TapeValue* binding)
 {
@@ -1756,7 +1774,7 @@ static void tape_dwarf_parameter(TapeCC* cc, const TapeType* function, uint32_t 
                 p += 1;
             }
             memcpy(p, &type, 4);
-            dw->entry = tape_dwarf_frame_location(p + 4, binding->disp, false);
+            dw->entry = tape_dwarf_object_location(p + 4, binding);
         }
     }
 }
@@ -1833,7 +1851,7 @@ static void tape_dwarf_local(TapeCC* cc, uint32_t name, uint32_t dtype, uint64_t
             p += 4;
             if (binding->kind == TAPE_VALUE_LOCAL)
             {
-                p = tape_dwarf_frame_location(p, binding->disp, false);
+                p = tape_dwarf_object_location(p, binding);
             }
             else if (binding->kind == TAPE_VALUE_IND_SLOT)
             {
