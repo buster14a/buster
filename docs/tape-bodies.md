@@ -186,7 +186,9 @@ So the walk can pass a body for about a cycle a token, 220 to 360 cycles a body 
 buffer is new memory, and `sqlite3.c`'s 2.8 MB of recorded tokens take 0.49 ms where the cycles are 0.27 ms (the
 rest is the kernel's page faults; into a buffer that is used again, every 64 bodies, it is 0.87 M cycles for
 1.31 M). A build would not copy: it would keep the front's windows until their bodies are compiled, which costs
-the same pages once. @@SKIPSCALAR@@
+the same pages once. A token at a time, counting braces in a loop, the same walk reads 34.64 M cycles and 109.3 M
+instructions for the scan's 33.60 M and 99.1 M (7.18 ms for 7.00, whole processes): the loop passes the bodies for
+1.8 M cycles where the scan takes 0.74 M.
 
 The walk alone (`skip`: the front, the file scope, every body passed, no object) is 33.57 M cycles and 7.08 ms of
 `sqlite3.c`'s 66.96 M and 13.04 ms. That is what each of form B's walkers would repeat, less the front: 5.8 M
