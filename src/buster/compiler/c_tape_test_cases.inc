@@ -3812,6 +3812,29 @@
           "}\n",
     },
     {
+        // Records of 16 bytes with a __float128 in them leave the path where they are passed or returned (#4096), not
+        // where they are only copied.
+        .name = "records of 16 bytes with a __float128 in them, copied",
+        .argument = 7,
+        .expected = 137,
+        .source =
+          "struct quad { __float128 v; };\n"
+          "union either { __float128 v; long l[2]; };\n"
+          "static union either rows[2];\n"
+          "static struct quad quads[2];\n"
+          "long run(long x)\n"
+          "{\n"
+          "    union either a;\n"
+          "    a.l[0] = x;\n"
+          "    a.l[1] = 3;\n"
+          "    rows[x & 1] = a;\n"
+          "    union either b = rows[x & 1];\n"
+          "    struct quad q = quads[0];\n"
+          "    quads[1] = q;\n"
+          "    return b.l[0] * 10 + b.l[1] + (long)sizeof(q) + (long)_Alignof(union either) + (long)sizeof(quads);\n"
+          "}\n",
+    },
+    {
         .name = "long double: arguments on the stack, results on the x87 stack, variable arguments",
         .argument = 5,
         .expected = INT64_C(-506561731942268889),

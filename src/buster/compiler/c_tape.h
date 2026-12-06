@@ -62,6 +62,9 @@ typedef enum CTapeQuery
 #define BUSTER_C_TAPE_FEATURE_READ 0x4000u
 #define BUSTER_C_TAPE_FEATURES 0x0fffu
 
+// The counts CTapeRequest.out_pipe_windows receives (c_tape_pipe.c's ways).
+#define BUSTER_C_TAPE_PIPE_COUNTS 5u
+
 #define BUSTER_C_TAPE_LIBRARY_PURE 1u
 #define BUSTER_C_TAPE_LIBRARY_NORETURN 2u
 // A printf or scanf of the library, its format checked (#3820): its kind (BUSTER_TAPE_FORMAT_*, c_tape_expr.c) from bit
@@ -119,6 +122,8 @@ struct CTapeRequest
     bool release;                    // release arenas before return (false for terminal CLI exit)
     bool avoid_huge_pages;           // busy host (#672/#1561): advise MADV_NOHUGEPAGE to avoid 8-core THP lock contention
     bool tape_pipe;                  // the front on a thread of its own (c_tape_pipe.c, #3743), where the compile may run on two CPUs
+    bool tape_pipe_thread;           // a test's, with tape_pipe: the front's thread started before the unit's first window, so that
+                                     // a unit of one window, which starts none otherwise, runs through it too
     void (*mark_stage)(void* context, uint32_t stage_id);
     void* clock_context;
     uint32_t stage_setup;
@@ -127,8 +132,9 @@ struct CTapeRequest
     uint32_t stage_object_write;
     uint32_t* out_token_count;       // optional: receives preprocessed token count for --time-stages
     const char** out_bail_reason;    // optional: on a bailout, receives the rule that refused (a static string, #3577)
-    uint32_t* out_pipe_windows;      // optional: where the front ran on a thread of its own, receives the four counts of the
-                                     // windows its generator took (c_tape_pipe.c's ways)
+    uint32_t* out_pipe_windows;      // optional: where the front ran on a thread of its own, receives the
+                                     // BUSTER_C_TAPE_PIPE_COUNTS counts of the windows its generator took and the threads
+                                     // it started (c_tape_pipe.c's ways)
     // The full pipeline's answer to a feature query on a name as written (CTapeQuery, #3577); NULL refuses them all.
     uint32_t (*feature_query)(void* context, uint32_t query, const uint8_t* name, uint32_t length);
     void* feature_context;
@@ -212,6 +218,10 @@ int c_tape_compile_g(const CTapeRequest* request, uint32_t window_tokens, uint32
 #define BUSTER_C_TAPE_TYPED_SET_GLOBAL 33
 #define BUSTER_C_TAPE_TYPED_CALL 34
 #define BUSTER_C_TAPE_TYPED_DISCARD 35
+#define BUSTER_C_TAPE_TYPED_BRANCH_FALSE 36
+#define BUSTER_C_TAPE_TYPED_BRANCH_TRUE 37
+#define BUSTER_C_TAPE_TYPED_JUMP 38
+#define BUSTER_C_TAPE_TYPED_JUMP_VALUE 39
 #define BUSTER_C_TAPE_TYPED_RETURN 40
 #define BUSTER_C_TAPE_TYPED_CLASS_VOID 0
 #define BUSTER_C_TAPE_TYPED_CLASS_I8 1

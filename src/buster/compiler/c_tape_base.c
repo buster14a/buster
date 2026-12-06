@@ -435,8 +435,6 @@ struct TapeArena
     uint64_t used;
     bool huge;             // the unit is large enough for tape_arena_span_huge's spans to be of huge pages
     uint8_t huge_way;      // how a span of huge pages is asked for (tape_huge_way)
-    bool piped;            // the front is to run on a thread of its own (c_tape_pipe.c): the tables another thread
-                           // reads while the front writes are laid out for that (TapeIdents.name_of)
 };
 
 // How a span is given huge pages. A span that asks (MADV_HUGEPAGE) makes each of its faults wait while the kernel
@@ -605,8 +603,9 @@ struct TapeIdents
     TapeSlot* spare;       // while the first table is the caller's block: the span the second growth takes
     uint32_t* slot_of;     // id -> its slot's index
     uint64_t* name_of;     // id -> its name's offset in `bytes` and, above it, its length, written once with the
-                           // name: only where the front runs on a thread of its own (c_tape_pipe.c), whose growths
-                           // move the slots under a generator that asks for a name. NULL otherwise.
+                           // name: only once the front runs on a thread of its own (c_tape_pipe.c, from the names
+                           // interned before it starts), whose growths move the slots under a generator that asks for
+                           // a name. NULL otherwise.
     uint8_t* bytes;        // the names, each followed by a NUL (for the object's string table and libc's boundaries)
     uint32_t capacity;
     uint32_t mask;
@@ -675,8 +674,7 @@ static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t firs
     idents->other = (TapeSlot*)tape_arena_span_huge(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
     idents->slot_of = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint32_t));
     idents->bytes = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_IDENT_BYTES_MAX);
-    idents->name_of = arena->piped ? (uint64_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint64_t)) : NULL;
-    const bool ok = span != NULL && idents->other != NULL && idents->slot_of != NULL && idents->bytes != NULL && (!arena->piped || idents->name_of != NULL);
+    const bool ok = span != NULL && idents->other != NULL && idents->slot_of != NULL && idents->bytes != NULL;
     if (ok)
     {
         idents->capacity = capacity;
@@ -875,6 +873,20 @@ static uint32_t tape_intern(TapeIdents* idents, const char* text, uint32_t lengt
         id = slot != NULL ? slot->id : 0;
     }
     return id;
+}
+
+// The table of the names by id (name_of), for a front about to run on a thread of its own (c_tape_pipe.c): the names
+// interned so far written into it, the later ones as they are interned. Whether it could be had.
+static bool tape_idents_name_table(TapeIdents* idents, TapeArena* arena)
+{
+    uint64_t* const name_of = (uint64_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint64_t));
+    for (uint32_t id = 1; id <= idents->count && name_of != NULL; id += 1)
+    {
+        const TapeSlot* const slot = idents->slots + idents->slot_of[id];
+        name_of[id] = (uint64_t)slot->length << 32 | slot->text;
+    }
+    idents->name_of = name_of;
+    return name_of != NULL;
 }
 
 // A name's text and its length. Where the front runs on a thread of its own they come from name_of, which no growth
