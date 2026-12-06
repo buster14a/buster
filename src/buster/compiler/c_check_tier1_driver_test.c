@@ -8191,6 +8191,81 @@ static void check_test_driver_tier1_inline(CheckTest* test, const char* clang, c
     check_test_driver_tier1_unroll_vector(test, clang, executable, directory);
 }
 
+// #4234: the inliner's marks of the callees a caller's calls reach, taken or left out, are its lane's, cleared once a
+// table, and each caller clears those it set. A caller at the baseline target leaves out a static callee of
+// target("avx2") (its features aren't the caller's), a caller of target("avx2") then expands it, and one-call wrappers
+// of an external function each expand it: a mark a caller left set would keep a later caller's call, a taken one every
+// wrapper's but the first's and a left-out one the avx2 caller's. The wrappers are noinline, so that main expands none.
+static const char check_test_tier1_inline_marks_source[] =
+    "#include <stdio.h>\n"
+    "unsigned helper(unsigned x) { return x * 3u + 1u; }\n"
+    "__attribute__((target(\"avx2\"))) static unsigned fast(unsigned x) { return x * 5u + 2u; }\n"
+    "__attribute__((noinline)) unsigned plain(unsigned x) { return fast(x) + 1u; }\n"
+    "__attribute__((noinline, target(\"avx2\"))) unsigned wide(unsigned x) { return fast(x) + 2u; }\n"
+    "__attribute__((noinline)) unsigned call_0(unsigned x) { return helper(x) + 0u; }\n"
+    "__attribute__((noinline)) unsigned call_1(unsigned x) { return helper(x) + 1u; }\n"
+    "__attribute__((noinline)) unsigned call_2(unsigned x) { return helper(x) + 2u; }\n"
+    "__attribute__((noinline)) unsigned call_3(unsigned x) { return helper(x) + 3u; }\n"
+    "int main(void)\n"
+    "{\n"
+    "    unsigned s = plain(1u) * 7u + wide(2u);\n"
+    "    s = s * 7u + call_0(3u);\n"
+    "    s = s * 7u + call_1(4u);\n"
+    "    s = s * 7u + call_2(5u);\n"
+    "    s = s * 7u + call_3(6u);\n"
+    "    printf(\"%u\\n\", s);\n"
+    "    return 0;\n"
+    "}\n";
+
+// #4234's fixture (check_test_tier1_inline_marks_source): by one lane and by eight, every call but the baseline caller's
+// expanded (the avx2 caller's and the four wrappers') into the same object, and the program runs as clang -O0's does.
+static void check_test_driver_tier1_inline_marks(CheckTest* test, const char* clang, const char* executable, const char* directory)
+{
+    char unit[512];
+    char reference[512];
+    char program[512];
+    char objects[2][512];
+    snprintf(unit, sizeof(unit), "%s/tier1-inline-marks.c", directory);
+    snprintf(reference, sizeof(reference), "%s/tier1-inline-marks-clang", directory);
+    snprintf(program, sizeof(program), "%s/tier1-inline-marks", directory);
+    for (uint32_t k = 0; k < 2; k += 1)
+    {
+        snprintf(objects[k], sizeof(objects[k]), "%s/tier1-inline-marks-%u.o", directory, k);
+    }
+    const bool written = parse_test_write(unit, check_test_tier1_inline_marks_source, strlen(check_test_tier1_inline_marks_source));
+    char* reference_arguments[] = { (char*)clang, "-O0", "-march=x86-64", "-o", reference, unit, NULL };
+    char* text = NULL;
+    const bool referenced = written && check_test_driver_spawn(reference_arguments, &text) == 0;
+    free(text);
+    char expected[64] = { 0 };
+    const bool ran = referenced && check_test_driver_capture(reference, expected, sizeof(expected)) && expected[0] != 0;
+    check_test_expect(test, ran, "clang's build of the inline marks fixture runs");
+    bool compiled = ran;
+    uint64_t inlined[2] = { UINT64_MAX, UINT64_MAX };
+    for (uint32_t k = 0; ran && k < 2; k += 1)
+    {
+        char* arguments[] = { (char*)executable, "--tier1", "--tier1-report", "--verify", "-march=x86-64", "--lanes", k == 0 ? "1" : "8", "-c", "-o", objects[k], unit, NULL };
+        text = NULL;
+        compiled = check_test_driver_spawn(arguments, &text) == 0 && check_test_tier1_field(text, "inlined", &inlined[k]) && compiled;
+        free(text);
+    }
+    check_test_expect(test, compiled && inlined[0] == 5 && inlined[1] == 5,
+                      "--tier1 expands every call but the baseline caller's of the avx2 callee, whatever its lane's earlier callers marked (#4234)");
+    check_test_expect(test, compiled && check_test_driver_same_files(objects[0], objects[1]), "the inline marks fixture's --tier1 object by one lane is its object by eight");
+    char* arguments[] = { (char*)executable, "--tier1", "-march=x86-64", "-o", program, unit, NULL };
+    text = NULL;
+    const bool built = ran && check_test_driver_spawn(arguments, &text) == 0;
+    free(text);
+    char actual[64] = { 0 };
+    check_test_expect(test, built && check_test_driver_capture(program, actual, sizeof(actual)) && strcmp(actual, expected) == 0,
+                      "the inline marks fixture by --tier1 runs as clang -O0's build does");
+    unlink(objects[0]);
+    unlink(objects[1]);
+    unlink(program);
+    unlink(reference);
+    unlink(unit);
+}
+
 // #2541 step 2's classes and dead functions: an external definition (expanded at its calls, its code kept), a weak one
 // (another unit's may replace it: its calls stay), a static function with one call past the small class's cost (the
 // single-site class: expanded and dead), a static chain whose only calls are in an expanded function (dead), static
@@ -8356,6 +8431,7 @@ static void check_test_driver_tier1_unit_inline(CheckTest* test, const char* cla
     }
     unlink(reference);
     unlink(unit);
+    check_test_driver_tier1_inline_marks(test, clang, executable, directory);
 }
 
 // The convention's rarer shapes' fixture (#141).

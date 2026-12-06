@@ -190,6 +190,7 @@ static void check_tier1_lane_release(CheckTier1Lane* lane)
     }
     arena_release(&lane->scratch);
     arena_release(&lane->forms);
+    arena_release(&lane->inline_arena);
     *lane = (CheckTier1Lane){ 0 };
 }
 
