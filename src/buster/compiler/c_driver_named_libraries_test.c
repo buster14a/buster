@@ -1096,7 +1096,11 @@ static void cc_mixed_needed_files(CCCompatibilityTest* test)
                        cc_compat_write(test, "nfn4266.c", "int nfn4266(void) { return 2; }\n") &&
                        cc_compat_write(test, "nfe4266.c", "int nff4266(void) { return 9; }\n") &&
                        cc_compat_write(test, "nfr4266.c", "extern int nff4266(void); int nfr4266(void) { return nff4266(); }\n") &&
-                       cc_compat_write(test, "nfmain4266.c", "extern int nfr4266(void); extern int nfn4266(void); int main(void) { return nfr4266() + nfn4266() != 9; }\n");
+                       cc_compat_write(test, "nfmain4266.c", "extern int nfr4266(void); extern int nfn4266(void); int main(void) { return nfr4266() + nfn4266() != 9; }\n") &&
+                       cc_compat_write(test, "nfs14266.c", "int nfs14266(void) { return 1; }\n") &&
+                       cc_compat_write(test, "nfs24266.c", "int nfs24266(void) { return 3; }\n") &&
+                       cc_compat_write(test, "nfmain34266.c",
+                                       "extern int nfr4266(void); extern int nfn4266(void); extern int nfs24266(void); int main(void) { return nfr4266() + nfn4266() + nfs24266() != 12; }\n");
     cc_compat_expect(test, files, "write libraries a DT_NEEDED name finds by their files' names");
     const char* const libraries[][16] = {
         { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfoff4266.so", "nfoff4266.c", "-o", "libnfoff4266.so", NULL },
@@ -1120,6 +1124,13 @@ static void cc_mixed_needed_files(CCCompatibilityTest* test)
         { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfc4266.so", "nfx4266.c", "-Wl,--no-as-needed", "./libnfvstub4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libnfc4266.so", NULL },
         { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfr24266.so", "nfr4266.c", "-Wl,--no-as-needed", "./libnfn4266.so", "./libnfc4266.so", "-Wl,-rpath,$ORIGIN", "-o",
           "libnfr24266.so", NULL },
+        // Two libraries named libnfs4266.so: the first isn't needed, and only the second lists the one off the line.
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfs4266.so", "nfstub4266.c", "-o", "libnfsstub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfs4266.so", "nfs14266.c", "-o", "libnfs14266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfs4266.so", "nfs24266.c", "-Wl,--no-as-needed", "./libnfoff4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libnfs24266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfs4266.so", "nfs24266.c", "-Wl,--no-as-needed", "./libnfoff4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libnfs4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfr34266.so", "nfr4266.c", "-Wl,--no-as-needed", "./libnfn4266.so", "./libnfsstub4266.so", "-Wl,-rpath,$ORIGIN", "-o",
+          "libnfr34266.so", NULL },
     };
     for (uint32_t i = 0; i < sizeof(libraries) / sizeof(libraries[0]); i += 1)
     {
@@ -1140,6 +1151,11 @@ static void cc_mixed_needed_files(CCCompatibilityTest* test)
     const char* const searched[] = { "nfmain4266.c", "./libnfr24266.so", "./libnfn4266.so", "./libnfe4266.so", "./libnfc4266.so", "-L.", "-lnfv4266", "-Wl,-rpath,$ORIGIN", "-o",
                                      "program", NULL };
     cc_mixed_refusal(test, "a DT_NEEDED name goes to the file a -l search finds by that name", searched, "undefined reference to 'nff4266'");
+    // GNU ld's search passes over libnfs14266.so, which isn't needed, for libnfs24266.so, which is and which reaches
+    // libnfoff4266.so (7 + 2 + 3).
+    const char* const loaded[] = { "nfmain34266.c", "./libnfr34266.so", "./libnfn4266.so", "./libnfe4266.so", "-Wl,--as-needed", "./libnfs14266.so", "./libnfs24266.so",
+                                   "-Wl,--no-as-needed", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "a DT_NEEDED name goes to the needed library by it before an earlier one", loaded, NULL, true);
 }
 
 static void cc_mixed_named_libraries(CCCompatibilityTest* test)
