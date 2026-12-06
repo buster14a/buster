@@ -356,15 +356,17 @@ patterns are:
 - Selects of floating comparisons (#2791, `TIER1_RULE_FLOAT_SELECT_COMPARE`):
   a select of an integer whose condition is an `fcmp` of `F32` or `F64` values
   by `<`, `<=`, `>` or `>=` that only it reads, in its block, is the
-  comparison's `ucomis`, then the select's `mov` and `cmov`, neither of which
+  comparison's `comis` (`ucomis` before #4233), then the select's `mov` and `cmov`, neither of which
   writes the flags, where it was `xor; ucomis; setcc; test; mov; cmovne`. It
   takes the branch's fold (below, under floating values): `<` and `<=` swap
   their operands, and `cmova` or `cmovae` is false for unordered ones, their
   negation through C's truth values `cmovbe` or `cmovb` true. The move and the
   `cmov` are #2676's (`tier1_select_fused_moves`), inverted where the
   destination holds the chosen value. `int f(double a, double b, int x, int y)
-  { return a < b ? x : y; }` is `ucomisd %xmm0,%xmm1; mov %esi,%eax; cmova
-  %edi,%eax`, clang -O2's instructions. `==` and `!=` read the parity flag too
+  { return a < b ? x : y; }` is `comisd %xmm0,%xmm1; mov %esi,%eax; cmova
+  %edi,%eax`: the instructions clang -O2 uses under `FENV_ACCESS` (`comisd`, a
+  `mov` and a `cmov`, the `mov` first and `cmovbe` of the other value; its
+  `ucomisd` without the pragma). `==` and `!=` read the parity flag too
   (#2922): their select is `ucomis`, a `mov` of the value equal operands choose
   (`==`'s true value, `!=`'s false one), then `cmovne` and `cmovp` of the other,
   as clang's select of an `fcmp oeq` is; where the destination holds the other
@@ -400,7 +402,7 @@ patterns are:
   changes: every if-converted select of one reads it through that copy, and so
   does every branch on one in such a function. The truth walk and the grammar
   take a copy of a floating comparison right before it as a link
-  (`TIER1_BURS_OP_COPY_TRUTH`), so such a branch is `ucomis` and `ja`, `jae`,
+  (`TIER1_BURS_OP_COPY_TRUTH`), so such a branch is `comis` and `ja`, `jae`,
   `jbe` or `jb` too, where it was `xor; ucomis; setcc; test; jne`. The grammar's
   integer select takes the ordered comparisons' `FCOND` at 3, directly, through
   their copy and through C's truth values' links, and `==` and `!=`'s `ECOND`
@@ -431,7 +433,7 @@ patterns are:
   through phis alone or only through its result, where `==` and `!=` fuse but
   for the first. The fixtures `tests/ir/float-selects.ir` and
   `float-select-loops.ir` check the selected encodings. A fused select's
-  candidate must cost its pattern's 3 or 4. The driver's pattern test requires `ucomis` and a
+  candidate must cost its pattern's 3 or 4. The driver's pattern test requires `comis` and a
   `cmov` or jump of its flags, no `setcc`, in four C selects of ordered
   comparisons, a parity `cmov` in three of `==` and `!=` (a loop's sum and a
   running last match among them), and the truth value in a conditional scale
@@ -477,7 +479,7 @@ patterns are:
   comparison ran in the head anyway, so nothing is speculated. clang -O2's
   select of an `fcmp` without AVX-512 is the same `cmpltsd` and mask. A
   comparison of the other width, or one another node reads, computes its truth
-  value (`ucomis`, `setcc`) and the select blends by it. #2842's `k_ssel`,
+  value (`comis` or `ucomis`, `setcc`) and the select blends by it. #2842's `k_ssel`,
   `float f(float a, float b, int c) { return c ? a : b; }`, blends with
   `kmovw` and `vpblendmq` at znver5 and x86-64-v4, and with
   `mov %eax,%r11d; neg %r11; movq %r11,%xmm15` then `pxor`, `pand` and `pxor`
@@ -522,7 +524,12 @@ patterns are:
   (`TIER1_RULE_FLOAT_CONSTANT` to `TIER1_RULE_FLOAT_RETURN`). A constant is zero's
   `xorps`, or its bits through the scratch register (`mov`, then `movd` or
   `movq`), and an integer constant's conversion is the floating constant it
-  converts to. A copy is a `movaps`. Addition, subtraction, multiplication and
+  converts to where the format holds the integer exactly (its significant bits
+  fit 24 or 53, #4232), which every rounding mode gives without a flag; an
+  inexact one stays a run-time conversion of the constant's register, rounded by
+  MXCSR's mode and raising inexact, as SCCP leaves it (#2720), since the IR
+  carries no `FENV_ACCESS` state.
+  A copy is a `movaps`. Addition, subtraction, multiplication and
   division are the two-operand `ss` or `sd` forms, the right operand from memory
   where it folds a load, as an integer's. A scalar FMA3 can fold its single-use
   second multiplicand into 132 or 231. A first multiplicand can occupy that
@@ -534,7 +541,7 @@ patterns are:
   A negation `xorps` the sign bit, which
   the scratch register moves into xmm15. Loads and stores are one `movss` or
   `movsd`, folded through their addresses as an integer's. A comparison's truth
-  value is `ucomis`, `setcc` and `movzx`, where `<` and `<=` swap their operands
+  value is `comis` (`ucomis` for `==` and `!=`, below), `setcc` and `movzx`, where `<` and `<=` swap their operands
   so that `seta` and `setae` are false for unordered ones; `==` and `!=` combine
   `sete` or `setne` with the parity flag's `setnp` or `setp`, by `and` or `or`,
   since unordered operands set ZF too. A branch on `<`, `<=`, `>` or
@@ -543,6 +550,13 @@ patterns are:
   `!(a > b)` is: the unsigned conditions, whose negations the integer table
   already has. `==` and `!=` read the parity flag too, which one jump can't, so
   a branch tests their truth value; a select's two `cmov`s can (#2922, above).
+  The comparison is `comis` for `<`, `<=`, `>` and `>=`, as a value, a branch
+  or a select, and `ucomis` for `==` and `!=` (#4233,
+  `tier1_select_float_compare_form`): C's relational operators are IEC 60559's
+  signaling comparisons, which raise invalid for a quiet NaN too, and its
+  equalities quiet ones, which raise it for a signaling NaN alone (C23 F.3).
+  The IR doesn't record `FENV_ACCESS`, so every relational comparison signals;
+  both instructions set the flags alike.
   Each of these comparison consumers can fold the normalized right operand's
   single-use load (#2829); equality and inequality can also exchange their
   operands to take a left-hand load. The load-ordering proof runs through the
@@ -570,16 +584,26 @@ patterns are:
   the integer folds into that instruction's memory form after the same zero
   (#3767, `TIER1_RULE_FLOAT_CONVERT_LOAD` with an 8-byte `source_width`), by
   the ordinary load-ordering proof. The plan decides that fold, from the output
-  target's two bits (`tier1_select_unsigned_qword_forms`, which the C driver
-  passes to `tier1_select_plan_verified`): the other targets' sequence below
+  target's four bits (`tier1_select_unsigned_qword_forms`, which the C driver
+  passes to `tier1_select_plan_verified`; bits 0 and 1 these conversions', 2
+  and 3 the truncations' below): the other targets' sequence below
   reads its source five times, so a plan without the bits keeps the load in a
   register, and a consumer whose target lacks the form refuses a plan that
   folded it. On other targets the
   source converts as a signed value where its sign bit is
   clear. Otherwise it is halved with its last bit kept as a sticky bit, so
   rounding the half rounds the source, then converted, and `paddq` or `paddd`
-  adds 1 to the result's exponent. From a floating value, one truncation runs,
-  raising the floating exceptions C's conversion raises and no others (#2562):
+  adds 1 to the result's exponent. From a floating value, an output target
+  admitting the precision's unsigned qword truncation uses `vcvttss2usi` or
+  `vcvttsd2usi` alone (#4235), clang's code there: 7 bytes with the return,
+  where the sequence below takes 61 for a double (52 for a float). It raises
+  invalid exactly where C's conversion does (an unordered value, or one whose
+  integral part is outside the unsigned 64-bit range, -1 or less among them)
+  and inexact for a fraction in range, and writes its destination alone. A
+  single-use load of the value folds into its memory form as #3767's integer
+  does, from the same bits. Their Zen 5 rows, measured on the 9700X, are the
+  signed truncations' (docs/x86-zen5.md). On other targets, one truncation runs, raising the floating exceptions C's conversion raises and
+  no others (#2562):
   `ucomis*` compares the value with 2^63; below it, or unordered, the value's
   own bits are truncated, and at 2^63 or more its half (its bits less one in
   the exponent's lowest bit, exact there), whose result is doubled (`cmovb`
@@ -624,8 +648,8 @@ patterns are:
   outgoing arguments write all ten bytes. A load and a
   store are `fld` and `fstp` of them through the address; arithmetic loads both
   operands and `faddp` (`fsubp`, `fmulp`, `fdivp`) `st(1), st(0)`; a negation is
-  `fchs`. A comparison is `fucomip` of the operands in the order that makes
-  each condition one unordered operands fail, as `ucomis` has them, `setcc` and
+  `fchs`. A comparison is `fcomip` (`fucomip` for `==` and `!=`) of the operands in the order that makes
+  each condition one unordered operands fail, as `comis` has them, `setcc` and
   `movzx`, `==` and `!=` with the parity flag. A float or a double goes through
   the x87 scratch object (`fld` or `fstp` of 32 or 64 bits); an integer through
   it too by `fild` of 32 or 64 bits, a narrow signed one sign-extended and an
@@ -1001,13 +1025,13 @@ negative bypass paths and unsafe unsigned bounds.
 Comparisons used by a branch or a select alone do not produce `setcc`. A
 branch's comparison and conditional jump are consecutive records, and a
 select's comparison, `mov` and `cmov` (#2676), an ordered floating one's
-`ucomis`, `mov` and `cmov` (#2791), and a floating `==` or `!=`'s `ucomis`,
+`comis`, `mov` and `cmov` (#2791, #4233), and a floating `==` or `!=`'s `ucomis`,
 `mov`, `cmovne` and `cmovp` where its values don't recur through it (#2922). A comparison producing a value uses
 canonical 32-bit storage and `setcc`. An independent destination is cleared with
 `xor` before `cmp`/`test`; an aliased input is read by the comparison first, then
 `mov r32, 0` clears the destination while preserving the flags. A floating
 comparison's result is in the general class and its inputs in the vector class,
-so it can always clear the result before `ucomis`. Its parity combination for
+so it can always clear the result before `comis` or `ucomis`. Its parity combination for
 unordered equality/inequality touches only the already canonical low byte.
 
 The body uses only RAX, RCX, RDX, RSI, RDI and R8–R10. R11 is reserved for

@@ -15,7 +15,12 @@ requirements. [Command index](README.md).
   without libc, `-static`), static PIEs (`-static -pie`), dynamic PIEs (`-pie`),
   position-dependent dynamic executables (`-no-pie`, #1503: `ET_EXEC` at a
   fixed address with the interpreter; the last of `-pie` and `-no-pie` counts,
-  `-static` makes either static and `-shared` a library, as lld takes them)
+  `-static` makes either static and `-shared` a library, as lld takes them;
+  a static kind starts its inputs under `-Bstatic` for the `-l` search and
+  refuses a needed shared library; the source driver's mixed links, whose
+  `-Bstatic` is the user's `-static` and covers every input, refuse any shared
+  library opened under it, given by path, by `-l` or by a script, needed or
+  not, as GNU ld and lld do: `ForeignCommand.static_refuses_libraries`)
   and shared libraries (`-shared`, `-soname`), with copy relocations and their
   aliases, `__start_`/`__stop_`, `STB_GNU_UNIQUE`, lld's rule for libraries'
   own references, lld's regular symbol table, and a dynamic PIE's own IFUNCs
@@ -64,4 +69,12 @@ requirements. [Command index](README.md).
   RELATIVE relocation) and `-no-pie -pie` as a PIE, by both paths and every
   lane count into the same bytes, which run; test-checker-driver's
   compatibility cases compare a `-fno-pie` object's mixed `-no-pie` link,
-  copies and all, with clang and GNU ld's.
+  copies and all, with clang and GNU ld's. Two libraries of one soname from
+  two directories, given by path (#4194), link in four orders as GNU ld links
+  them: both needed, refused for the later one's export; and both needed with
+  the exporter first, the first under `--as-needed` and unneeded before the
+  later one, and one library given before and after its reference, each
+  needing one library and running; and both under
+  `--as-needed`, needed in one round, the second's name going to a third
+  library, needed beside the first, as both linkers link it. A script names a
+  library by a quoted name with spaces (#4199).

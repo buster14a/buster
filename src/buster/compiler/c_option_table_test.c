@@ -148,6 +148,8 @@ static const OptionTestCase option_test_cases[] = {
     { { "-E", "-P", "-" }, 0, NULL, "FROM_INC", "", NULL, NULL },
     { { "-E", "-P", "--", "m.c" }, 0, "X Y FROM_INC\n", NULL, "", NULL, NULL },
     { { "-fsyntax-only", "empty.c", "--", "-fbuster-unknown" }, 0, NULL, NULL, "warning: -fbuster-unknown: linker input unused because linking was not requested\n", NULL, NULL },
+    // A linker input that doesn't exist is an error without a link too, as clang's (#4226).
+    { { "-fsyntax-only", "empty.c", "--", "-fbuster-missing" }, 1, NULL, NULL, "error: no such file or directory: '-fbuster-missing'\n", NULL, NULL },
     // A value spelled as an option is a value: -M isn't -E's routing, --version isn't a probe, -c isn't -c.
     { { "-o", "-M", "-fsyntax-only", "ret.c" }, 0, NULL, ":", "ret.c:1:15: warning: non-void function does not return a value [-Wreturn-type]\n", NULL, NULL },
     { { "-o", "--version", "-fsyntax-only", "empty.c" }, 0, NULL, "buster", "", NULL, NULL },
@@ -390,6 +392,8 @@ static void check_test_option_forms(CheckTest* test)
     } fixtures[] = {
         { "empty.c", "" },
         { "-C", "AFTER_OPTIONS\n" },
+        // An unused linker input past --, which must exist as clang checks it (#4226).
+        { "-fbuster-unknown", "" },
         { "m.c", "X Y FROM_INC\n" },
         { "m.txt", "X Y FROM_INC\n" },
         { "ret.c", "int f(void) { }\n" },

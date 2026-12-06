@@ -1042,7 +1042,7 @@ static void tape_cc_to_reg(TapeCC* cc, TapeValue* v, uint32_t cls)
     if (v->kind == TAPE_VALUE_LOCAL && (load & 0x0600u) == 0)
     {
         const uint32_t reg = tape_cc_gp_alloc(cc);
-        tape_x_rb_plain(cc, load, reg, TAPE_RBP, v->disp);
+        BUSTER_TAPE_X_LOCAL(cc, load, reg, v);
         v->kind = TAPE_VALUE_REG;
         v->reg = (uint8_t)reg;
         v->index = 0;
@@ -1215,8 +1215,9 @@ static void tape_cc_load_into(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t 
     const bool wide = tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE);
     if (v->kind == TAPE_VALUE_LOCAL && tape_class_in(from, BUSTER_TAPE_CLASSES_GP))
     {
-        // A local, half of sqlite3.c's arguments: its class's row with rbp for a base; it holds no register.
-        tape_x_rb_plain(cc, tape_x_extend_ops[wide][from], reg, TAPE_RBP, v->disp);
+        // A local, half of sqlite3.c's arguments: its class's row with rbp for a base (or its home's register); it
+        // holds no temporary.
+        BUSTER_TAPE_X_LOCAL(cc, tape_x_extend_ops[wide][from], reg, v);
     }
     else
     {
@@ -1391,17 +1392,105 @@ static uint32_t tape_cc_flags_branch_true(TapeCC* cc, const TapeValue* v)
     return true_list;
 }
 
-// A value no one uses: its registers free, a condition's jumps bound to here.
-static void tape_cc_discard(TapeCC* cc, const TapeValue* v)
+// The symbols of TapeCC.discarded, `used` of them in `table`, that the unit's object neither defines nor refers to
+// yet: their flags in one gather (a symbol's flags are the last of the four bytes read, which stay inside its record).
+static inline __mmask16 tape_cc_discarded_open(const TapeCC* cc, __m512i table, __mmask16 used)
 {
-    if (v->kind == TAPE_VALUE_FLAGS)
+    _Static_assert(sizeof(TapeObjSym) == 32u && offsetof(TapeObjSym, flags) >= 3u, "a symbol's flags are gathered as the top byte of four inside its record");
+    const uint8_t* const base = (const uint8_t*)cc->compiled->syms + offsetof(TapeObjSym, flags) - 3u;
+    const __m512i flags = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), used, _mm512_slli_epi32(table, 5), base, 1);
+    const uint32_t settled = (uint32_t)(BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED | BUSTER_TAPE_SYM_TENTATIVE) << 24;
+    return _mm512_mask_testn_epi32_mask(used, flags, _mm512_set1_epi32((int32_t)settled));
+}
+
+// A symbol's address no one uses, or a function or an object named and not read, for which the path writes nothing.
+// The full pipeline's object refers to the symbol all the same, so in a link's unit (CTapeRequest.linked, #3817) the
+// symbol is kept for the unit's end, unless the object defines it or refers to it already: a static one is marked
+// referred to, so that a body set aside for its first use is compiled as the full pipeline compiles it
+// (tape_cc_deferred_run). Not in code that isn't kept (TapeCC.dead: sizeof's operand, a constant condition's other
+// arm, a constant initializer, whose value its reader keeps), where the full pipeline's object has no reference
+// either. The table is one vector: a symbol is looked for in it with one comparison, and a full table first drops
+// the symbols the object has defined or referred to since.
+static __attribute__((noinline, cold)) void tape_cc_discard_address(TapeCC* cc, const TapeValue* v)
+{
+    TapeObjSym* const sym = cc->compiled->syms + v->sym;
+    if (cc->request->linked && cc->dead == 0 && (sym->flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED | BUSTER_TAPE_SYM_TENTATIVE)) == 0)
+    {
+        if ((sym->flags & BUSTER_TAPE_SYM_STATIC) != 0)
+        {
+            sym->flags |= BUSTER_TAPE_SYM_REFERENCED;
+        }
+        else
+        {
+            __m512i table = _mm512_loadu_si512(cc->discarded);
+            __mmask16 used = (__mmask16)((1u << cc->discarded_count) - 1u);
+            const bool kept = _mm512_mask_cmpeq_epi32_mask(used, table, _mm512_set1_epi32((int32_t)v->sym)) != 0;
+            if (!kept && cc->discarded_count == BUSTER_TAPE_DISCARDED_MAX)
+            {
+                used = tape_cc_discarded_open(cc, table, used);
+                table = _mm512_maskz_compress_epi32(used, table);
+                _mm512_storeu_si512(cc->discarded, table);
+                cc->discarded_count = (uint32_t)__builtin_popcount(used);
+            }
+            if (!kept && cc->discarded_count == BUSTER_TAPE_DISCARDED_MAX)
+            {
+                tape_cc_bail(cc, "a link's unit that discards more symbols' addresses than the path keeps");
+            }
+            else if (!kept)
+            {
+                cc->discarded[cc->discarded_count] = v->sym;
+                cc->discarded_count += 1;
+            }
+        }
+    }
+}
+
+// The unit's end for those: a symbol the object still neither defines nor refers to is one the full pipeline's object
+// refers to, and a link of the path's could pass where a link of that one fails for the symbol.
+static __attribute__((noinline, cold)) void tape_cc_discarded_end(TapeCC* cc)
+{
+    const __mmask16 used = (__mmask16)((1u << cc->discarded_count) - 1u);
+    if (tape_cc_discarded_open(cc, _mm512_loadu_si512(cc->discarded), used) != 0)
+    {
+        tape_cc_bail(cc, "a link's unit that discards the address of a symbol its object neither defines nor refers to");
+    }
+}
+
+// A value no one uses: its registers free, a condition's jumps bound to here. The tests are tape_cc_release's, written
+// out so that a symbol or its address, which holds no register and which a link's unit keeps (tape_cc_discard_address),
+// shares the vector register's test: 1,371 of sqlite3.c's 30,568 discards, and no other kind's path gains a test for
+// them. Inline at every use: as a call, which the rule's test first made it at 22 uses, it cost a plain -c of
+// sqlite3.c 0.6 M instructions on the 9700X, and with one test for a condition and a symbol in front, 0.37 M.
+static inline __attribute__((always_inline)) void tape_cc_discard(TapeCC* cc, const TapeValue* v)
+{
+    const uint32_t kind = v->kind;
+    if (kind == TAPE_VALUE_FLAGS)
     {
         tape_cc_patch_chain(cc, v->true_list, tape_cc_here(cc));
         tape_cc_patch_chain(cc, v->false_list, tape_cc_here(cc));
     }
     else
     {
-        tape_cc_release(cc, v);
+        if (((BUSTER_TAPE_KINDS_GP >> kind) & 1u) != 0)
+        {
+            uint32_t freed = 1u << v->reg;
+            if (v->index != 0)
+            {
+                freed |= 1u << (v->index & 15u);
+            }
+            cc->gp_free |= freed & BUSTER_TAPE_GP_TEMPS;
+        }
+        else if ((((BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_XMM) | BUSTER_TAPE_KINDS_SYMBOL) >> kind) & 1u) != 0)
+        {
+            if (kind == TAPE_VALUE_XMM)
+            {
+                cc->xmm_free |= 1u << v->reg;
+            }
+            else
+            {
+                tape_cc_discard_address(cc, v);
+            }
+        }
         cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
     }
 }
@@ -2065,7 +2154,7 @@ static void tape_cc_store_classes(TapeCC* cc, TapeValue* target, TapeValue* valu
             value->type = to_type;
         }
         const int32_t imm = (int32_t)value->imm;
-        tape_x_rb_plain(cc, size == 1u ? 0xc6u : (size == 8u ? 0xc7u | BUSTER_TAPE_X_W : 0xc7u), 0, target->reg, target->disp);
+        tape_x_rb_any(cc, size == 1u ? 0xc6u : (size == 8u ? 0xc7u | BUSTER_TAPE_X_W : 0xc7u), 0, target->reg, target->disp, BUSTER_TAPE_X_HOME(target));
         memcpy(cc->cp, &imm, 4);
         cc->cp += size == 1u ? 1 : 4;
     }
@@ -2075,13 +2164,13 @@ static void tape_cc_store_classes(TapeCC* cc, TapeValue* target, TapeValue* valu
         {
             // The value's load: into its own base where it has one to give, as tape_cc_to_reg chooses.
             const uint32_t reg = value_kind == TAPE_VALUE_IND && value->reg != TAPE_RBP ? value->reg : tape_cc_gp_alloc(cc);
-            tape_x_rb_plain(cc, tape_x_load_ops[from_class], reg, value->reg, value->disp);
+            tape_x_rb_any(cc, tape_x_load_ops[from_class], reg, value->reg, value->disp, BUSTER_TAPE_X_HOME(value));
             value->kind = TAPE_VALUE_REG;
             value->reg = (uint8_t)reg;
             value->index = 0;
             value->flags = 0;
         }
-        tape_x_rb_plain(cc, tape_x_store_ops[to], value->reg, target->reg, target->disp);
+        tape_x_rb_any(cc, tape_x_store_ops[to], value->reg, target->reg, target->disp, BUSTER_TAPE_X_HOME(target));
         cc->gp_free |= 1u << value->reg;
     }
     else
@@ -3956,7 +4045,7 @@ static inline void tape_cc_deref(TapeCC* cc, TapeValue* v, bool unary)
                 // A local pointer, seven of ten of sqlite3.c's members' bases: one load whose bytes are all known
                 // here but the register and the frame's offset.
                 const uint32_t reg = tape_cc_gp_alloc(cc);
-                tape_x_rb_plain(cc, 0x8b | BUSTER_TAPE_X_W, reg, TAPE_RBP, v->disp);
+                BUSTER_TAPE_X_LOCAL(cc, 0x8b | BUSTER_TAPE_X_W, reg, v);
                 v->kind = TAPE_VALUE_IND;
                 v->reg = (uint8_t)reg;
                 v->index = 0;
@@ -4014,10 +4103,11 @@ static __attribute__((noinline, cold)) void tape_cc_not_object(TapeCC* cc, TapeV
 // &x: an object's address.
 static void tape_cc_address(TapeCC* cc, TapeValue* v)
 {
-    if (__builtin_expect(v->kind == TAPE_VALUE_LOCAL && (v->sym & BUSTER_TAPE_LOCAL_REGISTER) != 0, 0))
+    if (__builtin_expect(v->kind == TAPE_VALUE_LOCAL && ((v->sym & BUSTER_TAPE_LOCAL_REGISTER) | BUSTER_TAPE_X_HOME(v)) != 0, 0))
     {
-        // A register object's address: clang's error (#3820).
-        tape_cc_bail(cc, "the address of a register object");
+        // A register object's address: clang's error (#3820). A home's has none, and the census that made it saw no
+        // `&` before its name: a path that takes an address unseen leaves rather than read the frame.
+        tape_cc_bail(cc, (v->sym & BUSTER_TAPE_LOCAL_REGISTER) != 0 ? "the address of a register object" : "the address of a home");
     }
     const uint32_t cls = tape_cc_class(cc, v->type);
     tape_cc_ready(cc, v);
