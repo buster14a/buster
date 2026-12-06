@@ -1205,12 +1205,12 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_format(TapeCC* cc,
 // `name`), is an asm label's `label` (TapeCompiled.names) (#3820).
 static bool tape_cc_static_label_is(const TapeCC* cc, uint32_t function, uint32_t name, uint32_t label)
 {
-    const TapeIdents* const idents = cc->tape->names;
+    const TapeIdents* const names = cc->tape->names;
     const char* const text = (const char*)cc->compiled->names + label;
-    const uint32_t function_length = tape_ident_length(idents, function);
-    const uint32_t name_length = tape_ident_length(idents, name);
-    return strlen(text) == (uint64_t)function_length + 1u + name_length && memcmp(text, tape_ident_text(idents, function), function_length) == 0 &&
-           text[function_length] == '.' && memcmp(text + function_length + 1u, tape_ident_text(idents, name), name_length) == 0;
+    const uint32_t function_length = tape_ident_length(names, function);
+    const uint32_t name_length = tape_ident_length(names, name);
+    return strlen(text) == (uint64_t)function_length + 1u + name_length && memcmp(text, tape_ident_text(names, function), function_length) == 0 &&
+           text[function_length] == '.' && memcmp(text + function_length + 1u, tape_ident_text(names, name), name_length) == 0;
 }
 
 // An asm label with a '.' (`label`, TapeCompiled.names), or a function's static object (`function`, `name`) once one is

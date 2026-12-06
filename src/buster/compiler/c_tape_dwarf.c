@@ -429,9 +429,9 @@ static inline uint8_t* tape_dwarf_sleb(uint8_t* p, int64_t value)
 // An identifier's name with its NUL. (Copied 32 bytes a step: the names' bytes are readable past any name's end.)
 static inline uint8_t* tape_dwarf_name(const TapeCC* cc, uint8_t* p, uint32_t ident)
 {
-    const TapeIdents* const idents = cc->tape->names;
-    const uint8_t* const text = (const uint8_t*)tape_ident_text(idents, ident);
-    const uint32_t length = tape_ident_length(idents, ident);
+    const TapeIdents* const names = cc->tape->names;
+    const uint8_t* const text = (const uint8_t*)tape_ident_text(names, ident);
+    const uint32_t length = tape_ident_length(names, ident);
     for (uint32_t i = 0; i <= length; i += 32)
     {
         _mm256_storeu_si256((__m256i*)(p + i), _mm256_loadu_si256((const __m256i*)(text + i)));
