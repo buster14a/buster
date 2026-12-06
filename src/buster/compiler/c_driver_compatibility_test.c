@@ -203,6 +203,60 @@ static void cc_compat_failure(CCCompatibilityTest* test, const char* name, const
     cc_compat_release(&run);
 }
 
+// Dependency-only -o belongs to publication, including when -MF selects another path (#4222). Neither output may
+// be removed by primary-output cleanup, before or after a successful preprocessing run.
+static void cc_compat_dependency_only_failures(CCCompatibilityTest* test)
+{
+    static const char* const modes[] = { "-M", "-MM" };
+    static const char* const names[] = { "-o", "-MF", "-o then -MF", "-MF then -o" };
+    static const char* const destinations[][5] = {
+        { "-o", "keep.d", NULL },
+        { "-MF", "keep.d", NULL },
+        { "-o", "keep.d", "-MF", "named.d", NULL },
+        { "-MF", "named.d", "-o", "keep.d", NULL },
+    };
+    for (uint32_t mode = 0; mode < sizeof(modes) / sizeof(modes[0]); mode += 1)
+    {
+        for (uint32_t destination = 0; destination < sizeof(destinations) / sizeof(destinations[0]); destination += 1)
+        {
+            for (uint32_t failure = 0; failure < 2; failure += 1)
+            {
+                const bool prepared = cc_compat_write(test, "keep.d", "previous dependency output\n") &&
+                                      cc_compat_write(test, "named.d", "previous named output\n");
+                const char* arguments[10] = {
+                    modes[mode],
+                    failure == 0 ? "missing.c" : "a.c",
+                    "-MT",
+                    failure == 0 ? "output" : "bad\ntarget",
+                };
+                uint32_t count = 4;
+                for (uint32_t i = 0; destinations[destination][i] != NULL; i += 1)
+                {
+                    arguments[count++] = destinations[destination][i];
+                }
+                arguments[count] = NULL;
+                CCCompatibilityRun run = cc_compat_run(test, test->compiler, NULL, arguments);
+                char* kept = cc_compat_read(test, "keep.d");
+                char* named = cc_compat_read(test, "named.d");
+                const bool preserved = prepared && run.status == 1 && kept != NULL && named != NULL &&
+                                       strcmp(kept, "previous dependency output\n") == 0 && strcmp(named, "previous named output\n") == 0;
+                char name[192];
+                snprintf(name, sizeof(name), "%s with %s preserves both files after %s failure", modes[mode], names[destination],
+                         failure == 0 ? "preprocessing" : "rule construction");
+                cc_compat_expect(test, preserved, name);
+                if (!preserved)
+                {
+                    fprintf(stderr, "  status %d, keep.d: %s, named.d: %s, diagnostics: %s\n", run.status,
+                            kept != NULL ? kept : "(missing)", named != NULL ? named : "(missing)", run.errors != NULL ? run.errors : "(missing)");
+                }
+                free(kept);
+                free(named);
+                cc_compat_release(&run);
+            }
+        }
+    }
+}
+
 // A temporary sibling must not add characters to a destination basename. Exercise both sides of the old 11-byte
 // suffix boundary and the directory's actual limit, then a default .d derived from a maximum-length object name.
 static void cc_compat_long_depfiles(CCCompatibilityTest* test)
@@ -1121,6 +1175,7 @@ static int driver_compatibility_tests(const char* compiler, const char* clang)
         cc_compat_oracle(&test, "option values cannot become driver actions", NULL, action_value, "-E");
         const char* const absent[] = { "-M", "-MF", "keep.d", "missing.c", NULL };
         cc_compat_failure(&test, "preprocessing failure preserves old depfile", NULL, absent);
+        cc_compat_dependency_only_failures(&test);
         const char* const malformed[] = { "-c", "-MD", "-MF", "keep.d", "bad.c", NULL };
         cc_compat_failure(&test, "semantic failure preserves old depfile", NULL, malformed);
         const char* const bad_target[] = { "-M", "-MF", "keep.d", "-MT", "bad\ntarget", "a.c", NULL };
