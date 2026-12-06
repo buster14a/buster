@@ -213,8 +213,8 @@ and a state restored there goes with its remembering, so that a closed frame's
 last epilogue has no bracket) and lowers them (`unwind_rows_function`): to the
 fixed descriptor where they spell its simple shape (pushes, one allocation, its
 release and pops), which the vector writer takes, and otherwise to a row
-program (`UnwindFunction.open == BUSTER_UNWIND_ROWS`), which the exact writer
-writes (`unwind_rows_scalar`). For every fixed shape's rows a row program is the
+program (`UnwindFunction.open == BUSTER_UNWIND_ROWS`), which the row writer
+writes (`unwind_rows`). For every fixed shape's rows a row program is the
 fixed writer's bytes exactly: advances use the shortest encoding of each PC
 delta (#1377), a state's remembering takes no advance (the rules in force
 there are those in force since the last row), and a CFA's register or offset alone changes by
