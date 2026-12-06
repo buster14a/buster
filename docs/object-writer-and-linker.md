@@ -4632,11 +4632,19 @@ are the later parts.
     library's needs no namesake before it, and as the entry keeps only the
     earliest reference's position, a cold scan of the partition's records
     finds the regular one (`foreign_regular_reference`). An eclipsed library
-    before a library's reference still keeps an archive member from loading
-    for it. GNU ld loads the member where it had dropped the library when it
-    came, but a later round can bring an earlier reference that needs the
-    library, and a loaded member stays, so this link refuses instead (a
-    known difference). A shadowed library under `--no-as-needed` keeps its
+    that nothing before a name's reference needed, which GNU ld had dropped
+    when it came, keeps no archive member after the reference from loading
+    for it, as GNU ld loads the member when it reaches the archive. But a
+    later round can bring an earlier reference that needs the library, and
+    a loaded member stays, so the decision defers it
+    (`foreign_member_eclipsed`, `ForeignLane.deferred`): once the rounds and
+    the providers have settled, every lane reads its partitions' entries
+    again and needs the members only such libraries still keep out
+    (`foreign_settle`), which join the empty next round, and the rounds
+    resume. No round can then bring a reference before those libraries but
+    the members' own, which come after them. A member before the reference
+    still loads for neither GNU ld nor lld, which keeps the first library of
+    a soname. A shadowed library under `--no-as-needed` keeps its
     name needed when the keep pass rebuilds the needs from their roots, as
     GNU ld appends a skipped library's name. Lane 0 marks
     the needs, and the members not loaded before and the newly needed

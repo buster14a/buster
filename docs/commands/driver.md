@@ -572,7 +572,9 @@ library loaded for the name lacks it; a library needed only for a later
 library's reference listing nothing; a library's first reference needing
 the first library of a name nothing lists, whose later namesake's
 references load nothing; an archive member left out past an eclipsed library that a
-later round needs, and past one for a later library that exports the name;
+later round needs, and past one for a later library that exports the name,
+loaded past one GNU ld had dropped for a library's reference and a regular
+one, and left out where its archive comes before the reference;
 and a shadowed library without `--as-needed` keeping its name needed; a
 static link's `-l:` script naming a shared
 library, refused needed or not, as GNU ld and lld refuse it, a script given

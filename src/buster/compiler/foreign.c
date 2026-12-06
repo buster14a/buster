@@ -84,8 +84,9 @@
 //     foreign_exchange.
 //   - Resolution and archive members: the tables (foreign_entry, foreign_group_entry), foreign_touch, foreign_fold,
 //     foreign_resolve_records, foreign_probe_archives, foreign_probe_libraries, foreign_member_defines_data,
-//     foreign_needed_library, foreign_common_member, foreign_shared_position, foreign_bound_library, foreign_decide,
-//     foreign_resolve and foreign_load.
+//     foreign_needed_library, foreign_common_member, foreign_shared_position, foreign_library_dropped,
+//     foreign_member_eclipsed, foreign_bound_library, foreign_decide, foreign_resolve, foreign_deferred, foreign_settle
+//     and foreign_load.
 //   - Shared libraries' references and versions (#1590, #2910): foreign_library_exports_at, foreign_library_export_at,
 //     foreign_list_names, foreign_library_lists, foreign_library_retains, foreign_library_unplaced,
 //     foreign_library_mentioned, foreign_retain_providers, foreign_retain_unversioned, foreign_keep_libraries,
@@ -615,6 +616,8 @@ struct ForeignLane
     uint64_t* needs;
     uint32_t need_count;
     uint32_t need_capacity;
+    // Whether a decision left a member for the settling (foreign_member_eclipsed, foreign_settle).
+    bool deferred;
     uint64_t nanoseconds[FOREIGN_PHASES];
     uint32_t decisions;
     uint32_t failed_at;
@@ -1634,11 +1637,15 @@ static void foreign_read_indices(Foreign* foreign, ForeignLane* lane)
 // it, as GNU ld skips the shadowed one. Shadowing only grows, so the rounds end. A library's needed one eclipses the
 // earlier ones of its name for the providers, which aren't decided left to right, except for a referring library before
 // the eclipsed one, whose reference GNU ld has when it comes (foreign_library_export_at); a newly eclipsed library sends
-// the next round to find every provider again too. Within a round, the libraries it makes needed claim their names in
-// link order before any library's providers are followed (foreign_retain_providers), so a library shadowed in the
-// round retains no provider, and the version checks read the needed library of a name (foreign_library_loaded). A
-// shadowed library's references that joined the resolution before it was shadowed stay in it: the same file's are the
-// earlier library's too; and a library or archive member loaded for a library shadowed only in a later round stays.
+// the next round to find every provider again too. Nor does an eclipsed library that nothing before a name's reference
+// needed, as GNU ld had dropped it when it came, keep an archive member after it from loading for the reference: as a
+// later round may bring an earlier reference that needs it, which GNU ld had when it came, the member waits until the
+// rounds and the providers have settled (foreign_member_eclipsed, foreign_settle). Within a round, the libraries it
+// makes needed claim their names in link order before any library's providers are followed (foreign_retain_providers),
+// so a library shadowed in the round retains no provider, and the version checks read the needed library of a name
+// (foreign_library_loaded). A shadowed library's references that joined the resolution before it was shadowed stay in
+// it: the same file's are the earlier library's too; and a library or archive member loaded for a library shadowed only
+// in a later round stays.
 
 // The name a DT_NEEDED entry gives `library` by, the output's (foreign_link_libraries) and another library's: its
 // soname, or without one the basename of a -l search's path and the full path of a positional input, as GNU ld and lld
@@ -3525,6 +3532,32 @@ static uint64_t foreign_shared_position(const Foreign* foreign, const ForeignEnt
     return bindable ? foreign_position(foreign->libraries[entry->shared_library - 1].input, 0) : BUSTER_FOREIGN_NO_POSITION;
 }
 
+// Whether GNU ld had dropped a library when an entry's reference came (#4194): a library that a later one of its name
+// eclipses, not needed and before the reference, as nothing before it needed it (foreign_needed_library).
+static bool foreign_library_dropped(const ForeignLibrary* library, const ForeignEntry* entry)
+{
+    return library->eclipsed && !library->needed && foreign_position(library->input, 0) < entry->reference;
+}
+
+// Whether only libraries GNU ld had dropped (foreign_library_dropped) keep a member from loading for an entry's
+// reference (foreign_shared_position), before `bound`, the member's place after the reference: its first library that
+// exports the name, and every later one that does but those shadowed. GNU ld then loads the member after them for the
+// reference, which is undefined when it reaches the archive; for a reference after the archive it loads none, nor does
+// lld, which keeps the first library of a soname. But a later round may bring an earlier reference, which needs the
+// first library when it comes, and then GNU ld keeps the member out: the member waits for the rounds to settle
+// (ForeignLane.deferred, foreign_settle). The rare case of foreign_decide.
+__attribute__((cold, noinline)) static bool foreign_member_eclipsed(const Foreign* foreign, const ForeignEntry* entry, uint64_t bound)
+{
+    bool result = entry->reference < bound && foreign_library_dropped(&foreign->libraries[entry->shared_library - 1], entry);
+    for (uint32_t l = entry->shared_library; result && l < foreign->library_count && foreign_position(foreign->libraries[l].input, 0) < bound; l += 1)
+    {
+        const ForeignLibrary* library = &foreign->libraries[l];
+        const bool candidate = !library->shadowed && !foreign_library_dropped(library, entry);
+        result = !(candidate && import_library_find(&library->library, entry->name, entry->length, entry->hash) != 0);
+    }
+    return result;
+}
+
 // The library, plus 1, that a name with no definition of the executable's binds to when the first library that exports
 // it (ForeignEntry.shared_library) isn't needed: the first needed library that exports it, as GNU ld drops a library
 // under --as-needed that nothing needed when it came, and its exports with it (a later library by its name may be the
@@ -3690,6 +3723,13 @@ static void foreign_decide(const Foreign* foreign, ForeignEntry* entry, const Fo
             foreign_need(lane, entry->owner_archive - 1, entry->owner_member);
             loading = owner;
         }
+        else if (before && foreign->named_twice && foreign_member_eclipsed(foreign, entry, bound))
+        {
+            // The member that the settling loads, unless a library is needed for an earlier reference by then: no
+            // library after it is needed for the name meanwhile.
+            lane->deferred = true;
+            loading = owner;
+        }
     }
     // A library under --as-needed is needed once a strong reference before it finds a name it exports still undefined:
     // a library before the name's definition and the member that loads for it, if any.
@@ -3772,6 +3812,47 @@ static void foreign_resolve(Foreign* foreign, uint32_t index, ForeignLane* lane)
     for (uint64_t p = partitions.begin; p < partitions.end; p += 1)
     {
         foreign_resolve_partition(foreign, (uint32_t)p, index, lane);
+    }
+    start = foreign_time(lane, FOREIGN_PHASE_RESOLVE, start);
+    (void)start;
+    lane_sync();
+}
+
+// Whether a lane deferred a member (ForeignLane.deferred), which then all are cleared of. Lane 0, between syncs.
+static bool foreign_deferred(Foreign* foreign)
+{
+    bool deferred = false;
+    for (uint32_t l = 0; l < foreign->lanes; l += 1)
+    {
+        deferred = deferred || foreign->lane_states[l].deferred;
+        foreign->lane_states[l].deferred = false;
+    }
+    return deferred;
+}
+
+// Every lane, once the rounds and the providers have settled and a decision deferred a member (foreign_member_eclipsed):
+// its partitions' members that only libraries GNU ld had dropped keep out, needed now. No later round can bring a
+// reference before those libraries then, but from the members themselves, which come after them. Every entry is read,
+// as foreign_redecide reads them, in the rare link that defers one.
+__attribute__((cold, noinline)) static void foreign_settle(Foreign* foreign, ForeignLane* lane)
+{
+    uint64_t start = foreign_now();
+    lane->need_count = 0;
+    const Range64 partitions = lane_range(foreign->partition_count);
+    for (uint64_t p = partitions.begin; p < partitions.end; p += 1)
+    {
+        const ForeignTable* table = &foreign->tables[p];
+        for (uint32_t e = 0; e < table->count; e += 1)
+        {
+            const ForeignEntry* entry = &table->entries[e];
+            const ForeignArchive* archive = entry->owner_archive != 0 && entry->reference != BUSTER_FOREIGN_NO_POSITION ? &foreign->archives[entry->owner_archive - 1] : 0;
+            const uint64_t bound = archive != 0 ? foreign_max(foreign_position(archive->input, entry->owner_member + 1), entry->reference) : BUSTER_FOREIGN_NO_POSITION;
+            const bool before = archive != 0 && !foreign_member_loaded(archive, entry->owner_member) && bound < entry->defined;
+            if (before && bound >= foreign_shared_position(foreign, entry) && foreign_member_eclipsed(foreign, entry, bound))
+            {
+                foreign_need(lane, entry->owner_archive - 1, entry->owner_member);
+            }
+        }
     }
     start = foreign_time(lane, FOREIGN_PHASE_RESOLVE, start);
     (void)start;
@@ -4677,7 +4758,22 @@ static void foreign_lane_main(void* argument)
             (void)start;
         }
         added = (uint32_t)lane_broadcast(added, 0);
-        more = foreign_proceed(foreign, lane) && added != 0;
+        const bool going = foreign_proceed(foreign, lane);
+        more = going && added != 0;
+        // Settled: the members a decision deferred (foreign_member_eclipsed) join the empty next round, as foreign_load
+        // makes it again, and the rounds resume if one loads.
+        const bool deferred = going && added == 0 && foreign->named_twice && lane_broadcast(lane_index() == 0 && foreign_deferred(foreign) ? 1 : 0, 0) != 0;
+        if (deferred)
+        {
+            foreign_settle(foreign, lane);
+            uint32_t loaded = 0;
+            if (foreign_proceed(foreign, lane) && lane_index() == 0)
+            {
+                loaded = foreign_load(foreign, foreign->round_count - 1, lane);
+            }
+            loaded = (uint32_t)lane_broadcast(loaded, 0);
+            more = foreign_proceed(foreign, lane) && loaded != 0;
+        }
     }
     if (foreign_proceed(foreign, lane) && foreign->command->library_versions && lane_index() == 0)
     {
