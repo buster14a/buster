@@ -879,6 +879,132 @@ static void cc_mixed_placed_names(CCCompatibilityTest* test)
     cc_compat_release(&program);
 }
 
+// The needed list as GNU ld has it when it comes to each library (#4194): libhp4266.so, which lists libhd4266.so.1, is
+// placed for a reference whatever else needs it, and the links decide libhd24266.so, the first library of that name,
+// only once it is: the list keeps it out of a later library's reference, which goes to libhd34266.so, and
+// libhd44266.so, the needed library of the name, gives the main program's hz4266. libhd4266.so.1, the name's file at
+// run time, is hd44266.c's.
+static void cc_mixed_placed_order(CCCompatibilityTest* test)
+{
+    const bool files = cc_compat_write(test, "hv4266.map", "HV4266 { global: *; };\n") &&
+                       cc_compat_write(test, "hstub4266.c", "int hf4266(void) { return 0; } int hg4266(void) { return 0; } int hk4266(void) { return 0; }\n") &&
+                       cc_compat_write(test, "hdstub4266.c", "int hdstub4266(void) { return 0; }\n") &&
+                       cc_compat_write(test, "hr14266.c", "extern int hf4266(void); int hr14266(void) { return hf4266(); }\n") &&
+                       cc_compat_write(test, "hr24266.c", "extern int hg4266(void); int hr24266(void) { return hg4266(); }\n") &&
+                       cc_compat_write(test, "hp4266.c", "int hf4266(void) { return 3; } int hg4266(void) { return 4; }\n") &&
+                       cc_compat_write(test, "hph4266.c", "int hph4266(void) { return 2; } __asm__(\".symver hph4266, hf4266@HV4266\");\n") &&
+                       cc_compat_write(test, "hw4266.c", "extern int hq4266(void); int hw4266(void) { return hq4266(); }\n") &&
+                       cc_compat_write(test, "hwv4266.c", "extern int hk4266(void); int hwv4266(void) { return hk4266(); }\n") &&
+                       cc_compat_write(test, "hd24266.c", "int hq4266(void) { return 11; } int hk4266(void) { return 11; }\n") &&
+                       cc_compat_write(test, "hd34266.c", "int hq4266(void) { return 23; } int hk4266(void) { return 23; }\n") &&
+                       cc_compat_write(test, "hd44266.c", "int hz4266(void) { return 31; }\n") &&
+                       cc_compat_write(test, "hx4266.c", "extern int hwv4266(void); int hx4266(void) { return hwv4266(); }\n") &&
+                       cc_compat_write(test, "hy4266.c", "extern int hr24266(void); extern int hwv4266(void); int hy4266(void) { return hr24266() + hwv4266(); }\n") &&
+                       cc_compat_write(test, "hmain14266.c",
+                                       "extern int hz4266(void); extern int hr14266(void); extern int hr24266(void); extern int hw4266(void);\n"
+                                       "int hf4266(void) { return 13; } int main(void) { return hz4266() + hr14266() + hr24266() + hw4266() != 71; }\n") &&
+                       cc_compat_write(test, "hmain24266.c",
+                                       "extern int hz4266(void); extern int hr24266(void); extern int hw4266(void); int main(void) { return hz4266() + hr24266() + hw4266() != 58; }\n") &&
+                       cc_compat_write(test, "hmain34266.c",
+                                       "extern int hz4266(void); extern int hr14266(void); extern int hr24266(void); extern int hx4266(void);\n"
+                                       "int hf4266(void) { return 13; } int main(void) { return hz4266() + hr14266() + hr24266() + hx4266() != 71; }\n") &&
+                       cc_compat_write(test, "hmain44266.c",
+                                       "extern int hz4266(void); extern int hr24266(void); extern int hwv4266(void); int main(void) { return hz4266() + hr24266() + hwv4266() != 58; }\n") &&
+                       cc_compat_write(test, "hmain64266.c", "extern int hz4266(void); extern int hy4266(void); int main(void) { return hz4266() + hy4266() != 58; }\n") &&
+                       cc_compat_write(test, "hmain54266.c",
+                                       "extern int hz4266(void); extern int hr14266(void); extern int hw4266(void);\n"
+                                       "int hf4266(void) { return 13; } int main(void) { return hz4266() + hr14266() + hw4266() != 67; }\n") &&
+                       cc_compat_write(test, "ho4266.c", "int ho4266(void) { return 7; }\n") &&
+                       cc_compat_write(test, "hox4266.c", "int hox4266(void) { return 1; }\n") &&
+                       cc_compat_write(test, "hu14266.c", "int hu4266(void) { return 2; }\n") &&
+                       cc_compat_write(test, "hu24266.c", "int ho4266(void) { return 9; }\n") &&
+                       cc_compat_write(test, "hor4266.c", "extern int ho4266(void); int hor4266(void) { return ho4266(); }\n") &&
+                       cc_compat_write(test, "homain4266.c", "extern int hor4266(void); extern int hu4266(void); int main(void) { return hor4266() + hu4266() != 9; }\n");
+    cc_compat_expect(test, files, "write libraries whose needed list a library before them changes");
+    const char* const libraries[][16] = {
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libhstub4266.so", "-Wl,--version-script,hv4266.map", "hstub4266.c", "-o", "libhstub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libhd4266.so.1", "hdstub4266.c", "-o", "libhdstub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libhr14266.so", "hr14266.c", "-Wl,--no-as-needed", "./libhstub4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libhr14266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libhr24266.so", "hr24266.c", "-o", "libhr24266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libhrv4266.so", "hr24266.c", "-Wl,--no-as-needed", "./libhstub4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libhrv4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libhp4266.so", "-Wl,--version-script,hv4266.map", "hp4266.c", "-Wl,--no-as-needed", "./libhdstub4266.so", "-Wl,-rpath,$ORIGIN",
+          "-o", "libhp4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libhph4266.so", "-Wl,--version-script,hv4266.map", "hph4266.c", "-Wl,--no-as-needed", "./libhdstub4266.so", "-Wl,-rpath,$ORIGIN",
+          "-o", "libhph4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libhw4266.so", "hw4266.c", "-o", "libhw4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libhwv4266.so", "hwv4266.c", "-Wl,--no-as-needed", "./libhstub4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libhwv4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libhd4266.so.1", "-Wl,--version-script,hv4266.map", "hd24266.c", "-o", "libhd24266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libhd34266.so", "-Wl,--version-script,hv4266.map", "hd34266.c", "-o", "libhd34266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libhd4266.so.1", "-Wl,--version-script,hv4266.map", "hd44266.c", "-o", "libhd44266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libhd4266.so.1", "-Wl,--version-script,hv4266.map", "hd44266.c", "-o", "libhd4266.so.1", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libho4266.so", "ho4266.c", "-o", "libho4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libhox4266.so", "hox4266.c", "-Wl,--no-as-needed", "./libho4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libhox4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libhu4266.so", "hu14266.c", "-o", "libhu14266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libhu4266.so", "hu14266.c", "-o", "libhu4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libhu4266.so", "hu24266.c", "-o", "libhu24266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libhor4266.so", "hor4266.c", "-Wl,--no-as-needed", "./libhox4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libhor4266.so", NULL },
+        { "-c", "hx4266.c", "-o", "hx4266.o", NULL },
+        { "-c", "hy4266.c", "-o", "hy4266.o", NULL },
+    };
+    for (uint32_t i = 0; i < sizeof(libraries) / sizeof(libraries[0]); i += 1)
+    {
+        CCCompatibilityRun oracle = cc_compat_run(test, test->clang, NULL, libraries[i]);
+        cc_compat_expect(test, oracle.status == 0, "Clang produces a library whose needed list a library before it changes");
+        cc_compat_release(&oracle);
+    }
+    const char* const archives[][4] = {
+        { "rcs", "libhx4266.a", "hx4266.o", NULL },
+        { "rcs", "libhy4266.a", "hy4266.o", NULL },
+    };
+    for (uint32_t i = 0; i < sizeof(archives) / sizeof(archives[0]); i += 1)
+    {
+        CCCompatibilityRun archived = cc_compat_run(test, "ar", NULL, archives[i]);
+        cc_compat_expect(test, archived.status == 0, "create an archive for a library whose needed list a library before it changes");
+        cc_compat_release(&archived);
+    }
+    // The main program defines libhr14266.so's versioned reference before libhp4266.so, which keeps it unplaced, and
+    // libhr24266.so's unversioned reference places it in the rounds, where its versioned one made it needed:
+    // libhw4266.so's reference, decided in the unversioned providers' pass, goes to libhd34266.so.
+    const char* const unversioned[] = { "hmain14266.c", "-Wl,--no-as-needed", "./libhr14266.so", "./libhr24266.so", "-Wl,--as-needed", "./libhp4266.so", "-Wl,--no-as-needed",
+                                        "./libhw4266.so", "-Wl,--as-needed", "./libhd24266.so", "./libhd44266.so", "./libhd34266.so", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "an unversioned reference places a provider a versioned one made needed", unversioned, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libhd34266.so]") == 1, "the later reference goes past the name the placed provider lists");
+    // Nothing needs libhp4266.so before the unversioned providers' pass, which decides it before libhd24266.so.
+    const char* const pass[] = { "hmain24266.c", "-Wl,--no-as-needed", "./libhr24266.so", "-Wl,--as-needed", "./libhp4266.so", "-Wl,--no-as-needed", "./libhw4266.so",
+                                 "-Wl,--as-needed", "./libhd24266.so", "./libhd44266.so", "./libhd34266.so", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "the unversioned providers' pass decides providers in link order", pass, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libhd34266.so]") == 1, "the pass's later reference goes past the name the provider it placed lists");
+    // An archive member needs libhwv4266.so a round after libhr24266.so's unversioned reference placed libhp4266.so:
+    // its versioned reference goes past the name, in the rounds.
+    const char* const round[] = { "hmain34266.c", "-Wl,--no-as-needed", "./libhr14266.so", "./libhr24266.so", "-Wl,--as-needed", "libhx4266.a", "./libhp4266.so", "./libhwv4266.so",
+                                  "./libhd24266.so", "./libhd34266.so", "./libhd44266.so", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "a provider an unversioned reference placed lists its names for a later round", round, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libhd34266.so]") == 1, "the later round's reference goes past the name the placed provider lists");
+    // libhrv4266.so's versioned reference retains libhp4266.so in the round that libhwv4266.so's chose libhd24266.so,
+    // which the list then names: libhwv4266.so is followed again.
+    const char* const same[] = { "hmain44266.c", "./libhrv4266.so", "./libhp4266.so", "./libhwv4266.so", "./libhd24266.so", "./libhd34266.so", "./libhd44266.so", "-Wl,-rpath,$ORIGIN",
+                                 "-o", "program", NULL };
+    cc_mixed_command(test, "a provider retained in the round a later reference was followed lists its names", same, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libhd34266.so]") == 1, "the round's later reference goes past the name the new provider lists");
+    // The same in a later round, an archive member's, after the main program's reference eclipsed libhd24266.so:
+    // libhwv4266.so chose it before the list named it, and only following it again goes past it.
+    const char* const stale[] = { "hmain64266.c", "libhy4266.a", "./libhrv4266.so", "./libhp4266.so", "./libhwv4266.so", "./libhd24266.so", "./libhd34266.so", "./libhd44266.so",
+                                  "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "a reference that chose a library the list names by then is followed again", stale, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libhd34266.so]") == 1, "the reference followed again goes past the name the new provider lists");
+    // libhph4266.so exports hf4266 only at the version, not as its default: GNU ld binds libhr14266.so's reference to
+    // it though the main program defines the name, and its list holds the name.
+    const char* const hidden[] = { "hmain54266.c", "-Wl,--no-as-needed", "./libhr14266.so", "-Wl,--as-needed", "./libhph4266.so", "-Wl,--no-as-needed", "./libhw4266.so",
+                                   "-Wl,--as-needed", "./libhd24266.so", "./libhd44266.so", "./libhd34266.so", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "a provider of a version that isn't its name's default lists its names", hidden, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libhd34266.so]") == 1, "the later reference goes past the name the hidden version's provider lists");
+    // Only the shadowed later library of libhu4266.so's name exports libhor4266.so's reference, and libhox4266.so, which
+    // libhor4266.so lists, lists libho4266.so off the line, which exports it: not refused, as GNU ld's DT_NEEDED search
+    // finds it there.
+    const char* const offline[] = { "homain4266.c", "./libhor4266.so", "./libhu14266.so", "./libhu24266.so", "./libhox4266.so", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "a name a library off the line a hop away may export isn't refused", offline, NULL, true);
+}
+
 static void cc_mixed_named_libraries(CCCompatibilityTest* test)
 {
     bool files = cc_compat_write(test, "named-main.c", "#ifndef EXPECTED\n#define EXPECTED 42\n#endif\nextern int answer(void); int main(void) { return answer() != EXPECTED; }\n") &&
@@ -1009,4 +1135,5 @@ static void cc_mixed_named_libraries(CCCompatibilityTest* test)
     cc_mixed_shadowed_names(test);
     cc_mixed_listed_names(test);
     cc_mixed_placed_names(test);
+    cc_mixed_placed_order(test);
 }

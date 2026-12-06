@@ -666,10 +666,16 @@ library that exports the name at another version still listing its names,
 one an unversioned reference places staying placed though a definition
 before it satisfies its versioned one, and a provider of a shared name
 needed for a reference that an archive member after it defines, past a
-lister nothing needs; a reference left to the loader where the needed
-library of its name lists a library off the line, where only a shadowed
-library has it, and in a `-shared` output, but refused where only another
-library lists one off the line; a
+lister nothing needs; a provider's list read in link order: one placed by an
+unversioned reference in the rounds, for a later round's reference, and in
+the unversioned providers' pass, one retained in the round a later reference
+was followed, a reference that chose a library the list names by then
+followed again, and one of a version that isn't its name's default listing
+its names though the program defines the name; a reference left to the
+loader where the needed library of its name lists a library off the line,
+where only a shadowed library has it, where the referrer's closure reaches
+one, and in a `-shared` output, but refused where only another library
+lists one off the line; a
 static link's `-l:` script naming a shared
 library, refused needed or not, as GNU ld and lld refuse it, a script given
 by path under `-static` and `-static-pie` taking its `-l` input's archive,
