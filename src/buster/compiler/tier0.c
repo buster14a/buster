@@ -861,6 +861,10 @@ struct Tier0RecordSpec
 // A VECTOR LOAD, unary X86 row and SET sharing the row's register (#2815).
 #define BUSTER_TIER0_VARIANT_VECTOR_REGISTER 31
 #define BUSTER_TIER0_VARIANT_CONVERT_HOME 16
+// CONVERT to U32/U64 from F32/F64 on an AVX-512F target, source class less F32 plus the base. These slots otherwise
+// name homes of memory classes, vectors and masks, which never fuse (tier0_vector_convert_home).
+#define BUSTER_TIER0_VARIANT_UNSIGNED_FLOAT 28
+#define BUSTER_TIER0_VARIANT_UNSIGNED_FLOAT_HOME 30
 // A compare's alone, so they share their numbers with a store's INDEX_CONST to OFFSET_HOME.
 #define BUSTER_TIER0_VARIANT_FLAGS 21
 #define BUSTER_TIER0_VARIANT_JUMP_FALSE 26
@@ -2081,6 +2085,19 @@ static void tier0_define_templates(void)
                 if (supported)
                 {
                     tier0_end(BUSTER_TYPED_CONVERT, class, from | (home != 0 ? BUSTER_TIER0_VARIANT_CONVERT_HOME : 0), 0);
+                }
+                if ((class == BUSTER_TYPED_CLASS_U32 || class == BUSTER_TYPED_CLASS_U64) && from_floating)
+                {
+                    // The native unsigned width raises invalid for every out-of-range integral part (#4271); a
+                    // signed 64-bit truncation followed by narrowing does not. Selected only with AVX-512F.
+                    const bool wide = class == BUSTER_TYPED_CLASS_U64;
+                    const uint32_t form = from == BUSTER_TYPED_CLASS_F32 ? (wide ? X86_FORM_VCVTTSS2USI_R64_XM32 : X86_FORM_VCVTTSS2USI_R32_XM32)
+                                                                       : (wide ? X86_FORM_VCVTTSD2USI_R64_XM64 : X86_FORM_VCVTTSD2USI_R32_XM64);
+                    tier0_begin();
+                    tier0_holes_from(no, no, home != 0 ? 1 : no);
+                    tier0_add(home != 0 ? tier0_rh(form, to_register, BUSTER_TIER0_RM_HOME_A) : tier0_rr(form, to_register, from_register));
+                    const uint32_t base = home != 0 ? BUSTER_TIER0_VARIANT_UNSIGNED_FLOAT_HOME : BUSTER_TIER0_VARIANT_UNSIGNED_FLOAT;
+                    tier0_end(BUSTER_TYPED_CONVERT, class, base + from - BUSTER_TYPED_CLASS_F32, 0);
                 }
             }
         }
@@ -6298,7 +6315,8 @@ static void tier0_x87_operand(Tier0Writer* writer, const Tier0Entries* entries, 
 //     SET_LOCAL: slot d − 1 into its object; NEG: fchs;
 //   - ADD, SUB, MUL, DIV: slots d − 2 and d − 1 into st1 and st0, then faddp (fsubp, fmulp, fdivp) st(1), st(0), whose
 //     st(1) − st(0) is the first operand less the last, into slot d − 2;
-//   - the compares: fucomip of the operands in the order that makes each condition one that unordered operands fail
+//   - the compares: quiet fucomip for EQ/NE, signaling fcomip for LT/LE/GT/GE, of the operands in the order that makes
+//     each condition one that unordered operands fail
 //     (a, b as st0, st1 for >, >=; b, a for <, <=, which are b > a and b >= a), as SSE's ucomisd has them, into the
 //     register at d − 2 (EQ and NE with the parity flag, through the register at d − 1);
 //   - CONVERT to F80: a floating value through red zone temporary 0 (fld), an integer one too (fild), widened first: a
@@ -6399,13 +6417,15 @@ static void tier0_emit_x87(const Tier0Function* function, const Tier0Entries* en
     {
         // st0 the first operand (a, at d − 2) for EQ, NE, GT and GE, the last (b) for LT and LE.
         const bool swapped = kind == BUSTER_TYPED_LT || kind == BUSTER_TYPED_LE;
+        // C's relational operators raise invalid for a quiet NaN too; equality raises it only for a signaling NaN.
+        const bool quiet = kind == BUSTER_TYPED_EQ || kind == BUSTER_TYPED_NE;
         const uint8_t result = tier0_integer_depths[depth - 2];
         const uint8_t scratch = tier0_integer_depths[depth - 1];
         tier0_x87_operand(writer, entries, frame, i, swapped ? depth - 2 : depth - 1);
         tier0_x87_operand(writer, entries, frame, i, swapped ? depth - 1 : depth - 2);
-        tier0_put(writer, tier0_x87_register(X86_FORM_FUCOMIP_ST0_ST, 1));
+        tier0_put(writer, tier0_x87_register(quiet ? X86_FORM_FUCOMIP_ST0_ST : X86_FORM_FCOMIP_ST0_ST, 1));
         tier0_put(writer, tier0_x87_register(X86_FORM_FSTP_ST, 0));
-        if (kind == BUSTER_TYPED_EQ || kind == BUSTER_TYPED_NE)
+        if (quiet)
         {
             const bool equal = kind == BUSTER_TYPED_EQ;
             tier0_put(writer, tier0_instruction(equal ? X86_FORM_SETE_RM8 : X86_FORM_SETNE_RM8, 0, result, BUSTER_X86_REGISTER_DIRECT, 0, 0));
@@ -10753,7 +10773,9 @@ static bool tier0_build_vector_tables(void)
     {
         for (uint32_t from = 0; from < BUSTER_TYPED_CLASS_LIMIT; from += 1)
         {
-            const bool home = to < BUSTER_TYPED_CLASSES && from < BUSTER_TYPED_CLASSES &&
+            // Memory classes, vectors and masks never absorb a home; their unused slots include the native unsigned
+            // float variants. Their actual conversions keep their plain, deferred entries.
+            const bool home = to < BUSTER_TYPED_CLASSES && from <= BUSTER_TYPED_CLASS_F64 &&
                               tier0_slot(BUSTER_TYPED_CONVERT, to, from | BUSTER_TIER0_VARIANT_CONVERT_HOME) != BUSTER_TIER0_SLOT_UNSUPPORTED;
             tier0_vector_convert_home[to << 4 | from] = home ? BUSTER_TIER0_PROPERTY_HOME : 0;
         }
@@ -11014,6 +11036,10 @@ static inline __attribute__((always_inline)) bool tier0_vector_fuse(const Tier0F
         const __mmask64 convert = _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_TYPED_CONVERT));
         const __m512i convert_home = tier0_lookup256(tier0_vector_convert_home, _mm512_or_si512(_mm512_slli_epi16(classes, 4), classes_1));
         properties = _mm512_mask_blend_epi8(convert, properties, convert_home);
+        const __mmask64 unsigned_float = function->avx512f ? convert &
+            (_mm512_cmpeq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_TYPED_CLASS_U32)) | _mm512_cmpeq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_TYPED_CLASS_U64))) &
+            _mm512_cmplt_epu8_mask(_mm512_sub_epi8(classes_1, _mm512_set1_epi8(BUSTER_TYPED_CLASS_F32)), _mm512_set1_epi8(2)) : 0;
+        properties = _mm512_mask_mov_epi8(properties, unsigned_float, _mm512_set1_epi8(BUSTER_TIER0_PROPERTY_HOME));
         // The value predicates for this block, and one back and two back.
         const uint64_t labels = bits->labels[block];
         const uint64_t labels_1 = tier0_bits_back(bits->labels, block, 1);
@@ -11065,6 +11091,10 @@ static inline __attribute__((always_inline)) bool tier0_vector_fuse(const Tier0F
         variant = _mm512_mask_mov_epi8(variant, leaf & leaf_constant, tier0_variant(BUSTER_TIER0_VARIANT_CONST));
         variant = _mm512_mask_mov_epi8(variant, leaf & leaf_home & ~convert, tier0_variant(BUSTER_TIER0_VARIANT_HOME));
         variant = _mm512_mask_mov_epi8(variant, leaf & leaf_home & convert, _mm512_or_si512(classes_1, tier0_variant(BUSTER_TIER0_VARIANT_CONVERT_HOME)));
+        const __m512i unsigned_variant = _mm512_add_epi8(classes_1, _mm512_set1_epi8(BUSTER_TIER0_VARIANT_UNSIGNED_FLOAT - BUSTER_TYPED_CLASS_F32));
+        const __m512i unsigned_home = _mm512_mask_add_epi8(unsigned_variant, leaf & leaf_home, unsigned_variant,
+                                                         _mm512_set1_epi8(BUSTER_TIER0_VARIANT_UNSIGNED_FLOAT_HOME - BUSTER_TIER0_VARIANT_UNSIGNED_FLOAT));
+        variant = _mm512_mask_mov_epi8(variant, unsigned_float, unsigned_home);
         variant = _mm512_mask_mov_epi8(variant, home_const, tier0_variant(BUSTER_TIER0_VARIANT_HOME_CONST));
         variant = _mm512_mask_mov_epi8(variant, home_home, tier0_variant(BUSTER_TIER0_VARIANT_HOME_HOME));
         variant = _mm512_mask_mov_epi8(variant, sequential, tier0_variant(BUSTER_TIER0_VARIANT_ATOMIC));

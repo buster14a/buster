@@ -10,7 +10,10 @@ requirements. [Command index](README.md).
 files: `./build/compiler [options] a.c b.c ...`. The units are a lane group's
 items, taken costliest first by their sources' sizes; with `-c`, a C unit goes
 first to [the tape path](driver.md#a-plain--cs-paths-3820) on its lane (#3817,
-`check_units_tape`), which writes its object or leaves it; every other unit runs on one lane
+`check_units_tape`), which writes its object or leaves it (a command that
+links C units alone sends them all to the path in a round of their own first,
+`check_units_tape_lane`, and where the path took one compiles the rest to
+objects for the foreign objects' link); every other unit runs on one lane
 from preprocessing to its code through `check_driver_unit`, the pipeline a
 command of one file runs, its functions on that lane and on the lanes that have
 no unit left to take (#777: the lanes are a board, `CheckEmitBoard`, on which a
@@ -128,7 +131,22 @@ the same command with `--no-tape`: the same standard error and exit status,
 the same dependency files, each taken unit's object its plain `-c`'s and each
 left unit's today's command's, the units left, by `BUSTER_TEST_TAPE_BAILS`,
 those the path leaves alone, and `cc`'s link of the objects running as the
-sources say; the suite's other sections run with `BUSTER_NO_TAPE`, comparing
+sources say; and the path's links: commands that link units the path takes,
+units it leaves, both, an assembly file with them, one unit alone, an
+undefined reference, one in a function nothing calls (which only the path's
+object has), a duplicate definition, a unit with an error, a unit the kept
+links refuse, a function named and not used, one whose address is taken and
+not used, one the emission folds away and one a hint's operand names
+(`__builtin_expect`'s second argument, #4207: an address, a read and a pure
+call, whose code the path doesn't keep and the full pipeline evaluates)
+(each undefined, and defined by another unit), and a table of addresses, more
+unused functions than the path's vector of them holds and names in code that
+isn't kept, which the path keeps, at the same lane counts, `-MD` and `-o`
+every other time, each against `--no-tape`'s: the same standard error and exit
+status, the same output or none, its program interpreter, the program's status
+and output, the same dependency files and no object left behind, and `BUSTER_TEST_TAPE_BAILS` naming the units left and
+each link of the path's objects that failed and was linked again; the suite's
+other sections run with `BUSTER_NO_TAPE`, comparing
 the full pipeline with itself); refusals, one
 of them over a poisoned stack; the merge on lanes against its twin, by
 `--lanes` 1, 2 and 8 and the scalar path (several duplicate definitions, whose
@@ -247,7 +265,10 @@ the census below measures, run in the compile). `--attested=MODE` picks:
   across processes, in a file of the directory for each key: the compiler's
   build (its GNU build ID, read from its own program headers, or its
   executable file's identity) and the command's options but for its inputs,
-  outputs, lanes and reports (`check_attested_memo_key`). A lane loads the
+  outputs (`-o FILE` and `-oFILE`), lanes and reports
+  (`check_attested_memo_key`), in their order among themselves: moving an
+  ignored option keys the same memo, and a kept option's value is never read
+  as an option (`-D -MD` names a macro; #4230). A lane loads the
   file as it opens (`check_attested_memo_load`, the table sized once for its
   records) and appends the hashes it learned as it closes
   (`check_attested_memo_save`), each under the file's `flock`, so that a

@@ -34,7 +34,10 @@
 #: unmeasured Test runtime fixture roots and catalog contracts [1 CPU]
 #: unmeasured Test the RAD Debugger's programs by both tiers and the tape path against clang's [4 CPUs]
 #: unmeasured Test the tape path [1 CPU]
+#: unmeasured Compare the tape path's typed streams with the lowering's [1 CPU]
+#: unmeasured Hold the tape path's generator to the pipe's identifiers [1 CPU]
 #: unmeasured Compare the tape path with the full pipeline on tests/'s and c-testsuite's C files [4 CPUs]
+#: unmeasured Hold the tape path's -S text to its -c object [4 CPUs]
 #: unmeasured Compile the frozen sqlite3.c and c-testsuite's programs with their warm arenas filled, to the same objects
 #: unmeasured Test -S of c-testsuite's programs against -c and GNU as
 #: unmeasured Test the caret display against clang
@@ -62,6 +65,8 @@
 #: unmeasured Compile the lexer's benchmark unit by Tier 1 on one lane and on four [4 CPUs]
 #: unmeasured Link Tier 1's literal pools with clang's and merge their equal entries
 #: unmeasured Test volatile accesses and compiler barriers through the IR and Tier 1's opt-in passes
+#: unmeasured Test Tier 1 floating comparisons' exception flags against Clang under FENV_ACCESS
+#: unmeasured Test unsigned floating truncations' results and exception flags in both tiers
 #: unmeasured Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects
 #: peak 229 Check unity fixture ownership without rebuilding
 #: peak 154 Test the foreign inputs [8 CPUs]
@@ -239,7 +244,10 @@
 70.8 Test the RAD Debugger's programs by both tiers and the tape path against clang's [4 CPUs]
 31.1 Test the direct path's executables [8 CPUs]
 17.7 Test the tape path [1 CPU]
+17.7 Compare the tape path's typed streams with the lowering's [1 CPU]
+17.7 Hold the tape path's generator to the pipe's identifiers [1 CPU]
 70.8 Compare the tape path with the full pipeline on tests/'s and c-testsuite's C files [4 CPUs]
+70.8 Hold the tape path's -S text to its -c object [4 CPUs]
 10.6 Test the lanes [8 CPUs]
 42.8 Test the per-file jobs on the repository's sources, flat [8 CPUs]
 2.0 Test the link representation [8 CPUs]
@@ -385,6 +393,8 @@
 0.5 Test scoped name-resolution kernels
 10.5 Test the partial Zen 5 model and instruction harness
 1.3 Test Tier 1 integer truth round trips against native and instruction-shape oracles
+17.7 Test Tier 1 floating comparisons' exception flags against Clang under FENV_ACCESS
+17.7 Test unsigned floating truncations' results and exception flags in both tiers
 3.6 Test Tier 1's truth values across blocks, stored constants, identities and computed-goto dispatch against native and shape oracles
 1.5 Test Tier 1's rip-relative symbols against a linked native oracle and their instruction shapes
 17.7 Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects

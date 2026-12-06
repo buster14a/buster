@@ -977,6 +977,66 @@ static void check_test_driver_failed_parse_views(CheckTest* test, const char* di
     unlink(source);
 }
 
+// #4217: a plain -c whose object can't be written, its directory missing or its device full, ends with status 1 and the
+// full pipeline's error naming the file, on the tape path as with --no-tape. Each compile runs in a child.
+static void check_test_driver_unwritable_object(CheckTest* test, const char* directory)
+{
+    char source[PATH_MAX];
+    char missing[PATH_MAX];
+    snprintf(source, sizeof(source), "%s/unwritable-object.c", directory);
+    snprintf(missing, sizeof(missing), "%s/unwritable-missing/out.o", directory);
+    const char* const outputs[] = {
+        missing,
+        "/dev/full",
+    };
+    static const char text[] = "int main(void) { return 0; }\n";
+    const bool written = parse_test_write(source, text, sizeof(text) - 1u);
+    check_test_expect(test, written, "the unwritable object's source is written");
+    for (uint32_t i = 0; written && i < BUSTER_ARRAY_LENGTH(outputs) * 2u; i += 1)
+    {
+        const char* const output_path = outputs[i >> 1];
+        const bool full = (i & 1u) != 0;
+        FILE* errors = tmpfile();
+        pid_t child = -1;
+        int status = 0;
+        if (errors != NULL)
+        {
+            fflush(NULL);
+            child = fork();
+            if (child == 0)
+            {
+                const bool ready = dup2(fileno(errors), STDERR_FILENO) == STDERR_FILENO && unsetenv("MAKEFLAGS") == 0 && unsetenv("BUSTER_NO_TAPE") == 0;
+                char* tape_arguments[] = { (char*)"-c", source, (char*)"-o", (char*)output_path };
+                char* full_arguments[] = { (char*)"-c", (char*)"--no-tape", source, (char*)"-o", (char*)output_path };
+                const int code = !ready ? 126 : (full ? run_check_command(BUSTER_ARRAY_LENGTH(full_arguments), full_arguments, false) : run_check_command(BUSTER_ARRAY_LENGTH(tape_arguments), tape_arguments, false));
+                fflush(stderr);
+                _exit(code);
+            }
+        }
+        pid_t waited = -1;
+        do
+        {
+            waited = child > 0 ? waitpid(child, &status, 0) : -1;
+        }
+        while (waited < 0 && child > 0 && errno == EINTR);
+        char* output = NULL;
+        size_t length = 0;
+        const bool read = errors != NULL && waited == child && pp_test_read_output(errors, &output, &length);
+        char expected[PATH_MAX + 64];
+        snprintf(expected, sizeof(expected), "error: could not write object file %s\n", output_path);
+        const bool passed = read && WIFEXITED(status) && WEXITSTATUS(status) == 1 && strstr(output, expected) != NULL;
+        char description[160];
+        snprintf(description, sizeof(description), "an unwritable object (%s, %s) is the driver's error naming it", i >> 1 != 0 ? "/dev/full" : "a missing directory", full ? "--no-tape" : "the tape path");
+        check_test_expect(test, passed, description);
+        free(output);
+        if (errors != NULL)
+        {
+            fclose(errors);
+        }
+    }
+    unlink(source);
+}
+
 // The address space a process of the executable at `path` maps for its image before it runs: its loadable segments'
 // pages. 0 if it can't be read. Unused where a sanitizer leaves check_test_driver_address_limit out.
 static __attribute__((unused)) uint64_t check_test_driver_image_bytes(const char* path)
@@ -10836,6 +10896,7 @@ static int run_checker_driver_tests(int argc, char** argv)
             check_test_driver_reservation_failure(&test);
             check_test_driver_epoch_refusal(&test);
             check_test_driver_failed_parse_views(&test, directory);
+            check_test_driver_unwritable_object(&test, directory);
         }
         if (!lazy && check_test_driver_takes())
         {
@@ -11610,6 +11671,7 @@ static int run_checker_driver_tests(int argc, char** argv)
             if (!lazy && check_test_driver_takes())
             {
                 check_test_driver_tier1_schedule(&test, clang, executable, directory);
+                check_test_driver_tier1_schedule_shuffles(&test, clang, executable, directory);
             }
             if (!lazy && check_test_driver_takes())
             {

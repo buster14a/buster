@@ -66,14 +66,10 @@
 #endif
 // A test's: the tokens the scratch arrays hold, or 0 for the bound above. (The unit with debug information has no
 // tests of its own to set it, as tape_huge_way_forced.)
-// A test's: the front's thread started for every unit, before its first window, so that it fills them all, as a
-// unit's programs of a few tokens otherwise never start it (BUSTER_TAPE_PIPE_ALONE_WINDOWS).
-#if BUSTER_TAPE_DWARF
+#if BUSTER_TAPE_VARIANT
 static const uint32_t tape_pipe_scratch_forced = 0;
-static const bool tape_pipe_thread_forced = false;
 #else
 static uint32_t tape_pipe_scratch_forced;
-static bool tape_pipe_thread_forced;
 #endif
 // The ways the generator takes a window, counted for CTapeRequest.out_pipe_windows: in place, behind the tokens it
 // kept in the room before the window, copied behind them into the scratch arrays; the windows among them that the
@@ -84,6 +80,7 @@ static bool tape_pipe_thread_forced;
 #define BUSTER_TAPE_PIPE_GROWN 3u
 #define BUSTER_TAPE_PIPE_STARTED 4u
 #define BUSTER_TAPE_PIPE_WAYS 5u
+_Static_assert(BUSTER_TAPE_PIPE_WAYS == BUSTER_C_TAPE_PIPE_COUNTS, "the request's counts are the pipe's ways");
 // A wait's reads of the word, a pause between them, before its sleep on the futex. No mwaitx between the two, as
 // lane.c's waits have: on the 9700X the compile of sqlite3.c on one core's two threads took 11.19 ms with the sleep
 // alone, 11.25 with 20 us of mwaitx before it and 11.41 with a millisecond (8.94, 8.97 and 9.07 on two cores), and
@@ -144,8 +141,9 @@ struct TapePipe
 #endif
     uint32_t scratch_tokens;
     uint32_t taken;        // windows the generator has taken, those it filled itself among them
-    uint32_t ahead;        // the windows it fills itself before it starts the front's thread: 0 where a test forces
-                           // the thread, BUSTER_TAPE_PIPE_ALONE_WINDOWS otherwise
+    uint32_t ahead;        // the windows it fills itself before it starts the front's thread: 0 where a test asks
+                           // for the thread before the first (CTapeRequest.tape_pipe_thread),
+                           // BUSTER_TAPE_PIPE_ALONE_WINDOWS otherwise
     bool threaded;         // the windows from `first` on come from the front's thread
     bool alone;            // the generator fills every window itself (the unit ended in its first, the compile may
                            // run on one CPU alone, or the thread couldn't be had)
@@ -265,15 +263,15 @@ static bool tape_pipe_two_cpus(void)
 
 // The pipe over the front's tape: the generator's view, an empty window whose first refill fills the unit's first
 // (tape_pipe_refill). Nothing else is made, and the CPUs the compile may run on aren't asked, until the unit outlasts
-// the windows the generator fills itself. NULL where the arena has no room: the caller compiles the tape itself then,
-// on one thread.
-static Tape* tape_pipe_open(Tape* tape, TapeArena* arena)
+// the windows the generator fills itself, or for a test that asks for the `thread` from the unit's start, until the
+// first refill. NULL where the arena has no room: the caller compiles the tape itself then, on one thread.
+static Tape* tape_pipe_open(Tape* tape, TapeArena* arena, bool thread)
 {
     TapePipe* const pipe = (TapePipe*)tape_arena_span(arena, sizeof(TapePipe));
     if (pipe != NULL)
     {
         pipe->tape = tape;
-        pipe->ahead = tape_pipe_thread_forced ? 0u : BUSTER_TAPE_PIPE_ALONE_WINDOWS;
+        pipe->ahead = thread ? 0u : BUSTER_TAPE_PIPE_ALONE_WINDOWS;
         pipe->scratch_tokens = tape_pipe_scratch_forced != 0 ? tape_pipe_scratch_forced : BUSTER_TAPE_PIPE_SCRATCH_TOKENS;
         // The view's empty window is the tape's, which holds no token yet (its padding is TAPE_END's zeros).
         Tape* const view = &pipe->view;

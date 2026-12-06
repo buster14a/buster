@@ -35,6 +35,11 @@
 #define BUSTER_TAPE_QUALIFIER_VOLATILE 2u
 #define BUSTER_TAPE_QUALIFIER_RESTRICT 4u
 #define BUSTER_TAPE_TYPE(base) ((uint32_t)(base) << BUSTER_TAPE_TYPE_SHIFT)
+// The volatile bit of each level a handle qualifies (the base's and its first two pointers'): a handle without any is no
+// volatile object's, the one test before tape_cc_own_qualifiers asks which level is its own (#4196).
+#define BUSTER_TAPE_TYPE_VOLATILES (BUSTER_TAPE_TYPE_VOLATILE * 0x15u)
+_Static_assert(BUSTER_TAPE_TYPE_VOLATILES == ((BUSTER_TAPE_QUALIFIER_VOLATILE << 3) | (BUSTER_TAPE_QUALIFIER_VOLATILE << 5) | (BUSTER_TAPE_QUALIFIER_VOLATILE << 7)),
+               "a volatile bit at each qualified level's shift");
 
 // The types' table, and its top BUSTER_TAPE_ENUM_TYPES entries, which are enums' (#3820): each enum's type is a copy of
 // its integer type there, its `inner` that type, and its enumerators' type a copy of int's, `inner` int's; both have
@@ -361,9 +366,20 @@ typedef enum TapeValueKind
 // 128-bit integer in a register or a constant alone, and no arm's, so no conversion check reads it; a load clears it.
 #define BUSTER_TAPE_VALUE_TEMPORARY 0x02u
 
+// An assignment's memory result was already written (#4196), so discarding it must not introduce a volatile load.
+// Actual volatile destinations keep their converted result separately (#4280); a nonvolatile destination can still
+// carry this mark when its pointed-to type is volatile. The bit is BUSTER_TAPE_VALUE_WIDE_POOL's, which a constant
+// alone has, and an arm's, which a register's does; a load clears it.
+#define BUSTER_TAPE_VALUE_WRITTEN 0x04u
+// The mark for a place of the type `type` once written: a type volatile at any level's alone (a register's arms keep
+// their bit), without a branch.
+#define BUSTER_TAPE_WRITTEN_MARK(type) ((uint32_t)(((type) & BUSTER_TAPE_TYPE_VOLATILES) != 0) * BUSTER_TAPE_VALUE_WRITTEN)
+
 // The kinds that hold a general register, and the ones that are an object in memory.
 #define BUSTER_TAPE_KINDS_GP (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG_DISP))
 #define BUSTER_TAPE_KINDS_MEMORY (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_LOCAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_GLOBAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND_SLOT))
+// A symbol or its address: discarded, a link's unit keeps it (tape_cc_discard, tape_cc_keep_symbol).
+#define BUSTER_TAPE_KINDS_SYMBOL (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_GLOBAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_ADDR_GLOBAL))
 
 #define BUSTER_TAPE_INDEX_PRESENT 0x80u
 
@@ -480,6 +496,9 @@ enum
 
 #define BUSTER_TAPE_VALUE_STACK 512u
 #define BUSTER_TAPE_OP_STACK 512u
+// The discarded addresses of symbols a link's unit keeps for its end (TapeCC.discarded): one vector of them. A unit
+// with more that its object neither defines nor refers to, all at once, leaves.
+#define BUSTER_TAPE_DISCARDED_MAX 16u
 #define BUSTER_TAPE_CONTROL_STACK 256u
 
 typedef struct TapeUndo TapeUndo;
@@ -711,6 +730,7 @@ struct TapeCC
     uint32_t case_count;
     uint32_t case_capacity;
     uint64_t* case_keys;       // two scratch columns for sorting a completed switch's values
+    uint64_t* enum_keys;       // two scratch columns for an enum switch's -Wswitch check (tape_cc_switch_enum_check)
 
     TapeF80* f80_values;       // the long double constants: a constant value's imm is its index here (c_tape_f80.c)
     uint32_t f80_count;
@@ -795,6 +815,17 @@ struct TapeCC
     uint32_t transparent_count;
     uint32_t unevaluated;      // sizeof's, _Alignof's or a _Generic's controlling operands open: an assignment, ++ or --
                                // there is -Wunevaluated-expression's (#3820)
+    // Hints' operands open (#4207): __builtin_assume's, and __builtin_expect's second argument. Their code isn't kept
+    // (cc->dead counts them), but the diagnostics take them as evaluated, as clang's do; an effect there leaves
+    // (tape_cc_hint_effect). `hinted` counts both, `expected` the second ones.
+    uint32_t hinted;
+    uint32_t expected;
+    // BUSTER_TAPE_TYPE_VOLATILES while a hint's operand is open, else 0: a binary operator's one rare test takes a
+    // volatile operand's type there (tape_cc_binary), whose read in place is an effect (#4196, #4207).
+    uint32_t hint_volatiles;
+    // Where a call's comma looks further (tape_expr_comma): at the value stack's end, or lower while a __builtin_expect's
+    // first argument is being read, whose comma opens the second (tape_cc_argument_watch).
+    TapeValue* argument_limit;
     uint32_t init_zero;        // the last automatic scalar's initializer stored the constant 0 (#3820, tape_cc_const_zero)
     uint32_t init_runtime;     // an automatic object's initializer stored a value that isn't a constant
     uint64_t* init_spans;      // initializer lists' spans of entries, [start, end) bit pairs (TapeInitTrack)
@@ -845,6 +876,10 @@ struct TapeCC
 
     // What a unit that uses none of it never touches, after everything else so that nothing above moves.
     uint32_t vector_pending;   // vector_size attributes read and not yet applied by a typedef (tape_cc_declaration)
+    // In a link's unit (CTapeRequest.linked), the symbols whose addresses were discarded while the object neither
+    // defined nor referred to them (tape_cc_keep_symbol); the unit's end leaves if one stayed so.
+    uint32_t discarded_count;
+    uint32_t discarded[BUSTER_TAPE_DISCARDED_MAX];
     uint32_t pack;             // #pragma pack's packing from here on: 1, or 0 for none (TAPE_PRAGMA_PACK)
     // Static nodebug functions' bodies, set aside as tokens at their definitions and compiled at the unit's end
     // where something used them (tape_cc_defer, tape_cc_deferred_run): clang's intrinsic headers define thousands.
@@ -1069,6 +1104,8 @@ static inline void tape_x_rb(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t bas
     }
 }
 
+static void tape_cc_keep_symbol(TapeCC* cc, uint32_t index);
+
 static __attribute__((noinline)) void tape_x_global(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t sym, int64_t addend, uint32_t type)
 {
     uint8_t* p = tape_x_head(cc->cp, op, reg, 0, 0);
@@ -1077,6 +1114,11 @@ static __attribute__((noinline)) void tape_x_global(TapeCC* cc, uint32_t op, uin
     if (cc->dead == 0)
     {
         tape_object_reloc(cc->compiled, TAPE_SECTION_TEXT, (uint64_t)(p + 1 - cc->text), sym, addend, type);
+    }
+    else if (cc->hinted != 0)
+    {
+        // A hint's operand, whose code isn't kept (#4207): a link's unit keeps the symbol the full pipeline refers to.
+        tape_cc_keep_symbol(cc, sym);
     }
     cc->cp = p + 5;
 }
@@ -1460,34 +1502,26 @@ static __attribute__((noinline)) void tape_cc_spill_value(TapeCC* cc, TapeValue*
         // The address in one register first.
         tape_cc_collapse(cc, v);
     }
+    else if (v->kind == TAPE_VALUE_REG_DISP && v->disp != 0)
+    {
+        // This temporary leaves its register here. Form its address before the store with LEA: a spill may sit
+        // between a compare and its branch or SETcc, so adding the displacement in the slot would destroy flags.
+        tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, v->reg, v->reg, v->disp);
+    }
     const int32_t slot = tape_cc_temp_slot(cc, 8, 8);
     tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, v->reg, TAPE_RBP, slot);
     cc->gp_free |= 1u << v->reg;
-    if (v->kind == TAPE_VALUE_REG)
-    {
-        v->kind = TAPE_VALUE_LOCAL;
-        v->reg = TAPE_RBP;
-        v->disp = slot;
-        v->sym = 0;
-    }
-    else if (v->kind == TAPE_VALUE_IND)
+    if (v->kind == TAPE_VALUE_IND)
     {
         v->kind = TAPE_VALUE_IND_SLOT;
         v->sym = (uint32_t)slot;
     }
     else
     {
-        // REG_DISP: the sum, kept as a pointer value.
-        const int32_t disp = v->disp;
         v->kind = TAPE_VALUE_LOCAL;
         v->reg = TAPE_RBP;
         v->disp = slot;
         v->sym = 0;
-        if (disp != 0)
-        {
-            const TapeValue m = *v;
-            tape_x_alu_mi(cc, TAPE_ALU_ADD, &m, disp, 8);
-        }
     }
 }
 
@@ -1586,7 +1620,8 @@ static inline uint32_t tape_cc_xmm_alloc(TapeCC* cc)
     return reg;
 }
 
-// A value's registers are free again.
+// A value's registers are free again (tape_cc_discard writes these tests out: a kind that comes to hold a register is
+// added there too).
 static inline void tape_cc_release(TapeCC* cc, const TapeValue* v)
 {
     const uint32_t kind = v->kind;

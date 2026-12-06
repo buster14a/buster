@@ -98,6 +98,14 @@ contract and regression coverage.
 
 ## Tier 0 tests
 
+Long-double relational comparisons (`<`, `<=`, `>` and `>=`) use signaling
+`fcomip`, so a quiet NaN raises `FE_INVALID`; equality and inequality keep
+quiet `fucomip` (#4270). `tests/driver/tier1_float_exceptions.c` exercises
+both tiers at x86-64 and x86-64-v4 against Clang under `FENV_ACCESS`, including
+quiet comparison builtins, branches, selects and loads on either side. Its
+results and exception flags must match the oracle, and its disassembly checks
+the comparison forms; the [Tier 1 guide](tier1.md) gives the command.
+
 `./build/compiler test-tier0 [--seed N] [--count N] [--cross-check
 [--cross-count N] [--clang PATH] [--keep]]` (about 2.8 s on the 9700X, and
 22.3 s with `--cross-check`, on CPUs 0 to 7 as its job runs it) checks `tier0.c` on programs from
@@ -127,6 +135,16 @@ conversion's destination before `cvtsi2ss`/`cvtsi2sd`, and before
 `cvtss2sd`/`cvtsd2ss` but in place, which would otherwise wait on the
 register's last value (#3308); `conversion zeroes` checks the same of every
 class's conversion to `float` and `double`, of a home and of a register.
+Float and double truncations to unsigned 32- and 64-bit integers use
+`vcvttss2usi`/`vcvttsd2usi` where `Tier0Function.avx512f` admits them (#4271).
+The C producer sets that flag from the function's output target; neither the
+host ISA nor AVX512VL decides it. Register and home operands use the existing
+batched template expansion, and targets without AVX512F retain their previous
+sequences. `test-tier1-emit`'s unsigned-truncation suite also runs Tier 0's
+register, frame-home and loaded operands against hardware, including MXCSR
+flags and unmasked invalid traps. The C-driver regression is
+`tests/driver/float_unsigned_truncation.c`, run by the correctness inventory
+for both tiers at x86-64-v4 and AVX512F without AVX512VL.
 Every program's functions are also compiled together, each pass over all of
 them before the next (`tier0_compile_batch`, #2874), the list taken again until
 it is past a batch's 32 functions: each one's code must be its own compile's

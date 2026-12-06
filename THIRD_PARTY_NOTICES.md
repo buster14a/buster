@@ -17,6 +17,24 @@ the maintainer's confirmation does not purport to grant anyone else's rights.
 
 ## Path and portion inventory
 
+The assembler's signed division/remainder correction for #4310 and the
+preprocessor's extended `__VA_OPT__` recipe lengths for #4311, together with
+their regression fixtures and generated boundary checks, are original project
+material under the default terms. Clang 23.1.4 at LLVM revision
+`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5` and GNU as run externally as
+behavioral oracles. No upstream implementation, fixture or generated table is
+imported.
+
+The unsigned floating-truncation fixes for #4271 in Tier 0, the typed-stream
+producer and Tier 1, their hardware-oracle checks, and
+`tests/driver/float_unsigned_truncation.c` are original project material under
+the default terms. The static-address warning checks and runtime fixtures for
+#4109 are original too. Clang 23.1.4 at LLVM revision
+`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5` runs externally as the diagnostic,
+conversion-result and floating-exception oracle. No upstream implementation,
+fixture or timing data is imported; unmeasured Zen 5 instruction rows remain
+unmeasured.
+
 The `sizeof` operand and `__builtin_choose_expr` statement recovery, synthetic
 view warning filtering, duplicate-weakref handling and first-target selection
 for #1447 are original project material under the default terms. Their runtime

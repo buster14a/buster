@@ -1230,13 +1230,17 @@ static AsmExpr asm_combine(AsmParser* parser, AsmExpr left, AsmExpr right, uint1
         case '/':
         case '%':
         {
-            if (right.value == 0)
+            // GAS interprets both operands as signed 64-bit patterns. Widen after interpreting the sign so that
+            // INT64_MIN / -1 and its remainder stay defined in the host, including a quotient used by another op.
+            const __int128 dividend = (int64_t)left.value;
+            const __int128 divisor = (int64_t)right.value;
+            if (divisor == 0)
             {
                 asm_fail(parser, location, "division by zero");
             }
             else
             {
-                result.value = op == '/' ? left.value / right.value : left.value % right.value;
+                result.value = op == '/' ? dividend / divisor : dividend % divisor;
             }
         }
         break;

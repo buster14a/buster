@@ -317,15 +317,17 @@ relocations or unwind offsets. No such pass runs after it. The final writer
 uses the selected lane count and exact/vector path.
 
 The original `Foreign`, its input mappings, the names arena, every compact
-link and the CIE history remain alive through writing. The command releases
-them after the writer returns, including error paths. The terminal CIE
+link and the CIE history remain alive through writing. A caller that goes on
+running (the source driver's mixed links, the tests) releases them after the
+writer returns, including error paths; `link-foreign`'s own process leaves
+them to its exit ("Memory and the process's exit"). The terminal CIE
 result is a caller contract, not a runtime type barrier; it must not go to
 ET_REL output or another GC/original-import pass.
 
 ## Debug information
 
 The importer leaves the inputs' non-allocated sections out of the link, so the
-conversion builds the output's DWARF beside it (`foreign_debug.c`, #395): each
+conversion describes the output's DWARF beside it (`foreign_debug.c`, #395): each
 selected object's debug sections (`.debug_info`, `.debug_abbrev`,
 `.debug_line`, `.debug_str`, `.debug_line_str`, `.debug_loclists`,
 `.debug_rnglists`, `.debug_aranges`, `.debug_addr`, `.debug_str_offsets`,
@@ -341,17 +343,24 @@ section has its contributions' largest alignment (a compressed one's
 `ch_addralign`), in the file and in its `sh_addralign`, as GNU ld and lld
 align it.
 
-Each debug relocation is applied where the layout doesn't decide it and left
-to the writer where it does:
+No byte of a debug section is copied before the write (#4273). Each
+contribution is a part of its output section (`ExecutableDebugPart`) that the
+writer reads where the input has it, in its file's mapping, with its
+relocation section's entries and a table of what each of its object's symbols
+means to them. As a lane stages a chunk of the output that holds a part's
+bytes, it copies them into its buffer, applies the relocations whose fields
+are in the chunk, hashes the buffer and writes it (`executable_debug_apply`).
+A relocation's value:
 
 - a reference into a debug section (`DW_FORM_sec_offset`'s and `DW_FORM_strp`'s
   `R_X86_64_32`, or `R_X86_64_64` in 64-bit DWARF) is that section's place in
-  its output section plus the symbol's value and the addend, written now;
+  its output section plus the symbol's value and the addend;
 - a reference to code or data the link keeps (a `DW_AT_low_pc`'s or a line
   program's `R_X86_64_64`, an `R_X86_64_32` address, a thread-local's
-  `R_X86_64_DTPOFF32` or `_64`) is the writer's, by the link's symbol
-  (`ExecutableOptions.debug_sections`), which patches the definition's address
-  or the thread-local's offset in the TLS segment after the layout;
+  `R_X86_64_DTPOFF32` or `_64`) is the link's symbol's: the definition's
+  address, or the thread-local's offset in the TLS segment, which the lanes
+  work out for every symbol once the layout is known
+  (`executable_debug_addresses`);
 - a reference to a section that COMDAT selection or `--gc-sections` dropped, or
   to an excluded debug section, or to a symbol the link has none of, gets lld's
   tombstone: all ones in `.debug_names`, whose name index would read 0 as its
@@ -365,37 +374,80 @@ section and a 4-byte field's value past its range: `R_X86_64_32`'s unsigned,
 `R_X86_64_DTPOFF32`'s signed, as GNU ld and lld check them. So are two fields
 of a section that overlap, which GNU ld and lld write in the relocations'
 order and compilers never emit: their bytes would otherwise depend on which of
-the writer's lanes patched last, or on a field written in the conversion being
-patched again after. Fields out of order that don't overlap are taken. A relocation
+the output's chunks they fell in. Fields out of order that don't overlap are
+taken: the writer gets a sorted copy of their relocations. A relocation
 without a symbol is its addend, as GNU ld writes an address's (lld writes its
 tombstone for any relocation without a symbol in a debug section). A compressed section (`SHF_COMPRESSED` of type `ELFCOMPRESS_ZLIB`, which
 GNU as writes for `-g` by default and GCC's and clang's `-gz` ask for)
-contributes its bytes decompressed by `inflate.c` (written from RFCs 1950 and
+is a part whose bytes `inflate.c` decompresses (written from RFCs 1950 and
 1951), at the size and alignment its compression header gives; another
 compression (`-gz=zstd`'s) is refused, and so is a zlib stream that doesn't
 decompress to its size or whose Adler-32 differs, even where the header
 declares no bytes.
 
-The build is a plan and two passes. The plan, on the calling thread or lane 0,
-places each section in its output section and lists the contributions and the
-relocation sections. The bytes pass copies or decompresses each contribution,
-and the relocations pass applies each relocation section's relocations, each
-into its own range of the records, which the end compacts in order. On lanes,
-each pass's items go costliest first (a large object's sections are separate
+The conversion's part is a plan and two passes. The plan, on the calling thread
+or lane 0, places each section in its output section, lists the parts by kind
+and resolves each object's symbols once into the table of what they mean (a
+place in a debug section, the link's symbol, nothing, or left to the check
+below). The streams pass decompresses the compressed contributions, and the
+relocations pass checks each relocation section's entries, so that the writer,
+which has opened the output by then, meets none it can't apply but one whose
+value the layout decides (an address past an `R_X86_64_32`'s 4 bytes, a
+thread-local offset of a symbol that isn't thread-local). On lanes, each
+pass's items go costliest first (a large object's sections are separate
 streams to decompress) with a sync between the passes; the calling thread takes
-them in order. Either way the same bytes and records come out. A relocation
-section's relocations go eight at a time by the vector path: the plan resolves
-each object's symbols once into a table of what they mean (a place in a debug
-section, the link's symbol, a tombstone, or left to the exact path), so that a
-batch takes one gather, then scatters its fields and compresses its records
-for the writer. A batch with a rare relocation (a type DWARF doesn't use, a
-field outside the section, a symbol through `SHN_XINDEX`, a value that doesn't
-fit, fields out of order) goes to the exact path, its twin, which reads the
-symbols themselves and which `--scalar` takes for all of them. A
+them in order. The check takes a section's relocations eight at a time, the
+last ones under a mask: a batch takes one gather of its symbols' meanings and
+compares each value it knows with its field's range. A batch with a rare
+relocation (a type DWARF doesn't use, `R_X86_64_NONE`, a field outside the
+section, a symbol through `SHN_XINDEX` without its table, a value that doesn't
+fit, fields out of order) is checked one relocation at a time from the symbols
+themselves, as `--scalar` checks all of them. A
 DEFLATE stream is one chain of dependent codes, so its decoding stays serial,
 spread over the lanes stream by stream; its Adler-32 is computed 64 bytes at a
-time. `-S` and `-s` skip the whole build, and `--time` reports it as the
-conversion's `debug` phase.
+time. `-S` and `-s` skip the whole build, and `--time` reports the
+conversion's part as its `debug` phase.
+
+The writer finds a chunk's first relocation of a part by a binary search of the
+entries' offsets, which the check found in order, and takes them eight at a
+time from there: the records de-interleaved by permutes, the meanings and the
+symbols' addresses by gathers, the fields by scatters. A field that a chunk
+boundary cuts is written in both chunks, each the bytes it holds; that lane of
+its batch, a thread-local offset and a value that doesn't fit go one at a
+time. An output written in order (a FIFO), whose chunks are patched before
+any is written, gets a copy of the parts in the writer's arena first.
+
+Before #4273 the conversion built every output debug section whole in the
+link's arena, and the writer copied it from there: on that issue's 128 C++
+objects at `-g`, 770 MB of debug sections, the build was 198 ms of a 345 ms
+link on one lane and 181 ms on eight, and the link's memory peaked at 1.9 GB
+where it now peaks at 1.1 GB. On the 9700X, `--time` had main's `debug` at
+101.5 ms in one hold and at 412 ms in another, in which the kernel compacted
+memory for its arenas, and its write's `chunks` at 73 to 77 ms, on one lane;
+this change has 25.4 and 126.6 ms there, the check, and the chunks with the
+debug bytes' one copy in them. On eight lanes main had 75.3 and 71.1 ms, and this change has 6.5
+and 71.7.
+
+Whole processes on the 9700X, main `d9e33d54` against this change alone,
+timed in turn from one list an input with bald's, wild's, mold's and lld's
+links of it, every link over the same output path on tmpfs, medians of 15 to
+31 links in ms ([the
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-foreign-kernel-4273-2026-12-06)).
+The kernel stalled in compaction 2,258 times during the C++ program's
+one-lane list, which main's 1.9 GB of advised arenas wait for; an earlier
+list, with 182 stalls, had 266.2 and 221.3 ms there. The RAD Debugger unit's default-lanes row
+is within the lists' spread (3.239 and 3.171 ms in the earlier one). The last
+two rows have no debug sections:
+
+| Input | 1 lane, CPU 2: main | this | | Default lanes: main | this | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SQLite `-O2 -g` | 2.237 | 1.732 | −22.6% | 2.589 | 2.372 | −8.4% |
+| RAD Debugger unit, `-O0 -g` | 3.279 | 2.872 | −12.4% | 3.201 | 3.327 | +3.9% |
+| 512 C objects `-O2 -g` | 97.77 | 90.46 | −7.5% | 58.72 | 48.18 | −18.0% |
+| buster's 45 objects, static `-g` | 71.70 | 67.35 | −6.1% | 57.02 | 45.49 | −20.2% |
+| 128 C++ objects `-O2 -g` | 351.6 | 223.5 | −36.4% | 212.7 | 125.4 | −41.0% |
+| 512 C objects `-O2` | 58.86 | 58.66 | −0.3% | 29.98 | 30.23 | +0.9% |
+| 128 C++ objects `-O2` | 58.37 | 57.81 | −1.0% | 34.18 | 33.74 | −1.3% |
 
 ## Regular symbols
 
@@ -585,6 +637,66 @@ sections (`-gz=none`), in 3.38 ms (0.96 of DWARF) against lld's 18.2 and 11.8
 and mold's 14.7 and 13.1; with `-S`, in 1.76 ms. The relocations' vector path
 takes the uncompressed DWARF in 0.96 ms against the exact path's 1.40
 ([the record](https://github.com/buster14a/buster-performance/tree/cabd9313cbdf76b566c0d63ed990c15925d466cf/docs/measurements/foreign-dwarf-395-2026-10-25)).
+
+## Memory and the process's exit
+
+`link-foreign` is a process that exits when its link is done, so it leaves its
+inputs' mappings and its arenas to the exit rather than unmap them first
+(#4273, `ForeignDriverRun.terminal`). The unmapping was `--time`'s `release`,
+which the caller waited for on any lane count: 5.1 ms of the 512 C objects'
+`-g` link and 20.5 ms of the 128 C++ objects' in #4273's comparison. The
+kernel now tears the address space down once, off the caller's wait: a
+process whose session started its lanes leaves it to the kernel's own worker,
+as a compile's does (#1444), and one that ran on lane 0 alone starts the exit
+helper (`lane_exit_helper_start`, in `main.c` after the command), a process
+that shares the address space and ends as the command does. The work moves
+rather than disappears: a link started on the same CPU as another ends shares
+it with that one's teardown. Links of the C++ `-g` program on CPU 2, each
+started as the one before ended, took 217.5 ms by `--time` (their resolution
+42.7 ms) against 205.2 ms (30.6 ms) with 200 ms between them. A sanitizer
+build releases as before, for its leak check, and `BUSTER_EXIT_HELPER=0`
+keeps the helper from starting.
+
+Its arenas take huge pages unadvised where the host gives them to every
+mapping (`arena_pages_unadvised`, as a compile's do, #1213). On the 9700X,
+whose `enabled` is `always` and `defrag` `madvise`, a fault of an advised
+arena may reclaim and compact memory before it falls back to base pages:
+#4273's profile of the C++ `-g` link, taken with 6.6 to 8.9 GB free, had
+direct compaction at 18% of one lane's samples and 24% of eight lanes', and the
+link took 251 to 671 ms across holds. Unadvised, a fault takes a free 2 MB
+block where one is at hand and a base page otherwise. Where the kernel
+doesn't compact, the two are the same link: with 12.6 to 13.2 GB free and two
+compaction stalls in all, one build with the advice kept
+(`BUSTER_TEST_HUGE_ADVICE=1`) and without it took 232.66 and 232.73 ms on one
+lane and 183.05 and 183.43 ms on its lanes for the C++ `-g` program. Where it
+does, the advised link waits for it: in the timing below, with 11 to 14 GB
+free, the kernel stalled in compaction 2,258 times during that program's
+one-lane list, in which main's links took 327 to 652 ms and this change's 262
+to 313.
+
+On the 9700X, main `d9e33d54` against it with both changes, as
+whole processes timed in turn from one list an input, each list with bald's,
+wild's, mold's and lld's links of the same input, 50, 20 or 10 ms apart,
+every link over the same output path on tmpfs; medians of 15 to 31 links, in
+ms ([the
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-foreign-kernel-4273-2026-12-06)).
+An earlier list of the C++ `-g` program, during which nothing stalled in
+compaction, had 265.1 and 234.6 ms on one lane and 198.7 and 184.1 ms on its
+lanes.
+
+| Input | 1 lane, CPU 2: main | this | | Default lanes: main | this | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| hello, PIE | 0.711 | 0.564 | −20.8% | 1.228 | 1.018 | −17.1% |
+| hello, static | 1.723 | 1.543 | −10.4% | 2.205 | 1.933 | −12.3% |
+| SQLite `-O2` | 1.354 | 1.136 | −16.1% | 1.864 | 1.624 | −12.9% |
+| SQLite `-O2 -g` | 2.237 | 1.849 | −17.4% | 2.589 | 2.401 | −7.2% |
+| RAD Debugger unit, `-O0 -g` | 3.279 | 2.766 | −15.6% | 3.201 | 2.979 | −6.9% |
+| 512 C objects `-O2` | 58.86 | 56.10 | −4.7% | 29.98 | 27.91 | −6.9% |
+| 512 C objects `-O2`, static | 62.04 | 58.92 | −5.0% | 31.84 | 28.06 | −11.8% |
+| 512 C objects `-O2 -g` | 97.77 | 89.36 | −8.6% | 58.72 | 50.97 | −13.2% |
+| buster's 45 objects, static `-g` | 71.70 | 65.66 | −8.4% | 57.02 | 51.33 | −10.0% |
+| 128 C++ objects `-O2` | 58.37 | 55.96 | −4.1% | 34.18 | 32.34 | −5.4% |
+| 128 C++ objects `-O2 -g` | 351.6 | 264.4 | −24.8% | 212.7 | 187.4 | −11.9% |
 
 ## The default lanes
 

@@ -228,9 +228,16 @@ feature removal and an all-feature target. These checks have no selector depende
 
 `test-x86-target-selection` replays the existing Tier 1 selector and native-emission
 fixtures at baseline/v3/v4, with both covers and both allocation paths. Its
-policy-owned Tier 0 consumer checks every compiled template and generated
-records from both paths, including floating values, calls, aggregate objects,
-indirect/TLS accesses and dynamic frames. The selector fixtures and their command stay in the
+policy-owned Tier 0 consumer checks every compiled template under its selection
+gate. The eight unsigned floating-truncation variants require AVX-512F; the
+audit identifies their exact slots and instruction forms, verifies that targets
+without F reject them, and checks every other template against each target.
+Generated functions receive the requested target's AVX and AVX-512F flags before
+compilation. Their records cover floating values, calls, aggregate objects,
+indirect/TLS accesses and dynamic frames. Explicit register and frame-home
+conversions check both unsigned widths from float and double, requiring the
+native form only with F. Tier 0 also runs with AVX-512F enabled and AVX512VL disabled to
+check that scalar conversions need F alone. The selector fixtures and their command stay in the
 backend translation unit, reaching only one copy of mutable encoder state. These are bounded selector tests, separate
 from full source/corpus acceptance.
 
@@ -297,8 +304,10 @@ taskset -c 2 ./build/compiler benchmark-x86-target --after-predefines 100
 
 Tier 0 and the bounded Tier 1 selectors are on main. Tier 1 takes the shared
 eligibility table and refuses denied forms before publishing records; its native
-consumer checks frame/spill records as well. Tier 0's current templates use
-baseline instructions. Its implementation and source driver still need the
+consumer checks frame/spill records as well. Tier 0's ordinary templates use
+baseline instructions; its unsigned floating-truncation alternatives require
+the function's AVX-512F flag, and AVX targets rewrite legacy SSE records to VEX.
+Its implementation and source driver still need the
 configured target at a final validation boundary, and every Tier 0-owned test
 must adopt the check as families grow. The independent policy test audits the
 current output but does not add that production guard. This integration stays

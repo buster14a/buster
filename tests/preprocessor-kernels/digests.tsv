@@ -1912,3 +1912,21 @@ print/unterminated comment on the last of three definition lines #6fc9f2bf46be88
 case/variadic invocation with 256 named parameters retains its argument separators #0053ce5b164ecb09	4ecf738ba6d46514
 compile/variadic invocation with 256 named parameters retains its argument separators #0053ce5b164ecb09	eb52a7eaa67433d4
 print/variadic invocation with 256 named parameters retains its argument separators #0053ce5b164ecb09	ced62257e81a847d
+compile/optional macro body of 65535 items in gnu17 #61f6212a0483f236	8c4b4ef319d049ca
+case/optional macro body of 65535 items in gnu17 #61f6212a0483f236	eb477b68d0e2368a
+print/optional macro body of 65535 items in gnu17 #61f6212a0483f236	b375192d1cac6d56
+compile/optional macro body of 65535 items in c23 #715abb7a8ab94fa8	d7d66a90f500f308
+case/optional macro body of 65535 items in c23 #715abb7a8ab94fa8	42b7155cd4b35ec8
+print/optional macro body of 65535 items in c23 #715abb7a8ab94fa8	b375192d1cac6d56
+compile/optional macro body of 65536 items in gnu17 #1727eebf5ec6e250	c17027216e03c595
+case/optional macro body of 65536 items in gnu17 #1727eebf5ec6e250	1a9c357dba5f3ad5
+print/optional macro body of 65536 items in gnu17 #1727eebf5ec6e250	3cc379c8ad41623c
+compile/optional macro body of 65536 items in c23 #b1bb7b427b9484c2	2c3c26144e11ba58
+case/optional macro body of 65536 items in c23 #b1bb7b427b9484c2	969df6c61877cd98
+print/optional macro body of 65536 items in c23 #b1bb7b427b9484c2	3cc379c8ad41623c
+compile/optional macro body of 65537 items in gnu17 #8e9ce998a6f9a726	3c6f7a3554abfbd2
+case/optional macro body of 65537 items in gnu17 #8e9ce998a6f9a726	b700a33c61a05c92
+print/optional macro body of 65537 items in gnu17 #8e9ce998a6f9a726	d1ae01ceefcd6046
+compile/optional macro body of 65537 items in c23 #d8c2573580d3ba38	0c4b5c46ea3ead13
+case/optional macro body of 65537 items in c23 #d8c2573580d3ba38	72b4aa6c194b3e53
+print/optional macro body of 65537 items in c23 #d8c2573580d3ba38	d1ae01ceefcd6046

@@ -1120,7 +1120,9 @@ static uint64_t executable_last64(__m512i x)
     return (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(_mm512_permutexvar_epi64(_mm512_set1_epi64(7), x)));
 }
 
-// A piece of the file: an atom's bytes, or bytes of the linker's own (atom 0).
+// A piece of the file: an atom's bytes, or bytes of the linker's own (atom 0), among them a producer's debug section's
+// part (`part`: its index in ExecutableDebugSections.parts plus 1, 0 for any other piece), whose bytes are only read
+// (an output written in order has the writer's copy of them: executable_debug_copies).
 typedef struct ExecutablePiece ExecutablePiece;
 struct ExecutablePiece
 {
@@ -1128,6 +1130,7 @@ struct ExecutablePiece
     uint64_t size;
     uint8_t* bytes;
     AtomId atom;
+    uint32_t part;
 };
 
 _Static_assert(sizeof(ExecutablePiece) == 32, "four 64-bit lanes a piece, for executable_store_pieces");
@@ -1317,7 +1320,7 @@ struct ExecutableCounts
 // and an oversized .bss atom at most BUSTER_EXECUTABLE_MAX_ZERO_FILL_BYTES, so no sum of their sizes wraps without the
 // checks below.
 static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts* counts, uint32_t lanes, uint64_t got_slots, bool dynamic, bool pie, bool crt,
-                               bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const String8* note_names)
+                               bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const uint32_t* linker_pieces, const String8* note_names)
 {
     *layout = (ExecutableLayout){ 0 };
     memcpy(layout->note_names, note_names, sizeof(layout->note_names));
@@ -1577,8 +1580,10 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         placed->alignment = section == EXECUTABLE_SECTION_SYMTAB ? 8 : linker_alignments[section] > 1 ? linker_alignments[section] : 1;
         placed->offset = executable_align(offset, placed->alignment);
         placed->size = section_bytes[section];
-        layout->section_piece[section] = placed->size != 0 ? piece : 0;
-        piece += placed->size != 0 ? 1 : 0;
+        // A producer's debug section is its parts' pieces (ExecutableDebugSections.parts), one after another.
+        const uint64_t section_pieces = placed->size == 0 ? 0 : linker_pieces != 0 && linker_pieces[section] != 0 ? linker_pieces[section] : 1;
+        layout->section_piece[section] = section_pieces != 0 ? piece : 0;
+        piece += section_pieces;
         offset = placed->size != 0 ? placed->offset + placed->size : offset;
     }
     // .shstrtab: a NUL, then the names of the sections with a size and its own, each with its NUL.
@@ -2111,64 +2116,77 @@ static uint64_t executable_chunk_runs(const ExecutableLayout* layout, const Exec
 //     of their FDEs, as in a link of a compiler's objects without cold parts (a static executable's libc has them, each
 //     function's two FDEs together); only if they aren't does it sort them (executable_eh_frame_sort).
 
-// The exact walk of an .eh_frame atom's records, one after another (see this section's comment): how many FDEs it has,
-// or UINT32_MAX if a record isn't one the header can index. With `entries`, each FDE's table entry from the first, for
-// the header at image offset `header` and the atom at `address`, and UINT32_MAX also if one doesn't fit.
-static uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, int32_t* entries, uint64_t header, uint64_t address)
+// Walks the records of an .eh_frame atom by their lengths and keeps the preceding CIE offsets in one vector. Returns
+// how many FDEs the header can index, or UINT32_MAX for a refused record. With `entries`, it also writes each FDE's
+// entry for the header at image offset `header` and the atom at `address`, refusing an entry that doesn't fit. The
+// header's output space is separate from the input atom and the link's tables.
+static uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, int32_t* restrict entries, uint64_t header, uint64_t address)
 {
+    _Static_assert(BUSTER_EXECUTABLE_EH_FRAME_CIES <= 8, "CIE offsets fit eight 64-bit lanes");
     const uint8_t* bytes = link->atoms.bytes[atom];
     const uint64_t size = link->atoms.size[atom];
     const LinkFixups* fixups = &link->fixups;
+    const uint32_t* fixup_offsets = fixups->offset;
+    const uint8_t* fixup_kinds = fixups->kind;
     FixupId fixup = link->atoms.fixup_begin[atom];
     const FixupId fixups_end = fixup + link->atoms.fixup_count[atom];
-    uint64_t cies[BUSTER_EXECUTABLE_EH_FRAME_CIES];
-    uint32_t cie_count = 0;
+    __m512i cies = _mm512_setzero_si512();
+    uint32_t next_cie = 1;
     uint64_t offset = 0;
     uint32_t count = 0;
     bool valid = bytes != 0 || size == 0;
-    bool ended = false;
-    while (valid && !ended && offset < size)
+    while (valid && size - offset >= 8)
     {
-        valid = size - offset >= 4;
-        const uint32_t length = valid ? executable_load32(bytes + offset) : 0;
-        ended = valid && length == 0;
-        valid = valid && (ended || (length >= 4 && (uint64_t)length <= size - offset - 4));
-        const uint32_t id = valid && !ended ? executable_load32(bytes + offset + 4) : 0;
-        if (valid && !ended && id == 0)
+        uint64_t head;
+        memcpy(&head, bytes + offset, sizeof(head));
+        const uint32_t length = (uint32_t)head;
+        const uint32_t id = (uint32_t)(head >> 32);
+        if (length == 0)
         {
-            valid = cie_count < BUSTER_EXECUTABLE_EH_FRAME_CIES && executable_cie_indexable(bytes, offset, length);
-            cies[valid ? cie_count : 0] = offset;
-            cie_count += valid ? 1 : 0;
+            offset = size;
         }
-        else if (valid && !ended)
+        else if (length < 4 || (uint64_t)length > size - offset - 4)
         {
-            // Its CIE, from its pointer's field, among the ones met; and its pc_begin's fixup, the fixups being in
-            // offset order.
-            const uint64_t pointed = offset + 4 >= id ? offset + 4 - id : UINT64_MAX;
-            bool known = false;
-            for (uint32_t c = 0; c < cie_count; c += 1)
+            valid = false;
+        }
+        else
+        {
+            if (id == 0)
             {
-                known = known || cies[c] == pointed;
+                valid = next_cie < (1u << BUSTER_EXECUTABLE_EH_FRAME_CIES) && executable_cie_indexable(bytes, offset, length);
+                cies = _mm512_mask_set1_epi64(cies, (__mmask8)next_cie, (int64_t)offset);
+                next_cie <<= 1;
             }
-            while (fixup < fixups_end && fixups->offset[fixup] < offset + 8)
+            else
             {
+                // Only lanes set by an earlier CIE can match the pointer. An underflow cannot match a preceding offset.
+                const __mmask8 known_cies = (__mmask8)(next_cie - 1);
+                const __m512i pointed = _mm512_set1_epi64((int64_t)(offset + 4 - id));
+                const bool known = _mm512_mask_cmpeq_epi64_mask(known_cies, cies, pointed) != 0;
+                const uint64_t field = offset + 8;
+                while (fixup < fixups_end && fixup_offsets[fixup] < field)
+                {
+                    fixup += 1;
+                }
+                valid = known && length >= 12 && fixup < fixups_end && fixup_offsets[fixup] == field && (fixup_kinds[fixup] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_PC32;
+                if (valid && entries != 0)
+                {
+                    const int64_t reference = link->symbols.reference[fixups->target[fixup]];
+                    int64_t initial = 0;
+                    valid = !__builtin_add_overflow(reference - (int64_t)header, link_fixup_addend(link, fixup), &initial) && initial >= INT32_MIN && initial <= INT32_MAX;
+                    const uint64_t entry = ((uint64_t)(uint32_t)(address + offset - header) << 32) | (uint32_t)initial;
+                    memcpy(entries, &entry, sizeof(entry));
+                    entries += 2;
+                }
+                // If this FDE failed, neither cursor is used again. The next valid field is after the one just used.
+                count += 1;
                 fixup += 1;
             }
-            valid = known && length >= 12 && fixup < fixups_end && fixups->offset[fixup] == offset + 8 &&
-                    (fixups->kind[fixup] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_PC32;
-            if (valid && entries != 0)
-            {
-                // The function's address, S + A, from the header, which must fit the entry.
-                const int64_t reference = link->symbols.reference[fixups->target[fixup]];
-                int64_t initial = 0;
-                valid = !__builtin_add_overflow(reference - (int64_t)header, link_fixup_addend(link, fixup), &initial) && initial >= INT32_MIN && initial <= INT32_MAX;
-                entries[2 * (uint64_t)count] = (int32_t)initial;
-                entries[2 * (uint64_t)count + 1] = (int32_t)(address + offset - header);
-            }
-            count += valid ? 1 : 0;
+            offset += 4 + (uint64_t)length;
         }
-        offset += valid && !ended ? 4 + (uint64_t)length : 0;
     }
+    // The short tail can contain only a zero-length terminator, which needs no CIE pointer.
+    valid = valid && (offset == size || (size - offset >= 4 && executable_load32(bytes + offset) == 0));
     return valid ? count : UINT32_MAX;
 }
 
@@ -2414,6 +2432,9 @@ struct ExecutableDynamicTotals
     uint64_t linker_bytes[EXECUTABLE_SECTION_COUNT];
     // A producer's debug sections' alignments (ExecutableDebugSections.alignments); 0 elsewhere.
     uint64_t linker_alignments[EXECUTABLE_SECTION_COUNT];
+    // A producer's debug sections' parts, each a piece (ExecutableDebugSections.part_begin); 0 elsewhere, for a section
+    // that is one piece.
+    uint32_t linker_pieces[EXECUTABLE_SECTION_COUNT];
 };
 
 // What the lanes share, which lane 0 allocates from its scratch arena and broadcasts. Each lane writes its own row of
@@ -2481,8 +2502,15 @@ struct ExecutableShared
     // PIE), and its __tls_get_addr (ExecutableRuntime.tls_get_addr, ExecutableDynamic.tls_get_addr), or 0.
     bool relaxes_tls;
     SymbolId relaxed;
-    // ExecutableOptions.debug_sections, whose sections' bytes are the pieces of their sections, patched in place.
+    // ExecutableOptions.debug_sections, whose parts are the pieces of their sections, and for a link whose parts have
+    // relocations: each symbol's address as a debug section's reference holds it, without the addend
+    // (executable_debug_addresses).
     const ExecutableDebugSections* debug_sections;
+    uint64_t* debug_addresses;
+    // Where the producer's debug sections are in the file, from the first's start to the last's end (executable_prepare):
+    // a chunk with bytes there is staged.
+    uint64_t debug_begin;
+    uint64_t debug_end;
     uint64_t* ifunc_bits;
     uint64_t* dynamic_bits;
     uint64_t* relative_bits;
@@ -6045,7 +6073,15 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         shared->addend_magnitudes = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, lanes);
         shared->absolute_bounds = BUSTER_ARENA_PUSH_ARRAY(arena, int64_t, 2 * (uint64_t)lanes);
         // The atoms' pieces and the linker's: the headers, its sections', .shstrtab and the section headers.
-        shared->pieces = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutablePiece, (uint64_t)link->atoms.count + EXECUTABLE_SECTION_COUNT + 3);
+        const ExecutableDebugSections* debug = options->debug_sections;
+        const uint64_t debug_parts = debug != 0 ? debug->part_begin[BUSTER_EXECUTABLE_DEBUG_KINDS] : 0;
+        shared->pieces = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutablePiece, (uint64_t)link->atoms.count + EXECUTABLE_SECTION_COUNT + 3 + debug_parts);
+        bool debug_relocated = false;
+        for (uint64_t part = 0; debug != 0 && debug->parts != 0 && !debug_relocated && part < debug_parts; part += 1)
+        {
+            debug_relocated = debug->parts[part].relocation_count != 0;
+        }
+        shared->debug_addresses = debug_relocated ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, (uint64_t)link->symbols.count + 8) : 0;
         shared->runtime = options->runtime != 0;
         shared->ifuncs = shared->runtime || (dynamic != 0 && !dynamic->shared);
         shared->debug_sections = options->debug_sections;
@@ -6061,7 +6097,8 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         shared->ifunc_filter = dynamic != 0 ? BUSTER_EXECUTABLE_FILTER_WORDS : 0;
         shared->filter_words = shared->ifunc_filter + (shared->ifuncs ? 2 * BUSTER_EXECUTABLE_FILTER_WORDS : 0);
         fits = shared->counts != 0 && shared->errors != 0 && shared->got_marks != 0 && shared->relax_marks != 0 && shared->relaxable_bits != 0 && shared->got_counts != 0 &&
-               shared->addend_magnitudes != 0 && shared->absolute_bounds != 0 && shared->pieces != 0;
+               shared->addend_magnitudes != 0 && shared->absolute_bounds != 0 && shared->pieces != 0 &&
+               (!debug_relocated || shared->debug_addresses != 0);
     }
     if (fits && (options->symbols != 0 || options->debug != 0))
     {
@@ -6166,14 +6203,10 @@ static bool executable_prepare(Arena* arena, ExecutableShared* shared, const Exe
         const bool own = section != EXECUTABLE_SECTION_BUILD_ID && section != EXECUTABLE_SECTION_GOT && executable_linker_before[section] != BUSTER_LINK_CLASS_COUNT &&
                          (layout->crt || section == EXECUTABLE_SECTION_EH_FRAME_HDR || section >= EXECUTABLE_SECTION_DEBUG_INFO);
         const uint64_t size = layout->sections[section].size;
-        // A section that ExecutableDebugSections gives is its bytes, which the writer patches in place.
-        const ExecutableDebugSections* debug = shared->debug_sections;
-        const bool given = debug != 0 && section >= EXECUTABLE_SECTION_DEBUG_INFO && section < EXECUTABLE_SECTION_SYMTAB &&
-                           debug->sections[section - EXECUTABLE_SECTION_DEBUG_INFO].length != 0;
-        shared->section_bytes[section] = given                ? (uint8_t*)debug->sections[section - EXECUTABLE_SECTION_DEBUG_INFO].pointer :
-                                         own && size != 0 ? arena_push_array(arena, size, 1, 8) :
-                                                            0;
-        result = !own || size == 0 || shared->section_bytes[section] != 0;
+        // A section that ExecutableDebugSections gives is its parts' pieces, with no bytes of the writer's.
+        const bool given = shared->debug_sections != 0 && section >= EXECUTABLE_SECTION_DEBUG_INFO && section < EXECUTABLE_SECTION_SYMTAB;
+        shared->section_bytes[section] = !given && own && size != 0 ? arena_push_array(arena, size, 1, 8) : 0;
+        result = given || !own || size == 0 || shared->section_bytes[section] != 0;
     }
     if (result && layout->dynamic)
     {
@@ -6185,6 +6218,14 @@ static bool executable_prepare(Arena* arena, ExecutableShared* shared, const Exe
         {
             memset(shared->section_bytes[EXECUTABLE_SECTION_VERSYM], 0, sizeof(Elf64_Half));
         }
+    }
+    shared->debug_begin = UINT64_MAX;
+    shared->debug_end = 0;
+    for (uint32_t section = EXECUTABLE_SECTION_DEBUG_INFO; shared->debug_sections != 0 && section < EXECUTABLE_SECTION_SYMTAB; section += 1)
+    {
+        const ExecutableSectionLayout* placed = &layout->sections[section];
+        shared->debug_begin = placed->size != 0 && placed->offset < shared->debug_begin ? placed->offset : shared->debug_begin;
+        shared->debug_end = placed->size != 0 && placed->offset + placed->size > shared->debug_end ? placed->offset + placed->size : shared->debug_end;
     }
     if (result)
     {
@@ -6202,7 +6243,23 @@ static bool executable_prepare(Arena* arena, ExecutableShared* shared, const Exe
         for (uint32_t section = 0; section < EXECUTABLE_SECTION_COUNT; section += 1)
         {
             const ExecutableSectionLayout* placed = &layout->sections[section];
-            if (layout->section_piece[section] != 0)
+            const ExecutableDebugSections* debug = shared->debug_sections;
+            const bool given = debug != 0 && section >= EXECUTABLE_SECTION_DEBUG_INFO && section < EXECUTABLE_SECTION_SYMTAB;
+            if (given && layout->section_piece[section] != 0)
+            {
+                // A producer's debug section: a piece a part, in the parts' order, the gaps between them the file's zeros.
+                const uint32_t kind = section - EXECUTABLE_SECTION_DEBUG_INFO;
+                for (uint32_t part = debug->part_begin[kind]; part < debug->part_begin[kind + 1]; part += 1)
+                {
+                    pieces[layout->section_piece[section] + (part - debug->part_begin[kind])] = (ExecutablePiece){
+                        .offset = placed->offset + debug->parts[part].offset,
+                        .size = debug->parts[part].size,
+                        .bytes = (uint8_t*)(uintptr_t)debug->parts[part].bytes,
+                        .part = part + 1,
+                    };
+                }
+            }
+            else if (layout->section_piece[section] != 0)
             {
                 pieces[layout->section_piece[section]] = (ExecutablePiece){
                     .offset = placed->offset,
@@ -6235,6 +6292,366 @@ static void executable_lane_fail_write(ExecutableLaneError* error, int system_er
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// A producer's debug sections (ExecutableDebugSections, #4273)
+//
+// Their parts are pieces of the file whose bytes stay where the producer has them (a foreign link's in its inputs'
+// mappings): a chunk with a part's bytes is staged, and the part's relocations whose fields are in the chunk are
+// applied to the staged bytes (executable_debug_chunk), so that the sections are read once, into a lane's buffer in L2,
+// on the way to the file. A relocation's value needs its symbol's address, which the lanes work out for every symbol of
+// the link once the references are known (executable_debug_addresses), so that a batch of relocations takes it by a
+// gather. A part's relocations are in the order of their fields (the producer's check), so a chunk finds its first by
+// a binary search and takes them eight at a time from there (executable_debug_apply): the records de-interleaved by
+// permutes, the symbols' meanings and the addresses by gathers, the fields by scatters. The lanes of a batch that
+// aren't that simple go one at a time (executable_debug_exact): a thread-local's offset, a field that a chunk's
+// boundary cuts (the bytes of it in the chunk are written, and the other chunk writes the others), a value that
+// doesn't fit its 4 bytes, and anything the producer's check should have refused, which fails the link here rather
+// than write outside the buffer.
+
+// lld's tombstone for a debug section's reference to discarded code or data (a field of EXECUTABLE_DEBUG_ABS64's kind or
+// another in `section`): all ones in .debug_names, whose name index would read 0 as its first unit's offset (an ABS32's
+// 32 bits, as lld truncates R_X86_64_32's), 1 in .debug_ranges and .debug_loc, whose lists 0 would end, and 0 elsewhere.
+static uint64_t executable_debug_tombstone(uint32_t section, uint8_t kind)
+{
+    const uint64_t tombstone = section == EXECUTABLE_SECTION_DEBUG_NAMES                                          ? UINT64_MAX :
+                               section == EXECUTABLE_SECTION_DEBUG_RANGES || section == EXECUTABLE_SECTION_DEBUG_LOC ? 1 :
+                                                                                                                     0;
+    return kind == EXECUTABLE_DEBUG_ABS32 ? (uint32_t)tombstone : tombstone;
+}
+
+// Whether a producer's debug sections are ones the writer takes: none with ExecutableDebug; each kind's size within
+// DWARF32's reach and its alignment a power of two to 4096 (or 0); a kind of no size without parts and another with
+// one at least, each of at least a byte, with bytes, one after another within the size; and a part's relocations and
+// meanings there when it has relocations.
+static bool executable_debug_sections_valid(const ExecutableOptions* options)
+{
+    const ExecutableDebugSections* debug = options->debug_sections;
+    bool valid = debug == 0 || (options->debug == 0 && debug->part_begin[0] == 0 && (debug->part_begin[BUSTER_EXECUTABLE_DEBUG_KINDS] == 0 || debug->parts != 0));
+    for (uint32_t kind = 0; valid && debug != 0 && kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
+    {
+        const uint64_t alignment = debug->alignments[kind];
+        const uint64_t size = debug->sizes[kind];
+        const uint32_t first = debug->part_begin[kind];
+        const uint32_t last = debug->part_begin[kind + 1];
+        valid = first <= last && (first != last) == (size != 0) && size < 0xfffffff0u && (alignment & (alignment - 1)) == 0 && alignment <= 4096;
+        uint64_t end = 0;
+        for (uint32_t p = first; valid && p < last; p += 1)
+        {
+            const ExecutableDebugPart* part = &debug->parts[p];
+            valid = part->size != 0 && part->bytes != 0 && part->offset >= end && part->offset <= size && part->size <= size - part->offset &&
+                    (part->relocation_count == 0 || (part->relocations != 0 && (part->meanings != 0 || part->meaning_count == 0)));
+            end = part->offset + part->size;
+        }
+    }
+    return valid;
+}
+
+// The value a debug section's relocation of kind `kind` (EXECUTABLE_DEBUG_ABS64 and the others) in `section` gets for
+// the link's symbol `symbol` and `addend` (see ExecutableDebugSections), or false if it can't have one: a symbol the
+// link hasn't, a name of the linker's own that it doesn't know, an ABS32 whose value doesn't fit 32 unsigned bits or a
+// DTPOFF32 whose value doesn't fit 32 signed bits (as lld checks R_X86_64_32 and R_X86_64_DTPOFF32), or a DTPOFF to a
+// symbol that isn't thread-local. Symbol 0 is one of discarded code: lld's tombstone.
+static bool executable_debug_symbol_value(const Link* link, const ExecutableLayout* layout, SymbolId symbol, uint8_t kind, uint32_t section, int64_t addend, uint64_t* value)
+{
+    bool valid = kind <= EXECUTABLE_DEBUG_DTPOFF64 && symbol < link->symbols.count;
+    const AtomId atom = valid && symbol != 0 ? link->symbols.atom[symbol] : 0;
+    const bool tls = atom != 0 && link_class_is_tls(link->atoms.class[atom]);
+    const bool module_offset = kind == EXECUTABLE_DEBUG_DTPOFF32 || kind == EXECUTABLE_DEBUG_DTPOFF64;
+    const bool wide = kind == EXECUTABLE_DEBUG_ABS64 || kind == EXECUTABLE_DEBUG_DTPOFF64;
+    uint64_t result = 0;
+    if (valid && symbol == 0)
+    {
+        result = executable_debug_tombstone(section, kind);
+    }
+    else if (valid && module_offset)
+    {
+        // A weak thread-local defined nowhere is at offset 0, as GNU ld gives it.
+        valid = tls || (atom == 0 && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE);
+        result = (tls ? link->atoms.address[atom] + link->symbols.value[symbol] - layout->sections[EXECUTABLE_SECTION_TDATA].address : 0) + (uint64_t)addend;
+    }
+    else if (valid && atom != 0)
+    {
+        result = layout->base + link->atoms.address[atom] + link->symbols.value[symbol] + (uint64_t)addend;
+    }
+    else if (valid && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
+    {
+        result = link->symbols.value[symbol] + (uint64_t)addend;
+    }
+    else if (valid && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_LINKER)
+    {
+        uint64_t offset = 0;
+        valid = executable_linker_value(link, layout, symbol, &offset);
+        result = layout->base + offset + (uint64_t)addend;
+    }
+    else if (valid)
+    {
+        result = layout->base + (uint64_t)(int64_t)(int32_t)link->symbols.reference[symbol] + (uint64_t)addend;
+    }
+    const bool fits = kind == EXECUTABLE_DEBUG_DTPOFF32 ? result + UINT64_C(0x80000000) <= UINT32_MAX : result <= UINT32_MAX;
+    *value = result;
+    return valid && (wide || fits);
+}
+
+// This lane's symbols' addresses as a debug section's reference holds them, without its addend
+// (ExecutableShared.debug_addresses), once the symbols' references are known: a definition's place (its atom's, not a
+// stub's), an absolute symbol's value, or for a symbol without a definition its reference (address 0 for a weak one
+// defined nowhere), as executable_debug_symbol_value gives an ABS64's. Eight symbols at a time, by a gather of their
+// atoms' places; a name of the linker's own, of which a link has a few, one at a time (every one is known by now: the
+// symbols' phase refused the link otherwise, executable_reference).
+static void executable_debug_addresses(const Link* link, ExecutableShared* shared, const ExecutableLayout* layout)
+{
+    const LinkSymbols* symbols = &link->symbols;
+    const Range64 range = lane_range(symbols->count);
+    const __m512i base = _mm512_set1_epi64((long long)layout->base);
+    for (uint64_t first = range.begin; first < range.end; first += 8)
+    {
+        const uint64_t left = range.end - first;
+        const __mmask8 lanes = (__mmask8)_bzhi_u32(0xff, left < 8 ? (uint32_t)left : 8);
+        const __m256i atoms = _mm256_maskz_loadu_epi32(lanes, symbols->atom + first);
+        const __mmask8 defined = _mm256_mask_test_epi32_mask(lanes, atoms, atoms);
+        const __m512i values = _mm512_maskz_loadu_epi64(lanes, symbols->value + first);
+        const __m512i places = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), defined, atoms, link->atoms.address, 8);
+        const __m128i sources = _mm_maskz_loadu_epi8(lanes, symbols->source + first);
+        const __mmask8 undefined = lanes & (__mmask8)~defined;
+        const __mmask8 absolute = _mm_mask_cmpeq_epi8_mask(undefined, sources, _mm_set1_epi8(BUSTER_LINK_SOURCE_ABSOLUTE));
+        const __mmask8 named = _mm_mask_cmpeq_epi8_mask(undefined, sources, _mm_set1_epi8(BUSTER_LINK_SOURCE_LINKER));
+        const __m512i references = _mm512_cvtepi32_epi64(_mm256_maskz_loadu_epi32(lanes, symbols->reference + first));
+        __m512i addresses = _mm512_add_epi64(base, references);
+        addresses = _mm512_mask_add_epi64(addresses, defined, _mm512_add_epi64(base, places), values);
+        addresses = _mm512_mask_mov_epi64(addresses, absolute, values);
+        _mm512_mask_storeu_epi64(shared->debug_addresses + first, lanes, addresses);
+        for (uint32_t rest = named; rest != 0; rest &= rest - 1)
+        {
+            const SymbolId symbol = (SymbolId)(first + (uint32_t)__builtin_ctz(rest));
+            uint64_t offset = 0;
+            executable_linker_value(link, layout, symbol, &offset);
+            shared->debug_addresses[symbol] = layout->base + offset;
+        }
+    }
+}
+
+// What applying the parts' relocations reads: the link and its layout, the producer's sections, and every symbol's
+// address (ExecutableShared.debug_addresses), which the batches gather.
+typedef struct ExecutableDebugPatch ExecutableDebugPatch;
+struct ExecutableDebugPatch
+{
+    const Link* link;
+    const ExecutableLayout* layout;
+    const ExecutableDebugSections* debug;
+    const uint64_t* addresses;
+};
+
+// Records a debug relocation's failure in a lane's error: the one whose field is first in the file, which doesn't
+// depend on the order the lanes take the chunks in, with its symbol (0 for a relocation that names none of the link's).
+// A fixup's failure stays.
+static void executable_lane_fail_debug(ExecutableLaneError* error, uint64_t file_offset, SymbolId symbol)
+{
+    const bool held = error->error == EXECUTABLE_ERROR_UNSUPPORTED && error->cause == EXECUTABLE_CAUSE_UNSUPPORTED_DEBUG_SYMBOL;
+    if (error->error == EXECUTABLE_ERROR_NONE || (held && file_offset < error->value))
+    {
+        *error = (ExecutableLaneError){
+            .error = EXECUTABLE_ERROR_UNSUPPORTED,
+            .symbol = symbol,
+            .cause = EXECUTABLE_CAUSE_UNSUPPORTED_DEBUG_SYMBOL,
+            .value = file_offset,
+        };
+    }
+}
+
+// One relocation of a part in `section`, by itself: its value (see ExecutableDebugSections), of which the bytes in
+// [lo, hi) of the part are written at `bytes` plus their offsets in the part. Returns false, with the link's symbol it
+// names if any, for one that can't be applied: a type debug sections don't take, a field outside the part, a symbol
+// index past the part's meanings, a value that doesn't fit its 4 bytes, or a symbol without one.
+static bool executable_debug_exact(const ExecutableDebugPatch* patch, const ExecutableDebugPart* part, uint32_t section, Elf64_Rela relocation, uint8_t* bytes, uint64_t lo,
+                                   uint64_t hi, SymbolId* symbol)
+{
+    const uint32_t type = ELF64_R_TYPE(relocation.r_info);
+    const uint64_t index = ELF64_R_SYM(relocation.r_info);
+    const bool known = type == R_X86_64_64 || type == R_X86_64_32 || type == R_X86_64_DTPOFF32 || type == R_X86_64_DTPOFF64;
+    const uint8_t kind = type == R_X86_64_64 ? EXECUTABLE_DEBUG_ABS64 : type == R_X86_64_32 ? EXECUTABLE_DEBUG_ABS32 : type == R_X86_64_DTPOFF32 ? EXECUTABLE_DEBUG_DTPOFF32 :
+                         EXECUTABLE_DEBUG_DTPOFF64;
+    const uint64_t width = kind == EXECUTABLE_DEBUG_ABS64 || kind == EXECUTABLE_DEBUG_DTPOFF64 ? 8 : 4;
+    const uint64_t offset = relocation.r_offset;
+    bool valid = known && offset <= part->size && width <= part->size - offset && (index == 0 || index < part->meaning_count);
+    const uint64_t meaning = valid && index != 0 ? part->meanings[index] : 0;
+    const uint64_t class = meaning >> BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT;
+    const uint64_t held = meaning & BUSTER_EXECUTABLE_DEBUG_VALUE_MASK;
+    uint64_t value = 0;
+    *symbol = 0;
+    if (valid && (index == 0 || class == EXECUTABLE_DEBUG_PLACE))
+    {
+        value = held + (uint64_t)relocation.r_addend;
+        valid = width == 8 || (kind == EXECUTABLE_DEBUG_DTPOFF32 ? value + UINT64_C(0x80000000) <= UINT32_MAX : value <= UINT32_MAX);
+    }
+    else if (valid && class == EXECUTABLE_DEBUG_SYMBOL)
+    {
+        *symbol = held < patch->link->symbols.count ? (SymbolId)held : 0;
+        valid = held < patch->link->symbols.count && executable_debug_symbol_value(patch->link, patch->layout, (SymbolId)held, kind, section, relocation.r_addend, &value);
+    }
+    else if (valid)
+    {
+        value = executable_debug_tombstone(section, kind);
+    }
+    const uint64_t from = offset > lo ? offset : lo;
+    const uint64_t to = valid && offset + width < hi ? offset + width : hi;
+    if (valid && from < to)
+    {
+        memcpy(bytes + from, (const uint8_t*)&value + (from - offset), to - from);
+    }
+    return valid;
+}
+
+// Applies the relocations of `part` (in `section`, its first byte at `file_offset` of the file) whose fields have bytes
+// in [lo, hi) of it, to `bytes`, where the part's byte at offset o is bytes[o]: only the bytes in the range are written.
+// The first such relocation by a binary search of the offsets, which go up; then eight at a time (the last ones under
+// a mask), each batch's simple lanes by gathers and scatters and its others by executable_debug_exact, until one starts
+// at or past hi. A relocation that can't be applied fails in `error`.
+static void executable_debug_apply(const ExecutableDebugPatch* patch, const ExecutableDebugPart* part, uint32_t section, uint64_t file_offset, uint8_t* bytes, uint64_t lo,
+                                   uint64_t hi, ExecutableLaneError* error)
+{
+    const uint8_t* entries = part->relocations;
+    const uint64_t total = part->relocation_count;
+    // A field is at most 8 bytes: the relocations before the first whose offset is within 8 of lo end before it.
+    uint64_t low = 0;
+    uint64_t high = total;
+    while (low < high)
+    {
+        const uint64_t middle = low + (high - low) / 2;
+        uint64_t offset;
+        memcpy(&offset, entries + middle * sizeof(Elf64_Rela), sizeof(offset));
+        const bool ends_before = offset < lo && lo - offset >= 8;
+        low = ends_before ? middle + 1 : low;
+        high = ends_before ? high : middle;
+    }
+    const __m512i tombstone = _mm512_set1_epi64((long long)executable_debug_tombstone(section, EXECUTABLE_DEBUG_ABS64));
+    const __m512i tombstone32 = _mm512_set1_epi64((long long)executable_debug_tombstone(section, EXECUTABLE_DEBUG_ABS32));
+    // Lane r of each permute's result is relocation r's offset, info or addend: quadwords 3r, 3r + 1 and 3r + 2 of the
+    // three loads.
+    const __m512i offsets_first = _mm512_set_epi64(0, 0, 15, 12, 9, 6, 3, 0);
+    const __m512i offsets_last = _mm512_set_epi64(13, 10, 5, 4, 3, 2, 1, 0);
+    const __m512i infos_first = _mm512_set_epi64(0, 0, 0, 13, 10, 7, 4, 1);
+    const __m512i infos_last = _mm512_set_epi64(14, 11, 8, 4, 3, 2, 1, 0);
+    const __m512i addends_first = _mm512_set_epi64(0, 0, 0, 14, 11, 8, 5, 2);
+    const __m512i addends_last = _mm512_set_epi64(15, 12, 9, 4, 3, 2, 1, 0);
+    const __m512i range_low = _mm512_set1_epi64((long long)lo);
+    const __m512i range_high = _mm512_set1_epi64((long long)hi);
+    const __m512i meaning_count = _mm512_set1_epi64((long long)part->meaning_count);
+    const __m512i symbol_count = _mm512_set1_epi64((long long)patch->link->symbols.count);
+    const __m512i value_mask = _mm512_set1_epi64((long long)BUSTER_EXECUTABLE_DEBUG_VALUE_MASK);
+    bool more = true;
+    for (uint64_t i = low; more && i < total; i += 8)
+    {
+        const uint32_t count = total - i < 8 ? (uint32_t)(total - i) : 8;
+        const uint32_t quads = 3 * count;
+        const uint8_t* at = entries + i * sizeof(Elf64_Rela);
+        const __m512i first = _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads), at);
+        const __m512i middle = quads > 8 ? _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads - 8), at + 64) : _mm512_setzero_si512();
+        const __m512i last = quads > 16 ? _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads - 16), at + 128) : _mm512_setzero_si512();
+        const __m512i offsets = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, offsets_first, middle), offsets_last, last);
+        const __m512i infos = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, infos_first, middle), infos_last, last);
+        const __m512i addends = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, addends_first, middle), addends_last, last);
+        const __mmask8 present = (__mmask8)_bzhi_u32(0xff, count);
+        const __m512i types = _mm512_and_si512(infos, _mm512_set1_epi64(0xffffffff));
+        const __m512i indices = _mm512_srli_epi64(infos, 32);
+        const __mmask8 absolute64 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_64));
+        const __mmask8 absolute32 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_32));
+        const __mmask8 module64 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_DTPOFF64));
+        const __m512i widths = _mm512_mask_blend_epi64(absolute64 | module64, _mm512_set1_epi64(4), _mm512_set1_epi64(8));
+        // The relocations that start before hi (the others end the walk), those of them whose fields reach past lo,
+        // and those whose fields are whole in the range. A lane before hi is below 2^32, so its end doesn't wrap.
+        const __m512i ends = _mm512_add_epi64(offsets, widths);
+        const __mmask8 before = _mm512_mask_cmplt_epu64_mask(present, offsets, range_high);
+        const __mmask8 reaching = _mm512_mask_cmpgt_epu64_mask(before, ends, range_low);
+        const __mmask8 whole = _mm512_mask_cmpge_epu64_mask(reaching, offsets, range_low) & _mm512_cmple_epu64_mask(ends, range_high);
+        const __mmask8 named = _mm512_mask_test_epi64_mask(whole, indices, indices);
+        const __mmask8 symbolized = _mm512_mask_cmplt_epu64_mask(named, indices, meaning_count);
+        const __m512i meanings = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), symbolized, indices, part->meanings, 8);
+        const __m512i classes = _mm512_srli_epi64(meanings, BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT);
+        const __m512i held = _mm512_and_si512(meanings, value_mask);
+        const __mmask8 placed = _mm512_mask_cmpeq_epi64_mask(symbolized, classes, _mm512_set1_epi64((long long)EXECUTABLE_DEBUG_PLACE));
+        // The link's symbols: one of id 0 is discarded code's, which gets the tombstone, as a symbol that means nothing.
+        const __mmask8 linked = _mm512_mask_cmpeq_epi64_mask(symbolized, classes, _mm512_set1_epi64((long long)EXECUTABLE_DEBUG_SYMBOL)) & _mm512_test_epi64_mask(held, held);
+        const __mmask8 addressed = _mm512_mask_cmplt_epu64_mask(linked, held, symbol_count);
+        const __m512i addresses = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), addressed, held, patch->addresses, 8);
+        __m512i written = _mm512_mask_blend_epi64(absolute32, tombstone, tombstone32);
+        written = _mm512_mask_mov_epi64(written, (__mmask8)~named, addends);
+        written = _mm512_mask_add_epi64(written, placed, held, addends);
+        written = _mm512_mask_add_epi64(written, addressed, addresses, addends);
+        // A 4-byte field's value must fit 32 unsigned bits, but a tombstone's, which is its 32 bits.
+        const __mmask8 valued = (__mmask8)~named | placed | addressed;
+        const __mmask8 unfit = _mm512_mask_cmpgt_epu64_mask(valued & absolute32, written, _mm512_set1_epi64(0xffffffff));
+        const __mmask8 taken = whole & (absolute64 | absolute32) & ((__mmask8)~named | symbolized) & (__mmask8)~(linked & (__mmask8)~addressed) & (__mmask8)~unfit;
+        _mm512_mask_i64scatter_epi64(bytes, taken & absolute64, offsets, written, 1);
+        _mm512_mask_i64scatter_epi32(bytes, taken & absolute32, offsets, _mm512_cvtepi64_epi32(written), 1);
+        for (uint32_t rest = reaching & (__mmask8)~taken; rest != 0; rest &= rest - 1)
+        {
+            Elf64_Rela relocation;
+            memcpy(&relocation, at + (uint64_t)__builtin_ctz(rest) * sizeof(Elf64_Rela), sizeof(relocation));
+            SymbolId symbol = 0;
+            if (!executable_debug_exact(patch, part, section, relocation, bytes, lo, hi, &symbol))
+            {
+                executable_lane_fail_debug(error, file_offset + relocation.r_offset, symbol);
+            }
+        }
+        more = before == 0xff;
+    }
+}
+
+// The relocations of the producer's debug sections' parts whose fields have bytes in [begin, end) of the file, applied
+// to the chunk's staged bytes, or without them (an output written in order) to the pieces' own, the writer's copies
+// (executable_debug_copies).
+static void executable_debug_chunk(const ExecutableDebugPatch* patch, const ExecutablePiece* pieces, uint64_t piece_count, uint64_t begin, uint64_t end, uint8_t* staged,
+                                   ExecutableLaneError* error)
+{
+    const ExecutableDebugSections* debug = patch->debug;
+    for (uint64_t i = executable_piece_after(pieces, piece_count, begin); i < piece_count && pieces[i].offset < end; i += 1)
+    {
+        const ExecutablePiece* piece = &pieces[i];
+        const ExecutableDebugPart* part = piece->part != 0 ? &debug->parts[piece->part - 1] : 0;
+        if (part != 0 && part->relocation_count != 0)
+        {
+            // The part's kind: the first whose parts end past it.
+            uint32_t kind = 0;
+            while (kind + 1 < BUSTER_EXECUTABLE_DEBUG_KINDS && debug->part_begin[kind + 1] < piece->part)
+            {
+                kind += 1;
+            }
+            const uint64_t from = piece->offset > begin ? piece->offset : begin;
+            const uint64_t to = piece->offset + piece->size < end ? piece->offset + piece->size : end;
+            // The part's start in the staged bytes, before them for a part the chunk cuts: only the bytes in the chunk
+            // are written.
+            uint8_t* bytes = staged != 0 ? (uint8_t*)(uintptr_t)((uintptr_t)staged + piece->offset - begin) : piece->bytes;
+            executable_debug_apply(patch, part, EXECUTABLE_SECTION_DEBUG_INFO + kind, piece->offset, bytes, from - piece->offset, to - piece->offset, error);
+        }
+    }
+}
+
+// Lane 0, for an output written in order, whose chunks are patched in place before any is written: a copy from `arena`
+// of each part, which its piece's bytes then are, so that the relocations are applied to bytes that are the writer's
+// own, and no part is written from bytes that an atom's patch in place has changed (an input whose sections share
+// bytes). Returns false if the arena can't hold them.
+static bool executable_debug_copies(Arena* arena, ExecutableShared* shared, const ExecutableLayout* layout)
+{
+    const ExecutableDebugSections* debug = shared->debug_sections;
+    bool result = true;
+    for (uint32_t kind = 0; result && kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
+    {
+        const uint64_t first = layout->section_piece[EXECUTABLE_SECTION_DEBUG_INFO + kind];
+        for (uint32_t p = debug->part_begin[kind]; result && first != 0 && p < debug->part_begin[kind + 1]; p += 1)
+        {
+            const ExecutableDebugPart* part = &debug->parts[p];
+            uint8_t* copy = arena_push(arena, part->size, 1);
+            result = copy != 0;
+            if (result)
+            {
+                memcpy(copy, part->bytes, part->size);
+                shared->pieces[first + (p - debug->part_begin[kind])].bytes = copy;
+            }
+        }
+    }
+    return result;
+}
+
 // Whether a piece in [begin, end) of the file has its bytes in the `borrowed_bytes` from `borrowed`
 // (ExecutableOptions.borrowed): two pieces a vector, their offsets in lanes 0 and 4 and their bytes in lanes 2 and 6.
 static bool executable_chunk_borrows(const ExecutablePiece* pieces, uint64_t piece_count, uint64_t begin, uint64_t end, const uint8_t* borrowed,
@@ -6260,14 +6677,17 @@ static bool executable_chunk_borrows(const ExecutablePiece* pieces, uint64_t pie
 }
 
 // Patches and hashes chunk `chunk`, and writes it while it is in L2, unless `file` is -1: patched in place and written
-// from its pieces, or staged (with ExecutableOptions.stage, or a piece of ExecutableOptions.borrowed's in the chunk),
-// copied into the lane's scratch, patched, hashed and written from there.
-static void executable_chunk(Link* link, ExecutableShared* shared, const ExecutableLayout* layout, const ExecutablePatch* patch, uint64_t chunk, int file,
-                             const ExecutableOptions* options, ExecutableLaneError* error)
+// from its pieces, or staged (with ExecutableOptions.stage, a piece of ExecutableOptions.borrowed's in the chunk, or
+// bytes of a producer's debug sections, whose parts' relocations are applied to the staged bytes), copied into the
+// lane's scratch, patched, hashed and written from there.
+static void executable_chunk(Link* link, ExecutableShared* shared, const ExecutableLayout* layout, const ExecutablePatch* patch, const ExecutableDebugPatch* debug,
+                             uint64_t chunk, int file, const ExecutableOptions* options, ExecutableLaneError* error)
 {
     const uint64_t begin = shared->boundaries[chunk];
     const uint64_t end = shared->boundaries[chunk + 1];
-    const bool staged = file >= 0 && (options->stage || executable_chunk_borrows(shared->pieces, layout->piece_count, begin, end, options->borrowed, options->borrowed_bytes));
+    const bool parts = debug->debug != 0 && begin < shared->debug_end && end > shared->debug_begin;
+    const bool staged = file >= 0 &&
+                        (options->stage || parts || executable_chunk_borrows(shared->pieces, layout->piece_count, begin, end, options->borrowed, options->borrowed_bytes));
     Arena* workspace = lane_count() == 1 && staged ? options->workspace : NULL;
     const uint64_t room = workspace != NULL ? workspace->capacity - workspace->length : 0;
     const bool reuse = room >= 64 + _Alignof(struct iovec) + sizeof(struct iovec) && end - begin <= room - 64 - _Alignof(struct iovec) - sizeof(struct iovec);
@@ -6275,11 +6695,18 @@ static void executable_chunk(Link* link, ExecutableShared* shared, const Executa
     uint8_t* staged_bytes = staged ? arena_push(scratch.arena, end - begin, 64) : 0;
     const FixupId failed = staged ? (staged_bytes != 0 ? executable_stage_chunk(link, layout, patch, shared->pieces, layout->piece_count, begin, end, staged_bytes) : 0)
                                   : executable_patch_chunk(link, patch, shared->pieces, layout->piece_count, begin, end);
+    if (parts && (!staged || staged_bytes != 0))
+    {
+        executable_debug_chunk(debug, shared->pieces, layout->piece_count, begin, end, staged_bytes, error);
+    }
     if (failed != 0)
     {
-        // The smallest fixup that failed, which doesn't depend on the parts' order.
-        error->fixup = error->error == EXECUTABLE_ERROR_FIXUP && error->fixup < failed ? error->fixup : failed;
-        error->error = EXECUTABLE_ERROR_FIXUP;
+        // The smallest fixup that failed, which doesn't depend on the parts' order; it replaces another failure whole.
+        const FixupId smallest = error->error == EXECUTABLE_ERROR_FIXUP && error->fixup < failed ? error->fixup : failed;
+        *error = (ExecutableLaneError){
+            .error = EXECUTABLE_ERROR_FIXUP,
+            .fixup = smallest,
+        };
     }
     const uint64_t capacity = staged ? 1 : executable_run_capacity(shared->pieces, layout->piece_count, begin, end);
     struct iovec* runs = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, struct iovec, capacity);
@@ -6336,13 +6763,19 @@ static void executable_chunks(Link* link, ExecutableShared* shared, const Execut
                               uint32_t lane, uint32_t lanes)
 {
     uint32_t* order = shared->orders + lane * BUSTER_LANE_PARTS_PER_LANE * (uint64_t)lanes;
+    const ExecutableDebugPatch debug = {
+        .link = link,
+        .layout = layout,
+        .debug = shared->debug_sections,
+        .addresses = shared->debug_addresses,
+    };
     const uint64_t parts = lane_parts_by_cost(shared->boundaries + 1, layout->chunk_count, shared->part_boundaries, order);
     for (uint64_t taken = lane_take(parts); taken < parts; taken = lane_take(parts))
     {
         const uint32_t part = order[taken];
         for (uint64_t chunk = shared->part_boundaries[part]; chunk < shared->part_boundaries[part + 1]; chunk += 1)
         {
-            executable_chunk(link, shared, layout, patch, chunk, file, options, executable_error(shared, EXECUTABLE_PHASE_CHUNKS, lane, lanes));
+            executable_chunk(link, shared, layout, patch, &debug, chunk, file, options, executable_error(shared, EXECUTABLE_PHASE_CHUNKS, lane, lanes));
         }
     }
 }
@@ -6784,98 +7217,6 @@ static void executable_symbol_sections(const Link* link, const ExecutableLayout*
     }
 }
 
-// Whether a producer's debug sections (ExecutableDebugSections) are ones the writer takes: none with ExecutableDebug,
-// each section's bytes there when it has a length, which DWARF32's offsets reach, its alignment a power of two to 4096
-// (or 0), and the references' columns there when it has references.
-static bool executable_debug_sections_valid(const ExecutableOptions* options)
-{
-    const ExecutableDebugSections* debug = options->debug_sections;
-    const bool columns = debug != 0 && debug->offsets != 0 && debug->addends != 0 && debug->targets != 0 && debug->section_kinds != 0 && debug->kinds != 0;
-    bool valid = debug == 0 || (options->debug == 0 && (debug->relocation_count == 0 || columns));
-    for (uint32_t kind = 0; valid && debug != 0 && kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
-    {
-        const uint64_t alignment = debug->alignments[kind];
-        valid = (debug->sections[kind].length == 0 || debug->sections[kind].pointer != 0) && debug->sections[kind].length < 0xfffffff0u &&
-                (alignment & (alignment - 1)) == 0 && alignment <= 4096;
-    }
-    return valid;
-}
-
-// The value debug section reference `r` gets (see ExecutableDebugSections), or false if it can't have one: a reference
-// outside its section, of an unknown kind or to a symbol the link hasn't, an ABS32 whose value doesn't fit 32 unsigned
-// bits or a DTPOFF32 whose value doesn't fit 32 signed bits (as lld checks R_X86_64_32 and R_X86_64_DTPOFF32), or a
-// DTPOFF to a symbol that isn't thread-local.
-static bool executable_debug_value(const Link* link, const ExecutableLayout* layout, const ExecutableDebugSections* debug, uint64_t r, uint64_t* value)
-{
-    const uint8_t kind = debug->kinds[r];
-    const SymbolId symbol = debug->targets[r];
-    const uint64_t offset = debug->offsets[r];
-    const int64_t addend = debug->addends[r];
-    const uint8_t section_kind = debug->section_kinds[r];
-    const uint64_t width = kind == EXECUTABLE_DEBUG_ABS64 || kind == EXECUTABLE_DEBUG_DTPOFF64 ? 8 : 4;
-    const uint64_t length = section_kind < BUSTER_EXECUTABLE_DEBUG_KINDS ? debug->sections[section_kind].length : 0;
-    bool valid = kind <= EXECUTABLE_DEBUG_DTPOFF64 && symbol < link->symbols.count && offset <= length && width <= length - offset;
-    const AtomId atom = valid && symbol != 0 ? link->symbols.atom[symbol] : 0;
-    const bool tls = atom != 0 && link_class_is_tls(link->atoms.class[atom]);
-    const bool module_offset = kind == EXECUTABLE_DEBUG_DTPOFF32 || kind == EXECUTABLE_DEBUG_DTPOFF64;
-    const uint32_t section = EXECUTABLE_SECTION_DEBUG_INFO + section_kind;
-    uint64_t result = 0;
-    if (valid && symbol == 0)
-    {
-        result = executable_debug_tombstone(section, kind);
-    }
-    else if (valid && module_offset)
-    {
-        // A weak thread-local defined nowhere is at offset 0, as GNU ld gives it.
-        valid = tls || (atom == 0 && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE);
-        result = (tls ? link->atoms.address[atom] + link->symbols.value[symbol] - layout->sections[EXECUTABLE_SECTION_TDATA].address : 0) + (uint64_t)addend;
-    }
-    else if (valid && atom != 0)
-    {
-        result = layout->base + link->atoms.address[atom] + link->symbols.value[symbol] + (uint64_t)addend;
-    }
-    else if (valid && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
-    {
-        result = link->symbols.value[symbol] + (uint64_t)addend;
-    }
-    else if (valid && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_LINKER)
-    {
-        uint64_t offset = 0;
-        valid = executable_linker_value(link, layout, symbol, &offset);
-        result = layout->base + offset + (uint64_t)addend;
-    }
-    else if (valid)
-    {
-        result = layout->base + (uint64_t)(int64_t)(int32_t)link->symbols.reference[symbol] + (uint64_t)addend;
-    }
-    const bool fits = kind == EXECUTABLE_DEBUG_DTPOFF32 ? result + UINT64_C(0x80000000) <= UINT32_MAX : result <= UINT32_MAX;
-    valid = valid && (width == 8 || fits);
-    *value = result;
-    return valid;
-}
-
-// The references of a producer's debug sections, this lane's range of them, patched in place into their sections'
-// bytes (the pieces executable_prepare gave them), after the symbols' references are known. A reference that can't have
-// a value fails in `error`, naming its target.
-static void executable_debug_relocations(const Link* link, const ExecutableShared* shared, const ExecutableLayout* layout, ExecutableLaneError* error)
-{
-    const ExecutableDebugSections* debug = shared->debug_sections;
-    const Range64 range = lane_range(debug->relocation_count);
-    for (uint64_t r = range.begin; r < range.end; r += 1)
-    {
-        uint64_t value = 0;
-        if (executable_debug_value(link, layout, debug, r, &value))
-        {
-            const uint64_t width = debug->kinds[r] == EXECUTABLE_DEBUG_ABS64 || debug->kinds[r] == EXECUTABLE_DEBUG_DTPOFF64 ? 8 : 4;
-            memcpy(shared->section_bytes[EXECUTABLE_SECTION_DEBUG_INFO + debug->section_kinds[r]] + debug->offsets[r], &value, width);
-        }
-        else
-        {
-            executable_lane_fail_detail(error, EXECUTABLE_ERROR_UNSUPPORTED, EXECUTABLE_CAUSE_UNSUPPORTED_DEBUG_SYMBOL, r, 0, 0, debug->targets[r], 0);
-        }
-    }
-}
-
 // Lane 0 after placement: copy caller bytes before patching, preserving them for another output or another layout.
 // .debug_addr and line sequence addresses are the only final-address operands in these bounded contributions: each
 // unit's addresses after its .debug_addr contribution's header, its functions' from where the units before it end.
@@ -7129,8 +7470,9 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     }
     for (uint32_t kind = 0; ok && options->debug_sections != 0 && kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
     {
-        totals.linker_bytes[EXECUTABLE_SECTION_DEBUG_INFO + kind] = options->debug_sections->sections[kind].length;
+        totals.linker_bytes[EXECUTABLE_SECTION_DEBUG_INFO + kind] = options->debug_sections->sizes[kind];
         totals.linker_alignments[EXECUTABLE_SECTION_DEBUG_INFO + kind] = options->debug_sections->alignments[kind];
+        totals.linker_pieces[EXECUTABLE_SECTION_DEBUG_INFO + kind] = options->debug_sections->part_begin[kind + 1] - options->debug_sections->part_begin[kind];
     }
     uint64_t symbol_names = 1;
     uint32_t symbol_locals = 0;
@@ -7154,7 +7496,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     }
     const bool laid_out =
         ok && executable_lay_out(layout, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
-                                 shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, shared->note_names);
+                                 shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names);
     if (laid_out)
     {
         layout->bound_sections = &shared->bound_sections;
@@ -7268,9 +7610,9 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     {
         executable_debug_sections(link, layout, shared, options->debug);
     }
-    if (ok && options->debug_sections != 0)
+    if (ok && shared->debug_addresses != 0)
     {
-        executable_debug_relocations(link, shared, layout, executable_error(shared, EXECUTABLE_PHASE_DYNAMIC, lane, lanes));
+        executable_debug_addresses(link, shared, layout);
     }
     if (ok && symbols)
     {
@@ -7290,6 +7632,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     // the file.
     ExecutableFile* file = 0;
     bool opened = false;
+    bool copied = true;
     bool in_order = true;
     if (ok && lane == 0 && indexed && !executable_eh_frame_sort(shared->section_bytes[EXECUTABLE_SECTION_EH_FRAME_HDR], fdes, scratch.arena, &in_order))
     {
@@ -7305,10 +7648,16 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
             executable_lane_fail(executable_error(shared, EXECUTABLE_PHASE_OPEN, lane, lanes), file == 0 ? EXECUTABLE_ERROR_MEMORY : EXECUTABLE_ERROR_FILE, 0, 0, 0);
         }
         shared->sequential = opened && file->write == EXECUTABLE_WRITE_SEQUENTIAL;
+        // An output written in order has its chunks patched in place: a producer's debug sections' parts in copies.
+        copied = !shared->sequential || shared->debug_sections == 0 || executable_debug_copies(scratch.arena, shared, layout);
+        if (!copied)
+        {
+            executable_lane_fail(executable_error(shared, EXECUTABLE_PHASE_OPEN, lane, lanes), EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+        }
     }
     // Every lane writes its chunks to lane 0's descriptor, which is -1 if the link failed before or the output couldn't
     // be opened; but none does to an output written in order, which lane 0 writes at the end.
-    const int descriptor = (int)(int64_t)lane_broadcast((uint64_t)(int64_t)(ok && opened ? file->descriptor : -1), 0);
+    const int descriptor = (int)(int64_t)lane_broadcast((uint64_t)(int64_t)(ok && opened && copied ? file->descriptor : -1), 0);
     ok = descriptor >= 0;
     const bool sequential = ok && shared->sequential;
     if (lane == 0)
@@ -7370,7 +7719,15 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         for (uint64_t slot = 0; shared != 0 && slot < (uint64_t)EXECUTABLE_PHASES * lanes; slot += 1)
         {
             const ExecutableLaneError* error = &shared->errors[slot];
-            const bool first = result->error == EXECUTABLE_ERROR_NONE || (error->error == EXECUTABLE_ERROR_FIXUP && result->error == EXECUTABLE_ERROR_FIXUP && error->fixup < result->fixup);
+            // The chunks' failures don't come in the lanes' order: the smallest fixup's, else the debug relocation's
+            // whose field is first in the file.
+            const bool fixup = error->error == EXECUTABLE_ERROR_FIXUP;
+            const bool held_fixup = result->error == EXECUTABLE_ERROR_FIXUP;
+            const bool chunks = slot / lanes == EXECUTABLE_PHASE_CHUNKS;
+            const bool debug = chunks && error->error == EXECUTABLE_ERROR_UNSUPPORTED && error->cause == EXECUTABLE_CAUSE_UNSUPPORTED_DEBUG_SYMBOL;
+            const bool held_debug = result->phase == EXECUTABLE_PHASE_CHUNKS && result->error == EXECUTABLE_ERROR_UNSUPPORTED && result->cause == EXECUTABLE_CAUSE_UNSUPPORTED_DEBUG_SYMBOL;
+            const bool first = result->error == EXECUTABLE_ERROR_NONE || (fixup && held_fixup && error->fixup < result->fixup) || (fixup && held_debug) ||
+                               (debug && held_debug && error->value < result->value);
             if (error->error == EXECUTABLE_ERROR_FILE)
             {
                 executable_fail_file(result, "pwritev", error->system_error);

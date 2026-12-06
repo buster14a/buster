@@ -18,6 +18,7 @@
 #define BUSTER_C_TAPE_ELF_C
 
 #include "buster/compiler/c_tape_base.c"
+#include "buster/compiler/c_tape_stream.h"
 
 #include <elf.h>
 #include <errno.h>
@@ -190,7 +191,7 @@ struct TapeCompiled
     uint32_t names_used;
     uint32_t names_capacity;
 
-    const TapeIdents* idents;
+    const TapeIdents* identifiers; // Tape.names: the unit's identifiers (c_tape.c poisons `idents`)
     TapeArena* arena;
     bool unwind_tables;
     const char* bail;          // the object's own reason for giving up, or NULL
@@ -199,6 +200,9 @@ struct TapeCompiled
                                // .tdata and .tbss after the sections every object has
 #if BUSTER_TAPE_DWARF
     const TapeDebugSections* debug; // -g's sections, or NULL
+#endif
+#if BUSTER_TAPE_STREAM
+    struct TapeStream* stream; // the stream sink's columns (c_tape_stream_sink.c), made at the first function
 #endif
 };
 
@@ -213,11 +217,11 @@ struct TapeCompiled
 // .text's span, so that its offsets from .text's start still fit 32 bits.
 #define BUSTER_TAPE_SCRATCH_MAX (UINT64_C(1) << 24)
 
-static bool tape_object_init(TapeCompiled* compiled, TapeArena* arena, const TapeIdents* idents, bool unwind_tables)
+static bool tape_object_init(TapeCompiled* compiled, TapeArena* arena, const TapeIdents* identifiers, bool unwind_tables)
 {
     memset(compiled, 0, sizeof(*compiled));
     compiled->arena = arena;
-    compiled->idents = idents;
+    compiled->identifiers = identifiers;
     compiled->unwind_tables = unwind_tables;
     bool ok = true;
     for (uint32_t s = TAPE_SECTION_TEXT; s < TAPE_SECTION_COUNT && ok; s += 1)
@@ -593,7 +597,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
             const TapeObjSym* const sym = syms + k;
             if ((sym->flags & (BUSTER_TAPE_SYM_SECTION | BUSTER_TAPE_SYM_DEFINED)) == BUSTER_TAPE_SYM_DEFINED && sym != alias)
             {
-                const char* const name = sym->name != 0 ? (const char*)compiled->names + sym->name : sym->ident != 0 ? tape_ident_text(compiled->idents, sym->ident) : "";
+                const char* const name = sym->name != 0 ? (const char*)compiled->names + sym->name : sym->ident != 0 ? tape_ident_text(compiled->identifiers, sym->ident) : "";
                 target = strcmp(name, wanted) == 0 ? sym : NULL;
             }
         }
@@ -666,8 +670,8 @@ static bool tape_object_finish(TapeCompiled* compiled)
                         uint32_t length;
                         if (sym->name == 0 && sym->ident != 0)
                         {
-                            name = tape_ident_text(compiled->idents, sym->ident);
-                            length = tape_ident_length(compiled->idents, sym->ident);
+                            name = tape_ident_text(compiled->identifiers, sym->ident);
+                            length = tape_ident_length(compiled->identifiers, sym->ident);
                         }
                         else
                         {
@@ -1007,6 +1011,21 @@ static bool tape_object_finish(TapeCompiled* compiled)
         compiled->image = image;
     }
     return compiled->image != NULL;
+}
+
+// The finished object's bytes, the file tape_object_write writes, into `request`'s memory (CTapeRequest.object_memory,
+// #3817's executables, whose link reads the object where it is): 0, or -1 without the memory.
+static int tape_object_copy(const TapeCompiled* compiled, const CTapeRequest* request)
+{
+    const TapeElfImage* const image = compiled->image;
+    uint8_t* const bytes = image != NULL ? request->object_memory(request->object_context, image->file_size) : NULL;
+    uint64_t at = 0;
+    for (uint32_t v = 0; bytes != NULL && v < image->vector_count; v += 1)
+    {
+        memcpy(bytes + at, image->vectors[v].iov_base, image->vectors[v].iov_len);
+        at += image->vectors[v].iov_len;
+    }
+    return bytes != NULL && at == image->file_size ? 0 : -1;
 }
 
 // The finished object written to `path` with one writev: 0, or -1 on an output error. The file is opened without

@@ -95,7 +95,7 @@ static void tier1_float_unsigned_qword_expansion(Tier1EmitTest* test)
 {
     for (uint32_t width = 4; width <= 8; width += 4)
     {
-        for (uint32_t bits = 0; bits < 16; bits += 1)
+        for (uint32_t bits = 0; bits < 256; bits += 1)
         {
             const Tier1SelectHoles holes =
             {
@@ -173,8 +173,8 @@ static void tier1_float_unsigned_qword_load_tests(Tier1EmitTest* test)
             test->allowed = allowed;
         }
         const uint8_t bits = parsed ? tier1_select_unsigned_qword_forms(allowed) : 0;
-        // The EVEX forms are AVX512F's: x86-64-v4's and znver5's, both precisions, and neither below them.
-        tier1_emit_test_expect(test, !parsed || bits == (arch >= 2 ? 3u : 0u), "a target allows both unsigned qword forms or neither");
+        // The EVEX forms are AVX512F's: x86-64-v4's and znver5's, including both truncation widths, and none below them.
+        tier1_emit_test_expect(test, !parsed || bits == (arch >= 2 ? 63u : 0u), "a target allows every native unsigned conversion form or none");
         for (uint32_t precision = 0; parsed && precision < 2; precision += 1)
         {
             const uint32_t width = precision == 0 ? 4 : 8;

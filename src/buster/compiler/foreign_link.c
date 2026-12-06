@@ -76,7 +76,7 @@ struct ForeignLink
     ExecutableDynamic dynamic;
     // A static executable's and a static PIE's (foreign_link_static_finish).
     ExecutableRuntime runtime;
-    // The selected objects' debug sections, built whole, and their references to the link's symbols (foreign_debug.c).
+    // The selected objects' debug sections, as parts of the inputs' bytes with their relocations (foreign_debug.c).
     ExecutableDebugSections debug;
     // Original library version index -> output version index, one table per ForeignLibrary; null for dropped DSOs.
     uint16_t** library_versions;
@@ -240,50 +240,9 @@ static uint32_t* foreign_link_order(const Foreign* foreign, Arena* arena)
     return from;
 }
 
-// Compact this object's atoms only, before anything refers to them. The section map supplies the kept old-to-new
-// ids; priorities are rewritten while their section is visited. Objects without discarded COMDAT sections avoid it.
-static void foreign_link_keep_sections(Link* link, const ForeignObject* input, ImportObject* output, uint32_t first_atom, uint32_t first_priority)
-{
-    if (input->discarded != 0)
-    {
-        LinkAtoms* atoms = &link->atoms;
-        uint32_t next = first_atom;
-        uint32_t priority = first_priority;
-        uint32_t next_priority = first_priority;
-        for (uint32_t section = 1; section < output->section_count; section += 1)
-        {
-            const AtomId old = output->section_atoms[section];
-            const bool prioritized = priority < link->priorities.count && link->priorities.atom[priority] == old;
-            if (old != 0 && input->discarded[section] == 0)
-            {
-                atoms->class[next] = atoms->class[old];
-                atoms->alignment_log2[next] = atoms->alignment_log2[old];
-                atoms->unit[next] = atoms->unit[old];
-                atoms->size[next] = atoms->size[old];
-                atoms->bytes[next] = atoms->bytes[old];
-                atoms->fixup_begin[next] = 0;
-                atoms->fixup_count[next] = 0;
-                atoms->address[next] = 0;
-                output->section_atoms[section] = next;
-                if (prioritized)
-                {
-                    link->priorities.atom[next_priority] = next;
-                    link->priorities.priority[next_priority] = link->priorities.priority[priority];
-                    next_priority += 1;
-                }
-                next += 1;
-            }
-            else
-            {
-                output->section_atoms[section] = 0;
-            }
-            priority += prioritized ? 1 : 0;
-        }
-        atoms->count = next;
-        link->priorities.count = next_priority;
-    }
-}
-
+// An object's sections: an atom for each one with a class that the resolution kept. A section it discarded, a COMDAT
+// group's copy that lost, is checked as the others are and makes no atom, name or priority, so the atoms are dense in
+// section order with nothing to compact; a C++ link discards nearly every copy of an inline function's section.
 static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObject* input, uint32_t id, ForeignPath path, Arena* arena)
 {
     ImportObject* object = &output->objects[id];
@@ -312,7 +271,7 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
             found.symbol_tables = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
             found.extended = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
             found.relocations = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
-            vector = found.symbol_tables != 0 && found.extended != 0 && found.relocations != 0 && import_vector_sections(link, &input->elf, id, object, &found);
+            vector = found.symbol_tables != 0 && found.extended != 0 && found.relocations != 0 && import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, object, &found);
             scratch_end(scratch);
             if (!vector)
             {
@@ -324,11 +283,7 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
         }
         if (!vector)
         {
-            result = import_sections(link, &input->elf, id, object);
-        }
-        if (result.error == IMPORT_ERROR_NONE)
-        {
-            foreign_link_keep_sections(link, input, object, first_atom, first_priority);
+            result = import_sections(link, &input->elf, id, input->discarded, object);
         }
     }
     return result;
@@ -722,21 +677,10 @@ static ImportResult foreign_link_relocations(ForeignLink* output, const Foreign*
 
 // Preserve the resolver's needed-library choices, including an unversioned as-needed DSO. Original ELF version
 // indices are local to each library; the writer needs one global index space and version rows grouped by library. A
-// needed library's DT_NEEDED name is foreign_library_name's (foreign.c).
-
-// The earlier needed library of the same DT_NEEDED name as needed library `l` (given twice, as g++'s driver gives -lgcc_s),
-// plus 1, or 0: GNU ld, lld and mold take a library once, by its soname, and so does the output.
-static uint32_t foreign_link_duplicate(const Foreign* foreign, uint32_t l)
-{
-    const String8 name = foreign_library_name(foreign, &foreign->libraries[l]);
-    uint32_t result = 0;
-    for (uint32_t e = 0; result == 0 && e < l; e += 1)
-    {
-        const String8 earlier = foreign->libraries[e].needed ? foreign_library_name(foreign, &foreign->libraries[e]) : (String8){ 0 };
-        result = earlier.length == name.length && memcmp(earlier.pointer, name.pointer, name.length) == 0 ? e + 1 : 0;
-    }
-    return result;
-}
+// needed library's DT_NEEDED name is foreign_library_name's (foreign.c), and the resolver needs at most one library of a
+// name (a library given twice, as g++'s driver gives -lgcc_s, or another file by its soname, is one library to it, as
+// to GNU ld, lld and mold: "Libraries' names" in foreign.c), so each needed library is listed once, with no search for
+// an earlier one of its name (#4211).
 
 static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreign* foreign, Arena* arena, String8 interpreter)
 {
@@ -745,7 +689,7 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
     for (uint32_t l = 0; l < foreign->library_count; l += 1)
     {
         const ForeignLibrary* library = &foreign->libraries[l];
-        const bool listed = library->needed && foreign_link_duplicate(foreign, l) == 0;
+        const bool listed = library->needed;
         library_count += listed ? 1 : 0;
         for (uint32_t v = 0; listed && v < library->library.version_count; v += 1)
         {
@@ -765,10 +709,8 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
     for (uint32_t l = 0; result == FOREIGN_LINK_ERROR_NONE && l < foreign->library_count; l += 1)
     {
         const ForeignLibrary* library = &foreign->libraries[l];
-        const uint32_t duplicate = library->needed ? foreign_link_duplicate(foreign, l) : 0;
-        // A library given again binds at the first one's versions.
-        output->library_versions[l] = duplicate != 0 ? output->library_versions[duplicate - 1] : 0;
-        if (library->needed && duplicate == 0)
+        output->library_versions[l] = 0;
+        if (library->needed)
         {
             const String8 name = foreign_library_name(foreign, library);
             libraries[next_library] = (ExecutableLibrary){

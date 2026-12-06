@@ -31,7 +31,10 @@ the Develop configuration, the edit loop's, incrementally (`--config Release` fo
 the product and for every timing or benchmark, `--config Debug` for a debugger),
 and publishes it there; `CMakePresets.json` drives the same tree with CMake and
 CTest directly ([the build guide](docs/commands/build.md)).
-Its stage 1 link prefers an installed Wild, then mold, then the system linker.
+By default (`BUSTER_LINKER=auto`) its stage 1 link takes an installed lld, then
+mold, then clang's default linker for a static-capable build (one without a
+sanitizer or fuzzing, the usual one), and Wild, then mold, then clang's default
+otherwise ([the build guide's settings](docs/commands/build.md#trees-settings-and-publication)).
 Set `BUSTER_LINKER=system|wild|mold|lld|bfd` or an absolute executable path to
 choose explicitly. The build installs nothing and propagates linker failures.
 See [AGENTS.md](AGENTS.md) for test commands and the shared 9700X host lock,
