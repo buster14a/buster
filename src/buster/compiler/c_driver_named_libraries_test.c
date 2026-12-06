@@ -1005,6 +1005,77 @@ static void cc_mixed_placed_order(CCCompatibilityTest* test)
     cc_mixed_command(test, "a name a library off the line a hop away may export isn't refused", offline, NULL, true);
 }
 
+// GNU ld's on_needed_list passes over a library after a reference that the needed list names, eclipsed or not, for a
+// later exporter of the name (#4194): libkp04266.so lists libkg04266.so.1, so neither library of that name is needed
+// for libkr4266.so's references, and the one that only libka4266.so exports after them goes there. The loader's file of
+// the name, libkf4266.so's, gives the other.
+static void cc_mixed_passed_namesake(CCCompatibilityTest* test)
+{
+    const bool files = cc_compat_write(test, "kv4266.map", "KV4266 { global: *; };\n") &&
+                       cc_compat_write(test, "kstub4266.c", "int kp04266(void) { return 0; } int kp14266(void) { return 0; } int kx4266(void) { return 0; } int ky4266(void) { return 0; }\n") &&
+                       cc_compat_write(test, "kmark4266.c", "int kmark4266(void) { return 0; }\n") &&
+                       cc_compat_write(test, "kgstub4266.c", "int kgstub4266(void) { return 0; }\n") &&
+                       cc_compat_write(test, "kr4266.c", "extern int kp04266(void); extern int kx4266(void); extern int ky4266(void); int kr4266(void) { return kp04266() + kx4266() + ky4266(); }\n") &&
+                       cc_compat_write(test, "kc4266.c", "extern int kp04266(void); extern int kp14266(void); extern int kx4266(void); int kc4266(void) { return kp04266() + kp14266() + kx4266(); }\n") &&
+                       cc_compat_write(test, "kp04266.c", "int kp04266(void) { return 3; }\n") &&
+                       cc_compat_write(test, "kp14266.c", "int kp14266(void) { return 5; }\n") &&
+                       cc_compat_write(test, "kf4266.c", "int kx4266(void) { return 11; }\n") &&
+                       cc_compat_write(test, "ke4266.c", "int ky4266(void) { return 7; }\n") &&
+                       cc_compat_write(test, "ke14266.c", "int kx4266(void) { return 13; }\n") &&
+                       cc_compat_write(test, "ka4266.c", "int ky4266(void) { return 25; }\n") &&
+                       cc_compat_write(test, "kca4266.c", "int kx4266(void) { return 17; }\n") &&
+                       cc_compat_write(test, "kn04266.c", "int kn04266(void) { return 19; }\n") &&
+                       cc_compat_write(test, "kn14266.c", "int kn14266(void) { return 23; }\n") &&
+                       cc_compat_write(test, "km4266.c", "extern int kc4266(void); int km4266(void) { return 1 + kc4266(); }\n") &&
+                       cc_compat_write(test, "kmain4266.c", "extern int kr4266(void); int main(void) { return kr4266() != 39; }\n") &&
+                       cc_compat_write(test, "kchain4266.c", "extern int km4266(void); int main(void) { return km4266() != 26; }\n");
+    cc_compat_expect(test, files, "write libraries whose namesake the needed list names");
+    const char* const libraries[][16] = {
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libkstub4266.so", "-Wl,--version-script,kv4266.map", "kstub4266.c", "-o", "libkstubr4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libkstub4266.so", "-Wl,--version-script,kv4266.map", "kmark4266.c", "-o", "libkstub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libkg04266.so.1", "kgstub4266.c", "-o", "libkg0stub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libkg14266.so.1", "kgstub4266.c", "-o", "libkg1stub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libkr4266.so", "kr4266.c", "-Wl,--no-as-needed", "./libkstubr4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libkr4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libkc4266.so", "kc4266.c", "-Wl,--no-as-needed", "./libkstubr4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libkc4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libkp04266.so", "-Wl,--version-script,kv4266.map", "kp04266.c", "-Wl,--no-as-needed", "./libkg0stub4266.so", "-Wl,-rpath,$ORIGIN",
+          "-o", "libkp04266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libkp14266.so", "-Wl,--version-script,kv4266.map", "kp14266.c", "-Wl,--no-as-needed", "./libkg1stub4266.so", "-Wl,-rpath,$ORIGIN",
+          "-o", "libkp14266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libkg04266.so.1", "-Wl,--version-script,kv4266.map", "kf4266.c", "-o", "libkf4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libkg04266.so.1", "-Wl,--version-script,kv4266.map", "kf4266.c", "-o", "libkg04266.so.1", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libkg04266.so.1", "-Wl,--version-script,kv4266.map", "ke4266.c", "-o", "libke4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libkg14266.so.1", "-Wl,--version-script,kv4266.map", "ke14266.c", "-o", "libke14266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libka4266.so", "-Wl,--version-script,kv4266.map", "ka4266.c", "-o", "libka4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libkca4266.so", "-Wl,--version-script,kv4266.map", "kca4266.c", "-o", "libkca4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libkg04266.so.1", "-Wl,--version-script,kv4266.map", "kn04266.c", "-o", "libkn04266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libkg14266.so.1", "-Wl,--version-script,kv4266.map", "kn14266.c", "-o", "libkn14266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libkg14266.so.1", "-Wl,--version-script,kv4266.map", "kn14266.c", "-o", "libkg14266.so.1", NULL },
+        { "-c", "km4266.c", "-o", "km4266.o", NULL },
+    };
+    for (uint32_t i = 0; i < sizeof(libraries) / sizeof(libraries[0]); i += 1)
+    {
+        CCCompatibilityRun oracle = cc_compat_run(test, test->clang, NULL, libraries[i]);
+        cc_compat_expect(test, oracle.status == 0, "Clang produces a library whose namesake the needed list names");
+        cc_compat_release(&oracle);
+    }
+    const char* const archive[] = { "rcs", "libkm4266.a", "km4266.o", NULL };
+    CCCompatibilityRun archived = cc_compat_run(test, "ar", NULL, archive);
+    cc_compat_expect(test, archived.status == 0, "create an archive for a library whose namesake the needed list names");
+    cc_compat_release(&archived);
+    // libkp04266.so, which libkr4266.so's reference retains first, lists libkg04266.so.1: libke4266.so, the first
+    // exporter of ky4266, isn't eclipsed, and is passed over for libka4266.so (3 + 11 + 25).
+    const char* const passed[] = { "kmain4266.c", "./libkr4266.so", "./libkp04266.so", "./libkf4266.so", "./libke4266.so", "./libka4266.so", "-Wl,-rpath,$ORIGIN", "-o", "program",
+                                   NULL };
+    cc_mixed_command(test, "a namesake the needed list names is passed over for a later exporter", passed, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libka4266.so]") == 1, "the reference goes past the listed namesake");
+    // An archive member's reference needs libkc4266.so a round late: kx4266 goes to libkf4266.so, which libkp04266.so's
+    // list names, then to libke14266.so, which libkp14266.so's names, and only then to libkca4266.so (1 + 3 + 5 + 17).
+    const char* const chain[] = { "kchain4266.c", "libkm4266.a", "./libkc4266.so", "./libkp04266.so", "./libkf4266.so", "./libkp14266.so", "./libke14266.so", "./libkca4266.so",
+                                  "-Wl,--no-as-needed", "./libkn04266.so", "./libkn14266.so", "-Wl,--as-needed", "./libkstub4266.so", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "a choice that the needed list makes stale twice is followed again each time", chain, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libkca4266.so]") == 1, "the reference followed twice goes to the later exporter");
+}
+
 static void cc_mixed_named_libraries(CCCompatibilityTest* test)
 {
     bool files = cc_compat_write(test, "named-main.c", "#ifndef EXPECTED\n#define EXPECTED 42\n#endif\nextern int answer(void); int main(void) { return answer() != EXPECTED; }\n") &&
@@ -1136,4 +1207,5 @@ static void cc_mixed_named_libraries(CCCompatibilityTest* test)
     cc_mixed_listed_names(test);
     cc_mixed_placed_names(test);
     cc_mixed_placed_order(test);
+    cc_mixed_passed_namesake(test);
 }

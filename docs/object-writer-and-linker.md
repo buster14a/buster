@@ -4662,9 +4662,14 @@ are the later parts.
     are decided after it, in link order, each with the list as the
     libraries before it leave it (`foreign_decide_providers`,
     `foreign_decide_unversioned`): a library followed later may place one
-    before them. A choice of an eclipsed library that the list names by then
-    is stale, and the libraries that made it are followed again, or the
-    rounds resume. A member a later round reads can bring such
+    before them. A library after the referrer whose name another one has
+    too and that the list names is passed over for a later exporter, eclipsed
+    or not, as GNU ld's `on_needed_list` leaves it, and taken only where no
+    later library exports the name (`foreign_library_export_at`). A choice
+    of a library that the list names by then is stale where it would now
+    move: the libraries whose choice moves are followed again, at most as
+    many a call as there are libraries, or the rounds resume
+    (`foreign_reference_lapsed`). A member a later round reads can bring such
     a definition after the provider was placed: once every reference that
     places it has one, it is no longer placed, and the next round decides
     the names again (`Foreign.redecide`), as the list it changed may have

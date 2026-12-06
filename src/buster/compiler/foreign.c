@@ -3980,41 +3980,60 @@ static bool foreign_library_exports_at(const ForeignLibrary* library, const uint
 // isn't needed itself (#4194), unless it comes after the referrer and GNU ld's needed list doesn't name it
 // (ForeignLibrary.listed). GNU ld decides left to right: such a library comes when the reference is there, and is
 // needed for it, which then shadows the later one of its name; one that the needed list names is not, and the later
-// one gets the name.
+// one gets the name. So a library after the referrer whose name another one has too, and that the list names, is
+// passed over for a later exporter, eclipsed or not, as GNU ld's on_needed_list leaves it; where no later library
+// exports the name, the first such one that isn't eclipsed is taken, whose file the loader gets for the list.
 static uint32_t foreign_library_export_at(const Foreign* foreign, uint32_t referrer, const uint8_t* name, uint32_t length, uint64_t hash, String8 version)
 {
     uint32_t result = UINT32_MAX;
+    uint32_t passed = UINT32_MAX;
     const uint32_t count = foreign->library_count;
     const uint32_t referrer_input = foreign->libraries[referrer].input;
     for (uint32_t m = 0; result == UINT32_MAX && m < count; m += 1)
     {
         const ForeignLibrary* library = &foreign->libraries[m];
-        const bool named = !library->shadowed && (library->needed || !library->eclipsed || (referrer_input < library->input && !library->listed));
-        result = named && foreign_library_exports_at(library, name, length, hash, version) ? m : UINT32_MAX;
+        const bool after = referrer_input < library->input;
+        const bool listed = after && library->listed && foreign_library_twice(foreign, m);
+        const bool named = !library->shadowed && (library->needed || (after ? !listed : !library->eclipsed));
+        const bool kept = !library->shadowed && !library->needed && !library->eclipsed && listed && passed == UINT32_MAX;
+        const bool exports = (named || kept) && foreign_library_exports_at(library, name, length, hash, version);
+        result = named && exports ? m : UINT32_MAX;
+        passed = kept && exports ? m : passed;
     }
-    return result;
+    return result != UINT32_MAX ? result : passed;
 }
 
 // A library's bits in foreign_retain_providers's `wanted`, where two libraries share a name: a reference followed in
 // the pass has it for a fresh provider (FOREIGN_WANTED), a reference of a library that doesn't list its name
-// (FOREIGN_WANTED_BY); its references were followed in the pass (FOREIGN_FOLLOWED), or again in the call for a stale
-// choice (FOREIGN_FOLLOWED_AGAIN); a choice of it is stale (FOREIGN_STALE).
+// (FOREIGN_WANTED_BY); a choice of it may be stale (FOREIGN_STALE).
 #define FOREIGN_WANTED 1u
 #define FOREIGN_WANTED_BY 2u
-#define FOREIGN_FOLLOWED 4u
-#define FOREIGN_FOLLOWED_AGAIN 8u
 #define FOREIGN_STALE 16u
 // In foreign_retain_unversioned's `wanted`: a reference that wants it would place it.
 #define FOREIGN_WANTED_PLACING 32u
+
+// Whether library `l`'s reference `r`, whose provider (ForeignLibrary.providers) comes after it, would now go to
+// another library (foreign_library_export_at): GNU ld's needed list names the provider by then, and GNU ld passes over
+// it (#4194). A choice that moves is followed again; one that can't move, as no other library exports the name, stays.
+__attribute__((cold, noinline)) static bool foreign_reference_lapsed(const Foreign* foreign, uint32_t l, uint32_t r)
+{
+    const ForeignLibrary* library = &foreign->libraries[l];
+    const ImportReferences* references = &library->library.references;
+    const uint32_t m = library->providers[r];
+    const bool after = m != UINT32_MAX && library->input < foreign->libraries[m].input;
+    return after && foreign_library_export_at(foreign, l, references->name[r], references->length[r], references->hash[r], library->versions.reference_versions[r]) != m;
+}
 
 // Where two libraries share a name, after a pass of foreign_retain_providers's follows: the fresh providers that the
 // pass's references chose (`wanted`) are decided in link order, as GNU ld comes to them, each with GNU ld's needed list
 // as the libraries before it leave it (foreign_list_names, read again after the pass's follows, which may place a
 // library, and after each retention): one that a referrer that doesn't list its name wants and the list doesn't name
-// is retained (`needed`), as foreign_library_retains decides. A choice of an eclipsed library that the list names by
-// then is stale, as foreign_library_export_at passes over one (#4194): the libraries that chose it are followed again,
-// each once a call. Returns whether there is more to follow.
-__attribute__((cold, noinline)) static bool foreign_decide_providers(Foreign* foreign, uint8_t* needed, uint8_t* wanted, ForeignLane* lane)
+// is retained (`needed`), as foreign_library_retains decides. A choice of a library that the list names by then is
+// stale where foreign_library_export_at now passes over it (#4194): the libraries whose choice moves are followed again
+// (foreign_reference_lapsed). Each follow moves a choice; as the list read again may also drop a name, a call follows
+// again at most as many libraries as there are (`refollows` counts them), and keeps a stale choice past that. Returns
+// whether there is more to follow.
+__attribute__((cold, noinline)) static bool foreign_decide_providers(Foreign* foreign, uint8_t* needed, uint8_t* wanted, uint32_t* refollows, ForeignLane* lane)
 {
     const uint32_t count = foreign->library_count;
     bool more = false;
@@ -4031,33 +4050,28 @@ __attribute__((cold, noinline)) static bool foreign_decide_providers(Foreign* fo
             const ForeignLibrary* library = &foreign->libraries[m];
             const bool listed = library->listed && foreign_library_twice(foreign, m);
             const bool retained = !listed && (wanted[m] & FOREIGN_WANTED_BY) != 0;
-            const bool lapsed = listed && library->eclipsed;
-            wanted[m] |= lapsed ? FOREIGN_STALE : 0;
-            stale = stale || lapsed;
+            wanted[m] |= listed ? FOREIGN_STALE : 0;
+            stale = stale || listed;
             needed[m] = retained ? 1 : needed[m];
             more = more || retained;
             dirty = retained;
         }
     }
-    for (uint32_t l = 0; stale && l < count; l += 1)
+    for (uint32_t l = 0; stale && *refollows < count && l < count; l += 1)
     {
         ForeignLibrary* library = &foreign->libraries[l];
-        const bool again = (wanted[l] & (FOREIGN_FOLLOWED | FOREIGN_FOLLOWED_AGAIN)) == FOREIGN_FOLLOWED;
-        const uint32_t reference_count = again ? library->library.references.count : 0;
+        const uint32_t reference_count = library->followed && library->providers != 0 ? library->library.references.count : 0;
         bool chose = false;
         for (uint32_t r = 0; !chose && r < reference_count; r += 1)
         {
             const uint32_t m = library->providers[r];
-            chose = m != UINT32_MAX && (wanted[m] & FOREIGN_STALE) != 0;
+            chose = m != UINT32_MAX && (wanted[m] & FOREIGN_STALE) != 0 && foreign_reference_lapsed(foreign, l, r);
         }
         library->followed = library->followed && !chose;
-        wanted[l] |= chose ? FOREIGN_FOLLOWED_AGAIN : 0;
+        *refollows += chose ? 1 : 0;
         more = more || chose;
     }
-    for (uint32_t l = 0; l < count; l += 1)
-    {
-        wanted[l] &= FOREIGN_FOLLOWED_AGAIN;
-    }
+    memset(wanted, 0, (uint64_t)count + 1);
     return more;
 }
 
@@ -4091,6 +4105,7 @@ static void foreign_retain_providers(Foreign* foreign, uint8_t* needed, ForeignL
     {
         memset(wanted, 0, (uint64_t)count + 1);
     }
+    uint32_t refollows = 0;
     bool more = true;
     while (more)
     {
@@ -4139,14 +4154,9 @@ static void foreign_retain_providers(Foreign* foreign, uint8_t* needed, ForeignL
                     more = true;
                 }
             }
-            const bool followed = follow && library->providers != 0;
-            library->followed = library->followed || followed;
-            if (wanted != 0 && followed)
-            {
-                wanted[l] |= FOREIGN_FOLLOWED;
-            }
+            library->followed = library->followed || (follow && library->providers != 0);
         }
-        more = (wanted != 0 && foreign_decide_providers(foreign, needed, wanted, lane)) || more;
+        more = (wanted != 0 && foreign_decide_providers(foreign, needed, wanted, &refollows, lane)) || more;
     }
     scratch_end(scratch);
     // The providers of the references followed last are placed (foreign_list_names) before the next round decides.
@@ -4218,13 +4228,30 @@ static uint32_t foreign_load_library(Foreign* foreign, uint32_t index)
     return added;
 }
 
+// Whether a library's choice of library `m` as a provider would now move (foreign_reference_lapsed). The rare case of
+// foreign_decide_unversioned.
+__attribute__((cold, noinline)) static bool foreign_library_lapsed(const Foreign* foreign, uint32_t m)
+{
+    bool lapsed = false;
+    for (uint32_t l = 0; !lapsed && l < foreign->library_count; l += 1)
+    {
+        const ForeignLibrary* library = &foreign->libraries[l];
+        const uint32_t reference_count = library->followed && library->providers != 0 ? library->library.references.count : 0;
+        for (uint32_t r = 0; !lapsed && r < reference_count; r += 1)
+        {
+            lapsed = library->providers[r] == m && foreign_reference_lapsed(foreign, l, r);
+        }
+    }
+    return lapsed;
+}
+
 // Where two libraries share a name: the unversioned providers that foreign_retain_unversioned's references want
 // (`wanted`, FOREIGN_WANTED, and FOREIGN_WANTED_PLACING where a reference would place one, foreign_library_unplaced),
 // decided in link order, as GNU ld comes to them, each with GNU ld's needed list as the libraries before it leave it
-// (foreign_list_names, read again after each retention): one that the list names is not retained. A choice of an
-// eclipsed library that the list names by then is stale (foreign_library_export_at passes over one): the rounds
-// resume, and every library's references are followed again (Foreign.shadowing, then Foreign.redecide). Returns how
-// many reference objects it added.
+// (foreign_list_names, read again after each retention): one that the list names is not retained. A choice of a
+// library that the list names by then is stale where foreign_library_export_at now passes over it
+// (foreign_library_lapsed): the rounds resume, and every library's references are followed again (Foreign.shadowing,
+// then Foreign.redecide). Returns how many reference objects it added.
 __attribute__((cold, noinline)) static uint32_t foreign_decide_unversioned(Foreign* foreign, const uint8_t* wanted, ForeignLane* lane)
 {
     uint32_t added = 0;
@@ -4239,7 +4266,7 @@ __attribute__((cold, noinline)) static uint32_t foreign_decide_unversioned(Forei
             }
             ForeignLibrary* provider = &foreign->libraries[m];
             const bool listed = provider->listed && foreign_library_twice(foreign, m);
-            foreign->shadowing = foreign->shadowing || (listed && provider->eclipsed && !provider->needed);
+            foreign->shadowing = foreign->shadowing || (listed && !provider->needed && foreign_library_lapsed(foreign, m));
             added += !listed && !provider->needed ? foreign_load_library(foreign, m) : 0;
             provider->pinned = provider->pinned || (!listed && (wanted[m] & FOREIGN_WANTED_PLACING) != 0 && provider->needed);
             provider->placed = provider->placed || provider->pinned;
