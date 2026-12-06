@@ -613,6 +613,15 @@ static void cc_mixed_placed_names(CCCompatibilityTest* test)
                        cc_compat_write(test, "yu4266.map", "YU4266 { global: yv4266; local: *; };\n") &&
                        cc_compat_write(test, "yu4266.c", "int yv4266(void) { return 40; }\n") &&
                        cc_compat_write(test, "yumain4266.c", "extern int yr4266(void); extern int yl4266(void); int main(void) { return yr4266() + yl4266() != 6; }\n") &&
+                       cc_compat_write(test, "gv4266.map", "GV4266 { global: gv4266; };\n") &&
+                       cc_compat_write(test, "gstub4266.c", "int gv4266(void) { return 0; } int gu4266(void) { return 0; }\n") &&
+                       cc_compat_write(test, "gp4266.c", "int gv4266(void) { return 1; } int gu4266(void) { return 2; }\n") &&
+                       cc_compat_write(test, "gr4266.c", "extern int gv4266(void); extern int gu4266(void); int gr4266(void) { return gv4266() + gu4266(); }\n") &&
+                       cc_compat_write(test, "gl4266.c", "extern int gf4266(void); int gl4266(void) { return gf4266(); }\n") &&
+                       cc_compat_write(test, "gs14266.c", "int gf4266(void) { return 5; }\n") &&
+                       cc_compat_write(test, "gs24266.c", "int gf4266(void) { return 6; }\n") &&
+                       cc_compat_write(test, "gmain4266.c",
+                                       "extern int gr4266(void); extern int gl4266(void); int gv4266(void) { return 3; } int main(void) { return gr4266() + gl4266() != 10; }\n") &&
                        cc_compat_write(test, "qz14266.c", "extern int qz24266(void); int qz14266(void) { return qz24266(); }\n") &&
                        cc_compat_write(test, "qz24266.c", "int qz24266(void) { return 0; } int qlk4266(void) { return 9; }\n") &&
                        cc_compat_write(test, "qzmain4266.c",
@@ -644,7 +653,7 @@ static void cc_mixed_placed_names(CCCompatibilityTest* test)
     // libps4266.so.1, the name's file at run time, is ps24266.c's; libqs4266.so.1 is qs14266.c's; libus4266.so.1 is
     // us14266.c's; libzd4266.so.1 is zr4266.c's. libwd4266.so.1 is wd14266.c's, whose DT_NEEDED libwx4266.so, off the
     // line, exports wxf4266; libwdd4266.so.1 is wd24266.c's; libyd4266.so.1 is yd14266.c's; and libts4266.so.1 is
-    // ts14266.c's.
+    // ts14266.c's; libgs4266.so.1 is gs14266.c's.
     const char* const libraries[][16] = {
         { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libps4266.so.1", "ps14266.c", "-o", "libps14266.so", NULL },
         { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libps4266.so.1", "ps24266.c", "-o", "libps24266.so", NULL },
@@ -707,6 +716,14 @@ static void cc_mixed_placed_names(CCCompatibilityTest* test)
         { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libwdd4266.so.1", "wd24266.c", "-o", "libwdd24266.so", NULL },
         { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libwdd4266.so.1", "wd24266.c", "-o", "libwdd4266.so.1", NULL },
         { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libwv4266.so", "wl4266.c", "-Wl,--no-as-needed", "./libwdd14266.so", "-Wl,-rpath,$ORIGIN", "-o", "libwv4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libgs4266.so.1", "gs14266.c", "-o", "libgs14266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libgs4266.so.1", "gs24266.c", "-o", "libgs24266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libgs4266.so.1", "gs14266.c", "-o", "libgs4266.so.1", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libgstub4266.so", "-Wl,--version-script,gv4266.map", "gstub4266.c", "-o", "libgstub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libgp4266.so", "-Wl,--version-script,gv4266.map", "gp4266.c", "-Wl,--no-as-needed", "./libgs14266.so", "-Wl,-rpath,$ORIGIN",
+          "-o", "libgp4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libgr4266.so", "gr4266.c", "-Wl,--no-as-needed", "./libgstub4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libgr4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libgl4266.so", "gl4266.c", "-o", "libgl4266.so", NULL },
         { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libts4266.so.1", "-Wl,--version-script,ts4266.map", "ts14266.c", "-o", "libts14266.so", NULL },
         { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libts4266.so.1", "-Wl,--version-script,ts4266.map", "ts24266.c", "-o", "libts24266.so", NULL },
         { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libts4266.so.1", "-Wl,--version-script,ts4266.map", "ts14266.c", "-o", "libts4266.so.1", NULL },
@@ -807,6 +824,13 @@ static void cc_mixed_placed_names(CCCompatibilityTest* test)
                                      "./libyd24266.so", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
     cc_mixed_command(test, "a provider after an unneeded library that exports the name lists its names", unneeded, NULL, true);
     cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libyd4266.so.1]") == 0, "the name the placed provider lists isn't needed");
+    // libgr4266.so's versioned reference retains libgp4266.so, which the main program's definition before it keeps
+    // unplaced, and its unversioned reference places it for good: GNU ld needs libgp4266.so for that one when it comes,
+    // and its list holds the name libgl4266.so's reference wants.
+    const char* const pinned[] = { "gmain4266.c", "./libgr4266.so", "-Wl,--as-needed", "./libgp4266.so", "./libgl4266.so", "./libgs14266.so", "./libgs24266.so",
+                                   "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "a provider an unversioned reference places stays placed", pinned, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libgs4266.so.1]") == 0, "the name the provider an unversioned reference placed lists isn't needed");
     // A member that loads for another member's reference, read two rounds after libql4266.so was placed, defines
     // libqk4266.so's versioned reference before it: GNU ld never has libql4266.so, and libqm4266.so's reference needs
     // the name libql4266.so lists.

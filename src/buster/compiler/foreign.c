@@ -128,7 +128,8 @@ typedef enum ForeignError
     // An input that doesn't read: ForeignFailure.import says what is wrong and where.
     FOREIGN_ERROR_MALFORMED,
     // Something valid this linker doesn't link: an archive without a symbol index, scripts nested too deep, a member
-    // that isn't an object, more objects than a record holds.
+    // that isn't an object, more objects than a record holds, libraries decided again more often than the rounds'
+    // room allows (no input then).
     FOREIGN_ERROR_UNSUPPORTED,
     // An input only GCC's or LLVM's LTO plugin could link: an object with a .gnu.lto_* or .llvm.lto section, or raw
     // LLVM bitcode. ForeignFailure.detail names the section or the bitcode, copied into the failure.
@@ -670,9 +671,10 @@ struct Foreign
     uint32_t object_count;
     uint64_t* positions;
     uint8_t* discarding;
-    // The rounds: round_count of them once the last is done.
+    // The rounds: round_count of them once the last is done, in room for round_capacity (foreign_load).
     ForeignRound* rounds;
     uint32_t round_count;
+    uint32_t round_capacity;
     // The exchange: 2^partition_bits partitions by the hash's top bits, each lane's counts per partition, and each
     // partition's tables.
     uint32_t partition_bits;
@@ -1918,8 +1920,11 @@ static bool foreign_first_round(Foreign* foreign, ForeignLane* lane)
         foreign->objects = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignObject, objects);
         foreign->positions = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, objects);
         foreign->discarding = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, objects);
-        // A round loads one member or more, but the last, which loads none.
-        foreign->rounds = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignRound, objects + 1);
+        // A round loads one member or more, but the last, which loads none, and one that decides again
+        // (Foreign.redecide), which a library shadowed or no longer placed starts: room for two of those a library.
+        const uint64_t rounds = objects + 1 + 2 * (uint64_t)foreign->library_count;
+        foreign->rounds = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignRound, rounds);
+        foreign->round_capacity = (uint32_t)rounds;
         result = foreign->objects != 0 && foreign->positions != 0 && foreign->discarding != 0 && foreign->rounds != 0;
         if (!result)
         {
@@ -4460,11 +4465,21 @@ static uint32_t foreign_load(Foreign* foreign, uint32_t index, ForeignLane* lane
     foreign->shadowing = false;
     added += foreign->redecide ? 1 : 0;
     foreign->round_count = index + 1;
-    foreign->rounds[index + 1] = (ForeignRound){
-        .first_object = foreign->rounds[index].end_object,
-        .end_object = foreign->object_count,
-    };
-    if (added == 0)
+    // A link whose rounds would outgrow their room fails rather than decide on and on.
+    const bool room = index + 1 < foreign->round_capacity;
+    if (room)
+    {
+        foreign->rounds[index + 1] = (ForeignRound){
+            .first_object = foreign->rounds[index].end_object,
+            .end_object = foreign->object_count,
+        };
+    }
+    else
+    {
+        foreign_fail(lane, foreign_failure(FOREIGN_ERROR_UNSUPPORTED, 0, UINT32_MAX, 0));
+        added = 0;
+    }
+    if (room && added == 0)
     {
         uint64_t names = 0;
         for (uint32_t p = 0; p < foreign->partition_count; p += 1)

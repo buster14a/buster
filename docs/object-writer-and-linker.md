@@ -4659,7 +4659,10 @@ are the later parts.
     places it has one, it is no longer placed, and the next round decides
     the names again (`Foreign.redecide`), as the list it changed may have
     kept out a library GNU ld needs; a placement for an unversioned
-    reference (`ForeignLibrary.pinned`) stays. A library that becomes a root
+    reference (`ForeignLibrary.pinned`) stays. The rounds have room for two
+    such empty rounds a library past the objects (`Foreign.round_capacity`);
+    a link that would need more fails as unsupported rather than write past
+    them. A library that becomes a root
     or placed after its references were followed
     still places them, as does a library needed for a library's reference
     where a regular reference before it would need it too, which makes it a

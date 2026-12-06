@@ -585,11 +585,13 @@ member before it, a library needed before it, or a member read two rounds
 after it was placed defines listing no names, a later reference that such
 a provider's list kept out decided again, and a provider after an unneeded
 library that exports the name at another version still listing its names,
-and a provider of a shared name needed for a reference that an archive
-member after it defines, past a lister nothing needs; a reference left to
-the loader where the needed library of its name lists a library off the
-line, where only a shadowed library has it, and in a `-shared` output, but
-refused where only another library lists one off the line; a
+one an unversioned reference places staying placed though a definition
+before it satisfies its versioned one, and a provider of a shared name
+needed for a reference that an archive member after it defines, past a
+lister nothing needs; a reference left to the loader where the needed
+library of its name lists a library off the line, where only a shadowed
+library has it, and in a `-shared` output, but refused where only another
+library lists one off the line; a
 static link's `-l:` script naming a shared
 library, refused needed or not, as GNU ld and lld refuse it, a script given
 by path under `-static` and `-static-pie` taking its `-l` input's archive,
