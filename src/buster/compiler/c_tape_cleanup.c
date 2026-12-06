@@ -54,6 +54,7 @@ struct TapeCleanups
 
 static void tape_cc_return_value(TapeCC* cc);
 static TapeControl* tape_cc_control_find(TapeCC* cc, bool loop_only);
+static inline void tape_cc_epilogue(TapeCC* cc);
 
 // The attribute's state, made when a unit reads its first one.
 static TapeCleanups* tape_cc_cleanups(TapeCC* cc)
@@ -278,8 +279,8 @@ static void tape_cc_cleanup_return(TapeCC* cc, TapeCleanups* state)
             {
                 tape_x_rb(cc, 0x10 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2, 0, TAPE_RBP, slot);
             }
-            tape_x_byte(cc, 0xc9);
-            tape_x_byte(cc, 0xc3);
+            // (The homes' registers restored first, #3820.)
+            tape_cc_epilogue(cc);
             cc->unreachable = 1;
             cc->gp_free = BUSTER_TAPE_GP_TEMPS;
             cc->xmm_free = BUSTER_TAPE_XMM_TEMPS;
