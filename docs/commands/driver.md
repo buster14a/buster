@@ -550,6 +550,12 @@ The `-E`, `-M` and `-MM` driver uses the same positional language classification
 `.S` and `-x assembler-with-cpp` enable assembly tokenization and
 `__ASSEMBLER__` for that input alone; `.s` and `-x assembler` have no
 preprocessing action. `-x c` overrides either suffix and `-x none` restores it.
+A linker input has no preprocessing action either: as clang does, an existing
+object, archive or unknown suffix is left unread with a `linker input unused`
+warning, a missing one fails, and a known unsupported language (C++ and the
+rest above) is refused before any output is written (#4220). `-l`, `-L` and
+their operands, joined or separate, are accepted and unused (#4224); `-oFILE`
+names the output as `-o FILE` does, here and in the compile driver (#4225).
 Preprocessing stdin defaults to C. Option operands never select a language, and
 after `--` every argument is an input filename. The shared option parser collects
 per-input language records once, then each unit initializes its own preprocessor
@@ -598,7 +604,12 @@ units and the final link succeed. The foreign link reuses the command's worker
 session and leases its active lanes from the same worker budget.
 
 `-c` writes each C/assembly source's object and warns about unused linker inputs.
-An explicit `-o` requires at most one source, not at most one input. Assembly
+A linker input that doesn't exist fails `-c` and `-fsyntax-only` as it fails
+clang, before any source or standard input is read (#4226).
+An explicit `-o` requires at most one source, not at most one input; `-o -`
+writes that source's object to standard output (#4221). `-mzvector` and
+`-fzvector` are accepted, unused, when every source is assembly, as clang and
+`-E` accept them (#4227); beside a C source they remain refused. Assembly
 syntax checking does not write an object. The explicit `assemble` command keeps
 its standalone options; preprocessing-only commands retain their own driver.
 Existing unsupported C code-generation and linker options remain refusals.
