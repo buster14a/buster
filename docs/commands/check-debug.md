@@ -37,7 +37,9 @@ requirements. [Command index](README.md).
   and gdb's backtrace at every instruction of each function, whose steps must
   reach every instruction of gdb's disassembly of it; and a `SIGILL` handler's
   `backtrace()` from `__builtin_trap()`'s helper, a `ud2` alone, to `main`
-  (#523: `unwind_tier0_frame` takes a frameless function's `ud2` for its ret);
+  (#523: `unwind_tier0_frame` takes a frameless function's `ud2` for its ret;
+  the fixture's object and links are `--no-tape`'s, the tape path's trap being
+  the `ud2` itself, one frame fewer);
   and a `--tier1 --verify` fixture's Tier 1 frames (#177: spill slots alone,
   pushes, two returns, an open frame, a realigned one, open and with two
   returns too, a red-zone leaf, the shapes `--tier1-report`'s counts show and

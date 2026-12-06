@@ -12819,6 +12819,8 @@ static bool check_units_keep_object(CheckUnitsKept* kept, const Object* object);
 static bool check_units_keep(CheckUnitsKept* kept, const Link* link, const CheckProgram* program, const Parser* parser, Preprocessor* pp,
                              const ObjectDebug* debug);
 static uint32_t check_units_group_unkept(const Link* link);
+static bool check_units_kept_keyed(const CheckUnitsKept* kept);
+static bool check_units_keep_required(CheckUnitsKept* kept, const Link* link, Arena* scratch);
 
 // Whether `link`'s symbol `s` is a local `.L` label defined in code, which -c's object leaves out as an assembler's
 // temporary (#1845). The helpers' own functions (`.Lbuster_asm_N`, `.Lbuster_builtin_*`), which clang's code has no
@@ -12922,6 +12924,22 @@ static SymbolId check_driver_atom_symbol(const Link* link, AtomId atom)
     return result;
 }
 
+// A unit's output, -c's object or -S's text, written to `path`, or to standard output where `path` is "-", as clang's
+// `-o -` writes it (#4221): a file named - is spelled ./-. Whether it was all written.
+static bool check_driver_write_output(const char* path, const uint8_t* bytes, uint64_t size)
+{
+    bool result = false;
+    if (strcmp(path, "-") == 0)
+    {
+        result = fwrite(bytes, 1, size, stdout) == size && fflush(stdout) == 0;
+    }
+    else
+    {
+        result = object_write_file(path, bytes, size) == OBJECT_ERROR_NONE;
+    }
+    return result;
+}
+
 // -S's text of a unit's emitted code (#1362): the assembly sink's (assembly_output.c) over what -c's object is made of
 // (check_driver_object_build: the link, checked, its `sections` and its temporaries), pushed on `text`, named after
 // `source_path` and written to `output_path` ("-" for standard output), as -c writes its object. A unit with what the
@@ -12965,14 +12983,7 @@ static bool check_driver_assembly_text(CheckProgramCode* code, ObjectAtomSection
     {
         fprintf(errors, "fatal error: can't print the unit's assembly: %s\n", linked ? "no memory" : "its link isn't valid");
     }
-    if (valid && strcmp(output_path, "-") == 0)
-    {
-        valid = fwrite(printed.bytes, 1, printed.length, stdout) == printed.length && fflush(stdout) == 0;
-    }
-    else if (valid)
-    {
-        valid = object_write_file(output_path, printed.bytes, printed.length) == OBJECT_ERROR_NONE;
-    }
+    valid = valid && check_driver_write_output(output_path, printed.bytes, printed.length);
     if (!valid && printed.error == ASSEMBLY_OK)
     {
         fprintf(errors, "error: could not write assembly file %s\n", output_path);
@@ -13726,8 +13737,9 @@ static bool check_driver_object_finish(CheckDriverCode* state, const CheckProgra
     check_clock_mark(stage_clock, CHECK_STAGE_DEBUG);
     // A section group of the file-scope assembly's (#1848) whose signature is no global symbol it defines, which -c's
     // object has as clang's, has no name the units' selection keys (check_units_group_unkept): refused by name, at the
-    // first file-scope statement, in a link of several C units.
-    if (valid && kept != NULL && !foreign && check_units_group_unkept(&code.link) != 0)
+    // first file-scope statement, in a link of several C units (a foreign objects' link of them for the tape path's
+    // objects' sake refuses it too, as their link without the path does: check_units_kept_keyed).
+    if (valid && kept != NULL && (!foreign || check_units_kept_keyed(kept)) && check_units_group_unkept(&code.link) != 0)
     {
         code.status = CHECK_PROGRAM_UNSUPPORTED;
         code.reason = "file-scope assembly's section groups whose signature isn't a global symbol defined in the group, in a link of several units";
@@ -13741,7 +13753,7 @@ static bool check_driver_object_finish(CheckDriverCode* state, const CheckProgra
         if (foreign)
         {
             const Object object = check_driver_object_build(&code, sections, debug ? &dwarf.object : NULL, source_path, scratch);
-            valid = checked == LINK_ERROR_NONE && check_units_keep_object(kept, &object);
+            valid = checked == LINK_ERROR_NONE && check_units_keep_object(kept, &object) && (!check_units_kept_keyed(kept) || check_units_keep_required(kept, &code.link, scratch));
         }
         else
         {
@@ -13772,7 +13784,7 @@ static bool check_driver_object_finish(CheckDriverCode* state, const CheckProgra
         if (object.error == OBJECT_ERROR_NONE)
         {
             check_clock_mark(stage_clock, CHECK_STAGE_OBJECT_BUILD);
-            valid = valid && object_write_file(output_path, object.bytes, object.size) == OBJECT_ERROR_NONE;
+            valid = valid && check_driver_write_output(output_path, object.bytes, object.size);
             check_clock_mark(stage_clock, CHECK_STAGE_OBJECT_WRITE);
         }
         if (!valid)
@@ -13832,6 +13844,7 @@ typedef enum CheckUnitsRound
     CHECK_UNITS_ROUND_CHECK,
     CHECK_UNITS_ROUND_WRITE,
     CHECK_UNITS_ROUND_FOREIGN,
+    CHECK_UNITS_ROUND_TAPE,
 } CheckUnitsRound;
 struct CheckUnitsFlow
 {
@@ -14277,6 +14290,10 @@ static void check_driver_libraries_failed(const RuntimeLibraries* libraries, Run
     {
         fprintf(stderr, "error: %s isn't a shared library or a linker script the direct path reads (import error %u)\n", libraries->failed,
                 (uint32_t)libraries->import.error);
+    }
+    else if (error == RUNTIME_ERROR_STATIC)
+    {
+        fprintf(stderr, "error: static output cannot use %s, which is a shared library; use -pie or -no-pie\n", libraries->failed);
     }
     else
     {
@@ -14896,6 +14913,7 @@ struct CheckDriverCommand
     uint8_t tier1_schedule;
     // --tier1-passes='s turned passes (#139): BUSTER_CHECK_TIER1_PASS_*.
     uint32_t tier1_passes;
+    // The report its units sum their --tier1 outcomes into, atomically; null unless an option prints it (#4228).
     CheckTier1Report* tier1_report;
     FILE* tier1_refusals;
     FILE* tier1_function_sizes;
@@ -14911,10 +14929,17 @@ struct CheckDriverCommand
     // its debug information (--tape's -g).
     bool tape_units;
     bool tape_debug;
+    // A link some of whose units the path compiled is the foreign objects' (check_driver_mixed_link), whose failure
+    // prints nothing: the command then runs again as it did before the path, with units_quiet, its units' diagnostics
+    // having been printed already. And in a link the path's objects made the foreign objects' (tape_keyed), a unit the
+    // full pipeline compiles is refused what a kept link's is (CheckUnitsKept.keyed).
+    bool units_quiet;
+    bool tape_keyed;
 };
 
 typedef struct CheckUnitsKept CheckUnitsKept;
 static int check_driver_units(const CheckDriverCommand* command, char** inputs, uint32_t count, CheckProgramLanes* lanes, CheckClock* stage_clock, bool release);
+static bool check_driver_tape_link(const CheckDriverCommand* command, const char* path, String8 object);
 static void check_units_admit(struct CheckUnitsLane* lane, uint32_t tokens);
 static uint64_t check_units_scratch_floor(const struct CheckUnitsLane* lane);
 static bool check_units_discard_huge(struct CheckUnitsLane* lane);
@@ -18197,6 +18222,22 @@ static bool check_driver_tape_dependencies(void* context, const CTapeDependency*
     return result && dependency_prepare(&state->output, state->options, records, count, state->source, state->primary, state->arena, NULL);
 }
 
+// CTapeRequest.object_memory for a link's unit (#3817): the object's bytes on `arena`, which the link reads there.
+typedef struct CheckDriverTapeObject CheckDriverTapeObject;
+struct CheckDriverTapeObject
+{
+    Arena* arena;
+    String8 object;
+};
+
+static uint8_t* check_driver_tape_object(void* context, uint64_t bytes)
+{
+    CheckDriverTapeObject* const state = (CheckDriverTapeObject*)context;
+    char* const memory = arena_push(state->arena, bytes, 16);
+    state->object = (String8){ .pointer = memory, .length = memory != NULL ? bytes : 0 };
+    return (uint8_t*)memory;
+}
+
 // A unit the tape path didn't compile (`status`, c_tape_try_compile's, not 0) is the full pipeline's: one the path left
 // (1), and one whose object it couldn't write (-1), which the path says nothing of and the full pipeline reports as it
 // fails to write its own. Why, where a test asks: a line of the reason and the input in the file
@@ -18300,7 +18341,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     clock_storage.warm_arenas = (arena.warm != 0 ? 1 : 0) + (scratch.warm != 0 ? 1 : 0) + (output_arena.warm != 0 ? 1 : 0);
     // The command fails at once if one of them can't be reserved, though a command of several units uses only the first.
     const bool reserved = arena.base != NULL && scratch.base != NULL && output_arena.base != NULL;
-    char** filtered = arena_push_array(&arena, (uint64_t)count + 1, sizeof(char*), _Alignof(char*));
+    // (Room for one more argument than the command's: the language the assembly exemption gives, below.)
+    char** filtered = arena_push_array(&arena, (uint64_t)count + 2, sizeof(char*), _Alignof(char*));
     uint32_t filtered_count = 0;
     // The source files: every argument that is neither an option nor an option's value (#152). pp_parse_options reads the
     // first, as it reads -E's one file, and the others are each a unit too.
@@ -18944,6 +18986,25 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             }
         }
     }
+    // A command whose sources are all assembly takes the options clang ignores for it, as -E's does (pp_settle_families:
+    // -fzvector, #4227). pp_parse_options reads the first input's language from a -x before it, and the loop above keeps
+    // every -x from it (positional, each unit's own): assembler-with-cpp's, first, gives the exemption. Each assembly
+    // unit is preprocessed as assembly whatever the command's options say (asm_preprocess_unit).
+    bool assembly_sources = input_count != 0 && filtered != NULL;
+    bool any_assembly = false;
+    for (uint32_t u = 0; assembly_sources && u < input_count; u += 1)
+    {
+        const CheckDriverInputKind kind = input_kinds[u].kind;
+        assembly_sources = kind == CHECK_DRIVER_INPUT_ASSEMBLY || kind == CHECK_DRIVER_INPUT_ASSEMBLY_CPP || kind == CHECK_DRIVER_INPUT_LINK;
+        any_assembly |= kind == CHECK_DRIVER_INPUT_ASSEMBLY || kind == CHECK_DRIVER_INPUT_ASSEMBLY_CPP;
+    }
+    const bool assembly_exempt = assembly_sources && any_assembly;
+    if (assembly_exempt)
+    {
+        memmove(filtered + 1, filtered, (uint64_t)filtered_count * sizeof(*filtered));
+        filtered[0] = (char*)"-xassembler-with-cpp";
+        filtered_count += 1;
+    }
     // Syntax-only takes precedence over -S, and -S over -c, whichever came first, as clang's phases do: the earliest stops.
     emit_assembly = emit_assembly && !syntax_only;
     emit_object = (emit_object || emit_assembly) && !syntax_only;
@@ -18961,9 +19022,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         {
             const uint32_t input = linker_inputs[i] - 1;
             input_kinds[input].argument = libraries.argument_count;
+            // Under -static every input comes under -Bstatic, as GNU ld and lld take it: a shared library named by its
+            // path is refused, and a script's -lNAME finds libNAME.a alone.
             libraries.arguments[libraries.argument_count++] = (ForeignArgument){
                 .name = foreign_string(argument),
-                .flags = as_needed ? BUSTER_FOREIGN_INPUT_AS_NEEDED : 0,
+                .flags = (as_needed ? BUSTER_FOREIGN_INPUT_AS_NEEDED : 0) | (runtime_kind_is_static(runtime_kind) ? BUSTER_FOREIGN_INPUT_STATIC : 0),
             };
         }
         else if (linker_options_parse(&libraries.linker, linker_count, linker_arguments, &i, &arena))
@@ -19056,6 +19119,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     invalid_lanes |= pinned_cpus_seen && (!lanes->every_lane || pinned_cpu_count != lanes->lanes);
     bool parsed = reserved && arguments_ready && linker_valid && !runtime_path_refused && !pie_conflict && codegen.error == CHECK_REQUEST_ACCEPTED && !missing_value &&
                   !invalid_lanes && !invalid_id_order && !invalid_units_memory && !invalid_attested && !invalid_root_image && !invalid_helper_forms && !invalid_tier1_schedule && !invalid_tier1_passes && pp_parse_options((int)filtered_count, filtered, &options, &arena, &path, &output, &markers);
+    // The language placed for the exemption decides nothing else: the command's options stay a C compile's, as without
+    // it, and each unit's own (check_driver_assembly) are assembly's.
+    options.assembly = assembly_exempt ? false : options.assembly;
+    options.explicit_language = assembly_exempt ? false : options.explicit_language;
     if (parsed && (stdin_count > 1 || invalid_stdin))
     {
         fprintf(stderr, "error: standard input may appear once and requires -x c, assembler or assembler-with-cpp when compiling\n");
@@ -19074,6 +19141,19 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             parsed = false;
         }
     }
+    // A linker input that a command without a link leaves unused must still exist, as clang's driver checks every input
+    // (#4226): a missing one is an error, said here, not a warning, so a typo or a missing generated object fails the
+    // build. A link's inputs are the linker's to find.
+    bool inputs_missing = false;
+    for (uint32_t i = 0; parsed && !link && i < input_count; i += 1)
+    {
+        struct stat status;
+        if (input_kinds[i].kind == CHECK_DRIVER_INPUT_LINK && stat(inputs[i], &status) != 0)
+        {
+            fprintf(stderr, "error: no such file or directory: '%s'\n", inputs[i]);
+            inputs_missing = true;
+        }
+    }
     parsed = parsed && dependency_check_destinations(&options.dependencies, inputs, input_count, output, emit_object, link, &arena);
     // Resolve the remaining request refusals before the archive probe or any source stream is opened: PIC/PIE,
     // instrumentation, ABI layouts and the language/target. The Tier 1 combination check has no source dependency.
@@ -19082,12 +19162,17 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                                                tier1_gvn || lanes->tier1_no_lifetimes || lanes->tier1_no_inline || lanes->tier1_no_hold || tier1_schedule_seen || tier1_passes_seen);
     const bool libraries_ready = !parsed || refusal.error != CHECK_REQUEST_ACCEPTED || !link || mixed_inputs || libraries.count == 0 ||
                                  worker_budget.dry_run || invalid_tier1 || check_driver_named_archives(&libraries, runtime_kind, &arena, &mixed_inputs);
-    if (parsed && libraries_ready && stdin_count != 0)
+    // The sources are read, standard input's to its end, only for a request accepted so far (#4223): a refusal known
+    // already (the request's, Tier 1's options without --tier1, -S's mixed inputs, a missing input) is said below without
+    // waiting for input that a caller may keep open.
+    const bool sources_wanted = parsed && libraries_ready && !inputs_missing && refusal.error == CHECK_REQUEST_ACCEPTED && !invalid_tier1 &&
+                                !(emit_assembly && mixed_inputs);
+    if (sources_wanted && stdin_count != 0)
     {
         parsed = driver_read_stdin(&arena, &options.stdin_source);
         options.stdin_ready = parsed;
     }
-    if (parsed && libraries_ready)
+    if (sources_wanted && parsed)
     {
         parsed = driver_cache_streams(&arena, inputs, input_kinds, input_count, &options);
     }
@@ -19229,7 +19314,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         .parse_tile_tokens = parse_tile_tokens,
         .tier1_schedule = lanes->tier1_schedule,
         .tier1_passes = lanes->tier1_passes,
-        .tier1_report = &lanes->tier1_report,
+        // Only --tier1-report and --tier1-function-sizes print the sum, so only they pay its atomic adds (#4228).
+        .tier1_report = tier1_report ? &lanes->tier1_report : NULL,
         .tier1_refusals = lanes->tier1_refusals,
         .tier1_function_sizes = lanes->tier1_function_sizes,
         .helper_report = helper_report ? &lanes->helper_report : NULL,
@@ -19273,6 +19359,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         fprintf(stderr, "usage: compiler [check] [--scalar] [--verify] [--check-transitions] [--node-window | --node-window-assignments | --node-window-constants] [--node-bodies] [--dump-typed] [--dump-static] [-flazy-system-headers] [--deferred-bodies | --no-deferred-bodies] [--attested=on|verify|off] [--attested-memo=DIRECTORY] [--root-image=on|off] [--lower-all] [--poison-arenas] [--shared-parts] [--units-memory=BYTES] [--lanes N] [--lane-cpus LIST] "
                         "[--worker-budget N] [--time-stages] [--id-order N] [--tier1 [--tier1-strict] [--tier1-report] [--tier1-refusals] [--tier1-function-sizes] [--tier1-no-rematerialize] [--tier1-gvn] [--tier1-no-lifetimes] [--tier1-schedule=none|post|pre] [--tier1-passes=LIST]] [--helper-report] [--helper-forms=LIST] [-fsyntax-only | -c | -S] [-o file] [-lNAME] [-LDIR] [preprocessor options] file.c...\n");
         fprintf(stderr, "note: -O flags set preprocessor optimization macros but do not select Tier 1; Tier 0 is the default, and --tier1 opts into Tier 1 (with per-function Tier 0 fallback)\n");
+    }
+    else if (inputs_missing)
+    {
+        // Said where the inputs were checked (#4226).
     }
     // The rest of the request's refusals (check_request_refusal), before any source, worker session or output is
     // opened: the instrumentation's, decided from the resolved predefines rather than from an enabling option, which a
@@ -19355,10 +19445,14 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             options.language.standard >= 1999 && !predefines_gnu_inline(&options.predefines, options.language);
         // (--lanes N asks for one unit's compile on N lanes, the full pipeline's; of several units it is how many compile
         // at once, by either path.)
-        const bool tape_eligible = tape_command && emit_object && !link && input_count == 1 && !mixed_inputs && input_kinds[0].kind == CHECK_DRIVER_INPUT_C &&
-                                   !input_kinds[0].preprocessed && (!lanes->every_lane || lanes->lanes <= 1);
+        const bool tape_single = tape_command && input_count == 1 && !mixed_inputs && input_kinds[0].kind == CHECK_DRIVER_INPUT_C &&
+                                 !input_kinds[0].preprocessed && (!lanes->every_lane || lanes->lanes <= 1);
+        // A link (#3817) takes the path's objects by the foreign objects' link (check_driver_mixed_link), which has the
+        // objects' own debug information: with -g it stays the full pipeline's.
+        const bool tape_link = tape_command && link && !source_rows && libraries.arguments != NULL;
+        const bool tape_eligible = tape_single && (link ? tape_link : emit_object);
         // A command of several inputs (#3817): its C units each go to the path on their lane (check_units_tape).
-        command.tape_units = tape_command && emit_object && !link && (input_count > 1 || mixed_inputs);
+        command.tape_units = tape_command && (link ? tape_link : emit_object) && (input_count > 1 || mixed_inputs);
         command.tape_debug = source_rows;
         if (tape_eligible)
         {
@@ -19385,6 +19479,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 .primary = output,
                 .arena = &arena,
             };
+            // A link's unit (#3817): its object into the command's memory, for the link.
+            CheckDriverTapeObject tape_object = { .arena = &arena };
             if (tape_ready)
             {
                 uint32_t tape_tokens = 0;
@@ -19403,6 +19499,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 tape_request.out_bail_reason = &tape_bail;
                 tape_request.dependencies = options.dependencies.enabled ? check_driver_tape_dependencies : NULL;
                 tape_request.dependency_context = &tape_dependencies;
+                tape_request.object_memory = link ? check_driver_tape_object : NULL;
+                tape_request.linked = link;
+                tape_request.object_context = &tape_object;
+                // Before the link, its tables go back: the link's memory is its own.
+                tape_request.release = release || link;
                 // With -g, the path compiled with its debug information (c_tape_g.c).
                 tape_status = source_rows ? c_tape_try_compile_g(&tape_request) : c_tape_try_compile(&tape_request);
                 if (tape_status != 0)
@@ -19412,6 +19513,13 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 if (tape_status == 0 && stage_clock != NULL)
                 {
                     stage_clock->tokens = tape_tokens;
+                }
+                // The executable of the unit's object, by the foreign objects' link on this thread alone. A link that
+                // fails says nothing: the command then runs as it did before the path, whose link reports its own
+                // (an uncalled static function's undefined reference is the path's object's alone).
+                if (tape_status == 0 && link && !check_driver_tape_link(&command, path, tape_object.object))
+                {
+                    tape_status = check_driver_tape_left(1, "a link of the path's object that failed", path);
                 }
             }
             if (tape_status == 0)

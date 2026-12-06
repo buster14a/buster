@@ -873,6 +873,351 @@ static void check_units_test_diagnostics(CheckUnitsTestTally* tally, const char*
 // writes (the path's own, which test-tape checks) and of a unit it leaves the full pipeline's of that command; and the
 // units the path leaves (BUSTER_TEST_TAPE_BAILS) are those it leaves alone. cc's link of the last run's objects runs
 // with the status the sources give. The suite's BUSTER_NO_TAPE is unset for the path's runs alone (env -u).
+// A link's units by the tape path (#3817): commands that link, each by today's path (--no-tape) and by the tape path,
+// which must print, exit and leave their outputs alike, their programs run alike, and the units the path leaves and the
+// links of its objects that fail (after which the command runs as it did before the path) be those expected.
+#define BUSTER_CHECK_UNITS_TEST_TAPE_LINK_INPUTS 5
+#define BUSTER_CHECK_UNITS_TEST_TAPE_LINK_MARKER "a file that was at the output's path\n"
+
+typedef struct CheckUnitsTestTapeLink CheckUnitsTestTapeLink;
+struct CheckUnitsTestTapeLink
+{
+    const char* what;
+    const char* inputs[BUSTER_CHECK_UNITS_TEST_TAPE_LINK_INPUTS];
+    // The command's exit status and its program's, or -1 where it makes none.
+    int status;
+    int program;
+    // Whether the link of the path's objects fails.
+    bool again;
+};
+
+// What a link left at `path`, where the marker's file was before it: nothing (0), that file (1) or another (2).
+static uint32_t check_units_test_tape_output(const char* path)
+{
+    static const char marker[] = BUSTER_CHECK_UNITS_TEST_TAPE_LINK_MARKER;
+    uint64_t length = 0;
+    char* bytes = check_units_test_read(path, &length);
+    const uint32_t state = bytes == NULL ? 0 : length == sizeof(marker) - 1 && memcmp(bytes, marker, length) == 0 ? 1 : 2;
+    free(bytes);
+    return state;
+}
+
+// The program interpreter an executable at `path` names (PT_INTERP's string), empty where it names none.
+static void check_units_test_tape_interpreter(const char* path, char* interpreter, uint64_t capacity)
+{
+    uint64_t length = 0;
+    char* bytes = check_units_test_read(path, &length);
+    Elf64_Ehdr header = { 0 };
+    interpreter[0] = 0;
+    if (bytes != NULL && length >= sizeof(header))
+    {
+        memcpy(&header, bytes, sizeof(header));
+    }
+    const bool valid = memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 && header.e_phentsize == sizeof(Elf64_Phdr) && header.e_phoff <= length &&
+                       header.e_phnum <= (length - header.e_phoff) / sizeof(Elf64_Phdr);
+    for (uint32_t p = 0; valid && p < header.e_phnum; p += 1)
+    {
+        Elf64_Phdr segment;
+        memcpy(&segment, bytes + header.e_phoff + (uint64_t)p * sizeof(segment), sizeof(segment));
+        if (segment.p_type == PT_INTERP && segment.p_filesz != 0 && segment.p_filesz <= capacity && segment.p_offset <= length && segment.p_filesz <= length - segment.p_offset)
+        {
+            memcpy(interpreter, bytes + segment.p_offset, segment.p_filesz);
+            interpreter[segment.p_filesz - 1] = 0;
+        }
+    }
+    free(bytes);
+}
+
+static void check_units_test_tape_links(CheckUnitsTestTally* tally, const char* executable, const char* directory)
+{
+    static const char* const lane_counts[] = { NULL, "1", "2", "3", "8" };
+    static const char header[] = "#define TAPE_SCALE 3\nint first(int value);\nint second(int value);\nint warned(int value);\nint ranged(int value);\n"
+                                 "int assembled(void);\nint absent(int value);\nint spare(int value);\n"
+                                 "#define TAPE_FIRST(X) X(01) X(02) X(03) X(04) X(05) X(06) X(07) X(08) X(09) X(10)\n"
+                                 "#define TAPE_SECOND(X) X(11) X(12) X(13) X(14) X(15) X(16) X(17) X(18) X(19) X(20)\n"
+                                 "#define TAPE_EACH(X) TAPE_FIRST(X) TAPE_SECOND(X)\n#define TAPE_DECLARE(n) int t##n(int value);\nTAPE_EACH(TAPE_DECLARE)\n";
+    static const char* const files[][2] = {
+        { "first.c", "#include \"tape.h\"\nint first(int value)\n{\n    return value * TAPE_SCALE + 1;\n}\n" },
+        { "second.c", "#include \"tape.h\"\nstatic int twice(int value)\n{\n    return value + value;\n}\nint second(int value)\n{\n"
+                      "    return twice(value) + first(2);\n}\n" },
+        // The two the path leaves: for a warning, and for a case range.
+        { "warned.c", "#include \"tape.h\"\nint warned(int value)\n{\n    return value > 100 ? value << 40 : value;\n}\n" },
+        { "ranged.c", "#include \"tape.h\"\nint ranged(int value)\n{\n    switch (value)\n    {\n        case 1 ... 3:\n            value += 10;\n"
+                      "            break;\n        default:\n            break;\n    }\n    return value;\n}\n" },
+        { "assembled.s", "    .text\n    .globl assembled\nassembled:\n    movl $5, %eax\n    ret\n" },
+        // first(4) is 13 and second(5) 17: 30.
+        { "entry.c", "#include <stdio.h>\n#include \"tape.h\"\nint main(void)\n{\n    const int sum = first(4) + second(5);\n    printf(\"sum %d\\n\", sum);\n"
+                     "    return sum;\n}\n" },
+        // With ranged(2), 12, and warned(0): 42.
+        { "whole.c", "#include <stdio.h>\n#include \"tape.h\"\nint main(void)\n{\n    const int sum = first(4) + second(5) + ranged(2) + warned(0);\n"
+                     "    printf(\"sum %d\\n\", sum);\n    return sum;\n}\n" },
+        { "mixed.c", "#include <stdio.h>\n#include \"tape.h\"\nint main(void)\n{\n    const int sum = first(4) + second(5) + ranged(2) + assembled() - 5;\n"
+                     "    printf(\"sum %d\\n\", sum);\n    return sum;\n}\n" },
+        // Its own warning leaves it too: 12.
+        { "left.c", "#include <stdio.h>\n#include \"tape.h\"\nint main(int count, char** arguments)\n{\n    (void)arguments;\n"
+                    "    const int sum = ranged(2) + warned(0) + (count > 100 ? count << 40 : 0);\n    printf(\"sum %d\\n\", sum);\n    return sum;\n}\n" },
+        { "undefined.c", "#include \"tape.h\"\nint main(void)\n{\n    return absent(1) + first(1);\n}\n" },
+        // A static function nothing calls: the path's object has its code and so its reference, the full pipeline's
+        // neither. first(4) and spare(5), 6: 19.
+        { "spare.c", "#include \"tape.h\"\nstatic int uncalled(int value)\n{\n    return absent(value);\n}\nint spare(int value)\n{\n    return value + 1;\n}\n" },
+        { "sparing.c", "#include <stdio.h>\n#include \"tape.h\"\nint main(void)\n{\n    const int sum = first(4) + spare(5);\n    printf(\"sum %d\\n\", sum);\n"
+                       "    return sum;\n}\n" },
+        { "twin.c", "#include \"tape.h\"\nint first(int value)\n{\n    return value;\n}\n" },
+        { "failed.c", "#include \"tape.h\"\nint failed(void)\n{\n    return missing;\n}\n" },
+        { "single.c", "#include <stdio.h>\nint main(void)\n{\n    puts(\"single\");\n    return 7;\n}\n" },
+        { "lone_warned.c", "#include <stdio.h>\nint main(int count, char** arguments)\n{\n    (void)arguments;\n    puts(\"lone\");\n"
+                           "    return count > 100 ? count << 40 : 9;\n}\n" },
+        { "lone_spare.c", "#include <stdio.h>\nint absent(int value);\nstatic int uncalled(int value)\n{\n    return absent(value);\n}\nint main(void)\n{\n"
+                          "    puts(\"spare\");\n    return 11;\n}\n" },
+        { "lone_undefined.c", "int absent(int value);\nint main(void)\n{\n    return absent(3);\n}\n" },
+        // A section group of file-scope assembly's whose signature is no symbol it defines: the path leaves the unit,
+        // and a link of several units refuses it (check_units_group_unkept), by its objects too.
+        { "grouped.c", "__asm__(\".section .data.grouped,\\\"awG\\\",@progbits,grouped_signature,comdat\\n.globl grouped_value\\ngrouped_value:\\n.long 7\\n"
+                       ".text\\n\");\nextern int grouped_value;\nint grouped(void)\n{\n    return grouped_value;\n}\n" },
+        { "grouping.c", "#include \"tape.h\"\nint grouped(void);\nint main(void)\n{\n    return first(1) + grouped();\n}\n" },
+        // A function named and not used: the full pipeline's object refers to it, and the path writes nothing for it,
+        // so a link's unit that neither defines nor refers to it leaves (a plain -c's doesn't). absent is defined
+        // nowhere; with first, discarding(5) is 7 and naming(5) 8: 21.
+        { "discarding.c", "#include \"tape.h\"\nint discarding(int value)\n{\n    (void)absent;\n    return value + 2;\n}\n" },
+        { "discarded.c", "#include \"tape.h\"\nint discarding(int value);\nint main(void)\n{\n    return first(4) + discarding(5);\n}\n" },
+        { "naming.c", "#include \"tape.h\"\nint naming(int value)\n{\n    (void)first;\n    return value + 3;\n}\n" },
+        { "named.c", "#include <stdio.h>\n#include \"tape.h\"\nint naming(int value);\nint main(void)\n{\n    const int sum = first(4) + naming(5);\n"
+                     "    printf(\"sum %d\\n\", sum);\n    return sum;\n}\n" },
+        { "lone_discarding.c", "int absent(int value);\nint main(void)\n{\n    (void)absent;\n    return 3;\n}\n" },
+        // A function's address taken and not used is the same to both paths, and another kind of value to the path's
+        // rule: addressing(5) is 7, and with first, taking(5) is 8: 21.
+        { "addressing.c", "#include \"tape.h\"\nint addressing(int value)\n{\n    (void)&absent;\n    return value + 2;\n}\n" },
+        { "addressed.c", "#include \"tape.h\"\nint addressing(int value);\nint main(void)\n{\n    return first(4) + addressing(5);\n}\n" },
+        { "taking.c", "#include \"tape.h\"\nint taking(int value)\n{\n    (void)&first;\n    return value + 3;\n}\n" },
+        { "taken.c", "#include <stdio.h>\n#include \"tape.h\"\nint taking(int value);\nint main(void)\n{\n    const int sum = first(4) + taking(5);\n"
+                     "    printf(\"sum %d\\n\", sum);\n    return sum;\n}\n" },
+        // A function as a truth, which the path leaves for its warning and the emission folds: the unit's kept link
+        // needs the function all the same, and its object doesn't name it. folds(5) is 15: 28.
+        { "folding.c", "#include \"tape.h\"\nint folding(int value)\n{\n    return value + !!absent;\n}\n" },
+        { "folded.c", "#include \"tape.h\"\nint folding(int value);\nint main(void)\n{\n    return first(4) + folding(5);\n}\n" },
+        { "folds.c", "#include \"tape.h\"\nint folds(int value)\n{\n    return value + 10 * !!first;\n}\n" },
+        { "folder.c", "#include <stdio.h>\n#include \"tape.h\"\nint folds(int value);\nint main(void)\n{\n    const int sum = first(4) + folds(5);\n"
+                      "    printf(\"sum %d\\n\", sum);\n    return sum;\n}\n" },
+        // What a link's unit keeps on the path. A table of more functions' addresses than the discarded symbols' table
+        // holds, which a constant initializer's reader keeps: tabled(3) is t04(3), 7. Twenty functions named and not
+        // used, ten at a time and the first ten twice, each ten then called: many(1) is 21. And an object and a
+        // function named where no code is kept, sizeof's operand and a constant condition's other arm, which neither
+        // path's object refers to: sized(2) is 6. 34.
+        { "table.c", "#include \"tape.h\"\n#define TAPE_ENTRY(n) t##n,\nstatic int (*const table[])(int) = { TAPE_EACH(TAPE_ENTRY) };\n"
+                     "int tabled(int value)\n{\n    return table[value](value);\n}\n" },
+        { "many.c", "#include \"tape.h\"\n#define TAPE_DISCARD(n) (void)t##n;\n#define TAPE_CALL(n) + (t##n(0) > 0)\nint many(int value)\n{\n"
+                    "    TAPE_FIRST(TAPE_DISCARD)\n    TAPE_FIRST(TAPE_DISCARD)\n    value += 0 TAPE_FIRST(TAPE_CALL);\n    TAPE_SECOND(TAPE_DISCARD)\n"
+                    "    value += 0 TAPE_SECOND(TAPE_CALL);\n"
+                    "    return value;\n}\n" },
+        { "sized.c", "#include \"tape.h\"\nextern int absent_values[4];\nint sized(int value)\n{\n"
+                     "    return value + (int)(sizeof(absent_values) / sizeof(absent_values[0])) + (1 ? 0 : ((void)absent, 3));\n}\n" },
+        { "tabling.c", "#include <stdio.h>\n#include \"tape.h\"\n#define TAPE_DEFINE(n) int t##n(int value) { return value + 1##n - 100; }\nTAPE_EACH(TAPE_DEFINE)\n"
+                       "int tabled(int value);\nint many(int value);\nint sized(int value);\nint main(void)\n{\n"
+                       "    const int sum = tabled(3) + many(1) + sized(2);\n    printf(\"sum %d\\n\", sum);\n    return sum;\n}\n" },
+    };
+    // The units a link leaves that a plain -c takes.
+    static const char* const discarding[] = { "discarding.c", "naming.c", "lone_discarding.c", "addressing.c", "taking.c" };
+    static const CheckUnitsTestTapeLink links[] = {
+        { "units the path takes", { "first.c", "second.c", "entry.c" }, 0, 30, false },
+        { "units the path takes and units it leaves", { "first.c", "warned.c", "ranged.c", "second.c", "whole.c" }, 0, 42, false },
+        { "units and an assembly file", { "first.c", "ranged.c", "assembled.s", "second.c", "mixed.c" }, 0, 42, false },
+        { "units the path leaves", { "warned.c", "ranged.c", "left.c" }, 0, 12, false },
+        { "an undefined reference", { "first.c", "second.c", "undefined.c" }, 1, -1, true },
+        { "an uncalled function's undefined reference", { "first.c", "spare.c", "sparing.c" }, 0, 19, true },
+        { "a duplicate definition", { "first.c", "twin.c", "second.c", "entry.c" }, 1, -1, true },
+        { "a unit with an error", { "first.c", "failed.c", "second.c", "entry.c" }, 1, -1, false },
+        { "a unit a link of kept units refuses", { "first.c", "grouped.c", "grouping.c" }, 1, -1, false },
+        { "an unused function's undefined reference", { "first.c", "discarding.c", "discarded.c" }, 1, -1, true },
+        { "an unused function another unit defines", { "first.c", "naming.c", "named.c" }, 0, 21, false },
+        { "an unused address's undefined reference", { "first.c", "addressing.c", "addressed.c" }, 1, -1, true },
+        { "an unused address of a function another unit defines", { "first.c", "taking.c", "taken.c" }, 0, 21, false },
+        { "a folded function's undefined reference", { "first.c", "folding.c", "folded.c" }, 1, -1, true },
+        { "a folded function another unit defines", { "first.c", "folds.c", "folder.c" }, 0, 28, false },
+        { "tables and unused functions the path keeps", { "table.c", "many.c", "sized.c", "tabling.c" }, 0, 34, false },
+        { "one unit", { "single.c" }, 0, 7, false },
+        { "one unit the path leaves", { "lone_warned.c" }, 0, 9, false },
+        { "one unit with an uncalled function's undefined reference", { "lone_spare.c" }, 0, 11, true },
+        { "one unit with an undefined reference", { "lone_undefined.c" }, 1, -1, true },
+        { "one unit with an unused function's undefined reference", { "lone_discarding.c" }, 1, -1, false },
+    };
+    char link_directory[PATH_MAX];
+    char path[PATH_MAX];
+    char other[PATH_MAX];
+    char errors_path[PATH_MAX];
+    char today_errors_path[PATH_MAX];
+    char bails_path[PATH_MAX];
+    char detail[256];
+    snprintf(link_directory, sizeof(link_directory), "%s/tape-links", directory);
+    snprintf(errors_path, sizeof(errors_path), "%s/errors.txt", link_directory);
+    snprintf(today_errors_path, sizeof(today_errors_path), "%s/today.txt", link_directory);
+    snprintf(bails_path, sizeof(bails_path), "%s/bails.txt", link_directory);
+    bool written = mkdir(link_directory, 0755) == 0;
+    snprintf(path, sizeof(path), "%s/tape.h", link_directory);
+    written = written && parse_test_write(path, header, strlen(header));
+    for (uint32_t f = 0; f < BUSTER_ARRAY_LENGTH(files); f += 1)
+    {
+        snprintf(path, sizeof(path), "%s/%s", link_directory, files[f][0]);
+        written = written && parse_test_write(path, files[f][1], strlen(files[f][1]));
+    }
+    check_units_test_expect(tally, written, "write the tape path's links' units", link_directory);
+    // Each unit alone, by a plain -c: whether the path takes it.
+    bool taken[BUSTER_ARRAY_LENGTH(files)] = { 0 };
+    bool alone = written;
+    for (uint32_t f = 0; alone && f < BUSTER_ARRAY_LENGTH(files); f += 1)
+    {
+        const bool source = files[f][0][strlen(files[f][0]) - 1] == 'c';
+        unlink(bails_path);
+        char* arguments[] = { "env", "-u", "BUSTER_NO_TAPE", "BUSTER_TEST_TAPE_BAILS=bails.txt", (char*)executable, "-c", "-o", "alone.o", (char*)files[f][0], NULL };
+        const int status = check_units_test_run(link_directory, arguments, "/dev/null", errors_path, false);
+        alone = status == (strcmp(files[f][0], "failed.c") == 0 ? 1 : 0);
+        taken[f] = alone && source && status == 0 && !check_units_test_exists(bails_path);
+    }
+    check_units_test_expect(tally, alone, "each of the tape path's links' units compiles alone, but the one with an error", link_directory);
+    bool discarded = alone;
+    for (uint32_t d = 0; d < BUSTER_ARRAY_LENGTH(discarding); d += 1)
+    {
+        for (uint32_t f = 0; f < BUSTER_ARRAY_LENGTH(files); f += 1)
+        {
+            if (strcmp(files[f][0], discarding[d]) == 0)
+            {
+                discarded = discarded && taken[f];
+                taken[f] = false;
+            }
+        }
+    }
+    check_units_test_expect(tally, discarded, "a plain -c takes the units that name a function, or take its address, and don't use it, which a link leaves", link_directory);
+    uint32_t runs = 0;
+    uint32_t agains = 0;
+    for (uint32_t c = 0; alone && c < BUSTER_ARRAY_LENGTH(lane_counts); c += 1)
+    {
+        for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(links); l += 1)
+        {
+            const CheckUnitsTestTapeLink* link = links + l;
+            const bool rules = (c + l) % 2 != 0;
+            const char* output = (c + l) % 3 == 0 ? "linked" : "a.out";
+            uint32_t count = 0;
+            while (count < BUSTER_CHECK_UNITS_TEST_TAPE_LINK_INPUTS && link->inputs[count] != NULL)
+            {
+                count += 1;
+            }
+            // --lanes N of one unit is the full pipeline's own: the path isn't tried.
+            const bool tried = count > 1 || lane_counts[c] == NULL || strcmp(lane_counts[c], "1") == 0;
+            int statuses[2] = { 0 };
+            int programs[2] = { 0 };
+            uint32_t outputs[2] = { 0 };
+            char interpreters[2][128];
+            snprintf(detail, sizeof(detail), "%s, --lanes %s%s, to %s", link->what, lane_counts[c] != NULL ? lane_counts[c] : "by default", rules ? ", -MD" : "",
+                     output);
+            snprintf(path, sizeof(path), "%s/%s", link_directory, output);
+            // Today's command (way 0), whose rules and program's output are kept under names of their own; then the path's.
+            for (uint32_t way = 0; way < 2; way += 1)
+            {
+                char* arguments[BUSTER_CHECK_UNITS_TEST_TAPE_LINK_INPUTS + 12];
+                uint32_t n = 0;
+                if (way == 1)
+                {
+                    arguments[n++] = "env";
+                    arguments[n++] = "-u";
+                    arguments[n++] = "BUSTER_NO_TAPE";
+                    arguments[n++] = "BUSTER_TEST_TAPE_BAILS=bails.txt";
+                }
+                arguments[n++] = (char*)executable;
+                if (way == 0)
+                {
+                    arguments[n++] = "--no-tape";
+                }
+                if (lane_counts[c] != NULL)
+                {
+                    arguments[n++] = "--lanes";
+                    arguments[n++] = (char*)lane_counts[c];
+                }
+                if (rules)
+                {
+                    arguments[n++] = "-MD";
+                }
+                if (strcmp(output, "a.out") != 0)
+                {
+                    arguments[n++] = "-o";
+                    arguments[n++] = (char*)output;
+                }
+                for (uint32_t u = 0; u < count; u += 1)
+                {
+                    arguments[n++] = (char*)link->inputs[u];
+                }
+                arguments[n] = NULL;
+                unlink(bails_path);
+                snprintf(other, sizeof(other), "%s/rules.%s", link_directory, way == 0 ? "today" : "tape");
+                char* gather[] = { "sh", "-c", "for rule in *.d; do test -f \"$rule\" && { echo \"$rule\"; cat \"$rule\"; rm -f \"$rule\"; }; done; ls *.o 2>/dev/null; true", NULL };
+                // A file at the output's path before the link, which a link that fails must treat as today's does.
+                unlink(path);
+                (void)parse_test_write(path, BUSTER_CHECK_UNITS_TEST_TAPE_LINK_MARKER, sizeof(BUSTER_CHECK_UNITS_TEST_TAPE_LINK_MARKER) - 1);
+                statuses[way] = check_units_test_run(link_directory, arguments, "/dev/null", way == 0 ? today_errors_path : errors_path, false);
+                outputs[way] = check_units_test_tape_output(path);
+                check_units_test_tape_interpreter(path, interpreters[way], sizeof(interpreters[way]));
+                (void)check_units_test_run(link_directory, gather, other, "/dev/null", false);
+                snprintf(other, sizeof(other), "%s/said.%s", link_directory, way == 0 ? "today" : "tape");
+                char program[PATH_MAX];
+                snprintf(program, sizeof(program), "./%s", output);
+                char* run[] = { program, NULL };
+                programs[way] = outputs[way] == 2 ? check_units_test_run(link_directory, run, other, "/dev/null", false) : -1;
+                if (outputs[way] != 2)
+                {
+                    (void)parse_test_write(other, "", 0);
+                }
+            }
+            runs += 1;
+            check_units_test_expect(tally, statuses[0] == link->status && statuses[1] == statuses[0] && check_test_driver_same_files(errors_path, today_errors_path),
+                                    "a link by the tape path prints and exits as today's command", detail);
+            snprintf(path, sizeof(path), "%s/said.tape", link_directory);
+            snprintf(other, sizeof(other), "%s/said.today", link_directory);
+            check_units_test_expect(tally, outputs[0] == (link->status == 0 ? 2u : outputs[0]) && outputs[1] == outputs[0] && programs[0] == link->program &&
+                                               programs[1] == programs[0] && check_test_driver_same_files(path, other) && strcmp(interpreters[0], interpreters[1]) == 0,
+                                    "a link by the tape path leaves its output as today's command, and its program runs as today's", detail);
+            snprintf(path, sizeof(path), "%s/rules.tape", link_directory);
+            snprintf(other, sizeof(other), "%s/rules.today", link_directory);
+            check_units_test_expect(tally, check_test_driver_same_files(path, other), "a link by the tape path leaves today's command's dependency files, and no object",
+                                    detail);
+            // The units the path left, each with its line, and the link of its objects that failed with its own.
+            uint64_t bails_length = 0;
+            char* bails = check_units_test_read(bails_path, &bails_length);
+            uint32_t left = 0;
+            uint32_t taken_units = 0;
+            bool listed = true;
+            for (uint32_t u = 0; tried && u < count; u += 1)
+            {
+                uint32_t f = 0;
+                while (f + 1 < BUSTER_ARRAY_LENGTH(files) && strcmp(files[f][0], link->inputs[u]) != 0)
+                {
+                    f += 1;
+                }
+                const bool source = link->inputs[u][strlen(link->inputs[u]) - 1] == 'c';
+                taken_units += taken[f];
+                if (source && !taken[f])
+                {
+                    char line[48];
+                    snprintf(line, sizeof(line), "\t%s\n", link->inputs[u]);
+                    left += 1;
+                    listed = listed && bails != NULL && strstr(bails, line) != NULL;
+                }
+            }
+            // (A command none of whose units the path takes has no link of its objects, and one a unit of which fails none.)
+            const bool again = tried && link->again && taken_units != 0;
+            listed = listed && (!again || (bails != NULL && strstr(bails, "a link of the path's object") != NULL));
+            agains += again;
+            uint32_t lines = 0;
+            for (uint64_t b = 0; b < bails_length; b += 1)
+            {
+                lines += bails[b] == '\n';
+            }
+            free(bails);
+            check_units_test_expect(tally, listed && lines == left + (again ? 1u : 0u),
+                                    "a link by the tape path leaves the units the path leaves alone, and links again only where its objects' link fails", detail);
+        }
+    }
+    printf("  tape links: %u commands of %u kinds as today's, %u of them linked again after the path's objects' link failed\n", runs,
+           (uint32_t)BUSTER_ARRAY_LENGTH(links), agains);
+}
+
 #define BUSTER_CHECK_UNITS_TEST_TAPE_UNITS 7
 #define BUSTER_CHECK_UNITS_TEST_TAPE_STATUS 42
 
@@ -3317,6 +3662,7 @@ static int run_check_units_tests(int argc, char** argv)
         check_units_test_programs(&tally, executable, clang, directory, programs != 0 ? programs : 1);
         check_units_test_diagnostics(&tally, executable, directory);
         check_units_test_tape(&tally, executable, directory);
+        check_units_test_tape_links(&tally, executable, directory);
         check_units_test_fatals(&tally, executable, directory);
         check_units_test_preprocessed(&tally, executable, directory);
         check_units_test_root_image(&tally, executable, directory);

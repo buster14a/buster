@@ -29,7 +29,8 @@
 // tier1_schedule_ir_function mutates exclusively owned, verified columns in place, as ir_truth_simplify does: no use
 // lists or verified-analysis handles may be live across it. Blocks keep their instruction counts, so block_offsets, the extra
 // column, the side tables and the labels are unchanged; the instruction columns are permuted within blocks and every
-// value operand (a, b, c by ir_value_mask, phi incomings and call arguments) renamed. The caller runs the optimizer and
+// value operand renamed: a, b and c by ir_value_mask, and those in extra (phi incomings, call arguments, a ternary
+// intrinsic's third operand and a scatter's stored vector and mask, #4231). The caller runs the optimizer and
 // its final SSA verifier afterwards. The pass is scalar: its graph is the operands' (at most three edges an instruction
 // in a segment, every instruction with one is a barrier) and the memory order's chain, built in one pass, and its
 // selection is a binary heap; the 9700X's measurement of its compile time is in docs/tier1-scheduling.md.
@@ -333,8 +334,12 @@ static uint32_t tier1_schedule_ir_renamed(uint32_t v, uint32_t first, uint32_t e
     return v >= first && v < end ? place[v - first] : v;
 }
 
-// The value operands of instruction i renamed (tier1_schedule_ir_renamed): a, b and c by ir_value_mask, a phi's incomings
-// and a call's arguments in extra. `renamed` marks the extra slots done, so that none is renamed twice.
+// The value operands of instruction i renamed (tier1_schedule_ir_renamed): a, b and c by ir_value_mask, and every value
+// it keeps in extra: a phi's incomings, a call's arguments, and past the direct operands of the others
+// (ir_extra_value_count's) a ternary intrinsic's third operand and a scatter's stored vector and mask. Those last kept
+// their old numbers until #4231: the pre scheduler's vpermi2b read another vector than its table, and after the operand
+// sink a loop's vpermi2b read a value of another type. `renamed` marks the extra slots done, so that none is renamed
+// twice.
 static void tier1_schedule_ir_rename(IrFunction* f, uint32_t i, uint32_t first, uint32_t end, const uint32_t* place, uint64_t* renamed)
 {
     const uint32_t mask = ir_value_mask(f, i);
@@ -342,10 +347,15 @@ static void tier1_schedule_ir_rename(IrFunction* f, uint32_t i, uint32_t first, 
     f->b[i] = (mask & 2) ? tier1_schedule_ir_renamed(f->b[i], first, end, place) : f->b[i];
     f->c[i] = (mask & 4) ? tier1_schedule_ir_renamed(f->c[i], first, end, place) : f->c[i];
     const uint32_t op = f->op[i];
-    const uint32_t count = op == IR_PHI ? f->b[i] : op == IR_CALL || op == IR_CALL_INDIRECT ? f->calls[f->b[i]].argument_count : 0;
+    const bool phi = op == IR_PHI;
+    const bool call = op == IR_CALL || op == IR_CALL_INDIRECT;
+    const uint32_t count = phi ? f->b[i] : call ? f->calls[f->b[i]].argument_count : ir_extra_value_count(f, i);
+    // A phi's incomings are every other word from its a's, past each one's block; the others' values are consecutive.
+    const uint32_t base = phi ? f->a[i] + 1 : call ? f->calls[f->b[i]].argument_first : ir_intrinsic_extra(f->c[i]);
+    const uint32_t stride = phi ? 2 : 1;
     for (uint32_t p = 0; p < count; p += 1)
     {
-        const uint32_t slot = op == IR_PHI ? f->a[i] + p * 2 + 1 : f->calls[f->b[i]].argument_first + p;
+        const uint32_t slot = base + p * stride;
         const uint64_t bit = UINT64_C(1) << (slot & 63);
         if ((renamed[slot / 64] & bit) == 0)
         {
@@ -686,9 +696,13 @@ static void tier1_sink_ir_classify(const IrFunction* f, uint64_t* pure, uint64_t
     }
 }
 
-// The instructions of [from, to), at most 64 of a segment's (whose operands are their a, b and c alone, by their value
-// masks), that read `value`, an instruction's index, as bits from `from`; 16 at a time. An absent optional operand is
-// BUSTER_IR_NONE, which no index equals, so the optional places need no presence test.
+// The instructions of [from, to), at most 64 of a segment's, that read `value`, an instruction's index, as bits from
+// `from`; 16 at a time. A segment's instructions read their a, b and c alone, by their value masks: every operation that
+// keeps values in extra (ir_operand_more's: a phi, a call, an intrinsic, a scatter) is a barrier, which ends a segment,
+// and each range the sink scans lies within one (tier1_sink_ir_test_scans checks the tables agree, #4231). Nor is any such
+// value one the sink follows: a ternary intrinsic's third operand is a vector of its result's type and a scatter's are a
+// vector and its mask, none of tier1_sink_ir_types. An absent optional operand is BUSTER_IR_NONE, which no index equals,
+// so the optional places need no presence test.
 static uint64_t tier1_sink_ir_readers(const IrFunction* f, uint32_t from, uint32_t to, uint32_t value)
 {
     uint64_t read = 0;
