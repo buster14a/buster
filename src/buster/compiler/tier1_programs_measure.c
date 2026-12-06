@@ -383,7 +383,7 @@ static ProfileTimed tier1_programs_compile(const Tier1Programs* p, uint32_t b, u
     for (uint32_t step = 0; ok && step < tier1_programs_steps(p, b, program); step += 1)
     {
         Tier1ProgramsCommand c = { 0 };
-        const ProfileTimed one = tier1_programs_command(p, b, program, step, &f, &c) ? profile_time_one(executable, c.arguments) : (ProfileTimed){ .status = -1 };
+        const ProfileTimed one = tier1_programs_command(p, b, program, step, &f, &c) ? profile_time_one(executable, c.arguments, true) : (ProfileTimed){ .status = -1 };
         sum.wall_ns += one.wall_ns;
         sum.cycles += one.cycles;
         sum.instructions += one.instructions;
@@ -635,7 +635,7 @@ static uint64_t tier1_programs_time(Arena* arena, Tier1Programs* p, bool compile
             {
                 tier1_programs_list(p, b, l, false, argv);
                 const bool fresh = l != 0 || tier1_programs_fresh(p);
-                one = fresh ? profile_time_one(argv[0], argv) : one;
+                one = fresh ? profile_time_one(argv[0], argv, true) : one;
             }
             const int status = one.status != -1 && WIFEXITED(one.status) ? WEXITSTATUS(one.status) : -1;
             const bool passed = status == 0 && (one.counted || p->uncounted);

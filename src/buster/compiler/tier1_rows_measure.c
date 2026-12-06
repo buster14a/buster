@@ -440,7 +440,7 @@ static uint64_t tier1_rows_time(Arena* arena, Tier1Rows* p, Tier1ProgramsMedians
             const uint32_t g = pairs[s] / BUSTER_TIER1_ROWS_BUILDS;
             const uint32_t b = pairs[s] % BUSTER_TIER1_ROWS_BUILDS;
             tier1_rows_list(p, b, g, argv);
-            const ProfileTimed one = profile_time_one(argv[0], argv);
+            const ProfileTimed one = profile_time_one(argv[0], argv, true);
             const int status = one.status != -1 && WIFEXITED(one.status) ? WEXITSTATUS(one.status) : -1;
             const bool passed = status == 0 && (one.counted || p->uncounted);
             failures += !passed;

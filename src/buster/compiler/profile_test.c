@@ -39,8 +39,9 @@
 //     failure in the output;
 //   - time-runs: shell commands that log their order, statuses kept and changed, and an executable that can't start;
 //     copies of scripts (two builds of two placements) that log their tags and paths, in the slots' order, removed
-//     afterwards, and a copy that fails; and the builds' comparison on values made by hand, with placements and
-//     copies, without either, and with more placements than the reference's.
+//     afterwards, and a copy that fails; the builds' comparison on values made by hand, with placements and
+//     copies, without either, and with more placements than the reference's; and two builds compared with
+//     --uncounted, which open no counters, print and keep 0 cycles and instructions, and note none left uncounted.
 //
 // The exit status is 1 if a case fails.
 
@@ -895,6 +896,70 @@ static void profile_test_time_runs(ProfileTest* test)
     }
 }
 
+// time-runs --uncounted (#1432): two builds of `sh -c "exit 0"`, compared, open no counters. Each process keeps its wall
+// time and status, and its cycles and instructions print, and are kept in the medians, as 0; the builds are compared
+// by wall time, and the report says nothing of cycles left uncounted, since none were asked for.
+static void profile_test_time_uncounted(ProfileTest* test)
+{
+    test->cases += 1;
+    char directory[] = "/tmp/buster-time-runs-XXXXXX";
+    bool ok = mkdtemp(directory) != 0;
+    char output[64];
+    snprintf(output, sizeof(output), "%s/output", directory);
+    char* arguments[] = { "-c", "exit 0" };
+    const uint64_t starts[] = { 0 };
+    const uint64_t counts[] = { 2 };
+    const int fd = ok ? open(output, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600) : -1;
+    const char* executables[] = { "/bin/sh", "/bin/sh" };
+    const char* const names[] = { "a", "b" };
+    const uint64_t builds[] = { 0, 1 };
+    const uint64_t placements[] = { 0, 0 };
+    uint64_t medians[2 * BUSTER_PROFILE_TIME_FIELDS] = { 0 };
+    int statuses[2] = { -1, -1 };
+    ProfileTimeRuns t = {
+        .executables = executables,
+        .builds = builds,
+        .placements = placements,
+        .executable_count = 2,
+        .build_names = names,
+        .build_count = 2,
+        .arguments = arguments,
+        .starts = starts,
+        .counts = counts,
+        .list_count = 1,
+        .runs = 3,
+        .warmups = 1,
+        .uncounted = true,
+        .output = fd,
+        .medians = medians,
+        .statuses = statuses,
+    };
+    ok = ok && fd != -1 && profile_time_runs(&test->arena, &t) == 0;
+    const String8 report = ok ? profile_read_file(&test->arena, output) : (String8){ 0 };
+    ok = ok && profile_find(report, profile_string(" 0 user cycles, 0 instructions, status 0\nrun 3 list 1 ")) < report.length;
+    ok = ok && profile_find(report, profile_string("]: 3 runs, median ")) < report.length;
+    ok = ok && profile_find(report, profile_string(" 0 user cycles, 0 instructions\n")) < report.length;
+    ok = ok && profile_find(report, profile_string("wall time (ms)")) < report.length;
+    ok = ok && profile_find(report, profile_string("weren't counted")) == report.length;
+    ok = ok && profile_find(report, profile_string("time-runs: done, 0 failed processes\n")) < report.length;
+    for (uint64_t s = 0; s < 2; s += 1)
+    {
+        const uint64_t* slot = medians + s * BUSTER_PROFILE_TIME_FIELDS;
+        ok = ok && slot[0] != 0 && slot[6] == 0 && slot[7] == 0 && statuses[s] == 0;
+    }
+    if (fd != -1)
+    {
+        close(fd);
+    }
+    unlink(output);
+    rmdir(directory);
+    if (!ok)
+    {
+        test->failures += 1;
+        printf("  time-runs --uncounted: FAILED\n%.*s", (int)report.length, (const char*)report.pointer);
+    }
+}
+
 // time-runs' copies (#509): two builds of two placements each, given out of the slots' order, run from two copies each
 // for two runs after a warm-up. Each executable is a script that logs its tag, its path after the copies' directory
 // (in the test's directory, where any other path stays whole) and its argument, so the log must be the slots' order:
@@ -1496,6 +1561,7 @@ static int run_profile_tests(int argc, char** argv)
         profile_test_entry_program(&test);
         profile_test_ab(&test);
         profile_test_time_runs(&test);
+        profile_test_time_uncounted(&test);
         profile_test_time_copies(&test);
         profile_test_time_compare(&test);
         printf("test-profile: %llu checks, %llu failed\n", (unsigned long long)test.cases, (unsigned long long)test.failures);

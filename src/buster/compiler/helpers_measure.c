@@ -544,7 +544,7 @@ static uint64_t helpers_measure_time(Arena* arena, HelpersMeasure* m, bool compi
                 helpers_measure_list(m, l, b, false, false, argv);
                 fresh = l != BUSTER_HELPERS_MEASURE_KERNELS || helpers_measure_fresh(m);
             }
-            const ProfileTimed one = fresh ? profile_time_one(arguments[0], arguments) : (ProfileTimed){ .status = -1 };
+            const ProfileTimed one = fresh ? profile_time_one(arguments[0], arguments, true) : (ProfileTimed){ .status = -1 };
             const int status = one.status != -1 && WIFEXITED(one.status) ? WEXITSTATUS(one.status) : -1;
             const bool passed = status == 0 && (one.counted || m->uncounted);
             const char* name = compile ? helpers_measure_source_names[l] : l == BUSTER_HELPERS_MEASURE_KERNELS ? "speedtest1" : helpers_measure_kernels[l];
