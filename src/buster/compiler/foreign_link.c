@@ -76,7 +76,7 @@ struct ForeignLink
     ExecutableDynamic dynamic;
     // A static executable's and a static PIE's (foreign_link_static_finish).
     ExecutableRuntime runtime;
-    // The selected objects' debug sections, built whole, and their references to the link's symbols (foreign_debug.c).
+    // The selected objects' debug sections, as parts of the inputs' bytes with their relocations (foreign_debug.c).
     ExecutableDebugSections debug;
     // Original library version index -> output version index, one table per ForeignLibrary; null for dropped DSOs.
     uint16_t** library_versions;

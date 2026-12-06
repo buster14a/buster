@@ -154,22 +154,15 @@ static bool check_lower_template_class(uint8_t class)
     return class >= BUSTER_TYPED_CLASS_I8 && class <= BUSTER_TYPED_CLASS_F64;
 }
 
-// The child's context, as check_lower_expression gives it: `address`, or discarded where the target is void and the child
-// is a store of an aggregate, a bit-field's assignment or update, or a comma.
+// The child's context, as check_lower_expression gives it: `address`, or its expansion's void context.
 static uint8_t check_lower_template_child_context(const CheckLowerWriter* writer, uint32_t child, bool address, TypeId target)
 {
     const CheckProgram* program = writer->program;
-    const CheckGraph* graph = &program->input->graph;
     const CheckStream* stream = program->stream;
     uint8_t context = address ? BUSTER_CHECK_LOWER_TEMPLATE_ADDRESS : 0;
     if (!address && target == BUSTER_TYPE_VOID && child < stream->count)
     {
-        const CheckOp op = graph->ops[child];
-        const bool store = op == CHECK_OP_ASSIGN || op == CHECK_OP_INITIALIZE;
-        const uint32_t destination = graph->operand0[child];
-        const bool bit_field = (op == CHECK_OP_ASSIGN || (op >= CHECK_OP_PRE_INCREMENT && op <= CHECK_OP_BIT_XOR_ASSIGN)) && destination < stream->count &&
-                               (check_stream_flags(stream, destination) & BUSTER_CHECK_BIT_FIELD) != 0;
-        context = (store && check_lower_aggregate(writer, check_stream_type(stream, child))) || bit_field || op == CHECK_OP_COMMA ? BUSTER_CHECK_LOWER_TEMPLATE_DISCARD : 0;
+        context = check_lower_discards(writer, child) ? BUSTER_CHECK_LOWER_TEMPLATE_DISCARD : 0;
     }
     return context;
 }
@@ -251,7 +244,7 @@ static CheckLowerTemplateUse check_lower_template_classify(const CheckLowerWrite
     {
         // A compound literal's first read initializes it.
     }
-    else if (op == CHECK_OP_STATEMENT_VALUE || (!address && value->category == CHECK_LVALUE && (facts & BUSTER_CHECK_LOWER_TYPE_ATOMIC) != 0))
+    else if ((discard && aggregate) || op == CHECK_OP_STATEMENT_VALUE || (!address && value->category == CHECK_LVALUE && (facts & BUSTER_CHECK_LOWER_TYPE_ATOMIC) != 0))
     {
     }
     else if (!address && value->category == CHECK_LVALUE && (check_lower_volatile(class, value->type) || (value->flags & BUSTER_CHECK_VOLATILE_PART) != 0))
