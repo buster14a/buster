@@ -89,6 +89,7 @@ typedef enum TapeBuiltin
     TAPE_BUILTIN_INFL,
     TAPE_BUILTIN_NANL,
     TAPE_BUILTIN_ISNAN,
+    TAPE_BUILTIN_CONSTANT_P,   // a keyword's (TAPE_KW_CONSTANT_P), no name's binding: tape_cc_constant_p
     TAPE_BUILTIN_COUNT,
     // The vector builtins (c_tape_vector.c's TapeVectorBuiltin from here on), bound once a unit has the intrinsic
     // headers.
@@ -2664,6 +2665,66 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
     return result;
 }
 
+// __builtin_constant_p's answer (#4122). Its argument was read into code that isn't kept, from the callee's `sym` in it,
+// as a constant expression's (TAPE_KW_CONSTANT_P). The full pipeline answers as clang -O0 does: 1 for an operand it
+// folds (an arithmetic constant, a null pointer constant or an integer cast to a pointer, a string literal itself), 0
+// for any other, and it evaluates an integer or floating operand it doesn't fold (not one with an effect, not one of
+// another type). The path answers where it is sure of that answer: the argument made no code, so that what the full
+// pipeline may evaluate is at most a named object's read, which nothing sees; and its value is a constant or a string
+// literal (1), or a local scalar or array, an object's or a function's address, or a global pointer, array or function
+// (0). Anything else leaves the unit: code (an effect, a call, a load through a pointer; a value the path folds and the
+// full pipeline doesn't, as a string literal's element), a global integer (the full pipeline reads it, and its symbol
+// may be weak or undefined), a const object's value (clang reads a constant initializer, the full pipeline doesn't:
+// they answer 1 and 0), a constant after what TapeCC.unseen marks (a comma's left operand that isn't a constant, where
+// clang's fold stops, and a volatile read the code skipped, an effect), an address within a string literal.
+static __attribute__((noinline, cold)) TapeValue tape_cc_constant_p(TapeCC* cc, const TapeValue* callee, TapeValue* args, uint32_t argc)
+{
+    const uint32_t strings = cc->compiled->section_syms[TAPE_SECTION_STRINGS];
+    const uint32_t unseen = cc->unseen;
+    cc->unseen = callee->index & 1u;
+    cc->constant_p = (uint32_t)callee->index >> 1;
+    int64_t answer = -1;
+    if (argc == 1u && cc->cp == cc->compiled->scratch + callee->sym)
+    {
+        const TapeValue* const v = args;
+        const uint32_t kind = v->kind;
+        const uint32_t cls = tape_cc_class(cc, v->type);
+        // (A string literal's array, not yet its address: not __func__'s, whose elements are const.)
+        const bool literal = kind == TAPE_VALUE_GLOBAL && v->sym == strings && cls == TAPE_CLASS_ARRAY && (v->flags & BUSTER_TAPE_VALUE_TEMPORARY) == 0 &&
+                             cc->types[v->type >> BUSTER_TAPE_TYPE_SHIFT].inner == BUSTER_TAPE_T_CHAR;
+        // (Not a const object's value: clang reads a constant initializer, the full pipeline doesn't.)
+        const bool variable = (tape_cc_own_qualifiers(v->type) & BUSTER_TAPE_QUALIFIER_CONST) == 0;
+        const bool local = kind == TAPE_VALUE_LOCAL && ((tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH) && variable) || cls == TAPE_CLASS_ARRAY);
+        const bool address = kind == TAPE_VALUE_ADDR_LOCAL || (kind == TAPE_VALUE_ADDR_GLOBAL && v->sym != strings);
+        const bool global = kind == TAPE_VALUE_GLOBAL && v->sym != strings && ((cls == TAPE_CLASS_PTR && variable) || cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_FUNCTION);
+        if (((kind == TAPE_VALUE_IMM && tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH)) || literal) && unseen == 0)
+        {
+            answer = 1;
+        }
+        else if (local || address || global)
+        {
+            answer = 0;
+        }
+    }
+    if (answer < 0)
+    {
+        tape_cc_bail(cc, "__builtin_constant_p of an operand the path can't answer as the full pipeline does");
+        answer = 0;
+    }
+    // The argument's registers go back in the code that isn't kept, and its symbols aren't referred to: the full
+    // pipeline's object has no reference to them either.
+    for (uint32_t i = 0; i < argc; i += 1)
+    {
+        tape_cc_discard(cc, args + i);
+        args[i].kind = TAPE_VALUE_VOID;
+    }
+    cc->constant -= 1;
+    tape_cc_dead_leave(cc);
+    // (A value without an effect: unused, it is -Wunused-value's, as a const function's result is.)
+    cc->last = 0;
+    return (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = answer };
+}
+
 static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* callee, TapeValue* args, uint32_t argc)
 {
     const uint32_t builtin = (uint32_t)callee->imm;
@@ -2947,6 +3008,9 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
                 tape_x_byte(cc, 0xae);
                 tape_x_byte(cc, 0xf0);
             }
+            break;
+        case TAPE_BUILTIN_CONSTANT_P:
+            result = tape_cc_constant_p(cc, callee, args, argc);
             break;
         case TAPE_BUILTIN_ASSUME:
             // Its operand was checked and dropped where its code isn't kept (tape_cc_hint_close): nothing is made.
@@ -4011,10 +4075,11 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
     {
         BUSTER_TAPE_STREAM_REFUSE(cc, "a comma operator");
         tape_cc_dead_check(cc);
-        if (__builtin_expect(cc->constant != 0 && cc->unevaluated == 0, 0))
+        if (__builtin_expect(cc->constant != 0 && cc->constant_p == 0 && cc->unevaluated == 0, 0))
         {
             // The right operand's value alone cannot prove that the whole initializer is constant. The full
             // checker distinguishes GNU constant commas from a discarded read or effect that requires evaluation.
+            // (__builtin_constant_p's argument isn't one: TapeCC.unseen marks its commas for the answer.)
             tape_cc_bail(cc, "a comma operator in a constant initializer");
         }
         if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
@@ -4025,6 +4090,8 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
         {
             cc->otop->flags |= BUSTER_TAPE_OP_COMMA;
         }
+        // A left operand that isn't a constant: clang's fold of __builtin_constant_p's argument stops at it (#4122).
+        cc->unseen |= (uint32_t)(cc->vtop->kind != TAPE_VALUE_IMM);
         // The right operand's operations are the value's; a literal 0 has none, and hides the left one's.
         cc->last = __builtin_expect(cc->kinds[comma + 1u] == TAPE_INT || cc->kinds[comma + 1u] == TAPE_LPAREN, 0) && tape_cc_literal_zero_at(cc, comma + 1u) ? BUSTER_TAPE_LAST_EFFECT : 0u;
         tape_cc_discard(cc, cc->vtop);
@@ -4689,6 +4756,33 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             }
             break;
         }
+        case TAPE_KW_CONSTANT_P:
+            // `__builtin_constant_p(`: a call's frame whose argument is read as a constant expression's (the
+            // diagnostics of its operations as where they are evaluated, a GOT object's name its symbol) into code that
+            // isn't kept, as clang doesn't evaluate it either; the answer reads what that code was (tape_cc_constant_p,
+            // #4122). The callee's value keeps where the code starts, in the code that isn't kept, what the code around
+            // it did unseen (TapeCC.unseen), which the argument's starts at 0, and whether the constant expression around
+            // it was another's argument (TapeCC.constant_p).
+            cc->pos += 1;
+            if (tape_cc_peek(cc, 0) != TAPE_LPAREN)
+            {
+                tape_cc_bail(cc, "__builtin_constant_p that isn't called");
+                *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+                cc->vtop = v;
+            }
+            else
+            {
+                tape_cc_dead_enter(cc);
+                cc->constant += 1;
+                *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_BUILTIN, .index = (uint8_t)(cc->unseen | cc->constant_p << 1), .disp = TAPE_BUILTIN_CONSTANT_P, .sym = (uint32_t)(cc->cp - cc->compiled->scratch) };
+                cc->unseen = 0;
+                cc->constant_p = 1;
+                cc->vtop = v;
+                tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_CALL, .prec = 0, .a = (uint32_t)(v - cc->values) });
+                cc->pos += 1;
+                state = TAPE_EXPR_OPERAND;
+            }
+            break;
         case TAPE_KW_OFFSETOF:
         {
             cc->pos += 1;
@@ -5207,6 +5301,7 @@ static const uint8_t tape_expr_leads[256] = {
     [TAPE_KW_OFFSETOF] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_KW_TYPES_COMPATIBLE] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_KW_CHOOSE_EXPR] = BUSTER_TAPE_LEAD_SINGLE + 4,
+    [TAPE_KW_CONSTANT_P] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_KW_FUNC_NAME] = BUSTER_TAPE_LEAD_SINGLE + 4,
 };
 

@@ -196,7 +196,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 183 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 185 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -621,7 +621,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   is past its caller's and one that isn't, and a target string clang ignores
   with and without `-w`. A unit the features allow is the path's object; one
   they don't names its reason in the path's log and isn't.
-- **Refusals.** 534 units the path must leave (a syntax error, an
+- **Refusals.** 546 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -1112,6 +1112,18 @@ is one test where the code is hot, without a branch inside, and a cold function 
   (`aligned`, `packed`, `_Alignas`, `#pragma pack`: `TapeCC.declared_alignment`) `__alignof__` of an object leaves;
   before, every name's and member's is its type's. It wrote the type's alignment before (8 for an `aligned(16)`
   object), a wrong value, not a diagnostic.
+- **`__builtin_constant_p`** (#4122): its argument is read as a constant expression's (`TapeCC.constant`: its
+  operations' diagnostics as where they are evaluated, a GOT object's name its symbol) into code that isn't kept, as
+  clang doesn't evaluate it, and `tape_cc_constant_p` answers where it is sure of the full pipeline's answer, which
+  is clang `-O0`'s: the argument made no code, and its value is an arithmetic or null pointer constant or a string
+  literal itself (1), or a local scalar or array, an object's or a function's address, or a global pointer, array or
+  function (0). The rest leaves: an operand that makes code (an effect, a call, a load through a pointer; a string
+  literal's element, which the path folds and the full pipeline doesn't), a global integer (the full pipeline reads
+  it, through a symbol that may be weak), a const object's value (clang reads a constant initializer and answers 1,
+  the full pipeline 0), and a constant after a comma's left operand that isn't a constant or a volatile read the
+  code that isn't kept skipped (`TapeCC.unseen`: clang's fold stops there, and the full pipeline then answers 0 for
+  a pointer and for an effect). In a type's constant (an array's size, an enumerator's value) it leaves with that
+  reader's reason. `-Wunsequenced` doesn't visit the argument, as clang's check doesn't (`c_tape_sequence.c`).
 - **Unevaluated strings**: clang reads a `_Static_assert`'s message and an attribute's string arguments unevaluated
   (`ParseUnevaluatedStringLiteralExpression`). A numeric escape there (`\x`, octal, `\0`) is its error, and an
   encoding prefix (`L`, `u`, `U`, `u8`) its `-Winvalid-unevaluated-string`; simple escapes and universal character
