@@ -905,6 +905,7 @@ static void cc_mixed_placed_order(CCCompatibilityTest* test)
                                        "int hf4266(void) { return 13; } int main(void) { return hz4266() + hr14266() + hr24266() + hw4266() != 71; }\n") &&
                        cc_compat_write(test, "hmain24266.c",
                                        "extern int hz4266(void); extern int hr24266(void); extern int hw4266(void); int main(void) { return hz4266() + hr24266() + hw4266() != 58; }\n") &&
+                       cc_compat_write(test, "hmain74266.c", "extern int hr24266(void); extern int hw4266(void); int main(void) { return hr24266() + hw4266() != 27; }\n") &&
                        cc_compat_write(test, "hmain34266.c",
                                        "extern int hz4266(void); extern int hr14266(void); extern int hr24266(void); extern int hx4266(void);\n"
                                        "int hf4266(void) { return 13; } int main(void) { return hz4266() + hr14266() + hr24266() + hx4266() != 71; }\n") &&
@@ -974,6 +975,12 @@ static void cc_mixed_placed_order(CCCompatibilityTest* test)
                                  "-Wl,--as-needed", "./libhd24266.so", "./libhd44266.so", "./libhd34266.so", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
     cc_mixed_command(test, "the unversioned providers' pass decides providers in link order", pass, NULL, true);
     cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libhd34266.so]") == 1, "the pass's later reference goes past the name the provider it placed lists");
+    // Without hz4266, nothing needs libhd44266.so, so libhd24266.so isn't eclipsed: the list names it all the same once
+    // the pass retains libhp4266.so, and libhw4266.so's reference goes past it to libhd34266.so (4 + 23).
+    const char* const uneclipsed[] = { "hmain74266.c", "-Wl,--no-as-needed", "./libhr24266.so", "-Wl,--as-needed", "./libhp4266.so", "-Wl,--no-as-needed", "./libhw4266.so",
+                                       "-Wl,--as-needed", "./libhd24266.so", "./libhd44266.so", "./libhd34266.so", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "the unversioned providers' pass passes over a listed namesake that isn't eclipsed", uneclipsed, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libhd34266.so]") == 1, "the pass's reference goes past the listed namesake that isn't eclipsed");
     // An archive member needs libhwv4266.so a round after libhr24266.so's unversioned reference placed libhp4266.so:
     // its versioned reference goes past the name, in the rounds.
     const char* const round[] = { "hmain34266.c", "-Wl,--no-as-needed", "./libhr14266.so", "./libhr24266.so", "-Wl,--as-needed", "libhx4266.a", "./libhp4266.so", "./libhwv4266.so",
