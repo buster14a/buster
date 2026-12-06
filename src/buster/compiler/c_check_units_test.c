@@ -991,6 +991,20 @@ static void check_units_test_tape_links(CheckUnitsTestTally* tally, const char* 
         { "taking.c", "#include \"tape.h\"\nint taking(int value)\n{\n    (void)&first;\n    return value + 3;\n}\n" },
         { "taken.c", "#include <stdio.h>\n#include \"tape.h\"\nint taking(int value);\nint main(void)\n{\n    const int sum = first(4) + taking(5);\n"
                      "    printf(\"sum %d\\n\", sum);\n    return sum;\n}\n" },
+        // A hint's operand (#4207), whose code the path doesn't keep and which the full pipeline evaluates: a function's
+        // address in __builtin_expect's second argument, an object read there and a pure function called there, each
+        // defined nowhere, and the address of one another unit defines: expecting(5) is 8, and with first, 21.
+        { "hinting.c", "#include \"tape.h\"\nint hinting(int value)\n{\n    return (int)__builtin_expect((long)value, (long)&absent) + 2;\n}\n" },
+        { "hinted.c", "#include \"tape.h\"\nint hinting(int value);\nint main(void)\n{\n    return first(4) + hinting(5);\n}\n" },
+        { "counting.c", "#include \"tape.h\"\nextern int absent_count;\nint counting(int value)\n{\n"
+                        "    return (int)__builtin_expect((long)value, (long)absent_count + 1) + 2;\n}\n" },
+        { "counted.c", "#include \"tape.h\"\nint counting(int value);\nint main(void)\n{\n    return first(4) + counting(5);\n}\n" },
+        { "purely.c", "#include \"tape.h\"\nint pure_absent(int value) __attribute__((pure));\nint purely(int value)\n{\n"
+                      "    return (int)__builtin_expect((long)value, (long)pure_absent(1)) + 2;\n}\n" },
+        { "pured.c", "#include \"tape.h\"\nint purely(int value);\nint main(void)\n{\n    return first(4) + purely(5);\n}\n" },
+        { "expecting.c", "#include \"tape.h\"\nint expecting(int value)\n{\n    return (int)__builtin_expect((long)value + 3, (long)&first);\n}\n" },
+        { "expected.c", "#include <stdio.h>\n#include \"tape.h\"\nint expecting(int value);\nint main(void)\n{\n    const int sum = first(4) + expecting(5);\n"
+                        "    printf(\"sum %d\\n\", sum);\n    return sum;\n}\n" },
         // A function as a truth, which the path leaves for its warning and the emission folds: the unit's kept link
         // needs the function all the same, and its object doesn't name it. folds(5) is 15: 28.
         { "folding.c", "#include \"tape.h\"\nint folding(int value)\n{\n    return value + !!absent;\n}\n" },
@@ -1016,7 +1030,7 @@ static void check_units_test_tape_links(CheckUnitsTestTally* tally, const char* 
                        "    const int sum = tabled(3) + many(1) + sized(2);\n    printf(\"sum %d\\n\", sum);\n    return sum;\n}\n" },
     };
     // The units a link leaves that a plain -c takes.
-    static const char* const discarding[] = { "discarding.c", "naming.c", "lone_discarding.c", "addressing.c", "taking.c" };
+    static const char* const discarding[] = { "discarding.c", "naming.c", "lone_discarding.c", "addressing.c", "taking.c", "hinting.c", "counting.c", "purely.c", "expecting.c" };
     static const CheckUnitsTestTapeLink links[] = {
         { "units the path takes", { "first.c", "second.c", "entry.c" }, 0, 30, false },
         { "units the path takes and units it leaves", { "first.c", "warned.c", "ranged.c", "second.c", "whole.c" }, 0, 42, false },
@@ -1031,6 +1045,10 @@ static void check_units_test_tape_links(CheckUnitsTestTally* tally, const char* 
         { "an unused function another unit defines", { "first.c", "naming.c", "named.c" }, 0, 21, false },
         { "an unused address's undefined reference", { "first.c", "addressing.c", "addressed.c" }, 1, -1, true },
         { "an unused address of a function another unit defines", { "first.c", "taking.c", "taken.c" }, 0, 21, false },
+        { "a hint's address's undefined reference", { "first.c", "hinting.c", "hinted.c" }, 1, -1, true },
+        { "a hint's read's undefined reference", { "first.c", "counting.c", "counted.c" }, 1, -1, true },
+        { "a hint's pure call's undefined reference", { "first.c", "purely.c", "pured.c" }, 1, -1, true },
+        { "a hint's address of a function another unit defines", { "first.c", "expecting.c", "expected.c" }, 0, 21, false },
         { "a folded function's undefined reference", { "first.c", "folding.c", "folded.c" }, 1, -1, true },
         { "a folded function another unit defines", { "first.c", "folds.c", "folder.c" }, 0, 28, false },
         { "tables and unused functions the path keeps", { "table.c", "many.c", "sized.c", "tabling.c" }, 0, 34, false },
@@ -1085,7 +1103,7 @@ static void check_units_test_tape_links(CheckUnitsTestTally* tally, const char* 
             }
         }
     }
-    check_units_test_expect(tally, discarded, "a plain -c takes the units that name a function, or take its address, and don't use it, which a link leaves", link_directory);
+    check_units_test_expect(tally, discarded, "a plain -c takes the units that name a function, or take its address, and don't use it, or name a symbol in a hint's operand, which a link leaves", link_directory);
     uint32_t runs = 0;
     uint32_t agains = 0;
     for (uint32_t c = 0; alone && c < BUSTER_ARRAY_LENGTH(lane_counts); c += 1)

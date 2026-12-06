@@ -912,6 +912,21 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "compound assignment to a pointer",
     },
     {
+        .name = "an __int128 plus-assigned an array, a pointer (clang's error, -Wint-conversion; #4205)",
+        .source = "long run(long x)\n{\n    long a[2] = { x, 2 };\n    __int128 v = 0;\n    v += a;\n    return (long)v;\n}\n",
+        .reason = "of a pointer to an object that is neither a pointer nor a _Bool",
+    },
+    {
+        .name = "a long minus-assigned an array, a pointer (clang's error; #4205)",
+        .source = "long run(long x)\n{\n    long a[2] = { x, 2 };\n    long n = x;\n    n -= a;\n    return n;\n}\n",
+        .reason = "of a pointer to an object that is neither a pointer nor a _Bool",
+    },
+    {
+        .name = "a pointer and an __int128 operand of & (clang's error; #4205)",
+        .source = "long run(long x)\n{\n    long* p = &x;\n    return (long)(p & (__int128)1);\n}\n",
+        .reason = "an operator that pointer operands don't have",
+    },
+    {
         .name = "a discarded increment of a pointer to an incomplete struct",
         .source = "struct S;\nvoid f(struct S* p) { p++; }\n",
         .reason = "arithmetic on a pointer to an incomplete type",
@@ -1287,6 +1302,60 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "__builtin_assume",
     },
     {
+        .name = "an increment in __builtin_assume's operand, without -w (-Wassume; #4207)",
+        .source = "long run(long x)\n{\n    __builtin_assume(++x > 0);\n    return x;\n}\n",
+        .reason = "(-Wassume)",
+        .loud = true,
+    },
+    {
+        .name = "a call of a function neither const nor pure in __builtin_assume's operand, without -w (-Wassume; #4207)",
+        .source = "long work(long);\nlong run(long x)\n{\n    __builtin_assume(work(x) > 0);\n    return x;\n}\n",
+        .reason = "(-Wassume)",
+        .loud = true,
+    },
+    {
+        .name = "a volatile object compared in place in __builtin_assume's operand, without -w (-Wassume; #4196, #4207)",
+        .source = "volatile long v = 3;\nlong run(long x)\n{\n    __builtin_assume(v > 0);\n    return x;\n}\n",
+        .reason = "(-Wassume)",
+        .loud = true,
+    },
+    {
+        .name = "a volatile member read in __builtin_assume's operand, without -w (-Wassume; #4196, #4207)",
+        .source = "struct S\n{\n    volatile long m;\n};\nstruct S s = { 4 };\nlong run(long x)\n{\n    __builtin_assume(s.m);\n    return x;\n}\n",
+        .reason = "(-Wassume)",
+        .loud = true,
+    },
+    {
+        .name = "__builtin_assume's name in parentheses, called (the full pipeline's refusal; #4207)",
+        .source = "long run(long x)\n{\n    (__builtin_assume)(x > 0);\n    return x;\n}\n",
+        .reason = "a hint's builtin that isn't called",
+    },
+    {
+        .name = "an increment in __builtin_expect's second argument, which clang doesn't run where the first folds (#4207)",
+        .source = "long run(long x)\n{\n    long i = 0;\n    long r = __builtin_expect(1, ++i);\n    return x + r + i;\n}\n",
+        .reason = "an effect in __builtin_expect's second argument",
+    },
+    {
+        .name = "a call in __builtin_expect's second argument (#4207)",
+        .source = "long work(long);\nlong run(long x)\n{\n    return __builtin_expect(x, work(x));\n}\n",
+        .reason = "an effect in __builtin_expect's second argument",
+    },
+    {
+        .name = "an assignment in __builtin_expect's second argument (#4207)",
+        .source = "long run(long x)\n{\n    long r = __builtin_expect(x, x = 1);\n    return r + x;\n}\n",
+        .reason = "an effect in __builtin_expect's second argument",
+    },
+    {
+        .name = "a volatile object discarded as __builtin_expect's second argument, which clang reads where the first doesn't fold (#4196, #4207)",
+        .source = "volatile long v = 3;\nlong run(long x)\n{\n    return __builtin_expect(x, v);\n}\n",
+        .reason = "an effect in __builtin_expect's second argument",
+    },
+    {
+        .name = "a volatile object added in place in __builtin_expect's second argument (#4196, #4207)",
+        .source = "volatile long v = 3;\nlong run(long x)\n{\n    return __builtin_expect(x, x + v);\n}\n",
+        .reason = "an effect in __builtin_expect's second argument",
+    },
+    {
         .name = "a warn_unused_result typedef",
         .source = "typedef long Required __attribute__((warn_unused_result));\nRequired work(long);\nlong run(long x)\n{\n    return work(x);\n}\n",
         .reason = "warn_unused_result",
@@ -1607,6 +1676,31 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a conditional's record assigned (clang's error)",
         .source = "struct S\n{\n    long m;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    struct S t = { 2 };\n    (x > 3 ? s : t) = s;\n    return s.m;\n}\n",
         .reason = "an assignment to something that isn't an object",
+    },
+    {
+        .name = "a constant conditional assigned (clang's error; #4206)",
+        .source = "long run(long x)\n{\n    long a = x;\n    long b = 2;\n    (1 ? a : b) = 5;\n    return a;\n}\n",
+        .reason = "an assignment to something that isn't an object",
+    },
+    {
+        .name = "a constant conditional incremented (clang's error; #4206)",
+        .source = "long run(long x)\n{\n    long a = x;\n    long b = 2;\n    (0 ? a : b)++;\n    return b;\n}\n",
+        .reason = "an assignment to something that isn't an object",
+    },
+    {
+        .name = "the address of a constant conditional (clang's error; #4206)",
+        .source = "long run(long x)\n{\n    long a = x;\n    long b = 2;\n    long* p = &(1 ? a : b);\n    return *p;\n}\n",
+        .reason = "the address of something that isn't an object",
+    },
+    {
+        .name = "a constant conditional's record's member assigned (clang's error; #4206)",
+        .source = "struct S\n{\n    long m;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    struct S t = { 2 };\n    (1 ? s : t).m = 5;\n    return s.m;\n}\n",
+        .reason = "an assignment to something that isn't an object",
+    },
+    {
+        .name = "a constant conditional of an int and a record (clang's error; #4206)",
+        .source = "struct S\n{\n    long m;\n};\nlong run(long x)\n{\n    return x + (1 ? 3 : (struct S){ x });\n}\n",
+        .reason = "a conditional whose arms' types the path doesn't join",
     },
     {
         .name = "a member of an assignment's record assigned (clang's error)",
@@ -5139,6 +5233,7 @@ static bool tape_test_volatile(const TapeTestPaths* paths, bool cross_check)
 #include "buster/compiler/c_tape_debug_test.c"
 #include "buster/compiler/c_tape_assembly_test.c"
 #include "buster/compiler/c_paths_differential.c"
+#include "buster/compiler/c_tape_static_address_test.c"
 
 static int run_c_tape_unit_tests(int argc, char** argv)
 {
@@ -5898,6 +5993,10 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         ok = ok && driver;
+    }
+    if (ok)
+    {
+        ok = tape_test_static_addresses(&paths);
     }
     // -g: the same programs with debug information, and the programs that stop at lines they mark.
     uint32_t debugged = 0;

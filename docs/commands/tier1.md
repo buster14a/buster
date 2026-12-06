@@ -574,6 +574,24 @@ clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/driver/tier1
 The program measurements (speedtest1 and Lua's five scripts against
 #138's record) are in buster-performance, as #2554 asks.
 
+## Unsigned floating truncations (#4271)
+
+`test-tier1-emit` compares float/double conversions to both unsigned widths
+with the hardware's unsigned conversion instructions. Its register and
+guarded-memory cases cover the 2^32 and 2^64 boundaries, negative values near
+-1, infinities, quiet and signaling NaNs, all four rounding modes, and DAZ/FTZ.
+It also runs Tier 0's templates and checks unmasked invalid exceptions in
+bounded children. Targets without the unsigned forms retain their existing
+fallback checks; the new unsigned 32-bit forms use the test loader's existing
+unmeasured-cost path because their Zen 5 rows have not been measured.
+
+`tests/driver/float_unsigned_truncation.c` compiles the same C functions through
+both tiers and Clang under `FENV_ACCESS`, comparing values and every exception
+flag for register and loaded arguments. It checks x86-64-v4 and AVX512F with
+AVX512VL disabled, including the C producer's propagation of the target into
+Tier 0. The correctness inventory runs it in its unsigned floating
+truncation heading.
+
 ## Floating comparisons' exceptions (#4233)
 
 C's `<`, `<=`, `>` and `>=` are IEC 60559's signaling comparisons: they raise

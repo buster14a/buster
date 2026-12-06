@@ -378,7 +378,7 @@ typedef enum TapeValueKind
 // The kinds that hold a general register, and the ones that are an object in memory.
 #define BUSTER_TAPE_KINDS_GP (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG_DISP))
 #define BUSTER_TAPE_KINDS_MEMORY (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_LOCAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_GLOBAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND_SLOT))
-// A symbol or its address: discarded, a link's unit keeps it (tape_cc_discard, tape_cc_discard_address).
+// A symbol or its address: discarded, a link's unit keeps it (tape_cc_discard, tape_cc_keep_symbol).
 #define BUSTER_TAPE_KINDS_SYMBOL (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_GLOBAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_ADDR_GLOBAL))
 
 #define BUSTER_TAPE_INDEX_PRESENT 0x80u
@@ -816,6 +816,17 @@ struct TapeCC
     uint32_t transparent_count;
     uint32_t unevaluated;      // sizeof's, _Alignof's or a _Generic's controlling operands open: an assignment, ++ or --
                                // there is -Wunevaluated-expression's (#3820)
+    // Hints' operands open (#4207): __builtin_assume's, and __builtin_expect's second argument. Their code isn't kept
+    // (cc->dead counts them), but the diagnostics take them as evaluated, as clang's do; an effect there leaves
+    // (tape_cc_hint_effect). `hinted` counts both, `expected` the second ones.
+    uint32_t hinted;
+    uint32_t expected;
+    // BUSTER_TAPE_TYPE_VOLATILES while a hint's operand is open, else 0: a binary operator's one rare test takes a
+    // volatile operand's type there (tape_cc_binary), whose read in place is an effect (#4196, #4207).
+    uint32_t hint_volatiles;
+    // Where a call's comma looks further (tape_expr_comma): at the value stack's end, or lower while a __builtin_expect's
+    // first argument is being read, whose comma opens the second (tape_cc_argument_watch).
+    TapeValue* argument_limit;
     uint32_t init_zero;        // the last automatic scalar's initializer stored the constant 0 (#3820, tape_cc_const_zero)
     uint32_t init_runtime;     // an automatic object's initializer stored a value that isn't a constant
     uint64_t* init_spans;      // initializer lists' spans of entries, [start, end) bit pairs (TapeInitTrack)
@@ -867,7 +878,7 @@ struct TapeCC
     // What a unit that uses none of it never touches, after everything else so that nothing above moves.
     uint32_t vector_pending;   // vector_size attributes read and not yet applied by a typedef (tape_cc_declaration)
     // In a link's unit (CTapeRequest.linked), the symbols whose addresses were discarded while the object neither
-    // defined nor referred to them (tape_cc_discard_address); the unit's end leaves if one stayed so.
+    // defined nor referred to them (tape_cc_keep_symbol); the unit's end leaves if one stayed so.
     uint32_t discarded_count;
     uint32_t discarded[BUSTER_TAPE_DISCARDED_MAX];
     uint32_t pack;             // #pragma pack's packing from here on: 1, or 0 for none (TAPE_PRAGMA_PACK)
@@ -1094,6 +1105,8 @@ static inline void tape_x_rb(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t bas
     }
 }
 
+static void tape_cc_keep_symbol(TapeCC* cc, uint32_t index);
+
 static __attribute__((noinline)) void tape_x_global(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t sym, int64_t addend, uint32_t type)
 {
     uint8_t* p = tape_x_head(cc->cp, op, reg, 0, 0);
@@ -1102,6 +1115,11 @@ static __attribute__((noinline)) void tape_x_global(TapeCC* cc, uint32_t op, uin
     if (cc->dead == 0)
     {
         tape_object_reloc(cc->compiled, TAPE_SECTION_TEXT, (uint64_t)(p + 1 - cc->text), sym, addend, type);
+    }
+    else if (cc->hinted != 0)
+    {
+        // A hint's operand, whose code isn't kept (#4207): a link's unit keeps the symbol the full pipeline refers to.
+        tape_cc_keep_symbol(cc, sym);
     }
     cc->cp = p + 5;
 }

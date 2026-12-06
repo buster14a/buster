@@ -571,8 +571,12 @@ patterns are:
   can feed `cvtsi2s*` directly. A float or double load can also feed the
   precision-changing `cvtss2sd` or `cvtsd2ss` directly, retaining the
   dependency-breaking zero before the conversion. A float or double load can feed `cvtts*2si` directly
-  for signed 32- or 64-bit results and unsigned 32-bit results. The latter uses
-  the 64-bit destination. A conversion to a floating value
+  for signed 32- or 64-bit results and unsigned 32-bit results. For an unsigned
+  32-bit result an AVX512F target uses `vcvttss2usi` or `vcvttsd2usi` with a
+  32-bit destination (#4271); other targets keep the signed 64-bit destination.
+  The unsigned form raises invalid for an integral part outside the result's
+  range, including -1 and 2^32, where a signed 64-bit conversion would not.
+  A conversion to a floating value
   zeroes its destination first, and so does a resize into another register
   than its operand's (#3308; in place the zero would clobber the operand):
   `cvtsi2s*`, `cvtss2sd` and `cvtsd2ss` write their low element alone, which
@@ -584,9 +588,9 @@ patterns are:
   the integer folds into that instruction's memory form after the same zero
   (#3767, `TIER1_RULE_FLOAT_CONVERT_LOAD` with an 8-byte `source_width`), by
   the ordinary load-ordering proof. The plan decides that fold, from the output
-  target's four bits (`tier1_select_unsigned_qword_forms`, which the C driver
+  target's six bits (`tier1_select_unsigned_qword_forms`, which the C driver
   passes to `tier1_select_plan_verified`; bits 0 and 1 these conversions', 2
-  and 3 the truncations' below): the other targets' sequence below
+  and 3 the qword truncations' below, 4 and 5 the 32-bit truncations'): the other targets' sequence below
   reads its source five times, so a plan without the bits keeps the load in a
   register, and a consumer whose target lacks the form refuses a plan that
   folded it. On other targets the
@@ -602,7 +606,9 @@ patterns are:
   and inexact for a fraction in range, and writes its destination alone. A
   single-use load of the value folds into its memory form as #3767's integer
   does, from the same bits. Their Zen 5 rows, measured on the 9700X, are the
-  signed truncations' (docs/x86-zen5.md). On other targets, one truncation runs, raising the floating exceptions C's conversion raises and
+  signed truncations' (docs/x86-zen5.md). The new 32-bit unsigned forms have no
+  measured Zen 5 rows yet: emission retains cost ID 0 and reports the unknown
+  cost, without substituting a measured row. On other targets, one truncation runs, raising the floating exceptions C's conversion raises and
   no others (#2562):
   `ucomis*` compares the value with 2^63; below it, or unordered, the value's
   own bits are truncated, and at 2^63 or more its half (its bits less one in
