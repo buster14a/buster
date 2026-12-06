@@ -135,7 +135,8 @@ sources say; and the path's links: commands that link units the path takes,
 units it leaves, both, an assembly file with them, one unit alone, an
 undefined reference, one in a function nothing calls (which only the path's
 object has), a duplicate definition, a unit with an error, a unit the kept
-links refuse, a function named and not used and one the emission folds away
+links refuse, a function named and not used, one whose address is taken and
+not used and one the emission folds away
 (each undefined, and defined by another unit), and a table of addresses, more
 unused functions than the path's vector of them holds and names in code that
 isn't kept, which the path keeps, at the same lane counts, `-MD` and `-o`

@@ -984,6 +984,13 @@ static void check_units_test_tape_links(CheckUnitsTestTally* tally, const char* 
         { "named.c", "#include <stdio.h>\n#include \"tape.h\"\nint naming(int value);\nint main(void)\n{\n    const int sum = first(4) + naming(5);\n"
                      "    printf(\"sum %d\\n\", sum);\n    return sum;\n}\n" },
         { "lone_discarding.c", "int absent(int value);\nint main(void)\n{\n    (void)absent;\n    return 3;\n}\n" },
+        // A function's address taken and not used is the same to both paths, and another kind of value to the path's
+        // rule: addressing(5) is 7, and with first, taking(5) is 8: 21.
+        { "addressing.c", "#include \"tape.h\"\nint addressing(int value)\n{\n    (void)&absent;\n    return value + 2;\n}\n" },
+        { "addressed.c", "#include \"tape.h\"\nint addressing(int value);\nint main(void)\n{\n    return first(4) + addressing(5);\n}\n" },
+        { "taking.c", "#include \"tape.h\"\nint taking(int value)\n{\n    (void)&first;\n    return value + 3;\n}\n" },
+        { "taken.c", "#include <stdio.h>\n#include \"tape.h\"\nint taking(int value);\nint main(void)\n{\n    const int sum = first(4) + taking(5);\n"
+                     "    printf(\"sum %d\\n\", sum);\n    return sum;\n}\n" },
         // A function as a truth, which the path leaves for its warning and the emission folds: the unit's kept link
         // needs the function all the same, and its object doesn't name it. folds(5) is 15: 28.
         { "folding.c", "#include \"tape.h\"\nint folding(int value)\n{\n    return value + !!absent;\n}\n" },
@@ -1009,7 +1016,7 @@ static void check_units_test_tape_links(CheckUnitsTestTally* tally, const char* 
                        "    const int sum = tabled(3) + many(1) + sized(2);\n    printf(\"sum %d\\n\", sum);\n    return sum;\n}\n" },
     };
     // The units a link leaves that a plain -c takes.
-    static const char* const discarding[] = { "discarding.c", "naming.c", "lone_discarding.c" };
+    static const char* const discarding[] = { "discarding.c", "naming.c", "lone_discarding.c", "addressing.c", "taking.c" };
     static const CheckUnitsTestTapeLink links[] = {
         { "units the path takes", { "first.c", "second.c", "entry.c" }, 0, 30, false },
         { "units the path takes and units it leaves", { "first.c", "warned.c", "ranged.c", "second.c", "whole.c" }, 0, 42, false },
@@ -1022,6 +1029,8 @@ static void check_units_test_tape_links(CheckUnitsTestTally* tally, const char* 
         { "a unit a link of kept units refuses", { "first.c", "grouped.c", "grouping.c" }, 1, -1, false },
         { "an unused function's undefined reference", { "first.c", "discarding.c", "discarded.c" }, 1, -1, true },
         { "an unused function another unit defines", { "first.c", "naming.c", "named.c" }, 0, 21, false },
+        { "an unused address's undefined reference", { "first.c", "addressing.c", "addressed.c" }, 1, -1, true },
+        { "an unused address of a function another unit defines", { "first.c", "taking.c", "taken.c" }, 0, 21, false },
         { "a folded function's undefined reference", { "first.c", "folding.c", "folded.c" }, 1, -1, true },
         { "a folded function another unit defines", { "first.c", "folds.c", "folder.c" }, 0, 28, false },
         { "tables and unused functions the path keeps", { "table.c", "many.c", "sized.c", "tabling.c" }, 0, 34, false },
@@ -1076,7 +1085,7 @@ static void check_units_test_tape_links(CheckUnitsTestTally* tally, const char* 
             }
         }
     }
-    check_units_test_expect(tally, discarded, "a plain -c takes the units that name a function they don't use, which a link leaves", link_directory);
+    check_units_test_expect(tally, discarded, "a plain -c takes the units that name a function, or take its address, and don't use it, which a link leaves", link_directory);
     uint32_t runs = 0;
     uint32_t agains = 0;
     for (uint32_t c = 0; alone && c < BUSTER_ARRAY_LENGTH(lane_counts); c += 1)
