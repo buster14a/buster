@@ -90,7 +90,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-snapshot, benchmark-snapshot` | `snapshot.c` | [snapshot](snapshot.md) |
 | `test-ssa, test-ssa-ir, test-ssa-source` | `ssa.c` | [ssa](ssa.md) |
 | `test-streaming, benchmark-streaming` | `streaming.c` | [streaming](streaming.md) |
-| `test-tape`, `--tape` (the tape path, a plain `-c`'s first) | `c_tape.c` | [tape](tape.md) |
+| `test-tape`, `--tape` (the tape path, a plain `-c`'s and `-S`'s first) | `c_tape.c`, `c_tape_assembly.c` | [tape](tape.md) |
 | `test-tier0, test-tier0-inline, benchmark-backend, benchmark-backend-source, measure-tier0-entries` | `tier0.c`, `tier0_inline.c`, `tier0_entries_measure.c` | [tier0](tier0.md) |
 | `test-tier1-select, test-tier1-pipeline, test-tier1-masks, measure-tier1-programs, measure-tier1-rows` | `tier1_select.c`, `tier1_programs_measure.c`, `tier1_rows_measure.c` | [tier1](tier1.md) |
 | `test-tier1-allocation, benchmark-tier1-allocation` | `tier1_allocate.c` | [tier1-allocation](tier1-allocation.md) |
@@ -116,6 +116,7 @@ The original section titles are retained in their owning guides.
 - [C driver build-system integration](../cc-driver.md).
 - [The assembly sink (#1362)](driver.md#the-assembly-sink-1362).
 - [A plain -c's paths: the tape path first, the full pipeline behind it (#3820)](driver.md#a-plain--cs-paths-3820).
+- [-S on the tape path: its object printed back (#3817)](driver.md#-s-on-the-tape-path-3817).
 - [Early hosted feedback and reproductions (#1427)](ci.md#early-hosted-feedback-and-reproductions-1427).
 - [The merge queue](ci.md#the-merge-queue).
 - [Sharing the 9700X](ci.md#sharing-the-9700x).

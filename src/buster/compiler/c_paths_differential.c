@@ -15,6 +15,13 @@
 //   -- OPTION...            options of every compile, before -c: a run's environment, such as the frozen corpus's
 //                           predefines and headers, which make its counts the same on every host
 //
+// `test-tape --assembly` (#3817's step 2, c_paths_assembly) runs the same files and options by -c and -S, both by
+// default, and holds -S's text of each unit the tape path writes to its -c object: an assembler's object of the text
+// (`--assembler PATH`, clang by default, run in the worker after -S) must be the -c object (tape_assembly_same,
+// c_tape_assembly_test.c). There --tape-ceiling bounds the units whose text differs, --tape-floor the units whose text
+// held, and --leave-ceiling N (0 by default) the units whose -c object is the path's but whose -S its writer leaves to
+// the full pipeline (c_tape_assembly.c's refusals: a local symbol named as a global one it refers to, say).
+//
 // docs/commands/tape.md and docs/commands/driver.md say what the rows of the correctness inventory hold.
 
 #include <dirent.h>
@@ -22,8 +29,11 @@
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
+#include <spawn.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
+
+extern char** environ;
 
 #define BUSTER_PATHS_DIFFERENTIAL_CAPTURE_BYTES (UINT64_C(64) << 20)
 #define BUSTER_PATHS_DIFFERENTIAL_REPORTS 20u
@@ -34,13 +44,16 @@
 int main_source_command_pooled(int argc, char** argv);
 
 // A run of each file: the option that selects its path (none: the default compile), the variable that names its bail
-// log (where it has one), and what its comparisons count.
+// log (where it has one), the action (NULL: -c; --assembly's -S, whose text the assembler then assembles), and what
+// its comparisons count.
 typedef struct PathsDifferentialPath PathsDifferentialPath;
 struct PathsDifferentialPath
 {
     const char* name;
     const char* option;
     const char* bails;
+    const char* action;
+    bool assemble;
     uint32_t differ;
     uint32_t written;
     uint32_t written_same;
@@ -60,6 +73,11 @@ struct PathsDifferential
     char* options[BUSTER_PATHS_DIFFERENTIAL_OPTIONS];
     uint32_t option_count;
     FILE* list;
+    // --assembly's: the assembler, the units the tape path wrote with -c, and those of them whose -S it left.
+    const char* assembler;
+    bool assembly;
+    uint32_t tape_written;
+    uint32_t assembly_left;
 };
 
 // Appends ITEM, which the list then owns, to a list of strings; frees it and returns false where memory runs out.
@@ -167,6 +185,30 @@ static void paths_differential_names(const char* work, uint32_t run, char* captu
     snprintf(bails, capacity, "%s/%u.bails", work, run);
 }
 
+// An -S run's two more (--assembly): its text, and the assembler's object of it.
+static void paths_differential_text_names(const char* work, uint32_t run, char* text, char* assembled, size_t capacity)
+{
+    snprintf(text, capacity, "%s/%u.s", work, run);
+    snprintf(assembled, capacity, "%s/%u.s.o", work, run);
+}
+
+// The assembler's object of TEXT, ASSEMBLED, by `ASSEMBLER -c TEXT -o ASSEMBLED` in a child whose standard output and
+// errors are this process's: its wait status.
+static int paths_differential_assemble(const char* assembler, const char* text, const char* assembled)
+{
+    char* const arguments[] = { (char*)assembler, (char*)"-c", (char*)text, (char*)"-o", (char*)assembled, NULL };
+    pid_t child = 0;
+    int status = W_EXITCODE(127, 0);
+    fflush(NULL);
+    if (posix_spawnp(&child, assembler, NULL, NULL, arguments, environ) == 0)
+    {
+        while (waitpid(child, &status, 0) < 0 && errno == EINTR)
+        {
+        }
+    }
+    return status;
+}
+
 // A worker of the differential (#2658): a child of this process, forked once, which runs the runs the parent gives it in
 // its own process one after another (main_source_command_pooled, whose runs share their arenas), rather than a child that
 // executes this compiler for each. Each compile had paid a process's start: on a 4-CPU Xeon VM a tiny file's -c took
@@ -207,7 +249,10 @@ static __attribute__((noreturn)) void paths_differential_work(int input, int out
         char capture[512];
         char object[512];
         char bails[512];
+        char text[512];
+        char assembled[512];
         paths_differential_names(differential->work, run, capture, object, bails, sizeof(capture));
+        paths_differential_text_names(differential->work, run, text, assembled, sizeof(text));
         const PathsDifferentialPath* path = &differential->paths[run % differential->path_count];
         const int captured = open(capture, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
         struct rusage usage = { 0 };
@@ -216,7 +261,8 @@ static __attribute__((noreturn)) void paths_differential_work(int input, int out
         const rlim_t taken = (rlim_t)usage.ru_utime.tv_sec + (rlim_t)usage.ru_stime.tv_sec + 1u;
         cpu.rlim_cur = cpu.rlim_max == RLIM_INFINITY || taken + 120u < cpu.rlim_max ? taken + 120u : cpu.rlim_max;
         const bool named = path->bails == NULL || setenv(path->bails, bails, 1) == 0;
-        // The arguments: this executable, the path's option, the differential's options, -c FILE -o OBJECT.
+        // The arguments: this executable, the path's option, the differential's options, -c FILE -o OBJECT (or -S FILE -o
+        // TEXT).
         char* arguments[BUSTER_PATHS_DIFFERENTIAL_OPTIONS + 8u];
         int count = 0;
         arguments[count++] = (char*)differential->self;
@@ -228,10 +274,10 @@ static __attribute__((noreturn)) void paths_differential_work(int input, int out
         {
             arguments[count++] = differential->options[i];
         }
-        arguments[count++] = (char*)"-c";
+        arguments[count++] = (char*)(path->action != NULL ? path->action : "-c");
         arguments[count++] = differential->files[run / differential->path_count];
         arguments[count++] = (char*)"-o";
-        arguments[count++] = object;
+        arguments[count++] = path->assemble ? text : object;
         arguments[count] = NULL;
         fflush(NULL);
         const bool ready = captured >= 0 && limited && named && setrlimit(RLIMIT_CPU, &cpu) == 0 && dup2(captured, 1) == 1 && dup2(captured, 2) == 2;
@@ -240,6 +286,9 @@ static __attribute__((noreturn)) void paths_differential_work(int input, int out
         {
             const int code = main_source_command_pooled(count, arguments);
             status = W_EXITCODE(code & 0xff, 0);
+            // -S's text assembled (--assembly), its output in the run's capture: a failure is the run's status.
+            const int assembled_status = code == 0 && path->assemble ? paths_differential_assemble(differential->assembler, text, assembled) : 0;
+            status = assembled_status != 0 ? assembled_status : status;
         }
         fflush(NULL);
         working = dup2(saved_output, 1) == 1 && dup2(saved_errors, 2) == 2 && (path->bails == NULL || unsetenv(path->bails) == 0);
@@ -447,6 +496,96 @@ static bool paths_differential_compare(PathsDifferential* differential, uint32_t
     return read;
 }
 
+// --assembly's comparison of file FILE's runs (their wait statuses STATUSES, -c's first, then -S's), and the removal of
+// their files: where the tape path wrote -c's object (a bail log that names nothing, exit status 0, nothing printed),
+// -S must have printed its text by the path too, and the assembler's object of the text must be that object
+// (tape_assembly_same). Such units count in `tape_written`, those whose text held in the -S path's `written_same`, the
+// others in its `differ`; the first BUSTER_PATHS_DIFFERENTIAL_REPORTS of those say why. False where a run's files can't
+// be read.
+static bool paths_assembly_compare(PathsDifferential* differential, uint32_t file, const int* statuses)
+{
+    const char* path = differential->files[file];
+    char capture[2][512];
+    char object[2][512];
+    char bails[2][512];
+    char text[2][512];
+    char assembled[2][512];
+    char* outputs[2] = { 0 };
+    char* logs[2] = { 0 };
+    uint64_t lengths[2] = { 0 };
+    uint64_t log_lengths[2] = { 0 };
+    bool read = true;
+    for (uint32_t r = 0; r < 2u; r += 1u)
+    {
+        paths_differential_names(differential->work, file * 2u + r, capture[r], object[r], bails[r], sizeof(capture[r]));
+        paths_differential_text_names(differential->work, file * 2u + r, text[r], assembled[r], sizeof(text[r]));
+        outputs[r] = paths_differential_read(capture[r], &lengths[r]);
+        logs[r] = paths_differential_read(bails[r], &log_lengths[r]);
+        read = read && outputs[r] != NULL && logs[r] != NULL;
+    }
+    PathsDifferentialPath* const printer = &differential->paths[1];
+    const bool written = read && WIFEXITED(statuses[0]) && WEXITSTATUS(statuses[0]) == 0 && log_lengths[0] == 0 && lengths[0] == 0;
+    char why[1024] = "";
+    bool held = false;
+    bool left = false;
+    if (written)
+    {
+        differential->tape_written += 1u;
+        const bool printed = WIFEXITED(statuses[1]) && WEXITSTATUS(statuses[1]) == 0 && log_lengths[1] == 0 && lengths[1] == 0;
+        left = !printed && log_lengths[1] != 0;
+        if (left)
+        {
+            const char* line_end = memchr(logs[1], '\n', log_lengths[1]);
+            const int line = (int)(line_end != NULL ? (uint64_t)(line_end - logs[1]) : log_lengths[1]);
+            snprintf(why, sizeof(why), "-S left the unit to the full pipeline: %.*s", line, logs[1]);
+        }
+        else if (!printed)
+        {
+            const char* line_end = memchr(outputs[1], '\n', lengths[1]);
+            const int line = (int)(line_end != NULL ? (uint64_t)(line_end - outputs[1]) : lengths[1]);
+            snprintf(why, sizeof(why), "-S and its assembly ended with wait status %d%s%.*s", statuses[1], line != 0 ? ", printing: " : "", line, outputs[1]);
+        }
+        else
+        {
+            uint64_t object_length = 0;
+            uint64_t assembled_length = 0;
+            char* object_bytes = paths_differential_read(object[0], &object_length);
+            char* assembled_bytes = paths_differential_read(assembled[1], &assembled_length);
+            read = object_bytes != NULL && assembled_bytes != NULL;
+            held = read && tape_assembly_same((const uint8_t*)object_bytes, object_length, (const uint8_t*)assembled_bytes, assembled_length, why, sizeof(why));
+            free(object_bytes);
+            free(assembled_bytes);
+        }
+    }
+    printer->written_same += (uint32_t)held;
+    printer->differ += (uint32_t)(written && !held && !left);
+    differential->assembly_left += (uint32_t)left;
+    if (differential->list != NULL && read)
+    {
+        fprintf(differential->list, "%s\t%s\n", !written ? "leaves" : held ? "holds" : left ? "-S leaves" : "differs", path);
+    }
+    if (written && !held && read && printer->reported < BUSTER_PATHS_DIFFERENTIAL_REPORTS)
+    {
+        fprintf(stderr, "%s: %s %s: %s\n", differential->command, left ? "LEFT" : "DIFF", path, why);
+        printer->reported += 1u;
+    }
+    if (!read)
+    {
+        fprintf(stderr, "%s: %s: a run's output couldn't be read\n", differential->command, path);
+    }
+    for (uint32_t r = 0; r < 2u; r += 1u)
+    {
+        free(outputs[r]);
+        free(logs[r]);
+        unlink(capture[r]);
+        unlink(object[r]);
+        unlink(bails[r]);
+        unlink(text[r]);
+        unlink(assembled[r]);
+    }
+    return read;
+}
+
 // Reads OPTION's value: a decimal number alone. False, said on stderr, otherwise.
 static bool paths_differential_number(const char* command, const char* option, const char* text, uint32_t* value)
 {
@@ -462,11 +601,13 @@ static bool paths_differential_number(const char* command, const char* option, c
     return ok;
 }
 
-int c_paths_differential(const char* command, int argc, char** argv)
+// The differential's run, or (ASSEMBLY) --assembly's.
+static int c_paths_run(const char* command, int argc, char** argv, bool assembly)
 {
     uint32_t jobs = 0;
     uint32_t tape_ceiling = 0;
     uint32_t tape_floor = 0;
+    uint32_t leave_ceiling = 0;
     bool tape_ceiled = false;
     bool tape_floored = false;
     const char* list_path = NULL;
@@ -474,7 +615,7 @@ int c_paths_differential(const char* command, int argc, char** argv)
     char** files = NULL;
     uint32_t file_count = 0;
     uint32_t file_capacity = 0;
-    PathsDifferential differential = { .command = command };
+    PathsDifferential differential = { .command = command, .assembly = assembly, .assembler = "clang" };
     bool ok = true;
     for (int i = 0; ok && i < argc; i += 1)
     {
@@ -518,10 +659,20 @@ int c_paths_differential(const char* command, int argc, char** argv)
             list_path = argv[i + 1];
             i += 1;
         }
+        else if (assembly && valued && strcmp(argv[i], "--assembler") == 0)
+        {
+            differential.assembler = argv[i + 1];
+            i += 1;
+        }
+        else if (assembly && valued && strcmp(argv[i], "--leave-ceiling") == 0)
+        {
+            ok = paths_differential_number(command, "--leave-ceiling", argv[i + 1], &leave_ceiling);
+            i += 1;
+        }
         else if (argv[i][0] == '-')
         {
-            fprintf(stderr, "%s: --differential takes --jobs N, --tape-ceiling N, --tape-floor N, --list FILE, directories and -- OPTION..., not %s\n",
-                    command, argv[i]);
+            fprintf(stderr, "%s: %s takes --jobs N, --tape-ceiling N, --tape-floor N, --list FILE,%s directories and -- OPTION..., not %s\n", command,
+                    assembly ? "--assembly" : "--differential", assembly ? " --assembler PATH, --leave-ceiling N," : "", argv[i]);
             ok = false;
         }
         else
@@ -532,16 +683,21 @@ int c_paths_differential(const char* command, int argc, char** argv)
     }
     if (ok && (roots == 0 || file_count == 0))
     {
-        fprintf(stderr, "%s: --differential found no C file to compare\n", command);
+        fprintf(stderr, "%s: %s found no C file to compare\n", command, assembly ? "--assembly" : "--differential");
         ok = false;
     }
     if (ok && !(tape_ceiled && tape_floored))
     {
-        fprintf(stderr, "%s: --differential holds the tape path by both --tape-ceiling N and --tape-floor N\n", command);
+        fprintf(stderr, "%s: %s holds the tape path by both --tape-ceiling N and --tape-floor N\n", command, assembly ? "--assembly" : "--differential");
         ok = false;
     }
     differential.paths[0] = (PathsDifferentialPath){ .name = "with --no-tape it", .option = "--no-tape" };
     differential.paths[1] = (PathsDifferentialPath){ .name = "by default it", .bails = "BUSTER_TEST_TAPE_BAILS" };
+    if (assembly)
+    {
+        differential.paths[0] = (PathsDifferentialPath){ .name = "-c", .bails = "BUSTER_TEST_TAPE_BAILS" };
+        differential.paths[1] = (PathsDifferentialPath){ .name = "-S", .bails = "BUSTER_TEST_TAPE_BAILS", .action = "-S", .assemble = true };
+    }
     differential.path_count = 2u;
     if (jobs == 0)
     {
@@ -672,7 +828,9 @@ int c_paths_differential(const char* command, int argc, char** argv)
                 ended[file] += 1u;
                 if (ended[file] == per_file)
                 {
-                    ok = paths_differential_compare(&differential, file, statuses + per_file * file) && ok;
+                    ok = (assembly ? paths_assembly_compare(&differential, file, statuses + per_file * file) :
+                                     paths_differential_compare(&differential, file, statuses + per_file * file)) &&
+                         ok;
                 }
             }
         }
@@ -703,7 +861,39 @@ int c_paths_differential(const char* command, int argc, char** argv)
         ok = fclose(differential.list) == 0 && ok;
     }
     bool held = ok;
-    if (ok)
+    if (ok && assembly)
+    {
+        const PathsDifferentialPath* const path = &differential.paths[1];
+        printf("%s: %u C files: the tape path wrote %u of them with -c; -S's text of %u of those assembled by %s into their -c object, %u didn't, and -S left %u to the "
+               "full pipeline\n",
+               command, file_count, differential.tape_written, path->written_same, differential.assembler, path->differ, differential.assembly_left);
+        if (path->differ > tape_ceiling)
+        {
+            printf("%s: %u units' -S text isn't their -c object, more than --tape-ceiling %u (FAILED)\n", command, path->differ, tape_ceiling);
+        }
+        else if (path->differ < tape_ceiling)
+        {
+            printf("%s: --tape-ceiling %u can come down to %u\n", command, tape_ceiling, path->differ);
+        }
+        if (path->written_same < tape_floor)
+        {
+            printf("%s: %u units' -S text held, fewer than --tape-floor %u (FAILED)\n", command, path->written_same, tape_floor);
+        }
+        else if (path->written_same > tape_floor)
+        {
+            printf("%s: --tape-floor %u can go up to %u\n", command, tape_floor, path->written_same);
+        }
+        if (differential.assembly_left > leave_ceiling)
+        {
+            printf("%s: -S left %u units the tape path writes with -c, more than --leave-ceiling %u (FAILED)\n", command, differential.assembly_left, leave_ceiling);
+        }
+        else if (differential.assembly_left < leave_ceiling)
+        {
+            printf("%s: --leave-ceiling %u can come down to %u\n", command, leave_ceiling, differential.assembly_left);
+        }
+        held = path->differ <= tape_ceiling && path->written_same >= tape_floor && differential.assembly_left <= leave_ceiling;
+    }
+    else if (ok)
     {
         const PathsDifferentialPath* const path = &differential.paths[1];
         printf("%s: %u C files: the tape path wrote %u of them itself, %u of those with the full pipeline's silent output; %u differ by default from --no-tape\n",
@@ -736,4 +926,15 @@ int c_paths_differential(const char* command, int argc, char** argv)
     free(statuses);
     free(ended);
     return held ? 0 : 1;
+}
+
+int c_paths_differential(const char* command, int argc, char** argv)
+{
+    return c_paths_run(command, argc, argv, false);
+}
+
+// `test-tape --assembly`: c_paths_run's runs by -c and -S, -S's text held to the -c object.
+static int c_paths_assembly(const char* command, int argc, char** argv)
+{
+    return c_paths_run(command, argc, argv, true);
 }

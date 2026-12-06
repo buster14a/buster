@@ -22,6 +22,7 @@
 #: cpu 3 0.83 AMD EPYC 9V45 96-Core Processor
 #: cpu 3 1.00 AMD EPYC 9V74 80-Core Processor
 #: cpu 2 0.78 Intel(R) Xeon(R) 6973P-C
+#: unmeasured Hold the tape path's -S text to its -c object [4 CPUs]
 #: unmeasured Test Tier 1 floating comparisons' exception flags against Clang under FENV_ACCESS
 #: peak 26 Test the early driver feedback corpus
 #: peak 113 Test deterministic work and growth contracts [1 CPU]
@@ -215,6 +216,7 @@
 10.6 Test the direct path's executables [8 CPUs]
 12.0 Test the tape path [1 CPU]
 54.8 Compare the tape path with the full pipeline on tests/'s and c-testsuite's C files [4 CPUs]
+30.8 Hold the tape path's -S text to its -c object [4 CPUs]
 6.7 Test the lanes [8 CPUs]
 4.4 Test the per-file jobs on the repository's sources, flat [8 CPUs]
 0.5 Test the link representation [8 CPUs]

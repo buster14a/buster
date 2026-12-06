@@ -288,7 +288,8 @@ The path is opt-in because of these, each a place to extend it:
   needs clang's order.
 - **Output.** `-O0`-style code only; `-MD` and its kin it takes since #3820, writing the full pipeline's rule. A unit
   compiled with any `-W` option but `-w` goes to the full pipeline without trying this one
-  (`check_driver_tape_warnings`). `-g` it takes with `--tape`: [Debug information](#debug-information-3743).
+  (`check_driver_tape_warnings`). `-g` it takes with `--tape`: [Debug information](#debug-information-3743). `-S`
+  of one C file it takes since #3817's step 2, printing its object: [-S](#-s-3817s-step-2).
 - **Spellings.** `__PRETTY_FUNCTION__` is the function's name, as GCC spells it in C; clang's has the function's
   type too (`long f(int)`), which an assertion's message shows.
 - **Tests in CI.** `test-tape` runs in the correctness inventory, and the tape path is a build of
@@ -1592,6 +1593,76 @@ clang's `-O0`); an entry for a function the unit only declares; a function's own
 are the unit's children; clang's are the function's); a typedef's name on what `__typeof__(expression)`
 declares; split DWARF, type units and compressed sections. A unit the path leaves with `-g` is the full
 pipeline's (the direct path writes no debug information), so it is compiled twice.
+
+## -S (#3817's step 2)
+
+`-S` of one C file goes to the path as `-c` does, and its text is the object the path made, printed back
+(`c_tape_assembly.c`). The path writes bytes and relocations as it goes and keeps nothing a printer could start from:
+no records, no symbolic view, which the full pipeline's sink (`assembly_output.c`) prints from. So the driver takes
+the finished ELF file in place of writing it (`CTapeRequest.object_sink`, its pieces the image's iovecs), and the
+writer reads it back: the sections, the symbols sorted by section and offset, each section's relocations, and the
+code through the disassembler, each record encoded again (`x86_encode`) and spelled by the sink's own printer
+(`assembly_instruction`) where it gives back its bytes. Whatever an assembler would encode otherwise is printed as
+its bytes under a comment that spells it, so the text holds its own check: clang's object of it is the `-c` object,
+which `test-tape --assembly` checks for every unit the path writes in `tests/`, c-testsuite, musl, SQLite and Lua
+([the driver's guide](commands/driver.md#-s-on-the-tape-path-3817) has the form).
+
+Three things in the path's code are not what a disassembler expects:
+
+- **Switch tables in `.text`.** A dense switch's dispatch (`lea rcx, [rip + 9]; movsxd rax, [rcx + rax * 4]; add rax,
+  rcx; jmp rax`) is followed by its table of offsets from itself, so the decoder read the table as instructions and
+  came out of step with the code after it: in `sqlite3.c` 709 branches then reached no record's start and were
+  printed as bytes. The writer finds the dispatch's sixteen bytes (four byte compares of 64 places a step, then
+  `memcmp`), decodes up to each, takes the table's length from the `cmp rax, range` before its `ja`, and prints the
+  table as `.long` of each case's label less the table's: 36 tables in `sqlite3.c`, and every branch spelled.
+- **Moves between registers in the load direction** (`8B /r`), which the path writes and an assembler doesn't
+  choose: GNU as takes `{load}` for them, clang doesn't. They are bytes, under `# {load} mov %rax, %rcx`: 2,487 of
+  `sqlite3.c`'s records (2,387 `mov`, 71 `movq`, 29 `movaps`).
+- **`81 /r` with an immediate that fits a byte**, which the path writes where GNU as would write `83 /r` (each
+  function's `sub $N, %rsp`, its frame's size patched in later): the sink's escaped forms, bytes under `# sub (GNU as
+  would encode it otherwise)`, 3,512 records in `sqlite3.c` (2,440 of them `sub`).
+
+Of `sqlite3.c`'s 216,031 records 210,032 are spelled and 5,999 (2.8%) are bytes under their comment; its text is
+6.4 MB.
+
+`xchg` between two registers is bytes too: clang puts its AT&T first operand in ModRM.rm where GNU as puts it in
+ModRM.reg, so one spelling assembles two ways. A unit whose object has a local and an undefined symbol of one name
+(an inline definition beside an external reference of its own name, C99's inline rules) can't be printed, since an
+assembler names a symbol by its name alone; that unit leaves to the full pipeline.
+
+**Cost on the 9700X** (2026-12-06, branch 18ac24c9 against main 3866c56d, Release, CPU 2 under the lock;
+buster-performance's
+[tape-s-3817-2026-12-05](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-s-3817-2026-12-05)).
+`-S` by default against `--no-tape -S`, the same compiles in turn, medians of 11 rounds (musl 5), outputs on tmpfs:
+
+| unit | tape path's `-S` | full pipeline's `-S` | |
+|---|---|---|---|
+| the empty unit | 180 us | 323 us | -44.2% |
+| `sqlite3.c` | 53.9 ms | 158.5 ms | -66.0% |
+| Lua 5.4.8's 33 units | 55.4 ms | 141.7 ms | -60.9% |
+| musl's 1,355 units | 1,190 ms | 1,776 ms | -33.0% |
+
+No unit of the first three left; 291 of musl's left at `-c`'s own rules (236 of them for an operator's precedence
+clang questions) and paid the path's attempt and the full pipeline's `-S`, none at the writer's. On the host's btrfs the
+outputs' file system came into the times. Where both paths wrote the same names, each tape text, shorter than the full
+pipeline's for 31 of Lua's 33 units and for `sqlite3.c`, shortened the file the other had just written
+(`object_write_file`'s `ftruncate`), and Lua's `-S` took 150.8 ms a round against 55.4 ms on tmpfs (likely btrfs
+writing a shortened file's tail back first); with names of their own, Lua's rounds of both paths still fell in two
+modes. The record has all three runs.
+
+`-S` against `-c`, both the path's: the empty unit 172 us against 165 us, `sqlite3.c` 53.4 ms against 14.0 ms, Lua's
+units 54.8 ms against 37.3 ms. So the text is most of a large unit's `-S`: a profile of twenty `-S` compiles of
+`sqlite3.c` puts about 70% of the samples in printing, and 2.8% in the decoder (`x86_disassemble`). The printing is
+the sink's (`assembly_instruction` 18.8%, `assembly_append` 10.3%, the walk itself 7.4%), and 14% is libc's string
+functions (`strcmp` 7.9%, `strlen` 4.9%) on spellings that depend on a record's form alone: the AT&T mnemonic's
+table of renamed names, the indirect jmp and call, `bnd`, `mov`. It stays per record, as the sink is, since each line
+is variable-length text whose spelling depends on the record's form, operands and relocation; finding the switches'
+dispatches is AVX-512, and the decoding and the encoder's check run over a section at a time. The spellings that
+depend on the form alone could be read from a table built per form, which would serve both paths' `-S`.
+
+A plain `-c` doesn't change: 165,555,759 user instructions at the base and 165,555,791 at the branch for `sqlite3.c`
+(medians of five rounds of `measure-compile --runs 3`, each round's spread about 100), 68.5 M cycles at both;
+`compile-count.sh`'s instrumented count 23,792,663 and 23,792,662.
 
 ## Where the cycles go
 
