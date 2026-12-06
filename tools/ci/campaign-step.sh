@@ -13,6 +13,9 @@ if [ -z "${BUSTER_CAMPAIGN_CASE:-}" ]; then
     exec bash --noprofile --norc -eo pipefail "$script"
 fi
 export RUNNER_TEMP="${BUSTER_CAMPAIGN_TEMP:?}"
+# Buster can hand address-space teardown to an orphan at process exit. Do
+# that work in the measured command so it cannot overlap the next sample.
+export BUSTER_EXIT_HELPER=0
 [[ "$BUSTER_CAMPAIGN_CASE" =~ ^c[0-9]{3}$ ]]
 retained="$RUNNER_TEMP/$BUSTER_CAMPAIGN_CASE.command.sh"
 # Keep the actual GitHub-generated script, not only its transient argv path.
