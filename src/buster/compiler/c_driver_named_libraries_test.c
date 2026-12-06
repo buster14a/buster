@@ -536,8 +536,9 @@ static void cc_mixed_listed_names(CCCompatibilityTest* test)
 // regular reference makes a library a later one's reference needed first list names; a library placed in a later round
 // places the providers its versioned references retained; a placed provider stays for a reference an archive member
 // after it defines, and one after the member's archive doesn't; one for a reference an object before it defines lists
-// no names; and the check refuses nothing a library off the line may export, nor anything for -shared, nor a name only
-// a shadowed library exports where a library off the line is loaded, as before (#4194).
+// no names; a provider of a shared name is needed for a reference that a definition after it satisfies; and the check
+// refuses nothing a library off the line may export, nor anything for -shared, nor a name only a shadowed library
+// exports where a library off the line is loaded, as before (#4194).
 static void cc_mixed_placed_names(CCCompatibilityTest* test)
 {
     const bool files = cc_compat_write(test, "pk4266.map", "PK4266 { global: pkr4266; pkm4266; local: *; };\n") &&
@@ -589,6 +590,16 @@ static void cc_mixed_placed_names(CCCompatibilityTest* test)
                        cc_compat_write(test, "yl4266.c", "extern int yf4266(void); int yl4266(void) { return yf4266(); }\n") &&
                        cc_compat_write(test, "yd14266.c", "int yf4266(void) { return 5; }\n") &&
                        cc_compat_write(test, "yd24266.c", "int yf4266(void) { return 6; }\n") &&
+                       cc_compat_write(test, "nstub4266.c", "int nstub4266(void) { return 0; }\n") &&
+                       cc_compat_write(test, "np4266.c", "int np4266(void) { return 0; }\n") &&
+                       cc_compat_write(test, "nr4266.c", "extern int ns4266(void); int nr4266(void) { return ns4266(); }\n") &&
+                       cc_compat_write(test, "nl4266.c", "int ns4266(void) { return 1; } int nt4266(void) { return 10; }\n") &&
+                       cc_compat_write(test, "nm4266.c", "int ns4266(void) { return 50; } int nm4266(void) { return 0; }\n") &&
+                       cc_compat_write(test, "nq4266.c", "int nt4266(void) { return 20; } int nq4266(void) { return nt4266(); }\n") &&
+                       cc_compat_write(test, "nx4266.c", "extern int ns4266(void); int nx4266(void) { return ns4266(); }\n") &&
+                       cc_compat_write(test, "nmain4266.c",
+                                       "extern int nr4266(void); extern int nm4266(void); extern int nq4266(void); extern int nx4266(void);\n"
+                                       "int main(void) { return nr4266() + nm4266() + nq4266() + nx4266() != 110; }\n") &&
                        cc_compat_write(test, "ymain4266.c",
                                        "extern int yr4266(void); extern int yl4266(void); int yv4266(void) { return 3; } int main(void) { return yr4266() + yl4266() != 8; }\n") &&
                        cc_compat_write(test, "wx4266.c", "int wxf4266(void) { return 7; }\n") &&
@@ -643,6 +654,13 @@ static void cc_mixed_placed_names(CCCompatibilityTest* test)
         { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libyp4266.so", "-Wl,--version-script,yv4266.map", "yp4266.c", "-Wl,--no-as-needed", "./libyd14266.so", "-o", "libyp4266.so", NULL },
         { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libyr4266.so", "yr4266.c", "-Wl,--no-as-needed", "./libypstub4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libyr4266.so", NULL },
         { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libyl4266.so", "yl4266.c", "-o", "libyl4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnd4266.so", "nstub4266.c", "-o", "libnstub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnp4266.so", "np4266.c", "-Wl,--no-as-needed", "./libnstub4266.so", "-o", "libnp4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnr4266.so", "nr4266.c", "-o", "libnr4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnd4266.so", "nl4266.c", "-o", "libnl14266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnd4266.so", "nl4266.c", "-o", "libnl24266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnd4266.so", "nl4266.c", "-o", "libnd4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnq4266.so", "nq4266.c", "-o", "libnq4266.so", NULL },
         { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libwx4266.so", "wx4266.c", "-o", "libwx4266.so", NULL },
         { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libwd4266.so.1", "wd14266.c", "-Wl,--no-as-needed", "./libwx4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libwd14266.so", NULL },
         { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libwd4266.so.1", "wd14266.c", "-Wl,--no-as-needed", "./libwx4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libwd4266.so.1", NULL },
@@ -659,6 +677,8 @@ static void cc_mixed_placed_names(CCCompatibilityTest* test)
         { "-c", "qa24266.c", "-o", "qa24266.o", NULL },
         { "-c", "ub4266.c", "-o", "ub4266.o", NULL },
         { "-c", "zm4266.c", "-o", "zm4266.o", NULL },
+        { "-c", "nm4266.c", "-o", "nm4266.o", NULL },
+        { "-c", "nx4266.c", "-o", "nx4266.o", NULL },
     };
     for (uint32_t i = 0; i < sizeof(libraries) / sizeof(libraries[0]); i += 1)
     {
@@ -672,6 +692,7 @@ static void cc_mixed_placed_names(CCCompatibilityTest* test)
         { "rcs", "libqa4266.a", "qa14266.o", "qa24266.o", NULL },
         { "rcs", "libub4266.a", "ub4266.o", NULL },
         { "rcs", "libzm4266.a", "zm4266.o", NULL },
+        { "rcs", "libnm4266.a", "nm4266.o", NULL },
     };
     for (uint32_t i = 0; i < sizeof(archives) / sizeof(archives[0]); i += 1)
     {
@@ -711,6 +732,12 @@ static void cc_mixed_placed_names(CCCompatibilityTest* test)
                                     "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
     cc_mixed_command(test, "a provider for a reference an object before it defines lists no names", defined, NULL, true);
     cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libyd4266.so.1]") == 1, "the name that provider lists is needed");
+    // libnp4266.so, which lists the name libnd4266.so, is never needed, so GNU ld needs libnl14266.so for libnr4266.so's
+    // reference when it comes, though an archive member after it defines the name: its nt4266 comes before
+    // libnq4266.so's, and the later library of the name is skipped.
+    const char* const dropped[] = { "nmain4266.c", "./libnp4266.so", "./libnr4266.so", "./libnl14266.so", "nx4266.o", "libnm4266.a", "./libnq4266.so", "-Wl,--no-as-needed",
+                                    "./libnl24266.so", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "a provider of a shared name is needed for a reference a definition after it satisfies", dropped, NULL, true);
     // libwl4266.so's reference goes to the needed list's library of the name, libwd4266.so.1's file, whose DT_NEEDED
     // libwx4266.so, off the line, exports it, and the later library of the name doesn't load: not refused.
     const char* const offline[] = { "wmain4266.c", "./libwl4266.so", "./libwd14266.so", "./libwd24266.so", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };

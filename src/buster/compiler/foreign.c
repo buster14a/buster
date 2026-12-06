@@ -4130,7 +4130,11 @@ static uint32_t foreign_retain_unversioned(Foreign* foreign, ForeignLane* lane)
             const bool candidate = references->weak[r] == 0 && library->versions.reference_versions[r].length == 0 && m != UINT32_MAX && m != l;
             ForeignLibrary* provider = candidate ? &foreign->libraries[m] : 0;
             const bool unplaced = provider != 0 && foreign_library_unplaced(foreign, library, provider);
-            if (provider != 0 && (!provider->needed || unplaced) && !foreign_library_satisfied(foreign, library, r) && foreign_library_retains(foreign, library, m))
+            // Where GNU ld has the referrer when a provider of a shared name comes (a root or placed one before it), a
+            // definition after the provider leaves the reference undefined there, and GNU ld needs the provider (#4194).
+            const bool positional = provider != 0 && (library->root || library->placed) && library->input < provider->input && foreign_library_twice(foreign, m);
+            const bool unsatisfied = provider != 0 && (!foreign_library_satisfied(foreign, library, r) || (positional && foreign_definition_after(foreign, library, r, m)));
+            if (provider != 0 && (!provider->needed || unplaced) && unsatisfied && foreign_library_retains(foreign, library, m))
             {
                 added += provider->needed ? 0 : foreign_load_library(foreign, m);
                 provider->placed = provider->placed || (unplaced && provider->needed);

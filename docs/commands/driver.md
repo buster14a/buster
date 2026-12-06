@@ -581,7 +581,9 @@ before it roots, and by one placed two archive hops later, a library kept for
 a reference an archive member after it defines, and a member settled past an
 eclipsed library keeping the library that the reference retained meanwhile
 out, and a provider for a versioned reference that the program defines
-before it listing no names; a reference left to the loader where the needed library of its name
+before it listing no names, and a provider of a shared name needed for a
+reference that an archive member after it defines, past a lister nothing
+needs; a reference left to the loader where the needed library of its name
 lists a library off the line, where only a shadowed library has it, and in
 a `-shared` output; a
 static link's `-l:` script naming a shared

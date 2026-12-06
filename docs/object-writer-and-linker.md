@@ -4658,7 +4658,10 @@ are the later parts.
     where a regular reference before it would need it too, which makes it a
     root (`foreign_needed_library`). When the keep pass rebuilds the needs,
     a placed provider stays for a reference that a definition after it
-    satisfies (`foreign_library_unsatisfied`). The version check refuses a
+    satisfies (`foreign_library_unsatisfied`), and the unversioned
+    providers' pass (`foreign_retain_unversioned`) needs a provider of a
+    shared name for such a reference of a root or placed library before it,
+    as GNU ld has the reference undefined when the provider comes. The version check refuses a
     reference whose provider the program doesn't load, or that only a
     shadowed or eclipsed library exports, for an executable only, and only
     where every library the program loads is on the line
