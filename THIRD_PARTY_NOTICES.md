@@ -17,6 +17,17 @@ the maintainer's confirmation does not purport to grant anyone else's rights.
 
 ## Path and portion inventory
 
+The preprocessor expression diagnostics (#4307, #4308), tape weak-address and
+variadic-record corrections (#4300, #4303), atomic alignment handoff (#4304),
+and foreign section-flag handling (#4305, #4306) are original project material
+under the default terms. Their runtime fixtures and private harnesses are
+original too. Clang 23.1.4 at LLVM revision
+`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5` runs externally as the diagnostic,
+ABI and execution oracle; the preprocessor's frozen diagnostic digests come
+from these project fixtures and the existing generators. System ELF tools are
+external assembly, archive, inspection and link oracles. No upstream code or
+test fixture is imported.
+
 The unsigned floating-truncation fixes for #4271 in Tier 0, the typed-stream
 producer and Tier 1, their hardware-oracle checks, and
 `tests/driver/float_unsigned_truncation.c` are original project material under

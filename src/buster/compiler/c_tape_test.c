@@ -104,6 +104,42 @@ static const TapeTestOrder tape_test_orders[] = {
 
 static const TapeTestRefusal tape_test_refusals[] = {
     {
+        .name = "evaluated preprocessor addition overflow (#4307)",
+        .source_path = "tests/tape/preprocessor-overflow/add.c",
+        .reason = "a directive's expression the front doesn't take",
+        .loud = true,
+    },
+    {
+        .name = "evaluated preprocessor subtraction overflow (#4307)",
+        .source_path = "tests/tape/preprocessor-overflow/subtract.c",
+        .reason = "a directive's expression the front doesn't take",
+        .loud = true,
+    },
+    {
+        .name = "evaluated preprocessor multiplication overflow (#4307)",
+        .source_path = "tests/tape/preprocessor-overflow/multiply.c",
+        .reason = "a directive's expression the front doesn't take",
+        .loud = true,
+    },
+    {
+        .name = "evaluated preprocessor negation overflow (#4307)",
+        .source_path = "tests/tape/preprocessor-overflow/negate.c",
+        .reason = "a directive's expression the front doesn't take",
+        .loud = true,
+    },
+    {
+        .name = "evaluated preprocessor signed left shift overflow (#4307)",
+        .source_path = "tests/tape/preprocessor-overflow/shift-signed.c",
+        .reason = "a directive's expression the front doesn't take",
+        .loud = true,
+    },
+    {
+        .name = "evaluated preprocessor unsigned left shift overflow (#4307)",
+        .source_path = "tests/tape/preprocessor-overflow/shift-unsigned.c",
+        .reason = "a directive's expression the front doesn't take",
+        .loud = true,
+    },
+    {
         .name = "an atomic load from a packed member, including under -w (#4304)",
         .source_path = "tests/tape/atomic-alignment/load-packed.c",
         .reason = "an atomic object's alignment after a layout annotation",

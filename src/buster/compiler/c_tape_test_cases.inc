@@ -1,4 +1,47 @@
     {
+        .name = "preprocessor addition wraps under -w (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/add.c",
+    },
+    {
+        .name = "preprocessor subtraction wraps under -w (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/subtract.c",
+    },
+    {
+        .name = "preprocessor multiplication wraps under -w (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/multiply.c",
+    },
+    {
+        .name = "preprocessor negation wraps under -w (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/negate.c",
+    },
+    {
+        .name = "preprocessor signed left shift wraps under -w (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/shift-signed.c",
+    },
+    {
+        .name = "preprocessor unsigned left shift wraps under -w (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/shift-unsigned.c",
+    },
+    {
+        .name = "preprocessor arithmetic boundaries, unsigned wrap and dead operands stay quiet (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/quiet-controls.c",
+        .loud = true,
+    },
+    {
         .name = "address spills preserve a pending condition: branches, SETcc, positive, negative and zero displacements",
         .argument = 5,
         .expected = INT64_C(5),
