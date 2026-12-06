@@ -259,7 +259,9 @@ it, as do the options the driver lists beside the path's call
 full pipeline alone, the control the tape path is compared with. `-g` goes to
 the full pipeline unless `--tape` asks for the tape path (#3817's step 2), whose
 second unit, `c_tape_g.c`, writes [its debug information](../tape-path.md#debug-information-3743).
-`BUSTER_TEST_TAPE_BAILS=FILE` appends the reason the path leaves a unit.
+`BUSTER_TEST_TAPE_BAILS=FILE` appends the reason the path leaves a unit, and
+`BUSTER_TEST_TAPE_PIPED=FILE` the windows a compile by `--tape-pipe` took
+through the pipe ([the tape guide](tape.md)).
 An object the tape path can't write (its directory missing, its device full)
 goes to the full pipeline, which fails to write its own and ends the compile
 with status 1 and `error: could not write object file PATH` (#4217);

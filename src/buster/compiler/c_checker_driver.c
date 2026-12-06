@@ -19536,6 +19536,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             if (tape_ready)
             {
                 uint32_t tape_tokens = 0;
+                // The windows the generator took through the pipe (c_tape_pipe.c's four ways), all 0 where the compile
+                // ran on one thread: the affinity held it to one CPU, or the pipe's memory or thread couldn't be had.
+                uint32_t tape_pipe_windows[4] = { 0 };
                 CTapeRequest tape_request = check_driver_tape_request(&options, &tape_search, predef_buf, predef_len, flt_eval_method, unwind_tables, quiet);
                 tape_request.input_path = path;
                 tape_request.output_path = output;
@@ -19549,6 +19552,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 tape_request.stage_object_write = CHECK_STAGE_OBJECT_WRITE;
                 tape_request.out_token_count = &tape_tokens;
                 tape_request.out_bail_reason = &tape_bail;
+                tape_request.out_pipe_windows = tape_pipe ? tape_pipe_windows : NULL;
                 tape_request.dependencies = options.dependencies.enabled ? check_driver_tape_dependencies : NULL;
                 tape_request.dependency_context = &tape_dependencies;
                 tape_request.object_sink = emit_assembly ? check_driver_tape_assembly : NULL;
@@ -19563,6 +19567,20 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 if (tape_status != 0)
                 {
                     tape_status = check_driver_tape_left(tape_status, tape_bail, path);
+                }
+                // Whether a compile that asked for the pipe piped, where a test asks (#3743): a line in the file
+                // BUSTER_TEST_TAPE_PIPED names, the generator's windows taken in place, behind kept tokens, as copies
+                // and grown past their buffers, then the input. A compile held to one CPU pipes nothing, and a check
+                // that ran there proved nothing of the pipe: the harnesses say which it was.
+                const char* tape_piped = tape_pipe ? getenv("BUSTER_TEST_TAPE_PIPED") : NULL;
+                if (tape_piped != NULL && tape_piped[0] != 0)
+                {
+                    FILE* file = fopen(tape_piped, "a");
+                    if (file != NULL)
+                    {
+                        fprintf(file, "%u\t%u\t%u\t%u\t%s\n", tape_pipe_windows[0], tape_pipe_windows[1], tape_pipe_windows[2], tape_pipe_windows[3], path);
+                        fclose(file);
+                    }
                 }
                 if (tape_status == 0 && stage_clock != NULL)
                 {

@@ -15,8 +15,11 @@
 // by its tape path. The Makefile compiles and links testfixture in one command, and the driver tries the tape path for
 // one unit to an object alone, so that build's CC is a script this harness writes (testfixture_tape_cc): it compiles
 // each .c file of a command that links by `-c --tape` and then links the objects. Its sqlite3.c's object must say the
-// tape path wrote it; SQLite's test sources may be the full pipeline's where that path leaves them. The inventory's row
-// runs the command on a stand-in tree too (tests/sqlite/testfixture-stand-in), once with a sqlite3.c that path leaves.
+// tape path wrote it; SQLite's test sources may be the full pipeline's where that path leaves them. Each object the tape
+// path wrote is compiled again by `-c --tape-pipe` (#3743), the front on a thread of its own, and must be the same
+// bytes; the line says whether those compiles piped (sqlite_test_piped). The inventory's row runs the command on a
+// stand-in tree too (tests/sqlite/testfixture-stand-in), once with a sqlite3.c that path leaves, and once with
+// BUSTER_TEST_PIPE_FAULT, which makes the piped objects differ.
 // The Makefile's `CFLAGS.core=` drops -fPIC, which the driver refused until #2101: testfixture is one link of its sources
 // (main.mk's T.link.tcl), which takes -fPIC since, but the override stays until a run with Tcl builds it without one. Its
 // `-rpath DIR` is the driver's since #1854. Each build's sqlite3.c is the amalgamation its Makefile generates from the
@@ -106,8 +109,10 @@ struct Testfixture
 
 // The tape path's CC, a script: a command that compiles and links (no -c, -E or -S, and a .c file among its arguments)
 // has each .c file compiled by `COMPILER -c --tape` with the command's other options into DIRECTORY/tape-objects.*/, and
-// then runs with the objects in the files' places; any other command is the compiler's, with --tape. The objects stay,
-// for testfixture_tape_units. An option is never a file, whatever it ends with (-DNAME=x.c).
+// then runs with the objects in the files' places; any other command is the compiler's, with --tape. Each object the
+// tape path wrote is compiled again by `COMPILER -c --tape-pipe` into the objects' piped/ directory, which the link
+// doesn't take (a failed compile leaves no object there, which testfixture_tape_units finds). The objects stay, for
+// testfixture_tape_units. An option is never a file, whatever it ends with (-DNAME=x.c).
 static const char testfixture_tape_cc_script[] =
     "#!/bin/bash\n"
     "compiler='%s'\n"
@@ -124,6 +129,7 @@ static const char testfixture_tape_cc_script[] =
     "    exec \"$compiler\" --tape \"$@\"\n"
     "fi\n"
     "objects=$(mktemp -d \"$PWD/tape-objects.XXXXXX\") || exit 1\n"
+    "mkdir \"$objects/piped\" || exit 1\n"
     "options=()\n"
     "skip=0\n"
     "for a in \"$@\"; do\n"
@@ -145,6 +151,10 @@ static const char testfixture_tape_cc_script[] =
     "            n=$((n + 1))\n"
     "            object=\"$objects/$n-$(basename \"$a\" .c).o\"\n"
     "            \"$compiler\" -c --tape \"${options[@]}\" \"$a\" -o \"$object\" || exit 1\n"
+    "            if grep -qaF 'buster tape' \"$object\"; then\n"
+    "                BUSTER_TEST_TAPE_PIPED=\"$objects/piped/piped.log\" \"$compiler\" -c --tape-pipe \"${options[@]}\" \\\n"
+    "                    ${BUSTER_TEST_PIPE_FAULT:+\"-D$BUSTER_TEST_PIPE_FAULT\"} \"$a\" -o \"$objects/piped/$n-$(basename \"$a\" .c).o\" || :\n"
+    "            fi\n"
     "            arguments+=(\"$object\") ;;\n"
     "        *) arguments+=(\"$a\") ;;\n"
     "    esac\n"
@@ -164,22 +174,30 @@ static bool testfixture_tape_cc(const Testfixture* t, const char* path)
 }
 
 // The objects the tape path's CC left under `build` (tape-objects.*/N-NAME.o): how many there are, how many the tape
-// path wrote, and whether sqlite3.c's is one of those.
-static void testfixture_tape_units(const char* build, uint32_t* units, uint32_t* taken, bool* amalgamation)
+// path wrote, and whether sqlite3.c's is one of those; and of the ones it wrote, how many have a piped/N-NAME.o of the
+// same bytes (`same`), with what the piped compiles' log says of them (`piped`).
+static void testfixture_tape_units(Arena* arena, const char* build, uint32_t* units, uint32_t* taken, bool* amalgamation, uint32_t* same, SqliteTestPiped* piped)
 {
     *units = 0;
     *taken = 0;
     *amalgamation = false;
+    *same = 0;
     DIR* top = opendir(build);
     const struct dirent* entry = top != NULL ? readdir(top) : NULL;
     while (entry != NULL)
     {
         char directory[PATH_MAX];
         DIR* inner = strncmp(entry->d_name, "tape-objects.", 13) == 0 && sqlite_test_path(directory, "%s/%s", build, entry->d_name) ? opendir(directory) : NULL;
+        char log[PATH_MAX];
+        if (inner != NULL && sqlite_test_path(log, "%s/%s", directory, "piped/piped.log"))
+        {
+            sqlite_test_piped(arena, log, piped);
+        }
         const struct dirent* object = inner != NULL ? readdir(inner) : NULL;
         while (object != NULL)
         {
             char path[PATH_MAX];
+            char piped_path[PATH_MAX];
             const size_t length = strlen(object->d_name);
             // configure's own test programs (conftest.c) are not testfixture's units.
             const bool unit = length > 2 && strcmp(object->d_name + length - 2, ".o") == 0 && strstr(object->d_name, "conftest") == NULL;
@@ -189,6 +207,7 @@ static void testfixture_tape_units(const char* build, uint32_t* units, uint32_t*
                 *units += 1;
                 *taken += tape;
                 *amalgamation |= tape && length >= 10 && strcmp(object->d_name + length - 10, "-sqlite3.o") == 0;
+                *same += tape && sqlite_test_path(piped_path, "%s/piped/%s", directory, object->d_name) && measure_compile_same(arena, path, piped_path);
             }
             object = readdir(inner);
         }
@@ -230,15 +249,25 @@ static bool testfixture_build(Arena* arena, Testfixture* t, uint32_t b)
     const bool same = ok && (t->amalgamation == NULL || measure_compile_same(arena, generated, t->amalgamation));
     uint32_t units = 0;
     uint32_t taken = 0;
+    uint32_t piped_same = 0;
+    SqliteTestPiped piped = { 0 };
     bool amalgamation = b != SQLITE_TEST_TAPE;
     if (same && b == SQLITE_TEST_TAPE)
     {
-        testfixture_tape_units(build, &units, &taken, &amalgamation);
+        testfixture_tape_units(arena, build, &units, &taken, &amalgamation, &piped_same, &piped);
         printf("test-sqlite-testfixture: --tape's testfixture: the tape path wrote %u of its %u units' objects%s\n", taken, units, amalgamation ? ", sqlite3.c's among them" : "");
+        char words[256];
+        printf("test-sqlite-testfixture: --tape-pipe's objects: the same as --tape's for %u of the tape path's %u units%s, %s\n", piped_same, taken,
+               piped_same == taken ? "" : " (FAILED)", sqlite_test_piped_words(&piped, words, sizeof(words)));
     }
-    printf("test-sqlite-testfixture: %s's testfixture: %s\n", sqlite_test_build_names[b],
-           !ok ? "FAILED" : !same ? "built, but its sqlite3.c isn't --amalgamation's (FAILED)" : amalgamation ? "built" : "built, but the tape path left sqlite3.c (FAILED)");
-    return same && amalgamation;
+    const bool pipe_same = piped_same == taken;
+    const char* const verdict = !ok             ? "FAILED"
+                                : !same         ? "built, but its sqlite3.c isn't --amalgamation's (FAILED)"
+                                : !amalgamation ? "built, but the tape path left sqlite3.c (FAILED)"
+                                : !pipe_same    ? "built, but a --tape-pipe object isn't --tape's (FAILED)"
+                                                : "built";
+    printf("test-sqlite-testfixture: %s's testfixture: %s\n", sqlite_test_build_names[b], verdict);
+    return same && amalgamation && pipe_same;
 }
 
 // Runs SQLite's test runner by build `b`'s testfixture in DIR/run-BUILD, its output into DIR/run-BUILD.txt. Returns
@@ -494,6 +523,8 @@ static int run_sqlite_testfixture(int argc, char** argv)
 {
     // A line at a time: the builds and runs take minutes, and a log should show each step as it ends.
     setvbuf(stdout, NULL, _IOLBF, 0);
+    // --tape is one thread, and --tape-pipe the pipe, whatever the command's environment asks of every compile.
+    unsetenv("BUSTER_TAPE_PIPE");
     Testfixture t = { 0 };
     const char* parent = getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp";
     const char* subset = NULL;
