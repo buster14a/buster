@@ -8,7 +8,9 @@ requirements. [Command index](README.md).
 
 `check_driver_units` (`c_checker_units.c`) is #152's driver of several source
 files: `./build/compiler [options] a.c b.c ...`. The units are a lane group's
-items, taken costliest first by their sources' sizes; each runs on one lane
+items, taken costliest first by their sources' sizes; with `-c`, a C unit goes
+first to [the tape path](driver.md#a-plain--cs-paths-3820) on its lane (#3817,
+`check_units_tape`), which writes its object or leaves it; every other unit runs on one lane
 from preprocessing to its code through `check_driver_unit`, the pipeline a
 command of one file runs, its functions on that lane and on the lanes that have
 no unit left to take (#777: the lanes are a board, `CheckEmitBoard`, on which a
@@ -118,7 +120,16 @@ one unit's memory and with a byte without the board
 (`BUSTER_TEST_NO_UNITS_BOARD`, a test hook that stands for its allocation
 failing), which deadlocked before the lanes gave memory back before helping,
 and where only the last lane may keep its pages);
-diagnostics, each unit's alone in the command line's order; refusals, one
+diagnostics, each unit's alone in the command line's order; the tape path's
+units (#3817: a `-c` of C units the path takes, units it leaves for a warning,
+an error and a construct it doesn't compile, and an assembly file, by default
+and by `--lanes` 1, 2, 3 and 8, with `-MD` every other time, each run against
+the same command with `--no-tape`: the same standard error and exit status,
+the same dependency files, each taken unit's object its plain `-c`'s and each
+left unit's today's command's, the units left, by `BUSTER_TEST_TAPE_BAILS`,
+those the path leaves alone, and `cc`'s link of the objects running as the
+sources say; the suite's other sections run with `BUSTER_NO_TAPE`, comparing
+the full pipeline with itself); refusals, one
 of them over a poisoned stack; the merge on lanes against its twin, by
 `--lanes` 1, 2 and 8 and the scalar path (several duplicate definitions, whose
 first in the units' order is the one reported, and a wide addend beside a unit
