@@ -158,6 +158,9 @@ static const TapeBuiltinName tape_builtin_names[] = {
 
 #define BUSTER_TAPE_BUILTIN_NAMES ((uint32_t)(sizeof(tape_builtin_names) / sizeof(tape_builtin_names[0])))
 
+// The builtins bound where they are first named, and every builtin call's marks (#3817).
+#include "buster/compiler/c_tape_builtins.c"
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Code that isn't kept. Its bytes go to the scratch span, its relocations nowhere, and the registers and values of
 // the kept code come back as they were.
@@ -1004,10 +1007,11 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     {
         calls = tape_cc_call_ask(cc, callee->sym);
     }
-    if (callee->kind == TAPE_VALUE_BUILTIN && (callee->imm == TAPE_BUILTIN_UNREACHABLE || callee->imm == TAPE_BUILTIN_TRAP))
+    if (callee->kind == TAPE_VALUE_BUILTIN)
     {
-        // No path goes on past __builtin_unreachable or __builtin_trap.
-        calls |= BUSTER_TAPE_CALL_NORETURN;
+        // No path goes on past __builtin_unreachable or __builtin_trap, and a const or pure builtin's unused value is
+        // -Wunused-value's (tape_builtin_calls).
+        calls |= tape_builtin_calls((uint32_t)callee->imm);
     }
     _Static_assert(BUSTER_TAPE_CALL_PURE == BUSTER_TAPE_LAST_EFFECT && BUSTER_TAPE_CALL_NORETURN == BUSTER_TAPE_LAST_NORETURN &&
                    BUSTER_TAPE_CALL_MUST_USE == BUSTER_TAPE_LAST_MUST_USE, "a call's marks are its shape's bits, a pure one's the effect's");
@@ -2612,7 +2616,11 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
             }
             break;
         default:
-            if (builtin >= TAPE_BUILTIN_VECTOR)
+            if (builtin >= TAPE_BUILTIN_LATE)
+            {
+                result = tape_cc_builtin_late_call(cc, builtin - TAPE_BUILTIN_LATE, args, argc);
+            }
+            else if (builtin >= TAPE_BUILTIN_VECTOR)
             {
                 result = tape_cc_builtin_vector(cc, builtin - TAPE_BUILTIN_VECTOR, args, argc);
             }
@@ -4189,8 +4197,8 @@ static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, Tap
             tape_cc_tls_address(cc, v);
             break;
         case TAPE_VALUE_NONE:
-            tape_cc_bail(cc, "a name that isn't declared");
-            *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+            // A builtin's, bound now (c_tape_builtins.c), or the unit leaves.
+            tape_cc_builtin_late(cc, v, ident);
             break;
         default:
             tape_cc_bail(cc, "a type's name where an expression is expected");

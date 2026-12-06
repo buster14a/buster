@@ -1,0 +1,710 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+//
+// The tape path's builtins bound where they are first named (#3817). A name no declaration binds and the builtins'
+// catalog (c_builtin_catalog.c, cbuiltin_resolve) knows is bound then, in the undeclared name's branch, which left the
+// path before: tape_cc_init binds no more names, the identifier table holds no more (an empty unit's pages stay), and a
+// unit that names none of them pays nothing. A name of a family below that isn't taken leaves as it did. Each family
+// is checked and computed as clang 23 does, and leaves wherever that is clang's diagnostic or a case the path can't
+// tell from one:
+//
+//   classification   __builtin_isinf, isfinite, isnormal, issubnormal, iszero, signbit, signbitf and isinf_sign of a
+//                    float or a double, from its bits; fabs and fabsf
+//   fences           __atomic_thread_fence and __atomic_signal_fence, and their __c11_ names
+//   alignment        __builtin_align_up, align_down and is_aligned
+//   overflow         __builtin_add_overflow, sub and mul, and the typed ones, __builtin_sadd_overflow to umulll
+//
+// Left listed (tape.md's builtins): fpclassify, whose selectors clang evaluates only on the class's path, which the
+// path's calls, every argument evaluated first, can't; isfpclass, whose class mask is an integer constant expression
+// that a folded constant doesn't tell apart; long double's classes, x87's encodings that clang's lowering of each
+// predicate tells apart; and every library builtin (memcpy, sqrt, printf), whose -Wfortify-source the path doesn't
+// check of the library's own functions either.
+//
+//   tape_cc_builtin_late           the binding, from tape_cc_operand_ident_slow
+//   tape_builtin_calls             a builtin call's marks: a const or pure one's unused value (-Wunused-value)
+//   tape_cc_builtin_late_call      the call, from tape_cc_builtin
+
+#ifndef BUSTER_C_TAPE_BUILTINS_C
+#define BUSTER_C_TAPE_BUILTINS_C
+
+#include "buster/compiler/c_builtin_catalog.c"
+
+// A builtin bound here: TAPE_BUILTIN_LATE + its catalog identity (CBuiltinId), past the vector builtins' numbers.
+#define TAPE_BUILTIN_LATE 0x10000u
+
+static bool tape_builtin_late_taken(uint32_t id)
+{
+    bool taken = false;
+    switch (id)
+    {
+        case CBUILTIN_ISINF:
+        case CBUILTIN_ISFINITE:
+        case CBUILTIN_ISNORMAL:
+        case CBUILTIN_ISSUBNORMAL:
+        case CBUILTIN_ISZERO:
+        case CBUILTIN_SIGNBIT:
+        case CBUILTIN_SIGNBITF:
+        case CBUILTIN_ISINF_SIGN:
+        case CBUILTIN_FABS:
+        case CBUILTIN_FABSF:
+        case CBUILTIN_ATOMIC_THREAD_FENCE:
+        case CBUILTIN_ATOMIC_SIGNAL_FENCE:
+        case CBUILTIN_C11_ATOMIC_THREAD_FENCE:
+        case CBUILTIN_C11_ATOMIC_SIGNAL_FENCE:
+        case CBUILTIN_ALIGN_UP:
+        case CBUILTIN_ALIGN_DOWN:
+        case CBUILTIN_IS_ALIGNED:
+        case CBUILTIN_ADD_OVERFLOW:
+        case CBUILTIN_SUB_OVERFLOW:
+        case CBUILTIN_MUL_OVERFLOW:
+        case CBUILTIN_UMULL_OVERFLOW:
+            taken = true;
+            break;
+        default:
+            // The typed overflow builtins, sadd to umulll.
+            taken = id >= CBUILTIN_SADD_OVERFLOW && id <= CBUILTIN_UMULLL_OVERFLOW;
+            break;
+    }
+    return taken;
+}
+
+// The name `ident`, which no declaration binds, as an operand (tape_cc_operand_ident_slow): a builtin of the families
+// above is bound for the rest of the unit; anything else leaves as an undeclared name.
+static __attribute__((noinline, cold)) void tape_cc_builtin_late(TapeCC* cc, TapeValue* v, uint32_t ident)
+{
+    const TapeIdents* const names = cc->tape->names;
+    const CBuiltinId id = cbuiltin_resolve(tape_ident_text(names, ident), tape_ident_length(names, ident));
+    if (tape_builtin_late_taken((uint32_t)id))
+    {
+        const TapeValue bound = { .type = BUSTER_TAPE_T_UNSUPPORTED, .kind = TAPE_VALUE_BUILTIN, .imm = (int64_t)(TAPE_BUILTIN_LATE + (uint32_t)id) };
+        cc->bindings[ident] = bound;
+        *v = bound;
+    }
+    else
+    {
+        tape_cc_bail(cc, "a name that isn't declared");
+        *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+    }
+}
+
+// The marks clang's declaration of a builtin gives its call (tape_cc_call): nothing goes on past __builtin_unreachable
+// or __builtin_trap, and the value of a const or pure one left unused is -Wunused-value's ("ignoring return value of
+// function declared with const attribute"), as a pure library function's is. Of the first ones, the constants, the
+// bit counts, the byte swaps, the rotates, __builtin_expect and __builtin_isnan are const or pure; of the late ones,
+// the classification, fabs and the alignment builtins.
+static inline uint32_t tape_builtin_calls(uint32_t builtin)
+{
+    const uint64_t pure = (UINT64_C(1) << TAPE_BUILTIN_EXPECT) | (UINT64_C(1) << TAPE_BUILTIN_INFF) | (UINT64_C(1) << TAPE_BUILTIN_INF) |
+                          (UINT64_C(1) << TAPE_BUILTIN_NANF) | (UINT64_C(1) << TAPE_BUILTIN_NAN) | (UINT64_C(1) << TAPE_BUILTIN_CLZ) |
+                          (UINT64_C(1) << TAPE_BUILTIN_CLZLL) | (UINT64_C(1) << TAPE_BUILTIN_CTZ) | (UINT64_C(1) << TAPE_BUILTIN_CTZLL) |
+                          (UINT64_C(1) << TAPE_BUILTIN_BSWAP16) | (UINT64_C(1) << TAPE_BUILTIN_BSWAP32) | (UINT64_C(1) << TAPE_BUILTIN_BSWAP64) |
+                          (UINT64_C(1) << TAPE_BUILTIN_POPCOUNT) | (UINT64_C(1) << TAPE_BUILTIN_POPCOUNTLL) | (UINT64_C(1) << TAPE_BUILTIN_ROTL32) |
+                          (UINT64_C(1) << TAPE_BUILTIN_ROTL64) | (UINT64_C(1) << TAPE_BUILTIN_ROTR32) | (UINT64_C(1) << TAPE_BUILTIN_ROTR64) |
+                          (UINT64_C(1) << TAPE_BUILTIN_INFL) | (UINT64_C(1) << TAPE_BUILTIN_NANL) | (UINT64_C(1) << TAPE_BUILTIN_ISNAN);
+    const uint64_t noreturn = (UINT64_C(1) << TAPE_BUILTIN_UNREACHABLE) | (UINT64_C(1) << TAPE_BUILTIN_TRAP);
+    uint32_t calls = 0;
+    if (builtin < TAPE_BUILTIN_VECTOR)
+    {
+        calls = (((pure >> builtin) & 1u) != 0 ? BUSTER_TAPE_CALL_PURE : 0u) | (((noreturn >> builtin) & 1u) != 0 ? BUSTER_TAPE_CALL_NORETURN : 0u);
+    }
+    else if (builtin >= TAPE_BUILTIN_LATE)
+    {
+        const uint32_t id = builtin - TAPE_BUILTIN_LATE;
+        const bool fence = id == CBUILTIN_ATOMIC_THREAD_FENCE || id == CBUILTIN_ATOMIC_SIGNAL_FENCE || id == CBUILTIN_C11_ATOMIC_THREAD_FENCE ||
+                           id == CBUILTIN_C11_ATOMIC_SIGNAL_FENCE;
+        const bool overflow = id == CBUILTIN_ADD_OVERFLOW || id == CBUILTIN_SUB_OVERFLOW || id == CBUILTIN_MUL_OVERFLOW || id == CBUILTIN_UMULL_OVERFLOW ||
+                              (id >= CBUILTIN_SADD_OVERFLOW && id <= CBUILTIN_UMULLL_OVERFLOW);
+        calls = fence || overflow ? 0u : BUSTER_TAPE_CALL_PURE;
+    }
+    return calls;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Classification.
+
+// The class of a float or a double `x` (consumed) as a number in a new register: t, 0 a zero, 1 a subnormal, 2 a normal
+// number, 3 an infinity, 4 a signaling NaN, 5 a quiet one, plus, with `with_sign`, 6 for a negative sign. Each step of t
+// is one comparison of the magnitude's bits with the least of a class: cmp, then sbb -1 adds one where they aren't
+// below it. A predicate of the class is then a table of 12 bits, bit k its value for class k.
+static uint32_t tape_cc_float_class(TapeCC* cc, TapeValue* x, uint32_t cls, bool with_sign)
+{
+    static const uint64_t least[2][5] = {
+        { 1u, 0x00800000u, 0x7f800000u, 0x7f800001u, 0x7fc00000u },
+        { 1u, UINT64_C(0x0010000000000000), UINT64_C(0x7ff0000000000000), UINT64_C(0x7ff0000000000001), UINT64_C(0x7ff8000000000000) },
+    };
+    const uint32_t wide = cls == TAPE_CLASS_F64 ? 1u : 0u;
+    const uint32_t w = wide != 0 ? BUSTER_TAPE_X_W : 0u;
+    tape_cc_to_xmm(cc, x, cls);
+    const uint32_t bits = tape_cc_gp_alloc(cc);
+    // movq (movd) bits, xmm
+    tape_x_rr(cc, 0x7e | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_66 | w, x->reg, bits);
+    tape_cc_release(cc, x);
+    x->kind = TAPE_VALUE_VOID;
+    const uint32_t k = tape_cc_gp_alloc(cc);
+    // btr bits, 63 (31): the magnitude, and the sign in the carry.
+    tape_x_rr(cc, 0xba | BUSTER_TAPE_X_0F | w, 6u, bits);
+    tape_x_imm8(cc, wide != 0 ? 63 : 31);
+    if (with_sign)
+    {
+        // sbb k, k: -sign; and k, 6.
+        tape_x_rr(cc, 0x1b, k, k);
+        tape_x_alu_ri(cc, TAPE_ALU_AND, k, 6, false);
+    }
+    else
+    {
+        tape_x_rr(cc, 0x31, k, k);
+    }
+    for (uint32_t i = 0; i < 5u; i += 1)
+    {
+        if (wide != 0 && i != 0)
+        {
+            tape_x_mov_ri(cc, TAPE_R11, (int64_t)least[1][i], false);
+            tape_x_rr(cc, 0x39 | BUSTER_TAPE_X_W, TAPE_R11, bits);
+        }
+        else
+        {
+            tape_x_alu_ri(cc, TAPE_ALU_CMP, bits, (int32_t)least[wide][i], wide != 0);
+        }
+        // sbb k, -1
+        tape_x_alu_ri(cc, 3u, k, -1, false);
+    }
+    cc->gp_free |= 1u << bits;
+    return k;
+}
+
+// Bit k of `table` as a condition: bt.
+static TapeValue tape_cc_class_test(TapeCC* cc, uint32_t k, uint32_t table)
+{
+    tape_x_mov_ri(cc, TAPE_R11, table, false);
+    tape_x_rr(cc, 0xa3 | BUSTER_TAPE_X_0F, k, TAPE_R11);
+    cc->gp_free |= 1u << k;
+    return (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_FLAGS, .reg = TAPE_CC_B };
+}
+
+// sete (or another setcc) of a byte register.
+static void tape_x_setcc(TapeCC* cc, uint32_t condition, uint32_t reg)
+{
+    tape_x_rr(cc, (0x90u + condition) | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM, 0, reg);
+}
+
+static TapeValue tape_cc_builtin_classify(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+    const uint32_t cls = argc == 1u ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
+    // fabs and fabsf, and signbitf, take their prototype's type: any other is a conversion clang may warn of
+    // (-Wabsolute-value, -Wliteral-conversion), which the path doesn't tell apart. The others take a float or a double
+    // as it is; a long double's classes are x87 encodings clang's lowering of each predicate tells apart.
+    const uint32_t wanted = id == CBUILTIN_FABS ? TAPE_CLASS_F64 : (id == CBUILTIN_FABSF || id == CBUILTIN_SIGNBITF ? TAPE_CLASS_F32 : TAPE_CLASS_VOID);
+    if (argc != 1u || (wanted != TAPE_CLASS_VOID && cls != wanted) || (cls != TAPE_CLASS_F32 && cls != TAPE_CLASS_F64))
+    {
+        tape_cc_bail(cc, "a classification or absolute value builtin of something but a float or a double of its own type");
+    }
+    else if (id == CBUILTIN_FABS || id == CBUILTIN_FABSF)
+    {
+        // The value with its sign bit cleared, through a general register.
+        const uint32_t w = cls == TAPE_CLASS_F64 ? BUSTER_TAPE_X_W : 0u;
+        tape_cc_to_xmm(cc, args, cls);
+        const uint32_t bits = tape_cc_gp_alloc(cc);
+        tape_x_rr(cc, 0x7e | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_66 | w, args->reg, bits);
+        tape_x_rr(cc, 0xba | BUSTER_TAPE_X_0F | w, 6u, bits);
+        tape_x_imm8(cc, cls == TAPE_CLASS_F64 ? 63 : 31);
+        tape_x_rr(cc, 0x6e | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_66 | w, args->reg, bits);
+        cc->gp_free |= 1u << bits;
+        result = args[0];
+        result.type = cls == TAPE_CLASS_F64 ? BUSTER_TAPE_T_DOUBLE : BUSTER_TAPE_T_FLOAT;
+        result.flags = 0;
+        args[0].kind = TAPE_VALUE_VOID;
+    }
+    else if (id == CBUILTIN_ISINF_SIGN)
+    {
+        // 1 for +inf (class 3), -1 for -inf (class 9), 0 otherwise.
+        const uint32_t k = tape_cc_float_class(cc, args, cls, true);
+        const uint32_t value = tape_cc_gp_alloc(cc);
+        tape_x_rr(cc, 0x31, value, value);
+        tape_x_rr(cc, 0x31, TAPE_R11, TAPE_R11);
+        tape_x_alu_ri(cc, TAPE_ALU_CMP, k, 3, false);
+        tape_x_setcc(cc, TAPE_CC_E, value);
+        tape_x_alu_ri(cc, TAPE_ALU_CMP, k, 9, false);
+        tape_x_setcc(cc, TAPE_CC_E, TAPE_R11);
+        tape_x_rr(cc, 0x2b, value, TAPE_R11);
+        cc->gp_free |= 1u << k;
+        result = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_REG, .reg = (uint8_t)value };
+    }
+    else
+    {
+        // Each predicate's classes, bit t for a positive value and bit t + 6 for a negative one.
+        uint32_t table = 0;
+        switch (id)
+        {
+            case CBUILTIN_ISINF:
+                table = 0x208u;
+                break;
+            case CBUILTIN_ISFINITE:
+                table = 0x1c7u;
+                break;
+            case CBUILTIN_ISNORMAL:
+                table = 0x104u;
+                break;
+            case CBUILTIN_ISSUBNORMAL:
+                table = 0x082u;
+                break;
+            case CBUILTIN_ISZERO:
+                table = 0x041u;
+                break;
+            default:
+                // signbit and signbitf: every negative class, a NaN's too.
+                table = 0xfc0u;
+                break;
+        }
+        const uint32_t k = tape_cc_float_class(cc, args, cls, true);
+        result = tape_cc_class_test(cc, k, table);
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Fences.
+
+// An order is an int: a constant one clang converts without a word fits one. Only a thread fence of sequential
+// consistency (5) is an instruction on x86, mfence, as clang's; one of an order known only when it runs is its fence
+// for each order clang's switch picks, of which mfence is the strongest, taken whatever the order.
+static TapeValue tape_cc_builtin_fence(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
+{
+    const uint32_t cls = argc == 1u ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
+    const bool constant = argc == 1u && args[0].kind == TAPE_VALUE_IMM;
+    const bool thread = id == CBUILTIN_ATOMIC_THREAD_FENCE || id == CBUILTIN_C11_ATOMIC_THREAD_FENCE;
+    if (argc != 1u || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) ||
+        (constant && (tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) ? args[0].imm != (int64_t)(int32_t)args[0].imm : (uint64_t)args[0].imm > INT32_MAX)))
+    {
+        tape_cc_bail(cc, "a fence whose order isn't an int");
+    }
+    else if (thread && (!constant || args[0].imm == 5))
+    {
+        tape_x_byte(cc, 0x0f);
+        tape_x_byte(cc, 0xae);
+        tape_x_byte(cc, 0xf0);
+    }
+    return (TapeValue){ .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Alignment.
+
+// Whether clang can't fold the alignment `a`, which the path didn't: an object's value read as it is, of a type that
+// isn't const or is volatile too. clang folds a const object's constant initializer, which the path doesn't keep; any
+// other value it didn't fold may be one clang does (EvaluateAsInt, side effects allowed).
+static bool tape_cc_unfolded_read(const TapeValue* a)
+{
+    const uint32_t qualifiers = tape_cc_own_qualifiers(a->type);
+    const bool object = a->kind == TAPE_VALUE_LOCAL || a->kind == TAPE_VALUE_GLOBAL || a->kind == TAPE_VALUE_IND || a->kind == TAPE_VALUE_IND_SLOT;
+    return object && ((qualifiers & BUSTER_TAPE_QUALIFIER_CONST) == 0 || (qualifiers & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0);
+}
+
+// clang's BuiltinAlignment: the value an integer or a pointer (an array's), but no function's pointer; the alignment an
+// integer; neither a bool nor an enum's. Where clang folds the alignment: at least 1, at most 2 to the value's width
+// less one, a power of two, and not 1 (-Wtautological-compare: "aligning a value to 1 byte is a no-op"). Then, in the
+// value's own width (its type's; a pointer's 64 bits), mask = alignment - 1, the alignment truncated or zero-extended
+// to it (clang's ZExtOrTrunc): align_up is (x + mask) & ~mask, align_down x & ~mask, is_aligned (x & mask) == 0, a bool.
+static TapeValue tape_cc_builtin_align(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+    const uint32_t integers = BUSTER_TAPE_CLASSES_INTEGER & ~BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL);
+    const uint32_t cls = argc == 2u ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
+    const uint32_t align_class = argc == 2u ? tape_cc_decay(cc, args + 1) : TAPE_CLASS_VOID;
+    const bool pointer = cls == TAPE_CLASS_PTR;
+    const bool value_ok = tape_class_in(cls, integers) || (pointer && tape_cc_class(cc, tape_cc_pointee(cc, args[0].type)) != TAPE_CLASS_FUNCTION);
+    const uint32_t width = pointer ? 64u : tape_class_sizes[cls] * 8u;
+    // An enum's value (an object's, a cast's, a bit-field's; not an enumerator, an int) is neither to clang here.
+    const bool enums = argc == 2u && (tape_cc_enum_object(cc, args[0].type) || tape_cc_enum_object(cc, args[1].type));
+    if (argc != 2u || !value_ok || !tape_class_in(align_class, integers) || enums)
+    {
+        tape_cc_bail(cc, "an alignment builtin of something but an integer or an object's pointer, or by something but an integer");
+    }
+    else if (args[1].kind == TAPE_VALUE_IMM)
+    {
+        const bool negative = tape_class_in(align_class, BUSTER_TAPE_CLASSES_SIGNED) && args[1].imm < 0;
+        const uint64_t alignment = (uint64_t)args[1].imm;
+        if (negative || alignment == 0)
+        {
+            tape_cc_bail(cc, "an alignment below 1 (clang's error)");
+        }
+        else if (alignment > (UINT64_C(1) << (width - 1u)))
+        {
+            tape_cc_bail(cc, "an alignment past the value's width (clang's error)");
+        }
+        else if ((alignment & (alignment - 1u)) != 0)
+        {
+            tape_cc_bail(cc, "an alignment that isn't a power of two (clang's error)");
+        }
+        else if (alignment == 1u)
+        {
+            tape_cc_bail_warning(cc, "an alignment of 1, which aligns nothing (clang's warning)");
+        }
+    }
+    else if (!tape_cc_unfolded_read(args + 1))
+    {
+        tape_cc_bail(cc, "an alignment the path doesn't fold and clang may");
+    }
+    if (cc->bail == NULL)
+    {
+        // The result's type is the value's (an array's pointer), before it is widened.
+        const uint32_t value_type = args[0].type;
+        const bool is_signed = tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED);
+        tape_cc_arith_reg(cc, args, cls, pointer ? TAPE_CLASS_PTR : (is_signed ? TAPE_CLASS_I64 : TAPE_CLASS_U64));
+        // The alignment zero-extended (an unsigned class of its own width first, then 64 bits).
+        static const uint8_t unsigned_of[TAPE_CLASS_COUNT] = {
+            [TAPE_CLASS_I8] = TAPE_CLASS_U8, [TAPE_CLASS_U8] = TAPE_CLASS_U8, [TAPE_CLASS_I16] = TAPE_CLASS_U16, [TAPE_CLASS_U16] = TAPE_CLASS_U16,
+            [TAPE_CLASS_I32] = TAPE_CLASS_U32, [TAPE_CLASS_U32] = TAPE_CLASS_U32, [TAPE_CLASS_I64] = TAPE_CLASS_U64, [TAPE_CLASS_U64] = TAPE_CLASS_U64,
+        };
+        const uint32_t same = unsigned_of[align_class];
+        if (same != align_class)
+        {
+            tape_cc_convert(cc, args + 1, align_class, tape_class_types[same]);
+        }
+        tape_cc_arith_reg(cc, args + 1, same, TAPE_CLASS_U64);
+        const uint32_t x = args[0].reg;
+        const uint32_t mask = args[1].reg;
+        // mask = alignment - 1
+        tape_x_alu_ri(cc, TAPE_ALU_SUB, mask, 1, true);
+        if (id == CBUILTIN_IS_ALIGNED)
+        {
+            const uint32_t truth = tape_cc_gp_alloc(cc);
+            tape_x_rr(cc, 0x31, truth, truth);
+            if (width < 64u)
+            {
+                // Only the value's own bits count: the mask's above them are the alignment's before its truncation.
+                tape_x_mov_ri(cc, TAPE_R11, (int64_t)((UINT64_C(1) << width) - 1u), false);
+                tape_x_rr(cc, 0x23 | BUSTER_TAPE_X_W, mask, TAPE_R11);
+            }
+            // test x, mask; sete.
+            tape_x_rr(cc, 0x85 | BUSTER_TAPE_X_W, mask, x);
+            tape_x_setcc(cc, TAPE_CC_E, truth);
+            cc->gp_free |= (1u << x) | (1u << mask);
+            result = (TapeValue){ .type = BUSTER_TAPE_T_BOOL, .kind = TAPE_VALUE_REG, .reg = (uint8_t)truth };
+        }
+        else
+        {
+            if (id == CBUILTIN_ALIGN_UP)
+            {
+                tape_x_rr(cc, 0x03 | BUSTER_TAPE_X_W, x, mask);
+            }
+            // not mask; and x, mask
+            tape_x_rr(cc, 0xf7 | BUSTER_TAPE_X_W, 2u, mask);
+            tape_x_rr(cc, 0x23 | BUSTER_TAPE_X_W, x, mask);
+            cc->gp_free |= 1u << mask;
+            // The value's type again from its low bits.
+            static const uint32_t extend[TAPE_CLASS_COUNT] = {
+                [TAPE_CLASS_I8] = 0xbe | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W | BUSTER_TAPE_X_BYTE_RM,
+                [TAPE_CLASS_U8] = 0xb6 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM,
+                [TAPE_CLASS_I16] = 0xbf | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W,
+                [TAPE_CLASS_U16] = 0xb7 | BUSTER_TAPE_X_0F,
+                [TAPE_CLASS_I32] = 0x63 | BUSTER_TAPE_X_W,
+                [TAPE_CLASS_U32] = 0x8b,
+            };
+            if (extend[cls] != 0)
+            {
+                tape_x_rr(cc, extend[cls], x, x);
+            }
+            result = (TapeValue){ .type = value_type, .kind = TAPE_VALUE_REG, .reg = (uint8_t)x };
+        }
+        args[0].kind = TAPE_VALUE_VOID;
+        args[1].kind = TAPE_VALUE_VOID;
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Overflow.
+
+// The typed builtins' type, or 0 for a generic one.
+static uint32_t tape_builtin_overflow_type(uint32_t id)
+{
+    static const uint32_t types[CBUILTIN_UMULLL_OVERFLOW - CBUILTIN_SADD_OVERFLOW + 1u] = {
+        BUSTER_TAPE_T_INT,  BUSTER_TAPE_T_LONG,  BUSTER_TAPE_T_LLONG,  // sadd
+        BUSTER_TAPE_T_INT,  BUSTER_TAPE_T_LONG,  BUSTER_TAPE_T_LLONG,  // ssub
+        BUSTER_TAPE_T_INT,  BUSTER_TAPE_T_LONG,  BUSTER_TAPE_T_LLONG,  // smul
+        BUSTER_TAPE_T_UINT, BUSTER_TAPE_T_ULONG, BUSTER_TAPE_T_ULLONG, // uadd
+        BUSTER_TAPE_T_UINT, BUSTER_TAPE_T_ULONG, BUSTER_TAPE_T_ULLONG, // usub
+        BUSTER_TAPE_T_UINT, BUSTER_TAPE_T_ULLONG,                      // umul, umulll (umull is apart)
+    };
+    _Static_assert(CBUILTIN_UMULLL_OVERFLOW - CBUILTIN_SADD_OVERFLOW == 16, "the typed overflow builtins are 17 identities");
+    uint32_t type = 0;
+    if (id == CBUILTIN_UMULL_OVERFLOW)
+    {
+        type = BUSTER_TAPE_T_ULONG;
+    }
+    else if (id >= CBUILTIN_SADD_OVERFLOW && id <= CBUILTIN_UMULLL_OVERFLOW)
+    {
+        type = types[id - CBUILTIN_SADD_OVERFLOW];
+    }
+    return type;
+}
+
+// 0 add, 1 subtract, 2 multiply.
+static uint32_t tape_builtin_overflow_operation(uint32_t id)
+{
+    uint32_t operation = 2u;
+    if (id == CBUILTIN_ADD_OVERFLOW || (id >= CBUILTIN_SADD_OVERFLOW && id <= CBUILTIN_SADDLL_OVERFLOW) ||
+        (id >= CBUILTIN_UADD_OVERFLOW && id <= CBUILTIN_UADDLL_OVERFLOW))
+    {
+        operation = 0;
+    }
+    else if (id == CBUILTIN_SUB_OVERFLOW || (id >= CBUILTIN_SSUB_OVERFLOW && id <= CBUILTIN_SSUBLL_OVERFLOW) ||
+             (id >= CBUILTIN_USUB_OVERFLOW && id <= CBUILTIN_USUBLL_OVERFLOW))
+    {
+        operation = 1u;
+    }
+    return operation;
+}
+
+// rax = a, rcx = b, each 64 bits as its class extends it, rsi = where the result goes. The operation's exact result,
+// whether it fits the result's class `cr` into r10 (0 or 1), and its low bits stored. Add and subtract: rdx:rax and
+// rdi:rcx as 128-bit values, rdx:rax = a +- b, which fits where its truncation extended back is it. Multiply: the
+// magnitudes' unsigned product rdx:rax and its sign as a mask in rdi; it fits where rdx is 0 and rax is at most the
+// class's largest magnitude of that sign (an unsigned class's negative one is 0 alone).
+static void tape_cc_overflow_code(TapeCC* cc, uint32_t operation, uint32_t ca, uint32_t cb, uint32_t cr)
+{
+    const bool sa = tape_class_in(ca, BUSTER_TAPE_CLASSES_SIGNED);
+    const bool sb = tape_class_in(cb, BUSTER_TAPE_CLASSES_SIGNED);
+    const bool sr = tape_class_in(cr, BUSTER_TAPE_CLASSES_SIGNED);
+    const uint32_t width = tape_class_sizes[cr] * 8u;
+    const uint32_t W = BUSTER_TAPE_X_W;
+    if (operation != 2u)
+    {
+        if (sa)
+        {
+            tape_x_rr(cc, 0x8b | W, TAPE_RDX, TAPE_RAX);
+            tape_x_rr(cc, 0xc1 | W, 7u, TAPE_RDX);
+            tape_x_imm8(cc, 63);
+        }
+        else
+        {
+            tape_x_rr(cc, 0x31, TAPE_RDX, TAPE_RDX);
+        }
+        if (sb)
+        {
+            tape_x_rr(cc, 0x8b | W, TAPE_RDI, TAPE_RCX);
+            tape_x_rr(cc, 0xc1 | W, 7u, TAPE_RDI);
+            tape_x_imm8(cc, 63);
+        }
+        else
+        {
+            tape_x_rr(cc, 0x31, TAPE_RDI, TAPE_RDI);
+        }
+        // add rax, rcx; adc rdx, rdi (sub; sbb)
+        tape_x_rr(cc, (operation == 0 ? 0x01u : 0x29u) | W, TAPE_RCX, TAPE_RAX);
+        tape_x_rr(cc, (operation == 0 ? 0x11u : 0x19u) | W, TAPE_RDI, TAPE_RDX);
+        // r8 = the low bits extended as the result's class; r9 = the high half that extension has.
+        static const uint32_t extend[TAPE_CLASS_COUNT] = {
+            [TAPE_CLASS_I8] = 0xbe | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W | BUSTER_TAPE_X_BYTE_RM,
+            [TAPE_CLASS_U8] = 0xb6 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM,
+            [TAPE_CLASS_I16] = 0xbf | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W,
+            [TAPE_CLASS_U16] = 0xb7 | BUSTER_TAPE_X_0F,
+            [TAPE_CLASS_I32] = 0x63 | BUSTER_TAPE_X_W,
+            [TAPE_CLASS_U32] = 0x8b,
+            [TAPE_CLASS_I64] = 0x8b | BUSTER_TAPE_X_W,
+            [TAPE_CLASS_U64] = 0x8b | BUSTER_TAPE_X_W,
+        };
+        tape_x_rr(cc, extend[cr], TAPE_R8, TAPE_RAX);
+        if (sr)
+        {
+            tape_x_rr(cc, 0x8b | W, TAPE_R9, TAPE_R8);
+            tape_x_rr(cc, 0xc1 | W, 7u, TAPE_R9);
+            tape_x_imm8(cc, 63);
+        }
+        else
+        {
+            tape_x_rr(cc, 0x31, TAPE_R9, TAPE_R9);
+        }
+        // r10 = (r8 != rax) | (r9 != rdx)
+        tape_x_rr(cc, 0x31 | W, TAPE_RAX, TAPE_R8);
+        tape_x_rr(cc, 0x31 | W, TAPE_RDX, TAPE_R9);
+        tape_x_rr(cc, 0x31, TAPE_R10, TAPE_R10);
+        tape_x_rr(cc, 0x09 | W, TAPE_R9, TAPE_R8);
+        tape_x_setcc(cc, TAPE_CC_NE, TAPE_R10);
+    }
+    else
+    {
+        // rdi = a's sign as a mask, rax = |a|; r8 = b's, rcx = |b|; rdi = the product's.
+        if (sa)
+        {
+            tape_x_rr(cc, 0x8b | W, TAPE_RDI, TAPE_RAX);
+            tape_x_rr(cc, 0xc1 | W, 7u, TAPE_RDI);
+            tape_x_imm8(cc, 63);
+            tape_x_rr(cc, 0x31 | W, TAPE_RDI, TAPE_RAX);
+            tape_x_rr(cc, 0x29 | W, TAPE_RDI, TAPE_RAX);
+        }
+        else
+        {
+            tape_x_rr(cc, 0x31, TAPE_RDI, TAPE_RDI);
+        }
+        if (sb)
+        {
+            tape_x_rr(cc, 0x8b | W, TAPE_R8, TAPE_RCX);
+            tape_x_rr(cc, 0xc1 | W, 7u, TAPE_R8);
+            tape_x_imm8(cc, 63);
+            tape_x_rr(cc, 0x31 | W, TAPE_R8, TAPE_RCX);
+            tape_x_rr(cc, 0x29 | W, TAPE_R8, TAPE_RCX);
+            tape_x_rr(cc, 0x31 | W, TAPE_R8, TAPE_RDI);
+        }
+        // mul rcx: rdx:rax = rax * rcx
+        tape_x_rr(cc, 0xf7 | W, 4u, TAPE_RCX);
+        if (sr)
+        {
+            // r9 = the largest magnitude: the class's maximum, one more for a negative product; r10 = rax > r9.
+            tape_x_mov_ri(cc, TAPE_R9, (int64_t)((UINT64_C(1) << (width - 1u)) - 1u), false);
+            tape_x_rr(cc, 0x29 | W, TAPE_RDI, TAPE_R9);
+            tape_x_rr(cc, 0x31, TAPE_R10, TAPE_R10);
+            tape_x_rr(cc, 0x39 | W, TAPE_RAX, TAPE_R9);
+            tape_x_setcc(cc, TAPE_CC_B, TAPE_R10);
+            // | rdx != 0
+            tape_x_rr(cc, 0x85 | W, TAPE_RDX, TAPE_RDX);
+            tape_x_setcc(cc, TAPE_CC_NE, TAPE_R11);
+            tape_x_rr(cc, 0x08 | BUSTER_TAPE_X_BYTE | BUSTER_TAPE_X_BYTE_RM, TAPE_R11, TAPE_R10);
+        }
+        else
+        {
+            // r9 = rdx | (rax >> width) | (rax & the sign's mask): nonzero where it doesn't fit.
+            tape_x_rr(cc, 0x8b | W, TAPE_R9, TAPE_RDX);
+            if (width < 64u)
+            {
+                tape_x_rr(cc, 0x8b | W, TAPE_R11, TAPE_RAX);
+                tape_x_rr(cc, 0xc1 | W, 5u, TAPE_R11);
+                tape_x_imm8(cc, (int32_t)width);
+                tape_x_rr(cc, 0x09 | W, TAPE_R11, TAPE_R9);
+            }
+            tape_x_rr(cc, 0x8b | W, TAPE_R11, TAPE_RAX);
+            tape_x_rr(cc, 0x21 | W, TAPE_RDI, TAPE_R11);
+            tape_x_rr(cc, 0x09 | W, TAPE_R11, TAPE_R9);
+            tape_x_rr(cc, 0x31, TAPE_R10, TAPE_R10);
+            tape_x_rr(cc, 0x85 | W, TAPE_R9, TAPE_R9);
+            tape_x_setcc(cc, TAPE_CC_NE, TAPE_R10);
+        }
+        // rax = the product's low bits with its sign: (rax ^ mask) - mask.
+        tape_x_rr(cc, 0x31 | W, TAPE_RDI, TAPE_RAX);
+        tape_x_rr(cc, 0x29 | W, TAPE_RDI, TAPE_RAX);
+    }
+    // The result's low bits to *rsi.
+    const uint32_t store = width == 8u ? 0x88u : (0x89u | (width == 16u ? BUSTER_TAPE_X_66 : 0u) | (width == 64u ? W : 0u));
+    tape_x_rb(cc, store, TAPE_RAX, TAPE_RSI, 0);
+}
+
+// clang's BuiltinOverflow and a typed builtin's prototype: two integers (the generic ones' of any class but bool and
+// __int128) and the result's pointer, to an integer that isn't const (the path takes none qualified) or, for a typed
+// one, to its type exactly (another is -Wincompatible-pointer-types or -Wpointer-sign); a pointer's constant, `(int
+// *)0` too, is one. An int's 0, a null pointer constant a typed one's prototype takes, leaves, as a void pointer does. A typed one's integers are converted to its type as a call's arguments are, with the same checks. Then
+// every value leaves the registers, as for a call, and the code runs in fixed ones (tape_cc_overflow_code).
+static TapeValue tape_cc_builtin_overflow(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_BOOL, .kind = TAPE_VALUE_IMM };
+    const uint32_t typed = tape_builtin_overflow_type(id);
+    const uint32_t operands = BUSTER_TAPE_CLASSES_INTEGER & ~BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL);
+    uint32_t classes[3] = { TAPE_CLASS_VOID, TAPE_CLASS_VOID, TAPE_CLASS_VOID };
+    for (uint32_t i = 0; i < argc && i < 3u; i += 1)
+    {
+        classes[i] = tape_cc_decay(cc, args + i);
+    }
+    const uint32_t pointee = argc == 3u && classes[2] == TAPE_CLASS_PTR ? tape_cc_pointee(cc, args[2].type) : BUSTER_TAPE_T_VOID;
+    const uint32_t result_class = tape_cc_class(cc, pointee);
+    if (argc != 3u || classes[2] != TAPE_CLASS_PTR || tape_cc_own_qualifiers(pointee) != 0 ||
+        !tape_class_in(result_class, operands) || (typed != 0 && tape_cc_unqualified(pointee) != typed))
+    {
+        tape_cc_bail(cc, "an overflow builtin whose result isn't a plain integer's pointer of its type");
+    }
+    else if (typed != 0)
+    {
+        for (uint32_t i = 0; i < 2u; i += 1)
+        {
+            TapeValue* const v = args + i;
+            const uint32_t from = classes[i];
+            const uint32_t to = tape_cc_class(cc, typed);
+            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER))
+            {
+                tape_cc_bail(cc, "a typed overflow builtin's operand that isn't an integer");
+            }
+            else if (BUSTER_TAPE_TYPES_DIFFER(v->type, typed))
+            {
+                if (BUSTER_TAPE_CONVERSION_TARGET(from, to) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
+                {
+                    tape_cc_conversion_check(cc, v, typed, 0u, BUSTER_TAPE_GATE_EVALUATED);
+                }
+                if (BUSTER_TAPE_ENUMS_DIFFER(v->type, typed))
+                {
+                    tape_cc_enum_conversion(cc, v->type, typed);
+                }
+                if (from != to)
+                {
+                    tape_cc_convert(cc, v, from, typed);
+                }
+                classes[i] = to;
+            }
+        }
+    }
+    else if (!tape_class_in(classes[0], operands) || !tape_class_in(classes[1], operands))
+    {
+        tape_cc_bail(cc, "an overflow builtin's operand that isn't an integer the path takes");
+    }
+    if (cc->bail == NULL)
+    {
+        tape_cc_spill_all(cc, cc->values, args + 2);
+        if ((cc->gp_free & BUSTER_TAPE_GP_TEMPS) != BUSTER_TAPE_GP_TEMPS)
+        {
+            tape_cc_bail(cc, "an overflow builtin whose registers are held");
+        }
+        else
+        {
+            cc->gp_free &= ~BUSTER_TAPE_GP_TEMPS;
+            const bool sa = tape_class_in(classes[0], BUSTER_TAPE_CLASSES_SIGNED);
+            const bool sb = tape_class_in(classes[1], BUSTER_TAPE_CLASSES_SIGNED);
+            tape_cc_load_into(cc, args, classes[0], sa ? TAPE_CLASS_I64 : TAPE_CLASS_U64, TAPE_RAX);
+            tape_cc_load_into(cc, args + 1, classes[1], sb ? TAPE_CLASS_I64 : TAPE_CLASS_U64, TAPE_RCX);
+            tape_cc_load_into(cc, args + 2, TAPE_CLASS_PTR, TAPE_CLASS_PTR, TAPE_RSI);
+            tape_cc_overflow_code(cc, tape_builtin_overflow_operation(id), classes[0], classes[1], result_class);
+            cc->gp_free = (cc->gp_free & ~BUSTER_TAPE_GP_TEMPS) | (BUSTER_TAPE_GP_TEMPS & ~(1u << TAPE_R10));
+            result = (TapeValue){ .type = BUSTER_TAPE_T_BOOL, .kind = TAPE_VALUE_REG, .reg = TAPE_R10 };
+        }
+        args[0].kind = TAPE_VALUE_VOID;
+        args[1].kind = TAPE_VALUE_VOID;
+        args[2].kind = TAPE_VALUE_VOID;
+    }
+    return result;
+}
+
+// A call of a builtin bound here (tape_cc_builtin): `id` its catalog identity.
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    switch (id)
+    {
+        case CBUILTIN_ATOMIC_THREAD_FENCE:
+        case CBUILTIN_ATOMIC_SIGNAL_FENCE:
+        case CBUILTIN_C11_ATOMIC_THREAD_FENCE:
+        case CBUILTIN_C11_ATOMIC_SIGNAL_FENCE:
+            result = tape_cc_builtin_fence(cc, id, args, argc);
+            break;
+        case CBUILTIN_ALIGN_UP:
+        case CBUILTIN_ALIGN_DOWN:
+        case CBUILTIN_IS_ALIGNED:
+            result = tape_cc_builtin_align(cc, id, args, argc);
+            break;
+        case CBUILTIN_ADD_OVERFLOW:
+        case CBUILTIN_SUB_OVERFLOW:
+        case CBUILTIN_MUL_OVERFLOW:
+        case CBUILTIN_UMULL_OVERFLOW:
+            result = tape_cc_builtin_overflow(cc, id, args, argc);
+            break;
+        default:
+            if (id >= CBUILTIN_SADD_OVERFLOW && id <= CBUILTIN_UMULLL_OVERFLOW)
+            {
+                result = tape_cc_builtin_overflow(cc, id, args, argc);
+            }
+            else
+            {
+                result = tape_cc_builtin_classify(cc, id, args, argc);
+            }
+            break;
+    }
+    return result;
+}
+
+#endif
