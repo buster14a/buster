@@ -4863,7 +4863,10 @@ it. It writes every kind the direct path writes: static executables (with
   Each object's locals become its symbols, each global name one symbol (its
   winner's, a common symbol's new atom, a library's import at its version,
   the linker's, or a weak reference to nothing), and each relocation a fixup,
-  by `import.c`'s readers and their vector paths. The unwind records of
+  by `import.c`'s readers and their vector paths. On lanes each lane imports
+  its objects' sections and locals into its room of the link's tables and
+  prunes their unwind frames ([linker scaling](linker-scaling.md), "The
+  conversion's objects on lanes"). The unwind records of
   discarded sections go ("Foreign COMDAT unwind pruning"); section GC, CIE
   pooling and string merging are opt-in.
 - **What GNU ld and lld do that the output needs:** each needed library once

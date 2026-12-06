@@ -186,19 +186,16 @@ static bool foreign_link_capacity(const Foreign* foreign, uint64_t bound_groups,
                 .priorities = input->elf.section_count,
             };
             result = foreign_link_add_capacity(capacity, part);
-            for (uint32_t r = 0; result && r < input->relocation_count; r += 1)
+            // Its relocation sections' entries, from their sizes' sum, which the header pass kept.
+            const uint64_t count = input->relocation_bytes / sizeof(Elf64_Rela);
+            result = result && count < UINT32_MAX;
+            if (result)
             {
-                const Elf64_Shdr header = import_section_header(&input->elf, input->relocations[r]);
-                const uint64_t count = header.sh_size / sizeof(Elf64_Rela);
-                result = count < UINT32_MAX;
-                if (result)
-                {
-                    const LinkCapacity relocations = {
-                        .fixups = (uint32_t)count,
-                        .wide_addends = (uint32_t)count,
-                    };
-                    result = foreign_link_add_capacity(capacity, relocations);
-                }
+                const LinkCapacity relocations = {
+                    .fixups = (uint32_t)count,
+                    .wide_addends = (uint32_t)count,
+                };
+                result = foreign_link_add_capacity(capacity, relocations);
             }
         }
     }
@@ -251,8 +248,12 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
     object->section_count = input->elf.section_count;
     object->symbol_count = input->symbols.count;
     object->executable_stack_section = 0;
-    object->section_atoms = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, object->section_count);
-    object->symbols = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, object->symbol_count);
+    // The maps, unless the lanes' pass placed them already (foreign_link_objects_lanes).
+    if (object->section_atoms == 0 || object->symbols == 0)
+    {
+        object->section_atoms = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, object->section_count);
+        object->symbols = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, object->symbol_count);
+    }
     if (object->section_atoms == 0 || object->symbols == 0)
     {
         result.error = IMPORT_ERROR_MEMORY;
@@ -301,7 +302,7 @@ static ImportResult foreign_link_locals(ForeignLink* output, const ForeignObject
     {
         const ImportMark mark = import_mark(link, arena);
         Scratch scratch = scratch_begin(arena);
-        vector = import_vector_symbols(link, &input->elf, &symbols, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, object, scratch.arena);
+        vector = import_vector_symbols(link, &input->elf, &symbols, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, true, object, scratch.arena);
         scratch_end(scratch);
         if (!vector)
         {
@@ -314,6 +315,35 @@ static ImportResult foreign_link_locals(ForeignLink* output, const ForeignObject
         result = import_object_symbols(link, &input->elf, &symbols, id, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, object);
     }
     return result;
+}
+
+// An object's sections and locals by the vector passes alone, for a lane (foreign_link_objects_lanes): into `output`,
+// the lane's view of the link, whose tables' counts and capacities are the lane's room, and the object's maps, which
+// lane 0 placed. False where foreign_link_sections and foreign_link_locals would take the exact path or refuse the
+// object (an executable stack's request among them): the exact path pushes names from the link's one arena, which
+// lanes can't share, so the calling thread then takes every object in order, as it does without lanes.
+static __attribute__((unused)) bool foreign_link_object_vector(ForeignLink* output, const ForeignObject* input, uint32_t id)
+{
+    ImportObject* object = &output->objects[id];
+    Link* link = &output->link;
+    ImportSymbols symbols = input->symbols;
+    symbols.count = input->first_global;
+    object->section_count = input->elf.section_count;
+    object->symbol_count = input->symbols.count;
+    object->executable_stack_section = 0;
+    memset(object->section_atoms, 0, (uint64_t)object->section_count * sizeof(AtomId));
+    memset(object->symbols, 0, (uint64_t)object->symbol_count * sizeof(SymbolId));
+    Scratch scratch = scratch_begin(0);
+    ImportVectorSections found = { 0 };
+    found.symbol_tables = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
+    found.extended = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
+    found.relocations = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
+    bool result = found.symbol_tables != 0 && found.extended != 0 && found.relocations != 0;
+    result = result && import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, object, &found);
+    result = result && object->executable_stack_section == 0;
+    result = result && import_vector_symbols(link, &input->elf, &symbols, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, true, object, scratch.arena);
+    scratch_end(scratch);
+    return result && link->error == LINK_ERROR_NONE;
 }
 
 #include "buster/compiler/foreign_unwind_link.c"
@@ -1766,9 +1796,8 @@ struct ForeignLinkBuild
     uint64_t ends[FOREIGN_LINK_PHASES];
 };
 
-// The steps up to the global names: the libraries, the order, the __start_ and __stop_ plan, the link, every object's
-// sections and locals, the COMDAT unwind plans and the names the link requires.
-static void foreign_link_build_begin(ForeignLinkBuild* build)
+// The first steps: the libraries, the order, the __start_ and __stop_ plan and the link's tables.
+static void foreign_link_build_start(ForeignLinkBuild* build)
 {
     ForeignLink* output = build->output;
     const Foreign* foreign = build->foreign;
@@ -1816,6 +1845,17 @@ static void foreign_link_build_begin(ForeignLinkBuild* build)
             memset(output->objects, 0, (uint64_t)foreign->object_count * sizeof(ImportObject));
         }
     }
+    build->result = result;
+}
+
+// Every object's sections and locals, in the link's order, on the calling thread.
+static void foreign_link_build_objects(ForeignLinkBuild* build)
+{
+    ForeignLink* output = build->output;
+    const Foreign* foreign = build->foreign;
+    Arena* arena = build->arena;
+    const uint32_t* order = build->order;
+    ForeignLinkResult result = build->result;
     for (uint32_t at = 0; result.error == FOREIGN_LINK_ERROR_NONE && at < foreign->object_count; at += 1)
     {
         const uint32_t id = order[at];
@@ -1842,16 +1882,31 @@ static void foreign_link_build_begin(ForeignLinkBuild* build)
             result.object = result.error != FOREIGN_LINK_ERROR_NONE ? id : 0;
         }
     }
-    if (result.error == FOREIGN_LINK_ERROR_NONE)
-    {
-        result = foreign_link_prepare_unwind(output, foreign, arena);
-    }
-    if (result.error == FOREIGN_LINK_ERROR_NONE)
-    {
-        build->required = foreign_link_undefined(output, foreign, kind, build->scratch.arena);
-        result.error = build->required != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
-    }
     build->result = result;
+}
+
+// The names the link requires, once the objects' sections, locals and unwind plans are in.
+static void foreign_link_build_required(ForeignLinkBuild* build)
+{
+    if (build->result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        build->required = foreign_link_undefined(build->output, build->foreign, build->kind, build->scratch.arena);
+        build->result.error = build->required != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+    }
+}
+
+// The steps up to the global names, on the calling thread: the first ones, every object's sections and locals, the
+// COMDAT unwind plans and the names the link requires. The conversion on lanes takes the objects' two steps on every
+// lane (foreign_link_lanes.c).
+static void foreign_link_build_begin(ForeignLinkBuild* build)
+{
+    foreign_link_build_start(build);
+    foreign_link_build_objects(build);
+    if (build->result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        build->result = foreign_link_prepare_unwind(build->output, build->foreign, build->arena);
+    }
+    foreign_link_build_required(build);
 }
 
 // Global symbol ordinals follow object id and then input symbol order. Keeping the least typed reference lets the

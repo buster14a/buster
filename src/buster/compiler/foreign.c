@@ -385,9 +385,11 @@ struct ForeignObject
     uint32_t global_count;
     uint32_t group_begin;
     uint32_t group_count;
-    // Its SHT_RELA sections, in section order, each for a section of its own.
+    // Its SHT_RELA sections, in section order, each for a section of its own, and their sizes' sum, which is what the
+    // conversion's tables need room for (foreign_link_capacity), counted while the headers are read.
     uint32_t relocation_count;
     uint32_t* relocations;
+    uint64_t relocation_bytes;
     // The index of its first .gnu.lto_* or .llvm.lto section, which only an LTO plugin can link, or 0 for none. The
     // header passes find it; the vector one compares the first 16 bytes of each section's name in its section pass.
     uint32_t lto_section;
@@ -2196,6 +2198,7 @@ static ImportResult foreign_headers_exact(ForeignObject* object, Arena* arena)
     object->symbols = (ImportSymbols){ 0 };
     object->group_count = 0;
     object->relocation_count = 0;
+    object->relocation_bytes = 0;
     object->lto_section = 0;
     object->name_matches = 0;
     ImportResult result = import_elf(&object->elf, object->bytes, ET_REL);
@@ -2226,6 +2229,7 @@ static ImportResult foreign_headers_exact(ForeignObject* object, Arena* arena)
         {
             object->relocations[object->relocation_count] = index;
             object->relocation_count += 1;
+            object->relocation_bytes += header.sh_size;
         }
         rel_section = type == SHT_REL && rel_section == 0 ? index : rel_section;
         object->group_count += type == SHT_GROUP ? 1 : 0;
@@ -2255,6 +2259,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena)
     object->symbols = (ImportSymbols){ 0 };
     object->group_count = 0;
     object->relocation_count = 0;
+    object->relocation_bytes = 0;
     object->lto_section = 0;
     object->name_matches = 0;
     bool result = import_elf_header(&object->elf, object->bytes, ET_REL, &names).error == IMPORT_ERROR_NONE && import_elf_names(&object->elf, names);
@@ -2348,6 +2353,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena)
         found.symbol_table_count += (uint32_t)__builtin_popcount(symtab);
         found.extended_count += (uint32_t)__builtin_popcount(shndx);
         found.relocation_count += (uint32_t)__builtin_popcount(rela);
+        object->relocation_bytes += (uint64_t)_mm512_mask_reduce_add_epi64((__mmask8)rela, size);
         object->group_count += (uint32_t)__builtin_popcount(active & import_lanes_equal(type, SHT_GROUP));
         rel_section = rel_section == 0 && rel != 0 ? first + (uint32_t)__builtin_ctz(rel) : rel_section;
     }

@@ -1819,8 +1819,11 @@ static __m512i import_vector_symbol_sections(__m512i word0, const ImportSymbols*
     return result;
 }
 
-// The symbol pass: the checks and records of import_object_symbols, eight symbols at a time, then their names.
-static bool import_vector_symbols(Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint8_t source, ImportObject* object, Arena* scratch)
+// The symbol pass: the checks and records of import_object_symbols, eight symbols at a time, then their names. With
+// `borrow_names` a name's bytes stay where the object has them, in its string table, which the caller keeps for as
+// long as the link (a foreign link's inputs stay mapped through the write, as its atoms' bytes need); otherwise they
+// are copied into the link's name arena.
+static bool import_vector_symbols(Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint8_t source, bool borrow_names, ImportObject* object, Arena* scratch)
 {
     LinkSymbols* table = &link->symbols;
     LinkNames* link_names = &link->names;
@@ -1971,8 +1974,8 @@ static bool import_vector_symbols(Link* link, const ImportElf* elf, const Import
         const uint64_t batch_bytes = (uint64_t)_mm512_reduce_add_epi64(_mm512_maskz_add_epi64(nonempty, length, _mm512_set1_epi64(1)));
         const NameId at = link_names->count;
         failed |= name_count > link_names->capacity - at ? 1 : 0;
-        uint8_t* copies = failed == 0 ? arena_push(link->name_arena, batch_bytes, 1) : 0;
-        failed |= copies == 0 ? 1 : 0;
+        uint8_t* copies = failed == 0 && !borrow_names ? arena_push(link->name_arena, batch_bytes, 1) : 0;
+        failed |= copies == 0 && !borrow_names ? 1 : 0;
         if (failed == 0)
         {
             _mm512_storeu_si512(hashes, link_hash_rows(rows, length));
@@ -1982,22 +1985,31 @@ static bool import_vector_symbols(Link* link, const ImportElf* elf, const Import
             {
                 const uint32_t name_length = lengths[lane];
                 const char* source = names.pointer + offsets[lane];
-                if (name_length != 0 && (long_names >> lane & 1) == 0)
+                const bool long_name = (long_names >> lane & 1) != 0;
+                const uint8_t* kept = (const uint8_t*)source;
+                if (name_length != 0 && long_name)
                 {
-                    // The row's bytes past the length are zero: its NUL among them.
-                    _mm512_mask_storeu_epi8(copies, _bzhi_u64(~0ull, name_length + 1), rows[lane]);
-                }
-                else if (name_length != 0)
-                {
-                    memcpy(copies, source, (uint64_t)name_length + 1);
                     hashes[lane] = link_hash((const uint8_t*)source, name_length);
+                }
+                if (name_length != 0 && !borrow_names)
+                {
+                    if (long_name)
+                    {
+                        memcpy(copies, source, (uint64_t)name_length + 1);
+                    }
+                    else
+                    {
+                        // The row's bytes past the length are zero: its NUL among them.
+                        _mm512_mask_storeu_epi8(copies, _bzhi_u64(~0ull, name_length + 1), rows[lane]);
+                    }
+                    kept = copies;
+                    copies += (uint64_t)name_length + 1;
                 }
                 if (name_length != 0)
                 {
-                    name_bytes[at + rank] = copies;
+                    name_bytes[at + rank] = kept;
                     name_lengths[at + rank] = name_length;
                     name_hashes[at + rank] = hashes[lane];
-                    copies += (uint64_t)name_length + 1;
                     rank += 1;
                 }
             }
@@ -2273,7 +2285,7 @@ static bool import_object_vector(Link* link, String8 bytes, uint32_t unit, uint8
         memset(object->symbols, 0, (uint64_t)symbols.count * sizeof(SymbolId));
         object->symbol_count = symbols.count;
     }
-    result = result && import_vector_symbols(link, &elf, &symbols, source, object, scratch.arena);
+    result = result && import_vector_symbols(link, &elf, &symbols, source, false, object, scratch.arena);
     const __m512i kinds = import_kind_table();
     for (uint32_t i = 0; result && i < found.relocation_count; i += 1)
     {
