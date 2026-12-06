@@ -12819,6 +12819,8 @@ static bool check_units_keep_object(CheckUnitsKept* kept, const Object* object);
 static bool check_units_keep(CheckUnitsKept* kept, const Link* link, const CheckProgram* program, const Parser* parser, Preprocessor* pp,
                              const ObjectDebug* debug);
 static uint32_t check_units_group_unkept(const Link* link);
+static bool check_units_kept_keyed(const CheckUnitsKept* kept);
+static bool check_units_keep_required(CheckUnitsKept* kept, const Link* link, Arena* scratch);
 
 // Whether `link`'s symbol `s` is a local `.L` label defined in code, which -c's object leaves out as an assembler's
 // temporary (#1845). The helpers' own functions (`.Lbuster_asm_N`, `.Lbuster_builtin_*`), which clang's code has no
@@ -13726,8 +13728,9 @@ static bool check_driver_object_finish(CheckDriverCode* state, const CheckProgra
     check_clock_mark(stage_clock, CHECK_STAGE_DEBUG);
     // A section group of the file-scope assembly's (#1848) whose signature is no global symbol it defines, which -c's
     // object has as clang's, has no name the units' selection keys (check_units_group_unkept): refused by name, at the
-    // first file-scope statement, in a link of several C units.
-    if (valid && kept != NULL && !foreign && check_units_group_unkept(&code.link) != 0)
+    // first file-scope statement, in a link of several C units (a foreign objects' link of them for the tape path's
+    // objects' sake refuses it too, as their link without the path does: check_units_kept_keyed).
+    if (valid && kept != NULL && (!foreign || check_units_kept_keyed(kept)) && check_units_group_unkept(&code.link) != 0)
     {
         code.status = CHECK_PROGRAM_UNSUPPORTED;
         code.reason = "file-scope assembly's section groups whose signature isn't a global symbol defined in the group, in a link of several units";
@@ -13741,7 +13744,7 @@ static bool check_driver_object_finish(CheckDriverCode* state, const CheckProgra
         if (foreign)
         {
             const Object object = check_driver_object_build(&code, sections, debug ? &dwarf.object : NULL, source_path, scratch);
-            valid = checked == LINK_ERROR_NONE && check_units_keep_object(kept, &object);
+            valid = checked == LINK_ERROR_NONE && check_units_keep_object(kept, &object) && (!check_units_kept_keyed(kept) || check_units_keep_required(kept, &code.link, scratch));
         }
         else
         {
@@ -13832,6 +13835,7 @@ typedef enum CheckUnitsRound
     CHECK_UNITS_ROUND_CHECK,
     CHECK_UNITS_ROUND_WRITE,
     CHECK_UNITS_ROUND_FOREIGN,
+    CHECK_UNITS_ROUND_TAPE,
 } CheckUnitsRound;
 struct CheckUnitsFlow
 {
@@ -14911,10 +14915,17 @@ struct CheckDriverCommand
     // its debug information (--tape's -g).
     bool tape_units;
     bool tape_debug;
+    // A link some of whose units the path compiled is the foreign objects' (check_driver_mixed_link), whose failure
+    // prints nothing: the command then runs again as it did before the path, with units_quiet, its units' diagnostics
+    // having been printed already. And in a link the path's objects made the foreign objects' (tape_keyed), a unit the
+    // full pipeline compiles is refused what a kept link's is (CheckUnitsKept.keyed).
+    bool units_quiet;
+    bool tape_keyed;
 };
 
 typedef struct CheckUnitsKept CheckUnitsKept;
 static int check_driver_units(const CheckDriverCommand* command, char** inputs, uint32_t count, CheckProgramLanes* lanes, CheckClock* stage_clock, bool release);
+static bool check_driver_tape_link(const CheckDriverCommand* command, const char* path, String8 object);
 static void check_units_admit(struct CheckUnitsLane* lane, uint32_t tokens);
 static uint64_t check_units_scratch_floor(const struct CheckUnitsLane* lane);
 static bool check_units_discard_huge(struct CheckUnitsLane* lane);
@@ -18197,6 +18208,22 @@ static bool check_driver_tape_dependencies(void* context, const CTapeDependency*
     return result && dependency_prepare(&state->output, state->options, records, count, state->source, state->primary, state->arena, NULL);
 }
 
+// CTapeRequest.object_memory for a link's unit (#3817): the object's bytes on `arena`, which the link reads there.
+typedef struct CheckDriverTapeObject CheckDriverTapeObject;
+struct CheckDriverTapeObject
+{
+    Arena* arena;
+    String8 object;
+};
+
+static uint8_t* check_driver_tape_object(void* context, uint64_t bytes)
+{
+    CheckDriverTapeObject* const state = (CheckDriverTapeObject*)context;
+    char* const memory = arena_push(state->arena, bytes, 16);
+    state->object = (String8){ .pointer = memory, .length = memory != NULL ? bytes : 0 };
+    return (uint8_t*)memory;
+}
+
 // A unit the tape path didn't compile (`status`, c_tape_try_compile's, not 0) is the full pipeline's: one the path left
 // (1), and one whose object it couldn't write (-1), which the path says nothing of and the full pipeline reports as it
 // fails to write its own. Why, where a test asks: a line of the reason and the input in the file
@@ -19355,10 +19382,14 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             options.language.standard >= 1999 && !predefines_gnu_inline(&options.predefines, options.language);
         // (--lanes N asks for one unit's compile on N lanes, the full pipeline's; of several units it is how many compile
         // at once, by either path.)
-        const bool tape_eligible = tape_command && emit_object && !link && input_count == 1 && !mixed_inputs && input_kinds[0].kind == CHECK_DRIVER_INPUT_C &&
-                                   !input_kinds[0].preprocessed && (!lanes->every_lane || lanes->lanes <= 1);
+        const bool tape_single = tape_command && input_count == 1 && !mixed_inputs && input_kinds[0].kind == CHECK_DRIVER_INPUT_C &&
+                                 !input_kinds[0].preprocessed && (!lanes->every_lane || lanes->lanes <= 1);
+        // A link (#3817) takes the path's objects by the foreign objects' link (check_driver_mixed_link), which has the
+        // objects' own debug information: with -g it stays the full pipeline's.
+        const bool tape_link = tape_command && link && !source_rows && libraries.arguments != NULL;
+        const bool tape_eligible = tape_single && (link ? tape_link : emit_object);
         // A command of several inputs (#3817): its C units each go to the path on their lane (check_units_tape).
-        command.tape_units = tape_command && emit_object && !link && (input_count > 1 || mixed_inputs);
+        command.tape_units = tape_command && (link ? tape_link : emit_object) && (input_count > 1 || mixed_inputs);
         command.tape_debug = source_rows;
         if (tape_eligible)
         {
@@ -19385,6 +19416,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 .primary = output,
                 .arena = &arena,
             };
+            // A link's unit (#3817): its object into the command's memory, for the link.
+            CheckDriverTapeObject tape_object = { .arena = &arena };
             if (tape_ready)
             {
                 uint32_t tape_tokens = 0;
@@ -19403,6 +19436,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 tape_request.out_bail_reason = &tape_bail;
                 tape_request.dependencies = options.dependencies.enabled ? check_driver_tape_dependencies : NULL;
                 tape_request.dependency_context = &tape_dependencies;
+                tape_request.object_memory = link ? check_driver_tape_object : NULL;
+                tape_request.linked = link;
+                tape_request.object_context = &tape_object;
+                // Before the link, its tables go back: the link's memory is its own.
+                tape_request.release = release || link;
                 // With -g, the path compiled with its debug information (c_tape_g.c).
                 tape_status = source_rows ? c_tape_try_compile_g(&tape_request) : c_tape_try_compile(&tape_request);
                 if (tape_status != 0)
@@ -19412,6 +19450,13 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 if (tape_status == 0 && stage_clock != NULL)
                 {
                     stage_clock->tokens = tape_tokens;
+                }
+                // The executable of the unit's object, by the foreign objects' link on this thread alone. A link that
+                // fails says nothing: the command then runs as it did before the path, whose link reports its own
+                // (an uncalled static function's undefined reference is the path's object's alone).
+                if (tape_status == 0 && link && !check_driver_tape_link(&command, path, tape_object.object))
+                {
+                    tape_status = check_driver_tape_left(1, "a link of the path's object that failed", path);
                 }
             }
             if (tape_status == 0)
