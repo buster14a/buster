@@ -3197,6 +3197,7 @@ static bool foreign_test_extended(const char* directory, Arena* arena)
 #include "buster/compiler/foreign_copy_test.c"
 #include "buster/compiler/foreign_bounds_test.c"
 #include "buster/compiler/foreign_stack_test.c"
+#include "buster/compiler/foreign_section_flags_test.c"
 #include "buster/compiler/foreign_unwind_test.c"
 #include "buster/compiler/foreign_unwind_dedup_test.c"
 #include "buster/compiler/foreign_unwind_runtime_test.c"
@@ -3419,6 +3420,7 @@ static int run_foreign_tests(int argc, char** argv)
         passed = foreign_copy_test(directory, &arena, cross_check, &system) && passed;
         passed = foreign_bounds_test(directory, &arena, cross_check) && passed;
         passed = foreign_stack_test(directory, &arena) && passed;
+        passed = foreign_section_flags_test(directory, &arena, cross_check) && passed;
         passed = foreign_unwind_test() && passed;
         passed = foreign_unwind_runtime_test(directory, &arena, cross_check, &system) && passed;
         passed = foreign_gc_test() && passed;

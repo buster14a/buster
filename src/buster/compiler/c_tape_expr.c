@@ -2142,14 +2142,21 @@ static __attribute__((noinline, cold)) void tape_cc_va_arg_record(TapeCC* cc, Ta
     }
     const uint32_t done = tape_cc_jump(cc, 0);
     tape_cc_patch_chain(cc, overflow, tape_cc_here(cc));
-    // The overflow area: the record's eightbytes, and the area moves past them.
+    // The overflow area follows the record's stack alignment and complete extent, including a tail-padding
+    // eightbyte whose ABI class is empty. The register-save route above consumes only its occupied classes.
     tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, reg, list, 8);
+    if (tape_cc_align(cc, type) > 8u)
+    {
+        tape_x_alu_ri(cc, TAPE_ALU_ADD, reg, 15, true);
+        tape_x_alu_ri(cc, TAPE_ALU_AND, reg, -16, true);
+    }
     for (uint32_t i = 0; i < eightbytes; i += 1)
     {
         tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, reg, 8 * (int32_t)i);
         tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot + 8 * (int32_t)i);
     }
-    tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, reg, 8 * (int32_t)eightbytes);
+    const uint32_t stack_size = (tape_cc_size(cc, type) + 7u) & ~7u;
+    tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, reg, (int32_t)stack_size);
     tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, list, 8);
     tape_cc_patch_chain(cc, done, tape_cc_here(cc));
     cc->gp_free |= (1u << list) | (1u << reg);
@@ -2256,8 +2263,23 @@ static void tape_cc_popcount(TapeCC* cc, uint32_t reg, bool wide)
     cc->gp_free |= 1u << t;
 }
 
+// An atomic builtin's `size`-byte object, its arguments made: the path leaves for the full pipeline's alignment
+// warning and its libcall where an argument reached a member below its type's alignment (a packed or #pragma pack
+// record's, counted since `callee` was named, tape_cc_member), as clang judges the operand expression. A pointer
+// that only holds such an address is aligned to clang too. aligned(N) annotations are checked across the unit.
+static __attribute__((noinline)) void tape_cc_atomic_operand(TapeCC* cc, const TapeValue* callee, uint32_t size)
+{
+    const uint32_t named = (uint32_t)callee->reg | (uint32_t)callee->index << 8;
+    if (((cc->underaligned_members - named) & 0xffffu) != 0u)
+    {
+        tape_cc_bail(cc, "an atomic object's alignment after a layout annotation");
+    }
+    tape_cc_atomic_alignment(cc, 0, size);
+}
+
 // An atomic builtin's object: `p` a pointer to an integer or a pointer (or, where `wide_ok`, a 16-byte integer),
-// dereferenced to a memory operand. Its class, or TAPE_CLASS_VOID with the path left.
+// dereferenced to a memory operand; its callee is the value below its arguments. Its class, or TAPE_CLASS_VOID with
+// the path left.
 static uint32_t tape_cc_atomic_object(TapeCC* cc, TapeValue* p, bool wide_ok)
 {
     uint32_t cls = TAPE_CLASS_VOID;
@@ -2286,6 +2308,10 @@ static uint32_t tape_cc_atomic_object(TapeCC* cc, TapeValue* p, bool wide_ok)
         else
         {
             tape_cc_bail(cc, "an atomic builtin on an object the path doesn't make");
+        }
+        if (cls != TAPE_CLASS_VOID)
+        {
+            tape_cc_atomic_operand(cc, p - 1, tape_class_sizes[cls]);
         }
     }
     return cls;
@@ -2928,6 +2954,7 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
                 }
                 else if (is_store)
                 {
+                    tape_cc_atomic_operand(cc, callee, tape_class_sizes[cls]);
                     tape_cc_store(cc, args, args + 1);
                     args[1].kind = TAPE_VALUE_VOID;
                     if (args[2].imm == 5)
@@ -2939,6 +2966,7 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
                 }
                 else
                 {
+                    tape_cc_atomic_operand(cc, callee, tape_class_sizes[cls]);
                     tape_cc_to_reg(cc, args, cls);
                     result = args[0];
                     args[0].kind = TAPE_VALUE_VOID;
@@ -4579,6 +4607,10 @@ static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, Tap
         case TAPE_VALUE_IND_SLOT:    // a local aligned past the frame's (tape_cc_overaligned_local)
             break;
         case TAPE_VALUE_BUILTIN:
+            // A builtin has no register: its reg and index keep the underaligned member accesses so far, which an
+            // atomic one compares after its arguments (tape_cc_atomic_operand).
+            v->reg = (uint8_t)cc->underaligned_members;
+            v->index = (uint8_t)(cc->underaligned_members >> 8);
             if (v->imm == TAPE_BUILTIN_ASSUME || v->imm == TAPE_BUILTIN_EXPECT)
             {
                 tape_cc_hint_name(cc, v, called);

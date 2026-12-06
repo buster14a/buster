@@ -196,14 +196,16 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 174 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 185 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
   and called. The expected results are frozen in `c_tape_test_cases.inc`: they
   are clang 23.1's for the same sources at `-O0` and at `-O2` with `-fwrapv`,
   each also run under clang's undefined-behaviour sanitizer when the table was
-  made. A new case needs its result from clang the same way. A byte-array case crosses window boundaries,
+  made. New source fixtures live under `tests/`; a case's `source_path` reads
+  them for both the ordinary and debug checks. A new case needs its result
+  from clang the same way. A byte-array case crosses window boundaries,
   checks signed and unsigned elements and resumes at a designator after two groups of literals. Three of them are
   the front's macro plans and kept expansions (nested invocations that paste,
   arguments that are macros, a name defined after an expansion was kept): each
@@ -619,7 +621,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   is past its caller's and one that isn't, and a target string clang ignores
   with and without `-w`. A unit the features allow is the path's object; one
   they don't names its reason in the path's log and isn't.
-- **Refusals.** 516 units the path must leave (a syntax error, an
+- **Refusals.** 546 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -791,6 +793,16 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   program's reading.
 - **`--cross-check`** has `llvm-dwarfdump --verify` read each of those
   objects too: no error, and nothing it warns of.
+  It also links the runtime inputs under `tests/tape/linked/` with Clang.
+  Weak function addresses (#4300) are checked with no definition, an object
+  definition and a shared-library definition, both with PIC and without;
+  conditionals, loops, logical operators and pointer controls must all use
+  the address resolved by the linker. The variadic record inputs (#4303)
+  cross tape and Clang `-O0`/`-O2` caller/callee objects. Their INTEGER, SSE
+  and mixed records exercise available and exhausted register classes,
+  16-byte stack alignment, an empty tail-padding eightbyte and the scalar
+  argument after each record. A matching mistake in both tape objects
+  therefore cannot conceal an ABI disagreement.
 
 Twenty-two faults planted in the debug information's writer, one at a time,
 each fail the test, and twenty-seven more in what the RAD Debugger's
@@ -881,7 +893,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 551 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 567 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -892,7 +904,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 551 and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
+  files") holds `tests/` at 0 and 567 and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
   pipeline prints, and one it can't tell yet leaves to the full pipeline. A change that makes the path leave
@@ -1042,6 +1054,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **`#if`'s conversions**: a negative signed operand the usual conversions make unsigned where it is evaluated
   (the front's `front_reduce`, behind the rare unsigned operand; a shift's operands and the logical operators'
   aren't converted).
+- **`#if`/`#elif` overflow** (#4307): evaluated signed negation, addition, subtraction and multiplication, and a
+  signed or unsigned left shift that loses bits, leave for the full preprocessor's diagnostic when warnings are
+  enabled. Dead operands, unsigned arithmetic wrap and `-w` retain the tape path. The runtime fixtures under
+  `tests/tape/preprocessor-overflow/` check each operation's refusal and quiet wrapped result across thread/window
+  variants, with signed boundaries and skipped operands as quiet controls.
 - **Unselected `_Generic` associations** (`cc->detached`): the run-time diagnostics (a shift's count, a division by
   zero) speak there even under a constant condition that skips them, as clang's queue does for code its CFG doesn't
   hold (`tape_cc_diagnosed`), but not in sizeof's operand or a constant expression.
@@ -1264,6 +1281,21 @@ is one test where the code is hot, without a branch inside, and a cold function 
   compared, in sizeof's operand or cast to another aligned pointer. Under `-w` there are no views: the warning is off,
   and the incompatible pointer they make would be an error `-w` keeps (the RAD Debugger's PE headers take such
   addresses).
+- **Atomic alignment** (#4304): an atomic leaves for the full pipeline, with warnings enabled or under `-w`, where
+  clang would judge its operand underaligned (its `-Watomic-alignment` warning and `__atomic_*` libcall). Members
+  are judged per operand: `tape_cc_member` counts accesses whose record alignment, lowered by the member offset's
+  lowest bit, is below the member type's own (packed records and members, `#pragma pack`), and an atomic builtin
+  whose arguments made such an access since its name was read leaves (`tape_cc_atomic_operand`; the count since
+  then is kept in the builtin's unused register bytes). A pointer that merely holds such an address is aligned to
+  clang as well, so it stays. The path's types keep no `aligned(N)` (a reduced-alignment typedef has its base
+  type's alignment there), so those annotations are judged by scope (`tape_cc_atomic_alignment`): a file-scope one
+  below the widest atomic used sends the unit away, also for an annotation after the atomic; one inside a function,
+  such as xxHash's block typedefs for unaligned reads, reaches only that function's later atomics. `_Alignas`
+  cannot lower an alignment and is not counted. Units with packed records or such block typedefs elsewhere, as the
+  RAD Debugger's unity builds are, keep their aligned atomics on the path
+  (`tests/tape/atomic-alignment/pack-elsewhere.c`, `unaligned-read-elsewhere.c`), as do byte atomics in packed
+  records. The full pipeline owns precise alignment checks and its existing refusal of operations that would need
+  libatomic.
 - **Bit-field access units** (#4279): an ordinary member, a zero-width separator or the record's end closes a
   contiguous run. `tape_cc_bitfield_units` gives runs of up to eight bytes one rounded storage unit, bounded by the
   next member or the record's end; longer runs keep each field's existing unit clipped to those bounds. A union's

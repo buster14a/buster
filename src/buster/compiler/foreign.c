@@ -202,6 +202,8 @@ typedef enum ForeignClass
     FOREIGN_CLASS_REFERENCE,
     FOREIGN_CLASS_WEAK_REFERENCE,
     FOREIGN_CLASS_GROUP,
+    FOREIGN_CLASS_EXCLUDED,
+    FOREIGN_CLASS_EXCLUDED_WEAK,
     FOREIGN_CLASSES,
 } ForeignClass;
 
@@ -398,6 +400,10 @@ struct ForeignObject
     // The index of its first .gnu.lto_* or .llvm.lto section, which only an LTO plugin can link, or 0 for none. The
     // header passes find it; the vector one compares the first 16 bytes of each section's name in its section pass.
     uint32_t lto_section;
+    // The first excluded section, and whether any excluded section is allocated (and may need its unwind removed).
+    // The existing symbol-reading pass marks excluded definitions, preserving their archive-selection position.
+    uint32_t excluded_section;
+    bool excluded_allocated;
     // What each section's name matches of the importer's patterns (ImportNameMatches), from the vector header pass,
     // which reads the names for the LTO sections' anyway: the conversion's section pass then reads none. 0 from the
     // exact pass.
@@ -410,6 +416,7 @@ struct ForeignObject
 #define BUSTER_FOREIGN_SECTION_RESERVED 0xffff0000u
 #define BUSTER_FOREIGN_SECTION_ABS (BUSTER_FOREIGN_SECTION_RESERVED | SHN_ABS)
 #define BUSTER_FOREIGN_SECTION_COMMON (BUSTER_FOREIGN_SECTION_RESERVED | SHN_COMMON)
+#define BUSTER_FOREIGN_SECTION_EXCLUDED UINT32_MAX
 
 // A round's global symbols, as columns indexed by a symbol's place in the round (its global id less the round's
 // first): the round's objects' symbols one after another in object order. Each one's name (a copy, NUL-terminated, in
@@ -2225,6 +2232,8 @@ static ImportResult foreign_headers_exact(ForeignObject* object, Arena* arena)
     object->relocation_count = 0;
     object->relocation_bytes = 0;
     object->lto_section = 0;
+    object->excluded_section = 0;
+    object->excluded_allocated = false;
     object->name_matches = 0;
     ImportResult result = import_elf(&object->elf, object->bytes, ET_REL);
     if (result.error == IMPORT_ERROR_NONE)
@@ -2242,6 +2251,9 @@ static ImportResult foreign_headers_exact(ForeignObject* object, Arena* arena)
     {
         const Elf64_Shdr header = import_section_header(&object->elf, index);
         const uint32_t type = header.sh_type;
+        const bool excluded = (header.sh_flags & SHF_EXCLUDE) != 0;
+        object->excluded_section = object->excluded_section == 0 && excluded ? index : object->excluded_section;
+        object->excluded_allocated = object->excluded_allocated || (excluded && (header.sh_flags & SHF_ALLOC) != 0);
         if (object->lto_section == 0)
         {
             String8 name = { 0 };
@@ -2286,6 +2298,8 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena)
     object->relocation_count = 0;
     object->relocation_bytes = 0;
     object->lto_section = 0;
+    object->excluded_section = 0;
+    object->excluded_allocated = false;
     object->name_matches = 0;
     bool result = import_elf_header(&object->elf, object->bytes, ET_REL, &names).error == IMPORT_ERROR_NONE && import_elf_names(&object->elf, names);
     const ImportElf* elf = &object->elf;
@@ -2362,6 +2376,9 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena)
         // Elf64_Shdr's words: sh_name and sh_type, sh_flags, sh_addr, sh_offset, sh_size, sh_link and sh_info,
         // sh_addralign, sh_entsize.
         const __m512i type = _mm512_srli_epi64(words[0], 32);
+        const uint32_t excluded = active & import_lanes_have(words[1], SHF_EXCLUDE);
+        object->excluded_section = object->excluded_section == 0 && excluded != 0 ? first + (uint32_t)__builtin_ctz(excluded) : object->excluded_section;
+        object->excluded_allocated = object->excluded_allocated || (excluded & import_lanes_have(words[1], SHF_ALLOC)) != 0;
         const __m512i offset = words[3];
         const __m512i size = words[4];
         const uint32_t nobits = import_lanes_equal(type, SHT_NOBITS);
@@ -2450,7 +2467,11 @@ static ForeignClass foreign_class(uint8_t info, uint32_t section)
 {
     const uint32_t binding = ELF64_ST_BIND(info);
     ForeignClass result = FOREIGN_CLASS_STRONG;
-    if (section == SHN_UNDEF)
+    if (section == BUSTER_FOREIGN_SECTION_EXCLUDED)
+    {
+        result = binding == STB_GLOBAL ? FOREIGN_CLASS_EXCLUDED : FOREIGN_CLASS_EXCLUDED_WEAK;
+    }
+    else if (section == SHN_UNDEF)
     {
         result = binding == STB_WEAK ? FOREIGN_CLASS_WEAK_REFERENCE : FOREIGN_CLASS_REFERENCE;
     }
@@ -2518,7 +2539,9 @@ static bool foreign_symbol_exact(const ForeignObject* object, uint32_t index, ui
         symbols->hash[at] = link_hash((const uint8_t*)name.pointer, name.length);
         symbols->value[at] = symbol.st_value;
         symbols->size[at] = symbol.st_size;
-        symbols->section[at] = reserved ? BUSTER_FOREIGN_SECTION_RESERVED | section : section;
+        const bool excluded = object->excluded_section != 0 && !reserved && section != SHN_UNDEF &&
+                              (import_section_header(&object->elf, section).sh_flags & SHF_EXCLUDE) != 0;
+        symbols->section[at] = excluded ? BUSTER_FOREIGN_SECTION_EXCLUDED : reserved ? BUSTER_FOREIGN_SECTION_RESERVED | section : section;
         symbols->info[at] = symbol.st_info;
         symbols->other[at] = symbol.st_other;
         result = copy != 0;
@@ -2620,7 +2643,16 @@ static uint32_t foreign_symbols_vector(const ForeignObject* object, uint32_t fir
             memcpy(symbols->hash + place, hashes, n * sizeof(uint64_t));
             import_store64(symbols->value + place, value, n);
             import_store64(symbols->size + place, words[2], n);
-            import_store32(symbols->section + place, _mm512_mask_or_epi64(section, (__mmask8)reserved, section, _mm512_set1_epi64(BUSTER_FOREIGN_SECTION_RESERVED)), n);
+            __m512i indices = _mm512_mask_or_epi64(section, (__mmask8)reserved, section, _mm512_set1_epi64(BUSTER_FOREIGN_SECTION_RESERVED));
+            if (object->excluded_section != 0)
+            {
+                // The batch's checks above validated every ordinary index; reserved and undefined lanes never gather.
+                const __mmask8 ordinary = (__mmask8)(active & ~reserved & ~undefined);
+                const __m512i flags = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), ordinary, _mm512_slli_epi64(section, 6),
+                                                                object->elf.bytes.pointer + object->elf.section_offset + offsetof(Elf64_Shdr, sh_flags), 1);
+                indices = _mm512_mask_set1_epi64(indices, (__mmask8)import_lanes_have(flags, SHF_EXCLUDE), BUSTER_FOREIGN_SECTION_EXCLUDED);
+            }
+            import_store32(symbols->section + place, indices, n);
             import_store8(symbols->info + place, info, n);
             import_store8(symbols->other + place, other, n);
             stored += n;
@@ -2969,6 +3001,9 @@ static void foreign_records_vector(const Foreign* foreign, const ForeignRound* r
     class = _mm512_mask_mov_epi64(class, (__mmask8)common, _mm512_set1_epi64(FOREIGN_CLASS_COMMON));
     class = _mm512_mask_mov_epi64(class, (__mmask8)(undefined & ~weak), _mm512_set1_epi64(FOREIGN_CLASS_REFERENCE));
     class = _mm512_mask_mov_epi64(class, (__mmask8)(undefined & weak), _mm512_set1_epi64(FOREIGN_CLASS_WEAK_REFERENCE));
+    const uint32_t excluded = import_lanes_equal(section, BUSTER_FOREIGN_SECTION_EXCLUDED);
+    class = _mm512_mask_mov_epi64(class, (__mmask8)(excluded & global), _mm512_set1_epi64(FOREIGN_CLASS_EXCLUDED));
+    class = _mm512_mask_mov_epi64(class, (__mmask8)(excluded & ~global), _mm512_set1_epi64(FOREIGN_CLASS_EXCLUDED_WEAK));
     const __m512i visibility = _mm512_slli_epi64(_mm512_and_si512(other, _mm512_set1_epi64(0x03)), BUSTER_FOREIGN_TAG_VISIBILITY_SHIFT);
     const __m512i tag = _mm512_or_si512(_mm512_or_si512(class, visibility), _mm512_set1_epi64((long long)foreign_object_tag(foreign, object)));
     const __m512i item = _mm512_add_epi64(_mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0), _mm512_set1_epi64(at));
@@ -3350,7 +3385,8 @@ static void foreign_touch(ForeignTable* table, uint32_t e, uint32_t tag, uint64_
     ForeignEntry* entry = &table->entries[e];
     const ForeignClass class = (ForeignClass)(tag & BUSTER_FOREIGN_TAG_CLASS);
     const uint8_t rank = foreign_visibility_ranks[tag >> BUSTER_FOREIGN_TAG_VISIBILITY_SHIFT & 0x03];
-    const bool definition = class == FOREIGN_CLASS_STRONG || class == FOREIGN_CLASS_COMMON || class == FOREIGN_CLASS_WEAK;
+    const bool definition = class == FOREIGN_CLASS_STRONG || class == FOREIGN_CLASS_COMMON || class == FOREIGN_CLASS_WEAK ||
+                            class == FOREIGN_CLASS_EXCLUDED || class == FOREIGN_CLASS_EXCLUDED_WEAK;
     static const uint8_t flags[FOREIGN_CLASSES] = {
         [FOREIGN_CLASS_STRONG] = BUSTER_FOREIGN_ENTRY_STRONG_DEFINED,
         [FOREIGN_CLASS_COMMON] = BUSTER_FOREIGN_ENTRY_COMMON,
@@ -3358,6 +3394,8 @@ static void foreign_touch(ForeignTable* table, uint32_t e, uint32_t tag, uint64_
         [FOREIGN_CLASS_REFERENCE] = BUSTER_FOREIGN_ENTRY_REGULAR_REFERENCED,
         [FOREIGN_CLASS_WEAK_REFERENCE] = BUSTER_FOREIGN_ENTRY_WEAK_REFERENCED,
         [FOREIGN_CLASS_GROUP] = 0,
+        [FOREIGN_CLASS_EXCLUDED] = BUSTER_FOREIGN_ENTRY_STRONG_DEFINED,
+        [FOREIGN_CLASS_EXCLUDED_WEAK] = BUSTER_FOREIGN_ENTRY_WEAK_DEFINED,
     };
     const uint8_t library = (tag & BUSTER_FOREIGN_TAG_LIBRARY) != 0 ? BUSTER_FOREIGN_ENTRY_REGULAR_REFERENCED : 0;
     entry->visibility = rank > entry->visibility ? rank : entry->visibility;
@@ -4928,6 +4966,13 @@ static void foreign_win(ForeignWinner* winner, const Foreign* foreign, const For
     if ((class == FOREIGN_CLASS_STRONG || class == FOREIGN_CLASS_WEAK) && discarded)
     {
         class = class == FOREIGN_CLASS_STRONG ? FOREIGN_CLASS_REFERENCE : FOREIGN_CLASS_WEAK_REFERENCE;
+    }
+    // Excluded definitions blocked archive extraction but cannot win final definitions. A retained relocation must
+    // still observe their binding: an excluded global plus a live weak reference is a strong undefined name. A live
+    // direct definition can win instead, following GNU ld (lld retains a discarded-section reference in that case).
+    if (class == FOREIGN_CLASS_EXCLUDED || class == FOREIGN_CLASS_EXCLUDED_WEAK)
+    {
+        class = class == FOREIGN_CLASS_EXCLUDED ? FOREIGN_CLASS_REFERENCE : FOREIGN_CLASS_WEAK_REFERENCE;
     }
     if (class == FOREIGN_CLASS_STRONG)
     {
