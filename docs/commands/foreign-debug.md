@@ -6,24 +6,31 @@ requirements. [Command index](README.md).
 
 ## Module overview
 
-- `src/buster/compiler/foreign_debug.c` builds `link-foreign`'s DWARF from the
-  selected objects' debug sections (#395): concatenated by name in input order
-  (strings not merged), references between debug sections resolved, those to
-  code and data left to the writer, lld's tombstones for discarded code. Its
-  relocation passes take 8 relocations at a time with the exact pass as their
-  twin; `inflate.c` decompresses zlib-compressed sections (RFCs 1950 and 1951;
+- `src/buster/compiler/foreign_debug.c` describes `link-foreign`'s DWARF from
+  the selected objects' debug sections (#395): concatenated by name in input
+  order (strings not merged), each contribution a part that the writer reads in
+  its input's mapping, with its relocations and what its object's symbols mean
+  to them (#4273). The conversion checks the relocations, 8 at a time with a
+  one-at-a-time check for the rare ones, and `executable_impl.c`'s writer
+  applies them to each chunk of the output as it stages it
+  (`executable_debug_apply`): references between debug sections, addresses of
+  code and data, lld's tombstones for discarded code. `inflate.c` decompresses
+  zlib-compressed sections (RFCs 1950 and 1951;
   serial within a stream, the streams spread over lanes, the Adler-32 64 bytes
   at a time). `test-inflate` checks the decompressor against gzip's streams,
   hand-made errors and every cut and changed byte at `PROT_NONE` pages;
   `test-foreign --cross-check` (`foreign_debug_test.c`) links gcc's and clang's
   `-g` fixtures by both paths and on lanes, against lld with
-  `llvm-dwarfdump --verify` and gdb, and checks the relocation kernels' twins.
+  `llvm-dwarfdump --verify` and gdb; checks the relocations' check and the
+  writer's batches against one relocation at a time, the part whole and cut
+  where a chunk boundary would cut it; and links a fixture of 340,000
+  relocated fields over nine chunks, some cut by the chunks' boundaries, on 1,
+  2, 3 and 8 lanes, by `--scalar` and into a FIFO, into the same bytes, each
+  field holding its value.
   The driver's contract ("Debug information") has the details.
 
-A complete uncompressed section can use the input object's own bytes through
-the final write. This requires the section to have no relocation fields, to
-cover the entire output of its kind, and to be disjoint from file-backed link
-atoms that the writer can patch. The other sections use link-arena storage.
-The planner clears only their alignment gaps, including padding introduced by
-a final empty input section. Every compressed stream is checked, even one
-that contributes zero bytes beside a borrowed section.
+Every part's bytes are the input object's own through the final write, or
+what the conversion decompressed; the gaps between parts, alignment padding,
+are the writer's zeros. Every compressed stream is checked, even one that
+contributes zero bytes. An output written in order is the one case in which
+the writer copies the parts, before it patches anything in place.
