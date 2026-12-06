@@ -166,6 +166,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
         cc->cp = cc->text;
         cc->text_limit = cc->text + compiled->sections[TAPE_SECTION_TEXT].capacity - BUSTER_TAPE_TEXT_MARGIN;
         cc->vtop = cc->values;
+        cc->argument_limit = cc->values + BUSTER_TAPE_VALUE_STACK - 8u;
         cc->otop = cc->ops;
         cc->ops[0] = (TapeOp){ .kind = TAPE_OP_BASE, .prec = 0 };
         cc->gp_free = BUSTER_TAPE_GP_TEMPS;
