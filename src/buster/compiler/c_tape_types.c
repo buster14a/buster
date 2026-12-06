@@ -29,15 +29,17 @@
 
 #define BUSTER_TAPE_WINDOW_PAIRS_MAX (UINT32_C(1) << 24)
 
-static void tape_cc_pairs_of(const uint8_t* kinds, uint8_t* pairs, uint32_t count);
+static void tape_cc_scan(TapeScan* scan, const uint8_t* kinds, const uint32_t* data, uint8_t* pairs, uint32_t count);
+static uint32_t tape_cc_scan_depth(const TapeScan* scan, const uint8_t* kinds, uint32_t at);
 
-// The window's pointers after the tape's window changed, with its tokens' pairs.
+// The window's pointers after the tape's window changed, with its tokens' pairs and its scan.
 static void tape_cc_window(TapeCC* cc)
 {
     Tape* const tape = cc->tape;
     cc->kinds = tape->kinds;
     cc->data = tape->data;
     cc->pairs = cc->window_pairs;
+    cc->scan = &cc->window_scan;
 #if BUSTER_TAPE_DWARF
     cc->lines = tape->lines;
     cc->line_files = tape->line_files;
@@ -45,10 +47,12 @@ static void tape_cc_window(TapeCC* cc)
     if (tape->count >= BUSTER_TAPE_WINDOW_PAIRS_MAX)
     {
         tape_cc_bail(cc, "a window of more tokens than the path's pairs hold");
+        cc->window_scan.count = 0;
+        cc->window_scan.closer_count = 0;
     }
     else
     {
-        tape_cc_pairs_of(tape->kinds, cc->window_pairs, tape->count);
+        tape_cc_scan(&cc->window_scan, tape->kinds, tape->data, cc->window_pairs, tape->count);
     }
 }
 
@@ -59,6 +63,8 @@ static __attribute__((noinline)) void tape_cc_refill(TapeCC* cc)
     Tape* const tape = cc->tape;
     const uint32_t held = cc->hold < cc->pos ? cc->hold : cc->pos;
     const uint32_t keep = cc->seq_start < held ? cc->seq_start : held;
+    // The braces open before the next window: before the first token this one keeps.
+    cc->window_scan.depth = tape_cc_scan_depth(&cc->window_scan, tape->kinds, keep);
     if (tape->pipe != NULL)
     {
         // The front is on a thread of its own: its next window (c_tape_pipe.c).

@@ -612,13 +612,46 @@ struct TapeLiteralSlot
     uint32_t size_tag;  // size including NUL in 29 bits, three hash bits above it; zero is unused
 };
 
+// What the pass that makes a window's pairs (tape_cc_scan) leaves for the homes' censuses of the window's functions
+// (#3743), 64 tokens a block: the names a census counts and those it marks, each list in the tokens' order, and where
+// the braces come back to the unit's level (a function's body ends at the first after its brace). A block's masks
+// and the lists' lengths before it give the place in a list of any token of the window.
+typedef struct TapeScanBlock TapeScanBlock;
+struct TapeScanBlock
+{
+    uint64_t names;            // its tokens in the names
+    uint64_t marks;            // in the marks
+    uint64_t closers;          // its } at the unit's level
+    uint32_t names_before;     // the lists' lengths before the block
+    uint32_t marks_before;
+    uint32_t closers_before;
+    uint32_t depth;            // the braces open before the block
+};
+
+typedef struct TapeScan TapeScan;
+struct TapeScan
+{
+    TapeScanBlock* blocks;     // one more than the window's: the last holds the lists' lengths
+    uint32_t* names;           // a name's id, BUSTER_TAPE_SCAN_PAIRED where a name is before it
+    uint32_t* marks;           // a name's id, or BUSTER_TAPE_CENSUS_STOP's for an asm
+    uint32_t* closers;         // the tokens; a census's two lists follow them
+    uint32_t count;            // the window's tokens
+    uint32_t capacity;         // the most a window has
+    uint32_t closer_count;
+    uint32_t depth;            // the braces open before the window
+    uint32_t whole;            // nothing follows the tokens: a set-aside body's
+};
+
 typedef struct TapeCC TapeCC;
 struct TapeCC
 {
     // The window (tape_cc_refill reloads these).
     const uint8_t* kinds;
     const uint32_t* data;
-    const uint8_t* pairs;      // beside kinds: each token's case as an operand with the token after it (tape_cc_pairs_of)
+    const uint8_t* pairs;      // beside kinds: each token's case as an operand with the token after it (tape_cc_scan)
+    TapeScan* scan;            // and what the homes' censuses read of it
+    TapeScan window_scan;      // the tape's window's
+    TapeScan deferred_scan;    // a set-aside body's
     uint32_t pos;
     uint32_t hold;             // UINT32_MAX, or the oldest token a reader still needs across refills
     uint32_t seq_start;        // UINT32_MAX, or the first token of the full expression being compiled, kept across
@@ -698,10 +731,9 @@ struct TapeCC
     uint32_t home_push_at;     // the prologue's pushes
     uint32_t home_return_count; // the returns' restores (each where the code is), BUSTER_TAPE_HOME_RETURNS of them kept
     uint32_t home_returns[BUSTER_TAPE_HOME_RETURNS];
-    uint32_t census_serial;    // the functions censused so far: a census word's stamp
+    uint32_t census_ready;     // a census ran: setjmp's family is marked (a piped compile's init marks it)
     uint32_t* census;          // by identifier: the census's word (BUSTER_TAPE_CENSUS_*)
-    uint32_t* census_names;    // a body's names as the census reads them, in order (then each one once)
-    uint32_t* census_marked;   // and those of them that can't be homes
+    uint32_t* census_params;   // the parameters it marked
 #ifdef BUSTER_TAPE_HOME_CHECK
     uint32_t home_misuse;      // a home's register encoded as a memory operand's base (a check build's)
 #endif
@@ -1087,8 +1119,29 @@ static inline __attribute__((always_inline)) void tape_x_rb_any(TapeCC* cc, uint
 // count (G2) counts each call of a function, and they run for most operands.
 #define BUSTER_TAPE_X_HOME(m) ((BUSTER_TAPE_HOME_REGISTERS >> (m)->reg) & 1u)
 
-// op reg, a local (LOCAL: [rbp + disp], or its home's register) whose instruction has no mandatory prefix.
-#define BUSTER_TAPE_X_LOCAL(cc, op, target, value) tape_x_rb_any((cc), (op), (target), (value)->reg, (value)->disp, BUSTER_TAPE_X_HOME(value))
+// op reg, a local whose instruction has no mandatory prefix: [rbp + disp], or its home's register itself (a LOCAL's
+// register is rbp or a home's). tape_x_rb_any's word, without what another base asks: rbp always has a displacement,
+// and whether the operand is the register is one compare.
+static inline __attribute__((always_inline)) void tape_x_rb_local(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t base, int32_t disp)
+{
+    const uint32_t direct = (uint32_t)(base != TAPE_RBP);
+    BUSTER_TAPE_HOME_MISUSE(cc, base, direct);
+    uint8_t* p = cc->cp;
+    const uint32_t rex = 0x40u | ((op >> 8) & 8u) | ((reg >> 3) << 2) | (base >> 3);
+    const uint32_t need = (uint32_t)(rex != 0x40u) | ((op >> 12) & (reg >> 2) & 1u);
+    p[0] = (uint8_t)rex;
+    p += need;
+    p[0] = 0x0f;
+    p += (op >> 8) & 1u;
+    const uint32_t small = disp == (int32_t)(int8_t)disp;
+    const uint32_t mod = ((2u - small) | (0u - direct)) & 3u;
+    const uint32_t disp_bytes = (4u - 3u * small) & (direct - 1u);
+    const uint64_t word = ((uint64_t)(uint32_t)disp << 16) | (((mod << 6) | ((reg & 7u) << 3) | (base & 7u)) << 8) | (op & 0xffu);
+    memcpy(p, &word, 8);
+    cc->cp = p + 2u + disp_bytes;
+}
+
+#define BUSTER_TAPE_X_LOCAL(cc, op, target, value) tape_x_rb_local((cc), (op), (target), (value)->reg, (value)->disp)
 
 static inline void tape_x_rb(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t base, int32_t disp)
 {

@@ -4488,8 +4488,8 @@ static uint64_t tape_test_generate(char* text, uint64_t capacity, int64_t argume
 // Homes' census (#3820): a unit whose functions take a local's address through a run of one to five parentheses
 // (`&(((v)))`, `(&(u))[0]`, which keep v and u from homes) or read an element or a member through one
 // (`&((base + 2))[0]`, which leaves base its home, as Lua's `&((base + i)->val)` does, and `&(n)->second`, `&(m)[2]`, as
-// its `&(ra)->val`), each after 0 to 63 empty statements: the & and its name fall at every lane of the census's steps
-// of 59 tokens and across their edges. A name the census misses would be a home whose address is taken, which leaves
+// its `&(ra)->val`), each after 0 to 63 empty statements: the & and its name fall at every lane of the scan's blocks
+// of 64 tokens and across their edges. A name the census misses would be a home whose address is taken, which leaves
 // the path. Returns the text's length and gives the result `run(argument)` must have.
 #define BUSTER_TAPE_TEST_CENSUS_PLACES 64u
 #define BUSTER_TAPE_TEST_CENSUS_FUNCTIONS (BUSTER_TAPE_TEST_CENSUS_PLACES * 7u)
@@ -4531,6 +4531,174 @@ static uint64_t tape_test_census_unit(char* text, uint64_t capacity, int64_t arg
     length += (uint64_t)snprintf(text + length, capacity - length, "    return (long)r;\n}\n");
     *expected = (int64_t)folded;
     return length;
+}
+
+// The homes the function `name`'s prologue shows (#3743): `taken`, the registers it pushes after rbp (rbx, r12 to r15,
+// in that order), and `chosen`, those with the names the census chose that no declaration took, whose pushes the
+// function's end made one nop (tape_cc_homes_trim). False where the object has no such function or its prologue reads
+// as neither.
+static bool tape_test_homes(const uint8_t* object, uint64_t size, const char* name, uint32_t* chosen, uint32_t* taken)
+{
+    static const uint8_t pushes[9] = { 0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57 };
+    static const uint8_t push_bytes[6] = { 0, 1, 3, 5, 7, 9 };
+    // A nop's length by its first bytes: 90; 66 90; 0f 1f 00; 0f 1f 40; 0f 1f 44; 66 0f 1f 44; 0f 1f 80; 0f 1f 84; 66 0f 1f 84.
+    static const uint8_t nops[9][4] = { { 0x90 }, { 0x66, 0x90 }, { 0x0f, 0x1f, 0x00 }, { 0x0f, 0x1f, 0x40 }, { 0x0f, 0x1f, 0x44 }, { 0x66, 0x0f, 0x1f, 0x44 }, { 0x0f, 0x1f, 0x80 }, { 0x0f, 0x1f, 0x84 }, { 0x66, 0x0f, 0x1f, 0x84 } };
+    static const uint8_t nop_prefix[9] = { 1, 2, 3, 3, 3, 4, 3, 3, 4 };
+    bool result = false;
+    Elf64_Sym symbol;
+    Elf64_Ehdr header;
+    if (tape_test_function_symbol(object, size, name, &symbol) && size >= sizeof(header))
+    {
+        memcpy(&header, object, sizeof(header));
+        Elf64_Shdr section;
+        memset(&section, 0, sizeof(section));
+        if (symbol.st_shndx < header.e_shnum && header.e_shoff <= size && (size - header.e_shoff) / sizeof(Elf64_Shdr) > symbol.st_shndx)
+        {
+            memcpy(&section, object + header.e_shoff + symbol.st_shndx * sizeof(Elf64_Shdr), sizeof(section));
+        }
+        const bool readable = section.sh_offset <= size && size - section.sh_offset >= section.sh_size && symbol.st_value <= section.sh_size && section.sh_size - symbol.st_value >= 20u;
+        const uint8_t* const code = object + section.sh_offset + symbol.st_value;
+        if (readable && code[0] == 0x55 && code[1] == 0x48 && code[2] == 0x89 && code[3] == 0xe5)
+        {
+            uint32_t kept = 0;
+            for (uint32_t homes = 1; homes <= 5; homes += 1)
+            {
+                kept = memcmp(code + 4, pushes, push_bytes[homes]) == 0 ? homes : kept;
+            }
+            const uint8_t* const after = code + 4 + push_bytes[kept];
+            uint32_t gap = 0;
+            for (uint32_t n = 0; n < 9; n += 1)
+            {
+                gap = memcmp(after, nops[n], nop_prefix[n]) == 0 ? n + 1u : gap;
+            }
+            uint32_t all = UINT32_MAX;
+            for (uint32_t homes = 0; homes <= 5; homes += 1)
+            {
+                all = push_bytes[homes] == push_bytes[kept] + gap ? homes : all;
+            }
+            // The frame's `sub rsp, imm32` follows the saves.
+            result = all != UINT32_MAX && after[gap] == 0x48 && after[gap + 1u] == 0x81 && after[gap + 2u] == 0xec;
+            *chosen = all;
+            *taken = kept;
+        }
+    }
+    return result;
+}
+
+// The census's rules by the homes they leave (#3743): a unit of functions and, for each, the names its census must
+// choose and the registers its declarations must take. A rule that only loses a home or wastes one (the name it
+// chose takes none) breaks no code, so the prologues are read. At each of 64 places (0 to 63 empty statements before
+// the tokens, so they fall at every lane of the scan's blocks and across their edges): a binary & (`a & b`, whose
+// token two before b ends an operand) takes no address; `struct pair s` is a record's object, by the token two
+// before it; `&(n)->second` leaves n its home, by the token two after it. Once: a name named twice is no candidate
+// and one named three times is; a body that calls setjmp has no homes; an object of a typedef's type no register holds
+// and a parameter of such a type are not chosen; a body of 260 names counts its first 16 (main read 260 left as 4
+// lanes, #3743); and of six candidates the five named most are chosen wherever the
+// sixth is declared (its alignment lets it take no home, so choosing it shows as a save cut), and of eighteen (more
+// than a vector of keys).
+typedef struct TapeTestCensusRule TapeTestCensusRule;
+struct TapeTestCensusRule
+{
+    const char* name;
+    const char* text;
+    uint32_t chosen;
+    uint32_t taken;
+};
+
+#define BUSTER_TAPE_TEST_CENSUS_RULES 8u
+static const TapeTestCensusRule tape_test_census_rules[BUSTER_TAPE_TEST_CENSUS_RULES] = {
+    { "twice", "long twice(long x)\n{\n    long t = x;\n    return t;\n}\n", 0, 0 },
+    { "thrice", "long thrice(long x)\n{\n    long t = x;\n    t += 1;\n    return t;\n}\n", 1, 1 },
+    { "jumps", "int setjmp(void*);\nlong jumps(long x)\n{\n    long v = x;\n    v += 1;\n    v += 2;\n    return v + setjmp((void*)0);\n}\n", 0, 0 },
+    { "typed", "typedef double real;\nlong typed(long x)\n{\n    real d = (real)x;\n    d += 1;\n    d += 2;\n    return (long)d;\n}\n", 0, 0 },
+    { "parameter", "long parameter(double d, long x)\n{\n    long r = (long)(d + d + d + d);\n    return r + x;\n}\n", 0, 0 },
+    { "most_first",
+      "long most_first(long x)\n{\n    _Alignas(16) long rare = x;\n    long a = x;\n    long b = x;\n    long c = x;\n    long d = x;\n    long e = x;\n"
+      "    a += 1; a += 2; a += 3; a += 4;\n    b += 1; b += 2; b += 3; b += 4;\n    c += 1; c += 2; c += 3; c += 4;\n    d += 1; d += 2; d += 3; d += 4;\n    e += 1; e += 2; e += 3; e += 4;\n"
+      "    rare += 1;\n    return a + b + c + d + e + rare;\n}\n", 5, 5 },
+    { "most_last",
+      "long most_last(long x)\n{\n    long a = x;\n    long b = x;\n    long c = x;\n    long d = x;\n    long e = x;\n    _Alignas(16) long rare = x;\n"
+      "    rare += 1;\n    a += 1; a += 2; a += 3; a += 4;\n    b += 1; b += 2; b += 3; b += 4;\n    c += 1; c += 2; c += 3; c += 4;\n    d += 1; d += 2; d += 3; d += 4;\n    e += 1; e += 2; e += 3; e += 4;\n"
+      "    return a + b + c + d + e + rare;\n}\n", 5, 5 },
+    { "most_of_many",
+      "long most_of_many(long x)\n{\n"
+      "    _Alignas(16) long q0 = x;\n    _Alignas(16) long q1 = x;\n    _Alignas(16) long q2 = x;\n    _Alignas(16) long q3 = x;\n"
+      "    _Alignas(16) long q4 = x;\n    _Alignas(16) long q5 = x;\n    _Alignas(16) long q6 = x;\n    _Alignas(16) long q7 = x;\n"
+      "    _Alignas(16) long q8 = x;\n    _Alignas(16) long q9 = x;\n    _Alignas(16) long q10 = x;\n    _Alignas(16) long q11 = x;\n"
+      "    _Alignas(16) long q12 = x;\n"
+      "    long a = x;\n    long b = x;\n    long c = x;\n    long d = x;\n    long e = x;\n"
+      "    q0 += 1; q1 += 1; q2 += 1; q3 += 1; q4 += 1; q5 += 1; q6 += 1; q7 += 1; q8 += 1; q9 += 1; q10 += 1; q11 += 1; q12 += 1;\n"
+      "    a += 1; a += 2; a += 3; a += 4;\n    b += 1; b += 2; b += 3; b += 4;\n    c += 1; c += 2; c += 3; c += 4;\n    d += 1; d += 2; d += 3; d += 4;\n    e += 1; e += 2; e += 3; e += 4;\n"
+      "    return a + b + c + d + e + q0 + q1 + q2 + q3 + q4 + q5 + q6 + q7 + q8 + q9 + q10 + q11 + q12;\n}\n", 5, 5 },
+};
+
+// The rules' unit: the text's length. Its functions at the places are binary%u (a and b homes), tagged%u (p a home)
+// and member%u (n a home).
+static uint64_t tape_test_census_rules_unit(char* text, uint64_t capacity)
+{
+    char semis[BUSTER_TAPE_TEST_CENSUS_PLACES];
+    memset(semis, ';', sizeof(semis));
+    uint64_t length = (uint64_t)snprintf(text, capacity, "struct pair\n{\n    long first;\n    long second;\n};\nstruct pair pairs[2];\n");
+    for (uint32_t i = 0; i < BUSTER_TAPE_TEST_CENSUS_RULES && length + 2048u < capacity; i += 1)
+    {
+        length += (uint64_t)snprintf(text + length, capacity - length, "%s", tape_test_census_rules[i].text);
+    }
+    // A body of 260 names, w's three among its first six: a turn's lanes are 16 while 16 names or more are left.
+    length += (uint64_t)snprintf(text + length, capacity - length, "long g;\nlong long_body(void)\n{\n    long w = g;\n    w += g;\n    w += g;\n");
+    for (uint32_t i = 0; i < 126u && length + 1024u < capacity; i += 1)
+    {
+        length += (uint64_t)snprintf(text + length, capacity - length, "    g += g;\n");
+    }
+    length += (uint64_t)snprintf(text + length, capacity - length, "    g++;\n    return g;\n}\n");
+    for (uint32_t place = 0; place < BUSTER_TAPE_TEST_CENSUS_PLACES && length + 1024u < capacity; place += 1)
+    {
+        length += (uint64_t)snprintf(text + length, capacity - length,
+                                     "long binary%u(long x)\n{\n    long a = x;\n    long b = x + 1;\n    %.*s\n    long r = a & b;\n    b += 1;\n    b += r;\n    return a + b;\n}\n", place, (int)place, semis);
+        length += (uint64_t)snprintf(text + length, capacity - length,
+                                     "long tagged%u(struct pair* p)\n{\n    %.*s\n    struct pair s;\n    s = *p;\n    s = *p;\n    return p->first;\n}\n", place, (int)place, semis);
+        length += (uint64_t)snprintf(text + length, capacity - length,
+                                     "long member%u(long x)\n{\n    struct pair* n = pairs + (x & 1);\n    %.*s\n    long* f = &(n)->second;\n    n += 0;\n    return *f + n->first;\n}\n", place, (int)place, semis);
+    }
+    return length;
+}
+
+// Whether the rules' unit's object has every function's homes as its rule says.
+static bool tape_test_census_rules_check(const uint8_t* object, uint64_t size)
+{
+    bool ok = true;
+    for (uint32_t i = 0; i < BUSTER_TAPE_TEST_CENSUS_RULES + 3u * BUSTER_TAPE_TEST_CENSUS_PLACES + 1u && ok; i += 1)
+    {
+        char name[32];
+        uint32_t expected_chosen = 1;
+        uint32_t expected_taken = 1;
+        if (i == BUSTER_TAPE_TEST_CENSUS_RULES + 3u * BUSTER_TAPE_TEST_CENSUS_PLACES)
+        {
+            (void)snprintf(name, sizeof(name), "long_body");
+        }
+        else if (i < BUSTER_TAPE_TEST_CENSUS_RULES)
+        {
+            (void)snprintf(name, sizeof(name), "%s", tape_test_census_rules[i].name);
+            expected_chosen = tape_test_census_rules[i].chosen;
+            expected_taken = tape_test_census_rules[i].taken;
+        }
+        else
+        {
+            const uint32_t at = i - BUSTER_TAPE_TEST_CENSUS_RULES;
+            static const char* const kinds[3] = { "binary", "tagged", "member" };
+            (void)snprintf(name, sizeof(name), "%s%u", kinds[at % 3u], at / 3u);
+            expected_chosen = at % 3u == 0 ? 2u : 1u;
+            expected_taken = expected_chosen;
+        }
+        uint32_t chosen = 0;
+        uint32_t taken = 0;
+        const bool read = tape_test_homes(object, size, name, &chosen, &taken);
+        if (!read || chosen != expected_chosen || taken != expected_taken)
+        {
+            fprintf(stderr, "test-tape: the census's rules: %s %s%u names chosen and %u homes taken, not %u and %u\n", name, read ? "has " : "has no prologue to read: ", chosen, taken, expected_chosen, expected_taken);
+            ok = false;
+        }
+    }
+    return ok;
 }
 
 // The driver's entry (main.c), where this unit is the compiler's: a harness that builds the unit alone has none, and
@@ -6151,6 +6319,23 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             fprintf(stderr, "test-tape: the census's unit: %s\n", text == NULL ? "no memory" : (bail != NULL ? bail : "it did not compile"));
         }
         censused = object != NULL && tape_test_call(object, size, "the census's unit", -77, expected);
+        free(object);
+        free(text);
+        ok = ok && censused;
+    }
+    if (ok)
+    {
+        const uint64_t capacity = (uint64_t)BUSTER_TAPE_TEST_CENSUS_PLACES * 3u * 320u + 32768u;
+        char* const text = (char*)malloc((size_t)capacity);
+        const uint64_t length = text != NULL ? tape_test_census_rules_unit(text, capacity) : 0;
+        const char* bail = NULL;
+        uint64_t size = 0;
+        uint8_t* const object = text != NULL && tape_test_write(paths.source, text, length) && tape_test_compile(&paths, 0, 0, &bail) == 0 ? tape_test_read(paths.object, &size) : NULL;
+        if (object == NULL)
+        {
+            fprintf(stderr, "test-tape: the census's rules: %s\n", text == NULL ? "no memory" : (bail != NULL ? bail : "the unit did not compile"));
+        }
+        censused = object != NULL && tape_test_census_rules_check(object, size);
         free(object);
         free(text);
         ok = ok && censused;
