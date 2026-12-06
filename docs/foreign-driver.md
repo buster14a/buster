@@ -317,8 +317,10 @@ relocations or unwind offsets. No such pass runs after it. The final writer
 uses the selected lane count and exact/vector path.
 
 The original `Foreign`, its input mappings, the names arena, every compact
-link and the CIE history remain alive through writing. The command releases
-them after the writer returns, including error paths. The terminal CIE
+link and the CIE history remain alive through writing. A caller that goes on
+running (the source driver's mixed links, the tests) releases them after the
+writer returns, including error paths; `link-foreign`'s own process leaves
+them to its exit ("Memory and the process's exit"). The terminal CIE
 result is a caller contract, not a runtime type barrier; it must not go to
 ET_REL output or another GC/original-import pass.
 
@@ -585,6 +587,66 @@ sections (`-gz=none`), in 3.38 ms (0.96 of DWARF) against lld's 18.2 and 11.8
 and mold's 14.7 and 13.1; with `-S`, in 1.76 ms. The relocations' vector path
 takes the uncompressed DWARF in 0.96 ms against the exact path's 1.40
 ([the record](https://github.com/buster14a/buster-performance/tree/cabd9313cbdf76b566c0d63ed990c15925d466cf/docs/measurements/foreign-dwarf-395-2026-10-25)).
+
+## Memory and the process's exit
+
+`link-foreign` is a process that exits when its link is done, so it leaves its
+inputs' mappings and its arenas to the exit rather than unmap them first
+(#4273, `ForeignDriverRun.terminal`). The unmapping was `--time`'s `release`,
+which the caller waited for on any lane count: 5.1 ms of the 512 C objects'
+`-g` link and 20.5 ms of the 128 C++ objects' in #4273's comparison. The
+kernel now tears the address space down once, off the caller's wait: a
+process whose session started its lanes leaves it to the kernel's own worker,
+as a compile's does (#1444), and one that ran on lane 0 alone starts the exit
+helper (`lane_exit_helper_start`, in `main.c` after the command), a process
+that shares the address space and ends as the command does. The work moves
+rather than disappears: a link started on the same CPU as another ends shares
+it with that one's teardown. Links of the C++ `-g` program on CPU 2, each
+started as the one before ended, took 217.5 ms by `--time` (their resolution
+42.7 ms) against 205.2 ms (30.6 ms) with 200 ms between them. A sanitizer
+build releases as before, for its leak check, and `BUSTER_EXIT_HELPER=0`
+keeps the helper from starting.
+
+Its arenas take huge pages unadvised where the host gives them to every
+mapping (`arena_pages_unadvised`, as a compile's do, #1213). On the 9700X,
+whose `enabled` is `always` and `defrag` `madvise`, a fault of an advised
+arena may reclaim and compact memory before it falls back to base pages:
+#4273's profile of the C++ `-g` link, taken with 6.6 to 8.9 GB free, had
+direct compaction at 18% of one lane's samples and 24% of eight lanes', and the
+link took 251 to 671 ms across holds. Unadvised, a fault takes a free 2 MB
+block where one is at hand and a base page otherwise. Where the kernel
+doesn't compact, the two are the same link: with 12.6 to 13.2 GB free and two
+compaction stalls in all, one build with the advice kept
+(`BUSTER_TEST_HUGE_ADVICE=1`) and without it took 232.66 and 232.73 ms on one
+lane and 183.05 and 183.43 ms on its lanes for the C++ `-g` program. Where it
+does, the advised link waits for it: in the timing below, with 11 to 14 GB
+free, the kernel stalled in compaction 2,258 times during that program's
+one-lane list, in which main's links took 327 to 652 ms and this change's 262
+to 313.
+
+On the 9700X, main `d9e33d54` against it with both changes, as
+whole processes timed in turn from one list an input, each list with bald's,
+wild's, mold's and lld's links of the same input, 50, 20 or 10 ms apart,
+every link over the same output path on tmpfs; medians of 15 to 31 links, in
+ms ([the
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-foreign-kernel-4273-2026-12-06)).
+An earlier list of the C++ `-g` program, during which nothing stalled in
+compaction, had 265.1 and 234.6 ms on one lane and 198.7 and 184.1 ms on its
+lanes.
+
+| Input | 1 lane, CPU 2: main | this | | Default lanes: main | this | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| hello, PIE | 0.711 | 0.564 | −20.8% | 1.228 | 1.018 | −17.1% |
+| hello, static | 1.723 | 1.543 | −10.4% | 2.205 | 1.933 | −12.3% |
+| SQLite `-O2` | 1.354 | 1.136 | −16.1% | 1.864 | 1.624 | −12.9% |
+| SQLite `-O2 -g` | 2.237 | 1.849 | −17.4% | 2.589 | 2.401 | −7.2% |
+| RAD Debugger unit, `-O0 -g` | 3.279 | 2.766 | −15.6% | 3.201 | 2.979 | −6.9% |
+| 512 C objects `-O2` | 58.86 | 56.10 | −4.7% | 29.98 | 27.91 | −6.9% |
+| 512 C objects `-O2`, static | 62.04 | 58.92 | −5.0% | 31.84 | 28.06 | −11.8% |
+| 512 C objects `-O2 -g` | 97.77 | 89.36 | −8.6% | 58.72 | 50.97 | −13.2% |
+| buster's 45 objects, static `-g` | 71.70 | 65.66 | −8.4% | 57.02 | 51.33 | −10.0% |
+| 128 C++ objects `-O2` | 58.37 | 55.96 | −4.1% | 34.18 | 32.34 | −5.4% |
+| 128 C++ objects `-O2 -g` | 351.6 | 264.4 | −24.8% | 212.7 | 187.4 | −11.9% |
 
 ## The default lanes
 
