@@ -4569,7 +4569,7 @@ static __attribute__((noinline, cold)) void tape_cc_tls_address(TapeCC* cc, Tape
     }
 }
 
-static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, TapeValue* v, bool called);
+static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, TapeValue* v, uint32_t ident, bool called);
 
 // GNU's offsetof with an index that is a name (tape_cc_offsetof): the name's value as a long, times its element's
 // size, plus the rest of the offset, in `v`'s place.
@@ -4578,7 +4578,7 @@ static __attribute__((noinline, cold)) void tape_cc_offsetof_variable(TapeCC* cc
     *v = cc->bindings[ident];
     if (v->kind != TAPE_VALUE_IMM && v->kind != TAPE_VALUE_LOCAL && v->kind != TAPE_VALUE_GLOBAL)
     {
-        tape_cc_operand_ident_slow(cc, v, false);
+        tape_cc_operand_ident_slow(cc, v, ident, false);
     }
     const uint32_t cls = tape_cc_decay(cc, v);
     if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER))
@@ -4599,8 +4599,8 @@ static __attribute__((noinline, cold)) void tape_cc_offsetof_variable(TapeCC* cc
     }
 }
 
-// An identifier whose binding isn't a constant, a local or a global of this module. `called`: its `(` follows.
-static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, TapeValue* v, bool called)
+// An identifier `ident` whose binding isn't a constant, a local or a global of this module. `called`: its `(` follows.
+static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, TapeValue* v, uint32_t ident, bool called)
 {
     if (v >= cc->values + BUSTER_TAPE_VALUE_STACK - 8u)
     {
@@ -5364,7 +5364,7 @@ static inline __attribute__((always_inline)) void tape_expr_push_ident(TapeCC* c
 #endif
     if (__builtin_expect(((BUSTER_TAPE_KINDS_PUSHABLE >> kind) & 1u) == 0, 0))
     {
-        tape_cc_operand_ident_slow(cc, v, called);
+        tape_cc_operand_ident_slow(cc, v, ident, called);
     }
 }
 
