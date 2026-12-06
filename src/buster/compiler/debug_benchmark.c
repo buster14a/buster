@@ -18,6 +18,10 @@ static int run_debug_benchmark(int argc, char** argv)
 {
     uint32_t count = 4096;
     uint32_t rows = 64;
+    // The shapes compiled code has (#3454): the body's row second, rows whose advances need LEBs, and rows of another file.
+    bool body = false;
+    uint32_t long_eighths = 0;
+    uint32_t other_every = 0;
     bool valid = true;
     for (int i = 0; valid && i < argc; i += 1)
     {
@@ -36,6 +40,26 @@ static int run_debug_benchmark(int argc, char** argv)
             }
             i += 1;
         }
+        else if (strcmp(argv[i], "--body") == 0)
+        {
+            body = true;
+        }
+        else if ((strcmp(argv[i], "--long") == 0 || strcmp(argv[i], "--other-file") == 0) && i + 1 < argc)
+        {
+            char* end = 0;
+            const unsigned long value = strtoul(argv[i + 1], &end, 10);
+            const bool eighths = strcmp(argv[i], "--long") == 0;
+            valid = end != argv[i + 1] && *end == 0 && value <= (eighths ? 8u : 65536u);
+            if (eighths)
+            {
+                long_eighths = (uint32_t)value;
+            }
+            else
+            {
+                other_every = (uint32_t)value;
+            }
+            i += 1;
+        }
         else
         {
             valid = false;
@@ -46,37 +70,50 @@ static int run_debug_benchmark(int argc, char** argv)
     DebugFunction* functions = BUSTER_ARENA_PUSH_ARRAY(&arena, DebugFunction, count);
     uint32_t* offsets = BUSTER_ARENA_PUSH_ARRAY(&arena, uint32_t, (uint64_t)count * rows);
     uint32_t* lines = BUSTER_ARENA_PUSH_ARRAY(&arena, uint32_t, (uint64_t)count * rows);
+    uint32_t* row_files = BUSTER_ARENA_PUSH_ARRAY(&arena, uint32_t, (uint64_t)count * rows);
     uint64_t* addresses = BUSTER_ARENA_PUSH_ARRAY(&arena, uint64_t, count);
     DebugOutput output = { 0 };
-    valid &= functions != 0 && offsets != 0 && lines != 0 && addresses != 0;
-    const String8 file = BUSTER_S8("generated.c");
+    valid &= functions != 0 && offsets != 0 && lines != 0 && row_files != 0 && addresses != 0;
+    const String8 files[2] = { BUSTER_S8("generated.c"), BUSTER_S8("generated.h") };
     const DebugUnit unit = {
         .directory = BUSTER_S8("."),
-        .files = &file,
-        .file_count = 1,
+        .files = files,
+        .file_count = other_every != 0 ? 2 : 1,
         .functions = functions,
         .function_count = count,
         .offsets = offsets,
         .lines = lines,
+        .row_files = other_every != 0 ? row_files : 0,
         .row_count = count * rows,
     };
     if (valid)
     {
+        uint64_t address = 0x401000;
         for (uint32_t function = 0; function < count; function += 1)
         {
             functions[function] = (DebugFunction){
                 .name = BUSTER_S8("generated"),
-                .size = rows * 8 + 1,
                 .first_row = function * rows,
                 .row_count = rows,
                 .line = function + 1,
+                .prologue_end = body ? (rows < 2 ? 1 : 2) : 0,
             };
-            addresses[function] = 0x401000 + (uint64_t)function * (rows * 8 + 16);
+            uint32_t offset = 0;
             for (uint32_t row = 0; row < rows; row += 1)
             {
-                offsets[function * rows + row] = row * 8;
-                lines[function * rows + row] = function + 1 + row / 3;
+                // A long row's address advance is past a special opcode's reach; which rows are long follows no group's
+                // place.
+                const uint32_t index = function * rows + row;
+                const bool is_long = ((index * 2654435761u) >> 29) < long_eighths;
+                offset += row == 0 ? 0 : is_long ? 24 : 8;
+                offsets[index] = offset;
+                lines[index] = function + 1 + row / 3;
+                row_files[index] = other_every != 0 && index % other_every == other_every - 1 ? 1 : 0;
             }
+            // Eight bytes of code after the last row's, and fifteen between functions.
+            functions[function].size = offset + 9;
+            addresses[function] = address;
+            address += offset + 24;
         }
         valid &= debug_write(&unit, &output) == DEBUG_ERROR_CAPACITY;
         output.line_addresses = BUSTER_ARENA_PUSH_ARRAY(&arena, uint32_t, count);
@@ -145,6 +182,15 @@ static int run_debug_benchmark(int argc, char** argv)
             output_bytes += output.sections[section].size;
         }
         printf("debug: %u functions, %u rows, %llu output bytes; no emitter scratch; 21 passes, %u iterations\n", count, unit.row_count, (unsigned long long)output_bytes, iterations);
+        if (body || long_eighths != 0 || other_every != 0)
+        {
+            printf("  shape: %s, %u of 8 rows' advances in LEBs", body ? "the body's row second" : "no body's row", long_eighths);
+            if (other_every != 0)
+            {
+                printf(", another file's row every %u", other_every);
+            }
+            printf("\n");
+        }
         const double denominator = (double)unit.row_count * iterations;
         printf("  %.3f ns/row [%.3f, %.3f]; %.3f ms/unit; %.3f GB/s", samples[10] / denominator, samples[0] / denominator, samples[20] / denominator,
                (double)samples[10] / iterations / 1000000, (double)output_bytes * iterations / samples[10]);
@@ -163,7 +209,7 @@ static int run_debug_benchmark(int argc, char** argv)
     }
     if (!valid)
     {
-        fprintf(stderr, "debug benchmark: invalid arguments, allocation failure or a failed write\nusage: benchmark-debug [--functions N] [--rows N]\n");
+        fprintf(stderr, "debug benchmark: invalid arguments, allocation failure or a failed write\nusage: benchmark-debug [--functions N] [--rows N] [--body] [--long EIGHTHS] [--other-file EVERY]\n");
     }
     arena_release(&arena);
     return valid ? 0 : 1;

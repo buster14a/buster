@@ -22,7 +22,8 @@ requirements. [Command index](README.md).
   `skipped: needs perf, not found on PATH` (or
   `--version exited with status N`), while a present perf's wrong
   samples still fail. `benchmark-debug` measures validation through address
-  finalization. [The debug guide](../../docs/debug.md) records the contract and a function's body's row
+  finalization (`--body`, `--long` and `--other-file` give its input the shapes
+  compiled code has). [The debug guide](../../docs/debug.md) records the contract and a function's body's row
   (`DebugFunction.prologue_end`); a unit's rows may name files of their own
   (`DebugUnit.row_files`, #2541: an expanded callee's from another file), which
   the line program follows by `DW_LNS_set_file`, test-debug's digest and decoder
