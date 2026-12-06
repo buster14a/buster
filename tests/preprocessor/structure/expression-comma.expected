@@ -1,0 +1,5 @@
+%d/structure.c:3:5: warning: comma operator in operand of #if [-Wpedantic]
+%d/structure.c:2:23: note: expanded from macro 'COMMA'
+%d/structure.c:6:9: warning: comma operator in operand of #if [-Wpedantic]
+%d/structure.c:8:10: warning: comma operator in operand of #if [-Wpedantic]
+%d/structure.c:14:7: warning: comma operator in operand of #if [-Wpedantic]
