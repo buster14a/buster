@@ -817,6 +817,9 @@ struct TapeCC
     // (tape_cc_hint_effect). `hinted` counts both, `expected` the second ones.
     uint32_t hinted;
     uint32_t expected;
+    // BUSTER_TAPE_TYPE_VOLATILES while a hint's operand is open, else 0: a binary operator's one rare test takes a
+    // volatile operand's type there (tape_cc_binary), whose read in place is an effect (#4196, #4207).
+    uint32_t hint_volatiles;
     // Where a call's comma looks further (tape_expr_comma): at the value stack's end, or lower while a __builtin_expect's
     // first argument is being read, whose comma opens the second (tape_cc_argument_watch).
     TapeValue* argument_limit;

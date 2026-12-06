@@ -212,6 +212,7 @@ static void tape_cc_hint_open(TapeCC* cc, TapeValue* callee, uint32_t expect)
     tape_cc_dead_enter(cc);
     cc->hinted += 1;
     cc->expected += expect;
+    cc->hint_volatiles = BUSTER_TAPE_TYPE_VOLATILES;
 }
 
 // A hint's name as an operand. `called`: its `(` follows.
@@ -283,6 +284,7 @@ static __attribute__((noinline, cold)) void tape_cc_hint_close(TapeCC* cc, TapeV
     tape_cc_dead_leave(cc);
     cc->hinted -= 1;
     cc->expected -= expect;
+    cc->hint_volatiles = cc->hinted != 0 ? BUSTER_TAPE_TYPE_VOLATILES : 0u;
 }
 
 static void tape_cc_hint_effect(TapeCC* cc);

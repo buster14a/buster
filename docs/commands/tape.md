@@ -549,7 +549,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   is past its caller's and one that isn't, and a target string clang ignores
   with and without `-w`. A unit the features allow is the path's object; one
   they don't names its reason in the path's log and isn't.
-- **Refusals.** 472 units the path must leave (a syntax error, an
+- **Refusals.** 476 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -626,7 +626,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   the field's width holds that an address's truth made. Three are a
   function-like macro defined again with another body, one used with an
   argument too few, and an unused one whose `#` stringifies no parameter,
-  which is clang's error where it is defined. Fourteen are #4205, #4206 and
+  which is clang's error where it is defined. Eighteen are #4205, #4206 and
   #4207's: an `__int128` and a `long` given a pointer by `+=` and `-=`, and
   `&` of a pointer and an `__int128` (clang's errors); a constant
   conditional assigned, incremented, its address taken and its record's
@@ -634,9 +634,11 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   (clang's incompatible operand types); an increment and a call of a
   function that is neither const nor pure in `__builtin_assume`'s operand,
   compiled without `-w` (`-Wassume`; the program above has them under `-w`),
+  and a volatile object compared in place and a volatile member read there,
   `__builtin_assume`'s name in parentheses (the full pipeline's refusal),
   and an increment, an assignment and a call in `__builtin_expect`'s second
-  argument.
+  argument, and a volatile object discarded and added in place there (#4196's
+  reads, which clang makes where it doesn't fold the first argument).
 
 - **`-g`** (`c_tape_debug_test.c`). Every program above is compiled with
   `-g` too (the path's second unit, `c_tape_compile_g`): its object must be
@@ -950,8 +952,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   clang's `-Wassume` (the operand is dropped), and leaves unless `-w` is given; in `__builtin_expect`'s second
   argument it leaves, since clang runs that argument only where it can't fold the first (a const local's value or an
   address compared it folds, and the path doesn't). Either hint's name that its `(` doesn't follow leaves. Wider: a
-  builtin's call counts as an effect, as a const one doesn't for clang. Narrower: a volatile object read in
-  `__builtin_assume`'s operand is `-Wassume` for clang, which the full pipeline doesn't say either; it isn't read.
+  builtin's call counts as an effect, as a const one doesn't for clang. A volatile object's read there is an effect
+  too (#4196), as clang's `-Wassume` takes it, outside `sizeof`'s operand: in decay's slow way
+  (`tape_cc_volatile_read`), discarded (`tape_cc_discard_volatile`), and as a binary operator's operand, which it reads
+  in place (`TapeCC.hint_volatiles`, one more bitwise term in the operator's rare test). The full pipeline doesn't
+  say `-Wassume` for any of these.
   The code isn't kept, so a plain `-c`'s object names no symbol only a hint's operand reads, as clang's at `-O0`
   doesn't; the full pipeline's does, so a link's unit keeps such a symbol as it keeps a discarded address
   (`tape_cc_keep_symbol`: an address, a read and a pure call there) and leaves where its object neither defines nor

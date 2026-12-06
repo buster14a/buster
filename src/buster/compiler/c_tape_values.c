@@ -935,6 +935,23 @@ static __attribute__((noinline, cold)) void tape_cc_volatile_load(TapeCC* cc, Ta
     v->flags = flags;
 }
 
+static void tape_cc_hint_effect(TapeCC* cc);
+
+// A volatile object's value: read where code is kept (tape_cc_volatile_load). In a hint's operand, whose code isn't kept
+// (#4207), the read is an effect, as an assignment is there, and clang's -Wassume: __builtin_expect's second argument,
+// which clang reads where it can't fold the first, leaves too (tape_cc_hint_effect). Not in sizeof's operand.
+static __attribute__((noinline, cold)) void tape_cc_volatile_read(TapeCC* cc, TapeValue* v, uint32_t cls)
+{
+    if (cc->dead == 0)
+    {
+        tape_cc_volatile_load(cc, v, cls);
+    }
+    else if ((cc->hinted != 0) & (cc->unevaluated == 0))
+    {
+        tape_cc_hint_effect(cc);
+    }
+}
+
 // Arrays become pointers to their first element, functions pointers to themselves, bit-fields their values, a volatile
 // object its value. The value's class after it.
 static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeValue* v, uint32_t cls)
@@ -981,9 +998,9 @@ static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeVal
         v->imm = 0;
         result = TAPE_CLASS_I32;
     }
-    else if ((tape_cc_own_qualifiers(v->type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0 && ((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0 && cc->dead == 0)
+    else if ((tape_cc_own_qualifiers(v->type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0 && ((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0)
     {
-        tape_cc_volatile_load(cc, v, cls);
+        tape_cc_volatile_read(cc, v, cls);
     }
     return result;
 }
@@ -1557,14 +1574,20 @@ static __attribute__((noinline, cold)) void tape_cc_discard_volatile(TapeCC* cc,
 {
     TapeValue value = *v;
     const uint32_t cls = tape_cc_class(cc, value.type);
-    if ((tape_cc_own_qualifiers(value.type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0 && ((BUSTER_TAPE_KINDS_MEMORY >> value.kind) & 1u) != 0 &&
-        (value.flags & BUSTER_TAPE_VALUE_WRITTEN) == 0 && cls != TAPE_CLASS_ARRAY && cls != TAPE_CLASS_FUNCTION && cc->dead == 0)
+    const bool object = (tape_cc_own_qualifiers(value.type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0 && ((BUSTER_TAPE_KINDS_MEMORY >> value.kind) & 1u) != 0 &&
+                        (value.flags & BUSTER_TAPE_VALUE_WRITTEN) == 0 && cls != TAPE_CLASS_ARRAY && cls != TAPE_CLASS_FUNCTION;
+    if (object && cc->dead == 0)
     {
         if (cls == TAPE_CLASS_RECORD)
         {
             tape_cc_bail(cc, "a volatile record's value, discarded");
         }
         (void)tape_cc_decay_slow(cc, &value, cls);
+    }
+    else if (object && (cc->hinted != 0) & (cc->unevaluated == 0))
+    {
+        // In a hint's operand, whose code isn't kept, the read is an effect (#4207, tape_cc_volatile_read).
+        tape_cc_hint_effect(cc);
     }
     tape_cc_discard_value(cc, &value);
 }
@@ -3820,6 +3843,19 @@ static __attribute__((noinline, cold)) void tape_cc_binary_designators(TapeCC* c
     }
 }
 
+// A binary operator's operands in a hint's operand (#4207), whose code isn't kept: a volatile object among them, which
+// the operator reads in place where code is kept (#4196), is read there, an effect (tape_cc_volatile_read). Not in
+// sizeof's operand.
+static __attribute__((noinline, cold)) void tape_cc_hint_operands(TapeCC* cc, const TapeValue* a, const TapeValue* b)
+{
+    const bool a_object = (tape_cc_own_qualifiers(a->type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0 && ((BUSTER_TAPE_KINDS_MEMORY >> a->kind) & 1u) != 0;
+    const bool b_object = (tape_cc_own_qualifiers(b->type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0 && ((BUSTER_TAPE_KINDS_MEMORY >> b->kind) & 1u) != 0;
+    if ((a_object || b_object) && cc->unevaluated == 0)
+    {
+        tape_cc_hint_effect(cc);
+    }
+}
+
 // A pointer and a 128-bit integer (#4205): added or subtracted, the integer is an index, which clang narrows to the
 // pointer's 64 bits before it scales it, so the result is the pointer's arithmetic. The index's class is made I64 or
 // U64 in place; any other operator is the pointer path's to refuse. Wider: an index past 64 bits (a pool constant).
@@ -3851,8 +3887,14 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
     // path, where an array's or a function's designator compared with a null pointer constant is looked at first.
     uint32_t ca = tape_cc_class(cc, a->type);
     uint32_t cb = tape_cc_class(cc, b->type);
-    if (__builtin_expect((ca >= TAPE_CLASS_F80) | (cb >= TAPE_CLASS_F80), 0))
+    // (In a hint's operand a volatile qualifier at any level takes it too, TapeCC.hint_volatiles: an object an operator
+    // reads in place is read there, #4207.)
+    if (__builtin_expect((ca >= TAPE_CLASS_F80) | (cb >= TAPE_CLASS_F80) | (((a->type | b->type) & cc->hint_volatiles) != 0), 0))
     {
+        if (cc->hint_volatiles != 0)
+        {
+            tape_cc_hint_operands(cc, a, b);
+        }
         tape_cc_binary_designators(cc, token, a, b, ca, cb);
         ca = ca >= TAPE_CLASS_F80 ? tape_cc_decay_slow(cc, a, ca) : ca;
         cb = cb >= TAPE_CLASS_F80 ? tape_cc_decay_slow(cc, b, cb) : cb;

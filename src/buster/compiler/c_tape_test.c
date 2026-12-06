@@ -1314,6 +1314,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "a volatile object compared in place in __builtin_assume's operand, without -w (-Wassume; #4196, #4207)",
+        .source = "volatile long v = 3;\nlong run(long x)\n{\n    __builtin_assume(v > 0);\n    return x;\n}\n",
+        .reason = "(-Wassume)",
+        .loud = true,
+    },
+    {
+        .name = "a volatile member read in __builtin_assume's operand, without -w (-Wassume; #4196, #4207)",
+        .source = "struct S\n{\n    volatile long m;\n};\nstruct S s = { 4 };\nlong run(long x)\n{\n    __builtin_assume(s.m);\n    return x;\n}\n",
+        .reason = "(-Wassume)",
+        .loud = true,
+    },
+    {
         .name = "__builtin_assume's name in parentheses, called (the full pipeline's refusal; #4207)",
         .source = "long run(long x)\n{\n    (__builtin_assume)(x > 0);\n    return x;\n}\n",
         .reason = "a hint's builtin that isn't called",
@@ -1331,6 +1343,16 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "an assignment in __builtin_expect's second argument (#4207)",
         .source = "long run(long x)\n{\n    long r = __builtin_expect(x, x = 1);\n    return r + x;\n}\n",
+        .reason = "an effect in __builtin_expect's second argument",
+    },
+    {
+        .name = "a volatile object discarded as __builtin_expect's second argument, which clang reads where the first doesn't fold (#4196, #4207)",
+        .source = "volatile long v = 3;\nlong run(long x)\n{\n    return __builtin_expect(x, v);\n}\n",
+        .reason = "an effect in __builtin_expect's second argument",
+    },
+    {
+        .name = "a volatile object added in place in __builtin_expect's second argument (#4196, #4207)",
+        .source = "volatile long v = 3;\nlong run(long x)\n{\n    return __builtin_expect(x, x + v);\n}\n",
         .reason = "an effect in __builtin_expect's second argument",
     },
     {
