@@ -2068,7 +2068,9 @@ path compiles, and does not keep, before it knows that.
   integers in the first eightbyte alone is memory's; one that is the `long double` and nothing else is passed in
   memory and returned in `st(0)`. The path classes the first two as the ABI does and leaves a unit that returns the
   third, or that passes a record whose classes depend on its members' order (a floating member beside the `long
-  double`: X87 merged with SSE is memory's, unless an integer came first).
+  double`: X87 merged with SSE is memory's, unless an integer came first). A record of 16 bytes with a `__float128`
+  in it (SSE, SSEUP: vector registers) stayed memory's until #4096; the path now leaves a unit that passes or
+  returns one.
 - **A packed record** was memory's too wherever a member was wider than a byte. The rule is narrower: it is
   memory's where a member isn't at a multiple of its type's alignment, and a `struct { int a; int b; }` that is
   packed is one register's. Against code compiled by clang both were wrong, in either direction (a caller by one

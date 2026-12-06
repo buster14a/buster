@@ -360,6 +360,55 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "struct wide { _Alignas(32) long a; int b; };\nstatic long take(int n, ...)\n{\n    __builtin_va_list ap;\n    __builtin_va_start(ap, n);\n    long a = __builtin_va_arg(ap, struct wide).a;\n    __builtin_va_end(ap);\n    return a + n;\n}\nlong run(long x)\n{\n    return take(1, x);\n}\n",
     },
     {
+        // A record of 16 bytes with a __float128 in it (#4096): SSE and SSEUP, a vector register's where clang passes
+        // and returns it, and no class of the path's, which made it memory's (a caller read zeros, a callee crashed).
+        .name = "an argument that is a record of one __float128",
+        .source = "struct quad { __float128 v; };\nextern long take(struct quad q);\nstruct quad g;\nlong run(long x)\n{\n    return take(g) + x;\n}\n",
+        .reason = "an argument of a type the path doesn't pass",
+    },
+    {
+        .name = "a parameter that is a record of one __float128",
+        .source = "struct quad { __float128 v; };\nlong take(struct quad q) { return sizeof(q); }\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a parameter of an incomplete record type, or of one the path doesn't class",
+    },
+    {
+        .name = "a function that returns a record of one __float128",
+        .source = "struct quad { __float128 v; };\nstruct quad g;\nstruct quad make(void) { return g; }\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a function whose result's type the path doesn't return",
+    },
+    {
+        .name = "a call whose result is a record of one __float128",
+        .source = "struct quad { __float128 v; };\nextern struct quad make(void);\nstruct quad g;\nlong run(long x)\n{\n    g = make();\n    return x;\n}\n",
+        .reason = "a call whose result's type the path doesn't return",
+    },
+    {
+        .name = "va_arg of a record of one __float128",
+        .source = "struct quad { __float128 v; };\nstruct quad g;\nstatic long take(int n, ...)\n{\n    __builtin_va_list ap;\n    __builtin_va_start(ap, n);\n    g = __builtin_va_arg(ap, struct quad);\n    __builtin_va_end(ap);\n    return n;\n}\nlong run(long x)\n{\n    return take((int)x);\n}\n",
+        .reason = "va_arg of a type the path doesn't fetch",
+    },
+    {
+        .name = "an argument that is a record of an array of one __float128",
+        .source = "struct quads { __float128 v[1]; };\nextern long take(struct quads q);\nstruct quads g;\nlong run(long x)\n{\n    return take(g) + x;\n}\n",
+        .reason = "an argument of a type the path doesn't pass",
+    },
+    {
+        .name = "an argument that is a record around a record of one __float128",
+        .source = "struct quad { __float128 v; };\nstruct holder { struct quad q; };\nextern long take(struct holder h);\nstruct holder g;\nlong run(long x)\n{\n    return take(g) + x;\n}\n",
+        .reason = "an argument of a type the path doesn't pass",
+    },
+    {
+        // INTEGER, then SSEUP alone, which is SSE: a general register and a vector one.
+        .name = "an argument that is a union of a __float128 and a long",
+        .source = "union either { __float128 v; long l; };\nextern long take(union either e);\nlong run(long x)\n{\n    union either e;\n    e.l = x;\n    return take(e);\n}\n",
+        .reason = "an argument of a type the path doesn't pass",
+    },
+    {
+        // SSE, then SSEUP merged with SSE: two vector registers.
+        .name = "a parameter that is a union of a __float128 and two doubles",
+        .source = "union either { __float128 v; double d[2]; };\nlong take(union either e) { return (long)e.d[1]; }\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a parameter of an incomplete record type, or of one the path doesn't class",
+    },
+    {
         .name = "a designator in a scalar's compound literal",
         .source = "long run(long x)\n{\n    return (int){ [0] = (int)x };\n}\n",
     },
