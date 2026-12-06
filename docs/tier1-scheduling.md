@@ -199,8 +199,13 @@ the allocation sees: that trade is what this variant measures.
 
 Blocks keep their instruction counts, so the block offsets, the extra column,
 the side tables and the labels are unchanged; the instruction columns are
-permuted within blocks and every value operand (a, b and c by `ir_value_mask`,
-phi incomings and call arguments) renamed. With `--verify`, the driver copies
+permuted within blocks and every value operand renamed: a, b and c by
+`ir_value_mask`, and the values in the extra column, phi incomings, call
+arguments and, past their direct operands (`ir_extra_value_count`), a ternary
+intrinsic's third operand and a scatter's stored vector and mask. Until #4231
+those last kept their old numbers, so that a `vpermi2b`'s table read another
+vector after this variant and a loop's failed the optimizer's verification
+after the operand sink. With `--verify`, the driver copies
 the columns first and `tier1_schedule_ir_verify` checks the result from the copy
 alone: a permutation within each block, every barrier in its place, each
 instruction at its new place with its operands renamed, every operand defined
@@ -249,7 +254,13 @@ inputs through each scheduling path.
 stores, multiplications and flags by both paths with each variant under
 `--verify`, runs it against clang's build, and requires code to have moved under
 both variants and none without the option; the postallocation variant's record
-count must be the unscheduled build's. c-testsuite's 220 programs pass with
+count must be the unscheduled build's. Its shuffles' fixture (#4231), compiled
+for x86-64-v4 with VBMI by each variant under `--verify`, runs a `vpermi2b`
+whose table this variant moves, a scatter whose stored row and mask it moves,
+and a loop of each whose increment the sink moves past the load the barrier
+reads in extra, against clang's build. `test-ir-optimize` runs the same shapes
+as IR fixtures through each pass, `tier1_schedule_ir_verify` and the shared
+interpreter. c-testsuite's 220 programs pass with
 either variant under `--verify` (`test-c-testsuite --tier1 --compiler` with a
 wrapper adding the option), every function by Tier 1.
 

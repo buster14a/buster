@@ -2807,16 +2807,18 @@ static Tier1EmitError tier1_emit_cfg_x87(const IrFunction* function, Tier1EmitRe
     }
     else if (valid && kind == BUSTER_TIER1_X87_COMPARE)
     {
-        // fucomip of the operands in the order that makes each condition one unordered operands fail, as ucomisd's: st0
+        // fcomip of the operands in the order that makes each condition one unordered operands fail, as comisd's: st0
         // a for ==, !=, > and >=, b for < and <= (b > a and b >= a); == and != with the parity flag, through the scratch
-        // register.
+        // register. fcomip is the signaling comparison, C's <, <=, > and >=, which raise invalid for a quiet NaN too;
+        // == and != take fucomip, the quiet one, which raises it for a signaling NaN alone (C23 F.3, #4233).
         const uint32_t condition = holes->condition;
         const bool swapped = condition == IR_LT || condition == IR_LE;
+        const bool quiet = condition == IR_EQ || condition == IR_NE;
         const uint8_t d = holes->destination;
         valid = d < 16 && condition <= IR_GE;
         records[count++] = tier1_emit_cfg_x87_load(emitted, swapped ? a : b, base, swapped ? left : right);
         records[count++] = tier1_emit_cfg_x87_load(emitted, swapped ? b : a, base, swapped ? right : left);
-        records[count++] = tier1_emit_cfg_x87_register(X86_FORM_FUCOMIP_ST0_ST, 1);
+        records[count++] = tier1_emit_cfg_x87_register(quiet ? X86_FORM_FUCOMIP_ST0_ST : X86_FORM_FCOMIP_ST0_ST, 1);
         records[count++] = tier1_emit_cfg_x87_register(X86_FORM_FSTP_ST, 0);
         if (condition == IR_EQ || condition == IR_NE)
         {

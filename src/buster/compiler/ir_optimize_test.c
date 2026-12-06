@@ -2209,6 +2209,7 @@ static __attribute__((unused)) int run_ir_optimize_tests(int argc, char** argv)
         ir_switch_table_tests(&test);
         tier1_schedule_ir_test_empty_segments(&test);
         tier1_schedule_ir_test_segment(&test);
+        tier1_schedule_ir_test_extra_values(&test);
         tier1_sink_ir_tests(&test);
         const bool digests = test.if_convert_digest == BUSTER_IR_OPTIMIZE_TEST_IF_CONVERT_DIGEST && test.thread_digest == BUSTER_IR_OPTIMIZE_TEST_THREAD_DIGEST &&
                              test.sink_digest == BUSTER_IR_OPTIMIZE_TEST_SINK_DIGEST;

@@ -72,12 +72,13 @@ through `testfixture` (below).
 - `test-sqlite --clang PATH --sqlite DIR --tests DIR --scripts DIR
   [--directory DIR] [--keep]` builds the `sqlite3` shell (`shell.c` and
   `sqlite3.c`, with configure's shell options and math functions) by clang -O0,
-  Tier 0, `--tier1` and the tape path. The driver tries the tape path for one
-  unit to an object alone (a command that links ignores `--tape`), so that
-  build is each file by `-c --tape`, whose object's `.comment` must say the
-  tape path wrote it for `sqlite3.c` (a unit that path leaves is the full
-  pipeline's, which Tier 0's build already is; `shell.c` may be either's, and
-  the command says which), and the two objects linked by the driver. Each
+  Tier 0 (`--no-tape`), `--tier1` and the tape path. The tape path's build is
+  the one command the others are, with `--tape` (#3817: a command that links
+  compiles its units by that path and links their objects from memory). It
+  must be that path's: `BUSTER_TEST_TAPE_BAILS` must not list `sqlite3.c`, nor
+  a link of the path's objects that failed (a unit that path leaves is the
+  full pipeline's, which Tier 0's build already is; `shell.c` may be either's,
+  and the command says which). Each
   build runs SQLite's CLI tests (the nine `.sql`
   files `test/shellB.test` runs, in `--tests`, each as `sqlite3 :memory:
   ".read FILE"`), which must end "N tests run with 0 errors", and the scripts

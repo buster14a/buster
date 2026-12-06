@@ -1592,18 +1592,18 @@ jobs:
         # every CPU. Its linkers' side, most of the step, times GNU ld, lld, mold and wild, which no pull request
         # changes, and link-foreign on the same command lines: it runs where `changes` doesn't rule it out (its
         # baselines).
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (needs.changes.outputs.baselines != 'false') }}
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (needs.changes.outputs.baselines != 'false') }}
         env:
           BUSTER_CAMPAIGN_CASE: c027
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          ./build/compiler benchmark-link --cpus "$cpu"
+          ./build/compiler benchmark-link --cpus "$cpu" --no-linker-fork
 
       - name: Benchmark the whole link by the direct path
         id: c028
         # Every other pull request's: the direct path's times, and its programs must still run as their models predict.
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (needs.changes.outputs.baselines == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',link,'))) }}
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (needs.changes.outputs.baselines == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',link,'))) }}
         env:
           BUSTER_CAMPAIGN_CASE: c028
         shell: bash tools/ci/campaign-step.sh {0}
@@ -2473,7 +2473,8 @@ jobs:
         # dispatched runs. #1116 also gates all 34 Lua sources' Tier 1 function bytes against matching clang -O0 bytes,
         # with luac.c included, and #2646 sqlite3.c's, using paired objects rather than linked-executable sizes. The
         # dispatched runs (the nightly's) also time the same builds' compiles in 3 rounds (#138's compile time, about 40 s
-        # more); a pull request's run leaves them out, to keep its job short.
+        # more); a pull request's run leaves them out, to keep its job short. --tape (#3817) adds the tape path's build,
+        # one command that compiles and links each program: it fails where the path leaves a unit or its objects' link.
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'programs' && (needs.changes.outputs.tier1_programs != 'false') }}
         timeout-minutes: 5
         env:
@@ -2502,7 +2503,7 @@ jobs:
               compiles=(--compiles 3)
           fi
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          taskset -c "$cpu" ./build/compiler measure-tier1-programs --check-code-size --runs 11 "${compiles[@]}" --clang clang --tcc "$tcc" --sqlite "$sqlite" --speedtest "$inputs" --lua "$inputs/lua-5.4.8/src" --scripts "$scripts" --directory /tmp
+          taskset -c "$cpu" ./build/compiler measure-tier1-programs --check-code-size --tape --runs 11 "${compiles[@]}" --clang clang --tcc "$tcc" --sqlite "$sqlite" --speedtest "$inputs" --lua "$inputs/lua-5.4.8/src" --scripts "$scripts" --directory /tmp
 
       - name: Capture the generated-program quality portfolio
         id: c078
