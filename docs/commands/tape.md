@@ -311,6 +311,28 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   ([why](../tape-path.md#a-bodys-tokens-copied-as-runs-3743)): empty
   arguments at either end and in the middle, parameters with and without
   white space around them, and `##` operands.
+- **Volatile accesses** (#4196, `tape_test_volatiles`). 29 programs are each
+  given a volatile object's address, and each access the C program makes must
+  be one instruction's at the object's own width: a value discarded (`(void)*p`,
+  an expression statement, a comma's left operand, a statement expression's,
+  a constant condition's arm), narrowed by a cast, an argument, an initializer
+  or a return, tested (`if`, `!`, `==`, `&&`, `||`, `do`-`while`, `switch`), a
+  record's member and a volatile member, two bit-fields of one 32-bit unit,
+  `float`, `double`, `long double`, a pointer and `__int128` (two 8-byte
+  halves), and two discarded assignments and a compound one, which are not
+  read back. A result can't tell a narrower read, so the test counts: the
+  object lies at or across a page kept `PROT_NONE`, each fault there is
+  counted as a read or a write (the fault's error code), the page is opened
+  for that one instruction (the trap flag stops the program after it) and
+  closed again. Each program runs five times on the same bytes: with the
+  object within the page, with only its first byte in it and with only its
+  last (each access counted, so it covers both ends), and just after the page
+  and just before it (none counted, so none is wider); the bytes around the
+  object stay as they were. The counts and results are clang 23.1's at `-O2`,
+  and `--cross-check` checks clang's object and the full pipeline's
+  (`--no-tape`) against them too. Against the path before #4196 21 of them
+  fail. A bit-field narrower than its declared type, whose unit's bytes the
+  path reads and writes whole where clang takes fewer, is not among them.
 - **Search directories.** Five directories of real files, searched in
   turn ([what their lists are for](../tape-path.md#the-units-files-3743)).
   Two names that are nowhere have every directory listed or given up on,
@@ -474,7 +496,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   is past its caller's and one that isn't, and a target string clang ignores
   with and without `-w`. A unit the features allow is the path's object; one
   they don't names its reason in the path's log and isn't.
-- **Refusals.** 455 units the path must leave (a syntax error, an
+- **Refusals.** 456 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -488,7 +510,9 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   of a function whose symbol has another. Two are `typeof` of an expression
   and of a type name that isn't a typedef's; one is `__auto_type`. Three are
   `__builtin_isnan`'s: of an integer and of two arguments (clang's errors),
-  and `__builtin_isnanf`, a name clang doesn't have. Thirteen
+  and `__builtin_isnanf`, a name clang doesn't have. One is a volatile
+  record's value discarded (#4196), which clang reads by copying it, as the
+  path doesn't. Thirteen
   are `long double`'s: a constant past the type's largest value and one that
   rounds to zero (clang's warnings); a record that is a `long double` and
   nothing else as a function's result, defined or called (the ABI returns it
