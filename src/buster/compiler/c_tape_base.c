@@ -37,6 +37,13 @@
 #ifndef BUSTER_TAPE_DWARF
 #define BUSTER_TAPE_DWARF 0
 #endif
+// A third unit, c_tape_stream.c, sets BUSTER_TAPE_STREAM (#4191: the generator's stream sink, c_tape_stream.h).
+// BUSTER_TAPE_VARIANT is either of the two: a unit with no tests of its own, and so with no second copy of the state
+// the first unit's tests set and read (a command that reached both copies would set one and compile by the other).
+#ifndef BUSTER_TAPE_STREAM
+#define BUSTER_TAPE_STREAM 0
+#endif
+#define BUSTER_TAPE_VARIANT (BUSTER_TAPE_DWARF || BUSTER_TAPE_STREAM)
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Token kinds. A kind is a byte; the generator's tables are indexed by it, so the order below is part of the contract:
@@ -158,6 +165,7 @@ typedef enum TapeKind
     TAPE_KW_OFFSETOF,      // __builtin_offsetof
     TAPE_KW_TYPES_COMPATIBLE, // __builtin_types_compatible_p
     TAPE_KW_CHOOSE_EXPR,   // __builtin_choose_expr
+    TAPE_KW_CONSTANT_P,    // __builtin_constant_p: its argument isn't code (TAPE_BUILTIN_CONSTANT_P, #4122)
     TAPE_KW_FUNC_NAME,     // __func__, __FUNCTION__ and __PRETTY_FUNCTION__: clang's keywords, no declaration's name (#3820)
     TAPE_KW_LAST = TAPE_KW_FUNC_NAME,
     TAPE_PRAGMA_PACK,      // #pragma pack, at file scope: data the alignment records' members are packed to from here
@@ -300,6 +308,7 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_KW_OFFSETOF] = "__builtin_offsetof",
     [TAPE_KW_TYPES_COMPATIBLE] = "__builtin_types_compatible_p",
     [TAPE_KW_CHOOSE_EXPR] = "__builtin_choose_expr",
+    [TAPE_KW_CONSTANT_P] = "__builtin_constant_p",
     [TAPE_KW_FUNC_NAME] = "__func__",
     [TAPE_PRAGMA_PACK] = "#pragma pack",
     [TAPE_PRAGMA_LOOP] = "#pragma clang loop",
@@ -401,6 +410,7 @@ static const TapeKeyword tape_keywords[] = {
     { "__builtin_offsetof", TAPE_KW_OFFSETOF, 0 },
     { "__builtin_types_compatible_p", TAPE_KW_TYPES_COMPATIBLE, 0 },
     { "__builtin_choose_expr", TAPE_KW_CHOOSE_EXPR, 0 },
+    { "__builtin_constant_p", TAPE_KW_CONSTANT_P, 0 },
     { "__func__", TAPE_KW_FUNC_NAME, 0 },
     { "__FUNCTION__", TAPE_KW_FUNC_NAME, 0 },
     { "__PRETTY_FUNCTION__", TAPE_KW_FUNC_NAME, 0 },
@@ -425,8 +435,6 @@ struct TapeArena
     uint64_t used;
     bool huge;             // the unit is large enough for tape_arena_span_huge's spans to be of huge pages
     uint8_t huge_way;      // how a span of huge pages is asked for (tape_huge_way)
-    bool piped;            // the front is to run on a thread of its own (c_tape_pipe.c): the tables another thread
-                           // reads while the front writes are laid out for that (TapeIdents.name_of)
 };
 
 // How a span is given huge pages. A span that asks (MADV_HUGEPAGE) makes each of its faults wait while the kernel
@@ -443,8 +451,9 @@ struct TapeArena
                                    // it (three system calls, 1.4 us of an empty unit's compile on the 9700X, #3820)
 
 // A test's: the way every compile takes whatever the system's mode, or 0 for the system's. (The unit with debug
-// information has no tests of its own to set it, and no second copy of the state: the system's mode there.)
-#if BUSTER_TAPE_DWARF
+// information has no tests of its own to set it, and no second copy of the state: the system's mode there. The
+// stream variant likewise.)
+#if BUSTER_TAPE_VARIANT
 static const uint8_t tape_huge_way_forced = BUSTER_TAPE_HUGE_NONE;
 #else
 static uint8_t tape_huge_way_forced;
@@ -594,8 +603,9 @@ struct TapeIdents
     TapeSlot* spare;       // while the first table is the caller's block: the span the second growth takes
     uint32_t* slot_of;     // id -> its slot's index
     uint64_t* name_of;     // id -> its name's offset in `bytes` and, above it, its length, written once with the
-                           // name: only where the front runs on a thread of its own (c_tape_pipe.c), whose growths
-                           // move the slots under a generator that asks for a name. NULL otherwise.
+                           // name: only once the front runs on a thread of its own (c_tape_pipe.c, from the names
+                           // interned before it starts), whose growths move the slots under a generator that asks for
+                           // a name. NULL otherwise.
     uint8_t* bytes;        // the names, each followed by a NUL (for the object's string table and libc's boundaries)
     uint32_t capacity;
     uint32_t mask;
@@ -611,6 +621,13 @@ struct TapeIdents
 #define BUSTER_TAPE_IDENT_SLOTS_MAX (UINT32_C(1) << 21)
 #define BUSTER_TAPE_IDENT_GROWN (UINT32_C(1) << 16)
 #define BUSTER_TAPE_IDENT_BYTES_MAX (UINT32_C(1) << 27)
+
+// The live lanes of a block of eight 64-bit keys with `left` keys still to read. _bzhi_u32 takes its index's low byte
+// alone, so a block 256 to 263 keys from the end would otherwise read one to seven (#4219).
+static inline __mmask8 tape_lanes8(uint32_t left)
+{
+    return (__mmask8)_bzhi_u32(0xffu, left < 8u ? left : 8u);
+}
 
 // A name's first 32 bytes, zero past its end (bytes past it aren't read). The first 16 are its key, the slot's.
 static inline __m256i tape_ident_first32(const uint8_t* text, uint32_t length)
@@ -657,8 +674,7 @@ static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t firs
     idents->other = (TapeSlot*)tape_arena_span_huge(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
     idents->slot_of = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint32_t));
     idents->bytes = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_IDENT_BYTES_MAX);
-    idents->name_of = arena->piped ? (uint64_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint64_t)) : NULL;
-    const bool ok = span != NULL && idents->other != NULL && idents->slot_of != NULL && idents->bytes != NULL && (!arena->piped || idents->name_of != NULL);
+    const bool ok = span != NULL && idents->other != NULL && idents->slot_of != NULL && idents->bytes != NULL;
     if (ok)
     {
         idents->capacity = capacity;
@@ -857,6 +873,20 @@ static uint32_t tape_intern(TapeIdents* idents, const char* text, uint32_t lengt
         id = slot != NULL ? slot->id : 0;
     }
     return id;
+}
+
+// The table of the names by id (name_of), for a front about to run on a thread of its own (c_tape_pipe.c): the names
+// interned so far written into it, the later ones as they are interned. Whether it could be had.
+static bool tape_idents_name_table(TapeIdents* idents, TapeArena* arena)
+{
+    uint64_t* const name_of = (uint64_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint64_t));
+    for (uint32_t id = 1; id <= idents->count && name_of != NULL; id += 1)
+    {
+        const TapeSlot* const slot = idents->slots + idents->slot_of[id];
+        name_of[id] = (uint64_t)slot->length << 32 | slot->text;
+    }
+    idents->name_of = name_of;
+    return name_of != NULL;
 }
 
 // A name's text and its length. Where the front runs on a thread of its own they come from name_of, which no growth

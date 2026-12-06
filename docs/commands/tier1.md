@@ -106,7 +106,7 @@ requirements. [Command index](README.md).
   for supported inputs and the complete C-source acceptance still pending.
 - `measure-tier1-programs --clang PATH [--tcc PATH] --sqlite DIR --speedtest DIR
   --lua DIR --scripts DIR [--runs N] [--compiles N] [--warmups N] [--directory DIR] [--keep]
-  [--uncounted] [--variant OPTION]... [--check-code-size[=lua|sqlite|all]] [--sizes-only]`
+  [--uncounted] [--tape] [--variant OPTION]... [--check-code-size[=lua|sqlite|all]] [--sizes-only]`
   (`tier1_programs_measure.c`, #138, #1189 and #1116) builds the
   programs Tier 1 is measured by against clang -O2: speedtest1 (DIR/sqlite3.c,
   DIR/speedtest1.c, #136's flags and options) and Lua 5.4.8's interpreter (its
@@ -114,7 +114,12 @@ requirements. [Command index](README.md).
   by this compiler's Tier 0 and `--tier1 -fno-asynchronous-unwind-tables`, clang
   -O0 and -O2, and tcc (left out without `--tcc`), as that record's `corpora.sh`
   builds them: speedtest1 as one translation unit but by clang, which compiles an
-  object of each file and links them. It checks that speedtest1's `--verify`
+  object of each file and links them. Tier 0's commands, which link, have
+  `--no-tape`. `--tape` (#3817) adds a build by [the tape
+  path](driver.md#a-plain--cs-paths-3820), the last: Tier 0's commands with
+  `--tape` in `--no-tape`'s place, which must leave no unit and no link to the
+  full pipeline (`BUSTER_TEST_TAPE_BAILS`), reported as a variant is; the
+  9700X job asks for it. It checks that speedtest1's `--verify`
   gives one hash and each script prints clang -O0's output, then runs every
   build of every program in `--runs` rounds (11) of a Williams design's order, as whole
   processes (`profile.c`'s), each with its wall time and its user cycles and
@@ -551,7 +556,12 @@ mask widths, and its byte-compress chain, keep their masks in opmask registers
 without a round trip through a general register. A mask shared by two consumers
 and an integer return retains the one move needed for the return. Independent
 byte-level expectations cover every mask bit, unaligned buffers, integer XOR
-and narrowing followed by zero extension. #3479's `int`-indexed clamp, which
+and narrowing followed by zero extension. #4232's conversions of integer
+constants to `float` and `double`, signed and unsigned, from 32 and 64 bits, run
+under all four rounding modes against C's own conversion under `FENV_ACCESS`,
+value and MXCSR's flags both: an inexact one must keep its `cvtsi2s*` or
+`cvtusi2s*`, whose rounding and inexact flag are the run's, and an exact one
+must fold to its constant, with no conversion left. #3479's `int`-indexed clamp, which
 vectorizes at znver5, runs at lengths around its 16 lanes and negative ones;
 its scalar loop, the one holding its `cmov`s, must have no sign extension and
 no stack access, and no shift in it may take its count in `cl`:
@@ -563,6 +573,67 @@ clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/driver/tier1
 
 The program measurements (speedtest1 and Lua's five scripts against
 #138's record) are in buster-performance, as #2554 asks.
+
+## Unsigned floating truncations (#4271)
+
+`test-tier1-emit` compares float/double conversions to both unsigned widths
+with the hardware's unsigned conversion instructions. Its register and
+guarded-memory cases cover the 2^32 and 2^64 boundaries, negative values near
+-1, infinities, quiet and signaling NaNs, all four rounding modes, and DAZ/FTZ.
+It also runs Tier 0's templates and checks unmasked invalid exceptions in
+bounded children. Targets without the unsigned forms retain their existing
+fallback checks; the new unsigned 32-bit forms use the test loader's existing
+unmeasured-cost path because their Zen 5 rows have not been measured.
+
+`tests/driver/float_unsigned_truncation.c` compiles the same C functions through
+both tiers and Clang under `FENV_ACCESS`, comparing values and every exception
+flag for register and loaded arguments. It checks x86-64-v4 and AVX512F with
+AVX512VL disabled, including the C producer's propagation of the target into
+Tier 0. The correctness inventory runs it in its unsigned floating
+truncation heading.
+
+## Floating comparisons' exceptions (#4233)
+
+C's `<`, `<=`, `>` and `>=` are IEC 60559's signaling comparisons: they raise
+invalid for a quiet NaN operand too. `==` and `!=` are its quiet ones, which
+raise it for a signaling NaN alone (C23 F.3). Tier 1 compares float and double
+operands into the flags with `comiss` or `comisd` (`vcomiss`, `vcomisd`) for
+the relational operators and `ucomiss` or `ucomisd` for the equalities,
+`tier1_select_float_compare_form`. That covers values, fused branches and
+selects (`UGT` to `ULT` after swaps and negations), and the comparison's folded
+load. Long double's are `fcomip` and `fucomip` (`tier1_emit_cfg.c`). The IR
+doesn't record `FENV_ACCESS`, so every relational comparison is the signaling
+one; both instructions set ZF, PF and CF alike. The wide
+unsigned conversion's comparison with 2^63 stays quiet: it is no comparison of
+the program's, and its truncation raises invalid for a NaN already. The quiet
+comparison macros `isgreater` to `islessequal` reach the relational comparison
+only for ordered operands, behind quiet self-comparisons
+(`check_lower_floating_compare`), a long double's too: the lowering used to
+leave a long double's to the x87's quiet `fucomip`.
+`test-tier1-select` runs each floating select with all MXCSR exceptions masked
+and its flags clear, and checks the invalid flag against the operands' kinds.
+`test-tier1-emit`'s folded comparisons check it against `comis`'s or
+`ucomis`'s own.
+
+`tests/driver/tier1_float_exceptions.c` is the end-to-end regression, run by
+`tools/ci/correctness.tests` as the truth one is. Its subject and Clang's oracle
+are the same functions under `#pragma STDC FENV_ACCESS ON`. For each type, of
+the six operators and the six comparison macros (`isgreater` to `isunordered`),
+they are a value, a branch and a negated one, a select of integers and
+a negated one, a load on either side as a value, branch and select, and a
+select of floating values. Clang's main runs every function on 13 operands of
+each type: NaNs, infinities and zeros of both signs, and finite and subnormal
+values. Each result and `fetestexcept(FE_ALL_EXCEPT)` must match Clang's, and the
+invalid flag must follow from the operands' kinds. The supervisor compiles the
+subject at x86-64 and at x86-64-v4 by `--tier1 --tier1-strict --verify` and by
+`--no-tape` (Tier 0, #4270), whose long-double relational operators use
+`fcomip` too, while equality keeps `fucomip`.
+`objdump` must find no quiet comparison in a relational operator's functions and
+no signaling one in an equality's (a macro's code has both):
+
+```sh
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/driver/tier1_float_exceptions.c -o build/test-driver-tier1-float-exceptions && ./build/test-driver-tier1-float-exceptions build/compiler "$(command -v clang)"
+```
 
 ## Address-arithmetic selection regressions
 

@@ -18,8 +18,11 @@
 // range (foreign_debug_test_offsets). Overlapping debug relocation fields and a second relocation section of one section
 // are refused alike on every path, fields out of order link, and a debug section keeps its alignment, compressed or not
 // (foreign_debug_test_fields).
-// The relocation kernels' vector path is checked against its exact twin on each debug relocation section, ending at a
-// PROT_NONE page, with each rare relocation at each of a batch's lanes (foreign_debug_test_kernels).
+// The relocations' check and the writer's batches are checked against one relocation at a time on each debug relocation
+// section, ending at a PROT_NONE page, with each rare relocation at each of a batch's lanes, and the writer's with the
+// part cut where a chunk boundary would cut it (foreign_debug_test_kernels); and a fixture of fields over nine chunks,
+// some cut by the chunks' boundaries, links on every lane count, by the exact path and into a FIFO into the same bytes
+// (foreign_debug_test_chunks).
 // With --cross-check, ld.lld links the same objects: llvm-dwarfdump --verify finds no error in either output, their
 // --statistics agree but for .debug_str's and .debug_line_str's sizes (lld merges their strings), and gdb, stopped in a
 // function of each, gives the same backtrace, arguments and locals but for addresses.
@@ -1371,6 +1374,196 @@ static void foreign_debug_test_fields(ForeignTestTally* tally, const char* direc
     arena_pop_to(arena, mark);
 }
 
+// The chunks' fixture (foreign_debug_test_chunks): sections of relocated fields long enough that three of the output's
+// chunk boundaries in a row fall in each, whatever comes before them in the file, with a byte between the fields, so
+// that the boundaries fall at three places in a row of the fields' period and one cuts a field: a .debug_addr of
+// R_X86_64_64s against f1, each with its number in its addend (9 bytes a field: a chunk is 1 more than a multiple of 9),
+// and a .debug_info of R_X86_64_32s against a place in .debug_str, each with its number too (5 bytes a field: a chunk
+// is 4 more than a multiple of 5). Each addend has a nonzero byte at every place of its field
+// (BUSTER_FOREIGN_DEBUG_TEST_CHUNK_QUAD and _LONG), so that a byte of a field that no chunk wrote, which the assembler
+// left zero, shows. Before .debug_addr's fields, three more against the symbols whose addresses aren't a definition's
+// place: an absolute symbol (its value), a weak one defined nowhere (address 0) and a name of the linker's own, _end.
+// The counts are the source's .rept counts.
+#define BUSTER_FOREIGN_DEBUG_TEST_CHUNK_QUADS 120000
+#define BUSTER_FOREIGN_DEBUG_TEST_CHUNK_LONGS 220000
+#define BUSTER_FOREIGN_DEBUG_TEST_CHUNK_QUAD 0x1122334455000000ull
+#define BUSTER_FOREIGN_DEBUG_TEST_CHUNK_LONG 0x11000000u
+static const char foreign_debug_test_chunks_source[] =
+    BUSTER_FOREIGN_DEBUG_TEST_FUNCTIONS
+    "    .globl dbg_chunks_absolute\n"
+    "    .set dbg_chunks_absolute, 0x12345678\n"
+    "    .weak dbg_chunks_missing\n"
+    "    .section .debug_str,\"MS\",@progbits,1\n"
+    "    .asciz \"dbg_chunks_before\"\n"
+    ".Lplace:\n"
+    "    .asciz \"dbg_chunks_place\"\n"
+    "    .section .debug_addr,\"\",@progbits\n"
+    "    .quad 0x6464615f6b6e6863\n"
+    "    .quad dbg_chunks_absolute + 0x1122334455000000\n"
+    "    .quad dbg_chunks_missing + 0x1122334455000000\n"
+    "    .quad _end + 0x1122334455000000\n"
+    "    .set number, 0\n"
+    "    .rept 120000\n"
+    "    .quad f1 + 0x1122334455000000 + number\n"
+    "    .byte 0x11\n"
+    "    .set number, number + 1\n"
+    "    .endr\n"
+    "    .section .debug_info,\"\",@progbits\n"
+    "    .quad 0x666e695f6b6e6863\n"
+    "    .set number, 0\n"
+    "    .rept 220000\n"
+    "    .long .Lplace + 0x11000000 + number\n"
+    "    .byte 0x22\n"
+    "    .set number, number + 1\n"
+    "    .endr\n";
+
+// Whether an output holds the chunks' fixture's fields: each quad f1's address plus its number, each long the place's
+// offset in .debug_str plus its number, and each byte between them as assembled. *cut counts the fields that a chunk
+// boundary of the file cuts.
+static bool foreign_debug_test_chunks_hold(String8 file, uint64_t* cut)
+{
+    const DynamicTestImage image = dynamic_test_image(file);
+    const Elf64_Shdr* strings = dynamic_test_section(&image, ".debug_str");
+    const uint64_t quads = BUSTER_FOREIGN_DEBUG_TEST_CHUNK_QUADS;
+    const uint64_t longs = BUSTER_FOREIGN_DEBUG_TEST_CHUNK_LONGS;
+    const uint8_t* addresses = foreign_debug_test_marked(file, ".debug_addr", 0x6464615f6b6e6863ull, 8, 32 + 9 * quads);
+    const uint8_t* offsets = foreign_debug_test_marked(file, ".debug_info", 0x666e695f6b6e6863ull, 8, 8 + 5 * longs);
+    const uint8_t* place = foreign_debug_test_marked(file, ".debug_str", 0x6e7568635f676264ull, 8, sizeof("dbg_chunks_place"));
+    const uint64_t function = foreign_debug_test_symbol(file, "f1");
+    const uint64_t end = foreign_debug_test_symbol(file, "_end");
+    bool result = strings != 0 && addresses != 0 && offsets != 0 && place != 0 && function != UINT64_MAX && end != UINT64_MAX;
+    // The absolute symbol's value, address 0 for the weak one defined nowhere (a PIE's base), and _end's.
+    const uint64_t others[3] = { 0x12345678, 0, end };
+    for (uint32_t i = 0; result && i < 3; i += 1)
+    {
+        uint64_t value;
+        memcpy(&value, addresses + 8 + 8 * i, sizeof(value));
+        result = value == others[i] + BUSTER_FOREIGN_DEBUG_TEST_CHUNK_QUAD;
+    }
+    // The marker "dbg_chun" is the first string's start too: the place is the second string, 18 bytes on.
+    const uint64_t place_offset = result ? (uint64_t)(place - ((const uint8_t*)file.pointer + strings->sh_offset)) + sizeof("dbg_chunks_before") : 0;
+    *cut = 0;
+    for (uint64_t i = 0; result && i < quads; i += 1)
+    {
+        const uint8_t* field = addresses + 32 + 9 * i;
+        uint64_t value;
+        memcpy(&value, field, sizeof(value));
+        result = value == function + BUSTER_FOREIGN_DEBUG_TEST_CHUNK_QUAD + i && field[8] == 0x11;
+        const uint64_t at = (uint64_t)(field - (const uint8_t*)file.pointer);
+        *cut += at / BUSTER_EXECUTABLE_CHUNK_BYTES != (at + 7) / BUSTER_EXECUTABLE_CHUNK_BYTES ? 1 : 0;
+    }
+    for (uint64_t i = 0; result && i < longs; i += 1)
+    {
+        const uint8_t* field = offsets + 8 + 5 * i;
+        uint32_t value;
+        memcpy(&value, field, sizeof(value));
+        result = value == place_offset + BUSTER_FOREIGN_DEBUG_TEST_CHUNK_LONG + i && field[4] == 0x22;
+        const uint64_t at = (uint64_t)(field - (const uint8_t*)file.pointer);
+        *cut += at / BUSTER_EXECUTABLE_CHUNK_BYTES != (at + 3) / BUSTER_EXECUTABLE_CHUNK_BYTES ? 1 : 0;
+    }
+    return result;
+}
+
+// Debug sections' relocations across the output's chunks (#4273, foreign_debug_test_chunks_source): the fixture linked
+// on 1, 2, 3 and 8 lanes and by the exact path into the same bytes, which run, hold every field's value and the bytes
+// between, and have fields that a chunk boundary cuts, in both sections; and written in order into a FIFO, whose
+// reader gets those bytes, with the parts patched in the writer's copies.
+static void foreign_debug_test_chunks(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    ForeignTestPath plain;
+    ForeignTestPath source;
+    ForeignTestPath object;
+    ForeignTestPath errors;
+    snprintf(plain, sizeof(plain), "%s/dbg_plain.o", directory);
+    snprintf(source, sizeof(source), "%s/dbg_chunks.s", directory);
+    snprintf(object, sizeof(object), "%s/dbg_chunks.o", directory);
+    snprintf(errors, sizeof(errors), "%s.err", object);
+    char* assemble[] = { (char*)"as", (char*)"--compress-debug-sections=none", source, (char*)"-o", object, 0 };
+    const bool assembled = foreign_test_write(source, foreign_debug_test_chunks_source, sizeof(foreign_debug_test_chunks_source) - 1) &&
+                           object_test_run(assemble, "/dev/null", errors) == 0;
+    foreign_test_expect(tally, assembled, "assemble the chunks' fixture", errors);
+    ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
+    char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, BUSTER_FOREIGN_TEST_MAX_ARGUMENTS + 16);
+    const bool lined = assembled && line != 0 && arguments != 0;
+    if (lined)
+    {
+        *line = (ForeignTestLine){ 0 };
+        foreign_test_pie_begin(line, system);
+        foreign_test_add(line, plain, true, true);
+        foreign_test_add(line, object, true, true);
+        foreign_test_pie_end(line, system);
+    }
+    // The last way's output is a FIFO, which a reader copies to a file.
+    static const char* const ways[6] = { "--lanes=1", "--lanes=2", "--lanes=3", "--lanes=8", "--scalar", "--lanes=3" };
+    String8 files[6] = { 0 };
+    for (uint32_t way = 0; lined && way < 6; way += 1)
+    {
+        const bool ordered = way == 5;
+        ForeignTestPath output;
+        ForeignTestPath copy;
+        ForeignTestPath link_errors;
+        snprintf(output, sizeof(output), "%s/chunks.out%u", directory, way);
+        snprintf(copy, sizeof(copy), "%s.copy", output);
+        snprintf(link_errors, sizeof(link_errors), "%s.err", output);
+        pid_t reader = -1;
+        bool ready = true;
+        if (ordered)
+        {
+            // The reader opens the FIFO first, which the writer's open then finds, and reads it to its end.
+            ready = mkfifo(output, 0644) == 0;
+            reader = ready ? fork() : -1;
+            if (reader == 0)
+            {
+                char* read_arguments[] = { (char*)"cat", output, 0 };
+                _exit(object_test_run(read_arguments, copy, "/dev/null") == 0 ? 0 : 1);
+            }
+            ready = ready && reader > 0;
+        }
+        static const char* const head[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(head); i += 1)
+        {
+            arguments[count] = (char*)head[i];
+            count += 1;
+        }
+        arguments[count] = (char*)ways[way];
+        arguments[count + 1] = (char*)"-o";
+        arguments[count + 2] = output;
+        count += 3;
+        for (uint32_t i = 0; i < line->our_count; i += 1)
+        {
+            arguments[count] = line->ours[i];
+            count += 1;
+        }
+        arguments[count] = 0;
+        const int status = ready ? object_test_run(arguments, "/dev/null", link_errors) : -1;
+        int read_status = 0;
+        const bool read = reader <= 0 || (waitpid(reader, &read_status, 0) == reader && WIFEXITED(read_status) && WEXITSTATUS(read_status) == 0);
+        foreign_test_expect(tally, status == 0 && read, ordered ? "link-foreign writes the chunks' fixture into a FIFO" : "link-foreign links the chunks' fixture", link_errors);
+        files[way] = status == 0 && read ? foreign_test_read(arena, ordered ? copy : output) : (String8){ 0 };
+        if (way == 0)
+        {
+            uint64_t cut = 0;
+            char* run[] = { output, 0 };
+            foreign_test_expect(tally, status == 0 && object_test_run(run, "/dev/null", "/dev/null") == 0, "the program runs", output);
+            const bool held = files[0].pointer != 0 && foreign_debug_test_chunks_hold(files[0], &cut);
+            foreign_test_expect(tally, held, "every field of the chunks' fixture holds its value, and the bytes between are as assembled", output);
+            foreign_test_expect(tally, held && cut >= 2, "chunk boundaries cut fields of the chunks' fixture", output);
+            printf("  chunks: %u fields of 8 bytes and %u of 4 over %llu chunks, %llu of them cut by a boundary\n", BUSTER_FOREIGN_DEBUG_TEST_CHUNK_QUADS,
+                   BUSTER_FOREIGN_DEBUG_TEST_CHUNK_LONGS, (unsigned long long)((files[0].length + BUSTER_EXECUTABLE_CHUNK_BYTES - 1) / BUSTER_EXECUTABLE_CHUNK_BYTES),
+                   (unsigned long long)cut);
+        }
+        else
+        {
+            const bool same = files[0].pointer != 0 && files[way].pointer != 0 && files[0].length == files[way].length &&
+                              memcmp(files[0].pointer, files[way].pointer, files[0].length) == 0;
+            foreign_test_expect(tally, same, ordered ? "a FIFO's reader gets the bytes of the file" : "the same bytes on more lanes and by the exact path as on 1", output);
+        }
+    }
+    arena_pop_to(arena, mark);
+}
+
 // Compressed debug sections that declare no bytes (Elf64_Chdr.ch_size 0), from a .debug_abbrev that GNU as compresses
 // (without relocations, which a section of no bytes would have past its end): with the empty zlib stream
 // (78 9c 03 00 00 00 00 01) as its contents, linked on 1 lane, on 8 and by the exact path; with its stream as GNU as
@@ -1483,25 +1676,16 @@ static void foreign_debug_test_zero_streams(ForeignTestTally* tally, const char*
     arena_pop_to(arena, mark);
 }
 
-// One run of a relocation section's kernel for foreign_debug_test_kernels: its bytes, records, count and result.
-typedef struct ForeignDebugTestRun ForeignDebugTestRun;
-struct ForeignDebugTestRun
-{
-    uint8_t* bytes;
-    uint32_t offsets[BUSTER_FOREIGN_DEBUG_TEST_RELOCATIONS];
-    int64_t addends[BUSTER_FOREIGN_DEBUG_TEST_RELOCATIONS];
-    SymbolId targets[BUSTER_FOREIGN_DEBUG_TEST_RELOCATIONS];
-    uint8_t section_kinds[BUSTER_FOREIGN_DEBUG_TEST_RELOCATIONS];
-    uint8_t kinds[BUSTER_FOREIGN_DEBUG_TEST_RELOCATIONS];
-    uint64_t count;
-    // The last field's end, or UINT64_MAX for fields out of order (foreign_debug_relocate's *end).
-    uint64_t end;
-    ForeignLinkResult result;
-};
+// The writer's side of a relocation section for foreign_debug_test_twins: a link of `BUSTER_FOREIGN_DEBUG_TEST_SYMBOLS`
+// absolute symbols, symbol s at 0x400000 + 16 * s, so that a reference to one has a value without a layout.
+#define BUSTER_FOREIGN_DEBUG_TEST_SYMBOLS 4400
 
-// The kernels' twins on one copy of the object: `file` (`length` bytes, its relocation section `relocation` moved to its
-// end) ending at a PROT_NONE page, its target's bytes copied twice to buffers ending at one, the vector path's run
-// against the exact path's: the same result, bytes and records.
+// The check's twins and the writer's on one copy of the object: `file` (`length` bytes, its relocation section
+// `relocation` moved to its end) ending at a PROT_NONE page. The vector check's run against the one-at-a-time check's:
+// the same result, last field's end and R_X86_64_NONEs. Then, for a section that passes with its fields in order, the
+// writer's batches (executable_debug_apply) against one relocation at a time over the whole part
+// (executable_debug_exact): the same bytes and failures, with the part whole and cut in two at each of `cuts` places,
+// as a chunk's boundary cuts it, each half applied alone to bytes with a PROT_NONE page where the other half would be.
 static bool foreign_debug_test_twins(const uint8_t* file, uint64_t length, uint32_t relocation, const uint8_t* contents, uint64_t size)
 {
     ImportElf elf = { 0 };
@@ -1511,7 +1695,8 @@ static bool foreign_debug_test_twins(const uint8_t* file, uint64_t length, uint3
     const Elf64_Shdr header = same ? import_section_header(&elf, relocation) : (Elf64_Shdr){ 0 };
     ForeignObject input = { .elf = elf, .symbols = symbols };
     uint32_t kind = 0;
-    same = same && foreign_debug_section(&input, header.sh_info, &kind) && header.sh_size / sizeof(Elf64_Rela) <= BUSTER_FOREIGN_DEBUG_TEST_RELOCATIONS;
+    const uint64_t total = header.sh_size / sizeof(Elf64_Rela);
+    same = same && foreign_debug_section(&input, header.sh_info, &kind) && total <= BUSTER_FOREIGN_DEBUG_TEST_RELOCATIONS;
     // Each kept debug section at a place of its own, and a third of the symbols without one in the link.
     uint64_t bases[256];
     SymbolId map[4096];
@@ -1526,58 +1711,117 @@ static bool foreign_debug_test_twins(const uint8_t* file, uint64_t length, uint3
         map[index] = index % 3 == 0 ? 0 : index + 100;
     }
     ImportObject object = { .symbols = map, .symbol_count = symbols.count };
-    ForeignLink output = { .objects = &object };
-    static uint64_t resolved[4096];
+    static uint64_t meanings[4096];
     if (same && symbols.count != 0)
     {
-        foreign_debug_resolve(&input, &object, bases, resolved);
+        foreign_debug_resolve(&input, &object, bases, meanings);
     }
-    static ForeignDebugTestRun runs[2];
-    ForeignTestEdge edges[2] = { 0 };
-    for (uint32_t path = 0; same && path < 2; path += 1)
+    const ForeignDebugSection section = {
+        .input = &input,
+        .relocation_section = relocation,
+        .size = size,
+        .bases = bases,
+        .meanings = meanings,
+    };
+    ForeignDebugChecked checked[2] = { 0 };
+    const ForeignLinkResult a = same ? foreign_debug_check_vector(&section, &checked[0]) : (ForeignLinkResult){ 0 };
+    const ForeignLinkResult b = same ? foreign_debug_check(&section, 0, total, &checked[1]) : (ForeignLinkResult){ 0 };
+    same = same && a.error == b.error && a.object == b.object && a.import.error == b.import.error && a.import.offset == b.import.offset &&
+           a.import.section == b.import.section && a.import.relocation == b.import.relocation && a.import.type == b.import.type &&
+           (a.error != FOREIGN_LINK_ERROR_NONE || (checked[0].end == checked[1].end && checked[0].skips == checked[1].skips));
+    // The writer's part, where the check passes it as it is.
+    if (same && a.error == FOREIGN_LINK_ERROR_NONE && checked[0].end != UINT64_MAX && !checked[0].skips && size != 0)
     {
-        same = foreign_test_edge(&edges[path], size + 1);
-        ForeignDebugTestRun* run = &runs[path];
-        run->bytes = same ? edges[path].end - size : 0;
-        if (same)
+        static AtomId atoms[BUSTER_FOREIGN_DEBUG_TEST_SYMBOLS];
+        static uint64_t values[BUSTER_FOREIGN_DEBUG_TEST_SYMBOLS + 8];
+        static uint8_t sources[BUSTER_FOREIGN_DEBUG_TEST_SYMBOLS];
+        static uint32_t references[BUSTER_FOREIGN_DEBUG_TEST_SYMBOLS];
+        for (uint32_t symbol = 0; symbol < BUSTER_FOREIGN_DEBUG_TEST_SYMBOLS; symbol += 1)
         {
-            memcpy(run->bytes, contents, size);
-            run->count = 0;
-            const ForeignDebugSection section = {
-                .output = &output,
-                .input = &input,
-                .relocation_section = relocation,
-                .kind = kind,
-                .base = 0x48,
-                .bytes = run->bytes,
-                .size = size,
-                .bases = bases,
-                .resolved = resolved,
-                .records = {
-                    .offsets = run->offsets,
-                    .addends = run->addends,
-                    .targets = run->targets,
-                    .section_kinds = run->section_kinds,
-                    .kinds = run->kinds,
-                },
-            };
-            run->end = 0;
-            run->result = path == 0 ? foreign_debug_relocate_vector(&section, &run->count, &run->end) :
-                                      foreign_debug_relocate(&section, 0, header.sh_size / sizeof(Elf64_Rela), &run->count, &run->end);
+            values[symbol] = 0x400000 + 16ull * symbol;
+            sources[symbol] = BUSTER_LINK_SOURCE_ABSOLUTE;
+        }
+        const Link link = { .symbols = { .atom = atoms, .value = values, .source = sources, .reference = references, .count = BUSTER_FOREIGN_DEBUG_TEST_SYMBOLS } };
+        static ExecutableLayout layout;
+        const ExecutableDebugPart part = {
+            .size = size,
+            .bytes = contents,
+            .relocations = file + header.sh_offset,
+            .relocation_count = total,
+            .meanings = meanings,
+            .meaning_count = symbols.count,
+        };
+        ExecutableDebugSections debug = { .parts = &part };
+        debug.sizes[kind] = size;
+        for (uint32_t k = kind + 1; k <= BUSTER_EXECUTABLE_DEBUG_KINDS; k += 1)
+        {
+            debug.part_begin[k] = 1;
+        }
+        const ExecutableDebugPatch patch = { .link = &link, .layout = &layout, .debug = &debug, .addresses = values };
+        const uint32_t output_section = EXECUTABLE_SECTION_DEBUG_INFO + kind;
+        // The first half's bytes end at a PROT_NONE page and the second half's start after one, so that a write outside
+        // a half's range faults; the reference's are whole.
+        const uint64_t page = 4096;
+        const uint64_t pages = (size + page - 1) / page;
+        ForeignTestEdge first_half = { 0 };
+        ForeignTestEdge whole = { 0 };
+        uint8_t* guarded = mmap(0, (pages + 1) * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        same = foreign_test_edge(&first_half, size) && foreign_test_edge(&whole, size) && guarded != MAP_FAILED && mprotect(guarded, page, PROT_NONE) == 0;
+        // Whole, then cut at the places around the first fields and the last one's: inside a field, at its ends, and
+        // between two.
+        uint64_t cuts[64];
+        uint32_t cut_count = 0;
+        cuts[cut_count++] = size;
+        for (uint64_t r = 0; r < total && cut_count + 10 <= BUSTER_ARRAY_LENGTH(cuts); r += r < 3 || r + 1 == total ? 1 : total - 1 - r)
+        {
+            Elf64_Rela entry;
+            memcpy(&entry, part.relocations + r * sizeof(Elf64_Rela), sizeof(entry));
+            for (uint64_t delta = 0; delta <= 9; delta += 1)
+            {
+                const uint64_t cut = entry.r_offset + delta;
+                cuts[cut_count] = cut;
+                cut_count += cut != 0 && cut < size ? 1 : 0;
+            }
+        }
+        for (uint32_t c = 0; same && c < cut_count; c += 1)
+        {
+            const uint64_t cut = cuts[c];
+            uint8_t* before = first_half.end - cut;
+            uint8_t* after = guarded + page;
+            uint8_t* exact = whole.end - size;
+            // A relocation's value doesn't depend on what its field held: every byte starts as one that few values have,
+            // so that a byte left unwritten shows.
+            memset(before, 0xa5, cut);
+            memset(after, 0xa5, size - cut);
+            memset(exact, 0xa5, size);
+            ExecutableLaneError vector_error = { 0 };
+            ExecutableLaneError exact_error = { 0 };
+            executable_debug_apply(&patch, &part, output_section, 0x1000, before, 0, cut, &vector_error);
+            if (cut < size)
+            {
+                // The part's start in the second half's bytes, before them: only the bytes from the cut on are written.
+                executable_debug_apply(&patch, &part, output_section, 0x1000, (uint8_t*)(uintptr_t)((uintptr_t)after - cut), cut, size, &vector_error);
+            }
+            for (uint64_t r = 0; r < total; r += 1)
+            {
+                Elf64_Rela entry;
+                memcpy(&entry, part.relocations + r * sizeof(Elf64_Rela), sizeof(entry));
+                SymbolId symbol = 0;
+                if (!executable_debug_exact(&patch, &part, output_section, entry, exact, 0, size, &symbol))
+                {
+                    executable_lane_fail_debug(&exact_error, 0x1000 + entry.r_offset, symbol);
+                }
+            }
+            same = memcmp(before, exact, cut) == 0 && memcmp(after, exact + cut, size - cut) == 0 && vector_error.error == exact_error.error &&
+                   vector_error.value == exact_error.value && vector_error.symbol == exact_error.symbol;
+        }
+        foreign_test_edge_release(&first_half);
+        foreign_test_edge_release(&whole);
+        if (guarded != MAP_FAILED)
+        {
+            munmap(guarded, (pages + 1) * page);
         }
     }
-    const ForeignLinkResult* a = &runs[0].result;
-    const ForeignLinkResult* b = &runs[1].result;
-    same = same && a->error == b->error && a->object == b->object && a->import.error == b->import.error && a->import.offset == b->import.offset &&
-           a->import.section == b->import.section && a->import.relocation == b->import.relocation && a->import.type == b->import.type && runs[0].count == runs[1].count &&
-           (a->error != FOREIGN_LINK_ERROR_NONE || runs[0].end == runs[1].end) && memcmp(runs[0].bytes, runs[1].bytes, size) == 0;
-    for (uint64_t r = 0; same && r < runs[0].count; r += 1)
-    {
-        same = runs[0].offsets[r] == runs[1].offsets[r] && runs[0].addends[r] == runs[1].addends[r] && runs[0].targets[r] == runs[1].targets[r] &&
-               runs[0].section_kinds[r] == runs[1].section_kinds[r] && runs[0].kinds[r] == runs[1].kinds[r];
-    }
-    foreign_test_edge_release(&edges[0]);
-    foreign_test_edge_release(&edges[1]);
     return same;
 }
 
@@ -1596,9 +1840,7 @@ static bool foreign_debug_test_missing_symbols(void)
         memset(file, 0, sizeof(header));
         memcpy(file + sizeof(header), &header, sizeof(header));
         const ForeignObject input = { .elf = { .bytes = { (char*)file, length }, .section_count = 2 } };
-        ImportObject object = { 0 };
-        ForeignLink output = { .objects = &object };
-        const ForeignDebugSection section = { .input = &input, .output = &output, .relocation_section = 1 };
+        const ForeignDebugSection section = { .input = &input, .relocation_section = 1 };
         for (uint32_t t = 0; valid && t < BUSTER_ARRAY_LENGTH(types); t += 1)
         {
             const bool supported = t < 5;
@@ -1607,10 +1849,9 @@ static bool foreign_debug_test_missing_symbols(void)
                 const Elf64_Rela first = { .r_offset = UINT64_MAX, .r_info = ELF64_R_INFO(t & 1, types[t]) };
                 memcpy(file + header.sh_offset, &first, sizeof(first));
             }
-            uint64_t count = 3;
-            uint64_t end = 7;
-            const ForeignLinkResult result = foreign_debug_relocate_vector(&section, &count, &end);
-            valid = count == 3 && end == 7 && result.error == (n == 0 ? FOREIGN_LINK_ERROR_NONE : supported ? FOREIGN_LINK_ERROR_IMPORT : FOREIGN_LINK_ERROR_UNSUPPORTED) &&
+            ForeignDebugChecked checked = { .end = 7 };
+            const ForeignLinkResult result = foreign_debug_check_vector(&section, &checked);
+            valid = checked.end == 7 && !checked.skips && result.error == (n == 0 ? FOREIGN_LINK_ERROR_NONE : supported ? FOREIGN_LINK_ERROR_IMPORT : FOREIGN_LINK_ERROR_UNSUPPORTED) &&
                     result.import.error == (n == 0 ? IMPORT_ERROR_NONE : supported ? IMPORT_ERROR_BOUNDS : IMPORT_ERROR_UNSUPPORTED) && result.import.relocation == 0 &&
                     result.import.section == (n != 0) && result.import.offset == (n == 0 ? 0 : header.sh_offset) && result.import.type == (n == 0 ? 0 : types[t]);
         }
@@ -1619,18 +1860,20 @@ static bool foreign_debug_test_missing_symbols(void)
     return valid;
 }
 
-// The relocation kernels' vector path against its exact twin (foreign_debug_relocate_vector, foreign_debug_relocate),
-// on each debug relocation section of an object gcc compiles with -g (a thread-local among its variables), moved to
+// The relocations' check, 8 at a time, against one at a time (foreign_debug_check_vector, foreign_debug_check), and the
+// writer's batches against one relocation at a time (executable_debug_apply, executable_debug_exact), on each debug
+// relocation section of an object gcc compiles with -g (a thread-local among its variables), moved to
 // the end of a copy of the object that ends at a PROT_NONE page, where a load past its entries faults: as compiled, cut
-// to each count short of a batch, and with relocation j of the first 24 changed each way a batch leaves to the exact
-// path or that changes what a batch writes: R_X86_64_NONE, a type debug sections don't take (R_X86_64_PC32), a
-// thread-local offset (where its symbol is a debug section's, refused), a field past the section, a symbol past the
-// table, its symbol's section through SHN_XINDEX without the extended table, no symbol, an ABS32 whose value doesn't
-// fit, a field that overlaps the one before or comes before it, a negated addend, its symbol at a place in its
-// section (a section's symbol, which compilers use, is at 0), and without a symbol (its value its addend) a thread-local
-// offset of -1, of 2^31 (past a signed 32-bit field's reach), of -2^31 (its least), and an ABS32 of -1 (past an
-// unsigned one's) and of 2^32 - 1 (its most). Each copy's runs must agree: the same failure, or the same bytes, records
-// and last field's end (UINT64_MAX for fields out of order).
+// to each count short of a batch, and with relocation j of the first 24 changed each way a batch leaves to the
+// one-at-a-time path or that changes what a batch writes: R_X86_64_NONE, a type debug sections don't take
+// (R_X86_64_PC32), a thread-local offset (where its symbol is a debug section's, refused), a field past the section, a
+// symbol past the table, its symbol's section through SHN_XINDEX without the extended table, no symbol, an ABS32 whose
+// value doesn't fit, a field that overlaps the one before or comes before it, a negated addend, its symbol at a place
+// in its section (a section's symbol, which compilers use, is at 0), and without a symbol (its value its addend) a
+// thread-local offset of -1, of 2^31 (past a signed 32-bit field's reach), of -2^31 (its least), and an ABS32 of -1
+// (past an unsigned one's) and of 2^32 - 1 (its most). Each copy's runs must agree: the same failure, or the same last
+// field's end (UINT64_MAX for fields out of order) and, where the writer takes the section as it is, the same bytes,
+// applied whole and in two halves cut inside, at and between its fields (foreign_debug_test_twins).
 static void foreign_debug_test_kernels(ForeignTestTally* tally, const char* directory, Arena* arena)
 {
     foreign_test_expect(tally, foreign_debug_test_missing_symbols(), "empty symbol table reports the first relocation in input order", directory);
@@ -1736,11 +1979,13 @@ static void foreign_debug_test_kernels(ForeignTestTally* tally, const char* dire
         }
     }
     foreign_test_expect(tally, sections != 0, "the kernels' fixture has debug relocation sections", object);
-    printf("  relocation kernels: %u sections, %llu copies, each the vector path's run against the exact path's\n", sections, (unsigned long long)runs);
+    printf("  relocation kernels: %u sections, %llu copies, each the batches' run against one relocation at a time's\n", sections, (unsigned long long)runs);
 }
 
-// A complete raw contribution beside a compressed empty stream of the same kind. The other kind has a gap before
-// its second byte and trailing padding from an empty section. Poisoned arena bytes make both gaps observable.
+// The plan's parts (foreign_debug_build): a raw contribution beside a compressed empty stream of the same kind, which
+// is checked and is no part; the other kind's two contributions of a byte, the second at its alignment after a gap,
+// and an empty one whose alignment gives the section its last bytes. Each part's bytes are the input's own, which the
+// build leaves as they are, with a relocation of the first too, which its part then has.
 static void foreign_debug_test_storage(ForeignTestTally* tally)
 {
     struct StorageFile
@@ -1777,16 +2022,11 @@ static void foreign_debug_test_storage(ForeignTestTally* tally)
     const Foreign foreign = { .objects = objects, .object_count = 2, .path = FOREIGN_PATH_VECTOR };
     const uint32_t order[] = { 0, 1 };
     ImportObject imported[2] = { 0 };
-    // An adjacent atom, an empty atom, a NOBITS atom and an optional partial overlap in the last SIMD batch.
-    uint8_t* bytes[10] = { [1] = file.payload + 4, [2] = file.payload + 1, [9] = file.payload + 3 };
-    uint64_t sizes[10] = { [1] = 2, [3] = 100 };
-    ForeignLink output = { .link.atoms = { .bytes = bytes, .size = sizes, .count = BUSTER_ARRAY_LENGTH(sizes) }, .objects = imported };
-    for (uint32_t variant = 0; variant < 4; variant += 1)
+    ForeignLink output = { .objects = imported };
+    for (uint32_t variant = 0; variant < 3; variant += 1)
     {
-        const bool overlap = variant == 1;
-        const bool relocated = variant == 2;
-        const bool bad_stream = variant == 3;
-        sizes[9] = overlap ? 1 : 0;
+        const bool relocated = variant == 1;
+        const bool bad_stream = variant == 2;
         file.sections[6].sh_size = relocated ? sizeof(Elf64_Rela) : 0;
         file.stream[7] = bad_stream ? 0 : 1;
         uint8_t storage[4096];
@@ -1796,21 +2036,24 @@ static void foreign_debug_test_storage(ForeignTestTally* tally)
         if (bad_stream)
         {
             foreign_test_expect(tally, result.error == FOREIGN_LINK_ERROR_COMPRESSION && result.object == 1 && result.import.section == 2,
-                                "validate an empty compressed stream beside borrowed bytes", 0);
+                                "validate an empty compressed stream beside a raw part", 0);
         }
         else
         {
-            const String8 raw = output.debug.sections[EXECUTABLE_SECTION_DEBUG_STR - EXECUTABLE_SECTION_DEBUG_INFO];
-            const String8 padded = output.debug.sections[0];
-            const uint8_t expected[16] = { [0] = 5, [8] = 6 };
-            const bool borrowed = raw.pointer == (char*)file.payload;
+            const uint32_t strings = EXECUTABLE_SECTION_DEBUG_STR - EXECUTABLE_SECTION_DEBUG_INFO;
+            const ExecutableDebugSections* debug = &output.debug;
             const uint32_t original = 0x04030201;
-            const uint32_t value = relocated ? 7 : original;
-            foreign_test_expect(tally, result.error == FOREIGN_LINK_ERROR_NONE && raw.length == 4 && borrowed == (!overlap && !relocated) &&
-                                memcmp(raw.pointer, &value, 4) == 0 && memcmp(file.payload, &original, 4) == 0,
-                                "borrow only a complete raw section disjoint from writes", 0);
-            foreign_test_expect(tally, padded.length == sizeof(expected) && memcmp(padded.pointer, expected, sizeof(expected)) == 0,
-                                "clear interior and trailing debug alignment gaps in used arena storage", 0);
+            const bool built = result.error == FOREIGN_LINK_ERROR_NONE && debug->part_begin[BUSTER_EXECUTABLE_DEBUG_KINDS] == 3;
+            const ExecutableDebugPart* raw = built ? &debug->parts[debug->part_begin[strings]] : 0;
+            const ExecutableDebugPart* padded = built ? &debug->parts[debug->part_begin[0]] : 0;
+            foreign_test_expect(tally, built && debug->sizes[strings] == 4 && debug->part_begin[strings + 1] - debug->part_begin[strings] == 1 && raw->offset == 0 &&
+                                raw->size == 4 && raw->bytes == file.payload && raw->relocation_count == (relocated ? 1 : 0) &&
+                                (!relocated || raw->relocations == (const uint8_t*)&file.relocation) && memcmp(file.payload, &original, 4) == 0,
+                                "a raw section is a part of the input's own bytes, left as they are, with its relocations", 0);
+            foreign_test_expect(tally, built && debug->sizes[0] == 16 && debug->alignments[0] == 16 && debug->part_begin[1] - debug->part_begin[0] == 2 &&
+                                padded[0].offset == 0 && padded[0].size == 1 && padded[0].bytes == file.payload + 4 && padded[1].offset == 8 && padded[1].size == 1 &&
+                                padded[1].bytes == file.payload + 5,
+                                "contributions at their alignments are parts at their places, and an empty one is none", 0);
         }
     }
 }
@@ -1841,6 +2084,7 @@ static bool foreign_debug_test(const char* directory, Arena* arena, bool cross_c
         foreign_debug_test_names(&tally, directory, system, cross_check, arena);
         foreign_debug_test_offsets(&tally, directory, system, cross_check, arena);
         foreign_debug_test_fields(&tally, directory, system, cross_check, arena);
+        foreign_debug_test_chunks(&tally, directory, system, arena);
         foreign_debug_test_zero_streams(&tally, directory, system, arena);
         foreign_debug_test_kernels(&tally, directory, arena);
     }

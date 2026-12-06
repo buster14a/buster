@@ -2961,9 +2961,9 @@ static void check_attested_build_note(CheckAttestedBuild* build)
     }
 }
 
-// Whether `argument` is one of a command's that changes no unit's reading: its inputs (`inputs`), outputs and
-// dependency files, its lanes, the stages' report, and the memo's own directory; `*valued` where its value is the next
-// argument.
+// Whether `argument` is one of a command's that changes no unit's reading: its inputs (`inputs`), outputs (-o FILE and
+// -oFILE, #4230) and dependency files, its lanes, the stages' report, and the memo's own directory; `*valued` where its
+// value is the next argument.
 static bool check_attested_memo_ignored(const char* argument, char* const* inputs, uint32_t input_count, bool* valued)
 {
     static const char* const spaced[] = { "-o", "-MF", "-MT", "-MQ", "--lanes", "--lane-cpus" };
@@ -2988,6 +2988,8 @@ static bool check_attested_memo_ignored(const char* argument, char* const* input
     {
         ignored = strncmp(argument, joined[i], strlen(joined[i])) == 0;
     }
+    // -oFILE, as the driver reads it: an -o followed by its value, which is no option's whole spelling.
+    ignored = ignored || (argument[0] == '-' && argument[1] == 'o' && argument[2] != 0 && c_option_exact(argument) == C_OPTION_NONE);
     return ignored;
 }
 
@@ -3012,8 +3014,10 @@ static void check_attested_build_file(CheckAttestedBuild* build)
 
 // A memo's key (`key`, two words) for the command of `count` arguments whose inputs are `inputs`: the compiler's build
 // (its GNU build ID, or without one its executable file's identity) and every argument but those
-// check_attested_memo_ignored leaves out, in order. Whether the build has an identity: without one there is no key, and
-// no memo kept across processes.
+// check_attested_memo_ignored leaves out, in order: each with its place among the kept ones, not in argv, so that an
+// output, a report or a lane count moved among them keys the same memo (#4230). A kept option's value is kept as it
+// is, never read as an option (-D -MD names a macro). Whether the build has an identity: without one there is no key,
+// and no memo kept across processes.
 static bool check_attested_memo_key(int count, char** arguments, char* const* inputs, uint32_t input_count, uint64_t* key)
 {
     CheckAttestedBuild build = { 0 };
@@ -3023,11 +3027,15 @@ static bool check_attested_memo_key(int count, char** arguments, char* const* in
         check_attested_build_file(&build);
     }
     CheckAttestedHash hash = build.hash;
+    uint64_t kept = 0;
+    bool value = false;
     for (int i = 0; build.found && i < count; i += 1)
     {
         bool valued = false;
-        const bool ignored = check_attested_memo_ignored(arguments[i], inputs, input_count, &valued);
-        hash = ignored ? hash : check_attested_step(hash, check_attested_bytes((const uint8_t*)arguments[i], (uint32_t)strlen(arguments[i])) ^ (uint64_t)i << 48);
+        const bool ignored = !value && check_attested_memo_ignored(arguments[i], inputs, input_count, &valued);
+        hash = ignored ? hash : check_attested_step(hash, check_attested_bytes((const uint8_t*)arguments[i], (uint32_t)strlen(arguments[i])) ^ kept << 48);
+        kept += ignored ? 0 : 1;
+        value = !ignored && !value && pp_option_takes_value(arguments[i]);
         i += valued ? 1 : 0;
     }
     key[0] = hash.low;

@@ -7,7 +7,7 @@
 //
 //   build/compiler measure-tier1-programs --clang PATH [--tcc PATH] --sqlite DIR --speedtest DIR --lua DIR --scripts DIR
 //                                         [--runs N] [--compiles N] [--warmups N] [--directory DIR] [--keep] [--uncounted]
-//                                         [--variant OPTION]... [--check-code-size[=lua|sqlite|all]] [--sizes-only]
+//                                         [--tape] [--variant OPTION]... [--check-code-size[=lua|sqlite|all]] [--sizes-only]
 //
 // The programs and their inputs are #1189's (buster-performance's tier1-gap-1189-2026-11-03, after the cc3387f record's):
 // - speedtest1: DIR/sqlite3.c (--sqlite: the frozen corpus's SQLite 3.53.2 amalgamation) and DIR/speedtest1.c
@@ -22,8 +22,11 @@
 // --tier1's builds are `--tier1 -fno-asynchronous-unwind-tables`, as the records', and tcc's are left out without
 // --tcc. Each --variant (up to BUSTER_TIER1_PROGRAMS_VARIANTS) adds a build of --tier1's with OPTION after its options
 // (#172's `--variant --tier1-schedule=post`), named `--tier1 OPTION`, whose medians the report also gives against
-// --tier1's. Before any timing, speedtest1's --verify must give one verification hash by every build, and each script's
-// output by every build must be clang -O0's byte for byte.
+// --tier1's. --tape (#3817) adds a build by the tape path, the last: Tier 0's commands, which link, with --tape where
+// Tier 0's have --no-tape; the path must take every unit and its objects' link pass, or the build fails (a unit it
+// leaves is the full pipeline's, which Tier 0's build already is). Its medians are reported like a variant's. Before any
+// timing, speedtest1's --verify must give one verification hash by every build, and each script's output by every build
+// must be clang -O0's byte for byte.
 //
 // Then --runs rounds (11), after --warmups (1) in which every build runs every program once: each round runs every
 // (build, program) pair once, in a Williams design's order (profile_ab_tree's), pinned where the caller pins this
@@ -57,7 +60,8 @@
 
 #define BUSTER_TIER1_PROGRAMS_BUILDS 5
 #define BUSTER_TIER1_PROGRAMS_VARIANTS 4
-#define BUSTER_TIER1_PROGRAMS_MAX_BUILDS (BUSTER_TIER1_PROGRAMS_BUILDS + BUSTER_TIER1_PROGRAMS_VARIANTS)
+// The fixed builds, the variants and --tape's.
+#define BUSTER_TIER1_PROGRAMS_MAX_BUILDS (BUSTER_TIER1_PROGRAMS_BUILDS + BUSTER_TIER1_PROGRAMS_VARIANTS + 1)
 #define BUSTER_TIER1_PROGRAMS_SCRIPTS 5
 // speedtest1, then the five scripts.
 #define BUSTER_TIER1_PROGRAMS_LISTS (1 + BUSTER_TIER1_PROGRAMS_SCRIPTS)
@@ -76,6 +80,8 @@ typedef enum Tier1ProgramsBuild
     TIER1_PROGRAMS_CLANG_O0,
     TIER1_PROGRAMS_CLANG_O2,
     TIER1_PROGRAMS_TCC,
+    // --tape's (#3817): no fixed build, the last where asked for.
+    TIER1_PROGRAMS_TAPE,
 } Tier1ProgramsBuild;
 
 static const char* const tier1_programs_build_names[BUSTER_TIER1_PROGRAMS_BUILDS] = { "Tier 0", "--tier1", "clang -O0", "clang -O2", "tcc" };
@@ -119,6 +125,8 @@ struct Tier1Programs
     // --uncounted: a run need not be counted (a host without the counters, as a virtual machine's), its cycles and
     // instructions then 0.
     bool uncounted;
+    // --tape: a build by the tape path, whose commands must leave no unit to the full pipeline.
+    bool tape;
     uint32_t code_size_corpora;
     bool sizes_only;
     char directory[PATH_MAX];
@@ -204,7 +212,7 @@ static void tier1_programs_compiler(const Tier1Programs* p, uint32_t build, Tier
     const uint32_t b = p->kinds[build];
     c->count = 0;
     c->arguments[0] = NULL;
-    if (b == TIER1_PROGRAMS_TIER0 || b == TIER1_PROGRAMS_TIER1)
+    if (b == TIER1_PROGRAMS_TIER0 || b == TIER1_PROGRAMS_TIER1 || b == TIER1_PROGRAMS_TAPE)
     {
         tier1_programs_add(c, "/proc/self/exe");
     }
@@ -221,6 +229,15 @@ static void tier1_programs_compiler(const Tier1Programs* p, uint32_t build, Tier
     {
         tier1_programs_add(c, "--tier1");
         tier1_programs_add(c, "-fno-asynchronous-unwind-tables");
+    }
+    else if (b == TIER1_PROGRAMS_TIER0)
+    {
+        // Tier 0 is the full pipeline's: a command that links goes to the tape path otherwise (#3817).
+        tier1_programs_add(c, "--no-tape");
+    }
+    else if (b == TIER1_PROGRAMS_TAPE)
+    {
+        tier1_programs_add(c, "--tape");
     }
     if (p->variants[build] != NULL)
     {
@@ -318,17 +335,35 @@ static bool tier1_programs_command(const Tier1Programs* p, uint32_t b, uint32_t 
 }
 
 // Build `b`'s speedtest1 and Lua, each command's errors appended to p->errors. Returns whether every command succeeded.
+// The tape path's commands (#3817) must be that path's: the units it leaves and a link of its objects that fails go to
+// the full pipeline without a word, so the build's commands log them (BUSTER_TEST_TAPE_BAILS), and a log with a line
+// fails the build, its lines appended to p->errors.
 static bool tier1_programs_build(Tier1Programs* p, uint32_t b)
 {
     Tier1ProgramsFiles f;
+    char left[PATH_MAX];
+    const bool tape = p->kinds[b] == TIER1_PROGRAMS_TAPE;
     bool ok = tier1_programs_files(p, b, p->directory, &f) && tier1_programs_path(p->speedtests[b], "%s%s", f.speedtest, "") &&
-              tier1_programs_path(p->luas[b], "%s%s", f.lua, "");
+              tier1_programs_path(p->luas[b], "%s%s", f.lua, "") && tier1_programs_path(left, "%s/%s", p->directory, "tape-left.txt");
+    ok = ok && (!tape || setenv("BUSTER_TEST_TAPE_BAILS", left, 1) == 0);
     for (uint32_t program = 0; program < BUSTER_TIER1_PROGRAMS_PROGRAMS; program += 1)
     {
         for (uint32_t step = 0; ok && step < tier1_programs_steps(p, b, program); step += 1)
         {
             Tier1ProgramsCommand c = { 0 };
             ok = tier1_programs_command(p, b, program, step, &f, &c) && tier1_programs_spawn(c.arguments, NULL, p->errors);
+        }
+    }
+    if (tape)
+    {
+        unsetenv("BUSTER_TEST_TAPE_BAILS");
+        struct stat status;
+        if (ok && stat(left, &status) == 0 && status.st_size != 0)
+        {
+            char* const show[] = { "cat", left, NULL };
+            printf("measure-tier1-programs: the tape path left its build's units, or their link, to the full pipeline (%s)\n", left);
+            tier1_programs_spawn(show, NULL, p->errors);
+            ok = false;
         }
     }
     printf("measure-tier1-programs: %s's builds %s\n", p->names[b], ok ? "built" : "FAILED");
@@ -348,7 +383,7 @@ static ProfileTimed tier1_programs_compile(const Tier1Programs* p, uint32_t b, u
     for (uint32_t step = 0; ok && step < tier1_programs_steps(p, b, program); step += 1)
     {
         Tier1ProgramsCommand c = { 0 };
-        const ProfileTimed one = tier1_programs_command(p, b, program, step, &f, &c) ? profile_time_one(executable, c.arguments) : (ProfileTimed){ .status = -1 };
+        const ProfileTimed one = tier1_programs_command(p, b, program, step, &f, &c) ? profile_time_one(executable, c.arguments, true) : (ProfileTimed){ .status = -1 };
         sum.wall_ns += one.wall_ns;
         sum.cycles += one.cycles;
         sum.instructions += one.instructions;
@@ -600,7 +635,7 @@ static uint64_t tier1_programs_time(Arena* arena, Tier1Programs* p, bool compile
             {
                 tier1_programs_list(p, b, l, false, argv);
                 const bool fresh = l != 0 || tier1_programs_fresh(p);
-                one = fresh ? profile_time_one(argv[0], argv) : one;
+                one = fresh ? profile_time_one(argv[0], argv, true) : one;
             }
             const int status = one.status != -1 && WIFEXITED(one.status) ? WEXITSTATUS(one.status) : -1;
             const bool passed = status == 0 && (one.counted || p->uncounted);
@@ -747,7 +782,7 @@ static int run_tier1_programs_measure(int argc, char** argv)
         const bool size_all = strcmp(argv[i], "--check-code-size") == 0 || strcmp(argv[i], "--check-code-size=all") == 0;
         const bool size_lua = strcmp(argv[i], "--check-code-size=lua") == 0;
         const bool size_sqlite = strcmp(argv[i], "--check-code-size=sqlite") == 0;
-        const bool flag = strcmp(argv[i], "--keep") == 0 || strcmp(argv[i], "--uncounted") == 0 ||
+        const bool flag = strcmp(argv[i], "--keep") == 0 || strcmp(argv[i], "--uncounted") == 0 || strcmp(argv[i], "--tape") == 0 ||
                           size_all || size_lua || size_sqlite || strcmp(argv[i], "--sizes-only") == 0;
         if (strcmp(argv[i], "--runs") == 0 && pair && profile_count_option(argv[i + 1], &value) && value <= BUSTER_TIER1_PROGRAMS_MAX_RUNS)
         {
@@ -797,6 +832,10 @@ static int run_tier1_programs_measure(int argc, char** argv)
         {
             p.uncounted = true;
         }
+        else if (strcmp(argv[i], "--tape") == 0)
+        {
+            p.tape = true;
+        }
         else if (size_all || size_lua || size_sqlite)
         {
             p.code_size_corpora |= size_all ? BUSTER_TIER1_PROGRAMS_SIZE_ALL : size_lua ? BUSTER_TIER1_PROGRAMS_SIZE_LUA : BUSTER_TIER1_PROGRAMS_SIZE_SQLITE;
@@ -834,6 +873,13 @@ static int run_tier1_programs_measure(int argc, char** argv)
         snprintf(p.files[b], sizeof(p.files[b]), "variant%u", v + 1);
     }
     p.build_count += variant_count;
+    if (p.tape && !p.sizes_only)
+    {
+        p.kinds[p.build_count] = TIER1_PROGRAMS_TAPE;
+        snprintf(p.names[p.build_count], sizeof(p.names[p.build_count]), "the tape path");
+        snprintf(p.files[p.build_count], sizeof(p.files[p.build_count]), "tape");
+        p.build_count += 1;
+    }
     const int length = valid ? snprintf(p.directory, sizeof(p.directory), "%s/measure-tier1-programs-XXXXXX", parent) : -1;
     valid = valid && length > 0 && (size_t)length + 64 < sizeof(p.directory);
     const bool made = valid && mkdtemp(p.directory) != NULL;
@@ -841,7 +887,7 @@ static int run_tier1_programs_measure(int argc, char** argv)
     if (!valid)
     {
         fprintf(stderr, "usage: measure-tier1-programs --clang PATH [--tcc PATH] --sqlite DIR --speedtest DIR --lua DIR --scripts DIR [--runs N] [--compiles N] [--warmups N] [--directory DIR] [--keep] "
-                        "[--uncounted] [--variant OPTION]... [--check-code-size[=lua|sqlite|all]] [--sizes-only]\n"
+                        "[--uncounted] [--tape] [--variant OPTION]... [--check-code-size[=lua|sqlite|all]] [--sizes-only]\n"
                         "       measure-tier1-programs --sizes-only --clang PATH --sqlite DIR --lua DIR [--check-code-size[=lua|sqlite|all]] [--variant OPTION]... [--directory DIR] [--keep]\n");
     }
     else if (!made)

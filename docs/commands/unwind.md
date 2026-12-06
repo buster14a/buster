@@ -20,7 +20,7 @@ requirements. [Command index](README.md).
   and row programs), a pair per function or with `UnwindOutput.shared` one CIE for the
   batch, and for Tier 1's open frames (`UnwindFunction.open`, #177) no epilogue
   at the end, each return a tail, and row programs (#1056: resolved frame rows,
-  `unwind_rows_scalar`, the fixed writer's bytes for a fixed shape's rows).
+  `unwind_rows`, the fixed writer's bytes for a fixed shape's rows).
   `check_program_emit` writes the C driver's unwind tables from each function's
   frame events (`emitted_code.c`, the [emission guide](emission.md)), one
   EH_FRAME atom of them after the last function. `test-unwind --cross-check`

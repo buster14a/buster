@@ -7571,11 +7571,70 @@ static bool pp_test_buster_tree(void)
     return result;
 }
 
+// The resource headers of the clang a PATH value names first (pp_path_clang_root, #4202), in an installation made in
+// `directory`: prefix/bin/clang-23, an executable, with prefix/lib/clang/7 and /23, reached through link/clang, a
+// symlink, after a directory without clang and one whose clang can't run. The newest version's headers beside the
+// executable's real path are found; a PATH value without a runnable clang finds none.
+static bool pp_test_path_clang(const char* directory)
+{
+    char base[PATH_MAX];
+    char path[PATH_MAX];
+    char found[PATH_MAX];
+    char wanted[PATH_MAX];
+    char search[3 * PATH_MAX];
+    static const char* const directories[] = { "clang-path", "clang-path/prefix", "clang-path/prefix/bin", "clang-path/prefix/lib", "clang-path/prefix/lib/clang",
+                                               "clang-path/prefix/lib/clang/7", "clang-path/prefix/lib/clang/7/include", "clang-path/prefix/lib/clang/23",
+                                               "clang-path/prefix/lib/clang/23/include", "clang-path/empty", "clang-path/plain", "clang-path/link" };
+    bool result = true;
+    for (uint32_t i = 0; result && i < BUSTER_ARRAY_LENGTH(directories); i += 1)
+    {
+        snprintf(path, sizeof(path), "%s/%s", directory, directories[i]);
+        result = mkdir(path, 0700) == 0;
+    }
+    snprintf(path, sizeof(path), "%s/clang-path/prefix/bin/clang-23", directory);
+    result = result && pp_test_write_file(path, "") && chmod(path, 0700) == 0;
+    snprintf(path, sizeof(path), "%s/clang-path/plain/clang", directory);
+    result = result && pp_test_write_file(path, "") && chmod(path, 0600) == 0;
+    snprintf(path, sizeof(path), "%s/clang-path/link/clang", directory);
+    result = result && symlink("../prefix/bin/clang-23", path) == 0;
+    snprintf(path, sizeof(path), "%s/clang-path", directory);
+    result = result && realpath(path, base) != 0;
+    if (!result)
+    {
+        printf("headers: can't make the clang installation for PATH's clang in %s\n", path);
+    }
+    snprintf(search, sizeof(search), "%s/clang-path/empty:%s/clang-path/plain:%s/clang-path/link:/nonexistent", directory, directory, directory);
+    snprintf(wanted, sizeof(wanted), "%s/prefix/lib/clang/23/include", base);
+    char root[PATH_MAX];
+    uint64_t stats = 0;
+    const bool rooted = result && pp_path_clang_root(search, root, sizeof(root), &stats);
+    const bool newest = rooted && pp_newest_resource_headers(root, found, sizeof(found), &stats) && strcmp(found, wanted) == 0;
+    snprintf(search, sizeof(search), "%s/clang-path/empty:%s/clang-path/plain", directory, directory);
+    const bool none = result && !pp_path_clang_root(search, root, sizeof(root), 0) && !pp_path_clang_root(0, root, sizeof(root), 0);
+    if (result && !(newest && stats == 4 && none))
+    {
+        printf("headers: PATH's clang gives %s (%lu stats), not %s; without one %s\n", rooted ? found : "nothing", (unsigned long)stats, wanted,
+               none ? "none" : "one is found");
+    }
+    static const char* const removals[] = { "clang-path/link/clang", "clang-path/plain/clang", "clang-path/prefix/bin/clang-23" };
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(removals); i += 1)
+    {
+        snprintf(path, sizeof(path), "%s/%s", directory, removals[i]);
+        unlink(path);
+    }
+    for (uint32_t i = BUSTER_ARRAY_LENGTH(directories); i != 0; i -= 1)
+    {
+        snprintf(path, sizeof(path), "%s/%s", directory, directories[i - 1]);
+        rmdir(path);
+    }
+    return result && newest && stats == 4 && none;
+}
+
 static bool pp_test_headers(const char* directory)
 {
     char ours[PATH_MAX];
     const bool diagnostics = pp_test_header_warning_fixtures() && pp_test_header_warning_oracle(directory);
-    const bool trees = pp_test_buster_tree();
+    const bool trees = pp_test_buster_tree() && pp_test_path_clang(directory);
     bool result = pp_buster_headers_directory(ours, sizeof(ours), 0);
     if (!result)
     {

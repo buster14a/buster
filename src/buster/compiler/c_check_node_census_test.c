@@ -2109,9 +2109,8 @@ static const char node_producer_test_inlined_text[] = "__attribute__((always_inl
                                                       "int beside(int a) { return a + 2; }\n";
 static const char node_producer_test_naked_text[] = "__attribute__((naked)) void bare(void) { }\nint beside(int a) { return a + 2; }\n";
 // Volatile lvalues, whose reads and stores the lowering's tasks mark (#3310): a global's read, its store, its updates and
-// a member's read through a pointer are no template's, and their bodies are left. A local's by name has no mark (the
-// tasks' entries are a local's as ever), and its body is taken, as is the one that reads the member beside the volatile
-// one.
+// a member's read through a pointer are no template's, and their bodies are left. A local's read also needs a marked
+// LOAD (#4281), so its body is left. The body that reads the member beside the volatile one is taken.
 static const char node_producer_test_volatile_text[] = "volatile int v;\nstruct W { volatile int n; int m; };\n"
                                                        "int reads(void) { return v; }\n"
                                                        "void stores(int a) { v = a; }\n"
@@ -8162,23 +8161,8 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
                       "node-alone: the same with the default warnings");
     check_test_expect(test, ready && node_alone_test_fixture(directory, loud, BUSTER_ARRAY_LENGTH(loud), true, &alone_expected),
                       "node-alone by sweep: the same results, and each sweep's ticks within the run's");
+    // `keeps` reads a volatile local: its marked LOAD leaves that body's roots to the lowering's tasks (#4281).
     const NodeBodiesExpected bodies_quiet = {
-        .lowered = 29,
-        .whole = 27,
-        .attempted = 25,
-        .reasons = { [NODE_BODIES_ROOT] = 2, [NODE_BODIES_RESULT] = 1, [NODE_BODIES_CONTROL] = 1 },
-        .kept_whole = 27,
-        .kept_attempted = 18,
-        .kept_reasons = { [NODE_BODIES_ROOT] = 2, [NODE_BODIES_RESULT] = 1, [NODE_BODIES_CONTROL] = 1, [NODE_BODIES_INITIALIZER] = 1, [NODE_BODIES_CONSTANT] = 2,
-                          [NODE_BODIES_REACH] = 4 },
-        .twin_reasons = { [NODE_TWIN_ATTEMPTED] = 20, [NODE_TWIN_UNWHOLE] = 2, [NODE_TWIN_DROPPED] = 3, [NODE_TWIN_SWITCH] = 1, [NODE_TWIN_STATIC] = 1,
-                          [NODE_TWIN_REACH] = 2 },
-        .locals = { 43, 36 },
-        .addressed = { 1, 1 },
-        .swept = 24,
-        .taken = 16,
-    };
-    const NodeBodiesExpected bodies_loud = {
         .lowered = 29,
         .whole = 26,
         .attempted = 24,
@@ -8189,10 +8173,26 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
                           [NODE_BODIES_REACH] = 4 },
         .twin_reasons = { [NODE_TWIN_ATTEMPTED] = 19, [NODE_TWIN_UNWHOLE] = 3, [NODE_TWIN_DROPPED] = 3, [NODE_TWIN_SWITCH] = 1, [NODE_TWIN_STATIC] = 1,
                           [NODE_TWIN_REACH] = 2 },
-        .locals = { 40, 33 },
+        .locals = { 41, 34 },
         .addressed = { 1, 1 },
         .swept = 24,
         .taken = 15,
+    };
+    const NodeBodiesExpected bodies_loud = {
+        .lowered = 29,
+        .whole = 25,
+        .attempted = 23,
+        .reasons = { [NODE_BODIES_ROOT] = 4, [NODE_BODIES_RESULT] = 1, [NODE_BODIES_CONTROL] = 1 },
+        .kept_whole = 25,
+        .kept_attempted = 16,
+        .kept_reasons = { [NODE_BODIES_ROOT] = 4, [NODE_BODIES_RESULT] = 1, [NODE_BODIES_CONTROL] = 1, [NODE_BODIES_INITIALIZER] = 1, [NODE_BODIES_CONSTANT] = 2,
+                          [NODE_BODIES_REACH] = 4 },
+        .twin_reasons = { [NODE_TWIN_ATTEMPTED] = 18, [NODE_TWIN_UNWHOLE] = 4, [NODE_TWIN_DROPPED] = 3, [NODE_TWIN_SWITCH] = 1, [NODE_TWIN_STATIC] = 1,
+                          [NODE_TWIN_REACH] = 2 },
+        .locals = { 38, 31 },
+        .addressed = { 1, 1 },
+        .swept = 24,
+        .taken = 14,
     };
     check_test_expect(test, ready && node_bodies_test_fixture(directory, quiet, BUSTER_ARRAY_LENGTH(quiet), false, &bodies_quiet),
                       "node-bodies: a body's entries made from its controls and its roots' tapes are the lowered function's");
@@ -8205,12 +8205,12 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
     // The producer's verdicts of the same unit, made before the walk: with the default warnings, every body read and as a
     // compile would run it; and with a warning option, where the unit takes no body.
     // (The scan's: `sized`. A token's kind: `chosen`, `braces`. A gate's: `counted`. Its function's: `wide`. The machine's:
-    // `field`. Controls the twin does not make, each for a statement no control reaches: `after`, `spun`, `ends`,
+    // `field`, `keeps`. Controls the twin does not make, each for a statement no control reaches: `after`, `spun`, `ends`,
     // `forever`. A constant condition: `folded`, `floated`. The return flow's: `falls`. As a compile would run it, the
     // five that are refused before any reading are not read.)
     NodeProducerExpected produced_quiet = {
-        .reasons = { [NODE_PRODUCER_TAKEN] = 16, [NODE_PRODUCER_SCAN] = 1, [NODE_PRODUCER_TOKEN] = 2, [NODE_PRODUCER_GATE] = 1, [NODE_PRODUCER_FUNCTION] = 1,
-                     [NODE_PRODUCER_MACHINE] = 1, [NODE_PRODUCER_CONTROLS] = 4, [NODE_PRODUCER_CONSTANT] = 2, [NODE_PRODUCER_FLOW] = 1 },
+        .reasons = { [NODE_PRODUCER_TAKEN] = 15, [NODE_PRODUCER_SCAN] = 1, [NODE_PRODUCER_TOKEN] = 2, [NODE_PRODUCER_GATE] = 1, [NODE_PRODUCER_FUNCTION] = 1,
+                     [NODE_PRODUCER_MACHINE] = 2, [NODE_PRODUCER_CONTROLS] = 4, [NODE_PRODUCER_CONSTANT] = 2, [NODE_PRODUCER_FLOW] = 1 },
     };
     NodeProducerExpected produced_loud = { .reasons = { [NODE_PRODUCER_UNIT] = 29 }, .unit = BUSTER_NODE_PRODUCER_UNIT_WARNINGS };
     const uint64_t bodies_length = sizeof(node_bodies_test_text) - 1;
@@ -8261,10 +8261,10 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
     check_test_expect(test, ready && node_producer_test_fixture(directory, node_producer_test_naked_text, sizeof(node_producer_test_naked_text) - 1, quiet,
                                                                  BUSTER_ARRAY_LENGTH(quiet), false, &produced_naked),
                       "node-producer: a naked function's body is left");
-    const NodeProducerExpected produced_volatile = { .reasons = { [NODE_PRODUCER_TAKEN] = 2, [NODE_PRODUCER_MACHINE] = 4 } };
+    const NodeProducerExpected produced_volatile = { .reasons = { [NODE_PRODUCER_TAKEN] = 1, [NODE_PRODUCER_MACHINE] = 5 } };
     check_test_expect(test, ready && node_producer_test_fixture(directory, node_producer_test_volatile_text, sizeof(node_producer_test_volatile_text) - 1, quiet,
                                                                  BUSTER_ARRAY_LENGTH(quiet), false, &produced_volatile),
-                      "node-producer: a body that reads, stores or updates a volatile lvalue is left, but for a local by its name");
+                      "node-producer: volatile reads including a local's, and nonlocal stores and updates, leave their bodies to the tasks");
     const NodeProducerExpected produced_unlowered = { .reasons = { [NODE_PRODUCER_TAKEN] = 1 }, .unlowered = 1 };
     check_test_expect(test, ready && node_producer_test_fixture(directory, node_producer_test_unlowered_text, sizeof(node_producer_test_unlowered_text) - 1, quiet,
                                                                  BUSTER_ARRAY_LENGTH(quiet), false, &produced_unlowered),

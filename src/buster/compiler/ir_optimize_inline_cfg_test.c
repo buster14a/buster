@@ -6,16 +6,17 @@
 // stores to memory, and a callee that never returns) expanded into callers that call them from their entry, from a
 // loop's latch, twice from a phi's block, before a branch whose successor's phi names the call's block, under a guard,
 // and from a switch's targets. Each unit is generated from text templates with random constants, at two integer types,
-// and with each callee as written and with a constant ahead of its parameters (ir_inline_cfg_shift), which the
-// node-at-a-time splice takes; and runs on the shared IR interpreter (an oracle independent of the inliner) before
+// and with each callee as written and with a constant ahead of its parameters (ir_inline_cfg_shift), whose first batch
+// the splice packs; and runs on the shared IR interpreter (an oracle independent of the inliner) before
 // inlining, after it, and after SROA and SSA promotion of the caller; the inliner's two twins must write the same columns
-// (ir_inline_test_run). Callees of 16 and 17 parameters (ir_inline_test_general_wide) take the vector splice's bound. A by-value
+// (ir_inline_test_run). Callees of up to 40 parameters, first in the body and spread through it and its second block
+// (ir_inline_test_general_wide, #3449), take each way the splice maps a value among the parameters. A by-value
 // callee with two returns, each of its own object's address, checks the aggregate result's phi and the lifetime ends'
 // place after its copy. Include after ir_optimize_inline_simd_test.c, whose parse and run helpers it uses.
 
 #include <stdarg.h>
 
-#define BUSTER_IR_INLINE_CFG_TEXT 4096u
+#define BUSTER_IR_INLINE_CFG_TEXT 8192u
 #define BUSTER_IR_INLINE_CFG_CALLEES 9u
 #define BUSTER_IR_INLINE_CFG_CALLERS 6u
 #define BUSTER_IR_INLINE_CFG_TRIALS 24u
@@ -76,7 +77,7 @@ static void ir_inline_cfg_callee(IrInlineCfgText* text, uint32_t shape, uint64_t
     }
     if (shape == 7)
     {
-        // Its parameters don't begin it: the vector splice leaves it to the node-at-a-time splice.
+        // Its parameters don't begin it: the splice packs its first batch.
         ir_inline_cfg_line(text, "b0:\n  %%0 = const.%s %s\n  %%1 = param.%s 0\n  %%2 = param.%s 1\n", t, k, t, t);
     }
     else
@@ -150,7 +151,7 @@ static void ir_inline_cfg_callee(IrInlineCfgText* text, uint32_t shape, uint64_t
 }
 
 // The callee's text with a constant ahead of its parameters (#2924): `k`, as %0, and every value renumbered past it, so
-// that its parameters don't begin it and the node-at-a-time splice takes it, as it takes shape 7.
+// that its parameters don't begin it and the splice packs its first batch, as it packs shape 7's.
 static void ir_inline_cfg_shift(IrInlineCfgText* text, uint64_t k)
 {
     char source[BUSTER_IR_INLINE_CFG_TEXT];
@@ -813,14 +814,187 @@ static void ir_inline_test_general_limits(IrInlineTest* test, Arena* input, Aren
     arena_pop_to(twin, 0);
 }
 
-// Callees of 16 and 17 parameters (#2924), the vector splice's bound: a diamond whose arms read the last two parameters, each
-// argument its caller's first parameter plus a constant of its own, so that a parameter bound to another argument changes
-// the result. With the unit's helpers, the caller runs on the interpreter before and after the general splice.
+// Where a wide callee's PARAM nodes are (#3449): `lead` mixing steps before the first, `stride` after each, the
+// parameters from `split` on (where it is not 0) in a second block and those from `second` on in a third, each of which
+// begins with a phi of the running value, and `reversed` their indices counted backwards. `calls` follows each parameter
+// with a call of the unit's external function, which the splice rebuilds among the parameters, and `chain` blocks of
+// one sum each follow the parameters, so that the blocks past them are more than one vector of offsets.
+typedef struct IrInlineCfgLayout IrInlineCfgLayout;
+struct IrInlineCfgLayout
+{
+    uint32_t parameters;
+    uint32_t lead;
+    uint32_t stride;
+    uint32_t split;
+    uint32_t second;
+    uint32_t chain;
+    bool reversed;
+    bool calls;
+};
+
+#define BUSTER_IR_INLINE_CFG_WIDE 40u
+
+// One mixing step of a wide callee at node *next: the running value times a constant of the step's own plus `with`,
+// three nodes; the first step, with no running value yet, is its constant alone. Returns the new running value.
+static uint32_t ir_inline_cfg_mix(IrInlineTest* test, IrInlineCfgText* text, uint32_t* next, uint32_t running, uint32_t with)
+{
+    char constant[40];
+    const uint32_t node = *next;
+    ir_inline_cfg_constant(constant, ir_inline_test_random(test) | 1);
+    ir_inline_cfg_line(text, "  %%%u = const.i64 %s\n", node, constant);
+    uint32_t result = node;
+    if (running != BUSTER_IR_NONE)
+    {
+        ir_inline_cfg_line(text, "  %%%u = mul.i64 %%%u, %%%u\n  %%%u = add.i64 %%%u, %%%u\n", node + 1, running, node, node + 2, node + 1, with != BUSTER_IR_NONE ? with : running);
+        result = node + 2;
+    }
+    *next = result + 1;
+    return result;
+}
+
+// The wide callee of `layout`: its parameters and, between them, mixing steps that each read a parameter before them
+// (any, so that some are 16 nodes and more from the body's start), and then a diamond whose arms read the last two
+// parameters, the first and the running value. No two parameters can change places without changing the result: each
+// step's constant is its own.
+static void ir_inline_cfg_wide_callee(IrInlineTest* test, IrInlineCfgText* text, IrInlineCfgLayout layout)
+{
+    uint32_t nodes[BUSTER_IR_INLINE_CFG_WIDE];
+    const uint32_t parameters = layout.parameters;
+    text->length = 0;
+    ir_inline_cfg_line(text, "function (");
+    for (uint32_t p = 0; p < parameters; p += 1)
+    {
+        ir_inline_cfg_line(text, p == 0 ? "i64" : ", i64");
+    }
+    ir_inline_cfg_line(text, ") -> i64 {\nb0:\n");
+    uint32_t next = 0;
+    uint32_t blocks = 0;
+    uint32_t running = BUSTER_IR_NONE;
+    for (uint32_t step = 0; step < layout.lead; step += 1)
+    {
+        running = ir_inline_cfg_mix(test, text, &next, running, BUSTER_IR_NONE);
+    }
+    for (uint32_t p = 0; p < parameters; p += 1)
+    {
+        if (p != 0 && (p == layout.split || p == layout.second))
+        {
+            blocks += 1;
+            ir_inline_cfg_line(text, "  %%%u = br.void b%u\nb%u:\n  %%%u = phi.i64 [%%%u, b%u]\n", next, blocks, blocks, next + 1, running, blocks - 1);
+            running = next + 1;
+            next += 2;
+        }
+        nodes[p] = next;
+        ir_inline_cfg_line(text, "  %%%u = param.i64 %u\n", next, layout.reversed ? parameters - 1 - p : p);
+        next += 1;
+        running = running != BUSTER_IR_NONE ? running : nodes[p];
+        if (layout.calls)
+        {
+            ir_inline_cfg_line(text, "  %%%u = call.i64 @5(%%%u, %%%u) fixed=(i64, i64) variadic=0\n", next, running, nodes[p]);
+            running = next;
+            next += 1;
+        }
+        for (uint32_t step = 0; step < layout.stride; step += 1)
+        {
+            running = ir_inline_cfg_mix(test, text, &next, running, nodes[ir_inline_test_random(test) % (p + 1)]);
+        }
+    }
+    for (uint32_t link = 0; link < layout.chain; link += 1)
+    {
+        blocks += 1;
+        ir_inline_cfg_line(text, "  %%%u = br.void b%u\nb%u:\n  %%%u = add.i64 %%%u, %%%u\n", next, blocks, blocks, next + 1, running, nodes[link % parameters]);
+        running = next + 1;
+        next += 2;
+    }
+    const uint32_t last = nodes[parameters - 1];
+    const uint32_t previous = nodes[parameters - 2];
+    const uint32_t arm = blocks + 1;
+    // The branch's flag is a byte that a packed batch must move with its node.
+    ir_inline_cfg_line(text, "  %%%u = icmp.i1 %%%u, %%%u ult\n  %%%u = cbr.void %%%u, b%u, b%u predictable\n", next, running, nodes[1], next + 1, next, arm, arm + 1);
+    ir_inline_cfg_line(text, "b%u:\n  %%%u = add.i64 %%%u, %%%u\n  %%%u = xor.i64 %%%u, %%%u\n  %%%u = ret.void %%%u\n", arm, next + 2, last, previous, next + 3, next + 2, running, next + 4, next + 3);
+    ir_inline_cfg_line(text, "b%u:\n  %%%u = sub.i64 %%%u, %%%u\n  %%%u = xor.i64 %%%u, %%%u\n  %%%u = ret.void %%%u\n}\n", arm + 1, next + 5, last, nodes[0], next + 6, next + 5, running, next + 7,
+                       next + 6);
+}
+
+// Wide callees (#2924, #3449): parameters that begin the body, 16 (one vector of them), 17 and 40; one parameter first
+// and the rest spread; a constant first, with the parameters every fourth node (the last at node 17), every thirteenth
+// (the last past node 64) and as nodes 16 to 32 (one batch of parameters alone); parameters in a second block, one
+// alone there, half of them, or those past node 64, and in a third; calls among the parameters; and 20 and 33 blocks
+// past the parameters. Each argument is its caller's first parameter plus a constant of its own, so that a parameter
+// bound to another argument changes the result. With the unit's helpers, the caller runs on the interpreter before and
+// after the general splice.
 static void ir_inline_test_general_wide(IrInlineTest* test, Arena* input, Arena* output, Arena* twin, Arena* scratch)
 {
+    static const IrInlineCfgLayout layouts[] = {
+        { .parameters = 16 },
+        { .parameters = 17 },
+        { .parameters = BUSTER_IR_INLINE_CFG_WIDE },
+        {
+            .parameters = 2,
+            .chain = 33,
+        },
+        {
+            .parameters = 3,
+            .lead = 1,
+            .chain = 20,
+        },
+        {
+            .parameters = 33,
+            .stride = 1,
+        },
+        {
+            .parameters = 5,
+            .lead = 1,
+            .stride = 1,
+            .reversed = true,
+        },
+        {
+            .parameters = 7,
+            .lead = 1,
+            .stride = 1,
+            .calls = true,
+        },
+        {
+            .parameters = 6,
+            .lead = 1,
+            .stride = 4,
+        },
+        {
+            .parameters = 17,
+            .lead = 6,
+            .reversed = true,
+        },
+        {
+            .parameters = 20,
+            .lead = 1,
+            .stride = 1,
+            .split = 10,
+            .second = 15,
+            .reversed = true,
+        },
+        {
+            .parameters = 20,
+            .lead = 1,
+            .stride = 2,
+            .split = 12,
+            .second = 13,
+            .calls = true,
+        },
+        {
+            .parameters = 3,
+            .stride = 7,
+            .split = 2,
+        },
+        {
+            .parameters = 2,
+            .lead = 1,
+            .split = 1,
+        },
+    };
     IrInlineCfgText text;
-    for (uint32_t parameters = 16; parameters <= 17; parameters += 1)
+    for (uint32_t round = 0; round < BUSTER_ARRAY_LENGTH(layouts) * 2; round += 1)
     {
+        const IrInlineCfgLayout layout = layouts[round / 2];
+        const uint32_t parameters = layout.parameters;
         IrFunction functions[5];
         char constant[40];
         text.type = "i64";
@@ -843,22 +1017,7 @@ static void ir_inline_test_general_wide(IrInlineTest* test, Arena* input, Arena*
         }
         ir_inline_cfg_line(&text, ") variadic=0\n  %%%u = ret.void %%%u\n}\n", 3 + 2 * parameters, 2 + 2 * parameters);
         bool parsed = ir_inline_cfg_parse(test, &text, input, scratch, &functions[0]);
-        text.length = 0;
-        ir_inline_cfg_line(&text, "function (");
-        for (uint32_t p = 0; p < parameters; p += 1)
-        {
-            ir_inline_cfg_line(&text, p == 0 ? "i64" : ", i64");
-        }
-        ir_inline_cfg_line(&text, ") -> i64 {\nb0:\n");
-        for (uint32_t p = 0; p < parameters; p += 1)
-        {
-            ir_inline_cfg_line(&text, "  %%%u = param.i64 %u\n", p, p);
-        }
-        const uint32_t last = parameters - 1;
-        const uint32_t next = parameters;
-        ir_inline_cfg_line(&text, "  %%%u = icmp.i1 %%0, %%1 ult\n  %%%u = cbr.void %%%u, b1, b2\n", next, next + 1, next);
-        ir_inline_cfg_line(&text, "b1:\n  %%%u = add.i64 %%%u, %%%u\n  %%%u = ret.void %%%u\n", next + 2, last, last - 1, next + 3, next + 2);
-        ir_inline_cfg_line(&text, "b2:\n  %%%u = sub.i64 %%%u, %%0\n  %%%u = ret.void %%%u\n}\n", next + 4, last, next + 5, next + 4);
+        ir_inline_cfg_wide_callee(test, &text, layout);
         parsed = parsed && ir_inline_cfg_parse(test, &text, input, scratch, &functions[1]);
         for (uint32_t symbol = 3; parsed && symbol <= 5; symbol += 1)
         {
@@ -897,6 +1056,15 @@ static void ir_inline_test_general_wide(IrInlineTest* test, Arena* input, Arena*
             {
                 const bool selected = result.call_offsets[1] == result.call_offsets[0] + 1 && result.decisions[result.call_offsets[0]] == IR_INLINE_SELECTED;
                 ir_inline_test_expect(test, selected && result.inlined_calls == 1, "the wide callee's call is expanded");
+                uint32_t left = 0;
+                for (uint32_t node = 0; node < result.functions[0].instruction_count; node += 1)
+                {
+                    left += result.functions[0].op[node] == IR_PARAM;
+                }
+                // The head's br, the continuation's phi of the two returned values, and every callee node but its
+                // parameters, the two returns becoming brs.
+                const uint32_t expected = functions[0].instruction_count + 1 + functions[1].instruction_count - parameters;
+                ir_inline_test_expect(test, left == 2 && result.functions[0].instruction_count == expected, "a wide callee's parameters are its arguments and its other nodes one run");
                 bool same = true;
                 for (uint32_t trial = 0; trial < BUSTER_IR_INLINE_CFG_TRIALS; trial += 1)
                 {

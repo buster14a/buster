@@ -6,6 +6,16 @@
 // on the calling thread. On a link of synth's shape the passes took 25 to 31 ms on one thread (on the 7940HS): the
 // global names' symbols 10 to 13 (each name's winner, its round and its name's bytes are three reads that miss),
 // link_check 7 to 8, the relocations 5 to 6, the rest under 3.
+//   - The objects' sections and locals (foreign_link_objects_lanes, #4273): the link's tables have room for every
+//     section and local symbol of every object (foreign_link_capacity), so each lane takes the room of its objects, a
+//     range of the link's order, and imports them there through a view by the vector passes
+//     (foreign_link_object_vector), the objects' maps placed by lane 0 in one push. Lane 0 then moves each lane's
+//     records down after those of the lanes before it (link_move_*), and each lane takes that distance off the ids its
+//     records hold of one another (link_rebase_ids): the tables come out as the calling thread's pass fills them. A lane
+//     that meets an object the vector passes leave to the exact path stops, and the calling thread's pass takes every
+//     object, since the exact path pushes names from the link's one arena.
+//   - The objects' unwind plans (foreign_link_unwind_lanes): each lane prunes its objects' frames in its scratch, and
+//     copies them into its part of one push that lane 0 makes once the lanes' bytes are known.
 //   - The names (foreign_link_names_lanes): each lane decides its range of the names (foreign_link_decide_name) and
 //     counts what it keeps, its common symbols' atoms and its names' bytes; lane 0 places the lanes' ranges in name
 //     order and pushes the names' bytes once; then each lane adds its names' atoms, names and symbols through a view of
@@ -17,7 +27,7 @@
 //     entry of a section in the wide addends too, so each object's range of them is its entries' count: the side
 //     table has gaps, which nothing reads (a wide fixup holds its addend's index), where the exact path's is dense.
 //   - link_check_lanes, link.c's.
-//   - The debug sections' bytes and relocations (foreign_debug.c), after lane 0's plan, each lane taking items.
+//   - The debug sections' streams and their relocations' check (foreign_debug.c), after lane 0's plan, each lane taking items.
 // A view's counts must end where they were placed to end; one that doesn't fails the conversion (which no input the
 // exact path takes can make) rather than leave a gap among the fixups. Each lane's first failure is the smallest name or
 // object of its range, and the lanes' smallest is the one reported, as the exact path reports its first.
@@ -51,6 +61,24 @@ struct ForeignLinkLanes
     // Each object's fixups and relocation entries, then their bases (object_count + 1 each).
     uint64_t* fixups;
     uint64_t* entries;
+    // The objects' pass (foreign_link_objects_lanes): each lane's room in the link's tables, where its records start
+    // (in that room first, then after the lanes' before it), how many it added, how far lane 0 moved them down, and
+    // whether it leaves the objects to the calling thread's pass.
+    // What the objects cost that pass, as lane_range_by_cost splits them: for each place in the link's order, the
+    // sections and local symbols of the objects up to it.
+    uint64_t* object_costs;
+    LinkCapacity object_room[BUSTER_LANE_MAX_COUNT];
+    LinkCapacity object_base[BUSTER_LANE_MAX_COUNT];
+    LinkCapacity object_added[BUSTER_LANE_MAX_COUNT];
+    LinkCapacity object_moved[BUSTER_LANE_MAX_COUNT];
+    bool object_refused[BUSTER_LANE_MAX_COUNT];
+    bool object_named[BUSTER_LANE_MAX_COUNT];
+    bool objects_serial;
+    // The unwind plans' pass (foreign_link_unwind_lanes): the bytes each lane's frames take in the link's arena, where
+    // they go, and each lane's first failure.
+    uint64_t unwind_bytes[BUSTER_LANE_MAX_COUNT];
+    uint8_t* unwind_base[BUSTER_LANE_MAX_COUNT];
+    ForeignLinkResult unwind_failure[BUSTER_LANE_MAX_COUNT];
     // For each undefined symbol, the ordinal of its first typed reference.
     uint32_t* first_typed;
     // The debug sections' plan, when the output keeps them (foreign_debug.c).
@@ -324,6 +352,270 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
     }
 }
 
+// A lane's room in the link's tables for objects [begin, end) of the order: what foreign_link_capacity counts for
+// them, an object's sections but its first for its atoms and all of them for its priorities, and its local symbols for
+// its symbols and their names.
+static LinkCapacity foreign_link_objects_room(const Foreign* foreign, const uint32_t* order, uint64_t begin, uint64_t end)
+{
+    LinkCapacity room = { 0 };
+    for (uint64_t at = begin; at < end; at += 1)
+    {
+        const ForeignObject* input = &foreign->objects[order[at]];
+        if (order[at] != 0 && input->library == 0)
+        {
+            room.atoms += input->elf.section_count != 0 ? input->elf.section_count - 1 : 0;
+            room.priorities += input->elf.section_count;
+            room.symbols += input->first_global;
+            room.names += input->first_global;
+        }
+    }
+    return room;
+}
+
+// The objects' sections and locals on lanes (see the file's comment). Every lane calls it; lane 0 sets build->result.
+static void foreign_link_objects_lanes(ForeignLinkLanes* state)
+{
+    const uint32_t lane = lane_index();
+    const uint32_t lanes = lane_count();
+    ForeignLinkBuild* build = state->build;
+    ForeignLink* output = build->output;
+    const Foreign* foreign = build->foreign;
+    const uint32_t* order = build->order;
+    const Range64 range = lane_range_by_cost(state->object_costs, foreign->object_count);
+    state->object_room[lane] = foreign_link_objects_room(foreign, order, range.begin, range.end);
+    lane_sync();
+    if (lane == 0)
+    {
+        // Each lane's room after the rooms of the lanes before it, which foreign_link_capacity counted in full, and
+        // every object's maps in one push. A priority's check reads the entry before it (link_add_priority): the one
+        // before a room is the last of the room before, which that lane never fills (it has an entry for each
+        // object's first section, which has no priority), so it is cleared here and no lane writes it.
+        Link* link = &output->link;
+        LinkCapacity at = {
+            .names = link->names.count,
+            .atoms = link->atoms.count,
+            .symbols = link->symbols.count,
+            .priorities = link->priorities.count,
+        };
+        uint64_t map_entries = 0;
+        for (uint32_t id = 1; id < foreign->object_count; id += 1)
+        {
+            const ForeignObject* input = &foreign->objects[id];
+            map_entries += input->library == 0 ? (uint64_t)input->elf.section_count + input->symbols.count : 0;
+        }
+        uint32_t* maps = BUSTER_ARENA_PUSH_ARRAY(build->arena, uint32_t, map_entries);
+        bool fits = maps != 0 || map_entries == 0;
+        for (uint32_t other = 0; other < lanes; other += 1)
+        {
+            const LinkCapacity room = state->object_room[other];
+            state->object_base[other] = at;
+            fits = fits && room.names <= link->names.capacity - at.names && room.atoms <= link->atoms.capacity - at.atoms &&
+                   room.symbols <= link->symbols.capacity - at.symbols && room.priorities <= link->priorities.capacity - at.priorities;
+            if (fits && other != 0 && at.priorities > 1)
+            {
+                link->priorities.atom[at.priorities - 1] = 0;
+            }
+            at.names += fits ? room.names : 0;
+            at.atoms += fits ? room.atoms : 0;
+            at.symbols += fits ? room.symbols : 0;
+            at.priorities += fits ? room.priorities : 0;
+        }
+        for (uint32_t id = 1; fits && id < foreign->object_count; id += 1)
+        {
+            const ForeignObject* input = &foreign->objects[id];
+            if (input->library == 0)
+            {
+                output->objects[id].section_atoms = maps;
+                output->objects[id].symbols = maps + input->elf.section_count;
+                maps += (uint64_t)input->elf.section_count + input->symbols.count;
+            }
+        }
+        build->result.error = fits ? FOREIGN_LINK_ERROR_NONE : maps == 0 && map_entries != 0 ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_CAPACITY;
+    }
+    if (foreign_link_lanes_proceed(state))
+    {
+        // The lane's objects through a view of the link whose tables are its room.
+        const LinkCapacity base = state->object_base[lane];
+        const LinkCapacity room = state->object_room[lane];
+        ForeignLink view_output = *output;
+        Link* view = &view_output.link;
+        view->names.count = base.names;
+        view->names.capacity = base.names + room.names;
+        view->atoms.count = base.atoms;
+        view->atoms.capacity = base.atoms + room.atoms;
+        view->symbols.count = base.symbols;
+        view->symbols.capacity = base.symbols + room.symbols;
+        view->priorities.count = base.priorities;
+        view->priorities.capacity = base.priorities + room.priorities;
+        view->has_section_names = false;
+        bool refused = false;
+        for (uint64_t at = range.begin; !refused && at < range.end; at += 1)
+        {
+            const uint32_t id = order[at];
+            const ForeignObject* input = &foreign->objects[id];
+            refused = id != 0 && input->library == 0 && !foreign_link_object_vector(&view_output, input, id);
+        }
+        state->object_refused[lane] = refused;
+        state->object_named[lane] = view->has_section_names;
+        state->object_added[lane] = (LinkCapacity){
+            .names = view->names.count - base.names,
+            .atoms = view->atoms.count - base.atoms,
+            .symbols = view->symbols.count - base.symbols,
+            .priorities = view->priorities.count - base.priorities,
+        };
+    }
+    lane_sync();
+    if (lane == 0 && build->result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        Link* link = &output->link;
+        bool refused = false;
+        for (uint32_t other = 0; other < lanes; other += 1)
+        {
+            refused = refused || state->object_refused[other];
+        }
+        state->objects_serial = refused;
+        if (refused)
+        {
+            // A lane met an object the vector passes leave to the exact path, or refuse: the link's tables are as
+            // they were, and the calling thread's pass takes every object in order and reports as it does.
+            foreign_link_build_objects(build);
+        }
+        else
+        {
+            // Each lane's records after those of the lanes before it, in the order's order, as that pass adds them.
+            LinkCapacity at = state->object_base[0];
+            for (uint32_t other = 0; other < lanes; other += 1)
+            {
+                const LinkCapacity base = state->object_base[other];
+                const LinkCapacity added = state->object_added[other];
+                state->object_moved[other] = (LinkCapacity){
+                    .names = base.names - at.names,
+                    .atoms = base.atoms - at.atoms,
+                    .symbols = base.symbols - at.symbols,
+                    .priorities = base.priorities - at.priorities,
+                };
+                if (other != 0)
+                {
+                    link_move_names(link, at.names, base.names, added.names);
+                    link_move_atoms(link, at.atoms, base.atoms, added.atoms);
+                    link_move_symbols(link, at.symbols, base.symbols, added.symbols);
+                    link_move_priorities(link, at.priorities, base.priorities, added.priorities);
+                }
+                state->object_base[other] = at;
+                at.names += added.names;
+                at.atoms += added.atoms;
+                at.symbols += added.symbols;
+                at.priorities += added.priorities;
+                link->has_section_names = link->has_section_names || state->object_named[other];
+            }
+            link->names.count = at.names;
+            link->atoms.count = at.atoms;
+            link->symbols.count = at.symbols;
+            link->priorities.count = at.priorities;
+        }
+    }
+    if (foreign_link_lanes_proceed(state) && !state->objects_serial)
+    {
+        // The ids the lane's records hold of one another, down by as much as the records went: its objects' maps of
+        // their sections' atoms and of their locals' symbols, its symbols' atoms and names, its priorities' atoms.
+        const LinkCapacity moved = state->object_moved[lane];
+        const LinkCapacity base = state->object_base[lane];
+        const LinkCapacity added = state->object_added[lane];
+        for (uint64_t at = range.begin; at < range.end; at += 1)
+        {
+            const uint32_t id = order[at];
+            const ForeignObject* input = &foreign->objects[id];
+            if (id != 0 && input->library == 0)
+            {
+                link_rebase_ids(output->objects[id].section_atoms, input->elf.section_count, moved.atoms);
+                link_rebase_ids(output->objects[id].symbols, input->first_global, moved.symbols);
+            }
+        }
+        link_rebase_ids(output->link.symbols.atom + base.symbols, added.symbols, moved.atoms);
+        link_rebase_ids(output->link.symbols.name + base.symbols, added.symbols, moved.names);
+        link_rebase_ids(output->link.priorities.atom + base.priorities, added.priorities, moved.atoms);
+    }
+    lane_sync();
+}
+
+// The objects' unwind plans on lanes: each lane prunes its objects' frames into its scratch (foreign_link_object_unwind)
+// and counts their bytes; lane 0 pushes the lanes' bytes from the link's arena in one piece; and each lane copies its
+// frames there and puts each first in its object's list, as the calling thread's pass does. The first failure by object
+// is the one reported, as that pass reports its first. Every lane calls it; lane 0 sets build->result.
+static void foreign_link_unwind_lanes(ForeignLinkLanes* state)
+{
+    const uint32_t lane = lane_index();
+    const uint32_t lanes = lane_count();
+    ForeignLinkBuild* build = state->build;
+    ForeignLink* output = build->output;
+    const Foreign* foreign = build->foreign;
+    const uint32_t objects = foreign->object_count;
+    const Range64 range = lane_range(objects > 1 ? objects - 1 : 0);
+    Scratch scratch = scratch_begin(0);
+    ForeignLinkUnwind** lists = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ForeignLinkUnwind*, range.end - range.begin + 1);
+    ForeignLinkResult failure = { .error = lists != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY };
+    uint64_t bytes = 0;
+    for (uint64_t at = range.begin; failure.error == FOREIGN_LINK_ERROR_NONE && at < range.end; at += 1)
+    {
+        const uint32_t id = (uint32_t)at + 1;
+        lists[at - range.begin] = 0;
+        failure = foreign_link_object_unwind(output, foreign, id, scratch.arena, &lists[at - range.begin]);
+        for (const ForeignLinkUnwind* frame = lists[at - range.begin]; failure.error == FOREIGN_LINK_ERROR_NONE && frame != 0; frame = frame->next)
+        {
+            bytes += foreign_link_unwind_bytes(frame);
+        }
+    }
+    // A failure without an object, the lists' room, is reported for the lane's first.
+    failure.object = failure.error != FOREIGN_LINK_ERROR_NONE && failure.object == 0 ? (uint32_t)range.begin + 1 : failure.object;
+    state->unwind_bytes[lane] = bytes;
+    state->unwind_failure[lane] = failure;
+    lane_sync();
+    if (lane == 0)
+    {
+        uint64_t total = 0;
+        ForeignLinkResult first = { 0 };
+        for (uint32_t other = 0; other < lanes; other += 1)
+        {
+            const ForeignLinkResult* found = &state->unwind_failure[other];
+            if (found->error != FOREIGN_LINK_ERROR_NONE && (first.error == FOREIGN_LINK_ERROR_NONE || found->object < first.object))
+            {
+                first = *found;
+            }
+            total += state->unwind_bytes[other];
+        }
+        uint8_t* block = first.error == FOREIGN_LINK_ERROR_NONE && total != 0 ? arena_push(build->arena, total, 8) : 0;
+        const bool tabled = first.error != FOREIGN_LINK_ERROR_NONE || total == 0 || (block != 0 && foreign_link_unwind_table(output, foreign, build->arena));
+        for (uint32_t other = 0; other < lanes; other += 1)
+        {
+            state->unwind_base[other] = block;
+            block = block != 0 ? block + state->unwind_bytes[other] : 0;
+        }
+        build->result = first.error != FOREIGN_LINK_ERROR_NONE ? first : build->result;
+        build->result.error = first.error == FOREIGN_LINK_ERROR_NONE && !tabled ? FOREIGN_LINK_ERROR_MEMORY : build->result.error;
+    }
+    if (foreign_link_lanes_proceed(state) && bytes != 0)
+    {
+        Arena slice = {
+            .base = state->unwind_base[lane],
+            .length = 0,
+            .capacity = bytes,
+        };
+        for (uint64_t at = range.begin; at < range.end; at += 1)
+        {
+            // The frames' order in a list is the calling thread's pass's: the last one found first.
+            ForeignLinkUnwind** kept = &output->unwind[at + 1];
+            for (const ForeignLinkUnwind* frame = lists[at - range.begin]; frame != 0; frame = frame->next)
+            {
+                ForeignLinkUnwind* copy = foreign_link_unwind_copy(frame, &slice);
+                *kept = copy;
+                kept = &copy->next;
+            }
+        }
+    }
+    scratch_end(scratch);
+    lane_sync();
+}
+
 // Every lane of the conversion's group: lane 0 takes the steps, and every lane the passes between them, each pass only
 // once every step before it has gone right.
 static void foreign_link_lane(void* argument)
@@ -333,7 +625,31 @@ static void foreign_link_lane(void* argument)
     const uint32_t lane = lane_index();
     if (lane == 0)
     {
-        foreign_link_build_begin(build);
+        foreign_link_build_start(build);
+        // The objects' costs, by which the lanes share them: an object's sections and local symbols are what its
+        // import reads.
+        const Foreign* foreign = build->foreign;
+        state->object_costs = build->result.error == FOREIGN_LINK_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint64_t, (uint64_t)foreign->object_count + 1) : 0;
+        build->result.error = build->result.error == FOREIGN_LINK_ERROR_NONE && state->object_costs == 0 ? FOREIGN_LINK_ERROR_MEMORY : build->result.error;
+        uint64_t cost = 0;
+        for (uint32_t at = 0; state->object_costs != 0 && at < foreign->object_count; at += 1)
+        {
+            const ForeignObject* input = &foreign->objects[build->order[at]];
+            cost += build->order[at] != 0 && input->library == 0 ? (uint64_t)input->elf.section_count + input->first_global : 0;
+            state->object_costs[at] = cost;
+        }
+    }
+    if (foreign_link_lanes_proceed(state))
+    {
+        foreign_link_objects_lanes(state);
+    }
+    if (foreign_link_lanes_proceed(state))
+    {
+        foreign_link_unwind_lanes(state);
+    }
+    if (lane == 0)
+    {
+        foreign_link_build_required(build);
         // The passes' shared columns, in the scratch of the steps.
         const Foreign* foreign = build->foreign;
         state->decisions = build->result.error == FOREIGN_LINK_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, ForeignLinkName, foreign->names.count + 1) : 0;
@@ -395,17 +711,17 @@ static void foreign_link_lane(void* argument)
     }
     if (foreign_link_lanes_proceed(state) && state->debug)
     {
-        foreign_debug_contribute_lanes(&state->debug_plan, build->foreign);
+        foreign_debug_inflate_lanes(&state->debug_plan, build->foreign);
     }
     // Every lane's items done before lane 0 reads their results.
     lane_sync();
     if (lane == 0 && state->debug && build->result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        build->result = foreign_debug_first_failure(state->debug_plan.contribution_results, state->debug_plan.contribution_count);
+        build->result = foreign_debug_first_failure(state->debug_plan.stream_results, state->debug_plan.stream_count);
     }
     if (foreign_link_lanes_proceed(state) && state->debug)
     {
-        foreign_debug_relocate_lanes(&state->debug_plan, build->output, build->foreign);
+        foreign_debug_check_lanes(&state->debug_plan, build->foreign);
     }
     lane_sync();
     if (lane == 0)
@@ -416,7 +732,7 @@ static void foreign_link_lane(void* argument)
         }
         if (state->debug && build->result.error == FOREIGN_LINK_ERROR_NONE)
         {
-            foreign_debug_finish(&state->debug_plan, build->output);
+            build->result.error = foreign_debug_finish(&state->debug_plan, build->foreign, build->output, build->arena);
         }
         scratch_end(build->scratch);
         build->ends[FOREIGN_LINK_PHASE_DEBUG] = foreign_now();

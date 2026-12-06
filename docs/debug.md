@@ -333,12 +333,13 @@ the debug address slots still follow the debug descriptor. With neither
 attachment, none of these seven sections is emitted. See
 [the regular-symbol contract](executable-symbols.md).
 
-A producer that builds whole debug sections, as `link-foreign` does from other
-compilers' objects (`foreign_debug.c`), passes `ExecutableOptions.debug_sections`
-instead: each DWARF section's bytes by kind, every reference between debug
-sections resolved, and the references whose values the layout decides, as
-columns (each field's offset, addend, target symbol, section kind and kind).
-The writer patches those on its lanes after the layout: a definition's address
+A producer whose debug sections are other files' bytes, as `link-foreign`'s are
+other compilers' objects' (`foreign_debug.c`), passes `ExecutableOptions.debug_sections`
+instead: each DWARF section by kind as its parts, each a run of bytes the
+writer only reads, with its ELF relocations and what each of their symbols
+means (a place in a debug section, the link's symbol, or nothing). The writer
+applies a part's relocations to each chunk of the output as a lane stages it
+(#4273): a place plus the addend, a definition's address
 (not a stub's), a thread-local's offset in the TLS segment, or lld's tombstone
 for a reference to discarded code (all ones in `.debug_names`, 1 in
 `.debug_ranges` and `.debug_loc`, 0 elsewhere).

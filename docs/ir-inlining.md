@@ -277,8 +277,8 @@ verification helpers or transient use of the output tail by those helpers.
 
 The handoff is columnar and directly consumable by the existing IR passes.
 The graph protocol and growth admission are scalar. The cost-threshold sweep,
-the caller's runs and the splice of a callee whose parameters begin it are
-AVX-512 alone; any other callee is spliced a node at a time (below).
+the caller's runs and the splice of a callee with control flow are AVX-512
+alone (below).
 Target measurements and further work on column rebasing are required before
 claiming the complete data-parallel or throughput acceptance of #139.
 
@@ -329,21 +329,36 @@ after that interval and straight-line expansions remain eligible. A backwards
 once, reusing the decision sweep's temporary bytes. Projection parents remap
 through the ordinary SSA operand table when another expansion moves them.
 
-The callee's operand columns are rewritten one of two ways. Any callee but the
-vector splice's goes a node at a time (`ir_inline_splice_scalar`) through
-`ir_inline_node`, which rebases rows by operation: a fallback, which #2924's
-phase D vectorizes. The vector splice (`ir_inline_splice_vector`), taken where
-the callee's parameters are the first nodes of its body and number 16 or fewer,
-copies the four byte columns 16 nodes
-a vector, looks each operand column's kinds up by opcode (`ir_lookup_bytes`
-over tables built from the IR's own operand tables: a value, an optional value,
-a block, or a constant, vector, slot or address row), moves values past the
-parameters by the run's shift, makes parameters their arguments by a permute,
-and adds each other kind's base by a permute of the bases' row. Both then
-rebuild phis', switches' and calls' slices and the returns in node order
-(`ir_inline_rebuild`). Until #2924 a scalar twin spliced every callee a node
-at a time; `test-ir-inline` folds every unit's result into a digest frozen where
-the two agreed.
+The callee's columns are rewritten 16 nodes a vector (`ir_inline_splice`),
+whatever its shape. The four byte columns are copied, and each operand column's
+kinds are looked up by opcode (`ir_lookup_bytes` over tables built from the IR's
+own operand tables: a value, an optional value, a block, or a constant, vector,
+slot or address row). Each kind but a value adds its base by a permute of the
+bases' row. A value from the callee's last parameter on moves by the run's
+shift. A value before that is a parameter, which becomes its argument, or a node
+among the parameters: the table of the callee's values as the caller's has both,
+its first 16 entries by a permute and the rest by a gather. The batches that
+begin before the last parameter are packed (the kept lanes compressed in
+registers, stored at a running position); a callee whose parameters begin it has
+none, since the splice starts past them, and from the last parameter on a batch
+is stored whole at its own place. Phis', switches' and calls' slices and the
+returns are then rebuilt in node order (`ir_inline_rebuild`).
+
+Until #3449 only a callee whose parameters began its body, 16 at most, was
+spliced this way, and any other went a node at a time
+(`ir_inline_splice_scalar`): 9.4% of the general expansions of sqlite3.c, Lua
+and musl at Tier 1 (917 of 9,736, 18% of their rows). On the 9700X the splice
+of those takes 0.20 to 0.45 of the ticks it took, by the callee's size (34.4
+ticks a row became 7.6). The others' is at parity under 64 nodes (0.990 to
+1.006 in two runs, where two builds of one source differ by more) and 1 to 3%
+faster from 64 up, and over every expansion the splice takes 0.93 of the ticks
+under 16 nodes, 0.24 from 512 on and 0.60 in all
+([record](https://github.com/buster14a/buster-performance/tree/71904a188/docs/measurements/inliner-splice-3449-2026-12-06)).
+The batches are in two loops so that the second, which every callee ends in,
+is the loop it was: one loop that packed every batch cost that route 3 to 9%.
+Until #2924 a scalar twin spliced every callee a node at a time; `test-ir-inline`
+folds every unit's result into a digest frozen where the two agreed, and the
+digest of #3449's fixtures is the one the node-at-a-time splice gave them.
 
 The interpreter's tests cover it ("Validation", below), and the Tier 1 driver's
 `test-checker-driver` fixture builds always_inline helpers with two returns, a
@@ -399,9 +414,15 @@ that don't begin the body, and stores to memory through an address row) into
 six callers (from the entry, from a loop's latch, twice from a phi's block,
 before a branch whose successor's phi names the call's block, beside a guarded
 call of a callee that never returns, and from a switch's targets). Each callee
-also runs with a constant ahead of its parameters, which sends it to the
-node-at-a-time splice (#2924), and a diamond of 16 and one of 17 parameters, the
-vector splice's bound, run from a caller of their own. Each unit is
+also runs with a constant ahead of its parameters, so that its first batch is
+packed (#2924). Wide callees run from a caller of their own
+(`ir_inline_test_general_wide`, #3449): diamonds of 16, 17 and 40 parameters
+that begin the body, and callees whose parameters are spread through it between
+steps that each read an earlier parameter: one parameter first and 32 more, a
+constant first and a parameter every fourth node or every thirteenth (the last
+past node 64), parameters alone in nodes 16 to 32, and parameters in a second
+block that begins before or after node 64. Their indices run forwards or
+backwards, and no two can change places without changing the result. Each unit is
 inlined without `control_flow` (every such call `IR_INLINE_BODY`) and with it
 (every call expanded but the external one's), and runs on the shared IR
 interpreter before inlining, after it, and after SROA and promotion of the
@@ -410,12 +431,15 @@ steps, so that a wrong branch that loops fails at once). A by-value callee whose
 two returns give the addresses of two objects of its own runs the same way with
 vector and integer copies, and its continuation's lifetime ends must follow the
 loads that copy the result out of those objects, which the interpreter, giving
-each slot bytes of its own, can't see. Each of ten mutants of the splice fails
-the suite: one return's phi operand, a callee phi's block base, the caller's
+each slot bytes of its own, can't see. Each of ten mutants of the splice failed
+the suite when #2541 landed: one return's phi operand, a callee phi's block base, the caller's
 predecessor remap, a switch case's constant rebase, a parameter's binding, the
 vector path's value shift and one entry of its kind tables, the node-at-a-time
 splice's `cbr` block base, the lifetime ends before the result's copy, and a caller
-branch's remap.
+branch's remap. #3449's 27 mutants of the one splice fail it too: each column's
+packing, the stored mask and the running position, the table's permute and
+gather bounds, the blocks' offsets among the parameters and past them, a rebuilt
+node's place, and the cursor's end (the record's `mutants/`).
 
 The per-callee limits and the caller-only rewrite (`IrInlineUnit.limits` and
 `only`, #2541 step 1) have a fixture of their own: a caller of three callees,

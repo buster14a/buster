@@ -9,6 +9,14 @@ Well-formed floating constants retain the preprocessor-specific rejection;
 integer overflow retains its existing diagnostic. Valid integer evaluation
 does not run the extra diagnostic scan.
 
+Evaluated arithmetic in `#if` and `#elif` diagnoses signed overflow, and shifts
+diagnose a result or shift amount outside their representable range, as Clang
+does (#4307). Unsigned arithmetic wrap stays quiet. A comma operator in an
+evaluated operand is a pedantic extension (#4308). Both use the operator's
+source location and macro provenance and the ordinary warning policy, including
+`-Werror`, `-pedantic-errors`, `-w` and system headers. Short-circuited `&&`,
+`||` and conditional arms retain syntax checks without evaluation warnings.
+
 The directive diagnostic fixtures in `c_preprocessor_directives_test.c` check
 exact messages and columns with both kernels, independently of Clang.
 `test-preprocessor --clang` also compares them with Clang's complete diagnostic
@@ -98,6 +106,25 @@ requirements. [Command index](README.md).
   history bytes.
 ## Preprocessor tests
 
+Optional macro bodies keep their complete recipe span (#4311). `PPItem` remains
+eight bytes: bodies through 65,535 items use the existing 16-bit span; larger
+bodies have one `PP_ITEM_VA_OPT_LENGTH` record before their content, marked by
+`BUSTER_PP_ITEM_VA_OPT_LARGE` on the operator. Its 32-bit span includes the
+length record. Recipe compilation inserts it once within the source-token
+reservation, using one of the removed parentheses' slots. Argument marking,
+argument prescan, substitution and GNU comma lookahead read that same span and
+skip the metadata; the operator retains its original source token for history
+and diagnostics. Other recipe layouts and their token-run batching stay the
+same. This corrects the span representation without introducing another scalar
+or vector implementation.
+
+The generated macro-batch checks cover 65,535, 65,536 and 65,537 items in GNU17
+and C23, with omitted, macro-expanded empty and present variadic arguments,
+first/last argument substitution, pastes on both ends, stringization, another
+small optional body, counter ordering and GNU comma lookahead past an empty
+named argument. They check explicit expected tokens, ordinary and deferred
+expansion history with diagnostics, and Clang's output under `--clang`.
+
 `./build/compiler test-preprocessor --compare-clang [--clang PATH] [options]
 corpus...` is #125's real-source oracle. It accepts directories or
 `--files-from LIST --root DIR`, compares lexical kinds, spellings and locations,
@@ -162,7 +189,7 @@ or `test-preprocessor --tables path...`:
   expectations outside the checkout. A later in-process run reloads its data;
   it cannot reuse the previous root's catalog or digest cache.
 
-- without files, the 419 built-in cases (`pp_test_cases`), runtime data
+- without files, the 437 built-in cases (`pp_test_cases`), runtime data
   (#2053): `tests/preprocessor/cases/catalog.tsv` (`buster-fixtures v1
   preprocessor-cases`: ID, STANDARD, FLAGS, OPTIONS and NAME a line; FLAGS
   `fails`, `warnings=N`, `errors=N`, `other`, `markers` and `files=TREE`)

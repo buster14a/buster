@@ -79,7 +79,11 @@ requirements. [Command index](README.md).
   vector path 64 entries at a time (`tier0_validate_accepts`, #569) and leaves
   every stream it doesn't take to the scalar validator (`tier0_validate_scalar`,
   its twin, which `--scalar` runs alone), so that a refusal and its rule are
-  always the scalar validator's.
+  always the scalar validator's. The vector path takes volatile locals and
+  the asm bodies' rows too (#3450): of the 13,222 functions of `sqlite3.c`,
+  Lua and musl that `-c --tier1` validates, it leaves 22 to the scalar
+  validator (10 with vectors, 12 with an entry of a kind or class it doesn't
+  take).
   `tier0_generate.c` makes random programs as typed streams and as C,
   `tier0_test.c` holds `test-tier0`, `tier0_benchmark.c` provides
   `benchmark-backend` and `tier0_source_benchmark.c` `benchmark-backend-source`,
@@ -97,6 +101,14 @@ while IR lowering may materialize these addresses in its entry preheader.
 contract and regression coverage.
 
 ## Tier 0 tests
+
+Long-double relational comparisons (`<`, `<=`, `>` and `>=`) use signaling
+`fcomip`, so a quiet NaN raises `FE_INVALID`; equality and inequality keep
+quiet `fucomip` (#4270). `tests/driver/tier1_float_exceptions.c` exercises
+both tiers at x86-64 and x86-64-v4 against Clang under `FENV_ACCESS`, including
+quiet comparison builtins, branches, selects and loads on either side. Its
+results and exception flags must match the oracle, and its disassembly checks
+the comparison forms; the [Tier 1 guide](tier1.md) gives the command.
 
 `./build/compiler test-tier0 [--seed N] [--count N] [--cross-check
 [--cross-count N] [--clang PATH] [--keep]]` (about 2.8 s on the 9700X, and
@@ -127,6 +139,16 @@ conversion's destination before `cvtsi2ss`/`cvtsi2sd`, and before
 `cvtss2sd`/`cvtsd2ss` but in place, which would otherwise wait on the
 register's last value (#3308); `conversion zeroes` checks the same of every
 class's conversion to `float` and `double`, of a home and of a register.
+Float and double truncations to unsigned 32- and 64-bit integers use
+`vcvttss2usi`/`vcvttsd2usi` where `Tier0Function.avx512f` admits them (#4271).
+The C producer sets that flag from the function's output target; neither the
+host ISA nor AVX512VL decides it. Register and home operands use the existing
+batched template expansion, and targets without AVX512F retain their previous
+sequences. `test-tier1-emit`'s unsigned-truncation suite also runs Tier 0's
+register, frame-home and loaded operands against hardware, including MXCSR
+flags and unmasked invalid traps. The C-driver regression is
+`tests/driver/float_unsigned_truncation.c`, run by the correctness inventory
+for both tiers at x86-64-v4 and AVX512F without AVX512VL.
 Every program's functions are also compiled together, each pass over all of
 them before the next (`tier0_compile_batch`, #2874), the list taken again until
 it is past a batch's 32 functions: each one's code must be its own compile's
@@ -321,7 +343,11 @@ depths and across blocks, loops, values at the end; values carried across
 more than 128 locals and calls (the gathers); each stream with its columns
 ending at a `PROT_NONE` page; each field of the locals', the calls', the
 arguments', the parameters' and the result's tables at its edges, on a plain
-function and one with a result object; and in every program above, the
+function and one with a result object; a function with a volatile local and
+asm bodies' rows (#3450: a row's arguments in any general register but `rsp`
+and in `xmm0` to `xmm15`, a result group of one register), which the vector
+path must take at every place in the 64-entry blocks, and each of their rules
+broken, which both refuse; and in every program above, the
 vector path must take each function, and one change of each in every fourth
 program (a kind, a class or a value, two entries swapped, one removed or
 repeated) only where the scalar validator takes it. Then the `masks` check
