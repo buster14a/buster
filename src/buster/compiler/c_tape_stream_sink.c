@@ -14,6 +14,15 @@
 //     mark: the generator may move a target's address to the frame before the store).
 //   - CALLEE: a call's function, whose row was numbered where the call opened (the lowering numbers them so).
 //   - TRUTH: the result of `!`, `&&` or `||`, not written yet as a value or as a branch (below).
+//   - DESIGNATOR: an object of a named global at a constant offset (`g.a`, `arr[2]`, `*&g`), nothing written yet. The
+//     lowering folds every step but the last into the symbol's address and writes the last one where the object is
+//     read (TapeStreamStep); its address (`&g.a`) is folded whole.
+//   - ADDRESS: an address constant used as a value (a global's address and an offset), written as GLOBAL_ADDRESS and a
+//     PTR_ADD where it is used.
+//   - MEMORY: an object whose address is written (`*p`, `p->a`, `a[i]`): a read of it writes its LOAD.
+//   - PLACE_MEMORY: an assignment's target through memory, whose address is written; the STORE comes after the value.
+//   - UPDATE: a compound assignment's or a prefix `++`'s target after its old value is read (DUP and LOAD through
+//     memory), waiting for the operation and its store.
 // Before an operation's own entries, every lazy value under its operands is written, lowest first: the stream is in
 // evaluation order, left operand first. A conversion of a value whose entries are no longer the stream's last (the left
 // operand of `a + f(b)`, converted once the right one's class is known) is kept in a list and put in its place at the
@@ -40,20 +49,35 @@
 // the conversion further in, which the sink refuses.
 //
 // Switches. The lowering dispatches a switch by a jump table or by compares (tape_stream_switch_table has its rule);
-// the sink writes the second and refuses the first. The value is set in a local the lowering numbers after the
-// function's declared ones, the body follows, and at the switch's end the compares (each case in the source's order,
+// the sink writes the second and refuses the first. The value is set in a hidden local (the lowering numbers them
+// after the function's declared ones, by their owners' starts, the outer owner first), the body follows, and at the switch's end the compares (each case in the source's order,
 // then a JUMP to the default or past the body) are inserted before the body.
 //
 // Late entries (TapeStreamInsert) are put in at the function's end, in the order of their places, and every jump's
 // target moves by the entries put in before it (tape_stream_moved): an insert that is part of what the target starts
 // (a switch's compares, a second arm's conversion) is `inside`, one that belongs to the code before it is not.
 //
+// Places. An array decays where it is used, as in the generator: an array global's name is an address constant until
+// it is indexed or read. Pointer `+` and `-` write PTR_ADD with the element's size (a NEG first for `-`), a pointer
+// difference SUB.U64, CONVERT.I64 and a shift or a division by the element's size, or nothing for bytes. A compound
+// assignment through memory is DUP, LOAD, the operation, STORE; a postfix `++` or `--` through memory keeps the address
+// and the old value in two hidden locals (below), as the lowering does. `&local` writes LOCAL_ADDRESS and marks the
+// local address-taken.
+//
+// Commas. A comma's left operand is discarded where the comma arrives; its value is finished where its frame closes or
+// at the frame's next comma or `:` (tape_stream_commas). A `&&` or `||` there is carried to its join as a value, and no
+// conversion goes into its arms. A constant right operand is the lowering's to fold unless the left one has an effect.
+//
 // What follows a jump. After a return, a goto, a break or a continue the lowering writes nothing until a label or a
 // case (`jumped`). The sink drops a jump statement there, which has no entries of its own to hold back, and refuses
 // any other statement, whose reductions the generator still makes.
 //
 // The sink writes functions of integer and pointer scalars: locals and globals read and assigned, arithmetic,
-// comparisons, casts, direct calls, and the control flow above. Anything else refuses the function
+// comparisons, casts, direct calls, the control flow above, and the places: members, loads and stores through
+// pointers, indexing, `&`, compound assignment, `++`, `--` and the comma. Of places it refuses record or array locals
+// and parameters, volatile objects, bit-fields, `_Bool` and floating members, record values, strings, thread-locals,
+// a function's name as a value, and what the lowering folds and the generator doesn't (address constants compared,
+// subtracted, tested or converted to integers). Anything else refuses the function
 // (tape_stream_refuse): its columns are dropped, its record says why, and the lowering keeps it. A value the sink has
 // no mark for and can't read as a leaf is refused too, so an operation without a hook can't write a wrong stream
 // silently. In the generator's dead spans (a sizeof's operand, a case's constant) the hooks do nothing: the generator
