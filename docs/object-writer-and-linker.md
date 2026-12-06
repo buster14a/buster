@@ -4692,9 +4692,12 @@ are the later parts.
     (`ForeignCommand.output_shared`), as GNU ld leaves a shared library's to
     the loader; and not where the `DT_NEEDED` closure of the referrer, or of
     the library the program loads by the name of one that exports it,
-    through the libraries the loader gets for the names, reaches a library
-    off the line (`foreign_exported_offline`), which may export the name, as
-    GNU ld's `DT_NEEDED` search would find it. buster has no such search,
+    through the files GNU ld's `DT_NEEDED` search takes for the names (the
+    first on the line whose file, as the command line gives it or as a `-l`
+    search finds it, or whose soname has the name, `foreign_library_searched`,
+    which the loader opens beside the program), reaches a library off the
+    line (`foreign_exported_offline`), which may export the name, as GNU
+    ld's `DT_NEEDED` search would find it. buster has no such search,
     so a name off the line that another library lists, a system library,
     doesn't spare the reference: GNU ld refuses it unless that library
     happens to export it; and one that the closure reaches spares it even

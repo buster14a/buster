@@ -1083,6 +1083,65 @@ static void cc_mixed_passed_namesake(CCCompatibilityTest* test)
     cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libkca4266.so]") == 1, "the reference followed twice goes to the later exporter");
 }
 
+// GNU ld's DT_NEEDED search takes, for a name, the first file on the line that has it as the command line gives a path,
+// or as a -l search finds it, before a later library whose soname it is; the loader opens that file beside the program.
+// libnfe4266.so, a libnfn4266.so that libnfn4266.so shadows, alone exports nff4266 on the line, and libnfr4266.so's
+// reference to it is checked against the closures that may reach a library off the line (#4194).
+static void cc_mixed_needed_files(CCCompatibilityTest* test)
+{
+    const bool files = cc_compat_write(test, "nfoff4266.c", "int nff4266(void) { return 7; }\n") &&
+                       cc_compat_write(test, "nfy4266.c", "int nfy4266(void) { return 1; }\n") &&
+                       cc_compat_write(test, "nfx4266.c", "int nfx4266(void) { return 1; }\n") &&
+                       cc_compat_write(test, "nfstub4266.c", "int nfstub4266(void) { return 0; }\n") &&
+                       cc_compat_write(test, "nfn4266.c", "int nfn4266(void) { return 2; }\n") &&
+                       cc_compat_write(test, "nfe4266.c", "int nff4266(void) { return 9; }\n") &&
+                       cc_compat_write(test, "nfr4266.c", "extern int nff4266(void); int nfr4266(void) { return nff4266(); }\n") &&
+                       cc_compat_write(test, "nfmain4266.c", "extern int nfr4266(void); extern int nfn4266(void); int main(void) { return nfr4266() + nfn4266() != 9; }\n");
+    cc_compat_expect(test, files, "write libraries a DT_NEEDED name finds by their files' names");
+    const char* const libraries[][16] = {
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfoff4266.so", "nfoff4266.c", "-o", "libnfoff4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfn4266.so", "nfn4266.c", "-o", "libnfn4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfn4266.so", "nfe4266.c", "-o", "libnfe4266.so", NULL },
+        // The file libnfm4266.so is libnfy4266.so, and the library named libnfm4266.so lists the one off the line.
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfy4266.so", "nfy4266.c", "-o", "libnfm4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfm4266.so", "nfx4266.c", "-Wl,--no-as-needed", "./libnfoff4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libnfmx4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfm4266.so", "nfstub4266.c", "-o", "libnfmstub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfr4266.so", "nfr4266.c", "-Wl,--no-as-needed", "./libnfn4266.so", "./libnfmstub4266.so", "-Wl,-rpath,$ORIGIN", "-o",
+          "libnfr4266.so", NULL },
+        // The converse: the file libnfk4266.so lists the one off the line, and the library named libnfk4266.so doesn't.
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfz4266.so", "nfy4266.c", "-Wl,--no-as-needed", "./libnfoff4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libnfk4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfk4266.so", "nfx4266.c", "-o", "libnfkx4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfk4266.so", "nfstub4266.c", "-o", "libnfkstub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfr14266.so", "nfr4266.c", "-Wl,--no-as-needed", "./libnfn4266.so", "./libnfkstub4266.so", "-Wl,-rpath,$ORIGIN", "-o",
+          "libnfr14266.so", NULL },
+        // A -l search finds the file libnfv4266.so, of soname libnfv4266.so.1, for a library that lists libnfv4266.so.
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfv4266.so.1", "nfy4266.c", "-o", "libnfv4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfv4266.so", "nfstub4266.c", "-o", "libnfvstub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfc4266.so", "nfx4266.c", "-Wl,--no-as-needed", "./libnfvstub4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libnfc4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libnfr24266.so", "nfr4266.c", "-Wl,--no-as-needed", "./libnfn4266.so", "./libnfc4266.so", "-Wl,-rpath,$ORIGIN", "-o",
+          "libnfr24266.so", NULL },
+    };
+    for (uint32_t i = 0; i < sizeof(libraries) / sizeof(libraries[0]); i += 1)
+    {
+        CCCompatibilityRun oracle = cc_compat_run(test, test->clang, NULL, libraries[i]);
+        cc_compat_expect(test, oracle.status == 0, "Clang produces a library a DT_NEEDED name finds by its file's name");
+        cc_compat_release(&oracle);
+    }
+    // libnfr4266.so's libnfm4266.so is the file of that name on the line, which reaches nothing off the line: refused,
+    // as GNU ld refuses it, where the library named libnfm4266.so reaches libnfoff4266.so, which the loader never opens.
+    const char* const file[] = { "nfmain4266.c", "./libnfr4266.so", "./libnfn4266.so", "./libnfe4266.so", "libnfm4266.so", "./libnfmx4266.so", "-Wl,-rpath,$ORIGIN", "-o", "program",
+                                 NULL };
+    cc_mixed_refusal(test, "a DT_NEEDED name goes to the file on the line by that name", file, "undefined reference to 'nff4266'");
+    // The file libnfk4266.so reaches libnfoff4266.so, which exports the name (7 + 2).
+    const char* const converse[] = { "nfmain4266.c", "./libnfr14266.so", "./libnfn4266.so", "./libnfe4266.so", "libnfk4266.so", "./libnfkx4266.so", "-Wl,-rpath,$ORIGIN", "-o",
+                                     "program", NULL };
+    cc_mixed_command(test, "a DT_NEEDED name's file on the line may reach a library off the line", converse, NULL, true);
+    // -lnfv4266 finds the file libnfv4266.so, which libnfc4266.so's entry names: refused, as GNU ld refuses it.
+    const char* const searched[] = { "nfmain4266.c", "./libnfr24266.so", "./libnfn4266.so", "./libnfe4266.so", "./libnfc4266.so", "-L.", "-lnfv4266", "-Wl,-rpath,$ORIGIN", "-o",
+                                     "program", NULL };
+    cc_mixed_refusal(test, "a DT_NEEDED name goes to the file a -l search finds by that name", searched, "undefined reference to 'nff4266'");
+}
+
 static void cc_mixed_named_libraries(CCCompatibilityTest* test)
 {
     bool files = cc_compat_write(test, "named-main.c", "#ifndef EXPECTED\n#define EXPECTED 42\n#endif\nextern int answer(void); int main(void) { return answer() != EXPECTED; }\n") &&
@@ -1215,4 +1274,5 @@ static void cc_mixed_named_libraries(CCCompatibilityTest* test)
     cc_mixed_placed_names(test);
     cc_mixed_placed_order(test);
     cc_mixed_passed_namesake(test);
+    cc_mixed_needed_files(test);
 }

@@ -671,11 +671,16 @@ unversioned reference in the rounds, for a later round's reference, and in
 the unversioned providers' pass, one retained in the round a later reference
 was followed, a reference that chose a library the list names by then
 followed again, and one of a version that isn't its name's default listing
-its names though the program defines the name; a reference left to the
+its names though the program defines the name; a namesake the list names
+passed over for a later exporter, eclipsed or not, in the rounds and in the
+unversioned providers' pass, and a choice the list makes stale twice
+followed again each time; a reference left to the
 loader where the needed library of its name lists a library off the line,
 where only a shadowed library has it, where the referrer's closure reaches
 one, and in a `-shared` output, but refused where only another library
-lists one off the line; a
+lists one off the line; a `DT_NEEDED` name taken for the file on the line by
+that name, as given or as a `-l` search finds it, before a library whose
+soname it is, refused or reaching one off the line; a
 static link's `-l:` script naming a shared
 library, refused needed or not, as GNU ld and lld refuse it, a script given
 by path under `-static` and `-static-pie` taking its `-l` input's archive,

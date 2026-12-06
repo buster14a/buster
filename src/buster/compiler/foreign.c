@@ -4434,14 +4434,46 @@ __attribute__((cold, noinline)) static bool foreign_loaded_exports(const Foreign
     return found;
 }
 
+// The library on the line that GNU ld's DT_NEEDED search takes for a DT_NEEDED entry's `name` (ldelf_check_needed),
+// or UINT32_MAX: the first whose file has the name, as the command line gives a path or as a -l search finds it (its
+// basename), or whose soname is the name, and a needed one before one that isn't. It is the file the loader opens
+// for the name beside the program, where a file on the line is named another library's soname, which
+// foreign_library_loaded, by soname alone, passes by. foreign_exported_offline's walk, as rare.
+__attribute__((cold, noinline)) static uint32_t foreign_library_searched(const Foreign* foreign, String8 name)
+{
+    uint32_t result = UINT32_MAX;
+    for (uint32_t m = 0; m < foreign->library_count; m += 1)
+    {
+        const ForeignLibrary* library = &foreign->libraries[m];
+        const ForeignInput* input = &foreign->inputs[library->input];
+        String8 file = (input->flags & BUSTER_FOREIGN_INPUT_LIBRARY) != 0 ? input->path : input->name;
+        for (uint64_t i = file.length; (input->flags & BUSTER_FOREIGN_INPUT_LIBRARY) != 0 && i != 0; i -= 1)
+        {
+            if (file.pointer[i - 1] == '/')
+            {
+                file.pointer += i;
+                file.length -= i;
+                break;
+            }
+        }
+        const String8 soname = library->library.soname;
+        const bool named = file.length == name.length && file.length != 0 && memcmp(file.pointer, name.pointer, name.length) == 0;
+        const bool sonamed = soname.length == name.length && soname.length != 0 && memcmp(soname.pointer, name.pointer, name.length) == 0;
+        const bool better = result == UINT32_MAX || (!foreign->libraries[result].needed && library->needed);
+        result = better && (named || sonamed) ? m : result;
+    }
+    return result;
+}
+
 // Whether a library off the line may export library `referrer`'s reference `reference`, where no library the program
 // loads (`loaded`) on the line does: GNU ld's DT_NEEDED search would find it there. buster has no such search, so it
 // takes the name as exported off the line where a name that isn't on the line is in the DT_NEEDED closure of the
 // referrer, or of a library the program loads by the name of one on the line that exports it, through the libraries
-// the loader gets for the names (foreign_library_loaded): the referrer reaches that library at run time, and the file
-// the loader gets for the exporter's name may have moved the name to a library of its own. A name off the line that
-// another library lists, a system library's, isn't taken so. `seen` and `stack` have room for a library each. The rare
-// case of foreign_check_versions. (The referrer's own DT_NEEDED names are all on the line, or it isn't checked.)
+// GNU ld's search takes for the names (foreign_library_searched): the referrer reaches that library at run time, and
+// the file the loader gets for the exporter's name may have moved the name to a library of its own. A name off the
+// line that another library lists, a system library's, isn't taken so. `seen` and `stack` have room for a library
+// each. The rare case of foreign_check_versions. (The referrer's own DT_NEEDED names are all on the line, or it isn't
+// checked.)
 __attribute__((cold, noinline)) static bool foreign_exported_offline(const Foreign* foreign, const uint8_t* loaded, uint32_t referrer, uint32_t reference, uint8_t* seen, uint32_t* stack)
 {
     const ForeignLibrary* library = &foreign->libraries[referrer];
@@ -4471,7 +4503,7 @@ __attribute__((cold, noinline)) static bool foreign_exported_offline(const Forei
         const RuntimeLibraryVersions* versions = &foreign->libraries[stack[depth]].versions;
         for (uint32_t d = 0; !offline && d < versions->dependency_count; d += 1)
         {
-            const uint32_t n = foreign_library_loaded(foreign, versions->dependencies[d]);
+            const uint32_t n = foreign_library_searched(foreign, versions->dependencies[d]);
             offline = n == UINT32_MAX;
             if (!offline && seen[n] == 0)
             {
