@@ -928,6 +928,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 "cannot start linker workers",
                 "a library's reference undefined at its version",
                 "a version a library needs undefined",
+                "attempted static link of dynamic object",
             };
             const uint32_t error = (uint32_t)foreign.failure.error;
             fprintf(stderr, "link-foreign: %s", error < BUSTER_ARRAY_LENGTH(messages) ? messages[error] : "input resolution failed");
@@ -940,7 +941,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 const ForeignInput* input = &foreign.inputs[foreign.failure.input];
                 const String8 path = input->path.length != 0 ? input->path : input->name;
                 const bool searched = input->path.length == 0 && (input->flags & BUSTER_FOREIGN_INPUT_LIBRARY) != 0;
-                fprintf(stderr, " in %s%.*s", searched ? "-l" : "", (int)path.length, path.pointer);
+                // GNU ld's and lld's words: "attempted static link of dynamic object PATH".
+                const char* const place = foreign.failure.error == FOREIGN_ERROR_STATIC ? " " : " in ";
+                fprintf(stderr, "%s%s%.*s", place, searched ? "-l" : "", (int)path.length, path.pointer);
                 if (foreign.failure.member != 0 && input->kind == FOREIGN_KIND_ARCHIVE && input->item < foreign.archive_count)
                 {
                     const ForeignArchive* archive = &foreign.archives[input->item];

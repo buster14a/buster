@@ -183,6 +183,9 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
                 .undefined_count = undefined_count,
                 // The libraries' versions checked as the direct path checks them (#1590).
                 .library_versions = true,
+                // A shared library under the user's -static refused, needed or not, as GNU ld refuses it.
+                .static_refuses_libraries = true,
+                .output_shared = shared,
             },
             .output = foreign_string(command->output != NULL ? command->output : "a.out"),
             .entry = entry_name,

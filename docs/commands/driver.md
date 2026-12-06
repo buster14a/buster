@@ -586,7 +586,10 @@ link keep their named-search identity and as-needed state. `-no-pie`'s
 mixed links use its runtime's startup files (`crt1.o`, `crtbegin.o`,
 `crtend.o`) and write the same position-dependent executable through the
 foreign resolver. Exact `-l:FILE`
-DSO-only links retain the direct importer's existing refusal. No new runtime or
+DSO-only links stay direct, where the importer takes the file itself (#4197);
+a static link refuses a shared library, as GNU ld does, and takes a script or a
+relocatable object through the mixed path, as `-l:FILE` takes an object in any
+link. No new runtime or
 writer mode is introduced. `-c` and syntax checking do not resolve libraries.
 Selected nonempty `.a` files also use the mixed path when they are GNU ld scripts
 that name archives, as glibc's `libm.a` does; `-static` and `-static-pie` select
@@ -629,6 +632,50 @@ unloaded for that reference alone. Both reader paths at one and three lanes
 check execution and defined dynamic symbols: an ordinary reference
 still extracts, and a source definition or a member loaded for another name
 still exports the unversioned definition that the library uses at runtime.
+The named-library regressions (`c_driver_named_libraries_test.c`) link and run
+libraries of one soname (#4194) as GNU ld does: a provider shadowed in the
+round that needs it, a provider before a needed library of its name or
+eclipsed in the round its referrer is followed (refused where the needed one
+lacks the name), a version need checked against the needed library of its
+name, a library shadowed in the round that needs it, whose versioned
+provider stays unneeded, and a library's reference before an eclipsed library
+of a name, unversioned and versioned, which needs it (refused after it); a
+name another library's `DT_NEEDED` list names, as GNU ld's `on_needed_list`
+takes it: the library's reference refused where only an eclipsed library
+has it, a reference going to the needed library of the name, a regular
+reference after a library's, one after a library's where a library
+without `--as-needed`, or one needed in the same round, lists the name,
+and a versioned reference, each needing no earlier library of the name; a reference refused where the
+library loaded for the name lacks it; a library needed only for a later
+library's reference listing nothing; a library's first reference needing
+the first library of a name nothing lists, whose later namesake's
+references load nothing; an archive member left out past an eclipsed library that a
+later round needs, and past one for a later library that exports the name,
+loaded past one GNU ld had dropped for a library's reference and a regular
+one, and left out where its archive comes before the reference;
+and a shadowed library without `--as-needed` keeping its name needed; the
+providers of a versioned reference placed by a library a regular reference
+before it roots, and by one placed two archive hops later, a library kept for
+a reference an archive member after it defines, and a member settled past an
+eclipsed library keeping the library that the reference retained meanwhile
+out, and a provider for a versioned reference that the program, an archive
+member before it, a library needed before it, or a member read two rounds
+after it was placed defines listing no names, a later reference that such
+a provider's list kept out decided again, and a provider after an unneeded
+library that exports the name at another version still listing its names,
+one an unversioned reference places staying placed though a definition
+before it satisfies its versioned one, and a provider of a shared name
+needed for a reference that an archive member after it defines, past a
+lister nothing needs; a reference left to the loader where the needed
+library of its name lists a library off the line, where only a shadowed
+library has it, and in a `-shared` output, but refused where only another
+library lists one off the line; a
+static link's `-l:` script naming a shared
+library, refused needed or not, as GNU ld and lld refuse it, a script given
+by path under `-static` and `-static-pie` taking its `-l` input's archive,
+and an unneeded shared library given by path under `-static`, refused as
+both refuse it; and script siblings by a `-L` directory with or
+without a final `/` (#4195), `-l:FILE` (#4197) and repeated names (#4198).
 
 The last command runs the focused original argv-level fixtures, also included
 in `test-checker-driver`: own/Clang objects, object-only links, lazy archives,

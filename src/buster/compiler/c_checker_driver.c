@@ -14291,6 +14291,10 @@ static void check_driver_libraries_failed(const RuntimeLibraries* libraries, Run
         fprintf(stderr, "error: %s isn't a shared library or a linker script the direct path reads (import error %u)\n", libraries->failed,
                 (uint32_t)libraries->import.error);
     }
+    else if (error == RUNTIME_ERROR_STATIC)
+    {
+        fprintf(stderr, "error: static output cannot use %s, which is a shared library; use -pie or -no-pie\n", libraries->failed);
+    }
     else
     {
         arena_report_failure(stderr, "the libraries", UINT64_C(1) << 36);
@@ -19018,9 +19022,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         {
             const uint32_t input = linker_inputs[i] - 1;
             input_kinds[input].argument = libraries.argument_count;
+            // Under -static every input comes under -Bstatic, as GNU ld and lld take it: a shared library named by its
+            // path is refused, and a script's -lNAME finds libNAME.a alone.
             libraries.arguments[libraries.argument_count++] = (ForeignArgument){
                 .name = foreign_string(argument),
-                .flags = as_needed ? BUSTER_FOREIGN_INPUT_AS_NEEDED : 0,
+                .flags = (as_needed ? BUSTER_FOREIGN_INPUT_AS_NEEDED : 0) | (runtime_kind_is_static(runtime_kind) ? BUSTER_FOREIGN_INPUT_STATIC : 0),
             };
         }
         else if (linker_options_parse(&libraries.linker, linker_count, linker_arguments, &i, &arena))
