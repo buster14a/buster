@@ -2512,6 +2512,144 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    _Alignas(64) long a __attribute__((cleanup(f))) = x;\n    return a;\n}\n",
         .reason = "over-aligned variable",
     },
+    {
+        .name = "isinf of an integer (clang's error)",
+        .source = "long run(long x)\n{\n    return __builtin_isinf(x);\n}\n",
+        .reason = "a classification or absolute value builtin of something but a float or a double of its own type",
+    },
+    {
+        .name = "isinf of a long double, whose classes the path doesn't encode",
+        .source = "long run(long x)\n{\n    long double d = (long double)x;\n    return __builtin_isinf(d);\n}\n",
+        .reason = "a classification or absolute value builtin of something but a float or a double of its own type",
+    },
+    {
+        .name = "signbitf of a double, which clang converts",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_signbitf(d) != 0;\n}\n",
+        .reason = "a classification or absolute value builtin of something but a float or a double of its own type",
+    },
+    {
+        .name = "an unused classification, a const builtin's (-Wunused-value)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    __builtin_isinf(d);\n    return x;\n}\n",
+        .reason = "a statement's value without an effect",
+        .loud = true,
+    },
+    {
+        .name = "an unused isnan, a const builtin's (-Wunused-value)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    __builtin_isnan(d);\n    return x;\n}\n",
+        .reason = "a statement's value without an effect",
+        .loud = true,
+    },
+    {
+        .name = "an align_up as a comma's left operand, a const builtin's (-Wunused-value)",
+        .source = "long run(long x)\n{\n    long q = (__builtin_align_up(x, 8), x);\n    return q;\n}\n",
+        .reason = "a comma's left operand without an effect",
+        .loud = true,
+    },
+    {
+        .name = "an alignment of 3 (clang's error)",
+        .source = "long run(long x)\n{\n    return __builtin_align_up(x, 3);\n}\n",
+        .reason = "an alignment that isn't a power of two",
+    },
+    {
+        .name = "an alignment of 0 (clang's error)",
+        .source = "long run(long x)\n{\n    return __builtin_align_down(x, 0);\n}\n",
+        .reason = "an alignment below 1",
+    },
+    {
+        .name = "an alignment of -8 (clang's error)",
+        .source = "long run(long x)\n{\n    return __builtin_is_aligned(x, -8);\n}\n",
+        .reason = "an alignment below 1",
+    },
+    {
+        .name = "an alignment past a char's width (clang's error)",
+        .source = "long run(long x)\n{\n    char c = (char)x;\n    return __builtin_align_up(c, 256);\n}\n",
+        .reason = "an alignment past the value's width",
+    },
+    {
+        .name = "an alignment of 1 (clang's -Wtautological-compare)",
+        .source = "long run(long x)\n{\n    return __builtin_align_up(x, 1);\n}\n",
+        .reason = "an alignment of 1",
+        .loud = true,
+    },
+    {
+        .name = "an alignment a const object holds, which clang folds (clang's error)",
+        .source = "long run(long x)\n{\n    const int a = 3;\n    return __builtin_align_up(x, a);\n}\n",
+        .reason = "an alignment the path doesn't fold and clang may",
+    },
+    {
+        .name = "an alignment after a comma's call, which clang folds with its effects (clang's error)",
+        .source = "static int f(void)\n{\n    return 0;\n}\nlong run(long x)\n{\n    return __builtin_align_up(x, (f(), 3));\n}\n",
+        .reason = "an alignment that isn't a power of two",
+    },
+    {
+        .name = "an alignment of a function (clang's error)",
+        .source = "static long f(void)\n{\n    return 0;\n}\nlong run(long x)\n{\n    return (long)__builtin_align_up(f, 8) + x;\n}\n",
+        .reason = "an alignment builtin of something but an integer or an object's pointer, or by something but an integer",
+    },
+    {
+        .name = "an alignment of a double (clang's error)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return (long)__builtin_align_up(d, 8);\n}\n",
+        .reason = "an alignment builtin of something but an integer or an object's pointer, or by something but an integer",
+    },
+    {
+        .name = "an alignment of an enum's value and by one (clang's errors; an enumerator is an int)",
+        .source = "enum E\n{\n    A = 8\n};\nlong run(long x)\n{\n    enum E e = A;\n    return __builtin_align_up(x, A) + __builtin_align_down(e, 4) + __builtin_is_aligned(x, (enum E)8);\n}\n",
+        .reason = "an alignment builtin of something but an integer or an object's pointer, or by something but an integer",
+    },
+    {
+        .name = "an alignment by a double (clang's error)",
+        .source = "long run(long x)\n{\n    double a = 8.0;\n    return __builtin_align_up(x, a);\n}\n",
+        .reason = "an alignment builtin of something but an integer or an object's pointer, or by something but an integer",
+    },
+    {
+        .name = "an overflow builtin into a const integer (clang's error)",
+        .source = "long run(long x)\n{\n    const int r = 0;\n    return __builtin_add_overflow(x, 1, &r);\n}\n",
+        .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
+    },
+    {
+        .name = "an overflow builtin into a null pointer (clang's error)",
+        .source = "long run(long x)\n{\n    return __builtin_sub_overflow(x, 1, 0);\n}\n",
+        .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
+    },
+    {
+        .name = "an overflow builtin into a bool, which the path leaves",
+        .source = "long run(long x)\n{\n    _Bool r;\n    return __builtin_mul_overflow(x, 2, &r) + r;\n}\n",
+        .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
+    },
+    {
+        .name = "a typed overflow builtin into another type's object (clang's -Wincompatible-pointer-types error)",
+        .source = "long run(long x)\n{\n    long r;\n    return __builtin_sadd_overflow((int)x, 1, &r) + r;\n}\n",
+        .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
+    },
+    {
+        .name = "an overflow builtin of a double (clang's error)",
+        .source = "long run(long x)\n{\n    long r;\n    double d = (double)x;\n    return __builtin_add_overflow(d, 1, &r) + r;\n}\n",
+        .reason = "an overflow builtin's operand that isn't an integer",
+    },
+    {
+        .name = "fpclassify, which the path leaves: it evaluates only the selected class's argument",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_fpclassify(0, 1, 2, 3, 4, d);\n}\n",
+        .reason = "a name that isn't declared",
+    },
+    {
+        .name = "isfpclass, which the path leaves: its mask must be an integer constant expression",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isfpclass(d, 3);\n}\n",
+        .reason = "a name that isn't declared",
+    },
+    {
+        .name = "sizeof of a builtin function's name, which isn't called (clang's error)",
+        .source = "long run(long x)\n{\n    return (long)sizeof(__builtin_align_up) + (long)sizeof(__builtin_clz) + x;\n}\n",
+        .reason = "sizeof of a value whose type has no size",
+    },
+    {
+        .name = "_Generic of a builtin function's name, which isn't called (clang's error)",
+        .source = "long run(long x)\n{\n    return _Generic(__builtin_clz, int: 1, default: 2) + x;\n}\n",
+    },
+    {
+        .name = "a fence by a double, which clang converts",
+        .source = "long run(long x)\n{\n    __atomic_thread_fence(5.0);\n    return x;\n}\n",
+        .reason = "a fence whose order isn't an int",
+    },
 };
 
 // A file's bytes in fresh memory (the caller frees), NULL when it can't be read.

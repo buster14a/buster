@@ -198,7 +198,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
             ok = id != 0;
             if (ok)
             {
-                cc->bindings[id] = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_BUILTIN, .imm = tape_builtin_names[i].builtin };
+                cc->bindings[id] = (TapeValue){ .type = BUSTER_TAPE_T_UNSUPPORTED, .kind = TAPE_VALUE_BUILTIN, .imm = tape_builtin_names[i].builtin };
             }
         }
         for (uint32_t i = 0; i < BUSTER_TAPE_ATTRIBUTE_NAMES && ok; i += 1)
