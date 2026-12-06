@@ -19,14 +19,22 @@ out three candidates, runs the strongest one's experiment and reads the other tw
   gains nothing**: +1.1 to +2.4% user cycles on `sqlite3.c` and +0.0 to +0.5% on RAD's units on one thread, -0.4 to
   +1.2% with the front on a second thread, -1.2 to +1.4% on four small units. The shuffle costs 12 to 23%, and code
   compiled for size (29 to 40% less of it) 8 to 16%. Only where two compiles share a core's two threads is a layout
-  ahead, by 1 to 2% of the wall time.
+  ahead, by 1 to 2% of the wall time. (A build is one placement of its code, and a placement alone moves a compile
+  by 1 to 3%: these rows rule out a gain of the size the premise had room for, and the benchmarks rule out the
+  rest.)
 - **Why.** With its branches predicted the 9700X hides where code comes from. What the compile pays for is its
-  mispredicted branches, and a restart's price is not the code's place: a mispredicted branch costs **the cycles it
-  waits from dispatch to completion, plus 14**. That is 32.5 cycles in `sqlite3.c`, 26.1 M of the compile's 70.8 M
-  user cycles, where the machine's least is 23.
+  mispredicted branches, and a restart's price is not the code's place. A mispredicted branch that no older work
+  outlasts costs **the cycles it waits from dispatch to completion, plus 14**: 20 at the least, 32.5 in
+  `sqlite3.c`. Where older work that the right path waits for is still under way when the branch is found out, the
+  restart hides behind it, cycle for cycle, down to nothing. The processor's samples of the compile put a
+  misprediction between 14.0 and 32.5 cycles by that: 11.2 to 26.1 M of its 70.8 M user cycles.
 - **So** the layout is rejected, and with it the premise the other two were built on; they fall back on what their
-  own studies measured, a wash and a loss. What is left is narrower than an architecture: the waits of the
-  mispredicted branches above that least, 7.6 M cycles (11%) at most, in pieces of 0.2 to 1.3 M.
+  own studies measured, a wash and a loss. What is left is narrower than an architecture: the mispredicted
+  branches' lateness. Their waits above the least are 6.3 to 10.0 M cycles (9 to 14%) over the whole compile, and
+  the first piece is named: two jumps, the statement loop's on a statement's first token and the expression loop's
+  on an expression's first pair, 76 K mispredictions a compile that are found out 24 cycles after their dispatch
+  with nothing to hide behind. With their targets in a register before they are fetched they would be 1.2 to 1.4 M
+  cycles less, 1.7 to 2.0%. They are not built.
 
 Every figure is the 9700X's, under the lock, from Release builds for `znver5` at main `d7083aa6`, unless a line says
 otherwise: one thread is CPU 3, one core is CPUs 3 and 11 (its two hardware threads), two cores are CPUs 3 and 4.
@@ -56,7 +64,7 @@ At that clock 1 GB/s is 51.9 M cycles a compile (5.46 a byte, 72 a token) and 2 
 of the path, the cycles and instructions from three profiles by function scaled to the counters, the mispredicted
 branches and their waits from the op samples [below](#what-a-misprediction-costs):
 
-| part | user cycles | a byte | a token | instructions | mispredicted | cycles they wait | [their cost](#what-a-misprediction-costs) |
+| part | user cycles | a byte | a token | instructions | mispredicted | cycles they wait | their cost, [at most](#what-a-misprediction-costs) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | generator: expressions and values | 23.81 M | 2.50 | 33.2 | 49.84 M | 335 K | 14.9 | 9.7 M |
 | front: lexing | 15.17 M | 1.60 | 21.2 | 51.42 M | 119 K | 23.3 | 4.4 M |
@@ -83,8 +91,8 @@ Three readings of the same 70.8 M user cycles, which the rest of the page sets a
 - **By a fit over 77 functions**: 0.18 cycles an instruction and 46 a misprediction (R² 0.990); or, with the
   op-cache misses as a third term, 0.18, 28 and 1.16 a miss (R² 0.991).
 - **By interval**: a compile is 804 K stretches of 216 instructions and 88 cycles, each ending in a branch that went
-  the wrong way. By the rule [below](#what-a-misprediction-costs), 32.5 of the 88 cycles are that branch's, and the
-  other 55 run the 216 instructions at 3.9 a cycle.
+  the wrong way. By the two rules [below](#what-hides-a-restart), 14.0 to 32.5 of the 88 cycles are that branch's,
+  and the others run the 216 instructions at 2.9 to 3.9 a cycle.
 
 ## The decisions, from the bytes to the object
 
@@ -97,7 +105,7 @@ found out.
 | **a byte's class, a token's ends and kind** (decoding, from the bytes) | `front_lex_text`, `front_lex_plain`: one `vpermi2b` a 64-byte block, masks, one `vpcompressb` | nothing inside a block is ordered; its loops wait for the end of the block's vector chain, and what masks cannot say (a literal, a number with a point, a splice, a `#`) cuts the block | lexing 15.17 M, 21.2 a token; 119 K mispredictions that wait 23.3, the longest of a large part |
 | **a name's identity** (binding, its first half) | the identifier table: a CRC32, one line of 32 bytes, a 16-byte compare; the slot answers "which name, a keyword, a macro" together | the table as it is at that byte: `#define` and `#undef` are ordered | inside lexing: about 13 cycles each of 292,360 names |
 | **whether text is active, and what a macro's name stands for** | `front_condition`, `front_skip`, the engine and its plans, `front_segment`, `front_resolve`, `front_window_fill` | macro state, conditional groups and `#include` are C's order and one thread's; between two directives the text is free | 13.14 M, 18.3 a token; 175 K mispredictions that wait 17 to 24 |
-| **a token's handler** (decoding, in the generator) | `tape_cc_expr`: one indirect jump on a pair of tokens' byte, its target loaded a handler ahead; `tape_cc_function`'s switch on a statement's first token | the token before it. A quarter of C's tokens are news | `tape_cc_expr` 8.52 M with 151 K mispredictions that wait 16.5; `tape_cc_function` 5.14 M with 92 K that wait 19.6 |
+| **a token's handler** (decoding, in the generator) | `tape_cc_expr`: one indirect jump on a pair of tokens' byte, its target loaded a handler ahead; `tape_cc_function`'s switch on a statement's first token | the token before it. A quarter of C's tokens are news | `tape_cc_expr` 8.52 M with 152 K mispredictions that wait 16.5; `tape_cc_function` 5.14 M with 92 K that wait 19.6 |
 | **a name's meaning** (binding, its second half) | `bindings[id]`, a 16-byte value copied; a scope's end undone from a log; a typedef's name decides whether a statement declares | declarations before uses, scopes, typedef visibility: the strictest order in the path | in the operand handlers and the declarations' rows |
 | **types** | specifiers and declarators (`tape_cc_spec_token`, `tape_cc_declarator`); an operator's conversions and result (`tape_cc_binary`, `tape_cc_convert_narrow`) | a declarator's tokens in order; an operator's operands before it | declarations 7.16 M, 10.0 a token, 59 K that wait 18.3 (`tape_cc_spec_token`'s 10 K wait 26.5) |
 | **reduction** | the operator stack: `tape_cc_reduce`, `tape_cc_call`, `tape_cc_open_paren`, `tape_cc_index` | precedence, from tables; the order of side effects | 3.02 M and 3.33 M; 33 K that wait 14.1 and 57 K that wait 13.2, the shortest |
@@ -129,6 +137,14 @@ run 84 M of the 174 M instructions. Fetch samples put 15.4 M cycles (summed, and
 with three terms prices the op-cache misses at 14.8 M cycles, 21% of the compile, taken out of what the fit with
 two charges a misprediction: on that reading [the column study's](tape-columns.md) 46 to 52 cycles a misprediction
 were a restart into code that was not at hand.
+
+The path's own page had met a part of this before. [Its second round](tape-path.md#the-second-round-3747) first read
+the generator as waiting for code that does not fit the instruction cache, and the profile-guided builds measured
+after it bound a fill at about two cycles: 9% fewer instructions, 0.95 M more fills, the same cycles. Those builds
+moved the instructions and the mispredictions with the fills, and they priced the instruction cache alone. The op
+cache's misses, the fetches that complete from the second level and the slots without an op were not priced by
+them, and on the readings above they are five times the fills' 3 M. A layout moves all of them and leaves every
+instruction where it was.
 
 ### What each would change
 
@@ -223,12 +239,22 @@ builds taken in turn, each row of counters in a lock hold of its own):
 | `raddbg_main.c` | 284.952 M | +0.3% | +0.5% | +0.3% | +17.1% |
 | `metagen_main.c` | 45.379 M | | +0.5% | | +16.6% |
 
-The 32 readings of main's build for `sqlite3.c` span 70.67 to 71.00 M and `L64`'s 71.42 to 71.83 M: the layouts are
-slower, by little, and not one is faster. In RAD's units they take out 29.5 to 30.6% of the taken branches, 9.7 to
-12.8% of the op-cache misses and 15.3 to 24.6% of the fills, and leave the mispredictions within 1.2% and the cycles
-within 0.5%. In wall time `L64` is +1.2% for `sqlite3.c` (13.99 ms) and for `raddbg_main.c` (58.20 ms), and `SH`
-+11.9% and +15.7%. Compiled for size, `sqlite3.c` takes 8.2 to 11.0% more cycles for 12.7 to 20.4% more
+The 32 readings of main's build for `sqlite3.c` span 70.67 to 71.00 M and `L64`'s 71.42 to 71.83 M: the two builds
+differ, and no layout is the faster one. In RAD's units the layouts take out 29.5 to 30.6% of the taken branches,
+9.7 to 12.8% of the op-cache misses and 15.3 to 24.6% of the fills, and leave the mispredictions within 1.2% and the
+cycles within 0.5%. In wall time `L64` is +1.2% for `sqlite3.c` (13.99 ms) and for `raddbg_main.c` (58.20 ms), and
+`SH` +11.9% and +15.7%. Compiled for size, `sqlite3.c` takes 8.2 to 11.0% more cycles for 12.7 to 20.4% more
 instructions, with 18 to 28% fewer fills and 1.5 to 2.6% fewer mispredictions; the server unit 10.1 to 15.9% more.
+
+**What one placement can say.** A build is one placement of its code, and a placement alone moves this path's
+cycles: [the path's sweeps](tape-path.md#the-generators-round-3749) of eight placements, a pad of nops ahead of the
+code, move one build's compile of `sqlite3.c` by 0.6 to 1.8 M from end to end (1 to 3%) and, in their logs, its
+mispredictions by 4 to 9 K. No sweep was run here. The four layouts are four placements of the hot blocks (`RC` is
+`L1` on other lines) and span 1.3% among themselves; main's build is one. So these rows do not show that a layout
+is slower, and they could not have shown a gain of 1%. What they show is that no gain of the size the premise had
+room for is there: a third of the fills and of the taken branches gone in every layout, and on no unit a build
+ahead of main's. That the last 1 or 2% is not there either is the benchmarks' to say, [below](#why), and not
+these rows'.
 
 ### Small units
 
@@ -261,7 +287,9 @@ Two ways to fill a core: the front on the sibling thread (`--tape-pipe`), and tw
 
 This is the one place a layout is ahead. The two threads share the op cache and the instruction cache, the layouts
 take 4.3 to 5.6% of the cycles the op queue is empty there, and two compiles that each run the whole path gain 1 to
-2%; the pipe, whose threads run different code, gains 0.3 to 0.4% of its cycles and none of its time.
+2%; the pipe, whose threads run different code, gains 0.3 to 0.4% of its cycles and none of its time. The gain is
+one build's, `L64`'s at its one placement, on two units: it is of the size a placement moves a compile that runs
+alone, and no sweep says how much of it is the layout's.
 
 ### Several cores
 
@@ -303,14 +331,18 @@ decoders (6 to 10% fewer misses, 16 to 20% more ops decoded), they take a third 
 op queue is empty do not move, because those were not the fills'. What the shuffle shows is what does cost: 12.9 M
 more taken jumps for 9.1 M cycles, 0.7 a jump.
 
-### The compile's restarts are already at the machine's least
+### At a restart the code is at hand
 
-Mispredicted, the benchmark says, the code's place decides: nothing was fetched ahead. But the compile's restarts
-are not into code that is away. For each mispredicted branch its reorder buffer is empty 13.95 cycles, where the
-benchmark's least is 15.0; `L64` reads 14.22, the two size builds 13.57 and 13.74, the shuffle 17.02. Neither a
-third of the fills gone nor 40% of the code changes what a restart costs. The reading that fits both tables: the
-branches that are mispredicted go to the path's hottest code, which is at hand in any layout, and the code that is
-not at hand is reached by predicted branches, behind which the fetch hides it.
+Mispredicted, the benchmark says, the code's place decides: nothing was fetched ahead, and each cycle the right
+path's code is late is a cycle more with the reorder buffer empty (15.0 in the op cache, 15.7 to 41.1 beyond it).
+But the compile's restarts are not into code that is away. For each mispredicted branch its reorder buffer is empty
+13.95 cycles; `L64` reads 14.22, the two size builds 13.57 and 13.74, the shuffle 17.02. Neither a third of the
+fills gone nor 40% of the code changes what a restart finds. (The figure answers to the supply, and that is all it
+is used for here. It is not the restart's cost and cannot be set against the benchmark's 15.0: it is shorter by
+whatever older work is still in the buffer, and [below](#what-hides-a-restart) it goes to nothing while the cost
+stays whole.) The reading that fits both tables: the branches that are mispredicted go to the path's hottest code,
+which is at hand in any layout, and the code that is not at hand is reached by predicted branches, behind which
+the fetch hides it.
 
 ### What a misprediction costs
 
@@ -327,9 +359,11 @@ every depth).
 2,000 compiles a unit) measure that lateness in the compile itself: a sample has the cycles from its op's dispatch
 to its retirement and from its completion to its retirement, and the difference is how long the op waited to
 complete, which for a branch is when it is resolved. On `depth.c` the mispredicted jumps read 9.0, 20.2 and 32.0 at
-0, 12 and 24 cycles of lateness, and the cost above is the reading plus 14.2, 14.1 and 13.6. So: **a misprediction
-costs its branch's wait from dispatch to completion, plus 14 cycles.** (In the benchmark the work after the jump
-does not wait for what the jump waited for. Where it does, in a compile, the rule charges too much.)
+0, 12 and 24 cycles of lateness, and the cost above is the reading plus 14.2, 14.1 and 13.6. So: **a mispredicted
+branch that no older work outlasts costs its wait from dispatch to completion, plus 14 cycles.** The least a wait
+reads is 6.1 to 6.4, for a branch whose inputs are ready when it is dispatched, and a jump that waits for one load
+reads 9.0: 20 and 23 cycles. (In the benchmark the jump is the last of its block to finish, and the next block
+waits for nothing the jump waited for. [The next section](#what-hides-a-restart) is the other case.)
 
 | mispredicted branches | a compile | their wait, mean | 25% | 50% | 75% | 90% |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -341,9 +375,8 @@ does not wait for what the jump waited for. Where it does, in a compile, the rul
 | its front | 0.262 M | 23.1 | 10 | 16 | 28 | 40 |
 
 By that rule a misprediction costs `sqlite3.c`'s compile 32.5 cycles and 26.1 M in all, 37% of its user cycles; the
-server unit's 34.3 and 16.1 M, 31%. The benchmark's least is 23: a jump that waits for one load reads 9.0, and a
-branch whose inputs are ready 6.1 to 6.4. The compiles throw away 87 to 98 dispatched ops a misprediction where that
-least throws away 62.
+server unit's 34.3 and 16.1 M, 31%. That is the most they cost. The compiles throw away 87 to 98 dispatched ops a
+misprediction where a jump on one load throws away 62.
 
 And the compile is behind between its restarts too. In `sqlite3.c` every op waits 17.4 cycles from dispatch to
 completion, the predicted branches 14.8 and the loads 16.7, where the benchmark's ops wait 6 to 9: ops arrive
@@ -353,6 +386,50 @@ its restarts (the op queue is empty 25.8 cycles for each, where the benchmark's 
 branches (the shuffle's jumps add 28% to them); they do not follow the misses and the fills, which the layouts
 moved by a tenth and a third without moving them.
 
+### What hides a restart
+
+`behind.c` is the benchmark again with work that outlasts the jump: a chain of 0 to 16 multiplications in each
+block, three cycles each, which the jump does not wait for. *Carried*, the chain goes on from block to block, so
+the next block's work waits for this block's. *Local*, each block begins its chain anew, so the next block waits
+for nothing. The jump waits 9 cycles for its target in both.
+
+| the chain, cycles a block | 0 | 6 | 12 | 18 | 24 | 30 | 36 | 48 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| carried: a block, every jump predicted | 2.5 | 6.4 | 12.4 | 18.4 | 24.4 | 30.4 | 36.4 | 48.4 |
+| carried: a mispredicted jump adds | 24.2 | 20.2 | 14.2 | 9.2 | 3.4 | 0.2 | 0.2 | 0.2 |
+| local: a block, every jump predicted | 2.5 | 3.4 | 3.4 | 4.0 | 4.6 | 5.1 | 5.8 | 8.0 |
+| local: a mispredicted jump adds | 24.2 | 23.2 | 23.3 | 24.3 | 23.1 | 23.6 | 23.1 | 21.7 |
+| local: of that, the reorder buffer empty | 15.0 | 15.0 | 10.0 | 5.7 | 0.1 | 0.0 | 0.0 | 0.0 |
+
+Where the right path waits for older work, each cycle of that work is a cycle off the misprediction, and from 30
+cycles on a block every jump of the benchmark is mispredicted for nothing (with the jump 12 cycles later the same:
+34.7, 26.4, 15.3, 4.3 and 0.2 at chains of 0, 12, 24, 36 and 48). Where it does not, older work hides nothing,
+however long it lasts, though the reorder buffer is never empty. So a mispredicted branch has two prices, and what
+is between them is whether the right path could have begun before the work ahead of the branch was done.
+
+The same samples say how the compile's mispredicted branches stand. A sample's cycles from completion to
+retirement, less the 5 that the benchmark's jumps read when nothing outlasts them, are how long older work was
+still under way when the branch was found out (the script reads 5.0 where the carried chain is 12 cycles and the
+jump costs 14.2: the lower price is 19 less the reading).
+
+| mispredicted branches | older work outlasts them by 0 or 1 cycles | 2 to 13 | 14 or more | mean | a misprediction costs between |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `sqlite3.c` | 51% | 32% | 17% | 8.9 | 14.0 and 32.5 cycles: 11.2 and 26.1 M |
+| its generator | 55% | 34% | 11% | 5.7 | 15.0 and 30.4 |
+| its front | 45% | 27% | 28% | 14.5 | 12.2 and 35.9 |
+| `raddbg_server_main.c` | 51% | 29% | 21% | 9.8 | 13.4 and 34.3 cycles: 6.3 and 16.1 M |
+
+Half of the mispredicted branches are the last of the work before them to finish: for those the restart is paid
+whole, and their wait with it unless the right path was waiting for the same thing. The lexer's are the other kind:
+47% of `front_lex_text`'s are found out with 14 cycles or more of the block's vector chain still to run, and
+theirs cost between 8.9 and 37.6. Which price holds for the whole compile the samples cannot say. Its other
+readings say the higher: [a fit over seven builds of the generator](tape-path.md#where-the-cycles-go) has 0.27
+cycles an instruction and 30 a misprediction, and [a repetitive input][periodic], on which the same code is
+predicted, 0.24 and 34, with 4.0 to 4.3 instructions a cycle between restarts, where the higher price leaves 3.9
+and the lower 2.9.
+
+[periodic]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-path-3743-2026-11-29/generator-round#what-the-cycles-are-made-of-a-repetitive-input-and-the-source-against-its-preprocessed-text
+
 ### The prices
 
 | | cycles |
@@ -360,14 +437,27 @@ moved by a tenth and a third without moving them.
 | an instruction, in the fit over functions | 0.18 |
 | a block of 23 instructions, predicted: from the op cache; the decoders; with a fill from L2 for each | 4.7; 6.2 to 6.5; 6.4 to 6.7 |
 | a taken jump put between two blocks that ran on | 0.7 |
-| a mispredicted branch | its wait from dispatch to completion + 14 |
-| the least: a jump on one load, its target in the op cache | 23 to 24 |
+| a mispredicted branch that no older work outlasts | its wait from dispatch to completion + 14 |
+| the least: its inputs ready at its dispatch; a jump on one load | 20; 23 to 24 |
 | each cycle the branch is resolved later | 0.93 |
+| each cycle of older work that the right path waits for, after the branch is found out | 1 less, to nothing |
 | its target's code from L2 and not the op cache | 6 to 26 more |
-| in the compile, mean | 32.5 (`sqlite3.c`), 34.3 (the server unit) |
+| in the compile, mean | 14.0 to 32.5 (`sqlite3.c`), 13.4 to 34.3 (the server unit) |
 
 A design's worth to a compile can be read from that list before it is built: the instructions it removes at 0.18,
-the mispredictions it removes at 30 to 35, the cycles by which it resolves the others sooner at about one each.
+the mispredictions it removes at 14 to 33 (a dispatch on a token just read at the high end, a test in the middle of
+a handler's work at next to nothing), the cycles by which it resolves the others sooner at about one each.
+
+**The path's earlier readings, by this list.** Four of them were on the page before this study, and the list
+places each. [The dispatch experiment](tape-path.md#what-a-tokens-dispatch-costs) had a miss at about 22 cycles
+with the jump's target in a register and 28 with its kind and its target loaded after the restart: a wait at the
+least, 6, and one of two loads more, plus 14. [The handler ahead](tape-path.md#the-generators-round-3749), the one
+change of the generator's round that paid, took out no misprediction: it has 4.5 K more, and 0.38 M cycles fewer,
+two for each of 170 K misses found out sooner. The selects of the same round took 21.5 K mispredictions out of
+tests on registers for 2 M instructions more and the same cycles, and either price allows that. A select does not
+take a late value's wait away: every turn pays it, where the branch paid it and 14 more on a wrong guess alone. And
+a test found out in the middle of its handler's work, with the rest of the handler waiting for that work, is at the
+lower price. The profile-guided builds' two cycles a fill were already most of this page's first answer.
 
 ## The other two candidates, read again
 
@@ -375,73 +465,125 @@ the mispredictions it removes at 30 to 35, the cycles by which it resolves the o
 does remove mispredictions, and that study measured the cycles directly, so its rows stand: 32.1 M for the
 generator's 31.9 M emulated whole, 1.09 to 1.15 with every pass lean, 1.25 to 1.33 with every added cost at zero.
 What this study adds is that there is no supply for a second pass to gain besides: a statement set aside still has
-to be found, keyed, copied and gathered, and those are instructions at 0.18 and mispredictions at 30. Against the
-compile that is 3.5 to 6% as a design and 9 to 11% as a ceiling no design reaches. **Not built, as before.**
+to be found, keyed, copied and gathered, and those are instructions at 0.18 and mispredictions at their price.
+Against the compile that is 3.5 to 6% as a design and 9 to 11% as a ceiling no design reaches. **Not built, as
+before.**
 
-**By phases** is rejected by the list. The gain it was drawn for, two loops that each fit the op cache, is worth
-nothing on this machine. No decision goes away, so no misprediction does. What is left for it is the waits:
-decisions taken from words already written could each be resolved as soon as the machine can, which over the whole
-generator is 3.8 M ((16.4 - 9.0) × 0.509 M). Against that stand the words, written and read, and a second dispatch on
-each: the body machine's sweep and walk mispredicted 104 K indirect jumps a unit, 3.1 M at 30 cycles, and its
-records cost 15.8 cycles a token to write (5.2 M for the 330 K expression tokens it took) and 41 with what they are
-made from. At best a wash.
+**By phases** has nothing of its own left. The gain it was drawn for, two loops that each fit the op cache, is
+worth nothing on this machine. No decision goes away, so no misprediction does. What a second pass could have is
+its decisions early: words already written can be read ahead, and a jump whose target is in a register before it
+is fetched waits 6 cycles where the generator's mispredicted branches wait 16.4, which is 5.2 M over all of them
+((16.4 - 6.1) × 0.509 M) and less than that at the lower price. But that is not the words' to give. Today's one
+pass has a whole window's tokens before it and can load a handler earlier from them, as the dispatch experiment
+did, without writing anything. Against the words stand what they cost, written and read, and a second dispatch on
+each: the body machine's sweep and walk mispredicted 104 K indirect jumps a unit, and its records cost 15.8 cycles
+a token to write (5.2 M for the 330 K expression tokens it took) and 41 with what they are made from. **Not
+built.**
 
 ## The recommendation
 
 **Reject the layout**, and with it the family: no next step for this path is to be found in the supply of its code.
-One thread, one core's two threads piped, and a core to a compile on two, four and eight cores all say the same.
-There is no production change to make from it. The one arrangement it wins, two compiles on one core's two
-threads, is 1 to 2% and costs the others up to 1.3%. A build that fills every thread with compiles sees about that
-(1.0 to 2.3% with fourteen at once on seven cores), so if such a build becomes what is tuned, a measured 1 to 2%
-waits there with its tools in the record; it buys a profile that has to be kept in step with the source, and a
-compile that runs alone pays for it.
+One thread, one core's two threads piped, and a core to a compile on two, four and eight cores all say the same
+within what a placement moves, and the benchmarks say why. There is no production change to make from it. The one
+arrangement in which a layout read ahead, two compiles on one core's two threads, is 1 to 2% in one build at one
+placement (1.0 to 2.3% with fourteen at once on seven cores), where the same build alone read up to 1.3% behind.
+If a build that fills every thread with compiles becomes what is tuned, that reading waits to be checked over
+placements first, with its tools in the record; it would buy a profile that has to be kept in step with the source.
 
-**Narrow the search to the mispredicted branch**, its count and its wait, with the prices above. Of `sqlite3.c`'s
-26.1 M cycles of mispredictions, 18.5 M are the least the machine takes for 804 K of them, and 7.6 M (11% of the
-user cycles; 10% in the server unit) are waits above that least. That is all that resolving the same branches
-sooner can give, and it is a ceiling: where the work after the branch waits for what the branch waited for, a
-sooner answer gains less than the rule says. By function, from the op samples:
+**Narrow the search to the mispredicted branch's lateness.** Its count the path's own studies could not lower
+without paying it back. What one change has lowered is how late it is found out (the handler ahead), and the prices
+say what that is worth: a branch found out a cycle sooner gains a cycle at either price, down to a wait of 6, where
+its inputs are in a register before it is fetched, and at the lower price on down to nothing. In `sqlite3.c` every
+wait at 6 would be 6.3 to 10.0 M cycles, 9 to 14% of the user cycles (3.6 to 6.7 M, 7 to 13%, in the server unit).
+That is a ceiling of what resolving the same branches sooner can give, and no design reaches all of it. By
+function, from the op samples:
 
-| | mispredicted, a compile | their wait | by the rule | above the least |
-| --- | ---: | ---: | ---: | ---: |
-| `front_lex_text` | 92 K | 23.6 | 3.46 M | 1.34 M |
-| `tape_cc_expr` | 151 K | 16.5 | 4.61 M | 1.13 M |
-| `tape_cc_function` | 92 K | 19.6 | 3.09 M | 0.98 M |
-| `front_segment` | 35 K | 27.4 | 1.45 M | 0.64 M |
-| `front_window_fill` | 52 K | 18.2 | 1.67 M | 0.48 M |
-| `tape_cc_call` | 57 K | 13.2 | 1.55 M | 0.24 M |
-| `front_skip` | 16 K | 23.5 | 0.60 M | 0.23 M |
-| `front_lex_plain` | 10 K | 31.6 | 0.46 M | 0.23 M |
-| `tape_cc_census` | 15 K | 24.0 | 0.57 M | 0.22 M |
-| `tape_cc_spec_token` | 10 K | 26.5 | 0.41 M | 0.18 M |
-| `tape_cc_reduce` | 33 K | 14.1 | 0.93 M | 0.17 M |
-| `tape_cc_load_into` | 16 K | 17.5 | 0.50 M | 0.14 M |
+| | mispredicted, a compile | their wait | the last of their work to finish | they cost between | their waits above 6 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `front_lex_text` | 92 K | 23.6 | 31% | 0.82 and 3.47 M | 1.62 M |
+| `tape_cc_expr` | 152 K | 16.5 | 48% | 2.14 and 4.62 M | 1.57 M |
+| `tape_cc_function` | 92 K | 19.6 | 71% | 1.51 and 3.08 M | 1.24 M |
+| `front_segment` | 35 K | 27.4 | 74% | 0.54 and 1.44 M | 0.74 M |
+| `front_window_fill` | 52 K | 18.2 | 27% | 0.63 and 1.68 M | 0.63 M |
+| `tape_cc_call` | 57 K | 13.2 | 40% | 0.77 and 1.54 M | 0.40 M |
+| `front_skip` | 16 K | 23.5 | 84% | 0.28 and 0.61 M | 0.28 M |
+| `tape_cc_reduce` | 33 K | 14.1 | 49% | 0.49 and 0.94 M | 0.27 M |
+| `tape_cc_census` | 15 K | 24.0 | 36% | 0.14 and 0.55 M | 0.26 M |
+| `front_lex_plain` | 10 K | 31.6 | 15% | 0.05 and 0.44 M | 0.25 M |
+| `tape_cc_spec_token` | 10 K | 26.5 | 90% | 0.19 and 0.42 M | 0.21 M |
+| `tape_cc_load_into` | 16 K | 17.5 | 79% | 0.28 and 0.49 M | 0.18 M |
 
-In the server unit the first two are `front_segment` (40 K that wait 35.9: 1.08 M above the least) and
-`front_lex_text` (74 K, 21.4: 0.92 M). These are pieces of the size [the generator's
-round](tape-path.md#the-generators-round-3749) took, each a branch whose input can be made ready sooner (as the pair
-dispatch loads its target a handler ahead) or cannot; none is an architecture, and together they are a tenth of a
-compile. All of it taken, the compile would be 68.7 M cycles: 7.2 a byte, 96 a token, 0.76 GB/s.
+In the server unit the first two are `front_segment` (40 K that wait 35.9: 1.20 M above 6) and `front_lex_text`
+(74 K, 21.4: 1.14 M). The lexer's long waits are the least to be had: seven in ten of its mispredicted branches are
+found out while older work is still under way, so a sooner answer finds the next step still waiting (0.70 M of its
+1.62 M at the lower price). The generator's are the other way round, and its statement loop most of all.
 
-**The count is the other factor, and it is where an architecture would have to act.** 1.12 mispredictions a token
-at the machine's least are 18.5 M cycles, a quarter of the compile, whatever is done to the waits. The one
-measured way to lower the count, sorted order, is the column study's and costs what it saves. So [the path's own
-reading](tape-path.md#what-is-left-to-take-out) stands with a mechanism under it: one core's reach with this shape
-is about 0.8 GB/s for this file, because a compiler that decides at each token restarts the processor about once a
-token, and a restart cannot cost less than 23 cycles.
+**The first piece is two jumps.** By address (`ibssites.py` in the record), a tenth of the compile's mispredicted
+branches are at two indirect jumps, each a `switch` that loads its case and then the case's address once the work
+before it is done. Nine in ten of them are the last of their work to finish:
 
-What the study leaves to be used: the trace hook (`study.patch`, not merged), the op samples by function
-(`ibsop.sh`, `ibsop.py`), which rank a build's mispredicted branches by what their waits cost, and the two
-benchmarks that give the machine's prices.
+| | turns a compile | mispredicted | their wait | they cost between | at a wait of 6 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| the statement loop's jump on a statement's first token (`tape_cc_function`) | 89 K | 46.5 K | 24.8 | 0.84 and 1.80 M | 0.73 to 0.87 M less |
+| the expression loop's jump on an expression's first pair (`tape_cc_expr`) | 71 K | 29.6 K | 23.8 | 0.55 and 1.12 M | 0.44 to 0.52 M less |
+
+Together that is 1.2 to 1.4 M cycles, 1.7 to 2.0% of the compile (0.22 to 0.26 M in the server unit, where the two
+are 14 K). The expression loop's other jumps are where [the handler
+ahead](tape-path.md#the-generators-round-3749) left them: 80 K mispredicted exits that wait 12.7, with 9.0 cycles of
+older work still under way behind them, 0.4 to 0.5 M above the least. After those come single sites of 0.1 to
+0.2 M: `tape_cc_load_into`'s jump on an operand's kind, the reduction's switch, the member table's first compare
+(8 K that wait 33), `front_segment`'s jump (5 K that wait 44).
+
+What each of the two needs is different:
+
+- **The expression's first pair** is a token its caller has had since before its own jump: an expression
+  statement's is the statement's first token, a condition's the one after `if (`. The caller can load the
+  expression's entry beside its own target, and the expression loop then starts from a register: one table of
+  entries, and one field or argument.
+- **The statement's first token** is not known until the statement before it has run: its place is the expression
+  loop's position, stored as the expression ends. So [the round's attempt at this
+  jump](tape-path.md#the-generators-round-3749), its address loaded before what ends the statement runs, had nothing
+  to load sooner, and gained nothing. It can be known sooner only from the window: statement ends by masks at a
+  refill (a compare and a compress, 0.24 to 0.27 cycles a token in the column study: 0.2 M), so that a statement's
+  code loads the next statement's address as it starts, with the switch kept as the way round for what masks cannot
+  end.
+
+Neither is built here. Their first measure is the samples' wait at the two addresses, which is a reading of those
+branches and not of a whole build; the cycles then need a sweep of placements, since 1.4 M is what a placement
+moves.
+
+**What it comes to.** With every wait at 6 the compile is 60.8 to 64.5 M user cycles: 6.4 to 6.8 a byte, 85 to 90 a
+token, 0.74 to 0.78 GB/s. With every misprediction free, which is where this road ends and no design gets, it is
+44.7 to 59.6 M: 0.80 to 1.03 GB/s. So [the path's own reading](tape-path.md#what-is-left-to-take-out) stands with a
+mechanism under it, and with one correction to what this page first drew from its own rule. One core's reach with
+this shape is about 0.8 GB/s for this file, because a compiler that decides at each token restarts the processor
+about once a token. But a restart has no one price. It costs its branch's wait and 14 cycles, 20 at the least,
+where the branch is the last of its work to finish, as half of the compile's are, and nothing where the work the
+next step waits for outlasts the branch by the restart. So the count binds a design by how late it finds each
+wrong guess out: one whose jumps had their targets a step ahead of the work, as the dispatch experiment's did, would
+pay 20 cycles for each at most, and less by whatever work of the step before was still under way.
+
+What the study leaves to be used: the trace hook (`study.patch`, not merged), the op samples by function and by
+address (`ibsop.sh`, `ibsop.py`, `ibsretire.py`, `ibssites.py`), which rank a build's mispredicted branches by
+their waits and by what outlasts them, and the three benchmarks that give the machine's prices.
 
 ## What was not measured
 
-- **The 13 cycles between the rule and the fit.** The rule charges a misprediction 32.5 cycles and the fit over
-  functions 46 (the column study, from sorted order, 46 to 52). The op queue is empty 25.8 cycles a misprediction in
-  the compile against 11.0 to 11.7 in the benchmark, which is of that size; but the layouts lower it by a cycle and
-  gain nothing.
-- **Why the layouts mispredict more in `sqlite3.c`** (3.0 to 4.0%, 24 to 32 K: by the rule 0.8 to 1.0 M of the 0.8
-  to 1.7 M cycles they lose there) and not in RAD's units (within 1.2%).
+- **Which price the compile's mispredictions pay.** The samples bound one between 14.0 and 32.5 cycles in
+  `sqlite3.c`, and say that half are the last of their work to finish, which pay the restart at least. The path's
+  fits are at the top of that range or over it: 30 and 34 over builds of the generator and a repetitive input, 46
+  over functions, 46 to 52 from sorted order (a fit charges a misprediction whatever comes with it: the op queue is
+  empty 25.8 cycles for each in the compile, against 11.0 to 11.7 in the benchmark). Two changes that took
+  mispredictions out for no cycles are under it: the selects' 21.5 K, and [the directive lines'
+  runs](tape-path.md#skipped-groups-passed-without-being-followed-3743), 23.3 K and 0.98 M instructions fewer. Each
+  put a value's latency where a guess was, and no benchmark here prices that.
+- **A sweep of placements.** Every build here is one placement, and a placement moves this path by 1 to 3%. The
+  rows of one thread rule out a gain of the size the premise had room for, not a difference of 1%, and the reading
+  with two compiles on a core (1 to 2% for `L64`) is of that size and stands unchecked.
+- **The first piece.** Neither jump was given its target early. Its sizes are the samples' waits at the prices
+  above.
+- **Why the layouts mispredict more in `sqlite3.c`** (3.0 to 4.0%, 24 to 32 K, three to eight times what a pad of
+  nops moves) and not in RAD's units (within 1.2%).
 - **A layout from each unit's own profile**, and a layout of the code outside the tape unit (libc, the object's
   writer). The experiment moved the tape unit's blocks by `sqlite3.c`'s trace and nothing else.
 - **Loads.** The op samples have 0.708 M loads a compile that miss the first-level cache, 0.626 M of them with a

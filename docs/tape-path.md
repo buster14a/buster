@@ -2564,9 +2564,13 @@ floor (the same dispatch over the same statements sorted has 0.107).
 [The supply of the path's own code has been measured too](tape-supply.md), as the premise of three more candidates
 (the code laid out by a trace of a compile; statements in sorted order, set aside by a vector pass; a body in two
 passes with a tape of operations between them), and it is worth nothing. Layouts that take out a third of the
-instruction fills and of the taken branches leave a compile within +0.0 to +2.4% on one thread, and only two
-compiles on one core's two threads gain, 1 to 2%. What that study leaves is a price. A mispredicted branch costs the
-cycles it waits from its dispatch to its completion, plus 14: 32.5 in `sqlite3.c`, where the machine's least is 23,
-which is 26 M of the compile's 71 M user cycles (the 46 to 52 above, and the 46 of a fit over the path's functions,
-charge it more: the 13 cycles between are not placed). The waits above the least are 7.6 M at most, in pieces of
-0.2 to 1.3 M a function; the count, about one a token, is what bounds this shape.
+instruction fills and of the taken branches leave a compile within +0.0 to +2.4% on one thread, which is within what
+a placement moves it; two compiles on one core's two threads read 1 to 2% ahead, in one build at one placement.
+What that study leaves is a price, in two parts. A mispredicted branch that is the last of its work to finish costs
+the cycles it waits from its dispatch to its completion, plus 14: 20 at the least, 32.5 in `sqlite3.c`. Where older
+work that the next step waits for outlasts the branch, the restart hides behind it, down to nothing. The
+processor's samples put the compile's between 14.0 and 32.5 cycles each, 11 to 26 M of its 71 M user cycles (the
+fits above, 30 to 52, are at that range's top or over it). They also say where the lateness is. The waits above
+the least are 6 to 10 M over the whole compile, and 1.2 to 1.4 M of that is two jumps, the statement loop's on a
+statement's first token and the expression loop's on an expression's first pair, each found out 24 cycles after its
+dispatch with nothing to hide behind. The count, about one a token, is still what bounds this shape.
