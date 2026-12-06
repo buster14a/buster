@@ -4017,6 +4017,7 @@ static inline __attribute__((always_inline)) void tape_expr_binary(TapeCC* cc, u
     if (__builtin_expect(prec <= 5u, 0))
     {
         // && and ||: the left operand decides now whether the right one runs.
+        BUSTER_TAPE_STREAM_LOGICAL(cc, token == TAPE_AMPAMP);
         tape_cc_spill_before_branch(cc);
         TapeValue* const a = cc->vtop;
         const uint32_t cls = tape_cc_decay_truth(cc, a);
@@ -4081,6 +4082,7 @@ static __attribute__((noinline)) void tape_expr_question(TapeCC* cc)
     {
         tape_cc_reduce(cc);
     }
+    BUSTER_TAPE_STREAM_QUESTION(cc);
     tape_cc_spill_before_branch(cc);
     TapeValue* const c = cc->vtop;
     const uint32_t cls = tape_cc_decay_truth(cc, c);
@@ -4125,6 +4127,7 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
     if (op->kind == TAPE_OP_TERNARY)
     {
         state = TAPE_EXPR_OPERAND;
+        BUSTER_TAPE_STREAM_COLON(cc);
         TapeValue* const x = cc->vtop;
         // Whether the first arm is a truth, for the value's shape (BUSTER_TAPE_TRUTH, #3820).
         const uint32_t first_truth = BUSTER_TAPE_TRUTH(cc, cc->last, x);
