@@ -6,8 +6,17 @@ requirements. [Command index](README.md).
 
 ## Module overview
 
+- `src/buster/compiler/typed_stream.h` and `typed_stream.c` are the typed
+  stream's contract and its rules, a unit of their own (#3817): the classes
+  (`BUSTER_TYPED_CLASS_*`), the kinds (`BUSTER_TYPED_*`), `Tier0Function` with
+  its locals' and calls' tables, `Tier0Error` and `Tier0Check`, and
+  `tier0_validate` with the helpers it shares with Tier 0's code generation.
+  The checker's lowering (`c_check_program_lower.c`) writes the stream; Tier 0,
+  the IR lowering (`ir_lower.c`), the interpreter and the tests read it.
+  `tier0.c` includes `typed_stream.c`, so a unit with Tier 0 has the
+  validator. The names keep Tier 0's prefix.
 - `src/buster/compiler/tier0.c` is Tier 0 (#136): a function's typed stream (the
-  checker's output, #133, which `Tier0Function` defines until #133 produces it:
+  checker's output, #133, which `typed_stream.h`'s `Tier0Function` defines:
   entries in evaluation order, control flow as branches to entry indices, and
   the locals and calls tables with #137's locations) to `X86Instruction`
   records by expanding a template per entry, with each value's register its
@@ -65,12 +74,16 @@ requirements. [Command index](README.md).
   finds the fusions, effects and depths 64 entries at a time in AVX-512, then
   selects, measures and emits 8 at a time from a 64-bit word per entry,
   expanding each template with one `vpermb` (its scalar twin was deleted,
-  #2972). `tier0_validate`, the stream's rules (the compile paths'
-  precondition, which the lowering checks on every function it lowers), runs a
+  #2972). `tier0_validate` (`typed_stream.c`), the stream's rules (the compile
+  paths' precondition, which the lowering checks on every function it lowers), runs a
   vector path 64 entries at a time (`tier0_validate_accepts`, #569) and leaves
   every stream it doesn't take to the scalar validator (`tier0_validate_scalar`,
   its twin, which `--scalar` runs alone), so that a refusal and its rule are
-  always the scalar validator's.
+  always the scalar validator's. The vector path takes volatile locals and
+  the asm bodies' rows too (#3450): of the 13,222 functions of `sqlite3.c`,
+  Lua and musl that `-c --tier1` validates, it leaves 22 to the scalar
+  validator (10 with vectors, 12 with an entry of a kind or class it doesn't
+  take).
   `tier0_generate.c` makes random programs as typed streams and as C,
   `tier0_test.c` holds `test-tier0`, `tier0_benchmark.c` provides
   `benchmark-backend` and `tier0_source_benchmark.c` `benchmark-backend-source`,
@@ -88,6 +101,14 @@ while IR lowering may materialize these addresses in its entry preheader.
 contract and regression coverage.
 
 ## Tier 0 tests
+
+Long-double relational comparisons (`<`, `<=`, `>` and `>=`) use signaling
+`fcomip`, so a quiet NaN raises `FE_INVALID`; equality and inequality keep
+quiet `fucomip` (#4270). `tests/driver/tier1_float_exceptions.c` exercises
+both tiers at x86-64 and x86-64-v4 against Clang under `FENV_ACCESS`, including
+quiet comparison builtins, branches, selects and loads on either side. Its
+results and exception flags must match the oracle, and its disassembly checks
+the comparison forms; the [Tier 1 guide](tier1.md) gives the command.
 
 `./build/compiler test-tier0 [--seed N] [--count N] [--cross-check
 [--cross-count N] [--clang PATH] [--keep]]` (about 2.8 s on the 9700X, and
@@ -118,6 +139,16 @@ conversion's destination before `cvtsi2ss`/`cvtsi2sd`, and before
 `cvtss2sd`/`cvtsd2ss` but in place, which would otherwise wait on the
 register's last value (#3308); `conversion zeroes` checks the same of every
 class's conversion to `float` and `double`, of a home and of a register.
+Float and double truncations to unsigned 32- and 64-bit integers use
+`vcvttss2usi`/`vcvttsd2usi` where `Tier0Function.avx512f` admits them (#4271).
+The C producer sets that flag from the function's output target; neither the
+host ISA nor AVX512VL decides it. Register and home operands use the existing
+batched template expansion, and targets without AVX512F retain their previous
+sequences. `test-tier1-emit`'s unsigned-truncation suite also runs Tier 0's
+register, frame-home and loaded operands against hardware, including MXCSR
+flags and unmasked invalid traps. The C-driver regression is
+`tests/driver/float_unsigned_truncation.c`, run by the correctness inventory
+for both tiers at x86-64-v4 and AVX512F without AVX512VL.
 Every program's functions are also compiled together, each pass over all of
 them before the next (`tier0_compile_batch`, #2874), the list taken again until
 it is past a batch's 32 functions: each one's code must be its own compile's
@@ -312,7 +343,11 @@ depths and across blocks, loops, values at the end; values carried across
 more than 128 locals and calls (the gathers); each stream with its columns
 ending at a `PROT_NONE` page; each field of the locals', the calls', the
 arguments', the parameters' and the result's tables at its edges, on a plain
-function and one with a result object; and in every program above, the
+function and one with a result object; a function with a volatile local and
+asm bodies' rows (#3450: a row's arguments in any general register but `rsp`
+and in `xmm0` to `xmm15`, a result group of one register), which the vector
+path must take at every place in the 64-entry blocks, and each of their rules
+broken, which both refuse; and in every program above, the
 vector path must take each function, and one change of each in every fourth
 program (a kind, a class or a value, two entries swapped, one removed or
 repeated) only where the scalar validator takes it. Then the `masks` check

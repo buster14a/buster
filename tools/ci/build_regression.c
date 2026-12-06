@@ -42,7 +42,8 @@
 //   - BUSTER_SELF_BUILT=tests compiles Develop's test units by the Release executable without changing it, writes the
 //     objects Release's writes, runs their tests, recompiles a unit whose file changed and every one for a new
 //     previous stage, and refuses the Develop executable as its own previous stage;
-//   - BUSTER_BAKE reruns the post-link step alone, both ways, and BUSTER_LINKER the link;
+//   - BUSTER_BAKE reruns the post-link step alone, both ways, and BUSTER_LINKER the link, as does a BUSTER_LINKER
+//     symlink that names another linker afterwards (#4212);
 //   - a failed post-link step, a failed compile, an interrupt of the build's process group and a termination of
 //     build.sh alone publish nothing and leave nothing running, a clean of the tree during its build waits for the
 //     build, which publishes, and an invalid setting configures nothing;
@@ -531,6 +532,7 @@ static void check_complete_driver_preprocessing(void)
         { "c_check_literals.c", "static uint32_t check_literal_digit(" },
         { "tier1_frame.c", "static uint32_t tier1_frame_row(" },
         { "tier0.c", "static uint8_t tier0_mask_register(" },
+        { "typed_stream.c", "static uint32_t tier0_class_bytes(" },
         { "c_check_program.c", "static void check_program_fail(" },
         { "c_check_prefix.c", "static void* check_prefix_column(" },
         { "baked.c", "static uint64_t bake_section_size(" },
@@ -1441,7 +1443,7 @@ static const OwnershipException ownership_exceptions[] = {
     { "src/buster/compiler/foreign_test.c", "main_unit_executable.c main_unit_checker.c", "foreign executable and checker debug/unwind builders", UINT64_C(0x3932f8b6055a62cb) },
     { "src/buster/compiler/ir_source_test.c", "main_unit_backend.c main_unit_checker.c", "source preparation interface for IR commands; CHECKER owns its implementation", UINT64_C(0x8366575ba00f1461) },
     { "src/buster/compiler/tier1_select_test.c", "main_unit_backend.c main_unit_checker.c", "selection equality helper for backend and certificate checks", UINT64_C(0x71c71f12f96e31e5) },
-    { "src/buster/compiler/tier1_select_burs_test.c", "main_unit_backend.c main_unit_checker.c", "BURS verification for backend and checker certificate benchmarks", UINT64_C(0x8f2324e752970a3e) },
+    { "src/buster/compiler/tier1_select_burs_test.c", "main_unit_backend.c main_unit_checker.c", "BURS verification for backend and checker certificate benchmarks", UINT64_C(0x500732a310c2a0a4) },
     { "src/buster/compiler/tier1_select_source_benchmark.c", "main_unit_backend.c main_unit_checker.c", "source selection runner reused by checker certificate benchmarks", UINT64_C(0x6b62df0759724469) },
     // #2546 removes the shared bind_test_kept_pattern with Bind.symbols; replacement remap tests stay LINK-private.
     { "src/buster/compiler/bind_test.c", "main_unit_link.c main_unit_dynamic.c main_unit_executable.c", "bound-program builders for link, dynamic and executable fixtures", UINT64_C(0xcd3cc2d9671e8782) },
@@ -1672,6 +1674,8 @@ static void ownership_check_nonstandard(const OwnershipUnits* units, const Owner
         { "src/buster/compiler/c_check_constant_bytes.c", fuzz ? "main.c main_unit_check_builtins.c main_unit_checker.c" : "main_unit_check_builtins.c main_unit_checker.c", false },
         { "src/buster/compiler/c_check_os_log_input.c", fuzz ? "main.c main_unit_check_builtins.c main_unit_checker.c" : "main_unit_check_builtins.c main_unit_checker.c", false },
         { "src/buster/compiler/tier0.c", backend, false },
+        { "src/buster/compiler/typed_stream.c", backend, false },
+        { "src/buster/compiler/typed_stream.h", backend, false },
         { "src/buster/compiler/tier1_schedule.c", backend, false },
         { "src/buster/compiler/tier1_allocate.c", backend, false },
         { "src/buster/compiler/tier1_frame.c", backend, false },
@@ -2439,6 +2443,8 @@ static void check_incremental(void)
         { "src/buster/compiler/streaming_benchmark_test.c", "main_unit_backend.c " },
         { "src/buster/compiler/tier0_test.c", "main_unit_backend.c " },
         { "src/buster/compiler/tier0.c", backend_main_units },
+        { "src/buster/compiler/typed_stream.c", backend_main_units },
+        { "src/buster/compiler/typed_stream.h", backend_main_units },
         { "src/buster/compiler/diagnostic_test.c", "main.c " },
         { "src/buster/compiler/dataflow_test.c", "main.c " },
         { "src/buster/compiler/dataflow_sweeps_test.c", "main.c main_unit_backend.c " },
@@ -2534,7 +2540,10 @@ static void check_incremental(void)
             checked_owners = "main_unit_dynamic.c main_unit_executable.c ";
         }
         static const char tier0_owners[] = "main_unit_backend.c main_unit_checker.c tier0_benchmark.c tier1_select_benchmark.c ";
-        if (strcmp(source, "src/buster/compiler/tier0.c") == 0 && strcmp(expected, tier0_owners) == 0)
+        // The typed stream (#3817) has Tier 0's consumers: Tier 0 includes it.
+        const bool tier0_family = strcmp(source, "src/buster/compiler/tier0.c") == 0 || strcmp(source, "src/buster/compiler/typed_stream.c") == 0 ||
+                                  strcmp(source, "src/buster/compiler/typed_stream.h") == 0;
+        if (tier0_family && strcmp(expected, tier0_owners) == 0)
         {
             checked_owners = backend_main_units;
         }
@@ -2644,6 +2653,60 @@ static void check_configurations(void)
         }
         BUILD("build", "--config", "Release");
         pass("BUSTER_LINKER relinks alone, and joins the parts again where it changes whether the link merges constants");
+        // An absolute BUSTER_LINKER whose symlink named lld and then GNU ld (#4212): CMake chose lld's flags (-O0, the
+        // start's order) by the file's --version, which GNU ld refuses, so the retarget configures and relinks, as the
+        // stamp's linker identities make it, rather than relinking a touched object with the stale flags.
+        char* which_lld[] = { "sh", "-c", "command -v ld.lld", 0 };
+        char lld[PATH_MAX] = "";
+        char gnu[PATH_MAX] = "";
+        if (run("/dev/null", 0, which_lld) == 0)
+        {
+            capture_line(which_lld, lld, sizeof(lld));
+            capture_line(bfd, gnu, sizeof(gnu));
+        }
+        char* lld_version[] = { lld, "--version", 0 };
+        Text version = lld[0] != 0 ? capture(lld_version) : (Text){ 0 };
+        const bool recognized = version.data != 0 && strncmp(version.data, "LLD ", 4) == 0;
+        free(version.data);
+        if (recognized)
+        {
+            char directory[PATH_MAX];
+            char alias[PATH_MAX + 16];
+            char assignment[PATH_MAX + 32];
+            snprintf(directory, sizeof(directory), "%s/linker-alias", work);
+            snprintf(alias, sizeof(alias), "%s/ld.lld", directory);
+            snprintf(assignment, sizeof(assignment), "BUSTER_LINKER=%s", alias);
+            mkdir(directory, 0700);
+            unlink(alias);
+            if (symlink(lld, alias) != 0)
+            {
+                fail("can't link %s to %s", alias, lld);
+            }
+            const char* const aliased[] = { assignment, 0 };
+            BUILD_ENV(aliased, "build", "--config", "Release");
+            unlink(alias);
+            if (symlink(gnu, alias) != 0)
+            {
+                fail("can't link %s to %s", alias, gnu);
+            }
+            char object[PATH_MAX + 96];
+            snprintf(object, sizeof(object), "%s/CMakeFiles/buster_main.dir/Release/src/buster/compiler/main.c.o", tree);
+            if (access(object, F_OK) == 0 && utimensat(AT_FDCWD, object, 0, 0) != 0)
+            {
+                fail("can't touch %s", object);
+            }
+            snapshot(&before);
+            BUILD_ENV(aliased, "build", "--config", "Release");
+            ran_since(&before, names, sizeof(names));
+            if (strstr(compiler_outputs(names), "compiler.link ") == 0)
+            {
+                fail("a BUSTER_LINKER symlink retargeted from lld to GNU ld ran %s", names);
+            }
+            unlink(alias);
+            rmdir(directory);
+            BUILD("build", "--config", "Release");
+            pass("a BUSTER_LINKER symlink retargeted from lld to GNU ld configures and relinks with GNU ld's flags");
+        }
     }
     // A static link never by wild (#652): wild 0.10.0's static executables fault at their first TLS access, so wild by
     // any name, ld.wild through a symlink among them, links dynamically, and its units compile without

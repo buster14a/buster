@@ -140,10 +140,15 @@ for disabled, empty or stdout-only admission.
 Each path now collects its existing-file identity, dangling-symlink state and
 parent-directory identity once for admission. Distinct destinations reuse source
 and artifact observations in linear arena storage; a shared destination needs
-no identity arrays. File and parent probes are scalar OS calls. The overlap
-comparisons remain pairwise in memory, so CPU comparisons are still quadratic;
-this change removes the quadratic filesystem-probe count, not all admission
-scaling costs. As before, admission is not an atomic filesystem transaction and
+no identity arrays. File and parent probes are scalar OS calls, so the
+filesystem-probe count is linear. The in-memory overlap comparisons are not
+pairwise either: for several implicit destinations, `dependency_index_prepare`
+sorts the protected identities by path, by existing `(device, inode)` and by
+parent `(device, inode, basename)`, and `dependency_index_overlaps` looks each
+destination up by binary search, `O(N log N)` key comparisons in all; a single
+or shared destination makes one direct scan of the protected set. [Destination
+admission complexity](cc-driver.md#destination-admission-complexity-1314) has
+the details. As before, admission is not an atomic filesystem transaction and
 cannot guarantee safety against a concurrent external path replacement.
 
 The direct driver regressions bound filesystem probes by nine per source for

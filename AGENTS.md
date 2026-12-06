@@ -165,7 +165,7 @@ provenance is separate from human authorship and DCO sign-off.
 
 Raw measurement evidence lives in
 [buster-performance/docs/measurements](https://github.com/buster14a/buster-performance/tree/main/docs/measurements).
-Put new logs, captures, receipts, harnesses and campaign artifacts there.
+Put new logs, receipts, harnesses and campaign artifacts there, within its size limits.
 Push buster-performance and `davidgmbb/llm-memory` work straight to `main`
 (rebase, `git push origin HEAD:main`); open no pull requests there. Keep design
 summaries and links here. The `Measurement storage policy` check rejects any
@@ -435,7 +435,7 @@ index](docs/commands/README.md#detailed-sections).
 - `test-dominators, benchmark-dominators` — `dominators.c` — [guide](docs/commands/dominators.md).
 - `test-emission-metadata` — `emission_metadata.c` — [guide](docs/commands/emission-metadata.md).
 - `test-emitted-code` — `emitted_code.c` — [guide](docs/commands/emission.md).
-- `-E, parse, -fsyntax-only, -c, -S, test-assembly-output, test-tape` — `main.c` — [guide](docs/commands/driver.md).
+- `-E, parse, -fsyntax-only, -c, -S, test-assembly-output, test-tape[-stream]` — `main.c` — [guide](docs/commands/driver.md).
 - `test-executable, test-dynamic, test-static` — `executable.c` — [guide](docs/commands/executable.md).
 - `test-files, benchmark-files` — `c_files.c` — [guide](docs/commands/files.md).
 - `benchmark-floors, test-floors-input` — [guide](docs/commands/floors.md).

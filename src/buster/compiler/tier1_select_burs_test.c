@@ -38,6 +38,10 @@ struct Tier1BursCheck
     uint64_t links;
     // Addresses and frame objects' addresses whose class was checked against its definition.
     uint64_t addresses;
+    // #4232: integer constants' conversions to F32 or F64 checked, and those offered a floating constant that SCCP's rule
+    // (ir_optimize_float_conversion) doesn't fold, or a value other than its.
+    uint64_t constant_conversions;
+    uint64_t inexact_constants;
 };
 
 // The plan's prerequisites, built here apart from it: each node's block, uses, last user, barriers, canonical answer and
@@ -409,6 +413,20 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
             {
                 check->mismatches += missing || candidates.count == 0 || candidates.count > 2;
             }
+            // #4232: the candidates offer an integer constant's conversion as its floating constant only where SCCP folds
+            // it (the format holds the integer exactly, so no rounding mode or flag can tell), with SCCP's value: the
+            // selector restates that rule, which the classifier's FLOAT_CONVERT_CONSTANT class mirrors in vectors.
+            uint64_t integer = 0;
+            if ((op == IR_SITOFP || op == IR_UITOFP) && (function->type[node] == IR_F32 || function->type[node] == IR_F64) && tier1_select_constant(function, function->a[node], &integer))
+            {
+                uint64_t folded = 0;
+                const bool exact = ir_optimize_float_conversion(op, ir_type_bits[function->type[function->a[node]]], function->type[node] == IR_F64 ? 64 : 32, integer, &folded);
+                for (uint32_t i = 0; i < candidates.count; i += 1)
+                {
+                    check->inexact_constants += candidates.patterns[i].rule == TIER1_RULE_FLOAT_CONSTANT && (!exact || candidates.patterns[i].immediate != folded);
+                }
+                check->constant_conversions += 1;
+            }
             if (class == TIER1_BURS_OP_NARROW_BINARY || class == TIER1_BURS_OP_NARROW_UNARY || class == TIER1_BURS_OP_SIGNED_PRODUCT)
             {
                 check->mismatches += missing || candidates.count == 0 || candidates.count > 2;
@@ -642,9 +660,12 @@ static void tier1_select_test_burs_fixtures(Tier1SelectTest* test)
     // Every covered node's rule names a candidate the walks made, so that a class the grammar gives and the candidates'
     // own conditions agree (a floating == or !='s, #2922, both asking the same select's recurrence).
     tier1_select_test_expect(test, check.missing_rules == 0, "the IR fixtures' rules name candidates the walks made, for every supported node");
+    tier1_select_test_expect(test, check.constant_conversions != 0 && check.inexact_constants == 0, "an integer constant's conversion is a floating constant only where SCCP folds it, to its value");
 
-    // Frozen from the parent selector on the same verified IR, including the optimizer's canonical output fixtures.
-    tier1_select_test_expect(test, check.choices == UINT64_C(0xb5d324a7de9e5a30), "the ordered candidates and selected encodings match the IR fixtures");
+    // Frozen from the parent selector on the same verified IR, including the optimizer's canonical output fixtures. #4232
+    // moved it: tests/ir/conversions.ir's uitofp.f32 of 0xdeadbeef, whose 32 significant bits f32 can't hold, is now the
+    // register conversion alone, no longer a constant (with that constant exact, both selectors give the former value).
+    tier1_select_test_expect(test, check.choices == UINT64_C(0xaeab51b40c7dbf03), "the ordered candidates and selected encodings match the IR fixtures");
 
     // As the selection's own summary: on standard error where standard output carries the manifest (--manifest).
     fprintf(test->manifest ? stderr : stdout, "tier1 bottom-up rewrite: %u states, %u rules, at most %u representers in a position, a pool of %u entries; the IR fixtures: %" PRIu64 " functions, %" PRIu64 " nodes, %" PRIu64 " rules' candidates, %" PRIu64 " missing rules, %" PRIu64

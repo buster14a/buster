@@ -1592,6 +1592,60 @@ static void asm_test_line_directories(AsmTest* test)
     }
 }
 
+static void asm_test_signed_division(AsmTest* test, const char* directory, bool cross_check)
+{
+    static const char* const paths[] =
+    {
+        "tests/assembler/signed-division.s",
+        "tests/assembler/signed-division-minimum.s",
+    };
+    Arena files = arena_reserve(65536);
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(paths); i += 1)
+    {
+        files.length = 0;
+        const String8 source = object_test_read_file(&files, paths[i]);
+        asm_test_check(test, source.pointer != 0, "read signed division fixture", paths[i]);
+        if (source.pointer != 0)
+        {
+            const AsmResult result = asm_test_pair(test, source, 1, X86_ARCH_BASELINE);
+            // .data is atom 2; each pair is the expression followed by an independently recorded literal.
+            const bool paired = result.error == 0 && result.link.atoms.count > 2 && result.link.atoms.size[2] != 0 && result.link.atoms.size[2] % 16 == 0;
+            asm_test_check(test, paired, "signed division fixture contains complete result pairs", paths[i]);
+            for (uint64_t at = 0; paired && at < result.link.atoms.size[2]; at += 16)
+            {
+                const uint8_t* bytes = result.link.atoms.bytes[2] + at;
+                char detail[256];
+                snprintf(detail, sizeof(detail), "%s: pair %llu", paths[i], (unsigned long long)(at / 16 + 1));
+                asm_test_check(test, memcmp(bytes, bytes + 8, 8) == 0, "signed division/remainder matches recorded result", detail);
+            }
+            if (cross_check)
+            {
+                asm_test_oracle(test, source.pointer, directory, X86_ARCH_BASELINE);
+            }
+        }
+    }
+    // Generate both operators with literal, computed and overflowed zero divisors. The last must retain the
+    // earlier expression-overflow error rather than reach an undefined host division after narrowing the divisor.
+    static const char* const zero[] =
+    {
+        "0",
+        "7 - 7",
+        "0xffffffffffffffff + 1",
+    };
+    for (uint32_t op = 0; op < 2; op += 1)
+    {
+        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(zero); i += 1)
+        {
+            char text[128];
+            const int length = snprintf(text, sizeof(text), ".quad 1 %c (%s)\n", op == 0 ? '/' : '%', zero[i]);
+            const AsmResult result = asm_test_pair(test, (String8){.pointer = text, .length = (uint64_t)length}, 0, X86_ARCH_BASELINE);
+            const char* expected = i + 1 == BUSTER_ARRAY_LENGTH(zero) ? "expression overflow" : "division by zero";
+            asm_test_check(test, result.error != 0 && strcmp(result.error, expected) == 0, "division/remainder keeps zero and overflow diagnostics", text);
+        }
+    }
+    arena_release(&files);
+}
+
 static int run_assembler_tests(int count, char** arguments)
 {
     const bool epoch = oracle_epoch_begin();
@@ -1985,6 +2039,7 @@ static int run_assembler_tests(int count, char** arguments)
             asm_test_preprocessed(&test, directory);
             asm_test_compatibility(&test, directory, cross_check);
             asm_test_issue_fixtures(&test, directory, cross_check);
+            asm_test_signed_division(&test, directory, cross_check);
             if (cross_check)
             {
                 asm_test_oracle(&test, asm_test_function, directory, 0);

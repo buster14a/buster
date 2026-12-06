@@ -914,9 +914,10 @@ static uint32_t tape_seq_parse(TapeSeqParse* p, bool list)
                     call = TAPE_SEQ_P_ASSIGN;
                     done = false;
                 }
-                else if (kind == TAPE_KW_VA_ARG || kind == TAPE_KW_OFFSETOF || kind == TAPE_KW_TYPES_COMPATIBLE)
+                else if (kind == TAPE_KW_VA_ARG || kind == TAPE_KW_OFFSETOF || kind == TAPE_KW_TYPES_COMPATIBLE || kind == TAPE_KW_CONSTANT_P)
                 {
-                    // Types, and a va_list's array (which isn't read as a whole).
+                    // Types, a va_list's array (which isn't read as a whole), and __builtin_constant_p's argument, which
+                    // clang's checker doesn't visit (an unevaluated builtin's, #4122).
                     p->pos += 1;
                     p->failed |= tape_seq_kind(p, 0) != TAPE_LPAREN;
                     p->pos = p->failed ? p->pos : tape_seq_partner(p, p->pos) + 1u;

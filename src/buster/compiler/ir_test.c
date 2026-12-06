@@ -218,8 +218,317 @@ static void ir_test_constant_lanes(IrTestTally* tally, Arena* memory, Arena* scr
     ir_test_expect(tally, scratch->length == scratch_mark, "constant lane verification retained scratch");
 }
 
-// #1379: the dominance check leaves a phi's incoming values and a call's operands to the exact check
-// (ir_check_operands), which a vector proof of them didn't pay for on sqlite3.c's --tier1 compile. A switch to ten
+// Writes `value` to a field of `bytes` bytes of a function that verifies: the verifier must report `row`, and the row
+// batches the exact check's verdict. The field is restored.
+static void ir_test_broken(IrTestTally* tally, const IrFunction* function, Arena* scratch, void* field, uint32_t bytes, uint32_t value, uint32_t row, const char* message)
+{
+    uint32_t saved = 0;
+    memcpy(&saved, field, bytes);
+    memcpy(field, &value, bytes);
+    const IrCheck verified = ir_verify(function, scratch, NULL);
+    ir_test_expect(tally, verified.error != IR_OK && verified.instruction == row, message);
+    if (ir_check_shape(function).error == IR_OK)
+    {
+        const IrCheck batched = ir_check_rows(function);
+        const IrCheck exact = ir_test_scalar_rows(function);
+        ir_test_expect(tally, batched.error == exact.error && batched.instruction == exact.instruction && batched.detail == exact.detail, "the batch's verdict of an uncommon rule differs from the exact check's");
+    }
+    memcpy(field, &saved, bytes);
+}
+
+// #3449: an operand's type from outside the batch's window and the function's first 128 is gathered, and a gather's
+// index is signed: the values from 2^31 on come from the array's upper half (ir_operand_types, and ir_gather32 for the
+// dominance stream's arrays). The arrays are sparse mappings whose holes are inaccessible, so a lane that reads
+// elsewhere faults.
+static void ir_test_far_operands(IrTestTally* tally)
+{
+    const uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
+    const uint64_t type_span = UINT64_C(1) << 32;
+    const uint64_t word_span = (UINT64_C(1) << 32) * sizeof(uint32_t);
+    uint8_t* type_storage = mmap(NULL, type_span + 2 * page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    uint8_t* word_storage = mmap(NULL, word_span + 2 * page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    bool ready = type_storage != MAP_FAILED && word_storage != MAP_FAILED;
+    if (ready)
+    {
+        uint8_t* type_start = type_storage + page;
+        uint8_t* word_start = word_storage + page;
+        ready = mprotect(type_start, page, PROT_READ | PROT_WRITE) == 0 &&
+                mprotect(type_start + type_span / 2 - page, 2 * page, PROT_READ | PROT_WRITE) == 0 &&
+                mprotect(type_start + type_span - page, page, PROT_READ | PROT_WRITE) == 0 &&
+                mprotect(word_start, 2 * page, PROT_READ | PROT_WRITE) == 0 &&
+                mprotect(word_start + word_span / 2 - page, 2 * page, PROT_READ | PROT_WRITE) == 0 &&
+                mprotect(word_start + word_span - page, page, PROT_READ | PROT_WRITE) == 0;
+    }
+    ir_test_expect(tally, ready, "the far operands' sparse arrays could not be reserved");
+    if (ready)
+    {
+        uint8_t* types = type_storage + page;
+        uint32_t* words = (uint32_t*)(word_storage + page);
+        const uint32_t half = UINT32_C(1) << 31;
+        // The window is [1000, 1128): one value in it, one in the first 128, and the others far, on both sides of
+        // 2^31 and of the last 4 bytes that a lower-half gather reads there.
+        const uint32_t base = 1000;
+        const uint32_t values[BUSTER_IR_VECTOR_COUNT] = { 5, 1005, 300, half - 1, half, half + 2, half + 3, UINT32_MAX - 1, 127, 128, 999, 1127, 1128, half - 4, half + 1, UINT32_MAX - 2 };
+        for (uint32_t lane = 0; lane < BUSTER_IR_VECTOR_COUNT; lane += 1)
+        {
+            types[values[lane]] = (uint8_t)(1 + lane);
+            words[values[lane]] = 0x01010101u * (1 + lane);
+        }
+        const IrFunction function = {
+            .instruction_count = UINT32_MAX,
+            .type = types,
+        };
+        const __m512i value = _mm512_loadu_si512(values);
+        const __m512i head = _mm512_loadu_si512(types);
+        const __m512i second = _mm512_loadu_si512(types + 64);
+        const __m512i low = _mm512_loadu_si512(types + base);
+        const __m512i high = _mm512_loadu_si512(types + base + 64);
+        // Every lane, then each half of them alone: a lane outside the mask is 0 and reads nothing.
+        const __mmask16 masks[3] = { 0xffff, 0x5555, 0xaaaa };
+        for (uint32_t k = 0; k < 3; k += 1)
+        {
+            uint32_t typed[BUSTER_IR_VECTOR_COUNT];
+            uint32_t gathered[BUSTER_IR_VECTOR_COUNT];
+            _mm512_storeu_si512(typed, ir_operand_types(&function, low, high, head, second, base, value, masks[k]));
+            _mm512_storeu_si512(gathered, ir_gather32(words, masks[k], value));
+            bool types_match = true;
+            bool words_match = true;
+            for (uint32_t lane = 0; lane < BUSTER_IR_VECTOR_COUNT; lane += 1)
+            {
+                const bool in = (masks[k] >> lane & 1) != 0;
+                types_match = types_match && typed[lane] == (in ? 1 + lane : 0);
+                words_match = words_match && gathered[lane] == (in ? 0x01010101u * (1 + lane) : 0);
+            }
+            ir_test_expect(tally, types_match, "an operand's type from outside the window differs in some lane");
+            ir_test_expect(tally, words_match, "a gather by an unsigned index differs in some lane");
+        }
+    }
+    if (type_storage != MAP_FAILED)
+    {
+        munmap(type_storage, type_span + 2 * page);
+    }
+    if (word_storage != MAP_FAILED)
+    {
+        munmap(word_storage, word_span + 2 * page);
+    }
+}
+
+// #3449: the rules the row batch leaves to the exact check, each in a row of one function: parameters past the first 64
+// beside earlier ones, a float's and a bits' casts, the stack's operations, lifetimes, a fence, atomic and segment
+// accesses, a hinted branch, calls of more than 16 arguments (fixed, variadic and with ABI records) and indirect branches
+// over more than 16 labels (listed, and all of the function's). The function verifies; then each rule is broken in one
+// place, past the first 16 of a list where it has one, and the verifier must report that row, the batches as the exact
+// check does. Outside the frozen corpus's digest.
+static void ir_test_uncommon_rules(IrTestTally* tally, Arena* memory, Arena* scratch)
+{
+    const uint64_t mark = memory->length;
+    const uint64_t scratch_mark = scratch->length;
+    const uint32_t rows = 97;
+    const uint32_t labels = 20;
+    const uint32_t listed = 18;
+    const IrSizes sizes = {
+        .instruction_count = rows,
+        .block_count = 5,
+        .extra_count = 76,
+        .constant_count = 2,
+        .slot_count = 2,
+        .call_count = 3,
+        .call_type_count = 21,
+        .parameter_count = 70,
+        .label_count = labels,
+        .abi_call_count = 1,
+        .passed_count = 18,
+    };
+    IrFunction function = { 0 };
+    const bool created = ir_create(memory, &sizes, &function) == IR_OK;
+    ir_test_expect(tally, created, "the uncommon rules' fixture could not be created");
+    if (created)
+    {
+        const uint32_t none = BUSTER_IR_NONE;
+        function.result_type = IR_I64;
+        function.symbol_count = 2;
+        function.constants[0].low = 1;
+        function.block_offsets[1] = 93;
+        function.block_offsets[2] = 94;
+        function.block_offsets[3] = 95;
+        function.block_offsets[4] = 96;
+        function.block_offsets[5] = rows;
+        // The parameters from 64 on have another type than the first 64, and their rows stand between rows of those.
+        for (uint32_t p = 0; p < 70; p += 1)
+        {
+            function.parameter_types[p] = p < 64 ? IR_I64 : IR_I32;
+        }
+        for (uint32_t row = 0; row < 70; row += 1)
+        {
+            const uint32_t parameter = row < 64 ? row : (row & 1) == 0 ? (row - 64) / 2 : 64 + (row - 64) / 2;
+            ir_test_instruction(&function, row, IR_PARAM, (IrType)function.parameter_types[parameter], parameter, none, none);
+        }
+        for (uint32_t slot = 0; slot < 2; slot += 1)
+        {
+            function.slots[slot] = (IrSlot){
+                .size = 8,
+                .alignment = 8,
+                .type = IR_I64,
+                .flags = BUSTER_IR_SLOT_ADDRESS_TAKEN,
+            };
+        }
+        ir_test_instruction(&function, 70, IR_SYMBOL_ADDR, IR_PTR, 1, none, none);
+        ir_test_instruction(&function, 71, IR_CONST, IR_I64, 0, none, none);
+        ir_test_instruction(&function, 72, IR_CONST, IR_F64, 1, none, none);
+        ir_test_instruction(&function, 73, IR_FTRUNC, IR_F32, 72, none, none);
+        ir_test_instruction(&function, 74, IR_FEXT, IR_F64, 73, none, none);
+        ir_test_instruction(&function, 75, IR_BITCAST, IR_I64, 72, none, none);
+        ir_test_instruction(&function, 76, IR_BITCAST, IR_M64, 71, none, none);
+        ir_test_instruction(&function, 77, IR_BITCAST, IR_I64, 76, none, none);
+        ir_test_instruction(&function, 78, IR_STACK_SAVE, IR_I64, none, none, none);
+        function.flags[78] = BUSTER_IR_STACK_SAVE_FRAME;
+        ir_test_instruction(&function, 79, IR_ALLOCA, IR_PTR, 71, none, none);
+        ir_test_instruction(&function, 80, IR_STACK_RESTORE, IR_VOID, 78, none, none);
+        ir_test_instruction(&function, 81, IR_LIFETIME, IR_VOID, 0, 0, none);
+        ir_test_instruction(&function, 82, IR_LIFETIME, IR_VOID, 1, 1, none);
+        ir_test_instruction(&function, 83, IR_FENCE, IR_VOID, BUSTER_IR_FENCE_SEQ_CST | BUSTER_IR_FENCE_SIGNAL, none, none);
+        // Atomic accesses of every order's kind (a load's seq_cst, a store's release, a relaxed pointer's) and a segment's.
+        ir_test_instruction(&function, 84, IR_LOAD, IR_I64, 70, none, none);
+        function.flags[84] = BUSTER_IR_ATOMIC | 5u << BUSTER_IR_ORDER_SHIFT;
+        function.alignment_log2[84] = 3;
+        ir_test_instruction(&function, 85, IR_STORE, IR_VOID, 70, 71, none);
+        function.flags[85] = BUSTER_IR_ATOMIC | 3u << BUSTER_IR_ORDER_SHIFT;
+        function.alignment_log2[85] = 3;
+        ir_test_instruction(&function, 86, IR_LOAD, IR_PTR, 70, none, none);
+        function.flags[86] = BUSTER_IR_ATOMIC;
+        function.alignment_log2[86] = 3;
+        ir_test_instruction(&function, 87, IR_LOAD, IR_I64, 70, none, none);
+        function.flags[87] = BUSTER_IR_SEGMENT_FS << BUSTER_IR_SEGMENT_SHIFT;
+        // Call 0's 20 arguments are fixed, the last four pointers; call 1's are variadic after the first; call 2's 18,
+        // all variadic, have ABI records, the last one's in memory, and its result is written where c points.
+        function.calls[0] = (IrCall){
+            .argument_first = 0,
+            .argument_count = 20,
+            .type_first = 0,
+            .parameter_count = 20,
+            .result_type = IR_I64,
+        };
+        function.calls[1] = (IrCall){
+            .argument_first = 20,
+            .argument_count = 20,
+            .type_first = 20,
+            .parameter_count = 1,
+            .result_type = IR_I64,
+            .variadic = true,
+        };
+        function.calls[2] = (IrCall){
+            .argument_first = 40,
+            .argument_count = 18,
+            .type_first = 21,
+            .parameter_count = 0,
+            .result_type = IR_VOID,
+            .variadic = true,
+            .abi = 1,
+        };
+        function.abi_calls[0] = (IrAbiCall){
+            .call = {
+                .stack_bytes = 16,
+                .stack_alignment_log2 = 4,
+            },
+            .passed = 0,
+            .result_size = 12,
+        };
+        for (uint32_t k = 0; k < 20; k += 1)
+        {
+            function.call_types[k] = k < 16 ? IR_I64 : IR_PTR;
+            function.extra[k] = k < 16 ? 71 : 70;
+            function.extra[20 + k] = 71;
+        }
+        function.call_types[20] = IR_I64;
+        for (uint32_t k = 0; k < 18; k += 1)
+        {
+            function.extra[40 + k] = k < 17 ? 71 : 70;
+            function.passed[k] = (IrPassed){
+                .location = {
+                    .kind = k < 17 ? BUSTER_ABI_LOCATION_REGISTERS : BUSTER_ABI_LOCATION_STACK,
+                },
+                .size = k < 17 ? 0 : 16,
+            };
+            function.extra[58 + k] = k;
+        }
+        for (uint32_t label = 0; label < labels; label += 1)
+        {
+            function.labels[label] = 3 + (label & 1);
+        }
+        ir_test_instruction(&function, 88, IR_CALL, IR_I64, 1, 0, none);
+        ir_test_instruction(&function, 89, IR_CALL_INDIRECT, IR_I64, 70, 1, none);
+        ir_test_instruction(&function, 90, IR_CALL, IR_VOID, 1, 2, 70);
+        ir_test_instruction(&function, 91, IR_ICMP, IR_I1, 71, 71, IR_EQ);
+        ir_test_instruction(&function, 92, IR_CBR, IR_VOID, 91, 1, 2);
+        function.flags[92] = BUSTER_IR_BRANCH_PREDICTABLE;
+        ir_test_instruction(&function, 93, IR_BR_INDIRECT, IR_VOID, 70, 58, listed);
+        ir_test_instruction(&function, 94, IR_BR_INDIRECT, IR_VOID, 70, none, none);
+        ir_test_instruction(&function, 95, IR_RET, IR_VOID, 71, none, none);
+        ir_test_instruction(&function, 96, IR_RET, IR_VOID, 71, none, none);
+        const IrCheck whole = ir_verify(&function, scratch, NULL);
+        ir_test_expect(tally, whole.error == IR_OK, "the uncommon rules' fixture was refused");
+        const IrCheck batched = ir_check_rows(&function);
+        ir_test_expect(tally, batched.error == IR_OK && ir_test_scalar_rows(&function).error == IR_OK, "the uncommon rules' rows were refused");
+        if (whole.error == IR_OK)
+        {
+            ir_test_broken(tally, &function, scratch, &function.type[3], 1, IR_I32, 3, "a parameter of another type was accepted");
+            ir_test_broken(tally, &function, scratch, &function.type[65], 1, IR_I64, 65, "a parameter past the first 64 took an earlier one's type");
+            ir_test_broken(tally, &function, scratch, &function.a[67], 4, 70, 67, "a parameter past the function's was accepted");
+            ir_test_broken(tally, &function, scratch, &function.type[73], 1, IR_F64, 73, "a float's truncation to its own width was accepted");
+            ir_test_broken(tally, &function, scratch, &function.type[74], 1, IR_F32, 74, "a float's extension to its own width was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[73], 4, 70, 73, "a pointer's truncation to a float was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[74], 4, 71, 74, "an integer's extension to a float was accepted");
+            ir_test_broken(tally, &function, scratch, &function.type[75], 1, IR_I32, 75, "a cast of bits to another width was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[76], 4, 72, 76, "a float's cast to a mask was accepted");
+            ir_test_broken(tally, &function, scratch, &function.type[77], 1, IR_F64, 77, "a mask's cast to a float was accepted");
+            ir_test_broken(tally, &function, scratch, &function.flags[78], 1, 2, 78, "a stack save with another flag was accepted");
+            ir_test_broken(tally, &function, scratch, &function.alignment_log2[78], 1, 1, 78, "a stack save with an alignment was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[79], 4, 65, 79, "an allocation's size of 32 bits was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[80], 4, 70, 80, "a restored stack pointer that is no saved one's type was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[81], 4, 2, 81, "a lifetime of a slot past the function's was accepted");
+            ir_test_broken(tally, &function, scratch, &function.b[82], 4, 2, 82, "a lifetime marker that neither begins nor ends was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[83], 4, 0x10, 83, "a fence with other bits was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[83], 4, BUSTER_IR_FENCE_SEQ_CST + 1, 83, "a fence past seq_cst was accepted");
+            ir_test_broken(tally, &function, scratch, &function.type[84], 1, IR_I128, 84, "an atomic load of 128 bits was accepted");
+            ir_test_broken(tally, &function, scratch, &function.type[84], 1, IR_F64, 84, "an atomic load of a float was accepted");
+            ir_test_broken(tally, &function, scratch, &function.alignment_log2[84], 1, 2, 84, "an atomic load aligned below its size was accepted");
+            ir_test_broken(tally, &function, scratch, &function.flags[84], 1, BUSTER_IR_ATOMIC | 3u << BUSTER_IR_ORDER_SHIFT, 84, "an atomic load of a store's order was accepted");
+            ir_test_broken(tally, &function, scratch, &function.b[85], 4, 72, 85, "an atomic store of a float was accepted");
+            ir_test_broken(tally, &function, scratch, &function.flags[85], 1, BUSTER_IR_ATOMIC | 2u << BUSTER_IR_ORDER_SHIFT, 85, "an atomic store of a load's order was accepted");
+            ir_test_broken(tally, &function, scratch, &function.alignment_log2[86], 1, 2, 86, "an atomic pointer's load aligned below its size was accepted");
+            ir_test_broken(tally, &function, scratch, &function.flags[87], 1, 3u << BUSTER_IR_ORDER_SHIFT, 87, "a plain access with an order was accepted");
+            ir_test_broken(tally, &function, scratch, &function.alignment_log2[87], 1, 32, 87, "an access aligned past 2^31 was accepted");
+            ir_test_broken(tally, &function, scratch, &function.calls[0].result_type, 1, IR_I32, 88, "a call whose result is of another type was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[88], 4, 2, 88, "a call of a symbol past the function's was accepted");
+            ir_test_broken(tally, &function, scratch, &function.c[88], 4, 70, 88, "a call with a result address and no result in memory was accepted");
+            ir_test_broken(tally, &function, scratch, &function.extra[16], 4, 71, 88, "a call's 17th fixed argument took the first parameter's type");
+            ir_test_broken(tally, &function, scratch, &function.extra[19], 4, 71, 88, "a call's last fixed argument of another type was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[89], 4, 71, 89, "an indirect call of an integer was accepted");
+            ir_test_broken(tally, &function, scratch, &function.extra[20 + 18], 4, 85, 89, "a void call argument was accepted");
+            ir_test_broken(tally, &function, scratch, &function.extra[20 + 17], 4, rows, 89, "a call argument past the function was accepted");
+            ir_test_broken(tally, &function, scratch, &function.extra[40 + 17], 4, 71, 90, "an integer passed in memory was accepted");
+            ir_test_broken(tally, &function, scratch, &function.c[90], 4, 71, 90, "a result address that is no pointer was accepted");
+            ir_test_broken(tally, &function, scratch, &function.flags[92], 1, 2, 92, "a branch with another flag was accepted");
+            ir_test_broken(tally, &function, scratch, &function.alignment_log2[92], 1, 1, 92, "a hinted branch with an alignment was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[93], 4, 71, 93, "an indirect branch through an integer was accepted");
+            ir_test_broken(tally, &function, scratch, &function.extra[58 + 17], 4, labels, 93, "an indirect branch's 18th label past the function's was accepted");
+            ir_test_broken(tally, &function, scratch, &function.c[93], 4, 0, 93, "an indirect branch with an empty list was accepted");
+            ir_test_broken(tally, &function, scratch, &function.labels[16], 4, none, 93, "an indirect branch's 17th label without a block was accepted");
+            ir_test_broken(tally, &function, scratch, &function.labels[19], 4, none, 94, "an indirect branch to every label, the last without a block, was accepted");
+            ir_test_broken(tally, &function, scratch, &function.c[94], 4, 1, 94, "an indirect branch with a count and no list was accepted");
+            // An argument whose own row, after the call, has no type: the call's error is the first.
+            function.type[96] = IR_TYPE_COUNT;
+            ir_test_broken(tally, &function, scratch, &function.extra[20 + 19], 4, 96, 89, "a call argument of a type past the last was accepted");
+            function.type[96] = IR_VOID;
+            ir_test_expect(tally, ir_verify(&function, scratch, NULL).error == IR_OK, "the uncommon rules' fixture was restored");
+        }
+    }
+    arena_pop_to(memory, mark);
+    ir_test_expect(tally, scratch->length == scratch_mark, "the uncommon rules' verification retained scratch");
+}
+
+// #1379, #3449: a phi's incoming values and a call's operands are in the extra array, which the dominance batches read
+// 16 at a time and decide through their stream; the exact check (ir_check_operands) names an error. A switch to ten
 // blocks, each defining an integer and a pointer and joining in a block with a phi of the ten integers, a call of
 // `count` arguments (an indirect one, through the entry's pointer, for an even count), and later values: each operand
 // planted with a value of another block, of the call itself or after it must be the error at its operand, with the
@@ -358,6 +667,108 @@ static void ir_test_dominance_lanes(IrTestTally* tally, Arena* memory, Arena* sc
     }
     arena_pop_to(memory, mark);
     ir_test_expect(tally, scratch->length == scratch_mark, "dominance lane verification retained scratch");
+}
+
+// #3449: the uses the dominance batches send to their stream, in one function of seven blocks: an entry that branches
+// to two arms, their join with a phi and a call, two blocks after it, and an unreachable block with a call of its own
+// value. With the tree's intervals as they are and 65,536 times as wide, which no 16 bits hold: a call's argument of a
+// later block and of an arm; a phi's value of the other arm, in either pair, where each pair's block and value read in
+// the other's place name a use that is right; and an unreachable block's use of the entry's value. Each is the tree's
+// error at its operand, and none without a tree.
+static void ir_test_dominance_stream(IrTestTally* tally, Arena* memory, Arena* scratch)
+{
+    const uint64_t mark = memory->length;
+    const uint64_t scratch_mark = scratch->length;
+    const IrSizes sizes = {
+        .instruction_count = 16,
+        .block_count = 7,
+        .extra_count = 8,
+        .constant_count = 1,
+        .call_count = 2,
+        .call_type_count = 4,
+        .parameter_count = 1,
+    };
+    IrFunction function = { 0 };
+    const bool created = ir_create(memory, &sizes, &function) == IR_OK;
+    ir_test_expect(tally, created, "the dominance stream's fixture could not be created");
+    if (created)
+    {
+        const uint32_t none = BUSTER_IR_NONE;
+        const uint32_t offsets[8] = { 0, 3, 5, 7, 10, 12, 13, 16 };
+        memcpy(function.block_offsets, offsets, sizeof(offsets));
+        function.result_type = IR_I64;
+        function.symbol_count = 2;
+        function.parameter_types[0] = IR_I64;
+        ir_test_instruction(&function, 0, IR_PARAM, IR_I64, 0, none, none);
+        ir_test_instruction(&function, 1, IR_ICMP, IR_I1, 0, 0, IR_EQ);
+        ir_test_instruction(&function, 2, IR_CBR, IR_VOID, 1, 1, 2);
+        ir_test_instruction(&function, 3, IR_ADD, IR_I64, 0, 0, none);
+        ir_test_instruction(&function, 4, IR_BR, IR_VOID, 3, none, none);
+        ir_test_instruction(&function, 5, IR_ADD, IR_I64, 0, 0, none);
+        ir_test_instruction(&function, 6, IR_BR, IR_VOID, 3, none, none);
+        ir_test_instruction(&function, 7, IR_PHI, IR_I64, 0, 2, none);
+        ir_test_instruction(&function, 8, IR_CALL, IR_I64, 1, 0, none);
+        ir_test_instruction(&function, 9, IR_BR, IR_VOID, 4, none, none);
+        ir_test_instruction(&function, 10, IR_ADD, IR_I64, 7, 8, none);
+        ir_test_instruction(&function, 11, IR_BR, IR_VOID, 5, none, none);
+        ir_test_instruction(&function, 12, IR_RET, IR_VOID, 10, none, none);
+        ir_test_instruction(&function, 13, IR_CONST, IR_I64, 0, none, none);
+        ir_test_instruction(&function, 14, IR_CALL, IR_I64, 1, 1, none);
+        ir_test_instruction(&function, 15, IR_RET, IR_VOID, 14, none, none);
+        // The phi's pairs, the join's call's arguments and the unreachable block's call's.
+        const uint32_t extra[8] = { 1, 3, 2, 5, 0, 7, 13, 13 };
+        memcpy(function.extra, extra, sizeof(extra));
+        for (uint32_t call = 0; call < 2; call += 1)
+        {
+            function.calls[call] = (IrCall){
+                .argument_first = 4 + 2 * call,
+                .argument_count = 2,
+                .type_first = 2 * call,
+                .parameter_count = 2,
+                .result_type = IR_I64,
+            };
+            function.call_types[2 * call] = IR_I64;
+            function.call_types[2 * call + 1] = IR_I64;
+        }
+        const uint32_t scales[2] = { 1, 65536 };
+        for (uint32_t wide = 0; wide < 2; wide += 1)
+        {
+            // Block 6 is unreachable: its interval is none.
+            uint32_t enter[7] = { 0, 1, 2, 3, 4, 5, 0 };
+            uint32_t leave[7] = { 6, 2, 3, 6, 6, 6, 0 };
+            for (uint32_t block = 0; block < 7; block += 1)
+            {
+                enter[block] *= scales[wide];
+                leave[block] *= scales[wide];
+            }
+            const IrDominance tree = {
+                .enter = enter,
+                .leave = leave,
+                .block_count = 7,
+            };
+            ir_test_expect(tally, ir_verify(&function, scratch, &tree).error == IR_OK && ir_verify(&function, scratch, NULL).error == IR_OK, "the dominance stream's fixture was refused");
+            // { the extra word, its value, the instruction and the operand of the error }
+            const uint32_t planted[5][4] = {
+                { 4, 10, 8, 3 },
+                { 5, 3, 8, 4 },
+                { 1, 5, 7, 3 },
+                { 3, 3, 7, 4 },
+                { 6, 0, 14, 3 },
+            };
+            for (uint32_t k = 0; k < 5; k += 1)
+            {
+                const uint32_t saved = function.extra[planted[k][0]];
+                function.extra[planted[k][0]] = planted[k][1];
+                const IrCheck with_tree = ir_verify(&function, scratch, &tree);
+                ir_test_expect(tally, with_tree.error == IR_ERROR_DOMINANCE && with_tree.instruction == planted[k][2] && with_tree.detail == planted[k][3], "a streamed use's dominance error was lost");
+                ir_test_expect(tally, ir_verify(&function, scratch, NULL).error == IR_OK, "a streamed use of another block was refused without a tree");
+                function.extra[planted[k][0]] = saved;
+            }
+            ir_test_expect(tally, ir_verify(&function, scratch, &tree).error == IR_OK, "the dominance stream's fixture was restored");
+        }
+    }
+    arena_pop_to(memory, mark);
+    ir_test_expect(tally, scratch->length == scratch_mark, "the dominance stream's verification retained scratch");
 }
 
 // An asm body's result and named-label metadata survive verification (#2351). The malformed forms must fail before
@@ -3147,6 +3558,9 @@ static int run_ir_tests(int argc, char** argv)
             ir_test_operand_windows(&tally, &memory, &scratch);
             ir_test_asm_bodies(&tally, &memory, &scratch);
             ir_test_constant_lanes(&tally, &memory, &scratch);
+            ir_test_far_operands(&tally);
+            ir_test_dominance_stream(&tally, &memory, &scratch);
+            ir_test_uncommon_rules(&tally, &memory, &scratch);
             const uint32_t argument_counts[] = { 1, 2, 15, 16, 17, 33 };
             for (uint32_t k = 0; k < sizeof(argument_counts) / sizeof(argument_counts[0]); k += 1)
             {

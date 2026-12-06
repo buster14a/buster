@@ -315,6 +315,9 @@ struct ForeignDriverTestFiles
     ForeignTestPath needed;
     ForeignTestPath unused;
     ForeignTestPath choice_library;
+    // Two libraries by one soname, libfdriver_clash.so, each in a directory of its own (#4194): the first exports
+    // driver_unused, the second driver_pick.
+    ForeignTestPath clash[2];
     // An object of _start and twice BUSTER_FOREIGN_DRIVER_LANE_BYTES of data, whose bytes pay for lanes by default (#594).
     ForeignTestPath large;
 };
@@ -398,6 +401,39 @@ static bool foreign_driver_test_compile(ForeignTestTally* tally, const char* dir
         };
         ready = object_test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, ready, "link original driver DSO", library);
+    }
+    for (uint32_t k = 0; ready && k < 2; k += 1)
+    {
+        ForeignTestPath library_directory;
+        ForeignTestPath output;
+        ForeignTestPath errors;
+        snprintf(library_directory, sizeof(library_directory), "%s/fdriver_clash_%c", directory, k == 0 ? 'a' : 'b');
+        snprintf(files->clash[k], sizeof(files->clash[k]), "%s/libfdriver_clash.so", library_directory);
+        snprintf(output, sizeof(output), "%s/fdriver_clash_%u.out", directory, k);
+        snprintf(errors, sizeof(errors), "%s/fdriver_clash_%u.err", directory, k);
+        char* arguments[] = {
+            (char*)"cc",
+            (char*)"-shared",
+            (char*)"-nostdlib",
+            (char*)"-Wl,-soname,libfdriver_clash.so",
+            files->objects[k == 0 ? FOREIGN_DRIVER_TEST_UNUSED : FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"-o",
+            files->clash[k],
+            0,
+        };
+        ready = (mkdir(library_directory, 0755) == 0 || errno == EEXIST) && object_test_run(arguments, output, errors) == 0;
+        foreign_test_expect(tally, ready, "link a driver DSO by another's soname", files->clash[k]);
+    }
+    // A script that names libfdriver_pick.so by a link whose name has spaces, in double quotes (#4199).
+    if (ready)
+    {
+        ForeignTestPath spaced;
+        ForeignTestPath script;
+        static const char text[] = "/* the name is one word */ INPUT ( \"libfdriver pick spaced.so\" )\n";
+        snprintf(spaced, sizeof(spaced), "%s/libfdriver pick spaced.so", directory);
+        snprintf(script, sizeof(script), "%s/libfdriver_quoted.so", directory);
+        ready = (symlink("libfdriver_pick.so", spaced) == 0 || errno == EEXIST) && foreign_test_write(script, text, sizeof(text) - 1);
+        foreign_test_expect(tally, ready, "write a script that quotes a name with spaces", script);
     }
     return ready;
 }
@@ -1579,6 +1615,69 @@ static void foreign_driver_test_dynamic(ForeignTestTally* tally, const char* dir
         foreign_test_expect(tally, image.valid && dynamic_test_needed(&image, needed, BUSTER_ARRAY_LENGTH(needed)) == 0,
                             "nested state restores static library selection and as-needed", 0);
     }
+    // Two files by one soname (#4194): the loader gets one file for the name, so the link binds to the first needed one
+    // alone, and refuses driver_pick when only the second exports it, as GNU ld and lld refuse it; but a first one
+    // under --as-needed that nothing needs leaves the name to the second, as GNU ld leaves it; and one file given before
+    // and after its reference, under --as-needed, serves it once.
+    for (uint32_t order = 0; order < 4; order += 1)
+    {
+        static const char* const names[] = { "clash_first_needed", "clash_second_first", "clash_first_unneeded", "clash_around_reference" };
+        char* arguments[16];
+        uint32_t count = 0;
+        arguments[count++] = (char*)"-pie";
+        arguments[count++] = (char*)"--dynamic-linker";
+        arguments[count++] = interpreter.pointer;
+        arguments[count++] = (char*)"-rpath";
+        arguments[count++] = (char*)"$ORIGIN/fdriver_clash_b";
+        if (order >= 2)
+        {
+            arguments[count++] = (char*)"--as-needed";
+        }
+        if (order == 3)
+        {
+            arguments[count++] = files->clash[1];
+        }
+        arguments[count++] = files->objects[FOREIGN_DRIVER_TEST_CALL];
+        arguments[count++] = files->clash[order == 1 ? 1 : order == 3 ? 1 : 0];
+        if (order != 3)
+        {
+            arguments[count++] = files->clash[order == 1 ? 0 : 1];
+        }
+        const bool links = order != 0;
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, names[order], "-o", arguments, count, links, 42, arena);
+        const DynamicTestImage image = dynamic_test_image(bytes);
+        const char* needed[3] = { 0 };
+        const uint32_t found = links ? dynamic_test_needed(&image, needed, BUSTER_ARRAY_LENGTH(needed)) : 0;
+        foreign_test_expect(tally, !links || (image.valid && found == 1 && needed[0] != 0 && strcmp(needed[0], "libfdriver_clash.so") == 0),
+                            "libraries by one soname are one DT_NEEDED entry", names[order]);
+    }
+    // Both needed in one round, for driver_unused and driver_pick: the first shadows the second, and driver_pick goes
+    // to the next library that exports it, which is needed, as GNU ld and lld link it (#4194).
+    {
+        char* arguments[] = {
+            (char*)"-pie", (char*)"--dynamic-linker", interpreter.pointer, (char*)"-rpath", (char*)"$ORIGIN/fdriver_clash_a:$ORIGIN",
+            files->objects[FOREIGN_DRIVER_TEST_SCOPED_CALL], (char*)"--as-needed", files->clash[0], files->clash[1], files->needed,
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "clash_shadowed_in_round", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 49, arena);
+        const DynamicTestImage image = dynamic_test_image(bytes);
+        const char* needed[3] = { 0 };
+        const uint32_t found = dynamic_test_needed(&image, needed, BUSTER_ARRAY_LENGTH(needed));
+        foreign_test_expect(tally,
+                            image.valid && found == 2 && needed[0] != 0 && strcmp(needed[0], "libfdriver_clash.so") == 0 && needed[1] != 0 &&
+                                strcmp(needed[1], "libfdriver_pick.so") == 0,
+                            "a library shadowed in the round that needs it leaves its name to the next", "clash_shadowed_in_round");
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie", (char*)"--dynamic-linker", interpreter.pointer, files->objects[FOREIGN_DRIVER_TEST_CALL], (char*)"-L", (char*)directory, (char*)"-lfdriver_quoted",
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "quoted_script_name", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        const DynamicTestImage image = dynamic_test_image(bytes);
+        const char* needed[2] = { 0 };
+        const uint32_t found = dynamic_test_needed(&image, needed, BUSTER_ARRAY_LENGTH(needed));
+        foreign_test_expect(tally, image.valid && found == 1 && needed[0] != 0 && strcmp(needed[0], "libfdriver_pick.so") == 0,
+                            "a script's quoted name with spaces is one file", "quoted_script_name");
+    }
     ForeignTestPath no_archive;
     snprintf(no_archive, sizeof(no_archive), "%s/libfdriver_unused.a", directory);
     foreign_test_expect(tally, access(no_archive, F_OK) != 0 && errno == ENOENT, "scoped-static fixture has no DSO archive fallback", no_archive);
@@ -2242,6 +2341,75 @@ static String8 foreign_driver_test_diagnostic(ForeignTestTally* tally, const cha
     return foreign_test_read(arena, errors);
 }
 
+// The command's exit (#4273): link-foreign's process leaves its inputs' mappings and its arenas to its exit, which a
+// process without lanes hands to the exit helper (#1444) and one with lanes to the kernel, and takes its arenas' huge
+// pages advised or not as its host says. Whichever way, the link is the same: on one lane and on 3, with the helper
+// forced (BUSTER_EXIT_HELPER=1, wherever PID 1 would reap it or not) and refused (=0), and with its arenas' huge pages
+// advised (BUSTER_TEST_HUGE_ADVICE=1) and unadvised (=0), the same status and bytes, and --time's report written
+// whole before the descriptors close. Each program must still run.
+static void foreign_driver_test_exit(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    static const char* const lanes[2] = { "--lanes=1", "--lanes=3" };
+    static const char* const settings[4] = { "BUSTER_EXIT_HELPER=0", "BUSTER_EXIT_HELPER=1", "BUSTER_TEST_HUGE_ADVICE=1", "BUSTER_TEST_HUGE_ADVICE=0" };
+    String8 first = { 0 };
+    for (uint32_t way = 0; way < 8; way += 1)
+    {
+        const uint64_t saved = arena->length;
+        ForeignTestPath executable;
+        ForeignTestPath output;
+        ForeignTestPath errors;
+        snprintf(executable, sizeof(executable), "%s/fdriver_exit_%u", directory, way);
+        snprintf(output, sizeof(output), "%s/fdriver_exit_%u.out", directory, way);
+        snprintf(errors, sizeof(errors), "%s/fdriver_exit_%u.err", directory, way);
+        char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)lanes[way / 4], (char*)"--time", (char*)"-o", executable,
+                              files->objects[FOREIGN_DRIVER_TEST_START], 0 };
+        // The environment without the two settings, then with this way's.
+        uint64_t inherited = 0;
+        for (char** entry = environ; entry != 0 && *entry != 0; entry += 1)
+        {
+            inherited += 1;
+        }
+        char** environment = BUSTER_ARENA_PUSH_ARRAY(arena, char*, inherited + 2);
+        uint64_t used = 0;
+        for (uint64_t i = 0; environment != 0 && i < inherited; i += 1)
+        {
+            if (strncmp(environ[i], "BUSTER_EXIT_HELPER=", strlen("BUSTER_EXIT_HELPER=")) != 0 &&
+                strncmp(environ[i], "BUSTER_TEST_HUGE_ADVICE=", strlen("BUSTER_TEST_HUGE_ADVICE=")) != 0)
+            {
+                environment[used] = environ[i];
+                used += 1;
+            }
+        }
+        int status = -1;
+        if (environment != 0)
+        {
+            environment[used] = (char*)settings[way % 4];
+            environment[used + 1] = 0;
+            status = object_test_run_environment(arguments, output, errors, environment);
+        }
+        const String8 report = foreign_test_read(arena, errors);
+        char detail[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
+        snprintf(detail, sizeof(detail), "%s: %s %s", executable, lanes[way / 4], settings[way % 4]);
+        foreign_test_expect(tally, status == 0 && foreign_driver_test_contains(report, "link-foreign: ") && foreign_driver_test_contains(report, "  release "),
+                            "link-foreign links and reports its stages whole, however its process exits", detail);
+        foreign_test_expect(tally, status == 0 && foreign_driver_test_run(directory, executable, output, errors, arena) == 42, "a link by a process that leaves its memory to its exit runs",
+                            detail);
+        arena_pop_to(arena, saved);
+        // Read after the pop: the first link's bytes stay below the next way's pushes.
+        if (way == 0)
+        {
+            first = foreign_test_read(arena, executable);
+        }
+        else
+        {
+            const uint64_t mark = arena->length;
+            foreign_test_expect(tally, foreign_driver_test_same(first, foreign_test_read(arena, executable)),
+                                "the same bytes with and without the exit helper, with advised and unadvised huge pages, on one lane and on three", detail);
+            arena_pop_to(arena, mark);
+        }
+    }
+}
+
 // GCC's collect2 and LLVM's drivers pass LTO plugin options to the linker. They are taken and ignored when no input
 // needs the plugin; an object or loaded archive member that does is refused by input, member and section.
 static void foreign_driver_test_plugin(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -2673,6 +2841,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_time(&tally, directory, &files, arena);
         foreign_driver_test_unstarted(&tally, directory, &files, arena, large);
         foreign_driver_test_threads(&tally, directory, &files, arena, runtime.loader_path, large);
+        foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
         foreign_driver_test_plugin(&tally, directory, &files, arena);

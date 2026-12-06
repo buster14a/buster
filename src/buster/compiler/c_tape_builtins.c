@@ -673,6 +673,8 @@ static TapeValue tape_cc_builtin_overflow(TapeCC* cc, uint32_t id, TapeValue* ar
 // A call of a builtin bound here (tape_cc_builtin): `id` its catalog identity.
 static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc)
 {
+    // The typed stream's sink (#4191) writes none of these: the function is the lowering's.
+    BUSTER_TAPE_STREAM_REFUSE(cc, "a builtin bound late (c_tape_builtins.c)");
     TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
     switch (id)
     {

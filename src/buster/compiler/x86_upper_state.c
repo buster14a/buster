@@ -19,8 +19,8 @@
 // destination's bits above 127, which the processor makes wait for the register's old value while the upper state is
 // dirty (6.0 cycles an element against 1.07 in #2755's saxpy body on the 9700X); the VEX one doesn't, and leaves the state
 // clean. With BUSTER_X86_VEX_THREE, its first source is VEX.vvvv, the legacy form's destination (addss x, y is vaddss x,
-// x, y); without it the twin has the legacy form's operands (vmovaps, vmovd, vucomiss, vcvttss2si, vpshufd). movss and
-// movsd, whose legacy form is a load or a register's merge by its mode, are x86_vex_record's.
+// x, y); without it the twin has the legacy form's operands (vmovaps, vmovd, vucomiss, vcomiss, vcvttss2si, vpshufd).
+// movss and movsd, whose legacy form is a load or a register's merge by its mode, are x86_vex_record's.
 #define BUSTER_X86_VEX_THREE 0x8000u
 #define BUSTER_X86_VEX_FORM 0x7fffu
 // X(legacy form, its twin, BUSTER_X86_VEX_THREE or 0).
@@ -54,6 +54,8 @@
     X(PUNPCKLWD_X_XM128, VPUNPCKLWD_X_X_XM128, BUSTER_X86_VEX_THREE) \
     X(UCOMISS_X_XM32, VUCOMISS_X_XM32, 0) \
     X(UCOMISD_X_XM64, VUCOMISD_X_XM64, 0) \
+    X(COMISS_X_XM32, VCOMISS_X_XM32, 0) \
+    X(COMISD_X_XM64, VCOMISD_X_XM64, 0) \
     X(CVTTSS2SI_R32_XM32, VCVTTSS2SI_R32_XM32, 0) \
     X(CVTTSS2SI_R64_XM32, VCVTTSS2SI_R64_XM32, 0) \
     X(CVTTSD2SI_R32_XM64, VCVTTSD2SI_R32_XM64, 0) \

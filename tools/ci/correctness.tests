@@ -86,8 +86,10 @@ unset CPATH C_INCLUDE_PATH
 unset CPATH C_INCLUDE_PATH
 "$BUSTER_COMPILER" test-files $BUSTER_CORPUS/sqlite/sqlite3.c
 == Test SQLite's shell by both tiers against clang's [4 CPUs]
-# #146: the frozen corpus's sqlite3.c and shell.c built into the sqlite3 shell by Tier 0, --tier1, the tape path (each
-# file by -c --tape, sqlite3.c's object checked to be that path's, #3743) and clang -O0; SQLite's
+# #146: the frozen corpus's sqlite3.c and shell.c built into the sqlite3 shell by Tier 0, --tier1, the tape path (one
+# command by --tape, which must leave sqlite3.c to no other path, #3817; each unit it took compiled again alone by
+# -c --tape and by -c --tape-pipe, its front on a thread of its own, which must write the same bytes and say it piped,
+# #3743) and clang -O0; SQLite's
 # own CLI tests (test/shellB.test's .sql files, from the tree fetch-sqlite.sh fetches) must pass, and they and
 # tests/sqlite's scripts must print clang's shell's output, byte for byte (docs/commands/c-testsuite.md). The harness's
 # own cases: the work directory is relative and the scripts' and tests' paths have blanks (the shells run in directories
@@ -123,6 +125,7 @@ cat "$directory/good.txt"
 grep -q "^test-sqlite: silent.sql: every build's output is clang -O0's$" "$directory/good.txt"
 grep -q "^test-sqlite: 9 of SQLite's CLI tests and 5 scripts: every build agrees with clang -O0's$" "$directory/good.txt"
 grep -q "^test-sqlite: --tape's sqlite3.c: the tape path's object$" "$directory/good.txt"
+grep -q "^test-sqlite: --tape-pipe's sqlite3.c: --tape's object, piped (" "$directory/good.txt"
 # The tape path's build must have that path's sqlite3.c: one it leaves (a case range here, which the other builds
 # compile) fails the command there, where a build that fell to the full pipeline would be Tier 0's a second time.
 mkdir "$directory/left sqlite"
@@ -133,10 +136,22 @@ if timeout 60 "$BUSTER_COMPILER" test-sqlite --clang clang --sqlite "$directory/
 grep -q "^test-sqlite: --tape's sqlite3.c: the tape path left it (FAILED" "$directory/left.txt"
 grep -q "^test-sqlite: --tape's shell: FAILED$" "$directory/left.txt"
 grep -q "^test-sqlite: --tier1's shell: built$" "$directory/left.txt"
+# The pipe's check: piped compiles alone define BUSTER_PIPE_FAULT (BUSTER_TEST_PIPE_FAULT), which adds a variable to
+# this sqlite3.c, so its --tape-pipe object isn't its --tape one, and the tape path's build fails there.
+mkdir "$directory/fault sqlite"
+printf 'int main(void) { return 0; }\n' > "$directory/fault sqlite/shell.c"
+printf 'int value(int x) { return x + 1; }\n#ifdef BUSTER_PIPE_FAULT\nint pipe_fault;\n#endif\n' > "$directory/fault sqlite/sqlite3.c"
+if BUSTER_TEST_PIPE_FAULT=BUSTER_PIPE_FAULT timeout 60 "$BUSTER_COMPILER" test-sqlite --clang clang --sqlite "$directory/fault sqlite" --tests "$directory/sqlite tests" \
+    --scripts "$directory/sqlite scripts" --directory "$directory" > "$directory/fault.txt" 2>&1; then exit 1; fi
+grep -q "^test-sqlite: --tape's sqlite3.c: the tape path's object$" "$directory/fault.txt"
+grep -q "^test-sqlite: --tape-pipe's shell.c: --tape's object, piped (" "$directory/fault.txt"
+grep -q "^test-sqlite: --tape-pipe's sqlite3.c: another object than --tape's (FAILED), piped (" "$directory/fault.txt"
+grep -q "^test-sqlite: --tape's shell: FAILED$" "$directory/fault.txt"
 == Test SQLite's Tcl suite's pinned subset through testfixture by both tiers against clang's [4 CPUs]
 # #146: testfixture (tclsqlite.c, SQLite's test sources and the amalgamation its Makefile generates, which must be the
 # frozen corpus's sqlite3.c) built by SQLite's configure and Makefile with clang -O0, Tier 0, --tier1 and the tape path
-# (whose CC compiles each unit by -c --tape; sqlite3.c's object must be that path's, #3743), against Tcl 8.6's
+# (whose CC compiles each unit by -c --tape; sqlite3.c's object must be that path's, #3743, and each object that path
+# wrote is compiled again by -c --tape-pipe, which must write the same bytes and pipe), against Tcl 8.6's
 # distribution package (hosted: Ubuntu 26.04's tcl8.6-dev, pinned below); each runs tests/sqlite/testfixture-subset.txt's
 # scripts of SQLite's `full` permutation, which clang's must all pass, and the other builds' every script must have
 # clang's state, errors and test count (docs/commands/c-testsuite.md). The full permutation runs on main, in a job of its
@@ -147,25 +162,34 @@ grep -q "^test-sqlite: --tier1's shell: built$" "$directory/left.txt"
 # that command: 2 units' objects, both that path's, and a program that runs (the command fails after it: the stand-in
 # is no test runner, and a run of no script passes nothing). With a sqlite3.c that path leaves (a case range, which the
 # other builds compile) the command must fail at the tape path's build, before any run: one that fell to the full
-# pipeline is Tier 0's a second time.
+# pipeline is Tier 0's a second time. With a macro the piped compiles alone define (BUSTER_TEST_PIPE_FAULT), which adds
+# a variable to sqlite3.c, it must fail there too: a --tape-pipe object that isn't the --tape one.
 unset CPATH C_INCLUDE_PATH
 directory=$(mktemp -d build/test-testfixture.XXXXXX)
 trap 'rm -rf "$directory"' EXIT
 cp -r tests/sqlite/testfixture-stand-in "$directory/taken"
 cp -r tests/sqlite/testfixture-stand-in "$directory/left"
+cp -r tests/sqlite/testfixture-stand-in "$directory/fault"
 printf 'int f(int value) { switch (value) { case 1 ... 3: return 1; default: return 0; } }\n' > "$directory/left/sqlite3.c"
-for tree in taken left; do
-    if timeout 120 "$BUSTER_COMPILER" test-sqlite-testfixture --clang clang --tree "$directory/$tree" --tcl "$directory/$tree" --directory "$directory" \
+printf '#ifdef BUSTER_PIPE_FAULT\nint pipe_fault;\n#endif\n' >> "$directory/fault/sqlite3.c"
+for tree in taken left fault; do
+    fault=
+    if [ "$tree" = fault ]; then fault=BUSTER_PIPE_FAULT; fi
+    if BUSTER_TEST_PIPE_FAULT=$fault timeout 120 "$BUSTER_COMPILER" test-sqlite-testfixture --clang clang --tree "$directory/$tree" --tcl "$directory/$tree" --directory "$directory" \
         > "$directory/$tree.txt" 2>&1; then exit 1; fi
     grep -q "^test-sqlite-testfixture: --tier1's testfixture: built$" "$directory/$tree.txt"
 done
 grep -q "^test-sqlite-testfixture: --tape's testfixture: the tape path wrote 2 of its 2 units' objects, sqlite3.c's among them$" "$directory/taken.txt"
+grep -q "^test-sqlite-testfixture: --tape-pipe's objects: the same as --tape's for 2 of the tape path's 2 units, piped (" "$directory/taken.txt"
 grep -q "^test-sqlite-testfixture: --tape's testfixture: built$" "$directory/taken.txt"
 grep -q "^test-sqlite-testfixture: --tape's run: ended (status 0)$" "$directory/taken.txt"
 grep -q "^test-sqlite-testfixture: clang -O0's testfixture ran no script (FAILED)$" "$directory/taken.txt"
 grep -q "^test-sqlite-testfixture: --tape's testfixture: the tape path wrote 1 of its 2 units' objects$" "$directory/left.txt"
 grep -q "^test-sqlite-testfixture: --tape's testfixture: built, but the tape path left sqlite3.c (FAILED)$" "$directory/left.txt"
 if grep -q "run: ended" "$directory/left.txt"; then exit 1; fi
+grep -q "^test-sqlite-testfixture: --tape-pipe's objects: the same as --tape's for 1 of the tape path's 2 units (FAILED), piped (" "$directory/fault.txt"
+grep -q "^test-sqlite-testfixture: --tape's testfixture: built, but a --tape-pipe object isn't --tape's (FAILED)$" "$directory/fault.txt"
+if grep -q "run: ended" "$directory/fault.txt"; then exit 1; fi
 tcl=$(bash tools/ci/tcl-config.sh) || exit $?
 # SQLite's dbstatus.test includes the database path in its pager allocation checks. Use a short fixture path even
 # in a native campaign checkout, whose path contains the campaign request digest.
@@ -173,23 +197,29 @@ tcl=$(bash tools/ci/tcl-config.sh) || exit $?
     --subset tests/sqlite/testfixture-subset.txt --jobs "${CORES:-4}" --directory /tmp
 == Test the RAD Debugger's programs by both tiers and the tape path against clang's [4 CPUs]
 # #3880: build the pinned RAD Debugger's five Linux unity units with clang -O0, Tier 0, --tier1 and --tape, using
-# build.sh's options and clang's linker. Check each tape object's .comment (#3743) and compare eight runs with
-# clang's build (docs/commands/c-testsuite.md). Hosted runners require the pinned Ubuntu development packages
-# (tools/ci/raddebugger-packages.sh); other hosts skip if the packages are missing. Run the tape-only negative case
-# first: the stand-in lnk.c's case range must fail on that unit's own line before any program runs.
+# build.sh's options and clang's linker. Check each tape object's .comment (#3743), compile each again by -c --tape-pipe
+# (its front on a thread of its own), which must write the same bytes and pipe (lnk.c's __TIME__ compiles both again
+# where their clocks differed), and compare eight runs with clang's build (docs/commands/c-testsuite.md). Hosted
+# runners require the pinned Ubuntu development packages (tools/ci/raddebugger-packages.sh); other hosts skip if the
+# packages are missing. Run the tape-only negative cases first, on stand-in trees: the left tree's lnk.c's case range
+# must fail on that unit's own line before any program runs, and so must the fault tree's lnk.c, to which a macro the
+# piped compiles alone define (BUSTER_TEST_PIPE_FAULT) adds a variable.
 unset CPATH C_INCLUDE_PATH
 bash tools/ci/raddebugger-packages.sh || exit $?
 test -f build/raddebugger/src/raddbg/raddbg_main.c
 directory=$(mktemp -d build/test-raddebugger.XXXXXX)
 trap 'rm -rf "$directory"' EXIT
-for unit in metagen/metagen_main raddbg_server/raddbg_server_main radbin/radbin_main raddbg/raddbg_main; do
-    mkdir -p "$directory/left/src/$(dirname "$unit")"
-    printf 'int main(void) { return 0; }\n' > "$directory/left/src/$unit.c"
+for tree in left fault; do
+    for unit in metagen/metagen_main raddbg_server/raddbg_server_main radbin/radbin_main raddbg/raddbg_main; do
+        mkdir -p "$directory/$tree/src/$(dirname "$unit")"
+        printf 'int main(void) { return 0; }\n' > "$directory/$tree/src/$unit.c"
+    done
+    mkdir -p "$directory/$tree/src/linker" "$directory/$tree/src/third_party/blake3"
+    for assembly in sse2 sse41 avx2 avx512; do : > "$directory/$tree/src/third_party/blake3/blake3_${assembly}_x86-64_unix.S"; done
 done
-mkdir -p "$directory/left/src/linker" "$directory/left/src/third_party/blake3"
 printf 'static int left(int x) { switch (x) { case 1 ... 3: return 1; default: return 0; } }\nint main(int c, char** v) { (void)v; return left(c); }\n' \
     > "$directory/left/src/linker/lnk.c"
-for assembly in sse2 sse41 avx2 avx512; do : > "$directory/left/src/third_party/blake3/blake3_${assembly}_x86-64_unix.S"; done
+printf 'int main(int c, char** v) { (void)v; return c; }\n#ifdef BUSTER_PIPE_FAULT\nint pipe_fault;\n#endif\n' > "$directory/fault/src/linker/lnk.c"
 if timeout 120 "$BUSTER_COMPILER" test-raddebugger --clang clang --builds tape \
     --tree "$directory/left" --directory "$directory" > "$directory/left.txt" 2>&1; then exit 1; fi
 grep -q "^test-raddebugger: clang -O0's programs: built$" "$directory/left.txt"
@@ -197,12 +227,20 @@ test "$(grep -c "^test-raddebugger: --tape's [a-z_]*\.c: the tape path's object$
 grep -q "^test-raddebugger: --tape's lnk\.c: the tape path left it (FAILED: a case range; the compile exited 0)$" "$directory/left.txt"
 grep -q "^test-raddebugger: --tape's programs: FAILED$" "$directory/left.txt"
 if grep -q "^test-raddebugger: run \|Windows program" "$directory/left.txt"; then exit 1; fi
+if BUSTER_TEST_PIPE_FAULT=BUSTER_PIPE_FAULT timeout 120 "$BUSTER_COMPILER" test-raddebugger --clang clang --builds tape \
+    --tree "$directory/fault" --directory "$directory" > "$directory/fault.txt" 2>&1; then exit 1; fi
+test "$(grep -c "^test-raddebugger: --tape's [a-z_]*\.c: the tape path's object$" "$directory/fault.txt")" -eq 5
+test "$(grep -c "^test-raddebugger: --tape-pipe's [a-z_]*\.c: --tape's object, piped (" "$directory/fault.txt")" -eq 4
+grep -q "^test-raddebugger: --tape-pipe's lnk\.c: another object than --tape's (FAILED), piped (" "$directory/fault.txt"
+grep -q "^test-raddebugger: --tape's programs: FAILED$" "$directory/fault.txt"
+if grep -q "^test-raddebugger: run \|Windows program" "$directory/fault.txt"; then exit 1; fi
 "$BUSTER_COMPILER" test-raddebugger --clang clang --builds tier0,tier1,tape \
     --tree build/raddebugger --directory "$directory" > "$directory/good.txt" 2>&1 || { cat "$directory/good.txt"; exit 1; }
 cat "$directory/good.txt"
 grep -q "^test-raddebugger: Tier 0's programs: built$" "$directory/good.txt"
 grep -q "^test-raddebugger: --tier1's programs: built$" "$directory/good.txt"
 test "$(grep -c "^test-raddebugger: --tape's [a-z_]*\.c: the tape path's object$" "$directory/good.txt")" -eq 5
+test "$(grep -c "^test-raddebugger: --tape-pipe's [a-z_]*\.c: --tape's object.*, piped (" "$directory/good.txt")" -eq 5
 test "$(grep -c "^test-raddebugger: run .*: every build's outputs are clang -O0's$" "$directory/good.txt")" -eq 8
 grep -q "^test-raddebugger: 8 runs of the RAD Debugger's programs: every build agrees with clang -O0's$" "$directory/good.txt"
 == Test the direct path's executables [8 CPUs]
@@ -218,6 +256,54 @@ grep -q "^test-raddebugger: 8 runs of the RAD Debugger's programs: every build a
 # llvm-dwarfdump --verify; five programs call back into the test from lines they mark, where it reads their frames as
 # a debugger would, against frozen texts.
 "$BUSTER_COMPILER" test-tape --cross-check
+== Compare the tape path's typed streams with the lowering's [1 CPU]
+# #4191 (#3817's step 3): the tape path's stream variant (c_tape_stream.c), whose second sink writes the typed stream
+# Tier 1 reads. Each function its first slice takes (straight-line code over integers and pointers) must pass
+# tier0_validate and be the lowering's stream of the same function: every entry, local, call, ABI row and flag, with
+# how code reaches each symbol as the reader makes it from the hand-over's linkage. --expect-taken pins how many were
+# equal, so that a run that compares nothing passes nothing (a slice that takes more moves the pins), under the default
+# options, each pic option and AVX; --fault changes every taken stream, and each must be found. Then c-testsuite's
+# subset with the frozen corpus's pinned predefines and headers. docs/commands/tape-stream.md has the rows.
+"$BUSTER_COMPILER" test-tape-stream -w --expect-taken 427 tests/tape-stream/*.c
+"$BUSTER_COMPILER" test-tape-stream -w -fPIC --expect-taken 427 tests/tape-stream/*.c
+"$BUSTER_COMPILER" test-tape-stream -w -fpic --expect-taken 427 tests/tape-stream/*.c
+"$BUSTER_COMPILER" test-tape-stream -w -fPIE --expect-taken 427 tests/tape-stream/*.c
+"$BUSTER_COMPILER" test-tape-stream -w -mavx2 --expect-taken 427 tests/tape-stream/*.c
+"$BUSTER_COMPILER" test-tape-stream -w -std=c23 --expect-taken 427 tests/tape-stream/*.c
+"$BUSTER_COMPILER" test-tape-stream -w --fault 0 tests/tape-stream/*.c
+"$BUSTER_COMPILER" test-tape-stream -w --fault 1 tests/tape-stream/*.c
+"$BUSTER_COMPILER" test-tape-stream -w --fault 2 tests/tape-stream/*.c
+test -f build/c-testsuite/tests/single-exec/00001.c
+corpus=(--predefines "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
+    -isystem "$BUSTER_CORPUS/headers/usr/lib/clang/23/include" -isystem "$BUSTER_CORPUS/headers/usr/local/include" -isystem "$BUSTER_CORPUS/headers/usr/include")
+"$BUSTER_COMPILER" test-tape-stream -w --expect-taken 94 "${corpus[@]}" $(sed -n 's|^\([0-9][0-9]*\)$|build/c-testsuite/tests/single-exec/\1.c|p' tests/c-testsuite/subset.txt)
+== Hold the tape path's generator to the pipe's identifiers [1 CPU]
+# #3743: under --tape-pipe the generator reads the pipe's view of the tape, whose own identifier table is empty and whose
+# front is none, so c_tape.c poisons (#pragma GCC poison) for all that follows the pipe (the generator, the object's
+# writer, the entry and the tests) a tape's own table (`idents`: the unit's identifiers are Tape.names), the front's
+# state (`TapeFront`) and the way to it from a tape (`tape_front_of`). Each, planted in a copy of the generator's
+# c_tape_cc.c that -I finds before src's, must fail the unit's compile by clang with the build's flags on that name
+# alone; the three plants compile with the pragma taken out of a copy of c_tape.c, so that the failure is the guard's.
+# (The checker's row compiles the unit as it is with this compiler, whose preprocessor holds the pragma too.)
+directory=$(mktemp -d build/test-tape-guard.XXXXXX)
+trap 'rm -rf "$directory"' EXIT
+mapfile -d '' -t flags < <(BUSTER_DEBUG_INFO=0 ./build.sh print-compile-flags --config Release)
+test "${#flags[@]}" -gt 0
+mkdir -p "$directory/plant/buster/compiler" "$directory/control/buster/compiler"
+names=(idents TapeFront tape_front_of)
+plants=('const void* tape_planted(const TapeCC* cc) { return &cc->tape->idents; }'
+    'const void* tape_planted(const Tape* tape) { return (const TapeFront*)tape->front; }'
+    'const void* tape_planted(Tape* tape) { return tape_front_of(tape); }')
+for i in 0 1 2; do
+    { cat src/buster/compiler/c_tape_cc.c; printf '%s\n' "${plants[$i]}"; } > "$directory/plant/buster/compiler/c_tape_cc.c"
+    if clang -fsyntax-only "-I$directory/plant" "${flags[@]}" src/buster/compiler/c_tape.c > "$directory/${names[$i]}.txt" 2>&1; then exit 1; fi
+    test "$(grep -c 'error: ' "$directory/${names[$i]}.txt")" -eq 1
+    grep -A1 'error: attempt to use a poisoned identifier$' "$directory/${names[$i]}.txt" | grep -q "${names[$i]}"
+done
+grep -vx '#pragma GCC poison idents TapeFront tape_front_of' src/buster/compiler/c_tape.c > "$directory/control/c_tape.c"
+test "$(wc -l < "$directory/control/c_tape.c")" -eq "$(($(wc -l < src/buster/compiler/c_tape.c) - 1))"
+{ cat src/buster/compiler/c_tape_cc.c; for i in 0 1 2; do printf '%s\n' "${plants[$i]//tape_planted/tape_planted_$i}"; done; } > "$directory/control/buster/compiler/c_tape_cc.c"
+clang -fsyntax-only "-I$directory/control" "${flags[@]}" "$directory/control/c_tape.c"
 == Compare the tape path with the full pipeline on tests/'s and c-testsuite's C files [4 CPUs]
 # #3818 (#3817's step 0): every C file under tests/ and c-testsuite's programs compiled with a plain -c, which the tape
 # path takes where it can and leaves to the full pipeline where it can't, and with --no-tape, the full pipeline
@@ -225,12 +311,51 @@ grep -q "^test-raddebugger: 8 runs of the RAD Debugger's programs: every build a
 # Where the tape path writes a unit it must print what the full pipeline prints: since #3817's step 1 (#3820) no file
 # differs (--tape-ceiling 0), and the units it writes with the full pipeline's silent output may not fall below
 # --tape-floor; a change of the tape path that raises the floor moves its pin with it (the run prints the new value).
+# Each file is compiled a third time by --tape-pipe (#3743: the tape path with its front on a thread of its own), which
+# must be the default compile: the same exit, output and reason for leaving the path, and the same object where the
+# tape path wrote it, every one of those piped. Its negative case runs first: piped compiles alone define
+# BUSTER_PIPE_FAULT (BUSTER_TEST_PIPE_FAULT), which adds a variable to one stand-in file and a warning to another.
 # docs/commands/tape.md has the row.
 test -f build/c-testsuite/tests/single-exec/00001.c
 corpus=(--predefines "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
     -isystem "$BUSTER_CORPUS/headers/usr/lib/clang/23/include" -isystem "$BUSTER_CORPUS/headers/usr/local/include" -isystem "$BUSTER_CORPUS/headers/usr/include")
-"$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 543 tests -- "${corpus[@]}"
-"$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 198 build/c-testsuite/tests/single-exec -- "${corpus[@]}"
+directory=$(mktemp -d build/test-tape-differential.XXXXXX)
+trap 'rm -rf "$directory"' EXIT
+mkdir "$directory/fault"
+printf 'int plain(int x) { return x * 2; }\n' > "$directory/fault/plain.c"
+printf 'int object(int x) { return x + 1; }\n#ifdef BUSTER_PIPE_FAULT\nint pipe_fault;\n#endif\n' > "$directory/fault/object.c"
+printf 'int warning(int x) { return x - 1; }\n#ifdef BUSTER_PIPE_FAULT\n#warning the piped compile alone\n#endif\n' > "$directory/fault/warning.c"
+if BUSTER_TEST_PIPE_FAULT=BUSTER_PIPE_FAULT "$BUSTER_COMPILER" test-tape --differential --jobs 2 --tape-ceiling 0 --tape-floor 3 "$directory/fault" -- "${corpus[@]}" \
+    > "$directory/fault.txt" 2>&1; then exit 1; fi
+grep -q "^test-tape: DIFF .*/fault/object\.c: --tape-pipe isn't the default compile: its object (" "$directory/fault.txt"
+grep -q "^test-tape: DIFF .*/fault/warning\.c: --tape-pipe isn't the default compile: its output, its bail log, its object (" "$directory/fault.txt"
+grep -q "^test-tape: with --tape-pipe: 2 files not the default compile; the same object for 1 of the tape path's 3, 1 of those piped (FAILED)$" "$directory/fault.txt"
+for set in "@FLOOR@ tests" "198 build/c-testsuite/tests/single-exec"; do
+    "$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor "${set%% *}" "${set#* }" -- "${corpus[@]}" \
+        > "$directory/run.txt" 2>&1 || { cat "$directory/run.txt"; exit 1; }
+    cat "$directory/run.txt"
+    grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
+done
+== Hold the tape path's -S text to its -c object [4 CPUs]
+# #3817's step 2: -S of one C file prints the object the tape path made of it (c_tape_assembly.c) where the path takes
+# the unit. Every C file under tests/, c-testsuite's programs (with -g --tape too), musl's src/ and SQLite's two files
+# (shell.c leaves the path) compiled with a plain -c and with -S, the differential's options (SQLite's added) or
+# musl's build's after --: where the path writes the -c object, clang's object of the -S text must be that object,
+# its sections' bytes, relocations and symbols (--tape-ceiling 0), for at least --tape-floor units; -S may leave to
+# the full pipeline at most --leave-ceiling of the units -c's path writes, tests/'s one (an inline definition beside
+# an external reference of its own name: two symbols of one name). docs/commands/tape.md has the row.
+test -f build/c-testsuite/tests/single-exec/00001.c
+corpus=(--predefines "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
+    -isystem "$BUSTER_CORPUS/headers/usr/lib/clang/23/include" -isystem "$BUSTER_CORPUS/headers/usr/local/include" -isystem "$BUSTER_CORPUS/headers/usr/include")
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 550 --leave-ceiling 1 tests -- "${corpus[@]}"
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 198 build/c-testsuite/tests/single-exec -- "${corpus[@]}"
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 198 build/c-testsuite/tests/single-exec -- -g --tape "${corpus[@]}"
+musl="$BUSTER_CORPUS/libc/musl"
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1116 "$musl/src" -- -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 \
+  -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal" -I "$musl/src/include" -I "$musl/src/internal" \
+  -I "$BUSTER_CORPUS/musl-generated/obj/include" -I "$musl/include"
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1 "$BUSTER_CORPUS/sqlite" -- "${corpus[@]}" -DSQLITE_OMIT_LOAD_EXTENSION \
+  -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE -I "$BUSTER_CORPUS/sqlite"
 == Test the lanes [8 CPUs]
 "$BUSTER_COMPILER" test-lanes
 == Test the per-file jobs on the repository's sources, flat [8 CPUs]
@@ -1341,11 +1466,25 @@ trap - EXIT
 mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)
 clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "${sanitizer_flags[@]}" tests/driver/tier1_truth.c -o build/test-driver-tier1-truth
 ./build/test-driver-tier1-truth "$BUSTER_COMPILER" "$(command -v clang)"
+== Test Tier 1 floating comparisons' exception flags against Clang under FENV_ACCESS
+# #4233: <, <=, > and >= of float, double and long double raise invalid for a quiet NaN (comis, fcomip) and == and !=
+# and the comparison macros isgreater to isunordered for a signaling one alone: each as a value, branch, select and
+# folded load, strictly at Tier 1 at x86-64 and x86-64-v4, runs on NaN, infinite, zero and finite operands against Clang
+# -O2's results and flags.
+mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "${sanitizer_flags[@]}" tests/driver/tier1_float_exceptions.c -o build/test-driver-tier1-float-exceptions
+./build/test-driver-tier1-float-exceptions "$BUSTER_COMPILER" "$(command -v clang)"
+== Test unsigned floating truncations' results and exception flags in both tiers
+# #4271: float/double to unsigned 32/64 bits, register and load operands, all rounding modes and both range edges;
+# x86-64-v4 and AVX-512F without AVX512VL, Tier 0 and strict verified Tier 1, against Clang under FENV_ACCESS.
+mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "${sanitizer_flags[@]}" tests/driver/float_unsigned_truncation.c -o build/test-driver-float-unsigned-truncation
+./build/test-driver-float-unsigned-truncation "$BUSTER_COMPILER" "$(command -v clang)"
 == Test Tier 1's truth values across blocks, stored constants, identities and computed-goto dispatch against native and shape oracles
 # #2554: the subject compiles at Tier 1 with no fallback, by both host paths, and runs against Clang's oracle; objdump
 # checks that the truth values became branches, constants are stores' immediates, no shift by zero is left, each
 # computed goto has its own indirect jump, (#2676) each select of a comparison is a cmov of its flags, with no setcc,
-# (#2791) a select of a floating comparison by <, <=, > or >= a cmov of its ucomis's flags, on NaN and signed-zero
+# (#2791) a select of a floating comparison by <, <=, > or >= a cmov of its comis's flags, on NaN and signed-zero
 # operands, (#2922) one of == or != two cmovs, the parity flag's too, unless its values recur through it, and
 # (#2745) no object a vector's value writes whole is zeroed first.
 mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)

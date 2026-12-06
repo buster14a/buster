@@ -884,7 +884,9 @@ static bool check_unwind_test_trap_run(const char* program, bool tables, Arena* 
 
 // The trap fixture (check_unwind_test_trap_text, #523) by default: its executable by each path, the same bytes, and
 // its object linked by cc through GNU ld, each of whose handlers must count the frames through the trap's helper; and
-// its executable without unwind tables, which must still trap into the handler (check_unwind_test_trap_run).
+// its executable without unwind tables, which must still trap into the handler (check_unwind_test_trap_run). The
+// helper and its frame are the full pipeline's, so its links are --no-tape's as its object is: the tape path's trap
+// is the instruction itself (#3817).
 static void check_unwind_test_trap(CheckDebugTestTally* tally, const char* directory, Arena* arena)
 {
     char source[PATH_MAX];
@@ -900,7 +902,7 @@ static void check_unwind_test_trap(CheckDebugTestTally* tally, const char* direc
         for (uint32_t path = 0; path < 2; path += 1)
         {
             snprintf(outputs[path], sizeof(outputs[path]), "%s/dbg_trap.%s%s", directory, sets[s]->name, path == 0 ? "" : ".scalar");
-            const bool made = check_unwind_test_compile("/proc/self/exe", source, outputs[path], sets[s], false, path != 0, false);
+            const bool made = check_unwind_test_compile("/proc/self/exe", source, outputs[path], sets[s], false, path != 0, true);
             check_debug_test_expect(tally, made, "the driver links the trap's fixture", outputs[path]);
             files[path] = made ? foreign_test_read(arena, outputs[path]) : (String8){ 0 };
         }

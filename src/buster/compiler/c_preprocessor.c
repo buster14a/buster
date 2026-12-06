@@ -1183,8 +1183,9 @@ typedef enum PPItemKind
     PP_ITEM_PARAMETER, // A parameter, substituted (expanded, or raw next to ##).
     PP_ITEM_STRINGIZE, // # and a parameter: its raw argument as a string literal.
     PP_ITEM_PASTE, // ## between the items before and after it.
-    PP_ITEM_VA_OPT, // __VA_OPT__( ... ): `parameter` is the item count of its content, which follows.
+    PP_ITEM_VA_OPT, // __VA_OPT__( ... ): `parameter` is its following span, extended by PP_ITEM_VA_OPT_LENGTH when large.
     PP_ITEM_STRINGIZE_VA_OPT, // # __VA_OPT__( ... ), the same way.
+    PP_ITEM_VA_OPT_LENGTH, // Large optional span's metadata: `token` counts this item and the following content.
 } PPItemKind;
 
 // An item's flags, for clang's NextTokGetsSpace (pp_substitute): a leading space on its token, but on the replacement
@@ -1193,6 +1194,7 @@ typedef enum PPItemKind
 #define BUSTER_PP_ITEM_VA_OPT_SPACE 0x10 // # __VA_OPT__'s __VA_OPT__'s.
 #define BUSTER_PP_ITEM_CLOSE_SPACE 0x20 // A __VA_OPT__'s closing ')''s.
 #define BUSTER_PP_ITEM_SKIP_SPACE 0x40 // Any of a __VA_OPT__'s content's tokens' and its ')''s, which a skipped one reads.
+#define BUSTER_PP_ITEM_VA_OPT_LARGE 0x80 // An optional span exceeding UINT16_MAX has a length item before its content.
 _Static_assert(BUSTER_PP_ITEM_SPACE == BUSTER_PP_SPACE, "an item's space is its token's");
 
 typedef struct PPItem PPItem;
@@ -1201,8 +1203,9 @@ struct PPItem
     uint8_t kind;
     uint8_t flags; // BUSTER_PP_ITEM_SPACE and the others.
     uint16_t parameter;
-    uint32_t token; // The body token, in the defining file.
+    uint32_t token; // The body token, in the defining file; PP_ITEM_VA_OPT_LENGTH's span instead.
 };
+_Static_assert(sizeof(PPItem) == 8, "macro recipes keep eight-byte items");
 
 // The most tokens of a template's replacement list (PPTemplate), and of an expansion pp_emit_template writes and of each
 // argument it uses; and the most templates a translation unit has.
@@ -7583,10 +7586,14 @@ static bool pp_parse_options_inputs(int count, char** arguments, PPOptions* opti
             if (result)
             {
                 const CheckDriverInput classified = check_driver_classify(arguments[i], language);
+                // Standard input is C unless -x says otherwise, as clang's driver reads it for -E and -M (#4220); other
+                // inputs without a source suffix are the linker's, which preprocessing leaves unread.
+                const bool standard_input = arguments[i][0] == '-' && arguments[i][1] == 0;
+                const CheckDriverInputKind kind = standard_input && language == CHECK_DRIVER_INPUT_AUTO ? CHECK_DRIVER_INPUT_C : classified.kind;
                 if (inputs != NULL)
                 {
-                    inputs[(*input_count)++] = (PPDriverInput){ .path = arguments[i], .kind = classified.kind, .explicit_language = language != CHECK_DRIVER_INPUT_AUTO };
-                    assembly_only &= classified.kind == CHECK_DRIVER_INPUT_ASSEMBLY_CPP || classified.kind == CHECK_DRIVER_INPUT_ASSEMBLY;
+                    inputs[(*input_count)++] = (PPDriverInput){ .path = arguments[i], .kind = kind, .explicit_language = language != CHECK_DRIVER_INPUT_AUTO };
+                    assembly_only &= kind != CHECK_DRIVER_INPUT_C;
                 }
                 if (*input == NULL)
                 {
@@ -7669,6 +7676,21 @@ static bool pp_parse_options_inputs(int count, char** arguments, PPOptions* opti
         else if (argument[1] == 'W' && argument[2] == 'l' && argument[3] == ',')
         {
             // No linker runs for -E. Do not interpret its payload as a warning option.
+        }
+        else if (match.exact == C_OPTION_L_LIBRARY || match.exact == C_OPTION_L_DIRECTORY)
+        {
+            // -l NAME and -L DIRECTORY (#4224): no linker runs for -E or -M, and the operand is the option's, never an
+            // input, as the compile driver takes it.
+            result = next != NULL && next[0] != 0;
+            i += next != NULL;
+            if (!result)
+            {
+                fprintf(stderr, "error: missing argument to '%s'\n", argument);
+            }
+        }
+        else if ((argument[1] == 'l' || argument[1] == 'L') && match.exact == C_OPTION_NONE)
+        {
+            // -lNAME and -LDIRECTORY: likewise unused without a link.
         }
         else if (malformed_linker)
         {
@@ -7934,6 +7956,11 @@ static bool pp_parse_options_inputs(int count, char** arguments, PPOptions* opti
             }
             i += 1;
         }
+        else if (argument[1] == 'o' && argument[2] != 0 && match.exact == C_OPTION_NONE)
+        {
+            // -oFILE, -o's joined spelling, as clang's driver reads it: the same output as `-o FILE` (#4225).
+            *output = argument + 2;
+        }
         else if (argument[0] == '-' && (argument[1] == 'I' || argument[1] == 'D' || argument[1] == 'U'))
         {
             const char* value = argument[2] != 0 ? argument + 2 : next;
@@ -8083,16 +8110,37 @@ static __attribute__((unused)) int run_preprocessor_command_mode(int count, char
     uint32_t stdin_count = 0;
     bool parsed = inputs != NULL && paths != NULL && dependencies != NULL &&
                   pp_parse_options_inputs(count, arguments, &options, &arena, &input, &output, &markers, inputs, &input_count);
+    // The sources -E and -M read, before the outputs are counted (#4220): C and assembler-with-cpp. Plain assembly has no
+    // preprocessing action, including on stdin, and the linker's inputs (objects, archives, other suffixes) none
+    // without a link: each is said to be unused, as clang's driver says, or missing. A language buster doesn't compile
+    // (C++ and the others check_driver_classify knows) is refused rather than read as C. Positional -x still decides.
+    bool sources_valid = true;
     for (uint32_t i = 0; parsed && i < input_count; i += 1)
     {
-        // Plain assembly has no preprocessing action, including on stdin. Do not read or publish it as C text.
-        if (inputs[i].kind != CHECK_DRIVER_INPUT_ASSEMBLY)
+        const CheckDriverInputKind kind = inputs[i].kind;
+        struct stat status;
+        if (kind == CHECK_DRIVER_INPUT_INVALID)
+        {
+            fprintf(stderr, "error: unsupported input language for '%s'\n", inputs[i].path);
+            sources_valid = false;
+        }
+        else if (kind == CHECK_DRIVER_INPUT_LINK && stat(inputs[i].path, &status) != 0)
+        {
+            fprintf(stderr, "error: no such file or directory: '%s'\n", inputs[i].path);
+            sources_valid = false;
+        }
+        else if (kind == CHECK_DRIVER_INPUT_LINK)
+        {
+            fprintf(stderr, "warning: %s: linker input unused because linking was not requested\n", inputs[i].path);
+        }
+        else if (kind != CHECK_DRIVER_INPUT_ASSEMBLY)
         {
             inputs[active_count] = inputs[i];
             paths[active_count++] = inputs[i].path;
             stdin_count += strcmp(inputs[i].path, "-") == 0;
         }
     }
+    parsed = parsed && sources_valid;
     input_count = active_count;
     options.expansion_starts = markers;
     options.defer_history = true;
@@ -8114,7 +8162,11 @@ static __attribute__((unused)) int run_preprocessor_command_mode(int count, char
     }
     else if (!parsed)
     {
-        fprintf(stderr, "usage: compiler -E/-M/-MM [-MD/-MMD] [-MF file] [-MT target] [-MQ target] [-MP] [-P] [-o file] [-x c] [-I dir] [-isystem dir] [-D name[=value]] [-U name] [-include file] [-dM] [-dD] [-dI] [-C|-CC] [-H] [options] file...\n");
+        // (An input -E can't take was said already: no usage after it.)
+        if (sources_valid)
+        {
+            fprintf(stderr, "usage: compiler -E/-M/-MM [-MD/-MMD] [-MF file] [-MT target] [-MQ target] [-MP] [-P] [-o file] [-x c] [-I dir] [-isystem dir] [-D name[=value]] [-U name] [-include file] [-dM] [-dD] [-dI] [-C|-CC] [-H] [options] file...\n");
+        }
     }
     else
     {
@@ -8141,7 +8193,9 @@ static __attribute__((unused)) int run_preprocessor_command_mode(int count, char
             {
                 const bool preprocessed = pp_run_input(&pp, input);
                 bool printed = true;
-                const bool file_output = output != NULL && strcmp(output, "-") != 0;
+                // In dependency-only mode, -o names a depfile (or -MF overrides it). Publication owns that path;
+                // primary-output cleanup must preserve it on both preprocessing and rule-construction failures.
+                const bool file_output = !options.dependencies.only && output != NULL && strcmp(output, "-") != 0;
                 // Do not create or truncate -o until preprocessing succeeded. A failure removes a previous file,
                 // as clang and gcc do, instead of leaving the truncated output (pp_driver_remove_output).
                 if (!preprocessed && file_output)

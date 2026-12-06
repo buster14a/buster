@@ -2723,6 +2723,19 @@ static IrCheck ir_check_instruction(const IrFunction* f, uint32_t i, bool fields
     return check;
 }
 
+// 32-bit elements by unsigned indices. A gather's index is signed, so the lanes from 2^31 on are gathered from the
+// array's upper half.
+static __m512i ir_gather32(const uint32_t* base, __mmask16 lanes, __m512i index)
+{
+    const __mmask16 upper = lanes & _mm512_movepi32_mask(index);
+    __m512i result = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes & (__mmask16)~upper, index, base, 4);
+    if (upper != 0)
+    {
+        result = _mm512_mask_i32gather_epi32(result, upper, _mm512_xor_si512(index, _mm512_set1_epi32(INT32_MIN)), base + (UINT64_C(1) << 31), 4);
+    }
+    return result;
+}
+
 // An opcode table's (BUSTER_IR_OP_TABLE bytes) entries of 16 opcodes, one vpermi2b of its two halves.
 static __m512i ir_lookup_bytes(const uint8_t* table, __m128i op)
 {
@@ -2730,9 +2743,11 @@ static __m512i ir_lookup_bytes(const uint8_t* table, __m128i op)
 }
 
 // The types of one operand column's `valid` lanes, and zero in the others. `low` and `high` hold the 128 types from
-// `base`, which end with the batch's own; `head` holds the function's first 64, its parameters' and its entry's
-// constants'. A value in neither, rare in a producer's local code, is a load of its own (#786).
-static __m512i ir_operand_types(const IrFunction* f, __m512i low, __m512i high, __m512i head, uint32_t base, __m512i value, __mmask16 valid)
+// `base`, which end with the batch's own; `head` and `second` hold the function's first 128, its parameters', its
+// entry's constants' and its first frame slots' addresses'. A value in neither is past the first 128, so the four bytes
+// that end with its type are the column's own: one gather of them for all such lanes, which reads no padding (#3449).
+// The gather's index is signed, so a value from 2^31 + 3 on is gathered from the column's upper half.
+static __m512i ir_operand_types(const IrFunction* f, __m512i low, __m512i high, __m512i head, __m512i second, uint32_t base, __m512i value, __mmask16 valid)
 {
     // A function of at most 128 instructions has all its types in the window, from 0.
     const __m512i local = f->instruction_count <= 2 * 64 ? value : _mm512_sub_epi32(value, _mm512_set1_epi32((int)base));
@@ -2741,22 +2756,19 @@ static __m512i ir_operand_types(const IrFunction* f, __m512i low, __m512i high, 
     const __mmask16 outside = valid & ~near;
     if (outside != 0)
     {
-        const __mmask16 early = outside & _mm512_cmplt_epu32_mask(value, _mm512_set1_epi32(64));
-        result = _mm512_mask_mov_epi32(result, early, _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutexvar_epi8(_mm512_zextsi128_si512(_mm512_cvtepi32_epi8(value)), head))));
-        uint32_t far = outside & ~early;
+        const __mmask16 early = outside & _mm512_cmplt_epu32_mask(value, _mm512_set1_epi32(2 * 64));
+        result = _mm512_mask_mov_epi32(result, early, _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutex2var_epi8(head, _mm512_zextsi128_si512(_mm512_cvtepi32_epi8(value)), second))));
+        const __mmask16 far = outside & ~early;
         if (far != 0)
         {
-            uint32_t values[BUSTER_IR_VECTOR_COUNT];
-            uint32_t types[BUSTER_IR_VECTOR_COUNT];
-            _mm512_storeu_si512(values, value);
-            const __mmask16 loaded = (__mmask16)far;
-            while (far != 0)
+            const __m512i ending = _mm512_sub_epi32(value, _mm512_set1_epi32(3));
+            const __mmask16 upper = far & _mm512_movepi32_mask(ending);
+            __m512i bytes = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), far & ~upper, ending, f->type, 1);
+            if (upper != 0)
             {
-                const uint32_t lane = (uint32_t)__builtin_ctz(far);
-                far &= far - 1;
-                types[lane] = f->type[values[lane]];
+                bytes = _mm512_mask_i32gather_epi32(bytes, upper, _mm512_xor_si512(ending, _mm512_set1_epi32(INT32_MIN)), f->type + (UINT64_C(1) << 31), 1);
             }
-            result = _mm512_mask_loadu_epi32(result, loaded, types);
+            result = _mm512_mask_srli_epi32(result, far, bytes, 24);
         }
     }
     return result;
@@ -2855,9 +2867,9 @@ static __mmask16 ir_check_batch(const IrFunction* f, __m512i head, __m512i initi
     const uint32_t base = first + count > 2 * 64 ? first + count - 2 * 64 : 0;
     const __m512i types_low = base == 0 ? head : _mm512_loadu_si512(f->type + base);
     const __m512i types_high = base == 0 ? initial_high : _mm512_loadu_si512(f->type + base + 64);
-    const __m512i ta = ir_operand_types(f, types_low, types_high, head, base, a, valid_a);
-    const __m512i tb = ir_operand_types(f, types_low, types_high, head, base, b, valid_b);
-    const __m512i tc = ir_operand_types(f, types_low, types_high, head, base, c, valid_c);
+    const __m512i ta = ir_operand_types(f, types_low, types_high, head, initial_high, base, a, valid_a);
+    const __m512i tb = ir_operand_types(f, types_low, types_high, head, initial_high, base, b, valid_b);
+    const __m512i tc = ir_operand_types(f, types_low, types_high, head, initial_high, base, c, valid_c);
     bad |= use_a & (_mm512_cmpeq_epi32_mask(ta, _mm512_setzero_si512()) | _mm512_cmpge_epu32_mask(ta, _mm512_set1_epi32(IR_TYPE_COUNT)));
     bad |= use_b & (_mm512_cmpeq_epi32_mask(tb, _mm512_setzero_si512()) | _mm512_cmpge_epu32_mask(tb, _mm512_set1_epi32(IR_TYPE_COUNT)));
     bad |= use_c & (_mm512_cmpeq_epi32_mask(tc, _mm512_setzero_si512()) | _mm512_cmpge_epu32_mask(tc, _mm512_set1_epi32(IR_TYPE_COUNT)));
@@ -3612,25 +3624,169 @@ static __mmask16 ir_dominance_earlier_packed(const uint32_t* intervals, __mmask1
 
 // Whether every block's tree interval fits 16 bits, so that ir_dominance_batch can keep each instruction's packed: a
 // valid tree's are at most the block count, but a caller's tree is only as checked as ir_check_dominance_view leaves it.
-static bool ir_dominance_packed(const IrFunction* f, const IrDominance* dominance)
+// Each block's interval goes to `spans` packed, entry in its high 16 bits and its subtree's end in its low 16, which is
+// the block's own only where this returns true.
+static bool ir_dominance_packed(const IrFunction* f, const IrDominance* dominance, uint32_t* spans)
 {
     __m512i wide = _mm512_setzero_si512();
     for (uint32_t first = 0; first < f->block_count; first += BUSTER_IR_VECTOR_COUNT)
     {
         const uint32_t remaining = f->block_count - first;
         const __mmask16 active = remaining >= BUSTER_IR_VECTOR_COUNT ? (__mmask16)0xffff : (__mmask16)((1u << remaining) - 1u);
-        wide = _mm512_or_si512(wide, _mm512_or_si512(_mm512_maskz_loadu_epi32(active, dominance->enter + first), _mm512_maskz_loadu_epi32(active, dominance->leave + first)));
+        const __m512i enter = _mm512_maskz_loadu_epi32(active, dominance->enter + first);
+        const __m512i leave = _mm512_maskz_loadu_epi32(active, dominance->leave + first);
+        wide = _mm512_or_si512(wide, _mm512_or_si512(enter, leave));
+        _mm512_mask_storeu_epi32(spans + first, active, _mm512_or_si512(_mm512_slli_epi32(enter, 16), leave));
     }
     return f->block_count <= UINT16_MAX && _mm512_test_epi32_mask(wide, _mm512_set1_epi32((int)0xffff0000u)) == 0;
 }
 
-// The lanes of 16 instructions, from `first`, whose operands the exact check must decide: a phi's, call's, scatter's or
-// ternary intrinsic's, whose operands are in extra; a use at or after its instruction, an error within the block; and,
-// with a dominator tree, a use of an earlier block's value whose block doesn't dominate the use's. Any other use is of
-// an earlier value of its own block, which needs nothing more (#786). With `intervals` (ir_check_dominance's), the batch
-// stores its instructions' packed intervals there before it reads its earlier values' (ir_dominance_earlier_packed):
-// every such value is an earlier instruction, of this batch or one before it.
-static __mmask16 ir_dominance_batch(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance, uint32_t* intervals, uint32_t first, uint32_t count)
+// The uses the batches don't decide in their own registers (#3449): a value and the block it is used in, a phi's input
+// at its predecessor's end. They are held here until there are 16, which one test decides (ir_use_flush): a use is right
+// where its value's block is the use's or dominates it. `spans` is the blocks' packed intervals (ir_dominance_packed),
+// or 0 where they don't fit. `suspect` says that a use held since it was last cleared failed the test; the exact check
+// then names the error (ir_check_dominance).
+typedef struct IrUseStream IrUseStream;
+struct IrUseStream
+{
+    uint32_t values[3 * BUSTER_IR_VECTOR_COUNT];
+    uint32_t blocks[3 * BUSTER_IR_VECTOR_COUNT];
+    const IrCfg* cfg;
+    const IrDominance* dominance;
+    const uint32_t* spans;
+    uint32_t count;
+    bool suspect;
+};
+
+// Decides the stream's first 16 uses, or all of fewer, and takes them out.
+static __attribute__((noinline)) void ir_use_flush(IrUseStream* stream)
+{
+    const uint32_t count = stream->count < BUSTER_IR_VECTOR_COUNT ? stream->count : BUSTER_IR_VECTOR_COUNT;
+    const __mmask16 lanes = (__mmask16)((1u << count) - 1u);
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i value = _mm512_maskz_loadu_epi32(lanes, stream->values);
+    const __m512i use = _mm512_maskz_loadu_epi32(lanes, stream->blocks);
+    const __m512i definition = ir_gather32(stream->cfg->instruction_blocks, lanes, value);
+    __m512i definition_enter;
+    __m512i definition_leave;
+    __m512i use_enter;
+    __m512i use_leave;
+    if (stream->spans != 0)
+    {
+        const __m512i low = _mm512_set1_epi32(0xffff);
+        const __m512i definition_span = _mm512_mask_i32gather_epi32(zero, lanes, definition, stream->spans, 4);
+        const __m512i use_span = _mm512_mask_i32gather_epi32(zero, lanes, use, stream->spans, 4);
+        definition_enter = _mm512_srli_epi32(definition_span, 16);
+        definition_leave = _mm512_and_si512(definition_span, low);
+        use_enter = _mm512_srli_epi32(use_span, 16);
+        use_leave = _mm512_and_si512(use_span, low);
+    }
+    else
+    {
+        definition_enter = ir_gather32(stream->dominance->enter, lanes, definition);
+        definition_leave = ir_gather32(stream->dominance->leave, lanes, definition);
+        use_enter = ir_gather32(stream->dominance->enter, lanes, use);
+        use_leave = ir_gather32(stream->dominance->leave, lanes, use);
+    }
+    // An unreachable definition's leave is 0, below any reachable use's.
+    const __mmask16 outside = _mm512_cmpeq_epi32_mask(use_leave, zero) | _mm512_cmpgt_epu32_mask(definition_enter, use_enter) | _mm512_cmplt_epu32_mask(definition_leave, use_leave);
+    stream->suspect |= (lanes & _mm512_cmpneq_epi32_mask(definition, use) & outside) != 0;
+    _mm512_storeu_si512(stream->values, _mm512_loadu_si512(stream->values + BUSTER_IR_VECTOR_COUNT));
+    _mm512_storeu_si512(stream->blocks, _mm512_loadu_si512(stream->blocks + BUSTER_IR_VECTOR_COUNT));
+    stream->count -= count;
+}
+
+// Adds the `lanes` of 16 uses to the stream, which decides 16 of its uses once it holds them.
+static void ir_use_append(IrUseStream* stream, __mmask16 lanes, __m512i value, __m512i block)
+{
+    _mm512_storeu_si512(stream->values + stream->count, _mm512_maskz_compress_epi32(lanes, value));
+    _mm512_storeu_si512(stream->blocks + stream->count, _mm512_maskz_compress_epi32(lanes, block));
+    stream->count += (uint32_t)__builtin_popcount(lanes);
+    if (stream->count >= BUSTER_IR_VECTOR_COUNT)
+    {
+        ir_use_flush(stream);
+    }
+}
+
+// The operands instruction i keeps in the extra array, `count` of them from `at` (a call's arguments, a scatter's stored
+// vector and mask, an intrinsic's third operand), 16 at a time: whether one is defined at or after i in its block, an
+// error. With a stream, those of other blocks go there. Without a CFG every value from i on counts.
+static bool ir_dominance_list(const IrFunction* f, const IrCfg* cfg, IrUseStream* stream, uint32_t i, uint32_t at, uint32_t count)
+{
+    const uint32_t block = cfg != 0 ? cfg->instruction_blocks[i] : 0;
+    const __m512i index = _mm512_set1_epi32((int)i);
+    const __m512i start = _mm512_set1_epi32(cfg != 0 ? (int)f->block_offsets[block] : 0);
+    const __m512i end = _mm512_set1_epi32(cfg != 0 ? (int)f->block_offsets[block + 1] : -1);
+    __mmask16 late = 0;
+    for (uint32_t p = 0; p < count; p += BUSTER_IR_VECTOR_COUNT)
+    {
+        const uint32_t remaining = count - p;
+        const __mmask16 lanes = remaining >= BUSTER_IR_VECTOR_COUNT ? (__mmask16)0xffff : (__mmask16)((1u << remaining) - 1u);
+        const __m512i value = _mm512_maskz_loadu_epi32(lanes, f->extra + at + p);
+        const __mmask16 before = _mm512_mask_cmplt_epu32_mask(lanes, value, end);
+        late |= before & _mm512_cmpge_epu32_mask(value, index);
+        const __mmask16 other = (lanes & (__mmask16)~before) | (lanes & _mm512_cmplt_epu32_mask(value, start));
+        if (stream != 0 && other != 0)
+        {
+            ir_use_append(stream, other, value, _mm512_set1_epi32((int)block));
+        }
+    }
+    return late != 0;
+}
+
+// A phi's incoming values, each used at its predecessor's end, eight pairs at a time: all go to the stream. The join
+// check proved that each is a value of the phi's type on a real predecessor edge, so one of the predecessor's own block
+// precedes its terminator.
+static void ir_dominance_phi(const IrFunction* f, IrUseStream* stream, uint32_t i)
+{
+    const uint32_t at = f->a[i];
+    const uint32_t count = f->b[i];
+    for (uint32_t p = 0; p < count; p += BUSTER_IR_VECTOR_COUNT / 2)
+    {
+        const uint32_t remaining = count - p;
+        const uint32_t pairs = remaining >= BUSTER_IR_VECTOR_COUNT / 2 ? BUSTER_IR_VECTOR_COUNT / 2 : remaining;
+        const __m512i listed = _mm512_maskz_loadu_epi32((__mmask16)((1u << (2 * pairs)) - 1u), f->extra + at + 2 * (uint64_t)p);
+        ir_use_append(stream, (__mmask16)((1u << pairs) - 1u), _mm512_maskz_compress_epi32(0xaaaa, listed), _mm512_maskz_compress_epi32(0x5555, listed));
+    }
+}
+
+// The batch's lanes whose operands are in the extra array (`listed`): those with one defined at or after it in its
+// block. A phi's inputs go to the stream, and so do the other instructions' operands of other blocks.
+static __attribute__((noinline)) __mmask16 ir_dominance_listed(const IrFunction* f, const IrCfg* cfg, IrUseStream* stream, uint32_t first, uint32_t listed)
+{
+    uint32_t late = 0;
+    while (listed != 0)
+    {
+        const uint32_t lane = (uint32_t)__builtin_ctz(listed);
+        const uint32_t i = first + lane;
+        listed &= listed - 1;
+        if (f->op[i] == IR_PHI)
+        {
+            if (stream != 0)
+            {
+                ir_dominance_phi(f, stream, i);
+            }
+        }
+        else
+        {
+            const bool call = f->op[i] != IR_INTRINSIC && f->op[i] != IR_SCATTER;
+            const uint32_t at = call ? f->calls[f->b[i]].argument_first : ir_intrinsic_extra(f->c[i]);
+            const uint32_t count = call ? f->calls[f->b[i]].argument_count : ir_extra_value_count(f, i);
+            late |= (uint32_t)ir_dominance_list(f, cfg, stream, i, at, count) << lane;
+        }
+    }
+    return (__mmask16)late;
+}
+
+// The lanes of 16 instructions, from `first`, whose operands the exact check must decide: those with a use at or after
+// its instruction in its block, an error, and, with a dominator tree, a use of an earlier block's value whose block
+// doesn't dominate the use's. A use of an earlier value of its own block needs nothing more (#786). With `intervals`
+// (ir_check_dominance's), the batch stores its instructions' packed intervals there before it reads its earlier values'
+// (ir_dominance_earlier_packed): every such value is an earlier instruction, of this batch or one before it. A value of
+// a later block has no interval there yet, and an operand in the extra array (a phi's, call's, scatter's or ternary
+// intrinsic's) is in no column: with a tree, those uses go to `stream` (#3449). Without a CFG no block is known, and
+// every use at or after its instruction counts (ir_lowered_ordered).
+static inline __attribute__((always_inline)) __mmask16 ir_dominance_batch(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance, uint32_t* intervals, IrUseStream* stream, uint32_t first, uint32_t count)
 {
     const __mmask16 active = (__mmask16)((1u << count) - 1u);
     const __m128i op = _mm_maskz_loadu_epi8(active, f->op + first);
@@ -3648,13 +3804,39 @@ static __mmask16 ir_dominance_batch(const IrFunction* f, const IrCfg* cfg, const
     const __mmask16 ternary = _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_INTRINSIC)) &
                              _mm512_cmpge_epu32_mask(kind, _mm512_set1_epi32(BUSTER_IR_INTRINSIC_TERNARY)) &
                              _mm512_cmplt_epu32_mask(kind, _mm512_set1_epi32(BUSTER_IR_INTRINSIC_TERNARY_END));
-    const __mmask16 extra = _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_PHI)) | _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_CALL)) | _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_CALL_INDIRECT)) |
-                           _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_SCATTER)) | ternary;
-    const __mmask16 direct = active & ~extra;
-    const __mmask16 use_a = direct & (_mm512_test_epi32_mask(operands, one) | (_mm512_test_epi32_mask(optional, one) & _mm512_cmpneq_epi32_mask(a, none)));
-    const __mmask16 use_b = direct & (_mm512_test_epi32_mask(operands, two) | (_mm512_test_epi32_mask(optional, two) & _mm512_cmpneq_epi32_mask(b, none)));
-    const __mmask16 use_c = direct & (_mm512_test_epi32_mask(operands, four) | (_mm512_test_epi32_mask(optional, four) & _mm512_cmpneq_epi32_mask(c, none)));
-    __mmask16 pending = extra | (use_a & _mm512_cmpge_epu32_mask(a, index)) | (use_b & _mm512_cmpge_epu32_mask(b, index)) | (use_c & _mm512_cmpge_epu32_mask(c, index));
+    const __mmask16 listed = _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_PHI)) | _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_CALL)) | _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_CALL_INDIRECT)) |
+                            _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_SCATTER)) | ternary;
+    const __mmask16 use_a = active & (_mm512_test_epi32_mask(operands, one) | (_mm512_test_epi32_mask(optional, one) & _mm512_cmpneq_epi32_mask(a, none)));
+    const __mmask16 use_b = active & (_mm512_test_epi32_mask(operands, two) | (_mm512_test_epi32_mask(optional, two) & _mm512_cmpneq_epi32_mask(b, none)));
+    const __mmask16 use_c = active & (_mm512_test_epi32_mask(operands, four) | (_mm512_test_epi32_mask(optional, four) & _mm512_cmpneq_epi32_mask(c, none)));
+    // A value at or after its use is its block's, an error, or a later block's.
+    const __mmask16 after_a = use_a & _mm512_cmpge_epu32_mask(a, index);
+    const __mmask16 after_b = use_b & _mm512_cmpge_epu32_mask(b, index);
+    const __mmask16 after_c = use_c & _mm512_cmpge_epu32_mask(c, index);
+    __mmask16 pending = after_a | after_b | after_c;
+    if (pending != 0 && cfg != 0)
+    {
+        // Each lane's block's end, of the sixteen consecutive blocks' from the first lane's.
+        const uint32_t base = cfg->instruction_blocks[first];
+        const uint32_t span = f->block_count - base;
+        const __mmask16 held = span >= BUSTER_IR_VECTOR_COUNT ? (__mmask16)0xffff : (__mmask16)((1u << span) - 1u);
+        const __m512i blocks = _mm512_maskz_loadu_epi32(active, cfg->instruction_blocks + first);
+        const __m512i end = _mm512_permutexvar_epi32(_mm512_sub_epi32(blocks, _mm512_set1_epi32((int)base)), _mm512_maskz_loadu_epi32(held, f->block_offsets + base + 1));
+        const __mmask16 later_a = after_a & _mm512_cmpge_epu32_mask(a, end);
+        const __mmask16 later_b = after_b & _mm512_cmpge_epu32_mask(b, end);
+        const __mmask16 later_c = after_c & _mm512_cmpge_epu32_mask(c, end);
+        pending = (after_a & (__mmask16)~later_a) | (after_b & (__mmask16)~later_b) | (after_c & (__mmask16)~later_c);
+        if (stream != 0)
+        {
+            ir_use_append(stream, later_a, a, blocks);
+            ir_use_append(stream, later_b, b, blocks);
+            ir_use_append(stream, later_c, c, blocks);
+        }
+    }
+    if (listed != 0)
+    {
+        pending |= ir_dominance_listed(f, cfg, stream, first, listed);
+    }
     if (dominance != 0)
     {
         // Sixteen instructions are in at most sixteen consecutive blocks from the first's: their starts and tree
@@ -3686,31 +3868,76 @@ static __mmask16 ir_dominance_batch(const IrFunction* f, const IrCfg* cfg, const
     return pending;
 }
 
-// With a tree and `scratch`, each instruction's packed interval goes there as its batch passes (ir_dominance_batch), for
-// the later batches' gathers; without either, or where an interval doesn't fit 16 bits, the batches gather the blocks'.
-// Scratch is restored.
-static __attribute__((noinline, aligned(64))) IrCheck ir_check_dominance(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance, Arena* scratch)
+// The order of a function's uses where no tree is given: a batch's lanes with a use at or after its instruction in its
+// block are the only errors, and the exact check names the first. Its loop has none of the tree's work
+// (ir_check_dominance).
+static IrCheck ir_check_order(const IrFunction* f, const IrCfg* cfg)
 {
     IrCheck check = ir_check(IR_OK, BUSTER_IR_NONE, 0);
-    const uint64_t mark = scratch != 0 ? scratch->length : 0;
-    bool ok = scratch != 0 && dominance != 0 && ir_dominance_packed(f, dominance);
-    uint32_t* intervals = ir_allocate_written(scratch, f->instruction_count, 4, &ok);
     for (uint32_t first = 0; check.error == IR_OK && first < f->instruction_count; first += BUSTER_IR_VECTOR_COUNT)
     {
         const uint32_t remaining = f->instruction_count - first;
-        uint32_t pending = ir_dominance_batch(f, cfg, dominance, ok ? intervals : 0, first, remaining < BUSTER_IR_VECTOR_COUNT ? remaining : BUSTER_IR_VECTOR_COUNT);
+        uint32_t pending = ir_dominance_batch(f, cfg, NULL, NULL, NULL, first, remaining < BUSTER_IR_VECTOR_COUNT ? remaining : BUSTER_IR_VECTOR_COUNT);
         while (check.error == IR_OK && pending != 0)
         {
             const uint32_t lane = (uint32_t)__builtin_ctz(pending);
             pending &= pending - 1;
-            check = ir_check_operands(f, cfg, dominance, first + lane);
+            check = ir_check_operands(f, cfg, NULL, first + lane);
         }
+    }
+    return check;
+}
+
+// With a tree and `scratch`, each instruction's packed interval goes there as its batch passes (ir_dominance_batch), for
+// the later batches' gathers; without scratch, or where an interval doesn't fit 16 bits, the batches gather the blocks'.
+// The uses a batch leaves to the stream are decided 16 at a time, the last at the end. Where a batch or the stream finds
+// a use that fails, the exact check names the first error from `settled` on, the first instruction with a use the
+// stream may still hold. Scratch is restored.
+static IrCheck ir_check_tree(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance, Arena* scratch)
+{
+    IrCheck check = ir_check(IR_OK, BUSTER_IR_NONE, 0);
+    const uint64_t mark = scratch != 0 ? scratch->length : 0;
+    bool ok = scratch != 0;
+    uint32_t* spans = ir_allocate_written(scratch, f->block_count, 4, &ok);
+    ok = ok && spans != 0 && ir_dominance_packed(f, dominance, spans);
+    uint32_t* intervals = ir_allocate_written(scratch, f->instruction_count, 4, &ok);
+    IrUseStream stream;
+    stream.cfg = cfg;
+    stream.dominance = dominance;
+    stream.spans = ok ? spans : 0;
+    stream.count = 0;
+    stream.suspect = false;
+    uint32_t settled = 0;
+    for (uint32_t first = 0; check.error == IR_OK && first < f->instruction_count; first += BUSTER_IR_VECTOR_COUNT)
+    {
+        const uint32_t remaining = f->instruction_count - first;
+        const uint32_t count = remaining < BUSTER_IR_VECTOR_COUNT ? remaining : BUSTER_IR_VECTOR_COUNT;
+        const uint32_t pending = ir_dominance_batch(f, cfg, dominance, ok ? intervals : 0, &stream, first, count);
+        if (first + count == f->instruction_count && stream.count != 0)
+        {
+            ir_use_flush(&stream);
+        }
+        if (pending != 0 || stream.suspect)
+        {
+            for (uint32_t i = settled; check.error == IR_OK && i < first + count; i += 1)
+            {
+                check = ir_check_operands(f, cfg, dominance, i);
+            }
+            stream.count = 0;
+            stream.suspect = false;
+        }
+        settled = stream.count == 0 ? first + count : settled;
     }
     if (scratch != 0)
     {
         arena_pop_to(scratch, mark);
     }
     return check;
+}
+
+static __attribute__((noinline, aligned(64))) IrCheck ir_check_dominance(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance, Arena* scratch)
+{
+    return dominance != 0 ? ir_check_tree(f, cfg, dominance, scratch) : ir_check_order(f, cfg);
 }
 
 // A phi's and a switch's own rules. Phis start a block other than the entry, one incoming value per predecessor, each
@@ -3941,18 +4168,8 @@ static bool ir_lowered_ordered(const IrFunction* f, Arena* scratch)
             edges += targets > 2 ? targets - 2 : 0;
             ordered = edges <= UINT32_MAX && (f->op[row] != IR_SWITCH || ir_switch_unique(f, row, scratch) == IR_OK);
         }
-        uint32_t pending = ordered ? ir_dominance_batch(f, NULL, NULL, NULL, first, count) : 0;
-        while (ordered && pending != 0)
-        {
-            const uint32_t row = first + (uint32_t)__builtin_ctz(pending);
-            pending &= pending - 1;
-            const uint64_t uses = ir_operand_count(f, row);
-            for (uint32_t k = 0; ordered && k < uses; k += 1)
-            {
-                // A non-phi consumes every operand in its own block. Only its definition ID is needed here.
-                ordered = ir_operand(f, row, k, 0).value < row;
-            }
-        }
+        // A non-phi consumes every operand in its own block: each must be an earlier instruction.
+        ordered = ordered && ir_dominance_batch(f, NULL, NULL, NULL, NULL, first, count) == 0;
     }
     return ordered;
 }

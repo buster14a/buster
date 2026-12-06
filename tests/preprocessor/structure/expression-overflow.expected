@@ -1,0 +1,5 @@
+%d/structure.c:3:9: warning: integer overflow in preprocessor expression
+%d/structure.c:2:14: note: expanded from macro 'PLUS'
+%d/structure.c:6:11: warning: integer overflow in preprocessor expression
+%d/structure.c:8:5: warning: integer overflow in preprocessor expression
+%d/structure.c:10:9: warning: integer overflow in preprocessor expression

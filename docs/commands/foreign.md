@@ -33,6 +33,25 @@ requirements. [Command index](README.md).
   producer tests.
 ## Foreign tests
 
+`foreign_section_flags_test.c` covers `SHF_EXCLUDE` in direct inputs and selected
+regular/thin archive members, excluded definitions that retain their archive
+selection position, replacement definitions, live references to excluded
+definitions, nonallocated notes, pruned unwind records and section bounds.
+The original assembly inputs live in `tests/foreign/section-flags/`. References
+retain the binding, type and visibility of excluded definitions, matching the
+external linkers. An excluded global definition makes a retained weak reference
+strong at final conversion; it still blocks a later replacement archive from
+loading. A direct replacement definition can win instead, following GNU ld;
+lld diagnoses a retained reference to the original discarded section in that
+case. The oracle tests record this difference explicitly. Existing undefined
+symbols retain GNU ld/LLD's archive extraction behavior; only retained
+relocations require a final definition. Both
+resolver paths and 1/2/3/8 lanes must agree for static/shared conversion and the
+conversion before GC. `SHF_LINK_ORDER` inputs, in an unselected member and in an
+excluded section, stay harmless; a retained one links as any other allocated
+section, without its ordering ([#4305](https://github.com/buster14a/buster/issues/4305)).
+GNU ld and lld link and run the supported controls under `--cross-check`.
+
 `./build/compiler test-foreign [--seed N] [--functions N] [--directory PATH]
 [--cross-check] [--keep]` (about 2.4 s on the 9700X, and 2.9 s with
 `--cross-check`, 1.7 s of each the slow lanes' pauses below) checks
@@ -67,8 +86,16 @@ and every COMDAT group's fate.
   it too, weakly (the member loads and its definition wins) and strongly (a
   duplicate); a shared library that refers to a name an archive after it
   defines, needed and under `--as-needed` (the member loads), and under
-  `--as-needed` with nothing needing it (nothing loads); and a thin archive
-  that holds another archive's member (GNU ar's `/N:M`);
+  `--as-needed` with nothing needing it (nothing loads); a thin archive
+  that holds another archive's member (GNU ar's `/N:M`); and two libraries
+  that give one soname (#4194), the loader's one `DT_NEEDED` name: needed
+  both, the later one's export is undefined, as GNU ld and lld refuse it; as
+  needed after a needed one, skipped; as needed and unneeded before a later
+  one, the later one binds it, as GNU ld (lld keeps the first, a counted
+  difference); one library on both sides of its reference; a library
+  shadowed in the round that needs it, whose name goes to the next library
+  that exports it; and one shadowed a round after it is needed, whose name
+  goes to the archive member after it, as both linkers link them;
 - versioned library references (#2911): a needed library's `foo@V1` leaves
   an archive's unversioned `foo` unloaded, including when `--as-needed`
   retains the library in a later round. Regular references still extract,
@@ -103,7 +130,17 @@ and every COMDAT group's fate.
   only once it loads), a thin archive's missing member, a member that isn't an
   object, a script that doesn't parse, a `-l` name no directory has, a missing
   file, a FIFO (refused, not waited on), an input of four bytes (the ELF
-  magic alone) and an unknown option. Each malformed object and each file
+  magic alone), an unknown option, and a shared library under `-Bstatic`, on
+  the line or by a script, when the command refuses it as the mixed route's
+  does (`static_refuses_libraries`); and the paths of a thin archive's members
+  beside it, in the root for an archive in the root (#4201); a script's
+  directory without the slashes that end it, as GNU ld's `ldirname` gives it,
+  and none for a script in the root or without a directory, whose inputs
+  `foreign_find` then looks for at `/name` (in the root, as lld does) or in the
+  working directory, as also for a script after exactly two slashes
+  (`//libscript.so`, which lld takes for a network root and GNU ld's
+  `ldirname` for none: both look in the working directory); and a `-L`
+  directory that ends in a slash joined with a second one, as GNU ld joins it. Each malformed object and each file
   that fails is resolved again on 2 and 3 lanes, each lane in turn pausing
   2 ms at every decision to go on (`ForeignCommand.slow_lane`), so that the
   others go on to the next phase and fail there while it decides: the

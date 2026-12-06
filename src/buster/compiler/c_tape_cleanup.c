@@ -179,12 +179,20 @@ static void tape_cc_cleanups_declared(TapeCC* cc, TapeCleanups* state)
         {
             tape_cc_bail(cc, "a cleanup on an over-aligned variable");
         }
+        else if (variable.reg != TAPE_RBP)
+        {
+            // (tape_cc_declaration gives a cleanup's variable no home, #3820: its address is the call's argument.)
+            tape_cc_bail(cc, "a cleanup on a variable in a home's register");
+        }
         else if (!tape_cc_cleanup_takes(cc, entry->parameter, variable.type))
         {
             tape_cc_bail(cc, "a cleanup function whose parameter doesn't take the variable's address (clang's error)");
         }
         entry->variable = variable;
     }
+    // The typed stream's sink (#4191) has no hook for the calls made where the scope is left: the function is the
+    // lowering's.
+    BUSTER_TAPE_STREAM_REFUSE(cc, "a cleanup attribute");
     state->count += state->pending;
     state->pending = 0;
 }
