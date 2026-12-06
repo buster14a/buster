@@ -4650,10 +4650,17 @@ are the later parts.
     (`foreign_list_names`), and in the same pass the followed versioned
     references of a root or placed library place their providers after it
     that it doesn't list, as GNU ld has the list when a library comes, but
-    not for a reference that an object before the provider defines, which
-    GNU ld binds there, never having the provider (`foreign_defined_before`;
-    the provider stays needed, as a versioned reference needs its version);
-    so a library that becomes a root or placed after its references were followed
+    not for a reference that a definition before the provider satisfies, an
+    object's or a member's or the default export of a library GNU ld has by
+    then, which GNU ld binds there, never having the provider
+    (`foreign_defined_before`; the provider stays needed, as a versioned
+    reference needs its version). A member a later round reads can bring such
+    a definition after the provider was placed: once every reference that
+    places it has one, it is no longer placed, and the next round decides
+    the names again (`Foreign.redecide`), as the list it changed may have
+    kept out a library GNU ld needs; a placement for an unversioned
+    reference (`ForeignLibrary.pinned`) stays. A library that becomes a root
+    or placed after its references were followed
     still places them, as does a library needed for a library's reference
     where a regular reference before it would need it too, which makes it a
     root (`foreign_needed_library`). When the keep pass rebuilds the needs,
@@ -4663,10 +4670,15 @@ are the later parts.
     shared name for such a reference of a root or placed library before it,
     as GNU ld has the reference undefined when the provider comes. The version check refuses a
     reference whose provider the program doesn't load, or that only a
-    shadowed or eclipsed library exports, for an executable only, and only
-    where every library the program loads is on the line
-    (`ForeignCommand.output_shared`): GNU ld leaves a shared library's to
-    the loader, and finds such a name in a library off the line. Lane 0 marks
+    shadowed or eclipsed library exports, for an executable only
+    (`ForeignCommand.output_shared`), as GNU ld leaves a shared library's to
+    the loader; and not where the library the program loads by the name of
+    one that exports it lists a library off the line
+    (`foreign_exported_offline`), whose file may have moved the name there,
+    as GNU ld's `DT_NEEDED` search would find it. buster has no such search,
+    so a name off the line that another library lists, a system library,
+    doesn't spare the reference: GNU ld refuses it unless that library
+    happens to export it. Lane 0 marks
     the needs, and the members not loaded before and the newly needed
     libraries' objects of references are the next round's objects, in
     position order. A needed library's versioned reference does not establish
