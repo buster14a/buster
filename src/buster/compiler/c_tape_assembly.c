@@ -1,0 +1,1250 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+//
+// The tape path's -S (#3817's step 2): the object the tape path made of a unit (c_tape_elf.c), printed as the text an
+// assembler makes that object of again. Where the full pipeline's -S prints its symbolic view (assembly_output.c), the
+// tape path has none: it writes bytes and relocations as it goes. This writer reads them back from the finished ELF
+// file (CTapeRequest.object_sink hands it over in place of the file) and prints, section by section, in the file's
+// order:
+//   - each section's directive with its flags and type, and its alignment (`.p2align`);
+//   - each symbol the section defines, at its offset, with its binding, visibility, type and size (`.globl`, `.weak`,
+//     `.hidden`, `.protected`, `.type`, `.size`), and each section's symbol as a local label (`.Lbuster.s` and its
+//     number), which relocations against the section name;
+//   - code through the disassembler (x86_64_disassembler.c): each record in the sink's AT&T syntax
+//     (assembly_instruction), a relocated field as its symbol and addend, a branch without a relocation to the label of
+//     the record it reaches (`.Lbuster.` section `.` record), and int3's padding to a function as `.p2align 4, 0xcc`;
+//   - data as rows of bytes (the sink's AVX-512 kernel), strings as `.string`, zero-fill as `.zero`, and relocated
+//     fields as `.quad`, `.long` (`-.` for a PC-relative one) or `.reloc` and the field's bytes;
+//   - `.comment` as `.ident`, and the symbols the unit names without defining them (`.globl`, `.weak`).
+//
+// It prints only what assembles back to the same bytes, its own check: each record the decoder reads is encoded again
+// (x86_encode) and must give its bytes, else the record is printed as bytes, `.byte`, after a comment naming it, as is
+// a record an assembler encodes otherwise whatever it is written as (assembly_escaped, and the register-to-register
+// direction GNU as spells {load} or {store}, which clang doesn't take), and a branch to a place that is no record's
+// start. A relocation that isn't on a field the record spells is printed with the record's bytes around it.
+// What the writer can't print at all (a relocation type it doesn't know, two symbols of one name, a name of a local
+// label's) it leaves, as the path leaves a unit, to the full pipeline: tape_assembly_print's ASSEMBLY_UNSUPPORTED, with
+// the reason.
+//
+// `test-tape --assembly` (c_tape_assembly_test.c) holds every unit the path writes to it: clang's object of the text
+// must have the sections' bytes, the symbols and the relocations of the path's own -c object. docs/commands/driver.md's
+// "-S" and docs/tape-path.md say more.
+
+#include <elf.h>
+
+// The ELF relocation types the writer prints, and the sink's kind for those an instruction's field spells (0: none).
+typedef struct TapeAssemblyType TapeAssemblyType;
+struct TapeAssemblyType
+{
+    const char* name;
+    uint8_t width;
+    uint8_t kind;
+};
+
+#define BUSTER_TAPE_ASSEMBLY_TYPES 43u
+
+static const TapeAssemblyType tape_assembly_types[BUSTER_TAPE_ASSEMBLY_TYPES] = {
+    [R_X86_64_64] = { "R_X86_64_64", 8, BUSTER_LINK_FIXUP_ABS64 },
+    [R_X86_64_PC32] = { "R_X86_64_PC32", 4, BUSTER_LINK_FIXUP_PC32 },
+    [R_X86_64_PLT32] = { "R_X86_64_PLT32", 4, BUSTER_LINK_FIXUP_CALL },
+    [R_X86_64_GOTPCREL] = { "R_X86_64_GOTPCREL", 4, BUSTER_LINK_FIXUP_GOTPCREL },
+    [R_X86_64_32] = { "R_X86_64_32", 4, BUSTER_LINK_FIXUP_ABS32 },
+    [R_X86_64_32S] = { "R_X86_64_32S", 4, BUSTER_LINK_FIXUP_ABS32S },
+    [R_X86_64_DTPOFF64] = { "R_X86_64_DTPOFF64", 8, BUSTER_LINK_FIXUP_DTPOFF64 },
+    [R_X86_64_TPOFF64] = { "R_X86_64_TPOFF64", 8, BUSTER_LINK_FIXUP_TPOFF64 },
+    [R_X86_64_TLSGD] = { "R_X86_64_TLSGD", 4, BUSTER_LINK_FIXUP_TLSGD },
+    [R_X86_64_TLSLD] = { "R_X86_64_TLSLD", 4, BUSTER_LINK_FIXUP_TLSLD },
+    [R_X86_64_DTPOFF32] = { "R_X86_64_DTPOFF32", 4, BUSTER_LINK_FIXUP_DTPOFF32 },
+    [R_X86_64_GOTTPOFF] = { "R_X86_64_GOTTPOFF", 4, BUSTER_LINK_FIXUP_GOTTPOFF },
+    [R_X86_64_TPOFF32] = { "R_X86_64_TPOFF32", 4, BUSTER_LINK_FIXUP_TPOFF32 },
+    [R_X86_64_PC64] = { "R_X86_64_PC64", 8, BUSTER_LINK_FIXUP_PC64 },
+    [R_X86_64_SIZE32] = { "R_X86_64_SIZE32", 4, 0 },
+    [R_X86_64_SIZE64] = { "R_X86_64_SIZE64", 8, 0 },
+    [R_X86_64_GOTPCRELX] = { "R_X86_64_GOTPCRELX", 4, BUSTER_LINK_FIXUP_CALL_GOT },
+    [R_X86_64_REX_GOTPCRELX] = { "R_X86_64_REX_GOTPCRELX", 4, BUSTER_LINK_FIXUP_LOAD_GOT },
+};
+
+// A relocation of a section: its field's offset, its symbol's number, its type and its addend.
+typedef struct TapeAssemblyReloc TapeAssemblyReloc;
+struct TapeAssemblyReloc
+{
+    uint64_t offset;
+    int64_t addend;
+    uint32_t symbol;
+    uint32_t type;
+};
+
+// The object as the writer reads it: its sections' headers and names, its symbols and their names (the fake link the
+// sink's naming reads: a symbol's number is its name's), and what the walk keeps.
+typedef struct TapeAssembly TapeAssembly;
+struct TapeAssembly
+{
+    const uint8_t* object;
+    uint64_t size;
+    const Elf64_Shdr* headers;
+    uint32_t section_count;
+    const char* section_names;
+    uint64_t section_names_size;
+    const Elf64_Sym* symbols;
+    uint32_t symbol_count;
+    const char* strings;
+    uint64_t strings_size;
+    // Each section's relocation section (0: none).
+    uint32_t* relocations;
+    // The defined symbols, by section and offset, and where each section's start in that order.
+    uint32_t* defined;
+    uint32_t* defined_begin;
+    Link link;
+    AssemblyNames names;
+    const char* reason;
+};
+
+// A defined symbol's place, for its order: its section, offset and number.
+typedef struct TapeAssemblyPlace TapeAssemblyPlace;
+struct TapeAssemblyPlace
+{
+    uint64_t value;
+    uint32_t section;
+    uint32_t symbol;
+};
+
+static int tape_assembly_by_place(const void* left, const void* right)
+{
+    const TapeAssemblyPlace* x = (const TapeAssemblyPlace*)left;
+    const TapeAssemblyPlace* y = (const TapeAssemblyPlace*)right;
+    return x->section != y->section ? (x->section < y->section ? -1 : 1) : x->value != y->value ? (x->value < y->value ? -1 : 1) :
+           x->symbol != y->symbol ? (x->symbol < y->symbol ? -1 : 1) : 0;
+}
+
+static int tape_assembly_by_offset(const void* left, const void* right)
+{
+    const TapeAssemblyReloc* a = (const TapeAssemblyReloc*)left;
+    const TapeAssemblyReloc* b = (const TapeAssemblyReloc*)right;
+    return a->offset != b->offset ? (a->offset < b->offset ? -1 : 1) : 0;
+}
+
+// A section's name, or NULL where its index into .shstrtab isn't one.
+static const char* tape_assembly_section_name(const TapeAssembly* assembly, uint32_t section)
+{
+    const uint32_t at = assembly->headers[section].sh_name;
+    return at < assembly->section_names_size && memchr(assembly->section_names + at, 0, assembly->section_names_size - at) != NULL ? assembly->section_names + at : NULL;
+}
+
+// Reads the object's headers, sections, symbols and names; false, with the reason, where it isn't a relocatable x86-64
+// file whose tables lie within it, or where a name would print ambiguously.
+static bool tape_assembly_read(TapeAssembly* assembly, Arena* scratch)
+{
+    const Elf64_Ehdr* header = (const Elf64_Ehdr*)assembly->object;
+    bool ok = assembly->size >= sizeof(Elf64_Ehdr) && memcmp(header->e_ident, ELFMAG, SELFMAG) == 0 && header->e_ident[EI_CLASS] == ELFCLASS64 &&
+              header->e_type == ET_REL && header->e_machine == EM_X86_64 && header->e_shentsize == sizeof(Elf64_Shdr) && header->e_shnum != 0 &&
+              header->e_shoff <= assembly->size && (uint64_t)header->e_shnum * sizeof(Elf64_Shdr) <= assembly->size - header->e_shoff &&
+              header->e_shoff % 8 == 0 && header->e_shstrndx < header->e_shnum;
+    assembly->headers = ok ? (const Elf64_Shdr*)(assembly->object + header->e_shoff) : NULL;
+    assembly->section_count = ok ? header->e_shnum : 0;
+    for (uint32_t s = 1; ok && s < assembly->section_count; s += 1)
+    {
+        const Elf64_Shdr* section = assembly->headers + s;
+        ok = section->sh_type == SHT_NOBITS || (section->sh_offset <= assembly->size && section->sh_size <= assembly->size - section->sh_offset);
+        ok = ok && (section->sh_addralign & (section->sh_addralign - 1)) == 0;
+    }
+    if (ok)
+    {
+        const Elf64_Shdr* names = assembly->headers + header->e_shstrndx;
+        assembly->section_names = (const char*)assembly->object + names->sh_offset;
+        assembly->section_names_size = names->sh_size;
+    }
+    uint32_t symbol_section = 0;
+    for (uint32_t s = 1; ok && s < assembly->section_count; s += 1)
+    {
+        symbol_section = assembly->headers[s].sh_type == SHT_SYMTAB ? s : symbol_section;
+        ok = tape_assembly_section_name(assembly, s) != NULL;
+    }
+    ok = ok && symbol_section != 0 && assembly->headers[symbol_section].sh_entsize == sizeof(Elf64_Sym) &&
+         assembly->headers[symbol_section].sh_offset % 8 == 0 && assembly->headers[symbol_section].sh_link < assembly->section_count &&
+         assembly->headers[assembly->headers[symbol_section].sh_link].sh_type == SHT_STRTAB;
+    if (ok)
+    {
+        const Elf64_Shdr* table = assembly->headers + symbol_section;
+        const Elf64_Shdr* strings = assembly->headers + table->sh_link;
+        assembly->symbols = (const Elf64_Sym*)(assembly->object + table->sh_offset);
+        assembly->symbol_count = (uint32_t)(table->sh_size / sizeof(Elf64_Sym));
+        assembly->strings = (const char*)assembly->object + strings->sh_offset;
+        assembly->strings_size = strings->sh_size;
+        ok = assembly->symbol_count != 0 && assembly->strings_size != 0 && assembly->strings[assembly->strings_size - 1] == 0;
+    }
+    assembly->reason = ok ? NULL : "an object the -S writer can't read";
+
+    // The relocation sections, by the section they relocate.
+    assembly->relocations = ok ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, assembly->section_count) : NULL;
+    if (assembly->relocations != NULL)
+    {
+        memset(assembly->relocations, 0, (uint64_t)assembly->section_count * sizeof(uint32_t));
+    }
+    for (uint32_t s = 1; ok && s < assembly->section_count; s += 1)
+    {
+        const Elf64_Shdr* section = assembly->headers + s;
+        if (section->sh_type == SHT_RELA && section->sh_size != 0)
+        {
+            ok = section->sh_info != 0 && section->sh_info < assembly->section_count && section->sh_link == symbol_section &&
+                 section->sh_entsize == sizeof(Elf64_Rela) && section->sh_offset % 8 == 0 && assembly->relocations[section->sh_info] == 0;
+            assembly->relocations[section->sh_info] = ok ? s : 0;
+            assembly->reason = ok ? NULL : "a relocation section the -S writer can't read";
+        }
+        else if (section->sh_type == SHT_REL || section->sh_type == SHT_GROUP || section->sh_type == SHT_SYMTAB_SHNDX)
+        {
+            ok = false;
+            assembly->reason = "a section the -S writer doesn't print (REL, a group or extended indices)";
+        }
+    }
+
+    // The fake link the sink's naming reads (assembly_name), and the names' table of uses: each symbol's own name, but
+    // a section's, whose label is `.Lbuster.s` and its number.
+    Link* link = &assembly->link;
+    const uint32_t count = assembly->symbol_count;
+    link->names.bytes = ok ? BUSTER_ARENA_PUSH_ARRAY(scratch, const uint8_t*, count) : NULL;
+    link->names.length = link->names.bytes != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count) : NULL;
+    link->symbols.name = link->names.length != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, NameId, count) : NULL;
+    assembly->names.own = link->symbols.name != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count) : NULL;
+    assembly->names.widths = assembly->names.own != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, X86_FORM_COUNT) : NULL;
+    uint32_t slots = 16;
+    while (slots < 2u * (uint64_t)count && slots < (UINT32_C(1) << 31))
+    {
+        slots *= 2;
+    }
+    uint32_t* table = assembly->names.widths != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots) : NULL;
+    if (ok && table == NULL)
+    {
+        ok = false;
+        assembly->reason = "no memory for the object's tables";
+    }
+    if (ok)
+    {
+        memset(assembly->names.widths, 0, X86_FORM_COUNT);
+        memset(table, 0, (uint64_t)slots * sizeof(uint32_t));
+        link->symbols.count = count;
+        link->names.count = count;
+    }
+    const uint64_t prefix = 2;
+    for (uint32_t s = 0; ok && s < count; s += 1)
+    {
+        const Elf64_Sym* symbol = assembly->symbols + s;
+        const uint8_t type = ELF64_ST_TYPE(symbol->st_info);
+        ok = symbol->st_name < assembly->strings_size;
+        const char* name = ok ? assembly->strings + symbol->st_name : "";
+        const uint64_t length = strlen(name);
+        const bool own = s != 0 && type != STT_SECTION && type != STT_FILE;
+        link->names.bytes[s] = (const uint8_t*)name;
+        link->names.length[s] = (uint32_t)length;
+        link->symbols.name[s] = s;
+        assembly->names.own[s] = own ? 1 : 0;
+        // A symbol the writer prints: a name of its own on one line, not a local label's (which the assembler would keep
+        // out of the symbol table), and one symbol's alone.
+        ok = ok && (!own || (length != 0 && length < UINT32_MAX && !(length >= prefix && name[0] == '.' && name[1] == 'L') && memchr(name, '\n', length) == NULL));
+        ok = ok && type != STT_FILE && type != STT_COMMON && (symbol->st_shndx < SHN_LORESERVE || type == STT_SECTION);
+        ok = ok && (symbol->st_shndx == SHN_UNDEF || symbol->st_shndx < assembly->section_count);
+        ok = ok && (s == 0 || ELF64_ST_BIND(symbol->st_info) == STB_LOCAL || ELF64_ST_BIND(symbol->st_info) == STB_GLOBAL || ELF64_ST_BIND(symbol->st_info) == STB_WEAK);
+        assembly->reason = ok ? NULL : "a symbol the -S writer doesn't print (a local label's name, one with a line break, a file's, a common or absolute one)";
+        if (ok && own)
+        {
+            uint32_t slot = (uint32_t)link_hash((const uint8_t*)name, length) & (slots - 1);
+            while (table[slot] != 0 && strcmp(assembly->strings + assembly->symbols[table[slot]].st_name, name) != 0)
+            {
+                slot = (slot + 1) & (slots - 1);
+            }
+            ok = table[slot] == 0;
+            table[slot] = s;
+            assembly->reason = ok ? NULL : "two symbols of one name";
+        }
+    }
+
+    // The defined symbols by section and offset.
+    assembly->defined = ok ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count) : NULL;
+    assembly->defined_begin = assembly->defined != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)assembly->section_count + 1) : NULL;
+    if (ok && assembly->defined_begin == NULL)
+    {
+        ok = false;
+        assembly->reason = "no memory for the object's tables";
+    }
+    TapeAssemblyPlace* places = ok ? BUSTER_ARENA_PUSH_ARRAY(scratch, TapeAssemblyPlace, count) : NULL;
+    if (ok && places == NULL)
+    {
+        ok = false;
+        assembly->reason = "no memory for the object's tables";
+    }
+    if (ok)
+    {
+        uint32_t defined = 0;
+        for (uint32_t s = 1; s < count; s += 1)
+        {
+            const Elf64_Sym* symbol = assembly->symbols + s;
+            if (symbol->st_shndx != SHN_UNDEF && ELF64_ST_TYPE(symbol->st_info) != STT_SECTION)
+            {
+                places[defined] = (TapeAssemblyPlace){ .value = symbol->st_value, .section = symbol->st_shndx, .symbol = s };
+                defined += 1;
+            }
+        }
+        qsort(places, defined, sizeof(*places), tape_assembly_by_place);
+        for (uint32_t d = 0; d < defined; d += 1)
+        {
+            assembly->defined[d] = places[d].symbol;
+        }
+        uint32_t at = 0;
+        for (uint32_t s = 0; s <= assembly->section_count; s += 1)
+        {
+            while (at < defined && assembly->symbols[assembly->defined[at]].st_shndx < s)
+            {
+                at += 1;
+            }
+            assembly->defined_begin[s] = at;
+        }
+    }
+    return ok;
+}
+
+// A section's relocations in offset order, on `scratch`; *count of them. False, with the reason, for one the writer
+// doesn't print or one off the section.
+static bool tape_assembly_relocations(TapeAssembly* assembly, uint32_t section, Arena* scratch, TapeAssemblyReloc** relocations, uint32_t* count)
+{
+    const uint32_t relocation_section = assembly->relocations[section];
+    const Elf64_Shdr* header = assembly->headers + relocation_section;
+    const uint64_t total = relocation_section != 0 ? header->sh_size / sizeof(Elf64_Rela) : 0;
+    const Elf64_Rela* in = relocation_section != 0 ? (const Elf64_Rela*)(assembly->object + header->sh_offset) : NULL;
+    TapeAssemblyReloc* out = total != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, TapeAssemblyReloc, total) : NULL;
+    bool ok = total < UINT32_MAX && (total == 0 || out != NULL);
+    assembly->reason = ok ? NULL : "no memory for the object's tables";
+    bool ordered = true;
+    const uint64_t size = assembly->headers[section].sh_size;
+    for (uint64_t r = 0; ok && r < total; r += 1)
+    {
+        const uint32_t type = (uint32_t)ELF64_R_TYPE(in[r].r_info);
+        const uint32_t symbol = (uint32_t)ELF64_R_SYM(in[r].r_info);
+        const uint32_t width = type < BUSTER_TAPE_ASSEMBLY_TYPES ? tape_assembly_types[type].width : 0;
+        ok = width != 0 && symbol != 0 && symbol < assembly->symbol_count && in[r].r_offset <= size && width <= size - in[r].r_offset;
+        assembly->reason = ok ? NULL : "a relocation the -S writer doesn't print";
+        out[r] = (TapeAssemblyReloc){
+            .offset = in[r].r_offset,
+            .addend = in[r].r_addend,
+            .symbol = symbol,
+            .type = type,
+        };
+        ordered = ordered && (r == 0 || out[r - 1].offset <= out[r].offset);
+    }
+    if (ok && !ordered)
+    {
+        qsort(out, total, sizeof(*out), tape_assembly_by_offset);
+    }
+    for (uint64_t r = 1; ok && r < total; r += 1)
+    {
+        ok = out[r - 1].offset + tape_assembly_types[out[r - 1].type].width <= out[r].offset;
+        assembly->reason = ok ? NULL : "overlapping relocations";
+    }
+    *relocations = out;
+    *count = (uint32_t)total;
+    return ok;
+}
+
+// A symbol's attributes and label: its binding, visibility, type and size, then `name:`.
+static void tape_assembly_label(AssemblyText* text, const TapeAssembly* assembly, uint32_t s)
+{
+    const Elf64_Sym* symbol = assembly->symbols + s;
+    const uint8_t bind = ELF64_ST_BIND(symbol->st_info);
+    const uint8_t type = ELF64_ST_TYPE(symbol->st_info);
+    const uint8_t visibility = ELF64_ST_VISIBILITY(symbol->st_other);
+    static const char* const visibilities[4] = { NULL, "\t.internal ", "\t.hidden ", "\t.protected " };
+    if (bind != STB_LOCAL)
+    {
+        assembly_append(text, bind == STB_WEAK ? "\t.weak " : "\t.globl ");
+        assembly_name(text, &assembly->link, &assembly->names, s);
+        assembly_append(text, "\n");
+    }
+    if (visibility != STV_DEFAULT)
+    {
+        assembly_append(text, visibilities[visibility]);
+        assembly_name(text, &assembly->link, &assembly->names, s);
+        assembly_append(text, "\n");
+    }
+    const char* kind = type == STT_FUNC ? ", @function\n" : type == STT_OBJECT ? ", @object\n" : type == STT_TLS ? ", @tls_object\n" :
+                       type == STT_GNU_IFUNC ? ", @gnu_indirect_function\n" : NULL;
+    if (kind != NULL)
+    {
+        assembly_append(text, "\t.type ");
+        assembly_name(text, &assembly->link, &assembly->names, s);
+        assembly_append(text, kind);
+    }
+    if (symbol->st_size != 0)
+    {
+        assembly_append(text, "\t.size ");
+        assembly_name(text, &assembly->link, &assembly->names, s);
+        assembly_append(text, ", ");
+        assembly_unsigned(text, symbol->st_size);
+        assembly_append(text, "\n");
+    }
+    assembly_name(text, &assembly->link, &assembly->names, s);
+    assembly_append(text, ":\n");
+}
+
+// A relocated field: `.quad` or `.long` of its symbol and addend (`-.` after a PC-relative one) where the field is zero
+// and the directive makes its type, else `.reloc` of the type and the field's own bytes.
+static void tape_assembly_field(AssemblyText* text, const TapeAssembly* assembly, const TapeAssemblyReloc* relocation, const uint8_t* field)
+{
+    const uint32_t type = relocation->type;
+    const uint32_t width = tape_assembly_types[type].width;
+    bool zero = true;
+    for (uint32_t i = 0; i < width; i += 1)
+    {
+        zero = zero && field[i] == 0;
+    }
+    const bool directive = zero && (type == R_X86_64_64 || type == R_X86_64_32 || type == R_X86_64_PC32 || type == R_X86_64_PC64 ||
+                                    type == R_X86_64_DTPOFF64 || type == R_X86_64_DTPOFF32);
+    if (directive)
+    {
+        assembly_append(text, width == 8 ? "\t.quad " : "\t.long ");
+        assembly_name(text, &assembly->link, &assembly->names, relocation->symbol);
+        assembly_append(text, type == R_X86_64_DTPOFF64 || type == R_X86_64_DTPOFF32 ? "@DTPOFF" : "");
+        assembly_addend(text, relocation->addend);
+        assembly_append(text, type == R_X86_64_PC32 || type == R_X86_64_PC64 ? "-.\n" : "\n");
+    }
+    else
+    {
+        assembly_append(text, "\t.reloc ., ");
+        assembly_append(text, tape_assembly_types[type].name);
+        assembly_append(text, ", ");
+        assembly_name(text, &assembly->link, &assembly->names, relocation->symbol);
+        assembly_addend(text, relocation->addend);
+        assembly_append(text, "\n");
+        assembly_plain_bytes(text, field, width);
+    }
+}
+
+// A section's bytes from `at` to `end` with the relocated fields among them (from *cursor): rows of bytes, `.string`
+// in a string section, `.zero` in a zero-fill one.
+static void tape_assembly_bytes(AssemblyText* text, const TapeAssembly* assembly, const uint8_t* bytes, uint64_t at, uint64_t end, bool strings, bool zero_fill,
+                                const TapeAssemblyReloc* relocations, uint32_t relocation_count, uint32_t* cursor)
+{
+    while (!text->full && at < end)
+    {
+        const bool field = *cursor < relocation_count && relocations[*cursor].offset < end;
+        const uint64_t stop = field ? relocations[*cursor].offset : end;
+        if (stop > at && zero_fill)
+        {
+            assembly_append(text, "\t.zero ");
+            assembly_unsigned(text, stop - at);
+            assembly_append(text, "\n");
+        }
+        else if (stop > at && strings)
+        {
+            assembly_strings(text, bytes + at, stop - at);
+        }
+        else if (stop > at)
+        {
+            assembly_plain_bytes(text, bytes + at, stop - at);
+        }
+        at = stop;
+        if (field)
+        {
+            tape_assembly_field(text, assembly, relocations + *cursor, bytes + at);
+            at += tape_assembly_types[relocations[*cursor].type].width;
+            *cursor += 1;
+        }
+    }
+}
+
+// Whether a stretch from `at` to `stop` ends outside every relocated field from `cursor` on: a symbol inside a field
+// is one the writer doesn't print.
+static bool tape_assembly_whole_fields(const TapeAssemblyReloc* relocations, uint32_t relocation_count, uint32_t cursor, uint64_t stop)
+{
+    bool whole = true;
+    for (uint32_t f = cursor; whole && f < relocation_count && relocations[f].offset < stop; f += 1)
+    {
+        whole = relocations[f].offset + tape_assembly_types[relocations[f].type].width <= stop;
+    }
+    return whole;
+}
+
+// The code's records, as the disassembler reads them and what the walk prints of each.
+typedef struct TapeAssemblyCode TapeAssemblyCode;
+struct TapeAssemblyCode
+{
+    X86Decoded* records;
+    // Each record's state: TAPE_ASSEMBLY_*.
+    uint8_t* state;
+    // A branch's target record (UINT32_MAX: none), and each record's displacement's and immediate's relocation
+    // (UINT32_MAX: none).
+    uint32_t* target;
+    uint32_t* displacement;
+    uint32_t* immediate;
+    uint32_t count;
+    // The switch tables inside the code (tape_assembly_dispatches): each one's offset and its entries' count (0: one
+    // printed as its bytes).
+    uint32_t* tables;
+    uint32_t* table_entries;
+    uint32_t table_count;
+};
+
+// A record printed as an instruction (else as its bytes); one a branch reaches, whose label goes before it; and one
+// printed as its bytes under its spelling as a comment, which an assembler encodes otherwise ({load}'s direction,
+// which clang doesn't take, and xchg's operands).
+#define BUSTER_TAPE_ASSEMBLY_SPELLED 1u
+#define BUSTER_TAPE_ASSEMBLY_TARGETED 2u
+#define BUSTER_TAPE_ASSEMBLY_COMMENTED 4u
+
+// The record whose offset is `offset`, or UINT32_MAX.
+static uint32_t tape_assembly_record_at(const TapeAssemblyCode* code, uint64_t offset)
+{
+    uint32_t low = 0;
+    uint32_t high = code->count;
+    while (low < high)
+    {
+        const uint32_t middle = low + (high - low) / 2;
+        if (code->records[middle].offset < offset)
+        {
+            low = middle + 1;
+        }
+        else
+        {
+            high = middle;
+        }
+    }
+    return low < code->count && code->records[low].offset == offset ? low : UINT32_MAX;
+}
+
+// Whether GNU as and clang encode the record's spelling differently: xchg between two registers, whose AT&T first
+// operand GNU as puts in ModRM.reg and clang in ModRM.rm.
+static bool tape_assembly_assemblers_differ(const X86Instruction* record, const X86FormDescription* form)
+{
+    const uint32_t opcode = assembly_opcode(form);
+    const bool register_direct = (record->mode & BUSTER_X86_MODE_MEMORY) == 0 && form->rm != BUSTER_X86_OPERAND_NONE;
+    return form->family == BUSTER_X86_FAMILY_LEGACY && form->opcode_bytes == 1 && (opcode == 0x86 || opcode == 0x87) && register_direct && record->reg != record->rm;
+}
+
+// Tape's switch dispatch (c_tape_cc.c's tape_cc_switch_end): lea rcx, [rip + 9]; movsxd rax, dword [rcx + rax * 4];
+// add rax, rcx; jmp rax, which the switch's table of offsets from itself follows in .text, after `cmp rax, range` and
+// `ja` before it.
+static const uint8_t tape_assembly_dispatch[16] = { 0x48, 0x8d, 0x0d, 0x09, 0x00, 0x00, 0x00, 0x48, 0x63, 0x04, 0x81, 0x48, 0x01, 0xc8, 0xff, 0xe0 };
+
+// The offsets in the code where the dispatch's bytes are, 64 places a step: the decoder then reads up to each, so that
+// it takes the table after one as the table and not as instructions. Returns their count (at most capacity).
+static uint32_t tape_assembly_dispatches(const uint8_t* bytes, uint64_t size, uint32_t* places, uint32_t capacity)
+{
+    uint32_t count = 0;
+    const __m512i lea = _mm512_set1_epi8(0x48);
+    const __m512i opcode = _mm512_set1_epi8((char)0x8d);
+    const __m512i modrm = _mm512_set1_epi8(0x0d);
+    const __m512i displacement = _mm512_set1_epi8(0x09);
+    const uint64_t starts = size >= sizeof(tape_assembly_dispatch) ? size - sizeof(tape_assembly_dispatch) + 1 : 0;
+    for (uint64_t at = 0; at < starts; at += 64)
+    {
+        // Each place's first four bytes, read from four loads a byte apart, none past the section's end.
+        const uint64_t left = starts - at;
+        const __mmask64 live = left >= 64 ? ~UINT64_C(0) : _bzhi_u64(~UINT64_C(0), (uint32_t)left);
+        __mmask64 found = _mm512_mask_cmpeq_epi8_mask(live, _mm512_maskz_loadu_epi8(live, bytes + at), lea);
+        found = _mm512_mask_cmpeq_epi8_mask(found, _mm512_maskz_loadu_epi8(found, bytes + at + 1), opcode);
+        found = _mm512_mask_cmpeq_epi8_mask(found, _mm512_maskz_loadu_epi8(found, bytes + at + 2), modrm);
+        found = _mm512_mask_cmpeq_epi8_mask(found, _mm512_maskz_loadu_epi8(found, bytes + at + 3), displacement);
+        while (found != 0 && count < capacity)
+        {
+            const uint64_t place = at + (uint64_t)__builtin_ctzll(found);
+            places[count] = (uint32_t)place;
+            count += memcmp(bytes + place, tape_assembly_dispatch, sizeof(tape_assembly_dispatch)) == 0 ? 1u : 0u;
+            found &= found - 1;
+        }
+    }
+    return count;
+}
+
+// Whether the two records before `count` are a dispatch's bound, `cmp rax, range` (or eax's) and `ja`, ending at `at`;
+// its range in *range.
+static bool tape_assembly_dispatch_bound(const X86Decoded* records, uint32_t count, uint64_t at, uint64_t* range)
+{
+    bool bound = count >= 2 && (uint64_t)records[count - 1].offset + records[count - 1].length == at &&
+                 records[count - 2].offset + records[count - 2].length == records[count - 1].offset;
+    if (bound)
+    {
+        const X86Instruction* compare = &records[count - 2].instruction;
+        const X86FormDescription* compare_form = x86_form_description(compare->form);
+        const X86FormDescription* jump_form = x86_form_description(records[count - 1].instruction.form);
+        bound = strcmp(compare_form->mnemonic, "cmp") == 0 && compare_form->syntax == X86_SYNTAX_RM_IMM && (compare->mode & BUSTER_X86_MODE_MEMORY) == 0 &&
+                compare->rm == 0 && compare->immediate >= 0 && jump_form->syntax == X86_SYNTAX_REL && strcmp(jump_form->mnemonic, "ja") == 0;
+        *range = bound ? (uint64_t)compare->immediate : 0;
+    }
+    return bound;
+}
+
+// Decodes an executable section's bytes into records, from each place the decoder stops at again past the next symbol
+// there (or the section's end), and past each switch table; encodes them again, and marks each that gives its bytes
+// (with {disp32} where its displacement is longer than it needs) and that the walk can spell.
+static bool tape_assembly_decode(TapeAssembly* assembly, uint32_t section, const uint8_t* bytes, uint64_t size, const TapeAssemblyReloc* relocations,
+                                 uint32_t relocation_count, Arena* scratch, TapeAssemblyCode* code)
+{
+    // The dispatches' places and the tables, before the records, which grow at the arena's end.
+    const uint32_t place_capacity = (uint32_t)(size / sizeof(tape_assembly_dispatch)) + 1u;
+    uint32_t* const places = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, place_capacity);
+    code->tables = places != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, place_capacity) : NULL;
+    code->table_entries = code->tables != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, place_capacity) : NULL;
+    const uint32_t place_count = code->table_entries != NULL ? tape_assembly_dispatches(bytes, size, places, place_capacity) : 0;
+    uint32_t place = 0;
+    uint64_t capacity = size / 2 + 64;
+    X86Decoded* records = code->table_entries != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, X86Decoded, capacity) : NULL;
+    bool ok = records != NULL;
+    uint32_t count = 0;
+    uint64_t at = 0;
+    const uint32_t begin = assembly->defined_begin[section];
+    const uint32_t end = assembly->defined_begin[section + 1];
+    uint32_t next_symbol = begin;
+    while (ok && at < size)
+    {
+        while (place < place_count && places[place] < at)
+        {
+            place += 1;
+        }
+        // Up to the next dispatch's place.
+        const uint64_t limit = place < place_count ? places[place] : size;
+        X86DecodeResult result = { .status = X86_DECODE_OK };
+        if (limit > at)
+        {
+            result = x86_disassemble(bytes + at, limit - at, records + count, capacity - count);
+            for (uint64_t r = 0; r < result.count; r += 1)
+            {
+                records[count + r].offset += (uint32_t)at;
+            }
+            count += (uint32_t)result.count;
+            at += result.consumed;
+        }
+        if (result.status == X86_DECODE_OK && at == limit && limit < size)
+        {
+            // At a dispatch: its four records, then its table, whose entries' count its bound gives.
+            result = x86_disassemble(bytes + at, sizeof(tape_assembly_dispatch), records + count, capacity - count);
+            uint64_t range = 0;
+            const bool whole = result.status == X86_DECODE_OK && result.count == 4 && result.consumed == sizeof(tape_assembly_dispatch);
+            const bool bound = whole && tape_assembly_dispatch_bound(records, count, at, &range);
+            for (uint64_t r = 0; whole && r < result.count; r += 1)
+            {
+                records[count + r].offset += (uint32_t)at;
+            }
+            count += whole ? 4u : 0u;
+            at += whole ? sizeof(tape_assembly_dispatch) : 0;
+            const uint64_t table_end = at + (range + 1) * 4;
+            if (bound && table_end <= size)
+            {
+                code->tables[code->table_count] = (uint32_t)at;
+                code->table_entries[code->table_count] = (uint32_t)range + 1u;
+                code->table_count += 1;
+                at = table_end;
+            }
+            // Past this place, unless the room ran out (again from here, with more): where the bytes weren't a dispatch's,
+            // the decoder reads on from them.
+            place += result.status != X86_DECODE_OUTPUT_FULL ? 1u : 0u;
+            result.status = result.status == X86_DECODE_OUTPUT_FULL ? X86_DECODE_OUTPUT_FULL : X86_DECODE_OK;
+        }
+        if (result.status == X86_DECODE_OUTPUT_FULL)
+        {
+            // More room, after the records (the arena's next push follows them).
+            X86Decoded* more = BUSTER_ARENA_PUSH_ARRAY(scratch, X86Decoded, capacity);
+            ok = more == records + capacity;
+            capacity *= 2;
+        }
+        else if (result.status == X86_DECODE_TRUNCATED && at < size && limit < size)
+        {
+            // A record across a dispatch's place, which is then no dispatch's: read on from the record.
+            place += 1;
+        }
+        else if (result.status != X86_DECODE_OK)
+        {
+            // Bytes the decoder doesn't read: printed as bytes up to the next symbol past them.
+            while (next_symbol < end && assembly->symbols[assembly->defined[next_symbol]].st_value <= at)
+            {
+                next_symbol += 1;
+            }
+            at = next_symbol < end && assembly->symbols[assembly->defined[next_symbol]].st_value < size ? assembly->symbols[assembly->defined[next_symbol]].st_value : size;
+        }
+    }
+    code->records = records;
+    code->count = count;
+    code->state = ok ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)count + 1) : NULL;
+    code->target = code->state != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : NULL;
+    code->displacement = code->target != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : NULL;
+    code->immediate = code->displacement != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : NULL;
+    X86Instruction* instructions = code->immediate != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, X86Instruction, (uint64_t)count + 1) : NULL;
+    uint32_t* offsets = instructions != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : NULL;
+    uint8_t* encoded = offsets != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, BUSTER_X86_ENCODER_CAPACITY(count + 1)) : NULL;
+    ok = ok && encoded != NULL;
+    assembly->reason = ok ? NULL : "no memory for the code's records";
+    if (ok)
+    {
+        memset(code->state, BUSTER_TAPE_ASSEMBLY_SPELLED, count);
+        memset(code->target, 0xff, (uint64_t)count * sizeof(uint32_t));
+        memset(code->displacement, 0xff, (uint64_t)count * sizeof(uint32_t));
+        memset(code->immediate, 0xff, (uint64_t)count * sizeof(uint32_t));
+        for (uint32_t r = 0; r < count; r += 1)
+        {
+            instructions[r] = records[r].instruction;
+        }
+        const int64_t length = count != 0 ? x86_encode(instructions, count, encoded, BUSTER_X86_ENCODER_CAPACITY(count + 1), offsets, NULL) : 0;
+        ok = length >= 0;
+        assembly->reason = ok ? NULL : "the code's records don't encode";
+        offsets[count] = (uint32_t)(length >= 0 ? length : 0);
+    }
+    for (uint32_t r = 0; ok && r < count; r += 1)
+    {
+        // A record is spelled where it encodes to its own bytes (with {disp32} where the decoder read a longer
+        // displacement than the encoder writes), and isn't one an assembler encodes otherwise.
+        X86Decoded* record = records + r;
+        X86Instruction* instruction = &record->instruction;
+        const uint8_t* own = bytes + record->offset;
+        bool same = record->address32 == 0 && offsets[r + 1] - offsets[r] == record->length && memcmp(encoded + offsets[r], own, record->length) == 0;
+        const uint32_t mode = instruction->mode;
+        if (!same && record->address32 == 0 && (mode & BUSTER_X86_MODE_MEMORY) && (mode & BUSTER_X86_MODE_BASE) && !(mode & BUSTER_X86_MODE_DISP32))
+        {
+            X86Instruction longer = *instruction;
+            longer.mode = (uint8_t)(mode | BUSTER_X86_MODE_DISP32);
+            uint8_t again[BUSTER_X86_ENCODER_CAPACITY(1)];
+            const int64_t length = x86_encode(&longer, 1, again, sizeof(again), NULL, NULL);
+            same = length == record->length && memcmp(again, own, record->length) == 0;
+            instruction->mode = same ? longer.mode : instruction->mode;
+        }
+        const X86FormDescription* form = x86_form_description(instruction->form);
+        const bool spelled = same && assembly_operands(form->syntax) != NULL;
+        const bool otherwise = assembly_direction(instruction, form) != NULL || tape_assembly_assemblers_differ(instruction, form);
+        code->state[r] = spelled ? (otherwise ? BUSTER_TAPE_ASSEMBLY_COMMENTED : BUSTER_TAPE_ASSEMBLY_SPELLED) : 0;
+    }
+    // The relocations on records' fields: a record with one off them, or across records, is its bytes.
+    uint32_t r = 0;
+    for (uint32_t f = 0; ok && f < relocation_count; f += 1)
+    {
+        const TapeAssemblyReloc* relocation = relocations + f;
+        const uint64_t field_end = relocation->offset + tape_assembly_types[relocation->type].width;
+        while (r < count && (uint64_t)records[r].offset + records[r].length <= relocation->offset)
+        {
+            r += 1;
+        }
+        const bool within = r < count && records[r].offset <= relocation->offset && field_end <= (uint64_t)records[r].offset + records[r].length;
+        bool placed = false;
+        if (within && (code->state[r] & BUSTER_TAPE_ASSEMBLY_SPELLED) && tape_assembly_types[relocation->type].kind != 0)
+        {
+            const X86Instruction* instruction = &records[r].instruction;
+            const X86FormDescription* form = x86_form_description(instruction->form);
+            const uint64_t to_end = (uint64_t)records[r].offset + records[r].length - relocation->offset;
+            const uint32_t width = tape_assembly_types[relocation->type].width;
+            const bool addressed = (instruction->mode & BUSTER_X86_MODE_MEMORY) != 0 || form->syntax == X86_SYNTAX_REL;
+            const uint32_t displacement_bytes = form->relative_bytes != 0 ? form->relative_bytes : 4;
+            if (addressed && to_end == x86_fixup_distance(instruction->form, X86_FIXUP_DISPLACEMENT) && width == displacement_bytes && code->displacement[r] == UINT32_MAX)
+            {
+                code->displacement[r] = f;
+                placed = true;
+            }
+            else if (to_end == x86_fixup_distance(instruction->form, X86_FIXUP_IMMEDIATE) && width == form->immediate_bytes && code->immediate[r] == UINT32_MAX)
+            {
+                code->immediate[r] = f;
+                placed = true;
+            }
+        }
+        // Every record the field touches is its bytes.
+        for (uint32_t k = r; !placed && k < count && records[k].offset < field_end; k += 1)
+        {
+            code->state[k] = 0;
+        }
+    }
+    // A symbol inside a record: the record is its bytes, so that the label is at its offset.
+    for (uint32_t d = assembly->defined_begin[section]; ok && d < assembly->defined_begin[section + 1]; d += 1)
+    {
+        const uint64_t value = assembly->symbols[assembly->defined[d]].st_value;
+        uint32_t low = 0;
+        uint32_t high = count;
+        while (low < high)
+        {
+            const uint32_t middle = low + (high - low) / 2;
+            if ((uint64_t)records[middle].offset + records[middle].length <= value)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle;
+            }
+        }
+        if (low < count && records[low].offset < value)
+        {
+            code->state[low] = 0;
+        }
+    }
+    // Branches without a relocation: to their target record's label where the target is a record's start (spelled or
+    // not: the walk prints the label of each record a branch reaches), else their bytes (a relative displacement
+    // assembles to itself wherever the bytes around it keep their places).
+    for (uint32_t k = 0; ok && k < count; k += 1)
+    {
+        const X86Instruction* instruction = &records[k].instruction;
+        const X86FormDescription* form = x86_form_description(instruction->form);
+        if (form->syntax == X86_SYNTAX_REL && code->displacement[k] == UINT32_MAX && (code->state[k] & BUSTER_TAPE_ASSEMBLY_SPELLED))
+        {
+            const int64_t destination = (int64_t)records[k].offset + records[k].length + instruction->displacement;
+            const uint32_t target = destination >= 0 ? tape_assembly_record_at(code, (uint64_t)destination) : UINT32_MAX;
+            code->target[k] = target;
+            code->state[k] = target != UINT32_MAX ? BUSTER_TAPE_ASSEMBLY_SPELLED : 0;
+        }
+    }
+    for (uint32_t k = 0; ok && k < count; k += 1)
+    {
+        if (code->target[k] != UINT32_MAX)
+        {
+            code->state[code->target[k]] |= BUSTER_TAPE_ASSEMBLY_TARGETED;
+        }
+    }
+    // A table is its entries' labels where each reaches a record's start and no relocation or symbol is inside it, else
+    // its bytes.
+    uint32_t field = 0;
+    uint32_t symbol = begin;
+    for (uint32_t t = 0; ok && t < code->table_count; t += 1)
+    {
+        const uint64_t start = code->tables[t];
+        const uint64_t stop = start + (uint64_t)code->table_entries[t] * 4;
+        while (field < relocation_count && relocations[field].offset + tape_assembly_types[relocations[field].type].width <= start)
+        {
+            field += 1;
+        }
+        while (symbol < end && assembly->symbols[assembly->defined[symbol]].st_value <= start)
+        {
+            symbol += 1;
+        }
+        bool labeled = (field == relocation_count || relocations[field].offset >= stop) && (symbol == end || assembly->symbols[assembly->defined[symbol]].st_value >= stop);
+        for (uint64_t entry = start; labeled && entry < stop; entry += 4)
+        {
+            int32_t distance;
+            memcpy(&distance, bytes + entry, 4);
+            const int64_t destination = (int64_t)start + distance;
+            labeled = destination >= 0 && tape_assembly_record_at(code, (uint64_t)destination) != UINT32_MAX;
+        }
+        for (uint64_t entry = start; labeled && entry < stop; entry += 4)
+        {
+            int32_t distance;
+            memcpy(&distance, bytes + entry, 4);
+            code->state[tape_assembly_record_at(code, (uint64_t)((int64_t)start + distance))] |= BUSTER_TAPE_ASSEMBLY_TARGETED;
+        }
+        code->table_entries[t] = labeled ? code->table_entries[t] : 0;
+    }
+    return ok;
+}
+
+// A record's reference for the sink: its relocation's symbol and kind, and its addend as the source writes it (a
+// PC-relative field's plus the distance from the field to the record's end).
+static AssemblyReference tape_assembly_reference(const TapeAssemblyReloc* relocations, uint32_t index, const X86Decoded* record)
+{
+    AssemblyReference reference = { 0 };
+    if (index != UINT32_MAX)
+    {
+        const TapeAssemblyReloc* relocation = relocations + index;
+        const uint8_t kind = tape_assembly_types[relocation->type].kind;
+        const int64_t to_end = (int64_t)record->offset + record->length - (int64_t)relocation->offset;
+        reference = (AssemblyReference){
+            .addend = link_fixup_kinds[kind].pc_relative ? relocation->addend + to_end : relocation->addend,
+            .target = relocation->symbol,
+            .kind = kind,
+            .present = true,
+        };
+    }
+    return reference;
+}
+
+// The first symbol the section defines at `offset` (an index of `defined`), or UINT32_MAX.
+static uint32_t tape_assembly_symbol_at(const TapeAssembly* assembly, uint32_t section, uint64_t offset)
+{
+    uint32_t low = assembly->defined_begin[section];
+    uint32_t high = assembly->defined_begin[section + 1];
+    const uint32_t end = high;
+    while (low < high)
+    {
+        const uint32_t middle = low + (high - low) / 2;
+        if (assembly->symbols[assembly->defined[middle]].st_value < offset)
+        {
+            low = middle + 1;
+        }
+        else
+        {
+            high = middle;
+        }
+    }
+    return low < end && assembly->symbols[assembly->defined[low]].st_value == offset ? low : UINT32_MAX;
+}
+
+// A branch target's label, `.Lbuster.` section `.` record, as assembly_instruction names it.
+static void tape_assembly_target_label(AssemblyText* text, uint32_t section, uint32_t record)
+{
+    assembly_append(text, BUSTER_ASSEMBLY_PREFIX);
+    assembly_unsigned(text, section);
+    assembly_append(text, ".");
+    assembly_unsigned(text, record);
+    assembly_append(text, ":\n");
+}
+
+// An executable section: its records, its symbols' labels at their offsets, and its bytes where a record isn't spelled.
+static bool tape_assembly_code(AssemblyText* text, TapeAssembly* assembly, uint32_t section, const uint8_t* bytes, uint64_t size,
+                               const TapeAssemblyReloc* relocations, uint32_t relocation_count, Arena* scratch)
+{
+    TapeAssemblyCode code = { 0 };
+    bool ok = tape_assembly_decode(assembly, section, bytes, size, relocations, relocation_count, scratch, &code);
+    uint32_t label = assembly->defined_begin[section];
+    const uint32_t labels_end = assembly->defined_begin[section + 1];
+    uint32_t cursor = 0;
+    uint32_t r = 0;
+    uint32_t t = 0;
+    uint64_t at = 0;
+    while (ok && !text->full && at < size)
+    {
+        while (label < labels_end && assembly->symbols[assembly->defined[label]].st_value == at)
+        {
+            tape_assembly_label(text, assembly, assembly->defined[label]);
+            label += 1;
+        }
+        ok = label == labels_end || assembly->symbols[assembly->defined[label]].st_value > at;
+        assembly->reason = ok ? NULL : "a symbol inside a relocated field";
+        if (!ok)
+        {
+            break;
+        }
+        while (r < code.count && code.records[r].offset < at)
+        {
+            r += 1;
+        }
+        while (t < code.table_count && code.tables[t] < at)
+        {
+            t += 1;
+        }
+        if (t < code.table_count && code.tables[t] == at && code.table_entries[t] != 0)
+        {
+            // A switch table: each entry its case's label less the table's own.
+            assembly_append(text, BUSTER_ASSEMBLY_PREFIX);
+            assembly_unsigned(text, section);
+            assembly_append(text, ".j");
+            assembly_unsigned(text, t);
+            assembly_append(text, ":\n");
+            for (uint32_t entry = 0; entry < code.table_entries[t]; entry += 1)
+            {
+                int32_t distance;
+                memcpy(&distance, bytes + at + (uint64_t)entry * 4, 4);
+                assembly_append(text, "\t.long " BUSTER_ASSEMBLY_PREFIX);
+                assembly_unsigned(text, section);
+                assembly_append(text, ".");
+                assembly_unsigned(text, tape_assembly_record_at(&code, (uint64_t)((int64_t)at + distance)));
+                assembly_append(text, "-" BUSTER_ASSEMBLY_PREFIX);
+                assembly_unsigned(text, section);
+                assembly_append(text, ".j");
+                assembly_unsigned(text, t);
+                assembly_append(text, "\n");
+            }
+            at += (uint64_t)code.table_entries[t] * 4;
+            continue;
+        }
+        const bool starts = r < code.count && code.records[r].offset == at;
+        const bool spelled = starts && (code.state[r] & BUSTER_TAPE_ASSEMBLY_SPELLED) != 0;
+        const uint64_t next_label = label < labels_end ? assembly->symbols[assembly->defined[label]].st_value : size;
+        if (starts && (code.state[r] & BUSTER_TAPE_ASSEMBLY_TARGETED))
+        {
+            tape_assembly_target_label(text, section, r);
+        }
+        // int3's padding up to a function's 16 bytes: `.p2align 4, 0xcc`, as the full pipeline prints it.
+        uint64_t padding = 0;
+        if (spelled && bytes[at] == 0xcc && (at & 15) != 0)
+        {
+            const uint64_t aligned = (at + 15) & ~UINT64_C(15);
+            padding = aligned <= size && aligned <= next_label ? aligned - at : 0;
+            for (uint64_t k = 0; padding != 0 && k < padding; k += 1)
+            {
+                const uint32_t index = r + (uint32_t)k;
+                padding = index < code.count && code.records[index].offset == at + k && code.records[index].length == 1 && bytes[at + k] == 0xcc &&
+                          (code.state[index] & BUSTER_TAPE_ASSEMBLY_SPELLED) != 0 && (k == 0 || (code.state[index] & BUSTER_TAPE_ASSEMBLY_TARGETED) == 0) ? padding : 0;
+            }
+        }
+        if (padding != 0)
+        {
+            assembly_append(text, "\t.p2align 4, 0xcc\n");
+            at += padding;
+        }
+        else if (spelled)
+        {
+            const X86Decoded* record = code.records + r;
+            const AssemblyReference displacement = tape_assembly_reference(relocations, code.displacement[r], record);
+            const AssemblyReference immediate = tape_assembly_reference(relocations, code.immediate[r], record);
+            const X86FormDescription* form = x86_form_description(record->instruction.form);
+            const bool referenced = displacement.present || immediate.present;
+            const uint64_t mark = text->arena->length;
+            const char* reason = NULL;
+            bool printed = !(referenced && assembly_escaped(&record->instruction, form, immediate.present)) &&
+                           assembly_instruction(text, &assembly->link, &assembly->names, assembly->names.widths, &record->instruction, bytes + at, record->length, false,
+                                                &displacement, &immediate, section, code.target[r], &reason);
+            const uint32_t named = printed && code.target[r] != UINT32_MAX ? tape_assembly_symbol_at(assembly, section, code.records[code.target[r]].offset) : UINT32_MAX;
+            if (named != UINT32_MAX && !text->full)
+            {
+                // A branch to a symbol's place (a call of a function the unit defines, resolved in place): its name after
+                // the line.
+                text->arena->length -= 1;
+                assembly_append(text, "\t# ");
+                assembly_name(text, &assembly->link, &assembly->names, assembly->defined[named]);
+                assembly_append(text, "\n");
+            }
+            if (!printed && !text->full)
+            {
+                // A reference the record's operand doesn't spell: its bytes and fields.
+                arena_pop_to(text->arena, mark);
+                assembly_append(text, "\t# ");
+                assembly_append(text, form->mnemonic);
+                assembly_append(text, "\n");
+                tape_assembly_bytes(text, assembly, bytes, at, at + record->length, false, false, relocations, relocation_count, &cursor);
+            }
+            while (cursor < relocation_count && relocations[cursor].offset < at + record->length)
+            {
+                cursor += 1;
+            }
+            at += record->length;
+        }
+        else
+        {
+            // Bytes, up to the next spelled record, the next record a branch reaches, or the next label, none of which may
+            // be inside a field (a field is in no spelled record: tape_assembly_decode).
+            uint32_t next = r;
+            while (next < code.count && (code.records[next].offset <= at || (code.state[next] & (BUSTER_TAPE_ASSEMBLY_SPELLED | BUSTER_TAPE_ASSEMBLY_TARGETED)) == 0))
+            {
+                next += 1;
+            }
+            uint64_t stop = next < code.count ? code.records[next].offset : size;
+            stop = next_label < stop ? next_label : stop;
+            for (uint32_t k = t; k < code.table_count && code.tables[k] < stop; k += 1)
+            {
+                stop = code.tables[k] > at && code.table_entries[k] != 0 ? code.tables[k] : stop;
+            }
+            ok = tape_assembly_whole_fields(relocations, relocation_count, cursor, stop);
+            assembly->reason = ok ? NULL : "a symbol or a branch's target inside a relocated field";
+            if (!ok)
+            {
+                break;
+            }
+            if (starts)
+            {
+                // One record's bytes at a time where no field goes on past it, under its comment: its spelling where it has one
+                // and no field, else its mnemonic.
+                const X86Decoded* record = code.records + r;
+                const uint64_t record_end = at + record->length;
+                stop = record_end < stop && tape_assembly_whole_fields(relocations, relocation_count, cursor, record_end) ? record_end : stop;
+                const bool fielded = cursor < relocation_count && relocations[cursor].offset < record_end;
+                const X86FormDescription* form = x86_form_description(record->instruction.form);
+                const uint64_t mark = text->arena->length;
+                bool commented = false;
+                if ((code.state[r] & BUSTER_TAPE_ASSEMBLY_COMMENTED) && !fielded)
+                {
+                    // The sink's line, "\t" and the spelling, after "\t# ".
+                    const AssemblyReference none = { 0 };
+                    const char* reason = NULL;
+                    assembly_append(text, "\t#");
+                    commented = assembly_instruction(text, &assembly->link, &assembly->names, assembly->names.widths, &record->instruction, bytes + at, record->length,
+                                                     false, &none, &none, section, UINT32_MAX, &reason) &&
+                                !text->full;
+                    if (commented)
+                    {
+                        // "\t#\t..." to "\t# ...".
+                        text->arena->base[mark + 2] = ' ';
+                    }
+                    else
+                    {
+                        arena_pop_to(text->arena, mark);
+                    }
+                }
+                if (!commented)
+                {
+                    assembly_append(text, "\t# ");
+                    assembly_append(text, form->mnemonic);
+                    assembly_append(text, "\n");
+                }
+            }
+            tape_assembly_bytes(text, assembly, bytes, at, stop, false, false, relocations, relocation_count, &cursor);
+            at = stop;
+        }
+    }
+    while (ok && label < labels_end && assembly->symbols[assembly->defined[label]].st_value == size)
+    {
+        tape_assembly_label(text, assembly, assembly->defined[label]);
+        label += 1;
+    }
+    ok = ok && (text->full || label == labels_end);
+    assembly->reason = ok ? assembly->reason : assembly->reason != NULL ? assembly->reason : "a symbol past its section";
+    return ok;
+}
+
+// A data section: its symbols' labels at their offsets, and its bytes and fields between them. False, with the reason,
+// for a symbol inside a relocated field or past the section's end.
+static bool tape_assembly_data(AssemblyText* text, TapeAssembly* assembly, uint32_t section, const uint8_t* bytes, uint64_t size, bool strings, bool zero_fill,
+                               const TapeAssemblyReloc* relocations, uint32_t relocation_count)
+{
+    uint32_t label = assembly->defined_begin[section];
+    const uint32_t labels_end = assembly->defined_begin[section + 1];
+    uint32_t cursor = 0;
+    uint64_t at = 0;
+    bool ok = true;
+    bool done = false;
+    while (ok && !done && !text->full)
+    {
+        while (label < labels_end && assembly->symbols[assembly->defined[label]].st_value == at)
+        {
+            tape_assembly_label(text, assembly, assembly->defined[label]);
+            label += 1;
+        }
+        done = at >= size && label == labels_end;
+        const uint64_t stop = label < labels_end ? assembly->symbols[assembly->defined[label]].st_value : size;
+        ok = done || (stop > at && stop <= size && tape_assembly_whole_fields(relocations, relocation_count, cursor, stop));
+        assembly->reason = ok ? NULL : "a symbol inside a relocated field or past its section";
+        if (ok && !done)
+        {
+            tape_assembly_bytes(text, assembly, bytes, at, stop, strings, zero_fill, relocations, relocation_count, &cursor);
+            at = stop;
+        }
+    }
+    return ok;
+}
+
+// `.comment`'s strings, after its leading NUL, as `.ident`, which makes the section as assemblers make it; false where
+// the section isn't such strings.
+static bool tape_assembly_ident(AssemblyText* text, const Elf64_Shdr* header, const uint8_t* bytes)
+{
+    const bool strings = header->sh_type == SHT_PROGBITS && header->sh_flags == (SHF_MERGE | SHF_STRINGS) && header->sh_entsize == 1 && header->sh_size >= 2 &&
+                         bytes[0] == 0 && bytes[header->sh_size - 1] == 0;
+    for (uint64_t at = 1; strings && at < header->sh_size;)
+    {
+        const uint64_t length = strlen((const char*)bytes + at);
+        assembly_append(text, "\t.ident \"");
+        for (uint64_t i = at; i < at + length; i += 1)
+        {
+            const uint8_t c = bytes[i];
+            if (c == '"' || c == '\\' || c < 32 || c >= 127)
+            {
+                const char octal[4] = { '\\', (char)('0' + (c >> 6)), (char)('0' + ((c >> 3) & 7)), (char)('0' + (c & 7)) };
+                assembly_bytes(text, octal, 4);
+            }
+            else
+            {
+                assembly_bytes(text, &c, 1);
+            }
+        }
+        assembly_append(text, "\"\n");
+        at += length + 1;
+    }
+    return strings;
+}
+
+// The object `object`, `size` bytes, as assembly text on `output` (one run of its bytes: nothing else may push on it
+// meanwhile), with its tables on `scratch`, which it leaves as it was. ASSEMBLY_UNSUPPORTED (with the reason) where it
+// prints the object only otherwise; on failure `output` is as it was too.
+static __attribute__((unused)) AssemblyResult tape_assembly_print(const uint8_t* object, uint64_t size, Arena* output, Arena* scratch)
+{
+    const uint64_t output_mark = output->length;
+    const uint64_t scratch_mark = scratch->length;
+    AssemblyResult result = { .error = ASSEMBLY_OK };
+    TapeAssembly assembly = {
+        .object = object,
+        .size = size,
+    };
+    bool ok = (x86_encoder_initialized || x86_encoder_initialize()) && x86_disassembler_initialize();
+    assembly.reason = ok ? NULL : "the encoder's tables";
+    ok = ok && tape_assembly_read(&assembly, scratch);
+    AssemblyText text = {
+        .arena = output,
+    };
+    uint8_t* const start = (uint8_t*)output->base + output->length;
+    for (uint32_t s = 1; ok && !text.full && s < assembly.section_count; s += 1)
+    {
+        const Elf64_Shdr* header = assembly.headers + s;
+        const char* name = tape_assembly_section_name(&assembly, s);
+        const uint32_t type = header->sh_type;
+        if (type == SHT_RELA || type == SHT_SYMTAB || type == SHT_STRTAB)
+        {
+            continue;
+        }
+        const uint8_t* bytes = type == SHT_NOBITS ? NULL : object + header->sh_offset;
+        TapeAssemblyReloc* relocations = NULL;
+        uint32_t relocation_count = 0;
+        const uint64_t section_scratch = scratch->length;
+        ok = tape_assembly_relocations(&assembly, s, scratch, &relocations, &relocation_count);
+        ok = ok && !(type == SHT_NOBITS && relocation_count != 0);
+        assembly.reason = ok ? assembly.reason : assembly.reason != NULL ? assembly.reason : "relocations in a zero-fill section";
+        const bool comment = ok && strcmp(name, ".comment") == 0 && relocation_count == 0 && assembly.defined_begin[s] == assembly.defined_begin[s + 1] &&
+                             tape_assembly_ident(&text, header, bytes);
+        if (ok && !comment)
+        {
+            const AssemblySection directive = {
+                .name = name,
+                .name_length = strlen(name),
+                .flags = header->sh_flags,
+                .entry_size = header->sh_entsize,
+                .type = type,
+            };
+            ok = assembly_section_directive(&text, directive, 0, 0, &assembly.link, &assembly.names);
+            assembly.reason = ok ? NULL : "a section's flags or type the -S writer doesn't print";
+        }
+        if (ok && !comment)
+        {
+            if (header->sh_addralign > 1)
+            {
+                assembly_append(&text, "\t.p2align ");
+                assembly_unsigned(&text, (uint64_t)__builtin_ctzll(header->sh_addralign));
+                assembly_append(&text, "\n");
+            }
+            // The section's symbols, which relocations against the section name.
+            for (uint32_t k = 1; k < assembly.symbol_count; k += 1)
+            {
+                const Elf64_Sym* symbol = assembly.symbols + k;
+                if (ELF64_ST_TYPE(symbol->st_info) == STT_SECTION && symbol->st_shndx == s)
+                {
+                    assembly_name(&text, &assembly.link, &assembly.names, k);
+                    assembly_append(&text, ":\n");
+                }
+            }
+            if ((header->sh_flags & SHF_EXECINSTR) != 0 && type == SHT_PROGBITS)
+            {
+                ok = tape_assembly_code(&text, &assembly, s, bytes, header->sh_size, relocations, relocation_count, scratch);
+            }
+            else
+            {
+                const bool strings = (header->sh_flags & SHF_STRINGS) != 0 || strncmp(name, ".rodata.str", 11) == 0;
+                ok = tape_assembly_data(&text, &assembly, s, bytes, header->sh_size, strings, type == SHT_NOBITS, relocations, relocation_count);
+            }
+        }
+        arena_pop_to(scratch, section_scratch);
+    }
+    // The symbols the unit names without defining them: their binding (and that it names them at all), visibility and
+    // type.
+    for (uint32_t s = 1; ok && !text.full && s < assembly.symbol_count; s += 1)
+    {
+        const Elf64_Sym* symbol = assembly.symbols + s;
+        if (symbol->st_shndx == SHN_UNDEF)
+        {
+            const uint8_t bind = ELF64_ST_BIND(symbol->st_info);
+            const uint8_t visibility = ELF64_ST_VISIBILITY(symbol->st_other);
+            ok = bind != STB_LOCAL;
+            assembly.reason = ok ? NULL : "an undefined local symbol";
+            assembly_append(&text, bind == STB_WEAK ? "\t.weak " : "\t.globl ");
+            assembly_name(&text, &assembly.link, &assembly.names, s);
+            assembly_append(&text, "\n");
+            if (visibility != STV_DEFAULT)
+            {
+                assembly_append(&text, visibility == STV_HIDDEN ? "\t.hidden " : visibility == STV_PROTECTED ? "\t.protected " : "\t.internal ");
+                assembly_name(&text, &assembly.link, &assembly.names, s);
+                assembly_append(&text, "\n");
+            }
+            if (ELF64_ST_TYPE(symbol->st_info) == STT_TLS)
+            {
+                assembly_append(&text, "\t.type ");
+                assembly_name(&text, &assembly.link, &assembly.names, s);
+                assembly_append(&text, ", @tls_object\n");
+            }
+        }
+    }
+    if (!ok || text.full)
+    {
+        result.error = !ok ? ASSEMBLY_UNSUPPORTED : ASSEMBLY_FULL;
+        result.reason = !ok ? (assembly.reason != NULL ? assembly.reason : "an object the -S writer can't print") : "no memory for the text";
+        arena_pop_to(output, output_mark);
+    }
+    else
+    {
+        result.bytes = start;
+        result.length = output->length - output_mark;
+    }
+    arena_pop_to(scratch, scratch_mark);
+    return result;
+}

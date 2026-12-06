@@ -6298,7 +6298,8 @@ static void tier0_x87_operand(Tier0Writer* writer, const Tier0Entries* entries, 
 //     SET_LOCAL: slot d − 1 into its object; NEG: fchs;
 //   - ADD, SUB, MUL, DIV: slots d − 2 and d − 1 into st1 and st0, then faddp (fsubp, fmulp, fdivp) st(1), st(0), whose
 //     st(1) − st(0) is the first operand less the last, into slot d − 2;
-//   - the compares: fucomip of the operands in the order that makes each condition one that unordered operands fail
+//   - the compares: quiet fucomip for EQ/NE, signaling fcomip for LT/LE/GT/GE, of the operands in the order that makes
+//     each condition one that unordered operands fail
 //     (a, b as st0, st1 for >, >=; b, a for <, <=, which are b > a and b >= a), as SSE's ucomisd has them, into the
 //     register at d − 2 (EQ and NE with the parity flag, through the register at d − 1);
 //   - CONVERT to F80: a floating value through red zone temporary 0 (fld), an integer one too (fild), widened first: a
@@ -6399,13 +6400,15 @@ static void tier0_emit_x87(const Tier0Function* function, const Tier0Entries* en
     {
         // st0 the first operand (a, at d − 2) for EQ, NE, GT and GE, the last (b) for LT and LE.
         const bool swapped = kind == BUSTER_TYPED_LT || kind == BUSTER_TYPED_LE;
+        // C's relational operators raise invalid for a quiet NaN too; equality raises it only for a signaling NaN.
+        const bool quiet = kind == BUSTER_TYPED_EQ || kind == BUSTER_TYPED_NE;
         const uint8_t result = tier0_integer_depths[depth - 2];
         const uint8_t scratch = tier0_integer_depths[depth - 1];
         tier0_x87_operand(writer, entries, frame, i, swapped ? depth - 2 : depth - 1);
         tier0_x87_operand(writer, entries, frame, i, swapped ? depth - 1 : depth - 2);
-        tier0_put(writer, tier0_x87_register(X86_FORM_FUCOMIP_ST0_ST, 1));
+        tier0_put(writer, tier0_x87_register(quiet ? X86_FORM_FUCOMIP_ST0_ST : X86_FORM_FCOMIP_ST0_ST, 1));
         tier0_put(writer, tier0_x87_register(X86_FORM_FSTP_ST, 0));
-        if (kind == BUSTER_TYPED_EQ || kind == BUSTER_TYPED_NE)
+        if (quiet)
         {
             const bool equal = kind == BUSTER_TYPED_EQ;
             tier0_put(writer, tier0_instruction(equal ? X86_FORM_SETE_RM8 : X86_FORM_SETNE_RM8, 0, result, BUSTER_X86_REGISTER_DIRECT, 0, 0));

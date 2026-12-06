@@ -19,14 +19,15 @@
 // keep the whole batch as one EH_FRAME atom (an object's .eh_frame holds its atoms as one section, whose CIEs a linker's
 // walk would otherwise count by the function). No terminator is added.
 //
-// The exact writer appends a function's CFI instruction by instruction, after the CIE's bytes (unwind_cie). The vector
+// The exact fixed-frame writer appends CFI instruction by instruction after the CIE's bytes (unwind_cie). The vector
 // path gathers eight descriptors, forms their CFA
 // ULEBs and shape indices in lanes, then expands original templates of FDEs with byte permutations. Fourteen PC
 // deltas and their smallest-form opcodes, the FDE length, function range, CIE pointer and five CFA bytes are the holes.
 // Byte compaction drops each advance's unused operand bytes; the CIE is the same bytes for every function (unwind_cie).
 // A function with a frame pointer, the rare shape (a C function that allocates on the
 // stack as it runs), and one with tail calls (#147's musttail), rarer, the vector path leaves to the exact writer, lane by
-// lane. Neither inputs nor outputs need
+// lane. The row-program writer packs CFI opcodes and their LEB operands, retaining ordered CFA state.
+// Neither inputs nor outputs need
 // padding; masked tails touch only their slices. Input, byte output and location output must be disjoint. Output
 // sizes and every representability limit are checked before stores. CAPACITY publishes the required size but
 // preserves bytes/locations; other errors preserve the output descriptor too. Empty batches need no byte or location
@@ -74,7 +75,7 @@
 // A row program (#1056: `open` BUSTER_UNWIND_ROWS) is the general form: `row_count` resolved frame rows
 // (emission_metadata.c's EmissionFrameRow, the producers' frame events at their final offsets), whose offsets don't
 // decrease and are less than the size, written by the exact writer as call-frame instructions in their order
-// (unwind_rows_scalar). Its saved, frame_size, offsets, event_count, pointer and tail_count are 0. For a fixed shape's
+// (unwind_rows). Its saved, frame_size, offsets, event_count, pointer and tail_count are 0. For a fixed shape's
 // rows (unwind_function_rows) its bytes are the fixed descriptor's exactly, which test-unwind checks for every shape it
 // writes; unwind_rows_function lowers rows to the fixed descriptor where they are its simple shape, which the vector
 // writer takes, and otherwise to a row program. A shape the fixed descriptor can't describe (a probe loop's CFA in
@@ -230,18 +231,6 @@ static void unwind_integer(UnwindWriter* writer, uint32_t value, uint32_t bytes)
     writer->size += bytes;
 }
 
-static void unwind_sleb(UnwindWriter* writer, int64_t value)
-{
-    bool more = true;
-    while (more)
-    {
-        const uint32_t byte = (uint32_t)(value & 0x7f);
-        value >>= 7;
-        more = !((value == 0 && (byte & 0x40) == 0) || (value == -1 && (byte & 0x40) != 0));
-        unwind_integer(writer, byte | (more ? 0x80 : 0), 1);
-    }
-}
-
 static void unwind_uleb(UnwindWriter* writer, uint64_t value)
 {
     do
@@ -306,7 +295,7 @@ static uint64_t unwind_fixed_bytes(const UnwindFunction* function)
     return (bytes + 7) & ~UINT64_C(7);
 }
 
-// A row program's bytes (unwind_rows_scalar's), or a fixed descriptor's.
+// The FDE size of a row program or a fixed descriptor.
 static uint64_t unwind_rows_bytes(const UnwindFunction* function);
 static uint64_t unwind_fde_bytes(const UnwindFunction* function)
 {
@@ -489,12 +478,12 @@ static void unwind_fixed_scalar(UnwindWriter* writer, const UnwindFunction* func
 }
 
 // A function's FDE, pointing back to the CIE at `cie`: a row program's or a fixed descriptor's.
-static void unwind_rows_scalar(UnwindWriter* writer, const UnwindFunction* function, uint64_t cie);
+static void unwind_rows(UnwindWriter* writer, const UnwindFunction* function, uint64_t cie);
 static void unwind_fde_scalar(UnwindWriter* writer, const UnwindFunction* function, uint64_t cie)
 {
     if (function->open == BUSTER_UNWIND_ROWS)
     {
-        unwind_rows_scalar(writer, function, cie);
+        unwind_rows(writer, function, cie);
     }
     else
     {
@@ -574,13 +563,54 @@ static UnwindError unwind_rows_check(const UnwindFunction* function)
     return result;
 }
 
+// Append a CFI opcode, its optional one-byte register, and a multi-byte LEB as a bounded store.
+// CFA offsets and factored saved slots need at most nine groups. Move the first eight groups with PDEP
+// and insert the ninth from its remaining bits. The width counts a sign bit for signed operands.
+static void unwind_row_wide(UnwindWriter* writer, uint32_t prefix, uint32_t prefix_bytes, uint64_t value, uint64_t magnitude, bool signed_value)
+{
+    const uint32_t bits = 64u - (uint32_t)_lzcnt_u64(magnitude) + signed_value;
+    const uint32_t leb_bytes = (bits + 6) / 7;
+    const uint32_t count = prefix_bytes + leb_bytes;
+    if (writer->bytes != 0)
+    {
+        const uint32_t shift = 8 * prefix_bytes;
+        const uint64_t groups = _pdep_u64(value, UINT64_C(0x7f7f7f7f7f7f7f7f));
+        const uint64_t continuing = _bzhi_u64(UINT64_C(0x8080808080808080), 8 * (leb_bytes - 1));
+        const uint64_t encoded = groups | continuing;
+        const uint64_t low = prefix | (encoded << shift);
+        const uint64_t high = (encoded >> (64 - shift)) | (((value >> 56) & 0x7f) << shift);
+        const __m128i packet = _mm_set_epi64x((int64_t)high, (int64_t)low);
+        _mm_mask_storeu_epi8(writer->bytes + writer->size, (__mmask16)_bzhi_u32(0xffff, count), packet);
+    }
+    writer->size += count;
+}
+
+static inline void unwind_row_leb(UnwindWriter* writer, uint32_t prefix, uint32_t prefix_bytes, uint64_t value, bool signed_value)
+{
+    const uint64_t magnitude = signed_value && (int64_t)value < 0 ? ~value : value;
+    if (magnitude < (signed_value ? 64u : 128u))
+    {
+        unwind_integer(writer, prefix | (((uint32_t)value & 0x7f) << (8 * prefix_bytes)), prefix_bytes + 1);
+    }
+    else
+    {
+        unwind_row_wide(writer, prefix, prefix_bytes, value, magnitude, signed_value);
+    }
+}
+
 // A row program's FDE, pointing back to the CIE at `cie`: its rows in order, each change of offset an advance (always
 // the smallest advance form, as the fixed writer's), but a state's remembering, which takes no advance: the rules in force
 // there are the ones in force since the last row, which are the ones to remember. A CFA's register or offset alone
 // changes by DW_CFA_def_cfa_register or DW_CFA_def_cfa_offset, both by DW_CFA_def_cfa, as the fixed writer changes
 // them; so the fixed shapes' rows (unwind_function_rows) are its bytes exactly. The rows satisfy unwind_rows_check.
-static void unwind_rows_scalar(UnwindWriter* writer, const UnwindFunction* function, uint64_t cie)
+static inline __attribute__((always_inline)) void unwind_rows_impl(UnwindWriter* output, const UnwindFunction* function, uint64_t cie, bool emit)
 {
+    _Static_assert(BUSTER_EMISSION_X86_DWARF_REGISTERS <= 128, "CFI rule prefixes encode registers in one byte");
+    UnwindWriter cursor = {
+        .bytes = emit ? output->bytes : 0,
+        .size = output->size,
+    };
+    UnwindWriter* const writer = &cursor;
     const uint64_t fde = writer->size;
     unwind_integer(writer, 0, 4); // patched record length
     unwind_integer(writer, (uint32_t)(fde + 4 - cie), 4);
@@ -601,7 +631,29 @@ static void unwind_rows_scalar(UnwindWriter* writer, const UnwindFunction* funct
         const EmissionFrameRow row = rows[i];
         if (row.kind != EMISSION_FRAME_REMEMBER_STATE && row.offset != previous)
         {
-            unwind_advance(writer, row.offset, &previous);
+            const uint32_t delta = row.offset - previous;
+            if (delta < 64)
+            {
+                unwind_integer(writer, 0x40 | delta, 1); // DW_CFA_advance_loc
+            }
+            else if (delta < 256)
+            {
+                unwind_integer(writer, 2 | (delta << 8), 2); // DW_CFA_advance_loc1
+            }
+            else if (delta < 65536)
+            {
+                unwind_integer(writer, 3 | (delta << 8), 3); // DW_CFA_advance_loc2
+            }
+            else
+            {
+                const uint64_t instruction = 4 | ((uint64_t)delta << 8); // DW_CFA_advance_loc4
+                if (writer->bytes != 0)
+                {
+                    memcpy(writer->bytes + writer->size, &instruction, 5);
+                }
+                writer->size += 5;
+            }
+            previous = row.offset;
         }
         switch (row.kind)
         {
@@ -609,27 +661,22 @@ static void unwind_rows_scalar(UnwindWriter* writer, const UnwindFunction* funct
             {
                 if (row.reg == cfa_register && row.value != cfa_offset)
                 {
-                    unwind_integer(writer, 0x0e, 1); // DW_CFA_def_cfa_offset
-                    unwind_uleb(writer, (uint64_t)row.value);
+                    unwind_row_leb(writer, 0x0e, 1, (uint64_t)row.value, false);
                 }
                 else if (row.reg != cfa_register && row.value == cfa_offset)
                 {
-                    unwind_integer(writer, 0x0d, 1); // DW_CFA_def_cfa_register
-                    unwind_uleb(writer, row.reg);
+                    unwind_integer(writer, 0x0d | ((uint32_t)row.reg << 8), 2);
                 }
                 else if (row.reg != cfa_register)
                 {
-                    unwind_integer(writer, 0x0c, 1); // DW_CFA_def_cfa
-                    unwind_uleb(writer, row.reg);
-                    unwind_uleb(writer, (uint64_t)row.value);
+                    unwind_row_leb(writer, 0x0c | ((uint32_t)row.reg << 8), 2, (uint64_t)row.value, false);
                 }
                 cfa_register = row.reg;
                 cfa_offset = row.value;
             } break;
             case EMISSION_FRAME_CFA_OFFSET:
             {
-                unwind_integer(writer, 0x0e, 1);
-                unwind_uleb(writer, (uint64_t)row.value);
+                unwind_row_leb(writer, 0x0e, 1, (uint64_t)row.value, false);
                 cfa_offset = row.value;
             } break;
             case EMISSION_FRAME_OFFSET:
@@ -638,21 +685,16 @@ static void unwind_rows_scalar(UnwindWriter* writer, const UnwindFunction* funct
                 const int64_t factored = -(row.value / 8);
                 if (factored >= 0 && row.reg < 64)
                 {
-                    unwind_integer(writer, 0x80 | row.reg, 1); // DW_CFA_offset
-                    unwind_uleb(writer, (uint64_t)factored);
+                    unwind_row_leb(writer, 0x80 | row.reg, 1, (uint64_t)factored, false);
                 }
                 else
                 {
-                    unwind_integer(writer, 0x11, 1); // DW_CFA_offset_extended_sf
-                    unwind_uleb(writer, row.reg);
-                    unwind_sleb(writer, factored);
+                    unwind_row_leb(writer, 0x11 | ((uint32_t)row.reg << 8), 2, (uint64_t)factored, true);
                 }
             } break;
             case EMISSION_FRAME_REGISTER:
             {
-                unwind_integer(writer, 0x09, 1); // DW_CFA_register
-                unwind_uleb(writer, row.reg);
-                unwind_uleb(writer, (uint64_t)row.value);
+                unwind_integer(writer, 0x09 | ((uint32_t)row.reg << 8) | ((uint32_t)row.value << 16), 3);
             } break;
             case EMISSION_FRAME_RESTORE:
             {
@@ -660,13 +702,11 @@ static void unwind_rows_scalar(UnwindWriter* writer, const UnwindFunction* funct
             } break;
             case EMISSION_FRAME_SAME_VALUE:
             {
-                unwind_integer(writer, 0x08, 1);
-                unwind_uleb(writer, row.reg);
+                unwind_integer(writer, 0x08 | ((uint32_t)row.reg << 8), 2);
             } break;
             case EMISSION_FRAME_UNDEFINED:
             {
-                unwind_integer(writer, 0x07, 1);
-                unwind_uleb(writer, row.reg);
+                unwind_integer(writer, 0x07 | ((uint32_t)row.reg << 8), 2);
             } break;
             case EMISSION_FRAME_REMEMBER_STATE:
             {
@@ -684,14 +724,26 @@ static void unwind_rows_scalar(UnwindWriter* writer, const UnwindFunction* funct
             } break;
         }
     }
-    while ((writer->size & 7) != 0)
-    {
-        unwind_integer(writer, 0, 1);
-    }
+    const uint64_t end = (writer->size + 7) & ~UINT64_C(7);
     if (writer->bytes != 0)
     {
-        const uint32_t length = (uint32_t)(writer->size - fde - 4);
+        _mm_mask_storeu_epi8(writer->bytes + writer->size, (__mmask16)_bzhi_u32(0xff, (uint32_t)(end - writer->size)), _mm_setzero_si128());
+        const uint32_t length = (uint32_t)(end - fde - 4);
         memcpy(writer->bytes + fde, &length, 4);
+    }
+    output->size = end;
+}
+
+// Specialize the sizing pass so its row loop has no output accesses or byte packing.
+static void unwind_rows(UnwindWriter* writer, const UnwindFunction* function, uint64_t cie)
+{
+    if (writer->bytes != 0)
+    {
+        unwind_rows_impl(writer, function, cie, true);
+    }
+    else
+    {
+        unwind_rows_impl(writer, function, cie, false);
     }
 }
 
@@ -699,7 +751,7 @@ static void unwind_rows_scalar(UnwindWriter* writer, const UnwindFunction* funct
 static uint64_t unwind_rows_bytes(const UnwindFunction* function)
 {
     UnwindWriter writer = { 0 };
-    unwind_rows_scalar(&writer, function, 0);
+    unwind_rows(&writer, function, 0);
     return writer.size;
 }
 

@@ -35,6 +35,11 @@
 #define BUSTER_TAPE_QUALIFIER_VOLATILE 2u
 #define BUSTER_TAPE_QUALIFIER_RESTRICT 4u
 #define BUSTER_TAPE_TYPE(base) ((uint32_t)(base) << BUSTER_TAPE_TYPE_SHIFT)
+// The volatile bit of each level a handle qualifies (the base's and its first two pointers'): a handle without any is no
+// volatile object's, the one test before tape_cc_own_qualifiers asks which level is its own (#4196).
+#define BUSTER_TAPE_TYPE_VOLATILES (BUSTER_TAPE_TYPE_VOLATILE * 0x15u)
+_Static_assert(BUSTER_TAPE_TYPE_VOLATILES == ((BUSTER_TAPE_QUALIFIER_VOLATILE << 3) | (BUSTER_TAPE_QUALIFIER_VOLATILE << 5) | (BUSTER_TAPE_QUALIFIER_VOLATILE << 7)),
+               "a volatile bit at each qualified level's shift");
 
 // The types' table, and its top BUSTER_TAPE_ENUM_TYPES entries, which are enums' (#3820): each enum's type is a copy of
 // its integer type there, its `inner` that type, and its enumerators' type a copy of int's, `inner` int's; both have
@@ -360,6 +365,15 @@ typedef enum TapeValueKind
 // the mark, and an array's decay drops it (its elements are objects). The bit is BUSTER_TAPE_VALUE_WIDE_SIGNED's, which is read of a
 // 128-bit integer in a register or a constant alone, and no arm's, so no conversion check reads it; a load clears it.
 #define BUSTER_TAPE_VALUE_TEMPORARY 0x02u
+
+// A value in memory that is the object an assignment, a compound assignment, ++ or -- wrote, left as its value (#4196):
+// a use reads it, as C allows, but a discarded one isn't read, as clang's isn't (a volatile object's write is one
+// access). The bit is BUSTER_TAPE_VALUE_WIDE_POOL's, which a constant alone has, and an arm's, which a register's does;
+// a load clears it.
+#define BUSTER_TAPE_VALUE_WRITTEN 0x04u
+// The mark for a place of the type `type` once written: a type volatile at any level's alone (a register's arms keep
+// their bit), without a branch.
+#define BUSTER_TAPE_WRITTEN_MARK(type) ((uint32_t)(((type) & BUSTER_TAPE_TYPE_VOLATILES) != 0) * BUSTER_TAPE_VALUE_WRITTEN)
 
 // The kinds that hold a general register, and the ones that are an object in memory.
 #define BUSTER_TAPE_KINDS_GP (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG_DISP))
@@ -1468,34 +1482,26 @@ static __attribute__((noinline)) void tape_cc_spill_value(TapeCC* cc, TapeValue*
         // The address in one register first.
         tape_cc_collapse(cc, v);
     }
+    else if (v->kind == TAPE_VALUE_REG_DISP && v->disp != 0)
+    {
+        // This temporary leaves its register here. Form its address before the store with LEA: a spill may sit
+        // between a compare and its branch or SETcc, so adding the displacement in the slot would destroy flags.
+        tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, v->reg, v->reg, v->disp);
+    }
     const int32_t slot = tape_cc_temp_slot(cc, 8, 8);
     tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, v->reg, TAPE_RBP, slot);
     cc->gp_free |= 1u << v->reg;
-    if (v->kind == TAPE_VALUE_REG)
-    {
-        v->kind = TAPE_VALUE_LOCAL;
-        v->reg = TAPE_RBP;
-        v->disp = slot;
-        v->sym = 0;
-    }
-    else if (v->kind == TAPE_VALUE_IND)
+    if (v->kind == TAPE_VALUE_IND)
     {
         v->kind = TAPE_VALUE_IND_SLOT;
         v->sym = (uint32_t)slot;
     }
     else
     {
-        // REG_DISP: the sum, kept as a pointer value.
-        const int32_t disp = v->disp;
         v->kind = TAPE_VALUE_LOCAL;
         v->reg = TAPE_RBP;
         v->disp = slot;
         v->sym = 0;
-        if (disp != 0)
-        {
-            const TapeValue m = *v;
-            tape_x_alu_mi(cc, TAPE_ALU_ADD, &m, disp, 8);
-        }
     }
 }
 

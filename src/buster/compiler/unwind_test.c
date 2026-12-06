@@ -640,7 +640,48 @@ static bool unwind_test_compact(void)
             valid &= reader.valid && reader.at == output.size;
         }
     }
-    printf("unwind compact advances: exact compact capacities, width boundaries and rows at unchanged PCs: %s\n", valid ? "pass" : "FAIL");
+    // The full-width CFA and slot operands cross a packet's eight-byte boundary. A remember row does not advance
+    // the PC, even here where its offset is greater than the last encoded row's.
+    const EmissionFrameRow wide_rows[] = {
+        { .offset = 65536, .reg = 11, .kind = EMISSION_FRAME_CFA, .value = INT64_MAX },
+        { .offset = 65536, .reg = 125, .kind = EMISSION_FRAME_OFFSET, .value = INT64_MIN },
+        { .offset = 65537, .reg = 3, .kind = EMISSION_FRAME_OFFSET, .value = INT64_MAX - 7 },
+        { .offset = 65538, .kind = EMISSION_FRAME_REMEMBER_STATE },
+        { .offset = 65539, .kind = EMISSION_FRAME_RESTORE_STATE },
+    };
+    const uint8_t wide_instructions[] =
+        "\x04\x00\x00\x01\x00\x0c\x0b\xff\xff\xff\xff\xff\xff\xff\xff\x7f"
+        "\x11\x7d\x80\x80\x80\x80\x80\x80\x80\x80\x10"
+        "\x41\x11\x03\x81\x80\x80\x80\x80\x80\x80\x80\x70"
+        "\x0a\x42\x0b\x00\x00\x00\x00\x00";
+    const UnwindFunction wide = {
+        .size = 65540,
+        .open = BUSTER_UNWIND_ROWS,
+        .rows = wide_rows,
+        .row_count = BUSTER_ARRAY_LENGTH(wide_rows),
+    };
+    memset(bytes, 0x5a, sizeof(bytes));
+    locations[0] = UINT32_MAX;
+    UnwindOutput output = {
+        .bytes = bytes,
+        .capacity = 103,
+        .locations = locations,
+        .location_capacity = 1,
+        .shared = true,
+    };
+    valid &= unwind_check(&wide, 1) == UNWIND_OK && unwind_write(&wide, 1, &output) == UNWIND_ERROR_CAPACITY && output.size == 104 && locations[0] == UINT32_MAX;
+    for (uint32_t i = 0; i < 104; i += 1)
+    {
+        valid &= bytes[i] == 0x5a;
+    }
+    output.capacity += 1;
+    valid &= unwind_write(&wide, 1, &output) == UNWIND_OK && output.size == 104 && locations[0] == BUSTER_UNWIND_LOCATION &&
+             memcmp(bytes + BUSTER_UNWIND_CIE_BYTES + 17, wide_instructions, sizeof(wide_instructions) - 1) == 0;
+    for (uint32_t i = 104; i < 120; i += 1)
+    {
+        valid &= bytes[i] == 0x5a;
+    }
+    printf("unwind compact advances: exact capacities, width boundaries, wide operands and rows at unchanged PCs: %s\n", valid ? "pass" : "FAIL");
     return valid;
 }
 
