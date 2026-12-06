@@ -118,19 +118,30 @@ static void tier1_float_truncation_unmasked(Tier1EmitTest* test, const void* cod
         in_range |= (uint64_t)tier1_float_truncation_in_range(width, s) << s;
     }
     fflush(0);
+    const pid_t parent = getpid();
     const pid_t child = fork();
     if (child == 0)
     {
-        alarm(10);
-        _mm_setcsr(csr & ~(uint32_t)(_MM_EXCEPT_MASK | _MM_MASK_INVALID));
-        for (uint32_t s = out_of_range ? sample : 0; s < (out_of_range ? sample + 1 : BUSTER_TIER1_TRUNCATION_SAMPLES); s += 1)
+        // As tier1_terminal_test.c's trapped children: RLIMIT_CORE alone doesn't stop a dump where core_pattern pipes to
+        // a handler (the hosted Ubuntu runners' systemd-coredump), and a trapped child is reaped only once that handler
+        // has taken it. A run traps 320 of these children, which ran the bounded floating child past its 60 s on a hosted
+        // runner (status 14, PR #4272); a child that isn't dumpable never starts a dump. One not set up so exits 125,
+        // which fails the expectation either way.
+        const struct rlimit cores = {0};
+        const bool ready = setrlimit(RLIMIT_CORE, &cores) == 0 && prctl(PR_SET_DUMPABLE, 0) == 0 && prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && getppid() == parent;
+        if (ready)
         {
-            if (out_of_range || ((in_range >> s) & 1) != 0)
+            alarm(10);
+            _mm_setcsr(csr & ~(uint32_t)(_MM_EXCEPT_MASK | _MM_MASK_INVALID));
+            for (uint32_t s = out_of_range ? sample : 0; s < (out_of_range ? sample + 1 : BUSTER_TIER1_TRUNCATION_SAMPLES); s += 1)
             {
-                tier1_float_truncation_call(code, width, s);
+                if (out_of_range || ((in_range >> s) & 1) != 0)
+                {
+                    tier1_float_truncation_call(code, width, s);
+                }
             }
         }
-        _exit(0);
+        _exit(ready ? 0 : 125);
     }
     int status = 0;
     pid_t waited = -1;
