@@ -54,7 +54,11 @@
 //   negation, INT_MAX and UINT_MAX to float, 2^53 + 1, LLONG_MAX and ULLONG_MAX to double, ULLONG_MAX to float) stays a
 //   conversion (cvtsi2s*, or an unsigned long long's sequence), whose result and flags under each of MXCSR's four
 //   rounding modes are C's run-time conversion's; an exact one (2^24 and -1 to float, LLONG_MIN, 2^53, 0 and UINT_MAX to
-//   double) is its constant, with no conversion.
+//   double) is its constant, with no conversion;
+// - #4235's truncations of a double or a float to an unsigned long long: at x86-64-v4, AVX512F's vcvttsd2usi or
+//   vcvttss2usi alone and the return (the plan folding a single-use load into its memory form, from the output target's
+//   bits); at x86-64, the software sequence: one signed truncation of the value's bits or its half's, which a cmov
+//   chooses, and a cmov of the doubled result. Each gives C's result on values in range.
 
 #if defined(BUSTER_TIER1_PATTERNS_SUBJECT)
 
@@ -761,6 +765,17 @@ PATTERNS_CONVERT(patterns_convert_exact_unsigned, unsigned, double, 4294967295u)
 #undef PATTERNS_CONVERT
 #pragma STDC FENV_ACCESS OFF
 
+// #4235's truncations at this unit's x86-64, which has no unsigned truncation: the software sequence.
+__attribute__((noinline)) unsigned long long patterns_truncate_double_baseline(double v)
+{
+    return (unsigned long long)v;
+}
+
+__attribute__((noinline)) unsigned long long patterns_truncate_float_baseline(float v)
+{
+    return (unsigned long long)v;
+}
+
 #elif defined(BUSTER_TIER1_PATTERNS_MASK_SUBJECT)
 
 #include <immintrin.h>
@@ -835,6 +850,28 @@ BUSTER_PATTERNS_MASK_TARGET void patterns_mask64_narrow(void* out, const void* a
     const __m512i y = _mm512_loadu_si512(b);
     const __mmask8 mask = (__mmask8)_mm512_cmpeq_epi8_mask(x, _mm512_setzero_si512());
     _mm512_storeu_si512(out, _mm512_mask_blend_epi8((__mmask64)mask, x, y));
+}
+
+// #4235's truncations at this unit's x86-64-v4: AVX512F's vcvttsd2usi or vcvttss2usi alone, from a register or, the load
+// folded, from memory, then the return (clang's 7 bytes, where the software sequence takes 61).
+__attribute__((noinline)) unsigned long long patterns_truncate_double(double v)
+{
+    return (unsigned long long)v;
+}
+
+__attribute__((noinline)) unsigned long long patterns_truncate_float(float v)
+{
+    return (unsigned long long)v;
+}
+
+__attribute__((noinline)) unsigned long long patterns_truncate_double_load(const double* p)
+{
+    return (unsigned long long)*p;
+}
+
+__attribute__((noinline)) unsigned long long patterns_truncate_float_load(const float* p)
+{
+    return (unsigned long long)*p;
 }
 
 #elif defined(BUSTER_TIER1_CONSTRUCT_SUBJECT)
@@ -1884,6 +1921,37 @@ static bool mask_runs(void)
     return valid;
 }
 
+unsigned long long patterns_truncate_double_baseline(double v);
+unsigned long long patterns_truncate_float_baseline(float v);
+unsigned long long patterns_truncate_double(double v);
+unsigned long long patterns_truncate_float(float v);
+unsigned long long patterns_truncate_double_load(const double* p);
+unsigned long long patterns_truncate_float_load(const float* p);
+
+// #4235's truncations on values in range (C leaves the others' results unspecified): zero, fractions, the significands'
+// edges, 2^63 and past it, and the largest values below 2^64, each function's result C's conversion's here.
+static bool truncate_runs(void)
+{
+    static const double doubles[] = { 0.0, -0.0, 0.5, 0.999, 1.5, 3.0, 0x1p52 + 0.5, 0x1p53, 0x1p63 - 1024.0, 0x1p63, 0x1p63 + 2048.0, 1e19, 0x1.fffffffffffffp63 };
+    static const float floats[] = { 0.0f, -0.0f, 0.5f, 0.999f, 1.5f, 3.0f, 0x1p23f + 0.5f, 0x1p24f, 0x1p63f, 0x1.000002p63f, 1e19f, 0x1.fffffep63f };
+    bool valid = true;
+    for (unsigned i = 0; i < sizeof(doubles) / sizeof(doubles[0]); i += 1)
+    {
+        volatile double value = doubles[i];
+        const double loaded = value;
+        const unsigned long long expected = (unsigned long long)value;
+        valid = patterns_truncate_double(value) == expected && patterns_truncate_double_load(&loaded) == expected && patterns_truncate_double_baseline(value) == expected && valid;
+    }
+    for (unsigned i = 0; i < sizeof(floats) / sizeof(floats[0]); i += 1)
+    {
+        volatile float value = floats[i];
+        const float loaded = value;
+        const unsigned long long expected = (unsigned long long)value;
+        valid = patterns_truncate_float(value) == expected && patterns_truncate_float_load(&loaded) == expected && patterns_truncate_float_baseline(value) == expected && valid;
+    }
+    return valid;
+}
+
 float patterns_convert_int(void);
 float patterns_convert_negative(void);
 float patterns_convert_int_max(void);
@@ -2198,6 +2266,7 @@ int main(void)
     valid = patterns_construct_runs() && valid;
     valid = patterns_short_runs() && valid;
     valid = convert_runs() && valid;
+    valid = truncate_runs() && valid;
     puts(valid ? "Tier 1 patterns native oracle: pass" : "Tier 1 patterns native oracle: FAIL");
     return valid ? 0 : 1;
 }
@@ -2292,6 +2361,9 @@ typedef enum PatternsKind
     PATTERNS_SHORT_LOOP,
     PATTERNS_CONVERT_RUNTIME,
     PATTERNS_CONVERT_CONSTANT,
+    PATTERNS_TRUNCATE,
+    PATTERNS_TRUNCATE_LOAD,
+    PATTERNS_TRUNCATE_SOFTWARE,
 } PatternsKind;
 
 typedef struct PatternsFunction PatternsFunction;
@@ -2382,6 +2454,12 @@ static const PatternsFunction patterns_functions[] = {
     { "patterns_convert_exact_long", PATTERNS_CONVERT_CONSTANT },
     { "patterns_convert_exact_zero", PATTERNS_CONVERT_CONSTANT },
     { "patterns_convert_exact_unsigned", PATTERNS_CONVERT_CONSTANT },
+    { "patterns_truncate_double", PATTERNS_TRUNCATE },
+    { "patterns_truncate_float", PATTERNS_TRUNCATE },
+    { "patterns_truncate_double_load", PATTERNS_TRUNCATE_LOAD },
+    { "patterns_truncate_float_load", PATTERNS_TRUNCATE_LOAD },
+    { "patterns_truncate_double_baseline", PATTERNS_TRUNCATE_SOFTWARE },
+    { "patterns_truncate_float_baseline", PATTERNS_TRUNCATE_SOFTWARE },
 };
 
 #define BUSTER_PATTERNS_COUNT (sizeof(patterns_functions) / sizeof(patterns_functions[0]))
@@ -2848,6 +2926,13 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
     unsigned calls = 0;
     // Conversions of an integer to a floating value, signed or unsigned, legacy or VEX (#4232).
     unsigned conversions = 0;
+    // Truncations of a floating value to an integer (#4235): unsigned ones (AVX512F's), signed ones, and the instructions
+    // before the first return, the first of them an unsigned one from a register or from memory.
+    unsigned unsigned_truncations = 0;
+    unsigned signed_truncations = 0;
+    unsigned before_return = body->count;
+    bool truncation_first = false;
+    bool truncation_memory = false;
     for (unsigned i = 0; i < body->count; i += 1)
     {
         const PatternsInstruction* instruction = &body->instructions[i];
@@ -2873,6 +2958,12 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
         vector_stores += strncmp(operation, "vmov", 4) == 0 && operands[0] == '%' && patterns_memory(destination);
         calls += strncmp(operation, "call", 4) == 0;
         conversions += strstr(operation, "cvtsi2s") != NULL || strstr(operation, "cvtusi2s") != NULL;
+        const bool unsigned_truncation = strstr(operation, "cvttsd2usi") != NULL || strstr(operation, "cvttss2usi") != NULL;
+        unsigned_truncations += unsigned_truncation;
+        signed_truncations += strstr(operation, "cvttsd2si") != NULL || strstr(operation, "cvttss2si") != NULL;
+        truncation_first = i == 0 ? unsigned_truncation : truncation_first;
+        truncation_memory = i == 0 ? unsigned_truncation && patterns_memory(operands) : truncation_memory;
+        before_return = before_return == body->count && strncmp(operation, "ret", 3) == 0 ? i : before_return;
         immediates += move && operands[0] == '$' && patterns_memory(destination);
         zeros += move && strncmp(operands, "$0x0,", 5) == 0 && patterns_memory(destination);
         registers += move && operands[0] == '%' && patterns_memory(destination);
@@ -2997,11 +3088,20 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
     case PATTERNS_CONVERT_CONSTANT:
         valid = valid && conversions == 0;
         break;
+    case PATTERNS_TRUNCATE:
+        valid = valid && before_return == 1 && truncation_first && !truncation_memory;
+        break;
+    case PATTERNS_TRUNCATE_LOAD:
+        valid = valid && before_return == 1 && truncation_first && truncation_memory;
+        break;
+    case PATTERNS_TRUNCATE_SOFTWARE:
+        valid = valid && unsigned_truncations == 0 && signed_truncations == 1 && moves == 2;
+        break;
     }
     if (!valid)
     {
-        fprintf(stderr, "patterns shape %s: definitions=%u setcc=%u cmov=%u parity-cmov=%u shifts-by-zero=%u immediate-stores=%u register-stores=%u register-constants=%u indirect-jumps=%u jumps-to-them=%u clean-jumps=%u increments=%u early-increments=%u loaded-jumps=%u zero-stores=%u stored-back=%u register-copies=%u back-copies=%u r11=%u stack-accesses=%u source-loads=%u vector-stores=%u calls=%u mask-to-integer=%u integer-to-mask=%u mask-definitions=%u masked-consumers=%u conversions=%u\n",
-                function->name, body->definitions, sets, moves, parity, shifts, immediates, registers, constants, indirect, to_indirect, clean, increments, early, loaded, zeros, stored_back, copies, back_copies, scratch, stack_accesses, source_loads, vector_stores, calls, mask_to_integer, integer_to_mask, mask_definitions, masked_consumers, conversions);
+        fprintf(stderr, "patterns shape %s: definitions=%u setcc=%u cmov=%u parity-cmov=%u shifts-by-zero=%u immediate-stores=%u register-stores=%u register-constants=%u indirect-jumps=%u jumps-to-them=%u clean-jumps=%u increments=%u early-increments=%u loaded-jumps=%u zero-stores=%u stored-back=%u register-copies=%u back-copies=%u r11=%u stack-accesses=%u source-loads=%u vector-stores=%u calls=%u mask-to-integer=%u integer-to-mask=%u mask-definitions=%u masked-consumers=%u conversions=%u unsigned-truncations=%u signed-truncations=%u before-return=%u\n",
+                function->name, body->definitions, sets, moves, parity, shifts, immediates, registers, constants, indirect, to_indirect, clean, increments, early, loaded, zeros, stored_back, copies, back_copies, scratch, stack_accesses, source_loads, vector_stores, calls, mask_to_integer, integer_to_mask, mask_definitions, masked_consumers, conversions, unsigned_truncations, signed_truncations, before_return);
 
     }
     return valid;
@@ -3104,7 +3204,9 @@ static bool patterns_report(const char* path, bool constructors, bool expanded)
     for (unsigned i = 0; i < BUSTER_PATTERNS_COUNT; i += 1)
     {
         const bool constructor = strncmp(patterns_functions[i].name, "patterns_construct_", strlen("patterns_construct_")) == 0;
-        const bool mask = strncmp(patterns_functions[i].name, "patterns_mask", strlen("patterns_mask")) == 0;
+        // The x86-64-v4 unit's: its masks' and #4235's native truncations (the x86-64 unit's are the baselines).
+        const bool truncation = strncmp(patterns_functions[i].name, "patterns_truncate_", strlen("patterns_truncate_")) == 0;
+        const bool mask = strncmp(patterns_functions[i].name, "patterns_mask", strlen("patterns_mask")) == 0 || (truncation && strstr(patterns_functions[i].name, "_baseline") == NULL);
         minimum_functions += !mask && constructor == constructors;
     }
     FILE* stream = fopen(path, "r");

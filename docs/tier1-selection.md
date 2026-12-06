@@ -575,16 +575,26 @@ patterns are:
   the integer folds into that instruction's memory form after the same zero
   (#3767, `TIER1_RULE_FLOAT_CONVERT_LOAD` with an 8-byte `source_width`), by
   the ordinary load-ordering proof. The plan decides that fold, from the output
-  target's two bits (`tier1_select_unsigned_qword_forms`, which the C driver
-  passes to `tier1_select_plan_verified`): the other targets' sequence below
+  target's four bits (`tier1_select_unsigned_qword_forms`, which the C driver
+  passes to `tier1_select_plan_verified`; bits 0 and 1 these conversions', 2
+  and 3 the truncations' below): the other targets' sequence below
   reads its source five times, so a plan without the bits keeps the load in a
   register, and a consumer whose target lacks the form refuses a plan that
   folded it. On other targets the
   source converts as a signed value where its sign bit is
   clear. Otherwise it is halved with its last bit kept as a sticky bit, so
   rounding the half rounds the source, then converted, and `paddq` or `paddd`
-  adds 1 to the result's exponent. From a floating value, one truncation runs,
-  raising the floating exceptions C's conversion raises and no others (#2562):
+  adds 1 to the result's exponent. From a floating value, an output target
+  admitting the precision's unsigned qword truncation uses `vcvttss2usi` or
+  `vcvttsd2usi` alone (#4235), clang's code there: 7 bytes with the return,
+  where the sequence below takes 61 for a double (52 for a float). It raises
+  invalid exactly where C's conversion does (an unordered value, or one whose
+  integral part is outside the unsigned 64-bit range, -1 or less among them)
+  and inexact for a fraction in range, and writes its destination alone. A
+  single-use load of the value folds into its memory form as #3767's integer
+  does, from the same bits. Their Zen 5 rows, measured on the 9700X, are the
+  signed truncations' (docs/x86-zen5.md). On other targets, one truncation runs, raising the floating exceptions C's conversion raises and
+  no others (#2562):
   `ucomis*` compares the value with 2^63; below it, or unordered, the value's
   own bits are truncated, and at 2^63 or more its half (its bits less one in
   the exponent's lowest bit, exact there), whose result is doubled (`cmovb`

@@ -1239,7 +1239,8 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
         uint32_t node = BUSTER_IR_NONE;
         // Full final SSA verification produced this exact revision and these intervals. No intervening pass mutates
         // it; the revision and both owners remain live until selection and emission have finished (#1055). The plan
-        // folds an unsigned I64's load where the emission's target has the conversion's memory form (#3767).
+        // folds an unsigned I64's load where the emission's target has the conversion's memory form (#3767), and a
+        // floating load into its truncation to an unsigned I64 where it has vcvttss2usi's or vcvttsd2usi's (#4235).
         check_tier1_lane_target(lane, target);
         const uint8_t unsigned_qword_forms = tier1_select_unsigned_qword_forms(lane->allowed);
         const Tier1SelectError selected = tier1_select_plan_verified(ir, &dominance, function->symbol_access, function->symbol_count, unsigned_qword_forms, &lane->steps[0], scratch, &plan, &node);

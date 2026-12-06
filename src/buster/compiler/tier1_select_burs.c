@@ -1711,14 +1711,17 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
             result = _mm512_mask_mov_epi32(result, from_int | to_int | resize | (bits & (same32 | same64)), _mm512_set1_epi32(TIER1_BURS_OP_FLOAT_CONVERT));
 
             // A precision change folds its load too (#2829): cvtss2sd and cvtsd2ss read 4 and 8 bytes. An unsigned I64's
-            // does where the plan's target has the precision's vcvtusi2s* from a qword (#3767): the floating types it
-            // converts to in one record, read here, in the rare branch, so that the loop keeps no register for them.
+            // does where the plan's target has the precision's vcvtusi2s* from a qword (#3767) or vcvtts*2usi to one
+            // (#4235): the floating types it converts to or from in one record, read here, in the rare branch, so that
+            // the loop keeps no register for them.
             const uint32_t qword_forms = forest->unsigned_qword_forms;
             const uint32_t unsigned_qword_types = ((qword_forms & 1u) << IR_F32) | (((qword_forms >> 1) & 1u) << IR_F64);
+            const uint32_t unsigned_truncated_types = (((qword_forms >> 2) & 1u) << IR_F32) | (((qword_forms >> 3) & 1u) << IR_F64);
             const __mmask16 memory_form = resize | tier1_burs_types(signed_to_float, a_type, integers) | tier1_burs_types(float_to_signed, type, integers) |
                                           _mm512_mask_cmpeq_epi32_mask(unsigned_to_float, a_type, _mm512_set1_epi32(IR_I32)) |
                                           _mm512_mask_cmpeq_epi32_mask(tier1_burs_types(unsigned_to_float, type, unsigned_qword_types), a_type, _mm512_set1_epi32(IR_I64)) |
-                                          _mm512_mask_cmpeq_epi32_mask(float_to_unsigned, type, _mm512_set1_epi32(IR_I32));
+                                          _mm512_mask_cmpeq_epi32_mask(float_to_unsigned, type, _mm512_set1_epi32(IR_I32)) |
+                                          _mm512_mask_cmpeq_epi32_mask(tier1_burs_types(float_to_unsigned, a_type, unsigned_truncated_types), type, _mm512_set1_epi32(IR_I64));
             const __m512i source_op = _mm512_and_si512(a_word, byte);
             const __mmask16 memory_input = _mm512_mask_cmpeq_epi32_mask(a_valid & memory_form, source_op, _mm512_set1_epi32(IR_LOAD));
             result = _mm512_mask_mov_epi32(result, memory_input, _mm512_set1_epi32(TIER1_BURS_OP_FLOAT_CONVERT_LOAD));
