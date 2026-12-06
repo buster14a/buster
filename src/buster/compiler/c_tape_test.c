@@ -56,6 +56,7 @@ struct TapeTestRefusal
     const char* source;
     const char* reason;        // where set, the path's reason must hold it: the unit leaves for this rule and no other
     bool loud;             // compiled without -w: the unit leaves for a warning that -w would turn off
+    const char* quiet_reason;  // a loud refusal's that leaves under -w too: the path's reason there must hold it (#4203)
     bool pic;              // compiled as position-independent code: an object another module may define is reached
                            // through the GOT
 };
@@ -1851,10 +1852,11 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
-        .name = "a union's second member designated after its first (-Winitializer-overrides)",
+        .name = "a union's second member designated after its first (-Winitializer-overrides; under -w, clang drops the first's bytes)",
         .source = "union U\n{\n    int x;\n    char c;\n};\nlong run(long x)\n{\n    union U u = { .x = (int)x, .c = 2 };\n    return u.x;\n}\n",
         .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
         .loud = true,
+        .quiet_reason = "a union's member was designated",
     },
     {
         .name = "a braced list for a record a member of which was designated before (-Winitializer-overrides)",
@@ -1879,6 +1881,89 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "struct T\n{\n    char s[4];\n    int x;\n};\nlong run(long x)\n{\n    struct T t = { .s = \"ab\", .s[3] = (char)x };\n    return t.s[3];\n}\n",
         .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
         .loud = true,
+    },
+    {
+        .name = "a braced list that replaces a static table's row, #4203's first unit (-Winitializer-overrides; under -w, the path's, the row's rest zero)",
+        .source = "static int a[1][2] = { [0] = { 1, 2 }, [0] = { 3 } };\nlong run(long x)\n{\n    return x + a[0][1];\n}\n",
+        .reason = "a braced initializer that replaces an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+    },
+    {
+        .name = "a null pointer over a static object's address, #4203's second unit (-Winitializer-overrides; under -w, the relocation would stay)",
+        .source = "int x;\nint *p[1] = { [0] = &x, [0] = 0 };\nlong run(long y)\n{\n    return y + (p[0] != 0);\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+        .quiet_reason = "overrides an earlier one's address",
+    },
+    {
+        .name = "a constant over a static object's address after a later element (-Winitializer-overrides; under -w, the relocation would stay)",
+        .source = "int x;\nint *p[2] = { [0] = &x, [1] = &x, [0] = (int *)8 };\nlong run(long y)\n{\n    return y + (long)p[0];\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+        .quiet_reason = "overrides an earlier one's address",
+    },
+    {
+        .name = "a braced list that replaces a record whose member held an address (-Winitializer-overrides; under -w, the relocation would stay)",
+        .source = "struct P\n{\n    int *p;\n    int k;\n};\nint x;\nstruct P t[2] = { [1] = { &x, 1 }, [0] = { 0, 2 }, [1] = { .k = 3 } };\nlong run(long y)\n{\n    return y + (t[1].p == 0);\n}\n",
+        .reason = "a braced initializer that replaces an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+        .quiet_reason = "overrides an earlier one's address",
+    },
+    {
+        .name = "a function's address a later entry overrides in a table of them (-Winitializer-overrides; under -w, the relocation would stay)",
+        .source = "long one(long x);\nlong two(long x);\nstatic long (*const table[2])(long) = { [1] = one, [0] = two, one };\nlong run(long x)\n{\n    return table[1](x);\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+        .quiet_reason = "overrides an earlier one's address",
+    },
+    {
+        .name = "a local's element a call made, overridden (-Winitializer-overrides; under -w, clang doesn't evaluate it)",
+        .source = "long g(long x);\nlong run(long x)\n{\n    long a[2] = { [0] = g(x), [0] = 7 };\n    return a[0] + a[1];\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+        .quiet_reason = "overrides an earlier one's effect",
+    },
+    {
+        .name = "a local's element a comma's call made a constant, overridden (-Winitializer-overrides; under -w, clang doesn't evaluate it)",
+        .source = "long g(long x);\nlong run(long x)\n{\n    long a[2] = { [0] = (g(x), 1), [0] = 7 };\n    return a[0] + a[1];\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+        .quiet_reason = "overrides an earlier one's effect",
+    },
+    {
+        .name = "a local's element an assignment made, overridden (-Winitializer-overrides; under -w, clang doesn't evaluate it)",
+        .source = "long run(long x)\n{\n    long y = 0;\n    long a[2] = { [1] = 3, [0] = (y = x), [0] = 7 };\n    return a[0] + a[1] + y;\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+        .quiet_reason = "overrides an earlier one's effect",
+    },
+    {
+        .name = "a compound literal's member a call made, a braced list replaces (-Winitializer-overrides; under -w, clang doesn't evaluate it)",
+        .source = "struct S\n{\n    int x, y;\n};\nint g(long x);\nlong run(long x)\n{\n    struct S *s = (struct S[2]){ [1].y = g(x), [0] = { 1, 2 }, [1] = { 3 } };\n    return s[1].x + s[1].y;\n}\n",
+        .reason = "a braced initializer that replaces an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+        .quiet_reason = "overrides an earlier one's effect",
+    },
+    {
+        .name = "a local's record's value another replaces (-Winitializer-overrides; under -w, clang doesn't evaluate it)",
+        .source = "struct S\n{\n    int x, y;\n};\nstruct S make(long x);\nlong run(long x)\n{\n    struct S s[2] = { [0] = make(x), [0] = make(x + 1) };\n    return s[0].x + s[0].y;\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+        .quiet_reason = "replaces an earlier record's value",
+    },
+    {
+        .name = "a union's other member designated over constants (-Winitializer-overrides; under -w, clang drops the first member's bytes)",
+        .source = "union U\n{\n    int i;\n    char c[4];\n};\nstatic union U u[1] = { [0].i = 0x01020304, [0].c[1] = 9 };\nlong run(long x)\n{\n    return x + u[0].i;\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+        .quiet_reason = "a union's member was designated",
+    },
+    {
+        .name = "a braced list that replaces part of a local's bit-field unit (-Winitializer-overrides; under -w, the path doesn't zero part of a byte)",
+        .source = "struct B\n{\n    unsigned a : 4, b : 4, c : 4;\n};\nlong run(long x)\n{\n    struct B b[1] = { [0] = { .a = 1, .b = 2, .c = 3 }, [0] = { .b = 5 } };\n    return x + b[0].a + b[0].c;\n}\n",
+        .reason = "a braced initializer that replaces an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+        .quiet_reason = "part of a bit-field's unit",
     },
     {
         .name = "a 0 an operation made, passed for a pointer parameter (-Wnon-literal-null-conversion)",
@@ -4277,10 +4362,13 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         tape_test_quiet = true;
         if (test->loud && status == 1 && bail != NULL)
         {
-            // What a loud refusal leaves for is a warning: under -w the same unit is the path's.
+            // What a loud refusal leaves for is a warning: under -w the same unit is the path's, unless the refusal
+            // names what it leaves for there.
             const char* quiet_bail = NULL;
             const int quiet_status = tape_test_compile(&paths, 0, 0, &quiet_bail);
-            if (quiet_status != 0)
+            const bool quiet_passed = test->quiet_reason == NULL ? quiet_status == 0 :
+                                      quiet_status == 1 && quiet_bail != NULL && strstr(quiet_bail, test->quiet_reason) != NULL && access(paths.object, F_OK) != 0;
+            if (!quiet_passed)
             {
                 fprintf(stderr, "test-tape: %s: with -w the path answered %d (%s)\n", test->name, quiet_status, quiet_bail != NULL ? quiet_bail : "no reason");
                 status = -1;
