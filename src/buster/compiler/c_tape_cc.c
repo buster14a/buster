@@ -5141,11 +5141,13 @@ static __attribute__((noinline)) void tape_cc_census(TapeCC* cc, const TapeType*
         const uint64_t no_object = _mm512_test_epi8_mask(c, _mm512_set1_epi8(BUSTER_TAPE_CENSUS_NO_OBJECT));
         // An & with no operand before it takes an address: of the name after it, but for a pointer's member or element
         // (`&p->m`, `&a[i]`); of the name after a run of parentheses where a `)` follows the name (`&((x))`, not Lua's
-        // `&((base + i)->val)`: anything else after it is a pointer's or a record's, or no lvalue). The run's first
-        // parenthesis added to the parentheses' mask carries through the run, to the name. A name to three past the
-        // step's tokens is read here; one in the window's last lane, its next token unseen, is marked where the next
-        // step can't see its & (four parentheses or more before it), and a run out of the window whose & the next step
-        // can't see halts. An address the census missed sends the unit off the path (tape_cc_address).
+        // `&((base + i)->val)`: anything else after it is a pointer's or a record's, or no lvalue), but for a member or
+        // an element after that `)` (Lua's `&(ra)->val`, which `s2v` writes 127 times in luaV_execute). The run's first
+        // parenthesis added to the parentheses' mask carries through the run, to the name. A name past the step's
+        // tokens (to three past) is read here only where the next step can't see its & (a run through the step's last
+        // two lanes), and marked whatever follows it, as in the window's last lane its next token is unseen: the marks
+        // of all steps are kept, so a name both read gets the step's that sees past it. A run out of the window whose &
+        // the next step can't see halts. An address the census missed sends the unit off the path (tape_cc_address).
         const uint64_t unary = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_AMP)) & ~(operand << 1);
         const uint64_t opens = (unary << 1) & lparen;
         uint64_t carried;
@@ -5154,7 +5156,10 @@ static __attribute__((noinline)) void tape_cc_census(TapeCC* cc, const TapeType*
         halt |= (beyond & (uint32_t)((lparen >> 59) == 31u) & (uint32_t)(active >> 58) & 1u) | (uint32_t)((_mm512_test_epi8_mask(c, _mm512_set1_epi8(BUSTER_TAPE_CENSUS_HALT)) & active) != 0);
         const uint64_t member = (_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_ARROW)) | lbracket) >> 1;
         const uint64_t closed = (_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_RPAREN)) >> 1) | deep;
-        const uint64_t address = (((unary << 1) & ~member & active) | (carried & ~lparen & closed)) & (active | (active << 3));
+        const uint64_t run = lparen >> 59;
+        const uint64_t past = ((uint64_t)((run & 3u) == 3u) << 61) | ((uint64_t)((run & 7u) == 7u) << 62) | deep;
+        const uint64_t named = carried & ~lparen & closed;
+        const uint64_t address = ((((unary << 1) & ~member) | (named & ~(member >> 1))) & active) | (named & past & (active << 3));
         const uint64_t label = (_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_COLON)) >> 1) & (_mm512_test_epi8_mask(c, _mm512_set1_epi8(BUSTER_TAPE_CENSUS_STATEMENT)) << 1);
         // A record's object: `s.m`, `struct s x`. An object of a type no home has: `double x`. An array: `int a[`.
         const uint64_t record = ((_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(TAPE_DOT)) >> 1) & ~(no_object << 1)) |

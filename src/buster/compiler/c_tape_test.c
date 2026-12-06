@@ -3893,18 +3893,19 @@ static uint64_t tape_test_generate(char* text, uint64_t capacity, int64_t argume
 }
 
 // Homes' census (#3820): a unit whose functions take a local's address through a run of one to five parentheses
-// (`&(((v)))`, which keeps v from a home) or read an element through one (`&((base + 2))[0]`, which leaves base its
-// home, as Lua's `&((base + i)->val)` does), each after 0 to 63 empty statements: the & and its name fall at every
-// lane of the census's steps of 59 tokens and across their edges. A name the census misses would be a home whose
-// address is taken, which leaves the path. Returns the text's length and gives the result `run(argument)` must have.
+// (`&(((v)))`, `(&(u))[0]`, which keep v and u from homes) or read an element or a member through one
+// (`&((base + 2))[0]`, which leaves base its home, as Lua's `&((base + i)->val)` does, and `&(n)->second`, `&(m)[2]`, as
+// its `&(ra)->val`), each after 0 to 63 empty statements: the & and its name fall at every lane of the census's steps
+// of 59 tokens and across their edges. A name the census misses would be a home whose address is taken, which leaves
+// the path. Returns the text's length and gives the result `run(argument)` must have.
 #define BUSTER_TAPE_TEST_CENSUS_PLACES 64u
-#define BUSTER_TAPE_TEST_CENSUS_FUNCTIONS (BUSTER_TAPE_TEST_CENSUS_PLACES * 6u)
+#define BUSTER_TAPE_TEST_CENSUS_FUNCTIONS (BUSTER_TAPE_TEST_CENSUS_PLACES * 7u)
 static uint64_t tape_test_census_unit(char* text, uint64_t capacity, int64_t argument, int64_t* expected)
 {
     static const int64_t table[4] = { 3, 5, 7, 11 };
     char semis[BUSTER_TAPE_TEST_CENSUS_PLACES];
     memset(semis, ';', sizeof(semis));
-    uint64_t length = (uint64_t)snprintf(text, capacity, "long table[4] = { 3, 5, 7, 11 };\n");
+    uint64_t length = (uint64_t)snprintf(text, capacity, "long table[4] = { 3, 5, 7, 11 };\nstruct pair\n{\n    long first;\n    long second;\n};\nstruct pair pairs[2] = { { 13, 17 }, { 19, 23 } };\n");
     uint64_t folded = 0;
     for (uint32_t place = 0; place < BUSTER_TAPE_TEST_CENSUS_PLACES && length + 1024u < capacity; place += 1)
     {
@@ -3919,6 +3920,10 @@ static uint64_t tape_test_census_unit(char* text, uint64_t capacity, int64_t arg
                                      "static long b%u(long x)\n{\n    long* base = table;\n    %.*s\n    long* q = &((base + (x & 1)))[0];\n    long w = *&((((base + 2))))[0];\n    return *q + w + base[3] + base[0];\n}\n", place,
                                      (int)place, semis);
         folded = folded * 1099511628211u + (uint64_t)(table[x & 1] + 7 + 11 + 3);
+        length += (uint64_t)snprintf(text + length, capacity - length,
+                                     "static long c%u(long x)\n{\n    struct pair* n = pairs + (x & 1);\n    long* m = table;\n    long u = x;\n    %.*s\n    long* f = &(n)->second;\n    long* g = &(m)[2 + (x & 1)];\n    long y = (&(u))[0] + u;\n    return *f + *g + n->first + m[0] + y + u;\n}\n",
+                                     place, (int)place, semis);
+        folded = folded * 1099511628211u + (uint64_t)(((x & 1) != 0 ? 23 + 11 + 19 + 3 : 17 + 7 + 13 + 3) + 3 * x);
     }
     length += (uint64_t)snprintf(text + length, capacity - length, "long run(long x)\n{\n    unsigned long r = 0;\n");
     for (uint32_t place = 0; place < BUSTER_TAPE_TEST_CENSUS_PLACES && length + 512u < capacity; place += 1)
@@ -3928,6 +3933,7 @@ static uint64_t tape_test_census_unit(char* text, uint64_t capacity, int64_t arg
             length += (uint64_t)snprintf(text + length, capacity - length, "    r = r * 1099511628211ul + (unsigned long)a%u_%u(x + %u);\n", place, parens, place);
         }
         length += (uint64_t)snprintf(text + length, capacity - length, "    r = r * 1099511628211ul + (unsigned long)b%u(x + %u);\n", place, place);
+        length += (uint64_t)snprintf(text + length, capacity - length, "    r = r * 1099511628211ul + (unsigned long)c%u(x + %u);\n", place, place);
     }
     length += (uint64_t)snprintf(text + length, capacity - length, "    return (long)r;\n}\n");
     *expected = (int64_t)folded;
