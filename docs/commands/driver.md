@@ -483,6 +483,12 @@ The `-E`, `-M` and `-MM` driver uses the same positional language classification
 `.S` and `-x assembler-with-cpp` enable assembly tokenization and
 `__ASSEMBLER__` for that input alone; `.s` and `-x assembler` have no
 preprocessing action. `-x c` overrides either suffix and `-x none` restores it.
+A linker input has no preprocessing action either: as clang does, an existing
+object, archive or unknown suffix is left unread with a `linker input unused`
+warning, a missing one fails, and a known unsupported language (C++ and the
+rest above) is refused before any output is written (#4220). `-l`, `-L` and
+their operands, joined or separate, are accepted and unused (#4224); `-oFILE`
+names the output as `-o FILE` does, here and in the compile driver (#4225).
 Preprocessing stdin defaults to C. Option operands never select a language, and
 after `--` every argument is an input filename. The shared option parser collects
 per-input language records once, then each unit initializes its own preprocessor
