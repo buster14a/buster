@@ -76,9 +76,8 @@ static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens,
     TapeArena arena = { 0 };
     if (ready && tape_arena_init(&arena, BUSTER_TAPE_RESERVATION))
     {
-        struct stat status_of_input;
-        arena.huge_way = request->avoid_huge_pages ? BUSTER_TAPE_HUGE_NONE : tape_huge_way();
-        arena.huge = !request->avoid_huge_pages && stat(request->input_path, &status_of_input) == 0 && (uint64_t)status_of_input.st_size >= BUSTER_TAPE_LARGE_UNIT;
+        arena.huge_way = request->avoid_huge_pages ? BUSTER_TAPE_HUGE_NONE : BUSTER_TAPE_HUGE_UNPROBED;
+        arena.huge = false;
         Tape tape = { 0 };
         const char* bail = NULL;
         if (tape_front_open(&tape, &arena, request))
@@ -91,8 +90,11 @@ static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens,
             {
                 request->mark_stage(request->clock_context, request->stage_setup);
             }
+            // Prime the first window before reserving generator/ELF tables so unity builds whose tiny root file
+            // #includes megabytes of headers/code promote arena.huge before .text/.rodata/bindings are allocated (#3743).
+            (void)tape_refill(&tape, 0);
             TapeCompiled compiled;
-            const bool compiled_ok = tape_cc_compile(&tape, &arena, request, &compiled) && tape.bail == NULL;
+            const bool compiled_ok = tape.bail == NULL && tape_cc_compile(&tape, &arena, request, &compiled) && tape.bail == NULL;
             if (request->mark_stage != NULL)
             {
                 // One stage: the front's work happens inside the generator's pulls.

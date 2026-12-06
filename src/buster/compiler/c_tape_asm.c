@@ -35,6 +35,20 @@ typedef enum TapeAsmShape
     TAPE_ASM_BSF,              // bsf %1,%0                            "=r"(x) : "r"(x)
     TAPE_ASM_BSR,              // bsr %1,%0 ; xor $63,%0               "=r"(x) : "r"(x)
     TAPE_ASM_THREAD,           // mov %%fs:0,%0                        "=r"(tp)
+    TAPE_ASM_SQRTSD,           // sqrtsd %1, %0                        "=x"(x) : "x"(x)
+    TAPE_ASM_SQRTSS,           // sqrtss %1, %0                        "=x"(x) : "x"(x)
+    TAPE_ASM_CVTSD2SI,         // cvtsd2si %1, %0                      "=r"(r) : "x"(x)
+    TAPE_ASM_CVTSS2SI,         // cvtss2si %1, %0                      "=r"(r) : "x"(x)
+    TAPE_ASM_PCMPEQD,          // pcmpeqd %0, %0                       "=x"(t)
+    TAPE_ASM_PSRLQ1,           // psrlq   $1, %0                       "+x"(t)
+    TAPE_ASM_PSRLD1,           // psrld   $1, %0                       "+x"(t)
+    TAPE_ASM_ANDPS,            // andps   %1, %0                       "+x"(x) : "x"(t)
+    TAPE_ASM_FABS,             // fabs                                 "+t"(x)
+    TAPE_ASM_FSQRT,            // fsqrt                                "+t"(x)
+    TAPE_ASM_FRNDINT,          // frndint                              "+t"(x)
+    TAPE_ASM_FISTPLL,          // fistpll %0                           "=m"(r) : "t"(x)
+    TAPE_ASM_FPREM,            // fprem; fnstsw %%ax                   "+t"(x), "=a"(fpsr) : "u"(y)
+    TAPE_ASM_FPREM1,           // fprem1; fnstsw %%ax                  "+t"(x), "=a"(fpsr) : "u"(y)
     TAPE_ASM_SHAPE_COUNT
 } TapeAsmShape;
 
@@ -65,6 +79,20 @@ static const TapeAsmRow tape_asm_rows[TAPE_ASM_SHAPE_COUNT] = {
     [TAPE_ASM_BSF] = { "bsf %1,%0", "r", "r" },
     [TAPE_ASM_BSR] = { "bsr %1,%0 ; xor $63,%0", "r", "r" },
     [TAPE_ASM_THREAD] = { "mov %%fs:0,%0", "r", "" },
+    [TAPE_ASM_SQRTSD] = { "sqrtsd %1, %0", "x", "x" },
+    [TAPE_ASM_SQRTSS] = { "sqrtss %1, %0", "x", "x" },
+    [TAPE_ASM_CVTSD2SI] = { "cvtsd2si %1, %0", "r", "x" },
+    [TAPE_ASM_CVTSS2SI] = { "cvtss2si %1, %0", "r", "x" },
+    [TAPE_ASM_PCMPEQD] = { "pcmpeqd %0, %0", "x", "" },
+    [TAPE_ASM_PSRLQ1] = { "psrlq   $1, %0", "X", "" },
+    [TAPE_ASM_PSRLD1] = { "psrld   $1, %0", "X", "" },
+    [TAPE_ASM_ANDPS] = { "andps   %1, %0", "X", "x" },
+    [TAPE_ASM_FABS] = { "fabs", "T", "" },
+    [TAPE_ASM_FSQRT] = { "fsqrt", "T", "" },
+    [TAPE_ASM_FRNDINT] = { "frndint", "T", "" },
+    [TAPE_ASM_FISTPLL] = { "fistpll %0", "m", "t" },
+    [TAPE_ASM_FPREM] = { "fprem; fnstsw %%ax", "Ta", "u" },
+    [TAPE_ASM_FPREM1] = { "fprem1; fnstsw %%ax", "Ta", "u" },
 };
 
 #define BUSTER_TAPE_ASM_OPERANDS 8u
@@ -127,10 +155,10 @@ static bool tape_asm_string_is(TapeCC* cc, uint32_t ahead, const char* text)
 // One operand, `"constraint" ( expression )`, read and evaluated. False where the path doesn't take it (a reason is set).
 static bool tape_cc_asm_operand(TapeCC* cc, bool output, TapeAsmOperand* operand)
 {
-    static const char* const output_texts[] = { "=a", "=r", "=m", "+r", "+m" };
-    static const char output_letters[] = { 'a', 'r', 'm', '+', 'M' };
-    static const char* const input_texts[] = { "a", "D", "S", "d", "r", "m", "0" };
-    static const char input_letters[] = { 'a', 'D', 'S', 'd', 'r', 'm', '0' };
+    static const char* const output_texts[] = { "=a", "=r", "=m", "+r", "+m", "=x", "+x", "+t" };
+    static const char output_letters[] = { 'a', 'r', 'm', '+', 'M', 'x', 'X', 'T' };
+    static const char* const input_texts[] = { "a", "D", "S", "d", "r", "m", "0", "x", "t", "u", "X" };
+    static const char input_letters[] = { 'a', 'D', 'S', 'd', 'r', 'm', '0', 'x', 't', 'u', 'X' };
     uint8_t letter = 0;
     for (uint32_t i = 0; i < (output ? sizeof(output_letters) : sizeof(input_letters)); i += 1)
     {
@@ -148,14 +176,34 @@ static bool tape_cc_asm_operand(TapeCC* cc, bool output, TapeAsmOperand* operand
         cc->pos += 2;
         const bool named = tape_cc_peek(cc, 0) == TAPE_IDENT && tape_cc_peek(cc, 1) == TAPE_RPAREN;
         const TapeValue binding = named ? cc->bindings[cc->data[cc->pos]] : (TapeValue){ 0 };
-        const bool local = named && binding.kind == TAPE_VALUE_LOCAL && binding.reg == TAPE_RBP && tape_class_in(tape_cc_class(cc, binding.type), BUSTER_TAPE_CLASSES_GP);
+        const uint32_t bcls = named ? tape_cc_class(cc, binding.type) : 0u;
+        const bool is_local_rbp = named && binding.kind == TAPE_VALUE_LOCAL && binding.reg == TAPE_RBP;
+        const bool local = is_local_rbp && tape_class_in(bcls, BUSTER_TAPE_CLASSES_GP);
         if (output && (letter == 'a' || letter == 'r' || letter == '+'))
         {
-            // A register output: a local of 4 or 8 bytes, named alone, that isn't const.
+            // A GP register output: a local of 2 (for "=a" fpsr), 4 or 8 bytes, named alone, that isn't const.
             const uint32_t size = local ? tape_cc_size(cc, binding.type) : 0;
+            ok = (size == 4u || size == 8u || (letter == 'a' && size == 2u)) && (binding.type & BUSTER_TAPE_TYPE_CONST) == 0;
+            operand->place = binding;
+            operand->size = (uint8_t)size;
+            cc->pos += ok;
+        }
+        else if (output && (letter == 'x' || letter == 'X'))
+        {
+            // An XMM register output: a float (4B) or double (8B) local, named alone, not const.
+            const bool is_fp = is_local_rbp && (bcls == TAPE_CLASS_F32 || bcls == TAPE_CLASS_F64);
+            const uint32_t size = is_fp ? tape_cc_size(cc, binding.type) : 0;
             ok = (size == 4u || size == 8u) && (binding.type & BUSTER_TAPE_TYPE_CONST) == 0;
             operand->place = binding;
             operand->size = (uint8_t)size;
+            cc->pos += ok;
+        }
+        else if (output && letter == 'T')
+        {
+            // An x87 st(0) in-and-out operand ("+t"): a long double local, named alone, not const.
+            ok = is_local_rbp && bcls == TAPE_CLASS_F80 && (binding.type & BUSTER_TAPE_TYPE_CONST) == 0;
+            operand->place = binding;
+            operand->size = 16u;
             cc->pos += ok;
         }
         else
@@ -176,31 +224,73 @@ static bool tape_cc_asm_operand(TapeCC* cc, bool output, TapeAsmOperand* operand
             if (ok)
             {
                 TapeValue* const v = cc->vtop;
-                const bool memory = letter == 'm' || letter == 'M';
-                uint32_t cls = memory ? tape_cc_class(cc, v->type) : tape_cc_decay(cc, v);
-                const uint32_t size = tape_class_in(cls, BUSTER_TAPE_CLASSES_GP) ? tape_class_sizes[cls] : 0;
-                ok = size == 4u || size == 8u || (!memory && size != 0);
-                if (ok && memory)
+                if (letter == 'X')
                 {
-                    // A memory operand: its address waits.
-                    tape_cc_address(cc, v);
-                    cls = TAPE_CLASS_PTR;
-                    ok = cc->bail == NULL;
+                    // Any-constraint barrier input ("X"): evaluate for side effects and release.
+                    tape_cc_release(cc, v);
+                    operand->size = 8u;
                 }
-                if (ok)
+                else if (letter == 'x')
                 {
-                    if (v->kind == TAPE_VALUE_FLAGS)
+                    const uint32_t cls = tape_cc_decay(cc, v);
+                    ok = cls == TAPE_CLASS_F32 || cls == TAPE_CLASS_F64;
+                    if (ok)
                     {
-                        tape_cc_flags_to_reg(cc, v);
+                        const uint32_t size = cls == TAPE_CLASS_F32 ? 4u : 8u;
+                        const int32_t slot = tape_cc_temp_slot(cc, 8, 8);
+                        operand->place = (TapeValue){ .type = cls == TAPE_CLASS_F32 ? (uint32_t)BUSTER_TAPE_T_FLOAT : (uint32_t)BUSTER_TAPE_T_DOUBLE, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
+                        operand->size = (uint8_t)size;
+                        tape_cc_store(cc, &operand->place, v);
                     }
-                    const int32_t slot = tape_cc_temp_slot(cc, 8, 8);
-                    operand->place = (TapeValue){ .type = cls == TAPE_CLASS_PTR ? v->type : (uint32_t)BUSTER_TAPE_T_LONG, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
-                    operand->size = (uint8_t)size;
-                    tape_cc_store(cc, &operand->place, v);
+                    else
+                    {
+                        tape_cc_release(cc, v);
+                    }
+                }
+                else if (letter == 't' || letter == 'u')
+                {
+                    const uint32_t cls = tape_cc_decay(cc, v);
+                    ok = cls == TAPE_CLASS_F80;
+                    if (ok)
+                    {
+                        const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
+                        operand->place = (TapeValue){ .type = BUSTER_TAPE_T_LDOUBLE, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
+                        operand->size = 16u;
+                        tape_cc_store(cc, &operand->place, v);
+                    }
+                    else
+                    {
+                        tape_cc_release(cc, v);
+                    }
                 }
                 else
                 {
-                    tape_cc_release(cc, v);
+                    const bool memory = letter == 'm' || letter == 'M';
+                    uint32_t cls = memory ? tape_cc_class(cc, v->type) : tape_cc_decay(cc, v);
+                    const uint32_t size = tape_class_in(cls, BUSTER_TAPE_CLASSES_GP) ? tape_class_sizes[cls] : 0;
+                    ok = size == 4u || size == 8u || (!memory && size != 0);
+                    if (ok && memory)
+                    {
+                        // A memory operand: its address waits.
+                        tape_cc_address(cc, v);
+                        cls = TAPE_CLASS_PTR;
+                        ok = cc->bail == NULL;
+                    }
+                    if (ok)
+                    {
+                        if (v->kind == TAPE_VALUE_FLAGS)
+                        {
+                            tape_cc_flags_to_reg(cc, v);
+                        }
+                        const int32_t slot = tape_cc_temp_slot(cc, 8, 8);
+                        operand->place = (TapeValue){ .type = cls == TAPE_CLASS_PTR ? v->type : (uint32_t)BUSTER_TAPE_T_LONG, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
+                        operand->size = (uint8_t)size;
+                        tape_cc_store(cc, &operand->place, v);
+                    }
+                    else
+                    {
+                        tape_cc_release(cc, v);
+                    }
                 }
                 cc->vtop -= 1;
             }
@@ -224,7 +314,20 @@ static inline void tape_asm_load(TapeCC* cc, const TapeAsmOperand* operand, uint
 // A register output from `reg` to its local.
 static inline void tape_asm_keep(TapeCC* cc, const TapeAsmOperand* operand, uint32_t reg)
 {
-    tape_x_rb(cc, 0x89u | (operand->size == 8u ? BUSTER_TAPE_X_W : 0u), reg, TAPE_RBP, operand->place.disp);
+    const uint32_t width = operand->size == 8u ? BUSTER_TAPE_X_W : (operand->size == 2u ? BUSTER_TAPE_X_66 : 0u);
+    tape_x_rb(cc, 0x89u | width, reg, TAPE_RBP, operand->place.disp);
+}
+
+static inline void tape_asm_load_xmm(TapeCC* cc, const TapeAsmOperand* operand, uint32_t xmm)
+{
+    const uint32_t prefix = operand->size == 8u ? BUSTER_TAPE_X_F2 : BUSTER_TAPE_X_F3;
+    tape_x_rb(cc, 0x10u | BUSTER_TAPE_X_0F | prefix, xmm, TAPE_RBP, operand->place.disp);
+}
+
+static inline void tape_asm_keep_xmm(TapeCC* cc, const TapeAsmOperand* operand, uint32_t xmm)
+{
+    const uint32_t prefix = operand->size == 8u ? BUSTER_TAPE_X_F2 : BUSTER_TAPE_X_F3;
+    tape_x_rb(cc, 0x11u | BUSTER_TAPE_X_0F | prefix, xmm, TAPE_RBP, operand->place.disp);
 }
 
 static inline void tape_asm_bytes(TapeCC* cc, const uint8_t* bytes, uint32_t count)
@@ -452,7 +555,7 @@ static __attribute__((noinline)) void tape_cc_asm_statement(TapeCC* cc)
                 }
                 for (uint32_t i = 0; i < input_count && fits; i += 1)
                 {
-                    fits = inputs[i].letter == 'r' || inputs[i].letter == 'm';
+                    fits = inputs[i].letter == 'r' || inputs[i].letter == 'm' || inputs[i].letter == 'X';
                 }
                 break;
             case TAPE_ASM_PAUSE:
@@ -481,6 +584,96 @@ static __attribute__((noinline)) void tape_cc_asm_statement(TapeCC* cc)
                 {
                     tape_asm_bytes(cc, (const uint8_t[]){ 0x64, 0x48, 0x8b, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00 }, 9);
                     tape_asm_keep(cc, outputs, TAPE_RAX);
+                }
+                break;
+            case TAPE_ASM_SQRTSD:
+            case TAPE_ASM_SQRTSS:
+            {
+                const uint32_t sz = shape == TAPE_ASM_SQRTSD ? 8u : 4u;
+                fits = outputs[0].size == sz && inputs[0].size == sz;
+                if (fits)
+                {
+                    tape_asm_load_xmm(cc, inputs + 0, 0);
+                    tape_asm_bytes(cc, (const uint8_t[]){ shape == TAPE_ASM_SQRTSD ? 0xf2 : 0xf3, 0x0f, 0x51, 0xc0 }, 4);
+                    tape_asm_keep_xmm(cc, outputs + 0, 0);
+                }
+                break;
+            }
+            case TAPE_ASM_CVTSD2SI:
+            case TAPE_ASM_CVTSS2SI:
+            {
+                const uint32_t isz = shape == TAPE_ASM_CVTSD2SI ? 8u : 4u;
+                fits = outputs[0].size == 8u && inputs[0].size == isz;
+                if (fits)
+                {
+                    tape_asm_load_xmm(cc, inputs + 0, 0);
+                    tape_asm_bytes(cc, (const uint8_t[]){ shape == TAPE_ASM_CVTSD2SI ? 0xf2 : 0xf3, 0x48, 0x0f, 0x2d, 0xc0 }, 5);
+                    tape_asm_keep(cc, outputs + 0, TAPE_RAX);
+                }
+                break;
+            }
+            case TAPE_ASM_PCMPEQD:
+                fits = outputs[0].size == 4u || outputs[0].size == 8u;
+                if (fits)
+                {
+                    tape_asm_bytes(cc, (const uint8_t[]){ 0x66, 0x0f, 0x76, 0xc0 }, 4);
+                    tape_asm_keep_xmm(cc, outputs + 0, 0);
+                }
+                break;
+            case TAPE_ASM_PSRLQ1:
+            case TAPE_ASM_PSRLD1:
+            {
+                const uint32_t sz = shape == TAPE_ASM_PSRLQ1 ? 8u : 4u;
+                fits = outputs[0].size == sz;
+                if (fits)
+                {
+                    tape_asm_load_xmm(cc, outputs + 0, 0);
+                    tape_asm_bytes(cc, (const uint8_t[]){ 0x66, 0x0f, shape == TAPE_ASM_PSRLQ1 ? 0x73 : 0x72, 0xd0, 0x01 }, 5);
+                    tape_asm_keep_xmm(cc, outputs + 0, 0);
+                }
+                break;
+            }
+            case TAPE_ASM_ANDPS:
+                fits = (outputs[0].size == 4u || outputs[0].size == 8u) && outputs[0].size == inputs[0].size;
+                if (fits)
+                {
+                    tape_asm_load_xmm(cc, outputs + 0, 0);
+                    tape_asm_load_xmm(cc, inputs + 0, 1);
+                    tape_asm_bytes(cc, (const uint8_t[]){ 0x0f, 0x54, 0xc1 }, 3);
+                    tape_asm_keep_xmm(cc, outputs + 0, 0);
+                }
+                break;
+            case TAPE_ASM_FABS:
+            case TAPE_ASM_FSQRT:
+            case TAPE_ASM_FRNDINT:
+                fits = outputs[0].size == 16u;
+                if (fits)
+                {
+                    tape_x_rb(cc, 0xdb, 5, TAPE_RBP, outputs[0].place.disp);
+                    tape_asm_bytes(cc, (const uint8_t[]){ 0xd9, shape == TAPE_ASM_FABS ? 0xe1 : (shape == TAPE_ASM_FSQRT ? 0xfa : 0xfc) }, 2);
+                    tape_x_rb(cc, 0xdb, 7, TAPE_RBP, outputs[0].place.disp);
+                }
+                break;
+            case TAPE_ASM_FISTPLL:
+                fits = outputs[0].size == 8u && inputs[0].size == 16u;
+                if (fits)
+                {
+                    tape_x_rb(cc, 0xdb, 5, TAPE_RBP, inputs[0].place.disp);
+                    tape_asm_load(cc, outputs + 0, TAPE_RDX);
+                    tape_asm_bytes(cc, (const uint8_t[]){ 0xdf, 0x3a }, 2); // fistpll qword ptr [rdx]
+                }
+                break;
+            case TAPE_ASM_FPREM:
+            case TAPE_ASM_FPREM1:
+                fits = outputs[0].size == 16u && (outputs[1].size == 2u || outputs[1].size == 4u) && inputs[0].size == 16u;
+                if (fits)
+                {
+                    tape_x_rb(cc, 0xdb, 5, TAPE_RBP, inputs[0].place.disp);  // st(0) = y
+                    tape_x_rb(cc, 0xdb, 5, TAPE_RBP, outputs[0].place.disp); // st(0) = x, st(1) = y
+                    tape_asm_bytes(cc, (const uint8_t[]){ 0xd9, shape == TAPE_ASM_FPREM ? 0xf8 : 0xf5, 0x31, 0xc0, 0xdf, 0xe0 }, 6); // fprem(1); xor eax,eax; fnstsw ax
+                    tape_x_rb(cc, 0xdb, 7, TAPE_RBP, outputs[0].place.disp); // pop x
+                    tape_asm_bytes(cc, (const uint8_t[]){ 0xdd, 0xd8 }, 2);  // fstp st(0) (pop y)
+                    tape_asm_keep(cc, outputs + 1, TAPE_RAX);
                 }
                 break;
             default:

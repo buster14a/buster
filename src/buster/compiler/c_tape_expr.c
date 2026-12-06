@@ -156,6 +156,27 @@ static const TapeBuiltinName tape_builtin_names[] = {
 
 #define BUSTER_TAPE_BUILTIN_NAMES ((uint32_t)(sizeof(tape_builtin_names) / sizeof(tape_builtin_names[0])))
 
+// Lazy builtin resolution: matches `__builtin_*`/`__atomic_*`/`__sync_*` only on first unbound reference and
+// caches it in cc->bindings[ident], eliminating ~49 startup interns from tape_cc_init (#3743).
+static __attribute__((noinline, cold)) bool tape_cc_resolve_builtin(TapeCC* cc, uint32_t ident)
+{
+    bool found = false;
+    const char* const name = tape_ident_text(&cc->tape->idents, ident);
+    const uint32_t len = tape_ident_length(&cc->tape->idents, ident);
+    if (len >= 12u && name[0] == '_' && name[1] == '_')
+    {
+        for (uint32_t i = 0; i < BUSTER_TAPE_BUILTIN_NAMES && !found; i += 1)
+        {
+            if (strlen(tape_builtin_names[i].text) == len && memcmp(tape_builtin_names[i].text, name, len) == 0)
+            {
+                cc->bindings[ident] = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_BUILTIN, .imm = tape_builtin_names[i].builtin };
+                found = true;
+            }
+        }
+    }
+    return found;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Code that isn't kept. Its bytes go to the scratch span, its relocations nowhere, and the registers and values of
 // the kept code come back as they were.
@@ -3600,38 +3621,78 @@ static uint32_t tape_cc_store_literal(TapeCC* cc, const uint8_t* bytes, uint32_t
 // section first. Only a new literal advances the section past that temporary concatenation.
 static void tape_cc_string_operand(TapeCC* cc, TapeValue* out, bool persistent)
 {
-    TapeSectionBytes* const section = cc->compiled->sections + TAPE_SECTION_STRINGS;
-    uint8_t* const joined = section->bytes + section->used;
-    const uint8_t* bytes = joined;
-    uint32_t length = 0;
-    const bool adjacent = tape_cc_peek(cc, 1) == TAPE_STRING;
-    do
+    const TapeString* const first = cc->tape->strings + cc->data[cc->pos];
+    if (__builtin_expect(first->prefix != 0, 0))
     {
-        const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
-        const uint8_t* const text = cc->tape->string_bytes + string->offset;
-        if (string->prefix != 0)
+        if (first->prefix != 'L' || tape_cc_peek(cc, 1) == TAPE_STRING)
         {
             tape_cc_bail(cc, "a wide string literal");
-        }
-        else if (!adjacent)
-        {
-            bytes = text;
-            length = string->length;
-        }
-        else if (section->used + length + string->length + 1u > section->capacity)
-        {
-            tape_cc_bail(cc, "the string section is full");
+            *out = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
         }
         else
         {
-            memcpy(joined + length, text, string->length);
-            length += string->length;
+            // Wide string literal L"..." (4-byte wchar_t / int code units in .rodata, aligned to 4 bytes).
+            TapeSectionBytes* const ro = cc->compiled->sections + TAPE_SECTION_RODATA;
+            const uint32_t align_used = (ro->used + 3u) & ~3u;
+            const uint32_t total = first->length + 4u;
+            if (align_used + total > ro->capacity)
+            {
+                tape_cc_bail(cc, ".rodata is full");
+                *out = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+            }
+            else
+            {
+                if (align_used > ro->used)
+                {
+                    memset(ro->bytes + ro->used, 0, align_used - ro->used);
+                }
+                if (first->length != 0)
+                {
+                    memcpy(ro->bytes + align_used, cc->tape->string_bytes + first->offset, first->length);
+                }
+                memset(ro->bytes + align_used + first->length, 0, 4u);
+                ro->used = align_used + total;
+                const uint32_t type = tape_cc_array_of(cc, BUSTER_TAPE_T_INT, (uint64_t)(first->length / 4u) + 1u, false);
+                *out = (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .disp = (int32_t)align_used, .sym = cc->compiled->section_syms[TAPE_SECTION_RODATA] };
+            }
+            cc->pos += 1;
         }
-        cc->pos += 1;
-    } while (adjacent && cc->bail == NULL && tape_cc_peek(cc, 0) == TAPE_STRING);
-    const uint32_t offset = cc->bail == NULL ? tape_cc_store_literal(cc, bytes, length, persistent) : 0;
-    const uint32_t type = tape_cc_array_of(cc, BUSTER_TAPE_T_CHAR, (uint64_t)length + 1u, false);
-    *out = (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .disp = (int32_t)offset, .sym = cc->compiled->section_syms[TAPE_SECTION_STRINGS] };
+    }
+    else
+    {
+        TapeSectionBytes* const section = cc->compiled->sections + TAPE_SECTION_STRINGS;
+        uint8_t* const joined = section->bytes + section->used;
+        const uint8_t* bytes = joined;
+        uint32_t length = 0;
+        const bool adjacent = tape_cc_peek(cc, 1) == TAPE_STRING;
+        do
+        {
+            const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
+            const uint8_t* const text = cc->tape->string_bytes + string->offset;
+            if (string->prefix != 0)
+            {
+                tape_cc_bail(cc, "a wide string literal");
+            }
+            else if (!adjacent)
+            {
+                bytes = text;
+                length = string->length;
+            }
+            else if (section->used + length + string->length + 1u > section->capacity)
+            {
+                tape_cc_bail(cc, "the string section is full");
+            }
+            else
+            {
+                memcpy(joined + length, text, string->length);
+                length += string->length;
+            }
+            cc->pos += 1;
+        } while (adjacent && cc->bail == NULL && tape_cc_peek(cc, 0) == TAPE_STRING);
+        const uint32_t offset = cc->bail == NULL ? tape_cc_store_literal(cc, bytes, length, persistent) : 0;
+        const uint32_t type = tape_cc_array_of(cc, BUSTER_TAPE_T_CHAR, (uint64_t)length + 1u, false);
+        *out = (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .disp = (int32_t)offset, .sym = cc->compiled->section_syms[TAPE_SECTION_STRINGS] };
+    }
 }
 
 // The defining reader out of line, for a type name that starts with a record's or an enum's definition. (It reads
@@ -3664,9 +3725,8 @@ static __attribute__((noinline, cold)) void tape_cc_type_name_attributes(TapeCC*
         // (An attribute's name is at the list's second parenthesis's level; its arguments are deeper.)
         if (depth == 2u && (kind == TAPE_IDENT || kind == TAPE_KW_CONST))
         {
-            const uint32_t ident = cc->data[at];
-            const uint32_t found = kind == TAPE_IDENT && ident < cc->ident_capacity ? cc->attribute_actions[ident] : 0u;
-            const uint32_t action = found != 0 ? found - 1u : (uint32_t)TAPE_ATTRIBUTE_IGNORE;
+            const uint32_t found = kind == TAPE_IDENT ? tape_cc_attr_action(cc, cc->data[at]) : (uint32_t)TAPE_ATTRIBUTE_IGNORE;
+            const uint32_t action = found != UINT32_MAX ? found : (uint32_t)TAPE_ATTRIBUTE_IGNORE;
             ignored = action >= sizeof(tape_attribute_of_types) || tape_attribute_of_types[action] == 0;
         }
     }
@@ -3767,6 +3827,9 @@ static __attribute__((noinline, cold)) void tape_cc_tls_address(TapeCC* cc, Tape
 }
 
 static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, TapeValue* v, uint32_t ident);
+static __attribute__((noinline, cold)) void tape_cc_defer_ensure(TapeCC* cc);
+static __attribute__((noinline, cold)) uint32_t tape_cc_find_raw_func(const TapeCC* cc, uint32_t ident);
+static __attribute__((noinline, cold)) void tape_cc_materialize_raw_func(TapeCC* cc, uint32_t name_id, uint32_t rf_idx);
 
 // GNU's offsetof with an index that is a name (tape_cc_offsetof): the name's value as a long, times its element's
 // size, plus the rest of the offset, in `v`'s place.
@@ -3844,6 +3907,35 @@ static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, Tap
                 else
                 {
                     tape_cc_function_name_operand(cc, v);
+                }
+            }
+            else if (tape_cc_resolve_builtin(cc, ident))
+            {
+                *v = cc->bindings[ident];
+            }
+            else if (cc->raw_funcs_visible != 0)
+            {
+                const uint32_t rf_idx = tape_cc_find_raw_func(cc, ident);
+                if (rf_idx != UINT32_MAX)
+                {
+                    tape_cc_materialize_raw_func(cc, ident, rf_idx);
+                    *v = cc->bindings[ident];
+                }
+                else if (cc->deferred == NULL)
+                {
+                    // Direct __builtin_ia32_* call from a unit that included intrinsic headers whose wrappers stayed raw.
+                    tape_cc_defer_ensure(cc);
+                    *v = cc->bindings[ident];
+                    if (v->kind == TAPE_VALUE_NONE)
+                    {
+                        tape_cc_bail(cc, "a name that isn't declared");
+                        *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+                    }
+                }
+                else
+                {
+                    tape_cc_bail(cc, "a name that isn't declared");
+                    *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
                 }
             }
             else

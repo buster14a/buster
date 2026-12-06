@@ -652,16 +652,33 @@ static __attribute__((noinline)) bool tape_cc_member_grow(TapeCC* cc)
         {
             if (old_slots[i].record != 0)
             {
-                uint32_t at = (uint32_t)_mm_crc32_u32(old_slots[i].record * 0x9e3779b1u, old_slots[i].name) & mask;
-                while (slots[at].record != 0)
+                uint32_t bucket = (uint32_t)_mm_crc32_u32(old_slots[i].record * 0x9e3779b1u, old_slots[i].name) & mask & ~3u;
+                bool placed = false;
+                while (!placed)
                 {
-                    at = (at + 1u) & mask;
+                    for (uint32_t w = 0; w < 4u && !placed; w += 1)
+                    {
+                        if (slots[bucket + w].record == 0)
+                        {
+                            slots[bucket + w] = old_slots[i];
+                            placed = true;
+                        }
+                    }
+                    bucket = (bucket + 4u) & mask;
                 }
-                slots[at] = old_slots[i];
             }
         }
-        cc->member_slots_other = cc->member_slots;
-        cc->member_slots_other_used = old_capacity;
+        if (cc->member_slots_spare != NULL)
+        {
+            cc->member_slots_other = cc->member_slots_spare;
+            cc->member_slots_other_used = 0;
+            cc->member_slots_spare = NULL;
+        }
+        else
+        {
+            cc->member_slots_other = cc->member_slots;
+            cc->member_slots_other_used = old_capacity;
+        }
         cc->member_slots = slots;
         cc->member_slot_mask = mask;
     }
@@ -676,48 +693,72 @@ static void tape_cc_member_insert(TapeCC* cc, uint32_t record, uint32_t name, ui
     }
     else
     {
-        uint32_t at = tape_cc_member_hash(record, name) & cc->member_slot_mask;
-        while (cc->member_slots[at].record != 0 && !(cc->member_slots[at].record == record && cc->member_slots[at].name == name))
+        const uint32_t mask = cc->member_slot_mask;
+        uint32_t bucket = tape_cc_member_hash(record, name) & mask & ~3u;
+        uint32_t target = UINT32_MAX;
+        bool duplicate = false;
+        while (target == UINT32_MAX && !duplicate)
         {
-            at = (at + 1u) & cc->member_slot_mask;
+            for (uint32_t w = 0; w < 4u && target == UINT32_MAX && !duplicate; w += 1)
+            {
+                const TapeMemberSlot* const slot = cc->member_slots + bucket + w;
+                if (slot->record == record && slot->name == name)
+                {
+                    duplicate = true;
+                }
+                else if (slot->record == 0)
+                {
+                    target = bucket + w;
+                }
+            }
+            bucket = (bucket + 4u) & mask;
         }
-        if (cc->member_slots[at].record == 0)
-        {
-            cc->member_slot_count += 1;
-        }
-        else
+        if (duplicate)
         {
             // The name again, directly or through an anonymous record: clang's duplicate member (#3820).
             tape_cc_bail(cc, "a record with two members of one name");
         }
-        cc->member_slots[at] = (TapeMemberSlot){ .record = record, .name = name, .type = type, .offset = offset };
+        else
+        {
+            cc->member_slot_count += 1;
+            cc->member_slots[target] = (TapeMemberSlot){ .record = record, .name = name, .type = type, .offset = offset };
+        }
     }
 }
 
-// A record's member by name, or NULL.
-static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32_t record, uint32_t name)
+static __attribute__((noinline, cold)) const TapeMemberSlot* tape_cc_member_find_slow(const TapeCC* cc, uint32_t at, __m512i key, __m512i first_line)
 {
-    uint32_t at = tape_cc_member_hash(record, name) & cc->member_slot_mask;
+    const uint32_t mask = cc->member_slot_mask;
+    const __m512i zero = _mm512_setzero_si512();
     const TapeMemberSlot* result = NULL;
-    bool searching = true;
+    bool searching = (_mm512_cmpeq_epi32_mask(first_line, zero) & 0x1111u) == 0;
     while (searching)
     {
-        const TapeMemberSlot* const slot = cc->member_slots + at;
-        if (slot->record == record && slot->name == name)
+        at = (at + 4u) & mask;
+        const __m512i next = _mm512_load_si512(cc->member_slots + at);
+        const uint32_t nhit = (uint32_t)_mm512_cmpeq_epi64_mask(next, key) & 0x55u;
+        if (nhit != 0)
         {
-            result = slot;
+            result = cc->member_slots + at + ((uint32_t)_tzcnt_u32(nhit) >> 1);
             searching = false;
         }
-        else if (slot->record == 0)
+        else if ((_mm512_cmpeq_epi32_mask(next, zero) & 0x1111u) != 0)
         {
             searching = false;
-        }
-        else
-        {
-            at = (at + 1u) & cc->member_slot_mask;
         }
     }
     return result;
+}
+
+// A record's member by name, or NULL: 4-way 64-byte cache-line AVX-512 bucket probe (99%+ first-line hit, #3743).
+static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32_t record, uint32_t name)
+{
+    const uint32_t mask = cc->member_slot_mask;
+    const uint32_t at = tape_cc_member_hash(record, name) & mask & ~3u;
+    const __m512i key = _mm512_set1_epi64((long long)((uint64_t)record | ((uint64_t)name << 32)));
+    const __m512i line = _mm512_load_si512(cc->member_slots + at);
+    const uint32_t hit = (uint32_t)_mm512_cmpeq_epi64_mask(line, key) & 0x55u;
+    return __builtin_expect(hit != 0, 1) ? (cc->member_slots + at + ((uint32_t)_tzcnt_u32(hit) >> 1)) : tape_cc_member_find_slow(cc, at, key, line);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -895,6 +936,154 @@ _Static_assert(BUSTER_TAPE_ATTRIBUTE_NAMES * 2u <= 128u, "TapeCC.attribute_ids h
 static int64_t tape_cc_const_int_value(TapeCC* cc);
 static uint32_t tape_cc_simple_type_name(TapeCC* cc);
 static inline bool tape_cc_starts_type_at(TapeCC* cc, uint32_t ahead);
+
+// Lazy O(1) attribute resolution: strips optional leading/trailing `__`, dispatches by first byte + compile-time
+// length compare, and caches (action + 1) or 0xff in cc->attribute_actions[ident], avoiding ~140 startup interns (#3743).
+static __attribute__((noinline, cold)) uint32_t tape_cc_attr_lookup(const TapeCC* cc, uint32_t ident)
+{
+    uint32_t action = UINT32_MAX;
+    const char* name = tape_ident_text(&cc->tape->idents, ident);
+    uint32_t len = tape_ident_length(&cc->tape->idents, ident);
+    if (len > 4u && name[0] == '_' && name[1] == '_' && name[len - 2u] == '_' && name[len - 1u] == '_')
+    {
+        name += 2u;
+        len -= 4u;
+    }
+    if (len >= 3u)
+    {
+        switch (name[0])
+        {
+            case 'a':
+                if (len == 7u && memcmp(name, "aligned", 7u) == 0) { action = TAPE_ATTRIBUTE_ALIGNED; }
+                else if (len == 13u && memcmp(name, "always_inline", 13u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                else if (len == 10u && (memcmp(name, "alloc_size", 10u) == 0 || memcmp(name, "artificial", 10u) == 0)) { action = TAPE_ATTRIBUTE_IGNORE; }
+                else if (len == 11u && (memcmp(name, "alloc_align", 11u) == 0 || memcmp(name, "align_value", 11u) == 0)) { action = TAPE_ATTRIBUTE_IGNORE; }
+                else if (len == 6u && memcmp(name, "access", 6u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                else if (len == 5u && memcmp(name, "alias", 5u) == 0) { action = TAPE_ATTRIBUTE_ALIAS; }
+                break;
+            case 'c':
+                if (len == 5u && memcmp(name, "const", 5u) == 0) { action = TAPE_ATTRIBUTE_PURE; }
+                else if (len == 4u && memcmp(name, "cold", 4u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                else if (len == 5u && memcmp(name, "cdecl", 5u) == 0) { action = TAPE_ATTRIBUTE_TYPE; }
+                break;
+            case 'd':
+                if (len == 10u && memcmp(name, "deprecated", 10u) == 0) { action = TAPE_ATTRIBUTE_DEPRECATED; }
+                break;
+            case 'e':
+                if (len == 5u && memcmp(name, "error", 5u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                break;
+            case 'f':
+                if (len == 6u && memcmp(name, "format", 6u) == 0) { action = TAPE_ATTRIBUTE_FORMAT; }
+                else if (len == 11u && memcmp(name, "fallthrough", 11u) == 0) { action = TAPE_ATTRIBUTE_FALLTHROUGH; }
+                else if (len == 10u && memcmp(name, "format_arg", 10u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                else if (len == 7u && memcmp(name, "flatten", 7u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                break;
+            case 'h':
+                if (len == 3u && memcmp(name, "hot", 3u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                break;
+            case 'l':
+                if (len == 4u && memcmp(name, "leaf", 4u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                break;
+            case 'm':
+                if (len == 6u && memcmp(name, "malloc", 6u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                else if (len == 4u && memcmp(name, "mode", 4u) == 0) { action = TAPE_ATTRIBUTE_MODE; }
+                else if (len == 9u && memcmp(name, "may_alias", 9u) == 0) { action = TAPE_ATTRIBUTE_TYPE; }
+                else if (len == 12u && memcmp(name, "maybe_unused", 12u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                else if (len == 16u && memcmp(name, "min_vector_width", 16u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                break;
+            case 'n':
+                if (len == 7u && memcmp(name, "nothrow", 7u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                else if (len == 7u && memcmp(name, "nonnull", 7u) == 0) { action = TAPE_ATTRIBUTE_NONNULL; }
+                else if (len == 7u && memcmp(name, "nodebug", 7u) == 0) { action = TAPE_ATTRIBUTE_NODEBUG; }
+                else if (len == 8u && memcmp(name, "noreturn", 8u) == 0) { action = TAPE_ATTRIBUTE_NORETURN; }
+                else if (len == 8u && (memcmp(name, "noinline", 8u) == 0 || memcmp(name, "noescape", 8u) == 0)) { action = TAPE_ATTRIBUTE_IGNORE; }
+                else if (len == 9u && (memcmp(name, "nonstring", 9u) == 0 || memcmp(name, "nodiscard", 9u) == 0)) { action = TAPE_ATTRIBUTE_IGNORE; }
+                else if (len == 11u && memcmp(name, "no_sanitize", 11u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                else if (len == 18u && memcmp(name, "no_sanitize_thread", 18u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                else if (len == 19u && memcmp(name, "no_sanitize_address", 19u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                else if (len == 22u && memcmp(name, "no_instrument_function", 22u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                break;
+            case 'o':
+                if (len == 8u && memcmp(name, "optimize", 8u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                break;
+            case 'p':
+                if (len == 4u && memcmp(name, "pure", 4u) == 0) { action = TAPE_ATTRIBUTE_PURE; }
+                else if (len == 6u && memcmp(name, "packed", 6u) == 0) { action = TAPE_ATTRIBUTE_PACKED; }
+                break;
+            case 'r':
+                if (len == 15u && memcmp(name, "returns_nonnull", 15u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                else if (len == 13u && memcmp(name, "returns_twice", 13u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                break;
+            case 's':
+                if (len == 7u && memcmp(name, "section", 7u) == 0) { action = TAPE_ATTRIBUTE_SECTION; }
+                else if (len == 8u && memcmp(name, "sentinel", 8u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                break;
+            case 't':
+                if (len == 6u && memcmp(name, "target", 6u) == 0) { action = TAPE_ATTRIBUTE_TARGET; }
+                else if (len == 17u && memcmp(name, "transparent_union", 17u) == 0) { action = TAPE_ATTRIBUTE_TRANSPARENT_UNION; }
+                break;
+            case 'u':
+                if (len == 6u && memcmp(name, "unused", 6u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                else if (len == 4u && memcmp(name, "used", 4u) == 0) { action = TAPE_ATTRIBUTE_USED; }
+                else if (len == 11u && memcmp(name, "unavailable", 11u) == 0) { action = TAPE_ATTRIBUTE_DEPRECATED; }
+                break;
+            case 'v':
+                if (len == 10u && memcmp(name, "visibility", 10u) == 0) { action = TAPE_ATTRIBUTE_VISIBILITY; }
+                else if (len == 11u && memcmp(name, "vector_size", 11u) == 0) { action = TAPE_ATTRIBUTE_VECTOR_SIZE; }
+                break;
+            case 'w':
+                if (len == 4u && memcmp(name, "weak", 4u) == 0) { action = TAPE_ATTRIBUTE_WEAK; }
+                else if (len == 18u && memcmp(name, "warn_unused_result", 18u) == 0) { action = TAPE_ATTRIBUTE_MUST_USE; }
+                else if (len == 7u && memcmp(name, "warning", 7u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                break;
+            default:
+                break;
+        }
+    }
+    if (ident < cc->ident_capacity)
+    {
+        cc->attribute_actions[ident] = action != UINT32_MAX ? (uint8_t)(action + 1u) : (uint8_t)0xffu;
+    }
+    return action;
+}
+
+static inline uint32_t tape_cc_attr_action(const TapeCC* cc, uint32_t ident)
+{
+    uint32_t action = UINT32_MAX;
+    if (ident < cc->ident_capacity)
+    {
+        const uint8_t cached = cc->attribute_actions[ident];
+        if (__builtin_expect(cached != 0, 1))
+        {
+            action = cached != 0xffu ? (uint32_t)(cached - 1u) : UINT32_MAX;
+        }
+        else
+        {
+            action = tape_cc_attr_lookup(cc, ident);
+        }
+    }
+    return action;
+}
+
+static __attribute__((noinline, cold)) uint8_t tape_cc_mode_size(const TapeCC* cc, uint32_t ident)
+{
+    uint8_t size = 0xffu;
+    const char* name = tape_ident_text(&cc->tape->idents, ident);
+    uint32_t len = tape_ident_length(&cc->tape->idents, ident);
+    if (len > 4u && name[0] == '_' && name[1] == '_' && name[len - 2u] == '_' && name[len - 1u] == '_')
+    {
+        name += 2u;
+        len -= 4u;
+    }
+    for (uint32_t i = 0; i < BUSTER_TAPE_MODE_NAMES && size == 0xffu; i += 1)
+    {
+        if (strlen(tape_mode_names[i].text) == len && memcmp(tape_mode_names[i].text, name, len) == 0)
+        {
+            size = tape_mode_names[i].size;
+        }
+    }
+    return size;
+}
 
 // Whether the string literal at token `at` is `text`, without a prefix.
 static __attribute__((noinline, cold)) bool tape_cc_string_is(const TapeCC* cc, uint32_t at, const char* text)
@@ -1119,11 +1308,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                     uint32_t action = name_kind == TAPE_KW_CONST ? (uint32_t)TAPE_ATTRIBUTE_IGNORE : UINT32_MAX;
                     if (name_kind == TAPE_IDENT)
                     {
-                        // The action by the identifier's slot, filled for both spellings when the unit starts (#3820):
-                        // the names' table was searched in a loop, 46 steps for glibc's __leaf__.
-                        const uint32_t ident = cc->data[cc->pos];
-                        const uint32_t found = ident < cc->ident_capacity ? cc->attribute_actions[ident] : 0u;
-                        action = found != 0 ? found - 1u : UINT32_MAX;
+                        action = tape_cc_attr_action(cc, cc->data[cc->pos]);
                     }
                     cc->pos += 1;
                     if (action == UINT32_MAX)
@@ -1164,14 +1349,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                             attributes->mode = 0xff;
                             if (arguments && tape_cc_peek(cc, 0) == TAPE_IDENT)
                             {
-                                const uint32_t ident = cc->data[cc->pos];
-                                for (uint32_t i = 0; i < BUSTER_TAPE_MODE_NAMES * 2u; i += 1)
-                                {
-                                    if (cc->mode_ids[i] == ident)
-                                    {
-                                        attributes->mode = tape_mode_names[i / 2u].size;
-                                    }
-                                }
+                                attributes->mode = tape_cc_mode_size(cc, cc->data[cc->pos]);
                             }
                             if (arguments)
                             {

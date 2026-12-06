@@ -258,7 +258,8 @@ struct TapeType
     uint8_t abi;           // a record's quarters' classes, or BUSTER_TAPE_ABI_MEMORY
     uint8_t bit_offset;    // a bit-field's first bit in its storage unit
     uint8_t bit_width;
-    uint8_t pad[3];
+    uint8_t vector_state;  // cached tape_cc_record_holds_vector: 0 unknown, 1 no vector, 2 holds vector (#3743)
+    uint8_t pad[2];
     uint32_t size;
     uint32_t align;
     uint32_t inner;        // an array's element, a function's result, a bit-field's declared type
@@ -525,6 +526,19 @@ struct TapeLiteralSlot
     uint32_t size_tag;  // size including NUL in 29 bits, three hash bits above it; zero is unused
 };
 
+// Pre-decoded scalar/bit-field member layout for tape_cc_init_struct_rows (#3743).
+typedef struct TapeRowField TapeRowField;
+struct TapeRowField
+{
+    uint64_t mask;             // bit mask before shift (both bit-fields and plain integer byte-widths!)
+    int64_t lo;
+    int64_t hi;
+    uint32_t target_type;
+    uint16_t offset;
+    uint8_t shift;             // bit offset within storage unit (0 for plain integers)
+    uint8_t flags;             // bit 1: _Bool, bit 2: enum target
+};
+
 typedef struct TapeCC TapeCC;
 struct TapeCC
 {
@@ -624,6 +638,7 @@ struct TapeCC
     uint32_t member_capacity;
     TapeMemberSlot* member_slots;       // a power of two of them, half full at most: the table doubles into
     TapeMemberSlot* member_slots_other; // its other span, so that what a unit touches stays as small as its members
+    TapeMemberSlot* member_slots_spare; // full span backing a compact initial member_slots if it ever grows (#3743)
     uint32_t member_slots_other_used;
     uint32_t member_slot_mask;
     uint32_t member_slot_count;
@@ -686,6 +701,12 @@ struct TapeCC
     uint32_t transparent_count;    // any member's type), for tape_cc_qualifier_check (#3820)
     uint32_t unevaluated;      // sizeof's, _Alignof's or a _Generic's controlling operands open: an assignment, ++ or --
                                // there is -Wunevaluated-expression's (#3820)
+    // 1-entry cached pre-decoded flat-struct layout for tape_cc_init_struct_rows (#3743).
+    uint32_t row_cache_type;
+    uint32_t row_cache_mcount;
+    uint32_t row_cache_stride;
+    bool row_cache_ok;
+    TapeRowField row_cache_fields[64];
 
     // Identifiers the generator knows by name.
     uint32_t id_va_start;
@@ -747,6 +768,9 @@ struct TapeCC
     uint8_t* deferred_body_kinds; // the body being compiled, with its end (TAPE_EOF) and the window's padding
     uint32_t* deferred_body_data;
     uint8_t* deferred_body_pairs;
+    uint8_t* raw_func_kinds;   // scratch buffer for on-demand lex+expand of a single TAPE_RAW_FUNC
+    uint32_t* raw_func_data;
+    uint32_t raw_funcs_visible; // lexical visibility watermark in Tape.raw_funcs
     uint32_t vector_types[TAPE_BASIC_COUNT][3]; // the operators' vector types by element and size (c_tape_vector.c)
     uint32_t vectors_made;     // vector types made (tape_cc_vector_make): none, and no record holds a vector
     // Compound literals and statement expressions open in the expression (c_tape_cc.c's tape_cc_compound_*,

@@ -433,9 +433,9 @@ static inline uint8_t* tape_dwarf_sleb(uint8_t* p, int64_t value)
 static inline uint8_t* tape_dwarf_name(const TapeCC* cc, uint8_t* p, uint32_t ident)
 {
     const TapeIdents* const idents = &cc->tape->idents;
-    const TapeSlot* const slot = idents->slots + idents->slot_of[ident];
-    const uint8_t* const text = idents->bytes + slot->text;
-    const uint32_t length = slot->length;
+    const TapeIdentMeta* const meta = idents->slots + idents->slot_of[ident];
+    const uint8_t* const text = idents->bytes + meta->text;
+    const uint32_t length = meta->length;
     for (uint32_t i = 0; i <= length; i += 32)
     {
         _mm256_storeu_si256((__m256i*)(p + i), _mm256_loadu_si256((const __m256i*)(text + i)));

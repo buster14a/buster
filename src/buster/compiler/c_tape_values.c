@@ -105,11 +105,29 @@ static void tape_cc_vector_builtins_bind(TapeCC* cc);
 static uint32_t tape_cc_vector_make(TapeCC* cc, uint32_t element, uint32_t bytes);
 static bool tape_cc_record_holds_vector_walk(const TapeCC* cc, uint32_t type);
 
-// Whether a record holds a vector (tape_cc_record_holds_vector_walk), at once false in a unit that has made no vector
-// type.
+// Whether a record holds a vector (tape_cc_record_holds_vector_walk), cached on TapeType.vector_state once complete
+// so repeated by-value String8/struct calls never re-walk the member tree (#3743).
 static inline bool tape_cc_record_holds_vector(const TapeCC* cc, uint32_t type)
 {
-    return __builtin_expect(cc->vectors_made != 0, 0) && tape_cc_record_holds_vector_walk(cc, type);
+    bool holds = false;
+    if (__builtin_expect(cc->vectors_made != 0, 0))
+    {
+        TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+        const uint8_t state = record->vector_state;
+        if (__builtin_expect(state != 0, 1))
+        {
+            holds = state == 2u;
+        }
+        else
+        {
+            holds = tape_cc_record_holds_vector_walk(cc, type);
+            if ((record->flags & BUSTER_TAPE_TYPE_COMPLETE) != 0)
+            {
+                record->vector_state = holds ? 2u : 1u;
+            }
+        }
+    }
+    return holds;
 }
 
 #define BUSTER_TAPE_VALUE_DIRTY 0x01u
