@@ -769,6 +769,14 @@ struct TapeCC
     uint32_t transparent_count;
     uint32_t unevaluated;      // sizeof's, _Alignof's or a _Generic's controlling operands open: an assignment, ++ or --
                                // there is -Wunevaluated-expression's (#3820)
+    // Hints' operands open (#4207): __builtin_assume's, and __builtin_expect's second argument. Their code isn't kept
+    // (cc->dead counts them), but the diagnostics take them as evaluated, as clang's do; an effect there leaves
+    // (tape_cc_hint_effect). `hinted` counts both, `expected` the second ones.
+    uint32_t hinted;
+    uint32_t expected;
+    // Where a call's comma looks further (tape_expr_comma): at the value stack's end, or lower while a __builtin_expect's
+    // first argument is being read, whose comma opens the second (tape_cc_argument_watch).
+    TapeValue* argument_limit;
     uint32_t init_zero;        // the last automatic scalar's initializer stored the constant 0 (#3820, tape_cc_const_zero)
     uint32_t init_runtime;     // an automatic object's initializer stored a value that isn't a constant
     uint64_t* init_spans;      // initializer lists' spans of entries, [start, end) bit pairs (TapeInitTrack)

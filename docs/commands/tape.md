@@ -132,7 +132,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 162 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 165 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -152,6 +152,14 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   arm's narrowed `long` already in the result's register, a negative constant
   first arm), widened by a store, a cast or a compare: each of the join's two
   marks taken out in turn, the program failed.
+  Three are #4205, #4206 and #4207's: pointer arithmetic with a 128-bit
+  index (`p + i`, `i + p`, `p - i`, `+=`, `-=` and subscripts both ways, of
+  `__int128` and `unsigned __int128`), whose result is the pointer's type; a
+  constant condition's arms converted as both make (`sizeof(1 ? 1 :
+  (__int128)0)` is 16, `(1 ? -1 : 0u) < 0` is 0) at run time, in types'
+  constants and in a static initializer; and hints' operands read without
+  their code, so that `__builtin_assume(++i)` under `-w` leaves `i` as it
+  was and `__builtin_expect`'s second argument runs nothing.
   One is nine skipped groups whose long stretches open, hold and end comments
   before the lines that are their directives or are not (the scan passes such
   a stretch without following it and reads its state off the bytes before the
@@ -474,7 +482,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   is past its caller's and one that isn't, and a target string clang ignores
   with and without `-w`. A unit the features allow is the path's object; one
   they don't names its reason in the path's log and isn't.
-- **Refusals.** 455 units the path must leave (a syntax error, an
+- **Refusals.** 469 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -542,7 +550,17 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   the field's width holds that an address's truth made. Three are a
   function-like macro defined again with another body, one used with an
   argument too few, and an unused one whose `#` stringifies no parameter,
-  which is clang's error where it is defined.
+  which is clang's error where it is defined. Fourteen are #4205, #4206 and
+  #4207's: an `__int128` and a `long` given a pointer by `+=` and `-=`, and
+  `&` of a pointer and an `__int128` (clang's errors); a constant
+  conditional assigned, incremented, its address taken and its record's
+  member assigned (it is no object), and one of an `int` and a record
+  (clang's incompatible operand types); an increment and a call of a
+  function that is neither const nor pure in `__builtin_assume`'s operand,
+  compiled without `-w` (`-Wassume`; the program above has them under `-w`),
+  `__builtin_assume`'s name in parentheses (the full pipeline's refusal),
+  and an increment, an assignment and a call in `__builtin_expect`'s second
+  argument.
 
 - **`-g`** (`c_tape_debug_test.c`). Every program above is compiled with
   `-g` too (the path's second unit, `c_tape_compile_g`): its object must be
@@ -818,7 +836,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   comma before it; an array of an incomplete element (an array without its size among them); a `nonnull` index past
   a non-variadic function's parameters.
 - **Statements and operators**: a switch on a value known to be 0 or 1 (`-Wswitch-bool`: the condition's truth shape
-  or a `_Bool`), and a pointer's compound assignment of anything but an integer added or subtracted (`p -= q`).
+  or a `_Bool`), a pointer's compound assignment of anything but an integer added or subtracted (`p -= q`; a 128-bit
+  integer is an index narrowed to 64 bits, as clang has it, #4205), and a pointer given to any object's compound
+  assignment but a `_Bool`'s (`x += p`).
 - **Redeclarations a block takes part in** (`tape_cc_block_redeclaration`, cold): a function or an extern object
   declared in a block is listed, and its declarations after that, at file scope too, are compared with the symbol's
   type (clang's conflicting types; an unprototyped function takes any function of its result). A file-scope
@@ -827,6 +847,14 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Builtins and attributes**: va_arg of a pointer that isn't a va_list's, `__builtin_assume` of a value that isn't
   scalar, `__builtin_prefetch`'s access or locality that isn't a constant in range, and a `warn_unused_result` typedef
   (the full pipeline makes the calls of its functions must-use ones; the path's call marks don't carry that).
+- **Hints' operands** (#4207): `__builtin_assume`'s operand and `__builtin_expect`'s second argument are read as code
+  that isn't kept, which the diagnostics take as evaluated (`TapeCC.hinted`: clang's checks speak there). An
+  assignment, `++`, `--` or a call of a function that is neither const nor pure in `__builtin_assume`'s operand is
+  clang's `-Wassume` (the operand is dropped), and leaves unless `-w` is given; in `__builtin_expect`'s second
+  argument it leaves, since clang runs that argument only where it can't fold the first (a const local's value or an
+  address compared it folds, and the path doesn't). Either hint's name that its `(` doesn't follow leaves. Wider: a
+  builtin's call counts as an effect, as a const one doesn't for clang. Narrower: a volatile object read in
+  `__builtin_assume`'s operand is `-Wassume` for clang, which the full pipeline doesn't say either; it isn't read.
 - **Names and records declared again**: an enumerator whose name a file-scope declaration already has, or with a
   mode; a file-scope typedef named again with another handle that isn't the same type (`tape_cc_typedef_again`:
   arrays' sizes and functions' prototypes count, a builtin typedef's type too); a struct that ends with a flexible
@@ -951,7 +979,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   Comparisons read both halves (`xor` and `or` for `==` and `!=`; `cmp` and `sbb` for the others), and a narrow
   operand compared with a constant its type doesn't hold leaves (`tape_cc_compare_wide_range`). A truth test ors the
   halves; `-x` and `~x` are `0 - x` and `~0 ^ x`, and a signed 64-bit operand's high half is its sign's copies.
-  Division, a shift by a value at run time, a 128-bit parameter or return, and a conditional with a 128-bit arm leave.
+  Division, a shift by a value at run time, a 128-bit parameter or return, and a conditional with a 128-bit arm leave,
+  but for a conditional whose condition is a constant: its arms make the usual arithmetic conversions, the
+  unselected one by its type alone (#4206), and a 128-bit arm beside one that isn't an integer leaves (wider).
+  Pointer arithmetic takes a 128-bit index narrowed to 64 bits (#4205).
 - **Precedence in types' constants** (enumerators' values, array sizes): the types' evaluator keeps the operator that
   made each value (0 through parentheses) and asks `tape_const_precedence`: one comparison inside `&`, `^` or `|`,
   `&&` inside `||`, `&` or `^` inside `|`, `&` inside `^`, `+` or `-` inside a shift, `!` on a comparison's left.

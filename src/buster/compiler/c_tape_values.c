@@ -25,9 +25,11 @@
 // Whether the operation being compiled is evaluated where control can reach it (#3820): not in sizeof's or typeof's
 // operand, a _Generic's controlling expression or unselected association, an arm or operand a constant condition
 // skips, or a statement no path reaches; a constant expression's own operations count (tape_cc_constant enters
-// dead code once for its whole expression). The full pipeline's run-time diagnostics (a shift's count, a division
-// by zero) are quiet where this is false, as clang's DiagRuntimeBehavior is.
-#define BUSTER_TAPE_EVALUATED(cc) (((cc)->dead == (cc)->constant) & ((cc)->unreachable == 0))
+// dead code once for its whole expression), and so do a hint's operand's, whose code isn't kept either (TapeCC.hinted,
+// #4207). The full pipeline's run-time diagnostics (a shift's count, a division by zero) are quiet where this is false,
+// as clang's DiagRuntimeBehavior is.
+#define BUSTER_TAPE_LIVE(cc) ((cc)->dead == (cc)->constant + (cc)->hinted)
+#define BUSTER_TAPE_EVALUATED(cc) (BUSTER_TAPE_LIVE(cc) & ((cc)->unreachable == 0))
 
 static inline bool tape_cc_evaluated(const TapeCC* cc)
 {
@@ -3390,7 +3392,7 @@ static __attribute__((noinline)) void tape_cc_wide_fold(TapeCC* cc, uint32_t tok
             break;
     }
     if (__builtin_expect(questioned != BUSTER_TAPE_QUESTION_NONE, 0) &&
-        (questioned == BUSTER_TAPE_QUESTION_ALWAYS || (questioned == BUSTER_TAPE_QUESTION_EVALUATED ? cc->dead == cc->constant : tape_cc_diagnosed(cc))))
+        (questioned == BUSTER_TAPE_QUESTION_ALWAYS || (questioned == BUSTER_TAPE_QUESTION_EVALUATED ? BUSTER_TAPE_LIVE(cc) : tape_cc_diagnosed(cc))))
     {
         tape_cc_bail(cc, "a constant operation the full pipeline questions (a shift, a division by zero, an overflow)");
     }
@@ -3632,6 +3634,26 @@ static __attribute__((noinline, cold)) void tape_cc_binary_designators(TapeCC* c
     }
 }
 
+// A pointer and a 128-bit integer (#4205): added or subtracted, the integer is an index, which clang narrows to the
+// pointer's 64 bits before it scales it, so the result is the pointer's arithmetic. The index's class is made I64 or
+// U64 in place; any other operator is the pointer path's to refuse. Wider: an index past 64 bits (a pool constant).
+static __attribute__((noinline, cold)) void tape_cc_wide_index(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t* ca, uint32_t* cb)
+{
+    const bool first = tape_class_in(*ca, BUSTER_TAPE_CLASSES_WIDE128);
+    TapeValue* const index = first ? a : b;
+    uint32_t* const cls = first ? ca : cb;
+    if ((token == TAPE_PLUS || token == TAPE_MINUS) && tape_class_in(*cls, BUSTER_TAPE_CLASSES_WIDE128))
+    {
+        if (index->kind == TAPE_VALUE_IMM && (index->flags & BUSTER_TAPE_VALUE_WIDE_POOL) != 0)
+        {
+            tape_cc_bail(cc, "a pointer moved by a 128-bit constant past 64 bits");
+        }
+        const uint32_t to = *cls == TAPE_CLASS_U128 ? TAPE_CLASS_U64 : TAPE_CLASS_I64;
+        tape_cc_convert_wide(cc, index, *cls, to, tape_class_types[to]);
+        *cls = to;
+    }
+}
+
 static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b)
 {
     // A condition with jumps waiting is made a value before any other code (the left one was when the operator came).
@@ -3655,13 +3677,18 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
         {
             tape_cc_binary_f80(cc, token, a, b, ca, cb);
         }
+        else if (ca == TAPE_CLASS_PTR || cb == TAPE_CLASS_PTR)
+        {
+            // A pointer beside a 128-bit integer is a pointer's operation, not a 128-bit one (#4205).
+            if (__builtin_expect(((BUSTER_TAPE_CLASS_BIT(ca) | BUSTER_TAPE_CLASS_BIT(cb)) & BUSTER_TAPE_CLASSES_WIDE128) != 0, 0))
+            {
+                tape_cc_wide_index(cc, token, a, b, &ca, &cb);
+            }
+            tape_cc_binary_pointer(cc, token, a, b, ca, cb);
+        }
         else if (tape_class_in(ca, BUSTER_TAPE_CLASSES_WIDE128) || tape_class_in(cb, BUSTER_TAPE_CLASSES_WIDE128))
         {
             tape_cc_binary_wide(cc, token, a, b, ca, cb);
-        }
-        else if (ca == TAPE_CLASS_PTR || cb == TAPE_CLASS_PTR)
-        {
-            tape_cc_binary_pointer(cc, token, a, b, ca, cb);
         }
         else if (tape_class_in(ca, BUSTER_TAPE_CLASSES_SCALAR) && tape_class_in(cb, BUSTER_TAPE_CLASSES_SCALAR))
         {
@@ -3686,7 +3713,7 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
             const TapeConst y = { .value = b->imm, .is_unsigned = (uint8_t)!tape_class_in(pb, BUSTER_TAPE_CLASSES_SIGNED), .is_wide = (uint8_t)tape_class_in(pb, BUSTER_TAPE_CLASSES_WIDE) };
             const uint32_t questioned = BUSTER_TAPE_QUESTIONABLE(token) ? tape_const_questioned(token, x, y) : BUSTER_TAPE_QUESTION_NONE;
             if (__builtin_expect(questioned != BUSTER_TAPE_QUESTION_NONE, 0) &&
-                (questioned == BUSTER_TAPE_QUESTION_ALWAYS || (questioned == BUSTER_TAPE_QUESTION_EVALUATED ? cc->dead == cc->constant : tape_cc_diagnosed(cc))))
+                (questioned == BUSTER_TAPE_QUESTION_ALWAYS || (questioned == BUSTER_TAPE_QUESTION_EVALUATED ? BUSTER_TAPE_LIVE(cc) : tape_cc_diagnosed(cc))))
             {
                 tape_cc_bail(cc, "a constant operation the full pipeline questions (a shift, a division by zero, an overflow)");
             }
@@ -4090,6 +4117,11 @@ static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i)
         const uint32_t c = ca;
         ca = ci;
         ci = c;
+    }
+    // A 128-bit index, narrowed to 64 bits as clang's (#4205).
+    if (__builtin_expect(tape_class_in(ci, BUSTER_TAPE_CLASSES_WIDE128), 0) && ca == TAPE_CLASS_PTR)
+    {
+        tape_cc_wide_index(cc, TAPE_PLUS, a, i, &ca, &ci);
     }
     if (ca != TAPE_CLASS_PTR || !tape_class_in(ci, BUSTER_TAPE_CLASSES_INTEGER))
     {

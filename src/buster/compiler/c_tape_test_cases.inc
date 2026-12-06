@@ -4197,6 +4197,97 @@
           "}\n",
     },
     {
+        .name = "pointer arithmetic with 128-bit integers (#4205): p + i, i + p, p - i, +=, -= and subscripts both ways, of signed and unsigned __int128, which is an index narrowed to 64 bits: the result is the pointer's type and size",
+        .argument = 5,
+        .expected = INT64_C(4348425432),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long a[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };\n"
+          "    int b[2] = { 9, 10 };\n"
+          "    long* p = a;\n"
+          "    __int128 i = (__int128)x - 4;\n"
+          "    unsigned __int128 u = 2;\n"
+          "    long r = 0;\n"
+          "    p += i;\n"
+          "    r += *p;\n"
+          "    p -= (__int128)1;\n"
+          "    p += u;\n"
+          "    r += *p * 10;\n"
+          "    r += p[(__int128)1] * 100;\n"
+          "    r += *((__int128)2 + p) * 1000;\n"
+          "    r += *(p - i) * 10000;\n"
+          "    r += ((__int128)1)[p] * 100000;\n"
+          "    r += (long)sizeof(p + (__int128)1) * 1000000;\n"
+          "    r += ((char*)(b + (__int128)1) - (char*)b) * 10000000;\n"
+          "    r += (a + (unsigned __int128)3 - a) * 100000000;\n"
+          "    r += (long)sizeof(*(b - (__int128)0)) * 1000000000;\n"
+          "    return r;\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        .name = "constant conditionals (#4206): both arms' usual arithmetic conversions where the condition picks one, in sizeof, comparisons, enumerators, an array's size and a static initializer, and a record's member through one",
+        .argument = 5,
+        .expected = INT64_C(82581148),
+        .source =
+          "enum { E = (1 ? -1 : 0ul) > 0, F = (1 ? -1 : 0u) < 0, G = (0 ? 0u : -1) > 0 };\n"
+          "static long s = (1 ? -1 : (unsigned __int128)0) < 0;\n"
+          "static char sized[(0 ? 0 : -1) > 0u ? 3 : 5];\n"
+          "struct S\n"
+          "{\n"
+          "    long m;\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct S one = { x };\n"
+          "    struct S two = { 2 };\n"
+          "    long r = (long)sizeof(1 ? 1 : (__int128)0);\n"
+          "    r += ((1 ? -1 : (unsigned __int128)0) < 0) * 2;\n"
+          "    r += ((0 ? (unsigned __int128)0 : -1) > 0) * 4;\n"
+          "    r += (long)sizeof(0 ? (__int128)x : 1) * 8;\n"
+          "    r += ((1 ? -x : (unsigned __int128)0) > 0) * 1000;\n"
+          "    r += (long)sizeof(1 ? x : (unsigned char)0) * 10000;\n"
+          "    r += (1 ? one : two).m * 100000;\n"
+          "    r += (0 ? one : two).m * 1000000;\n"
+          "    r += (E + F * 2 + G * 4 + s * 8 + (long)sizeof sized) * 10000000;\n"
+          "    return r;\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        .name = "hints (#4207): __builtin_assume's operand read without its code, its effects and calls dropped under -w and a pure call's kept out; __builtin_expect's second argument read so too, with a pure call, and one __builtin_expect in another's first argument",
+        .argument = 5,
+        .expected = INT64_C(557561510),
+        .source =
+          "static long calls;\n"
+          "static long bump(long v)\n"
+          "{\n"
+          "    calls += 1;\n"
+          "    return v;\n"
+          "}\n"
+          "__attribute__((pure)) static long half(long v)\n"
+          "{\n"
+          "    return v / 2;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long i = x;\n"
+          "    long r = 0;\n"
+          "    __builtin_assume(++i > 0);\n"
+          "    __builtin_assume(bump(i) > 0);\n"
+          "    __builtin_assume(half(x) >= 0);\n"
+          "    __builtin_assume(i > 0 && x > 0);\n"
+          "    __builtin_assume((i = 0) == 0);\n"
+          "    r += __builtin_expect(x > 3, 1) ? 10 : 20;\n"
+          "    r += __builtin_expect(x * 3, x + 1) * 100;\n"
+          "    r += __builtin_expect(__builtin_expect(x, 1) + 1, 0) * 10000;\n"
+          "    r += x * (x + (__builtin_assume(x != 7), x * 2)) * 100000;\n"
+          "    r += __builtin_expect(x, half(x)) * 10000000;\n"
+          "    return r + i * 100000000 + calls * 1000000000;\n"
+          "}\n",
+    },
+    {
         .name = "__builtin_isnan of a float, a double and a long double: glibc's isnan",
         .argument = 7,
         .expected = INT64_C(32052715),
