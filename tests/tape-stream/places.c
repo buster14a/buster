@@ -326,3 +326,8 @@ void e98_p7(struct S_p7 *p, struct S_p7 *q) { p->a = q->b; p->c = q->a; }
 void e99_p7(void) { gs_p7.a = gs_p7.b; gs_p7.c = arr_p7[1]; }
 void e100_p7(void) { arr_p7[0] = arr_p7[1] = arr_p7[2]; }
 char* void_step_p0(void* p) { return (char*)(p + 1); }
+// A conditional or a logical operator on an object not read yet, under an operand converted late.
+long cond_object_p0(int a, long b) { return arr_p1[a] + (gs_p1.d ? 1 : b); }
+long cond_member_p0(int a, long b) { return a + (sarr_p3[1].a ? 1 : b); }
+long cond_through_p0(int a, long b, int *p) { return p[a] + (*p ? 1 : b); }
+long logic_object_p0(int a, long b) { return a + (gs_p1.d && b); }

@@ -206,6 +206,7 @@ struct TapeStreamComma
     uint32_t depth;
     uint32_t frame;
     uint32_t slot;
+    uint32_t first;        // its left operand's first entry: the value's entries, once finished, start there
     bool effect;           // its left operand has an effect: a call or a store
 };
 
@@ -876,6 +877,14 @@ static inline bool tape_stream_unread(uint32_t state)
     return state == TAPE_STREAM_DESIGNATOR || state == TAPE_STREAM_ADDRESS || state == TAPE_STREAM_MEMORY;
 }
 
+// Where the value at place `index` starts in the stream: its first entry if any is written (an object through memory:
+// its address's), else the stream's end, where its entries will be.
+static inline uint32_t tape_stream_first(const TapeStream* s, uint32_t index)
+{
+    const uint32_t state = s->slots[index].state;
+    return state == TAPE_STREAM_LAZY || state == TAPE_STREAM_DESIGNATOR || state == TAPE_STREAM_ADDRESS ? s->count : s->slots[index].start;
+}
+
 // Every value under place `top` that isn't written yet is, lowest first, at its own class: a lazy one, a truth as its
 // value, a place's object read, an address constant.
 static void tape_stream_flush_below(TapeCC* cc, TapeStream* s, uint32_t top)
@@ -1073,9 +1082,19 @@ static void tape_stream_commas(TapeCC* cc, TapeStream* s, bool current)
                     (void)tape_stream_operand(cc, s, comma.slot, BUSTER_TAPE_STREAM_NO_CLASS);
                     slot->join = TAPE_STREAM_JOIN_NONE;
                 }
+                else if ((slot->state == TAPE_STREAM_LAZY || slot->state == TAPE_STREAM_DESIGNATOR || slot->state == TAPE_STREAM_MEMORY) && tape_stream_class_scalar(tape_stream_value_class(cc, v->type)))
+                {
+                    // Written where the comma ends, as the lowering writes it: a conversion of what lies under the comma
+                    // goes before its left operand's entries (tape_stream_value finds them by the value's start).
+                    (void)tape_stream_operand(cc, s, comma.slot, BUSTER_TAPE_STREAM_NO_CLASS);
+                }
                 else if (slot->state == TAPE_STREAM_EMITTED)
                 {
                     slot->join = TAPE_STREAM_JOIN_NONE;
+                }
+                if (s->live && tape_stream_written(slot->state) && slot->start > comma.first)
+                {
+                    slot->start = comma.first;
                 }
             }
         }
@@ -2495,7 +2514,7 @@ static void tape_stream_logical(TapeCC* cc, bool is_and)
         {
             tape_stream_flush_below(cc, s, top);
             TapeStreamPending* const pending = s->pending + s->pending_count;
-            *pending = (TapeStreamPending){ .kind = (uint8_t)(is_and ? TAPE_STREAM_AND : TAPE_STREAM_OR), .start = s->slots[top].state == TAPE_STREAM_LAZY ? s->count : s->slots[top].start };
+            *pending = (TapeStreamPending){ .kind = (uint8_t)(is_and ? TAPE_STREAM_AND : TAPE_STREAM_OR), .start = tape_stream_first(s, top) };
             pending->nots = (uint8_t)tape_stream_branch(cc, s, top, !is_and, &pending->chain, false);
             pending->test = s->test;
             s->pending_count += 1u;
@@ -2544,7 +2563,7 @@ static void tape_stream_question(TapeCC* cc)
         {
             tape_stream_flush_below(cc, s, top);
             TapeStreamPending* const pending = s->pending + s->pending_count;
-            *pending = (TapeStreamPending){ .kind = TAPE_STREAM_CONDITIONAL, .start = s->slots[top].state == TAPE_STREAM_LAZY ? s->count : s->slots[top].start };
+            *pending = (TapeStreamPending){ .kind = TAPE_STREAM_CONDITIONAL, .start = tape_stream_first(s, top) };
             (void)tape_stream_branch(cc, s, top, false, &pending->chain, true);
             s->pending_count += 1u;
             tape_stream_pop(s, top);
@@ -3194,7 +3213,7 @@ static void tape_stream_comma(TapeCC* cc)
         }
         else if (s->live)
         {
-            s->commas[s->comma_count] = (TapeStreamComma){ .depth = depth, .frame = s->frame_ids[depth], .slot = top, .effect = effect };
+            s->commas[s->comma_count] = (TapeStreamComma){ .depth = depth, .frame = s->frame_ids[depth], .slot = top, .first = first, .effect = effect };
             s->comma_count += 1u;
         }
     }

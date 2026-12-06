@@ -99,3 +99,7 @@ int c17_c(int a) { while ((a = f_c(a)), a > 3) g_c++; return a; }
 int c18_c(int a, int b) { return a ? (f_c(b), b) : (g_c = b, a); }
 void c19_c(int a) { gs_c.c = (f_c(a), gs_c.a); }
 long c20_c(long a) { return (fl_c(a), a) * 2; }
+long c21_c(int a, long b) { return a - (f_c(a), b); }
+long c22_c(int a) { return a + (f_c(a), gs_c.c); }
+long c23_c(int a, int *p) { return p[a] * (g_c = a, gs_c.c); }
+long c24_c(int a, long *p) { return a + (f_c(a), *p); }
