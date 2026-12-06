@@ -881,8 +881,62 @@ static void tape_cc_clean(TapeCC* cc, TapeValue* v, uint32_t cls)
 
 static void tape_cc_bitfield_load(TapeCC* cc, TapeValue* v);
 
-// Arrays become pointers to their first element, functions pointers to themselves, bit-fields their values. The
-// value's class after it.
+static void tape_cc_f80_pop_temp(TapeCC* cc, TapeValue* v);
+static void tape_cc_to_reg(TapeCC* cc, TapeValue* v, uint32_t cls);
+static void tape_cc_to_xmm(TapeCC* cc, TapeValue* v, uint32_t cls);
+
+// A volatile object's value where code is kept (#4196; not in sizeof's operand, a constant expression or an arm a
+// constant condition skips): read here, once, at the object's own width, so that what takes the value after reads no
+// narrower part of it (a cast's, a compare's byte), and a value no one uses was read all the same. A scalar's is a
+// register's; a long double's and a 128-bit integer's a temporary of the frame, which their operations read as they do
+// any object. The value's type is the object's unqualified, as C's lvalue conversion gives it. A record's is left as it
+// was: what takes it copies it, as it copies any record (no one access reads a record), and one discarded leaves the
+// path (tape_cc_discard_volatile).
+static __attribute__((noinline, cold)) void tape_cc_volatile_load(TapeCC* cc, TapeValue* v, uint32_t cls)
+{
+    const bool read = tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH);
+    const uint32_t type = read ? tape_cc_unqualified(v->type) : v->type;
+    const uint8_t flags = read ? 0 : v->flags;
+    if (tape_class_in(cls, BUSTER_TAPE_CLASSES_GP))
+    {
+        tape_cc_to_reg(cc, v, cls);
+    }
+    else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT))
+    {
+        tape_cc_to_xmm(cc, v, cls);
+    }
+    else if (cls == TAPE_CLASS_F80)
+    {
+        // fldt, as tape_cc_f80_push loads an object: not that function, whose conversions reach tape_cc_discard,
+        // which comes here (the call graph has no cycle).
+        tape_cc_ready(cc, v);
+        tape_x_rm(cc, 0xdb, 5, v, 0);
+        tape_cc_release(cc, v);
+        cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
+        tape_cc_f80_pop_temp(cc, v);
+    }
+    else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128))
+    {
+        // Its two halves, each read once (the high one first: the low one's register may be the address's own).
+        const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
+        tape_cc_ready(cc, v);
+        TapeValue high = *v;
+        high.disp += 8;
+        tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, &high, 0);
+        const uint32_t reg = tape_cc_reuse_or_alloc(cc, v);
+        tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, reg, v, 0);
+        tape_cc_free_index(cc, v, reg);
+        tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, reg, TAPE_RBP, slot);
+        tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot + 8);
+        cc->gp_free |= 1u << reg;
+        *v = (TapeValue){ .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
+    }
+    v->type = type;
+    v->flags = flags;
+}
+
+// Arrays become pointers to their first element, functions pointers to themselves, bit-fields their values, a volatile
+// object its value. The value's class after it.
 static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeValue* v, uint32_t cls)
 {
     uint32_t result = cls;
@@ -927,6 +981,10 @@ static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeVal
         v->imm = 0;
         result = TAPE_CLASS_I32;
     }
+    else if ((tape_cc_own_qualifiers(v->type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0 && ((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0 && cc->dead == 0)
+    {
+        tape_cc_volatile_load(cc, v, cls);
+    }
     return result;
 }
 
@@ -947,7 +1005,7 @@ static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeVal
 static inline uint32_t tape_cc_decay_truth(TapeCC* cc, TapeValue* v)
 {
     uint32_t cls = tape_cc_class(cc, v->type);
-    if (__builtin_expect(cls >= TAPE_CLASS_F80, 0))
+    if (__builtin_expect((cls >= TAPE_CLASS_F80) | ((v->type & BUSTER_TAPE_TYPE_VOLATILES) != 0), 0))
     {
         if ((cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_FUNCTION) && tape_cc_designator_known(cc, v))
         {
@@ -958,10 +1016,12 @@ static inline uint32_t tape_cc_decay_truth(TapeCC* cc, TapeValue* v)
     return cls;
 }
 
+// (A volatile qualifier at any level takes the slow way, which reads a volatile object: one test of the handle, without
+// a branch of its own, #4196.)
 static inline uint32_t tape_cc_decay(TapeCC* cc, TapeValue* v)
 {
     uint32_t cls = tape_cc_class(cc, v->type);
-    if (__builtin_expect(cls >= TAPE_CLASS_F80, 0))
+    if (__builtin_expect((cls >= TAPE_CLASS_F80) | ((v->type & BUSTER_TAPE_TYPE_VOLATILES) != 0), 0))
     {
         cls = tape_cc_decay_slow(cc, v, cls);
     }
@@ -1460,42 +1520,77 @@ static __attribute__((noinline, cold)) void tape_cc_discarded_end(TapeCC* cc)
     }
 }
 
-// A value no one uses: its registers free, a condition's jumps bound to here. The tests are tape_cc_release's, written
-// out so that a symbol or its address, which holds no register and which a link's unit keeps (tape_cc_keep_symbol),
-// shares the vector register's test: 1,371 of sqlite3.c's 30,568 discards, and no other kind's path gains a test for
-// them. Inline at every use: as a call, which the rule's test first made it at 22 uses, it cost a plain -c of
-// sqlite3.c 0.6 M instructions on the 9700X, and with one test for a condition and a symbol in front, 0.37 M.
-static inline __attribute__((always_inline)) void tape_cc_discard(TapeCC* cc, const TapeValue* v)
+// A value no one uses that is no condition: its registers free. The tests are tape_cc_release's, written out so that a
+// symbol or its address, which holds no register and which a link's unit keeps (tape_cc_keep_symbol), shares the
+// vector register's test: 1,371 of sqlite3.c's 30,568 discards, and no other kind's path gains a test for them.
+static inline __attribute__((always_inline)) void tape_cc_discard_value(TapeCC* cc, const TapeValue* v)
 {
     const uint32_t kind = v->kind;
-    if (kind == TAPE_VALUE_FLAGS)
+    if (((BUSTER_TAPE_KINDS_GP >> kind) & 1u) != 0)
     {
-        tape_cc_patch_chain(cc, v->true_list, tape_cc_here(cc));
-        tape_cc_patch_chain(cc, v->false_list, tape_cc_here(cc));
+        uint32_t freed = 1u << v->reg;
+        if (v->index != 0)
+        {
+            freed |= 1u << (v->index & 15u);
+        }
+        cc->gp_free |= freed & BUSTER_TAPE_GP_TEMPS;
+    }
+    else if ((((BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_XMM) | BUSTER_TAPE_KINDS_SYMBOL) >> kind) & 1u) != 0)
+    {
+        if (kind == TAPE_VALUE_XMM)
+        {
+            cc->xmm_free |= 1u << v->reg;
+        }
+        else
+        {
+            tape_cc_keep_symbol(cc, v->sym);
+        }
+    }
+    cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
+}
+
+// A discarded value whose type is volatile at some level (#4196): a volatile object's, an array's elements aside, is
+// read all the same, once, as clang reads `(void)*p` and a comma's left operand, and the value read is what is
+// discarded; one an assignment, ++ or -- left as its value isn't read (BUSTER_TAPE_VALUE_WRITTEN). A record's, which
+// clang copies, leaves the path.
+static __attribute__((noinline, cold)) void tape_cc_discard_volatile(TapeCC* cc, const TapeValue* v)
+{
+    TapeValue value = *v;
+    const uint32_t cls = tape_cc_class(cc, value.type);
+    if ((tape_cc_own_qualifiers(value.type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0 && ((BUSTER_TAPE_KINDS_MEMORY >> value.kind) & 1u) != 0 &&
+        (value.flags & BUSTER_TAPE_VALUE_WRITTEN) == 0 && cls != TAPE_CLASS_ARRAY && cls != TAPE_CLASS_FUNCTION && cc->dead == 0)
+    {
+        if (cls == TAPE_CLASS_RECORD)
+        {
+            tape_cc_bail(cc, "a volatile record's value, discarded");
+        }
+        (void)tape_cc_decay_slow(cc, &value, cls);
+    }
+    tape_cc_discard_value(cc, &value);
+}
+
+// A value no one uses: its registers free, a condition's jumps bound to here. Inline at every use: as a call, which the
+// rule's test first made it at 22 uses, it cost a plain -c of sqlite3.c 0.6 M instructions on the 9700X, and with one
+// test for a condition and a symbol in front, 0.37 M. A value of a type volatile at any level, which
+// tape_cc_discard_volatile reads (#4196), shares the condition's test, as one bitwise or (a condition's type is int):
+// the other kinds' path has the one test in front it had.
+static inline __attribute__((always_inline)) void tape_cc_discard(TapeCC* cc, const TapeValue* v)
+{
+    if ((v->kind == TAPE_VALUE_FLAGS) | ((v->type & BUSTER_TAPE_TYPE_VOLATILES) != 0))
+    {
+        if (v->kind == TAPE_VALUE_FLAGS)
+        {
+            tape_cc_patch_chain(cc, v->true_list, tape_cc_here(cc));
+            tape_cc_patch_chain(cc, v->false_list, tape_cc_here(cc));
+        }
+        else
+        {
+            tape_cc_discard_volatile(cc, v);
+        }
     }
     else
     {
-        if (((BUSTER_TAPE_KINDS_GP >> kind) & 1u) != 0)
-        {
-            uint32_t freed = 1u << v->reg;
-            if (v->index != 0)
-            {
-                freed |= 1u << (v->index & 15u);
-            }
-            cc->gp_free |= freed & BUSTER_TAPE_GP_TEMPS;
-        }
-        else if ((((BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_XMM) | BUSTER_TAPE_KINDS_SYMBOL) >> kind) & 1u) != 0)
-        {
-            if (kind == TAPE_VALUE_XMM)
-            {
-                cc->xmm_free |= 1u << v->reg;
-            }
-            else
-            {
-                tape_cc_keep_symbol(cc, v->sym);
-            }
-        }
-        cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
+        tape_cc_discard_value(cc, v);
     }
 }
 
