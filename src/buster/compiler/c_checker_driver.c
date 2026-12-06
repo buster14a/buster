@@ -14905,6 +14905,7 @@ struct CheckDriverCommand
     uint8_t tier1_schedule;
     // --tier1-passes='s turned passes (#139): BUSTER_CHECK_TIER1_PASS_*.
     uint32_t tier1_passes;
+    // The report its units sum their --tier1 outcomes into, atomically; null unless an option prints it (#4228).
     CheckTier1Report* tier1_report;
     FILE* tier1_refusals;
     FILE* tier1_function_sizes;
@@ -19216,7 +19217,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         .parse_tile_tokens = parse_tile_tokens,
         .tier1_schedule = lanes->tier1_schedule,
         .tier1_passes = lanes->tier1_passes,
-        .tier1_report = &lanes->tier1_report,
+        // Only --tier1-report and --tier1-function-sizes print the sum, so only they pay its atomic adds (#4228).
+        .tier1_report = tier1_report ? &lanes->tier1_report : NULL,
         .tier1_refusals = lanes->tier1_refusals,
         .tier1_function_sizes = lanes->tier1_function_sizes,
         .helper_report = helper_report ? &lanes->helper_report : NULL,
