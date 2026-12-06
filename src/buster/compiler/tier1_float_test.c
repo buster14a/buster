@@ -877,7 +877,7 @@ static void tier1_float_compile(Tier1EmitTest* test, uint32_t fixture, bool rema
             }
             if (native && truncation)
             {
-                tier1_float_truncation_edges(test, executable, signature == 2 ? 8 : 4);
+                tier1_float_truncation_edges(test, executable, signature == 2 ? 8 : 4, 8);
             }
             tier1_emit_test_expect(test, tier1_float_misaligned == 0, "every call keeps the stack 16 bytes aligned");
         }
@@ -931,13 +931,13 @@ static void tier1_float_unsigned_dword_memory(Tier1EmitTest* test)
     }
 }
 
-// The real target can admit each form independently: bits 0 and 1 the conversions to float and double, bits 2 and 3 the
-// truncations from them (#4235). A register conversion does not use embedded rounding or a mask, and preserves the
-// software path on targets lacking its form. A truncation reads its operand in any of the 32 xmm registers, the EVEX
-// form's, and writes the destination alone.
+// The real target can admit each form independently: bits 0 and 1 a qword's conversions to float and double, bits 2 and
+// 3 the truncations from them to a qword (#4235), and bits 4 and 5 to a dword (#4271). A register conversion uses neither
+// embedded rounding nor a mask, and preserves the software path on targets lacking its form. A native truncation reads
+// any of the 32 xmm registers and writes only its integer destination.
 static void tier1_float_unsigned_i64_forms(Tier1EmitTest* test)
 {
-    for (uint32_t mask = 0; mask < 16; mask += 1)
+    for (uint32_t mask = 0; mask < 64; mask += 1)
     {
         for (uint32_t width = 4; width <= 8; width += 4)
         {
@@ -968,6 +968,21 @@ static void tier1_float_unsigned_i64_forms(Tier1EmitTest* test)
             tier1_emit_test_expect(test, truncates ? truncated == 1 && rows[0].form == truncation_form && rows[0].reg == X86_REGISTER_R9 && rows[0].rm == 23 &&
                                    rows[0].mode == 0 : truncated > 2 && software,
                                    "only the admitted unsigned qword register truncation replaces the software sequence");
+            const Tier1SelectHoles dword =
+            {
+                .rule = TIER1_RULE_FLOAT_CONVERT,
+                .scale = BUSTER_TIER1_FLOAT_TO_UNSIGNED,
+                .source_width = (uint8_t)width,
+                .width = 4,
+                .left = BUSTER_TIER1_EMIT_VECTOR_LOCATION + 23,
+                .destination = X86_REGISTER_R9,
+                .unsigned_i64_float_forms = (uint8_t)mask,
+            };
+            const Tier1SelectRecords converted = tier1_select_expand(&dword);
+            const bool native_dword = (mask & (width == 4 ? 16u : 32u)) != 0;
+            const uint16_t dword_form = native_dword ? (width == 4 ? X86_FORM_VCVTTSS2USI_R32_XM32 : X86_FORM_VCVTTSD2USI_R32_XM64) : tier1_select_float_forms(width)->to_integer[1];
+            tier1_emit_test_expect(test, converted.count == 1 && converted.records[0].form == dword_form && converted.records[0].reg == X86_REGISTER_R9 && converted.records[0].rm == 23 && converted.records[0].mode == 0,
+                                   "only the admitted unsigned dword register truncation replaces the signed qword conversion");
         }
     }
 }
@@ -1322,7 +1337,7 @@ static void tier1_float_fma_factor_addresses(Tier1EmitTest* test)
 #include "tier1_float_constant_conversion_test.c"
 
 // The unsigned conversions' fixtures, by every set of options, for targets above the baseline: x86-64-v3, which keeps the
-// software sequences, and x86-64-v4 and znver5, whose EVEX forms replace all four (#4235's truncations among them).
+// software sequences, and x86-64-v4 and znver5, whose EVEX forms replace all six (#4235's and #4271's truncations among them).
 static void tier1_float_unsigned_targets(Tier1EmitTest* test)
 {
     static const char* targets[] = { "x86-64-v3", "x86-64-v4", "znver5" };
@@ -1338,7 +1353,7 @@ static void tier1_float_unsigned_targets(Tier1EmitTest* test)
         {
             x86_target_forms(&policy, allowed);
             test->allowed = allowed;
-            tier1_emit_test_expect(test, tier1_select_unsigned_qword_forms(allowed) == (arch == 0 ? 0u : 15u), "x86-64-v3 has no unsigned qword form, x86-64-v4 and znver5 all four");
+            tier1_emit_test_expect(test, tier1_select_unsigned_qword_forms(allowed) == (arch == 0 ? 0u : 63u), "x86-64-v3 has no native unsigned conversion form, x86-64-v4 and znver5 all six");
             for (uint32_t fixture = BUSTER_TIER1_FLOAT_UNSIGNED_FIRST; fixture < BUSTER_TIER1_FLOAT_FIXTURES; fixture += 1)
             {
                 for (uint32_t variant = 0; variant < 8; variant += 1)
