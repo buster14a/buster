@@ -98,6 +98,25 @@ requirements. [Command index](README.md).
   history bytes.
 ## Preprocessor tests
 
+Optional macro bodies keep their complete recipe span (#4311). `PPItem` remains
+eight bytes: bodies through 65,535 items use the existing 16-bit span; larger
+bodies have one `PP_ITEM_VA_OPT_LENGTH` record before their content, marked by
+`BUSTER_PP_ITEM_VA_OPT_LARGE` on the operator. Its 32-bit span includes the
+length record. Recipe compilation inserts it once within the source-token
+reservation, using one of the removed parentheses' slots. Argument marking,
+argument prescan, substitution and GNU comma lookahead read that same span and
+skip the metadata; the operator retains its original source token for history
+and diagnostics. Other recipe layouts and their token-run batching stay the
+same. This corrects the span representation without introducing another scalar
+or vector implementation.
+
+The generated macro-batch checks cover 65,535, 65,536 and 65,537 items in GNU17
+and C23, with omitted, macro-expanded empty and present variadic arguments,
+first/last argument substitution, pastes on both ends, stringization, another
+small optional body, counter ordering and GNU comma lookahead past an empty
+named argument. They check explicit expected tokens, ordinary and deferred
+expansion history with diagnostics, and Clang's output under `--clang`.
+
 `./build/compiler test-preprocessor --compare-clang [--clang PATH] [options]
 corpus...` is #125's real-source oracle. It accepts directories or
 `--files-from LIST --root DIR`, compares lexical kinds, spellings and locations,
