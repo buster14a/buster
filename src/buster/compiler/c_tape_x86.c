@@ -871,10 +871,13 @@ struct TapeCC
     uint16_t* replay_files;
     struct TapeDwarf* dwarf;
 #endif
-#if BUSTER_TAPE_STREAM
-    TapeControl stream_control_overflow; // the entry a full control stack's push writes, this unit's own (as -g's)
-#endif
     TapeLiteralSlot literal_sets[1u << BUSTER_TAPE_LITERAL_SET_BITS][2];
+#if !BUSTER_TAPE_DWARF
+    // What a push on the full stack of open statements writes (tape_cc_control_push), which nothing reads: the unit's
+    // own, as several units compile at once on a command's lanes (#3817). The unit with debug information keeps its
+    // own in TapeDwarf.
+    TapeControl control_overflow;
+#endif
 };
 
 #ifdef BUSTER_TAPE_DEBUG_BAIL

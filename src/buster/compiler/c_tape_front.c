@@ -7860,9 +7860,11 @@ static uint64_t front_include_hash(const uint8_t* name, uint32_t length, uint32_
 #define BUSTER_FRONT_LISTED_BYTES 65536u // nor one larger than this
 #define BUSTER_FRONT_LISTING_MISSES 2u   // the misses a directory is listed at
 
-// A test's: the questions the last unit's lists answered. (The unit with debug information has no tests of its own
-// to read it, nor the stream variant.)
+// A test's: the questions the last unit's lists answered, counted where the test asks for it alone
+// (tape_front_listing_counted): a command's lanes compile units at once (#3817), which write nothing they share. (The
+// unit with debug information has no tests of its own to read it, nor the stream variant.)
 #if !BUSTER_TAPE_VARIANT
+static bool tape_front_listing_counted;
 static uint32_t tape_front_listing_skips;
 #endif
 
@@ -7997,7 +7999,10 @@ static inline bool front_directory_lacks(const TapeFront* F, uint32_t directory,
         }
         lacks = names[at] == 0;
 #if !BUSTER_TAPE_VARIANT
-        tape_front_listing_skips += lacks ? 1u : 0u;
+        if (tape_front_listing_counted)
+        {
+            tape_front_listing_skips += lacks ? 1u : 0u;
+        }
 #endif
     }
     return lacks;
@@ -10298,7 +10303,10 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
 {
     memset(tape, 0, sizeof(*tape));
 #if !BUSTER_TAPE_VARIANT
-    tape_front_listing_skips = 0;
+    if (tape_front_listing_counted)
+    {
+        tape_front_listing_skips = 0;
+    }
 #endif
     tape->arena = arena;
     tape->names = &tape->idents;
