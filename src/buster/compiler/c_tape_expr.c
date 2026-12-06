@@ -384,6 +384,8 @@ static void tape_cc_compound(TapeCC* cc, uint32_t token)
         cc->vtop = current;
         tape_cc_store(cc, place, current);
     }
+    // (The object written is the value: discarded, a volatile one isn't read back, #4196.)
+    place->flags |= (uint8_t)BUSTER_TAPE_WRITTEN_MARK(place->type);
     cc->vtop = place;
 }
 
@@ -433,8 +435,9 @@ static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before, uint32_t
             }
         }
         tape_cc_store_classes(cc, place, value, to, from);
-        // (A record's assignment's value is no object, #3820.)
-        place->flags |= (uint8_t)((uint32_t)(to == TAPE_CLASS_RECORD) * BUSTER_TAPE_VALUE_TEMPORARY);
+        // (A record's assignment's value is no object, #3820. A volatile object's is the object written, #4196:
+        // discarded, it isn't read back.)
+        place->flags |= (uint8_t)((uint32_t)(to == TAPE_CLASS_RECORD) * BUSTER_TAPE_VALUE_TEMPORARY | BUSTER_TAPE_WRITTEN_MARK(place->type));
         if (constant)
         {
             // The assignment's value is the constant, as the object's type holds it: no reading back.

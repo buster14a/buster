@@ -87,7 +87,14 @@ owner's tailnet; a cloud session doesn't need a CI job or the owner to measure.
   (`[R]unner.Worker`).
 - The raw results go to
   [buster-performance](https://github.com/buster14a/buster-performance/tree/main/docs/measurements),
-  never to this repository (AGENTS.md's "Issue ownership").
+  never to this repository (AGENTS.md's "Issue ownership"). Its `Size
+  limits` check holds each file a push adds to 10 MB and each record to 50 MB
+  (its AGENTS.md): keep summaries, tables, receipts, scripts and hashes, not
+  build trees, binaries or archives of whole directories.
+- Every session that has buster-performance attached downloads its whole tree
+  (4.1 GB on 2026-12-06: 64 s of an 89 s session start). Leave it out of
+  sessions that only read records (link to them on GitHub instead), and attach
+  it with `add_repo` when a session has a record to push.
 - Write the busiest processes and `/proc/loadavg` into the record before and
   after each run, inside its hold
   (`ps -eo psr,pcpu,pid,etimes,user,comm --sort=-pcpu | head`), so that the

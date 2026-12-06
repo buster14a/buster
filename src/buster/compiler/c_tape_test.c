@@ -13,9 +13,14 @@
 //   orders    two functions of the same statements in another order have the same size: a statement's code does not
 //             depend on the one before it (a temporary's register left taken shows as another register, whose
 //             encoding has another length, in the next).
+//   volatile  programs given a volatile object's address, whose accesses to it are counted (#4196): each the
+//             object's whole width, as many as clang's.
 
 #include <elf.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +28,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 #if defined(__has_feature)
@@ -2512,6 +2518,12 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "__builtin_isnan of two arguments",
         .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isnan(d, d);\n}\n",
     },
+    {
+        // (#4196: a discarded volatile object is read all the same; clang copies a record's, which the path doesn't.)
+        .name = "a volatile record's value, discarded",
+        .source = "struct S\n{\n    int a;\n    int b;\n};\nlong run(long x)\n{\n    volatile struct S* p = (volatile struct S*)x;\n    (void)*p;\n    return 0;\n}\n",
+        .reason = "a volatile record's value, discarded",
+    },
 };
 
 // A file's bytes in fresh memory (the caller frees), NULL when it can't be read.
@@ -4629,6 +4641,456 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
     return ok;
 }
 
+// #4196: a volatile object is accessed once, at its own width, wherever its value is taken (C17 6.7.3p7): discarded,
+// narrowed, tested, passed, an operand of `!`, `?:`, `,`, `&&`, `||` or a statement expression, a member, a
+// bit-field. A program's result can't tell (a narrower read gives the same one), so the test counts its accesses.
+// The object lies at or across a page the test keeps closed; each fault there is counted, a read or a write by the
+// fault's error code, and the page is opened for that one instruction (the trap flag stops the program after it,
+// and the page is closed again). Each program runs five times on the same bytes, the object placed within the page,
+// with only its first byte in it and with only its last, where each access is counted (one that misses an end is
+// narrower than the object), and just after the page and just before it, where none may be (one that reaches the
+// page is wider); the bytes around the object stay as they were. With --cross-check clang -O2's object of each
+// program and the full pipeline's (--no-tape) count the same.
+typedef struct TapeTestVolatile TapeTestVolatile;
+struct TapeTestVolatile
+{
+    const char* name;
+    const char* source;        // `long run(long address)`, given the object's address
+    uint64_t bytes[2];         // the object's bytes before the run
+    uint64_t written[2];       // and after it, where it writes them
+    uint8_t width;             // its bytes, the ones an access must read or write
+    uint8_t reads[3];          // the reads counted with the object within the page, with its first byte in it, its last
+    uint8_t writes[3];         // the writes, likewise
+    int64_t result;            // clang's
+};
+
+static const TapeTestVolatile tape_test_volatiles[] = {
+    {
+        .name = "the issue's discard",
+        .source = "void discard(volatile int* p)\n{\n    (void)*p;\n}\nlong run(long address)\n{\n    discard((volatile int*)address);\n    return 1;\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "the issue's narrow",
+        .source = "unsigned char narrow(volatile unsigned* p)\n{\n    return (unsigned char)*p;\n}\nlong run(long address)\n{\n    return narrow((volatile unsigned*)address);\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 0x81,
+    },
+    {
+        .name = "an expression statement of the object alone",
+        .source = "long run(long address)\n{\n    volatile long* p = (volatile long*)address;\n    *p;\n    return 2;\n}\n",
+        .bytes = { UINT64_C(0x8887868584838281) },
+        .width = 8,
+        .reads = { 1, 1, 1 },
+        .result = 2,
+    },
+    {
+        .name = "a long cast to short",
+        .source = "long run(long address)\n{\n    return (short)*(volatile long*)address;\n}\n",
+        .bytes = { UINT64_C(0x8887868584838281) },
+        .width = 8,
+        .reads = { 1, 1, 1 },
+        .result = -32127,
+    },
+    {
+        .name = "a short cast to signed char",
+        .source = "long run(long address)\n{\n    return (signed char)*(volatile unsigned short*)address;\n}\n",
+        .bytes = { 0x8281u },
+        .width = 2,
+        .reads = { 1, 1, 1 },
+        .result = -127,
+    },
+    {
+        .name = "an int cast to _Bool",
+        .source = "long run(long address)\n{\n    return (_Bool)*(volatile int*)address;\n}\n",
+        .bytes = { 0x00010000u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "an if's condition",
+        .source = "long run(long address)\n{\n    if (*(volatile long*)address)\n    {\n        return 2;\n    }\n    return 3;\n}\n",
+        .bytes = { UINT64_C(0x0100000000000000) },
+        .width = 8,
+        .reads = { 1, 1, 1 },
+        .result = 2,
+    },
+    {
+        .name = "an operand of !",
+        .source = "long run(long address)\n{\n    return !*(volatile short*)address;\n}\n",
+        .bytes = { 0x0100u },
+        .width = 2,
+        .reads = { 1, 1, 1 },
+        .result = 0,
+    },
+    {
+        .name = "an operand of == with a constant",
+        .source = "long run(long address)\n{\n    return *(volatile unsigned*)address == 0x84838281u;\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "a narrowed operand of ==",
+        .source = "long run(long address)\n{\n    return (unsigned char)*(volatile unsigned*)address == 0x81;\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "a narrowed arm of ?:",
+        .source = "long run(long address)\n{\n    volatile unsigned* p = (volatile unsigned*)address;\n    return address != 0 ? (unsigned char)*p : 7;\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 0x81,
+    },
+    {
+        .name = "a discarded ?: of a constant condition",
+        .source = "long run(long address)\n{\n    volatile int* p = (volatile int*)address;\n    (void)(1 ? *p : 0);\n    return 4;\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 4,
+    },
+    {
+        .name = "both operands of a comma",
+        .source = "long run(long address)\n{\n    volatile unsigned* p = (volatile unsigned*)address;\n    *p, (void)*p;\n    return ((void)*p, 5) + (unsigned char)(address, *p);\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 4, 4, 4 },
+        .result = 0x86,
+    },
+    {
+        .name = "statement expressions",
+        .source = "long run(long address)\n{\n    volatile unsigned* p = (volatile unsigned*)address;\n    ({ *p; });\n    return ({ (void)*p; (unsigned char)*p; });\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 3, 3, 3 },
+        .result = 0x81,
+    },
+    {
+        .name = "operands of && and ||",
+        .source = "long run(long address)\n{\n    volatile long* p = (volatile long*)address;\n    (void)(*p && address);\n    return (address && *p) + (!address || *p);\n}\n",
+        .bytes = { UINT64_C(0x0100000000000000) },
+        .width = 8,
+        .reads = { 3, 3, 3 },
+        .result = 2,
+    },
+    {
+        .name = "a volatile record's member",
+        .source = "struct S\n{\n    int a;\n    int b;\n};\nlong run(long address)\n{\n    volatile struct S* s = (volatile struct S*)(address - 4);\n    return (unsigned char)s->b;\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 0x81,
+    },
+    {
+        .name = "a volatile member, discarded",
+        .source = "struct S\n{\n    long a;\n    volatile short b;\n};\nlong run(long address)\n{\n    struct S* s = (struct S*)(address - 8);\n    (void)s->b;\n    return 6;\n}\n",
+        .bytes = { 0x8281u },
+        .width = 2,
+        .reads = { 1, 1, 1 },
+        .result = 6,
+    },
+    {
+        .name = "bit-fields of one unit",
+        .source = "struct B\n{\n    unsigned a : 16;\n    unsigned b : 16;\n};\nlong run(long address)\n{\n    volatile struct B* s = (volatile struct B*)address;\n    (void)s->a;\n    return s->b;\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 2, 2, 2 },
+        .result = 0x8483,
+    },
+    {
+        .name = "a double through float",
+        .source = "long run(long address)\n{\n    return (long)(float)*(volatile double*)address;\n}\n",
+        .bytes = { UINT64_C(0x400c000000000000) },
+        .width = 8,
+        .reads = { 1, 1, 1 },
+        .result = 3,
+    },
+    {
+        .name = "a float, discarded",
+        .source = "long run(long address)\n{\n    (void)*(volatile float*)address;\n    return 7;\n}\n",
+        .bytes = { 0x3f800000u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 7,
+    },
+    {
+        .name = "a long double, discarded and converted",
+        .source = "long run(long address)\n{\n    volatile long double* x = (volatile long double*)address;\n    (void)*x;\n    return (long)*x;\n}\n",
+        .bytes = { UINT64_C(0xe000000000000000), 0x4000u },
+        .width = 10,
+        .reads = { 2, 2, 2 },
+        .result = 3,
+    },
+    {
+        .name = "an __int128 cast to long, in two halves",
+        .source = "long run(long address)\n{\n    return (long)*(volatile __int128*)address;\n}\n",
+        .bytes = { UINT64_C(0x0807060504030201), UINT64_C(0x1817161514131211) },
+        .width = 16,
+        .reads = { 2, 1, 1 },
+        .result = INT64_C(0x0807060504030201),
+    },
+    {
+        .name = "a volatile pointer",
+        .source = "long run(long address)\n{\n    int* volatile* p = (int* volatile*)address;\n    return (unsigned char)(unsigned long)*p;\n}\n",
+        .bytes = { UINT64_C(0x8887868584838281) },
+        .width = 8,
+        .reads = { 1, 1, 1 },
+        .result = 0x81,
+    },
+    {
+        .name = "an argument, an initializer and a return, narrowed",
+        .source = "static long take(unsigned char c)\n{\n    return c;\n}\nstatic unsigned char get(volatile unsigned* p)\n{\n    return *p;\n}\n"
+                  "long run(long address)\n{\n    volatile unsigned* p = (volatile unsigned*)address;\n    unsigned char c = *p;\n    return take(*p) + c + get(p);\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 3, 3, 3 },
+        .result = 3 * 0x81,
+    },
+    {
+        .name = "a loop's narrowed reads",
+        .source = "long run(long address)\n{\n    volatile unsigned* p = (volatile unsigned*)address;\n    long sum = 0;\n    for (int i = 0; i < 3; i += 1)\n    {\n        sum += (unsigned char)*p;\n    }\n    return sum;\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 3, 3, 3 },
+        .result = 3 * 0x81,
+    },
+    {
+        .name = "a do-while's condition",
+        .source = "long run(long address)\n{\n    volatile unsigned* p = (volatile unsigned*)address;\n    long n = 0;\n    do\n    {\n        n += 1;\n    } while ((unsigned char)*p == 0x81 && n < 4);\n    return n;\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 4, 4, 4 },
+        .result = 4,
+    },
+    {
+        .name = "a switch's narrowed controlling expression",
+        .source = "long run(long address)\n{\n    switch ((unsigned char)*(volatile unsigned*)address)\n    {\n        case 0x81:\n            return 1;\n        default:\n            return 2;\n    }\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "discarded assignments, not read back",
+        .source = "static void put(volatile int* p, int v)\n{\n    *p = v;\n    (void)(*p = v + 1);\n}\nlong run(long address)\n{\n    put((volatile int*)address, 0x5a5a1234);\n    return 8;\n}\n",
+        .bytes = { 0x84838281u },
+        .written = { 0x5a5a1235u },
+        .width = 4,
+        .writes = { 2, 2, 2 },
+        .result = 8,
+    },
+    {
+        .name = "a discarded compound assignment, read and written once",
+        .source = "static void add(volatile double* d, double v)\n{\n    *d += v;\n}\nlong run(long address)\n{\n    add((volatile double*)address, 1.5);\n    return 9;\n}\n",
+        .bytes = { UINT64_C(0x400c000000000000) },
+        .written = { UINT64_C(0x4014000000000000) },
+        .width = 8,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 9,
+    },
+};
+
+#define BUSTER_TAPE_TEST_TRAP_FLAG 0x100u
+#define BUSTER_TAPE_TEST_FILLER 0x5au
+
+// The closed page while a program runs, its size, and the reads and writes counted there.
+static uint8_t* tape_test_guard;
+static uint64_t tape_test_guard_bytes;
+static volatile uint32_t tape_test_guard_counts[2];
+// The handlers of SIGSEGV and SIGTRAP before the test's.
+static struct sigaction tape_test_guard_before[2];
+
+// A fault in the closed page: counted, the page opened and the instruction run again with the trap flag set. Any other
+// fault is the program's own, and goes to the handler before the test's (the default one ends the process). Only
+// async-signal-safe calls.
+static void tape_test_guard_fault(int signal_number, siginfo_t* info, void* context)
+{
+    const int saved = errno;
+    ucontext_t* const frame = (ucontext_t*)context;
+    const uintptr_t offset = (uintptr_t)info->si_addr - (uintptr_t)tape_test_guard;
+    const bool ours = tape_test_guard != NULL && offset < tape_test_guard_bytes && mprotect(tape_test_guard, tape_test_guard_bytes, PROT_READ | PROT_WRITE) == 0;
+    if (ours)
+    {
+        // Bit 1 of a page fault's error code: the access was a write.
+        const uint32_t writing = (uint32_t)((uint64_t)frame->uc_mcontext.gregs[REG_ERR] >> 1) & 1u;
+        tape_test_guard_counts[writing] += 1u;
+        frame->uc_mcontext.gregs[REG_EFL] |= (greg_t)BUSTER_TAPE_TEST_TRAP_FLAG;
+    }
+    else
+    {
+        static const char message[] = "test-tape: a volatile program faulted outside its object's page\n";
+        ssize_t written = write(STDERR_FILENO, message, sizeof(message) - 1u);
+        (void)written;
+        (void)sigaction(signal_number, &tape_test_guard_before[0], NULL);
+    }
+    errno = saved;
+}
+
+// The instruction ran: the trap flag cleared, the page closed again.
+static void tape_test_guard_step(int signal_number, siginfo_t* info, void* context)
+{
+    const int saved = errno;
+    ucontext_t* const frame = (ucontext_t*)context;
+    frame->uc_mcontext.gregs[REG_EFL] &= ~(greg_t)BUSTER_TAPE_TEST_TRAP_FLAG;
+    (void)mprotect(tape_test_guard, tape_test_guard_bytes, PROT_NONE);
+    (void)signal_number;
+    (void)info;
+    errno = saved;
+}
+
+// The object's five runs (the closed page is tape_test_guard, between two open ones): false, with what differed said,
+// where a count, the result or the bytes after a run are not the ones expected.
+static __attribute__((no_sanitize("function"))) bool tape_test_volatile_run(const TapeTestVolatile* test, const uint8_t* object, uint64_t size, const char* compiler)
+{
+    static const char* const placed[] = { "within the page", "with its first byte in the page", "with its last byte in the page", "just after the page", "just before the page" };
+    TapeTestProgram program;
+    const char* why = NULL;
+    bool ok = tape_test_load(object, size, &program, &why);
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: volatile, %s: %s's object: %s\n", test->name, compiler, why != NULL ? why : "the object could not be loaded");
+    }
+    const struct sigaction fault = {
+        .sa_sigaction = tape_test_guard_fault,
+        .sa_flags = SA_SIGINFO,
+    };
+    const struct sigaction step = {
+        .sa_sigaction = tape_test_guard_step,
+        .sa_flags = SA_SIGINFO,
+    };
+    ok = ok && sigaction(SIGSEGV, &fault, &tape_test_guard_before[0]) == 0;
+    ok = ok && sigaction(SIGTRAP, &step, &tape_test_guard_before[1]) == 0;
+    const int64_t page = (int64_t)tape_test_guard_bytes;
+    const int64_t offsets[] = { 64, page - 1, 1 - (int64_t)test->width, page, -(int64_t)test->width };
+    uint8_t* const pages = tape_test_guard - page;
+    const uint64_t* const after = test->writes[0] != 0 ? test->written : test->bytes;
+    for (uint32_t k = 0; k < sizeof(offsets) / sizeof(offsets[0]) && ok; k += 1)
+    {
+        uint8_t* const at = tape_test_guard + offsets[k];
+        memset(pages, BUSTER_TAPE_TEST_FILLER, (size_t)(3 * page));
+        memcpy(at, test->bytes, test->width);
+        tape_test_guard_counts[0] = 0;
+        tape_test_guard_counts[1] = 0;
+        ok = mprotect(tape_test_guard, (size_t)page, PROT_NONE) == 0;
+        int64_t result = ok ? program.run((int64_t)(uintptr_t)at) : 0;
+        BUSTER_TAPE_TEST_UNPOISON(&result, sizeof(result));
+        ok = ok && mprotect(tape_test_guard, (size_t)page, PROT_READ | PROT_WRITE) == 0;
+        const uint32_t reads = tape_test_guard_counts[0];
+        const uint32_t writes = tape_test_guard_counts[1];
+        const uint32_t expected_reads = k < 3u ? test->reads[k] : 0;
+        const uint32_t expected_writes = k < 3u ? test->writes[k] : 0;
+        const bool same = ok && memcmp(at, after, test->width) == 0;
+        // (The bytes around the object: the filler alone.)
+        uint64_t touched = 0;
+        if (same)
+        {
+            memset(at, BUSTER_TAPE_TEST_FILLER, test->width);
+            for (int64_t i = 0; i < 3 * page; i += 1)
+            {
+                touched += pages[i] != BUSTER_TAPE_TEST_FILLER;
+            }
+        }
+        const bool counted = reads == expected_reads && writes == expected_writes && result == test->result;
+        if (!(same && counted && touched == 0))
+        {
+            fprintf(stderr, "test-tape: volatile, %s: %s's program, with the object %s, read it %u times and wrote it %u (expected %u and %u) and returned %lld (expected %lld)%s%s\n",
+                    test->name, compiler, placed[k], reads, writes, expected_reads, expected_writes, (long long)result, (long long)test->result,
+                    same ? "" : ", and the object's bytes after it differ", touched == 0 ? "" : ", and it wrote bytes beside the object");
+            ok = false;
+        }
+    }
+    (void)sigaction(SIGSEGV, &tape_test_guard_before[0], NULL);
+    (void)sigaction(SIGTRAP, &tape_test_guard_before[1], NULL);
+    tape_test_unload(&program);
+    return ok;
+}
+
+extern char** environ;
+
+// clang -O2's object of the source, at the object's path: whether clang wrote one.
+static bool tape_test_clang_object(const TapeTestPaths* paths)
+{
+    char tool[] = "clang";
+    char* const arguments[] = { tool, (char*)"-c", (char*)"-O2", (char*)"-fPIC", (char*)"-w", (char*)"-o", (char*)paths->object, (char*)paths->source, NULL };
+    pid_t child = 0;
+    int status = -1;
+    (void)unlink(paths->object);
+    fflush(NULL);
+    const bool ok = posix_spawnp(&child, tool, NULL, NULL, arguments, environ) == 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    return ok;
+}
+
+// The volatile programs, compiled by the path (at every window size) and, with --cross-check, by clang -O2 and the
+// full pipeline: whether every object's accesses were the ones counted.
+static bool tape_test_volatile(const TapeTestPaths* paths, bool cross_check)
+{
+    const uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
+    void* const mapping = mmap(NULL, (size_t)(3u * page), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    bool ok = mapping != MAP_FAILED;
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: volatile: no pages for the objects\n");
+    }
+    tape_test_guard = ok ? (uint8_t*)mapping + page : NULL;
+    tape_test_guard_bytes = page;
+    char tape_log[sizeof(paths->object) + 16];
+    (void)snprintf(tape_log, sizeof(tape_log), "%s.bails", paths->object);
+    // (Every program, where the pages were mapped: each that differs says so.)
+    const bool mapped = ok;
+    for (uint32_t i = 0; i < sizeof(tape_test_volatiles) / sizeof(tape_test_volatiles[0]) && mapped; i += 1)
+    {
+        const TapeTestVolatile* const test = &tape_test_volatiles[i];
+        uint64_t size = 0;
+        uint8_t* object = tape_test_write(paths->source, test->source, strlen(test->source)) ? tape_test_objects(paths, test->name, &size) : NULL;
+        bool passed = object != NULL && tape_test_volatile_run(test, object, size, "the tape path");
+        free(object);
+        if (cross_check)
+        {
+            object = tape_test_clang_object(paths) ? tape_test_read(paths->object, &size) : NULL;
+            if (object == NULL)
+            {
+                fprintf(stderr, "test-tape: volatile, %s: clang wrote no object\n", test->name);
+            }
+            passed = object != NULL && tape_test_volatile_run(test, object, size, "clang -O2") && passed;
+            free(object);
+        }
+        if (cross_check && main_source_command_pooled != NULL)
+        {
+            char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-w", (char*)"--no-tape", (char*)paths->source, (char*)"-o", (char*)paths->object, NULL };
+            (void)unlink(paths->object);
+            const int status = tape_test_driver(arguments, 7, tape_log);
+            object = status == 0 ? tape_test_read(paths->object, &size) : NULL;
+            if (object == NULL)
+            {
+                fprintf(stderr, "test-tape: volatile, %s: the full pipeline answered %d and wrote no object\n", test->name, status);
+            }
+            passed = object != NULL && tape_test_volatile_run(test, object, size, "the full pipeline") && passed;
+            free(object);
+            (void)unlink(tape_log);
+        }
+        ok = passed && ok;
+    }
+    if (mapping != MAP_FAILED)
+    {
+        (void)munmap(mapping, (size_t)(3u * page));
+    }
+    tape_test_guard = NULL;
+    return ok;
+}
+
 #include "buster/compiler/c_tape_debug_test.c"
 #include "buster/compiler/c_tape_assembly_test.c"
 #include "buster/compiler/c_paths_differential.c"
@@ -4664,6 +5126,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     if (started)
     {
         ok = tape_test_narrow_call(&paths);
+        ok = tape_test_volatile(&paths, cross_check) && ok;
     }
     for (uint32_t i = 0; i < sizeof(tape_test_cases) / sizeof(tape_test_cases[0]) && started; i += 1)
     {
@@ -5415,6 +5878,8 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         {
             printf("test-tape: the tests may run on one CPU alone, where a compile has no thread for its front: the pipe was not tested\n");
         }
+        printf("test-tape: %u volatile programs accessed their objects as counted, each access at the object's width%s\n", (uint32_t)(sizeof(tape_test_volatiles) / sizeof(tape_test_volatiles[0])),
+               cross_check ? " (and so did clang -O2's objects and the full pipeline's)" : "");
         printf("test-tape: -g: %u programs' objects are the plain ones with debug sections that read as they must%s, %u of them stopped at their marked lines with the frozen objects in scope\n", debugged,
                cross_check ? " (and llvm-dwarfdump --verify agrees)" : "", (uint32_t)(sizeof(tape_debug_cases) / sizeof(tape_debug_cases[0])));
     }
