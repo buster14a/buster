@@ -774,7 +774,7 @@ static __attribute__((noinline, cold)) void tape_cc_vector_builtins_bind(TapeCC*
         }
         else if (cc->bindings[id].kind == TAPE_VALUE_NONE)
         {
-            cc->bindings[id] = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_BUILTIN, .imm = TAPE_BUILTIN_VECTOR + i };
+            cc->bindings[id] = (TapeValue){ .type = BUSTER_TAPE_T_UNSUPPORTED, .kind = TAPE_VALUE_BUILTIN, .imm = TAPE_BUILTIN_VECTOR + i };
         }
     }
 }

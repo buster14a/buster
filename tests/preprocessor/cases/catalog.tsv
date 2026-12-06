@@ -133,7 +133,7 @@ buster-fixtures v1 preprocessor-cases
 0071	c17	other	-	builtins
 0072	c17	other	-	include guard and #pragma once
 0073	c17	warnings=2	-	pragmas
-0074	c23	warnings=2	-	#if arithmetic
+0074	c23	warnings=3	-	#if arithmetic
 0075	c23	-	-	#elif chains and nesting
 # Argument scanning past its fast path's limits: an argument across two 64-token blocks, parentheses nested 70 deep,
 # 70 arguments, and a variadic argument of 69 commas.
@@ -440,7 +440,7 @@ buster-fixtures v1 preprocessor-cases
 0305	c23	-	-	an empty __VA_OPT__ expands nothing
 0306	c23	-	-	__VA_ARGS__ as a parameter
 0307	c17	fails	-	#__VA_ARGS__ in a named variadic macro
-0308	c23	-	-	right shifts in #if
+0308	c23	warnings=3	-	right shifts in #if
 0309	c17	-	-	push_macro allows a redefinition
 0310	c17	warnings=2	-	#pragma once with extra tokens
 # An attribute query reads its operand expanded, a token at a time, to the ')' that closes it, wherever that comes
@@ -640,3 +640,18 @@ buster-fixtures v1 preprocessor-cases
 0421	c23	fails,errors=2	-	poisoned and invalid paste operands on consecutive definition lines
 0422	c23	fails,errors=1	-	unterminated comment on the last of three definition lines
 0423	c17	-	-	variadic invocation with 256 named parameters retains its argument separators
+# #4307 and #4308: evaluated expression warnings, boundaries, short-circuiting, command-line policy and headers.
+0424	c17	warnings=18	-	#if evaluated arithmetic and shift overflow
+0425	c17	-	-Werror -pedantic-errors	#if representable boundaries and unevaluated overflow and commas
+0426	c17	fails,errors=2	-Werror	#if overflow warnings become errors
+0427	c17	-	-w -Werror	#if overflow warnings stay suppressed by -w
+0428	c17	warnings=2	-Werror -Wno-error	#if overflow errors can be demoted
+0429	c17	files=expression-system	-Werror -Wpedantic -isystem %d/sys	#if expression warnings in system headers stay suppressed
+0430	c17	fails,errors=2,files=expression-system	-Werror -Wpedantic -Wsystem-headers -isystem %d/sys	#if expression warnings in system headers can be enabled
+0431	c17	warnings=4	-Wpedantic	#if and #elif expression warning macro contexts
+0432	c17	warnings=6	-Wpedantic	#if evaluated comma operators are pedantic extensions
+0433	c17	fails,errors=6	-pedantic-errors	#if evaluated comma operators obey pedantic-errors
+0434	c17	-	-	#if comma operators remain accepted in ordinary extension mode
+0435	c17	-	-Wpedantic -Wno-pedantic	#if comma operator warnings can be disabled
+0436	c17	warnings=6	-pedantic-errors -Wno-error=pedantic	#if comma operator errors can be demoted
+0437	c17	-	-pedantic-errors -w	#if comma operator diagnostics stay suppressed by -w

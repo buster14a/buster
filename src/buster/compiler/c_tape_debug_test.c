@@ -2055,10 +2055,12 @@ static __attribute__((no_sanitize("function"))) uint32_t tape_debug_tests(const 
         const char* bail = NULL;
         uint64_t plain_size = 0;
         uint64_t size = 0;
-        TapeTestProgram program;
-        TapeDebugInfo info;
-        uint8_t* const plain = tape_test_write(paths->source, test->source, strlen(test->source)) && tape_test_compile(paths, 0, 0, &bail) == 0 ? tape_test_read(paths->object, &plain_size) : NULL;
-        uint8_t* const object = plain != NULL ? tape_debug_object(paths, test->name, plain, plain_size, tape_debug_own_lines(test->source) ? test->source : NULL, verify, &size, &program, &info) : NULL;
+        TapeTestProgram program = { 0 };
+        TapeDebugInfo info = { 0 };
+        uint8_t* source_bytes = NULL;
+        const char* const source = tape_test_case_source(test, &source_bytes);
+        uint8_t* const plain = source != NULL && tape_test_write(paths->source, source, strlen(source)) && tape_test_compile(paths, 0, 0, &bail) == 0 ? tape_test_read(paths->object, &plain_size) : NULL;
+        uint8_t* const object = plain != NULL ? tape_debug_object(paths, test->name, plain, plain_size, tape_debug_own_lines(source) ? source : NULL, verify, &size, &program, &info) : NULL;
         ok = object != NULL;
         if (ok)
         {
@@ -2074,6 +2076,7 @@ static __attribute__((no_sanitize("function"))) uint32_t tape_debug_tests(const 
         tape_test_unload(&program);
         free(object);
         free(plain);
+        free(source_bytes);
         passed += ok ? 1u : 0u;
     }
     const uint64_t capacity = UINT64_C(1) << 20;

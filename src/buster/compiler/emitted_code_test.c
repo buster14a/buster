@@ -150,7 +150,7 @@ static void emitted_test_rows(EmittedTest* test)
         emitted_test_expect(test, simple ? fixed : lowers && lowered.open == BUSTER_UNWIND_ROWS, "the simple shape lowers to its fixed descriptor, the others to rows", f);
         test->descriptors += 1;
     }
-    // The whole batch as row programs, by the batch path (which leaves them to the exact writer, lane by lane): the
+    // The whole batch as row programs, by the batch path (which leaves them to the row writer, lane by lane): the
     // fixed descriptors' bytes, which it writes by their shapes.
     static uint8_t bytes[2][64 * 16 * 384];
     static uint32_t locations[2][64 * 16];

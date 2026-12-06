@@ -90,6 +90,10 @@ _Static_assert(BUSTER_TAPE_LAST_MODIFIED == 1u << BUSTER_TAPE_LAST_MODIFIED_SHIF
 #define BUSTER_TAPE_LAST_SIZEOF 0x80000u
 #define BUSTER_TAPE_LAST_NULL_CHAR 0x100000u
 #define BUSTER_TAPE_LAST_SIZEOF_OBJECT 0x200000u
+// `&` of a packed record's member whose type wants more alignment than packing gives (#4109, tape_cc_address_packed):
+// clang's -Waddress-of-packed-member wherever the address is an operator's operand, but a cast's to an integer or to
+// a pointer to bytes or void, or is converted to a pointer type the member's isn't (which its packed view leaves for).
+#define BUSTER_TAPE_LAST_PACKED 0x400000u
 // Whether a statement's condition (an if's, a while's, a do's, a for's) is a plain assignment, or an == in parentheses
 // whose left operand is an object: clang's -Wparentheses and -Wparentheses-equality, which leave the unit (#3820).
 #define BUSTER_TAPE_CONDITION_QUESTIONED(cc) (((cc)->last & (BUSTER_TAPE_LAST_ASSIGN | BUSTER_TAPE_LAST_PAREN_EQ)) != 0)
@@ -98,7 +102,7 @@ _Static_assert(BUSTER_TAPE_LAST_MODIFIED == 1u << BUSTER_TAPE_LAST_MODIFIED_SHIF
 // What parentheses keep: the effects, a constant's sign bits (unless a comma is the value inside them), the truth.
 #define BUSTER_TAPE_LAST_THROUGH_PARENS (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_NORETURN | BUSTER_TAPE_LAST_MUST_USE | BUSTER_TAPE_LAST_SIGN_BITS | BUSTER_TAPE_LAST_TRUTH | \
                                          BUSTER_TAPE_LAST_CAST | BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH | BUSTER_TAPE_LAST_FROM_FLOAT | \
-                                         BUSTER_TAPE_LAST_FROM_DOUBLE | BUSTER_TAPE_LAST_MODIFIED)
+                                         BUSTER_TAPE_LAST_FROM_DOUBLE | BUSTER_TAPE_LAST_MODIFIED | BUSTER_TAPE_LAST_PACKED)
 
 // Whether a value an expression statement or a comma's left operand discards is the full pipeline's -Wunused-value (an
 // operation without an effect) or -Wunused-result (a warn_unused_result call's) where it is evaluated, which leaves
@@ -1425,8 +1429,9 @@ static __attribute__((noinline)) void tape_cc_to_flags_code(TapeCC* cc, TapeValu
 }
 
 // A scalar value as a condition "it isn't zero". The value has decayed. (A condition already, a constant and an
-// address make no code and are answered here, with no frame; the rest is the call at the end, which is this
-// function's last act on every path that takes it.)
+// non-weak address make no code and are answered here, with no frame; the rest is the call at the end, which is this
+// function's last act on every path that takes it. An undefined weak function's address can be null, so it takes
+// the same runtime test as a pointer stored in an object.)
 static void tape_cc_to_flags(TapeCC* cc, TapeValue* v, uint32_t cls)
 {
     const uint32_t kind = v->kind;
@@ -1442,7 +1447,8 @@ static void tape_cc_to_flags(TapeCC* cc, TapeValue* v, uint32_t cls)
         v->imm = 0;
         v->type = BUSTER_TAPE_T_INT;
     }
-    else if (kind == TAPE_VALUE_ADDR_LOCAL || kind == TAPE_VALUE_ADDR_GLOBAL)
+    else if (kind == TAPE_VALUE_ADDR_LOCAL ||
+             (kind == TAPE_VALUE_ADDR_GLOBAL && (cc->compiled->syms[v->sym].flags & BUSTER_TAPE_SYM_WEAK) == 0))
     {
         v->kind = TAPE_VALUE_FLAGS;
         v->reg = BUSTER_TAPE_CC_TRUE;
@@ -4339,10 +4345,36 @@ static void tape_cc_address(TapeCC* cc, TapeValue* v)
     }
 }
 
+// Whether two values are the same, all 16 bytes.
+static inline bool tape_cc_value_same(const TapeValue* a, const TapeValue* b)
+{
+    uint64_t x[2];
+    uint64_t y[2];
+    memcpy(x, a, sizeof(x));
+    memcpy(y, b, sizeof(y));
+    return ((x[0] ^ y[0]) | (x[1] ^ y[1])) == 0;
+}
+
+// A member access `v` of the record `record`, in a unit with a packed record (#4109): whether it is a packed record's
+// member whose type wants more alignment than packing gives, a scalar, a record, an array or a pointer, as clang's
+// RefersToMemberWithReducedAlignment finds it: of a packed record, or of a record that is itself such a member (`through`,
+// the record's value having been TapeCC.misaligned). The value is kept for `&` (tape_cc_address_packed) until the next
+// member access; a member of alignment 1 (a char's, a packed record's) is none. (Narrower than clang where a packed
+// record's own alignment or a member's offset gives the member its alignment all the same: the unit leaves needlessly.)
+static __attribute__((noinline, cold)) void tape_cc_member_packed(TapeCC* cc, const TapeValue* v, uint32_t record, bool through)
+{
+    const bool packed = through || (cc->types[record >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_PACKED) != 0;
+    const bool misaligned = packed && ((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0 && tape_cc_class(cc, v->type) != TAPE_CLASS_BITFIELD &&
+                            tape_cc_align(cc, v->type) > 1u;
+    cc->misaligned = misaligned ? *v : (TapeValue){ .kind = TAPE_VALUE_NONE };
+}
+
 // x.name (arrow false) or p->name.
 static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool arrow)
 {
     BUSTER_TAPE_STREAM_MEMBER(cc, v, name, arrow);
+    // (In a unit with a packed record: whether the record's value is such a member, tape_cc_member_packed.)
+    const bool through = __builtin_expect(cc->packed_records != 0, 0) && !arrow && tape_cc_value_same(v, &cc->misaligned);
     if (arrow)
     {
         tape_cc_deref(cc, v, false);
@@ -4359,6 +4391,15 @@ static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool 
         // const record is marked as a place too (BUSTER_TAPE_VALUE_OWN_CONST, which the assignment's check reads, #3820).
         v->disp += (int32_t)member->offset;
         v->type = member->type;
+        // The alignment the access is known to have, as clang's: the record's, lowered by the offset's lowest bit.
+        // Below the member type's own (a packed or #pragma pack record), an atomic builtin reaching it leaves (#4304).
+        // Alignments are powers of two, so the offset lowers it exactly where it has a bit below the member's own; a
+        // pointer's own is 8 (tape_cc_align), made without a branch on this path every member takes.
+        const uint32_t record_align = cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].align;
+        const uint32_t base_align = cc->types[member->type >> BUSTER_TAPE_TYPE_SHIFT].align;
+        const uint32_t pointer = (uint32_t)((member->type & BUSTER_TAPE_TYPE_DEPTH) != 0u);
+        const uint32_t natural = base_align + pointer * (8u - base_align);
+        cc->underaligned_members += (uint32_t)(record_align < natural) | (uint32_t)((member->offset & (natural - 1u)) != 0u);
         if (__builtin_expect((type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS) != 0, 0))
         {
             v->type = tape_cc_qualify(cc, member->type, tape_cc_own_qualifiers(type));
@@ -4366,37 +4407,28 @@ static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool 
         }
         // (A member of a record that is no object is none either: the mark stays, and an array member's decay drops
         // it, as its elements are objects all the same.)
-    }
-}
-
-// Static address constants keep an array's bound until its decay here. A negative index or one beyond the
-// one-past address needs the full pipeline's -Warray-bounds diagnostic (#4109); a pointer has no bound to check.
-static __attribute__((cold, noinline)) void tape_cc_constant_index_check(TapeCC* cc, const TapeValue* a, const TapeValue* i)
-{
-    const TapeValue* array = a;
-    const TapeValue* index = i;
-    if (tape_cc_class(cc, i->type) == TAPE_CLASS_ARRAY)
-    {
-        array = i;
-        index = a;
-    }
-    if (index->kind == TAPE_VALUE_IMM && tape_class_in(tape_cc_class(cc, index->type), BUSTER_TAPE_CLASSES_INTEGER) &&
-        tape_cc_class(cc, array->type) == TAPE_CLASS_ARRAY && tape_cc_evaluated(cc))
-    {
-        const TapeType* const type = cc->types + (array->type >> BUSTER_TAPE_TYPE_SHIFT);
-        if ((type->flags & BUSTER_TAPE_TYPE_COMPLETE) != 0 && type->count != 0 && (uint64_t)index->imm > type->count)
+        if (__builtin_expect(cc->packed_records != 0, 0))
         {
-            tape_cc_bail_warning(cc, "a static address's subscript outside its array (-Warray-bounds)");
+            tape_cc_member_packed(cc, v, type, through);
         }
     }
 }
 
-// a[i]: the element. `a` is the value below the top, `i` the top; the result replaces `a`.
-static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i)
+// A constant subscript's bound (c_tape_expr.c, beside the operators' flags it reads).
+static __attribute__((noinline, cold)) void tape_cc_bounds_check(TapeCC* cc, const TapeValue* array, const TapeValue* index, uint32_t follow);
+
+// a[i]: the element. `a` is the value below the top, `i` the top; the result replaces `a`. `follow` is the token after
+// the `]`.
+static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t follow)
 {
-    if (__builtin_expect(cc->constant != 0, 0) && !cc->request->quiet)
+    // (The bound is the array's, before its decay. An index above an array's elements is rare: the check's call is.)
+    const bool reversed = a->kind == TAPE_VALUE_IMM;
+    const TapeValue* const array = reversed ? i : a;
+    const TapeValue* const index = reversed ? a : i;
+    if (__builtin_expect(index->kind == TAPE_VALUE_IMM && (array->type & BUSTER_TAPE_TYPE_DEPTH) == 0, 0) &&
+        cc->types[array->type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_ARRAY && (uint64_t)index->imm >= cc->types[array->type >> BUSTER_TAPE_TYPE_SHIFT].count)
     {
-        tape_cc_constant_index_check(cc, a, i);
+        tape_cc_bounds_check(cc, array, index, follow);
     }
     if (i->kind == TAPE_VALUE_FLAGS)
     {

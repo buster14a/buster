@@ -601,9 +601,32 @@ The writer had an exact twin that wrote every row alone; #2924 deleted it after
 `benchmark-debug` on the 9700X found the groups at least as fast at every row
 count ([record](https://github.com/buster14a/buster-performance/tree/b40a8b2a2/docs/measurements/scalar-paths-removal-2924-2026-11-17/c-linker-debug-inflate)).
 
-`benchmark-debug [--functions N] [--rows N]` measures validation, size calculation, all five section
+Those rows stay one at a time, each opcode and LEB byte alone, because neither
+vector form of them is at least as fast at every row count on the 9700X (#3454,
+[record](https://github.com/buster14a/buster-performance/tree/4405fc415/docs/measurements/debug-line-rows-3454-2026-12-06)).
+With `-g`, `sqlite3.c`, Lua and musl have 21% of Tier 0's rows and 7% of Tier
+1's written this way; 54% and 75% of all their rows fit no special opcode, and
+a function's first row seldom does.
+
+- Groups of four throughout, with a mask of each group's rows and the body's
+  flag deposited in its group, take as little as 0.73 of the cycles at 3 to 16
+  rows a function where half the rows or more need LEBs, but 1.2 at one row a
+  function and 1.0 to 1.4 where the rows are special opcodes: a group pays its
+  64-byte pack even for a single row with LEBs.
+- A row whose LEBs `PDEP` deposits, stored once, takes 0.91 to 0.93 at one row
+  a function, and 1.00 to 1.16 at 4 to 129 rows where the advances fit one LEB
+  byte each, which the byte loops write in one predicted pass.
+
+`benchmark-debug [--functions N] [--rows N] [--body] [--long EIGHTHS] [--other-file EVERY]`
+measures validation, size calculation, all five section
 writes, and final address patching together. Its default is 4,096 functions
-with 64 rows each, 21 passes, and reused caller-owned output buffers. It reports elapsed nanoseconds
+with 64 rows each, 21 passes, and reused caller-owned output buffers. Every row
+of the default input but a function's first is a special opcode. `--body`
+marks each function's second row as its body's (its only row's where it has
+one), `--long EIGHTHS` gives that many eighths of the rows an address advance
+past a special opcode's reach, at places that follow no group's, and
+`--other-file EVERY` puts every `EVERY`th row in a second file: the shapes
+compiled code has. It reports elapsed nanoseconds
 per row, the range across passes, milliseconds per unit, output bytes, byte
 throughput and hardware user cycles per row. Denied or multiplexed cycle counts
 are reported as unavailable. The emitter needs no scratch buffer; caller-owned row columns cost

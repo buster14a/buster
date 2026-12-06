@@ -190,6 +190,10 @@ typedef enum TapeTypeKind
 #define BUSTER_TAPE_TYPE_X87       0x40u
 #define BUSTER_TAPE_TYPE_UNCLASSED 0x80u
 
+// What a type's copy is for: a packed record's member's view (tape_cc_packed_view), whose address only a cast to an
+// integer or to a pointer to bytes or void takes without clang's -Waddress-of-packed-member (#4109).
+#define BUSTER_TAPE_MARK_PACKED_VIEW 0x01u
+
 // A record with a field that is const itself (#3820), or a record field that has one: as clang's RecordType's
 // hasConstFields, which makes an assignment of the record its error (an array of const elements counts, an array of
 // such records doesn't); and as its default initialization's rule (-Wdefault-const-init-field-unsafe, through a
@@ -295,7 +299,8 @@ struct TapeType
     uint8_t bit_offset;    // a bit-field's first bit in its storage unit
     uint8_t bit_width;
     uint8_t qualified;     // a record's const fields: BUSTER_TAPE_RECORD_CONST_*
-    uint8_t pad[2];
+    uint8_t marks;         // BUSTER_TAPE_MARK_*
+    uint8_t pad;
     uint32_t size;
     uint32_t align;
     uint32_t inner;        // an array's element, a function's result, a bit-field's declared type, an aligned record's original index
@@ -635,6 +640,8 @@ struct TapeCC
     uint8_t* cp;               // the next byte of code
     uint8_t* text;             // .text's first byte
     uint8_t* text_limit;       // past it a function gives up
+    uintptr_t statement_limit; // a statement that starts with cp past it goes to tape_cc_statement_rare first: text_limit,
+                               // or 0 while a cleanup is in scope (c_tape_cleanup.c)
     uint32_t dead;             // nesting of code that isn't kept; cp is in the scratch span while it isn't 0
     uint8_t* live_cp;          // cp where the kept code stopped,
     uint32_t live_gp;          // and the registers free there
@@ -660,6 +667,7 @@ struct TapeCC
     // An expression's stacks.
     TapeValue* vtop;           // the top operand
     TapeOp* otop;              // the top operator
+    const TapeOp* brace_base;  // the bottom of the expression that is a brace's element (tape_cc_brace_element), or NULL
     uint32_t gp_free;          // the temporaries' registers that hold nothing
     uint32_t xmm_free;
 
@@ -840,6 +848,11 @@ struct TapeCC
     uint32_t init_span_capacity;
     uint32_t declared_alignment;   // 1 once the unit declared an alignment (aligned, packed, _Alignas, #pragma pack): a
                                    // name's or a member's own may then differ from its type's (__alignof__, #3820)
+    uint32_t atomic_alignment_limit; // the smallest file-scope aligned(N): a typedef's or a declaration's can underalign
+    uint32_t function_alignment_limit; // the smallest aligned(N) in the function being made, for its own atomics alone
+    uint32_t atomic_object_size;     // the widest atomic already emitted, so a later annotation cannot evade the handoff
+    uint32_t underaligned_members;   // member accesses whose record or offset gives less than their type's alignment
+                                     // (packed, #pragma pack): an atomic builtin reaching one leaves (tape_cc_member)
 
     // Identifiers the generator knows by name.
     uint32_t id_va_start;
@@ -904,6 +917,15 @@ struct TapeCC
     uint8_t* deferred_body_pairs;
     uint32_t vector_types[TAPE_BASIC_COUNT][3]; // the operators' vector types by element and size (c_tape_vector.c)
     uint32_t vectors_made;     // vector types made (tape_cc_vector_make): none, and no record holds a vector
+    // Packed records' members whose type wants more alignment than packing gives (#4109): the records made where
+    // warnings are on (none, and a member access looks for nothing), the last member access's value where it is such a
+    // member (TAPE_VALUE_NONE otherwise, tape_cc_member_packed), and the packed views of the types such a member's
+    // members have (tape_cc_packed_view_of).
+    uint32_t packed_records;
+    TapeValue misaligned;
+    uint32_t packed_view_count;
+    uint32_t packed_view_bases[8];
+    uint32_t packed_views[8];
     // Compound literals and statement expressions open in the expression (c_tape_cc.c's tape_cc_compound_*,
     // tape_cc_stmt_expr_*): frames of the expression engine, so that nothing recurses.
     TapeCompound compounds[BUSTER_TAPE_COMPOUND_OPEN];
@@ -931,6 +953,7 @@ struct TapeCC
     uint32_t format_syms[BUSTER_TAPE_CALL_TABLE];
     uint32_t format_marks[BUSTER_TAPE_CALL_TABLE];
     uint32_t format_nonnull[BUSTER_TAPE_CALL_TABLE];
+    struct TapeCleanups* cleanups; // the cleanup attribute's state, from a unit's first one (c_tape_cleanup.c)
 #if BUSTER_TAPE_DWARF
     // -g's (c_tape_dwarf.c). Beside kinds and data: each token's line and file, the window's or a set-aside run's.
     const uint32_t* lines;

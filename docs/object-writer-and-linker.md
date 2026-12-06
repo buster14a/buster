@@ -1565,11 +1565,23 @@ atoms are all in the file, or none, interleaves their pieces' records with
 permutes, two to a vector. A block with a bucket's change, or an atom of the
 classes that keep id order or are entries, goes one atom at a time, which
 also finds any atom the layout refuses.
-Then each symbol's reference, 16 at a time: a block whose symbols are all in
-atoms that aren't thread-local gathers their atoms' classes and addresses.
+Then each symbol's reference, 16 at a time: a block's symbols in atoms that
+aren't thread-local gather their atoms' classes and addresses
+(`executable_resolve_plain`), and its others (undefined, thread-local, an
+IFUNC) go one at a time after them, out of line (`executable_resolve_others`,
+`executable_reference`). Until #3454 a block with one such symbol went one at a
+time whole: a static `sqlite3` shell sent 928 of its 10,873 symbols that way,
+in 58 of its 680 blocks, and now sends 123. That took the symbols' phase of
+`benchmark-executable`'s static executables of 1 to 2,000 workers from 4.2, 4.2
+and 6.0 us to 3.5, 3.6 and 5.0 on the 9700X, and that of 180,000 workers with a
+TLS probe each from 1.14 ms to 1.09; no link's rose
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/executable-references-3454-2026-12-06)).
+The others' loop is out of line because its calls, in the blocks' loop, cost
+that loop the registers of its vector constants: 1.2 to 1.5% of the phase for a
+shared library of 180,000 workers.
 On `benchmark-executable`'s 180,000 workers (185,457 atoms and 182,728
 symbols), linked as a dynamic PIE by `benchmark-link --functions 180000` on
-one lane, this took the count from 1.51 to 1.34 ms, the layout from 0.39 to
+one lane, the blocks took the count from 1.51 to 1.34 ms, the layout from 0.39 to
 0.30 and the symbols from 0.54 to 0.31.
 
 Everything except `.text`, `.eh_frame`, `.eh_frame_hdr` and the symbol table
@@ -4123,7 +4135,10 @@ encoded and its tables are resolved):
 
 The linker takes another compiler's `SHF_LINK_ORDER` sections as it takes any
 other allocated section of an unknown name: clang's objects' patchable
-entries link and run, and `__start_`/`__stop_` bound them. Its garbage
+entries link and run, and `__start_`/`__stop_` bound them. It doesn't yet order
+their pieces by their `sh_link` sections' addresses, as the gABI asks: they keep
+their input order, so a table whose code the layout reorders isn't sorted
+([#4305](https://github.com/buster14a/buster/issues/4305)). Its garbage
 collection (`link-foreign --gc-sections`) doesn't yet make such a section
 depend on its `sh_link` section, as lld does: GNU ld's result where
 `__start_` or `__stop_` refers to them (their references keep their
