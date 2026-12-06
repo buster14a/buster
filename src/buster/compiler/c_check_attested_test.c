@@ -629,6 +629,53 @@ static void check_attested_test_memos_remove(const char* memo)
     rmdir(memo);
 }
 
+// The memo's key (check_attested_memo_key, #4230): an output, a report or a lane count moved among the kept options keys
+// the same memo, -oFILE as -o FILE; the kept options' order and values are the key's, and a kept option's value is never
+// read as an option (-D -MD names a macro, which -MD alone would not).
+static __attribute__((noinline)) void check_test_attested_memo_key(CheckTest* test)
+{
+    char* input = "unit.c";
+    char* inputs[] = { input };
+    char* first[] = { "-c", "-o", "one.o", "-DTEST=1", input };
+    char* moved[] = { "-c", "-DTEST=1", "-o", "two.o", input };
+    char* joined[] = { "-c", "--time-stages", "-DTEST=1", "-othree.o", "--lanes=2", "-MD", input };
+    char* other[] = { "-c", "-o", "one.o", "-DTEST=2", input };
+    char* defined[] = { "-c", "-DA", "-UA", input };
+    char* undefined[] = { "-c", "-UA", "-DA", input };
+    char* macro[] = { "-c", "-D", "-MD", input };
+    char* dependencies[] = { "-c", "-D", "-MMD", input };
+    char* plain[] = { "-c", input };
+    char* const* commands[] = { first, moved, joined, other, defined, undefined, macro, dependencies, plain };
+    const int counts[] = {
+        BUSTER_ARRAY_LENGTH(first),
+        BUSTER_ARRAY_LENGTH(moved),
+        BUSTER_ARRAY_LENGTH(joined),
+        BUSTER_ARRAY_LENGTH(other),
+        BUSTER_ARRAY_LENGTH(defined),
+        BUSTER_ARRAY_LENGTH(undefined),
+        BUSTER_ARRAY_LENGTH(macro),
+        BUSTER_ARRAY_LENGTH(dependencies),
+        BUSTER_ARRAY_LENGTH(plain),
+    };
+    uint64_t keys[BUSTER_ARRAY_LENGTH(commands)][2];
+    bool keyed = true;
+    for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(commands); c += 1)
+    {
+        keyed = check_attested_memo_key(counts[c], (char**)commands[c], inputs, 1, keys[c]) && keyed;
+    }
+    const bool same = memcmp(keys[0], keys[1], sizeof(keys[0])) == 0 && memcmp(keys[0], keys[2], sizeof(keys[0])) == 0;
+    bool distinct = true;
+    for (uint32_t c = 3; c < BUSTER_ARRAY_LENGTH(commands); c += 1)
+    {
+        for (uint32_t d = 0; d < c; d += 1)
+        {
+            distinct &= memcmp(keys[c], keys[d], sizeof(keys[c])) != 0;
+        }
+    }
+    check_test_expect(test, keyed && same && distinct,
+                      "--attested-memo: an output, report or lane count moved among the options keys the same memo; the kept options' order and values another");
+}
+
 // Step 4, a memo kept across processes (--attested-memo): each of the compile fixture's units without an error compiled
 // alone, by -c, first with no memo (--attested=off), then twice with the memo: a command of one source file runs the passes
 // with it, and the second time each unit skips what the units before it, and its own first time, attested. Then the units
@@ -1638,6 +1685,7 @@ static __attribute__((noinline)) void check_test_attested(CheckTest* test)
     if (ready)
     {
         check_test_attested_compile(test, directory);
+        check_test_attested_memo_key(test);
         check_test_attested_memo(test, directory);
         check_test_attested_syntax(test, directory);
         check_test_attested_fields(test);
