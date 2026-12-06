@@ -289,10 +289,13 @@ while IFS= read -r group; do
         measured=(--build main "$work/wrapper-main" --build head "$work/wrapper-head" --build main-again "$work/wrapper-main-again")
     fi
     status=0
+    # The report takes each recipe's wall time alone, so the collector opens no counters (--uncounted): counters it
+    # inherited to every process of the recipe would leave too few of the 9700X's five free ones to a step that counts
+    # processes of its own, as measure-tier1-rows does a program that counts itself (#1432).
     (
         cd "$common"
         "$work/bench-run-observe" "$group_output/strays.txt" -- \
-            "$base_binary" time-runs --runs "$rounds" --warmups 1 "${measured[@]}" --list
+            "$base_binary" time-runs --uncounted --runs "$rounds" --warmups 1 "${measured[@]}" --list
     ) > "$group_output/timing.txt" 2>&1 || status=$?
     "$tool" report --mode "$mode" --rounds "$rounds" --timing "$group_output/timing.txt" > "$group_output/metric.json" || status=1
     jq --arg group "$group" --arg sha "$(hash < "$group_output/timing.txt")" --argjson bytes "$(stat -c %s "$group_output/timing.txt")" \

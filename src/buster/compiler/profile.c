@@ -13,7 +13,7 @@
 //   build/compiler branch-misses BRSTACK [--bias ADDRESS] [--disassembly FILE] [--branches N]
 //   build/compiler start-order SYMBOLS SAMPLES...
 //   build/compiler start-trace OUTPUT COMMAND...
-//   build/compiler time-runs [--runs N] [--warmups N] [--after-scalar MS] [--copies N] [--directory PATH]
+//   build/compiler time-runs [--runs N] [--warmups N] [--after-scalar MS] [--copies N] [--directory PATH] [--uncounted]
 //                            [--executable PATH | --build NAME PATH]... --list ARGUMENT... [--list ARGUMENT...]...
 //
 // - ab runs `TREE/build/compiler ARGUMENT...` (or TREE itself, when it is a file) for every tree, every argument list
@@ -60,6 +60,10 @@
 //   physical pages), so with several builds or --copies N it runs each executable from N copies made fresh in a
 //   directory of its own, interleaved with the other builds', and compares the builds by wall time and user cycles,
 //   with each one's spread over its placements and copies and each difference's range over them (profile_time_compare).
+//   With --uncounted it opens no counters: each process's user cycles and instructions print 0 and aren't compared (and
+//   draw no note that they weren't counted), and a command that counts processes of its own (perf_event_open,
+//   measure-tier1-rows) keeps the core's counters. The 9700X has five free (the NMI watchdog holds the sixth), and
+//   counters inherited by every process of a requested benchmark's recipe left too few for those that nest (#1432).
 //
 // Each tool's work is a function of its input texts that writes its report into a ProfileReport (profile_hot_loops,
 // profile_label_spills, profile_spill_report, profile_branch_misses, profile_start_order, profile_start_trace, and
@@ -2387,6 +2391,8 @@ struct ProfileTimeRuns
     uint64_t runs;
     uint64_t warmups;
     uint64_t after_scalar_ms;
+    // --uncounted: open no counters (profile_time_one's count), leaving the core's to the processes themselves.
+    bool uncounted;
     int output;
     // For a caller of profile_time_runs that reads the medians it prints (null for none): BUSTER_PROFILE_TIME_FIELDS
     // of them per slot, in the slots' order (profile_time_slot), each as the line prints it: the wall time in
@@ -2534,8 +2540,9 @@ static bool profile_read_counter(int counter, uint64_t* value)
 }
 
 // Runs `executable` with `argv` (argv[0] the executable) once, its standard streams on /dev/null. The child waits on a
-// pipe until its counters are open, then execs; a child that can't be counted still runs.
-static ProfileTimed profile_time_one(const char* executable, char* const* argv)
+// pipe until its counters are open, then execs; a child that can't be counted still runs. Without `count`, no counter is
+// opened and the result is uncounted, its cycles and instructions 0.
+static ProfileTimed profile_time_one(const char* executable, char* const* argv, bool count)
 {
     ProfileTimed result = { .status = -1 };
     int release[2] = { -1, -1 };
@@ -2557,8 +2564,8 @@ static ProfileTimed profile_time_one(const char* executable, char* const* argv)
         }
         _exit(127);
     }
-    const int cycles = child != -1 ? profile_open_counter(child, PERF_COUNT_HW_CPU_CYCLES) : -1;
-    const int instructions = child != -1 ? profile_open_counter(child, PERF_COUNT_HW_INSTRUCTIONS) : -1;
+    const int cycles = child != -1 && count ? profile_open_counter(child, PERF_COUNT_HW_CPU_CYCLES) : -1;
+    const int instructions = child != -1 && count ? profile_open_counter(child, PERF_COUNT_HW_INSTRUCTIONS) : -1;
     const uint64_t start = profile_now_ns();
     if (piped)
     {
@@ -2871,7 +2878,7 @@ static uint64_t profile_time_runs(Arena* arena, const ProfileTimeRuns* t)
             }
             argv[1 + t->counts[slot.list]] = 0;
             profile_spin(warmup ? 0 : t->after_scalar_ms);
-            const ProfileTimed one = profile_time_one(executable, argv);
+            const ProfileTimed one = profile_time_one(executable, argv, !t->uncounted);
             const bool exited = one.status != -1 && WIFEXITED(one.status) && WEXITSTATUS(one.status) != 127;
             if (warmup && run == 0)
             {
@@ -2969,7 +2976,7 @@ static uint64_t profile_time_runs(Arena* arena, const ProfileTimeRuns* t)
         const String8 text = profile_report_text(&report);
         compared = compared && write(t->output, text.pointer, text.length) == (ssize_t)text.length;
         failures += !compared;
-        if (!counted)
+        if (!counted && !t->uncounted)
         {
             dprintf(t->output, "time-runs: user cycles weren't counted for every process, so they aren't compared\n");
         }
@@ -3005,6 +3012,8 @@ static int run_time_runs_command(Arena* arena, int argc, char** argv)
     while (valid && i < argc && strcmp(argv[i], "--list") != 0)
     {
         uint64_t value = 0;
+        // An option and its value; a flag alone, --build's name and path three.
+        int step = 2;
         if (strcmp(argv[i], "--runs") == 0 && i + 1 < argc && profile_count_option(argv[i + 1], &value) && value <= 1000)
         {
             t.runs = value;
@@ -3025,6 +3034,11 @@ static int run_time_runs_command(Arena* arena, int argc, char** argv)
         {
             t.directory = argv[i + 1];
         }
+        else if (strcmp(argv[i], "--uncounted") == 0)
+        {
+            t.uncounted = true;
+            step = 1;
+        }
         else if ((strcmp(argv[i], "--executable") == 0 && i + 1 < argc) || (strcmp(argv[i], "--build") == 0 && i + 2 < argc))
         {
             // --executable PATH is a build of its own, named PATH; --build NAME PATH adds a placement to build NAME.
@@ -3040,13 +3054,13 @@ static int run_time_runs_command(Arena* arena, int argc, char** argv)
             given[given_count] = argv[i + 1 + named];
             given_builds[given_count] = build;
             given_count += 1;
-            i += named;
+            step += named;
         }
         else
         {
             valid = false;
         }
-        i += 2;
+        i += step;
     }
     if (valid && given_count == 0)
     {
@@ -3102,8 +3116,8 @@ static int run_time_runs_command(Arena* arena, int argc, char** argv)
     int result = 1;
     if (!valid || t.list_count == 0)
     {
-        fprintf(stderr, "usage: time-runs [--runs N] [--warmups N] [--after-scalar MS] [--copies N] [--directory PATH] [--executable PATH | --build NAME PATH]... --list "
-                        "ARGUMENT... [--list ARGUMENT...]...\n");
+        fprintf(stderr, "usage: time-runs [--runs N] [--warmups N] [--after-scalar MS] [--copies N] [--directory PATH] [--uncounted] [--executable PATH | --build NAME "
+                        "PATH]... --list ARGUMENT... [--list ARGUMENT...]...\n");
     }
     else
     {
