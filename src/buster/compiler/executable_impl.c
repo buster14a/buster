@@ -5306,9 +5306,121 @@ static void executable_check_far(const Link* link, ExecutableShared* shared, con
     }
 }
 
+// The references and GOT slots of a block's `lanes`, symbols in atoms that aren't thread-local nor IFUNCs: their atoms'
+// addresses by gathers, their references in vectors, and a slot's value written one at a time. `preempted` and
+// `stubbed` are the block's preemptible definitions and those with stubs. The columns, the GOT, the stubs' bytes and
+// the base come in locals, which the stores to the references can't alias.
+static inline __attribute__((always_inline)) void executable_resolve_plain(const ExecutableShared* shared, const ExecutableLayout* layout, SymbolId block, __mmask16 lanes, __m512i atoms, uint32_t preempted, uint32_t stubbed, const uint64_t* value_of, const uint32_t* slot_of, uint32_t* reference_of, const uint64_t* address_of, uint8_t* got, uint8_t* stub_bytes, uint64_t base)
+{
+    __m256i references[2];
+    for (uint32_t half = 0; half < 2; half += 1)
+    {
+        const __mmask8 half_lanes = (__mmask8)(lanes >> (8 * half));
+        const __m256i half_atoms = half == 0 ? _mm512_castsi512_si256(atoms) : _mm512_extracti64x4_epi64(atoms, 1);
+        const __m512i addresses = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), half_lanes, half_atoms, address_of, 8);
+        const __m512i values = _mm512_maskz_loadu_epi64(half_lanes, value_of + block + 8 * half);
+        references[half] = _mm512_cvtepi64_epi32(_mm512_add_epi64(addresses, values));
+    }
+    const __m512i reference = _mm512_inserti64x4(_mm512_castsi256_si512(references[0]), references[1], 1);
+    _mm512_mask_storeu_epi32(reference_of + block, (__mmask16)(lanes & ~stubbed), reference);
+    const __mmask16 unpreempted = (__mmask16)(lanes & ~preempted);
+    const __mmask16 slotted = _mm512_mask_test_epi32_mask(unpreempted, _mm512_maskz_loadu_epi32(unpreempted, slot_of + block), _mm512_set1_epi32(-1));
+    for (uint32_t left = slotted; left != 0; left &= left - 1)
+    {
+        const SymbolId symbol = block + (SymbolId)__builtin_ctz(left);
+        const uint64_t far = shared->far_addresses != 0 ? shared->far_addresses[symbol] : 0;
+        const int64_t value = far != 0 ? (int64_t)far : (int64_t)base + (int32_t)reference_of[symbol];
+        memcpy(got + 8 * (uint64_t)slot_of[symbol], &value, sizeof(value));
+    }
+    // The preemptible definitions' stubs, each reading its own slot.
+    for (uint32_t left = stubbed & lanes; left != 0; left &= left - 1)
+    {
+        const SymbolId symbol = block + (SymbolId)__builtin_ctz(left);
+        executable_write_stub(stub_bytes, layout, reference_of[symbol], slot_of[symbol]);
+    }
+}
+
+// The references and GOT slots of a block's `others`, one at a time and in order: its symbols that are undefined,
+// thread-local, IFUNCs, or in an atom past the gather's limit. `absolute_bounds` are the lane's lowest and highest
+// reference of an absolute symbol. Out of line: a block of plain symbols alone, as most are, doesn't pass here, and
+// the calls here would otherwise cost its loop the registers of its constants.
+static __attribute__((noinline)) void executable_resolve_others(Link* link, ExecutableShared* shared, const ExecutableLayout* layout, SymbolId block, uint32_t others, int64_t* absolute_bounds, ExecutableLaneError* error)
+{
+    LinkSymbols* symbols = &link->symbols;
+    const bool dynamic = layout->dynamic;
+    const AtomId* atom_of = symbols->atom;
+    const uint64_t* value_of = symbols->value;
+    const uint32_t* slot_of = symbols->got_slot;
+    uint32_t* reference_of = symbols->reference;
+    const uint8_t* class_of = link->atoms.class;
+    const uint64_t* address_of = link->atoms.address;
+    uint8_t* got = shared->got;
+    uint8_t* stub_bytes = shared->section_bytes[EXECUTABLE_SECTION_PLT_GOT];
+    const bool takes_ifuncs = shared->ifuncs;
+    const bool library = shared->scope == BUSTER_EXECUTABLE_SCOPE_SHARED;
+    const uint64_t base = layout->base;
+    for (; others != 0; others &= others - 1)
+    {
+        const SymbolId symbol = block + (SymbolId)__builtin_ctz(others);
+        const AtomId atom = atom_of[symbol];
+        const bool plain = atom != 0 && !link_class_is_tls(class_of[atom]);
+        const bool dynamic_symbol = dynamic && executable_bit(shared->dynamic_bits, symbol);
+        // A shared library's preemptible definition: the dynamic loop below leaves it to the exports.
+        const bool preempted = dynamic_symbol && executable_is_defined(link, symbol);
+        const bool symbolic = dynamic_symbol && !preempted;
+        const bool ifunc = takes_ifuncs && executable_bit(shared->ifunc_bits, symbol);
+        const bool stubbed = (ifunc || preempted) && executable_bit(shared->stub_marks, symbol);
+        // An undefined __tls_get_addr, whose calls the TLS accesses' relaxation consumes, refers to nothing.
+        const bool relaxed = symbol == shared->relaxed;
+        uint32_t reference = plain ? (uint32_t)(address_of[atom] + value_of[symbol]) : 0;
+        reference = stubbed ? reference_of[symbol] : reference;
+        const ExecutableError failure = plain || symbolic || relaxed ? EXECUTABLE_ERROR_NONE : executable_reference(link, layout, symbol, &reference);
+        if (failure != EXECUTABLE_ERROR_NONE)
+        {
+            executable_lane_fail(error, failure, 0, symbol, 0);
+        }
+        const bool absolute = !plain && !layout->pie && symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE;
+        absolute_bounds[0] = absolute && (int32_t)reference < absolute_bounds[0] ? (int32_t)reference : absolute_bounds[0];
+        absolute_bounds[1] = absolute && (int32_t)reference > absolute_bounds[1] ? (int32_t)reference : absolute_bounds[1];
+        if (stubbed && ifunc)
+        {
+            const uint64_t stub = (reference - layout->sections[EXECUTABLE_SECTION_PLT_GOT].address) / BUSTER_EXECUTABLE_STUB_BYTES;
+            executable_write_stub(stub_bytes, layout, reference, (uint32_t)(layout->stub_slot + stub));
+        }
+        else if (stubbed)
+        {
+            // A preemptible definition's stub reads its own GOT slot, which the loader fills with the definition
+            // that wins, as an import's does.
+            executable_write_stub(stub_bytes, layout, reference, slot_of[symbol]);
+        }
+        if (!symbolic)
+        {
+            reference_of[symbol] = reference;
+            const uint32_t slot = slot_of[symbol];
+            // An IFUNC's slot holds its stub's address when the stub stands for its address; it is the stub's own,
+            // which its IRELATIVE relocation fills, when only calls reach the stub, and the IFUNC's without one. A
+            // preemptible definition's stays 0, which the loader fills (GLOB_DAT, or TPOFF64 for a thread-local).
+            const bool stub_slot = stubbed && ifunc && executable_bit(shared->stub_slot_marks, symbol);
+            if (slot != 0 && !preempted && (!ifunc || (stubbed && !stub_slot)))
+            {
+                // A TLS symbol's slot holds its offset from the thread pointer (TPOFF64), or in a shared library
+                // its offset in the TLS segment (the reference less the block's end), which its TPOFF64
+                // relocation's addend repeats; another's its address: in a dynamic PIE, the address at base 0,
+                // which a RELATIVE relocation's addend repeats.
+                const bool tls = !plain && executable_is_tls(link, symbol);
+                const uint64_t far = shared->far_addresses != 0 ? shared->far_addresses[symbol] : 0;
+                const int64_t value = tls      ? (int64_t)(int32_t)reference + (library ? (int64_t)layout->tls_block : 0)
+                                      : far != 0 ? (int64_t)far
+                                                 : (int64_t)base + (int32_t)reference;
+                memcpy(got + 8 * (uint64_t)slot, &value, sizeof(value));
+            }
+        }
+    }
+}
+
 // Fills this lane's range of the symbols' references and their GOT slots, and of the chunks' boundaries. Most symbols
-// are in an atom that isn't thread-local, whose reference comes from the columns directly (in locals, which the stores
-// to the references can't alias); executable_reference gives the others', and in a static executable, the lane's
+// are in an atom that isn't thread-local, whose reference comes from the columns directly, 16 symbols a step;
+// executable_reference gives the others', and in a static executable, the lane's
 // lowest and highest reference of an absolute symbol, for the patch's range proof. The IFUNCs of an executable that takes
 // them go one at a time: one with a stub keeps its reference (the stub's, from executable_place) and gets the stub's
 // bytes, and its GOT slot holds the stub's address when the stub stands for its address; the GOT slot of each other
@@ -5335,19 +5447,17 @@ static void executable_resolve(Link* link, ExecutableShared* shared, const Execu
     const uint64_t base = layout->base;
     const Range64 symbol_range = lane_range(symbols->count - 1);
     const SymbolId symbol_end = (SymbolId)symbol_range.end + 1;
-    int64_t absolute_low = INT64_MAX;
-    int64_t absolute_high = INT64_MIN;
-    // 16 symbols at a time whose atoms are all defined and not thread-local, as most are: their classes and addresses
-    // by gathers, their references and GOT slots in vectors, and a slot's value written one at a time. The class gather
-    // reads 4 bytes, so an atom must be 3 below the end of the class column (and its id fit a gather's signed index).
-    // Another block goes one symbol at a time.
+    int64_t absolute_bounds[2] = { INT64_MAX, INT64_MIN };
+    // 16 symbols at a time. Those in an atom that isn't thread-local, as most are, less the IFUNCs: their classes and
+    // addresses by gathers, their references and GOT slots in vectors, and a slot's value written one at a time. The
+    // class gather reads 4 bytes, so an atom must be 3 below the end of the class column (and its id fit a gather's
+    // signed index). The block's other symbols go one at a time, after them (#3454: a static link with libc has one
+    // such symbol or two in a fifth of its blocks, which until then took the whole block with them).
     const uint64_t gather_limit = link->atoms.capacity > 3 ? link->atoms.capacity - 3 : 0;
     const __m512i limit = _mm512_set1_epi32((int)(gather_limit < INT32_MAX ? gather_limit : INT32_MAX));
     for (SymbolId block = (SymbolId)symbol_range.begin + 1; block < symbol_end; block += 16)
     {
-        const SymbolId block_end = symbol_end - block > 16 ? block + 16 : symbol_end;
         const __mmask16 lanes = executable_block_lanes(block, symbol_end);
-        bool taken = false;
         const __m512i atoms = _mm512_maskz_loadu_epi32(lanes, atom_of + block);
         const __mmask16 defined = _mm512_mask_cmpneq_epi32_mask(lanes, atoms, _mm512_setzero_si512()) & _mm512_mask_cmplt_epu32_mask(lanes, atoms, limit);
         const __m512i classes = _mm512_and_si512(_mm512_mask_i32gather_epi32(_mm512_setzero_si512(), defined, atoms, class_of, 1), _mm512_set1_epi32(0xff));
@@ -5358,95 +5468,27 @@ static void executable_resolve(Link* link, ExecutableShared* shared, const Execu
         // their GOT slots 0, which the loader fills.
         const uint32_t preempted = library ? executable_bits16(shared->dynamic_bits, shared->words_per_lane, block) & lanes : 0;
         const uint32_t stubbed = preempted != 0 ? executable_bits16(shared->stub_marks, shared->words_per_lane, block) & preempted : 0;
-        taken = defined == lanes && tls == 0 && ifuncs == 0;
-        if (taken)
+        // The block's symbols in an atom that isn't thread-local, less the IFUNCs: these go together, whatever the
+        // block's others are. A block of them alone, as most are, takes the block's own lanes for its mask, so that
+        // the addresses' gathers don't wait for the classes' (through the mask, they took the symbols' phase of
+        // 180,000 functions from 202 to 232 us).
+        const __mmask16 plain_lanes = (__mmask16)(defined & ~tls & ~ifuncs);
+        if (plain_lanes == lanes)
         {
-            __m256i references[2];
-            for (uint32_t half = 0; half < 2; half += 1)
-            {
-                const __mmask8 half_lanes = (__mmask8)(lanes >> (8 * half));
-                const __m256i half_atoms = half == 0 ? _mm512_castsi512_si256(atoms) : _mm512_extracti64x4_epi64(atoms, 1);
-                const __m512i addresses = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), half_lanes, half_atoms, address_of, 8);
-                const __m512i values = _mm512_maskz_loadu_epi64(half_lanes, value_of + block + 8 * half);
-                references[half] = _mm512_cvtepi64_epi32(_mm512_add_epi64(addresses, values));
-            }
-            const __m512i reference = _mm512_inserti64x4(_mm512_castsi256_si512(references[0]), references[1], 1);
-            _mm512_mask_storeu_epi32(reference_of + block, (__mmask16)(lanes & ~stubbed), reference);
-            const __mmask16 unpreempted = (__mmask16)(lanes & ~preempted);
-            const __mmask16 slotted = _mm512_mask_test_epi32_mask(unpreempted, _mm512_maskz_loadu_epi32(unpreempted, slot_of + block), _mm512_set1_epi32(-1));
-            for (uint32_t left = slotted; left != 0; left &= left - 1)
-            {
-                const SymbolId symbol = block + (SymbolId)__builtin_ctz(left);
-                const uint64_t far = shared->far_addresses != 0 ? shared->far_addresses[symbol] : 0;
-                const int64_t value = far != 0 ? (int64_t)far : (int64_t)base + (int32_t)reference_of[symbol];
-                memcpy(got + 8 * (uint64_t)slot_of[symbol], &value, sizeof(value));
-            }
-            // The preemptible definitions' stubs, each reading its own slot.
-            for (uint32_t left = stubbed; left != 0; left &= left - 1)
-            {
-                const SymbolId symbol = block + (SymbolId)__builtin_ctz(left);
-                executable_write_stub(stub_bytes, layout, reference_of[symbol], slot_of[symbol]);
-            }
+            executable_resolve_plain(shared, layout, block, lanes, atoms, preempted, stubbed, value_of, slot_of, reference_of, address_of, got, stub_bytes, base);
         }
-        for (SymbolId symbol = taken ? block_end : block; symbol < block_end; symbol += 1)
+        else
         {
-            const AtomId atom = atom_of[symbol];
-            const bool plain = atom != 0 && !link_class_is_tls(class_of[atom]);
-            const bool dynamic_symbol = dynamic && executable_bit(shared->dynamic_bits, symbol);
-            // A shared library's preemptible definition: the dynamic loop below leaves it to the exports.
-            const bool preempted = dynamic_symbol && executable_is_defined(link, symbol);
-            const bool symbolic = dynamic_symbol && !preempted;
-            const bool ifunc = takes_ifuncs && executable_bit(shared->ifunc_bits, symbol);
-            const bool stubbed = (ifunc || preempted) && executable_bit(shared->stub_marks, symbol);
-            // An undefined __tls_get_addr, whose calls the TLS accesses' relaxation consumes, refers to nothing.
-            const bool relaxed = symbol == shared->relaxed;
-            uint32_t reference = plain ? (uint32_t)(address_of[atom] + value_of[symbol]) : 0;
-            reference = stubbed ? reference_of[symbol] : reference;
-            const ExecutableError failure = plain || symbolic || relaxed ? EXECUTABLE_ERROR_NONE : executable_reference(link, layout, symbol, &reference);
-            if (failure != EXECUTABLE_ERROR_NONE)
+            // A block with others: its plain symbols together, then the others one at a time, out of line.
+            if (plain_lanes != 0)
             {
-                executable_lane_fail(error, failure, 0, symbol, 0);
+                executable_resolve_plain(shared, layout, block, plain_lanes, atoms, preempted, stubbed, value_of, slot_of, reference_of, address_of, got, stub_bytes, base);
             }
-            const bool absolute = !plain && !layout->pie && symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE;
-            absolute_low = absolute && (int32_t)reference < absolute_low ? (int32_t)reference : absolute_low;
-            absolute_high = absolute && (int32_t)reference > absolute_high ? (int32_t)reference : absolute_high;
-            if (stubbed && ifunc)
-            {
-                const uint64_t stub = (reference - layout->sections[EXECUTABLE_SECTION_PLT_GOT].address) / BUSTER_EXECUTABLE_STUB_BYTES;
-                executable_write_stub(stub_bytes, layout, reference, (uint32_t)(layout->stub_slot + stub));
-            }
-            else if (stubbed)
-            {
-                // A preemptible definition's stub reads its own GOT slot, which the loader fills with the definition
-                // that wins, as an import's does.
-                executable_write_stub(stub_bytes, layout, reference, slot_of[symbol]);
-            }
-            if (!symbolic)
-            {
-                reference_of[symbol] = reference;
-                const uint32_t slot = slot_of[symbol];
-                // An IFUNC's slot holds its stub's address when the stub stands for its address; it is the stub's own,
-                // which its IRELATIVE relocation fills, when only calls reach the stub, and the IFUNC's without one. A
-                // preemptible definition's stays 0, which the loader fills (GLOB_DAT, or TPOFF64 for a thread-local).
-                const bool stub_slot = stubbed && ifunc && executable_bit(shared->stub_slot_marks, symbol);
-                if (slot != 0 && !preempted && (!ifunc || (stubbed && !stub_slot)))
-                {
-                    // A TLS symbol's slot holds its offset from the thread pointer (TPOFF64), or in a shared library
-                    // its offset in the TLS segment (the reference less the block's end), which its TPOFF64
-                    // relocation's addend repeats; another's its address: in a dynamic PIE, the address at base 0,
-                    // which a RELATIVE relocation's addend repeats.
-                    const bool tls = !plain && executable_is_tls(link, symbol);
-                    const uint64_t far = shared->far_addresses != 0 ? shared->far_addresses[symbol] : 0;
-                    const int64_t value = tls      ? (int64_t)(int32_t)reference + (library ? (int64_t)layout->tls_block : 0)
-                                          : far != 0 ? (int64_t)far
-                                                     : (int64_t)base + (int32_t)reference;
-                    memcpy(got + 8 * (uint64_t)slot, &value, sizeof(value));
-                }
-            }
+            executable_resolve_others(link, shared, layout, block, (uint32_t)(lanes & ~plain_lanes), absolute_bounds, error);
         }
     }
-    shared->absolute_bounds[2 * lane] = absolute_low;
-    shared->absolute_bounds[2 * lane + 1] = absolute_high;
+    shared->absolute_bounds[2 * lane] = absolute_bounds[0];
+    shared->absolute_bounds[2 * lane + 1] = absolute_bounds[1];
     uint64_t entry = 1;
     uint64_t name_offset = 1;
     for (uint32_t other = 0; dynamic && other < lane; other += 1)
