@@ -118,8 +118,10 @@ and every COMDAT group's fate.
   directory without the slashes that end it, as GNU ld's `ldirname` gives it,
   and none for a script in the root or without a directory, whose inputs
   `foreign_find` then looks for at `/name` (in the root, as lld does) or in the
-  working directory; and a `-L` directory that ends in a slash joined with a
-  second one, as GNU ld joins it. Each malformed object and each file
+  working directory, as also for a script after exactly two slashes
+  (`//libscript.so`, which lld takes for a network root and GNU ld's
+  `ldirname` for none: both look in the working directory); and a `-L`
+  directory that ends in a slash joined with a second one, as GNU ld joins it. Each malformed object and each file
   that fails is resolved again on 2 and 3 lanes, each lane in turn pausing
   2 ms at every decision to go on (`ForeignCommand.slow_lane`), so that the
   others go on to the next phase and fail there while it decides: the

@@ -562,8 +562,18 @@ lacks the name), a version need checked against the needed library of its
 name, a library shadowed in the round that needs it, whose versioned
 provider stays unneeded, and a library's reference before an eclipsed library
 of a name, unversioned and versioned, which needs it (refused after it); a
-static link's `-l:` script naming a shared library, refused needed or not, as
-GNU ld and lld refuse it; and script siblings by a `-L` directory with or
+name another library's `DT_NEEDED` list names, as GNU ld's `on_needed_list`
+takes it: the library's reference refused where only an eclipsed library
+has it, a reference going to the needed library of the name, a regular
+reference after a library's, a versioned reference, and an archive member
+loaded for a library's reference past an eclipsed one, each needing no
+earlier library of the name, a member left out past an eclipsed library
+for a later one that exports the name, and a shadowed library without
+`--as-needed` keeping its name needed; a static link's `-l:` script naming a shared
+library, refused needed or not, as GNU ld and lld refuse it, a script given
+by path under `-static` and `-static-pie` taking its `-l` input's archive,
+and an unneeded shared library given by path under `-static`, refused as
+both refuse it; and script siblings by a `-L` directory with or
 without a final `/` (#4195), `-l:FILE` (#4197) and repeated names (#4198).
 
 The last command runs the focused original argv-level fixtures, also included

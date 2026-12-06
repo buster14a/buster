@@ -2796,7 +2796,8 @@ soname, or without one, as GNU ld, lld and the foreign route name it, its file's
 and otherwise the path a script's input was found at: as the script names it absolutely, beside the script (its
 directory without the `/`s that end it, as GNU ld's `ldirname` gives it, then `/` and the name: `-L pkg/` finds
 `pkg//libscript.so` and its input at `pkg/bar.so`; a script in the root has its inputs at `/bar.so`, as lld finds
-them, where GNU ld's `ldirname` gives `.` and spells them `./bar.so`, which finds them only from the root), as the
+them, where GNU ld's `ldirname` gives `.` and spells them `./bar.so`, which finds them only from the root, and one
+after exactly two slashes, `//libscript.so`, lld's network root, has them in the current directory as both find them), as the
 name alone in the current directory (where GNU ld spells it `./bar.so`), or in a library directory
 (`runtime_libraries_name`, #4195). A relative name beside the script, the issue's shape, then loads where the
 script's directory is absolute, as it does with GNU ld and lld.
@@ -4607,7 +4608,26 @@ are the later parts.
     global data, read from the member's symbol table without loading it. And
     a library under `--as-needed` becomes needed when a strong reference with
     default visibility finds a name it exports still undefined before it, as
-    GNU ld decides it left to right (`foreign_needed_library`). Lane 0 marks
+    GNU ld decides it left to right (`foreign_needed_library`). Libraries
+    that give one `DT_NEEDED` name (#4194) are one library to the loader,
+    so only one of them may be needed: a later namesake of a needed one is
+    shadowed and exports nothing, an earlier one eclipsed. As GNU ld's
+    `on_needed_list` (`elflink.c`) has it, a library's reference needs no
+    library of a name that the `DT_NEEDED` list of a library before it
+    already names, whether or not that library is the referrer, where the
+    listing library is under `--no-as-needed`, needed, or itself listed
+    (`foreign_list_names`, `ForeignLibrary.listed`): the reference goes to
+    the needed library of the name, and an eclipsed one is no provider for
+    it. A regular reference after a library's needs no namesake before it
+    either; the entry keeps only the earliest reference's position, so where
+    the library's comes first a cold scan of the partition's records finds
+    the regular one (`foreign_regular_reference`). A needed library's
+    reference keeps no archive member from loading on account of an
+    eclipsed, unneeded library before it, though the next library that
+    exports the name does (`foreign_member_shadow`), and a
+    shadowed library under `--no-as-needed` keeps its name needed when the
+    keep pass rebuilds the needs from their roots, as GNU ld appends a
+    skipped library's name. Lane 0 marks
     the needs, and the members not loaded before and the newly needed
     libraries' objects of references are the next round's objects, in
     position order. A needed library's versioned reference does not establish

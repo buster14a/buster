@@ -18,8 +18,9 @@ requirements. [Command index](README.md).
   `-static` makes either static and `-shared` a library, as lld takes them;
   a static kind starts its inputs under `-Bstatic` for the `-l` search and
   refuses a needed shared library; the source driver's mixed links, whose
-  `-Bstatic` is the user's `-static`, refuse any shared library opened under
-  it, as GNU ld and lld do: `ForeignCommand.static_refuses_libraries`)
+  `-Bstatic` is the user's `-static` and covers every input, refuse any shared
+  library opened under it, given by path, by `-l` or by a script, needed or
+  not, as GNU ld and lld do: `ForeignCommand.static_refuses_libraries`)
   and shared libraries (`-shared`, `-soname`), with copy relocations and their
   aliases, `__start_`/`__stop_`, `STB_GNU_UNIQUE`, lld's rule for libraries'
   own references, lld's regular symbol table, and a dynamic PIE's own IFUNCs

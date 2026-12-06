@@ -118,9 +118,9 @@ static void cc_mixed_named_repeats(CCCompatibilityTest* test)
 // needed in the same round doesn't provide a library's reference, the next library that exports it does; and a provider
 // before a needed library of its name doesn't take its place, nor one eclipsed in the round that follows its referrer;
 // a version need is checked against the needed library of its name; and a library shadowed in the round that needs it
-// isn't followed to providers. And a static link refuses a shared library -l:<file>
-// names (#4197), as GNU ld refuses it, but links a script or an object it names, as -l:<file> does an object in any
-// link.
+// isn't followed to providers. And a static link refuses a shared library -l:<file> or its path names (#4197), as GNU
+// ld refuses it, but links a script or an object -l:<file> names, as -l:<file> does an object in any link, and a script
+// its path names finds archives for its -lNAME.
 static void cc_mixed_shadowed_names(CCCompatibilityTest* test)
 {
     const bool files = cc_compat_write(test, "first4194.c", "int first4194(void) { return 11; }\n") &&
@@ -287,6 +287,20 @@ static void cc_mixed_shadowed_names(CCCompatibilityTest* test)
     cc_compat_expect(test, scripts, "write scripts named like shared libraries");
     const char* const unused[] = { "named-main.c", "-DEXPECTED=17", "-static", "-L.", "-l:libunused4197.so", "-MMD", "-MF", "keep.d", "-o", "program", NULL };
     cc_mixed_refusal(test, "a static link refuses a shared library a script names", unused, "attempted static link of dynamic object");
+    // Under -static every input comes under -Bstatic, as GNU ld and lld take it: a script named by its path finds an
+    // archive for its -lNAME, not the shared library beside it, and a shared library named by its path is refused,
+    // needed or not.
+    cc_compat_expect(test, cc_compat_write(test, "libpath4197.a", "INPUT ( -lchoice1470 )\n"), "write a script named by its path");
+    const char* const pathed[][10] = {
+        { "named-main.c", "-DEXPECTED=17", "-static", "-L.", "./libpath4197.a", "-o", "program", NULL },
+        { "named-main.c", "-DEXPECTED=17", "-static-pie", "-L.", "./libpath4197.a", "-o", "program", NULL },
+    };
+    for (uint32_t i = 0; i < sizeof(pathed) / sizeof(pathed[0]); i += 1)
+    {
+        cc_mixed_command(test, "a static link's script named by its path finds an archive", pathed[i], NULL, true);
+    }
+    const char* const path_shared[] = { "named-main.c", "-DEXPECTED=17", "-static", "./named-static.o", "./libnoname1470.so", "-MMD", "-MF", "keep.d", "-o", "program", NULL };
+    cc_mixed_refusal(test, "a static link refuses a shared library named by its path", path_shared, "attempted static link of dynamic object");
     const char* const exact[][10] = {
         { "named-main.c", "-DEXPECTED=17", "-static", "-L.", "-l:libstatic4197.so", "-o", "program", NULL },
         { "named-main.c", "-DEXPECTED=17", "-static", "-L.", "-l:named-static.o", "-o", "program", NULL },
@@ -296,6 +310,128 @@ static void cc_mixed_shadowed_names(CCCompatibilityTest* test)
     {
         cc_mixed_command(test, i == 0 ? "a static link takes a script -l:<file> names" : "-l:<file> takes a relocatable object", exact[i], NULL, true);
     }
+}
+
+// Libraries by one soname (#4194) whose name GNU ld's needed list holds (elflink.c's on_needed_list): a library before
+// one of them on the line, which the link has, lists the name among its DT_NEEDED entries. GNU ld needs no library under
+// --as-needed for a library's reference to such a name, and the name goes to a later library of it: an eclipsed library
+// after the referrer provides nothing then, whether the referrer lists the name or another library does; nor does an
+// earlier namesake needed in an earlier round for a versioned reference. A library of such a name is needed only by a
+// regular reference before it, not by a library's earlier one. An eclipsed library before a library's reference keeps
+// no archive member from loading for it, as GNU ld dropped it when it came, nor from a later library that exports the
+// name; and a library without --as-needed that an earlier namesake shadows keeps that one's name needed. Each as GNU ld links or refuses it; lld refuses most of these
+// links, keeping the first library of a soname.
+static void cc_mixed_listed_names(CCCompatibilityTest* test)
+{
+    const bool files = cc_compat_write(test, "le4194.c", "int sl4194(void) { return 5; }\n") &&
+                       cc_compat_write(test, "lm4194.c", "int sl4194(void) { return 6; } int ml4194(void) { return 7; }\n") &&
+                       cc_compat_write(test, "lmo4194.c", "int ml4194(void) { return 7; }\n") &&
+                       cc_compat_write(test, "lstub4194.c", "int lstub4194(void) { return 0; }\n") &&
+                       cc_compat_write(test, "lx4194.c", "extern int sl4194(void); int viaxl4194(void) { return sl4194(); }\n") &&
+                       cc_compat_write(test, "ly4194.c", "int yl4194(void) { return 1; }\n") &&
+                       cc_compat_write(test, "la4194.c", "extern int sl4194(void); int al4194(void) { return sl4194(); }\n") &&
+                       cc_compat_write(test, "lh4194.c", "extern int sl4194(void); int mol4194(void) { return sl4194() + 1; }\n") &&
+                       cc_compat_write(test, "lha4194.c", "int sl4194(void) { return 50; } int mol4194(void) { return 60; }\n") &&
+                       cc_compat_write(test, "lc4194.c", "int s2l4194(void) { return 6; }\n") &&
+                       cc_compat_write(test, "lca4194.c", "int sl4194(void) { return 50; } int s2l4194(void) { return 60; }\n") &&
+                       cc_compat_write(test, "lv4194.map", "LV4194 { global: sl4194; ml4194; local: *; };\n") &&
+                       cc_compat_write(test, "lvp4194.c", "int sl4194(void) { return 5; }\n") &&
+                       cc_compat_write(test, "lvm4194.c", "int sl4194(void) { return 6; } int ml4194(void) { return 7; }\n") &&
+                       cc_compat_write(test, "lva4194.c", "extern int ml4194(void); int al4194(void) { return ml4194(); }\n") &&
+                       cc_compat_write(test, "lamain4194.c", "extern int viaxl4194(void); extern int ml4194(void); int main(void) { return viaxl4194() + ml4194() != 12; }\n") &&
+                       cc_compat_write(test, "lbmain4194.c",
+                                       "extern int yl4194(void); extern int viaxl4194(void); extern int ml4194(void); int main(void) { return yl4194() + viaxl4194() + ml4194() != 14; }\n") &&
+                       cc_compat_write(test, "limain4194.c",
+                                       "extern int viaxl4194(void); extern int ml4194(void); extern int al4194(void); int main(void) { return viaxl4194() + ml4194() + al4194() != 19; }\n") &&
+                       cc_compat_write(test, "lhmain4194.c", "extern int mol4194(void); int main(void) { return mol4194() != 60; }\n") &&
+                       cc_compat_write(test, "lcmain4194.c", "extern int viaxl4194(void); extern int s2l4194(void); int main(void) { return viaxl4194() + s2l4194() != 110; }\n") &&
+                       cc_compat_write(test, "lvmain4194.c",
+                                       "extern int yl4194(void); extern int viaxl4194(void); extern int al4194(void); int main(void) { return yl4194() + viaxl4194() + al4194() != 14; }\n") &&
+                       cc_compat_write(test, "lne4194.c", "int sn4194(void) { return 5; }\n") &&
+                       cc_compat_write(test, "lnp4194.c", "int sn4194(void) { return 7; } int pn4194(void) { return 3; }\n") &&
+                       cc_compat_write(test, "lnm4194.c", "int mn4194(void) { return 0; }\n") &&
+                       cc_compat_write(test, "lna4194.c", "extern int sn4194(void); int an4194(void) { return sn4194(); }\n") &&
+                       cc_compat_write(test, "lnb4194.c", "int sn4194(void) { return 50; }\n") &&
+                       cc_compat_write(test, "lnmain4194.c", "extern int pn4194(void); extern int an4194(void); int main(void) { return an4194() + pn4194() != 10; }\n");
+    cc_compat_expect(test, files, "write libraries whose name GNU ld's needed list holds");
+    // libsl4194.so.1, the name's file at run time, is the needed library's: lm4194.c's.
+    const char* const libraries[][16] = {
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libsl4194.so.1", "le4194.c", "-o", "libsle4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libsl4194.so.1", "lm4194.c", "-o", "libslm4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libsl4194.so.1", "lm4194.c", "-o", "libsl4194.so.1", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libsl4194.so.1", "lmo4194.c", "-o", "libslmo4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libsl4194.so.1", "lstub4194.c", "-o", "libslstub4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libsl4194.so.1", "lh4194.c", "-o", "libslh4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libsl4194.so.1", "lc4194.c", "-o", "libslc4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libslx4194.so", "lx4194.c", "-o", "libslx4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libslxl4194.so", "lx4194.c", "-Wl,--no-as-needed", "./libslstub4194.so", "-o", "libslxl4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libsly4194.so", "ly4194.c", "-Wl,--no-as-needed", "./libslstub4194.so", "-Wl,-rpath,$ORIGIN", "-o", "libsly4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libslv4194.so.1", "-Wl,--version-script,lv4194.map", "lvp4194.c", "-o", "libslvp4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libslv4194.so.1", "-Wl,--version-script,lv4194.map", "lvm4194.c", "-o", "libslvm4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libslv4194.so.1", "-Wl,--version-script,lv4194.map", "lvm4194.c", "-o", "libslv4194.so.1", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libslvstub4194.so", "-Wl,--version-script,lv4194.map", "lvm4194.c", "-o", "libslvstub4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libslvx4194.so", "lx4194.c", "-Wl,--no-as-needed", "./libslvstub4194.so", "-Wl,-rpath,$ORIGIN", "-o", "libslvx4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libslvy4194.so", "ly4194.c", "-Wl,--no-as-needed", "./libslvp4194.so", "-Wl,-rpath,$ORIGIN", "-o", "libslvy4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libsn4194.so.1", "lne4194.c", "-o", "libsne4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libsn4194.so.1", "lnm4194.c", "-o", "libsnm4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libsn4194.so.1", "lnm4194.c", "-o", "libsn4194.so.1", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libsnp4194.so", "lnp4194.c", "-o", "libsnp4194.so", NULL },
+        { "-c", "la4194.c", "-o", "la4194.o", NULL },
+        { "-c", "lha4194.c", "-o", "lha4194.o", NULL },
+        { "-c", "lca4194.c", "-o", "lca4194.o", NULL },
+        { "-c", "lva4194.c", "-o", "lva4194.o", NULL },
+        { "-c", "lna4194.c", "-o", "lna4194.o", NULL },
+        { "-c", "lnb4194.c", "-o", "lnb4194.o", NULL },
+    };
+    for (uint32_t i = 0; i < sizeof(libraries) / sizeof(libraries[0]); i += 1)
+    {
+        CCCompatibilityRun oracle = cc_compat_run(test, test->clang, NULL, libraries[i]);
+        cc_compat_expect(test, oracle.status == 0, "Clang produces a library whose name GNU ld's needed list holds");
+        cc_compat_release(&oracle);
+    }
+    const char* const archives[][6] = {
+        { "rcs", "libsla4194.a", "la4194.o", NULL },
+        { "rcs", "libslha4194.a", "lha4194.o", NULL },
+        { "rcs", "libslca4194.a", "lca4194.o", NULL },
+        { "rcs", "libslva4194.a", "lva4194.o", NULL },
+        { "rcs", "libsna4194.a", "lna4194.o", "lnb4194.o", NULL },
+    };
+    for (uint32_t i = 0; i < sizeof(archives) / sizeof(archives[0]); i += 1)
+    {
+        CCCompatibilityRun archived = cc_compat_run(test, "ar", NULL, archives[i]);
+        cc_compat_expect(test, archived.status == 0, "create an archive for a library whose name GNU ld's needed list holds");
+        cc_compat_release(&archived);
+    }
+    // The referrer lists the name: the eclipsed library provides nothing, and the needed one lacks the name.
+    const char* const lists[] = { "lamain4194.c", "./libslxl4194.so", "./libsle4194.so", "./libslmo4194.so", "-MMD", "-MF", "keep.d", "-o", "program", NULL };
+    cc_mixed_refusal(test, "a library's reference to a name its own DT_NEEDED lists doesn't need an eclipsed library", lists, "undefined reference to 'sl4194'");
+    // Another needed library before the eclipsed one lists the name: the needed one provides it.
+    const char* const other[] = { "lbmain4194.c", "./libsly4194.so", "./libslx4194.so", "./libsle4194.so", "./libslm4194.so", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "a name another library's DT_NEEDED lists goes to the needed library of it", other, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libsl4194.so.1]") == 1, "the listed name is needed once");
+    // A regular reference after both libraries of the name, a library's reference before them: neither needs the first.
+    const char* const regular[] = { "limain4194.c", "./libslxl4194.so", "./libsle4194.so", "./libslm4194.so", "libsla4194.a", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "a regular reference after a library's needs no earlier library of the name", regular, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libsl4194.so.1]") == 1, "the name of a regular reference after a library's is needed once");
+    // An eclipsed library before a needed library's reference: the archive member after them loads for it.
+    const char* const member[] = { "lhmain4194.c", "./libsle4194.so", "./libslh4194.so", "libslha4194.a", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "an eclipsed library keeps no archive member from loading for a library's reference", member, NULL, true);
+    // The same before a needed library that exports the name: the second member, whose definition would win, stays out.
+    const char* const next[] = { "lnmain4194.c", "-Wl,--as-needed", "./libsne4194.so", "./libsnp4194.so", "libsna4194.a", "-Wl,--no-as-needed", "./libsnm4194.so",
+                                 "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "a later library that exports a name keeps an archive member from loading past an eclipsed one", next, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libsn4194.so.1]") == 1, "the name past the archive is needed once");
+    // The eclipsed library is needed for a reference before it and shadows a later one without --as-needed, and an
+    // archive member then defines the name: the name stays needed.
+    const char* const kept[] = { "lcmain4194.c", "./libslx4194.so", "-Wl,--as-needed", "./libsle4194.so", "-Wl,--no-as-needed", "./libslc4194.so", "libslca4194.a",
+                                 "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "a shadowed library without --as-needed keeps its name needed", kept, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libsl4194.so.1]") == 1, "a name a library without --as-needed gives is needed once");
+    // A versioned reference followed before a later library of the name is needed: the listed first one isn't needed.
+    const char* const versioned[] = { "lvmain4194.c", "./libslvy4194.so", "./libslvx4194.so", "libslva4194.a", "./libslvp4194.so", "./libslvm4194.so",
+                                      "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "a versioned reference to a listed name needs no earlier library of it", versioned, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libslv4194.so.1]") == 1, "the versioned listed name is needed once");
 }
 
 static void cc_mixed_named_libraries(CCCompatibilityTest* test)
@@ -426,4 +562,5 @@ static void cc_mixed_named_libraries(CCCompatibilityTest* test)
     cc_compat_expect(test, emitted, "compile-only with an unresolved library still emits an ELF object");
     cc_mixed_named_repeats(test);
     cc_mixed_shadowed_names(test);
+    cc_mixed_listed_names(test);
 }

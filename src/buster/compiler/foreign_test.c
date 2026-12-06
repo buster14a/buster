@@ -2759,8 +2759,9 @@ static bool foreign_test_refusals(const char* directory, Arena* arena)
     // A thin archive in the root has its members in the root (#4201), not in the working directory, as bfd finds them.
     // A script's directory drops the '/'s that end it, as GNU ld's ldirname does: -L pkg/ finds a script at
     // pkg//libscript.so and its input at pkg/bar.so. A script in the root has its inputs at /name, as lld finds them,
-    // and one without a directory has them in the working directory. A -L directory that ends in '/' takes a second
-    // one, as GNU ld joins it, which a script's input found there without a soname gives its DT_NEEDED entry.
+    // and one without a directory has them in the working directory, as has one that begins with exactly two '/'s,
+    // which neither GNU ld nor lld takes for the root. A -L directory that ends in '/' takes a second one, as GNU ld
+    // joins it, which a script's input found there without a soname gives its DT_NEEDED entry.
     {
         char joined[BUSTER_FOREIGN_PATH_BYTES] = { 0 };
         const bool rooted = foreign_beside(joined, BUSTER_S8("/thin.a"), BUSTER_S8("standalone.o")) && strcmp(joined, "/standalone.o") == 0;
@@ -2783,7 +2784,7 @@ static bool foreign_test_refusals(const char* directory, Arena* arena)
         foreign_test_expect(&tally, bare, "a script without a directory has none", "libscript.so");
         // A script's input beside it: in the root at /name, as lld finds it, and none for a script without a directory,
         // whose inputs are in the working one.
-        static const char* const scripts[] = { "/libscript.so", "//libscript.so", "pkg//libscript.so", "/usr/lib/libscript.so" };
+        static const char* const scripts[] = { "/libscript.so", "///libscript.so", "pkg//libscript.so", "/usr/lib/libscript.so" };
         static const char* const besides[] = { "/bar.so", "/bar.so", "pkg/bar.so", "/usr/lib/bar.so" };
         for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(scripts); k += 1)
         {
@@ -2797,6 +2798,8 @@ static bool foreign_test_refusals(const char* directory, Arena* arena)
         }
         const bool unplaced = !foreign_script_join(joined, BUSTER_S8("libscript.so"), BUSTER_S8("bar.so"));
         foreign_test_expect(&tally, unplaced, "a script without a directory has its inputs in the working one", "libscript.so");
+        const bool doubled = !foreign_script_join(joined, BUSTER_S8("//libscript.so"), BUSTER_S8("bar.so"));
+        foreign_test_expect(&tally, doubled, "a script after exactly two slashes has its inputs in the working directory", "//libscript.so");
     }
     // Nested states restore all three input controls, including after changing them again inside an inner state.
     char* states[] = { (char*)"--as-needed", (char*)"-Bstatic", (char*)"--whole-archive", (char*)"--push-state", (char*)"--no-as-needed",

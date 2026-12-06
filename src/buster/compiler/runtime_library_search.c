@@ -141,7 +141,8 @@ static RuntimeError runtime_libraries_script_path(const Runtime* runtime, const 
     {
         // The script's directory without the '/'s that end it, as GNU ld's ldirname gives it (-L pkg/ finds the script
         // at pkg//libscript.so and its input at pkg/bar.so), or the root for a script there (/bar.so, as lld spells
-        // it), then the current directory, as the foreign route takes them (foreign_directory).
+        // it, but not for one that begins with exactly two '/'s, which neither GNU ld nor lld takes for the root),
+        // then the current directory, as the foreign route takes them (foreign_script_join).
         const char* slash = strrchr(script, '/');
         String8 directory = {
             .pointer = (char*)script,
@@ -151,7 +152,8 @@ static RuntimeError runtime_libraries_script_path(const Runtime* runtime, const 
         {
             directory.length -= 1;
         }
-        const bool rooted = directory.length == 0 && script[0] == '/';
+        const bool doubled = script[0] == '/' && script[1] == '/' && script[2] != '/';
+        const bool rooted = directory.length == 0 && script[0] == '/' && !doubled;
         const String8 none = { 0 };
         found = directory.length != 0 && runtime_libraries_at(directory, false, name, path, archive);
         found = found || (rooted && runtime_libraries_at(none, true, name, path, archive));
