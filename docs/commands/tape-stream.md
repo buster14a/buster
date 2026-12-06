@@ -20,7 +20,10 @@ is built and its test.
   `c_tape_stream_compile` (`c_tape.h`), which compiles a request's unit as the
   path does and hands over its functions' streams and its symbols
   (`CTapeStreamUnit`) in place of an object; `c_tape_stream_release` frees
-  them.
+  them. As `c_tape_g.c`, it has no copy of the state the first unit's tests
+  set (`BUSTER_TAPE_VARIANT`, `c_tape_base.c`): [the call graph's
+  check](call-graph.md) fails a command that reaches two copies of a mutable
+  `static`.
 - `c_tape_stream.h` has the hooks: one macro per place the generator calls the
   sink (an operator pushed, a reduction, a call, an initializer, a statement, a
   return, a parameter, a local, a function's start and end, an attribute's
@@ -141,7 +144,9 @@ c-testsuite's subset: 85 taken, 66 equal, 19 not selected, 0 different; Lua
 2. Open the construct in `c_tape_stream_sink.c` where a refusal names it. A
    new place in the generator takes one hook line there and its macro in
    `c_tape_stream.h` (with the `((void)0)` twin); nothing else changes in the
-   shared files.
+   shared files. A mutable `static` the shared files gain is this unit's too:
+   guard it with `BUSTER_TAPE_VARIANT` or keep it in `TapeCC`, and run
+   `./build.sh check-call-graph --config Release`.
 3. Add the cases to a fixture and its refused neighbours to `outside.c`, run
    the rows above and one-construct probes against the lowering (they found
    what the corpora didn't: the library's inline forms, the returns-twice

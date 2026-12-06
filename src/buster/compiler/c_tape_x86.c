@@ -871,6 +871,9 @@ struct TapeCC
     uint16_t* replay_files;
     struct TapeDwarf* dwarf;
 #endif
+#if BUSTER_TAPE_STREAM
+    TapeControl stream_control_overflow; // the entry a full control stack's push writes, this unit's own (as -g's)
+#endif
     TapeLiteralSlot literal_sets[1u << BUSTER_TAPE_LITERAL_SET_BITS][2];
 };
 

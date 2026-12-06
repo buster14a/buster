@@ -3793,6 +3793,8 @@ static TapeControl* tape_cc_control_push(TapeCC* cc, uint32_t kind)
     // (The unit with debug information keeps the entry a full stack's push writes in its own state: the other
     // unit's static one is not this unit's too.)
     TapeControl* control = &cc->dwarf->control_overflow;
+#elif BUSTER_TAPE_STREAM
+    TapeControl* control = &cc->stream_control_overflow;
 #else
     static TapeControl overflow;
     TapeControl* control = &overflow;
@@ -4911,10 +4913,10 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->replay_used = 0;
     cc->gp_free = BUSTER_TAPE_GP_TEMPS;
     cc->xmm_free = BUSTER_TAPE_XMM_TEMPS;
+    BUSTER_TAPE_STREAM_FUNCTION_BEGIN(cc, sym, type, name);
 #if BUSTER_TAPE_DWARF
     tape_dwarf_function_begin(cc, sym, type, name);
 #endif
-    BUSTER_TAPE_STREAM_FUNCTION_BEGIN(cc, sym, type, name);
     // push rbp; mov rbp, rsp; sub rsp, frame (patched at the end).
     uint8_t* const p = cc->cp;
     p[0] = 0x55;
