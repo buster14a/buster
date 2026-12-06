@@ -4860,6 +4860,60 @@
           "}\n",
     },
     {
+        // An enum of 300 sparse values (#4219), some negative, with an alias: a switch with a case for each value
+        // and none for the alias, one with a default, and a 64-bit enum's switch. The -Wswitch check sorts them.
+        .name = "switches on enums of sparse values that handle each, with an alias, a default and 64-bit values",
+        .argument = 5,
+        .expected = INT64_C(-99924),
+        .loud = true,
+        .source =
+          "#define T(M, a, b) M(a, b, 0) M(a, b, 1) M(a, b, 2) M(a, b, 3) M(a, b, 4) M(a, b, 5) M(a, b, 6) M(a, b, 7) M(a, b, 8) M(a, b, 9)\n"
+          "#define H(M, a) T(M, a, 0) T(M, a, 1) T(M, a, 2) T(M, a, 3) T(M, a, 4) T(M, a, 5) T(M, a, 6) T(M, a, 7) T(M, a, 8) T(M, a, 9)\n"
+          "#define V(a, b, c) S##a##b##c = 32 * 1##a##b##c - 40000,\n"
+          "#define C(a, b, c) case S##a##b##c:\n"
+          "enum Sparse { H(V, 0) H(V, 1) H(V, 2) S_ALIAS = S144 };\n"
+          "enum Wide { W_LOW = -0x10000000000L, W_ZERO = 0, W_HIGH = 0x10000000000L, W_TOP = 0x7fffffffffffffffL };\n"
+          "static long pick(enum Sparse s)\n"
+          "{\n"
+          "    switch (s)\n"
+          "    {\n"
+          "        H(C, 0) H(C, 1) H(C, 2) return (long)s * 3;\n"
+          "    }\n"
+          "    return -1;\n"
+          "}\n"
+          "static long some(enum Sparse s)\n"
+          "{\n"
+          "    switch (s)\n"
+          "    {\n"
+          "        case S000: return 1;\n"
+          "        case S_ALIAS: return 2;\n"
+          "        case S299: return 4;\n"
+          "        default: return 8;\n"
+          "    }\n"
+          "}\n"
+          "static long wide(enum Wide w)\n"
+          "{\n"
+          "    switch (w)\n"
+          "    {\n"
+          "        case W_HIGH: return 16;\n"
+          "        case W_LOW: return 32;\n"
+          "        case W_TOP: return 64;\n"
+          "        case W_ZERO: return 128;\n"
+          "    }\n"
+          "    return 0;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = 0;\n"
+          "    for (long i = 0; i < 300; i += 1)\n"
+          "    {\n"
+          "        enum Sparse s = (enum Sparse)(32 * (1000 + (i * 7 + x) % 300) - 40000);\n"
+          "        r = (r * 31 + pick(s) + some(s)) % 1000003;\n"
+          "    }\n"
+          "    return r + wide(x & 1 ? W_HIGH : W_LOW) + wide(x & 2 ? W_TOP : W_ZERO);\n"
+          "}\n",
+    },
+    {
         // Names the identifier table must tell apart where its hash once didn't: forty enumerators of 19 bytes with the
         // same first 16 bytes (one home slot before the hash took bytes 16 to 31 too, #3743), and pairs of 32 to 100
         // bytes, each the same but for its last two bytes: within the 32 the hash takes and past them, within the 80

@@ -23,6 +23,7 @@
 #: cpu 1 0.82 AMD EPYC 9V45 96-Core Processor
 #: cpu 9 1.00 AMD EPYC 9V74 80-Core Processor
 #: cpu 2 0.82 Intel(R) Xeon(R) 6973P-C
+#: unmeasured Hold the tape path's generator to the pipe's identifiers [1 CPU]
 #: unmeasured Hold the tape path's -S text to its -c object [4 CPUs]
 #: unmeasured Test Tier 1 floating comparisons' exception flags against Clang under FENV_ACCESS
 #: peak 82 Test the early driver feedback corpus
@@ -216,6 +217,7 @@
 169.5 Test the RAD Debugger's programs by both tiers and the tape path against clang's [4 CPUs]
 17.6 Test the direct path's executables [8 CPUs]
 16.3 Test the tape path [1 CPU]
+20.7 Hold the tape path's generator to the pipe's identifiers [1 CPU]
 82.8 Compare the tape path with the full pipeline on tests/'s and c-testsuite's C files [4 CPUs]
 82.8 Hold the tape path's -S text to its -c object [4 CPUs]
 10.4 Test the lanes [8 CPUs]
