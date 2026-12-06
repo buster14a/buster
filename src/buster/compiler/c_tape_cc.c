@@ -106,6 +106,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
     cc->request = request;
     cc->pic = request != NULL && request->pic;
     cc->unsigned_char = request != NULL && request->unsigned_char;
+    cc->brace_base = NULL;
     cc->ident_capacity = BUSTER_TAPE_IDENT_SLOTS_MAX;
     cc->bindings = (TapeValue*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeValue));
     cc->tags = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
@@ -496,6 +497,16 @@ static inline bool tape_cc_bitfield_plain(const TapeCC* cc, const TapeValue* v, 
         plain = field->bit_width > sign && field->bit_width - sign < 64u && ((uint64_t)v->imm >> (field->bit_width - sign)) == 0;
     }
     return plain;
+}
+
+// The expression about to be read is a brace's element (#4109): the bottom it will have, which tape_cc_bounds_check
+// looks for, is set; the earlier one is returned for its caller to put back once the element is read (an element may
+// hold a compound literal's braces).
+static inline const TapeOp* tape_cc_brace_element(TapeCC* cc)
+{
+    const TapeOp* const earlier = cc->brace_base;
+    cc->brace_base = cc->otop + 1;
+    return earlier;
 }
 
 // The top value stored into the sub-object of `type` at `offset` of the target, and popped.
@@ -1228,6 +1239,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
         // One expression, in braces or not.
         const bool braced = first == TAPE_LBRACE;
         cc->pos += braced;
+        const TapeOp* const earlier = braced ? tape_cc_brace_element(cc) : cc->brace_base;
         if (tape_cc_init_label(cc, target, type, 0))
         {
         }
@@ -1244,6 +1256,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
             tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
             tape_cc_init_store(cc, target, type, 0, NULL);
         }
+        cc->brace_base = earlier;
         if (braced)
         {
             (void)tape_cc_accept(cc, TAPE_COMMA);
@@ -1440,6 +1453,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         {
                             // A scalar in braces.
                             cc->pos += 1;
+                            const TapeOp* const earlier = tape_cc_brace_element(cc);
                             if (target->is_static)
                             {
                                 TapeValue constant;
@@ -1453,6 +1467,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                                 tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
                                 tape_cc_init_store(cc, target, sub_type, sub_offset, NULL);
                             }
+                            cc->brace_base = earlier;
                             (void)tape_cc_accept(cc, TAPE_COMMA);
                             tape_cc_expect(cc, TAPE_RBRACE, "expected } after an initializer");
                         }
@@ -1509,6 +1524,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         // An expression. A local's is compiled first: a record's value initializes a whole record.
                         TapeValue constant = { 0 };
                         bool whole = false;
+                        const TapeOp* const earlier = tape_cc_brace_element(cc);
                         if (target->is_static)
                         {
                             if (!tape_cc_constant_token(cc, &constant))
@@ -1521,6 +1537,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                             tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
                             whole = sub_class == TAPE_CLASS_RECORD && tape_cc_class(cc, cc->vtop->type) == TAPE_CLASS_RECORD && tape_cc_size(cc, cc->vtop->type) == tape_cc_size(cc, sub_type);
                         }
+                        cc->brace_base = earlier;
                         // The cursor goes into aggregates down to the scalar the expression is for.
                         while ((sub_class == TAPE_CLASS_RECORD || sub_class == TAPE_CLASS_ARRAY) && !whole && cc->bail == NULL)
                         {
