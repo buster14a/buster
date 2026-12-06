@@ -36,6 +36,7 @@
 #: unmeasured Test runtime fixture roots and catalog contracts [1 CPU]
 #: unmeasured Test the RAD Debugger's programs by both tiers and the tape path against clang's [4 CPUs]
 #: unmeasured Test the tape path [1 CPU]
+#: unmeasured Compare the tape path's typed streams with the lowering's [1 CPU]
 #: unmeasured Compare the tape path with the full pipeline on tests/'s and c-testsuite's C files [4 CPUs]
 #: unmeasured Compile the frozen sqlite3.c and c-testsuite's programs with their warm arenas filled, to the same objects
 #: unmeasured Test -S of c-testsuite's programs against -c and GNU as
@@ -241,6 +242,7 @@
 142.4 Test the RAD Debugger's programs by both tiers and the tape path against clang's [4 CPUs]
 56.0 Test the direct path's executables [8 CPUs]
 35.6 Test the tape path [1 CPU]
+35.6 Compare the tape path's typed streams with the lowering's [1 CPU]
 142.4 Compare the tape path with the full pipeline on tests/'s and c-testsuite's C files [4 CPUs]
 12.5 Test the lanes [8 CPUs]
 169.6 Test the per-file jobs on the repository's sources, flat [8 CPUs]

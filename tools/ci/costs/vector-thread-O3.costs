@@ -22,6 +22,7 @@
 #: revision 833d928974bccd3682bfd212a67249323f60a3e7 4
 #: cpu 11 0.82 AMD EPYC 9V45 96-Core Processor
 #: cpu 1 1.00 AMD EPYC 9V74 80-Core Processor
+#: unmeasured Compare the tape path's typed streams with the lowering's [1 CPU]
 #: peak 79 Test the early driver feedback corpus
 #: peak 131 Test deterministic work and growth contracts [1 CPU]
 #: peak 96 Test runtime fixture roots and catalog contracts [1 CPU]
@@ -213,6 +214,7 @@
 340.1 Test the RAD Debugger's programs by both tiers and the tape path against clang's [4 CPUs]
 45.1 Test the direct path's executables [8 CPUs]
 50.7 Test the tape path [1 CPU]
+27.4 Compare the tape path's typed streams with the lowering's [1 CPU]
 149.9 Compare the tape path with the full pipeline on tests/'s and c-testsuite's C files [4 CPUs]
 23.5 Test the lanes [8 CPUs]
 24.5 Test the per-file jobs on the repository's sources, flat [8 CPUs]

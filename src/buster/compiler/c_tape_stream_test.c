@@ -17,10 +17,11 @@
 // counted by its reason and left to the lowering; one the lowering didn't select (unreferenced) is counted too.
 //
 // --print NAME writes both texts of the function NAME. --lowered writes the lowering's text of every function and
-// compares nothing. --refusals writes each refused function with its reason. --expect-taken N fails where fewer than N
-// functions were taken and compared in all (a run that compares nothing passes nothing). --fault N changes the Nth
-// taken function's stream before the comparison (an entry's value, kind or class, by N), which must then fail: the
-// command's negative control. A test outside the compile path, with no vector path of its own.
+// compares nothing. --refusals writes each refused function with its reason, each taken one the lowering didn't select
+// and each of the lowering's the variant gave no record of. --expect-taken N fails where fewer than N functions were
+// equal to the lowering's in all (a run that compares nothing passes nothing). --fault N changes every taken function's
+// stream before the comparison (an entry's value, kind or class, by N and the function's number), and each must then
+// be found: the command's negative control. A test outside the compile path, with no vector path of its own.
 
 static const char* const tape_stream_kind_names[BUSTER_TYPED_KINDS] = {
     [BUSTER_TYPED_NONE] = "NONE",
@@ -658,6 +659,10 @@ static int run_tape_stream_tests(int argc, char** argv)
                     else if (partner == UINT32_MAX)
                     {
                         unselected += 1;
+                        if (list_refusals)
+                        {
+                            printf("%s: %.*s: taken, and the lowering didn't select it\n", files[u], (int)source->name_length, (const char*)source->name);
+                        }
                     }
                     else if (same)
                     {

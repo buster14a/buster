@@ -32,6 +32,12 @@ yet](../tape-path.md) are in its own document; this guide has the commands.
   writer, and every hook that calls it is under that macro, so the unit a
   compile without `-g` runs has none of it
   ([Debug information](../tape-path.md#debug-information-3743)).
+- `c_tape_stream.c` is the unit compiled a third time, with
+  `BUSTER_TAPE_STREAM` set: the generator's second sink, which writes the
+  typed stream Tier 1 reads (#4191, #3817's step 3). `c_tape_stream.h` has its
+  hooks, each `((void)0)` in the other two units, and `c_tape_stream_sink.c`
+  what they write; [its guide](tape-stream.md) has the rest and
+  `test-tape-stream`.
 - `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`;
   `c_tape_debug_test.c` and `c_tape_debug_test_cases.inc` are its `-g` half.
 
@@ -682,7 +688,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 513 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 517 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -693,7 +699,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 513 (515 until #3820 moved two of its programs into `test-tape`) and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
+  files") holds `tests/` at 0 and 517 (515 until #3820 moved two of its programs into `test-tape`, 513 until #4191's four of `tests/tape-stream/` that compile without `-w`) and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
   pipeline prints, and one it can't tell yet leaves to the full pipeline. A change that makes the path leave
