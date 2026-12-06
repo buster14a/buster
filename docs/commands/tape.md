@@ -59,6 +59,13 @@ pipeline's byte for byte (and a unit it leaves goes to the full pipeline with
 them); any `-W` option but `-w` sends a unit to the full pipeline before this
 path is tried.
 
+A `-c` of several inputs sends each of its C source files to the path on the
+lane that takes the unit (#3817's step 2, [the driver's
+paths](driver.md#a-plain--cs-paths-3820)): a unit's object is its plain `-c`'s,
+and a unit the path leaves is the full pipeline's on that lane. The path keeps
+no state between compiles or across threads but its tests' own switches, so
+units compile at once.
+
 `--tape-pipe`, or `BUSTER_TAPE_PIPE` set to anything but `0`, puts the path's
 front on a thread of its own, a few windows of tokens ahead of the generator
 (`c_tape_pipe.c`), and asks as `--tape` does: for a compile that may use a
