@@ -2375,26 +2375,28 @@ switch three programs of seven were slower: Lua's `calls` by 18.9%, its `arithme
 5.3%. The tape path kept every local and parameter in the frame, so a loop's counter was loaded and stored at each
 use; `luaV_execute`'s `pc`, `base` and `k` were memory operands of most of its instructions.
 
-- **The census** (`tape_cc_census`), before a body's code: its tokens 59 a step, classed by one `vpermi2b` of their
-  kinds, the body's end found where the braces' running sum comes back to the depth (a prefix sum of the step's
-  lanes, done only in a step with as many `}` as the depth). The names it counts are compressed out of each step;
-  a name's count is a gather, a conflict count and a scatter into a table by identifier, stamped by the function's
-  serial so that no function clears it. Marks keep a name out: an address taken (`&x`, and `&((x))` through a run
-  of parentheses where a `)` follows the name; not `&p->m`, `&a[i]`, Lua's `&((base + i)->val)` or its `&(ra)->val`,
-  where a member or an element follows that `)`), a record's
+- **The census**, before a body's code, in two parts (#3743). The pass that makes a window's pairs at each refill
+  (`tape_cc_scan`, 64 tokens a block) also reads the census's rules for every token: one `vpermi2b` of the kinds
+  gives each token's own rules, another pair those of the tokens before and after it and of the token two before,
+  and their AND is the token's. It leaves three lists a window: the names a body counts (a name's id, with a bit
+  where a name is before it), the names it marks, and the `}` that bring the braces back to the unit's level (a
+  prefix sum of a block's lanes, done only in a block with as many `}` as the depth). A block keeps its masks and the
+  lists' lengths before it, so a function's census (`tape_cc_census`) finds its body's end and its part of each list
+  by a rank (a `popcnt` under a mask) and makes no pass over the body's tokens. It counts the names 16 a turn, each
+  one subtraction in memory from a table by identifier; the borrow of a name's first subtraction lists the body's
+  distinct names, whose words are read and given back once each, so no function clears the table. Marks keep a name
+  out: an address taken (`&x`, and `&((x))` through a run of parentheses where a `)` follows the name; not `&p->m`,
+  `&a[i]`, Lua's `&((base + i)->val)` or its `&(ra)->val`, where a member or an element follows that `)`), a record's
   object (`s.m`, `struct s x`), an array, an object of a type no register holds (`double x`, a typedef's name before
   it whose type isn't of `BUSTER_TAPE_CLASSES_HOME`), a label, a parameter of such a type, and a name a file-scope
-  binding has now (a local would hide it only from its declaration on). It stops on `asm`, a call of setjmp's family
-  (clang's list, interned at a unit's first census), a run of parentheses after an `&` that leaves the window where
-  the next step can't see the `&`, or a body of more than 262,144 tokens. Of the names counted three times or more,
-  the five greatest counts are chosen.
-- **Runs of parentheses.** The run's first parenthesis, added to the step's mask of parentheses, carries through the
-  run to the token after it: one addition finds every run's name. A step reads a name past its own tokens (to three
-  past) only where the next step can't see its `&` (a run through the step's last two lanes), and marks it whatever
-  follows, as it can't see what follows a name in the window's last lane. The marks of all steps are kept, so a step
-  that marked a name it couldn't see past would win over the next one, which sees it all: Lua's `&(ra)->val` kept ra
-  from a home that way. An address the census misses still leaves the path: `tape_cc_address` refuses the address of
-  a home.
+  binding has now (a local would hide it only from its declaration on). A body has no homes with `asm`, a call of
+  setjmp's family (clang's list, interned at a unit's first census) or 262,144 tokens or more. Of the names counted
+  three times or more, the five greatest counts are chosen.
+- **Runs of parentheses.** The run's first parenthesis, added to the block's mask of parentheses, carries through the
+  run to the token after it, and the carry out of a block goes into the next: one addition a block finds every run's
+  name, wherever the blocks' edges fall. A body is whole in the window before its census (the window is refilled,
+  from the body's brace, until its end is there), so the scan sees what follows every name of it. An address the
+  census misses still leaves the path: `tape_cc_address` refuses the address of a home.
 - **A home** is one of rbx, r12, r13, r14, r15. A declaration of a chosen name whose type a register holds (not
   volatile, aligned no further than its size, no asm label) takes the next one the first time and the same one after;
   the register is held from the declaration until its scope closes (`home_held`, cleared by `tape_cc_scope_close`),
@@ -2417,8 +2419,12 @@ the frame operands fall to 1,635.
 
 What checks it: `test-tape` (its `-g` probe captures the callee-saved registers at the marked line and follows each
 frame's prologue pushes, so the programs' marked lines read their homes; the census's unit puts `&` and its name at
-every lane of a step, and removing the run's marks, any of the three lanes read past the step, the last lane's `)` or
-the halt each fails it, as does a member two tokens after the name taken for one after its `)`); the check build
+every place of a block; the rules' unit has a function for each rule (a name named twice, three times, a body
+calling `setjmp`, an object of a typedef's type and a parameter no register holds, the five most named of six in
+either order and of eighteen, a body of 260 names) and, at each of a block's 64 places, a name two tokens after a
+binary operator, a record's tag and a member after a `)`, and reads each function's prologue for the homes chosen
+and those taken; each of 21 faults planted in the scan and the census, one at a time, fails it: the record lists
+them); the check build
 over Lua's units, `sqlite3.c` and musl's (the verdicts main gives, no trap, and a planted misuse traps); and random
 units against clang (functions of often-named locals in nested scopes that declare names again, loops with returns,
 calls between them, more than six parameters, addresses taken through one to five parentheses, elements read through
@@ -2435,6 +2441,12 @@ Lua's `calls` -11.6% (+20.6%), `arithmetic` -11.7% (+8.2%), `closures` -16.6% (-
 G1's compile stays faster than the direct path's: `sqlite3.c` 14.96 ms (17.57), Lua's 33 units 38.97 ms (55.87),
 musl's 1,355 units 920 ms (1,063), an empty unit 500 times 71.5 ms (74.4). Against main's tape path the homes cost
 `sqlite3.c` 4.1% (7.6 M instructions: the census reads every body's tokens first) and the other corpora under 1%.
+
+#3743 moved the census's reading of a body's tokens into the pass that makes a window's pairs (above). Measured on
+the 9700X ([tape-homes-cost-3743-2026-12-06](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-homes-cost-3743-2026-12-06)),
+`sqlite3.c`'s compile is 0.3 to 0.7 M cycles below main's (73.0 against 73.4 M, 69.9 M without homes), with 0.34 M
+fewer instructions; the programs are those of main with the lane fix, their run time unchanged. Of the homes' 3.5 M
+cycles, the census is about 0.9 M and the scan 0.5 M; the rest is the homes' declaration and frame work.
 
 ## The front on a thread of its own (#3743)
 

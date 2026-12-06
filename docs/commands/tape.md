@@ -562,9 +562,25 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   element or a member through them (`&((base + 2))[0]`, as Lua's
   `&((base + i)->val)` does, and `&(n)->second`, as its `&(ra)->val`), each
   after 0 to 63 empty statements, so that the `&` and its name fall at every lane of
-  the homes' census's steps of 59 tokens and across their edges. A name the
+  the scan's blocks of 64 tokens and across their edges. A name the
   census missed would be a home whose address is taken, which leaves the
   path; the test computes `run`'s result.
+- **The census's rules** (#3743), by the homes they leave: a rule that only
+  loses a home, or chooses a name that takes none, breaks no code, so the
+  test reads each function's prologue: the registers it pushes after `rbp`
+  (the homes taken) and the nop that the saves of chosen names no declaration
+  took were cut to (the names chosen). At each of 64 places, again by empty
+  statements: `a & b` takes no address (the token two before `b` ends an
+  operand), `struct pair s` is a record's object (the token two before `s`),
+  and `&(n)->second` leaves `n` its home (the token two after it). Once
+  each: a name named twice is no candidate and one named three times is; a
+  body that calls `setjmp` has no homes; an object of a typedef's type no
+  register holds and a parameter of such a type are not chosen; of six
+  candidates, and of eighteen, the five named most are chosen wherever the
+  others are declared (`_Alignas(16)` lets those take no home, so choosing
+  one shows as a save cut); in a body of 260 names, one named three times
+  among the first six is chosen (a count of the names left that kept its
+  low bits would stop before them).
 - **Tables that grow** (#3743), in units of small main files, whose spans are
   of base pages: 111,110 names that macros paste grow the identifier table
   three times, from its block in the front's heap through both of its spans
