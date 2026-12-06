@@ -2111,64 +2111,77 @@ static uint64_t executable_chunk_runs(const ExecutableLayout* layout, const Exec
 //     of their FDEs, as in a link of a compiler's objects without cold parts (a static executable's libc has them, each
 //     function's two FDEs together); only if they aren't does it sort them (executable_eh_frame_sort).
 
-// The exact walk of an .eh_frame atom's records, one after another (see this section's comment): how many FDEs it has,
-// or UINT32_MAX if a record isn't one the header can index. With `entries`, each FDE's table entry from the first, for
-// the header at image offset `header` and the atom at `address`, and UINT32_MAX also if one doesn't fit.
-static uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, int32_t* entries, uint64_t header, uint64_t address)
+// Walks the records of an .eh_frame atom by their lengths and keeps the preceding CIE offsets in one vector. Returns
+// how many FDEs the header can index, or UINT32_MAX for a refused record. With `entries`, it also writes each FDE's
+// entry for the header at image offset `header` and the atom at `address`, refusing an entry that doesn't fit. The
+// header's output space is separate from the input atom and the link's tables.
+static uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, int32_t* restrict entries, uint64_t header, uint64_t address)
 {
+    _Static_assert(BUSTER_EXECUTABLE_EH_FRAME_CIES <= 8, "CIE offsets fit eight 64-bit lanes");
     const uint8_t* bytes = link->atoms.bytes[atom];
     const uint64_t size = link->atoms.size[atom];
     const LinkFixups* fixups = &link->fixups;
+    const uint32_t* fixup_offsets = fixups->offset;
+    const uint8_t* fixup_kinds = fixups->kind;
     FixupId fixup = link->atoms.fixup_begin[atom];
     const FixupId fixups_end = fixup + link->atoms.fixup_count[atom];
-    uint64_t cies[BUSTER_EXECUTABLE_EH_FRAME_CIES];
-    uint32_t cie_count = 0;
+    __m512i cies = _mm512_setzero_si512();
+    uint32_t next_cie = 1;
     uint64_t offset = 0;
     uint32_t count = 0;
     bool valid = bytes != 0 || size == 0;
-    bool ended = false;
-    while (valid && !ended && offset < size)
+    while (valid && size - offset >= 8)
     {
-        valid = size - offset >= 4;
-        const uint32_t length = valid ? executable_load32(bytes + offset) : 0;
-        ended = valid && length == 0;
-        valid = valid && (ended || (length >= 4 && (uint64_t)length <= size - offset - 4));
-        const uint32_t id = valid && !ended ? executable_load32(bytes + offset + 4) : 0;
-        if (valid && !ended && id == 0)
+        uint64_t head;
+        memcpy(&head, bytes + offset, sizeof(head));
+        const uint32_t length = (uint32_t)head;
+        const uint32_t id = (uint32_t)(head >> 32);
+        if (length == 0)
         {
-            valid = cie_count < BUSTER_EXECUTABLE_EH_FRAME_CIES && executable_cie_indexable(bytes, offset, length);
-            cies[valid ? cie_count : 0] = offset;
-            cie_count += valid ? 1 : 0;
+            offset = size;
         }
-        else if (valid && !ended)
+        else if (length < 4 || (uint64_t)length > size - offset - 4)
         {
-            // Its CIE, from its pointer's field, among the ones met; and its pc_begin's fixup, the fixups being in
-            // offset order.
-            const uint64_t pointed = offset + 4 >= id ? offset + 4 - id : UINT64_MAX;
-            bool known = false;
-            for (uint32_t c = 0; c < cie_count; c += 1)
+            valid = false;
+        }
+        else
+        {
+            if (id == 0)
             {
-                known = known || cies[c] == pointed;
+                valid = next_cie < (1u << BUSTER_EXECUTABLE_EH_FRAME_CIES) && executable_cie_indexable(bytes, offset, length);
+                cies = _mm512_mask_set1_epi64(cies, (__mmask8)next_cie, (int64_t)offset);
+                next_cie <<= 1;
             }
-            while (fixup < fixups_end && fixups->offset[fixup] < offset + 8)
+            else
             {
+                // Only lanes set by an earlier CIE can match the pointer. An underflow cannot match a preceding offset.
+                const __mmask8 known_cies = (__mmask8)(next_cie - 1);
+                const __m512i pointed = _mm512_set1_epi64((int64_t)(offset + 4 - id));
+                const bool known = _mm512_mask_cmpeq_epi64_mask(known_cies, cies, pointed) != 0;
+                const uint64_t field = offset + 8;
+                while (fixup < fixups_end && fixup_offsets[fixup] < field)
+                {
+                    fixup += 1;
+                }
+                valid = known && length >= 12 && fixup < fixups_end && fixup_offsets[fixup] == field && (fixup_kinds[fixup] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_PC32;
+                if (valid && entries != 0)
+                {
+                    const int64_t reference = link->symbols.reference[fixups->target[fixup]];
+                    int64_t initial = 0;
+                    valid = !__builtin_add_overflow(reference - (int64_t)header, link_fixup_addend(link, fixup), &initial) && initial >= INT32_MIN && initial <= INT32_MAX;
+                    const uint64_t entry = ((uint64_t)(uint32_t)(address + offset - header) << 32) | (uint32_t)initial;
+                    memcpy(entries, &entry, sizeof(entry));
+                    entries += 2;
+                }
+                // If this FDE failed, neither cursor is used again. The next valid field is after the one just used.
+                count += 1;
                 fixup += 1;
             }
-            valid = known && length >= 12 && fixup < fixups_end && fixups->offset[fixup] == offset + 8 &&
-                    (fixups->kind[fixup] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_PC32;
-            if (valid && entries != 0)
-            {
-                // The function's address, S + A, from the header, which must fit the entry.
-                const int64_t reference = link->symbols.reference[fixups->target[fixup]];
-                int64_t initial = 0;
-                valid = !__builtin_add_overflow(reference - (int64_t)header, link_fixup_addend(link, fixup), &initial) && initial >= INT32_MIN && initial <= INT32_MAX;
-                entries[2 * (uint64_t)count] = (int32_t)initial;
-                entries[2 * (uint64_t)count + 1] = (int32_t)(address + offset - header);
-            }
-            count += valid ? 1 : 0;
+            offset += 4 + (uint64_t)length;
         }
-        offset += valid && !ended ? 4 + (uint64_t)length : 0;
     }
+    // The short tail can contain only a zero-length terminator, which needs no CIE pointer.
+    valid = valid && (offset == size || (size - offset >= 4 && executable_load32(bytes + offset) == 0));
     return valid ? count : UINT32_MAX;
 }
 
