@@ -2273,6 +2273,74 @@ Looked at and left (the record has each probe):
   own unit. `cmake/BusterStartOrder.txt` was traced before the switch; tracing it again with the tape path's `-c` is
   the next step for the executable's faults (4 more than the direct path's on the 9700X, its binaries on tmpfs).
 
+### Homes: locals in callee-saved registers (#3820)
+
+#3817's G1 also asks that the code of a plain `-c` be no slower than the direct path's build (c84011a1). At the
+switch three programs of seven were slower: Lua's `calls` by 18.9%, its `arithmetic` by 4.8%, the musl workload by
+5.3%. The tape path kept every local and parameter in the frame, so a loop's counter was loaded and stored at each
+use; `luaV_execute`'s `pc`, `base` and `k` were memory operands of most of its instructions.
+
+- **The census** (`tape_cc_census`), before a body's code: its tokens 59 a step, classed by one `vpermi2b` of their
+  kinds, the body's end found where the braces' running sum comes back to the depth (a prefix sum of the step's
+  lanes, done only in a step with as many `}` as the depth). The names it counts are compressed out of each step;
+  a name's count is a gather, a conflict count and a scatter into a table by identifier, stamped by the function's
+  serial so that no function clears it. Marks keep a name out: an address taken (`&x`, and `&((x))` through a run
+  of parentheses where a `)` follows the name; not `&p->m`, `&a[i]`, Lua's `&((base + i)->val)` or its `&(ra)->val`,
+  where a member or an element follows that `)`), a record's
+  object (`s.m`, `struct s x`), an array, an object of a type no register holds (`double x`, a typedef's name before
+  it whose type isn't of `BUSTER_TAPE_CLASSES_HOME`), a label, a parameter of such a type, and a name a file-scope
+  binding has now (a local would hide it only from its declaration on). It stops on `asm`, a call of setjmp's family
+  (clang's list, interned at a unit's first census), a run of parentheses after an `&` that leaves the window where
+  the next step can't see the `&`, or a body of more than 262,144 tokens. Of the names counted three times or more,
+  the five greatest counts are chosen.
+- **Runs of parentheses.** The run's first parenthesis, added to the step's mask of parentheses, carries through the
+  run to the token after it: one addition finds every run's name. A step reads a name past its own tokens (to three
+  past) only where the next step can't see its `&` (a run through the step's last two lanes), and marks it whatever
+  follows, as it can't see what follows a name in the window's last lane. The marks of all steps are kept, so a step
+  that marked a name it couldn't see past would win over the next one, which sees it all: Lua's `&(ra)->val` kept ra
+  from a home that way. An address the census misses still leaves the path: `tape_cc_address` refuses the address of
+  a home.
+- **A home** is one of rbx, r12, r13, r14, r15. A declaration of a chosen name whose type a register holds (not
+  volatile, aligned no further than its size, no asm label) takes the next one the first time and the same one after;
+  the register is held from the declaration until its scope closes (`home_held`, cleared by `tape_cc_scope_close`),
+  so a block's declaration of a name an outer scope's home holds takes a slot of the frame. A parameter is moved from
+  its register (or its stack slot) into its home. A home keeps one byte of the frame, its place among the scope's
+  slots, which `tape_cc_local_again`'s redefinition check reads.
+- **Frames.** The prologue pushes the chosen registers after `rbp`; each return restores them from their slots and
+  `leave; ret`. At the function's end, the saves of registers no declaration took are cut (the pushes' tail a nop,
+  each return's restores int3s after its `ret`), for up to 64 returns. The FDE says where each is saved, and DWARF
+  writes a home's location as `DW_OP_reg3` or `reg12` to `reg15`.
+- **Operands.** A home is a LOCAL whose register is its object: `tape_x_rb_any` writes mod 11 for it, and an
+  operand through a pointer (IND) never has a home as its base. `-DBUSTER_TAPE_HOME_CHECK` builds a generator that
+  traps where a home's register would be used as a memory base.
+
+`luaV_execute` (43,370 tokens) had no homes at first: the census stopped at 32,768 tokens and at every `&((`, which
+Lua's `s2v` and `gco2*` macros write dozens of times. With both lifted it saves all five registers and its frame
+operands fall from 3,097 to 1,707. Its `ra`, named 240 times (after `i` and `pc`), was still marked by
+`&(ra)->val`; read as a member's, it takes a home in all 80 of its declarations, with `base`, `ci`, `pc` and `i`, and
+the frame operands fall to 1,635.
+
+What checks it: `test-tape` (its `-g` probe captures the callee-saved registers at the marked line and follows each
+frame's prologue pushes, so the programs' marked lines read their homes; the census's unit puts `&` and its name at
+every lane of a step, and removing the run's marks, any of the three lanes read past the step, the last lane's `)` or
+the halt each fails it, as does a member two tokens after the name taken for one after its `)`); the check build
+over Lua's units, `sqlite3.c` and musl's (the verdicts main gives, no trap, and a planted misuse traps); and random
+units against clang (functions of often-named locals in nested scopes that declare names again, loops with returns,
+calls between them, more than six parameters, addresses taken through one to five parentheses, elements read through
+`&(p)[i]`, a checksum of every function's results): 2,632 ran with no difference.
+
+The compile's count (G2) first rose by 1.32% on `sqlite3.c`: the instrumented build counts each call of a function
+and each `?:` arm, and an operand's home test, a local's load and the home's choice ran for most operands and
+declarations. As macros, and with selects of masks, it is +0.12%.
+
+Measured on the 9700X ([tape-homes-3820-2026-12-05](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-homes-3820-2026-12-05)),
+task-clock medians of 21 runs against the direct path's build (c84011a1), main's tape path before them in brackets:
+Lua's `calls` -11.6% (+20.6%), `arithmetic` -11.7% (+8.2%), `closures` -16.6% (-0.3%), `strings` -21.2% (-7.2%),
+`tables` -23.7% (-1.4%), the musl workload -1.0% (+5.3%) and `speedtest1` -19.4% (-10.2%), every output the same.
+G1's compile stays faster than the direct path's: `sqlite3.c` 14.96 ms (17.57), Lua's 33 units 38.97 ms (55.87),
+musl's 1,355 units 920 ms (1,063), an empty unit 500 times 71.5 ms (74.4). Against main's tape path the homes cost
+`sqlite3.c` 4.1% (7.6 M instructions: the census reads every body's tokens first) and the other corpora under 1%.
+
 ## The front on a thread of its own (#3743)
 
 The owner's answer on 2026-12-05 to what "one core" holds: both of its hardware threads, each way reported. So the
