@@ -1813,6 +1813,9 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "link-foreign") == 0)
     {
         result = run_foreign_link(argc - 2, argv + 2);
+        // The process exits next, with the link's inputs still mapped and its arenas reserved (ForeignDriverRun.terminal,
+        // #4273): one that started no lane leaves its address space's teardown to a helper (#1444).
+        lane_exit_helper_start();
     }
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "benchmark-foreign-gc") == 0)
@@ -2734,8 +2737,11 @@ static int main_driver(int argc, char** argv)
         main_baked_writable();
     }
     // Base pages on a virtual machine, or as BUSTER_HUGE_PAGES says (#1109), before any arena is reserved; a compile's
-    // huge pages unadvised where the host gives them to every mapping (#1213).
-    arena_page_policy(getenv("BUSTER_HUGE_PAGES"), source || compiles);
+    // huge pages unadvised where the host gives them to every mapping (#1213), and a link's of other compilers' objects
+    // (#4273), whose advised arenas' faults compacted the 9700X's memory for 18% of a debug link's samples on one lane
+    // and 24% on eight.
+    const bool links = argc >= 2 && strcmp(argv[1], "link-foreign") == 0;
+    arena_page_policy(getenv("BUSTER_HUGE_PAGES"), source || compiles || links);
 #if BUSTER_SANITIZER_RESOURCES
     const char* no_threads = getenv("BUSTER_TEST_NO_LANE_THREADS");
     lane_test_resources.no_threads = no_threads != 0 && strcmp(no_threads, "1") == 0;
