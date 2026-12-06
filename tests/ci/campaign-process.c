@@ -5,6 +5,8 @@
 #endif
 #include "../../tools/ci/campaign_process.h"
 #include <dirent.h>
+#include <pthread.h>
+#include <spawn.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -101,6 +103,18 @@ static int campaign_test_probe(const char* mode, const char* marker)
         for (;;)
         {
             pause();
+        }
+    }
+    else if (strcmp(mode, "launcher-thread") == 0)
+    {
+        int ready = open(marker, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (ready < 0 || close(ready) != 0)
+        {
+            return 1;
+        }
+        while (access(marker, F_OK) == 0)
+        {
+            campaign_test_pause();
         }
     }
     else
@@ -342,12 +356,58 @@ static void campaign_test_cleanup(const char* directory)
     }
 }
 
+typedef struct CampaignTestLauncher CampaignTestLauncher;
+struct CampaignTestLauncher
+{
+    char* arguments[4];
+    const char* marker;
+    pid_t supervisor;
+};
+
+static void* campaign_test_launch_from_thread(void* context)
+{
+    CampaignTestLauncher* launcher = context;
+    if (posix_spawn(&launcher->supervisor, launcher->arguments[0], NULL, NULL, launcher->arguments, environ) != 0)
+    {
+        return NULL;
+    }
+    const uint64_t deadline = campaign_test_now() + UINT64_C(4000000000);
+    while (access(launcher->marker, F_OK) != 0 && campaign_test_now() < deadline)
+    {
+        campaign_test_pause();
+    }
+    return NULL;
+}
+
+static void campaign_test_launcher_thread(char* binary, char* directory)
+{
+    char marker[4096];
+    snprintf(marker, sizeof(marker), "%s/launcher-thread.pid", directory);
+    CampaignTestLauncher launcher = {
+        .arguments = {binary, "--thread-supervisor", directory, NULL},
+        .marker = marker,
+        .supervisor = -1
+    };
+    pthread_t thread;
+    const bool joined = pthread_create(&thread, NULL, campaign_test_launch_from_thread, &launcher) == 0 && pthread_join(thread, NULL) == 0;
+    const bool released = joined && unlink(marker) == 0;
+    int status = 0;
+    const bool reaped = launcher.supervisor > 0 && waitpid(launcher.supervisor, &status, 0) == launcher.supervisor;
+    campaign_test_expect(released && reaped && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+                         "a launcher thread can retire while its process still owns the measurement");
+}
+
 int main(int argc, char** argv)
 {
     int result = 1;
     if (argc == 4 && strcmp(argv[1], "--probe") == 0)
     {
         result = campaign_test_probe(argv[2], argv[3]);
+    }
+    else if (argc == 3 && strcmp(argv[1], "--thread-supervisor") == 0)
+    {
+        const CampaignProcessResult run = campaign_test_run(argv[0], argv[2], "launcher-thread", 5000);
+        result = run.status == 0 && !run.cancelled && run.cleanup ? 0 : 1;
     }
     else if (argc == 1)
     {
@@ -399,6 +459,7 @@ int main(int argc, char** argv)
             campaign_test_cancel(binary, directory, SIGTERM, false);
             campaign_test_cancel(binary, directory, SIGHUP, false);
             campaign_test_cancel(binary, directory, SIGKILL, true);
+            campaign_test_launcher_thread(binary, directory);
             char* missing[] = {
                 "/no-such-buster-campaign-command",
                 NULL

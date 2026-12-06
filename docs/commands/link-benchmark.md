@@ -18,7 +18,7 @@ requirements. [Command index](README.md).
 
 `./build/compiler benchmark-link [--functions LIST [--filler N]] [--seed N]
 [--directory PATH] [--cache PATH] [--cpus LIST] [--linkers LIST] [--runs N]
-[--only direct|linkers] [--kinds LIST] [--keep]` (about 122 s on the 9700X)
+[--only direct|linkers] [--kinds LIST] [--no-linker-fork] [--keep]` (about 122 s on the 9700X)
 links generated programs that call libc, without `SIZE32` and `SIZE64`, as
 dynamic PIEs, static executables, static PIEs and shared libraries (`--kinds`, a
 list of `dynamic`, `static`, `static-pie` and `shared`, every kind by default),
@@ -73,6 +73,11 @@ by the direct path and by each linker, and reports medians:
   on every CPU as its threads run and pinned as one thread runs: a default
   link of one lane runs where the scheduler puts it, on the 9700X up to 60%
   slower than on CPU 2.
+
+`--no-linker-fork` passes `--no-fork` to mold and wild for version probes,
+warmups and timed runs. The supervised native campaign uses it so those
+linkers finish teardown inside each observation. The recorded wall time
+includes that teardown.
 
 Every program written must run and print what its model predicts, but wild's
 static executables and static PIEs of a program whose `.tbss` is more aligned

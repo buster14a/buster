@@ -5,9 +5,9 @@ hardware jobs, and verifies the retained evidence on a hosted runner. The
 existing runner hooks acquire and release the shared machine lock for each
 hardware job. There is no nested machine lock or second admission queue.
 
-The campaign preserves its original 77 measurement steps and their command bodies,
-selector conditions, CPU placements and inner timeouts. It changes their job
-boundaries and evidence transport. Native correctness still qualifies the
+The campaign preserves its original 77 measurement steps, selector conditions,
+CPU placements and inner timeouts. The whole-link case adds `--no-linker-fork`
+for supervised execution. Native correctness still qualifies the
 exact executable before measurements. Pull requests and merge-queue runs
 continue to use their existing hosted correctness policy and do not queue
 hardware jobs. The generated-program portfolio adds one case to the existing
@@ -29,34 +29,50 @@ when that block reaches its existing limit.
 3. `benchmarks` is the hosted collector. Its historical job name remains
    `Native tests and benchmarks on Benchpress (Ryzen 7 9700X)` for the coverage
    interface. It verifies all required block receipts and reconstructs the
-   paired resource for the existing hosted performance reader.
+   paired resource for the existing hosted performance reader. If preparation
+   evidence is missing, ambiguous or fails verification, it publishes an
+   incomplete report with the preparation job's outcome and fails the aggregate.
 
 The source of the inventory is
 [`tools/ci/campaign-inventory.tsv`](../tools/ci/campaign-inventory.tsv).
 
 | Block | Cases | Measurement bound | Hardware job timeout |
 | --- | ---: | ---: | ---: |
-| `machine` | 11 | 300 s | 7 min |
-| `object` | 18 | 300 s | 7 min |
-| `frontend` | 20 | 300 s | 7 min |
-| `paired` | 1 | 150 s | 5 min |
-| `checker-compare` | 1 | 420 s | 9 min |
-| `compiler` | 10 | 300 s | 7 min |
-| `backend` | 12 | 300 s | 7 min |
-| `programs` | 2 | 360 s | 8 min |
-| `vectors` | 1 | 420 s | 9 min |
-| `helpers` | 1 | 360 s | 8 min |
+| `machine` | 11 | 300 s | 17 min |
+| `object` | 16 | 300 s | 17 min |
+| `frontend` | 20 | 300 s | 17 min |
+| `paired` | 1 | 150 s | 15 min |
+| `checker-compare` | 1 | 420 s | 19 min |
+| `compiler` | 10 | 300 s | 17 min |
+| `backend` | 14 | 420 s | 19 min |
+| `programs` | 2 | 360 s | 18 min |
+| `vectors` | 1 | 420 s | 19 min |
+| `helpers` | 1 | 360 s | 18 min |
 
 The measurement bound starts when `campaign begin` reserves an attempt. It
 includes subsequent input verification, command execution, step sealing and
 between-step delays. Final block publication and artifact transport are
 bounded by the outer job timeout. Every step receives only the remaining
 block budget.
-The outer job adds two minutes, rounded up to whole minutes, for its other
-steps. Before setup, the Madrid check requires that timeout plus the existing
-five-minute cleanup allowance to fit before the cycle's 08:00 deadline.
+The outer job rounds the measurement bound up to whole minutes and adds two
+minutes for its other steps. GitHub starts this timer before the runner hook,
+so the outer job also allows the hook's existing ten-minute wait for the
+shared lock. The qualification's backend job waited about four and a half
+minutes and completed whole-link measurement before its former nine-minute
+timer cancelled the next stages. The measurement limits in the ledger still
+start after lock acquisition. Before setup, the Madrid check requires the
+full outer timeout plus the existing five-minute cleanup allowance to fit
+before the cycle's 08:00 deadline. [Backend attempt](https://github.com/buster14a/buster/actions/runs/47535839861/job/145735963576)
 Preparation keeps its existing 20-minute backlog or 25-minute full timeout
 and its existing admission bound. It is not part of the measurement budget.
+
+The December 1 unchunked snapshot spent 243 seconds on whole-link measurement
+and 54 seconds on floors. The December 5 campaign receipts added about six
+seconds per case outside the measured process. The whole-link variants run
+in `backend` so neither block has to fit both the full link and floors
+measurements. The 420-second backend bound allows about 80 seconds above the
+historical step costs and observed per-case overhead for its full selection.
+[Unchunked snapshot](https://github.com/buster14a/buster/actions/runs/46550395145) · [Campaign receipts](https://github.com/buster14a/buster/actions/runs/47516949997)
 
 The cumulative measurement budget is 1,200 seconds for a backlog campaign
 and 1,500 seconds for a full campaign, across all retained attempts. These
@@ -158,10 +174,23 @@ adopted-child cleanup. Timeout and cancellation terminate and reap escaped
 children, including double-fork/`setsid` descendants, before the supervisor
 returns. A command that exits while leaving children behind cannot receive
 a clean receipt. Parent-death handling is armed at CLI entry, before contract
-reads or hashing, so an orphan cannot later start work. The runner hook
-continues to own release of the actual machine lock. These guarantees cover
-ordinary cancellation and process failure, not loss of the machine or a
-kernel/hardware failure; absent final evidence remains incomplete.
+reads or hashing, so an orphan cannot later start work. The supervisor checks
+the parent process when Linux sends a parent-death notification because the
+runner's launching thread can exit while the job process is still alive.
+The runner hook continues to own release of the actual machine lock. Final
+evidence is required even if a kernel or hardware failure interrupts the job.
+
+Measurement cases set `BUSTER_EXIT_HELPER=0` for every executable in the
+case. Buster normally lets an orphan finish its address-space teardown while
+the parent proceeds, which can overlap the next sample. The pinned
+performance checkout also disables automatic Git maintenance so its fetches
+cannot leave background maintenance behind. Use the same settings for both
+recipes when comparing a chunked run to an unchunked run. Historical results
+with the exit helper enabled measured a different process-exit recipe. The
+paired checker and generated-program manifests bind the exit-helper setting
+in their recipe digests. The whole-link case also keeps mold and wild in the
+foreground for warmups and measured invocations, so their timings include
+teardown. Use the same foreground setting for a paired recipe comparison.
 
 ## Evidence, reruns and coverage
 
@@ -246,14 +275,14 @@ supervision, sequential matrix and hosted collector. Nightly fixtures cover
 both record formats, all required jobs, window refusal, real hardware end
 times and rerun inheritance boundaries.
 
-The bounds are conservative engineering limits informed by the existing
-step timeouts and [the historical native run](https://github.com/buster14a/buster/actions/runs/42745981735/job/129598188567).
-That run had about 63 seconds of preparation, 144 seconds of native
-correctness and 191 seconds of measurement steps. They describe one old run,
-not performance of this implementation. Live runner-hook handoff latency,
-repeated setup/hash overhead, total campaign throughput and statistical
-equivalence across the new job boundaries still need a separately authorized
-9700X qualification. No new hardware measurements were made for this change.
-Retain those future raw artifacts in
-[buster-performance](https://github.com/buster14a/buster-performance/tree/main/docs/measurements),
-with every incomplete attempt and the existing paired decision procedure.
+The full Benchpress qualification accepted all ten blocks with 73 executed
+cases and five selector skips. The ledger charged 1,448.710 of 1,500 seconds.
+The longest measurement lock hold was 355.200 seconds. Median elapsed time
+outside each supervised command was 6.087 seconds, including verification
+and receipt handling. The paired checker completed its fixed plan with both
+contemporaneous reference series. [Qualification](https://github.com/buster14a/buster/actions/runs/47542141834/attempts/3)
+
+The historical unchunked run used a different revision and process-exit
+recipe, which limits comparisons of total throughput and statistical power.
+The measurement record retains the lock timings, raw receipts, incomplete
+attempts and paired observations. [Measurement record](https://github.com/buster14a/buster-performance/tree/770a7bd48de3f36bd6f74ed35495621205ace1dd/docs/measurements/campaign-blocks-2036-2026-12-05)

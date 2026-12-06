@@ -3027,7 +3027,9 @@ static bool tape_test_search(const TapeTestPaths* paths, const char* directory)
         tape_test_directories = search;
         tape_test_directory_count = 5;
         uint64_t size = 0;
+        tape_front_listing_counted = true;
         uint8_t* const object = tape_test_write(paths->source, source, sizeof(source) - 1u) ? tape_test_objects(paths, "the search directories", &size) : NULL;
+        tape_front_listing_counted = false;
         const uint32_t skips = tape_front_listing_skips;
         ok = object != NULL && tape_test_call(object, size, "the search directories", 5, 1111111246);
         if (ok && skips != answered)
