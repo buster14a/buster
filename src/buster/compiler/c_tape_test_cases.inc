@@ -608,6 +608,58 @@
           "}\n",
     },
     {
+        // #4122: the issue's three operands answer 1; what the path answers is what clang and the full pipeline answer,
+        // in code, in a static initializer and in case labels.
+        .name = "__builtin_constant_p of constants, a string literal, a parameter, a local, addresses and pointers",
+        .argument = 2,
+        .expected = INT64_C(1892383),
+        .source =
+          "#define CHOOSE(e, other) (__builtin_constant_p(e) ? (e) : (other))\n"
+          "static int table[4];\n"
+          "static char* names;\n"
+          "static long folded = __builtin_constant_p(\"abc\") + __builtin_constant_p(1 ? 2 : table[0]) * 2 + __builtin_constant_p(&table[1]) * 4;\n"
+          "long run(long x)\n"
+          "{\n"
+          "    int local = (int)x;\n"
+          "    long r = __builtin_constant_p(\"abc\");\n"
+          "    r += __builtin_constant_p(1.0 / 3) * 2;\n"
+          "    r += __builtin_constant_p(1 ? 2 : x) * 4;\n"
+          "    r += __builtin_constant_p((char *)0) * 8;\n"
+          "    r += __builtin_constant_p(sizeof(x) + 'a') * 16;\n"
+          "    r += __builtin_constant_p(x) * 32;\n"
+          "    r += __builtin_constant_p(local) * 64;\n"
+          "    r += __builtin_constant_p(&local) * 128;\n"
+          "    r += __builtin_constant_p(table) * 256;\n"
+          "    r += __builtin_constant_p(&table[1]) * 512;\n"
+          "    r += __builtin_constant_p(run) * 1024;\n"
+          "    r += __builtin_constant_p(names) * 2048;\n"
+          "    switch (x)\n"
+          "    {\n"
+          "        case __builtin_constant_p(x):\n"
+          "            r += 4096;\n"
+          "            break;\n"
+          "        case 1 + __builtin_constant_p(0 && x):\n"
+          "            r += 8192;\n"
+          "            break;\n"
+          "    }\n"
+          "    return r + folded * 16384 + CHOOSE(6, 1) * 131072 + CHOOSE(local, 1) * 1048576;\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        // #4122: clang's -Wunsequenced doesn't look inside __builtin_constant_p's argument, which isn't evaluated.
+        .name = "__builtin_constant_p of an object an increment beside it modifies, without -w",
+        .argument = 5,
+        .expected = INT64_C(16),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long y = x++ + __builtin_constant_p(x);\n"
+          "    return y * 2 + x + __builtin_constant_p(y);\n"
+          "}\n",
+        .loud = true,
+    },
+    {
         .name = "an array parameter's element size, a pointer's size apart from memory functions",
         .argument = 5,
         .expected = INT64_C(21),

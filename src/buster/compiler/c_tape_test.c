@@ -2502,6 +2502,73 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "struct S\n{\n    int a;\n    int b;\n};\nlong run(long x)\n{\n    volatile struct S* p = (volatile struct S*)x;\n    (void)*p;\n    return 0;\n}\n",
         .reason = "a volatile record's value, discarded",
     },
+    // #4122: __builtin_constant_p's operands the path doesn't answer, each where it isn't sure of the full pipeline's.
+    {
+        // (The path folds it; the full pipeline answers 0, clang 1.)
+        .name = "__builtin_constant_p of a string literal's element",
+        .source = "long run(long x)\n{\n    return x + __builtin_constant_p(\"abc\"[1]);\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        // (Clang's fold stops at the left operand; a pointer it doesn't fold answers 0.)
+        .name = "__builtin_constant_p of a null pointer after a comma's left operand that isn't a constant",
+        .source = "long run(long x)\n{\n    return x + __builtin_constant_p((x, (char*)0));\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        // (The read is an effect: 0. Code that isn't kept doesn't read it.)
+        .name = "__builtin_constant_p of a constant after a volatile object's read",
+        .source = "static volatile int v;\nlong run(long x)\n{\n    return x + __builtin_constant_p(((void)v, 1));\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        .name = "__builtin_constant_p of a volatile object in a _Generic's controlling expression",
+        .source = "static volatile int v;\nlong run(long x)\n{\n    return x + __builtin_constant_p(_Generic(v, int: 1, default: 2));\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        // (Clang reads its initializer and answers 1; the full pipeline answers 0.)
+        .name = "__builtin_constant_p of a const local",
+        .source = "long run(long x)\n{\n    const long c = 3;\n    return x + __builtin_constant_p(c);\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        .name = "__builtin_constant_p of a const global pointer",
+        .source = "static const char* const name = \"tape\";\nlong run(long x)\n{\n    return x + __builtin_constant_p(name);\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        // (The full pipeline reads it, through a symbol that may be weak or undefined.)
+        .name = "__builtin_constant_p of a global integer",
+        .source = "long g;\nlong run(long x)\n{\n    return x + __builtin_constant_p(g);\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        .name = "__builtin_constant_p of a call",
+        .source = "static long f(long v)\n{\n    return v;\n}\nlong run(long x)\n{\n    return x + __builtin_constant_p(f(x));\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        .name = "__builtin_constant_p of an increment",
+        .source = "long run(long x)\n{\n    return __builtin_constant_p(x++) + x;\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        .name = "__builtin_constant_p of two arguments",
+        .source = "long run(long x)\n{\n    return __builtin_constant_p(x, 1);\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        .name = "__builtin_constant_p that isn't called",
+        .source = "long run(long x)\n{\n    return x + (__builtin_constant_p == 0);\n}\n",
+        .reason = "__builtin_constant_p that isn't called",
+    },
+    {
+        .name = "__builtin_constant_p as a statement, without -w (-Wunused-value)",
+        .source = "long run(long x)\n{\n    __builtin_constant_p(x);\n    return x;\n}\n",
+        .reason = "a statement's value without an effect",
+        .loud = true,
+    },
 };
 
 // A file's bytes in fresh memory (the caller frees), NULL when it can't be read.

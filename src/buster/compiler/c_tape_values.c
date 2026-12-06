@@ -979,9 +979,17 @@ static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeVal
         v->imm = 0;
         result = TAPE_CLASS_I32;
     }
-    else if ((tape_cc_own_qualifiers(v->type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0 && ((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0 && cc->dead == 0)
+    else if ((tape_cc_own_qualifiers(v->type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0 && ((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0)
     {
-        tape_cc_volatile_load(cc, v, cls);
+        // Code that isn't kept reads nothing, and says so (TapeCC.unseen, #4122).
+        if (cc->dead == 0)
+        {
+            tape_cc_volatile_load(cc, v, cls);
+        }
+        else
+        {
+            cc->unseen = 1;
+        }
     }
     return result;
 }
@@ -1554,13 +1562,21 @@ static __attribute__((noinline, cold)) void tape_cc_discard_volatile(TapeCC* cc,
     TapeValue value = *v;
     const uint32_t cls = tape_cc_class(cc, value.type);
     if ((tape_cc_own_qualifiers(value.type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0 && ((BUSTER_TAPE_KINDS_MEMORY >> value.kind) & 1u) != 0 &&
-        (value.flags & BUSTER_TAPE_VALUE_WRITTEN) == 0 && cls != TAPE_CLASS_ARRAY && cls != TAPE_CLASS_FUNCTION && cc->dead == 0)
+        (value.flags & BUSTER_TAPE_VALUE_WRITTEN) == 0 && cls != TAPE_CLASS_ARRAY && cls != TAPE_CLASS_FUNCTION)
     {
-        if (cls == TAPE_CLASS_RECORD)
+        if (cc->dead != 0)
         {
-            tape_cc_bail(cc, "a volatile record's value, discarded");
+            // Code that isn't kept reads nothing, and says so (TapeCC.unseen, #4122).
+            cc->unseen = 1;
         }
-        (void)tape_cc_decay_slow(cc, &value, cls);
+        else
+        {
+            if (cls == TAPE_CLASS_RECORD)
+            {
+                tape_cc_bail(cc, "a volatile record's value, discarded");
+            }
+            (void)tape_cc_decay_slow(cc, &value, cls);
+        }
     }
     tape_cc_discard_value(cc, &value);
 }
