@@ -1675,8 +1675,9 @@ static uint32_t foreign_library_named(const Foreign* foreign, String8 name)
     for (uint32_t place = begin; result == UINT32_MAX && place < end; place += 1)
     {
         const uint32_t m = index->order[place];
-        const String8 other = index->hash[place] == hash ? foreign_library_name(foreign, &foreign->libraries[m]) : (String8){ 0 };
-        result = index->hash[place] == hash && other.length == name.length && memcmp(other.pointer, name.pointer, name.length) == 0 ? m : UINT32_MAX;
+        const bool hashed = index->hash[place] == hash;
+        const String8 other = hashed ? foreign_library_name(foreign, &foreign->libraries[m]) : name;
+        result = hashed && other.length == name.length && memcmp(other.pointer, name.pointer, name.length) == 0 ? m : UINT32_MAX;
     }
     return result;
 }
