@@ -97,8 +97,9 @@
 // (executable_filter_test), whose few hits the exact check tells apart; the atoms the loader writes found 64 at a time
 // (executable_written_atoms), and a dense atom's RELR words from its fixup count alone (executable_atom_is_dense); and
 // the GOT's slots by class and their RELR words from the bitsets (executable_slots_of_class, executable_got_relr). So
-// are both kinds' passes over atoms and symbols: the count's and the placement's blocks of 16 atoms of one bucket
-// (executable_atom_block), whose padded sizes they sum and scan in vectors, and the symbols' references 16 at a time
+// are both kinds' passes over atoms and symbols: the count's and the placement's blocks of 16 atoms
+// (executable_atom_block), their classes looked up in tables in a register, whose padded sizes a run of one bucket
+// sums and scans in vectors and any other block adds lane by lane; and the symbols' references 16 at a time
 // (executable_resolve), from gathers of their atoms' classes and addresses. And a static executable's with the C
 // runtime: its IFUNCs as a bitset, 64 symbols' types at a time (and the atoms of those that have the type, 16 at a
 // time), and a filter of them by two hashes that the count tests the fixups' targets against 16 at a time
@@ -165,8 +166,8 @@
 //   - Patching: ExecutablePatch, executable_patch_pc32, the TLS relaxation (executable_relax_tls),
 //     executable_patch_other, executable_patch_mixed and executable_patch_range.
 //   - The file: executable_write_all, executable_open and executable_close.
-//   - Layout: the buckets (executable_bucket), the blocks of atoms (executable_atom_block), ExecutableLayout and
-//     executable_lay_out.
+//   - Layout: the buckets (executable_bucket), the classes' tables (executable_class_flags), the blocks of atoms
+//     (executable_atom_block, executable_atom_lanes), ExecutableLayout and executable_lay_out.
 //   - Headers: executable_write_headers.
 //   - Chunks: executable_chunk_boundary, executable_patch_chunk and executable_chunk_runs.
 //   - Writing: ExecutableShared; the relocation classes (executable_relocation_class), the filter (ExecutableFilter)

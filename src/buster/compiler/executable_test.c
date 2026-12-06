@@ -2945,6 +2945,24 @@ static bool executable_test_limits(const ExecutableTestDirectory* directory, uin
         executable_test_link_end(&refusal);
     }
 
+    // The classes' tables, which the atoms' blocks look their classes up in (executable_atom_block), against what they
+    // describe: the classes' sections, the arrays' and zero-fill classes, and each class's bucket of a byte's alignment.
+    for (uint32_t crt = 0; crt < 2; crt += 1)
+    {
+        for (uint8_t class = 0; class < BUSTER_LINK_CLASS_COUNT; class += 1)
+        {
+            const uint8_t flags = executable_class_flags[crt][class];
+            const bool sectioned = executable_class_section(class, crt != 0) != EXECUTABLE_SECTION_COUNT;
+            const bool ordered = class == BUSTER_LINK_CLASS_EH_FRAME || (sectioned && (class == BUSTER_LINK_CLASS_INIT || class == BUSTER_LINK_CLASS_FINI));
+            const bool described = ((flags & BUSTER_EXECUTABLE_CLASS_SECTIONED) != 0) == sectioned && ((flags & BUSTER_EXECUTABLE_CLASS_ARRAY) != 0) == (sectioned && link_class_is_array(class)) &&
+                                   ((flags & BUSTER_EXECUTABLE_CLASS_ORDERED) != 0) == ordered && ((flags & BUSTER_EXECUTABLE_CLASS_ZERO_FILL) != 0) == link_class_is_zero_fill(class) &&
+                                   ((flags & BUSTER_EXECUTABLE_CLASS_RUN) != 0) == (sectioned && !ordered && !link_class_is_array(class)) &&
+                                   executable_class_least_log2[class] <= executable_class_most_log2[class] && executable_class_most_log2[class] <= BUSTER_EXECUTABLE_PAGE_LOG2 &&
+                                   (class == BUSTER_LINK_CLASS_NONE || executable_class_last_bucket[class] == executable_bucket(class, 0));
+            executable_test_expect(&tally, described, "a class's row of the layout's tables", crt * BUSTER_LINK_CLASS_COUNT + class);
+        }
+    }
+
     // A lane short of scratch memory, from no room up: every link fails with EXECUTABLE_ERROR_MEMORY and leaves no
     // output, until the lane has room enough and the program runs. Lane 0 of one lane, and the last of 2, 3 and 8.
     LinkProgramOptions options[BUSTER_LINK_TEST_PROGRAMS];
