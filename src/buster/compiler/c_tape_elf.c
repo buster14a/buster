@@ -998,6 +998,21 @@ static bool tape_object_finish(TapeCompiled* compiled)
     return compiled->image != NULL;
 }
 
+// The finished object's bytes, the file tape_object_write writes, into `request`'s memory (CTapeRequest.object_memory,
+// #3817's executables, whose link reads the object where it is): 0, or -1 without the memory.
+static int tape_object_copy(const TapeCompiled* compiled, const CTapeRequest* request)
+{
+    const TapeElfImage* const image = compiled->image;
+    uint8_t* const bytes = image != NULL ? request->object_memory(request->object_context, image->file_size) : NULL;
+    uint64_t at = 0;
+    for (uint32_t v = 0; bytes != NULL && v < image->vector_count; v += 1)
+    {
+        memcpy(bytes + at, image->vectors[v].iov_base, image->vectors[v].iov_len);
+        at += image->vectors[v].iov_len;
+    }
+    return bytes != NULL && at == image->file_size ? 0 : -1;
+}
+
 // The finished object written to `path` with one writev: 0, or -1 on an output error. The file is opened without
 // O_TRUNC and cut to its length after the write: truncating an existing object first costs the file system the
 // release of its blocks before they are written again (1.7 ms against 0.23 ms for 2 MB on the 9700X's btrfs).

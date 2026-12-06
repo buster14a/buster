@@ -62,6 +62,9 @@ struct ForeignDriver
     // --startup-applies-irelative: the output's own startup applies a static link's IRELATIVE relocations, which
     // glibc's otherwise must (foreign_link_startup_applies).
     bool startup_irelative;
+    // A link whose failure prints nothing (#3817): the C driver's of the tape path's objects, which it then makes
+    // again from the full pipeline's, whose link reports its own.
+    bool quiet;
 };
 
 typedef struct ForeignDriverWrite ForeignDriverWrite;
@@ -878,7 +881,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
     {
         succeeded = runtime_discover_interpreter(&runtime) == RUNTIME_ERROR_NONE && runtime.loader_path.length != 0;
         driver.interpreter = runtime.loader_path;
-        if (!succeeded)
+        if (!succeeded && !driver.quiet)
         {
             fprintf(stderr, "link-foreign: no system interpreter found; pass --dynamic-linker PATH\n");
         }
@@ -906,11 +909,11 @@ static int foreign_driver_link(ForeignDriverRun* run)
         foreign_run_lanes(&foreign, lanes, 0);
         succeeded = foreign.failure.error == FOREIGN_ERROR_NONE;
         const bool versions = foreign.failure.error == FOREIGN_ERROR_LIBRARY_UNDEFINED || foreign.failure.error == FOREIGN_ERROR_LIBRARY_VERSION;
-        if (versions)
+        if (versions && !driver.quiet)
         {
             foreign_driver_version_error(&foreign);
         }
-        else if (!succeeded)
+        else if (!succeeded && !driver.quiet)
         {
             static const char* const messages[] = {
                 "none",
@@ -978,7 +981,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             }
         }
         succeeded = result.error == FOREIGN_LINK_ERROR_NONE;
-        if (!succeeded)
+        if (!succeeded && !driver.quiet)
         {
             foreign_driver_conversion_error(&foreign, result, driver.kind);
         }
@@ -993,7 +996,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         {
             converted = deduplicated.converted;
         }
-        else if (!succeeded)
+        else if (!succeeded && !driver.quiet)
         {
             fprintf(stderr, "link-foreign: unwind deduplication failed (%u, object %u, section %u, offset %llu)\n",
                     (unsigned)result.error, result.object, result.import.section, (unsigned long long)result.import.offset);
@@ -1005,7 +1008,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         ForeignStringsMerge merged = { 0 };
         const ForeignStringsError error = foreign_strings_merge(&converted, &foreign, &arena, &merged);
         succeeded = error == FOREIGN_STRINGS_ERROR_NONE || error == FOREIGN_STRINGS_ERROR_UNSUPPORTED;
-        if (!succeeded)
+        if (!succeeded && !driver.quiet)
         {
             fprintf(stderr, "link-foreign: string merging failed (%u)\n", (unsigned)error);
         }
@@ -1047,7 +1050,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         lane_flow_round_end(&run->flow);
         succeeded = write.succeeded;
         written = write.result;
-        if (!succeeded)
+        if (!succeeded && !driver.quiet)
         {
             const ExecutableResult* failure = &write.result;
             fprintf(stderr, "link-foreign: executable writing failed: %s", foreign_driver_executable_error_name(failure->error));

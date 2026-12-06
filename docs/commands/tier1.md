@@ -106,7 +106,7 @@ requirements. [Command index](README.md).
   for supported inputs and the complete C-source acceptance still pending.
 - `measure-tier1-programs --clang PATH [--tcc PATH] --sqlite DIR --speedtest DIR
   --lua DIR --scripts DIR [--runs N] [--compiles N] [--warmups N] [--directory DIR] [--keep]
-  [--uncounted] [--variant OPTION]... [--check-code-size[=lua|sqlite|all]] [--sizes-only]`
+  [--uncounted] [--tape] [--variant OPTION]... [--check-code-size[=lua|sqlite|all]] [--sizes-only]`
   (`tier1_programs_measure.c`, #138, #1189 and #1116) builds the
   programs Tier 1 is measured by against clang -O2: speedtest1 (DIR/sqlite3.c,
   DIR/speedtest1.c, #136's flags and options) and Lua 5.4.8's interpreter (its
@@ -114,7 +114,12 @@ requirements. [Command index](README.md).
   by this compiler's Tier 0 and `--tier1 -fno-asynchronous-unwind-tables`, clang
   -O0 and -O2, and tcc (left out without `--tcc`), as that record's `corpora.sh`
   builds them: speedtest1 as one translation unit but by clang, which compiles an
-  object of each file and links them. It checks that speedtest1's `--verify`
+  object of each file and links them. Tier 0's commands, which link, have
+  `--no-tape`. `--tape` (#3817) adds a build by [the tape
+  path](driver.md#a-plain--cs-paths-3820), the last: Tier 0's commands with
+  `--tape` in `--no-tape`'s place, which must leave no unit and no link to the
+  full pipeline (`BUSTER_TEST_TAPE_BAILS`), reported as a variant is; the
+  9700X job asks for it. It checks that speedtest1's `--verify`
   gives one hash and each script prints clang -O0's output, then runs every
   build of every program in `--runs` rounds (11) of a Williams design's order, as whole
   processes (`profile.c`'s), each with its wall time and its user cycles and

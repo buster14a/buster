@@ -2502,7 +2502,7 @@ jobs:
               compiles=(--compiles 3)
           fi
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          taskset -c "$cpu" ./build/compiler measure-tier1-programs --check-code-size --runs 11 "${compiles[@]}" --clang clang --tcc "$tcc" --sqlite "$sqlite" --speedtest "$inputs" --lua "$inputs/lua-5.4.8/src" --scripts "$scripts" --directory /tmp
+          taskset -c "$cpu" ./build/compiler measure-tier1-programs --check-code-size --tape --runs 11 "${compiles[@]}" --clang clang --tcc "$tcc" --sqlite "$sqlite" --speedtest "$inputs" --lua "$inputs/lua-5.4.8/src" --scripts "$scripts" --directory /tmp
 
       - name: Capture the generated-program quality portfolio
         id: c078

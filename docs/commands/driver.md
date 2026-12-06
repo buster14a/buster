@@ -272,10 +272,61 @@ the command line's order) and its exit status are therefore still the full
 pipeline's. The options that send a plain `-c` to the full pipeline send these
 commands there whole, but `--lanes N`: of one unit it asks for the full
 pipeline's lanes, of several it is how many units compile at once, by either
-path. `--tape-pipe` is a plain `-c`'s alone. A command that links, `-S` and
-`-fsyntax-only` are the full pipeline's. `test-check-units`' tape section
+path. `--tape-pipe` is a plain `-c`'s alone. `-S` and `-fsyntax-only` are the
+full pipeline's. `test-check-units`' tape section
 ([the guide](translation-units.md)) holds these commands to today's output and
 to each unit's own object.
+
+A command that links (#3817's step 2) compiles its C source files by the tape
+path too, and links the path's objects by [the foreign objects'
+link](foreign-driver.md), which reads them where the path leaves them in memory
+(`CTapeRequest.object_memory`): no object file is written.
+
+- **One C file** is compiled before the command's session starts, and its
+  object linked on the calling thread alone (`check_driver_tape_link`), so the
+  command pays for no lanes.
+- **Several C files** go to the path in a round of the lanes of their own
+  (`check_units_tape_lane`). If the path takes none, the command runs as it
+  did before. Otherwise the full pipeline compiles the units the path left to
+  objects, as a link with an assembly file compiles its C units, and the
+  foreign objects' link takes them all in the command line's order.
+- A command whose link was the foreign objects' already (an assembly, object or
+  archive input, `-shared`) tries the path for each C unit on the lane that
+  takes it, as a `-c` of several inputs does.
+
+The command's result stays the link's it had. The units' diagnostics are the
+full pipeline's, in the command line's order. The link of the path's objects
+prints nothing: where it fails, the command links again the way it did
+before the path, with `--no-tape`'s units and without printing the units'
+diagnostics a second time, so the link's errors and the exit status are that
+link's (`check_driver_units`; `BUSTER_TEST_TAPE_BAILS` gets the line `a link of
+the path's object that failed`, or `objects`, for it). Three rules keep a link of the path's
+objects from passing where the kept links' fails:
+
+- A unit the kept links refuse (file-scope assembly's section group that no
+  global symbol keys) is refused in this link too (`CheckUnitsKept.keyed`).
+- A kept link needs every function and object its unit's code names, also
+  where the emission folds the code away (`if (&f)`, `!!f`), while the unit's
+  object names only its relocations' targets. A unit the path left gives
+  those names to the link as `-u`'s (`check_units_keep_required`).
+- The full pipeline's object refers to a symbol whose address the unit takes
+  and discards (`(void)f;`); the path writes nothing for it. In a link's unit
+  (`CTapeRequest.linked`) the path leaves the unit unless its object defines
+  or refers to the symbol (`tape_cc_discard_address`). Code that isn't kept
+  is no such use (`sizeof`'s operand, a constant condition's other arm, a
+  constant initializer, whose reader keeps the address): neither path's
+  object refers to the symbol there. The symbols wait for the unit's end in
+  one vector of 16; a unit with more that its object neither defines nor
+  refers to, all at once, leaves.
+
+The path's object may refer to more than the full pipeline's (dead code, an
+uncalled static function's body): such a link fails and is linked again, as
+above. The executable names the kept links' program interpreter
+(`BUSTER_DYNAMIC_INTERPRETER`), not the one libc.so's script names, which a
+command of mixed inputs has as before. A link with `-g` is the full pipeline's, `--tape` or not, and so is one
+C file with `--lanes N` above 1, which asks for the full pipeline's lanes.
+`test-check-units`' tape links ([the guide](translation-units.md)) hold these
+commands to today's.
 
 `test-tape --differential` (#3818, [the guide](tape.md)) compiles every C file
 under some directories both ways and holds the two to the same exit and bytes;

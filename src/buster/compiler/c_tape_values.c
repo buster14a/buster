@@ -1391,6 +1391,70 @@ static uint32_t tape_cc_flags_branch_true(TapeCC* cc, const TapeValue* v)
     return true_list;
 }
 
+// The symbols of TapeCC.discarded, `used` of them in `table`, that the unit's object neither defines nor refers to
+// yet: their flags in one gather (a symbol's flags are the last of the four bytes read, which stay inside its record).
+static inline __mmask16 tape_cc_discarded_open(const TapeCC* cc, __m512i table, __mmask16 used)
+{
+    _Static_assert(sizeof(TapeObjSym) == 32u && offsetof(TapeObjSym, flags) >= 3u, "a symbol's flags are gathered as the top byte of four inside its record");
+    const uint8_t* const base = (const uint8_t*)cc->compiled->syms + offsetof(TapeObjSym, flags) - 3u;
+    const __m512i flags = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), used, _mm512_slli_epi32(table, 5), base, 1);
+    const uint32_t settled = (uint32_t)(BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED | BUSTER_TAPE_SYM_TENTATIVE) << 24;
+    return _mm512_mask_testn_epi32_mask(used, flags, _mm512_set1_epi32((int32_t)settled));
+}
+
+// A symbol's address no one uses, or a function or an object named and not read, for which the path writes nothing.
+// The full pipeline's object refers to the symbol all the same, so in a link's unit (CTapeRequest.linked, #3817) the
+// symbol is kept for the unit's end, unless the object defines it or refers to it already: a static one is marked
+// referred to, so that a body set aside for its first use is compiled as the full pipeline compiles it
+// (tape_cc_deferred_run). Not in code that isn't kept (TapeCC.dead: sizeof's operand, a constant condition's other
+// arm, a constant initializer, whose value its reader keeps), where the full pipeline's object has no reference
+// either. The table is one vector: a symbol is looked for in it with one comparison, and a full table first drops
+// the symbols the object has defined or referred to since.
+static __attribute__((noinline, cold)) void tape_cc_discard_address(TapeCC* cc, const TapeValue* v)
+{
+    TapeObjSym* const sym = cc->compiled->syms + v->sym;
+    if (cc->dead == 0 && (sym->flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED | BUSTER_TAPE_SYM_TENTATIVE)) == 0)
+    {
+        if ((sym->flags & BUSTER_TAPE_SYM_STATIC) != 0)
+        {
+            sym->flags |= BUSTER_TAPE_SYM_REFERENCED;
+        }
+        else
+        {
+            __m512i table = _mm512_loadu_si512(cc->discarded);
+            __mmask16 used = (__mmask16)((1u << cc->discarded_count) - 1u);
+            const bool kept = _mm512_mask_cmpeq_epi32_mask(used, table, _mm512_set1_epi32((int32_t)v->sym)) != 0;
+            if (!kept && cc->discarded_count == BUSTER_TAPE_DISCARDED_MAX)
+            {
+                used = tape_cc_discarded_open(cc, table, used);
+                table = _mm512_maskz_compress_epi32(used, table);
+                _mm512_storeu_si512(cc->discarded, table);
+                cc->discarded_count = (uint32_t)__builtin_popcount(used);
+            }
+            if (!kept && cc->discarded_count == BUSTER_TAPE_DISCARDED_MAX)
+            {
+                tape_cc_bail(cc, "a link's unit that discards more symbols' addresses than the path keeps");
+            }
+            else if (!kept)
+            {
+                cc->discarded[cc->discarded_count] = v->sym;
+                cc->discarded_count += 1;
+            }
+        }
+    }
+}
+
+// The unit's end for those: a symbol the object still neither defines nor refers to is one the full pipeline's object
+// refers to, and a link of the path's could pass where a link of that one fails for the symbol.
+static __attribute__((noinline, cold)) void tape_cc_discarded_end(TapeCC* cc)
+{
+    const __mmask16 used = (__mmask16)((1u << cc->discarded_count) - 1u);
+    if (tape_cc_discarded_open(cc, _mm512_loadu_si512(cc->discarded), used) != 0)
+    {
+        tape_cc_bail(cc, "a link's unit that discards the address of a symbol its object neither defines nor refers to");
+    }
+}
+
 // A value no one uses: its registers free, a condition's jumps bound to here.
 static void tape_cc_discard(TapeCC* cc, const TapeValue* v)
 {
@@ -1401,6 +1465,10 @@ static void tape_cc_discard(TapeCC* cc, const TapeValue* v)
     }
     else
     {
+        if (__builtin_expect((BUSTER_TAPE_KINDS_BIT(v->kind) & (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_GLOBAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_ADDR_GLOBAL))) != 0, 0) && cc->request->linked)
+        {
+            tape_cc_discard_address(cc, v);
+        }
         tape_cc_release(cc, v);
         cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
     }

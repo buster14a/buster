@@ -480,6 +480,9 @@ enum
 
 #define BUSTER_TAPE_VALUE_STACK 512u
 #define BUSTER_TAPE_OP_STACK 512u
+// The discarded addresses of symbols a link's unit keeps for its end (TapeCC.discarded): one vector of them. A unit
+// with more that its object neither defines nor refers to, all at once, leaves.
+#define BUSTER_TAPE_DISCARDED_MAX 16u
 #define BUSTER_TAPE_CONTROL_STACK 256u
 
 typedef struct TapeUndo TapeUndo;
@@ -819,6 +822,10 @@ struct TapeCC
 
     // What a unit that uses none of it never touches, after everything else so that nothing above moves.
     uint32_t vector_pending;   // vector_size attributes read and not yet applied by a typedef (tape_cc_declaration)
+    // In a link's unit (CTapeRequest.linked), the symbols whose addresses were discarded while the object neither
+    // defined nor referred to them (tape_cc_discard_address); the unit's end leaves if one stayed so.
+    uint32_t discarded_count;
+    uint32_t discarded[BUSTER_TAPE_DISCARDED_MAX];
     uint32_t pack;             // #pragma pack's packing from here on: 1, or 0 for none (TAPE_PRAGMA_PACK)
     // Static nodebug functions' bodies, set aside as tokens at their definitions and compiled at the unit's end
     // where something used them (tape_cc_defer, tape_cc_deferred_run): clang's intrinsic headers define thousands.
