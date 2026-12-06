@@ -1179,6 +1179,23 @@ planted in the tokens' reading each fail test-tape: `defined`'s operand expanded
 white space, a comment ended at its first `*`, and `%` read as `/`; a fifth, `<<=` read as `<<`, changes nothing,
 since what follows makes no line front_evaluate takes either way.
 
+### `#if`'s integers as `intmax_t` and `uintmax_t` (#4204)
+
+In `#if`, signed and unsigned integer types act as `intmax_t` and `uintmax_t` (C17 6.10.1). `front_evaluate` took a
+constant's signedness from its type outside `#if`, so an unsuffixed hexadecimal or octal constant past `INT_MAX` that
+fits `unsigned int` (`0xffffffff`, `037777777777`) was unsigned there: `~0xffffffff < 0` was false, where clang and the
+full path make it true. `front_evaluate_unsigned` makes a constant unsigned only with a `u` or `U` suffix or a value
+past `INTMAX_MAX` (and a `char16_t`'s or `char32_t`'s character constant). The lexer's type tells them apart but for
+an `unsigned int` past `INT_MAX`, `0x80000000` or `0x80000000u`, whose spelling is read for its `u`; no other number
+reads anything more. The simple reading needed no change: it takes no operator that a sign changes, and no integer past
+`INT64_MAX`.
+
+test-tape's unit "conditions' integers as intmax_t and uintmax_t" has each base at 2^31, 2^32 and 2^63, `u`, `l` and
+`ll` suffixes, `~`, unary `-`, shifts, `/`, `%`, comparisons and `?:`, signed and unsigned operands together, macros of
+one such number, the simple reading's lines and an `#elif` chain, with clang's result; before the change the path left
+it. A matrix of 61 such conditions, each as an `#if`, an `#elif`, a macro's body and inside parentheses, gave clang's
+branch in all 244 after the change and differed in 72 before. The compile's count (G2) moved +0.0003%.
+
 ### Plans whose expansion holds a `#`, a `__LINE__` or a `__FILE__` (#3743)
 
 A plan's trial stopped at any builtin, since a builtin's value is its use's, and took a `#` of a marker only where the
@@ -2401,6 +2418,10 @@ second thread saves is 0.41 of the work moved onto it. A split with both threads
 (f + g) / 1.26: about 10.3 ms for this file, 0.9 GB/s, against the 11.06 measured. That is this shape's ceiling on
 one core, whatever the split: function bodies compiled on both threads, behind a front that shares one of them,
 would reach it, and would go on to more cores as this pipe cannot (its third core has nothing to do).
+[That design has been measured in emulation](tape-bodies.md) and is not built: free of its own costs it would
+come within 1% of that ceiling (10.69 ms where the pipe measured 11.41 and one thread 13.38 that day), but
+recording the bodies, compiling them apart and merging them costs more than is left to gain, and on more cores it
+gains on the third and stops, behind a front that is one thread.
 
 **What it leaves.** The kernel's work moved into the waits (the generator's first 0.9 ms, the front's 45% late in
 the unit) is worth at most its share of the cycles times that 0.41: under 3%. The front's early stretch is the

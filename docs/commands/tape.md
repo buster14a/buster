@@ -11,7 +11,9 @@ second one-pass compiler for a plain `-c` of one C file, built for one core's
 throughput. [Its design, its measurements and what it does not do
 yet](../tape-path.md) are in its own document; this guide has the commands.
 [Compiling by columns](../tape-columns.md) is the design measured after it
-(statements batched by shape) and not built.
+(statements batched by shape) and not built; [function bodies on more than
+one thread](../tape-bodies.md) is the next, measured in emulation and not
+built either.
 
 - `src/buster/compiler/c_tape.c` is the unit and its entry,
   `c_tape_try_compile` (`c_tape.h`), which takes the driver's request
@@ -472,8 +474,8 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 - **The pipe** (#3743, `c_tape_pipe.c`). Every object above is compiled
   again with the front on a thread of its own, at the path's windows and at
   each of the others, and must be the same bytes; so is every `-g` object
-  below. Every refusal must answer as one thread does at the same windows and
-  for the same reason: the path's windows, and windows of one token, where
+  below. Every refusal must leave as one thread does at the path's windows,
+  and for the same reason, at those windows and at windows of one token, where
   the front is still at work when the generator leaves. Four units are for
   the ways the generator takes a window: an initializer of 3,000 elements
   written out, which the generator holds across windows (more tokens than a
@@ -509,11 +511,18 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   is past its caller's and one that isn't, and a target string clang ignores
   with and without `-w`. A unit the features allow is the path's object; one
   they don't names its reason in the path's log and isn't.
-- **Refusals.** 464 units the path must leave (a syntax error, an
+- **Refusals.** 466 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
-  afterwards. Five are labels' addresses it doesn't take: outside a function,
+  afterwards. It answers so, for the same reason, at its own windows and at
+  windows of one token, on one thread and with the front on a thread of its
+  own (#3820): where a window ends may not decide what the path takes. Two
+  units are an attribute a type doesn't take in a type name longer than a
+  small unit's window (512 tokens), among its specifiers and in its
+  declarator: the check that read the type name's tokens again from the
+  window missed both at the path's windows, and three more refusals at
+  windows of one token. Five are labels' addresses it doesn't take: outside a function,
   of a label the function doesn't define, a difference of two in a static
   initializer, a computed goto of an integer, and one in a function that
   takes no label's address (clang's error). Three are inline assembly: a
@@ -942,9 +951,15 @@ is one test where the code is hot, without a branch inside, and a cold function 
   (`BUSTER_TAPE_LAST_FROM_FLOAT`, `BUSTER_TAPE_LAST_FROM_DOUBLE`); `==` or `!=` of it with a constant its operand's
   type can't hold exactly, and a float or a double compared with a long double constant it can't hold, leave
   (`tape_cc_float_cast_compare`). Wider: a constant that is no literal.
-- **Attributes in type names** (`-Wignored-attributes`): an attribute list among a type name's specifiers or in its
-  declarator, but a type's (`may_alias`, `vector_size`, a function type's own), leaves where `-w` doesn't turn the
-  warning off (`tape_cc_type_name_attributes`). Wider: a declarator's parameters' lists.
+- **Attributes in type names** (`-Wignored-attributes`): an attribute a type doesn't take (any but `noreturn`,
+  `vector_size`, `may_alias` and `cdecl`) among a type name's specifiers or in its declarator
+  (`int (__attribute__((x)) *)`) leaves where `-w` doesn't turn the warning off. The attribute's reader marks it as it
+  reads the name (`BUSTER_TAPE_ATTR_DECLARATION`, in the same `or` as the action's own flag), and the type name tests
+  its specifiers' and its declarator's marks (`tape_cc_type_name_attributes`): no token is read again, so where a
+  window ends doesn't decide it. (Until #3820's fix the type name's tokens were read again from the window, and a
+  window that ended inside the type name hid them.) A parameter's lists in the declarator are the parameter's
+  declaration's, which no declarator's parameters' are looked at for: narrower, where clang warns of one
+  (`noinline` on a parameter) in a type name as in a function's declaration.
 - **`target("arch=...")`**: an always_inline function's `arch=` other than the `-march` processor is clang's error;
   the path doesn't compare processors, and any `arch=` leaves (wider).
 - **Target features** (`err_builtin_needs_feature`, the AVX calling convention's error and `-Wpsabi`, an always_inline
@@ -1073,10 +1088,6 @@ is one test where the code is hot, without a branch inside, and a cold function 
   argument of an unsigned type (`_Bool`, an unsigned char), of the other kind, or wider than the parameter, leaves.
 - **A statement expression's value** is no literal (`TapeCC.last` takes the cast's mark at its end): its 0 made a
   pointer leaves, as clang's `-Wint-conversion` error.
-- **A declaration's attribute in a type name** (`-Wignored-attributes`): an attribute list marks the record it fills
-  (`BUSTER_TAPE_ATTR_LISTED`), and a type name's multi-token reader reads its lists again where one was marked: any
-  attribute but a type's (noreturn, vector_size, may_alias, cdecl) leaves. One inside the declarator
-  (`int (__attribute__((x)) *)`) isn't looked at: its test at every type name cost 14 K instructions.
 - **Not placed:** a comma's value as an object (`&(f(), x)`, `(f(), x) = 1`). Each placement measured on the
   expression engine made it slower: a frame kind of its own and the next token's kind at every close, +131 K
   instructions on `sqlite3.c`; a cold call at a parenthesis's first comma, +1 M (the engine's registers).
