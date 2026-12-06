@@ -559,8 +559,11 @@ libraries of one soname (#4194) as GNU ld does: a provider shadowed in the
 round that needs it, a provider before a needed library of its name or
 eclipsed in the round its referrer is followed (refused where the needed one
 lacks the name), a version need checked against the needed library of its
-name, and a library shadowed in the round that needs it, whose versioned
-provider stays unneeded; and script siblings by a `-L` directory with or
+name, a library shadowed in the round that needs it, whose versioned
+provider stays unneeded, and a library's reference before an eclipsed library
+of a name, unversioned and versioned, which needs it (refused after it); a
+static link's `-l:` script naming a shared library, refused needed or not, as
+GNU ld and lld refuse it; and script siblings by a `-L` directory with or
 without a final `/` (#4195), `-l:FILE` (#4197) and repeated names (#4198).
 
 The last command runs the focused original argv-level fixtures, also included

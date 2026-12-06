@@ -15,7 +15,11 @@ requirements. [Command index](README.md).
   without libc, `-static`), static PIEs (`-static -pie`), dynamic PIEs (`-pie`),
   position-dependent dynamic executables (`-no-pie`, #1503: `ET_EXEC` at a
   fixed address with the interpreter; the last of `-pie` and `-no-pie` counts,
-  `-static` makes either static and `-shared` a library, as lld takes them)
+  `-static` makes either static and `-shared` a library, as lld takes them;
+  a static kind starts its inputs under `-Bstatic` for the `-l` search and
+  refuses a needed shared library; the source driver's mixed links, whose
+  `-Bstatic` is the user's `-static`, refuse any shared library opened under
+  it, as GNU ld and lld do: `ForeignCommand.static_refuses_libraries`)
   and shared libraries (`-shared`, `-soname`), with copy relocations and their
   aliases, `__start_`/`__stop_`, `STB_GNU_UNIQUE`, lld's rule for libraries'
   own references, lld's regular symbol table, and a dynamic PIE's own IFUNCs

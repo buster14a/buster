@@ -2723,7 +2723,8 @@ directories; a static executable considers only `libNAME.a`. `-l:FILE`, on the l
 itself in the same directories (#4197); on the line an archive is told by its bytes whatever its name, so an empty one
 adds nothing, and in a script by its `.a` name, as a script's other inputs are. A static executable refuses a shared
 library, as GNU ld refuses a static link of a dynamic object (`RUNTIME_ERROR_STATIC`); the driver's probe gives a
-script there, and a relocatable object anywhere, to the mixed route. It imports what it finds with the same readers the runtime's
+script there, and a relocatable object anywhere, to the mixed route, which refuses a shared library a script names
+under `-static`, needed or not, as GNU ld and lld do (`FOREIGN_ERROR_STATIC`: "attempted static link of dynamic object"). It imports what it finds with the same readers the runtime's
 libraries take: a shared library by `import_library`, its exports indexed, and a linker script (glibc's `libm.so`,
 `GROUP ( libm.so.6 AS_NEEDED ( libmvec.so.1 ) )`) by `import_script`, standing for the libraries it names, by
 absolute path, relative path or `-l` name. A relative input is searched in the script's directory, the current
@@ -2794,8 +2795,9 @@ each required exactly when needed, and their versions in `.gnu.version_r`. A lib
 soname, or without one, as GNU ld, lld and the foreign route name it, its file's name where the `-l` search found it,
 and otherwise the path a script's input was found at: as the script names it absolutely, beside the script (its
 directory without the `/`s that end it, as GNU ld's `ldirname` gives it, then `/` and the name: `-L pkg/` finds
-`pkg//libscript.so` and its input at `pkg/bar.so`), as the name alone in the current directory (where GNU ld spells
-it `./bar.so`, and the only place it looks for a script in the root or without a directory), or in a library directory
+`pkg//libscript.so` and its input at `pkg/bar.so`; a script in the root has its inputs at `/bar.so`, as lld finds
+them, where GNU ld's `ldirname` gives `.` and spells them `./bar.so`, which finds them only from the root), as the
+name alone in the current directory (where GNU ld spells it `./bar.so`), or in a library directory
 (`runtime_libraries_name`, #4195). A relative name beside the script, the issue's shape, then loads where the
 script's directory is absolute, as it does with GNU ld and lld.
 

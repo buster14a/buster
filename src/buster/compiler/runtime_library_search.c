@@ -88,17 +88,22 @@ static bool runtime_libraries_find(const Runtime* runtime, String8 name, const S
     return runtime_libraries_search(runtime, file, exact, static_only, directories, directory_count, path, archive);
 }
 
-// `name` in `directory`, or alone in the current directory for an empty one: the paths the foreign route tries for a
-// script's input (foreign_find), which a DT_NEEDED entry then spells for a library without a soname (#4195).
-static bool runtime_libraries_at(String8 directory, String8 name, char* path, bool* archive)
+// `name` in `directory`, in the root when `rooted`, or alone in the current directory for an empty one: the paths the
+// foreign route tries for a script's input (foreign_find), which a DT_NEEDED entry then spells for a library without a
+// soname (#4195).
+static bool runtime_libraries_at(String8 directory, bool rooted, String8 name, char* path, bool* archive)
 {
-    const uint64_t length = directory.length + (directory.length != 0 ? 1 : 0) + name.length;
+    const bool separated = directory.length != 0 || rooted;
+    const uint64_t length = directory.length + (separated ? 1 : 0) + name.length;
     const bool valid = name.pointer != 0 && name.length != 0 && length < BUSTER_RUNTIME_PATH_BYTES;
     if (valid)
     {
         if (directory.length != 0)
         {
             memcpy(path, directory.pointer, directory.length);
+        }
+        if (separated)
+        {
             path[directory.length] = '/';
         }
         memcpy(path + length - name.length, name.pointer, name.length);
@@ -110,8 +115,9 @@ static bool runtime_libraries_at(String8 directory, String8 name, char* path, bo
     return found;
 }
 
-// GNU ld's relative INPUT rule: the script's directory, the current directory, then the library search. A -l input
-// instead uses the same ordered search as a command-line -l. The caller retains ownership of every input slice.
+// A relative INPUT's search, as lld's and the foreign route's (foreign_find): the script's directory, the current
+// directory, then the library search. A -l input instead uses the same ordered search as a command-line -l. The caller
+// retains ownership of every input slice.
 static RuntimeError runtime_libraries_script_path(const Runtime* runtime, const char* script, const ImportScriptInput* input,
                                                   const String8* directories, uint32_t directory_count, bool static_only, char* path, bool* archive)
 {
@@ -134,8 +140,8 @@ static RuntimeError runtime_libraries_script_path(const Runtime* runtime, const 
     else if (result == RUNTIME_ERROR_NONE)
     {
         // The script's directory without the '/'s that end it, as GNU ld's ldirname gives it (-L pkg/ finds the script
-        // at pkg//libscript.so and its input at pkg/bar.so), then the current directory: GNU ld's only place for a script
-        // in the root or without a directory, as the foreign route takes it (foreign_directory).
+        // at pkg//libscript.so and its input at pkg/bar.so), or the root for a script there (/bar.so, as lld spells
+        // it), then the current directory, as the foreign route takes them (foreign_directory).
         const char* slash = strrchr(script, '/');
         String8 directory = {
             .pointer = (char*)script,
@@ -145,9 +151,11 @@ static RuntimeError runtime_libraries_script_path(const Runtime* runtime, const 
         {
             directory.length -= 1;
         }
+        const bool rooted = directory.length == 0 && script[0] == '/';
         const String8 none = { 0 };
-        found = directory.length != 0 && runtime_libraries_at(directory, name, path, archive);
-        found = found || runtime_libraries_at(none, name, path, archive);
+        found = directory.length != 0 && runtime_libraries_at(directory, false, name, path, archive);
+        found = found || (rooted && runtime_libraries_at(none, true, name, path, archive));
+        found = found || runtime_libraries_at(none, false, name, path, archive);
         found = found || runtime_libraries_search(runtime, name, true, static_only, directories, directory_count, path, archive);
     }
     result = result == RUNTIME_ERROR_NONE && !found ? RUNTIME_ERROR_MISSING : result;

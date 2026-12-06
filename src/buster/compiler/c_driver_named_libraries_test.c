@@ -237,9 +237,56 @@ static void cc_mixed_shadowed_names(CCCompatibilityTest* test)
                                      "libsz4194.a", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
     cc_mixed_command(test, "a library shadowed in the round that needs it retains no provider", shadowed, NULL, true);
     cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libsp4194.so]") == 0, "the shadowed library's provider isn't needed");
+    // A library's reference before an eclipsed library of a name: GNU ld has the reference when the eclipsed library
+    // comes, needs it, and skips the later one of its name, whose other name goes to the next library that exports it.
+    // Unversioned and versioned (a stub gives the reference its version); a reference after the eclipsed library is
+    // refused, as GNU ld refuses it. lld needs neither library of the name, and its program fails at startup.
+    const bool positioned = cc_compat_write(test, "pe4194.c", "int sp4194(void) { return 5; }\n") && cc_compat_write(test, "pe4194.map", "PE4194 { global: sp4194; local: *; };\n") &&
+                            cc_compat_write(test, "pstub4194.c", "int sp4194(void) { return 99; }\n") && cc_compat_write(test, "pm4194.c", "int np4194(void) { return 7; }\n") &&
+                            cc_compat_write(test, "px4194.c", "extern int sp4194(void); int viapx4194(void) { return sp4194(); }\n") &&
+                            cc_compat_write(test, "pz4194.c", "int np4194(void) { return 32; }\n") &&
+                            cc_compat_write(test, "pmain4194.c", "extern int np4194(void); extern int viapx4194(void); int main(void) { return np4194() + viapx4194() != 37; }\n");
+    cc_compat_expect(test, positioned, "write a referrer before an eclipsed library");
+    const char* const positions[][14] = {
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libpos4194.so.1", "pe4194.c", "-o", "libpe4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libpos4194.so.1", "pe4194.c", "-o", "libpos4194.so.1", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libpos4194.so.1", "pm4194.c", "-o", "libpm4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libpx4194.so", "px4194.c", "-o", "libpx4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libpz4194.so", "pz4194.c", "-o", "libpz4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libposv4194.so.1", "-Wl,--version-script,pe4194.map", "pe4194.c", "-o", "libpev4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libposv4194.so.1", "-Wl,--version-script,pe4194.map", "pe4194.c", "-o", "libposv4194.so.1", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libposv4194.so.1", "pm4194.c", "-o", "libpmv4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libpstub4194.so", "-Wl,--version-script,pe4194.map", "pstub4194.c", "-o", "libpstub4194.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libpxv4194.so", "px4194.c", "./libpstub4194.so", "-Wl,-rpath,$ORIGIN", "-o", "libpxv4194.so", NULL },
+    };
+    for (uint32_t i = 0; i < sizeof(positions) / sizeof(positions[0]); i += 1)
+    {
+        CCCompatibilityRun oracle = cc_compat_run(test, test->clang, NULL, positions[i]);
+        cc_compat_expect(test, oracle.status == 0, "Clang produces a referrer before an eclipsed library");
+        cc_compat_release(&oracle);
+    }
+    const char* const before[] = { "pmain4194.c", "./libpx4194.so", "-Wl,--as-needed", "./libpe4194.so", "./libpm4194.so", "./libpz4194.so", "-Wl,--no-as-needed",
+                                   "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "a library's reference before an eclipsed library needs it", before, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libpos4194.so.1]") == 1 && cc_mixed_library_needed_count(test, "[libpz4194.so]") == 1,
+                     "the eclipsed library's name is needed once, and the later one's other name goes to the next exporter");
+    const char* const versioned_before[] = { "pmain4194.c", "./libpxv4194.so", "-Wl,--as-needed", "./libpev4194.so", "./libpmv4194.so", "./libpz4194.so", "-Wl,--no-as-needed",
+                                             "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "a library's versioned reference before an eclipsed library needs it", versioned_before, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libposv4194.so.1]") == 1 && cc_mixed_library_needed_count(test, "[libpz4194.so]") == 1,
+                     "the eclipsed versioned library's name is needed once");
+    const char* const after[] = { "pmain4194.c", "-Wl,--as-needed", "./libpe4194.so", "-Wl,--no-as-needed", "./libpx4194.so", "-Wl,--as-needed", "./libpm4194.so",
+                                  "./libpz4194.so", "-Wl,--no-as-needed", "-Wl,-rpath,$ORIGIN", "-MMD", "-MF", "keep.d", "-o", "program", NULL };
+    cc_mixed_refusal(test, "a library's reference after an eclipsed library doesn't need it", after, "undefined reference to 'sp4194'");
     const char* const shared[] = { "named-main.c", "-static", "-L.", "-l:libnoname1470.so", "-MMD", "-MF", "keep.d", "-o", "program", NULL };
     cc_mixed_refusal(test, "a static link refuses a shared library -l:<file> names", shared, "static output cannot use");
-    cc_compat_expect(test, cc_compat_write(test, "libstatic4197.so", "GROUP ( libchoice1470.a )\n"), "write a script named like a shared library");
+    // A script -l:<file> names in a static link: an archive is linked, and a shared library refused, needed or not, as
+    // GNU ld and lld refuse a static link of a dynamic object.
+    const bool scripts = cc_compat_write(test, "libstatic4197.so", "GROUP ( libchoice1470.a )\n") &&
+                         cc_compat_write(test, "libunused4197.so", "GROUP ( libchoice1470.a libnoname1470.so )\n");
+    cc_compat_expect(test, scripts, "write scripts named like shared libraries");
+    const char* const unused[] = { "named-main.c", "-DEXPECTED=17", "-static", "-L.", "-l:libunused4197.so", "-MMD", "-MF", "keep.d", "-o", "program", NULL };
+    cc_mixed_refusal(test, "a static link refuses a shared library a script names", unused, "attempted static link of dynamic object");
     const char* const exact[][10] = {
         { "named-main.c", "-DEXPECTED=17", "-static", "-L.", "-l:libstatic4197.so", "-o", "program", NULL },
         { "named-main.c", "-DEXPECTED=17", "-static", "-L.", "-l:named-static.o", "-o", "program", NULL },

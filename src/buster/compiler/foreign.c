@@ -143,6 +143,10 @@ typedef enum ForeignError
     // library its entry names doesn't define (ForeignFailure.library, .reference the need, and .provider), as glibc's
     // loader refuses the program at startup.
     FOREIGN_ERROR_LIBRARY_VERSION,
+    // With ForeignCommand.static_refuses_libraries: a shared library opened under -Bstatic (or -static), on the command
+    // line, by -l:FILE or by a script, needed or not, as GNU ld and lld refuse it ("attempted static link of dynamic
+    // object").
+    FOREIGN_ERROR_STATIC,
 } ForeignError;
 
 // Which way each phase runs (docs/object-writer-and-linker.md, "Step 5's phases, data-parallel"): its vector path, or
@@ -230,6 +234,10 @@ struct ForeignCommand
     // Whether shared libraries' references and version needs are checked as the direct path checks its -l libraries'
     // (#1590, #2910), as the source driver's mixed links ask. link-foreign keeps its raw-link contract.
     bool library_versions;
+    // Whether a shared library opened under -Bstatic is refused, needed or not (FOREIGN_ERROR_STATIC), as GNU ld and
+    // lld refuse it, as the source driver's mixed links ask: their -Bstatic is the user's -static. link-foreign starts
+    // a static kind's inputs under -Bstatic for the -l search alone, and refuses only a needed library, at conversion.
+    bool static_refuses_libraries;
 };
 
 // A file by its identity (st_dev and st_ino), or 0 and 0 for none.
@@ -308,9 +316,10 @@ struct ForeignLibrary
     // name instead, as GNU ld skips a library whose name a needed one has. A shadowed library is never needed, and
     // its exports bind nothing.
     bool shadowed;
-    // Whether a later one of its name is needed: then, while it isn't needed itself, it provides no library's
-    // reference (foreign_library_export_at), which the needed one's file gets at run time. A reference before it can
-    // still need it, as GNU ld decides left to right, and it then shadows the later one.
+    // Whether a later one of its name is needed: then, while it isn't needed itself, it provides no reference of a
+    // library after it (foreign_library_export_at), which the needed one's file gets at run time. A reference before
+    // it, an object's or a library's, can still need it, as GNU ld decides left to right, and it then shadows the
+    // later one.
     bool eclipsed;
     // The first library on the line by its name (itself for the first), and the next one, plus 1, or 0.
     uint32_t first_named;
@@ -1053,9 +1062,8 @@ static bool foreign_join(char* path, String8 directory, const char* prefix, Stri
 
 // The directory part of a path without the '/'s that end it, as GNU ld's ldirname gives a script's directory: -L pkg/
 // finds a script at pkg//libscript.so and its input bar.so at pkg/bar.so, which a DT_NEEDED entry spells for a library
-// without a soname. Empty for a path without a '/' and for a file in the root, whose script inputs GNU ld looks for in
-// the working directory (ldirname gives "."). The benchmark and the tests also make a -L directory of the runtime's
-// libc script with it.
+// without a soname. Empty for a path without a '/' and for a file in the root, which foreign_script_join tells apart.
+// The benchmark and the tests also make a -L directory of the runtime's libc script with it.
 static String8 foreign_directory(String8 path)
 {
     String8 result = {
@@ -1071,6 +1079,17 @@ static String8 foreign_directory(String8 path)
         result.length -= 1;
     }
     return result;
+}
+
+// `name` in the directory of the script at `script` into `path`, NUL-terminated: the directory without the '/'s that
+// end it (foreign_directory), then '/' and the name, or /name for a script in the root, as lld finds a script's inputs
+// (GNU ld's ldirname gives "." for it and spells them ./name, which finds them only from the root). False for a script
+// without a directory, whose inputs are in the working one, or if it doesn't fit.
+static bool foreign_script_join(char* path, String8 script, String8 name)
+{
+    const String8 directory = foreign_directory(script);
+    const bool rooted = directory.length == 0 && script.length != 0 && script.pointer[0] == '/';
+    return (directory.length != 0 || rooted) && foreign_join(path, directory, rooted ? "/" : "", name, "");
 }
 
 // `name` beside the thin archive at `file` into `path`, NUL-terminated: the archive's path through its last '/', then
@@ -1136,10 +1155,9 @@ static bool foreign_find(const Foreign* foreign, const ForeignInput* input, char
     }
     else
     {
-        // In the script's directory, then in the working directory: GNU ld's only place for a script in the root or
-        // without a directory, which it spells ./name (buster spells it name, as lld does for a script without one).
-        const String8 script = foreign_directory(foreign->inputs[input->parent - 1].path);
-        result = script.length != 0 && foreign_join(path, script, "", input->name, "") && foreign_exists(path);
+        // In the script's directory (foreign_script_join), then in the working directory, then in the -L directories,
+        // as lld finds it.
+        result = foreign_script_join(path, foreign->inputs[input->parent - 1].path, input->name) && foreign_exists(path);
         result = result || (foreign_join(path, none, "", input->name, "") && foreign_exists(path));
         for (uint32_t d = 0; !result && d < command->directory_count; d += 1)
         {
@@ -1189,8 +1207,9 @@ static String8 foreign_map(const char* path, int* error, ForeignFileIdentity* id
 }
 
 // Tells what an input's bytes are, or records why they aren't an input this linker takes.
-static void foreign_open_bytes(ForeignLane* lane, ForeignInput* input, uint64_t position, uint32_t index)
+static void foreign_open_bytes(const Foreign* foreign, ForeignLane* lane, ForeignInput* input, uint64_t position, uint32_t index)
 {
+    const bool static_refuses = foreign->command->static_refuses_libraries && (input->flags & BUSTER_FOREIGN_INPUT_STATIC) != 0;
     if (foreign_bitcode(input->bytes))
     {
         foreign_fail_plugin(lane, position, index, 0, foreign_string("LLVM bitcode"));
@@ -1201,6 +1220,10 @@ static void foreign_open_bytes(ForeignLane* lane, ForeignInput* input, uint64_t 
         if (input->kind == FOREIGN_KIND_NONE)
         {
             foreign_fail(lane, foreign_failure(FOREIGN_ERROR_FORMAT, position, index, 0));
+        }
+        else if (input->kind == FOREIGN_KIND_LIBRARY && static_refuses)
+        {
+            foreign_fail(lane, foreign_failure(FOREIGN_ERROR_STATIC, position, index, 0));
         }
     }
 }
@@ -1214,7 +1237,7 @@ static void foreign_open_input(Foreign* foreign, uint32_t index, ForeignLane* la
     if (input->given)
     {
         input->path = input->name;
-        foreign_open_bytes(lane, input, position, index);
+        foreign_open_bytes(foreign, lane, input, position, index);
     }
     else if (!foreign_find(foreign, input, path))
     {
@@ -1247,7 +1270,7 @@ static void foreign_open_input(Foreign* foreign, uint32_t index, ForeignLane* la
         }
         else if (copy != 0)
         {
-            foreign_open_bytes(lane, input, position, index);
+            foreign_open_bytes(foreign, lane, input, position, index);
         }
     }
 }
@@ -1593,7 +1616,8 @@ static void foreign_read_indices(Foreign* foreign, ForeignLane* lane)
 // every entry again, each probe that found a shadowed library made again (foreign_redecide), and finds every provider
 // again (foreign_retain_providers): the names go to the next library that exports them, or the archive member after
 // it, as GNU ld skips the shadowed one. Shadowing only grows, so the rounds end. A library's needed one eclipses the
-// earlier ones of its name for the providers, which aren't decided left to right, and a newly eclipsed library sends
+// earlier ones of its name for the providers, which aren't decided left to right, except for a referring library before
+// the eclipsed one, whose reference GNU ld has when it comes (foreign_library_export_at); a newly eclipsed library sends
 // the next round to find every provider again too. Within a round, the libraries it makes needed claim their names in
 // link order before any library's providers are followed (foreign_retain_providers), so a library shadowed in the
 // round retains no provider, and the version checks read the needed library of a name (foreign_library_loaded). A
@@ -3644,16 +3668,19 @@ static bool foreign_library_exports_at(const ForeignLibrary* library, const uint
     return exported;
 }
 
-// The first library on the line that exports the name at `version` (foreign_library_exports_at), or UINT32_MAX: not a
-// shadowed one, nor one that a later library of its name eclipses while it isn't needed itself (#4194).
-static uint32_t foreign_library_export_at(const Foreign* foreign, const uint8_t* name, uint32_t length, uint64_t hash, String8 version)
+// The first library on the line that exports the name at `version` (foreign_library_exports_at) for library
+// `referrer`'s reference, or UINT32_MAX: not a shadowed one, nor one before the referrer that a later library of its
+// name eclipses while it isn't needed itself (#4194). GNU ld decides left to right: an eclipsed library after the
+// referrer comes when the reference is there, and is needed for it, which then shadows the later one of its name.
+static uint32_t foreign_library_export_at(const Foreign* foreign, uint32_t referrer, const uint8_t* name, uint32_t length, uint64_t hash, String8 version)
 {
     uint32_t result = UINT32_MAX;
     const uint32_t count = foreign->library_count;
+    const uint32_t referrer_input = foreign->libraries[referrer].input;
     for (uint32_t m = 0; result == UINT32_MAX && m < count; m += 1)
     {
         const ForeignLibrary* library = &foreign->libraries[m];
-        const bool named = !library->shadowed && (library->needed || !library->eclipsed);
+        const bool named = !library->shadowed && (library->needed || !library->eclipsed || referrer_input < library->input);
         result = named && foreign_library_exports_at(library, name, length, hash, version) ? m : UINT32_MAX;
     }
     return result;
@@ -3717,7 +3744,7 @@ static void foreign_retain_providers(Foreign* foreign, uint8_t* needed, ForeignL
             {
                 const String8 version = library->versions.reference_versions[r];
                 const uint32_t m = references->weak[r] == 0 ?
-                                       foreign_library_export_at(foreign, references->name[r], references->length[r], references->hash[r], version) :
+                                       foreign_library_export_at(foreign, l, references->name[r], references->length[r], references->hash[r], version) :
                                        UINT32_MAX;
                 library->providers[r] = m;
                 const bool provided = version.length != 0 && m != UINT32_MAX && m != l;

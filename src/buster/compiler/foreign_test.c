@@ -111,6 +111,9 @@ static const char* const foreign_test_errors[] = {
     [FOREIGN_ERROR_PLUGIN] = "plugin",
     [FOREIGN_ERROR_MEMORY] = "memory",
     [FOREIGN_ERROR_LANES] = "lanes",
+    [FOREIGN_ERROR_LIBRARY_UNDEFINED] = "library undefined",
+    [FOREIGN_ERROR_LIBRARY_VERSION] = "library version",
+    [FOREIGN_ERROR_STATIC] = "static",
 };
 
 static const char* const foreign_test_resolutions[FOREIGN_RESOLUTIONS] = {
@@ -2578,6 +2581,26 @@ static ForeignFailure foreign_test_failure(char** arguments, uint32_t count, Are
     return foreign_test_failure_on(0, 0, arguments, count, arena);
 }
 
+// A command line's failure with ForeignCommand.static_refuses_libraries as the source driver's mixed links set it, or
+// as link-foreign leaves it; and the same failure on more lanes, each slow in turn (foreign_test_decisions).
+static ForeignFailure foreign_test_static_failure(ForeignTestTally* tally, const char* what, char** arguments, uint32_t count, bool refuses, Arena* arena)
+{
+    ForeignCommand command;
+    ForeignFailure result = foreign_arguments(&command, (int)count, arguments, arena);
+    if (result.error == FOREIGN_ERROR_NONE)
+    {
+        Foreign foreign;
+        command.static_refuses_libraries = refuses;
+        foreign_test_watched = what;
+        alarm(BUSTER_FOREIGN_TEST_TIMEOUT_SECONDS);
+        result = foreign_run(&foreign, &command, FOREIGN_PATH_VECTOR, 1, 0);
+        alarm(0);
+        foreign_release(&foreign);
+        foreign_test_decisions(tally, what, &command, &result);
+    }
+    return result;
+}
+
 // lane_run starting no lane: a child limited to the processes it has can't start a thread, and the resolution must
 // fail as FOREIGN_ERROR_LANES, with CPUs given and without, rather than succeed having done nothing. RLIMIT_NPROC
 // doesn't limit root.
@@ -2695,11 +2718,49 @@ static bool foreign_test_refusals(const char* directory, Arena* arena)
                         "a script that doesn't parse", foreign_test_errors[failure.error]);
     failure = foreign_test_failure(bad_option, 1, arena);
     foreign_test_expect(&tally, failure.error == FOREIGN_ERROR_ARGUMENTS && failure.argument == 0, "an unknown option", foreign_test_errors[failure.error]);
+    // A shared library opened under -Bstatic, needed or not, on the command line or by a script, which GNU ld and lld
+    // refuse ("attempted static link of dynamic object"), when the command asks, as the source driver's mixed links do.
+    // Its header is enough: the refusal comes when it is opened. link-foreign's own -Bstatic leaves it to the conversion
+    // (this one then fails as malformed, its header alone).
+    {
+        char dynamic[BUSTER_FOREIGN_TEST_PATH_BYTES];
+        char dynamic_script[BUSTER_FOREIGN_TEST_PATH_BYTES];
+        char dynamic_input[BUSTER_FOREIGN_TEST_PATH_BYTES + 16];
+        snprintf(dynamic, sizeof(dynamic), "%s/static-dynamic.so", directory);
+        snprintf(dynamic_script, sizeof(dynamic_script), "%s/static-script.so", directory);
+        const int input_length = snprintf(dynamic_input, sizeof(dynamic_input), "INPUT ( %s )\n", dynamic);
+        Elf64_Ehdr header = { 0 };
+        memcpy(header.e_ident, ELFMAG, SELFMAG);
+        header.e_ident[EI_CLASS] = ELFCLASS64;
+        header.e_ident[EI_DATA] = ELFDATA2LSB;
+        header.e_ident[EI_VERSION] = EV_CURRENT;
+        header.e_type = ET_DYN;
+        header.e_machine = EM_X86_64;
+        header.e_version = EV_CURRENT;
+        header.e_ehsize = sizeof(Elf64_Ehdr);
+        const bool written = foreign_test_write(dynamic, &header, sizeof(header)) && input_length > 0 && foreign_test_write(dynamic_script, dynamic_input, (uint64_t)input_length);
+        foreign_test_expect(&tally, written, "a shared library under -Bstatic: its files", dynamic);
+        char* static_library[] = { (char*)"-Bstatic", dynamic };
+        char* static_script[] = { (char*)"-Bstatic", dynamic_script };
+        char* dynamic_library[] = { (char*)"-Bstatic", (char*)"-Bdynamic", dynamic };
+        const char* const under = "a shared library under -Bstatic";
+        const char* const scripted = "a script's shared library under -Bstatic";
+        const char* const after = "a shared library after -Bdynamic";
+        const char* const left = "link-foreign's -Bstatic leaves a shared library to the conversion";
+        failure = foreign_test_static_failure(&tally, under, static_library, BUSTER_ARRAY_LENGTH(static_library), true, arena);
+        foreign_test_expect(&tally, failure.error == FOREIGN_ERROR_STATIC && failure.input == 0, under, foreign_test_errors[failure.error]);
+        failure = foreign_test_static_failure(&tally, scripted, static_script, BUSTER_ARRAY_LENGTH(static_script), true, arena);
+        foreign_test_expect(&tally, failure.error == FOREIGN_ERROR_STATIC && failure.input == 1, scripted, foreign_test_errors[failure.error]);
+        failure = foreign_test_static_failure(&tally, after, dynamic_library, BUSTER_ARRAY_LENGTH(dynamic_library), true, arena);
+        foreign_test_expect(&tally, failure.error != FOREIGN_ERROR_STATIC, after, foreign_test_errors[failure.error]);
+        failure = foreign_test_static_failure(&tally, left, static_library, BUSTER_ARRAY_LENGTH(static_library), false, arena);
+        foreign_test_expect(&tally, failure.error != FOREIGN_ERROR_STATIC, left, foreign_test_errors[failure.error]);
+    }
     // A thin archive in the root has its members in the root (#4201), not in the working directory, as bfd finds them.
     // A script's directory drops the '/'s that end it, as GNU ld's ldirname does: -L pkg/ finds a script at
-    // pkg//libscript.so and its input at pkg/bar.so. A script in the root or without a directory has none, and GNU ld
-    // looks for its inputs in the working directory. A -L directory that ends in '/' takes a second one, as GNU ld
-    // joins it, which a script's input found there without a soname gives its DT_NEEDED entry.
+    // pkg//libscript.so and its input at pkg/bar.so. A script in the root has its inputs at /name, as lld finds them,
+    // and one without a directory has them in the working directory. A -L directory that ends in '/' takes a second
+    // one, as GNU ld joins it, which a script's input found there without a soname gives its DT_NEEDED entry.
     {
         char joined[BUSTER_FOREIGN_PATH_BYTES] = { 0 };
         const bool rooted = foreign_beside(joined, BUSTER_S8("/thin.a"), BUSTER_S8("standalone.o")) && strcmp(joined, "/standalone.o") == 0;
@@ -2720,6 +2781,22 @@ static bool foreign_test_refusals(const char* directory, Arena* arena)
         foreign_test_expect(&tally, root, "a script in the root has no directory", "/libscript.so");
         const bool bare = foreign_directory(BUSTER_S8("libscript.so")).length == 0;
         foreign_test_expect(&tally, bare, "a script without a directory has none", "libscript.so");
+        // A script's input beside it: in the root at /name, as lld finds it, and none for a script without a directory,
+        // whose inputs are in the working one.
+        static const char* const scripts[] = { "/libscript.so", "//libscript.so", "pkg//libscript.so", "/usr/lib/libscript.so" };
+        static const char* const besides[] = { "/bar.so", "/bar.so", "pkg/bar.so", "/usr/lib/bar.so" };
+        for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(scripts); k += 1)
+        {
+            memset(joined, 0, sizeof(joined));
+            const String8 script_path = {
+                .pointer = (char*)scripts[k],
+                .length = strlen(scripts[k]),
+            };
+            const bool placed = foreign_script_join(joined, script_path, BUSTER_S8("bar.so")) && strcmp(joined, besides[k]) == 0;
+            foreign_test_expect(&tally, placed, "a script's input beside it", scripts[k]);
+        }
+        const bool unplaced = !foreign_script_join(joined, BUSTER_S8("libscript.so"), BUSTER_S8("bar.so"));
+        foreign_test_expect(&tally, unplaced, "a script without a directory has its inputs in the working one", "libscript.so");
     }
     // Nested states restore all three input controls, including after changing them again inside an inner state.
     char* states[] = { (char*)"--as-needed", (char*)"-Bstatic", (char*)"--whole-archive", (char*)"--push-state", (char*)"--no-as-needed",

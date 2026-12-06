@@ -111,10 +111,13 @@ and every COMDAT group's fate.
   only once it loads), a thin archive's missing member, a member that isn't an
   object, a script that doesn't parse, a `-l` name no directory has, a missing
   file, a FIFO (refused, not waited on), an input of four bytes (the ELF
-  magic alone) and an unknown option; and the paths of a thin archive's members
+  magic alone), an unknown option, and a shared library under `-Bstatic`, on
+  the line or by a script, when the command refuses it as the mixed route's
+  does (`static_refuses_libraries`); and the paths of a thin archive's members
   beside it, in the root for an archive in the root (#4201); a script's
   directory without the slashes that end it, as GNU ld's `ldirname` gives it,
-  and none for a script in the root, whose inputs GNU ld looks for in the
+  and none for a script in the root or without a directory, whose inputs
+  `foreign_find` then looks for at `/name` (in the root, as lld does) or in the
   working directory; and a `-L` directory that ends in a slash joined with a
   second one, as GNU ld joins it. Each malformed object and each file
   that fails is resolved again on 2 and 3 lanes, each lane in turn pausing
