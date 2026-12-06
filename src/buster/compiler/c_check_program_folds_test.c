@@ -52,6 +52,128 @@ static CheckTestFolds check_test_folds_summary(const Tier0Code* code, Arena* are
     return folds;
 }
 
+// #4281: object-access widths and counts checked against clang 23.1.4 -O0 on tests/checker/volatile-reads.c.
+// Count memory reads and their bytes in the emitted records, including frame accesses: a LOCAL narrowed by its
+// consumer used to read one byte instead of four, and a discarded LOCAL or record read none. The large record has
+// one loop load and its two tail loads;
+// its loop bound covers 4096 bytes, while the entry limit makes an object-size-dependent unrolling fail this test.
+static void check_test_program_volatile_reads(CheckTest* test)
+{
+    typedef struct CheckTestVolatileRead CheckTestVolatileRead;
+    struct CheckTestVolatileRead
+    {
+        const char* name;
+        uint32_t reads;
+        uint32_t bytes;
+        uint32_t marked;
+        bool loop;
+    };
+    static const CheckTestVolatileRead cases[] = {
+        { "narrow_local", 1, 4, 1, false },
+        { "discard_local", 1, 4, 1, false },
+        { "discard_parameter", 1, 4, 1, false },
+        { "twice_local", 2, 8, 2, false },
+        { "discard_record", 1, 8, 1, false },
+        { "discard_comma", 2, 16, 2, false },
+        { "discard_conditional", 2, 16, 2, false },
+        { "discard_mixed_conditional", 1, 8, 1, false },
+        { "discard_plain", 0, 0, 0, false },
+        { "discard_unqualified", 0, 0, 0, false },
+        { "discard_odd", 3, 13, 3, false },
+        { "discard_large", 3, 11, 3, true },
+        { "assign_record", 1, 8, 0, false },
+        { "discard_address", 0, 0, 0, false },
+        { "discard_size", 0, 0, 0, false },
+        { "discard_statement", 1, 8, 1, false },
+        { "discard_selected", 1, 8, 1, false },
+        { "discard_compound", 2, 12, 2, false },
+        { "discard_conditional_assignment", 2, 16, 1, false },
+    };
+    CheckTestFixtures fixture = { .storage = arena_reserve(UINT64_C(1) << 20) };
+    char path[PATH_MAX + 128];
+    snprintf(path, sizeof(path), "%s/checker/volatile-reads.c", check_test_fixture_root);
+    uint64_t length = 0;
+    const char* source = fixture.storage.base != NULL ? check_test_fixture_read(&fixture, path, &length) : NULL;
+    static InternTable identifiers;
+    static Preprocessor pp;
+    static Parser parser;
+    const PPOptions preprocessing = { .language = { .standard = 2017, .gnu = true }, .no_standard_includes = true };
+    CheckTestTypes types = { 0 };
+    Arena input_arena = arena_reserve(UINT64_C(1) << 26);
+    Arena output = arena_reserve(UINT64_C(1) << 26);
+    Arena bytes = arena_reserve(UINT64_C(1) << 22);
+    Arena scratch = arena_reserve(UINT64_C(1) << 26);
+    const ParseOptions parsing = { 0 };
+    const CheckOptions checking = { 0 };
+    CheckInput input = { 0 };
+    CheckStream stream = { 0 };
+    CheckInitializers plans = { 0 };
+    CheckAsms asms = { 0 };
+    CheckProgram program = { 0 };
+    CheckProgramCode code = { 0 };
+    bool ready = source != NULL && length != 0 && length <= UINT32_MAX && input_arena.base != NULL && output.base != NULL &&
+                 bytes.base != NULL && scratch.base != NULL && intern_initialize(&identifiers) && pp_initialize(&pp, &preprocessing, &identifiers) &&
+                 pp_run_source(&pp, path, (const uint8_t*)source, (uint32_t)length) && check_test_types_open(&types) &&
+                 parse_initialize(&parser, &parsing, preprocessing.language) && parse_translation_unit(&parser, &pp) && parser.errors == 0 &&
+                 check_input(&input, &parser, &pp, &types.table, &input_arena, &scratch) &&
+                 check_graph_run(&types.table, &input.graph, &input_arena, &scratch, &checking, &stream) && stream.report_count == 0 &&
+                 check_initializers_run(&plans, &input, &stream, &parser, &types.table, &input_arena, &scratch) &&
+                 check_asms_run(&asms, &input, &stream, &types.table, &input_arena, &scratch);
+    const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers };
+    ready = ready && check_program(&program, &parser, &input, &stream, &types.table, options, &input_arena, &scratch) &&
+            check_program_emit(&code, &program, &parser, &identifiers, (LinkCapacity){ 0 }, false, &output, &bytes, &scratch, NULL, NULL, false, true);
+    check_test_expect(test, ready && code.lowered.count == BUSTER_ARRAY_LENGTH(cases), "volatile reads: all functions lower");
+    for (uint32_t f = 0; ready && f < code.lowered.count && f < BUSTER_ARRAY_LENGTH(cases); f += 1)
+    {
+        const Tier0Function* function = code.lowered.functions + f;
+        uint32_t marked = 0;
+        uint32_t backward = 0;
+        bool loop_bound = false;
+        for (uint32_t i = 0; i < function->count; i += 1)
+        {
+            marked += function->kinds[i] == BUSTER_TYPED_LOAD && (function->values[i] & BUSTER_TYPED_ACCESS_VOLATILE) != 0;
+            backward += function->kinds[i] == BUSTER_TYPED_JUMP && function->values[i] < i;
+            loop_bound = loop_bound || (function->kinds[i] == BUSTER_TYPED_CONST && function->values[i] == 512);
+        }
+        const Tier0Code compiled = tier0_compile(function, &scratch);
+        const bool valid = compiled.error == TIER0_OK && x86_validate(compiled.records, compiled.count) == compiled.count;
+        uint64_t* reads = BUSTER_ARENA_PUSH_ARRAY(&scratch, uint64_t, (uint64_t)compiled.count + 1);
+        uint64_t* writes = BUSTER_ARENA_PUSH_ARRAY(&scratch, uint64_t, (uint64_t)compiled.count + 1);
+        uint32_t read_count = 0;
+        uint32_t read_bytes = 0;
+        if (valid && reads != NULL && writes != NULL)
+        {
+            x86_instructions_effects(compiled.records, compiled.count, reads, writes);
+            for (uint32_t r = 0; r < compiled.count; r += 1)
+            {
+                const X86Instruction* record = compiled.records + r;
+                const X86Effects* effects = x86_effects(record->form);
+                const bool memory = (record->mode & BUSTER_X86_MODE_MEMORY) != 0 && (effects->memory & BUSTER_X86_MEMORY_EFFECT_ADDRESS) == 0;
+                if (memory && (reads[r] & BUSTER_X86_RESOURCE_MEMORY) != 0)
+                {
+                    read_count += 1;
+                    read_bytes += x86_form_description(record->form)->operand_bytes;
+                }
+            }
+        }
+        char description[256];
+        snprintf(description, sizeof(description), "volatile reads: %s has %u marked loads, %u native reads of %u bytes (got %u, %u, %u)",
+                 cases[f].name, cases[f].marked, cases[f].reads, cases[f].bytes, marked, read_count, read_bytes);
+        check_test_expect(test, valid && reads != NULL && writes != NULL && marked == cases[f].marked && read_count == cases[f].reads &&
+                                    read_bytes == cases[f].bytes && backward == (cases[f].loop ? 1u : 0u) &&
+                                    (!cases[f].loop || (loop_bound && function->count <= 96)), description);
+    }
+    parse_release(&parser);
+    check_test_types_close(&types);
+    arena_release(&scratch);
+    arena_release(&bytes);
+    arena_release(&output);
+    arena_release(&input_arena);
+    pp_release(&pp);
+    intern_release(&identifiers);
+    arena_release(&fixture.storage);
+}
+
 static void check_test_program_folds(CheckTest* test, const char* clang)
 {
     // The functions in source order, the lowering's order of a unit's definitions, and what each must do.
@@ -139,4 +261,5 @@ static void check_test_program_folds(CheckTest* test, const char* clang)
     // Folded homes against writes through pointers to them, natively against clang: x's home read into x + 1 before *q
     // stores 7 into it, x = x op v with x written through q between, and a value read before a call that changes it.
     check_test_program_suite(test, "checker/programs/program-folds", clang);
+    check_test_program_volatile_reads(test);
 }

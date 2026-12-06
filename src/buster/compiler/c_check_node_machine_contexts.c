@@ -34,8 +34,8 @@ static bool node_machine_constant_takes(const NodeMachine* machine, uint32_t r)
     return takes;
 }
 
-// The child's context as the tasks give it (check_lower_template_child_context): `address`, or discarded where the target
-// is void and the child is a store of an aggregate, a bit-field's assignment or update, or a comma.
+// The child's context as the tasks give it (check_lower_template_child_context): `address`, or its expansion's void
+// context (check_lower_discards).
 static uint8_t node_machine_child_context(const NodeMachine* machine, uint32_t child, bool address, TypeId target)
 {
     uint8_t context = address ? BUSTER_CHECK_LOWER_TEMPLATE_ADDRESS : 0;
@@ -46,7 +46,16 @@ static uint8_t node_machine_child_context(const NodeMachine* machine, uint32_t c
         const uint32_t destination = node_machine_record_left(machine, child);
         const bool bit_field = (op == CHECK_OP_ASSIGN || (op >= CHECK_OP_PRE_INCREMENT && op <= CHECK_OP_BIT_XOR_ASSIGN)) && destination < child &&
                                (node_machine_record_flags(machine, destination) & BUSTER_CHECK_BIT_FIELD) != 0;
-        context = (store && (node_machine_record_facts(machine, child) & BUSTER_CHECK_LOWER_TYPE_AGGREGATE) != 0) || bit_field || op == CHECK_OP_COMMA ? BUSTER_CHECK_LOWER_TEMPLATE_DISCARD : 0;
+        const bool aggregate = (node_machine_record_facts(machine, child) & BUSTER_CHECK_LOWER_TYPE_AGGREGATE) != 0;
+        const TypeId type = node_machine_record_type(machine, child);
+        const uint8_t kind = aggregate ? type_kind(machine->types, type_conversion_operand(machine->types, type)) : 0;
+        const bool record = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION;
+        // The comparison-only window and its reference keep unmarked reads (NodeMachine.marks). Forwarding a record's
+        // discard is needed for the marked lowering's accesses, which those forms do not represent.
+        const bool forwarded = machine->marks && record &&
+                               (node_machine_record_category(machine, child) == CHECK_LVALUE || op == CHECK_OP_CONDITIONAL || op == CHECK_OP_SELECT ||
+                                op == CHECK_OP_STATEMENT_VALUE || op == CHECK_OP_CONVERT);
+        context = (store && aggregate) || bit_field || op == CHECK_OP_COMMA || forwarded ? BUSTER_CHECK_LOWER_TEMPLATE_DISCARD : 0;
     }
     return context;
 }
@@ -531,15 +540,14 @@ static inline __attribute__((always_inline)) CheckLowerTemplate node_machine_cla
              !check_input_bit(machine->declaration_bits, known_object - 1, BUSTER_CHECK_BITS_STATIC))
     {
     }
-    else if (!address && category == CHECK_LVALUE && (facts & BUSTER_CHECK_LOWER_TYPE_ATOMIC) != 0)
+    else if ((discard && aggregate) || (!address && category == CHECK_LVALUE && (facts & BUSTER_CHECK_LOWER_TYPE_ATOMIC) != 0))
     {
     }
-    else if (machine->marks && !address && category == CHECK_LVALUE && check_lower_volatile(class, node_machine_record_type(machine, r)) &&
-             !(op == CHECK_OP_VALUE && known && node_machine_local(machine, known_object)))
+    else if (machine->marks && !address && category == CHECK_LVALUE && check_lower_volatile(class, node_machine_record_type(machine, r)))
     {
         // A volatile lvalue's read (#3310), whose access the lowering's tasks mark (check_lower_access): no template of
-        // the lowering's has it, and no row of X's its mark. (A local's by name is the tasks' LOCAL, with no mark: the
-        // row below's.)
+        // the lowering's has it, and no row of X's its mark. Locals also need explicit LOADs to preserve their width
+        // and discarded reads (#4281); a plain LOCAL row would let the backend fold either away.
     }
     else if (constant_kind != CHECK_CONSTANT_NONE && op != CHECK_OP_INITIALIZE && node_machine_record_fault(machine, r) == CHECK_FAULT_NONE &&
              (node_machine_record_flags(machine, r) & (BUSTER_CHECK_SIDE_EFFECT | BUSTER_CHECK_FP_ENVIRONMENT)) == 0 &&

@@ -1595,17 +1595,29 @@ static inline __attribute__((always_inline)) void tape_cc_discard(TapeCC* cc, co
 
 static inline void tape_cc_convert(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to_type);
 
-// A packed bit-field's unit that would pass its record's end (TapeType.count, its bytes in the record: 3, or 5 to 7,
-// #3820) is read as two loads that overlap, of 2 bytes or of 4, the second shifted over the first: the bytes they share
-// are the same. `high` takes the second (it is read first: `reg` may be the address's own register).
+// A storage run of 3 or 5 to 7 bytes (#4279): disjoint 1-, 2- and 4-byte loads touch every byte once, including a
+// volatile run. The high part is read first because `reg` may be the address's own register.
 static void tape_cc_bitfield_span_load(TapeCC* cc, const TapeValue* m, uint32_t span, uint32_t reg, uint32_t high)
 {
-    const uint32_t step = span > 4u ? span - 4u : 1u;
-    const uint32_t load = span > 4u ? 0x8bu : (0xb7u | BUSTER_TAPE_X_0F);
+    const uint32_t step = span > 4u ? 4u : 2u;
+    const uint32_t tail = span - step;
     TapeValue upper = *m;
     upper.disp += (int32_t)step;
-    tape_x_rm(cc, load, high, &upper, 0);
-    tape_x_rm(cc, load, reg, m, 0);
+    if (tail == 3u)
+    {
+        TapeValue last = upper;
+        last.disp += 2;
+        tape_x_rm(cc, 0xb6 | BUSTER_TAPE_X_0F, high, &last, 0);
+        tape_x_rr(cc, 0xc1, 4, high);
+        tape_x_imm8(cc, 16);
+        // The shifted high byte is above the word: a 16-bit or reads the word without another temporary.
+        tape_x_rm(cc, 0x0b | BUSTER_TAPE_X_66, high, &upper, 0);
+    }
+    else
+    {
+        tape_x_rm(cc, (tail == 1u ? 0xb6u : 0xb7u) | BUSTER_TAPE_X_0F, high, &upper, 0);
+    }
+    tape_x_rm(cc, step == 4u ? 0x8bu : (0xb7u | BUSTER_TAPE_X_0F), reg, m, 0);
     tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 4, high);
     tape_x_imm8(cc, (int32_t)(8u * step));
     tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, high, reg);
@@ -1772,15 +1784,22 @@ static __attribute__((noinline)) void tape_cc_bitfield_store64(TapeCC* cc, TapeV
     }
     if (__builtin_expect(span != 0, 0))
     {
-        // Two stores that overlap, as the loads did: the low bytes, then the high ones shifted down.
-        const uint32_t step = span > 4u ? span - 4u : 1u;
-        const uint32_t store = span > 4u ? 0x89u : (0x89u | BUSTER_TAPE_X_66);
+        // The same disjoint pieces as the load: no neighboring member and no byte written twice.
+        const uint32_t step = span > 4u ? 4u : 2u;
+        const uint32_t tail = span - step;
         TapeValue upper = *target;
         upper.disp += (int32_t)step;
-        tape_x_rm(cc, store, TAPE_R11, target, 0);
+        tape_x_rm(cc, step == 4u ? 0x89u : (0x89u | BUSTER_TAPE_X_66), TAPE_R11, target, 0);
         tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 5, TAPE_R11);
         tape_x_imm8(cc, (int32_t)(8u * step));
-        tape_x_rm(cc, store, TAPE_R11, &upper, 0);
+        tape_x_rm(cc, tail == 1u ? (0x88u | BUSTER_TAPE_X_BYTE) : (0x89u | BUSTER_TAPE_X_66), TAPE_R11, &upper, 0);
+        if (tail == 3u)
+        {
+            upper.disp += 2;
+            tape_x_rr(cc, 0xc1, 5, TAPE_R11);
+            tape_x_imm8(cc, 16);
+            tape_x_rm(cc, 0x88 | BUSTER_TAPE_X_BYTE, TAPE_R11, &upper, 0);
+        }
     }
     else
     {

@@ -370,7 +370,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   ([why](../tape-path.md#a-bodys-tokens-copied-as-runs-3743)): empty
   arguments at either end and in the middle, parameters with and without
   white space around them, and `##` operands.
-- **Volatile accesses** (#4196, `tape_test_volatiles`). 29 programs are each
+- **Volatile accesses** (#4196, #4279, #4280, `tape_test_volatiles`). Programs are each
   given a volatile object's address, and each access the C program makes must
   be one instruction's at the object's own width: a value discarded (`(void)*p`,
   an expression statement, a comma's left operand, a statement expression's,
@@ -378,8 +378,13 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   or a return, tested (`if`, `!`, `==`, `&&`, `||`, `do`-`while`, `switch`), a
   record's member and a volatile member, two bit-fields of one 32-bit unit,
   `float`, `double`, `long double`, a pointer and `__int128` (two 8-byte
-  halves), and two discarded assignments and a compound one, which are not
-  read back. A result can't tell a narrower read, so the test counts: the
+  halves), and discarded and used assignments, compound assignments and
+  increments. A used assignment keeps its converted result without rereading
+  the destination: a register or immediate for ordinary scalars, an
+  unqualified temporary for bit-fields, long doubles and 128-bit values.
+  The assignment regressions under `tests/tape/volatile-assignments/` cover
+  narrowing, signedness, boolean and floating conversions, a volatile pointer,
+  and prefix and postfix results. A result can't tell a narrower read, so the test counts: the
   object lies at or across a page kept `PROT_NONE`, each fault there is
   counted as a read or a write (the fault's error code), the page is opened
   for that one instruction (the trap flag stops the program after it) and
@@ -390,8 +395,10 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   object stay as they were. The counts and results are clang 23.1's at `-O2`,
   and `--cross-check` checks clang's object and the full pipeline's
   (`--no-tape`) against them too. Against the path before #4196 21 of them
-  fail. A bit-field narrower than its declared type, whose unit's bytes the
-  path reads and writes whole where clang takes fewer, is not among them.
+  fail. The bit-field regressions under `tests/tape/volatile-bitfields/`
+  also place runs beside ordinary members: byte, short and int units, signed
+  fields, unnamed fields, zero-width separators, union alternatives, and
+  3-, 5-, 6- and 7-byte runs. Reads and writes must stay within the run.
 - **Search directories.** Five directories of real files, searched in
   turn ([what their lists are for](../tape-path.md#the-units-files-3743)).
   Two names that are nowhere have every directory listed or given up on,
@@ -843,6 +850,14 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
 
 ## Strictness (#3820)
 
+A comma operator in an evaluated constant initializer leaves the tape path
+(#4282). Keeping only its right operand could accept a discarded object read,
+such as `int z = (x, 1)`, as a constant. The full checker distinguishes those
+errors from GNU constant-comma extensions; `-w` cannot suppress this handoff.
+Unevaluated operands such as `sizeof` retain their existing handling. The
+refusals under `tests/tape/constant-initializers/` cover ordinary and volatile
+object reads, static locals, and nested aggregate initializers.
+
 #3817's step 1 makes the path leave every unit the full pipeline would print something for, so that a unit it writes
 is one the full pipeline would write silently. A check is the full pipeline's rule where the path holds what the rule
 reads, and wider where it doesn't (the unit leaves; the floor above says how many silent units that costs). Each check
@@ -1126,10 +1141,15 @@ is one test where the code is hot, without a branch inside, and a cold function 
   compared, in sizeof's operand or cast to another aligned pointer. Under `-w` there are no views: the warning is off,
   and the incompatible pointer they make would be an error `-w` keeps (the RAD Debugger's PE headers take such
   addresses).
-- **Packed bit-fields at a record's end**: a packed bit-field whose unit (4 or 8 bytes, placed from the record's
-  start) would pass its record's end keeps the unit's bytes that are in the record (TapeType.count: 3, or 5 to 7) and
-  is read and written in an 8-byte unit's code as two overlapping loads and stores of 2 or 4 bytes
-  (`tape_cc_bitfield_spans`, `tape_cc_bitfield_span_load`); a static initializer writes those bytes alone.
+- **Bit-field access units** (#4279): an ordinary member, a zero-width separator or the record's end closes a
+  contiguous run. `tape_cc_bitfield_units` gives runs of up to eight bytes one rounded storage unit, bounded by the
+  next member or the record's end; longer runs keep each field's existing unit clipped to those bounds. A union's
+  bit-fields each have their own unit. The access's byte and bit offsets change together, preserving the field's
+  absolute position and the record's layout and ABI. Unnamed nonzero fields contribute to the bounds. A unit of
+  3 or 5 to 7 bytes uses `TapeType.count` and disjoint 1-, 2- and 4-byte loads and stores
+  (`tape_cc_bitfield_span_load`), so no byte is accessed twice and no neighboring ordinary member is accessed;
+  a static initializer writes those same bytes. This fixes neighboring-member accesses; matching every Clang
+  access choice within a longer bit-field run is outside this change.
 - **Names declared twice in one scope** (clang's redefinition): an automatic object declared where its name is a local
   already (one test of the binding's kind, which is rarely a local's) is one of the same scope where its slot came after
   the innermost control's start, or where that control is the function's, whose body's outermost block holds the

@@ -4003,6 +4003,27 @@ static inline __attribute__((always_inline)) void check_lower_convert_operand(Ch
     }
 }
 
+// Nodes whose void context is handled by their expansion rather than a following conversion. A record's lvalue must
+// keep the context until its read, before forwarding through a comma, conditional or wrapper erases its qualifiers.
+static bool check_lower_discards(const CheckLowerWriter* writer, uint32_t node)
+{
+    const CheckProgram* program = writer->program;
+    const CheckGraph* graph = &program->input->graph;
+    const CheckStream* stream = program->stream;
+    const CheckOp op = graph->ops[node];
+    const bool store = op == CHECK_OP_ASSIGN || op == CHECK_OP_INITIALIZE;
+    const uint32_t destination = graph->operand0[node];
+    const bool bit_field = (op == CHECK_OP_ASSIGN || (op >= CHECK_OP_PRE_INCREMENT && op <= CHECK_OP_BIT_XOR_ASSIGN)) && destination < stream->count &&
+                           (check_stream_flags(stream, destination) & BUSTER_CHECK_BIT_FIELD) != 0;
+    const TypeId type = check_stream_type(stream, node);
+    const bool aggregate = check_lower_aggregate(writer, type);
+    const uint8_t kind = aggregate ? type_kind(program->types, type_conversion_operand(program->types, type)) : 0;
+    const bool record = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION;
+    return bit_field || op == CHECK_OP_COMMA || (aggregate && store) ||
+           (record && (check_stream_category(stream, node) == CHECK_LVALUE || op == CHECK_OP_CONDITIONAL || op == CHECK_OP_SELECT ||
+                       op == CHECK_OP_STATEMENT_VALUE || op == CHECK_OP_CONVERT));
+}
+
 // An operand pushed with its conversion. A pending overload set's leaf (its value's overload head) is refused; a unit
 // without overload sets has none, and its operands don't read their payload rows for it (#1048: on the 9700X that read
 // cost sqlite3.c's statements 0.38 ms, docs/c-lowering.md's "The operands' overload tests").
@@ -4011,15 +4032,7 @@ static void check_lower_expression(CheckLowerWriter* writer, uint32_t node, bool
     const CheckProgram* program = writer->program;
     if (node < program->stream->count && (!writer->overloads || check_stream_overload_head(program->stream, node) == 0))
     {
-        // A statement's assignment of an aggregate copies the bytes and leaves no address to discard, and one into a
-        // bit-field (an update's too) leaves no value. A discarded comma discards its right operand in its place.
-        const CheckOp op = program->input->graph.ops[node];
-        const bool store = op == CHECK_OP_ASSIGN || op == CHECK_OP_INITIALIZE;
-        const uint32_t destination = program->input->graph.operand0[node];
-        const bool bit_field = (op == CHECK_OP_ASSIGN || (op >= CHECK_OP_PRE_INCREMENT && op <= CHECK_OP_BIT_XOR_ASSIGN)) &&
-                               destination < program->stream->count && (check_stream_flags(program->stream, destination) & BUSTER_CHECK_BIT_FIELD) != 0;
-        const bool discard = !address && target == BUSTER_TYPE_VOID &&
-                             ((store && check_lower_aggregate(writer, check_stream_type(program->stream, node))) || bit_field || op == CHECK_OP_COMMA);
+        const bool discard = !address && target == BUSTER_TYPE_VOID && check_lower_discards(writer, node);
         if (!address && !discard)
         {
             check_lower_convert_operand(writer, node, check_stream_type(program->stream, node), target);
@@ -4048,17 +4061,7 @@ static void check_lower_operand(CheckLowerWriter* writer, uint32_t node, uint32_
                                operand - 3 < graph->argument_counts[node] ? graph->argument_nodes[graph->argument_offsets[node] + operand - 3] : BUSTER_CHECK_NONE;
         if (child < stream->count)
         {
-            // check_lower_expression's discard: a statement's aggregate assignment, a bit-field's store or update, a comma.
-            bool discard = false;
-            if (!address && target == BUSTER_TYPE_VOID)
-            {
-                const CheckOp op = graph->ops[child];
-                const bool store = op == CHECK_OP_ASSIGN || op == CHECK_OP_INITIALIZE;
-                const uint32_t destination = graph->operand0[child];
-                const bool bit_field = (op == CHECK_OP_ASSIGN || (op >= CHECK_OP_PRE_INCREMENT && op <= CHECK_OP_BIT_XOR_ASSIGN)) && destination < stream->count &&
-                                       (check_stream_flags(stream, destination) & BUSTER_CHECK_BIT_FIELD) != 0;
-                discard = (store && check_lower_aggregate(writer, check_stream_type(stream, child))) || bit_field || op == CHECK_OP_COMMA;
-            }
+            const bool discard = !address && target == BUSTER_TYPE_VOID && check_lower_discards(writer, child);
             if (!address && !discard && target != 0)
             {
                 const TypeId from = check_stream_type(stream, child);
@@ -13941,7 +13944,7 @@ static void check_lower_region(CheckLowerWriter* writer, CheckLowerTask task)
         }
         const uint32_t end = writer->local_count;
         const TypeId type = check_stream_type(program->stream, task.node);
-        const uint8_t class = task.address ? BUSTER_TYPED_CLASS_U64 : check_lower_value_class(writer, type);
+        const uint8_t class = task.discard ? BUSTER_TYPED_CLASS_VOID : task.address ? BUSTER_TYPED_CLASS_U64 : check_lower_value_class(writer, type);
         const uint32_t result = class == BUSTER_TYPED_CLASS_VOID ? BUSTER_CHECK_NONE :
                                 task.address                     ? check_lower_temporary(writer, class) :
                                                                    check_lower_temporary_of(writer, type);
@@ -13973,7 +13976,7 @@ static void check_lower_region(CheckLowerWriter* writer, CheckLowerTask task)
             check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, copy);
             check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = type_size(program->types, converted), .address = false });
         }
-        check_lower_operand(writer, task.node, 0, task.address, converted);
+        check_lower_operand(writer, task.node, 0, task.address, task.discard ? BUSTER_TYPE_VOID : converted);
         if (copied)
         {
             check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, copy);
@@ -14164,11 +14167,16 @@ static __attribute__((noinline)) CheckLowerJoin check_lower_join(CheckLowerWrite
 // arms (check_lower_conditional_target; 0 for none), that conversion's task tagged with the arm's node, so that it folds
 // into a constant arm's CONST after the arm's own: a vector's conditional (`vector`) splats a scalar arm, as a vector
 // operator splats a scalar operand (check_lower_vector_operand).
-static inline __attribute__((always_inline)) void check_lower_logical_arm(CheckLowerWriter* writer, uint32_t node, uint32_t arm, TypeId type, bool vector, TypeId target)
+static inline __attribute__((always_inline)) void check_lower_logical_arm(CheckLowerWriter* writer, uint32_t node, uint32_t arm, TypeId type, bool vector, TypeId target,
+                                                                         bool discard)
 {
     if (vector)
     {
         check_lower_vector_operand(writer, node, arm, type);
+    }
+    else if (discard)
+    {
+        check_lower_operand(writer, node, arm, false, BUSTER_TYPE_VOID);
     }
     else
     {
@@ -14385,7 +14393,8 @@ static __attribute__((noinline)) bool check_lower_condition_branches(CheckLowerW
 // conditional (check_lower_vector_operation's), with `vector` set, which splats a scalar arm (check_lower_logical_arm):
 // check_lower_expand's copy, with `vector` false, has no test of it.
 static inline __attribute__((always_inline)) void check_lower_logical(CheckLowerWriter* writer, const CheckProgram* program, uint32_t node, CheckOp op, uint32_t a,
-                                                                      uint32_t b, TypeId type_a, TypeId type_b, const CheckValue* value, uint8_t class, bool vector)
+                                                                      uint32_t b, TypeId type_a, TypeId type_b, const CheckValue* value, uint8_t class, bool vector,
+                                                                      bool discard)
 {
     const bool reuse = op == CHECK_OP_CONDITIONAL && a == b;
     bool truth = false;
@@ -14398,15 +14407,15 @@ static inline __attribute__((always_inline)) void check_lower_logical(CheckLower
     const bool converted = below.kind == CHECK_LOWER_CONVERSION && below.value == (uint64_t)node + 1;
     const CheckLowerJoin join = converted && !vector && !reuse ? check_lower_join(writer, node, op, value->type, class, b, known, truth) :
                                 (CheckLowerJoin){ .constant = op == CHECK_OP_LOGICAL_OR, .target = 0, .joined = class, .constant_class = BUSTER_TYPED_CLASS_I32 };
-    const TypeId target = join.target;
-    const uint8_t joined = join.joined;
+    const TypeId target = discard ? BUSTER_TYPE_VOID : join.target;
+    const uint8_t joined = discard ? BUSTER_TYPED_CLASS_VOID : join.joined;
     const uint8_t constant_class = join.constant_class;
     const uint64_t constant = join.constant;
     if (known)
     {
         if (conditional)
         {
-            check_lower_logical_arm(writer, node, truth ? 1 : 2, value->type, vector, target);
+            check_lower_logical_arm(writer, node, truth ? 1 : 2, value->type, vector, target, discard);
         }
         else if (decided)
         {
@@ -14430,7 +14439,7 @@ static inline __attribute__((always_inline)) void check_lower_logical(CheckLower
         check_lower_mark(writer, end);
         if (conditional)
         {
-            check_lower_logical_arm(writer, node, 2, value->type, vector, target);
+            check_lower_logical_arm(writer, node, 2, value->type, vector, target, discard);
         }
         else
         {
@@ -14454,7 +14463,7 @@ static inline __attribute__((always_inline)) void check_lower_logical(CheckLower
             }
             else
             {
-                check_lower_logical_arm(writer, node, 1, value->type, vector, target);
+                check_lower_logical_arm(writer, node, 1, value->type, vector, target, discard);
             }
         }
         else
@@ -14532,7 +14541,7 @@ static __attribute__((noinline)) void check_lower_vector_operation(CheckLowerWri
     {
         const CheckValue value = check_stream_value(stream, node);
         check_lower_logical(writer, program, node, op, a, b, stream->conversions[node].operands[0].type, stream->conversions[node].operands[1].type,
-                            &value, BUSTER_TYPED_CLASS_VECTOR, true);
+                            &value, BUSTER_TYPED_CLASS_VECTOR, true, false);
     }
     else if (op == CHECK_OP_NEGATIVE || op == CHECK_OP_BIT_NOT)
     {
@@ -17922,14 +17931,15 @@ static bool check_lower_segment_access(const CheckLowerWriter* writer, uint32_t 
 // struct's, a union's, a complex value's, a __float128's, a wide _BitInt's limbs or a transport vector's), which the
 // value's consumers (a copy, a call's argument, a register return, a complex operation, a comma's or a conditional's
 // forwarding) would read as a flat address: its bytes copied to a frame object of its own through the segment's override
-// (check_lower_copy_segmented, which clang's code does the same as for a copy), whose address the value is. A discarded one
-// is its address alone, as anywhere else, which nothing reads.
+// (check_lower_copy_segmented, which clang's code does the same as for a copy), whose address the value is. A discarded
+// nonvolatile one only evaluates its address.
 static __attribute__((noinline)) void check_lower_segment_read(CheckLowerWriter* writer, uint32_t node, const CheckValue* value, bool discard)
 {
     const TypeTable* types = writer->program->types;
     if (discard)
     {
-        check_lower_expression(writer, node, true, 0);
+        check_lower_instruction(writer, BUSTER_TYPED_DISCARD, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_EXPRESSION, .node = node, .address = true, .initialized = true });
     }
     else
     {
@@ -17943,6 +17953,61 @@ static __attribute__((noinline)) void check_lower_segment_read(CheckLowerWriter*
         check_lower_expression(writer, node, true, 0);
         check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, local);
     }
+}
+
+// A discarded volatile record's lvalue conversion reads its object before comma/conditional forwarding erases its
+// qualifiers. Ordinary copies may overlap their last pieces, so use disjoint 8/4/2/1-byte reads, with no result object.
+// Larger objects use the fill path's bounded loop shape, so the task and entry counts do not grow with their size.
+static __attribute__((noinline)) void check_lower_volatile_discard(CheckLowerWriter* writer, uint32_t node, const CheckValue* value)
+{
+    const TypeTable* types = writer->program->types;
+    const uint64_t size = check_lower_value_bytes(types, value->type);
+    const uint32_t source = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+    const uint64_t segment = __builtin_expect(writer->segments, 0) ? check_lower_segment_override(types, value->type) : 0;
+    writer->segment_entries = writer->segment_entries || segment != 0;
+    writer->volatile_entries = true;
+    const uint64_t loop_bytes = size > BUSTER_CHECK_LOWER_FILL_UNROLLED ? size / 8 * 8 : 0;
+    for (uint64_t left = size; left != loop_bytes && writer->output->status == CHECK_PROGRAM_OK;)
+    {
+        const uint32_t piece = (left & 1) != 0 ? 1 : (left & 2) != 0 ? 2 : (left & 4) != 0 ? 4 : 8;
+        const uint8_t class = check_lower_piece_class(piece);
+        const uint64_t offset = left - piece;
+        check_lower_instruction(writer, BUSTER_TYPED_DISCARD, class, 0);
+        check_lower_instruction(writer, BUSTER_TYPED_LOAD, class, segment | BUSTER_TYPED_ACCESS_VOLATILE);
+        if (offset != 0)
+        {
+            check_lower_instruction(writer, BUSTER_TYPED_PTR_ADD, BUSTER_TYPED_CLASS_U64, 1);
+            check_lower_instruction(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, offset);
+        }
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, source);
+        left = offset;
+    }
+    if (loop_bytes != 0)
+    {
+        const uint32_t index = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+        const uint32_t top = check_lower_label(writer);
+        const uint32_t end = check_lower_label(writer);
+        check_lower_mark(writer, end);
+        check_lower_instruction(writer, BUSTER_TYPED_JUMP, BUSTER_TYPED_CLASS_VOID, top);
+        check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, index);
+        check_lower_instruction(writer, BUSTER_TYPED_ADD, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_instruction(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 1);
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, index);
+        check_lower_instruction(writer, BUSTER_TYPED_DISCARD, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_instruction(writer, BUSTER_TYPED_LOAD, BUSTER_TYPED_CLASS_U64, segment | BUSTER_TYPED_ACCESS_VOLATILE);
+        check_lower_instruction(writer, BUSTER_TYPED_PTR_ADD, BUSTER_TYPED_CLASS_U64, 8);
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, index);
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, source);
+        check_lower_instruction(writer, BUSTER_TYPED_BRANCH_FALSE, BUSTER_TYPED_CLASS_I32, end);
+        check_lower_instruction(writer, BUSTER_TYPED_LT, BUSTER_TYPED_CLASS_I32, 0);
+        check_lower_instruction(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, size / 8);
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, index);
+        check_lower_mark(writer, top);
+        check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, index);
+        check_lower_instruction(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 0);
+    }
+    check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, source);
+    check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_EXPRESSION, .node = node, .address = true, .initialized = true });
 }
 
 // GCC's cast to a union (#2301, clang's CK_ToUnion), whose operand the checker converted to the member `member` it
@@ -17984,7 +18049,14 @@ static __attribute__((noinline)) void check_lower_segment_refused(CheckLowerWrit
     const bool reader = op == CHECK_OP_DEREFERENCE || op == CHECK_OP_MEMBER || op == CHECK_OP_ARROW || op == CHECK_OP_SUBSCRIPT || op == CHECK_OP_VALUE;
     if (aggregate && read && reader)
     {
-        check_lower_segment_read(writer, node, value, discard);
+        if (discard && check_lower_node_volatile(writer, node))
+        {
+            check_lower_volatile_discard(writer, node, value);
+        }
+        else
+        {
+            check_lower_segment_read(writer, node, value, discard);
+        }
     }
     else
     {
@@ -18176,6 +18248,18 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
     {
         check_lower_atomic_prepare(writer, node, false, discard);
     }
+    else if (discard && aggregate && value->category == CHECK_LVALUE)
+    {
+        if (check_lower_node_volatile(writer, node))
+        {
+            check_lower_volatile_discard(writer, node, value);
+        }
+        else
+        {
+            check_lower_instruction(writer, BUSTER_TYPED_DISCARD, BUSTER_TYPED_CLASS_U64, 0);
+            check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_EXPRESSION, .node = node, .address = true, .initialized = true });
+        }
+    }
     else if (constant && op != CHECK_OP_INITIALIZE && op != CHECK_OP_BUILTIN_QUERY &&
              ((value->category == CHECK_RVALUE && !address) || ((address || address_value) && value->constant_kind == CHECK_CONSTANT_ADDRESS)))
     {
@@ -18214,12 +18298,12 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
             // A global register variable's read (#1846): its register's value.
         }
         else if (value->category == CHECK_LVALUE && object != 0 && object < program->object_count &&
-                 (check_lower_memory_class(class) || (__builtin_expect(writer->segments, 0) && check_lower_segment_override(types, value->type) != 0) ||
-                  check_lower_volatile(class, value->type)) &&
-                 check_lower_local_of(writer, object) == BUSTER_CHECK_NONE)
+                 (check_lower_volatile(class, value->type) ||
+                  ((check_lower_memory_class(class) || (__builtin_expect(writer->segments, 0) && check_lower_segment_override(types, value->type) != 0)) &&
+                   check_lower_local_of(writer, object) == BUSTER_CHECK_NONE)))
         {
-            // A global of a memory class, in a segment's space (#1447) or volatile (#3310), through its address (a local's
-            // object takes LOCAL below).
+            // A global of a memory class or in a segment's space, and every volatile object, through its address. A
+            // volatile local must be an explicit LOAD too: LOCAL's home folding can narrow or discard the read (#4281).
             check_lower_address(writer, object, value->offset);
             check_lower_emit(writer, BUSTER_TYPED_LOAD, class, check_lower_access(writer, class, value->type));
         }
@@ -18247,7 +18331,7 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
     }
     else if (op == CHECK_OP_SELECT)
     {
-        check_lower_operand(writer, node, 0, address, 0);
+        check_lower_operand(writer, node, 0, address, discard ? BUSTER_TYPE_VOID : 0);
     }
     else if (op == CHECK_OP_REAL || op == CHECK_OP_IMAGINARY)
     {
@@ -18556,7 +18640,8 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
     }
     else if (op == CHECK_OP_CAST || op == CHECK_OP_CONVERT || op == CHECK_OP_POSITIVE)
     {
-        check_lower_operand(writer, node, 0, false, value->type);
+        // check_lower_discards gives only record forwarding this context; scalar conversions keep their effects.
+        check_lower_operand(writer, node, 0, false, discard ? BUSTER_TYPE_VOID : value->type);
     }
     else if (((op == CHECK_OP_NOT || op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR) && check_lower_transport_is_vector(types, value->type)) ||
              (op == CHECK_OP_CONDITIONAL && check_lower_transport_is_vector(types, type_a)))
@@ -18636,7 +18721,7 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
         }
         else
         {
-            check_lower_logical(writer, program, node, op, a, b, type_a, type_b, value, class, false);
+            check_lower_logical(writer, program, node, op, a, b, type_a, type_b, value, class, false, discard);
         }
     }
     else if (op == CHECK_OP_CALL)
@@ -19085,7 +19170,7 @@ static inline __attribute__((always_inline)) void check_lower_drain_body(CheckLo
                 // "The leaf path and the runtimes' names"). The wrappers' and truth tests' path pays, and stays.
                 const bool value_node = writer->program->input->graph.ops[node] == CHECK_OP_VALUE;
                 // (A unit with a segment's space takes the expansion alone, which refuses its accesses: check_lower_segment_access.)
-                const bool plain = !value_node && !sources && !writer->segments && check_lower_plain(writer, node, (flags & 1) != 0);
+                const bool plain = !value_node && !sources && !writer->segments && (flags & 4) == 0 && check_lower_plain(writer, node, (flags & 1) != 0);
                 const bool batched = !value_node && !plain && !writer->segments && writer->fragments && !sources && !writer->track &&
                                      writer->type_templates != NULL && (flags & 5) == 0 && check_lower_batch_expression(writer, node);
                 if (!batched)
