@@ -1413,7 +1413,7 @@ static inline __mmask16 tape_cc_discarded_open(const TapeCC* cc, __m512i table, 
 static __attribute__((noinline, cold)) void tape_cc_discard_address(TapeCC* cc, const TapeValue* v)
 {
     TapeObjSym* const sym = cc->compiled->syms + v->sym;
-    if (cc->dead == 0 && (sym->flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED | BUSTER_TAPE_SYM_TENTATIVE)) == 0)
+    if (cc->request->linked && cc->dead == 0 && (sym->flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED | BUSTER_TAPE_SYM_TENTATIVE)) == 0)
     {
         if ((sym->flags & BUSTER_TAPE_SYM_STATIC) != 0)
         {
@@ -1455,29 +1455,40 @@ static __attribute__((noinline, cold)) void tape_cc_discarded_end(TapeCC* cc)
     }
 }
 
-// A value no one uses: its registers free, a condition's jumps bound to here. One test takes the kinds with more to
-// do than their registers, a condition and a symbol or its address (7 and 1,371 of sqlite3.c's 30,568 discards), so
-// that the rest pay an instruction for a link's rule. Inline at every use: as a call, which that rule's test first
-// made it at 22 uses, it cost a plain -c of sqlite3.c 0.6 M instructions on the 9700X.
+// A value no one uses: its registers free, a condition's jumps bound to here. The tests are tape_cc_release's, written
+// out so that a symbol or its address, which holds no register and which a link's unit keeps (tape_cc_discard_address),
+// shares the vector register's test: 1,371 of sqlite3.c's 30,568 discards, and no other kind's path gains a test for
+// them. Inline at every use: as a call, which the rule's test first made it at 22 uses, it cost a plain -c of
+// sqlite3.c 0.6 M instructions on the 9700X, and with one test for a condition and a symbol in front, 0.37 M.
 static inline __attribute__((always_inline)) void tape_cc_discard(TapeCC* cc, const TapeValue* v)
 {
     const uint32_t kind = v->kind;
-    if (__builtin_expect(((BUSTER_TAPE_KINDS_DISCARD >> kind) & 1u) == 0, 1))
-    {
-        tape_cc_release(cc, v);
-        cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
-    }
-    else if (kind == TAPE_VALUE_FLAGS)
+    if (kind == TAPE_VALUE_FLAGS)
     {
         tape_cc_patch_chain(cc, v->true_list, tape_cc_here(cc));
         tape_cc_patch_chain(cc, v->false_list, tape_cc_here(cc));
     }
     else
     {
-        // A symbol, or its address, holds no register.
-        if (cc->request->linked)
+        if (((BUSTER_TAPE_KINDS_GP >> kind) & 1u) != 0)
         {
-            tape_cc_discard_address(cc, v);
+            uint32_t freed = 1u << v->reg;
+            if (v->index != 0)
+            {
+                freed |= 1u << (v->index & 15u);
+            }
+            cc->gp_free |= freed & BUSTER_TAPE_GP_TEMPS;
+        }
+        else if ((((BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_XMM) | BUSTER_TAPE_KINDS_SYMBOL) >> kind) & 1u) != 0)
+        {
+            if (kind == TAPE_VALUE_XMM)
+            {
+                cc->xmm_free |= 1u << v->reg;
+            }
+            else
+            {
+                tape_cc_discard_address(cc, v);
+            }
         }
         cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
     }

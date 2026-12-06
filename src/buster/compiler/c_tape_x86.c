@@ -364,9 +364,8 @@ typedef enum TapeValueKind
 // The kinds that hold a general register, and the ones that are an object in memory.
 #define BUSTER_TAPE_KINDS_GP (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG_DISP))
 #define BUSTER_TAPE_KINDS_MEMORY (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_LOCAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_GLOBAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND_SLOT))
-// The kinds whose discard does more than free the value's registers (tape_cc_discard): a condition, whose jumps are
-// bound, and a symbol or its address, which a link's unit keeps (tape_cc_discard_address).
-#define BUSTER_TAPE_KINDS_DISCARD (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_FLAGS) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_GLOBAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_ADDR_GLOBAL))
+// A symbol or its address: discarded, a link's unit keeps it (tape_cc_discard, tape_cc_discard_address).
+#define BUSTER_TAPE_KINDS_SYMBOL (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_GLOBAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_ADDR_GLOBAL))
 
 #define BUSTER_TAPE_INDEX_PRESENT 0x80u
 
@@ -1546,7 +1545,8 @@ static inline uint32_t tape_cc_xmm_alloc(TapeCC* cc)
     return reg;
 }
 
-// A value's registers are free again.
+// A value's registers are free again (tape_cc_discard writes these tests out: a kind that comes to hold a register is
+// added there too).
 static inline void tape_cc_release(TapeCC* cc, const TapeValue* v)
 {
     const uint32_t kind = v->kind;
