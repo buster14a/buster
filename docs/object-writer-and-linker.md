@@ -4840,13 +4840,32 @@ it. It writes every kind the direct path writes: static executables (with
 (#394, after the dynamic PIEs of #86).
 
 - **The conversion.** The selected objects' sections become atoms in input
-  order (a COMDAT group's loser's dropped first), each object's locals its
-  symbols, each global name one symbol (its winner's, a common symbol's new
-  atom, a library's import at its version, the linker's, or a weak reference
-  to nothing), and each relocation a fixup, by `import.c`'s readers and their
-  vector paths. The unwind records of discarded sections go
-  ("Foreign COMDAT unwind pruning"); section GC, CIE pooling and string merging
-  are opt-in.
+  order. A section the resolution discarded, a COMDAT group's copy that lost,
+  is checked as the others are and makes no atom, name or priority
+  (`import_vector_sections`' and `import_sections`' `discarded`), so an
+  object's atoms are dense in section order and nothing is compacted after.
+  An atom keeps its section's name only where a link can observe one
+  (`import_section_name_is_kept`): an identifier, which `__start_` and
+  `__stop_` can bound, or a `.note` name, which makes a read-only atom a
+  note; no other name is read past the 16 bytes that class it, where a C++
+  object has a section a function, each under its mangled name. Those 16
+  bytes are read once in a link: the names lie all over an object's string
+  table and miss the caches at every section, so the resolution's vector
+  header pass, which reads them for the LTO sections' names, asks for them
+  32 sections ahead and keeps what each matches of the importer's patterns
+  (`ImportNameMatches`, `ForeignObject.name_matches`), and the section pass
+  reads those. On #4273's 129 C++ objects (357,000 sections, 3,449 atoms)
+  the conversion's `sections` step went from 15.8 to 12.1 ms and the
+  resolution's `headers` from 5.5 to 4.9 ms on one lane of the 9700X, and
+  the link from 58.7 to 54.7 ms on one lane and from 35.0 to 30.7 ms on its
+  lanes ([the
+  record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-foreign-sections-4273-2026-12-06)).
+  Each object's locals become its symbols, each global name one symbol (its
+  winner's, a common symbol's new atom, a library's import at its version,
+  the linker's, or a weak reference to nothing), and each relocation a fixup,
+  by `import.c`'s readers and their vector paths. The unwind records of
+  discarded sections go ("Foreign COMDAT unwind pruning"); section GC, CIE
+  pooling and string merging are opt-in.
 - **What GNU ld and lld do that the output needs:** each needed library once
   by its soname; the definitions a library refers to or interposes exported;
   a library's own references left to the loader, which make no `--as-needed`

@@ -391,6 +391,10 @@ struct ForeignObject
     // The index of its first .gnu.lto_* or .llvm.lto section, which only an LTO plugin can link, or 0 for none. The
     // header passes find it; the vector one compares the first 16 bytes of each section's name in its section pass.
     uint32_t lto_section;
+    // What each section's name matches of the importer's patterns (ImportNameMatches), from the vector header pass,
+    // which reads the names for the LTO sections' anyway: the conversion's section pass then reads none. 0 from the
+    // exact pass.
+    ImportNameMatches* name_matches;
     uint8_t* discarded;
 };
 
@@ -2193,6 +2197,7 @@ static ImportResult foreign_headers_exact(ForeignObject* object, Arena* arena)
     object->group_count = 0;
     object->relocation_count = 0;
     object->lto_section = 0;
+    object->name_matches = 0;
     ImportResult result = import_elf(&object->elf, object->bytes, ET_REL);
     if (result.error == IMPORT_ERROR_NONE)
     {
@@ -2234,10 +2239,15 @@ static ImportResult foreign_headers_exact(ForeignObject* object, Arena* arena)
     return result;
 }
 
+// How far ahead of the header pass the section names are asked for, in sections: with 16 to 64 the pass took 5.8 to
+// 7.0 ms of #4273's 129 C++ objects' 357,000 sections on one lane of the 7940HS, and 9.7 to 10.5 ms without.
+#define BUSTER_FOREIGN_NAME_PREFETCH (4 * BUSTER_IMPORT_BATCH)
+
 // The vector path: the header (import_elf_header) and names' table, then the sections eight at a time: each one's
 // contents within the file (but a NOBITS section's), and the symbol tables, extended index tables and relocation
-// sections listed by compressing their indices, the groups counted. True if it read the object as the exact path
-// would; otherwise the exact path reads it again and reports.
+// sections listed by compressing their indices, the groups counted, and what each name matches of the importer's
+// patterns kept (name_matches). True if it read the object as the exact path would; otherwise the exact path reads it
+// again and reports.
 static bool foreign_headers_vector(ForeignObject* object, Arena* arena)
 {
     uint32_t names = 0;
@@ -2246,6 +2256,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena)
     object->group_count = 0;
     object->relocation_count = 0;
     object->lto_section = 0;
+    object->name_matches = 0;
     bool result = import_elf_header(&object->elf, object->bytes, ET_REL, &names).error == IMPORT_ERROR_NONE && import_elf_names(&object->elf, names);
     const ImportElf* elf = &object->elf;
     const uint32_t count = elf->section_count;
@@ -2254,7 +2265,8 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena)
     uint32_t* symbol_tables = result ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, (uint64_t)count + BUSTER_IMPORT_BATCH) : 0;
     uint32_t* extended = result ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, (uint64_t)count + BUSTER_IMPORT_BATCH) : 0;
     object->relocations = result ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)count + BUSTER_IMPORT_BATCH) : 0;
-    result = result && symbol_tables != 0 && extended != 0 && object->relocations != 0;
+    ImportNameMatches* name_matches = result ? BUSTER_ARENA_PUSH_ARRAY(arena, ImportNameMatches, (uint64_t)count + BUSTER_IMPORT_BATCH) : 0;
+    result = result && symbol_tables != 0 && extended != 0 && object->relocations != 0 && name_matches != 0;
     ImportVectorSections found = {
         .symbol_tables = symbol_tables,
         .extended = extended,
@@ -2270,6 +2282,8 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena)
         lto_patterns[p] = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)foreign_lto_patterns[p]));
         lto_significant[p] = _mm512_broadcast_i32x4(_mm_maskz_set1_epi8((__mmask16)_bzhi_u32(0xffff, foreign_lto_pattern_bytes[p]), (char)0xff));
     }
+    ImportNamePatterns patterns;
+    import_name_patterns(&patterns);
     const String8 section_names = elf->section_names;
     // A name's last byte is its NUL only in a table that ends with one; without it, a name at the end has no NUL to
     // compare, and the exact path reads the object again.
@@ -2283,29 +2297,27 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena)
         const uint32_t active = import_lane_mask(n) & (first == 0 ? 0xfe : 0xff);
         __m512i rows[BUSTER_IMPORT_BATCH];
         __m512i words[BUSTER_IMPORT_BATCH];
-        __m128i name_rows[BUSTER_IMPORT_BATCH];
         for (uint32_t r = 0; r < BUSTER_IMPORT_BATCH; r += 1)
         {
             rows[r] = _mm512_maskz_loadu_epi64(r < n ? 0xff : 0, table + (uint64_t)(first + r) * sizeof(Elf64_Shdr));
-            // The name's first 16 bytes, none past the table: sh_name is the row's low 32 bits.
-            const uint32_t name = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(rows[r]));
-            const bool within = (active >> r & 1) != 0 && name < section_names.length;
-            const uint64_t place = within ? name : 0;
-            const uint64_t remaining = section_names.length - place;
-            const __mmask16 loaded = within ? (__mmask16)_bzhi_u32(0xffff, (uint32_t)(remaining < 16 ? remaining : 16)) : 0;
-            name_rows[r] = _mm_maskz_loadu_epi8(loaded, section_names.pointer + place);
         }
         link_transpose_words(rows, words);
+        // The names lie all over the string table, and each one's first read misses the caches: the names of the
+        // batch four on are asked for while this one's are compared.
+        for (uint32_t r = 0; r < BUSTER_IMPORT_BATCH && first + BUSTER_FOREIGN_NAME_PREFETCH + r < count; r += 1)
+        {
+            uint32_t name;
+            memcpy(&name, table + (uint64_t)(first + BUSTER_FOREIGN_NAME_PREFETCH + r) * sizeof(Elf64_Shdr), sizeof(name));
+            _mm_prefetch(section_names.pointer + (name < section_names.length ? name : 0), _MM_HINT_T0);
+        }
+        // Each name's first 16 bytes, read here alone: what they match of the importer's patterns is kept for the
+        // conversion's section pass.
+        __m512i low;
+        __m512i high;
+        import_section_name_rows(section_names, rows, active, &low, &high);
+        import_store16(name_matches + first, import_name_matches(low, high, &patterns), n);
         if (object->lto_section == 0)
         {
-            __m512i low = _mm512_castsi128_si512(name_rows[0]);
-            __m512i high = _mm512_castsi128_si512(name_rows[4]);
-            low = _mm512_inserti32x4(low, name_rows[1], 1);
-            low = _mm512_inserti32x4(low, name_rows[2], 2);
-            low = _mm512_inserti32x4(low, name_rows[3], 3);
-            high = _mm512_inserti32x4(high, name_rows[5], 1);
-            high = _mm512_inserti32x4(high, name_rows[6], 2);
-            high = _mm512_inserti32x4(high, name_rows[7], 3);
             uint32_t matches = 0;
             for (uint32_t p = 0; p < BUSTER_FOREIGN_LTO_PATTERNS; p += 1)
             {
@@ -2343,6 +2355,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena)
     result = result && import_vector_symbol_table(elf, &found, &object->symbols);
     object->relocation_count = found.relocation_count;
     result = result && foreign_check_tables(object, rel_section, scratch.arena).error == IMPORT_ERROR_NONE;
+    object->name_matches = result ? name_matches : 0;
     scratch_end(scratch);
     return result;
 }
