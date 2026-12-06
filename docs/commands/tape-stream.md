@@ -29,12 +29,17 @@ is built and its test.
   return, a parameter, a local, a function's start and end, an attribute's
   name, a refusal; for control flow a statement's record pushed and closed, a
   condition, a loop's top and its continue point, an else, a logical
-  operator's first operand, a conditional's `?` and `:`). In `c_tape.c` and `c_tape_g.c` each is `((void)0)`, so the
+  operator's first operand, a conditional's `?` and `:`; for places a member,
+  a subscript's close, `++` and `--`, the comma operator, and a `volatile` in
+  an array parameter's brackets). In `c_tape.c` and `c_tape_g.c` each is `((void)0)`, so the
   units a plain `-c` and a `-g` compile run have none of it ([G2](#g2-the-plain-unit-is-untouched)).
 - `c_tape_stream_sink.c` is what the hooks write. It keeps a shadow of the
   generator's value stack: a lazy value (a constant, a local, a global) is a
   leaf written when it is first used, a reduction writes its entry, and a
-  conversion is inserted where the lowering's stream has one. Jumps whose
+  conversion is inserted where the lowering's stream has one. A place (a
+  member, an element, an object through a pointer) waits as a designator or an
+  address until its use says whether it is read, stored, updated or taken the
+  address of. Jumps whose
   target isn't written yet are chains patched at the target, and the result
   of `!`, `&&` or `||` waits until its use says whether the lowering writes
   it as branches or as a value. Its header comment has the rules.
@@ -59,12 +64,15 @@ casts between integer classes and pointers, and direct calls with scalar
 arguments and results. The second wrote control flow: `if` and `else`,
 `while`, `do` and `for`, `break` and `continue`, `goto` and labels, a `return`
 anywhere, `!`, `&&` and `||` as conditions and as values, `?:`, and a `switch`
-the lowering dispatches by compares. Anything else it **refuses with a
-reason**, for the function alone: the function is counted and left to the
-lowering, and nothing of it is handed over. The reasons are the next slices'
-work lists (members and pointers' objects, `_Bool` and floats, records,
-strings, compound assignment, `++`, the comma, calls through pointers,
-variadic and `noreturn` functions).
+the lowering dispatches by compares. The third wrote places: members of
+records and unions, loads and stores through pointers, indexing, `&` (of a
+local too: `LOCAL_ADDRESS`, and the local is marked address-taken), pointer
+sums and differences, compound assignment, prefix and postfix `++` and `--`,
+and the comma operator. Anything else it **refuses with a reason**, for the
+function alone: the function is counted and left to the lowering, and nothing
+of it is handed over. The reasons are the next slices' work lists (`_Bool` and
+floats, records, strings, calls through pointers, variadic and `noreturn`
+functions).
 
 Of control flow the sink refuses what the lowering writes in a form the
 generator's one pass can't follow yet:
@@ -79,6 +87,25 @@ generator's one pass can't follow yet:
 | a conversion of a conditional whose arm is itself a join (`a ? (b && c) : 2` as a `long`) | sunk into the arm's own arms |
 | `__builtin_expect` and its kin | a call the lowering gives temporaries |
 
+Of places it refuses what the lowering folds or writes in a form the sink
+doesn't follow yet:
+
+| refusal | why |
+| --- | --- |
+| a record or array local or parameter, a record value, a bit-field, a `_Bool` or floating member | the classes of the next slices |
+| a volatile object, an array parameter after a `volatile` in its brackets | the generator doesn't keep the bracket's qualifier |
+| a string literal, a thread-local, a function's name as a value | symbols the hand-over doesn't carry yet |
+| an address constant converted to an integer, two subtracted or compared, one as a truth | the lowering folds them (a truth of one sends the unit off the tape path first) |
+| an integer before its pointer (`1 + p`) that isn't a variable or a constant | the lowering writes the pointer first |
+| arithmetic on a pointer to a function | no size the sink knows |
+| a compound assignment of something that isn't an integer | floats' slice |
+| a comma whose value is a constant after an operand without an effect | the lowering folds the whole comma to the constant, left operand and all; after a call or a store it writes the constant as a value of its own, and the sink does too |
+
+Hidden locals (a switch's value; a postfix `++` or `--` through memory takes
+two, the address and the old value) are numbered after the declared ones by
+their owners' starts, the outer owner first; a function of more than 512
+owners is refused.
+
 Three refusals are for what the hand-over doesn't carry yet, not for the
 stream: a function's static object (the lowering names it `function.name`), a
 call of a library function the lowering computes inline or marks
@@ -91,7 +118,7 @@ attribute, and the lowering's caller has `calls_returns_twice`).
 ```sh
 ./build/compiler test-tape-stream -w tests/tape-stream/*.c
 ./build/compiler test-tape-stream -w -fPIC tests/tape-stream/*.c
-./build/compiler test-tape-stream -w --expect-taken 427 tests/tape-stream/*.c
+./build/compiler test-tape-stream -w --expect-taken 951 tests/tape-stream/*.c
 ./build/compiler test-tape-stream -w --fault 1 tests/tape-stream/*.c
 ./build/compiler test-tape-stream -w --refusals file.c
 ./build/compiler test-tape-stream -w --print NAME file.c
@@ -111,8 +138,8 @@ would have differed unseen. After a merge of main, read `typed_stream.h`'s
 changes. The last line counts the functions:
 
 ```text
-test-tape-stream: 9 files: 429 functions taken (427 equal to the lowering's, 0 different, 0 invalid, 2 the lowering didn't select), 53 refused, 0 of the lowering's without a tape function, 0 units left the tape path
-  refused 4: a statement after a jump
+test-tape-stream: 12 files: 953 functions taken (951 equal to the lowering's, 0 different, 0 invalid, 2 the lowering didn't select), 55 refused, 0 of the lowering's without a tape function, 0 units left the tape path
+  refused 3: a local or a parameter that isn't an integer or a pointer
   ...
 ```
 
@@ -148,19 +175,31 @@ The fixtures, one family a file, each function a case:
 | `control.c` | `if`, the loops with their continue points, `break`, `continue`, `goto`, returns anywhere, constant loop conditions, loops nothing leaves, dropped jump statements |
 | `logic.c` | `!`, `&&` and `||` as conditions and as values, negated first operands, `?:` and its arms' classes, conversions sunk into a join's ways |
 | `switches.c` | switches by compares: fallthrough, shared entries, a default anywhere, nested switches and loops, each integer class |
+| `places.c` | loads and stores through pointers, members (nested, anonymous, through pointers, of globals), indexing of pointers and arrays of arrays, `&`, address constants at constant offsets, pointer sums and differences of each element size, decay; conditions on objects not read yet |
+| `updates.c` | compound assignment of each operator to locals, globals, members and elements, `++` and `--` before and after, of integers and pointers, as values; `/=` and `%=` by powers of two |
+| `commas.c` | the comma operator's value as an operand, a condition, an argument, an initializer and a stored value; a logical operator or conditional in it; `for` loops' commas; a constant after an effect; operands converted under it |
 | `outside.c` | one function per refused construct, so that a refusal that starts being taken wrongly shows as a difference |
 | `twice.c` | a unit that declares a `returns_twice` function: its callers are refused, its other functions taken |
 
 Beyond the fixtures, the rows a slice is accepted on (CI runs the first):
 
 ```sh
-./build/compiler test-tape-stream -w --expect-taken 94 PINNED $(sed -n 's|^\([0-9][0-9]*\)$|build/c-testsuite/tests/single-exec/\1.c|p' tests/c-testsuite/subset.txt)
+./build/compiler test-tape-stream -w --expect-taken 125 PINNED $(sed -n 's|^\([0-9][0-9]*\)$|build/c-testsuite/tests/single-exec/\1.c|p' tests/c-testsuite/subset.txt)
 ./build/compiler test-tape-stream -w -std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX lua-5.4.8/src/*.c
 ```
 
 `PINNED` is the pinned corpus's target and headers, as CI's row has them.
-c-testsuite's subset: 113 taken, 94 equal, 19 not selected, 0 different; Lua
-5.4.8's 34 files: 128 taken, 128 equal, 0 different, 976 refused.
+c-testsuite's subset: 144 taken, 125 equal, 19 not selected, 0 different; Lua
+5.4.8's 34 files: 478 taken, 478 equal, 0 different, 626 refused.
+
+Beyond the rows, a slice runs generated one-function units before its pull
+request: they found what the fixtures and corpora didn't (slice 1 a folded
+`switch` on a constant, slice 2 two conversions put before the wrong entry).
+The generators are kept with the slices' records in buster-performance
+(`tape-stream-control-flow-g2-4191-2026-12-06/generated/`, and
+`tape-stream-places-g2-4191-2026-12-06/generated/gen3.py` with places); run a few seeds of 1,500 units with
+`test-tape-stream -w DIR/*.c`, on the Release build and on the
+`BUSTER_SANITIZER=address` one.
 
 ## Adding to the sink
 

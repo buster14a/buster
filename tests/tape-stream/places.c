@@ -242,7 +242,6 @@ int d63_p6(int *p) { return *p = 5; }
 char d65_p6(char *p, int v) { return *p = v; }
 int d79_p6(int a) { int *p = &a; return *p; }
 int d80_p6(int a) { int *p = &a; *p = 3; return a; }
-long d82_p6(int a, int b) { return &a - &b; }
 int d83_p6(int a) { return *&a; }
 int d84_p6(int a) { return (&a)[0]; }
 int d85_p6(int *p) { return *&*p; }

@@ -258,25 +258,26 @@ grep -q "^test-raddebugger: 8 runs of the RAD Debugger's programs: every build a
 "$BUSTER_COMPILER" test-tape --cross-check
 == Compare the tape path's typed streams with the lowering's [1 CPU]
 # #4191 (#3817's step 3): the tape path's stream variant (c_tape_stream.c), whose second sink writes the typed stream
-# Tier 1 reads. Each function its first slice takes (straight-line code over integers and pointers) must pass
-# tier0_validate and be the lowering's stream of the same function: every entry, local, call, ABI row and flag, with
-# how code reaches each symbol as the reader makes it from the hand-over's linkage. --expect-taken pins how many were
-# equal, so that a run that compares nothing passes nothing (a slice that takes more moves the pins), under the default
-# options, each pic option and AVX; --fault changes every taken stream, and each must be found. Then c-testsuite's
-# subset with the frozen corpus's pinned predefines and headers. docs/commands/tape-stream.md has the rows.
-"$BUSTER_COMPILER" test-tape-stream -w --expect-taken 427 tests/tape-stream/*.c
-"$BUSTER_COMPILER" test-tape-stream -w -fPIC --expect-taken 427 tests/tape-stream/*.c
-"$BUSTER_COMPILER" test-tape-stream -w -fpic --expect-taken 427 tests/tape-stream/*.c
-"$BUSTER_COMPILER" test-tape-stream -w -fPIE --expect-taken 427 tests/tape-stream/*.c
-"$BUSTER_COMPILER" test-tape-stream -w -mavx2 --expect-taken 427 tests/tape-stream/*.c
-"$BUSTER_COMPILER" test-tape-stream -w -std=c23 --expect-taken 427 tests/tape-stream/*.c
+# Tier 1 reads. Each function its slices take (straight-line code, control flow and places over integers and pointers)
+# must pass tier0_validate and be the lowering's stream of the same function: every entry, local, call, ABI row and
+# flag, with how code reaches each symbol as the reader makes it from the hand-over's linkage. --expect-taken pins how
+# many were equal, so that a run that compares nothing passes nothing (a slice that takes more moves the pins), under
+# the default options, each pic option and AVX; --fault changes every taken stream, and each must be found. Then
+# c-testsuite's subset with the frozen corpus's pinned predefines and headers. docs/commands/tape-stream.md has the
+# rows.
+"$BUSTER_COMPILER" test-tape-stream -w --expect-taken 951 tests/tape-stream/*.c
+"$BUSTER_COMPILER" test-tape-stream -w -fPIC --expect-taken 951 tests/tape-stream/*.c
+"$BUSTER_COMPILER" test-tape-stream -w -fpic --expect-taken 951 tests/tape-stream/*.c
+"$BUSTER_COMPILER" test-tape-stream -w -fPIE --expect-taken 951 tests/tape-stream/*.c
+"$BUSTER_COMPILER" test-tape-stream -w -mavx2 --expect-taken 951 tests/tape-stream/*.c
+"$BUSTER_COMPILER" test-tape-stream -w -std=c23 --expect-taken 951 tests/tape-stream/*.c
 "$BUSTER_COMPILER" test-tape-stream -w --fault 0 tests/tape-stream/*.c
 "$BUSTER_COMPILER" test-tape-stream -w --fault 1 tests/tape-stream/*.c
 "$BUSTER_COMPILER" test-tape-stream -w --fault 2 tests/tape-stream/*.c
 test -f build/c-testsuite/tests/single-exec/00001.c
 corpus=(--predefines "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
     -isystem "$BUSTER_CORPUS/headers/usr/lib/clang/23/include" -isystem "$BUSTER_CORPUS/headers/usr/local/include" -isystem "$BUSTER_CORPUS/headers/usr/include")
-"$BUSTER_COMPILER" test-tape-stream -w --expect-taken 94 "${corpus[@]}" $(sed -n 's|^\([0-9][0-9]*\)$|build/c-testsuite/tests/single-exec/\1.c|p' tests/c-testsuite/subset.txt)
+"$BUSTER_COMPILER" test-tape-stream -w --expect-taken 125 "${corpus[@]}" $(sed -n 's|^\([0-9][0-9]*\)$|build/c-testsuite/tests/single-exec/\1.c|p' tests/c-testsuite/subset.txt)
 == Hold the tape path's generator to the pipe's identifiers [1 CPU]
 # #3743: under --tape-pipe the generator reads the pipe's view of the tape, whose own identifier table is empty and whose
 # front is none, so c_tape.c poisons (#pragma GCC poison) for all that follows the pipe (the generator, the object's
