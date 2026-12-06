@@ -4646,7 +4646,24 @@ are the later parts.
     still loads for neither GNU ld nor lld, which keeps the first library of
     a soname. A shadowed library under `--no-as-needed` keeps its
     name needed when the keep pass rebuilds the needs from their roots, as
-    GNU ld appends a skipped library's name. Lane 0 marks
+    GNU ld appends a skipped library's name. The list is read in link order
+    (`foreign_list_names`), and in the same pass the followed versioned
+    references of a root or placed library place their providers after it
+    that it doesn't list, as GNU ld has the list when a library comes, but
+    not for a reference that an object before the provider defines, which
+    GNU ld binds there, never having the provider (`foreign_defined_before`;
+    the provider stays needed, as a versioned reference needs its version);
+    so a library that becomes a root or placed after its references were followed
+    still places them, as does a library needed for a library's reference
+    where a regular reference before it would need it too, which makes it a
+    root (`foreign_needed_library`). When the keep pass rebuilds the needs,
+    a placed provider stays for a reference that a definition after it
+    satisfies (`foreign_library_unsatisfied`). The version check refuses a
+    reference whose provider the program doesn't load, or that only a
+    shadowed or eclipsed library exports, for an executable only, and only
+    where every library the program loads is on the line
+    (`ForeignCommand.output_shared`): GNU ld leaves a shared library's to
+    the loader, and finds such a name in a library off the line. Lane 0 marks
     the needs, and the members not loaded before and the newly needed
     libraries' objects of references are the next round's objects, in
     position order. A needed library's versioned reference does not establish

@@ -575,7 +575,15 @@ references load nothing; an archive member left out past an eclipsed library tha
 later round needs, and past one for a later library that exports the name,
 loaded past one GNU ld had dropped for a library's reference and a regular
 one, and left out where its archive comes before the reference;
-and a shadowed library without `--as-needed` keeping its name needed; a
+and a shadowed library without `--as-needed` keeping its name needed; the
+providers of a versioned reference placed by a library a regular reference
+before it roots, and by one placed two archive hops later, a library kept for
+a reference an archive member after it defines, and a member settled past an
+eclipsed library keeping the library that the reference retained meanwhile
+out, and a provider for a versioned reference that the program defines
+before it listing no names; a reference left to the loader where the needed library of its name
+lists a library off the line, where only a shadowed library has it, and in
+a `-shared` output; a
 static link's `-l:` script naming a shared
 library, refused needed or not, as GNU ld and lld refuse it, a script given
 by path under `-static` and `-static-pie` taking its `-l` input's archive,
