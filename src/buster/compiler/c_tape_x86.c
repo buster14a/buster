@@ -669,8 +669,10 @@ struct TapeCC
     uint32_t enum_value_count;
     uint32_t type_capacity;
     uint32_t ident_capacity;   // the bindings' tables cover identifiers below it
-    uint32_t* vector_ids;      // a piped compile's: the vector builtins' names, interned before the front's thread
-                               // starts (tape_cc_vector_builtins_bind interns them itself otherwise); NULL otherwise
+    uint32_t* vector_ids;      // a piped compile's: the vector builtins' names' ids, which the pipe interns when the
+                               // front's thread starts, 0 until then (tape_cc_vector_builtins_bind interns a name
+                               // itself where it is 0); NULL otherwise
+    uint32_t* special_ids;     // ... and setjmp's family's, after them (tape_cc_census_specials's, alike)
 
     // The function being compiled.
     int32_t locals;            // bytes of the frame the locals in scope take

@@ -82,14 +82,15 @@ static const char* const tape_census_special[] = {
 };
 
 // The names of setjmp's family marked in the census (BUSTER_TAPE_CENSUS_SPECIAL): where a unit has a function, before
-// its census, so that an empty unit interns none (12 names, and two fresh pages of an empty unit's compile, #3820).
-// False when the identifier table is full.
+// its census, so that an empty unit interns none (12 names, and two fresh pages of an empty unit's compile, #3820);
+// where the pipe's thread has started, the pipe interned them before it (special_ids). False when the identifier
+// table is full.
 static __attribute__((noinline, cold)) bool tape_cc_census_specials(TapeCC* cc)
 {
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(tape_census_special) / sizeof(tape_census_special[0]) && ok; i += 1)
     {
-        const uint32_t id = tape_intern(cc->tape->names, tape_census_special[i], (uint32_t)strlen(tape_census_special[i]));
+        const uint32_t id = cc->special_ids != NULL && cc->special_ids[i] != 0 ? cc->special_ids[i] : tape_intern(cc->tape->names, tape_census_special[i], (uint32_t)strlen(tape_census_special[i]));
         ok = id != 0 && id < cc->ident_capacity;
         if (ok)
         {
@@ -272,18 +273,26 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
             cc->mode_ids[i * 2u + 1u] = tape_intern(names, wrapped, length + 4u);
             ok = cc->mode_ids[i * 2u] != 0 && cc->mode_ids[i * 2u + 1u] != 0;
         }
-        // A piped compile's front interns on its own thread from the first refill on (c_tape_pipe.c), so the names
-        // the generator would intern later, the vector builtins' and setjmp's family's, are interned now: the vector
-        // builtins' ids alone, bound where a one-thread compile binds them (tape_cc_vector_builtins_bind), so the two
-        // compile alike.
+        // A piped compile's front may intern on its own thread from the unit's second window on (c_tape_pipe.c), so
+        // the names the generator would intern later, the vector builtins' and setjmp's family's, are the pipe's to
+        // intern before that thread starts: their ids alone. They are used where a one-thread compile uses them
+        // (tape_cc_vector_builtins_bind, the first census), which interns those the pipe hasn't, so the two compile
+        // alike.
         if (ok && tape->pipe != NULL)
         {
-            cc->vector_ids = (uint32_t*)tape_arena_span(arena, (uint64_t)TAPE_VB_COUNT * sizeof(uint32_t));
-            ok = cc->vector_ids != NULL && tape_cc_census_specials(cc);
-            for (uint32_t i = 0; i < TAPE_VB_COUNT && ok; i += 1)
+            const uint32_t specials = (uint32_t)(sizeof(tape_census_special) / sizeof(tape_census_special[0]));
+            const uint32_t count = TAPE_VB_COUNT + specials;
+            const char** const late = (const char**)tape_arena_span(arena, (uint64_t)count * sizeof(const char*));
+            cc->vector_ids = (uint32_t*)tape_arena_span(arena, (uint64_t)count * sizeof(uint32_t));
+            ok = late != NULL && cc->vector_ids != NULL;
+            for (uint32_t i = 0; i < count && ok; i += 1)
             {
-                cc->vector_ids[i] = tape_intern(names, tape_vector_builtin_names[i], (uint32_t)strlen(tape_vector_builtin_names[i]));
+                late[i] = i < TAPE_VB_COUNT ? tape_vector_builtin_names[i] : tape_census_special[i - TAPE_VB_COUNT];
             }
+            cc->special_ids = ok ? cc->vector_ids + TAPE_VB_COUNT : NULL;
+            tape->pipe->late_names = late;
+            tape->pipe->late_ids = cc->vector_ids;
+            tape->pipe->late_count = ok ? count : 0;
         }
     }
     return ok;
@@ -5096,8 +5105,9 @@ static __attribute__((noinline, cold)) __m512i tape_cc_census_greatest(const Tap
 
 static __attribute__((noinline)) void tape_cc_census(TapeCC* cc, const TapeType* function)
 {
-    // A one-thread compile's first census marks setjmp's family (a piped one's init did, before the front's thread).
-    if (__builtin_expect(cc->census_serial == 0, 0) && cc->tape->pipe == NULL && !tape_cc_census_specials(cc))
+    // A compile's first census marks setjmp's family (by the ids the pipe interned where the front's thread has
+    // started).
+    if (__builtin_expect(cc->census_serial == 0, 0) && !tape_cc_census_specials(cc))
     {
         tape_cc_bail(cc, "the identifier table is full");
     }

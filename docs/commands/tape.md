@@ -99,13 +99,19 @@ gets a line for it too. A link with `-g` stays the full pipeline's.
 front on a thread of its own, a few windows of tokens ahead of the generator
 (`c_tape_pipe.c`), and asks as `--tape` does: for a compile that may use a
 core's two hardware threads, or two cores. The object is the path's byte for
-byte, with `-g` too, and a unit is left for the same reason. A compile whose
-affinity holds it to one CPU stays on one thread.
+byte, with `-g` too, and a unit is left for the same reason. The generator
+fills the unit's first window itself and starts the front's thread only where
+the unit goes on past it (`BUSTER_TAPE_PIPE_ALONE_WINDOWS`), so a small unit
+compiles as one thread does; a compile whose affinity holds it to one CPU
+stays on one thread.
 [What it measures and how it works](../tape-path.md#the-front-on-a-thread-of-its-own-3743).
 `BUSTER_TEST_TAPE_PIPED=FILE` appends a line for each compile that asked for
 the pipe: the generator's windows taken in place, behind kept tokens, as copies
 and grown past their buffers (all 0 where it stayed on one thread), then the
-input. Besides `test-tape`, every check that compiles by `--tape-pipe` says by
+input. Such a compile is a check's of the pipe's thread, so it starts the
+thread before the unit's first window (`CTapeRequest.tape_pipe_thread`), as
+`test-tape`'s forced compiles do: a unit of one window, which starts none
+otherwise, runs through it too. Besides `test-tape`, every check that compiles by `--tape-pipe` says by
 it whether it piped: `test-sqlite`, `test-sqlite-testfixture` and
 `test-raddebugger` compile each unit the tape path wrote again by
 `-c --tape-pipe`, which must write `--tape`'s bytes
@@ -553,31 +559,44 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   with spans that ask for huge pages, with spans mapped afresh at windows of
   {333, 47}, and with no huge pages (a busy host's compile, at {64, 5}): the
   same bytes each time, and `run`'s frozen result.
-- **The pipe** (#3743, `c_tape_pipe.c`). Every object above is compiled
-  again with the front on a thread of its own, at the path's windows and at
-  each of the others, and must be the same bytes; so is every `-g` object
-  below. Every refusal must leave as one thread does at the path's windows,
-  and for the same reason, at those windows and at windows of one token, where
-  the front is still at work when the generator leaves. Four units are for
-  the ways the generator takes a window: an initializer of 3,000 elements
-  written out, which the generator holds across windows (more tokens than a
-  buffer has room for before its window, so the generator reads copies); the
-  same unit with the pipe's bound on held tokens made 4,096, which must leave
-  for that reason with the front's thread stopped in the middle of the unit;
-  one expansion of 40,000 tokens behind a few held ones (a window grown out
-  of its buffer); and 1,500 strings and 1,500 floating constants, whose
-  tables grow and move while the generator reads windows published before.
-  The test counts the windows its piped compiles took in place, behind kept
-  tokens in a buffer's room, as copies, and those the front had grown, prints
-  the four and fails where one is zero. Where the test may run on one CPU
-  alone no compile is piped, and its line says so. Nine faults planted in the
-  pipe each failed the test: a token short in the room's copy and in the
-  scratch arrays' copy, a window given back before the generator has read it,
-  a grown window taken for its buffer, each of the three tables read at the
-  first window's place, and the bound applied a window late. Under
+- **The pipe** (#3743, `c_tape_pipe.c`). Every object above is compiled again
+  with the front on a thread of its own, at the path's windows and at each of
+  the others, and must be the same bytes; so is every `-g` object below. Each
+  is compiled twice that way: as the path pipes it, the thread started once
+  the unit outlasts its first window, and with the thread from the first
+  window (`CTapeRequest.tape_pipe_thread`), so that a unit of one window still
+  runs through the thread. Every refusal must leave as one thread does at the
+  path's windows, and for the same reason, at those windows and at windows of
+  one token, where the front is still at work when the generator leaves: on
+  one thread, piped as the path pipes it, and with the thread from the first
+  window. Four units are for the ways the generator takes a window: an
+  initializer of 3,000 elements written out, which the generator holds across
+  windows (more tokens than a buffer has room for before its window, so the
+  generator reads copies); the same unit with the pipe's bound on held tokens
+  made 4,096, which must leave for that reason with the front's thread stopped
+  in the middle of the unit; one expansion of 40,000 tokens behind a few held
+  ones (a window grown out of its buffer); and 1,500 strings and 1,500
+  floating constants, whose tables grow and move while the generator reads
+  windows published before. A unit of ten small functions, one window at the
+  path's windows, compiled piped must start no thread and take no window from
+  one; at windows of one token it must start one, and with the thread from the
+  first window, one. The test counts the threads its piped compiles started
+  and the windows they took in place, behind kept tokens in a buffer's room,
+  as copies, and those the front had grown, prints the five and fails where
+  one is zero. Where the test may run on one CPU alone no compile is piped,
+  and its line says so. Twelve faults planted in the pipe each failed the
+  test: a token short in the room's copy and in the scratch arrays' copy, a
+  window given back before the generator has read it, a grown window taken for
+  its buffer, each of the three tables read at the first window's place, the
+  bound applied a window late, a unit of one window starting the thread, the
+  first window the thread publishes a token short, and a thread that can never
+  be had (the unit held past the pipe's bound then compiles). A ring told it
+  may fill one window fewer, which only slows the pipe, passed. Under
   ThreadSanitizer (`BUSTER_SANITIZER=thread ./build.sh --config Release`) the
-  test and a piped `sqlite3.c` report nothing; a window's descriptor written
-  after its publication, planted, reports 165 races. CI's runs this test so
+  test and a piped generated unit of 221,350 tokens report nothing (a piped
+  `sqlite3.c` did too before the thread's start moved); a window's descriptor
+  written after its publication, planted, reports 165 races, and the thread's
+  first window set after the thread is created, 34. CI's runs this test so
   too: the thread configuration of the hosted `vector` row (merge-queue,
   daily and dispatched runs, not pull requests) runs the inventory's row with
   the instrumented compiler on its 4 CPUs, unpinned, so the test pipes there,
