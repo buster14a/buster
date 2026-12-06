@@ -182,6 +182,7 @@ struct TapeStreamComma
     uint32_t depth;
     uint32_t frame;
     uint32_t slot;
+    bool effect;           // its left operand has an effect: a call or a store
 };
 
 // One operator of a truth (TAPE_STREAM_TRUTH), innermost first: a `!`, or a `&&` or `||` whose first operand has
@@ -1009,9 +1010,11 @@ static uint32_t tape_stream_operand(TapeCC* cc, TapeStream* s, uint32_t index, u
 // The comma operators whose frame has closed, and with `current` the top frame's own (its value ends before the frame
 // does at the next comma and at a conditional's colon): each one's value is finished. The lowering's comma is a value
 // like any other: a logical operator there is carried to its join, not branched on, and no conversion goes into its
-// arms or into a conditional's. A constant there is the lowering's to fold: after an operand without an effect the
-// whole comma is the constant, and after one with an effect the constant is written and nothing folds with it. The
-// generator keeps a constant in both, so the function is refused.
+// arms or into a conditional's. A constant there is the lowering's to fold: after an operand without an effect (no call
+// and no store among its entries) the whole comma is the constant, left operand and all, which the sink has already
+// written, so the function is refused. After one with an effect the constant is written where the comma ends, a value
+// nothing folds with, as the lowering writes it; only a logical operator or a conditional deciding on it is still
+// folded there, and those refuse the generator's constant whatever the sink wrote.
 static void tape_stream_commas(TapeCC* cc, TapeStream* s, bool current)
 {
     tape_stream_settle(cc, s);
@@ -1032,9 +1035,14 @@ static void tape_stream_commas(TapeCC* cc, TapeStream* s, bool current)
                 const TapeValue* const v = cc->values + comma.slot;
                 const uint32_t tc = tape_cc_class(cc, v->type);
                 const bool address = tc == TAPE_CLASS_ARRAY || tc == TAPE_CLASS_FUNCTION;
-                if ((slot->state == TAPE_STREAM_LAZY && (v->kind == TAPE_VALUE_IMM || address)) || slot->state == TAPE_STREAM_ADDRESS || (slot->state == TAPE_STREAM_DESIGNATOR && address))
+                const bool constant = (slot->state == TAPE_STREAM_LAZY && (v->kind == TAPE_VALUE_IMM || address)) || slot->state == TAPE_STREAM_ADDRESS || (slot->state == TAPE_STREAM_DESIGNATOR && address);
+                if (constant && comma.effect)
                 {
-                    tape_stream_refuse(cc, "a comma whose value is a constant");
+                    (void)tape_stream_operand(cc, s, comma.slot, BUSTER_TAPE_STREAM_NO_CLASS);
+                }
+                else if (constant)
+                {
+                    tape_stream_refuse(cc, "a comma whose value is a constant after an operand without an effect");
                 }
                 else if (slot->state == TAPE_STREAM_TRUTH)
                 {
@@ -2455,7 +2463,7 @@ static void tape_stream_logical(TapeCC* cc, bool is_and)
         {
             tape_stream_refuse(cc, "more logical operators and conditionals open than the sink keeps");
         }
-        else if (s->slots[top].state == TAPE_STREAM_LAZY && cc->vtop->kind == TAPE_VALUE_IMM)
+        else if (cc->vtop->kind == TAPE_VALUE_IMM)
         {
             tape_stream_refuse(cc, "a constant operand of a logical operator");
         }
@@ -2504,7 +2512,7 @@ static void tape_stream_question(TapeCC* cc)
         {
             tape_stream_refuse(cc, "more logical operators and conditionals open than the sink keeps");
         }
-        else if (s->slots[top].state == TAPE_STREAM_LAZY && cc->vtop->kind == TAPE_VALUE_IMM)
+        else if (cc->vtop->kind == TAPE_VALUE_IMM)
         {
             tape_stream_refuse(cc, "a conditional's constant condition");
         }
@@ -3145,14 +3153,24 @@ static void tape_stream_comma(TapeCC* cc)
     {
         const uint32_t depth = (uint32_t)(cc->otop - cc->ops);
         const uint32_t top = (uint32_t)(cc->vtop - cc->values);
+        // A left operand's effect is a call or a store among its own entries: without one the lowering folds a constant
+        // right operand with the whole comma.
+        const TapeStreamSlot left = s->slots[top];
+        const bool owned = left.state == TAPE_STREAM_EMITTED || left.state == TAPE_STREAM_TRUTH || left.state == TAPE_STREAM_MEMORY || left.state == TAPE_STREAM_PLACE_MEMORY || left.state == TAPE_STREAM_UPDATE;
+        const uint32_t first = owned ? left.start : s->count;
         tape_stream_discard(cc, cc->vtop);
+        bool effect = false;
+        for (uint32_t i = first; i < s->count; i += 1)
+        {
+            effect |= s->kinds[i] >= BUSTER_C_TAPE_TYPED_STORE && s->kinds[i] <= BUSTER_C_TAPE_TYPED_CALL;
+        }
         if (s->live && s->comma_count >= BUSTER_TAPE_OP_STACK)
         {
             tape_stream_refuse(cc, "more comma operators than the sink follows");
         }
         else if (s->live)
         {
-            s->commas[s->comma_count] = (TapeStreamComma){ .depth = depth, .frame = s->frame_ids[depth], .slot = top };
+            s->commas[s->comma_count] = (TapeStreamComma){ .depth = depth, .frame = s->frame_ids[depth], .slot = top, .effect = effect };
             s->comma_count += 1u;
         }
     }
