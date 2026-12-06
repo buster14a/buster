@@ -149,6 +149,15 @@ struct CTapeRequest
     // writes the object.
     int (*object_sink)(void* context, const CTapePiece* pieces, uint32_t count, uint64_t size, const char** reason);
     void* object_sink_context;
+    // An executable's unit (#3817), whose link reads the object in memory: where set, no file is written (output_path
+    // is not read), and the object's bytes, the file's, go where this returns for their count, which the caller keeps
+    // past the compile; NULL from it fails the compile (-1).
+    uint8_t* (*object_memory)(void* context, uint64_t bytes);
+    void* object_context;
+    // The unit's object goes to a link (#3817), which must end as the full pipeline's object's does. That one refers to
+    // a symbol whose address the unit takes and discards (`(void)f;`), and the path's doesn't: a unit whose object
+    // would neither define nor refer to such a symbol leaves, as a link of it could pass where today's fails.
+    bool linked;
 };
 
 // Returns 0 on success (object written), 1 on a clean bailout (nothing written: the caller runs the full pipeline),

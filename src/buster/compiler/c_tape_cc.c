@@ -6074,6 +6074,10 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* re
                 {
                     tape_cc_incomplete_tentatives_end(cc);
                 }
+                if (cc->discarded_count != 0)
+                {
+                    tape_cc_discarded_end(cc);
+                }
                 if (cc->vector_pending != 0)
                 {
                     tape_cc_bail(cc, "a vector_size attribute the path doesn't apply (on anything but a typedef)");

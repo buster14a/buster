@@ -64,6 +64,18 @@ and a unit the path leaves is the full pipeline's on that lane. The path keeps
 no state between compiles or across threads but its tests' own switches, so
 units compile at once.
 
+A command that links compiles its C source files by the path as well, and
+links the objects from memory by the foreign objects' link (#3817's step 2,
+[the driver's paths](driver.md#a-plain--cs-paths-3820)). A link of the path's
+objects that fails is linked again by the full pipeline alone, so that the
+command's errors and exit status stay that link's; `BUSTER_TEST_TAPE_BAILS`
+gets a line for it too. A link with `-g` stays the full pipeline's.
+
+```sh
+./build/compiler main.c util.c -o program         # each unit by the path, then one link
+./build/compiler --no-tape main.c util.c -o program
+```
+
 `--tape-pipe`, or `BUSTER_TAPE_PIPE` set to anything but `0`, puts the path's
 front on a thread of its own, a few windows of tokens ahead of the generator
 (`c_tape_pipe.c`), and asks as `--tape` does: for a compile that may use a
@@ -148,7 +160,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 162 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 163 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)

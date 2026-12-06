@@ -62,7 +62,7 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
     char default_output[1024];
     const char* output = request != NULL ? request->output_path : NULL;
     bool ready = request != NULL && request->input_path != NULL;
-    if (ready && output == NULL)
+    if (ready && output == NULL && request->object_memory == NULL)
     {
         ready = c_tape_default_output_path(request->input_path, default_output, sizeof(default_output));
         output = default_output;
@@ -112,10 +112,11 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
             if (compiled_ok)
             {
                 // -S (#3817's step 2): the file's pieces (iovecs, CTapePiece's layout) to the driver's writer of its
-                // text, which may still leave the unit.
+                // text, which may still leave the unit; a link's unit (object_memory): its bytes in memory.
                 const TapeElfImage* const image = compiled.image;
                 status = request->object_sink != NULL ? request->object_sink(request->object_sink_context, (const CTapePiece*)image->vectors, image->vector_count, image->file_size, &bail) :
-                                                        tape_object_write(&compiled, output) == 0 ? 0 : -1;
+                         request->object_memory != NULL ? tape_object_copy(&compiled, request) :
+                                                          tape_object_write(&compiled, output) == 0 ? 0 : -1;
                 if (request->mark_stage != NULL)
                 {
                     request->mark_stage(request->clock_context, request->stage_object_write);

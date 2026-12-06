@@ -2718,7 +2718,8 @@ static bool import_test_libraries(Arena* arena)
 // Linker scripts
 
 // Reads `text` as a linker script and checks the error and its offset, or the inputs, as `inputs` writes them:
-// separated by spaces, each "?" first if it is as needed, then "-l" and the name of a library, or the path.
+// separated by '|' (a quoted name may hold spaces), each "?" first if it is as needed, then "-l" and the name of a
+// library, or "=" and the path when the path starts with '-' (a quoted "-lm" is one), or the path.
 static void import_test_script(ImportTestTally* tally, const char* text, ImportError error, uint64_t offset, const char* inputs, Arena* arena)
 {
     const uint64_t length = arena->length;
@@ -2734,8 +2735,9 @@ static void import_test_script(ImportTestTally* tally, const char* text, ImportE
     for (uint32_t i = 0; result.error == IMPORT_ERROR_NONE && i < script.input_count; i += 1)
     {
         const ImportScriptInput* input = &script.inputs[i];
-        const int count = snprintf(written + written_length, sizeof(written) - written_length, "%s%s%s%.*s", i != 0 ? " " : "", input->as_needed ? "?" : "",
-                                   input->library ? "-l" : "", (int)input->name.length, input->name.pointer);
+        const bool dashed = !input->library && input->name.length != 0 && input->name.pointer[0] == '-';
+        const int count = snprintf(written + written_length, sizeof(written) - written_length, "%s%s%s%.*s", i != 0 ? "|" : "", input->as_needed ? "?" : "",
+                                   input->library ? "-l" : dashed ? "=" : "", (int)input->name.length, input->name.pointer);
         written_length += count > 0 && (uint64_t)count < sizeof(written) - written_length ? (uint64_t)count : 0;
     }
     const bool same = result.error == error && result.offset == offset && (error != IMPORT_ERROR_NONE || strcmp(written, inputs) == 0);
@@ -2751,13 +2753,14 @@ static void import_test_script(ImportTestTally* tally, const char* text, ImportE
 }
 
 // A script of libc.so's form (its paths as Arch Linux installs them, after a comment of two lines), GCC's
-// libgcc_s_asneeded.so, and one with commas.
+// libgcc_s_asneeded.so, one with commas, and one with quoted names (#4199).
 static const char import_test_libc_script[] = "/* A linker script that names libc's files:\n"
                                               "   the shared library first, then its static part.  */\n"
                                               "OUTPUT_FORMAT(elf64-x86-64)\n"
                                               "GROUP ( /usr/lib/libc.so.6 /usr/lib/libc_nonshared.a  AS_NEEDED ( /usr/lib/ld-linux-x86-64.so.2 ) )\n";
 static const char import_test_asneeded_script[] = "INPUT ( AS_NEEDED ( -lgcc_s ) )\n";
 static const char import_test_commas_script[] = "GROUP(a.o,b.o , -lm)INPUT(c.o)";
+static const char import_test_quoted_script[] = "INPUT ( \"local library.so\" AS_NEEDED(\"x /* y\",\"-lm\") )";
 
 static bool import_test_scripts(Arena* arena)
 {
@@ -2766,11 +2769,21 @@ static bool import_test_scripts(Arena* arena)
     };
     const ImportError none = IMPORT_ERROR_NONE;
     const ImportError error = IMPORT_ERROR_SCRIPT;
-    import_test_script(&tally, import_test_libc_script, none, 0, "/usr/lib/libc.so.6 /usr/lib/libc_nonshared.a ?/usr/lib/ld-linux-x86-64.so.2", arena);
+    import_test_script(&tally, import_test_libc_script, none, 0, "/usr/lib/libc.so.6|/usr/lib/libc_nonshared.a|?/usr/lib/ld-linux-x86-64.so.2", arena);
     import_test_script(&tally, import_test_asneeded_script, none, 0, "?-lgcc_s", arena);
-    import_test_script(&tally, import_test_commas_script, none, 0, "a.o b.o -lm c.o", arena);
+    import_test_script(&tally, import_test_commas_script, none, 0, "a.o|b.o|-lm|c.o", arena);
+    // A quoted name is one path, spaces, comment marks, -l and keywords and all, without its quotes; a bare word ends at
+    // a quote; and an unclosed quote is an error at the quote (#4199).
+    import_test_script(&tally, import_test_quoted_script, none, 0, "local library.so|?x /* y|?=-lm", arena);
+    import_test_script(&tally, "GROUP ( \"a b.so\" \"AS_NEEDED\" \"c\"\"d\" e\"f g\" )", none, 0, "a b.so|AS_NEEDED|c|d|e|f g", arena);
+    import_test_script(&tally, "INPUT(\"two\nlines\")", none, 0, "two\nlines", arena);
+    import_test_script(&tally, "OUTPUT_FORMAT(\"elf64 x86-64\") INPUT(\"(a,b)\")", none, 0, "(a,b)", arena);
+    import_test_script(&tally, "INPUT ( \"unclosed )", error, 8, "", arena);
+    import_test_script(&tally, "INPUT ( a\"", error, 9, "", arena);
+    import_test_script(&tally, "\"INPUT\" ( a )", error, 0, "", arena);
+    import_test_script(&tally, "GROUP ( \"AS_NEEDED\" ( a ) )", error, 20, "", arena);
     import_test_script(&tally, "OUTPUT_FORMAT(\"elf64-x86-64\", \"elf64-x86-64\", \"elf64-x86-64\") GROUP ( x )", none, 0, "x", arena);
-    import_test_script(&tally, "GROUP ( -l )", none, 0, "-l", arena);
+    import_test_script(&tally, "GROUP ( -l )", none, 0, "=-l", arena);
     import_test_script(&tally, "", none, 0, "", arena);
     import_test_script(&tally, "/* only a comment */\n", none, 0, "", arena);
     import_test_script(&tally, "SEARCH_DIR(/usr/lib)", error, 0, "", arena);
@@ -2800,7 +2813,7 @@ struct ImportTestInput
     uint64_t size;
 };
 
-#define BUSTER_IMPORT_TEST_INPUTS 8
+#define BUSTER_IMPORT_TEST_INPUTS 9
 
 // The input being read, for the fault handler.
 static char import_test_fault_input[256];
@@ -4225,6 +4238,11 @@ static bool import_test_edges(uint64_t seed, Arena* arena)
                 .name = "a script with commas",
                 .bytes = (const uint8_t*)import_test_commas_script,
                 .size = BUSTER_COMPILE_TIME_STRING_LENGTH(import_test_commas_script),
+            },
+            {
+                .name = "a script with quoted names",
+                .bytes = (const uint8_t*)import_test_quoted_script,
+                .size = BUSTER_COMPILE_TIME_STRING_LENGTH(import_test_quoted_script),
             },
         };
         result = import_test_page_edges(inputs, BUSTER_IMPORT_TEST_INPUTS, seed, arena);
