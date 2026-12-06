@@ -112,6 +112,10 @@ hash < "$directory/prepared.sha256" > "$directory/prepared.complete"
 bash "$repo/tools/ci/campaign.sh" prepare-tree
 grep -qx 'prepare=false' "$GITHUB_OUTPUT"
 grep -qx 'BUSTER_CAMPAIGN_NATIVE_MODE=full' "$GITHUB_ENV"
+: > "$GITHUB_OUTPUT"
+BUSTER_CAMPAIGN_DIRECTORY="$directory" BUSTER_CAMPAIGN_HOST=fixture bash "$repo/tools/ci/campaign.sh" save
+sed -n 's/^matrix=//p' "$GITHUB_OUTPUT" | jq -e \
+    '.include == [{"block":"machine","seconds":30,"minutes":13}]' > /dev/null
 
 reject_prepared()
 {
@@ -227,9 +231,10 @@ for pair in machine:c001 frontend:c002; do
         cat > "$temporary/generated-script" <<'SCRIPT'
 test "$PWD" = "$BUSTER_CAMPAIGN_TREE"
 test "$RUNNER_TEMP" = "$BUSTER_CAMPAIGN_TEMP"
+test "$BUSTER_EXIT_HELPER" = 0
 printf 'complete script body\n'
 SCRIPT
-        bash "$root/tools/ci/campaign-step.sh" "$temporary/generated-script"
+        BUSTER_EXIT_HELPER=1 bash "$root/tools/ci/campaign-step.sh" "$temporary/generated-script"
         cmp "$temporary/generated-script" "$BUSTER_CAMPAIGN_TEMP/c001.command.sh"
         grep -q '^BUSTER_CAMPAIGN_SCRIPT [0-9a-f]\{64\}$' "$temporary/state/blocks/machine/attempts/test-1/c001.log"
         grep -qx 'complete script body' "$temporary/state/blocks/machine/attempts/test-1/c001.log"
@@ -258,6 +263,26 @@ run_collect()
 run_collect complete > "$temporary/complete.log"
 jq -e '.complete and .completed_blocks==2 and .required_blocks==2' "$RUNNER_TEMP/campaign-report/report.json" > /dev/null
 grep -qx paired=false "$GITHUB_OUTPUT"
+
+mv "$temporary/artifacts/campaign-prepare-1" "$temporary/missing-preparation"
+if BUSTER_CAMPAIGN_PREPARE_RESULT=failure run_collect missing-preparation-result > "$temporary/missing-preparation.log"; then
+    echo 'missing preparation passed' >&2
+    exit 1
+fi
+jq -e '.status=="incomplete" and (.complete|not) and .completed_blocks==0 and .preparation_result=="failure" and
+    .reason=="missing or ambiguous preparation artifact"' "$temporary/missing-preparation-result/campaign-report/report.json" > /dev/null
+grep -qx paired=false "$GITHUB_OUTPUT"
+mv "$temporary/missing-preparation" "$temporary/artifacts/campaign-prepare-1"
+
+mv "$temporary/artifacts/campaign-prepare-1/contract.json" "$temporary/partial-preparation-contract"
+if run_collect partial-preparation > "$temporary/partial-preparation.log" 2>&1; then
+    echo 'partial preparation passed' >&2
+    exit 1
+fi
+jq -e '.status=="incomplete" and (.complete|not) and .completed_blocks==0 and
+    .reason=="unverifiable preparation artifact"' "$temporary/partial-preparation/campaign-report/report.json" > /dev/null
+grep -qx paired=false "$GITHUB_OUTPUT"
+mv "$temporary/partial-preparation-contract" "$temporary/artifacts/campaign-prepare-1/contract.json"
 
 # Re-run failed jobs keeps the preparation and successful block artifact from
 # attempt 1, but publishes the retried block at attempt 2.

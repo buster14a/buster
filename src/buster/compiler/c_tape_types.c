@@ -143,22 +143,27 @@ static inline void tape_cc_expect(TapeCC* cc, uint32_t kind, const char* reason)
     }
 }
 
-// A look ahead that may cross windows: the tokens from the current one on are held until tape_cc_hold_end puts the
-// current token back where it was. `outer` carries what an enclosing hold needs restored.
-static inline uint32_t tape_cc_hold_begin(TapeCC* cc, uint32_t* outer)
-{
-    const uint32_t before = cc->hold;
-    const uint32_t held = before < cc->pos ? before : cc->pos;
-    cc->hold = held;
-    *outer = before == UINT32_MAX ? UINT32_MAX : before - held;
-    return cc->pos - held;
-}
+// A look ahead that may cross windows: the tokens from the current one on are held until BUSTER_TAPE_HOLD_END puts the
+// current token back where it was (`start`, its place in the held tokens). `outer` carries what an enclosing hold needs
+// restored. Macros without a branch: the homes' census holds once a function, and the compile's count (G2) counts a
+// call and a ?:'s arm.
+#define BUSTER_TAPE_HOLD_BEGIN(cc, start, outer) \
+    do \
+    { \
+        const uint32_t before_ = (cc)->hold; \
+        const uint32_t pos_ = (cc)->pos; \
+        const uint32_t held_ = pos_ ^ ((before_ ^ pos_) & (0u - (uint32_t)(before_ < pos_))); \
+        (cc)->hold = held_; \
+        (outer) = (before_ - held_) | (0u - (uint32_t)(before_ == UINT32_MAX)); \
+        (start) = pos_ - held_; \
+    } while (0)
 
-static inline void tape_cc_hold_end(TapeCC* cc, uint32_t start, uint32_t outer)
-{
-    cc->pos = cc->hold + start;
-    cc->hold = outer == UINT32_MAX ? UINT32_MAX : cc->hold + outer;
-}
+#define BUSTER_TAPE_HOLD_END(cc, start, outer) \
+    do \
+    { \
+        (cc)->pos = (cc)->hold + (start); \
+        (cc)->hold = ((cc)->hold + (outer)) | (0u - (uint32_t)((outer) == UINT32_MAX)); \
+    } while (0)
 
 // A string literal clang reads unevaluated (#3820: a _Static_assert's message, an attribute's string argument): a
 // numeric escape in it is clang's error, an encoding prefix its -Winvalid-unevaluated-string.
@@ -289,6 +294,10 @@ static inline uint32_t tape_cc_qualifier_shift(uint32_t type)
 {
     return 3u + 2u * (type & BUSTER_TAPE_TYPE_DEPTH);
 }
+
+// A type's own qualifiers (its outermost level's), as tape_cc_own_qualifiers gives them: a macro for the paths every
+// declaration takes, where the compile's count (G2) would count a call.
+#define BUSTER_TAPE_OWN_QUALIFIERS(type) ((((type) & BUSTER_TAPE_TYPE_QUALIFIERS) >> (3u + 2u * ((type) & BUSTER_TAPE_TYPE_DEPTH))) & 3u)
 
 static inline uint32_t tape_cc_own_qualifiers(uint32_t type)
 {
@@ -858,6 +867,10 @@ static void tape_cc_scope_close(TapeCC* cc, uint32_t mark)
         }
         else
         {
+            // A home's declaration leaves scope: its register is free for the next (#3820, BUSTER_TAPE_HOME_TAKE). A
+            // local of the frame clears RBP's bit, which no home has.
+            const TapeValue* const gone = cc->bindings + undo->ident;
+            cc->home_held &= ~((uint32_t)(gone->kind == TAPE_VALUE_LOCAL) << (gone->reg & 31u));
             cc->bindings[undo->ident] = undo->value;
         }
     }
@@ -983,7 +996,7 @@ static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32
 #define BUSTER_TAPE_ATTR_MUST_USE  0x1000u // warn_unused_result: a discarded call is -Wunused-result's (#3820)
 #define BUSTER_TAPE_ATTR_ALIGNAS   0x2000u // _Alignas, a variable's or a member's alone (#3820)
 #define BUSTER_TAPE_ATTR_DEPRECATED 0x4000u // deprecated or unavailable: a function's call, an enumerator, leave (#3820)
-#define BUSTER_TAPE_ATTR_LISTED     0x8000u // an __attribute__ list was read: a type name's are looked at (#3820)
+#define BUSTER_TAPE_ATTR_DECLARATION 0x8000u // an attribute a type doesn't take, which a type name's leave for (#3820)
 #define BUSTER_TAPE_ATTR_TARGET     0x10000u // a function's target may override the command line's instruction set
 #define BUSTER_TAPE_ATTR_VISIBILITY 0x20000u // a visibility attribute, default's too: a later declaration's must match (#3820)
 #define BUSTER_TAPE_ATTR_ALWAYS_INLINE 0x40000u // always_inline and flatten: what clang's check of target features looks
@@ -991,12 +1004,12 @@ static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32
 _Static_assert((BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_HIDDEN | BUSTER_TAPE_ATTR_PROTECTED |
                 BUSTER_TAPE_ATTR_USED | BUSTER_TAPE_ATTR_MODE | BUSTER_TAPE_ATTR_NORETURN_SPEC | BUSTER_TAPE_ATTR_NODEBUG | BUSTER_TAPE_ATTR_RODATA |
                 BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_ALIGNAS |
-                BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_LISTED | BUSTER_TAPE_ATTR_TARGET | BUSTER_TAPE_ATTR_VISIBILITY |
+                BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_DECLARATION | BUSTER_TAPE_ATTR_TARGET | BUSTER_TAPE_ATTR_VISIBILITY |
                 BUSTER_TAPE_ATTR_ALWAYS_INLINE | BUSTER_TAPE_ATTR_FLATTEN) ==
                    (BUSTER_TAPE_ATTR_PACKED + BUSTER_TAPE_ATTR_NORETURN + BUSTER_TAPE_ATTR_WEAK + BUSTER_TAPE_ATTR_HIDDEN +
                     BUSTER_TAPE_ATTR_PROTECTED + BUSTER_TAPE_ATTR_USED + BUSTER_TAPE_ATTR_MODE + BUSTER_TAPE_ATTR_NORETURN_SPEC +
                     BUSTER_TAPE_ATTR_NODEBUG + BUSTER_TAPE_ATTR_RODATA + BUSTER_TAPE_ATTR_TRANSPARENT + BUSTER_TAPE_ATTR_PURE + BUSTER_TAPE_ATTR_MUST_USE +
-                    BUSTER_TAPE_ATTR_ALIGNAS + BUSTER_TAPE_ATTR_DEPRECATED + BUSTER_TAPE_ATTR_LISTED + BUSTER_TAPE_ATTR_TARGET + BUSTER_TAPE_ATTR_VISIBILITY +
+                    BUSTER_TAPE_ATTR_ALIGNAS + BUSTER_TAPE_ATTR_DEPRECATED + BUSTER_TAPE_ATTR_DECLARATION + BUSTER_TAPE_ATTR_TARGET + BUSTER_TAPE_ATTR_VISIBILITY +
                     BUSTER_TAPE_ATTR_ALWAYS_INLINE + BUSTER_TAPE_ATTR_FLATTEN),
                "each attribute flag has a bit of its own (two branches once gave two of them one)");
 
@@ -1048,14 +1061,6 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_FLATTEN,
     TAPE_ATTRIBUTE_TYPE        // a type's attribute the path has nothing to do for (may_alias, cdecl), #3820
 } TapeAttributeAction;
-
-// Whether each action's attribute is a type's (noreturn, vector_size, may_alias, cdecl), which a type name takes: clang
-// ignores any other there, with -Wignored-attributes (#3820, tape_cc_type_name_attributes).
-static const uint8_t tape_attribute_of_types[] = {
-    [TAPE_ATTRIBUTE_NORETURN] = 1,
-    [TAPE_ATTRIBUTE_VECTOR_SIZE] = 1,
-    [TAPE_ATTRIBUTE_TYPE] = 1,
-};
 
 typedef struct TapeAttributeName TapeAttributeName;
 struct TapeAttributeName
@@ -1359,7 +1364,6 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
         const uint32_t kind = tape_cc_peek(cc, 0);
         if (kind == TAPE_KW_ATTRIBUTE)
         {
-            attributes->flags |= BUSTER_TAPE_ATTR_LISTED;
             cc->pos += 1;
             tape_cc_expect(cc, TAPE_LPAREN, "expected (( after __attribute__");
             tape_cc_expect(cc, TAPE_LPAREN, "expected (( after __attribute__");
@@ -1401,32 +1405,38 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                     else
                     {
                         const bool arguments = tape_cc_peek(cc, 0) == TAPE_LPAREN;
+                        // Each action's flag, and BUSTER_TAPE_ATTR_DECLARATION for an attribute a type doesn't take:
+                        // all but noreturn, vector_size and a type's (may_alias, cdecl). Clang ignores such an
+                        // attribute in a type name, with -Wignored-attributes (#3820, tape_cc_type_name): the name
+                        // decides it here, as it is read, where a window's end can't hide it.
                         switch (action)
                         {
-                            case TAPE_ATTRIBUTE_PACKED: attributes->flags |= BUSTER_TAPE_ATTR_PACKED; cc->declared_alignment = 1; break;
-                            case TAPE_ATTRIBUTE_TARGET: attributes->flags |= BUSTER_TAPE_ATTR_TARGET; break;
-                            case TAPE_ATTRIBUTE_ALWAYS_INLINE: attributes->flags |= BUSTER_TAPE_ATTR_ALWAYS_INLINE; break;
-                            case TAPE_ATTRIBUTE_FLATTEN: attributes->flags |= BUSTER_TAPE_ATTR_FLATTEN; break;
+                            case TAPE_ATTRIBUTE_PACKED: attributes->flags |= BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_DECLARATION; cc->declared_alignment = 1; break;
+                            case TAPE_ATTRIBUTE_TARGET: attributes->flags |= BUSTER_TAPE_ATTR_TARGET | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            case TAPE_ATTRIBUTE_ALWAYS_INLINE: attributes->flags |= BUSTER_TAPE_ATTR_ALWAYS_INLINE | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            case TAPE_ATTRIBUTE_FLATTEN: attributes->flags |= BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_DECLARATION; break;
                             case TAPE_ATTRIBUTE_NORETURN: attributes->flags |= BUSTER_TAPE_ATTR_NORETURN; break;
-                            case TAPE_ATTRIBUTE_PURE: attributes->flags |= BUSTER_TAPE_ATTR_PURE; break;
-                            case TAPE_ATTRIBUTE_MUST_USE: attributes->flags |= BUSTER_TAPE_ATTR_MUST_USE; break;
-                            case TAPE_ATTRIBUTE_DEPRECATED: attributes->flags |= BUSTER_TAPE_ATTR_DEPRECATED; break;
+                            case TAPE_ATTRIBUTE_PURE: attributes->flags |= BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            case TAPE_ATTRIBUTE_MUST_USE: attributes->flags |= BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            case TAPE_ATTRIBUTE_DEPRECATED: attributes->flags |= BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_DECLARATION; break;
                             case TAPE_ATTRIBUTE_WEAK:
-                                attributes->flags |= BUSTER_TAPE_ATTR_WEAK;
+                                attributes->flags |= BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_DECLARATION;
                                 break;
-                            case TAPE_ATTRIBUTE_USED: attributes->flags |= BUSTER_TAPE_ATTR_USED; break;
-                            case TAPE_ATTRIBUTE_MODE: attributes->flags |= BUSTER_TAPE_ATTR_MODE; break;
+                            case TAPE_ATTRIBUTE_USED: attributes->flags |= BUSTER_TAPE_ATTR_USED | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            case TAPE_ATTRIBUTE_MODE: attributes->flags |= BUSTER_TAPE_ATTR_MODE | BUSTER_TAPE_ATTR_DECLARATION; break;
                             case TAPE_ATTRIBUTE_FALLTHROUGH:
                                 // Only a statement's (tape_cc_statement, which doesn't come here): on a declaration,
                                 // the full pipeline refuses it (#3820).
                                 tape_cc_bail(cc, "a fallthrough attribute on a declaration");
                                 break;
-                            case TAPE_ATTRIBUTE_NODEBUG: attributes->flags |= BUSTER_TAPE_ATTR_NODEBUG; break;
+                            case TAPE_ATTRIBUTE_NODEBUG: attributes->flags |= BUSTER_TAPE_ATTR_NODEBUG | BUSTER_TAPE_ATTR_DECLARATION; break;
                             case TAPE_ATTRIBUTE_TRANSPARENT_UNION:
-                                attributes->flags |= BUSTER_TAPE_ATTR_TRANSPARENT;
+                                attributes->flags |= BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DECLARATION;
                                 attributes->mode |= BUSTER_TAPE_MODE_TRANSPARENT;
                                 break;
-                            default: break;
+                            case TAPE_ATTRIBUTE_VECTOR_SIZE: break;
+                            case TAPE_ATTRIBUTE_TYPE: break;
+                            default: attributes->flags |= BUSTER_TAPE_ATTR_DECLARATION; break;
                         }
                         if (action == TAPE_ATTRIBUTE_MODE)
                         {

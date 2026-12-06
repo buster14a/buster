@@ -5256,3 +5256,19 @@
           "    return strictness_run() + x;\n"
           "}\n",
     },
+    {
+        .name = "values in vector registers that no one uses: twenty in one expression, more than there are registers",
+        .argument = 5,
+        .expected = INT64_C(40),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    double d = (double)x;\n"
+          "    double sum = ((void)(d + 1.0), (void)(d + 2.0), (void)(d + 3.0), (void)(d + 4.0), (void)(d + 5.0), (void)(d + 6.0),\n"
+          "                  (void)(d + 7.0), (void)(d + 8.0), (void)(d + 9.0), (void)(d + 10.0), (void)(d + 11.0), (void)(d + 12.0),\n"
+          "                  (void)(d + 13.0), (void)(d + 14.0), (void)(d + 15.0), (void)(d + 16.0), (void)(d + 17.0), (void)(d + 18.0),\n"
+          "                  (void)(d + 19.0), (void)(d + 20.0),\n"
+          "                  d * 2.0);\n"
+          "    return (long)(sum * 4.0);\n"
+          "}\n",
+    },

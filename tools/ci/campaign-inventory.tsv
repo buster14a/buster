@@ -26,8 +26,8 @@ object	300	c023	Benchmark the runtime snapshot
 object	300	c024	Benchmark the foreign inputs against mold and wild
 object	300	c025	Benchmark the foreign inputs
 object	300	c026	Benchmark foreign string pooling through executable output
-object	300	c027	Benchmark the whole link against GNU ld, lld, mold and wild
-object	300	c028	Benchmark the whole link by the direct path
+backend	420	c027	Benchmark the whole link against GNU ld, lld, mold and wild
+backend	420	c028	Benchmark the whole link by the direct path
 object	300	c029	Benchmark the floors
 frontend	300	c030	Benchmark token refinement on the repository sources
 frontend	300	c031	Benchmark the preprocessor on main.c against clang -E
@@ -61,20 +61,20 @@ compiler	300	c058	Gauge sqlite3.c's compile at one worker and at eight, by stage
 compiler	300	c059	Benchmark the checker's binding handoff
 compiler	300	c060	Benchmark the checker's binding handoff in repeated processes, in isolation and after scalar work
 compiler	300	c061	Benchmark binding handoffs through parsing, checking and cleanup
-backend	300	c062	Benchmark the backend (Tier 0, branch sizing and encoding)
-backend	300	c063	Benchmark streaming on distinct physical cores
-backend	300	c064	Benchmark the backend on the frozen SQLite source's functions
-backend	300	c065	Benchmark the IR verifier and derived arrays
-backend	300	c066	Benchmark the IR verifier alone
-backend	300	c067	Benchmark typed-stream lowering through IR verification
-backend	300	c068	Benchmark the IR of the frozen SQLite source's functions
-backend	300	c069	Benchmark the IR lowering of the frozen SQLite source's functions alone
-backend	300	c070	Benchmark the allocation certificates of the frozen SQLite source's functions
-backend	300	c071	Benchmark the code certificates of the frozen SQLite source's functions
+backend	420	c062	Benchmark the backend (Tier 0, branch sizing and encoding)
+backend	420	c063	Benchmark streaming on distinct physical cores
+backend	420	c064	Benchmark the backend on the frozen SQLite source's functions
+backend	420	c065	Benchmark the IR verifier and derived arrays
+backend	420	c066	Benchmark the IR verifier alone
+backend	420	c067	Benchmark typed-stream lowering through IR verification
+backend	420	c068	Benchmark the IR of the frozen SQLite source's functions
+backend	420	c069	Benchmark the IR lowering of the frozen SQLite source's functions alone
+backend	420	c070	Benchmark the allocation certificates of the frozen SQLite source's functions
+backend	420	c071	Benchmark the code certificates of the frozen SQLite source's functions
 programs	360	c072	Check out the pinned Lua scripts of Tier 1's program measurement
 programs	360	c073	Time speedtest1 and Lua's scripts by both tiers, clang -O0 and -O2 and tcc
 vectors	420	c074	Time vector code by both tiers and the base's Tier 1, with the moves around Tier 1's machine rows
 helpers	360	c075	Time the direct forms against their helpers by both tiers
-backend	300	c076	Benchmark the verified Tier 1 optimization passes
-backend	300	c077	Hold sqlite3.c's compile to its instructions' baseline
+backend	420	c076	Benchmark the verified Tier 1 optimization passes
+backend	420	c077	Hold sqlite3.c's compile to its instructions' baseline
 programs	360	c078	Capture the generated-program quality portfolio

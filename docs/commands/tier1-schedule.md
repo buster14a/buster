@@ -24,7 +24,11 @@ requirements. [Command index](README.md).
   from a frame, with the `stride`, `passed` and `later` refusals)
   through the verifier and the independent executor, with refusals; it folds
   their results into a frozen digest and checks the classification and the
-  readers' scan against their definitions (#2924); `tests/driver/tier1_patterns.c`'s fetch checks Lua's
+  readers' scan against their definitions (#2924). #4231's vector fixtures,
+  for the sink and the pre scheduler (`tier1_schedule_ir_test.c`), move a
+  value a `permute2` or a scatter reads in extra; they run through
+  `tier1_schedule_ir_verify` and the shared interpreter, outside the digest.
+  `tests/driver/tier1_patterns.c`'s fetch checks Lua's
   `i = *(pc++)` natively, and its `patterns_frame` Lua's `startfunc` and
   `OP_JMP`. [The allocation guide](../../docs/tier1-allocation.md)
   has the rule and its measurements.
@@ -34,8 +38,9 @@ requirements. [Command index](README.md).
   `benchmark-tier1-schedule` times scheduling plus encoding and a synthetic
   generated loop. `test-checker-driver`'s scheduling fixture compiles a program
   by both paths with each variant under `--verify` and runs it against clang's
-  build. Use the shared 9700X lock for each build, test and measurement, and
-  CPU 2 for timing.
+  build, and its shuffles' fixture (#4231) the vector shuffles and scatters
+  that keep values in extra, for x86-64-v4 with VBMI. Use the shared 9700X
+  lock for each build, test and measurement, and CPU 2 for timing.
 - The measurement: `measure-tier1-programs ... --variant --tier1-schedule=post
   --variant --tier1-schedule=pre` ([the tier1 guide](tier1.md)) for speedtest1's
   and Lua's run time, and `measure-compile --variant --tier1-schedule=post --

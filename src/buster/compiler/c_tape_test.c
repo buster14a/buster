@@ -87,6 +87,12 @@ static const TapeTestOrder tape_test_orders[] = {
     },
 };
 
+// 300 terms of a sum, 600 tokens: a type name that holds them is longer than a small unit's window (512 new tokens,
+// front_small_unit), so that a window ends inside it wherever it starts.
+#define BUSTER_TAPE_TEST_TERMS_10 " + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0"
+#define BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_10 BUSTER_TAPE_TEST_TERMS_10 BUSTER_TAPE_TEST_TERMS_10 BUSTER_TAPE_TEST_TERMS_10 BUSTER_TAPE_TEST_TERMS_10
+#define BUSTER_TAPE_TEST_TERMS_300 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50
+
 static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a syntax error",
@@ -2455,6 +2461,20 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        // (#3820: a type name longer than a small unit's window, at the path's own windows. The attribute's name is
+        // judged as it is read; read again from the type name's start after a window had moved, it was missed.)
+        .name = "aligned among the specifiers of a type name a window ends inside, without -w (-Wignored-attributes)",
+        .source = "long run(long x)\n{\n    long y = x + 1;\n    return y + (long)sizeof(__attribute__((aligned(16" BUSTER_TAPE_TEST_TERMS_300 "))) long);\n}\n",
+        .reason = "-Wignored-attributes",
+        .loud = true,
+    },
+    {
+        .name = "an alignment after a pointer in the declarator of a type name a window ends inside, without -w (-Wignored-attributes)",
+        .source = "long run(long x)\n{\n    long y = x + 1;\n    return y + (long)sizeof(long (* __attribute__((aligned(8))))[1" BUSTER_TAPE_TEST_TERMS_300 "]);\n}\n",
+        .reason = "-Wignored-attributes",
+        .loud = true,
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },
@@ -3084,7 +3104,9 @@ static bool tape_test_search(const TapeTestPaths* paths, const char* directory)
         tape_test_directories = search;
         tape_test_directory_count = 5;
         uint64_t size = 0;
+        tape_front_listing_counted = true;
         uint8_t* const object = tape_test_write(paths->source, source, sizeof(source) - 1u) ? tape_test_objects(paths, "the search directories", &size) : NULL;
+        tape_front_listing_counted = false;
         const uint32_t skips = tape_front_listing_skips;
         ok = object != NULL && tape_test_call(object, size, "the search directories", 5, 1111111246);
         if (ok && skips != answered)
@@ -3681,6 +3703,267 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
             .reason = "a line splice inside a token",
         },
         {
+            // #if's integers are intmax_t and uintmax_t (C17 6.10.1, #4204): an unsuffixed constant is signed unless it
+            // is past INTMAX_MAX, one with a `u` is unsigned, whatever type it has outside #if. An unsuffixed
+            // hexadecimal or octal constant past INT_MAX that fits unsigned int (0xffffffff, 037777777777) is signed
+            // here, its complement and its negation negative. Each base at 2^31, 2^32 and 2^63; u, l and ll suffixes;
+            // ~, unary -, shifts, / and %, comparisons and ?:; signed and unsigned operands together (never a negative
+            // one converted, which clang warns of and the path leaves); macros of one such number; the simple reading's
+            // lines; an #elif chain. clang 23.1 gives 317031677982420 at -O0 and at -O2 with -fwrapv, and under its
+            // undefined-behaviour sanitizer, as the full path does.
+            .name = "conditions' integers as intmax_t and uintmax_t",
+            .header = "#define X 1\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\n"
+                      "#define UMAX32 0xffffffff\n"
+                      "#define UMAX32U 0xffffffffu\n"
+                      "#if ~0xffffffff < 0\n"
+                      "#define C0 1\n"
+                      "#else\n"
+                      "#define C0 0\n"
+                      "#endif\n"
+                      "#if ~0XFFFFFFFF < 0\n"
+                      "#define C1 1\n"
+                      "#else\n"
+                      "#define C1 0\n"
+                      "#endif\n"
+                      "#if ~0x7fffffff < 0\n"
+                      "#define C2 1\n"
+                      "#else\n"
+                      "#define C2 0\n"
+                      "#endif\n"
+                      "#if ~0x80000000 < 0\n"
+                      "#define C3 1\n"
+                      "#else\n"
+                      "#define C3 0\n"
+                      "#endif\n"
+                      "#if ~0x80000000u < 0\n"
+                      "#define C4 1\n"
+                      "#else\n"
+                      "#define C4 0\n"
+                      "#endif\n"
+                      "#if ~0xffffffffU < 0\n"
+                      "#define C5 1\n"
+                      "#else\n"
+                      "#define C5 0\n"
+                      "#endif\n"
+                      "#if ~0xffffffffl < 0\n"
+                      "#define C6 1\n"
+                      "#else\n"
+                      "#define C6 0\n"
+                      "#endif\n"
+                      "#if ~0xffffffffLL < 0\n"
+                      "#define C7 1\n"
+                      "#else\n"
+                      "#define C7 0\n"
+                      "#endif\n"
+                      "#if ~0xffffffffull < 0\n"
+                      "#define C8 1\n"
+                      "#else\n"
+                      "#define C8 0\n"
+                      "#endif\n"
+                      "#if ~037777777777 < 0\n"
+                      "#define C9 1\n"
+                      "#else\n"
+                      "#define C9 0\n"
+                      "#endif\n"
+                      "#if ~020000000000 < 0\n"
+                      "#define C10 1\n"
+                      "#else\n"
+                      "#define C10 0\n"
+                      "#endif\n"
+                      "#if ~037777777777u < 0\n"
+                      "#define C11 1\n"
+                      "#else\n"
+                      "#define C11 0\n"
+                      "#endif\n"
+                      "#if ~4294967295 < 0\n"
+                      "#define C12 1\n"
+                      "#else\n"
+                      "#define C12 0\n"
+                      "#endif\n"
+                      "#if ~2147483648 < 0\n"
+                      "#define C13 1\n"
+                      "#else\n"
+                      "#define C13 0\n"
+                      "#endif\n"
+                      "#if ~4294967295u < 0\n"
+                      "#define C14 1\n"
+                      "#else\n"
+                      "#define C14 0\n"
+                      "#endif\n"
+                      "#if -0xffffffff < 0\n"
+                      "#define C15 1\n"
+                      "#else\n"
+                      "#define C15 0\n"
+                      "#endif\n"
+                      "#if -0x80000000 < 0\n"
+                      "#define C16 1\n"
+                      "#else\n"
+                      "#define C16 0\n"
+                      "#endif\n"
+                      "#if -0x80000000u < 0\n"
+                      "#define C17 1\n"
+                      "#else\n"
+                      "#define C17 0\n"
+                      "#endif\n"
+                      "#if -020000000000 < 0\n"
+                      "#define C18 1\n"
+                      "#else\n"
+                      "#define C18 0\n"
+                      "#endif\n"
+                      "#if -0x7fffffffffffffff < 0\n"
+                      "#define C19 1\n"
+                      "#else\n"
+                      "#define C19 0\n"
+                      "#endif\n"
+                      "#if ~0x7fffffffffffffff < 0\n"
+                      "#define C20 1\n"
+                      "#else\n"
+                      "#define C20 0\n"
+                      "#endif\n"
+                      "#if ~0x8000000000000000 < 0\n"
+                      "#define C21 1\n"
+                      "#else\n"
+                      "#define C21 0\n"
+                      "#endif\n"
+                      "#if -0x8000000000000000 < 0\n"
+                      "#define C22 1\n"
+                      "#else\n"
+                      "#define C22 0\n"
+                      "#endif\n"
+                      "#if (0x80000000u << 32) < 0\n"
+                      "#define C23 1\n"
+                      "#else\n"
+                      "#define C23 0\n"
+                      "#endif\n"
+                      "#if (-0xffffffff >> 4) < 0\n"
+                      "#define C24 1\n"
+                      "#else\n"
+                      "#define C24 0\n"
+                      "#endif\n"
+                      "#if (-0x80000000 >> 1) == -0x40000000\n"
+                      "#define C25 1\n"
+                      "#else\n"
+                      "#define C25 0\n"
+                      "#endif\n"
+                      "#if -0xffffffff / 2 < 0\n"
+                      "#define C26 1\n"
+                      "#else\n"
+                      "#define C26 0\n"
+                      "#endif\n"
+                      "#if -0xffffffff % 0x80000000 < 0\n"
+                      "#define C27 1\n"
+                      "#else\n"
+                      "#define C27 0\n"
+                      "#endif\n"
+                      "#if -0xffffffff % 7 == -3\n"
+                      "#define C28 1\n"
+                      "#else\n"
+                      "#define C28 0\n"
+                      "#endif\n"
+                      "#if 0x80000000u / 0x80000000 == 1\n"
+                      "#define C29 1\n"
+                      "#else\n"
+                      "#define C29 0\n"
+                      "#endif\n"
+                      "#if (0 - 0xffffffff) < 0\n"
+                      "#define C30 1\n"
+                      "#else\n"
+                      "#define C30 0\n"
+                      "#endif\n"
+                      "#if (0 - 0xffffffffu) < 0\n"
+                      "#define C31 1\n"
+                      "#else\n"
+                      "#define C31 0\n"
+                      "#endif\n"
+                      "#if 0x80000000 - 0x80000001 < 0\n"
+                      "#define C32 1\n"
+                      "#else\n"
+                      "#define C32 0\n"
+                      "#endif\n"
+                      "#if 0x80000000u - 0x80000001 < 0\n"
+                      "#define C33 1\n"
+                      "#else\n"
+                      "#define C33 0\n"
+                      "#endif\n"
+                      "#if (1 ? -1 : 0x80000000) < 0\n"
+                      "#define C34 1\n"
+                      "#else\n"
+                      "#define C34 0\n"
+                      "#endif\n"
+                      "#if (0xffffffff ^ ~0) < 0\n"
+                      "#define C35 1\n"
+                      "#else\n"
+                      "#define C35 0\n"
+                      "#endif\n"
+                      "#if (~0xffffffff & ~0) < 0\n"
+                      "#define C36 1\n"
+                      "#else\n"
+                      "#define C36 0\n"
+                      "#endif\n"
+                      "#if UMAX32 > 0x7fffffff\n"
+                      "#define C37 1\n"
+                      "#else\n"
+                      "#define C37 0\n"
+                      "#endif\n"
+                      "#if ~UMAX32 < 0\n"
+                      "#define C38 1\n"
+                      "#else\n"
+                      "#define C38 0\n"
+                      "#endif\n"
+                      "#if ~UMAX32U < 0\n"
+                      "#define C39 1\n"
+                      "#else\n"
+                      "#define C39 0\n"
+                      "#endif\n"
+                      "#if 0x80000000 > 2147483647\n"
+                      "#define C40 1\n"
+                      "#else\n"
+                      "#define C40 0\n"
+                      "#endif\n"
+                      "#if 0xffffffffu == 4294967295\n"
+                      "#define C41 1\n"
+                      "#else\n"
+                      "#define C41 0\n"
+                      "#endif\n"
+                      "#if !0x80000000 == 0\n"
+                      "#define C42 1\n"
+                      "#else\n"
+                      "#define C42 0\n"
+                      "#endif\n"
+                      "#if 0x80000000 >= 020000000000\n"
+                      "#define C43 1\n"
+                      "#else\n"
+                      "#define C43 0\n"
+                      "#endif\n"
+                      "#if ~0x80000000u < 0\n"
+                      "#define CHAIN 1\n"
+                      "#elif ~0x80000000 > 0\n"
+                      "#define CHAIN 2\n"
+                      "#elif -0xffffffff < 0\n"
+                      "#define CHAIN 3\n"
+                      "#else\n"
+                      "#define CHAIN 4\n"
+                      "#endif\n"
+                      "long run(long v)\n"
+                      "{\n"
+                      "    return v + CHAIN * 100000000000000L + (long)C0 * 1 + (long)C1 * 2 + (long)C2 * 4 + (long)C3 * 8 + (long)C4 * 16 + (long)C5 * 32 + (long)C6 * 64 + (long)C7 * 128 + (long)C8 * 256 + (long)C9 * 512 + (long)C10 * 1024 + (long)C11 * 2048 + (long)C12 * 4096 + (long)C13 * 8192 + (long)C14 * 16384 + (long)C15 * 32768 + (long)C16 * 65536 + (long)C17 * 131072 + (long)C18 * 262144 + (long)C19 * 524288 + (long)C20 * 1048576 + (long)C21 * 2097152 + (long)C22 * 4194304 + (long)C23 * 8388608 + (long)C24 * 16777216 + (long)C25 * 33554432 + (long)C26 * 67108864 + (long)C27 * 134217728 + (long)C28 * 268435456 + (long)C29 * 536870912 + (long)C30 * 1073741824 + (long)C31 * 2147483648 + (long)C32 * 4294967296 + (long)C33 * 8589934592 + (long)C34 * 17179869184 + (long)C35 * 34359738368 + (long)C36 * 68719476736 + (long)C37 * 137438953472 + (long)C38 * 274877906944 + (long)C39 * 549755813888 + (long)C40 * 1099511627776 + (long)C41 * 2199023255552 + (long)C42 * 4398046511104 + (long)C43 * 8796093022208;\n"
+                      "}\n",
+            .reason = NULL,
+            .expected = INT64_C(317031677982420),
+        },
+        {
+            // #4204's line, and the same as an #elif: tape gave 2, clang 1.
+            .name = "a condition's unsuffixed hexadecimal complement, negative",
+            .header = "#define X 1\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\n#if ~0xffffffff < 0\n#define A 1\n#else\n#define A 2\n#endif\n#if 0\n#define B 3\n#elif ~0xffffffff < 0\n#define B 10\n#else\n#define B 20\n#endif\n"
+                      "long run(long v)\n{\n    return v + A + B;\n}\n",
+            .reason = NULL,
+            .expected = 16,
+        },
+        {
             // Plans whose expansion holds a # of a marker, a __LINE__ and a __FILE__, each made at the use (#3743:
             // glibc's assert, which Zydis's ZYAN_ASSERT wraps): its GNU and ISO forms through wrappers, a variadic one,
             // a __LINE__ alone; the system header's made where lazy_big.h uses it (its own #line) and used again in the
@@ -3943,6 +4226,54 @@ static uint64_t tape_test_generate(char* text, uint64_t capacity, int64_t argume
     for (uint32_t i = 0; i < BUSTER_TAPE_TEST_FUNCTIONS && length + 128u < capacity; i += 1)
     {
         length += (uint64_t)snprintf(text + length, capacity - length, "    r = r * 1099511628211ul + f%u((unsigned long)x + %uul);\n", i, i);
+    }
+    length += (uint64_t)snprintf(text + length, capacity - length, "    return (long)r;\n}\n");
+    *expected = (int64_t)folded;
+    return length;
+}
+
+// Homes' census (#3820): a unit whose functions take a local's address through a run of one to five parentheses
+// (`&(((v)))`, `(&(u))[0]`, which keep v and u from homes) or read an element or a member through one
+// (`&((base + 2))[0]`, which leaves base its home, as Lua's `&((base + i)->val)` does, and `&(n)->second`, `&(m)[2]`, as
+// its `&(ra)->val`), each after 0 to 63 empty statements: the & and its name fall at every lane of the census's steps
+// of 59 tokens and across their edges. A name the census misses would be a home whose address is taken, which leaves
+// the path. Returns the text's length and gives the result `run(argument)` must have.
+#define BUSTER_TAPE_TEST_CENSUS_PLACES 64u
+#define BUSTER_TAPE_TEST_CENSUS_FUNCTIONS (BUSTER_TAPE_TEST_CENSUS_PLACES * 7u)
+static uint64_t tape_test_census_unit(char* text, uint64_t capacity, int64_t argument, int64_t* expected)
+{
+    static const int64_t table[4] = { 3, 5, 7, 11 };
+    char semis[BUSTER_TAPE_TEST_CENSUS_PLACES];
+    memset(semis, ';', sizeof(semis));
+    uint64_t length = (uint64_t)snprintf(text, capacity, "long table[4] = { 3, 5, 7, 11 };\nstruct pair\n{\n    long first;\n    long second;\n};\nstruct pair pairs[2] = { { 13, 17 }, { 19, 23 } };\n");
+    uint64_t folded = 0;
+    for (uint32_t place = 0; place < BUSTER_TAPE_TEST_CENSUS_PLACES && length + 1024u < capacity; place += 1)
+    {
+        const int64_t x = argument + place;
+        for (uint32_t parens = 1; parens <= 5; parens += 1)
+        {
+            length += (uint64_t)snprintf(text + length, capacity - length, "static long a%u_%u(long x)\n{\n    long v = x;\n    %.*s\n    long* p = &%.*sv%.*s;\n    *p += %u;\n    v += 2;\n    return v * 3 + v;\n}\n",
+                                         place, parens, (int)place, semis, (int)parens, "(((((", (int)parens, ")))))", place);
+            folded = folded * 1099511628211u + (uint64_t)(4 * (x + place + 2));
+        }
+        length += (uint64_t)snprintf(text + length, capacity - length,
+                                     "static long b%u(long x)\n{\n    long* base = table;\n    %.*s\n    long* q = &((base + (x & 1)))[0];\n    long w = *&((((base + 2))))[0];\n    return *q + w + base[3] + base[0];\n}\n", place,
+                                     (int)place, semis);
+        folded = folded * 1099511628211u + (uint64_t)(table[x & 1] + 7 + 11 + 3);
+        length += (uint64_t)snprintf(text + length, capacity - length,
+                                     "static long c%u(long x)\n{\n    struct pair* n = pairs + (x & 1);\n    long* m = table;\n    long u = x;\n    %.*s\n    long* f = &(n)->second;\n    long* g = &(m)[2 + (x & 1)];\n    long y = (&(u))[0] + u;\n    return *f + *g + n->first + m[0] + y + u;\n}\n",
+                                     place, (int)place, semis);
+        folded = folded * 1099511628211u + (uint64_t)(((x & 1) != 0 ? 23 + 11 + 19 + 3 : 17 + 7 + 13 + 3) + 3 * x);
+    }
+    length += (uint64_t)snprintf(text + length, capacity - length, "long run(long x)\n{\n    unsigned long r = 0;\n");
+    for (uint32_t place = 0; place < BUSTER_TAPE_TEST_CENSUS_PLACES && length + 512u < capacity; place += 1)
+    {
+        for (uint32_t parens = 1; parens <= 5; parens += 1)
+        {
+            length += (uint64_t)snprintf(text + length, capacity - length, "    r = r * 1099511628211ul + (unsigned long)a%u_%u(x + %u);\n", place, parens, place);
+        }
+        length += (uint64_t)snprintf(text + length, capacity - length, "    r = r * 1099511628211ul + (unsigned long)b%u(x + %u);\n", place, place);
+        length += (uint64_t)snprintf(text + length, capacity - length, "    r = r * 1099511628211ul + (unsigned long)c%u(x + %u);\n", place, place);
     }
     length += (uint64_t)snprintf(text + length, capacity - length, "    return (long)r;\n}\n");
     *expected = (int64_t)folded;
@@ -4327,56 +4658,54 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     for (uint32_t i = 0; i < sizeof(tape_test_refusals) / sizeof(tape_test_refusals[0]) && started; i += 1)
     {
         const TapeTestRefusal* const test = &tape_test_refusals[i];
-        const char* bail = NULL;
-        tape_test_quiet = !test->loud;
         tape_test_pic = test->pic;
-        int status = tape_test_write(paths.source, test->source, strlen(test->source)) ? tape_test_compile(&paths, 0, 0, &bail) : -1;
-        tape_test_quiet = true;
-        if (test->loud && status == 1 && bail != NULL)
+        const bool source = tape_test_write(paths.source, test->source, strlen(test->source));
+        bool passed = source;
+        if (!source)
         {
-            // What a loud refusal leaves for is a warning: under -w the same unit is the path's.
-            const char* quiet_bail = NULL;
-            const int quiet_status = tape_test_compile(&paths, 0, 0, &quiet_bail);
-            if (quiet_status != 0)
-            {
-                fprintf(stderr, "test-tape: %s: with -w the path answered %d (%s)\n", test->name, quiet_status, quiet_bail != NULL ? quiet_bail : "no reason");
-                status = -1;
-            }
-            (void)unlink(paths.object);
+            fprintf(stderr, "test-tape: %s: the source wasn't written\n", test->name);
         }
-        bool passed = status == 1 && bail != NULL && access(paths.object, F_OK) != 0 && (test->reason == NULL || strstr(bail, test->reason) != NULL);
-        if (!passed)
+        // The unit leaves, and for the same reason, at the path's windows and at windows of a token, on one thread and
+        // with the front on a thread of its own (where at a token's windows the front is still at work when the
+        // generator leaves): where a window ends and which thread reads the bytes may not decide what the path takes.
+        // What a loud refusal leaves for is a warning: under -w the same unit is the path's, each way too.
+        static const char* const ways[] = { "on one thread", "with the front on a thread of its own", "with windows of a token on one thread",
+                                            "with windows of a token and the front on a thread of its own" };
+        char reason[512] = { 0 };
+        for (uint32_t way = 0; way < sizeof(ways) / sizeof(ways[0]) && source && (way == 0 || reason[0] != 0); way += 1)
         {
-            fprintf(stderr, "test-tape: %s: the path answered %d (%s)%s\n", test->name, status, bail != NULL ? bail : "no reason", access(paths.object, F_OK) == 0 ? " and wrote an object" : "");
-        }
-        // With the front on a thread of its own the path's answer is the one thread's at the same windows: the
-        // path's, and windows of a token, where the front is still at work when the generator leaves. (At those the
-        // path takes a unit or two it leaves otherwise: tape_cc_type_name_attributes looks at one window's tokens.)
-        for (uint32_t tokens = 0; tokens <= 1 && passed; tokens += 1)
-        {
-            const char* alone_bail = NULL;
-            const char* piped_bail = NULL;
-            uint64_t alone_size = 0;
-            uint64_t piped_size = 0;
+            const uint32_t tokens = way >> 1;
+            const char* bail = NULL;
+            tape_test_pipe = (way & 1u) != 0;
             tape_test_quiet = !test->loud;
-            const int alone_status = tape_test_compile(&paths, tokens, tokens, &alone_bail);
-            uint8_t* const alone_object = alone_status == 0 ? tape_test_read(paths.object, &alone_size) : NULL;
-            tape_test_pipe = true;
-            const int piped_status = tape_test_compile(&paths, tokens, tokens, &piped_bail);
+            const int status = tape_test_compile(&paths, tokens, tokens, &bail);
+            const bool written = access(paths.object, F_OK) == 0;
+            const bool left = status == 1 && bail != NULL && !written && (test->reason == NULL || strstr(bail, test->reason) != NULL);
+            if (way == 0 && left)
+            {
+                (void)snprintf(reason, sizeof(reason), "%s", bail);
+            }
+            int quiet_status = 0;
+            const char* quiet_bail = NULL;
+            if (test->loud && left)
+            {
+                tape_test_quiet = true;
+                quiet_status = tape_test_compile(&paths, tokens, tokens, &quiet_bail);
+            }
             tape_test_pipe = false;
             tape_test_quiet = true;
-            uint8_t* const piped_object = piped_status == 0 ? tape_test_read(paths.object, &piped_size) : NULL;
-            const bool same_reason = (alone_bail == NULL) == (piped_bail == NULL) && (alone_bail == NULL || strcmp(alone_bail, piped_bail) == 0);
-            const bool same_object = (alone_object == NULL) == (piped_object == NULL) && (alone_object == NULL || (alone_size == piped_size && memcmp(alone_object, piped_object, (size_t)alone_size) == 0));
-            passed = piped_status == alone_status && same_reason && same_object;
-            if (!passed)
-            {
-                fprintf(stderr, "test-tape: %s: with windows of %u tokens the path answered %d (%s) on one thread, and %d (%s) with the front on a thread of its own%s\n", test->name, tokens, alone_status,
-                        alone_bail != NULL ? alone_bail : "no reason", piped_status, piped_bail != NULL ? piped_bail : "no reason", same_object ? "" : "; the objects differ");
-            }
-            free(alone_object);
-            free(piped_object);
             (void)unlink(paths.object);
+            const bool same = left && strcmp(bail, reason) == 0;
+            if (!same)
+            {
+                fprintf(stderr, "test-tape: %s: %s the path answered %d (%s)%s%s%s\n", test->name, ways[way], status, bail != NULL ? bail : "no reason", written ? " and wrote an object" : "",
+                        way != 0 && reason[0] != 0 ? ", and on one thread at its own windows it left for: " : "", way != 0 ? reason : "");
+            }
+            else if (quiet_status != 0)
+            {
+                fprintf(stderr, "test-tape: %s: with -w, %s, the path answered %d (%s)\n", test->name, ways[way], quiet_status, quiet_bail != NULL ? quiet_bail : "no reason");
+            }
+            passed = passed && same && quiet_status == 0;
         }
         tape_test_pic = false;
         ok = ok && passed;
@@ -4751,6 +5080,25 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         }
         free(text);
     }
+    bool censused = false;
+    if (ok)
+    {
+        const uint64_t capacity = (uint64_t)BUSTER_TAPE_TEST_CENSUS_FUNCTIONS * 320u + 4096u;
+        char* const text = (char*)malloc((size_t)capacity);
+        int64_t expected = 0;
+        const uint64_t length = text != NULL ? tape_test_census_unit(text, capacity, -77, &expected) : 0;
+        const char* bail = NULL;
+        uint64_t size = 0;
+        uint8_t* const object = text != NULL && tape_test_write(paths.source, text, length) && tape_test_compile(&paths, 0, 0, &bail) == 0 ? tape_test_read(paths.object, &size) : NULL;
+        if (object == NULL)
+        {
+            fprintf(stderr, "test-tape: the census's unit: %s\n", text == NULL ? "no memory" : (bail != NULL ? bail : "it did not compile"));
+        }
+        censused = object != NULL && tape_test_call(object, size, "the census's unit", -77, expected);
+        free(object);
+        free(text);
+        ok = ok && censused;
+    }
     // The tables that grow, in units of small main files: their spans are of base pages, and a grown table of a huge
     // page or more takes huge pages the way the compile does (#3743). The identifier table grows three times, from its
     // block in the front's heap to 65,536 slots in one span, 131,072 in the other and 262,144 in the first again, for
@@ -5031,8 +5379,8 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     (void)unlink(paths.object);
     if (ok)
     {
-        printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran, %u units grew their tables%s\n",
-               ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS, grew,
+        printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran, and the census's of %u, %u units grew their tables%s\n",
+               ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS, BUSTER_TAPE_TEST_CENSUS_FUNCTIONS, grew,
                driver ? ", the driver checked fallback routing, target-specific popcount and target features" : "");
         if (piped)
         {

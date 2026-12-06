@@ -5650,6 +5650,28 @@ static bool front_reduce(uint8_t op, FrontValue* values, uint32_t* value_count, 
     return ok;
 }
 
+// Whether a number is a uintmax_t in #if, where signed and unsigned integer types act as intmax_t and uintmax_t (C17
+// 6.10.1, #4204): an integer constant with a `u` or `U` suffix or a value past INTMAX_MAX, and a char16_t's or
+// char32_t's character constant. An unsuffixed hexadecimal or octal constant that fits unsigned int but not int (or
+// unsigned long but not long) has an unsigned type outside #if and a signed one here. The lexer's type tells them apart
+// but for a UINT past INT_MAX, `0x80000000` or `0x80000000u`, whose spelling says which: a constant's digits hold no u.
+static bool front_evaluate_unsigned(const TapeFront* F, TapeNumber number)
+{
+    const bool unsigned_type = number.type == TAPE_NUMBER_UINT || number.type == TAPE_NUMBER_ULONG || number.type == TAPE_NUMBER_ULLONG;
+    bool result = unsigned_type;
+    if (__builtin_expect(number.type == TAPE_NUMBER_UINT && number.bits > UINT64_C(0x7fffffff) && number.text != BUSTER_TAPE_NUMBER_NULL_CHAR, 0))
+    {
+        const uint8_t* const q = F->text + number.text;
+        const uint8_t* const end = front_is_digit(*q) ? front_number_end(F, q) : q;
+        result = !front_is_digit(*q);
+        for (const uint8_t* r = q; r < end; r += 1)
+        {
+            result = result || (*r | 0x20u) == 'u';
+        }
+    }
+    return result;
+}
+
 static bool front_evaluate(TapeFront* F, const FrontTok* toks, uint32_t count, bool* result)
 {
     FrontValue values[BUSTER_FRONT_EVALUATE_DEPTH];
@@ -5682,7 +5704,7 @@ static bool front_evaluate(TapeFront* F, const FrontTok* toks, uint32_t count, b
             {
                 const TapeNumber number = F->tape->numbers[tok.data];
                 ok = number.type <= TAPE_NUMBER_ULLONG;
-                values[value_count] = (FrontValue){ .bits = number.bits, .is_unsigned = number.type == TAPE_NUMBER_UINT || number.type == TAPE_NUMBER_ULONG || number.type == TAPE_NUMBER_ULLONG };
+                values[value_count] = (FrontValue){ .bits = number.bits, .is_unsigned = front_evaluate_unsigned(F, number) };
                 value_count += 1;
                 operand = false;
             }
@@ -7860,9 +7882,11 @@ static uint64_t front_include_hash(const uint8_t* name, uint32_t length, uint32_
 #define BUSTER_FRONT_LISTED_BYTES 65536u // nor one larger than this
 #define BUSTER_FRONT_LISTING_MISSES 2u   // the misses a directory is listed at
 
-// A test's: the questions the last unit's lists answered. (The unit with debug information has no tests of its own
-// to read it.)
+// A test's: the questions the last unit's lists answered, counted where the test asks for it alone
+// (tape_front_listing_counted): a command's lanes compile units at once (#3817), which write nothing they share. (The
+// unit with debug information has no tests of its own to read it.)
 #if !BUSTER_TAPE_DWARF
+static bool tape_front_listing_counted;
 static uint32_t tape_front_listing_skips;
 #endif
 
@@ -7997,7 +8021,10 @@ static inline bool front_directory_lacks(const TapeFront* F, uint32_t directory,
         }
         lacks = names[at] == 0;
 #if !BUSTER_TAPE_DWARF
-        tape_front_listing_skips += lacks ? 1u : 0u;
+        if (tape_front_listing_counted)
+        {
+            tape_front_listing_skips += lacks ? 1u : 0u;
+        }
 #endif
     }
     return lacks;
@@ -10298,7 +10325,10 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
 {
     memset(tape, 0, sizeof(*tape));
 #if !BUSTER_TAPE_DWARF
-    tape_front_listing_skips = 0;
+    if (tape_front_listing_counted)
+    {
+        tape_front_listing_skips = 0;
+    }
 #endif
     tape->arena = arena;
     tape->names = &tape->idents;

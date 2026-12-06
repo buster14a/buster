@@ -1774,8 +1774,8 @@ typedef enum BindTestDependency
 #define BUSTER_BIND_TEST_CALLS_C 2u
 #define BUSTER_BIND_TEST_CALLS_D 4u
 #endif
-// A shared library made by hand: the name -l takes (the file is lib<name>.so), its soname, the function it exports,
-// the name it refers to strongly, and optionally a name it refers to weakly and a DT_NEEDED entry.
+// A shared library made by hand: the name -l takes (the file is lib<name>.so), its soname (none when null), the
+// function it exports, the name it refers to strongly, and optionally a name it refers to weakly and a DT_NEEDED entry.
 typedef struct BindTestLibraryFile BindTestLibraryFile;
 struct BindTestLibraryFile
 {
@@ -1811,9 +1811,12 @@ static bool bind_test_write_library(const char* directory, const BindTestLibrary
         dynamic[entries].d_un.d_val = import_test_string(&symbols.names, file->needed);
         entries += 1;
     }
-    dynamic[entries].d_tag = DT_SONAME;
-    dynamic[entries].d_un.d_val = import_test_string(&symbols.names, file->soname);
-    entries += 1;
+    if (file->soname != 0)
+    {
+        dynamic[entries].d_tag = DT_SONAME;
+        dynamic[entries].d_un.d_val = import_test_string(&symbols.names, file->soname);
+        entries += 1;
+    }
     dynamic[entries].d_tag = DT_NULL;
     entries += 1;
     ImportTestSection sections[5] = { 0 };

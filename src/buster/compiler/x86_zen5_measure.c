@@ -1216,6 +1216,7 @@ static void x86_zen5_x87_unit(const X86CostShape* shape, X86CostExperiment exper
             x86_zen5_push(builder, record);
             break;
         case X86_FORM_FUCOMIP_ST0_ST:
+        case X86_FORM_FCOMIP_ST0_ST:
             x86_zen5_helper(builder, push);
             record.rm = (uint8_t)(k + 1);
             x86_zen5_push(builder, record);
