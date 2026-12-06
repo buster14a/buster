@@ -708,7 +708,7 @@ static __attribute__((noinline, cold)) void tape_cc_incdec_other(TapeCC* cc, uin
 // and a modification for -Wunsequenced's count (c_tape_sequence.c).
 static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
 {
-    BUSTER_TAPE_STREAM_REFUSE(cc, "an increment or a decrement");
+    BUSTER_TAPE_STREAM_INCDEC(cc, token, postfix);
     tape_cc_effect_check(cc);
     tape_cc_const_place_check(cc, cc->vtop);
     cc->seq_mods += 1;
@@ -3981,7 +3981,7 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
     }
     else
     {
-        BUSTER_TAPE_STREAM_REFUSE(cc, "a comma operator");
+        BUSTER_TAPE_STREAM_COMMA(cc);
         tape_cc_dead_check(cc);
         if (__builtin_expect(cc->constant != 0 && cc->unevaluated == 0, 0))
         {
@@ -4246,6 +4246,7 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_close_index
     if (cc->otop->kind == TAPE_OP_INDEX)
     {
         cc->otop -= 1;
+        BUSTER_TAPE_STREAM_INDEX(cc);
         tape_cc_index(cc, cc->vtop - 1, cc->vtop);
         cc->vtop -= 1;
         // The element is an operand of no operation of its own (#3820).

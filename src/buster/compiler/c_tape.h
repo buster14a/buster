@@ -184,12 +184,14 @@ int c_tape_compile_g(const CTapeRequest* request, uint32_t window_tokens, uint32
 // unit reads no header of the backend's, and c_tape_stream_test.c, which reads both, asserts each.
 #define BUSTER_C_TAPE_TYPED_CONST 1
 #define BUSTER_C_TAPE_TYPED_LOCAL 2
+#define BUSTER_C_TAPE_TYPED_LOCAL_ADDRESS 3
 #define BUSTER_C_TAPE_TYPED_GLOBAL 4
 #define BUSTER_C_TAPE_TYPED_GLOBAL_ADDRESS 5
 #define BUSTER_C_TAPE_TYPED_DUP 6
 #define BUSTER_C_TAPE_TYPED_NEG 7
 #define BUSTER_C_TAPE_TYPED_NOT 8
 #define BUSTER_C_TAPE_TYPED_CONVERT 9
+#define BUSTER_C_TAPE_TYPED_LOAD 10
 #define BUSTER_C_TAPE_TYPED_ADD 11
 #define BUSTER_C_TAPE_TYPED_SUB 12
 #define BUSTER_C_TAPE_TYPED_MUL 13
@@ -200,12 +202,15 @@ int c_tape_compile_g(const CTapeRequest* request, uint32_t window_tokens, uint32
 #define BUSTER_C_TAPE_TYPED_XOR 18
 #define BUSTER_C_TAPE_TYPED_SHL 19
 #define BUSTER_C_TAPE_TYPED_SHR 20
+#define BUSTER_C_TAPE_TYPED_PTR_ADD 21
 #define BUSTER_C_TAPE_TYPED_EQ 22
 #define BUSTER_C_TAPE_TYPED_NE 23
 #define BUSTER_C_TAPE_TYPED_LT 24
 #define BUSTER_C_TAPE_TYPED_LE 25
 #define BUSTER_C_TAPE_TYPED_GT 26
 #define BUSTER_C_TAPE_TYPED_GE 27
+#define BUSTER_C_TAPE_TYPED_STORE 28
+#define BUSTER_C_TAPE_TYPED_SET 29
 #define BUSTER_C_TAPE_TYPED_STORE_LOCAL 30
 #define BUSTER_C_TAPE_TYPED_SET_LOCAL 31
 #define BUSTER_C_TAPE_TYPED_STORE_GLOBAL 32
@@ -226,6 +231,8 @@ int c_tape_compile_g(const CTapeRequest* request, uint32_t window_tokens, uint32
 #define BUSTER_C_TAPE_TYPED_CLASS_U32 6
 #define BUSTER_C_TAPE_TYPED_CLASS_I64 7
 #define BUSTER_C_TAPE_TYPED_CLASS_U64 8
+// A local's flag (CTapeStreamFunction.local_flags): a LOCAL_ADDRESS names it.
+#define BUSTER_C_TAPE_TYPED_LOCAL_ADDRESS_TAKEN 0x01
 // A symbol's linkage, for the hand-over (CTapeStreamUnit.symbol_flags): what decides how code reaches it.
 #define BUSTER_C_TAPE_SYMBOL_DEFINED 0x01u      // the unit defines it (a tentative definition too)
 #define BUSTER_C_TAPE_SYMBOL_INTERNAL 0x02u     // internal linkage

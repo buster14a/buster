@@ -3584,6 +3584,7 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
                 skipping = qualifier == TAPE_KW_STATIC || qualifier == TAPE_KW_CONST || qualifier == TAPE_KW_RESTRICT || qualifier == TAPE_KW_VOLATILE;
                 qualified |= skipping;
                 f->bracket_const |= (uint8_t)(qualifier == TAPE_KW_CONST);
+                BUSTER_TAPE_STREAM_BRACKET(cc, qualifier);
                 cc->pos += skipping;
             }
             // A qualifier or static in the brackets belongs to a parameter's outermost array: the first suffix at its
