@@ -48,7 +48,9 @@ int v15(int a, int b) { return f(a) + (a && b); }
 int v16(char a, int b) { return a && b; }
 int v17(char* a, long b) { return a && b; }
 int v18(int a, int b) { return a && 1; }
-int v19(int a, int b) { return a && 5; }
+// (A macro's operator: clang asks of `a && 5` written out whether `&` was meant, -Wconstant-logical-operand.)
+#define AND &&
+int v19(int a, int b) { return a AND 5; }
 int v20(int a, int b) { int x = a && b; return x; }
 char v21(int a, int b) { char x = a || b; return x; }
 int v22(int a, int b) { g = a && b; return g; }

@@ -13,15 +13,51 @@
 //   - PLACE_LOCAL, PLACE_GLOBAL: an assignment's target, which the store's entry names (its number is kept with the
 //     mark: the generator may move a target's address to the frame before the store).
 //   - CALLEE: a call's function, whose row was numbered where the call opened (the lowering numbers them so).
+//   - TRUTH: the result of `!`, `&&` or `||`, not written yet as a value or as a branch (below).
 // Before an operation's own entries, every lazy value under its operands is written, lowest first: the stream is in
 // evaluation order, left operand first. A conversion of a value whose entries are no longer the stream's last (the left
 // operand of `a + f(b)`, converted once the right one's class is known) is kept in a list and put in its place at the
 // function's end; a single CONST is rewritten instead, as the lowering folds a constant's conversion.
 //
-// This slice writes straight-line functions of integer and pointer scalars: locals and globals read and assigned,
-// arithmetic, comparisons, casts, direct calls, returns. Anything else refuses the function (tape_stream_refuse): its
-// columns are dropped, its record says why, and the lowering keeps it. A value the sink has no mark for and can't read
-// as a leaf is refused too, so an operation without a hook can't write a wrong stream silently. Three refusals are for
+// Jumps. A jump's value is its target's entry, counted from the function's first. A jump written before its target is
+// known is a link of a chain: its value is the chain's previous jump (plus one, 0 at the end), and tape_stream_patch
+// gives every link the target once the sink reaches it. A statement keeps its chains with the generator's control
+// record (TapeStreamControl): an `if`'s way to its else and past it, a loop's exits and continues, a switch's exits. A
+// label's entry, or the chain of the gotos before it, is kept by the generator's label number.
+//
+// Truths. The lowering writes `!`, `&&` and `||` in two ways, by where the result goes, and the generator reduces an
+// operator before that is known. So the sink leaves a TRUTH: the plain value's entries are written, and a run of
+// operators (TapeStreamTruth, innermost first) waits with it, each `&&` and `||` with the chain of the branch its first
+// operand took. Where the truth is a condition (tape_stream_branch) each level's chain joins the statement's own
+// target or goes past the test, a `!` turning the branch around; where it is a value (tape_stream_truth_value) the
+// second operand's truth is carried to a join by a JUMP_VALUE and the chain arrives at the constant. A first operand
+// that is `!`s of a plain value is one branch, turned; when its level becomes a value after all, the test is put back
+// as the lowering writes it there, by rewriting the branch and inserting the comparisons before it.
+//
+// Joins. `?:` and a logical value end in a join that both ways reach with the value. The lowering sinks a conversion
+// of such a value into the ways (tape_stream_convert): a logical value's before its JUMP_VALUE and into its constant,
+// a conditional's into both arms where a direct arm is an integer constant. An arm that is itself a join would take
+// the conversion further in, which the sink refuses.
+//
+// Switches. The lowering dispatches a switch by a jump table or by compares (tape_stream_switch_table has its rule);
+// the sink writes the second and refuses the first. The value is set in a local the lowering numbers after the
+// function's declared ones, the body follows, and at the switch's end the compares (each case in the source's order,
+// then a JUMP to the default or past the body) are inserted before the body.
+//
+// Late entries (TapeStreamInsert) are put in at the function's end, in the order of their places, and every jump's
+// target moves by the entries put in before it (tape_stream_moved): an insert that is part of what the target starts
+// (a switch's compares, a second arm's conversion) is `inside`, one that belongs to the code before it is not.
+//
+// What follows a jump. After a return, a goto, a break or a continue the lowering writes nothing until a label or a
+// case (`jumped`). The sink drops a jump statement there, which has no entries of its own to hold back, and refuses
+// any other statement, whose reductions the generator still makes.
+//
+// The sink writes functions of integer and pointer scalars: locals and globals read and assigned, arithmetic,
+// comparisons, casts, direct calls, and the control flow above. Anything else refuses the function
+// (tape_stream_refuse): its columns are dropped, its record says why, and the lowering keeps it. A value the sink has
+// no mark for and can't read as a leaf is refused too, so an operation without a hook can't write a wrong stream
+// silently. In the generator's dead spans (a sizeof's operand, a case's constant) the hooks do nothing: the generator
+// writes no code there and leaves a constant. Three refusals are for
 // what the lowering knows and the generator doesn't hand over yet: a function's static object (whose symbol the two
 // name differently), a call of a library function the reader gives a form of its own (CTapeStreamReader.lowered_call:
 // abs and memcpy computed inline, setjmp's caller marked), and any call once the unit has declared a returns_twice
@@ -29,7 +65,7 @@
 //
 // The streams are the lowering's entry for entry where it takes the same function (test-tape-stream compares them):
 // the same order of locals and call rows, its normal forms for a division or a remainder by a power of two, its
-// DISCARDs, and its returns at a function's end.
+// DISCARDs, its returns at a function's end, its tests of a condition against zero and its jumps over an else.
 
 #ifndef BUSTER_C_TAPE_STREAM_SINK_C
 #define BUSTER_C_TAPE_STREAM_SINK_C
@@ -1172,6 +1208,11 @@ static void tape_stream_switch(TapeCC* cc, TapeStream* s, TapeStreamControl* row
     if (top != 1u || !tape_stream_class_scalar(own) || tape_cc_class(cc, cc->vtop->type) == TAPE_CLASS_PTR)
     {
         tape_stream_refuse(cc, "a switch on something that isn't its statement's one integer");
+    }
+    else if (slot->state == TAPE_STREAM_LAZY && cc->vtop->kind == TAPE_VALUE_IMM)
+    {
+        // The lowering folds it: the entries of the case the constant selects alone.
+        tape_stream_refuse(cc, "a switch on a constant");
     }
     else if (local >= BUSTER_TAPE_STREAM_SWITCHES)
     {

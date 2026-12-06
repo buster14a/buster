@@ -4,8 +4,9 @@
 // #4191 (#3817's step 3): functions outside what the stream sink writes, one for each thing it refuses. The sink must
 // refuse each (the lowering compiles it) and write nothing for it: test-tape-stream counts them, and a function taken
 // by mistake would have to be the lowering's stream. The control flow the sink does write is in control.c, logic.c and
-// switches.c; what it refuses of it is here: conditions the lowering folds, a switch it dispatches through a table or
-// one of 128 cases, a statement after a jump (it writes none), and a conversion sunk into the arm of an arm.
+// switches.c; what it refuses of it is here: conditions and a switch's value the lowering folds, a switch it dispatches
+// through a table or one of 128 cases, a statement after a jump (it writes none), and a conversion sunk into the arm
+// of an arm.
 struct S { int a; int b; };
 union U { int a; long b; };
 extern int ext(int a, long b);
@@ -16,6 +17,7 @@ extern int array[4];
 extern volatile int port;
 extern double real;
 extern _Bool truth;
+extern int g_outside;
 int member(struct S* s) { return s->a; }
 int member_value(struct S s) { return s.b; }
 int member_union(union U* u) { return u->a; }
@@ -46,6 +48,7 @@ int constant_choice(int a) { return 1 ? a : 2; }
 int constant_first(int a) { return 0 && a; }
 long arm_of_arm(int a, int b, int c) { return a ? (b && c) : 2; }
 int expects(int a) { if (__builtin_expect(a, 0)) return 1; return 0; }
+int constant_switch(int a) { switch (3) { case 3: g_outside = a; break; default: g_outside = 2; } return a; }
 int table(int a) { switch (a) { case 1: return 1; case 3: return 2; case 5: return 3; case 7: return 4; } return 0; }
 int before_cases(int a) { int x; switch (a) { int y; case 1: y = 2; x = y; break; default: x = 0; } return x; }
 #define CASES_8(n) case n: case n + 1: case n + 2: case n + 3: case n + 4: case n + 5: case n + 6: case n + 7:
