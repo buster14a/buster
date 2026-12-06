@@ -48,7 +48,9 @@ judged by its sweep of eight placements: 1.26 M cycles less, 2.0%.
 
 With `--tape-pipe`, [the front on a thread of its own](#the-front-on-a-thread-of-its-own-3743), the tape path's
 compile at `3807becb` (12.90 ms on one thread) takes 11.06 ms on one core's two hardware threads, 0.86 GB/s, and
-9.02 ms on two cores, 1.05 GB/s, to the same object.
+9.02 ms on two cores, 1.05 GB/s, to the same object. A unit that ends in its first window starts no thread, so
+piped, 500 empty units, Lua's 33 and musl's 1,355 take what one thread takes on the same CPUs ([units too small to
+gain from it](#units-too-small-to-gain-from-it-3743)).
 
 On units a hundredth of that size the table says little: [Small units](#small-units-lua-and-musl-3743) has Lua's
 33 (41.3 to 41.8 ms for tcc's 61.7 to 62.9 and the direct path's 57.4 to 59.9) and musl's 1,355, of which the path
@@ -2347,7 +2349,8 @@ The owner's answer on 2026-12-05 to what "one core" holds: both of its hardware 
 path has a second way to run, asked for with `--tape-pipe` (or `BUSTER_TAPE_PIPE`): the front on a thread of its
 own, a few windows ahead of the generator (`c_tape_pipe.c`). The object is the one thread's byte for byte, with
 `-g` too, and a unit is left for the same reason; a compile whose affinity holds it to one CPU stays on one thread,
-and without the option nothing runs differently.
+a unit that ends in its first window never starts the thread ([units too small to gain from
+it](#units-too-small-to-gain-from-it-3743)), and without the option nothing runs differently.
 
 Whole processes on the 9700X at `3807becb` and this change, 30 runs a reading, two or three readings in turn; one
 thread is CPU 3, one core is CPUs 3 and 11 (its two threads), two cores are CPUs 3 and 4; milliseconds and, for the
@@ -2380,7 +2383,7 @@ window; more go with the window into arrays of the pipe's own. On `sqlite3.c` 42
 place and one behind one kept token. Everything the generator reads was settled before its window was published:
 the front's heap frees nothing, so a table that grows leaves its old place good for the windows published with it,
 and a name's text is asked through a table by id that no growth moves (`TapeIdents.name_of`), the generator's own
-names interned before the front starts. The generator joins the front's thread when it takes the unit's last
+late names (the vector builtins' and setjmp's family's) interned before the front's thread starts. The generator joins the front's thread when it takes the unit's last
 window, so deferred bodies, debug information and the object run with the front at rest. A thread that waits reads
 the other's word 128 times and then sleeps on a futex. `mwaitx` before the sleep, as `lane.c`'s waits have, lost:
 11.41 ms with a millisecond of it, 11.25 with 20 us, 11.19 with none (and 20.4, 17.7 and 17.1 ms of CPU time): a
@@ -2413,6 +2416,109 @@ other.
 window size, with `-g` and without; 6,747 units of `tests/`, musl 1.2.5 and SQLite compiled both ways gave the same
 status, messages, reason for leaving and object (1,941 of them the tape path's), as did RAD's five with `-g` and
 without.
+
+### Units too small to gain from it (#3743)
+
+The thread above started with the compile: before the generator had a window to read, the front's thread was filling the
+first. A unit that ends in that window (an empty one, 21 of Lua's 33, all but two of musl's 1,355) then paid for a
+thread that only took over work its caller would have done, and for the tables the pipe made for it. Now the generator
+fills the first window itself, by `tape_refill` as on one thread, and starts the front's thread right after it, where
+the unit goes on and the compile may run on two CPUs: the front fills the second window while the generator reads the
+first. Until then the pipe has made nothing: the table of names by id (`TapeIdents.name_of`, from the ids interned so
+far), the generator's late names, the ring's buffers, the scratch arrays and the question of the CPUs it may use are all
+`tape_pipe_start`'s. A unit of one window compiled piped is one thread's compile through the pipe's view of the tape: an
+empty unit's whole process read 296,418 user instructions and 84 page faults where `-c --tape` read 295,911 and 83
+(`perf stat -r 200`); plain `-c` read 293,753, the 2,158 between them the driver's parsing of one more option.
+
+Whole lists by `runlist` on the 9700X (a compile after another, each a process of its own), at `f2820d7c` (main) and
+this change; milliseconds for the list, the median of 11 rounds (the empty units, Lua's), 7 (`sqlite3.c` ten times), 9
+(RAD's five) or 5 (musl's), the configurations in turn within each round, each on the CPUs its row names, one thread on
+the same CPUs as the pipe; "any" is every CPU the host has online (0 to 9 and 11 to 15), the kernel's choice
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-pipe-small-3743-2026-12-06)):
+
+| | CPUs | one thread | piped, main | piped |
+| --- | --- | ---: | ---: | ---: |
+| 500 empty units | 3 | 89.98 | | |
+| | 3, 11 | 103.29 | 126.90 | 103.17 |
+| | 3, 4 | 85.20 | 100.40 | 86.43 |
+| | any | 86.54 | 100.90 | 88.53 |
+| Lua's 33 | 3 | 38.97 | | |
+| | 3, 11 | 43.07 | 44.43 | 42.85 |
+| | 3, 4 | 41.13 | 40.05 | 41.12 |
+| | any | 46.97 | 45.93 | 44.95 |
+| musl's 1,355 | 3 | 1,037.3 | | |
+| | 3, 11 | 1,123.9 | 1,256.9 | 1,121.4 |
+| | 3, 4 | 1,086.6 | 1,121.5 | 1,074.1 |
+| | any | 1,221.0 | 1,265.9 | 1,213.7 |
+| `sqlite3.c`, 10 times | 3 | 133.26 | | |
+| | 3, 11 | 138.79 | 114.97 | 114.61 |
+| | 3, 4 | 139.15 | 94.43 | 95.02 |
+| | any | 141.60 | 98.07 | 100.62 |
+| RAD's five | 3 | 116.03 | | |
+| | 3, 11 | 118.80 | 100.85 | 100.63 |
+| | 3, 4 | 117.26 | 80.55 | 79.57 |
+| | any | 118.79 | 81.95 | 82.27 |
+
+**One thread on the same CPUs.** A compile allowed CPUs 3 and 11 took 103.3 ms for the 500 empty units where one
+held to CPU 3 took 90.0, with no pipe opened: the kernel's cycles grow from 286 M to 425 M. So the first comparison,
+one thread on CPU 3 against the pipe on CPUs 3 and 11 (90.7 ms to 126.2 for the empty units, 38.7 to 43.4 for Lua's,
+1,039 to 1,252 for musl's), charged the pipe for the second CPU as well as for its thread. On the same CPUs main's
+pipe cost the empty units 47 us a compile on one core's two threads and 30 us on two cores, and musl's 12% and 3%.
+
+**What it costs now.** Where units end in their first window the pipe takes what one thread takes, within the readings'
+spread: the empty units 103.2 ms for 103.3 on one core, 86.4 for 85.2 and 88.5 for 86.5 on two cores and any CPU (2 to 4
+us a compile: of the 9.6 K user cycles an empty unit's piped compile spent over `-c`, 7.4 K were the option's parsing,
+which `--tape` costs too); musl's 1,121 for 1,124, 1,074 for 1,087 and 1,214 for 1,221. Every object and every reason
+for leaving was main's one-thread compile's, for all five sets.
+
+**What it gives up.** Where most units outlast their first window, main's start is still a little better on two cores:
+it set the generator up (`tape_cc_init`) while the front filled the first window, where now the generator fills that
+window itself first. `sqlite3.c`'s first window is 1.07 ms of headers and macros: 95.0 ms for main's 94.4 on two cores
+(0.6%; this change's first two versions read 95.1 and 95.4 for 92.8 in an earlier set of rounds), 100.6 for 98.1 on any
+CPU, 114.6 for 115.0 on one core. Lua's, 12 of whose 33 units go on past the first window: 41.1 for 40.1 on two cores,
+but 42.9 for 44.4 on one core and 45.0 for 45.9 on any CPU. RAD's five, whose windows are many: 79.6 for 80.6, 100.6 for
+100.8, 82.3 for 82.0.
+
+**Why after one window.** The generator filling 2, 4 or 8 windows before it starts the thread
+(`BUSTER_TAPE_PIPE_ALONE_WINDOWS`) changed nothing on the units of one window and cost the rest: `sqlite3.c` took
+99.7, 104.2 and 107.5 ms on two cores for 95.0 with one, and 116.1, 118.7 and 121.8 on one core for 114.6.
+
+**Why not a size.** A pipe only where the main file has 32 KB (or 256 KB), its thread from the start as main's, read
+as well as this change on the empty units, Lua's, musl's and `sqlite3.c` (94.6 and 93.9 ms on two cores). But RAD's
+units are main files of 2.6 KB to 44 KB that include the whole program: at 32 KB metagen's, the server's and radbin's
+get no pipe, and the five take 92.6 ms for 79.6 on two cores, 107.4 for 100.6 on one core and 93.4 for 82.3 on any
+CPU. A main file's size doesn't say what a unit holds; its first window does.
+
+**A whole build.** `runjobs` keeping 15 compiles running (every CPU the host has online) or 8, any CPU, 20 rounds for
+musl's units and 15 for the rest; one thread and piped by main's binary and this change's, milliseconds for the whole
+build and, after the slash, CPU time summed over its processes:
+
+| | jobs | one thread | piped, main | piped |
+| --- | ---: | ---: | ---: | ---: |
+| musl's 1,355 | 15 | 197.6 / 2,004 | 200.5 / 2,156 | 198.0 / 2,016 |
+| | 8 | 212.3 / 1,637 | 225.8 / 1,739 | 213.9 / 1,644 |
+| `sqlite3.c`, 30 times | 15 | 55.5 / 726 | 56.5 / 728 | 55.7 / 723 |
+| | 8 | 73.3 / 533 | 59.5 / 640 | 59.7 / 638 |
+| RAD's five, 6 times | 15 | 129.3 / 1,217 | 114.5 / 1,326 | 114.4 / 1,325 |
+| | 8 | 155.3 / 939 | 127.9 / 1,182 | 127.2 / 1,174 |
+
+(One thread by this change's binary read within 1.5 ms of main's.) In musl's build, where all but two units are one
+window, main's pipe cost 6.4% at 8 jobs and 7.6% more CPU time at 15; this change's reads 213.9 ms for 212.3 and 2,016
+ms of CPU time for 2,004, within the rounds' spread. Where units are large the pipe gives the build the CPUs its
+compiles leave idle: `sqlite3.c` 30 times at 8 jobs takes 18% less time for 20% more CPU time, and RAD's units, whose
+compiles take 8.8 to 55 ms, 18% less at 8 jobs for 25% more and 11% less at 15, where the build's tail leaves CPUs idle;
+with every CPU busy (`sqlite3.c` at 15 jobs) it gives and costs nothing.
+
+**As a default.** Piping every tape compile that may run on two CPUs, as `--tape-pipe` asks now, would give a unit that
+outlasts its first window the overlap of its two stages: on any CPU (an unpinned compile) `sqlite3.c` ten times took
+100.6 ms for one thread's 141.6, RAD's five 82.3 for 118.8, 1.41 and 1.44 times one thread's throughput; a build of such
+units gains where its compiles leave CPUs idle and loses nothing where they don't. It would cost a unit of one window
+some 500 instructions and a page, which no list or build above can tell from one thread; a long unit more CPU time where
+both threads share a core (176.4 ms for 138.6 of `sqlite3.c` ten times on CPUs 3 and 11) and a little elsewhere (145.9
+for 142.2 on any CPU, 722.6 for 718.8 at 15 jobs); and each piped compile the ring's four buffers of the front's heap
+(0.7 MB, 1.5 MB with `-g`) and a second thread. Not measured: hosts with fewer CPUs, other loads beside the build, and
+builds that already run more jobs than CPUs. Whether `-c` pipes without being asked is the owner's decision; the option
+stays as it is.
 
 ## What is left to take out
 
