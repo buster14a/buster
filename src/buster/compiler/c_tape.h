@@ -119,8 +119,8 @@ struct CTapeRequest
     uint32_t stage_object_write;
     uint32_t* out_token_count;       // optional: receives preprocessed token count for --time-stages
     const char** out_bail_reason;    // optional: on a bailout, receives the rule that refused (a static string, #3577)
-    uint32_t* out_pipe_windows;      // optional: where the front ran on a thread of its own, receives the four counts of the
-                                     // windows its generator took (c_tape_pipe.c's ways)
+    uint32_t* out_pipe_windows;      // optional: where the front ran on a thread of its own, receives the five counts of the
+                                     // windows its generator took and the threads it started (c_tape_pipe.c's ways)
     // The full pipeline's answer to a feature query on a name as written (CTapeQuery, #3577); NULL refuses them all.
     uint32_t (*feature_query)(void* context, uint32_t query, const uint8_t* name, uint32_t length);
     void* feature_context;

@@ -2712,11 +2712,12 @@ static bool tape_test_pic;
 static bool tape_test_avoid_huge_pages;
 
 // Whether the compiles put the front on a thread of its own (CTapeRequest.tape_pipe, c_tape_pipe.c), the ways such
-// a compile's generator took its windows (all zero where the compile ran on one thread: a host of one CPU), and
-// those of every such compile together.
+// a compile's generator took its windows and the threads it started (all zero where the compile ran on one thread: a
+// host of one CPU), those of every such compile together, and how many such compiles there were.
 static bool tape_test_pipe;
 static uint32_t tape_test_pipe_ways[BUSTER_TAPE_PIPE_WAYS];
 static uint64_t tape_test_pipe_total[BUSTER_TAPE_PIPE_WAYS];
+static uint64_t tape_test_pipe_compiles;
 
 // The directories the compiles search, each for quoted and angled names alike: none, but for the search's own tests,
 // and which of them are system directories (NULL: none).
@@ -2755,6 +2756,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
     {
         tape_test_pipe_total[way] += tape_test_pipe_ways[way];
     }
+    tape_test_pipe_compiles += tape_test_pipe;
     return status;
 }
 
@@ -2772,23 +2774,30 @@ static const uint8_t tape_test_huge_ways[] = { BUSTER_TAPE_HUGE_ASK, BUSTER_TAPE
 
 _Static_assert(sizeof(tape_test_huge_ways) == sizeof(tape_test_windows) / sizeof(tape_test_windows[0]), "a way for each window size");
 
-// The source compiled with the front on a thread of its own, at the given window sizes: whether its object is the
-// given bytes, with a message printed where it isn't.
+// The source compiled with the front on a thread of its own, at the given window sizes, twice: as asked, where a
+// unit that ends in its first window starts no thread, and with the thread forced (tape_pipe_thread_forced), which
+// then fills every window: whether both objects are the given bytes, with a message printed where one isn't.
 static bool tape_test_piped(const TapeTestPaths* paths, const char* name, uint32_t window_tokens, uint32_t segment_tokens, const uint8_t* object, uint64_t size)
 {
-    const char* bail = NULL;
-    uint64_t other_size = 0;
-    tape_test_pipe = true;
-    const int status = tape_test_compile(paths, window_tokens, segment_tokens, &bail);
-    tape_test_pipe = false;
-    uint8_t* const other = status == 0 ? tape_test_read(paths->object, &other_size) : NULL;
-    const bool same = other != NULL && other_size == size && memcmp(other, object, (size_t)size) == 0;
-    if (!same)
+    bool same = true;
+    for (uint32_t forced = 0; forced < 2 && same; forced += 1)
     {
-        fprintf(stderr, "test-tape: %s: with the front on a thread of its own, windows of %u tokens and segments of %u, the path answered %d (%s) and its object differs\n", name,
-                window_tokens, segment_tokens, status, bail != NULL ? bail : "no reason");
+        const char* bail = NULL;
+        uint64_t other_size = 0;
+        tape_test_pipe = true;
+        tape_pipe_thread_forced = forced != 0;
+        const int status = tape_test_compile(paths, window_tokens, segment_tokens, &bail);
+        tape_pipe_thread_forced = false;
+        tape_test_pipe = false;
+        uint8_t* const other = status == 0 ? tape_test_read(paths->object, &other_size) : NULL;
+        same = other != NULL && other_size == size && memcmp(other, object, (size_t)size) == 0;
+        if (!same)
+        {
+            fprintf(stderr, "test-tape: %s: with the front on a thread of its own%s, windows of %u tokens and segments of %u, the path answered %d (%s) and its object differs\n", name,
+                    forced != 0 ? " (forced)" : "", window_tokens, segment_tokens, status, bail != NULL ? bail : "no reason");
+        }
+        free(other);
     }
-    free(other);
     return same;
 }
 
@@ -4293,10 +4302,13 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             fprintf(stderr, "test-tape: %s: the path answered %d (%s)%s\n", test->name, status, bail != NULL ? bail : "no reason", access(paths.object, F_OK) == 0 ? " and wrote an object" : "");
         }
         // With the front on a thread of its own the path's answer is the one thread's at the same windows: the
-        // path's, and windows of a token, where the front is still at work when the generator leaves. (At those the
-        // path takes a unit or two it leaves otherwise: tape_cc_type_name_attributes looks at one window's tokens.)
-        for (uint32_t tokens = 0; tokens <= 1 && passed; tokens += 1)
+        // path's, and windows of a token, where the front is still at work when the generator leaves; and each with
+        // the thread forced, which at the path's windows fills the unit's one window. (At windows of a token the path
+        // takes a unit or two it leaves otherwise: tape_cc_type_name_attributes looks at one window's tokens.)
+        for (uint32_t run = 0; run < 4 && passed; run += 1)
         {
+            const uint32_t tokens = run & 1u;
+            const bool forced = run >= 2u;
             const char* alone_bail = NULL;
             const char* piped_bail = NULL;
             uint64_t alone_size = 0;
@@ -4305,7 +4317,9 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             const int alone_status = tape_test_compile(&paths, tokens, tokens, &alone_bail);
             uint8_t* const alone_object = alone_status == 0 ? tape_test_read(paths.object, &alone_size) : NULL;
             tape_test_pipe = true;
+            tape_pipe_thread_forced = forced;
             const int piped_status = tape_test_compile(&paths, tokens, tokens, &piped_bail);
+            tape_pipe_thread_forced = false;
             tape_test_pipe = false;
             tape_test_quiet = true;
             uint8_t* const piped_object = piped_status == 0 ? tape_test_read(paths.object, &piped_size) : NULL;
@@ -4314,8 +4328,8 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             passed = piped_status == alone_status && same_reason && same_object;
             if (!passed)
             {
-                fprintf(stderr, "test-tape: %s: with windows of %u tokens the path answered %d (%s) on one thread, and %d (%s) with the front on a thread of its own%s\n", test->name, tokens, alone_status,
-                        alone_bail != NULL ? alone_bail : "no reason", piped_status, piped_bail != NULL ? piped_bail : "no reason", same_object ? "" : "; the objects differ");
+                fprintf(stderr, "test-tape: %s: with windows of %u tokens the path answered %d (%s) on one thread, and %d (%s) with the front on a thread of its own%s%s\n", test->name, tokens, alone_status,
+                        alone_bail != NULL ? alone_bail : "no reason", piped_status, piped_bail != NULL ? piped_bail : "no reason", forced ? " (forced)" : "", same_object ? "" : "; the objects differ");
             }
             free(alone_object);
             free(piped_object);
@@ -4870,6 +4884,50 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         free(object);
     }
     free(generated_text);
+    // A unit that ends in its first window, compiled with the front on a thread of its own as asked, starts no
+    // thread: its one window is filled on the compile's own thread (tape_pipe_first) and taken in place, to the one
+    // thread's object. At windows of a token the unit goes on past its first and starts the thread, as it does where
+    // the thread is forced.
+    if (ok && tape_pipe_two_cpus())
+    {
+        const char* const name = "a unit of one window, piped";
+        static const char text[] = "long run(long x)\n{\n    return x * 3 + 1;\n}\n";
+        static const struct
+        {
+            uint32_t tokens;
+            bool forced;
+            uint32_t started;
+        } runs[] = {
+            { 0, false, 0 },
+            { 1, false, 1 },
+            { 0, true, 1 },
+        };
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, text, sizeof(text) - 1u) ? tape_test_objects(&paths, name, &size) : NULL;
+        ok = object != NULL && tape_test_call(object, size, name, 5, 16);
+        for (uint32_t r = 0; r < sizeof(runs) / sizeof(runs[0]) && ok; r += 1)
+        {
+            const char* bail = NULL;
+            uint64_t piped_size = 0;
+            tape_test_pipe = true;
+            tape_pipe_thread_forced = runs[r].forced;
+            const int status = tape_test_compile(&paths, runs[r].tokens, runs[r].tokens, &bail);
+            tape_pipe_thread_forced = false;
+            tape_test_pipe = false;
+            uint8_t* const piped = status == 0 ? tape_test_read(paths.object, &piped_size) : NULL;
+            const bool same = piped != NULL && piped_size == size && memcmp(piped, object, (size_t)size) == 0;
+            const uint32_t started = tape_test_pipe_ways[BUSTER_TAPE_PIPE_STARTED];
+            const uint32_t taken = tape_test_pipe_ways[BUSTER_TAPE_PIPE_IN_PLACE] + tape_test_pipe_ways[BUSTER_TAPE_PIPE_ROOM] + tape_test_pipe_ways[BUSTER_TAPE_PIPE_COPIED];
+            ok = same && started == runs[r].started && (runs[r].started != 0 || (taken == 1 && tape_test_pipe_ways[BUSTER_TAPE_PIPE_IN_PLACE] == 1));
+            if (!ok)
+            {
+                fprintf(stderr, "test-tape: %s: at %s windows%s the compile answered %d (%s), started %u threads for %u expected and took %u windows%s\n", name, runs[r].tokens == 0 ? "the path's" : "a token's",
+                        runs[r].forced ? " with the thread forced" : "", status, bail != NULL ? bail : "no reason", started, runs[r].started, taken, same ? "" : "; its object differs");
+            }
+            free(piped);
+        }
+        free(object);
+    }
     // Every way the pipe's generator takes a window was taken (c_tape_pipe.c): where the tests may run on one CPU
     // alone no compile was piped, and the note below says so.
     const bool piped = tape_pipe_two_cpus();
@@ -4878,8 +4936,8 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         ok = tape_test_pipe_total[way] != 0;
         if (!ok)
         {
-            fprintf(stderr, "test-tape: no piped compile took a window %s\n", way == BUSTER_TAPE_PIPE_IN_PLACE ? "in place" : way == BUSTER_TAPE_PIPE_ROOM ? "behind kept tokens in its buffer" :
-                    way == BUSTER_TAPE_PIPE_COPIED ? "as a copy" : "that the front had grown");
+            fprintf(stderr, "test-tape: no piped compile %s\n", way == BUSTER_TAPE_PIPE_IN_PLACE ? "took a window in place" : way == BUSTER_TAPE_PIPE_ROOM ? "took a window behind kept tokens in its buffer" :
+                    way == BUSTER_TAPE_PIPE_COPIED ? "took a window as a copy" : way == BUSTER_TAPE_PIPE_GROWN ? "took a window that the front had grown" : "started the front's thread");
         }
     }
     // The driver's order (c_checker_driver.c, #3820): a plain -c goes to the path first, and a unit it reads and leaves
@@ -4979,9 +5037,9 @@ static int run_c_tape_unit_tests(int argc, char** argv)
                driver ? ", the driver checked fallback routing, target-specific popcount and target features" : "");
         if (piped)
         {
-            printf("test-tape: with the front on a thread of its own every object and refusal was the same: %llu windows taken in place, %llu behind kept tokens, %llu as copies, %llu of them grown past their buffers\n",
-                   (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_IN_PLACE], (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_ROOM],
-                   (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_COPIED], (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_GROWN]);
+            printf("test-tape: with the front on a thread of its own every object and refusal was the same: %llu compiles started %llu threads, and took %llu windows in place, %llu behind kept tokens, %llu as copies, %llu of them grown past their buffers\n",
+                   (unsigned long long)tape_test_pipe_compiles, (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_STARTED], (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_IN_PLACE],
+                   (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_ROOM], (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_COPIED], (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_GROWN]);
         }
         else
         {

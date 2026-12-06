@@ -81,7 +81,8 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
                 request->mark_stage(request->clock_context, request->stage_setup);
             }
             // Where asked, and the compile may run on two CPUs, the front on a thread of its own: the generator
-            // reads the pipe's view of the tape then (c_tape_pipe.c).
+            // reads the pipe's view of the tape then (c_tape_pipe.c), whose thread starts once the unit outlasts its
+            // first window.
             Tape* const view = request->tape_pipe ? tape_pipe_open(&tape, &arena) : NULL;
             TapeCompiled compiled;
             bool compiled_ok = tape_cc_compile(view != NULL ? view : &tape, &arena, request, &compiled);
