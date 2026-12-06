@@ -1072,8 +1072,9 @@ static bool tape_debug_check(TapeDebugInfo* info, const uint8_t* object, uint64_
             case TAPE_DEBUG_VARIABLE:
             {
                 // A parameter of a function's type has no location; anything else is in the frame (DW_OP_fbreg and an
-                // offset, with a DW_OP_deref for one reached through a slot), at an address of the table, or in the
-                // thread's block (DW_OP_const8u and DW_OP_GNU_push_tls_address).
+                // offset, with a DW_OP_deref for one reached through a slot), in a home's register (DW_OP_reg3 for rbx,
+                // DW_OP_reg12 to DW_OP_reg15, #3820), at an address of the table, or in the thread's block
+                // (DW_OP_const8u and DW_OP_GNU_push_tls_address).
                 const uint8_t* const location = entry->location;
                 bool placed = entry->tag == TAPE_DEBUG_PARAMETER && parent->tag == TAPE_DEBUG_SUBROUTINE && location == NULL;
                 if (location != NULL && location[0] == 0x91)
@@ -1082,6 +1083,10 @@ static bool tape_debug_check(TapeDebugInfo* info, const uint8_t* object, uint64_
                     (void)tape_debug_sleb(&cursor);
                     const bool through = cursor.at + 1 == cursor.end && cursor.at[0] == 0x06;
                     placed = !cursor.bad && (cursor.at == cursor.end || through) && (parent->tag == TAPE_DEBUG_FUNCTION || parent->tag == TAPE_DEBUG_BLOCK);
+                }
+                else if (location != NULL && (location[0] == 0x53 || (location[0] >= 0x5c && location[0] <= 0x5f)))
+                {
+                    placed = entry->location_size == 1 && (parent->tag == TAPE_DEBUG_FUNCTION || parent->tag == TAPE_DEBUG_BLOCK);
                 }
                 else if (location != NULL && location[0] == 0xa1)
                 {
@@ -1610,8 +1615,9 @@ static void tape_debug_print_items(TapeDebugText* text, const TapeDebugInfo* inf
 }
 
 // An object's line: its name, its type and its value, read from where its location says it is. `frame` is the
-// frame's base (rbp) for one in a frame.
-static void tape_debug_print_object(TapeDebugText* text, const TapeDebugInfo* info, const TapeDebugEntry* entry, uint64_t frame)
+// frame's base (rbp) for one in a frame, and `homes` the addresses that hold the frame's values of rbx and r12 to r15
+// (by register number) for one in a home's register (#3820).
+static void tape_debug_print_object(TapeDebugText* text, const TapeDebugInfo* info, const TapeDebugEntry* entry, uint64_t frame, const uint64_t* homes)
 {
     const uint8_t* const location = entry->location;
     uint64_t address = 0;
@@ -1621,6 +1627,11 @@ static void tape_debug_print_object(TapeDebugText* text, const TapeDebugInfo* in
         TapeDebugCursor cursor = { .at = location + 1, .end = location + entry->location_size };
         address = frame + (uint64_t)tape_debug_sleb(&cursor);
         placed = cursor.at == cursor.end || tape_debug_peek(&address, address, 8);
+    }
+    else if (location != NULL && location[0] >= 0x50 && location[0] < 0x60)
+    {
+        address = homes[location[0] - 0x50];
+        placed = address != 0;
     }
     else if (location != NULL && location[0] == 0xa1)
     {
@@ -1659,10 +1670,16 @@ static const char* tape_debug_file_name(const char* path)
     return slash != NULL ? slash + 1 : path;
 }
 
-// What a program calls from a line it marks, with that line. The test stops here: the frames from the caller out,
-// each with its function, its line (the innermost one's must be the marked one), its parameters and the objects of
-// the blocks around its address that are declared by that line; then the unit's own objects.
-static __attribute__((noinline)) void tape_debug_probe(int64_t marked)
+// The registers that hold homes (#3820), in the order a function's prologue saves them, and the prologue's pushes of
+// them after `push rbp; mov rbp, rsp`: rbx's one byte, then two bytes each.
+static const uint8_t tape_debug_home_registers[5] = { 3, 12, 13, 14, 15 };
+static const uint8_t tape_debug_home_pushes[10] = { 0x53, 0x00, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57 };
+
+// What a program calls from a line it marks, with that line (through tape_debug_probe_entry, `saved` the registers it
+// pushed). The test stops here: the frames from the caller out, each with its function, its line (the innermost one's
+// must be the marked one), its parameters and the objects of the blocks around its address that are declared by that
+// line; then the unit's own objects.
+static __attribute__((noinline)) void tape_debug_probe(int64_t marked, const uint64_t* saved)
 {
     const TapeDebugInfo* const info = tape_debug_stopped;
     TapeDebugText* const text = &tape_debug_seen;
@@ -1670,10 +1687,17 @@ static __attribute__((noinline)) void tape_debug_probe(int64_t marked)
     uint64_t frame[2] = { 0, 0 };
     memcpy(&line, &marked, 8);
     BUSTER_TAPE_TEST_UNPOISON(&line, sizeof(line));
-    // This function's frame: the caller's frame pointer, then the address the call returns to.
-    memcpy(frame, __builtin_frame_address(0), 16);
+    // The entry's frame: the caller's frame pointer, then the address the call returns to, above the five registers.
+    memcpy(frame, saved + 5, 16);
     BUSTER_TAPE_TEST_UNPOISON(frame, sizeof(frame));
     tape_debug_stack_low = (uint64_t)(uintptr_t)__builtin_frame_address(0);
+    // Where each home's register is kept for the frame being read: the caller's own, as the entry pushed them; an outer
+    // frame's where the frames inside it saved them.
+    uint64_t homes[16] = { 0 };
+    for (uint32_t k = 0; k < 5; k += 1)
+    {
+        homes[tape_debug_home_registers[k]] = (uint64_t)(uintptr_t)(saved + k);
+    }
     tape_debug_print(text, "at line %llu\n", (unsigned long long)line);
     uint32_t depth = 0;
     bool walking = info != NULL;
@@ -1712,8 +1736,20 @@ static __attribute__((noinline)) void tape_debug_probe(int64_t marked)
                 }
                 if (inside)
                 {
-                    tape_debug_print_object(text, info, entry, frame[0]);
+                    tape_debug_print_object(text, info, entry, frame[0], homes);
                 }
+            }
+            // The registers this function saved for its caller: below its base, in the order its prologue pushed them
+            // (the pushes the generator dropped are nops). A debugger reads the same from the function's CFI rows.
+            uint8_t code[14] = { 0 };
+            bool pushed = tape_debug_peek(code, function->low, sizeof(code)) && memcmp(code, "\x55\x48\x89\xe5", 4) == 0;
+            uint32_t at = 4;
+            for (uint32_t k = 0; k < 5 && pushed; k += 1)
+            {
+                const uint32_t length = k == 0 ? 1u : 2u;
+                pushed = memcmp(code + at, tape_debug_home_pushes + 2u * k, length) == 0;
+                homes[tape_debug_home_registers[k]] = pushed ? frame[0] - 8u * (k + 1u) : homes[tape_debug_home_registers[k]];
+                at += length;
             }
             // The caller's frame: where this one's base points.
             walking = tape_debug_peek(frame, frame[0], 16);
@@ -1727,10 +1763,36 @@ static __attribute__((noinline)) void tape_debug_probe(int64_t marked)
         {
             if (info->entries[i].tag == TAPE_DEBUG_VARIABLE)
             {
-                tape_debug_print_object(text, info, &info->entries[i], 0);
+                tape_debug_print_object(text, info, &info->entries[i], 0, homes);
             }
         }
     }
+}
+
+// What the program calls (its probe's address): rbx and r12 to r15 as its code left them, pushed in that order below a
+// frame of the entry's own, then tape_debug_probe with the marked line (rdi, untouched) and their address.
+static __attribute__((naked, noinline)) void tape_debug_probe_entry(int64_t marked __attribute__((unused)))
+{
+    __asm__("pushq %%rbp\n\t"
+            "movq %%rsp, %%rbp\n\t"
+            "pushq %%r15\n\t"
+            "pushq %%r14\n\t"
+            "pushq %%r13\n\t"
+            "pushq %%r12\n\t"
+            "pushq %%rbx\n\t"
+            "movq %%rsp, %%rsi\n\t"
+            "subq $8, %%rsp\n\t"
+            "call %P0\n\t"
+            "addq $8, %%rsp\n\t"
+            "popq %%rbx\n\t"
+            "popq %%r12\n\t"
+            "popq %%r13\n\t"
+            "popq %%r14\n\t"
+            "popq %%r15\n\t"
+            "popq %%rbp\n\t"
+            "ret\n\t"
+            :
+            : "i"(tape_debug_probe));
 }
 
 // Each function's rows' lines in their order, the row where its body starts marked: where the generator said the
@@ -2024,7 +2086,7 @@ static __attribute__((no_sanitize("function"))) uint32_t tape_debug_tests(const 
             tape_debug_seen = (TapeDebugText){ .bytes = seen, .capacity = capacity - 1u };
             tape_debug_probe_why = NULL;
             tape_debug_stack_top = (uint64_t)(uintptr_t)__builtin_frame_address(0);
-            void (* const probe)(int64_t) = tape_debug_probe;
+            void (* const probe)(int64_t) = tape_debug_probe_entry;
             int64_t hook = 0;
             memcpy(&hook, &probe, sizeof(probe));
             int64_t result = program.run(hook);

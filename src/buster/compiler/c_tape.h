@@ -145,13 +145,15 @@ struct CTapeRequest
     // -S (#3817's step 2): where set, the finished object goes here in place of the file output_path names, the ELF
     // file's bytes in `count` pieces (CTapePiece) in file order, `size` in all, for the driver to write as its text
     // (c_tape_assembly.c). It answers as the path does: 0 written, 1 left to the full pipeline (with `*reason`, a static
-    // string, why), -1 an output error it has reported. NULL writes the object.
+    // string, why), -1 a file it couldn't write, of which it says nothing (the full pipeline reports its own). NULL
+    // writes the object.
     int (*object_sink)(void* context, const CTapePiece* pieces, uint32_t count, uint64_t size, const char** reason);
     void* object_sink_context;
 };
 
 // Returns 0 on success (object written), 1 on a clean bailout (nothing written: the caller runs the full pipeline),
-// or -1 on a fatal output-file error (reported on stderr).
+// or -1 where the object couldn't be written (the path prints nothing: the caller's full pipeline compiles the unit
+// and reports its own failure to write).
 int c_tape_try_compile(const CTapeRequest* request);
 
 // The same with the unit's debug information (-g): DWARF 5 sections in the object, whose code and data are what

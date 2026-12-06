@@ -264,6 +264,22 @@ second unit, `c_tape_g.c`, writes [its debug information](../tape-path.md#debug-
 without `-masm=intel`, and prints the object the path made
 ([-S on the tape path](#-s-on-the-tape-path-3817)).
 
+A `-c` of several inputs (#3817's step 2) sends each of its C source files to
+the tape path too, on the lane that takes the unit (`check_units_tape`,
+`c_checker_units.c`): the path writes the unit's object, its plain `-c`'s byte
+for byte, and makes its dependency rule there, with none of the lane's own
+setup. A unit the path leaves is compiled by the full pipeline on that lane,
+alone, as it was before; preprocessed, assembly and object inputs are the full
+pipeline's as before. The command's standard error (the units' diagnostics, in
+the command line's order) and its exit status are therefore still the full
+pipeline's. The options that send a plain `-c` to the full pipeline send these
+commands there whole, but `--lanes N`: of one unit it asks for the full
+pipeline's lanes, of several it is how many units compile at once, by either
+path. `--tape-pipe` is a plain `-c`'s alone. A command that links, `-S` of
+several files and `-fsyntax-only` are the full pipeline's. `test-check-units`' tape section
+([the guide](translation-units.md)) holds these commands to today's output and
+to each unit's own object.
+
 `test-tape --differential` (#3818, [the guide](tape.md)) compiles every C file
 under some directories both ways and holds the two to the same exit and bytes;
 `tests/direct/` keeps the cases #3577 to #3718 wrote for the path the tape path

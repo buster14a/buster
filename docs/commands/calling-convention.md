@@ -257,7 +257,8 @@ throttle, PMCx1A0's umask 0x08, #199). At the default seed and count, the
 classification's tables (pass bits, rows, stack bytes, alignments, storage,
 layouts and results) and the assignment's locations and calls must match
 digests frozen from main at `bd197b2a6`, where the vector paths agreed with
-the twins #2924 removed; at any seed, the batches must classify as
+the twins #2924 removed. The frozen System V digest omits the OpenCL-only
+packed-slot fields. At any seed, the batches must classify as
 `abi_classify_all` does and each call assigned alone must get what its batch
 gave it:
 

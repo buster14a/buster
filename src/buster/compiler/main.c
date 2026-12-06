@@ -606,6 +606,9 @@ int run_calling_convention_benchmark(int argc, char** argv);
 #include "buster/compiler/tier1_frame_execution_test.c"
 #endif
 
+// The typed stream (#3817): the contract the checker's lowering writes and Tier 0, the IR lowering and the interpreter
+// read (typed_stream.h), with its rules (tier0_validate). Tier 0 includes it too, for its own translation units.
+#include "buster/compiler/typed_stream.c"
 // Tier 0 (a function's typed stream to instruction records, by templates with registers from the value stack's
 // depths), the programs its tests and benchmark generate, and its tests, for the test-tier0 command. Its benchmark
 // (benchmark-backend) is another translation unit.

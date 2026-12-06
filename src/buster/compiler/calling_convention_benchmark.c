@@ -701,21 +701,23 @@ static uint64_t abi_benchmark_hash(uint64_t hash, const void* data, uint64_t byt
     return hash;
 }
 
-// The classification of the types below `count`, field by field: every type's pass bits, and a classified type's row,
-// stack bytes, alignment, storage, layout and result (test-calling-convention's digest).
+// The frozen System V classification: every type's pass bits and each classified type's row, stack bytes, alignment,
+// storage, layout and result. The OpenCL packed-slot metadata does not change System V's classification.
 static uint64_t abi_benchmark_table_digest(const AbiTable* abi, uint32_t count)
 {
     uint64_t hash = UINT64_C(0xcbf29ce484222325);
     for (uint32_t index = 1; index < count; index += 1)
     {
-        hash = abi_benchmark_hash(hash, &abi->pass[index], sizeof(abi->pass[index]));
-        if ((abi->pass[index] & BUSTER_ABI_PASS_CLASSIFIED) != 0)
+        const uint32_t pass = abi->pass[index] & ~(BUSTER_ABI_PASS_LOW_I32 | BUSTER_ABI_PASS_HIGH_I32);
+        hash = abi_benchmark_hash(hash, &pass, sizeof(pass));
+        if ((pass & BUSTER_ABI_PASS_CLASSIFIED) != 0)
         {
+            const uint8_t storage = abi->storage[index] & (uint8_t)~BUSTER_ABI_STORAGE_FALLBACK_I32;
             const AbiReturn result = abi->results[index];
             hash = abi_benchmark_hash(hash, abi->rows + (uint64_t)index * BUSTER_ABI_ROW_BYTES, BUSTER_ABI_ROW_BYTES);
             hash = abi_benchmark_hash(hash, &abi->stack_bytes[index], sizeof(abi->stack_bytes[index]));
             hash = abi_benchmark_hash(hash, &abi->alignment_log2[index], sizeof(abi->alignment_log2[index]));
-            hash = abi_benchmark_hash(hash, &abi->storage[index], sizeof(abi->storage[index]));
+            hash = abi_benchmark_hash(hash, &storage, sizeof(storage));
             hash = abi_benchmark_hash(hash, &abi->layout[index], sizeof(abi->layout[index]));
             hash = abi_benchmark_hash(hash, &result.kind, sizeof(result.kind));
             hash = abi_benchmark_hash(hash, &result.flags, sizeof(result.flags));
