@@ -131,7 +131,8 @@ Beyond the fixtures, the rows the slice was accepted on (CI runs the first):
 
 `PINNED` is the pinned corpus's target and headers, as CI's row has them.
 c-testsuite's subset: 85 taken, 66 equal, 19 not selected, 0 different; Lua
-5.4.8's 33 units: 78 taken, 78 equal, 0 different, 1010 refused.
+5.4.8's 34 files: 78 taken, 78 equal, 0 different, 1026 refused (1010 without
+`luac.c`).
 
 ## Adding to the sink
 
