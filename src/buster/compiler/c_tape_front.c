@@ -5535,10 +5535,11 @@ static uint32_t front_precedence(uint8_t op)
 }
 
 // The operator on top of the stack applied to the values on top of theirs. False for an expression the front leaves
-// the unit for (a division by zero, a shift out of range, a stack that doesn't hold its operands).
-static bool front_reduce(uint8_t op, FrontValue* values, uint32_t* value_count, bool dead)
+// the unit for (a division by zero, a shift out of range, an evaluated overflow warning, a stack that doesn't hold its operands).
+static bool front_reduce(uint8_t op, FrontValue* values, uint32_t* value_count, bool dead, bool diagnose)
 {
     bool ok = true;
+    bool overflow = false;
     uint32_t n = *value_count;
     if ((op & BUSTER_FRONT_OP_UNARY) != 0 && op != BUSTER_FRONT_OP_ELSE)
     {
@@ -5548,7 +5549,10 @@ static bool front_reduce(uint8_t op, FrontValue* values, uint32_t* value_count, 
             FrontValue* const v = values + (n - 1u);
             switch (op & 0x7fu)
             {
-                case TAPE_MINUS: v->bits = 0u - v->bits; break;
+                case TAPE_MINUS:
+                    overflow = !v->is_unsigned && v->bits == (uint64_t)INT64_MIN;
+                    v->bits = 0u - v->bits;
+                    break;
                 case TAPE_TILDE: v->bits = ~v->bits; break;
                 case TAPE_BANG: v->bits = v->bits == 0; v->is_unsigned = false; break;
                 default: break;
@@ -5577,10 +5581,14 @@ static bool front_reduce(uint8_t op, FrontValue* values, uint32_t* value_count, 
             const bool u = a.is_unsigned || b.is_unsigned;
             const int64_t sa = (int64_t)a.bits;
             const int64_t sb = (int64_t)b.bits;
+            int64_t signed_bits = 0;
             FrontValue r = { .bits = 0, .is_unsigned = u };
             switch (op)
             {
-                case TAPE_STAR: r.bits = a.bits * b.bits; break;
+                case TAPE_STAR:
+                    overflow = __builtin_mul_overflow(sa, sb, &signed_bits) && !u;
+                    r.bits = (uint64_t)signed_bits;
+                    break;
                 case TAPE_SLASH:
                 case TAPE_PERCENT:
                 {
@@ -5600,8 +5608,14 @@ static bool front_reduce(uint8_t op, FrontValue* values, uint32_t* value_count, 
                     }
                     break;
                 }
-                case TAPE_PLUS: r.bits = a.bits + b.bits; break;
-                case TAPE_MINUS: r.bits = a.bits - b.bits; break;
+                case TAPE_PLUS:
+                    overflow = __builtin_add_overflow(sa, sb, &signed_bits) && !u;
+                    r.bits = (uint64_t)signed_bits;
+                    break;
+                case TAPE_MINUS:
+                    overflow = __builtin_sub_overflow(sa, sb, &signed_bits) && !u;
+                    r.bits = (uint64_t)signed_bits;
+                    break;
                 case TAPE_SHL:
                 case TAPE_SHR:
                 {
@@ -5615,6 +5629,7 @@ static bool front_reduce(uint8_t op, FrontValue* values, uint32_t* value_count, 
                     else if (op == TAPE_SHL)
                     {
                         r.bits = a.bits << b.bits;
+                        overflow = (a.is_unsigned ? r.bits >> b.bits : (uint64_t)((int64_t)r.bits >> b.bits)) != a.bits;
                     }
                     else
                     {
@@ -5647,6 +5662,9 @@ static bool front_reduce(uint8_t op, FrontValue* values, uint32_t* value_count, 
         }
     }
     *value_count = n;
+    // The full preprocessor owns the warning and its macro/source context. Unsigned arithmetic wraps; a left shift
+    // that loses bits warns even when unsigned. Dead operands and -w keep their value without leaving the path.
+    ok = ok && !(overflow && !dead && diagnose);
     return ok;
 }
 
@@ -5682,6 +5700,7 @@ static bool front_evaluate(TapeFront* F, const FrontTok* toks, uint32_t count, b
     uint32_t dead = 0;     // operators on the stack whose operand being read isn't evaluated
     bool operand = true;   // an operand is expected next
     bool ok = count != 0;
+    const bool diagnose = !F->request->quiet;
     uint32_t i = 0;
     while (ok && i < count)
     {
@@ -5751,7 +5770,7 @@ static bool front_evaluate(TapeFront* F, const FrontTok* toks, uint32_t count, b
             while (ok && op_count != 0 && ops[op_count - 1u] != BUSTER_FRONT_OP_GROUP)
             {
                 dead -= kills[op_count - 1u];
-                ok = ops[op_count - 1u] != TAPE_QUESTION && front_reduce(ops[op_count - 1u], values, &value_count, dead != 0);
+                ok = ops[op_count - 1u] != TAPE_QUESTION && front_reduce(ops[op_count - 1u], values, &value_count, dead != 0, diagnose);
                 op_count -= 1;
             }
             ok = ok && op_count != 0;
@@ -5762,7 +5781,7 @@ static bool front_evaluate(TapeFront* F, const FrontTok* toks, uint32_t count, b
             while (ok && op_count != 0 && ops[op_count - 1u] != TAPE_QUESTION && ops[op_count - 1u] != BUSTER_FRONT_OP_GROUP)
             {
                 dead -= kills[op_count - 1u];
-                ok = front_reduce(ops[op_count - 1u], values, &value_count, dead != 0);
+                ok = front_reduce(ops[op_count - 1u], values, &value_count, dead != 0, diagnose);
                 op_count -= 1;
             }
             ok = ok && op_count != 0 && ops[op_count - 1u] == TAPE_QUESTION && value_count >= 2;
@@ -5785,7 +5804,7 @@ static bool front_evaluate(TapeFront* F, const FrontTok* toks, uint32_t count, b
                    (front_precedence(ops[op_count - 1u]) > precedence || (front_precedence(ops[op_count - 1u]) == precedence && precedence != 1)))
             {
                 dead -= kills[op_count - 1u];
-                ok = front_reduce(ops[op_count - 1u], values, &value_count, dead != 0);
+                ok = front_reduce(ops[op_count - 1u], values, &value_count, dead != 0, diagnose);
                 op_count -= 1;
             }
             ok = ok && value_count != 0;
@@ -5805,7 +5824,7 @@ static bool front_evaluate(TapeFront* F, const FrontTok* toks, uint32_t count, b
     while (ok && op_count != 0)
     {
         dead -= kills[op_count - 1u];
-        ok = ops[op_count - 1u] != BUSTER_FRONT_OP_GROUP && ops[op_count - 1u] != TAPE_QUESTION && front_reduce(ops[op_count - 1u], values, &value_count, dead != 0);
+        ok = ops[op_count - 1u] != BUSTER_FRONT_OP_GROUP && ops[op_count - 1u] != TAPE_QUESTION && front_reduce(ops[op_count - 1u], values, &value_count, dead != 0, diagnose);
         op_count -= 1;
     }
     ok = ok && value_count == 1;

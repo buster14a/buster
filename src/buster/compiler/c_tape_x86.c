@@ -831,6 +831,8 @@ struct TapeCC
     uint32_t init_span_capacity;
     uint32_t declared_alignment;   // 1 once the unit declared an alignment (aligned, packed, _Alignas, #pragma pack): a
                                    // name's or a member's own may then differ from its type's (__alignof__, #3820)
+    uint32_t atomic_alignment_limit; // the smallest nonzero layout annotation; atomic operands have no alignment provenance
+    uint32_t atomic_object_size;     // the widest atomic already emitted, so a later annotation cannot evade the handoff
 
     // Identifiers the generator knows by name.
     uint32_t id_va_start;

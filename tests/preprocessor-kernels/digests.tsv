@@ -75,7 +75,6 @@ case/#ident among a macro's arguments, unexpanded #103340dba7ca461d	7ed66a3312d8
 case/#ident and #sccs #a0cb6395678c8973	f14f4a78bdc8475b
 case/#ident malformed #80fe4d8082e8b3a8	2b4b7dca998c19f2
 case/#ident's string read expanded, and the rest as it is #f27269cd15043540	5057c28db38b0b77
-case/#if arithmetic #a5eaf7ebe17d437c	22e8e94ccc279f2a
 case/#if conditional common type without a conversion warning #70df92191393de8b	951a992d9d2707c7
 case/#if conversion liveness restored across precedence and conditional nesting #2960aa1822c80402	1409a30f5674bcbf
 case/#if conversion macros and evaluated #elif #d3b1cba4f3d7aa86	8c00b04cc991a995
@@ -442,7 +441,6 @@ case/redefinitions with other spellings #1db2b96934a09117	abd2cc4f104e9038
 case/repeated raw-looking direct headers use one recovery #6dcebcfd07ece9c0	3459db9d5d09cea0
 case/replacement operators across a full token packet #a12cd3f3c214e961	64945055097ff8c5
 case/rescanning, redefinitions and painting #a1e8f9a146f1f303	5f3ad3d23a4dfb57
-case/right shifts in #if #8c3c15c14ff8e909	79747021577353a8
 case/several characters in a wide character constant #8e0d7f27358543f3	4f85c36bb0754637
 case/short wchar in #if #310ffbfa40f19291	15ab520fce90c6b1
 case/signed char in #if #ff7cfa6301b73767	a338d4e35cf3a704
@@ -563,7 +561,6 @@ compile/#ident among a macro's arguments, unexpanded #103340dba7ca461d	f7d722f07
 compile/#ident and #sccs #a0cb6395678c8973	f14f4a78bdc8475b
 compile/#ident malformed #80fe4d8082e8b3a8	2b4b7dca998c19f2
 compile/#ident's string read expanded, and the rest as it is #f27269cd15043540	fef727f649f88d37
-compile/#if arithmetic #a5eaf7ebe17d437c	22e8e94ccc279f2a
 compile/#if conditional common type without a conversion warning #70df92191393de8b	951a992d9d2707c7
 compile/#if conversion liveness restored across precedence and conditional nesting #2960aa1822c80402	1409a30f5674bcbf
 compile/#if conversion macros and evaluated #elif #d3b1cba4f3d7aa86	8c00b04cc991a995
@@ -930,7 +927,6 @@ compile/redefinitions with other spellings #1db2b96934a09117	285dc96134b72a78
 compile/repeated raw-looking direct headers use one recovery #6dcebcfd07ece9c0	3459db9d5d09cea0
 compile/replacement operators across a full token packet #a12cd3f3c214e961	64945055097ff8c5
 compile/rescanning, redefinitions and painting #a1e8f9a146f1f303	1488e4db772a6597
-compile/right shifts in #if #8c3c15c14ff8e909	79747021577353a8
 compile/several characters in a wide character constant #8e0d7f27358543f3	4f85c36bb0754637
 compile/short wchar in #if #310ffbfa40f19291	15ab520fce90c6b1
 compile/signed char in #if #ff7cfa6301b73767	a338d4e35cf3a704
@@ -1004,8 +1000,9 @@ eval-method/case 3	233a70b0aea0a847
 eval-method/case 4	91c8edf2a849cbf4
 final-copy/source 0	bdd415564fb81872
 final-copy/source 1	54488a280de27466
-fuzz/c17	d437a5ca317ae780
-fuzz/c23	d648c3ff46927420
+# Expression overflow warnings (#4307): both modes still match Clang on all 1500 cases; two TMPDIR lengths.
+fuzz/c17	5cb2bfaea6fe7d60
+fuzz/c23	f48e8dc2e4afa8a0
 guards/!defined G || 0	cbbd5abae754f2f8
 guards/#if !defined G	27b3024125da04dc
 guards/#if !defined(G)	af5a4340aaafdfa8
@@ -1136,7 +1133,6 @@ print/#ident among a macro's arguments, unexpanded #103340dba7ca461d	28e6b4cde74
 print/#ident and #sccs #a0cb6395678c8973	c12eafeb56a5a863
 print/#ident malformed #80fe4d8082e8b3a8	cbf29ce484222325
 print/#ident's string read expanded, and the rest as it is #f27269cd15043540	a2f2e69e85db3404
-print/#if arithmetic #a5eaf7ebe17d437c	76065f09dda6ad15
 print/#if conditional common type without a conversion warning #70df92191393de8b	d171bc67591e4f04
 print/#if conversion liveness restored across precedence and conditional nesting #2960aa1822c80402	2884c43205e17c5a
 print/#if conversion macros and evaluated #elif #d3b1cba4f3d7aa86	da0aead8ad23fe4b
@@ -1729,7 +1725,6 @@ print/redefinitions with other spellings #1db2b96934a09117	76eb6b6baca0f0e1
 print/repeated raw-looking direct headers use one recovery #6dcebcfd07ece9c0	9e64546837dc4b72
 print/replacement operators across a full token packet #a12cd3f3c214e961	64545963e145be21
 print/rescanning, redefinitions and painting #a1e8f9a146f1f303	4fb4140d26c8ed93
-print/right shifts in #if #8c3c15c14ff8e909	1a19f91921d9561f
 print/short wchar in #if #310ffbfa40f19291	7c941349776afaae
 print/signed char in #if #ff7cfa6301b73767	7c941349776afaae
 print/silent pragmas #93053c4dff8a2880	1e707104d687c146
@@ -1912,3 +1907,53 @@ print/unterminated comment on the last of three definition lines #6fc9f2bf46be88
 case/variadic invocation with 256 named parameters retains its argument separators #0053ce5b164ecb09	4ecf738ba6d46514
 compile/variadic invocation with 256 named parameters retains its argument separators #0053ce5b164ecb09	eb52a7eaa67433d4
 print/variadic invocation with 256 named parameters retains its argument separators #0053ce5b164ecb09	ced62257e81a847d
+
+# Evaluated expression overflow and pedantic commas (#4307, #4308); two TMPDIR lengths, Clang 23.1.4.
+case/#if and #elif expression warning macro contexts #f3674500c3872c25	1bc456494a15d281
+case/#if arithmetic #c4e5bef4ec6c8d9d	7ee6e35d56d09e33
+case/#if comma operator diagnostics stay suppressed by -w #87df8577093d0b9d	817c6610043476f1
+case/#if comma operator errors can be demoted #7b2ac7caf585dd54	bfb2829b0b5d0003
+case/#if comma operator warnings can be disabled #d7deee5e98e7d366	817c6610043476f1
+case/#if comma operators remain accepted in ordinary extension mode #d44e85036dd609b0	817c6610043476f1
+case/#if evaluated arithmetic and shift overflow #e42febc2f4b1fe1a	f3ff61d0f31e741c
+case/#if evaluated comma operators are pedantic extensions #0a14b724317b0968	bfb2829b0b5d0003
+case/#if evaluated comma operators obey pedantic-errors #7c266bf5f6fad766	1ffa85e5f4962a23
+case/#if expression warnings in system headers can be enabled #b58c1ea7ecd76599	f0caab1dd2932dc9
+case/#if expression warnings in system headers stay suppressed #592c23f910b453b4	cf247e59794bbf77
+case/#if overflow errors can be demoted #718533d3682e20fe	0d5d006e63edff54
+case/#if overflow warnings become errors #78c4b5140e4aed1d	9f45524646576574
+case/#if overflow warnings stay suppressed by -w #ae82dab6d824f8bc	4630f968e552cfda
+case/#if representable boundaries and unevaluated overflow and commas #683d4d066fd830f4	1a42308ed0175e47
+case/right shifts in #if #ab36dcca5ae8332a	b6a37c667e735793
+compile/#if and #elif expression warning macro contexts #f3674500c3872c25	1bc456494a15d281
+compile/#if arithmetic #c4e5bef4ec6c8d9d	7ee6e35d56d09e33
+compile/#if comma operator diagnostics stay suppressed by -w #87df8577093d0b9d	817c6610043476f1
+compile/#if comma operator errors can be demoted #7b2ac7caf585dd54	bfb2829b0b5d0003
+compile/#if comma operator warnings can be disabled #d7deee5e98e7d366	817c6610043476f1
+compile/#if comma operators remain accepted in ordinary extension mode #d44e85036dd609b0	817c6610043476f1
+compile/#if evaluated arithmetic and shift overflow #e42febc2f4b1fe1a	f3ff61d0f31e741c
+compile/#if evaluated comma operators are pedantic extensions #0a14b724317b0968	bfb2829b0b5d0003
+compile/#if evaluated comma operators obey pedantic-errors #7c266bf5f6fad766	1ffa85e5f4962a23
+compile/#if expression warnings in system headers can be enabled #b58c1ea7ecd76599	f0caab1dd2932dc9
+compile/#if expression warnings in system headers stay suppressed #592c23f910b453b4	cf247e59794bbf77
+compile/#if overflow errors can be demoted #718533d3682e20fe	0d5d006e63edff54
+compile/#if overflow warnings become errors #78c4b5140e4aed1d	9f45524646576574
+compile/#if overflow warnings stay suppressed by -w #ae82dab6d824f8bc	4630f968e552cfda
+compile/#if representable boundaries and unevaluated overflow and commas #683d4d066fd830f4	1a42308ed0175e47
+compile/right shifts in #if #ab36dcca5ae8332a	b6a37c667e735793
+print/#if and #elif expression warning macro contexts #f3674500c3872c25	65c3dfccdc926567
+print/#if arithmetic #c4e5bef4ec6c8d9d	76065f09dda6ad15
+print/#if comma operator diagnostics stay suppressed by -w #87df8577093d0b9d	7e9daed8dcdf1338
+print/#if comma operator errors can be demoted #7b2ac7caf585dd54	7e9daed8dcdf1338
+print/#if comma operator warnings can be disabled #d7deee5e98e7d366	7e9daed8dcdf1338
+print/#if comma operators remain accepted in ordinary extension mode #d44e85036dd609b0	7e9daed8dcdf1338
+print/#if evaluated arithmetic and shift overflow #e42febc2f4b1fe1a	f89c23616af3ac9d
+print/#if evaluated comma operators are pedantic extensions #0a14b724317b0968	7e9daed8dcdf1338
+print/#if evaluated comma operators obey pedantic-errors #7c266bf5f6fad766	7e9daed8dcdf1338
+print/#if expression warnings in system headers can be enabled #b58c1ea7ecd76599	29230957805571d8
+print/#if expression warnings in system headers stay suppressed #592c23f910b453b4	29230957805571d8
+print/#if overflow errors can be demoted #718533d3682e20fe	76a6ff4a080b3649
+print/#if overflow warnings become errors #78c4b5140e4aed1d	76a6ff4a080b3649
+print/#if overflow warnings stay suppressed by -w #ae82dab6d824f8bc	76a6ff4a080b3649
+print/#if representable boundaries and unevaluated overflow and commas #683d4d066fd830f4	daa9b6f1d49b93be
+print/right shifts in #if #ab36dcca5ae8332a	1a19f91921d9561f

@@ -5864,6 +5864,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 // #pragma pack inside a function, for the records it defines: no statement.
                 cc->pack = cc->data[cc->pos];
                 cc->declared_alignment = 1;
+                tape_cc_atomic_alignment(cc, cc->pack, 0);
                 cc->pos += 1;
                 break;
             case TAPE_PRAGMA_LOOP:
@@ -6104,6 +6105,7 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* re
                 {
                     cc->pack = cc->data[cc->pos];
                     cc->declared_alignment = 1;
+                    tape_cc_atomic_alignment(cc, cc->pack, 0);
                     cc->pos += 1;
                 }
                 else

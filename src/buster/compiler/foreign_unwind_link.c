@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // The foreign producer's COMDAT unwind handoff. Included by foreign_link.c after its section/symbol import helpers.
-// Only objects with discarded COMDAT sections need filtering. Original Foreign bytes and headers stay unchanged;
+// Only objects with discarded COMDAT or excluded sections need filtering. Original Foreign bytes and headers stay unchanged;
 // compact bytes and records live in the output arena. The ordinary importer consumes those records directly.
 // foreign_check_tables already guarantees at most one RELA table per target section.
 // Symbol import first validates original extents; this adapter then maps retained EH symbols into compact bytes.
@@ -33,7 +33,7 @@ static ForeignLinkResult foreign_link_prepare_unwind(ForeignLink* output, const 
     {
         const ForeignObject* input = &foreign->objects[id];
         ImportObject* object = &output->objects[id];
-        if (input->library == 0 && input->discarded != 0)
+        if (input->library == 0 && (input->discarded != 0 || input->excluded_allocated))
         {
             for (uint32_t r = 0; result.error == FOREIGN_LINK_ERROR_NONE && r < input->relocation_count; r += 1)
             {

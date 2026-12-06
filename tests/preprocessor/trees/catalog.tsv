@@ -15,6 +15,7 @@ stack	text	stack-02	b.h
 stack	text	stack-03	sys/s.h
 stack	text	stack-04	p.h
 conversion-system	text	conversion-system-01	sys/conversion.h
+expression-system	text	expression-system-01	sys/expression.h
 # A file whose name is what a header name taken from the raw string literal R"(other.h)" would be.
 raw-header	text	raw-header-01	"(other.h)
 # Angle header bytes that resemble an unterminated raw literal must not consume following source.
