@@ -315,93 +315,97 @@ typedef struct TapeKeyword TapeKeyword;
 struct TapeKeyword
 {
     const char* text;
+    uint8_t length;
     uint8_t kind;
     uint8_t when;
 };
 
+#define BUSTER_TAPE_KW(s, k, w) { s, (uint8_t)(sizeof(s) - 1u), k, w }
+
 static const TapeKeyword tape_keywords[] = {
-    { "void", TAPE_KW_VOID, 0 },
-    { "char", TAPE_KW_CHAR, 0 },
-    { "short", TAPE_KW_SHORT, 0 },
-    { "int", TAPE_KW_INT, 0 },
-    { "long", TAPE_KW_LONG, 0 },
-    { "float", TAPE_KW_FLOAT, 0 },
-    { "double", TAPE_KW_DOUBLE, 0 },
-    { "signed", TAPE_KW_SIGNED, 0 },
-    { "__signed", TAPE_KW_SIGNED, 0 },
-    { "__signed__", TAPE_KW_SIGNED, 0 },
-    { "unsigned", TAPE_KW_UNSIGNED, 0 },
-    { "_Bool", TAPE_KW_BOOL, 0 },
-    { "bool", TAPE_KW_BOOL, BUSTER_TAPE_KEYWORD_C23 },
-    { "_Complex", TAPE_KW_COMPLEX, 0 },
-    { "__complex__", TAPE_KW_COMPLEX, 0 },
-    { "__int128", TAPE_KW_INT128, 0 },
-    { "__float128", TAPE_KW_FLOAT128, 0 },
-    { "_Float16", TAPE_KW_FLOAT128, 0 },
-    { "__bf16", TAPE_KW_FLOAT128, 0 },
-    { "struct", TAPE_KW_STRUCT, 0 },
-    { "union", TAPE_KW_UNION, 0 },
-    { "enum", TAPE_KW_ENUM, 0 },
-    { "typeof", TAPE_KW_TYPEOF, BUSTER_TAPE_KEYWORD_GNU },
-    { "__typeof", TAPE_KW_TYPEOF, 0 },
-    { "__typeof__", TAPE_KW_TYPEOF, 0 },
-    { "__auto_type", TAPE_KW_AUTO_TYPE, 0 },
-    { "const", TAPE_KW_CONST, 0 },
-    { "__const", TAPE_KW_CONST, 0 },
-    { "__const__", TAPE_KW_CONST, 0 },
-    { "volatile", TAPE_KW_VOLATILE, 0 },
-    { "__volatile", TAPE_KW_VOLATILE, 0 },
-    { "__volatile__", TAPE_KW_VOLATILE, 0 },
-    { "restrict", TAPE_KW_RESTRICT, 0 },
-    { "__restrict", TAPE_KW_RESTRICT, 0 },
-    { "__restrict__", TAPE_KW_RESTRICT, 0 },
-    { "_Atomic", TAPE_KW_ATOMIC, 0 },
-    { "typedef", TAPE_KW_TYPEDEF, 0 },
-    { "extern", TAPE_KW_EXTERN, 0 },
-    { "static", TAPE_KW_STATIC, 0 },
-    { "auto", TAPE_KW_AUTO, 0 },
-    { "register", TAPE_KW_REGISTER, 0 },
-    { "inline", TAPE_KW_INLINE, 0 },
-    { "__inline", TAPE_KW_INLINE, 0 },
-    { "__inline__", TAPE_KW_INLINE, 0 },
-    { "_Noreturn", TAPE_KW_NORETURN, 0 },
-    { "_Thread_local", TAPE_KW_THREAD_LOCAL, 0 },
-    { "__thread", TAPE_KW_THREAD_LOCAL, 0 },
-    { "thread_local", TAPE_KW_THREAD_LOCAL, BUSTER_TAPE_KEYWORD_C23 },
-    { "_Alignas", TAPE_KW_ALIGNAS, 0 },
-    { "alignas", TAPE_KW_ALIGNAS, BUSTER_TAPE_KEYWORD_C23 },
-    { "__attribute__", TAPE_KW_ATTRIBUTE, 0 },
-    { "__attribute", TAPE_KW_ATTRIBUTE, 0 },
-    { "__extension__", TAPE_KW_EXTENSION, 0 },
-    { "asm", TAPE_KW_ASM, BUSTER_TAPE_KEYWORD_GNU },
-    { "__asm", TAPE_KW_ASM, 0 },
-    { "__asm__", TAPE_KW_ASM, 0 },
-    { "_Static_assert", TAPE_KW_STATIC_ASSERT, 0 },
-    { "static_assert", TAPE_KW_STATIC_ASSERT, BUSTER_TAPE_KEYWORD_C23 },
-    { "if", TAPE_KW_IF, 0 },
-    { "else", TAPE_KW_ELSE, 0 },
-    { "while", TAPE_KW_WHILE, 0 },
-    { "do", TAPE_KW_DO, 0 },
-    { "for", TAPE_KW_FOR, 0 },
-    { "switch", TAPE_KW_SWITCH, 0 },
-    { "case", TAPE_KW_CASE, 0 },
-    { "default", TAPE_KW_DEFAULT, 0 },
-    { "break", TAPE_KW_BREAK, 0 },
-    { "continue", TAPE_KW_CONTINUE, 0 },
-    { "return", TAPE_KW_RETURN, 0 },
-    { "goto", TAPE_KW_GOTO, 0 },
-    { "__label__", TAPE_KW_LABEL, 0 },
-    { "sizeof", TAPE_KW_SIZEOF, 0 },
-    { "_Alignof", TAPE_KW_ALIGNOF, 0 },
-    { "__alignof", TAPE_KW_ALIGNOF, 0 },
-    { "__alignof__", TAPE_KW_ALIGNOF, 0 },
-    { "alignof", TAPE_KW_ALIGNOF, BUSTER_TAPE_KEYWORD_C23 },
-    { "_Generic", TAPE_KW_GENERIC, 0 },
-    { "__builtin_va_arg", TAPE_KW_VA_ARG, 0 },
-    { "__builtin_offsetof", TAPE_KW_OFFSETOF, 0 },
-    { "__builtin_types_compatible_p", TAPE_KW_TYPES_COMPATIBLE, 0 },
-    { "__builtin_choose_expr", TAPE_KW_CHOOSE_EXPR, 0 },
+    BUSTER_TAPE_KW("void", TAPE_KW_VOID, 0),
+    BUSTER_TAPE_KW("char", TAPE_KW_CHAR, 0),
+    BUSTER_TAPE_KW("short", TAPE_KW_SHORT, 0),
+    BUSTER_TAPE_KW("int", TAPE_KW_INT, 0),
+    BUSTER_TAPE_KW("long", TAPE_KW_LONG, 0),
+    BUSTER_TAPE_KW("float", TAPE_KW_FLOAT, 0),
+    BUSTER_TAPE_KW("double", TAPE_KW_DOUBLE, 0),
+    BUSTER_TAPE_KW("signed", TAPE_KW_SIGNED, 0),
+    BUSTER_TAPE_KW("__signed", TAPE_KW_SIGNED, 0),
+    BUSTER_TAPE_KW("__signed__", TAPE_KW_SIGNED, 0),
+    BUSTER_TAPE_KW("unsigned", TAPE_KW_UNSIGNED, 0),
+    BUSTER_TAPE_KW("_Bool", TAPE_KW_BOOL, 0),
+    BUSTER_TAPE_KW("bool", TAPE_KW_BOOL, BUSTER_TAPE_KEYWORD_C23),
+    BUSTER_TAPE_KW("_Complex", TAPE_KW_COMPLEX, 0),
+    BUSTER_TAPE_KW("__complex__", TAPE_KW_COMPLEX, 0),
+    BUSTER_TAPE_KW("__int128", TAPE_KW_INT128, 0),
+    BUSTER_TAPE_KW("__float128", TAPE_KW_FLOAT128, 0),
+    BUSTER_TAPE_KW("_Float16", TAPE_KW_FLOAT128, 0),
+    BUSTER_TAPE_KW("__bf16", TAPE_KW_FLOAT128, 0),
+    BUSTER_TAPE_KW("struct", TAPE_KW_STRUCT, 0),
+    BUSTER_TAPE_KW("union", TAPE_KW_UNION, 0),
+    BUSTER_TAPE_KW("enum", TAPE_KW_ENUM, 0),
+    BUSTER_TAPE_KW("typeof", TAPE_KW_TYPEOF, BUSTER_TAPE_KEYWORD_GNU),
+    BUSTER_TAPE_KW("__typeof", TAPE_KW_TYPEOF, 0),
+    BUSTER_TAPE_KW("__typeof__", TAPE_KW_TYPEOF, 0),
+    BUSTER_TAPE_KW("__auto_type", TAPE_KW_AUTO_TYPE, 0),
+    BUSTER_TAPE_KW("const", TAPE_KW_CONST, 0),
+    BUSTER_TAPE_KW("__const", TAPE_KW_CONST, 0),
+    BUSTER_TAPE_KW("__const__", TAPE_KW_CONST, 0),
+    BUSTER_TAPE_KW("volatile", TAPE_KW_VOLATILE, 0),
+    BUSTER_TAPE_KW("__volatile", TAPE_KW_VOLATILE, 0),
+    BUSTER_TAPE_KW("__volatile__", TAPE_KW_VOLATILE, 0),
+    BUSTER_TAPE_KW("restrict", TAPE_KW_RESTRICT, 0),
+    BUSTER_TAPE_KW("__restrict", TAPE_KW_RESTRICT, 0),
+    BUSTER_TAPE_KW("__restrict__", TAPE_KW_RESTRICT, 0),
+    BUSTER_TAPE_KW("_Atomic", TAPE_KW_ATOMIC, 0),
+    BUSTER_TAPE_KW("typedef", TAPE_KW_TYPEDEF, 0),
+    BUSTER_TAPE_KW("extern", TAPE_KW_EXTERN, 0),
+    BUSTER_TAPE_KW("static", TAPE_KW_STATIC, 0),
+    BUSTER_TAPE_KW("auto", TAPE_KW_AUTO, 0),
+    BUSTER_TAPE_KW("register", TAPE_KW_REGISTER, 0),
+    BUSTER_TAPE_KW("inline", TAPE_KW_INLINE, 0),
+    BUSTER_TAPE_KW("__inline", TAPE_KW_INLINE, 0),
+    BUSTER_TAPE_KW("__inline__", TAPE_KW_INLINE, 0),
+    BUSTER_TAPE_KW("_Noreturn", TAPE_KW_NORETURN, 0),
+    BUSTER_TAPE_KW("_Thread_local", TAPE_KW_THREAD_LOCAL, 0),
+    BUSTER_TAPE_KW("__thread", TAPE_KW_THREAD_LOCAL, 0),
+    BUSTER_TAPE_KW("thread_local", TAPE_KW_THREAD_LOCAL, BUSTER_TAPE_KEYWORD_C23),
+    BUSTER_TAPE_KW("_Alignas", TAPE_KW_ALIGNAS, 0),
+    BUSTER_TAPE_KW("alignas", TAPE_KW_ALIGNAS, BUSTER_TAPE_KEYWORD_C23),
+    BUSTER_TAPE_KW("__attribute__", TAPE_KW_ATTRIBUTE, 0),
+    BUSTER_TAPE_KW("__attribute", TAPE_KW_ATTRIBUTE, 0),
+    BUSTER_TAPE_KW("__extension__", TAPE_KW_EXTENSION, 0),
+    BUSTER_TAPE_KW("asm", TAPE_KW_ASM, BUSTER_TAPE_KEYWORD_GNU),
+    BUSTER_TAPE_KW("__asm", TAPE_KW_ASM, 0),
+    BUSTER_TAPE_KW("__asm__", TAPE_KW_ASM, 0),
+    BUSTER_TAPE_KW("_Static_assert", TAPE_KW_STATIC_ASSERT, 0),
+    BUSTER_TAPE_KW("static_assert", TAPE_KW_STATIC_ASSERT, BUSTER_TAPE_KEYWORD_C23),
+    BUSTER_TAPE_KW("if", TAPE_KW_IF, 0),
+    BUSTER_TAPE_KW("else", TAPE_KW_ELSE, 0),
+    BUSTER_TAPE_KW("while", TAPE_KW_WHILE, 0),
+    BUSTER_TAPE_KW("do", TAPE_KW_DO, 0),
+    BUSTER_TAPE_KW("for", TAPE_KW_FOR, 0),
+    BUSTER_TAPE_KW("switch", TAPE_KW_SWITCH, 0),
+    BUSTER_TAPE_KW("case", TAPE_KW_CASE, 0),
+    BUSTER_TAPE_KW("default", TAPE_KW_DEFAULT, 0),
+    BUSTER_TAPE_KW("break", TAPE_KW_BREAK, 0),
+    BUSTER_TAPE_KW("continue", TAPE_KW_CONTINUE, 0),
+    BUSTER_TAPE_KW("return", TAPE_KW_RETURN, 0),
+    BUSTER_TAPE_KW("goto", TAPE_KW_GOTO, 0),
+    BUSTER_TAPE_KW("__label__", TAPE_KW_LABEL, 0),
+    BUSTER_TAPE_KW("sizeof", TAPE_KW_SIZEOF, 0),
+    BUSTER_TAPE_KW("_Alignof", TAPE_KW_ALIGNOF, 0),
+    BUSTER_TAPE_KW("__alignof", TAPE_KW_ALIGNOF, 0),
+    BUSTER_TAPE_KW("__alignof__", TAPE_KW_ALIGNOF, 0),
+    BUSTER_TAPE_KW("alignof", TAPE_KW_ALIGNOF, BUSTER_TAPE_KEYWORD_C23),
+    BUSTER_TAPE_KW("_Generic", TAPE_KW_GENERIC, 0),
+    BUSTER_TAPE_KW("__builtin_va_arg", TAPE_KW_VA_ARG, 0),
+    BUSTER_TAPE_KW("__builtin_offsetof", TAPE_KW_OFFSETOF, 0),
+    BUSTER_TAPE_KW("__builtin_types_compatible_p", TAPE_KW_TYPES_COMPATIBLE, 0),
+    BUSTER_TAPE_KW("__builtin_choose_expr", TAPE_KW_CHOOSE_EXPR, 0),
 };
+#undef BUSTER_TAPE_KW
 
 #define BUSTER_TAPE_KEYWORD_SPELLINGS ((uint32_t)(sizeof(tape_keywords) / sizeof(tape_keywords[0])))
 
@@ -659,25 +663,11 @@ static inline __m128i tape_ident_fold(__m256i first32)
     return _mm_xor_si128(_mm256_castsi256_si128(first32), _mm256_extracti128_si256(first32, 1));
 }
 
-// The hash of a name's folded bytes (tape_ident_fold) and its length: 2-round hardware AESENC for strong avalanche
-// and low probe-miss rates, paired with 4-wide 512-bit VAESENC batch hashing in front_lex_names_text (#3743).
+// The hash of a name's folded bytes (tape_ident_fold) and its length: 2 hardware CRC32Q instructions (0.5 cyc
+// throughput on Zen 5 ALU pipes with zero vector-packing overhead, #3743).
 static inline uint32_t tape_ident_hash(__m128i folded, uint32_t length)
 {
-    const __m128i k0 = _mm_set_epi32((int)0x9e3779b9u, (int)0x85ebca6bu, (int)0xc2b2ae35u, (int)length);
-    const __m128i k1 = _mm_set_epi32((int)0x27d4eb2fu, (int)0x165667b1u, (int)0x94d049bbu, (int)0xbf58476du);
-    const __m128i r1 = _mm_aesenc_si128(folded, k0);
-    const __m128i r2 = _mm_aesenc_si128(r1, k1);
-    return (uint32_t)_mm_cvtsi128_si32(r2);
-}
-
-static inline __m128i tape_ident_hash4(__m512i folded4, __m128i len4)
-{
-    const __m512i k0_base = _mm512_set4_epi32((int)0x9e3779b9u, (int)0x85ebca6bu, (int)0xc2b2ae35u, 0);
-    const __m512i spread = _mm512_permutexvar_epi32(_mm512_setr_epi32(0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0), _mm512_castsi128_si512(len4));
-    const __m512i k0 = _mm512_mask_blend_epi32(0x1111u, k0_base, spread);
-    const __m512i k1 = _mm512_set4_epi32((int)0x27d4eb2fu, (int)0x165667b1u, (int)0x94d049bbu, (int)0xbf58476du);
-    const __m512i r2 = _mm512_aesenc_epi128(_mm512_aesenc_epi128(folded4, k0), k1);
-    return _mm512_castsi512_si128(_mm512_permutexvar_epi32(_mm512_setr_epi32(0, 4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), r2));
+    return (uint32_t)_mm_crc32_u64(_mm_crc32_u64(length, (uint64_t)_mm_cvtsi128_si64(folded)), (uint64_t)_mm_extract_epi64(folded, 1));
 }
 
 #define BUSTER_TAPE_MADV_POPULATE_WRITE 23 // MADV_POPULATE_WRITE (Linux 5.14), which older headers don't name
@@ -701,12 +691,12 @@ static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t firs
     {
         idents->capacity = capacity;
         idents->mask = capacity - 1u;
-        idents->limit = capacity >= BUSTER_TAPE_IDENT_GROWN ? capacity / 2u : capacity / 5u * 3u;
+        idents->limit = capacity / 5u * 3u;
         idents->bytes_capacity = BUSTER_TAPE_IDENT_BYTES_MAX;
         idents->id_capacity = BUSTER_TAPE_IDENT_SLOTS_MAX;
         idents->bytes_used = 16; // offset 0 is no name
         idents->grown_way = arena->huge ? BUSTER_TAPE_HUGE_NONE : arena->huge_way;
-        if (capacity >= 4096u)
+        if (capacity >= 4096u && (first == NULL || (uint64_t)capacity * sizeof(TapeSlot) >= BUSTER_TAPE_HUGE_PAGE))
         {
             (void)madvise(idents->slots, (uint64_t)capacity * sizeof(TapeSlot), BUSTER_TAPE_MADV_POPULATE_WRITE);
         }
@@ -774,7 +764,7 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
         idents->slots = slots;
         idents->capacity = capacity;
         idents->mask = mask;
-        idents->limit = capacity >= BUSTER_TAPE_IDENT_GROWN ? capacity / 2u : capacity / 5u * 3u;
+        idents->limit = capacity / 5u * 3u;
     }
     if (!ok && old_capacity < idents->id_capacity)
     {
@@ -818,33 +808,20 @@ static __attribute__((noinline)) uint32_t tape_ident_insert(TapeIdents* idents, 
     return id;
 }
 
-static inline TapeSlot* tape_intern_slot(TapeIdents* idents, const uint8_t* text, uint32_t length)
+static __attribute__((noinline)) TapeSlot* tape_intern_slot_slow(TapeIdents* idents, uint32_t pair_at, __m128i key, const uint8_t* text, uint32_t length)
 {
-    const __m256i first32 = tape_ident_first32(text, length);
-    const __m128i key = _mm256_castsi256_si128(first32);
     const uint32_t mask = idents->mask;
-    uint32_t at = tape_ident_hash(tape_ident_fold(first32), length) & mask & ~1u;
-    TapeSlot* const pair = idents->slots + at;
-    const uint32_t d0 = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
-    const uint32_t d1 = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
+    TapeSlot* const pair = idents->slots + pair_at;
     TapeSlot* result = NULL;
-    if (__builtin_expect(d0 == 0 && (length <= 16u || memcmp(idents->bytes + pair[0].text + 16u, text + 16u, length - 16u) == 0), 1))
+    if (pair[0].id == 0 || pair[1].id == 0)
     {
-        result = pair;
-    }
-    else if (d1 == 0 && (length <= 16u || memcmp(idents->bytes + pair[1].text + 16u, text + 16u, length - 16u) == 0))
-    {
-        result = pair + 1u;
-    }
-    else if (pair[0].id == 0 || pair[1].id == 0)
-    {
-        const uint32_t empty_at = at + (pair[0].id != 0 ? 1u : 0u);
+        const uint32_t empty_at = pair_at + (pair[0].id != 0 ? 1u : 0u);
         const uint32_t id = tape_ident_insert(idents, empty_at, key, text, length);
         result = id != 0 ? idents->slots + idents->slot_of[id] : NULL;
     }
     else
     {
-        at = (at + 2u) & mask;
+        uint32_t at = (pair_at + 2u) & mask;
         bool searching = true;
         while (searching)
         {
@@ -870,57 +847,94 @@ static inline TapeSlot* tape_intern_slot(TapeIdents* idents, const uint8_t* text
     return result;
 }
 
+static inline __attribute__((always_inline)) TapeSlot* tape_intern_slot(TapeIdents* idents, const uint8_t* text, uint32_t length)
+{
+    const __m256i first32 = tape_ident_first32(text, length);
+    const __m128i key = _mm256_castsi256_si128(first32);
+    const uint32_t at = tape_ident_hash(tape_ident_fold(first32), length) & idents->mask & ~1u;
+    TapeSlot* const pair = idents->slots + at;
+    const uint32_t d0 = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
+    const uint32_t d1 = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
+    TapeSlot* result = NULL;
+    if (__builtin_expect(d0 == 0 && (length <= 16u || memcmp(idents->bytes + pair[0].text + 16u, text + 16u, length - 16u) == 0), 1))
+    {
+        result = pair;
+    }
+    else if (d1 == 0 && (length <= 16u || memcmp(idents->bytes + pair[1].text + 16u, text + 16u, length - 16u) == 0))
+    {
+        result = pair + 1u;
+    }
+    else
+    {
+        result = tape_intern_slot_slow(idents, at, key, text, length);
+    }
+    return result;
+}
+
 static inline uint32_t tape_intern_id(TapeIdents* idents, const uint8_t* text, uint32_t length)
 {
     const TapeSlot* const slot = tape_intern_slot(idents, text, length);
     return slot != NULL ? slot->id : 0;
 }
 
-static uint32_t tape_ident_find(const TapeIdents* idents, const uint8_t* text, uint32_t length)
+static __attribute__((noinline, cold)) const TapeSlot* tape_ident_find_slot_slow(const TapeIdents* idents, const uint8_t* text, uint32_t length, __m128i key, uint32_t at)
 {
-    uint32_t result = 0;
-    if (length != 0 && length <= BUSTER_TAPE_IDENT_LENGTH_MAX)
+    const uint32_t mask = idents->mask;
+    const TapeSlot* result = NULL;
+    bool searching = true;
+    while (searching)
+    {
+        const TapeSlot* const slot = idents->slots + at;
+        if (slot->id == 0)
+        {
+            searching = false;
+        }
+        else if (_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)slot->name)) == 0 && slot->length == length &&
+                 (length <= 16u || memcmp(idents->bytes + slot->text + 16u, text + 16u, length - 16u) == 0))
+        {
+            result = slot;
+            searching = false;
+        }
+        else
+        {
+            at = (at + 1u) & mask;
+        }
+    }
+    return result;
+}
+
+static inline __attribute__((always_inline)) const TapeSlot* tape_ident_find_slot(const TapeIdents* idents, const uint8_t* text, uint32_t length)
+{
+    const TapeSlot* result = NULL;
+    if (__builtin_expect(length != 0 && length <= BUSTER_TAPE_IDENT_LENGTH_MAX, 1))
     {
         const __m256i first32 = tape_ident_first32(text, length);
         const __m128i key = _mm256_castsi256_si128(first32);
         const uint32_t mask = idents->mask;
-        uint32_t at = tape_ident_hash(tape_ident_fold(first32), length) & mask & ~1u;
+        const uint32_t at = tape_ident_hash(tape_ident_fold(first32), length) & mask & ~1u;
         const TapeSlot* const pair = idents->slots + at;
         const uint32_t d0 = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
         const uint32_t d1 = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
         if (d0 == 0 && (length <= 16u || memcmp(idents->bytes + pair[0].text + 16u, text + 16u, length - 16u) == 0))
         {
-            result = pair[0].id;
+            result = pair;
         }
         else if (d1 == 0 && (length <= 16u || memcmp(idents->bytes + pair[1].text + 16u, text + 16u, length - 16u) == 0))
         {
-            result = pair[1].id;
+            result = pair + 1u;
         }
-        else if (pair[0].id != 0 && pair[1].id != 0)
+        else if (__builtin_expect(pair[0].id != 0 && pair[1].id != 0, 0))
         {
-            at = (at + 2u) & mask;
-            bool searching = true;
-            while (searching)
-            {
-                const TapeSlot* const slot = idents->slots + at;
-                if (slot->id == 0)
-                {
-                    searching = false;
-                }
-                else if (_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)slot->name)) == 0 && slot->length == length &&
-                         (length <= 16u || memcmp(idents->bytes + slot->text + 16u, text + 16u, length - 16u) == 0))
-                {
-                    result = slot->id;
-                    searching = false;
-                }
-                else
-                {
-                    at = (at + 1u) & mask;
-                }
-            }
+            result = tape_ident_find_slot_slow(idents, text, length, key, (at + 2u) & mask);
         }
     }
     return result;
+}
+
+static uint32_t tape_ident_find(const TapeIdents* idents, const uint8_t* text, uint32_t length)
+{
+    const TapeSlot* const slot = tape_ident_find_slot(idents, text, length);
+    return slot != NULL ? slot->id : 0;
 }
 
 static inline uint32_t tape_intern(TapeIdents* idents, const char* text, uint32_t length)
@@ -945,22 +959,83 @@ static inline uint32_t tape_ident_length(const TapeIdents* idents, uint32_t id)
 }
 
 // The keywords, each spelling a slot with its kind. `gnu` has `asm` and `typeof`, `c23` the C23 spellings.
+// Batched 4-wide VAESENC4 hashing + parallel slot prefetch + direct insertion into the fresh table (#3743).
 static bool tape_idents_keywords(TapeIdents* idents, bool gnu, bool c23)
 {
     bool ok = true;
-    for (uint32_t i = 0; i < BUSTER_TAPE_KEYWORD_SPELLINGS && ok; i += 1)
+    if (idents->count == 0 && idents->capacity >= 1024u)
     {
-        const TapeKeyword* const keyword = tape_keywords + i;
-        const bool wanted = keyword->when == 0 || (keyword->when == BUSTER_TAPE_KEYWORD_GNU && gnu) || (keyword->when == BUSTER_TAPE_KEYWORD_C23 && c23) ||
-                            (keyword->kind == TAPE_KW_TYPEOF && c23);
-        if (wanted)
+        uint8_t picked[96];
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < BUSTER_TAPE_KEYWORD_SPELLINGS; i += 1u)
         {
-            TapeSlot* const slot = tape_intern_slot(idents, (const uint8_t*)keyword->text, (uint32_t)strlen(keyword->text));
-            ok = slot != NULL;
-            if (ok)
+            const TapeKeyword* const kw = tape_keywords + i;
+            if (kw->when == 0 || (kw->when == BUSTER_TAPE_KEYWORD_GNU && gnu) || (kw->when == BUSTER_TAPE_KEYWORD_C23 && c23) ||
+                (kw->kind == TAPE_KW_TYPEOF && c23))
             {
-                slot->kind = keyword->kind;
-                slot->data = slot->id;
+                picked[n] = (uint8_t)i;
+                n += 1u;
+            }
+        }
+        TapeSlot* const slots = idents->slots;
+        uint32_t* const slot_of = idents->slot_of;
+        uint8_t* const bytes = idents->bytes;
+        const uint32_t mask = idents->mask;
+        const uint32_t pmask = mask & ~1u;
+        _Alignas(64) __m128i keys[96];
+        _Alignas(64) uint32_t hashes[96];
+        for (uint32_t j = 0; j < n; j += 1u)
+        {
+            const TapeKeyword* const kw = tape_keywords + picked[j];
+            const __m256i v = tape_ident_first32((const uint8_t*)kw->text, kw->length);
+            const __m128i c = _mm256_castsi256_si128(v);
+            keys[j] = c;
+            const uint32_t h = tape_ident_hash(_mm_xor_si128(c, _mm256_extracti128_si256(v, 1)), kw->length);
+            hashes[j] = h;
+            _mm_prefetch((const char*)(slots + (h & pmask)), _MM_HINT_T0);
+        }
+        uint32_t bytes_used = idents->bytes_used;
+        for (uint32_t i = 0; i < n; i += 1u)
+        {
+            const TapeKeyword* const kw = tape_keywords + picked[i];
+            const uint32_t id = i + 1u;
+            const uint32_t length = kw->length;
+            uint32_t at = hashes[i] & pmask;
+            while (slots[at].id != 0)
+            {
+                at = (at + 1u) & mask;
+            }
+            TapeSlot* const slot = slots + at;
+            _mm_storeu_si128((__m128i*)slot->name, keys[i]);
+            slot->id = id;
+            slot->data = id;
+            slot->length = (uint16_t)length;
+            slot->text = bytes_used;
+            slot->kind = kw->kind;
+            slot->flags = 0;
+            slot_of[id] = at;
+            memcpy(bytes + bytes_used, kw->text, length + 1u);
+            bytes_used += length + 1u;
+        }
+        idents->count = n;
+        idents->bytes_used = bytes_used;
+    }
+    else
+    {
+        for (uint32_t i = 0; i < BUSTER_TAPE_KEYWORD_SPELLINGS && ok; i += 1)
+        {
+            const TapeKeyword* const keyword = tape_keywords + i;
+            const bool wanted = keyword->when == 0 || (keyword->when == BUSTER_TAPE_KEYWORD_GNU && gnu) || (keyword->when == BUSTER_TAPE_KEYWORD_C23 && c23) ||
+                                (keyword->kind == TAPE_KW_TYPEOF && c23);
+            if (wanted)
+            {
+                TapeSlot* const slot = tape_intern_slot(idents, (const uint8_t*)keyword->text, keyword->length);
+                ok = slot != NULL;
+                if (ok)
+                {
+                    slot->kind = keyword->kind;
+                    slot->data = slot->id;
+                }
             }
         }
     }

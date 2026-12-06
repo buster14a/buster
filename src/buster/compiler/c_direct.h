@@ -86,6 +86,7 @@ struct CDirectRequest
     bool quiet;                      // -w (suppress warnings)
     bool release;                    // release arenas before return (false for terminal CLI exit)
     bool avoid_huge_pages;           // busy host (#672/#1561): advise MADV_NOHUGEPAGE to avoid 8-core THP lock contention
+    uint8_t huge_way;                // cached THP mode from arena_page_policy (0: probe, 1: ask, 2: plain fresh mmap)
     void (*mark_stage)(void* context, uint32_t stage_id);
     void* clock_context;
     uint32_t stage_setup;

@@ -1120,9 +1120,16 @@ static void tape_cc_load_into(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t 
                 tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, reg, TAPE_RBP, (int32_t)v->sym);
                 tape_x_rb(cc, tape_x_extend_op(from, to), reg, reg, v->disp);
                 break;
+            case TAPE_VALUE_IND:
+                if (__builtin_expect(v->index == 0 && v->reg != TAPE_RSP, 1))
+                {
+                    tape_x_rb_plain(cc, tape_x_extend_ops[wide][from], reg, v->reg, v->disp);
+                    cc->gp_free |= (1u << v->reg) & BUSTER_TAPE_GP_TEMPS;
+                    break;
+                }
+                __attribute__((fallthrough));
             case TAPE_VALUE_LOCAL:
             case TAPE_VALUE_GLOBAL:
-            case TAPE_VALUE_IND:
                 tape_x_rm(cc, tape_x_extend_op(from, to), reg, v, 0);
                 tape_cc_release(cc, v);
                 break;
@@ -3480,15 +3487,15 @@ static void tape_cc_address(TapeCC* cc, TapeValue* v)
 }
 
 // x.name (arrow false) or p->name.
-static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool arrow)
+static inline __attribute__((always_inline)) void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool arrow)
 {
     if (arrow)
     {
         tape_cc_deref(cc, v, false);
     }
     const uint32_t type = v->type;
-    const TapeMemberSlot* const member = (type & BUSTER_TAPE_TYPE_DEPTH) == 0 ? tape_cc_member_find(cc, type >> BUSTER_TAPE_TYPE_SHIFT, name) : NULL;
-    if (__builtin_expect(member == NULL, 0))
+    const uint64_t member = (type & BUSTER_TAPE_TYPE_DEPTH) == 0 ? tape_cc_member_find(cc, type >> BUSTER_TAPE_TYPE_SHIFT, name) : 0u;
+    if (__builtin_expect(member == 0, 0))
     {
         tape_cc_bail(cc, "a member the value's type doesn't have");
     }
@@ -3496,11 +3503,12 @@ static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool 
     {
         // A const record's member is const, but a pointer's own qualifier isn't kept (BUSTER_TAPE_TYPE_CONST is the
         // pointee's): a pointer member keeps its type (#3820).
-        v->disp += (int32_t)member->offset;
-        v->type = member->type;
-        if (__builtin_expect((type & BUSTER_TAPE_TYPE_CONST) != 0, 0) && (member->type & BUSTER_TAPE_TYPE_DEPTH) == 0)
+        const uint32_t member_type = (uint32_t)member;
+        v->disp += (int32_t)(uint32_t)(member >> 32);
+        v->type = member_type;
+        if (__builtin_expect((type & BUSTER_TAPE_TYPE_CONST) != 0, 0) && (member_type & BUSTER_TAPE_TYPE_DEPTH) == 0)
         {
-            v->type = member->type | BUSTER_TAPE_TYPE_CONST;
+            v->type = member_type | BUSTER_TAPE_TYPE_CONST;
         }
     }
 }

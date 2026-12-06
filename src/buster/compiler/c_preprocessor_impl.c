@@ -14524,11 +14524,22 @@ static bool pp_add_directory(PPSearchDirectories* search, Arena* arena, uint32_t
 // both a system one and not drops the one that isn't. So #include_next can't find a file again through a repeated -I.
 static void pp_dedupe_directories(PPSearchDirectories* search, uint64_t* stat_count)
 {
-    Scratch scratch = scratch_begin(0);
     const uint32_t count = search->directory_count;
-    uint64_t* devices = arena_push_array(scratch.arena, (uint64_t)count + 1, sizeof(uint64_t), 8);
-    uint64_t* inodes = arena_push_array(scratch.arena, (uint64_t)count + 1, sizeof(uint64_t), 8);
-    bool* kept = arena_push_array(scratch.arena, (uint64_t)count + 1, sizeof(bool), 8);
+    uint64_t stack_devices[64];
+    uint64_t stack_inodes[64];
+    bool stack_kept[64];
+    Scratch scratch = { 0 };
+    uint64_t* devices = stack_devices;
+    uint64_t* inodes = stack_inodes;
+    bool* kept = stack_kept;
+    const bool use_scratch = count > 64u;
+    if (use_scratch)
+    {
+        scratch = scratch_begin(0);
+        devices = arena_push_array(scratch.arena, (uint64_t)count + 1, sizeof(uint64_t), 8);
+        inodes = arena_push_array(scratch.arena, (uint64_t)count + 1, sizeof(uint64_t), 8);
+        kept = arena_push_array(scratch.arena, (uint64_t)count + 1, sizeof(bool), 8);
+    }
     if (devices != 0 && inodes != 0 && kept != 0)
     {
         for (uint32_t i = 0; i < count; i += 1)
@@ -14576,7 +14587,10 @@ static void pp_dedupe_directories(PPSearchDirectories* search, uint64_t* stat_co
         search->angled_first = angled_first;
         search->fallback_directory = fallback;
     }
-    scratch_end(scratch);
+    if (use_scratch)
+    {
+        scratch_end(scratch);
+    }
 }
 
 static bool pp_search_directories(PPSearchDirectories* search, Arena* arena, const PPOptions* options, uint32_t capacity, uint64_t* stat_count)

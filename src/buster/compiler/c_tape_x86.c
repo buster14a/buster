@@ -279,15 +279,16 @@ struct TapeMember
     uint32_t pad;
 };
 
-// A record's member by name: one probe of an open-addressed table keyed by the record and the name.
-typedef struct TapeMemberSlot TapeMemberSlot;
-struct TapeMemberSlot
+// A 64-byte cache-line 4-way bucket of record members keyed by (record | ((uint64_t)name << 32)):
+// packs all 4 keys contiguously for pure 128-bit AVX-512VL vpcmpeqq lookup with zero YMM/ZMM vzerouppers (#3743).
+typedef struct TapeMemberBucket TapeMemberBucket;
+struct TapeMemberBucket
 {
-    uint32_t record;       // the record's base index, 0 for an empty slot
-    uint32_t name;
-    uint32_t type;
-    uint32_t offset;       // from the record's start, an anonymous member's members included
+    uint64_t keys[4];      // record | ((uint64_t)name << 32); 0 for an empty slot
+    uint32_t types[4];
+    uint32_t offsets[4];   // from the record's start, an anonymous member's members included
 };
+_Static_assert(sizeof(TapeMemberBucket) == 64u, "a member bucket is one cache line");
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Values. An operand of an expression is 16 bytes, written and copied whole. It describes where the value is, and
@@ -636,11 +637,11 @@ struct TapeCC
     TapeMember* members;
     uint32_t member_count;
     uint32_t member_capacity;
-    TapeMemberSlot* member_slots;       // a power of two of them, half full at most: the table doubles into
-    TapeMemberSlot* member_slots_other; // its other span, so that what a unit touches stays as small as its members
-    TapeMemberSlot* member_slots_spare; // full span backing a compact initial member_slots if it ever grows (#3743)
-    uint32_t member_slots_other_used;
-    uint32_t member_slot_mask;
+    TapeMemberBucket* member_buckets;       // a power of two of 4-way cache-line buckets, half full at most
+    TapeMemberBucket* member_buckets_other; // its other span, so that what a unit touches stays as small as its members
+    TapeMemberBucket* member_buckets_spare; // full span backing a compact initial member_buckets if it ever grows (#3743)
+    uint32_t member_buckets_other_used;
+    uint32_t member_bucket_mask;
     uint32_t member_slot_count;
 
     uint32_t* params;          // function types' parameter types

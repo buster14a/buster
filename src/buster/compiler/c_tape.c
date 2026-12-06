@@ -76,7 +76,9 @@ static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens,
     TapeArena arena = { 0 };
     if (ready && tape_arena_init(&arena, BUSTER_TAPE_RESERVATION))
     {
-        arena.huge_way = request->avoid_huge_pages ? BUSTER_TAPE_HUGE_NONE : BUSTER_TAPE_HUGE_UNPROBED;
+        arena.huge_way = request->avoid_huge_pages ? BUSTER_TAPE_HUGE_NONE :
+                         (tape_huge_way_forced != BUSTER_TAPE_HUGE_NONE ? tape_huge_way_forced :
+                          (request->huge_way != 0 ? request->huge_way : BUSTER_TAPE_HUGE_UNPROBED));
         arena.huge = false;
         Tape tape = { 0 };
         const char* bail = NULL;
