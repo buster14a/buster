@@ -150,8 +150,8 @@ struct TapePipe
     bool alone;            // the generator fills every window itself (the unit ended in its first, the compile may
                            // run on one CPU alone, or the thread couldn't be had)
     uint32_t ways[BUSTER_TAPE_PIPE_WAYS];
-    // The names the generator would intern while the front's thread runs (the vector builtins'), interned into
-    // `late_ids` before the thread starts (tape_cc_init's), so that the two threads never intern at once.
+    // The names the generator would intern while the front's thread runs (the vector builtins' and setjmp's family's,
+    // tape_cc_init's), interned into `late_ids` before the thread starts, so that the two threads never intern at once.
     const char* const* late_names;
     uint32_t* late_ids;
     uint32_t late_count;

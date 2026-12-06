@@ -182,7 +182,8 @@ static void tape_cc_f80_push(TapeCC* cc, TapeValue* v, uint32_t cls)
         from = TAPE_CLASS_I32;
     }
     tape_cc_ready(cc, v);
-    const bool memory = ((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0;
+    // (A home is no memory: fild reads an integer from memory alone, #3820.)
+    const bool memory = ((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0 && !(v->kind == TAPE_VALUE_LOCAL && BUSTER_TAPE_X_HOME(v) != 0);
     if (v->kind == TAPE_VALUE_IMM && tape_class_in(from, BUSTER_TAPE_CLASSES_ARITHMETIC | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)))
     {
         const long double value = tape_cc_imm_long_double(cc, v, from);

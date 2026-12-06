@@ -4447,7 +4447,8 @@ static __attribute__((noinline)) void tape_cc_generic_association(TapeCC* cc, ui
 static uint32_t tape_cc_generic_select(TapeCC* cc, uint32_t control_type)
 {
     uint32_t outer;
-    const uint32_t start = tape_cc_hold_begin(cc, &outer);
+    uint32_t start;
+    BUSTER_TAPE_HOLD_BEGIN(cc, start, outer);
     uint32_t chosen = UINT32_MAX;
     uint32_t fallback = UINT32_MAX;
     uint32_t index = 0;
@@ -4512,7 +4513,7 @@ static uint32_t tape_cc_generic_select(TapeCC* cc, uint32_t control_type)
         }
         index += 1;
     }
-    tape_cc_hold_end(cc, start, outer);
+    BUSTER_TAPE_HOLD_END(cc, start, outer);
     return chosen != UINT32_MAX ? chosen : fallback;
 }
 
