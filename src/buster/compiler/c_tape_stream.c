@@ -64,9 +64,10 @@ int c_tape_stream_compile(const CTapeRequest* request, const CTapeStreamReader* 
     int status = 1;
     TapeArena arena = { 0 };
     const char* bail = NULL;
-    // (The path's parts this variant has no use for: an object's file, the tests' windows, a dependency rule, the
-    // front on a thread of its own.)
+    // (The path's parts this variant has no use for: an object's file or its bytes for a link, the tests' windows, a
+    // dependency rule, the front on a thread of its own.)
     (void)tape_object_write;
+    (void)tape_object_copy;
     (void)tape_front_window;
     (void)tape_front_dependencies;
     (void)tape_pipe_open;
