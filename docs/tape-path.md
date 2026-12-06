@@ -1769,7 +1769,10 @@ after it say otherwise: 9% fewer instructions (151.6 M), 0.95 M **more** fills (
 and the same cycles (66.1 to 66.2 M for 65.6 to 65.7 M). The instructions it saved paid for the fills, at about two
 cycles a fill: the fills are 3 M cycles of the generator's 33 M, not the bulk of them. What the generator is bound
 by is the count of its instructions and of its mispredictions, and [its own round](#the-generators-round-3749) measured
-what each is worth.
+what each is worth. [A later study](tape-supply.md) measured the supply itself and puts the fills lower still: with
+the path's hot code laid out by a trace of a compile, a third of the fills and of the taken branches and a tenth of
+the op-cache misses go, and no cycle goes with them. A fill behind a predicted branch costs nothing that a compile
+shows.
 
 ### The generator's round (#3749)
 
@@ -2680,3 +2683,17 @@ from its place costs what the order saves. Two of its readings correct this page
 statements changes, a misprediction of the generator is worth 46 to 52 cycles, not 18, which makes its
 mispredictions some 20 M of its 32 M cycles; and the 0.27 to 0.30 mispredictions a token above are source order's
 floor (the same dispatch over the same statements sorted has 0.107).
+
+[The supply of the path's own code has been measured too](tape-supply.md), as the premise of three more candidates
+(the code laid out by a trace of a compile; statements in sorted order, set aside by a vector pass; a body in two
+passes with a tape of operations between them), and it is worth nothing. Layouts that take out a third of the
+instruction fills and of the taken branches leave a compile within +0.0 to +2.4% on one thread, which is within what
+a placement moves it; two compiles on one core's two threads read 1 to 2% ahead, in one build at one placement.
+What that study leaves is a price, in two parts. A mispredicted branch that is the last of its work to finish costs
+the cycles it waits from its dispatch to its completion, plus 14: 20 at the least, 32.5 in `sqlite3.c`. Where older
+work that the next step waits for outlasts the branch, the restart hides behind it, down to nothing. The
+processor's samples put the compile's between 14.0 and 32.5 cycles each, 11 to 26 M of its 71 M user cycles (the
+fits above, 30 to 52, are at that range's top or over it). They also say where the lateness is. The waits above
+the least are 6 to 10 M over the whole compile, and 1.2 to 1.4 M of that is two jumps, the statement loop's on a
+statement's first token and the expression loop's on an expression's first pair, each found out 24 cycles after its
+dispatch with nothing to hide behind. The count, about one a token, is still what bounds this shape.

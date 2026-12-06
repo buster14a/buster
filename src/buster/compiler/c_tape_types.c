@@ -1007,16 +1007,18 @@ static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32
 #define BUSTER_TAPE_ATTR_VISIBILITY 0x20000u // a visibility attribute, default's too: a later declaration's must match (#3820)
 #define BUSTER_TAPE_ATTR_ALWAYS_INLINE 0x40000u // always_inline and flatten: what clang's check of target features looks
 #define BUSTER_TAPE_ATTR_FLATTEN    0x80000u //   at (BUSTER_TAPE_TARGET_*, #3820)
+#define BUSTER_TAPE_ATTR_CLEANUP    0x100000u // cleanup(f): an automatic variable's (c_tape_cleanup.c, #3817)
+#define BUSTER_TAPE_ATTR_CLEANUP_TAKEN 0x200000u // the specifiers' cleanup was placed at their first variable
 _Static_assert((BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_HIDDEN | BUSTER_TAPE_ATTR_PROTECTED |
                 BUSTER_TAPE_ATTR_USED | BUSTER_TAPE_ATTR_MODE | BUSTER_TAPE_ATTR_NORETURN_SPEC | BUSTER_TAPE_ATTR_NODEBUG | BUSTER_TAPE_ATTR_RODATA |
                 BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_ALIGNAS |
                 BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_DECLARATION | BUSTER_TAPE_ATTR_TARGET | BUSTER_TAPE_ATTR_VISIBILITY |
-                BUSTER_TAPE_ATTR_ALWAYS_INLINE | BUSTER_TAPE_ATTR_FLATTEN) ==
+                BUSTER_TAPE_ATTR_ALWAYS_INLINE | BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_CLEANUP | BUSTER_TAPE_ATTR_CLEANUP_TAKEN) ==
                    (BUSTER_TAPE_ATTR_PACKED + BUSTER_TAPE_ATTR_NORETURN + BUSTER_TAPE_ATTR_WEAK + BUSTER_TAPE_ATTR_HIDDEN +
                     BUSTER_TAPE_ATTR_PROTECTED + BUSTER_TAPE_ATTR_USED + BUSTER_TAPE_ATTR_MODE + BUSTER_TAPE_ATTR_NORETURN_SPEC +
                     BUSTER_TAPE_ATTR_NODEBUG + BUSTER_TAPE_ATTR_RODATA + BUSTER_TAPE_ATTR_TRANSPARENT + BUSTER_TAPE_ATTR_PURE + BUSTER_TAPE_ATTR_MUST_USE +
                     BUSTER_TAPE_ATTR_ALIGNAS + BUSTER_TAPE_ATTR_DEPRECATED + BUSTER_TAPE_ATTR_DECLARATION + BUSTER_TAPE_ATTR_TARGET + BUSTER_TAPE_ATTR_VISIBILITY +
-                    BUSTER_TAPE_ATTR_ALWAYS_INLINE + BUSTER_TAPE_ATTR_FLATTEN),
+                    BUSTER_TAPE_ATTR_ALWAYS_INLINE + BUSTER_TAPE_ATTR_FLATTEN + BUSTER_TAPE_ATTR_CLEANUP + BUSTER_TAPE_ATTR_CLEANUP_TAKEN),
                "each attribute flag has a bit of its own (two branches once gave two of them one)");
 
 // TapeAttributes.mode's bits for a vector_size attribute and a transparent_union one, so that a declaration's one test
@@ -1065,6 +1067,7 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_TARGET,
     TAPE_ATTRIBUTE_ALWAYS_INLINE,
     TAPE_ATTRIBUTE_FLATTEN,
+    TAPE_ATTRIBUTE_CLEANUP,
     TAPE_ATTRIBUTE_TYPE        // a type's attribute the path has nothing to do for (may_alias, cdecl), #3820
 } TapeAttributeAction;
 
@@ -1134,6 +1137,7 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "transparent_union", TAPE_ATTRIBUTE_TRANSPARENT_UNION },
     { "alias", TAPE_ATTRIBUTE_ALIAS },
     { "unavailable", TAPE_ATTRIBUTE_DEPRECATED },
+    { "cleanup", TAPE_ATTRIBUTE_CLEANUP },
 };
 
 #define BUSTER_TAPE_ATTRIBUTE_NAMES ((uint32_t)(sizeof(tape_attribute_names) / sizeof(tape_attribute_names[0])))
@@ -1161,6 +1165,7 @@ _Static_assert(BUSTER_TAPE_ATTRIBUTE_NAMES * 2u <= 128u, "TapeCC.attribute_ids h
 
 static int64_t tape_cc_constant_int(TapeCC* cc);
 static int64_t tape_cc_const_int_value(TapeCC* cc);
+static __attribute__((noinline, cold)) void tape_cc_attribute_cleanup(TapeCC* cc, TapeAttributes* attributes, bool arguments);
 static uint32_t tape_cc_simple_type_name(TapeCC* cc);
 static inline bool tape_cc_starts_type_at(TapeCC* cc, uint32_t ahead);
 
@@ -1475,6 +1480,11 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                                 tape_cc_bail(cc, "a fallthrough attribute on a declaration");
                                 break;
                             case TAPE_ATTRIBUTE_NODEBUG: attributes->flags |= BUSTER_TAPE_ATTR_NODEBUG | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            // (Its argument is looked at here and skipped below with the others'.)
+                            case TAPE_ATTRIBUTE_CLEANUP:
+                                attributes->flags |= BUSTER_TAPE_ATTR_DECLARATION;
+                                tape_cc_attribute_cleanup(cc, attributes, arguments);
+                                break;
                             case TAPE_ATTRIBUTE_TRANSPARENT_UNION:
                                 attributes->flags |= BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DECLARATION;
                                 attributes->mode |= BUSTER_TAPE_MODE_TRANSPARENT;
@@ -4189,8 +4199,9 @@ static __attribute__((noinline)) uint8_t tape_cc_record_x87(const TapeCC* cc, co
 // pointer of the type is compatible with, so storing it in an `int*`, passing it or returning it leaves as clang's
 // -Waddress-of-packed-member does, and a cast to a pointer to bytes or void, which clang takes as said on purpose,
 // doesn't. The record's own members (its layout, initializers, -g's entries) keep the type: only the lookup's slot has
-// the copy, so a member access costs what it did. (Narrower than clang: a record, an array or a pointer member, the
-// address compared, in sizeof's operand or cast to another aligned pointer.) Under -w there is no warning to leave for,
+// the copy, so a member access costs what it did. A member's member (`s.in.x`), a record, an array or a pointer
+// member, and an address that is an operand (compared, in sizeof's operand, cast to another aligned pointer, passed
+// to `...`) are tape_cc_address_packed's (#4109). Under -w there is no warning to leave for,
 // and an incompatible pointer is an error -w keeps: the member keeps its type (the RAD Debugger's PE headers).
 static __attribute__((noinline, cold)) uint32_t tape_cc_packed_view(TapeCC* cc, uint32_t type)
 {
@@ -4199,8 +4210,35 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_packed_view(TapeCC* cc, 
     if (!cc->request->quiet && (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && tape_cc_align(cc, type) > 1u && cls != TAPE_CLASS_RECORD && cls != TAPE_CLASS_ARRAY && cls != TAPE_CLASS_BITFIELD &&
         cls != TAPE_CLASS_FUNCTION)
     {
-        const uint32_t copy = tape_cc_type_new(cc, cc->types[type >> BUSTER_TAPE_TYPE_SHIFT], cls);
+        TapeType copied = cc->types[type >> BUSTER_TAPE_TYPE_SHIFT];
+        copied.marks |= BUSTER_TAPE_MARK_PACKED_VIEW;
+        const uint32_t copy = tape_cc_type_new(cc, copied, cls);
         view = copy == BUSTER_TAPE_T_UNSUPPORTED ? type : copy | (type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS);
+    }
+    return view;
+}
+
+// The packed view of a scalar type that a packed record's member's member has (`s.in.x`, #4109): a view each type, the
+// first few kept (tape_cc_packed_view); a view's own view is itself.
+static __attribute__((noinline, cold)) uint32_t tape_cc_packed_view_of(TapeCC* cc, uint32_t type)
+{
+    const uint32_t base = type >> BUSTER_TAPE_TYPE_SHIFT;
+    const uint32_t qualifiers = type & BUSTER_TAPE_TYPE_QUALIFIERS;
+    uint32_t view = (cc->types[base].marks & BUSTER_TAPE_MARK_PACKED_VIEW) != 0 ? type : 0u;
+    for (uint32_t i = 0; view == 0 && i < cc->packed_view_count; i += 1)
+    {
+        view = cc->packed_view_bases[i] == base ? cc->packed_views[i] | qualifiers : 0u;
+    }
+    if (view == 0)
+    {
+        const uint32_t made = tape_cc_packed_view(cc, BUSTER_TAPE_TYPE(base));
+        if (made != BUSTER_TAPE_TYPE(base) && cc->packed_view_count < sizeof(cc->packed_views) / sizeof(cc->packed_views[0]))
+        {
+            cc->packed_view_bases[cc->packed_view_count] = base;
+            cc->packed_views[cc->packed_view_count] = made;
+            cc->packed_view_count += 1;
+        }
+        view = made | qualifiers;
     }
     return view;
 }
@@ -4853,6 +4891,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                                       (BUSTER_TAPE_CLASS_BIT(tape_cc_class(cc, last)) & (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_ARRAY) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_RECORD))) != 0 &&
                                       (cc->types[last >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
                 record->flags |= BUSTER_TAPE_TYPE_COMPLETE | (f->packed ? BUSTER_TAPE_TYPE_PACKED : 0) | (flexible ? BUSTER_TAPE_TYPE_FLEXIBLE : 0);
+                cc->packed_records += (uint32_t)(f->packed && !cc->request->quiet);
                 record->qualified = f->qualified;
                 record->abi = f->memory || size > 16u || size == 0 ? BUSTER_TAPE_ABI_MEMORY : f->abi;
                 if (size == 16u && f->memory && cc->bail == NULL)
