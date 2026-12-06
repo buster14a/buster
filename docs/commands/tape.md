@@ -162,7 +162,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 166 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 167 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -288,6 +288,13 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   assignment, an operand's own address in a register the routine evicts). A
   value moved out of one of the registers must not land in one evicted a
   moment before.
+  One keeps a condition's flags across an earlier address's spill (#4237):
+  `?:`, `&&` and `||` after global, member and parameter addresses with
+  positive, negative or zero displacements, their short-circuit side effects,
+  and a plain compare made a value with all eight temporary registers held.
+  The callees read the pointed-to objects too, so both the address and the
+  condition must survive. Spills form a pending address with `lea` before
+  storing it; they never add its displacement in the frame and overwrite flags.
   One is `__builtin_isnan`, which glibc's `isnan` is and SQLite's configured
   build calls: of a `float`, a `double` and a `long double`, of a NaN made
   at run time, an infinity and plain values, as a condition, as a value,

@@ -98,6 +98,14 @@ contract and regression coverage.
 
 ## Tier 0 tests
 
+Long-double relational comparisons (`<`, `<=`, `>` and `>=`) use signaling
+`fcomip`, so a quiet NaN raises `FE_INVALID`; equality and inequality keep
+quiet `fucomip` (#4270). `tests/driver/tier1_float_exceptions.c` exercises
+both tiers at x86-64 and x86-64-v4 against Clang under `FENV_ACCESS`, including
+quiet comparison builtins, branches, selects and loads on either side. Its
+results and exception flags must match the oracle, and its disassembly checks
+the comparison forms; the [Tier 1 guide](tier1.md) gives the command.
+
 `./build/compiler test-tier0 [--seed N] [--count N] [--cross-check
 [--cross-count N] [--clang PATH] [--keep]]` (about 2.8 s on the 9700X, and
 22.3 s with `--cross-check`, on CPUs 0 to 7 as its job runs it) checks `tier0.c` on programs from

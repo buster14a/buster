@@ -1482,34 +1482,26 @@ static __attribute__((noinline)) void tape_cc_spill_value(TapeCC* cc, TapeValue*
         // The address in one register first.
         tape_cc_collapse(cc, v);
     }
+    else if (v->kind == TAPE_VALUE_REG_DISP && v->disp != 0)
+    {
+        // This temporary leaves its register here. Form its address before the store with LEA: a spill may sit
+        // between a compare and its branch or SETcc, so adding the displacement in the slot would destroy flags.
+        tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, v->reg, v->reg, v->disp);
+    }
     const int32_t slot = tape_cc_temp_slot(cc, 8, 8);
     tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, v->reg, TAPE_RBP, slot);
     cc->gp_free |= 1u << v->reg;
-    if (v->kind == TAPE_VALUE_REG)
-    {
-        v->kind = TAPE_VALUE_LOCAL;
-        v->reg = TAPE_RBP;
-        v->disp = slot;
-        v->sym = 0;
-    }
-    else if (v->kind == TAPE_VALUE_IND)
+    if (v->kind == TAPE_VALUE_IND)
     {
         v->kind = TAPE_VALUE_IND_SLOT;
         v->sym = (uint32_t)slot;
     }
     else
     {
-        // REG_DISP: the sum, kept as a pointer value.
-        const int32_t disp = v->disp;
         v->kind = TAPE_VALUE_LOCAL;
         v->reg = TAPE_RBP;
         v->disp = slot;
         v->sym = 0;
-        if (disp != 0)
-        {
-            const TapeValue m = *v;
-            tape_x_alu_mi(cc, TAPE_ALU_ADD, &m, disp, 8);
-        }
     }
 }
 
