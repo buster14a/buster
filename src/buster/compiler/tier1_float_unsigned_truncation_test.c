@@ -125,10 +125,11 @@ static void tier1_float_truncation_unmasked(Tier1EmitTest* test, const void* cod
         // As tier1_terminal_test.c's trapped children: RLIMIT_CORE alone doesn't stop a dump where core_pattern pipes to
         // a handler (the hosted Ubuntu runners' systemd-coredump), and a trapped child is reaped only once that handler
         // has taken it. A run traps 320 of these children, which ran the bounded floating child past its 60 s on a hosted
-        // runner (status 14, PR #4272); a child that isn't dumpable never starts a dump. One not set up so exits 125,
-        // which fails the expectation either way.
+        // runner (status 14, PR #4272); a child that isn't dumpable never starts a dump. And as tier1_masks_test.c's: a
+        // sanitizer build's runtime handles SIGFPE (handle_sigfpe), which the child inherits, and would report the trap
+        // and exit 86 rather than stop by the signal. One not set up so exits 125, which fails the expectation either way.
         const struct rlimit cores = {0};
-        const bool ready = setrlimit(RLIMIT_CORE, &cores) == 0 && prctl(PR_SET_DUMPABLE, 0) == 0 && prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && getppid() == parent;
+        const bool ready = setrlimit(RLIMIT_CORE, &cores) == 0 && prctl(PR_SET_DUMPABLE, 0) == 0 && prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && getppid() == parent && signal(SIGFPE, SIG_DFL) != SIG_ERR;
         if (ready)
         {
             alarm(10);
