@@ -364,6 +364,9 @@ typedef enum TapeValueKind
 // The kinds that hold a general register, and the ones that are an object in memory.
 #define BUSTER_TAPE_KINDS_GP (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG_DISP))
 #define BUSTER_TAPE_KINDS_MEMORY (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_LOCAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_GLOBAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND_SLOT))
+// The kinds whose discard does more than free the value's registers (tape_cc_discard): a condition, whose jumps are
+// bound, and a symbol or its address, which a link's unit keeps (tape_cc_discard_address).
+#define BUSTER_TAPE_KINDS_DISCARD (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_FLAGS) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_GLOBAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_ADDR_GLOBAL))
 
 #define BUSTER_TAPE_INDEX_PRESENT 0x80u
 

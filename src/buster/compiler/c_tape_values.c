@@ -1455,21 +1455,30 @@ static __attribute__((noinline, cold)) void tape_cc_discarded_end(TapeCC* cc)
     }
 }
 
-// A value no one uses: its registers free, a condition's jumps bound to here.
-static void tape_cc_discard(TapeCC* cc, const TapeValue* v)
+// A value no one uses: its registers free, a condition's jumps bound to here. One test takes the kinds with more to
+// do than their registers, a condition and a symbol or its address (7 and 1,371 of sqlite3.c's 30,568 discards), so
+// that the rest pay an instruction for a link's rule. Inline at every use: as a call, which that rule's test first
+// made it at 22 uses, it cost a plain -c of sqlite3.c 0.6 M instructions on the 9700X.
+static inline __attribute__((always_inline)) void tape_cc_discard(TapeCC* cc, const TapeValue* v)
 {
-    if (v->kind == TAPE_VALUE_FLAGS)
+    const uint32_t kind = v->kind;
+    if (__builtin_expect(((BUSTER_TAPE_KINDS_DISCARD >> kind) & 1u) == 0, 1))
+    {
+        tape_cc_release(cc, v);
+        cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
+    }
+    else if (kind == TAPE_VALUE_FLAGS)
     {
         tape_cc_patch_chain(cc, v->true_list, tape_cc_here(cc));
         tape_cc_patch_chain(cc, v->false_list, tape_cc_here(cc));
     }
     else
     {
-        if (__builtin_expect((BUSTER_TAPE_KINDS_BIT(v->kind) & (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_GLOBAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_ADDR_GLOBAL))) != 0, 0) && cc->request->linked)
+        // A symbol, or its address, holds no register.
+        if (cc->request->linked)
         {
             tape_cc_discard_address(cc, v);
         }
-        tape_cc_release(cc, v);
         cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
     }
 }
