@@ -889,6 +889,9 @@ static bool tier0_value_object(const Tier0Function* function, uint64_t local, ui
            function->local_sizes[local] >= tier0_class_bytes(class) && (function->local_flags[local] & BUSTER_TYPED_LOCAL_ADDRESS_ONLY) == 0;
 }
 
+static __mmask64 tier0_lanes(int64_t first, uint32_t count);
+static __m512i tier0_bytes_at(const uint8_t* column, int64_t first, uint32_t count);
+
 // The asm body call row `call` runs in its place (#1839, Tier0AsmBody), or 0 for a call of a callee.
 static const Tier0AsmBody* tier0_call_body(const Tier0Function* function, uint32_t call)
 {
@@ -993,13 +996,17 @@ static bool tier0_asm_result_interior(const Tier0Function* function, uint32_t en
 // Whether the asm bodies (#1839) are as Tier0AsmBody has them: each named by call rows of the body target alone (whose
 // arguments are its register operands, in their registers), which CALL entries of class VOID, I32 (an asm goto's exit)
 // or a declared scalar result make; its block an object of the function's; and its touched registers none that holds
-// the frame (rsp, rbp, r15). Out of line and cold: few functions have them.
+// the frame (rsp, rbp, r15). The entries go 64 kinds at a time. Out of line and cold: few functions have them.
 static __attribute__((noinline, cold)) bool tier0_asm_bodies_check(const Tier0Function* function)
 {
     bool valid = function->call_asm != 0 && (function->asm_body_count == 0 || function->asm_bodies != 0);
+    // Whether an entry may be inside a result group (tier0_asm_result_interior): only past a body with result
+    // registers, or as an operation's projection.
+    bool groups = function->operation_count != 0;
     for (uint32_t b = 0; valid && b < function->asm_body_count; b += 1)
     {
         const Tier0AsmBody* body = &function->asm_bodies[b];
+        groups = groups || body->result_registers != 0;
         valid = (body->block == BUSTER_TIER0_ASM_NO_BLOCK || (body->block < function->local_count && tier0_is_object(function, body->block))) &&
                 (body->count == 0 || body->records != 0) &&
                 (body->touched & (1u << X86_REGISTER_RSP | 1u << X86_REGISTER_RBP | 1u << X86_REGISTER_R15)) == 0;
@@ -1033,26 +1040,36 @@ static __attribute__((noinline, cold)) bool tier0_asm_bodies_check(const Tier0Fu
                                  (function->call_tails == 0 || function->call_tails[c] == 0) && (function->call_result_objects == 0 || function->call_result_objects[c] == 0) &&
                                  !function->call_variadic[c];
     }
-    for (uint32_t i = 0; valid && i < function->count; i += 1)
+    // The entries, 64 kinds at a time: the calls' entries a call at a time, and the branches' targets a branch at a time
+    // where a result group may be.
+    for (uint32_t first = 0; valid && first < function->count; first += 64)
     {
-        const uint32_t kind = function->kinds[i];
-        const bool row = kind == BUSTER_TYPED_CALL || kind == BUSTER_TYPED_TAIL_CALL;
-        const bool body = row && function->values[i] < function->call_count && function->call_asm[function->values[i]] != 0;
-        // Void, or an asm goto's exit number (#1839's item 2), an int the body leaves in eax as a call's result, or an output
-        // of 4 or 8 bytes in its body's result register (#2144).
-        const Tier0AsmBody* asm_body = body && function->call_asm[function->values[i]] <= function->asm_body_count ?
-                                           &function->asm_bodies[function->call_asm[function->values[i]] - 1] : 0;
-        const uint32_t class = function->classes[i];
-        const bool returned = asm_body != 0 && asm_body->result != 0;
-        valid = !body || (kind == BUSTER_TYPED_CALL && asm_body != 0 &&
-                          (asm_body->result_registers != 0 ? tier0_asm_result_group(function, i, asm_body) != UINT32_MAX :
-                           returned ? asm_body->result <= 16 && asm_body->result - 1 != X86_REGISTER_RSP && asm_body->exits == 0 &&
-                                          ((asm_body->touched >> (asm_body->result - 1)) & 1) != 0 &&
-                                          (class == BUSTER_TYPED_CLASS_I32 || class == BUSTER_TYPED_CLASS_U32 || class == BUSTER_TYPED_CLASS_I64 || class == BUSTER_TYPED_CLASS_U64) :
-                                      (class == BUSTER_TYPED_CLASS_VOID || class == BUSTER_TYPED_CLASS_I32)));
-        if (valid && kind >= BUSTER_TYPED_BRANCH_FALSE && kind <= BUSTER_TYPED_JUMP_VALUE && function->values[i] < function->count)
+        const __mmask64 lanes = tier0_lanes(first, function->count);
+        const __m512i kinds = tier0_bytes_at(function->kinds, first, function->count);
+        uint64_t rows = lanes & (_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_TYPED_CALL)) | _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_TYPED_TAIL_CALL)));
+        uint64_t branches = groups ? lanes & _mm512_cmpge_epu8_mask(kinds, _mm512_set1_epi8(BUSTER_TYPED_BRANCH_FALSE)) & _mm512_cmple_epu8_mask(kinds, _mm512_set1_epi8(BUSTER_TYPED_JUMP_VALUE)) : 0;
+        for (; valid && rows != 0; rows &= rows - 1)
         {
-            valid = !tier0_asm_result_interior(function, (uint32_t)function->values[i]);
+            const uint32_t i = first + (uint32_t)__builtin_ctzll(rows);
+            const uint32_t kind = function->kinds[i];
+            const bool body = function->values[i] < function->call_count && function->call_asm[function->values[i]] != 0;
+            // Void, or an asm goto's exit number (#1839's item 2), an int the body leaves in eax as a call's result, or an
+            // output of 4 or 8 bytes in its body's result register (#2144).
+            const Tier0AsmBody* asm_body = body && function->call_asm[function->values[i]] <= function->asm_body_count ?
+                                               &function->asm_bodies[function->call_asm[function->values[i]] - 1] : 0;
+            const uint32_t class = function->classes[i];
+            const bool returned = asm_body != 0 && asm_body->result != 0;
+            valid = !body || (kind == BUSTER_TYPED_CALL && asm_body != 0 &&
+                              (asm_body->result_registers != 0 ? tier0_asm_result_group(function, i, asm_body) != UINT32_MAX :
+                               returned ? asm_body->result <= 16 && asm_body->result - 1 != X86_REGISTER_RSP && asm_body->exits == 0 &&
+                                              ((asm_body->touched >> (asm_body->result - 1)) & 1) != 0 &&
+                                              (class == BUSTER_TYPED_CLASS_I32 || class == BUSTER_TYPED_CLASS_U32 || class == BUSTER_TYPED_CLASS_I64 || class == BUSTER_TYPED_CLASS_U64) :
+                                          (class == BUSTER_TYPED_CLASS_VOID || class == BUSTER_TYPED_CLASS_I32)));
+        }
+        for (; valid && branches != 0; branches &= branches - 1)
+        {
+            const uint32_t i = first + (uint32_t)__builtin_ctzll(branches);
+            valid = function->values[i] >= function->count || !tier0_asm_result_interior(function, (uint32_t)function->values[i]);
         }
     }
     for (uint32_t l = 0; valid && l < function->label_count; l += 1)
@@ -3242,10 +3259,10 @@ static __m512i tier0_scan_call_operands(const Tier0Function* function, uint32_t 
 }
 
 // The locals' rules of tier0_frame_input_valid and tier0_validate_tables for a function without an incoming variadic
-// area, 64 at a time: flags of the roles alone, an address-only local a va_list U64 past the parameters with its address
-// taken; an object an address-taken VOID one aligned to 2^30 at most, the objects' bytes (each one's rounded up to 16
-// and, aligned past 16, its alignment less 16) within BUSTER_TIER0_MAX_OBJECT_BYTES; any other one of a value's class
-// but a memory class's or a vector's.
+// area, 64 at a time: flags of the roles alone, a volatile one's address taken (#3310), an address-only local a va_list
+// U64 past the parameters with its address taken; an object an address-taken VOID one aligned to 2^30 at most, the
+// objects' bytes (each one's rounded up to 16 and, aligned past 16, its alignment less 16) within
+// BUSTER_TIER0_MAX_OBJECT_BYTES; any other one of a value's class but a memory class's or a vector's.
 static bool tier0_scan_locals_valid(const Tier0Function* function)
 {
     const uint32_t count = function->local_count;
@@ -3259,7 +3276,9 @@ static bool tier0_scan_locals_valid(const Tier0Function* function)
         const __mmask64 parameters = tier0_lanes(first, function->parameter_count);
         const __mmask64 roles = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(BUSTER_TYPED_LOCAL_ADDRESS_ONLY));
         const __mmask64 taken = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(BUSTER_TYPED_LOCAL_ADDRESS_TAKEN));
-        __mmask64 refused = _mm512_test_epi8_mask(flags, _mm512_set1_epi8((char)~(BUSTER_TYPED_LOCAL_ADDRESS_TAKEN | BUSTER_TYPED_LOCAL_ADDRESS_ONLY)));
+        const __mmask64 volatiles = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(BUSTER_TYPED_LOCAL_VOLATILE));
+        __mmask64 refused = _mm512_test_epi8_mask(flags, _mm512_set1_epi8((char)~(BUSTER_TYPED_LOCAL_ADDRESS_TAKEN | BUSTER_TYPED_LOCAL_ADDRESS_ONLY | BUSTER_TYPED_LOCAL_VOLATILE))) |
+                            (volatiles & ~taken);
         refused |= roles & (_mm512_cmpneq_epi8_mask(_mm512_and_si512(flags, _mm512_set1_epi8(BUSTER_TYPED_LOCAL_ADDRESS_ONLY)), _mm512_set1_epi8(BUSTER_TYPED_LOCAL_VA_LIST)) |
                             _mm512_cmpneq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_TYPED_CLASS_U64)) | ~taken | parameters);
         // The objects, and their bytes, in 64-bit lanes.
@@ -3333,59 +3352,82 @@ static bool tier0_scan_call_pass(const Tier0Function* function, bool check, Tier
     return valid;
 }
 
-// The arguments' rules (tier0_calls_valid's and tier0_validate_tables'), a call at a time and its arguments 8 at a time,
-// of calls within the column (tier0_scan_call_pass): each argument of a value's class (not VOID, not a 128-bit integer's
-// or a vector's) ignored, in an argument register of its kind that no other argument of the call takes, or in an 8-byte
-// slot inside the call's area, a long double's a 16-byte one at a multiple of 16.
-static bool tier0_scan_arguments(const Tier0Function* function)
+// One call's arguments by tier0_scan_arguments' rules, 8 at a time, each register one of `allowed`.
+static inline __attribute__((always_inline)) bool tier0_scan_call_arguments(const Tier0Function* function, uint32_t c, uint32_t allowed)
 {
     const __m512i zero = _mm512_setzero_si512();
     const __m512i low_dwords = _mm512_set1_epi64(0xffffffffll);
     const __m512i byte = _mm512_set1_epi64(0xff);
-    const uint32_t allowed = BUSTER_TIER0_ARGUMENT_REGISTERS | (function->context_call_registers & BUSTER_TIER0_FIXED_ARGUMENT_REGISTERS);
+    const uint32_t first = function->call_first[c];
+    const uint32_t count = function->call_argument_counts[c];
+    const __m512i stack_bytes = _mm512_set1_epi64((int64_t)function->calls[c].stack_bytes);
+    // The argument registers the call's arguments took in its vectors before (past 8 arguments).
+    uint64_t taken = 0;
     bool valid = true;
-    for (uint32_t c = 0; valid && c < function->call_count; c += 1)
+    for (uint32_t a = 0; valid && a < count; a += 8)
     {
-        const uint32_t first = function->call_first[c];
-        const uint32_t count = function->call_argument_counts[c];
-        const __m512i stack_bytes = _mm512_set1_epi64((int64_t)function->calls[c].stack_bytes);
-        // The argument registers the call's arguments took in its vectors before (past 8 arguments).
-        uint64_t taken = 0;
-        for (uint32_t a = 0; valid && a < count; a += 8)
+        const __mmask8 lanes = (__mmask8)_bzhi_u32(0xff, count - a);
+        const __m512i locations = _mm512_maskz_loadu_epi64(lanes, (const void*)((uintptr_t)function->argument_locations + ((uintptr_t)first + a) * sizeof(AbiLocation)));
+        const __m512i classes = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8((__mmask16)lanes, (const void*)((uintptr_t)function->argument_classes + first + a)));
+        _Static_assert(sizeof(AbiLocation) == 8 && offsetof(AbiLocation, registers) == 4 && offsetof(AbiLocation, kind) == 6, "a location's fields in its qword");
+        const __m512i offset = _mm512_and_si512(locations, low_dwords);
+        const __m512i reg = _mm512_and_si512(_mm512_srli_epi64(locations, 32), byte);
+        const __m512i kind = _mm512_and_si512(_mm512_srli_epi64(locations, 48), byte);
+        const __mmask8 registers = lanes & _mm512_cmpeq_epi64_mask(kind, _mm512_set1_epi64(BUSTER_ABI_LOCATION_REGISTERS));
+        const __mmask8 stack = _mm512_cmpeq_epi64_mask(kind, _mm512_set1_epi64(BUSTER_ABI_LOCATION_STACK));
+        // A register's bit (tier0_register_bit): a vector one's from BUSTER_TIER0_XMM(0), of the registers allowed.
+        const __mmask8 vector = _mm512_test_epi64_mask(reg, _mm512_set1_epi64(BUSTER_ABI_REGISTER_VECTOR));
+        const __m512i number = _mm512_mask_add_epi64(reg, vector, _mm512_and_si512(reg, _mm512_set1_epi64(0x1f)), _mm512_set1_epi64(BUSTER_TIER0_XMM(0)));
+        const __m512i bit = _mm512_and_si512(_mm512_sllv_epi64(_mm512_set1_epi64(1), number), _mm512_set1_epi64(allowed));
+        const __mmask8 argument_register = _mm512_cmplt_epu64_mask(_mm512_andnot_si512(_mm512_set1_epi64(BUSTER_ABI_REGISTER_VECTOR), reg), _mm512_set1_epi64(16)) &
+                                           _mm512_test_epi64_mask(bit, bit);
+        const __mmask8 packed = _mm512_test_epi64_mask(locations, _mm512_set1_epi64((uint64_t)BUSTER_ABI_FLAG_PACKED_I32 << 56));
+        const __m512i bytes = _mm512_mask_blend_epi64(packed, _mm512_set1_epi64(BUSTER_ABI_SLOT_BYTES), _mm512_set1_epi64(4));
+        const __mmask8 slot = _mm512_testn_epi64_mask(offset, _mm512_sub_epi64(bytes, _mm512_set1_epi64(1))) &
+                              _mm512_cmple_epu64_mask(_mm512_add_epi64(offset, bytes), stack_bytes);
+        const __mmask8 placed = _mm512_cmpeq_epi64_mask(kind, _mm512_set1_epi64(BUSTER_ABI_LOCATION_IGNORE)) | (registers & argument_register) | (stack & slot);
+        const __mmask8 floating = _mm512_cmpeq_epi64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_F32)) | _mm512_cmpeq_epi64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_F64));
+        const __mmask8 x87 = _mm512_cmpeq_epi64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_F80));
+        const __mmask8 x87_placed = stack & _mm512_testn_epi64_mask(offset, _mm512_set1_epi64(15)) &
+                                    _mm512_cmple_epu64_mask(_mm512_add_epi64(offset, _mm512_set1_epi64(16)), stack_bytes);
+        // No register two arguments of the call take: no two of these lanes with one (vpconflictq of the registers'
+        // numbers, the other lanes' distinct and past them), and none an earlier vector's took (`taken`).
+        const __m512i keys = _mm512_mask_mov_epi64(_mm512_setr_epi64(64, 65, 66, 67, 68, 69, 70, 71), registers, number);
+        const __m512i conflicts = _mm512_conflict_epi64(keys);
+        __mmask8 refused = ~placed | (registers & ((floating ^ vector) | _mm512_test_epi64_mask(conflicts, conflicts) | _mm512_test_epi64_mask(bit, _mm512_set1_epi64((int64_t)taken)))) |
+                           (x87 & ~x87_placed);
+        refused |= _mm512_cmpeq_epi64_mask(classes, zero) | _mm512_cmpgt_epu64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_F80));
+        valid = (refused & lanes) == 0;
+        taken |= count > 8 ? (uint64_t)_mm512_mask_reduce_or_epi64(registers, bit) : 0;
+    }
+    return valid;
+}
+
+// The arguments' rules (tier0_calls_valid's and tier0_validate_tables'), a call at a time and its arguments 8 at a time,
+// of calls within the column (tier0_scan_call_pass): each argument of a value's class (not VOID, not a 128-bit integer's
+// or a vector's) ignored, in an argument register of its kind that no other argument of the call takes, or in an 8-byte
+// slot inside the call's area, a long double's a 16-byte one at a multiple of 16. An asm body's row (#1839,
+// Tier0Function.call_asm) has its arguments in the registers its template finds them in: any general register but rsp,
+// and xmm0 to xmm15, as tier0_call_valid has them. A function without asm bodies, as nearly every one is, has its own
+// loop, which reads no row's body.
+static bool tier0_scan_arguments(const Tier0Function* function)
+{
+    const uint32_t callee_registers = BUSTER_TIER0_ARGUMENT_REGISTERS | (function->context_call_registers & BUSTER_TIER0_FIXED_ARGUMENT_REGISTERS);
+    const uint32_t body_registers = (0xffffu & ~(1u << X86_REGISTER_RSP)) | BUSTER_TIER0_XMM_ALL;
+    const uint32_t* bodies = function->call_asm;
+    bool valid = true;
+    if (bodies == 0)
+    {
+        for (uint32_t c = 0; valid && c < function->call_count; c += 1)
         {
-            const __mmask8 lanes = (__mmask8)_bzhi_u32(0xff, count - a);
-            const __m512i locations = _mm512_maskz_loadu_epi64(lanes, (const void*)((uintptr_t)function->argument_locations + ((uintptr_t)first + a) * sizeof(AbiLocation)));
-            const __m512i classes = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8((__mmask16)lanes, (const void*)((uintptr_t)function->argument_classes + first + a)));
-            _Static_assert(sizeof(AbiLocation) == 8 && offsetof(AbiLocation, registers) == 4 && offsetof(AbiLocation, kind) == 6, "a location's fields in its qword");
-            const __m512i offset = _mm512_and_si512(locations, low_dwords);
-            const __m512i reg = _mm512_and_si512(_mm512_srli_epi64(locations, 32), byte);
-            const __m512i kind = _mm512_and_si512(_mm512_srli_epi64(locations, 48), byte);
-            const __mmask8 registers = lanes & _mm512_cmpeq_epi64_mask(kind, _mm512_set1_epi64(BUSTER_ABI_LOCATION_REGISTERS));
-            const __mmask8 stack = _mm512_cmpeq_epi64_mask(kind, _mm512_set1_epi64(BUSTER_ABI_LOCATION_STACK));
-            // A register's bit (tier0_register_bit): a vector one's from BUSTER_TIER0_XMM(0), of the argument registers.
-            const __mmask8 vector = _mm512_test_epi64_mask(reg, _mm512_set1_epi64(BUSTER_ABI_REGISTER_VECTOR));
-            const __m512i number = _mm512_mask_add_epi64(reg, vector, _mm512_and_si512(reg, _mm512_set1_epi64(0x1f)), _mm512_set1_epi64(BUSTER_TIER0_XMM(0)));
-            const __m512i bit = _mm512_and_si512(_mm512_sllv_epi64(_mm512_set1_epi64(1), number), _mm512_set1_epi64(allowed));
-            const __mmask8 argument_register = _mm512_cmplt_epu64_mask(_mm512_andnot_si512(_mm512_set1_epi64(BUSTER_ABI_REGISTER_VECTOR), reg), _mm512_set1_epi64(16)) &
-                                               _mm512_test_epi64_mask(bit, bit);
-            const __mmask8 packed = _mm512_test_epi64_mask(locations, _mm512_set1_epi64((uint64_t)BUSTER_ABI_FLAG_PACKED_I32 << 56));
-            const __m512i bytes = _mm512_mask_blend_epi64(packed, _mm512_set1_epi64(BUSTER_ABI_SLOT_BYTES), _mm512_set1_epi64(4));
-            const __mmask8 slot = _mm512_testn_epi64_mask(offset, _mm512_sub_epi64(bytes, _mm512_set1_epi64(1))) &
-                                  _mm512_cmple_epu64_mask(_mm512_add_epi64(offset, bytes), stack_bytes);
-            const __mmask8 placed = _mm512_cmpeq_epi64_mask(kind, _mm512_set1_epi64(BUSTER_ABI_LOCATION_IGNORE)) | (registers & argument_register) | (stack & slot);
-            const __mmask8 floating = _mm512_cmpeq_epi64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_F32)) | _mm512_cmpeq_epi64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_F64));
-            const __mmask8 x87 = _mm512_cmpeq_epi64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_F80));
-            const __mmask8 x87_placed = stack & _mm512_testn_epi64_mask(offset, _mm512_set1_epi64(15)) &
-                                        _mm512_cmple_epu64_mask(_mm512_add_epi64(offset, _mm512_set1_epi64(16)), stack_bytes);
-            // No register two arguments of the call take: no two of these lanes with one (vpconflictq of the registers'
-            // numbers, the other lanes' distinct and past them), and none an earlier vector's took (`taken`).
-            const __m512i keys = _mm512_mask_mov_epi64(_mm512_setr_epi64(64, 65, 66, 67, 68, 69, 70, 71), registers, number);
-            const __m512i conflicts = _mm512_conflict_epi64(keys);
-            __mmask8 refused = ~placed | (registers & ((floating ^ vector) | _mm512_test_epi64_mask(conflicts, conflicts) | _mm512_test_epi64_mask(bit, _mm512_set1_epi64((int64_t)taken)))) |
-                               (x87 & ~x87_placed);
-            refused |= _mm512_cmpeq_epi64_mask(classes, zero) | _mm512_cmpgt_epu64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_F80));
-            valid = (refused & lanes) == 0;
-            taken |= count > 8 ? (uint64_t)_mm512_mask_reduce_or_epi64(registers, bit) : 0;
+            valid = tier0_scan_call_arguments(function, c, callee_registers);
+        }
+    }
+    else
+    {
+        for (uint32_t c = 0; valid && c < function->call_count; c += 1)
+        {
+            valid = tier0_scan_call_arguments(function, c, bodies[c] != 0 ? body_registers : callee_registers);
         }
     }
     return valid;
@@ -3427,9 +3469,10 @@ static uint32_t tier0_scan_lane(__m512i bytes, uint32_t lane)
 // tier0_validate_scalar's checks of the frame and the tables (tier0_frame_input_valid, tier0_calls_valid,
 // tier0_parameters_valid and tier0_validate_tables): for a function without the optional parts that only those take
 // (aggregates' metadata, an incoming variadic area, vectors' constants and operations), the locals 64 at a time, the
-// calls 16 at a time and each one's arguments 8 at a time (tier0_scan_call_pass, tier0_scan_arguments), and the scalar
-// helpers' for the parameters and the rest; the scalar helpers' alone for a function with them. Either way the calls'
-// tables for the blocks (tier0_scan_call_pass: `tables`, or `call_words` and `call_bases`).
+// calls 16 at a time and each one's arguments 8 at a time (tier0_scan_call_pass, tier0_scan_arguments), the asm bodies'
+// own check where it has them (tier0_asm_bodies_valid), and the scalar helpers' for the parameters and the rest; the
+// scalar helpers' alone for a function with them. Either way the calls' tables for the blocks (tier0_scan_call_pass:
+// `tables`, or `call_words` and `call_bases`).
 static bool tier0_scan_tables(const Tier0Function* function, Tier0ScanCalls* tables, uint32_t* call_words, uint32_t* call_bases)
 {
     const bool plain = function->argument_sizes == 0 && function->call_result_objects == 0 && function->incoming_variadic == 0 && function->result_size == 0 &&
@@ -3449,7 +3492,7 @@ static bool tier0_scan_tables(const Tier0Function* function, Tier0ScanCalls* tab
     else if (valid)
     {
         valid = tier0_scan_locals_valid(function) && tier0_scan_call_pass(function, true, tables, call_words, call_bases) && tier0_scan_arguments(function) &&
-                tier0_parameters_valid(function);
+                tier0_parameters_valid(function) && tier0_asm_bodies_valid(function);
         // Each parameter that isn't an object in a register of its kind or on the stack (tier0_parameters_valid checks the
         // registers and the slots).
         for (uint32_t p = 0; valid && p < function->parameter_count; p += 1)

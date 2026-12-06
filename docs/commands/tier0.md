@@ -79,7 +79,11 @@ requirements. [Command index](README.md).
   vector path 64 entries at a time (`tier0_validate_accepts`, #569) and leaves
   every stream it doesn't take to the scalar validator (`tier0_validate_scalar`,
   its twin, which `--scalar` runs alone), so that a refusal and its rule are
-  always the scalar validator's.
+  always the scalar validator's. The vector path takes volatile locals and
+  the asm bodies' rows too (#3450): of the 13,222 functions of `sqlite3.c`,
+  Lua and musl that `-c --tier1` validates, it leaves 22 to the scalar
+  validator (10 with vectors, 12 with an entry of a kind or class it doesn't
+  take).
   `tier0_generate.c` makes random programs as typed streams and as C,
   `tier0_test.c` holds `test-tier0`, `tier0_benchmark.c` provides
   `benchmark-backend` and `tier0_source_benchmark.c` `benchmark-backend-source`,
@@ -339,7 +343,11 @@ depths and across blocks, loops, values at the end; values carried across
 more than 128 locals and calls (the gathers); each stream with its columns
 ending at a `PROT_NONE` page; each field of the locals', the calls', the
 arguments', the parameters' and the result's tables at its edges, on a plain
-function and one with a result object; and in every program above, the
+function and one with a result object; a function with a volatile local and
+asm bodies' rows (#3450: a row's arguments in any general register but `rsp`
+and in `xmm0` to `xmm15`, a result group of one register), which the vector
+path must take at every place in the 64-entry blocks, and each of their rules
+broken, which both refuse; and in every program above, the
 vector path must take each function, and one change of each in every fourth
 program (a kind, a class or a value, two entries swapped, one removed or
 repeated) only where the scalar validator takes it. Then the `masks` check
