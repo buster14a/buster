@@ -18,6 +18,7 @@
 #define BUSTER_C_TAPE_ELF_C
 
 #include "buster/compiler/c_tape_base.c"
+#include "buster/compiler/c_tape_stream.h"
 
 #include <elf.h>
 #include <errno.h>
@@ -198,6 +199,9 @@ struct TapeCompiled
                                // .tdata and .tbss after the sections every object has
 #if BUSTER_TAPE_DWARF
     const TapeDebugSections* debug; // -g's sections, or NULL
+#endif
+#if BUSTER_TAPE_STREAM
+    struct TapeStream* stream; // the stream sink's columns (c_tape_stream_sink.c), made at the first function
 #endif
 };
 

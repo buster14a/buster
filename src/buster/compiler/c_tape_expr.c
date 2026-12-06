@@ -231,6 +231,7 @@ static inline void tape_cc_push_op(TapeCC* cc, TapeOp op)
     {
         *top = op;
         cc->otop = top;
+        BUSTER_TAPE_STREAM_OPERATOR(cc, top);
     }
 }
 
@@ -477,6 +478,7 @@ static __attribute__((noinline, cold)) void tape_cc_incdec_other(TapeCC* cc, uin
 // and a modification for -Wunsequenced's count (c_tape_sequence.c).
 static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
 {
+    BUSTER_TAPE_STREAM_REFUSE(cc, "an increment or a decrement");
     tape_cc_effect_check(cc);
     tape_cc_const_place_check(cc, cc->vtop);
     cc->seq_mods += 1;
@@ -1096,6 +1098,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         tape_cc_target_call(cc, callee->sym, args, argc, old_style ? NULL : params, old_style ? 0u : param_count, result_type);
     }
 
+    BUSTER_TAPE_STREAM_CALL(cc, callee, function_type, through_pointer);
     // The values under the call leave the registers it clobbers.
     if (callee > cc->values)
     {
@@ -3055,6 +3058,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
     // conditional take their operands'.
     const uint32_t before = cc->last;
     cc->last = 0;
+    BUSTER_TAPE_STREAM_REDUCE(cc, &op);
     switch (op.kind)
     {
         case TAPE_OP_BINARY:
@@ -3502,6 +3506,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             tape_cc_bail(cc, "an expression that ends inside parentheses, brackets or a call");
             break;
     }
+    BUSTER_TAPE_STREAM_REDUCED(cc);
 }
 
 typedef enum TapeExprState
@@ -3622,6 +3627,7 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
     }
     else
     {
+        BUSTER_TAPE_STREAM_REFUSE(cc, "a comma operator");
         tape_cc_dead_check(cc);
         if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
         {
@@ -4520,6 +4526,7 @@ static uint32_t tape_cc_generic_select(TapeCC* cc, uint32_t control_type)
 // The state after it.
 static __attribute__((noinline)) TapeExprState tape_cc_special(TapeCC* cc, bool closing)
 {
+    BUSTER_TAPE_STREAM_REFUSE(cc, "a compound literal, a statement expression, _Generic, va_arg or their kin");
     TapeOp* const op = cc->otop;
     TapeExprState state = TAPE_EXPR_OPERATOR;
     if (op->token == TAPE_KW_IF || op->token == TAPE_KW_DO || op->token == TAPE_KW_TYPEOF)
