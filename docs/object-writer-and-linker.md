@@ -4665,13 +4665,20 @@ are the later parts.
     before them. A library after the referrer whose name another one has
     too and that the list names is passed over for a later exporter, eclipsed
     or not, as GNU ld's `on_needed_list` leaves it, and taken only where no
-    later library exports the name (`foreign_library_export_at`). A choice
-    of a library that the list names by then is stale where it would now
-    move: the libraries whose choice moves are followed again, at most as
-    many a call as there are libraries, or the rounds resume
-    (`foreign_reference_lapsed`). A member a later round reads can bring such
+    later library exports the name (`foreign_library_export_at`); one
+    needed, or made needed in the round for an object's reference, is not.
+    A choice of a library that the list came to name since the referrer was
+    followed is stale where it would now move: the list keeps an epoch, a
+    library the epoch it came to the list at and a followed library the
+    epoch it was followed at, so only such a choice is read again. The
+    libraries whose choice moves are followed again, at most the square of
+    the libraries' count a call, the rest at the next round's check or
+    after the unversioned providers' pass, where the rounds resume
+    (`foreign_refollow_lapsed`). A member a later round reads can bring such
     a definition after the provider was placed: once every reference that
-    places it has one, it is no longer placed, and the next round decides
+    places it has one, or none places it while every placing library
+    before it is followed (a reference that placed it went to a library
+    the round needs), it is no longer placed, and the next round decides
     the names again (`Foreign.redecide`), as the list it changed may have
     kept out a library GNU ld needs; a placement for an unversioned
     reference (`ForeignLibrary.pinned`) stays. The rounds have room for two

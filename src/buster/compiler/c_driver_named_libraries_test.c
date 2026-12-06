@@ -1158,6 +1158,278 @@ static void cc_mixed_needed_files(CCCompatibilityTest* test)
     cc_mixed_command(test, "a DT_NEEDED name goes to the needed library by it before an earlier one", loaded, NULL, true);
 }
 
+// GNU ld needs a library for an object's reference whatever its needed list names, and a library's reference before
+// it binds there (#4194): librdx14266.so, which librdp4266.so's list names and whose name librdx24266.so has too, is
+// needed for the main program's rdfx4266, so librdr4266.so's rds4266 goes to it, not to librdy14266.so, which would
+// shadow librdy24266.so, the provider of rdt4266 (3 + 5 + 11).
+static void cc_mixed_round_needed(CCCompatibilityTest* test)
+{
+    const bool files = cc_compat_write(test, "rdv4266.map", "RDV4266 { global: *; };\n") &&
+                       cc_compat_write(test, "rdstub4266.c", "int rdstub4266(void) { return 0; }\n") &&
+                       cc_compat_write(test, "rdvs4266.c", "int rdp4266(void) { return 0; } int rds4266(void) { return 0; } int rdt4266(void) { return 0; }\n") &&
+                       cc_compat_write(test, "rdmark4266.c", "int rdmark4266(void) { return 0; }\n") &&
+                       cc_compat_write(test, "rdr4266.c", "extern int rdp4266(void); extern int rds4266(void); extern int rdt4266(void); int rdr4266(void) { return rdp4266() + rds4266() + rdt4266(); }\n") &&
+                       cc_compat_write(test, "rdp4266.c", "int rdp4266(void) { return 3; } int rdfp4266(void) { return 0; }\n") &&
+                       cc_compat_write(test, "rdx14266.c", "int rds4266(void) { return 5; } int rdfx4266(void) { return 0; }\n") &&
+                       cc_compat_write(test, "rdy14266.c", "int rds4266(void) { return 7; }\n") &&
+                       cc_compat_write(test, "rdx24266.c", "extern int rdt4266(void); int rdfx24266(void) { return rdt4266(); }\n") &&
+                       cc_compat_write(test, "rdy24266.c", "int rdt4266(void) { return 11; }\n") &&
+                       cc_compat_write(test, "rda4266.c", "int rds4266(void) { return 13; } int rdt4266(void) { return 17; }\n") &&
+                       cc_compat_write(test, "rdmain4266.c",
+                                       "extern int rdr4266(void); extern int rdfp4266(void); extern int rdfx4266(void); int main(void) { return rdr4266() + rdfp4266() + rdfx4266() != 19; }\n");
+    cc_compat_expect(test, files, "write libraries one of which the program needs and the needed list names");
+    const char* const libraries[][16] = {
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,librdx4266.so.1", "rdstub4266.c", "-o", "librdxstub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,librdvstub4266.so", "-Wl,--version-script,rdv4266.map", "rdvs4266.c", "-o", "librdvr4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,librdvstub4266.so", "-Wl,--version-script,rdv4266.map", "rdmark4266.c", "-o", "librdvstub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,librdr4266.so", "rdr4266.c", "-Wl,--no-as-needed", "./librdvr4266.so", "-Wl,-rpath,$ORIGIN", "-o", "librdr4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,librdp4266.so", "-Wl,--version-script,rdv4266.map", "rdp4266.c", "-Wl,--no-as-needed", "./librdxstub4266.so", "-Wl,-rpath,$ORIGIN",
+          "-o", "librdp4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,librdx4266.so.1", "-Wl,--version-script,rdv4266.map", "rdx14266.c", "-o", "librdx14266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,librdx4266.so.1", "-Wl,--version-script,rdv4266.map", "rdx14266.c", "-o", "librdx4266.so.1", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,librdy4266.so.1", "-Wl,--version-script,rdv4266.map", "rdy14266.c", "-o", "librdy14266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,librdx4266.so.1", "rdx24266.c", "-o", "librdx24266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,librdy4266.so.1", "-Wl,--version-script,rdv4266.map", "rdy24266.c", "-o", "librdy24266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,librdy4266.so.1", "-Wl,--version-script,rdv4266.map", "rdy24266.c", "-o", "librdy4266.so.1", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,librda4266.so", "-Wl,--version-script,rdv4266.map", "rda4266.c", "-o", "librda4266.so", NULL },
+    };
+    for (uint32_t i = 0; i < sizeof(libraries) / sizeof(libraries[0]); i += 1)
+    {
+        CCCompatibilityRun oracle = cc_compat_run(test, test->clang, NULL, libraries[i]);
+        cc_compat_expect(test, oracle.status == 0, "Clang produces a library one of which the program needs and the needed list names");
+        cc_compat_release(&oracle);
+    }
+    const char* const line[] = { "rdmain4266.c", "-Wl,--as-needed", "./librdr4266.so", "./librdp4266.so", "./librdx14266.so", "./librdy14266.so", "./librdx24266.so", "./librdy24266.so",
+                                 "./librda4266.so", "./librdvstub4266.so", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "a listed library the program needs in the round isn't passed over for a library's reference", line, NULL, true);
+    const bool needed = cc_mixed_library_needed_count(test, "[librdy4266.so.1]") == 1 && cc_mixed_library_needed_count(test, "[librda4266.so]") == 0;
+    cc_compat_expect(test, needed, "the reference goes to the library the program needs, and the later one of its other name is needed");
+}
+
+// GNU ld's needed list comes to name the first exporter of a library's reference again and again, and each time the
+// reference goes to the next one (#4194): seven libraries' bfx4266 moves from libbfe04266.so to libbfe34266.so as
+// each libbfp<i>4266.so, needed in turn, lists its name, then to libbfa4266.so; still, libbfd4266.so's bfy4266 moves
+// past libbff4266.so, which libbfq4266.so's list names, to libbfb4266.so (1 + 7 * (50 + 14)).
+static void cc_mixed_refollowed_choices(CCCompatibilityTest* test)
+{
+    bool files = cc_compat_write(test, "bfv4266.map", "BFV4266 { global: *; };\n") &&
+                 cc_compat_write(test, "bfstub4266.c", "int bfstub4266(void) { return 0; }\n") &&
+                 cc_compat_write(test, "bfmark4266.c", "int bfmark4266(void) { return 0; }\n") &&
+                 cc_compat_write(test, "bfvs4266.c",
+                                 "int bfx4266(void) { return 0; } int bfy4266(void) { return 0; } int bfd4266(void) { return 0; } int bfq4266(void) { return 0; }\n"
+                                 "int bfp04266(void) { return 0; } int bfp14266(void) { return 0; } int bfp24266(void) { return 0; } int bfp34266(void) { return 0; }\n") &&
+                 cc_compat_write(test, "bfd4266.c", "extern int bfy4266(void); extern int bfq4266(void); int bfd4266(void) { return bfy4266() + bfq4266(); }\n") &&
+                 cc_compat_write(test, "bfq4266.c", "int bfq4266(void) { return 3; }\n") &&
+                 cc_compat_write(test, "bff4266.c", "int bfy4266(void) { return 5; }\n") &&
+                 cc_compat_write(test, "bfa4266.c", "int bfx4266(void) { return 50; } int bfa4266(void) { return 1; }\n") &&
+                 cc_compat_write(test, "bfb4266.c", "int bfy4266(void) { return 7; }\n") &&
+                 cc_compat_write(test, "bfn4266.c", "int bfn4266(void) { return 1; }\n");
+    const char* const libraries[][16] = {
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libbfvstub4266.so", "-Wl,--version-script,bfv4266.map", "bfmark4266.c", "-o", "libbfvstub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libbfvstub4266.so", "-Wl,--version-script,bfv4266.map", "bfvs4266.c", "-o", "libbfvr4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libbfgf4266.so.1", "bfstub4266.c", "-o", "libbfgfstub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libbfd4266.so", "-Wl,--version-script,bfv4266.map", "bfd4266.c", "-Wl,--no-as-needed", "./libbfvr4266.so", "-Wl,-rpath,$ORIGIN",
+          "-o", "libbfd4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libbfq4266.so", "-Wl,--version-script,bfv4266.map", "bfq4266.c", "-Wl,--no-as-needed", "./libbfgfstub4266.so",
+          "-Wl,-rpath,$ORIGIN", "-o", "libbfq4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libbfgf4266.so.1", "-Wl,--version-script,bfv4266.map", "bff4266.c", "-o", "libbff4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libbfa4266.so", "-Wl,--version-script,bfv4266.map", "bfa4266.c", "-o", "libbfa4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libbfb4266.so", "-Wl,--version-script,bfv4266.map", "bfb4266.c", "-o", "libbfb4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libbfgf4266.so.1", "-Wl,--version-script,bfv4266.map", "bfn4266.c", "-o", "libbfn4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libbfgf4266.so.1", "-Wl,--version-script,bfv4266.map", "bfn4266.c", "-o", "libbfgf4266.so.1", NULL },
+    };
+    for (uint32_t i = 0; files && i < sizeof(libraries) / sizeof(libraries[0]); i += 1)
+    {
+        CCCompatibilityRun oracle = cc_compat_run(test, test->clang, NULL, libraries[i]);
+        files = oracle.status == 0;
+        cc_compat_release(&oracle);
+    }
+    // The program and its referrers, libbfc<c>4266.so, and the chain: libbfp<i>4266.so, which lists the name of
+    // libbfe<i>4266.so and libbfz<i>4266.so, libbfg<i>4266.so.1, and refers to the next one's name, the last to bfd4266.
+    char paths[7][32];
+    char outputs[7][32];
+    char chain[4][2][32];
+    const char* line[40] = { "bfmain4266.c", "-Wl,--as-needed" };
+    uint32_t count = 2;
+    for (uint32_t c = 0; files && c < 7; c += 1)
+    {
+        char source[128];
+        char soname[48];
+        snprintf(paths[c], sizeof(paths[c]), "bfc%u4266.c", c);
+        snprintf(outputs[c], sizeof(outputs[c]), "libbfc%u4266.so", c);
+        snprintf(soname, sizeof(soname), "-Wl,-soname,%s", outputs[c]);
+        snprintf(source, sizeof(source), "extern int bfx4266(void); extern int bfp04266(void); int bfc%u4266(void) { return bfx4266() + bfp04266(); }\n", c);
+        const char* const referrer[] = { "-shared", "-fPIC", "-nostdlib", soname, paths[c], "-Wl,--no-as-needed", "./libbfvr4266.so", "-Wl,-rpath,$ORIGIN", "-o", outputs[c], NULL };
+        files = cc_compat_write(test, paths[c], source);
+        CCCompatibilityRun oracle = cc_compat_run(test, test->clang, NULL, referrer);
+        files = files && oracle.status == 0;
+        cc_compat_release(&oracle);
+        line[count] = outputs[c];
+        count += 1;
+    }
+    for (uint32_t i = 0; files && i < 4; i += 1)
+    {
+        char name[32];
+        char stub[32];
+        char needed[48];
+        char next[16];
+        char lister[48];
+        char lister_output[32];
+        char exporter_output[32];
+        char exporter[48];
+        char twin[48];
+        char lister_source[32];
+        char exporter_source[32];
+        char twin_source[32];
+        char source[128];
+        snprintf(name, sizeof(name), "-Wl,-soname,libbfg%u4266.so.1", i);
+        snprintf(stub, sizeof(stub), "libbfg%ustub4266.so", i);
+        snprintf(needed, sizeof(needed), "./%s", stub);
+        if (i + 1 < 4)
+        {
+            snprintf(next, sizeof(next), "bfp%u4266", i + 1);
+        }
+        else
+        {
+            snprintf(next, sizeof(next), "bfd4266");
+        }
+        snprintf(lister, sizeof(lister), "-Wl,-soname,libbfp%u4266.so", i);
+        snprintf(lister_output, sizeof(lister_output), "libbfp%u4266.so", i);
+        snprintf(exporter_output, sizeof(exporter_output), "libbfe%u4266.so", i);
+        snprintf(chain[i][0], sizeof(chain[i][0]), "./%s", lister_output);
+        snprintf(chain[i][1], sizeof(chain[i][1]), "./%s", exporter_output);
+        snprintf(exporter, sizeof(exporter), "libbfg%u4266.so.1", i);
+        snprintf(twin, sizeof(twin), "libbfz%u4266.so", i);
+        snprintf(lister_source, sizeof(lister_source), "bfp%u4266.c", i);
+        snprintf(exporter_source, sizeof(exporter_source), "bfe%u4266.c", i);
+        snprintf(twin_source, sizeof(twin_source), "bfz%u4266.c", i);
+        snprintf(source, sizeof(source), "extern int %s(void); int bfp%u4266(void) { return 1 + %s(); }\n", next, i, next);
+        files = cc_compat_write(test, lister_source, source);
+        snprintf(source, sizeof(source), "int bfx4266(void) { return %u; }\n", 10 + i);
+        files = files && cc_compat_write(test, exporter_source, source);
+        snprintf(source, sizeof(source), "int bfz%u4266(void) { return 1; }\n", i);
+        files = files && cc_compat_write(test, twin_source, source);
+        const char* const builds[][16] = {
+            { "-shared", "-fPIC", "-nostdlib", name, "bfstub4266.c", "-o", stub, NULL },
+            { "-shared", "-fPIC", "-nostdlib", lister, "-Wl,--version-script,bfv4266.map", lister_source, "-Wl,--no-as-needed", needed, "./libbfvr4266.so", "-Wl,-rpath,$ORIGIN", "-o",
+              lister_output, NULL },
+            { "-shared", "-fPIC", "-nostdlib", name, "-Wl,--version-script,bfv4266.map", exporter_source, "-o", exporter_output, NULL },
+            { "-shared", "-fPIC", "-nostdlib", name, "-Wl,--version-script,bfv4266.map", exporter_source, "-o", exporter, NULL },
+            { "-shared", "-fPIC", "-nostdlib", name, "-Wl,--version-script,bfv4266.map", twin_source, "-o", twin, NULL },
+        };
+        for (uint32_t b = 0; files && b < sizeof(builds) / sizeof(builds[0]); b += 1)
+        {
+            CCCompatibilityRun oracle = cc_compat_run(test, test->clang, NULL, builds[b]);
+            files = oracle.status == 0;
+            cc_compat_release(&oracle);
+        }
+        line[count] = chain[i][0];
+        line[count + 1] = chain[i][1];
+        count += 2;
+    }
+    files = files && cc_compat_write(test, "bfmain4266.c",
+                                     "extern int bfa4266(void); extern int bfc04266(void); extern int bfc14266(void); extern int bfc24266(void); extern int bfc34266(void);\n"
+                                     "extern int bfc44266(void); extern int bfc54266(void); extern int bfc64266(void);\n"
+                                     "int main(void) { return bfa4266() + bfc04266() + bfc14266() + bfc24266() + bfc34266() + bfc44266() + bfc54266() + bfc64266() != 449; }\n");
+    cc_compat_expect(test, files, "write and build libraries whose choices the needed list moves again and again");
+    const char* const rest[] = { "./libbfd4266.so", "./libbfq4266.so", "./libbff4266.so", "./libbfa4266.so", "./libbfb4266.so", "./libbfz04266.so", "./libbfz14266.so",
+                                 "./libbfz24266.so", "./libbfz34266.so", "-Wl,--no-as-needed", "./libbfn4266.so", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    for (uint32_t r = 0; rest[r] != NULL; r += 1)
+    {
+        line[count] = rest[r];
+        count += 1;
+    }
+    cc_mixed_command(test, "a later choice still moves after many choices moved before it", line, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libbfb4266.so]") == 1, "the later reference goes past the name the list came to name");
+}
+
+// A library after the referrer that GNU ld's needed list names, and that no later library passes for, is the
+// reference's provider while the list names it (#4194): libfbr4266.so's fbx4266 goes to libfbm4266.so, which
+// libfbq4266.so's list names; once the round needs libfbx14266.so for the archive member's fbxf4266, libfbp04266.so's
+// fby4266 goes there, libfbq4266.so is no longer placed, and libfbm4266.so is needed for fbx4266. GNU ld never needs
+// libfbn14266.so, which libfbm4266.so lists, nor libfbt4266.so, and never loads libfbh4266.a's member, whose fbx4266
+// would interpose (2 + 3 + 7 + 0).
+static void cc_mixed_passed_fallback(CCCompatibilityTest* test)
+{
+    const bool files = cc_compat_write(test, "fbv4266.map", "FBV4266 { global: *; };\n") &&
+                       cc_compat_write(test, "fbstub4266.c", "int fbstub4266(void) { return 0; }\n") &&
+                       cc_compat_write(test, "fbmark4266.c",
+                                       "int fbmark4266(void) { return 0; } int fbg4266(void) { return 0; } int fbw4266(void) { return 0; } int fbx4266(void) { return 0; }\n"
+                                       "int fby4266(void) { return 0; }\n") &&
+                       cc_compat_write(test, "fbvs4266.c", "int fbg4266(void) { return 0; } int fbw4266(void) { return 0; } int fbx4266(void) { return 0; } int fby4266(void) { return 0; }\n") &&
+                       cc_compat_write(test, "fbp04266.c", "extern int fby4266(void); int fbfp04266(void) { return fby4266(); }\n") &&
+                       cc_compat_write(test, "fbr4266.c", "extern int fbx4266(void); int fbfr4266(void) { return fbx4266(); }\n") &&
+                       cc_compat_write(test, "fbk4266.c", "int fbkk4266(void) { return 1; }\n") &&
+                       cc_compat_write(test, "fbx4266.c", "int fbxf4266(void) { return 1; } int fby4266(void) { return 3; }\n") &&
+                       cc_compat_write(test, "fbq4266.c", "int fby4266(void) { return 5; }\n") &&
+                       cc_compat_write(test, "fbq24266.c", "int fbqq4266(void) { return 1; }\n") &&
+                       cc_compat_write(test, "fbm4266.c", "int fbx4266(void) { return 7; }\n") &&
+                       cc_compat_write(test, "fbd24266.c", "int fbdd4266(void) { return 1; }\n") &&
+                       cc_compat_write(test, "fbn4266.c", "extern int fbg4266(void); int fbw4266(void) { return 11; } int fbfn4266(void) { return fbg4266(); }\n") &&
+                       cc_compat_write(test, "fbn24266.c", "int fbnn4266(void) { return 1; }\n") &&
+                       cc_compat_write(test, "fbs4266.c", "extern int fbw4266(void); int fbfs4266(void) { return fbw4266(); }\n") &&
+                       cc_compat_write(test, "fbt4266.c", "extern int fbh4266(void); int fbg4266(void) { return 13; } int fbft4266(void) { return fbh4266(); }\n") &&
+                       cc_compat_write(test, "fbx24266.c", "int fbx24266(void) { return 1; }\n") &&
+                       cc_compat_write(test, "fbc04266.c", "extern int fbxf4266(void); int fbc04266(void) { return 1 + fbxf4266(); }\n") &&
+                       cc_compat_write(test, "fbh04266.c", "int fbh4266(void) { return 2; } int fbhh4266(void) { return 1; } int fbx4266(void) { return 40; }\n") &&
+                       cc_compat_write(test, "fbmain4266.c",
+                                       "extern int fbc04266(void); extern int fbfp04266(void); extern int fbfr4266(void); extern int fbfs4266(void);\n"
+                                       "int main(void) { return fbc04266() + fbfp04266() + fbfr4266() + fbfs4266() != 12; }\n");
+    cc_compat_expect(test, files, "write libraries whose listed namesake no later library passes for");
+    const char* const libraries[][16] = {
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbx4266.so.1", "fbstub4266.c", "-o", "libfbxstub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbd4266.so.1", "fbstub4266.c", "-o", "libfbdstub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbn4266.so.1", "fbstub4266.c", "-o", "libfbnstub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbvstub4266.so", "-Wl,--version-script,fbv4266.map", "fbmark4266.c", "-o", "libfbvstub4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbvstub4266.so", "-Wl,--version-script,fbv4266.map", "fbvs4266.c", "-o", "libfbvr4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbp04266.so", "fbp04266.c", "-Wl,--no-as-needed", "./libfbvr4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libfbp04266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbr4266.so", "fbr4266.c", "-Wl,--no-as-needed", "./libfbvr4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libfbr4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbk4266.so", "-Wl,--version-script,fbv4266.map", "fbk4266.c", "-Wl,--no-as-needed", "./libfbxstub4266.so", "-Wl,-rpath,$ORIGIN",
+          "-o", "libfbk4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbx4266.so.1", "-Wl,--version-script,fbv4266.map", "fbx4266.c", "-o", "libfbx14266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbx4266.so.1", "-Wl,--version-script,fbv4266.map", "fbx4266.c", "-o", "libfbx4266.so.1", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbq4266.so", "-Wl,--version-script,fbv4266.map", "fbq4266.c", "-Wl,--no-as-needed", "./libfbdstub4266.so", "-Wl,-rpath,$ORIGIN",
+          "-o", "libfbq4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbq4266.so", "-Wl,--version-script,fbv4266.map", "fbq24266.c", "-o", "libfbq24266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbd4266.so.1", "-Wl,--version-script,fbv4266.map", "fbm4266.c", "-Wl,--no-as-needed", "./libfbnstub4266.so", "-Wl,-rpath,$ORIGIN",
+          "-o", "libfbm4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbd4266.so.1", "-Wl,--version-script,fbv4266.map", "fbm4266.c", "-Wl,--no-as-needed", "./libfbnstub4266.so", "-Wl,-rpath,$ORIGIN",
+          "-o", "libfbd4266.so.1", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbd4266.so.1", "-Wl,--version-script,fbv4266.map", "fbd24266.c", "-o", "libfbd24266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbn4266.so.1", "-Wl,--version-script,fbv4266.map", "fbn4266.c", "-Wl,--no-as-needed", "./libfbvr4266.so", "-Wl,-rpath,$ORIGIN",
+          "-o", "libfbn14266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbn4266.so.1", "-Wl,--version-script,fbv4266.map", "fbn4266.c", "-Wl,--no-as-needed", "./libfbvr4266.so", "-Wl,-rpath,$ORIGIN",
+          "-o", "libfbn4266.so.1", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbn4266.so.1", "-Wl,--version-script,fbv4266.map", "fbn24266.c", "-o", "libfbn24266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbs4266.so", "fbs4266.c", "-Wl,--no-as-needed", "./libfbvr4266.so", "-Wl,-rpath,$ORIGIN", "-o", "libfbs4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbt4266.so", "-Wl,--version-script,fbv4266.map", "fbt4266.c", "-o", "libfbt4266.so", NULL },
+        { "-shared", "-fPIC", "-nostdlib", "-Wl,-soname,libfbx4266.so.1", "-Wl,--version-script,fbv4266.map", "fbx24266.c", "-o", "libfbx24266.so", NULL },
+        { "-c", "-fPIC", "fbc04266.c", "-o", "fbc04266.o", NULL },
+        { "-c", "-fPIC", "fbh04266.c", "-o", "fbh04266.o", NULL },
+    };
+    for (uint32_t i = 0; i < sizeof(libraries) / sizeof(libraries[0]); i += 1)
+    {
+        CCCompatibilityRun oracle = cc_compat_run(test, test->clang, NULL, libraries[i]);
+        cc_compat_expect(test, oracle.status == 0, "Clang produces a library whose listed namesake no later library passes for");
+        cc_compat_release(&oracle);
+    }
+    const char* const archives[][8] = {
+        { "rcs", "libfbc4266.a", "fbc04266.o", NULL },
+        { "rcs", "libfbh4266.a", "fbh04266.o", NULL },
+    };
+    for (uint32_t i = 0; i < sizeof(archives) / sizeof(archives[0]); i += 1)
+    {
+        CCCompatibilityRun archived = cc_compat_run(test, "ar", NULL, archives[i]);
+        cc_compat_expect(test, archived.status == 0, "create an archive for a library whose listed namesake no later library passes for");
+        cc_compat_release(&archived);
+    }
+    const char* const line[] = { "fbmain4266.c", "libfbc4266.a", "-Wl,--no-as-needed", "./libfbp04266.so", "./libfbr4266.so", "./libfbk4266.so", "-Wl,--as-needed", "./libfbx14266.so",
+                                 "./libfbq4266.so", "./libfbq24266.so", "./libfbm4266.so", "./libfbd24266.so", "./libfbn14266.so", "./libfbn24266.so", "-Wl,--no-as-needed",
+                                 "./libfbs4266.so", "-Wl,--as-needed", "./libfbt4266.so", "libfbh4266.a", "./libfbx24266.so", "-Wl,-rpath,$ORIGIN", "-o", "program", NULL };
+    cc_mixed_command(test, "a reference keeps a listed namesake no later library passes for", line, NULL, true);
+    cc_compat_expect(test, cc_mixed_library_needed_count(test, "[libfbd4266.so.1]") == 1, "the listed namesake is needed once the list no longer names it");
+}
+
 static void cc_mixed_named_libraries(CCCompatibilityTest* test)
 {
     bool files = cc_compat_write(test, "named-main.c", "#ifndef EXPECTED\n#define EXPECTED 42\n#endif\nextern int answer(void); int main(void) { return answer() != EXPECTED; }\n") &&
@@ -1291,4 +1563,7 @@ static void cc_mixed_named_libraries(CCCompatibilityTest* test)
     cc_mixed_placed_order(test);
     cc_mixed_passed_namesake(test);
     cc_mixed_needed_files(test);
+    cc_mixed_round_needed(test);
+    cc_mixed_refollowed_choices(test);
+    cc_mixed_passed_fallback(test);
 }

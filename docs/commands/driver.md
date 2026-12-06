@@ -674,7 +674,11 @@ followed again, and one of a version that isn't its name's default listing
 its names though the program defines the name; a namesake the list names
 passed over for a later exporter, eclipsed or not, in the rounds and in the
 unversioned providers' pass, and a choice the list makes stale twice
-followed again each time; a reference left to the
+followed again each time, but not one the round needs for the program's
+reference; seven references followed again four times each, a later one's
+choice still followed again; and a reference keeping a listed namesake no
+later library passes for, which a later round needs once a placed provider
+that listed its name no longer is; a reference left to the
 loader where the needed library of its name lists a library off the line,
 where only a shadowed library has it, where the referrer's closure reaches
 one, and in a `-shared` output, but refused where only another library
