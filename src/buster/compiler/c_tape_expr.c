@@ -4005,37 +4005,14 @@ static __attribute__((noinline, cold)) void tape_cc_type_name_defining(TapeCC* c
     }
 }
 
-// The attribute lists among a type name's specifiers or in its declarator (`int (__attribute__((x)) *)(void)`), the
-// window's tokens from `start` to the current one (#3820): one but a type's (tape_attribute_of_types) is clang's
-// -Wignored-attributes there, a warning -w turns off. (Where the window moved on, they aren't looked at. A declarator's
-// parameters' are looked at with its own: wider.)
-static __attribute__((noinline, cold)) void tape_cc_type_name_attributes(TapeCC* cc, uint32_t start)
+// An attribute a type doesn't take among a type name's specifiers or in its declarator (`int (__attribute__((x)) *)(void)`):
+// clang's -Wignored-attributes there, a warning -w turns off (#3820). The attribute's reader marks it as it reads the
+// name (BUSTER_TAPE_ATTR_DECLARATION), so nothing is read again: the window may have moved on since the type name
+// began. (A parameter's lists in the declarator are the parameter's declaration's, which no declarator's parameters'
+// are looked at for.)
+static __attribute__((noinline, cold)) void tape_cc_type_name_attributes(TapeCC* cc)
 {
-    const uint8_t* const kinds = cc->kinds;
-    uint32_t depth = 0;
-    bool ignored = false;
-    for (uint32_t at = start; at < cc->pos && !ignored; at += 1)
-    {
-        const uint32_t kind = kinds[at];
-        if (kind == TAPE_KW_ATTRIBUTE)
-        {
-            depth = 0;
-        }
-        depth += (uint32_t)(kind == TAPE_LPAREN);
-        depth -= (uint32_t)(kind == TAPE_RPAREN && depth != 0);
-        // (An attribute's name is at the list's second parenthesis's level; its arguments are deeper.)
-        if (depth == 2u && (kind == TAPE_IDENT || kind == TAPE_KW_CONST))
-        {
-            const uint32_t ident = cc->data[at];
-            const uint32_t found = kind == TAPE_IDENT && ident < cc->ident_capacity ? cc->attribute_actions[ident] : 0u;
-            const uint32_t action = found != 0 ? found - 1u : (uint32_t)TAPE_ATTRIBUTE_IGNORE;
-            ignored = action >= sizeof(tape_attribute_of_types) || tape_attribute_of_types[action] == 0;
-        }
-    }
-    if (ignored)
-    {
-        tape_cc_bail_warning(cc, "a declaration's attribute in a type name (-Wignored-attributes)");
-    }
+    tape_cc_bail_warning(cc, "a declaration's attribute in a type name (-Wignored-attributes)");
 }
 
 // A type name at the current token, to its end: specifiers and an abstract declarator. One that starts with a
@@ -4047,7 +4024,6 @@ static uint32_t tape_cc_type_name(TapeCC* cc)
     // (Most type names are one specifier, which the single reader takes before any of this is looked at.)
     if (!tape_cc_specifiers_single(cc, &spec))
     {
-        const uint32_t start = cc->pos;
         const uint32_t keyword = tape_cc_peek(cc, 0);
         if ((keyword == TAPE_KW_STRUCT || keyword == TAPE_KW_UNION || keyword == TAPE_KW_ENUM) &&
             (tape_cc_peek(cc, 1) == TAPE_LBRACE || (tape_cc_peek(cc, 1) == TAPE_IDENT && tape_cc_peek(cc, 2) == TAPE_LBRACE)))
@@ -4058,22 +4034,21 @@ static uint32_t tape_cc_type_name(TapeCC* cc)
         {
             (void)tape_cc_specifiers_list(cc, &spec);
         }
-        // An attribute list among its specifiers: its names are looked at (#3820). The single reader takes none.
-        if (__builtin_expect((spec.attributes.flags & BUSTER_TAPE_ATTR_LISTED) != 0, 0))
+        // An attribute among its specifiers that a type doesn't take (#3820). The single reader takes none.
+        if (__builtin_expect((spec.attributes.flags & BUSTER_TAPE_ATTR_DECLARATION) != 0, 0))
         {
-            tape_cc_type_name_attributes(cc, start);
+            tape_cc_type_name_attributes(cc);
         }
     }
     TapeDeclarator declarator;
-    const uint32_t declarator_start = cc->pos;
     tape_cc_declarator(cc, spec.type, &declarator);
     if (declarator.name != 0)
     {
         tape_cc_bail(cc, "a name inside a type name");
     }
-    if (__builtin_expect((declarator.attributes.flags & BUSTER_TAPE_ATTR_LISTED) != 0, 0))
+    if (__builtin_expect((declarator.attributes.flags & BUSTER_TAPE_ATTR_DECLARATION) != 0, 0))
     {
-        tape_cc_type_name_attributes(cc, declarator_start);
+        tape_cc_type_name_attributes(cc);
     }
 #if BUSTER_TAPE_DWARF
     cc->dwarf->type_name_dtype = declarator.dtype;
