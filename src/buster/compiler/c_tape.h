@@ -173,6 +173,131 @@ int c_tape_try_compile_g(const CTapeRequest* request);
 // The tests' entry to that unit: a compile at the windows' sizes given (0: the front's own).
 int c_tape_compile_g(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens);
 
+// The stream variant (#4191, step 3 of #3817): the path compiled a third time (c_tape_stream.c), with its second sink
+// compiled in. Where the generator's x86 sink writes an instruction for a reduction, the stream sink writes an entry of
+// the typed stream Tier 1 reads (typed_stream.h's Tier0Function): a function's entries in evaluation order, its locals and its
+// calls. The unit's object isn't written. What comes back is the hand-over: the unit's functions as columns, in the
+// typed stream's own numbering, with the unit's symbols by name. A function the sink doesn't write yet has its reason
+// in `refusal` and no columns, and is the lowering's while the lowering exists.
+//
+// The kinds and classes the sink writes, numbered as the typed stream numbers them (BUSTER_TYPED_*): the tape path's
+// unit reads no header of the backend's, and c_tape_stream_test.c, which reads both, asserts each.
+#define BUSTER_C_TAPE_TYPED_CONST 1
+#define BUSTER_C_TAPE_TYPED_LOCAL 2
+#define BUSTER_C_TAPE_TYPED_GLOBAL 4
+#define BUSTER_C_TAPE_TYPED_GLOBAL_ADDRESS 5
+#define BUSTER_C_TAPE_TYPED_DUP 6
+#define BUSTER_C_TAPE_TYPED_NEG 7
+#define BUSTER_C_TAPE_TYPED_NOT 8
+#define BUSTER_C_TAPE_TYPED_CONVERT 9
+#define BUSTER_C_TAPE_TYPED_ADD 11
+#define BUSTER_C_TAPE_TYPED_SUB 12
+#define BUSTER_C_TAPE_TYPED_MUL 13
+#define BUSTER_C_TAPE_TYPED_DIV 14
+#define BUSTER_C_TAPE_TYPED_MOD 15
+#define BUSTER_C_TAPE_TYPED_AND 16
+#define BUSTER_C_TAPE_TYPED_OR 17
+#define BUSTER_C_TAPE_TYPED_XOR 18
+#define BUSTER_C_TAPE_TYPED_SHL 19
+#define BUSTER_C_TAPE_TYPED_SHR 20
+#define BUSTER_C_TAPE_TYPED_EQ 22
+#define BUSTER_C_TAPE_TYPED_NE 23
+#define BUSTER_C_TAPE_TYPED_LT 24
+#define BUSTER_C_TAPE_TYPED_LE 25
+#define BUSTER_C_TAPE_TYPED_GT 26
+#define BUSTER_C_TAPE_TYPED_GE 27
+#define BUSTER_C_TAPE_TYPED_STORE_LOCAL 30
+#define BUSTER_C_TAPE_TYPED_SET_LOCAL 31
+#define BUSTER_C_TAPE_TYPED_STORE_GLOBAL 32
+#define BUSTER_C_TAPE_TYPED_SET_GLOBAL 33
+#define BUSTER_C_TAPE_TYPED_CALL 34
+#define BUSTER_C_TAPE_TYPED_DISCARD 35
+#define BUSTER_C_TAPE_TYPED_RETURN 40
+#define BUSTER_C_TAPE_TYPED_CLASS_VOID 0
+#define BUSTER_C_TAPE_TYPED_CLASS_I8 1
+#define BUSTER_C_TAPE_TYPED_CLASS_U8 2
+#define BUSTER_C_TAPE_TYPED_CLASS_I16 3
+#define BUSTER_C_TAPE_TYPED_CLASS_U16 4
+#define BUSTER_C_TAPE_TYPED_CLASS_I32 5
+#define BUSTER_C_TAPE_TYPED_CLASS_U32 6
+#define BUSTER_C_TAPE_TYPED_CLASS_I64 7
+#define BUSTER_C_TAPE_TYPED_CLASS_U64 8
+// A symbol's linkage, for the hand-over (CTapeStreamUnit.symbol_flags): what decides how code reaches it.
+#define BUSTER_C_TAPE_SYMBOL_DEFINED 0x01u      // the unit defines it (a tentative definition too)
+#define BUSTER_C_TAPE_SYMBOL_INTERNAL 0x02u     // internal linkage
+#define BUSTER_C_TAPE_SYMBOL_HIDDEN 0x04u
+#define BUSTER_C_TAPE_SYMBOL_PROTECTED 0x08u
+#define BUSTER_C_TAPE_SYMBOL_WEAK 0x10u
+#define BUSTER_C_TAPE_SYMBOL_FUNCTION 0x20u
+#define BUSTER_C_TAPE_SYMBOL_THREAD_LOCAL 0x40u
+
+// One function of the unit. The entries: kinds, classes and values, `count` of each. The locals: the parameters first,
+// in the signature's order, then the block's objects in their declarations' order; a class and the typed stream's
+// flags each. The calls: call c's callee (a unit symbol; 0 is none), its result's class, whether its callee's type is
+// variadic, and its arguments' classes, `call_argument_counts[c]` of them from `call_first[c]` in `argument_classes`.
+// A scalar signature's ABI rows follow from these classes; the reader makes them.
+typedef struct CTapeStreamFunction CTapeStreamFunction;
+struct CTapeStreamFunction
+{
+    // The function's symbol in the unit's, and its name (the symbol's).
+    const uint8_t* name;
+    uint32_t name_length;
+    uint32_t symbol;
+    // Null where the columns are the function's; else what the sink doesn't write yet (a static string).
+    const char* refusal;
+    const uint8_t* kinds;
+    const uint8_t* classes;
+    const uint64_t* values;
+    uint32_t count;
+    const uint8_t* local_classes;
+    const uint8_t* local_flags;
+    uint32_t local_count;
+    uint32_t parameter_count;
+    uint8_t result_class;
+    const uint32_t* call_targets;
+    const uint32_t* call_first;
+    const uint32_t* call_argument_counts;
+    const uint8_t* call_variadic;
+    const uint8_t* call_result_classes;
+    const uint8_t* argument_classes;
+    uint32_t call_count;
+    uint32_t argument_count;
+};
+
+// A unit's hand-over. Symbol s (0 is no symbol) is named symbol_names[s], symbol_name_lengths[s] bytes and a NUL, and
+// has the linkage symbol_flags[s] says (BUSTER_C_TAPE_SYMBOL_*), from which the reader decides how code reaches it
+// (Tier0Function.symbol_access), as the emission does for the lowering's. A GLOBAL's, a store's and a call row's
+// symbol is one of these. Everything is in the unit's own memory, which c_tape_stream_release frees.
+typedef struct CTapeStreamUnit CTapeStreamUnit;
+struct CTapeStreamUnit
+{
+    const CTapeStreamFunction* functions;
+    uint32_t function_count;
+    const uint8_t* const* symbol_names;
+    const uint32_t* symbol_name_lengths;
+    const uint8_t* symbol_flags;
+    uint32_t symbol_count;
+    void* memory;
+    uint64_t memory_bytes;
+};
+
+// What the hand-over's reader answers while the unit is compiled.
+typedef struct CTapeStreamReader CTapeStreamReader;
+struct CTapeStreamReader
+{
+    // Whether the reader gives a direct call of the function named `name` a form of its own, which a CALL entry of its
+    // symbol isn't: the lowering computes abs's and memcpy's calls inline, and marks the function that calls setjmp
+    // (Tier0Function.calls_returns_twice). The sink refuses a function that calls one. NULL: no name.
+    bool (*lowered_call)(void* context, const uint8_t* name, uint32_t length);
+    void* context;
+};
+
+// Compiles the request's unit by the stream variant into `unit`, for `reader` (NULL: one that answers nothing).
+// Returns 0 with the hand-over, or 1 where the unit leaves the tape path (the reason at request->out_bail_reason), with
+// nothing to release. No object is written.
+int c_tape_stream_compile(const CTapeRequest* request, const CTapeStreamReader* reader, CTapeStreamUnit* unit);
+void c_tape_stream_release(CTapeStreamUnit* unit);
+
 // The path's tests (`build/compiler test-tape`).
 int run_c_tape_tests(int argc, char** argv);
 

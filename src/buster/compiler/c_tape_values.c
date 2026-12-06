@@ -3139,9 +3139,9 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
             token = tape_token_swapped[token];
         }
         // A pointer and an integer other than a null pointer constant are looked at further (#3820), where the code below
-        // already tells them apart: an integer on the left, here; a constant on the right, where its compare is made.
-        // (Not a variable on the right, nor pointers of distinct types: narrower, each test there cost sqlite3.c's
-        // compile more than its unit's worth, 37.6 K instructions with them.)
+        // already tells them apart: an integer on the left, here; a constant or a variable on the right, where its
+        // compare is made (#4216). (Not pointers of distinct types: narrower, that test cost sqlite3.c's compile more
+        // than its unit's worth, 37.6 K instructions with it.)
         if (ca != TAPE_CLASS_PTR)
         {
             tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
@@ -3191,6 +3191,11 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
             }
             else
             {
+                // An integer here, a variable or a constant past 32 bits, is no null pointer constant (#4216).
+                if (__builtin_expect(cb != TAPE_CLASS_PTR, 0))
+                {
+                    tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
+                }
                 tape_cc_to_reg(cc, a, ca);
                 tape_cc_ready(cc, b);
                 if (((BUSTER_TAPE_KINDS_MEMORY >> b->kind) & 1u) != 0)
@@ -4327,6 +4332,7 @@ static void tape_cc_address(TapeCC* cc, TapeValue* v)
 // x.name (arrow false) or p->name.
 static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool arrow)
 {
+    BUSTER_TAPE_STREAM_REFUSE(cc, "a member");
     if (arrow)
     {
         tape_cc_deref(cc, v, false);

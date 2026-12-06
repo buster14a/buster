@@ -1242,6 +1242,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
         else
         {
             tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
+            BUSTER_TAPE_STREAM_INITIALIZE(cc, target->is_static, target->base, type);
             tape_cc_init_store(cc, target, type, 0, NULL);
         }
         if (braced)
@@ -2233,6 +2234,7 @@ static uint32_t tape_cc_count_initializers(TapeCC* cc)
 // through that slot (TAPE_VALUE_IND_SLOT).
 static __attribute__((noinline, cold)) void tape_cc_overaligned_local(TapeCC* cc, uint32_t name, uint32_t type, uint32_t align)
 {
+    BUSTER_TAPE_STREAM_REFUSE(cc, "an over-aligned local");
     const uint32_t size = tape_cc_size(cc, type);
     const uint64_t slot = ((uint64_t)cc->locals + 8u + 7u) & ~UINT64_C(7);
     const uint64_t frame = (slot + size + align - 16u + 15u) & ~UINT64_C(15);
@@ -3099,6 +3101,7 @@ static __attribute__((noinline, cold)) void tape_cc_local_again(TapeCC* cc, uint
 // 0, with the path left, when the table is full.
 static uint32_t tape_cc_local_static_symbol(TapeCC* cc, uint32_t name, uint32_t type)
 {
+    BUSTER_TAPE_STREAM_REFUSE(cc, "a function's static object");
     // A modifiable one in a C99 inline definition (its body's symbol marked, tape_cc_inline_definition):
     // -Wstatic-local-in-inline (#3820), a warning -w turns off. A pointer's own const isn't told from its target's: such
     // a one leaves too.
@@ -3721,6 +3724,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                     }
                     tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = (uint8_t)(home | (TAPE_RBP & ~homed)), .flags = own_const, .disp = at,
                                                         .sym = (uint32_t)(spec.storage == TAPE_STORAGE_REGISTER) * BUSTER_TAPE_LOCAL_REGISTER });
+                    BUSTER_TAPE_STREAM_LOCAL(cc, &cc->bindings[name]);
 #if BUSTER_TAPE_DWARF
                     // (An array its initializer sized is spelled by its handle, which has the size.)
                     tape_dwarf_local(cc, name, type == declarator.type || (declarator.dtype & BUSTER_TAPE_DTYPE_SUGAR) != 0 ? declarator.dtype : type, declarator.place, &cc->bindings[name]);
@@ -3969,6 +3973,7 @@ static void tape_cc_expression_statement(TapeCC* cc)
     {
         cc->unreachable |= 1u;
     }
+    BUSTER_TAPE_STREAM_DISCARD(cc, cc->vtop);
     tape_cc_discard(cc, cc->vtop);
     cc->vtop -= 1;
 }
@@ -4512,6 +4517,7 @@ static void tape_cc_return_value(TapeCC* cc)
         tape_cc_expr(cc, 0);
         BUSTER_TAPE_SEQ_END(cc, seq, BUSTER_TAPE_SEQ_SOLE(cc));
         TapeValue* const v = cc->vtop;
+        BUSTER_TAPE_STREAM_RETURN(cc, v, result_type);
         uint32_t from = tape_cc_decay(cc, v);
         if (__builtin_expect(result_class == TAPE_CLASS_VOID && from != TAPE_CLASS_VOID, 0))
         {
@@ -4896,6 +4902,7 @@ static void tape_cc_parameters(TapeCC* cc, const TapeType* function)
             }
             stack += 8;
         }
+        BUSTER_TAPE_STREAM_PARAMETER(cc, i, &binding);
         if (name != 0)
         {
             tape_cc_bind(cc, name, binding);
@@ -5401,6 +5408,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->replay_used = 0;
     cc->gp_free = BUSTER_TAPE_GP_TEMPS;
     cc->xmm_free = BUSTER_TAPE_XMM_TEMPS;
+    BUSTER_TAPE_STREAM_FUNCTION_BEGIN(cc, sym, type, name);
 #if BUSTER_TAPE_DWARF
     tape_dwarf_function_begin(cc, sym, type, name);
 #endif
@@ -5452,6 +5460,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         }
         const uint32_t kind = tape_cc_peek(cc, 0);
         bool ended = false;
+        BUSTER_TAPE_STREAM_STATEMENT(cc, kind);
 #if BUSTER_TAPE_DWARF
         // A statement's row: its first token's line, from the code made so far. A block's closing brace has none (the
         // jump a loop's end makes there stays the row of the statement before it); the function's own has, below.
@@ -5469,7 +5478,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 // 64-bit compare; past the window's end they are the padding's and the general way reads on.
                 uint64_t shape;
                 memcpy(&shape, cc->kinds + cc->pos, 8);
-                if (shape == BUSTER_TAPE_SHAPE_VOID_CONSTANT && cc->kinds[cc->pos + 8u] == TAPE_SEMI)
+                if (shape == BUSTER_TAPE_SHAPE_VOID_CONSTANT && cc->kinds[cc->pos + 8u] == TAPE_SEMI && !BUSTER_TAPE_STREAM)
                 {
                     cc->pos += 9;
                 }
@@ -5951,6 +5960,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
 #if BUSTER_TAPE_DWARF
     tape_dwarf_function_end(cc);
 #endif
+    BUSTER_TAPE_STREAM_FUNCTION_END(cc, sym, type, name);
     if (compiled->function_count < compiled->function_capacity)
     {
         compiled->functions[compiled->function_count] = (TapeFunctionRange){ .start = start, .length = end - start, .homes = homes };

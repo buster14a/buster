@@ -4647,16 +4647,38 @@ are the later parts.
     a soname. A shadowed library under `--no-as-needed` keeps its
     name needed when the keep pass rebuilds the needs from their roots, as
     GNU ld appends a skipped library's name. The list is read in link order
-    (`foreign_list_names`), and in the same pass the followed versioned
-    references of a root or placed library place their providers after it
-    that it doesn't list, as GNU ld has the list when a library comes, but
-    not for a reference that a definition before the provider satisfies, an
-    object's or a member's or the default export of a library GNU ld has by
-    then, which GNU ld binds there, never having the provider
-    (`foreign_defined_before`; the provider stays needed, as a versioned
-    reference needs its version). A member a later round reads can bring such
+    (`foreign_list_names`), and in the same pass the followed strong
+    references, versioned or not, of a root or placed library place their
+    needed providers after it that it doesn't list, as GNU ld has the list
+    when a library comes, but not for a reference that a definition before
+    the provider satisfies, an object's or a member's or the default export
+    of a library GNU ld has by then, which GNU ld binds there, never having
+    the provider (`foreign_defined_before`; the provider stays needed, as a
+    versioned reference needs its version), and only where the provider's
+    export at the reference's version is its name's default (`f@@V1`): GNU
+    ld binds a reference to an export of the version that isn't (`f@V1`)
+    whatever comes before it. Where two libraries share a name, the fresh
+    providers a pass of the follows or the unversioned providers' pass wants
+    are decided after it, in link order, each with the list as the
+    libraries before it leave it (`foreign_decide_providers`,
+    `foreign_decide_unversioned`): a library followed later may place one
+    before them. A library after the referrer whose name another one has
+    too and that the list names is passed over for a later exporter, eclipsed
+    or not, as GNU ld's `on_needed_list` leaves it, and taken only where no
+    later library exports the name (`foreign_library_export_at`); one
+    needed, or made needed in the round for an object's reference, is not.
+    A choice of a library that the list came to name since the referrer was
+    followed is stale where it would now move: the list keeps an epoch, a
+    library the epoch it came to the list at and a followed library the
+    epoch it was followed at, so only such a choice is read again. The
+    libraries whose choice moves are followed again, at most the square of
+    the libraries' count a call, the rest at the next round's check or
+    after the unversioned providers' pass, where the rounds resume
+    (`foreign_refollow_lapsed`). A member a later round reads can bring such
     a definition after the provider was placed: once every reference that
-    places it has one, it is no longer placed, and the next round decides
+    places it has one, or none places it while every placing library
+    before it is followed (a reference that placed it went to a library
+    the round needs), it is no longer placed, and the next round decides
     the names again (`Foreign.redecide`), as the list it changed may have
     kept out a library GNU ld needs; a placement for an unversioned
     reference (`ForeignLibrary.pinned`) stays. The rounds have room for two
@@ -4675,13 +4697,19 @@ are the later parts.
     reference whose provider the program doesn't load, or that only a
     shadowed or eclipsed library exports, for an executable only
     (`ForeignCommand.output_shared`), as GNU ld leaves a shared library's to
-    the loader; and not where the library the program loads by the name of
-    one that exports it lists a library off the line
-    (`foreign_exported_offline`), whose file may have moved the name there,
-    as GNU ld's `DT_NEEDED` search would find it. buster has no such search,
+    the loader; and not where the `DT_NEEDED` closure of the referrer, or of
+    the library the program loads by the name of one that exports it,
+    through the files GNU ld's `DT_NEEDED` search takes for the names (the
+    first on the line whose file, as the command line gives it or as a `-l`
+    search finds it, or whose soname has the name, `foreign_library_searched`,
+    which the loader opens beside the program), reaches a library off the
+    line (`foreign_exported_offline`), which may export the name, as GNU
+    ld's `DT_NEEDED` search would find it. buster has no such search,
     so a name off the line that another library lists, a system library,
     doesn't spare the reference: GNU ld refuses it unless that library
-    happens to export it. Lane 0 marks
+    happens to export it; and one that the closure reaches spares it even
+    where that library lacks the name or is missing, where GNU ld refuses
+    and the program fails when it calls the name. Lane 0 marks
     the needs, and the members not loaded before and the newly needed
     libraries' objects of references are the next round's objects, in
     position order. A needed library's versioned reference does not establish
@@ -4840,13 +4868,32 @@ it. It writes every kind the direct path writes: static executables (with
 (#394, after the dynamic PIEs of #86).
 
 - **The conversion.** The selected objects' sections become atoms in input
-  order (a COMDAT group's loser's dropped first), each object's locals its
-  symbols, each global name one symbol (its winner's, a common symbol's new
-  atom, a library's import at its version, the linker's, or a weak reference
-  to nothing), and each relocation a fixup, by `import.c`'s readers and their
-  vector paths. The unwind records of discarded sections go
-  ("Foreign COMDAT unwind pruning"); section GC, CIE pooling and string merging
-  are opt-in.
+  order. A section the resolution discarded, a COMDAT group's copy that lost,
+  is checked as the others are and makes no atom, name or priority
+  (`import_vector_sections`' and `import_sections`' `discarded`), so an
+  object's atoms are dense in section order and nothing is compacted after.
+  An atom keeps its section's name only where a link can observe one
+  (`import_section_name_is_kept`): an identifier, which `__start_` and
+  `__stop_` can bound, or a `.note` name, which makes a read-only atom a
+  note; no other name is read past the 16 bytes that class it, where a C++
+  object has a section a function, each under its mangled name. Those 16
+  bytes are read once in a link: the names lie all over an object's string
+  table and miss the caches at every section, so the resolution's vector
+  header pass, which reads them for the LTO sections' names, asks for them
+  32 sections ahead and keeps what each matches of the importer's patterns
+  (`ImportNameMatches`, `ForeignObject.name_matches`), and the section pass
+  reads those. On #4273's 129 C++ objects (357,000 sections, 3,449 atoms)
+  the conversion's `sections` step went from 15.8 to 12.1 ms and the
+  resolution's `headers` from 5.5 to 4.9 ms on one lane of the 9700X, and
+  the link from 58.7 to 54.7 ms on one lane and from 35.0 to 30.7 ms on its
+  lanes ([the
+  record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-foreign-sections-4273-2026-12-06)).
+  Each object's locals become its symbols, each global name one symbol (its
+  winner's, a common symbol's new atom, a library's import at its version,
+  the linker's, or a weak reference to nothing), and each relocation a fixup,
+  by `import.c`'s readers and their vector paths. The unwind records of
+  discarded sections go ("Foreign COMDAT unwind pruning"); section GC, CIE
+  pooling and string merging are opt-in.
 - **What GNU ld and lld do that the output needs:** each needed library once
   by its soname; the definitions a library refers to or interposes exported;
   a library's own references left to the loader, which make no `--as-needed`

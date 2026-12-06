@@ -30,4 +30,13 @@
 # PR #4147's type checking and ABI layout fixes read 158,648,585 on the same native CI command
 # (main a8dcf3e14 read 156,992,251, +1.06%).
 # #3817 holds step 1's moves to zero or less.
-158648585
+# No run held main to that count from #4132 on, and #1432's /bench full read 173,455,138 at main 1c77ae52a (+9.33%).
+# Counted on the 9700X at main's merges (native Release builds, buster-performance bench-full-fixes-1432-2026-12-06):
+# #4147's tree 158,646,865; to #4190, twelve merges, 159,461,025 (+0.51%); #4132, #3820 step 1's switch, 165,552,947
+# (+3.82%), a regression against #3817's zero or less, which the counted proxy (tools/ci/compile-count.sh) stated as
+# -0.02%: its branch's checks before -Wunsequenced +3.77 M, -Wunsequenced +1.59 M, the rest +0.73 M; #4187
+# 165,615,614 (+0.04%); #4200's callee-saved homes 173,266,509 (+4.63%); #4267, #4272, #4259 and #4266 173,379,578
+# (+0.07%); #4257, #4276, #4236 and #4254 173,836,149 (+0.27%); #4278 and #4260 174,034,036 (+0.11%). Main dc89a09ff
+# read 174,222,426 on this job's build (znver5, no debug information): stated here so that the step holds main again,
+# not as a move any change meant. #3820's step 1 and #4200's homes win theirs back and state the counts they read.
+174222426

@@ -1396,6 +1396,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         const uint32_t found = ident < cc->ident_capacity ? cc->attribute_actions[ident] : 0u;
                         action = found != 0 ? found - 1u : UINT32_MAX;
                     }
+                    BUSTER_TAPE_STREAM_ATTRIBUTE(cc);
                     cc->pos += 1;
                     if (action == UINT32_MAX)
                     {
@@ -2721,11 +2722,23 @@ static int64_t tape_cc_offsetof(TapeCC* cc, uint32_t type, uint32_t* variable, u
         {
             first = false;
         }
+        else if (first)
+        {
+            // The designator starts with a member's name (#4215).
+            tape_cc_bail(cc, "offsetof without a member designator");
+            more = false;
+        }
         else if (kind == TAPE_DOT && !first)
         {
             cc->pos += 1;
         }
-        else if (kind == TAPE_LBRACKET && !first)
+        else if (kind == TAPE_LBRACKET && tape_cc_class(cc, type) != TAPE_CLASS_ARRAY)
+        {
+            // Only an array is indexed: a scalar's or a pointer's subscript is clang's error (#4215).
+            tape_cc_bail(cc, "offsetof's subscript of something that isn't an array");
+            more = false;
+        }
+        else if (kind == TAPE_LBRACKET)
         {
             // An integer literal: a constant expression here would be this function's caller again.
             cc->pos += 1;
