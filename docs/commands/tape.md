@@ -45,6 +45,12 @@ built either.
   writer, and every hook that calls it is under that macro, so the unit a
   compile without `-g` runs has none of it
   ([Debug information](../tape-path.md#debug-information-3743)).
+- `c_tape_stream.c` is the unit compiled a third time, with
+  `BUSTER_TAPE_STREAM` set: the generator's second sink, which writes the
+  typed stream Tier 1 reads (#4191, #3817's step 3). `c_tape_stream.h` has its
+  hooks, each `((void)0)` in the other two units, and `c_tape_stream_sink.c`
+  what they write; [its guide](tape-stream.md) has the rest and
+  `test-tape-stream`.
 - `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`;
   `c_tape_debug_test.c` and `c_tape_debug_test_cases.inc` are its `-g` half.
 
