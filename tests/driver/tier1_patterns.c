@@ -17,7 +17,7 @@
 //   immediate and with a register, a doubleword's comparison choosing quadwords, an unsigned one): a cmov of the
 //   comparison's flags for each, no setcc;
 // - #2791's selects of floating comparisons (<, a negated >, a loop's conditional count by >=, and a sign's nested `?:`,
-//   whose outer test stays a branch): ucomis and a cmov or jump of its flags for each, no setcc;
+//   whose outer test stays a branch): comis (#4233) and a cmov or jump of its flags for each, no setcc;
 // - #2922's selects of floating == and != (a select of each, a loop's sum of selects of two invariant values, and a
 //   running last match by !=, whose recurrence is its own earlier results alone): a cmov of the parity flag too, no
 //   setcc; and where the loop's accumulator recurs through a select's values by an operation (a conditional scale by

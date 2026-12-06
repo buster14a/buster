@@ -442,6 +442,25 @@ the coverage checks folds such a load, so `test-tier1-emit` checks the fold's ex
 kinds (`tier1_float_unsigned_dword_memory`). With #3767's, the 2,139 rows share 221 IDs. [The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-unsigned-dword-rows-3776-2026-11-30)
 has the process's output.
 
+[#4233](https://github.com/buster14a/buster/issues/4233) added nine rows: the register and memory kinds of
+`comiss` and `comisd` (`COMISS_X_XM32`, `COMISD_X_XM64`) and of their VEX forms, and `fcomip`'s register kind
+(`FCOMIP_ST0_ST`). Tier 1 now compares C's `<`, `<=`, `>` and `>=` by these signaling comparisons, and `==` and `!=` by
+`ucomis` and `fucomip`, as before. One `--missing --table` process on the 9700X (CPU 2, under the lock, built
+`BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0` at the change, with #4235's rows below) measured them: every row is
+its quiet twin's, so the signaling comparisons cost what `ucomis` and `fucomip` do (`comiss` and `comisd` are the
+`ucomiss` and `ucomisd` rows, `fcomip` the `fucomip` row). The one difference is in the VEX forms' memory kinds:
+`vcomiss` and `vcomisd` from memory have the legacy memory rows' throughput, 132/256 of a cycle, where `vucomiss` and
+`vucomisd` have 140/256. The same process printed every other row as committed. The 2,159 rows share 221 IDs.
+
+[#4235](https://github.com/buster14a/buster/issues/4235) added six rows: the register, memory and indexed memory
+kinds of `vcvttss2usi` and `vcvttsd2usi` into a qword (`VCVTTSS2USI_R64_XM32`, `VCVTTSD2USI_R64_XM64`), by which Tier 1
+truncates a floating value to an unsigned I64 on targets with AVX512F, folding a single-use load. The same process
+measured them: the signed `vcvttss2si`'s and `vcvttsd2si`'s values, a latency of 7.5 cycles from a register and 12
+from memory (13 indexed), 4.5 (5.5) of them the load's, and two macro-ops at a throughput of half a cycle from a
+register (140/256 and 148/256 of one from memory). With #4233's,
+the 2,165 rows share 222 IDs: the indexed kind's values are new. [The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-signaling-compares-unsigned-truncations-4233-4235-2026-12-06)
+has the process's output.
+
 ## Consumers
 
 - **Tier 0** asks the form choice for `inc` and `dec` where they cost no more

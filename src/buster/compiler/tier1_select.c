@@ -158,11 +158,12 @@ typedef enum Tier1SelectRule
     // paired COPY's 16-byte load has source_width 8 and reads its halves by movsd and movhps, or their VEX forms.
     // The CFG consumer resolves a frame object's base and offset before expansion. A comparison's truth value,
     // `condition` its IR predicate (EQ to GE): clear the general
-    // result, ucomis and setcc, and for == and != the parity flag's setcc and their and or or, since unordered sets ZF. A branch
+    // result, the comparison (comis for <, <=, > and >= and ucomis for == and !=, tier1_select_float_compare_form, #4233)
+    // and setcc, and for == and != the parity flag's setcc and their and or or, since unordered sets ZF. A branch
     // on one, < and <= with its operands swapped, `condition` the unsigned condition (UGT, UGE, or their negations ULE and
-    // ULT) whose jump reads ucomis's flags: ja and jae are false for unordered operands, and jbe and jb, !(a > b) and
+    // ULT) whose jump reads comis's flags: ja and jae are false for unordered operands, and jbe and jb, !(a > b) and
     // !(a >= b), true. A select of one (FLOAT_SELECT_COMPARE, #2791), whose integer result is a general register's:
-    // values[0] and values[1] the ucomis's operands and `condition` as the branch's, or EQ and NE, unswapped, which read
+    // values[0] and values[1] the comparison's operands and `condition` as the branch's, or EQ and NE, unswapped, which read
     // the parity flag too (#2922); values[2] and values[3] the select's values where the comparison holds and where it
     // doesn't, `width` the select's and `source_width` the comparison's (tier1_select_expand's records). The conversions
     // (FLOAT_CONVERT, `scale` its kind: BUSTER_TIER1_FLOAT_FROM_SIGNED and the others, `width` and `source_width` the
@@ -1036,9 +1037,10 @@ static const Tier1SelectMaskForms* tier1_select_mask_forms(uint32_t width)
 
 // The scalar SSE forms of a floating value of each width (#141): single precision's (4 bytes), double precision's (8),
 // then a row of none for any other width, which no target's allow-list takes (the consumer then refuses its record:
-// TIER1_EMIT_TARGET). Moves from and to memory, the arithmetic in IR_FADD's order, ucomis, the bits from and to a general
-// register, the conversions from a 32- or 64-bit integer (a row of its result's width) and to one, truncating (a row
-// of its operand's width), and the other precision's (a row of its operand's: cvtss2sd widens, cvtsd2ss narrows).
+// TIER1_EMIT_TARGET). Moves from and to memory, the arithmetic in IR_FADD's order, ucomis (the quiet comparison) and
+// comis (the signaling one, tier1_select_float_compare_form), the bits from and to a general register, the conversions
+// from a 32- or 64-bit integer (a row of its result's width) and to one, truncating (a row of its operand's width), and
+// the other precision's (a row of its operand's: cvtss2sd widens, cvtsd2ss narrows).
 typedef struct Tier1SelectFloatForms Tier1SelectFloatForms;
 struct Tier1SelectFloatForms
 {
@@ -1046,6 +1048,7 @@ struct Tier1SelectFloatForms
     uint16_t store;
     uint16_t arithmetic[4];
     uint16_t compare;
+    uint16_t signaling_compare;
     uint16_t from_general;
     uint16_t to_general;
     uint16_t from_integer[2];
@@ -1056,46 +1059,46 @@ struct Tier1SelectFloatForms
 static const Tier1SelectFloatForms tier1_select_float_forms_table[9] =
 {
     {
-        X86_FORM_MOVSS_X_XM32, X86_FORM_MOVSS_XM32_X, { X86_FORM_ADDSS_X_XM32, X86_FORM_SUBSS_X_XM32, X86_FORM_MULSS_X_XM32, X86_FORM_DIVSS_X_XM32 }, X86_FORM_UCOMISS_X_XM32,
+        X86_FORM_MOVSS_X_XM32, X86_FORM_MOVSS_XM32_X, { X86_FORM_ADDSS_X_XM32, X86_FORM_SUBSS_X_XM32, X86_FORM_MULSS_X_XM32, X86_FORM_DIVSS_X_XM32 }, X86_FORM_UCOMISS_X_XM32, X86_FORM_COMISS_X_XM32,
         X86_FORM_MOVD_X_RM32, X86_FORM_MOVD_RM32_X, { X86_FORM_CVTSI2SS_X_RM32, X86_FORM_CVTSI2SS_X_RM64 }, { X86_FORM_CVTTSS2SI_R32_XM32, X86_FORM_CVTTSS2SI_R64_XM32 },
         X86_FORM_CVTSS2SD_X_XM32,
     },
     {
-        X86_FORM_MOVSD_X_XM64, X86_FORM_MOVSD_XM64_X, { X86_FORM_ADDSD_X_XM64, X86_FORM_SUBSD_X_XM64, X86_FORM_MULSD_X_XM64, X86_FORM_DIVSD_X_XM64 }, X86_FORM_UCOMISD_X_XM64,
+        X86_FORM_MOVSD_X_XM64, X86_FORM_MOVSD_XM64_X, { X86_FORM_ADDSD_X_XM64, X86_FORM_SUBSD_X_XM64, X86_FORM_MULSD_X_XM64, X86_FORM_DIVSD_X_XM64 }, X86_FORM_UCOMISD_X_XM64, X86_FORM_COMISD_X_XM64,
         X86_FORM_MOVQ_X_RM64, X86_FORM_MOVQ_RM64_X, { X86_FORM_CVTSI2SD_X_RM32, X86_FORM_CVTSI2SD_X_RM64 }, { X86_FORM_CVTTSD2SI_R32_XM64, X86_FORM_CVTTSD2SI_R64_XM64 },
         X86_FORM_CVTSD2SS_X_XM64,
     },
     {
-        X86_FORM_NONE, X86_FORM_NONE, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, { X86_FORM_NONE, X86_FORM_NONE },
+        X86_FORM_NONE, X86_FORM_NONE, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, { X86_FORM_NONE, X86_FORM_NONE },
         { X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE,
     },
     // A vector's (#141), 16, 32 and 64 bytes: its loads, stores, spills and reloads, vmovdqu32 at its width.
     {
-        X86_FORM_VMOVDQU32_X_XM128, X86_FORM_VMOVDQU32_XM128_X, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
+        X86_FORM_VMOVDQU32_X_XM128, X86_FORM_VMOVDQU32_XM128_X, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
         { X86_FORM_NONE, X86_FORM_NONE }, { X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE,
     },
     {
-        X86_FORM_VMOVDQU32_Y_YM256, X86_FORM_VMOVDQU32_YM256_Y, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
+        X86_FORM_VMOVDQU32_Y_YM256, X86_FORM_VMOVDQU32_YM256_Y, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
         { X86_FORM_NONE, X86_FORM_NONE }, { X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE,
     },
     {
-        X86_FORM_VMOVDQU32_Z_ZM512, X86_FORM_VMOVDQU32_ZM512_Z, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
+        X86_FORM_VMOVDQU32_Z_ZM512, X86_FORM_VMOVDQU32_ZM512_Z, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
         { X86_FORM_NONE, X86_FORM_NONE }, { X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE,
     },
     // A 16- and a 32-byte vector's at a target without AVX512VL (#1281): AVX's vmovdqu of its xmm or ymm register, which
     // names registers below 16 alone, as the vector class's are.
     {
-        X86_FORM_VMOVDQU_X_XM128, X86_FORM_VMOVDQU_XM128_X, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
+        X86_FORM_VMOVDQU_X_XM128, X86_FORM_VMOVDQU_XM128_X, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
         { X86_FORM_NONE, X86_FORM_NONE }, { X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE,
     },
     {
-        X86_FORM_VMOVDQU_Y_YM256, X86_FORM_VMOVDQU_YM256_Y, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
+        X86_FORM_VMOVDQU_Y_YM256, X86_FORM_VMOVDQU_YM256_Y, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
         { X86_FORM_NONE, X86_FORM_NONE }, { X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE,
     },
     // A 16-byte vector's at a target without AVX (#141's SSE targets): legacy movups, which leaves no upper half to keep
     // there (a target without AVX has no ymm register).
     {
-        X86_FORM_MOVUPS_X_XM, X86_FORM_MOVUPS_XM_X, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
+        X86_FORM_MOVUPS_X_XM, X86_FORM_MOVUPS_XM_X, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
         { X86_FORM_NONE, X86_FORM_NONE }, { X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE,
     },
 };
@@ -1103,6 +1106,19 @@ static const Tier1SelectFloatForms tier1_select_float_forms_table[9] =
 static const Tier1SelectFloatForms* tier1_select_float_forms(uint32_t width)
 {
     return &tier1_select_float_forms_table[width == 4 ? 0 : width == 8 ? 1 : width == 16 ? 3 : width == 32 ? 4 : width == 64 ? 5 : 2];
+}
+
+// The scalar comparison into the flags of operands of `width` bytes for a floating pattern's `condition` (#4233): ucomis,
+// IEC 60559's quiet comparison, for == and != (EQ and NE), which raises invalid for a signaling NaN alone; and comis,
+// its signaling one, for every other condition, which are C's <, <=, > and >= (FCMP's LT to GE, and a fused branch's or
+// select's UGT and UGE, or their negations ULE and ULT): those raise invalid for a quiet NaN too (C23 F.3), as Tier 0's
+// cmpsd of LT_OS and LE_OS and clang's code under FENV_ACCESS do. The IR doesn't record FENV_ACCESS, so every
+// relational comparison is the signaling one. Both set ZF, PF and CF alike, so the flags' readers don't change.
+static uint16_t tier1_select_float_compare_form(uint32_t width, uint32_t condition)
+{
+    const Tier1SelectFloatForms* forms = tier1_select_float_forms(width);
+    const bool quiet = condition == IR_EQ || condition == IR_NE;
+    return quiet ? forms->compare : forms->signaling_compare;
 }
 
 // The vector class's loads, stores, spills and reloads of a value of `width` bytes: a floating value's movss or movsd, and
@@ -3548,14 +3564,15 @@ static Tier1SelectRecords tier1_select_expand(const Tier1SelectHoles* holes)
     }
     case TIER1_RULE_FLOAT_COMPARE:
     {
-        // ucomis sets ZF, PF and CF: 0, 0, 0 for greater, 0, 0, 1 for less, 1, 0, 0 for equal and 1, 1, 1 for unordered.
-        // a > b is seta and a >= b setae; a < b and a <= b are b > a and b >= a. a == b is ZF without PF, a != b either.
+        // comis (ucomis for == and !=, tier1_select_float_compare_form) sets ZF, PF and CF: 0, 0, 0 for greater, 0, 0, 1 for
+        // less, 1, 0, 0 for equal and 1, 1, 1 for unordered. a > b is seta and a >= b setae; a < b and a <= b are b > a and
+        // b >= a. a == b is ZF without PF, a != b either.
         const uint32_t condition = holes->condition;
         const bool swapped = !holes->compare_memory && (condition == IR_LT || condition == IR_LE);
         const uint8_t first = tier1_select_vector_register(swapped ? holes->right : holes->left);
         const uint8_t second = tier1_select_vector_register(swapped ? holes->left : holes->right);
         // A folded address is in the general class and may die in the result's register. Read it before clearing an
-        // aliased result, with mov's zero preserving ucomis's flags as for an integer memory comparison.
+        // aliased result, with mov's zero preserving the comparison's flags as for an integer memory comparison.
         const bool aliases = holes->compare_memory &&
                              (((holes->memory.mode & BUSTER_X86_MODE_BASE) != 0 && destination == holes->memory.rm) ||
                               ((holes->memory.mode & BUSTER_X86_MODE_INDEX) != 0 && destination == holes->memory.index));
@@ -3564,7 +3581,7 @@ static Tier1SelectRecords tier1_select_expand(const Tier1SelectHoles* holes)
             tier1_select_append(&result, tier1_select_register_record(X86_FORM_XOR_R32_RM32, destination, destination));
         }
         X86Instruction comparison = holes->compare_memory ? holes->memory : tier1_select_register_record(X86_FORM_NONE, first, second);
-        comparison.form = tier1_select_float_forms(width)->compare;
+        comparison.form = tier1_select_float_compare_form(width, condition);
         comparison.reg = first;
         tier1_select_append(&result, comparison);
         if (aliases)
@@ -3588,7 +3605,9 @@ static Tier1SelectRecords tier1_select_expand(const Tier1SelectHoles* holes)
     case TIER1_RULE_FLOAT_BRANCH_COMPARE:
     {
         X86Instruction comparison = holes->compare_memory ? holes->memory : tier1_select_register_record(X86_FORM_NONE, tier1_select_vector_register(holes->left), tier1_select_vector_register(holes->right));
-        comparison.form = tier1_select_float_forms(width)->compare;
+        // The branch's condition is UGT or UGE, or their negations ULE and ULT: C's <, <=, > and >=, whose comparison
+        // signals (tier1_select_float_compare_form) however the branch reads its flags.
+        comparison.form = tier1_select_float_compare_form(width, holes->condition);
         comparison.reg = tier1_select_vector_register(holes->left);
         tier1_select_append(&result, comparison);
         tier1_select_append(&result, (X86Instruction){ .form = tier1_select_condition_branches[holes->condition] });
@@ -3597,16 +3616,17 @@ static Tier1SelectRecords tier1_select_expand(const Tier1SelectHoles* holes)
     }
     case TIER1_RULE_FLOAT_SELECT_COMPARE:
     {
-        // ucomis, then the select's mov and cmov (#2791), whose condition is the branch's: true for unordered operands only
+        // comis, then the select's mov and cmov (#2791), whose condition is the branch's: true for unordered operands only
         // negated. The comparison's operands are in the vector class, so the general destination holds neither. == and !=
-        // (#2922) take their equal value only where ZF is set and PF clear: the select's true value for ==, its false value
-        // for !=, then cmovne and cmovp of the other one, as clang's select of an `fcmp oeq`. Where the destination holds
-        // that other value, the scratch register keeps it for the cmovp past the cmove of the equal value.
+        // (#2922) compare by ucomis (tier1_select_float_compare_form, #4233) and take their equal value only where ZF is
+        // set and PF clear: the select's true value for ==, its false value for !=, then cmovne and cmovp of the other
+        // one, as clang's select of an `fcmp oeq`. Where the destination holds that other value, the scratch register
+        // keeps it for the cmovp past the cmove of the equal value.
         X86Instruction comparison = holes->compare_memory ? holes->memory : tier1_select_register_record(X86_FORM_NONE, tier1_select_vector_register(holes->left), tier1_select_vector_register(holes->right));
-        comparison.form = tier1_select_float_forms(holes->source_width)->compare;
+        const uint32_t condition = holes->condition;
+        comparison.form = tier1_select_float_compare_form(holes->source_width, condition);
         comparison.reg = tier1_select_vector_register(holes->left);
         tier1_select_append(&result, comparison);
-        const uint32_t condition = holes->condition;
         if (condition == IR_EQ || condition == IR_NE)
         {
             const uint16_t* moves = tier1_select_condition_moves[width == 8];
@@ -4025,6 +4045,8 @@ static uint32_t tier1_select_fixed(const Tier1SelectHoles* holes, X86Instruction
         // writes: cmovb keeps x's own bits, movq or movd, cvtts*2si and lea leave them, and cmovae takes the double. No
         // floating arithmetic runs, so the truncation's are the only flags: a subtraction of 2^63 from x would raise
         // inexact below it, and a second truncation invalid (#2562's spurious flags, and SIGFPE with invalid unmasked).
+        // The comparison stays the quiet one, not C's < (#4233's comis): it is no comparison of the program's, and a NaN x
+        // raises invalid in the truncation already, which C's conversion raises, so it is the only record that does.
         const uint8_t x = tier1_select_vector_register(holes->left);
         const uint8_t xs = BUSTER_TIER1_SELECT_FLOAT_SCRATCH;
         const uint8_t d = holes->destination;
@@ -6196,12 +6218,13 @@ static bool tier1_select_may_recur(const IrFunction* function)
 static bool tier1_select_equality_select(const Tier1SelectForest* forest, uint32_t select, uint32_t tested);
 
 // The comparison `tested`, an FCMP of F32 or F64 values by <, <=, > or >= that only `root`'s pattern uses, as the
-// pattern's own (#141, TIER1_RULE_FLOAT_BRANCH_COMPARE): ucomis of its operands, swapped for < and <=, and the unsigned
-// condition that reads its flags, UGT (ja) for a strict one and UGE (jae) for the other, which are false for unordered
-// operands; with `negated`, their negations ULE and ULT (jbe and jb), which are true for them, as !(a > b) and
-// !(a >= b) are. == and != read the parity flag too, which a single jump can't: a branch tests their truth value
-// instead. A select's two cmovs can (`equality`, TIER1_RULE_FLOAT_SELECT_COMPARE, #2922): their operands in order, and
-// the predicate, negated to the other one, since !(a == b) is a != b for unordered operands too.
+// pattern's own (#141, TIER1_RULE_FLOAT_BRANCH_COMPARE): comis of its operands (C's signaling comparison, #4233),
+// swapped for < and <=, and the unsigned condition that reads its flags, UGT (ja) for a strict one and UGE (jae) for
+// the other, which are false for unordered operands; with `negated`, their negations ULE and ULT (jbe and jb), which
+// are true for them, as !(a > b) and !(a >= b) are, and whose comparison still signals. == and != read the parity flag
+// too, which a single jump can't: a branch tests their truth value instead. A select's two cmovs can (`equality`,
+// TIER1_RULE_FLOAT_SELECT_COMPARE, #2922): their operands in order, and the predicate, negated to the other one, since
+// !(a == b) is a != b for unordered operands too, and both are quiet.
 static bool tier1_select_float_comparison(const Tier1SelectForest* forest, uint32_t root, uint32_t tested, bool negated, bool equality, Tier1SelectPattern* pattern)
 {
     const IrFunction* function = forest->function;
@@ -6223,9 +6246,10 @@ static bool tier1_select_float_comparison(const Tier1SelectForest* forest, uint3
     return result;
 }
 
-// Fold the memory operand in ucomis's actual order, after normalizing < and <= to > and >=. Equality may exchange
-// operands: its result and exception flags are symmetric, including unordered inputs. The load-motion proof is at
-// the final consumer, not the original FCMP, so fusing a later select cannot move a load past an intervening access.
+// Fold the memory operand in the comparison's actual order (comis's, or ucomis's for == and !=), after normalizing < and
+// <= to > and >=. Equality may exchange operands: its result and exception flags are symmetric, including unordered
+// inputs. The load-motion proof is at the final consumer, not the original FCMP, so fusing a later select cannot move a
+// load past an intervening access.
 // A select keeps its two result values in slots 2 and 3; an indexed pointer then remains a value instead of an index.
 static inline __attribute__((always_inline)) void tier1_select_add_float_comparison(const Tier1SelectForest* forest, uint32_t node, Tier1SelectCandidates* candidates, Tier1SelectPattern pattern, uint32_t select_width)
 {
@@ -9043,10 +9067,10 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
             folded.values[3] = c;
             tier1_select_add_comparison(forest, node, &candidates, folded, base.width);
         }
-        // A floating comparison (#2791): its ucomis, then the select's mov and cmovCC. For == and != a cmovne and a cmovp
-        // (#2922), where the condition is their comparison or its copy (ir_truth.c's), no truth value's chain of theirs,
-        // and the select's values don't recur through it (tier1_select_recurrent); the grammar takes the same
-        // (tier1_burs_recurrent_equalities).
+        // A floating comparison (#2791): its comis (#4233), then the select's mov and cmovCC. For == and != ucomis, and a
+        // cmovne and a cmovp (#2922), where the condition is their comparison or its copy (ir_truth.c's), no truth
+        // value's chain of theirs, and the select's values don't recur through it (tier1_select_recurrent); the grammar
+        // takes the same (tier1_burs_recurrent_equalities).
         else if (tier1_select_float_comparison(forest, node, tested, negated, true, &folded))
         {
             folded.rule = TIER1_RULE_FLOAT_SELECT_COMPARE;

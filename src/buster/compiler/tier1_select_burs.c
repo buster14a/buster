@@ -444,7 +444,7 @@ static const Tier1BursPattern tier1_burs_patterns[] = {
     { TIER1_BURS_STMT, TIER1_BURS_FAMILY_CBR_ADJ, 0, { TIER1_BURS_REG, BUSTER_TIER1_BURS_NO_KID }, 3, TIER1_BURS_ACTION_KIND, TIER1_RULE_BRANCH },
     // A select of an integer comparison's condition code, cmp and cmovCC (#2676), and one that tests its truth value.
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_SELECT, 0, { TIER1_BURS_COND, BUSTER_TIER1_BURS_NO_KID }, 3, TIER1_BURS_ACTION_KIND, TIER1_RULE_SELECT_COMPARE },
-    // A select of a floating comparison's flags, ucomis and cmovCC (#2791).
+    // A select of a floating comparison's flags, comis and cmovCC (#2791, #4233).
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_SELECT, 0, { TIER1_BURS_FCOND, BUSTER_TIER1_BURS_NO_KID }, 3, TIER1_BURS_ACTION_KIND, TIER1_RULE_FLOAT_SELECT_COMPARE },
     // A select of a floating == or !='s flags, ucomis, cmovne and cmovp (#2922).
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_SELECT, 0, { TIER1_BURS_ECOND, BUSTER_TIER1_BURS_NO_KID }, 4, TIER1_BURS_ACTION_KIND, TIER1_RULE_FLOAT_SELECT_COMPARE },

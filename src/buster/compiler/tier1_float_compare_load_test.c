@@ -3,7 +3,8 @@
 //
 // #2829: scalar floating comparisons with a memory operand, included by tier1_emit_test.c after
 // tier1_float_select_emit_test.c. Generated IR covers predicates, consumers, addresses and motion barriers;
-// a register UCOMIS hardware oracle checks native truth values and MXCSR independently of the selected form.
+// a register hardware oracle (COMIS for <, <=, > and >=, UCOMIS for == and !=, C's comparisons, #4233) checks native
+// truth values and MXCSR independently of the selected form.
 // The readable input ends at a guard page, so an F32 comparison cannot silently widen its four-byte read.
 
 typedef struct Tier1FloatCompareLoadCase Tier1FloatCompareLoadCase;
@@ -171,18 +172,28 @@ static bool tier1_float_compare_load_function(Tier1EmitTest* test, const Tier1Fl
 
 // Read all three flags from an explicit register comparison. Predicate evaluation never performs another floating
 // operation, so quiet/signaling NaNs, denormals and existing sticky flags are observed exactly as the hardware sets them.
+// C's relational operators are IEC 60559's signaling comparisons, comis, which raise invalid for a quiet NaN too, and
+// == and != its quiet ones, ucomis (C23 F.3, #4233).
 static bool tier1_float_compare_load_oracle(uint32_t width, uint32_t predicate, uint64_t a, uint64_t b)
 {
     uint8_t below;
     uint8_t equal;
     uint8_t unordered;
+    const bool quiet = predicate == IR_EQ || predicate == IR_NE;
     if (width == 4)
     {
         float left;
         float right;
         memcpy(&left, &a, sizeof(left));
         memcpy(&right, &b, sizeof(right));
-        __asm__ volatile ("ucomiss %4, %3; setb %0; sete %1; setp %2" : "=qm"(below), "=qm"(equal), "=qm"(unordered) : "x"(left), "x"(right) : "cc", "memory");
+        if (quiet)
+        {
+            __asm__ volatile ("ucomiss %4, %3; setb %0; sete %1; setp %2" : "=qm"(below), "=qm"(equal), "=qm"(unordered) : "x"(left), "x"(right) : "cc", "memory");
+        }
+        else
+        {
+            __asm__ volatile ("comiss %4, %3; setb %0; sete %1; setp %2" : "=qm"(below), "=qm"(equal), "=qm"(unordered) : "x"(left), "x"(right) : "cc", "memory");
+        }
     }
     else
     {
@@ -190,7 +201,14 @@ static bool tier1_float_compare_load_oracle(uint32_t width, uint32_t predicate, 
         double right;
         memcpy(&left, &a, sizeof(left));
         memcpy(&right, &b, sizeof(right));
-        __asm__ volatile ("ucomisd %4, %3; setb %0; sete %1; setp %2" : "=qm"(below), "=qm"(equal), "=qm"(unordered) : "x"(left), "x"(right) : "cc", "memory");
+        if (quiet)
+        {
+            __asm__ volatile ("ucomisd %4, %3; setb %0; sete %1; setp %2" : "=qm"(below), "=qm"(equal), "=qm"(unordered) : "x"(left), "x"(right) : "cc", "memory");
+        }
+        else
+        {
+            __asm__ volatile ("comisd %4, %3; setb %0; sete %1; setp %2" : "=qm"(below), "=qm"(equal), "=qm"(unordered) : "x"(left), "x"(right) : "cc", "memory");
+        }
     }
     const bool holds = predicate == IR_EQ ? equal && !unordered : predicate == IR_NE ? !equal || unordered :
                        predicate == IR_LT ? below && !unordered : predicate == IR_LE ? (below || equal) && !unordered :
@@ -331,14 +349,20 @@ static void tier1_float_compare_load_case(Tier1EmitTest* test, const Tier1FloatC
                 if (error == TIER1_EMIT_OK)
                 {
                     uint32_t memories = 0;
+                    uint32_t wrong = 0;
+                    const bool equality = item->predicate == IR_EQ || item->predicate == IR_NE;
                     for (uint32_t r = 0; r < emitted.code.count; r += 1)
                     {
                         const X86Instruction record = emitted.code.records[r];
-                        const bool compare = record.form == X86_FORM_UCOMISS_X_XM32 || record.form == X86_FORM_UCOMISD_X_XM64 ||
-                                             record.form == X86_FORM_VUCOMISS_X_XM32 || record.form == X86_FORM_VUCOMISD_X_XM64;
-                        memories += compare && (record.mode & BUSTER_X86_MODE_MEMORY) != 0;
+                        const bool quiet = record.form == X86_FORM_UCOMISS_X_XM32 || record.form == X86_FORM_UCOMISD_X_XM64 ||
+                                           record.form == X86_FORM_VUCOMISS_X_XM32 || record.form == X86_FORM_VUCOMISD_X_XM64;
+                        const bool signaling = record.form == X86_FORM_COMISS_X_XM32 || record.form == X86_FORM_COMISD_X_XM64 ||
+                                               record.form == X86_FORM_VCOMISS_X_XM32 || record.form == X86_FORM_VCOMISD_X_XM64;
+                        memories += (quiet || signaling) && (record.mode & BUSTER_X86_MODE_MEMORY) != 0;
+                        wrong += equality ? signaling : quiet;
                     }
                     tier1_emit_test_expect(test, memories == (uint32_t)folds, "emission uses precisely the planned scalar memory compare");
+                    tier1_emit_test_expect(test, wrong == 0, "a relational comparison is comis and an equality ucomis (#4233)");
                     tier1_float_compare_load_execute(test, item, &emitted.code, edge);
                 }
             }
