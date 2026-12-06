@@ -704,12 +704,23 @@ static void tier1_float_unsigned_i32_storage(Tier1EmitTest* test)
     }
 }
 
+#include "tier1_float_unsigned_truncation_test.c"
+
 // One compile of a fixture (0 mixed, 1 the loop, 2 undefined operands, then the unsigned conversions), by one set of
-// options, run on the samples, or for an unsigned conversion on Tier 0's named values.
+// options, for test->allowed's target, run on the samples, or for an unsigned conversion on Tier 0's named values. At a
+// target with the signature's EVEX form (#4235), its conversion is that form alone, and a truncation runs on
+// tier1_float_truncation_edges' samples too.
 static void tier1_float_compile(Tier1EmitTest* test, uint32_t fixture, bool rematerialize, uint32_t vector_mask, bool keep_pointer)
 {
     IrFunction function;
     const bool conversion = fixture >= BUSTER_TIER1_FLOAT_UNSIGNED_FIRST;
+    const uint32_t signature = conversion ? fixture - BUSTER_TIER1_FLOAT_UNSIGNED_FIRST : 0;
+    const bool truncation = conversion && tier0_test_unsigned_to[signature] == BUSTER_TYPED_CLASS_U64;
+    // The signature's bit of the target's unsigned qword forms (tier1_select_unsigned_qword_forms) and its form.
+    const uint32_t form_bit = signature == 0 ? 2u : signature == 1 ? 1u : signature == 2 ? 8u : 4u;
+    const uint16_t native_form = signature == 0 ? X86_FORM_VCVTUSI2SD_X_X_RM64 : signature == 1 ? X86_FORM_VCVTUSI2SS_X_X_RM64 :
+                                 signature == 2 ? X86_FORM_VCVTTSD2USI_R64_XM64 : X86_FORM_VCVTTSS2USI_R64_XM32;
+    const bool native = conversion && (tier1_select_unsigned_qword_forms(test->allowed) & form_bit) != 0;
     const char* text = conversion ? tier1_float_unsigned_texts[fixture - BUSTER_TIER1_FLOAT_UNSIGNED_FIRST] : tier1_float_undefined_text;
     const String8 parsed = { .pointer = (char*)text, .length = strlen(text) };
     const bool created = fixture == 0 ? tier1_float_mixed_function(&test->input, &function) : fixture == 1 ? tier1_float_loop_function(&test->input, &function) :
@@ -762,6 +773,28 @@ static void tier1_float_compile(Tier1EmitTest* test, uint32_t fixture, bool rema
             }
         }
         tier1_emit_test_expect(test, classes, "floating values are the vector class's, in the allowed xmm registers");
+        if (conversion)
+        {
+            // The target's EVEX form replaces the software sequence (its cmovns or cmovae) where it has it, and only there.
+            const uint16_t sequence_form = truncation ? X86_FORM_CMOVAE_R64_RM64 : X86_FORM_CMOVNS_R64_RM64;
+            uint32_t forms = 0;
+            uint32_t sequences = 0;
+            for (uint32_t r = 0; r < emitted.code.count; r += 1)
+            {
+                forms += emitted.code.records[r].form == native_form;
+                sequences += emitted.code.records[r].form == sequence_form;
+            }
+            tier1_emit_test_expect(test, forms == (native ? 1u : 0u) && sequences == (native ? 0u : 1u), "an unsigned I64's conversion is the target's single EVEX form or the software sequence");
+            if (native && truncation && !keep_pointer)
+            {
+                // #4235: clang's code, the truncation into rax and the return, 7 bytes.
+                const X86Instruction* records = emitted.code.records;
+                uint8_t machine[BUSTER_X86_ENCODER_CAPACITY(2)];
+                const bool alone = emitted.code.count == 2 && records[0].form == native_form && records[0].reg == X86_REGISTER_RAX && records[0].rm == 0 && records[1].form == X86_FORM_RET;
+                const int64_t size = alone ? x86_encode(records, 2, machine, sizeof(machine), 0, 0) : 0;
+                tier1_emit_test_expect(test, alone && size == 7, "an unsigned I64's truncation at a target with its EVEX form is that form into rax and the return, 7 bytes");
+            }
+        }
         void* executable = MAP_FAILED;
         uint64_t bytes = 0;
         tier1_float_misaligned = 0;
@@ -840,7 +873,11 @@ static void tier1_float_compile(Tier1EmitTest* test, uint32_t fixture, bool rema
             }
             if (conversion)
             {
-                tier1_float_unsigned_run(test, executable, fixture - BUSTER_TIER1_FLOAT_UNSIGNED_FIRST, rematerialize, vector_mask, keep_pointer);
+                tier1_float_unsigned_run(test, executable, signature, rematerialize, vector_mask, keep_pointer);
+            }
+            if (native && truncation)
+            {
+                tier1_float_truncation_edges(test, executable, signature == 2 ? 8 : 4);
             }
             tier1_emit_test_expect(test, tier1_float_misaligned == 0, "every call keeps the stack 16 bytes aligned");
         }
@@ -894,11 +931,13 @@ static void tier1_float_unsigned_dword_memory(Tier1EmitTest* test)
     }
 }
 
-// The real target can admit either form independently. A register conversion does not use
-// embedded rounding or a mask, and preserves the software path on targets lacking its form.
+// The real target can admit each form independently: bits 0 and 1 the conversions to float and double, bits 2 and 3 the
+// truncations from them (#4235). A register conversion does not use embedded rounding or a mask, and preserves the
+// software path on targets lacking its form. A truncation reads its operand in any of the 32 xmm registers, the EVEX
+// form's, and writes the destination alone.
 static void tier1_float_unsigned_i64_forms(Tier1EmitTest* test)
 {
-    for (uint32_t mask = 0; mask < 4; mask += 1)
+    for (uint32_t mask = 0; mask < 16; mask += 1)
     {
         for (uint32_t width = 4; width <= 8; width += 4)
         {
@@ -915,6 +954,20 @@ static void tier1_float_unsigned_i64_forms(Tier1EmitTest* test)
                                    rows[1].reg == 7 && rows[1].vvvv == 7 && rows[1].rm == X86_REGISTER_R9 :
                                    count > 2 && rows[count - 1].form != form,
                                    "only the admitted unsigned qword register conversion replaces the software sequence");
+            const Tier1SelectHoles truncation = { .rule = TIER1_RULE_FLOAT_CONVERT_WIDE, .scale = BUSTER_TIER1_FLOAT_TO_UNSIGNED,
+                .source_width = (uint8_t)width, .width = 8, .left = BUSTER_TIER1_EMIT_VECTOR_LOCATION + 23, .destination = X86_REGISTER_R9,
+                .unsigned_i64_float_forms = (uint8_t)mask };
+            const uint32_t truncated = tier1_select_fixed(&truncation, rows);
+            const bool truncates = (mask & (width == 4 ? 4u : 8u)) != 0;
+            const uint16_t truncation_form = width == 4 ? X86_FORM_VCVTTSS2USI_R64_XM32 : X86_FORM_VCVTTSD2USI_R64_XM64;
+            bool software = true;
+            for (uint32_t r = 0; r < truncated; r += 1)
+            {
+                software &= rows[r].form != truncation_form;
+            }
+            tier1_emit_test_expect(test, truncates ? truncated == 1 && rows[0].form == truncation_form && rows[0].reg == X86_REGISTER_R9 && rows[0].rm == 23 &&
+                                   rows[0].mode == 0 : truncated > 2 && software,
+                                   "only the admitted unsigned qword register truncation replaces the software sequence");
         }
     }
 }
@@ -1266,6 +1319,38 @@ static void tier1_float_fma_factor_addresses(Tier1EmitTest* test)
 
 #include "tier1_float_resize_load_test.c"
 #include "tier1_float_unsigned_qword_load_test.c"
+#include "tier1_float_constant_conversion_test.c"
+
+// The unsigned conversions' fixtures, by every set of options, for targets above the baseline: x86-64-v3, which keeps the
+// software sequences, and x86-64-v4 and znver5, whose EVEX forms replace all four (#4235's truncations among them).
+static void tier1_float_unsigned_targets(Tier1EmitTest* test)
+{
+    static const char* targets[] = { "x86-64-v3", "x86-64-v4", "znver5" };
+    uint8_t* allowed = malloc(X86_FORM_COUNT);
+    uint8_t* original_allowed = test->allowed;
+    tier1_emit_test_expect(test, allowed != NULL, "the unsigned conversions' targets have a form table");
+    for (uint32_t arch = 0; allowed != NULL && arch < BUSTER_ARRAY_LENGTH(targets); arch += 1)
+    {
+        X86Target policy = {0};
+        const bool parsed = x86_target_parse(targets[arch], strlen(targets[arch]), &policy);
+        tier1_emit_test_expect(test, parsed, "an unsigned conversions' target parses");
+        if (parsed)
+        {
+            x86_target_forms(&policy, allowed);
+            test->allowed = allowed;
+            tier1_emit_test_expect(test, tier1_select_unsigned_qword_forms(allowed) == (arch == 0 ? 0u : 15u), "x86-64-v3 has no unsigned qword form, x86-64-v4 and znver5 all four");
+            for (uint32_t fixture = BUSTER_TIER1_FLOAT_UNSIGNED_FIRST; fixture < BUSTER_TIER1_FLOAT_FIXTURES; fixture += 1)
+            {
+                for (uint32_t variant = 0; variant < 8; variant += 1)
+                {
+                    tier1_float_compile(test, fixture, (variant & 1) != 0, (variant & 2) != 0 ? 0x7u : 0, (variant & 4) != 0);
+                }
+            }
+        }
+    }
+    test->allowed = original_allowed;
+    free(allowed);
+}
 
 static void tier1_float_cases(Tier1EmitTest* test)
 {
@@ -1277,6 +1362,8 @@ static void tier1_float_cases(Tier1EmitTest* test)
     tier1_float_resize_load_tests(test);
     tier1_float_unsigned_dword_memory(test);
     tier1_float_unsigned_qword_load_tests(test);
+    tier1_float_constant_conversion_tests(test);
+    tier1_float_truncation_load_tests(test);
     tier1_float_first_fma_load(test);
     tier1_float_fma_loads(test);
     tier1_float_fma_addend_addresses(test);
@@ -1293,6 +1380,7 @@ static void tier1_float_cases(Tier1EmitTest* test)
             tier1_float_compile(test, fixture, (variant & 1) != 0, (variant & 2) != 0 ? few : 0, (variant & 4) != 0);
         }
     }
+    tier1_float_unsigned_targets(test);
     tier1_float_unsigned_i32_storage(test);
     tier1_float_negation_operands(test);
     // Some compile saves an xmm register around a call, so the rows' check reads such stores, not none (#1116).

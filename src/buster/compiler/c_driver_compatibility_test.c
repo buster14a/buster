@@ -203,6 +203,60 @@ static void cc_compat_failure(CCCompatibilityTest* test, const char* name, const
     cc_compat_release(&run);
 }
 
+// Dependency-only -o belongs to publication, including when -MF selects another path (#4222). Neither output may
+// be removed by primary-output cleanup, before or after a successful preprocessing run.
+static void cc_compat_dependency_only_failures(CCCompatibilityTest* test)
+{
+    static const char* const modes[] = { "-M", "-MM" };
+    static const char* const names[] = { "-o", "-MF", "-o then -MF", "-MF then -o" };
+    static const char* const destinations[][5] = {
+        { "-o", "keep.d", NULL },
+        { "-MF", "keep.d", NULL },
+        { "-o", "keep.d", "-MF", "named.d", NULL },
+        { "-MF", "named.d", "-o", "keep.d", NULL },
+    };
+    for (uint32_t mode = 0; mode < sizeof(modes) / sizeof(modes[0]); mode += 1)
+    {
+        for (uint32_t destination = 0; destination < sizeof(destinations) / sizeof(destinations[0]); destination += 1)
+        {
+            for (uint32_t failure = 0; failure < 2; failure += 1)
+            {
+                const bool prepared = cc_compat_write(test, "keep.d", "previous dependency output\n") &&
+                                      cc_compat_write(test, "named.d", "previous named output\n");
+                const char* arguments[10] = {
+                    modes[mode],
+                    failure == 0 ? "missing.c" : "a.c",
+                    "-MT",
+                    failure == 0 ? "output" : "bad\ntarget",
+                };
+                uint32_t count = 4;
+                for (uint32_t i = 0; destinations[destination][i] != NULL; i += 1)
+                {
+                    arguments[count++] = destinations[destination][i];
+                }
+                arguments[count] = NULL;
+                CCCompatibilityRun run = cc_compat_run(test, test->compiler, NULL, arguments);
+                char* kept = cc_compat_read(test, "keep.d");
+                char* named = cc_compat_read(test, "named.d");
+                const bool preserved = prepared && run.status == 1 && kept != NULL && named != NULL &&
+                                       strcmp(kept, "previous dependency output\n") == 0 && strcmp(named, "previous named output\n") == 0;
+                char name[192];
+                snprintf(name, sizeof(name), "%s with %s preserves both files after %s failure", modes[mode], names[destination],
+                         failure == 0 ? "preprocessing" : "rule construction");
+                cc_compat_expect(test, preserved, name);
+                if (!preserved)
+                {
+                    fprintf(stderr, "  status %d, keep.d: %s, named.d: %s, diagnostics: %s\n", run.status,
+                            kept != NULL ? kept : "(missing)", named != NULL ? named : "(missing)", run.errors != NULL ? run.errors : "(missing)");
+                }
+                free(kept);
+                free(named);
+                cc_compat_release(&run);
+            }
+        }
+    }
+}
+
 // A temporary sibling must not add characters to a destination basename. Exercise both sides of the old 11-byte
 // suffix boundary and the directory's actual limit, then a default .d derived from a maximum-length object name.
 static void cc_compat_long_depfiles(CCCompatibilityTest* test)
@@ -667,6 +721,209 @@ static void cc_compat_preprocessor_languages(CCCompatibilityTest* test)
     }
 }
 
+// Whether the fixture files `a` and `b` hold the same bytes.
+static bool cc_compat_same_files(CCCompatibilityTest* test, const char* a, const char* b)
+{
+    char path[2][PATH_MAX];
+    snprintf(path[0], sizeof(path[0]), "%s/%s", test->directory, a);
+    snprintf(path[1], sizeof(path[1]), "%s/%s", test->directory, b);
+    FILE* first = fopen(path[0], "rb");
+    FILE* second = fopen(path[1], "rb");
+    bool result = first != NULL && second != NULL;
+    int left = 0;
+    int right = 0;
+    while (result && left != EOF)
+    {
+        left = fgetc(first);
+        right = fgetc(second);
+        result = left == right;
+    }
+    if (first != NULL)
+    {
+        fclose(first);
+    }
+    if (second != NULL)
+    {
+        fclose(second);
+    }
+    return result;
+}
+
+// What each input asks of a command, and the options' spellings, as clang's driver reads them: a linker input that -E,
+// -M, -c or -fsyntax-only leaves unused is said to be, and is never preprocessed (#4220); one that doesn't exist is an
+// error (#4226); a source language buster doesn't compile is refused rather than read as C, unless -x says C (#4220);
+// -l and -L, joined or with their operand, are unused by -E and -M (#4224); -oFILE is -o FILE (#4225); and `-o -` puts
+// -c's object on standard output, a C unit's or an assembly one's (#4221).
+static void cc_compat_input_actions(CCCompatibilityTest* test)
+{
+    const bool files = cc_compat_write(test, "unused.o", "never read\n") && cc_compat_write(test, "unit.c", "int unit(void) { return 7; }\n") &&
+                       cc_compat_write(test, "language.cpp", "#ifdef __cplusplus\ncxx_mode\n#else\nc_mode\n#endif\n") &&
+                       cc_compat_write(test, "stub.S", "#define VALUE 7\n.text\n.globl stub\nstub:\n mov $VALUE, %eax\n ret\n.section .note.GNU-stack,\"\",@progbits\n");
+    cc_compat_expect(test, files, "write input action fixtures");
+    const char* const plain[] = { "-E", "-P", "unit.c", NULL };
+    CCCompatibilityRun expected = cc_compat_run(test, test->compiler, NULL, plain);
+    const bool preprocessed = files && expected.status == 0 && expected.output != NULL && strstr(expected.output, "return 7") != NULL;
+    cc_compat_expect(test, preprocessed, "preprocess the input action fixture");
+    static const struct
+    {
+        const char* name;
+        const char* arguments[12];
+        // 0: succeeds, printing `expected`'s text (or nothing, where `empty`); 1: fails with `diagnostic` and no output.
+        int failure;
+        bool empty;
+        const char* diagnostic;
+        const char* output;
+    } cases[] = {
+        { "-E leaves an object unread beside a source and its one -o", { "-E", "-P", "unit.c", "unused.o", "-o", "unit.i", NULL }, 0, false, "linker input unused", "unit.i" },
+        { "-E of an object alone prints nothing", { "-E", "-P", "unused.o", NULL }, 0, true, "linker input unused", NULL },
+        { "-M of an object alone prints no rule", { "-M", "unused.o", NULL }, 0, true, "linker input unused", NULL },
+        { "-E refuses a C++ source", { "-E", "-P", "language.cpp", NULL }, 1, true, "unsupported input language for 'language.cpp'", NULL },
+        { "-E of a missing object fails", { "-E", "-P", "missing.o", NULL }, 1, true, "no such file or directory: 'missing.o'", NULL },
+        { "-E takes joined -l and -L", { "-E", "-P", "-L.", "-lm", "unit.c", NULL }, 0, false, NULL, NULL },
+        { "-E takes separate -l and -L and their operands", { "-E", "-P", "-L", ".", "-l", "m", "unit.c", NULL }, 0, false, NULL, NULL },
+        { "-E takes -oFILE", { "-E", "-P", "unit.c", "-ojoined.i", NULL }, 0, false, NULL, "joined.i" },
+        { "-c of a missing object fails", { "-c", "missing.o", NULL }, 1, true, "no such file or directory: 'missing.o'", NULL },
+        { "-fsyntax-only of a missing object fails", { "-fsyntax-only", "missing.o", NULL }, 1, true, "no such file or directory: 'missing.o'", NULL },
+        { "-c of an existing object leaves it unused", { "-c", "unused.o", NULL }, 0, true, "linker input unused", NULL },
+    };
+    for (uint32_t i = 0; preprocessed && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        if (cases[i].output != NULL)
+        {
+            char stale[PATH_MAX];
+            snprintf(stale, sizeof(stale), "%s/%s", test->directory, cases[i].output);
+            unlink(stale);
+        }
+        CCCompatibilityRun run = cc_compat_run(test, test->compiler, NULL, cases[i].arguments);
+        char* written = cases[i].output != NULL ? cc_compat_read(test, cases[i].output) : NULL;
+        const char* text = cases[i].output != NULL ? written : run.output;
+        const bool status = cases[i].failure != 0 ? run.status == 1 : run.status == 0;
+        const bool printed = text != NULL && (cases[i].empty ? text[0] == 0 : strcmp(text, expected.output) == 0) &&
+                             (cases[i].output == NULL || (run.output != NULL && run.output[0] == 0));
+        const bool said = run.errors != NULL && (cases[i].diagnostic != NULL ? strstr(run.errors, cases[i].diagnostic) != NULL : run.errors[0] == 0) &&
+                          strstr(run.errors, "usage:") == NULL;
+        cc_compat_expect(test, status && printed && said, cases[i].name);
+        if (!(status && printed && said))
+        {
+            fprintf(stderr, "  %s: status %d, output: %s\n  diagnostics: %s\n", cases[i].name, run.status, text != NULL ? text : "(missing)",
+                    run.errors != NULL ? run.errors : "(missing)");
+        }
+        free(written);
+        cc_compat_release(&run);
+    }
+    // -l's and -L's operands are theirs, not inputs: -M's rule names unit.c alone, as clang's does.
+    const char* const separate_rule[] = { "-M", "-l", "m", "-L", ".", "unit.c", NULL };
+    CCCompatibilityRun rule = cc_compat_run(test, test->compiler, NULL, separate_rule);
+    CCCompatibilityRun clang_rule = cc_compat_run(test, test->clang, NULL, separate_rule);
+    cc_compat_expect(test, rule.status == 0 && clang_rule.status == 0 && rule.output != NULL && clang_rule.output != NULL &&
+                               cc_compat_rule_equal(rule.output, clang_rule.output),
+                     "-M with separate -l and -L writes clang's rule");
+    cc_compat_release(&rule);
+    cc_compat_release(&clang_rule);
+    // -x c still makes a C source of any name.
+    const char* const forced[] = { "-E", "-P", "-x", "c", "language.cpp", NULL };
+    CCCompatibilityRun forced_run = cc_compat_run(test, test->compiler, NULL, forced);
+    cc_compat_expect(test, forced_run.status == 0 && forced_run.output != NULL && strstr(forced_run.output, "c_mode") != NULL && strstr(forced_run.output, "cxx_mode") == NULL,
+                     "-x c preprocesses a .cpp name as C");
+    cc_compat_release(&forced_run);
+    cc_compat_release(&expected);
+    // -c's object by -oFILE and by -o FILE, and on standard output by -o -, for a C unit and an assembly one.
+    static const char* const units[][2] = { { "unit.c", "unit-separate.o" }, { "stub.S", "stub-separate.o" } };
+    for (uint32_t u = 0; files && u < 2; u += 1)
+    {
+        char dash[PATH_MAX];
+        snprintf(dash, sizeof(dash), "%s/-", test->directory);
+        unlink(dash);
+        const char* const separate[] = { "-c", units[u][0], "-o", units[u][1], NULL };
+        CCCompatibilityRun separate_run = cc_compat_run(test, test->compiler, NULL, separate);
+        const char* const joined[] = { "-c", units[u][0], "-ojoined.o", NULL };
+        CCCompatibilityRun joined_run = cc_compat_run(test, test->compiler, NULL, joined);
+        cc_compat_expect(test, separate_run.status == 0 && joined_run.status == 0 && cc_compat_same_files(test, units[u][1], "joined.o"),
+                         u == 0 ? "-c takes -oFILE for a C unit" : "-c takes -oFILE for an assembly unit");
+        // Standard output's object is the full pipeline's, which a plain -c's tape path leaves to it (--no-tape's).
+        const char* const reference[] = { "-c", "--no-tape", units[u][0], "-o", "reference.o", NULL };
+        CCCompatibilityRun reference_run = cc_compat_run(test, test->compiler, NULL, reference);
+        const char* const dashed[] = { "-c", units[u][0], "-o", "-", NULL };
+        CCCompatibilityRun dashed_run = cc_compat_run(test, test->compiler, NULL, dashed);
+        // capture.out holds the run's standard output until the next run.
+        cc_compat_expect(test, reference_run.status == 0 && dashed_run.status == 0 && access(dash, F_OK) != 0 && cc_compat_same_files(test, "reference.o", "capture.out"),
+                         u == 0 ? "-c -o - writes a C unit's object to standard output" : "-c -o - writes an assembly unit's object to standard output");
+        cc_compat_release(&separate_run);
+        cc_compat_release(&joined_run);
+        cc_compat_release(&reference_run);
+        cc_compat_release(&dashed_run);
+    }
+    // -fzvector, which buster refuses for C, is clang's to ignore for assembly, by its suffix or -x, whatever compiles
+    // it (#4227); beside a C source it is still refused.
+    const char* const zvector[] = { "-c", "-mzvector", "stub.S", "-o", "zvector.o", NULL };
+    CCCompatibilityRun zvector_run = cc_compat_run(test, test->compiler, NULL, zvector);
+    const char* const explicit_zvector[] = { "-c", "-mzvector", "-x", "assembler-with-cpp", "stub.S", "-o", "explicit.o", NULL };
+    CCCompatibilityRun explicit_run = cc_compat_run(test, test->compiler, NULL, explicit_zvector);
+    cc_compat_expect(test, zvector_run.status == 0 && explicit_run.status == 0 && cc_compat_same_files(test, "zvector.o", "stub-separate.o") &&
+                               cc_compat_same_files(test, "explicit.o", "stub-separate.o"),
+                     "-c takes -mzvector for an assembler-with-cpp source");
+    cc_compat_release(&zvector_run);
+    cc_compat_release(&explicit_run);
+    const char* const mixed_zvector[] = { "-fsyntax-only", "-mzvector", "stub.S", "unit.c", NULL };
+    CCCompatibilityRun mixed_run = cc_compat_run(test, test->compiler, NULL, mixed_zvector);
+    cc_compat_expect(test, mixed_run.status != 0 && mixed_run.errors != NULL && strstr(mixed_run.errors, "-fzvector") != NULL,
+                     "-mzvector beside a C source is still refused when compiling");
+    cc_compat_release(&mixed_run);
+}
+
+// A refusal known before the sources are read is said without reading standard input (#4223): its writer keeps the
+// pipe open and writes nothing, so a compiler that read it to its end would wait until the writer's alarm. The writer
+// must still run when the compiler has answered.
+static void cc_compat_refusal_before_input(CCCompatibilityTest* test)
+{
+    char fifo[PATH_MAX];
+    snprintf(fifo, sizeof(fifo), "%s/held.fifo", test->directory);
+    const bool made = mkfifo(fifo, 0600) == 0;
+    static const struct
+    {
+        const char* arguments[8];
+        const char* diagnostic;
+    } cases[] = {
+        { { "-c", "--tier1-strict", "-x", "c", "-", "-o", "held.o", NULL }, "--tier1-strict needs --tier1" },
+        { { "-c", "-fsanitize=address", "-x", "c", "-", "-o", "held.o", NULL }, "-fsanitize=address" },
+    };
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        // Each case's own writer, which holds the FIFO open and never writes. The alarm ends it, and with it a compiler
+        // that waits for its input, which then fails the case rather than the harness hanging (#4223).
+        fflush(NULL);
+        const pid_t writer = made ? fork() : -1;
+        if (writer == 0)
+        {
+            alarm(10);
+            const int fd = open(fifo, O_WRONLY);
+            while (fd >= 0)
+            {
+                pause();
+            }
+            _exit(1);
+        }
+        CCCompatibilityRun run = writer > 0 ? cc_compat_run(test, test->compiler, "held.fifo", cases[i].arguments) : (CCCompatibilityRun){ .status = -1 };
+        int status = 0;
+        const bool waiting = writer > 0 && waitpid(writer, &status, WNOHANG) == 0;
+        const bool said = run.status == 1 && run.errors != NULL && strstr(run.errors, cases[i].diagnostic) != NULL;
+        cc_compat_expect(test, made && waiting && said, i == 0 ? "Tier 1's refusal doesn't wait for standard input" : "an instrumentation refusal doesn't wait for standard input");
+        if (!(made && waiting && said))
+        {
+            fprintf(stderr, "  held input: status %d, writer %s, diagnostics: %s\n", run.status, waiting ? "waiting" : "gone", run.errors != NULL ? run.errors : "(missing)");
+        }
+        cc_compat_release(&run);
+        if (writer > 0)
+        {
+            kill(writer, SIGKILL);
+            while (waitpid(writer, &status, 0) < 0 && errno == EINTR)
+            {
+            }
+        }
+    }
+    unlink(fifo);
+}
+
 // A FIFO has no size. The writer blocks in open until the compiler opens it, then the compiler reads until the
 // writer closes. The alarm keeps a compiler that never opens the FIFO from leaving the writer waiting.
 static void cc_compat_fifo_source(CCCompatibilityTest* test)
@@ -830,6 +1087,8 @@ static int driver_compatibility_tests(const char* compiler, const char* clang)
         cc_compat_expect(&test, files, "write CC fixtures");
         cc_compat_warning_options(&test);
         cc_compat_preprocessor_languages(&test);
+        cc_compat_input_actions(&test);
+        cc_compat_refusal_before_input(&test);
         cc_compat_show_includes(&test);
         const char* const basic[] = { "-M", "./a.c", NULL };
         cc_compat_oracle(&test, "-M defaults and leading ./ normalization", NULL, basic, NULL);
@@ -916,6 +1175,7 @@ static int driver_compatibility_tests(const char* compiler, const char* clang)
         cc_compat_oracle(&test, "option values cannot become driver actions", NULL, action_value, "-E");
         const char* const absent[] = { "-M", "-MF", "keep.d", "missing.c", NULL };
         cc_compat_failure(&test, "preprocessing failure preserves old depfile", NULL, absent);
+        cc_compat_dependency_only_failures(&test);
         const char* const malformed[] = { "-c", "-MD", "-MF", "keep.d", "bad.c", NULL };
         cc_compat_failure(&test, "semantic failure preserves old depfile", NULL, malformed);
         const char* const bad_target[] = { "-M", "-MF", "keep.d", "-MT", "bad\ntarget", "a.c", NULL };

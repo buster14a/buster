@@ -17,7 +17,9 @@
 // comma-separated list of `tier0` (-c --no-tape), `tier1` (-c --no-tape --tier1) and `tape` (-c --tape, which -g
 // needs), `tape` by default. The CI comparison requests all three. Each build compiles its units at once. The tape path's build checks
 // each object's .comment for the tape marker. For a unit the path leaves, the failure line gives the reason from
-// BUSTER_TEST_TAPE_BAILS. Each build then runs, in order:
+// BUSTER_TEST_TAPE_BAILS. It compiles each unit by `-c --tape-pipe` too (#3743, sqlite_test_piped), whose object must be
+// --tape's byte for byte, compiled again where the two compiles read other clocks (rad_test_pipe_same); its line says
+// whether those compiles piped. Each build then runs, in order:
 // - metagen over a copy of the tree's sources without their generated files, from its build directory, where build.sh
 //   runs it (it finds the sources from its own path: a copy of each build's program is run there, and removed after
 //   the run): the generated files it writes are compared;
@@ -466,9 +468,117 @@ static void rad_test_bail_reason(Arena* arena, const char* path, char* reason, u
     arena_pop_to(arena, mark);
 }
 
+// The pipe's check's files of one unit (rad_test_build): the --tape object, the --tape-pipe one, its compile's output and
+// its BUSTER_TEST_TAPE_PIPED setting, and the --tape object and output of a compile again.
+typedef struct RadTestPipe RadTestPipe;
+struct RadTestPipe
+{
+    char object[PATH_MAX];
+    char piped[PATH_MAX];
+    char log[PATH_MAX];
+    char windows[PATH_MAX];
+    char setting[PATH_MAX + 32];
+    char again[PATH_MAX];
+    char again_log[PATH_MAX];
+};
+
+// The most distinct strings a compile's clock leaves in an object that rad_test_stamps keeps, and the pipe's check's
+// compiles again where two compiles' clocks differed.
+#define BUSTER_RAD_TEST_STAMPS 8
+#define BUSTER_RAD_TEST_CLOCK_TRIES 3
+
+static inline bool rad_test_digit(char c)
+{
+    return c >= '0' && c <= '9';
+}
+
+// The strings a compile's clock leaves in the object at `path`, __TIME__'s ("hh:mm:ss") and __DATE__'s ("Mmm dd
+// yyyy"), each distinct one once, into `stamps`. Returns how many: one more than BUSTER_RAD_TEST_STAMPS where there are
+// more. (A byte at a time: it reads an object only after the pipe's check found it differ.)
+static uint32_t rad_test_stamps(Arena* arena, const char* path, char stamps[BUSTER_RAD_TEST_STAMPS][12])
+{
+    const uint64_t mark = arena->length;
+    struct stat status;
+    const char* bytes = stat(path, &status) == 0 ? measure_compile_read(arena, path) : NULL;
+    const uint64_t size = bytes != NULL ? (uint64_t)status.st_size : 0;
+    uint32_t count = 0;
+    for (uint64_t i = 0; i + 11 <= size && count <= BUSTER_RAD_TEST_STAMPS; i += 1)
+    {
+        const char* const c = bytes + i;
+        const bool time = rad_test_digit(c[0]) && rad_test_digit(c[1]) && c[2] == ':' && rad_test_digit(c[3]) && rad_test_digit(c[4]) && c[5] == ':' &&
+                          rad_test_digit(c[6]) && rad_test_digit(c[7]);
+        const bool date = c[0] >= 'A' && c[0] <= 'Z' && c[1] >= 'a' && c[1] <= 'z' && c[2] >= 'a' && c[2] <= 'z' && c[3] == ' ' && (c[4] == ' ' || rad_test_digit(c[4])) &&
+                          rad_test_digit(c[5]) && c[6] == ' ' && rad_test_digit(c[7]) && rad_test_digit(c[8]) && rad_test_digit(c[9]) && rad_test_digit(c[10]);
+        char stamp[12] = { 0 };
+        memcpy(stamp, c, time ? 8u : date ? 11u : 0u);
+        bool known = !time && !date;
+        for (uint32_t k = 0; !known && k < count; k += 1)
+        {
+            known = memcmp(stamps[k], stamp, sizeof(stamp)) == 0;
+        }
+        if (!known && count < BUSTER_RAD_TEST_STAMPS)
+        {
+            memcpy(stamps[count], stamp, sizeof(stamp));
+        }
+        count += !known;
+    }
+    arena_pop_to(arena, mark);
+    return count;
+}
+
+// Whether the compiles of the objects at `a` and `b` read the same clock: the same strings of it in both.
+static bool rad_test_same_clock(Arena* arena, const char* a, const char* b)
+{
+    char first[BUSTER_RAD_TEST_STAMPS][12];
+    char second[BUSTER_RAD_TEST_STAMPS][12];
+    const uint32_t count = rad_test_stamps(arena, a, first);
+    bool same = count <= BUSTER_RAD_TEST_STAMPS && rad_test_stamps(arena, b, second) == count;
+    for (uint32_t i = 0; same && i < count; i += 1)
+    {
+        bool found = false;
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            found = found || memcmp(first[i], second[k], sizeof(first[i])) == 0;
+        }
+        same = found;
+    }
+    return same;
+}
+
+// The pipe's check of one unit (sqlite_test_piped): whether its --tape-pipe object (`piped`, by `pipe_arguments`) is its
+// --tape object (`object`), byte for byte. lnk.c embeds __TIME__ and every unit __DATE__, and the path's string
+// merging keeps one copy or two of another string depending on them, so two compiles a second apart differ by more than
+// the stamps. Where the objects differ and so do their clocks, both are compiled again at once, --tape's into `again`
+// (`tape_arguments` with that output, at `output`), at most BUSTER_RAD_TEST_CLOCK_TRIES times: objects of one clock
+// that differ are the pipe's failure. `*tries` receives how many times they were compiled again.
+static bool rad_test_pipe_same(Arena* arena, char** tape_arguments, uint32_t output, char** pipe_arguments, const RadTestPipe* pipe, uint32_t* tries)
+{
+    bool same = measure_compile_same(arena, pipe->object, pipe->piped);
+    bool clocks = !same && !rad_test_same_clock(arena, pipe->object, pipe->piped);
+    char* const object = tape_arguments[output];
+    tape_arguments[output] = (char*)pipe->again;
+    *tries = 0;
+    while (!same && clocks && *tries < BUSTER_RAD_TEST_CLOCK_TRIES)
+    {
+        // The pipe's log says the last compile's windows alone (the driver appends a line a compile).
+        unlink(pipe->windows);
+        const pid_t tape = rad_test_start(tape_arguments, pipe->again_log, NULL, BUSTER_RAD_TEST_COMPILE_SECONDS);
+        const pid_t piped = rad_test_start(pipe_arguments, pipe->log, pipe->setting, BUSTER_RAD_TEST_COMPILE_SECONDS);
+        const int tape_status = rad_test_finish(tape);
+        const int piped_status = rad_test_finish(piped);
+        const bool compiled = tape_status == 0 && piped_status == 0;
+        same = compiled && measure_compile_same(arena, pipe->again, pipe->piped);
+        clocks = compiled && !same && !rad_test_same_clock(arena, pipe->again, pipe->piped);
+        *tries += 1;
+    }
+    tape_arguments[output] = object;
+    return same;
+}
+
 // Builds build `b`'s programs into DIR/BUILD/NAME: its five units compiled at once into DIR/BUILD/NAME.o (each's errors
-// in DIR/BUILD/NAME.log), the tape path's checked to be that path's objects, then each linked by clang. Returns whether
-// every program was built.
+// in DIR/BUILD/NAME.log), the tape path's checked to be that path's objects, then each linked by clang. The tape path's
+// build compiles each unit by `-c --tape-pipe` too, at the same time, into DIR/BUILD/NAME.pipe.o, which must be the same
+// bytes (rad_test_pipe_same). Returns whether every program was built.
 static bool rad_test_build(Arena* arena, RadTest* t, uint32_t b, char blake3[BUSTER_RAD_TEST_BLAKE3][PATH_MAX])
 {
     char build[PATH_MAX];
@@ -483,13 +593,27 @@ static bool rad_test_build(Arena* arena, RadTest* t, uint32_t b, char blake3[BUS
     char bails[BUSTER_RAD_TEST_PROGRAMS][PATH_MAX];
     char bail_settings[BUSTER_RAD_TEST_PROGRAMS][PATH_MAX + 32];
     pid_t compiles[BUSTER_RAD_TEST_PROGRAMS];
+    // The pipe's check's (the tape path's build alone): each unit's compile by --tape-pipe beside its --tape one.
+    RadTestPipe* const pipes = b == RAD_TEST_TAPE ? BUSTER_ARENA_PUSH_ARRAY(arena, RadTestPipe, BUSTER_RAD_TEST_PROGRAMS) : NULL;
+    char* tape_arguments[BUSTER_RAD_TEST_PROGRAMS][BUSTER_RAD_TEST_ARGUMENTS + 1];
+    char* pipe_arguments[BUSTER_RAD_TEST_PROGRAMS][BUSTER_RAD_TEST_ARGUMENTS + 2];
+    uint32_t outputs[BUSTER_RAD_TEST_PROGRAMS];
+    pid_t piped_compiles[BUSTER_RAD_TEST_PROGRAMS];
+    char fault[256];
+    const char* const fault_option = sqlite_test_pipe_fault(fault, sizeof(fault));
+    ok = ok && (b != RAD_TEST_TAPE || pipes != NULL);
     for (uint32_t p = 0; p < BUSTER_RAD_TEST_PROGRAMS; p += 1)
     {
         const char* const name = rad_test_programs[p].name;
         ok = ok && sqlite_test_path(sources[p], "%s/src/%s", t->tree, rad_test_programs[p].unit) && sqlite_test_path(objects[p], "%s/%s.o", build, name) &&
              sqlite_test_path(logs[p], "%s/%s.log", build, name) && sqlite_test_path(bails[p], "%s/%s.bails", build, name) &&
              snprintf(bail_settings[p], sizeof(bail_settings[p]), "BUSTER_TEST_TAPE_BAILS=%s", bails[p]) < (int)sizeof(bail_settings[p]);
-        char* arguments[BUSTER_RAD_TEST_ARGUMENTS + 1];
+        RadTestPipe* const pipe = pipes != NULL ? pipes + p : NULL;
+        ok = ok && (pipe == NULL || (sqlite_test_path(pipe->object, "%s/%s.o", build, name) && sqlite_test_path(pipe->piped, "%s/%s.pipe.o", build, name) &&
+                                     sqlite_test_path(pipe->log, "%s/%s.pipe.log", build, name) && sqlite_test_path(pipe->windows, "%s/%s.pipe.windows", build, name) &&
+                                     sqlite_test_path(pipe->again, "%s/%s.again.o", build, name) && sqlite_test_path(pipe->again_log, "%s/%s.again.log", build, name) &&
+                                     snprintf(pipe->setting, sizeof(pipe->setting), "BUSTER_TEST_TAPE_PIPED=%s", pipe->windows) < (int)sizeof(pipe->setting)));
+        char** const arguments = tape_arguments[p];
         uint32_t count = 0;
         arguments[count++] = b == RAD_TEST_CLANG ? (char*)t->clang : "/proc/self/exe";
         arguments[count++] = "-c";
@@ -501,6 +625,7 @@ static bool rad_test_build(Arena* arena, RadTest* t, uint32_t b, char blake3[BUS
         {
             arguments[count++] = "--tier1";
         }
+        const uint32_t mode = count;
         if (b == RAD_TEST_TAPE)
         {
             arguments[count++] = "--tape";
@@ -522,14 +647,28 @@ static bool rad_test_build(Arena* arena, RadTest* t, uint32_t b, char blake3[BUS
         }
         arguments[count++] = sources[p];
         arguments[count++] = "-o";
+        outputs[p] = count;
         arguments[count++] = objects[p];
         arguments[count] = NULL;
         compiles[p] = ok ? rad_test_start(arguments, logs[p], b == RAD_TEST_TAPE ? bail_settings[p] : NULL, BUSTER_RAD_TEST_COMPILE_SECONDS) : -1;
+        piped_compiles[p] = -1;
+        if (pipe != NULL)
+        {
+            // The same compile with the front on a thread of its own, at the same time (the clocks rad_test_pipe_same
+            // compares are the closer).
+            memcpy(pipe_arguments[p], arguments, sizeof(tape_arguments[p]));
+            pipe_arguments[p][mode] = "--tape-pipe";
+            pipe_arguments[p][outputs[p]] = pipe->piped;
+            pipe_arguments[p][count] = (char*)fault_option;
+            pipe_arguments[p][count + 1] = NULL;
+            piped_compiles[p] = ok ? rad_test_start(pipe_arguments[p], pipe->log, pipe->setting, BUSTER_RAD_TEST_COMPILE_SECONDS) : -1;
+        }
     }
     uint32_t compiled = 0;
     for (uint32_t p = 0; p < BUSTER_RAD_TEST_PROGRAMS; p += 1)
     {
         const int status = rad_test_finish(compiles[p]);
+        const int piped_status = rad_test_finish(piped_compiles[p]);
         bool unit_ok = status == 0;
         if (b == RAD_TEST_TAPE && compiles[p] != -1)
         {
@@ -547,7 +686,30 @@ static bool rad_test_build(Arena* arena, RadTest* t, uint32_t b, char blake3[BUS
             {
                 printf("test-raddebugger: --tape's %s: the tape path left it (FAILED: %s; the compile exited %d)\n", unit, reason[0] != 0 ? reason : "its object is another path's", status);
             }
-            unit_ok = taken;
+            // The pipe's check, of an object the tape path wrote.
+            const bool piped_compiled = piped_status == 0;
+            bool pipe_same = !taken;
+            if (taken)
+            {
+                uint32_t tries = 0;
+                pipe_same = piped_compiled && rad_test_pipe_same(arena, tape_arguments[p], outputs[p], pipe_arguments[p], pipes + p, &tries);
+                SqliteTestPiped piped = { 0 };
+                sqlite_test_piped(arena, pipes[p].windows, &piped);
+                char words[256];
+                char again[96] = "";
+                if (tries != 0)
+                {
+                    snprintf(again, sizeof(again), " (compiled again %u time%s: the clocks __TIME__ and __DATE__ read differed)", tries, tries == 1u ? "" : "s");
+                }
+                printf("test-raddebugger: --tape-pipe's %s: %s%s, %s\n", unit, pipe_same ? "--tape's object" : piped_compiled ? "another object than --tape's (FAILED)" : "its compile FAILED", again,
+                       sqlite_test_piped_words(&piped, words, sizeof(words)));
+                if (!piped_compiled)
+                {
+                    const char* printed = measure_compile_read(arena, pipes[p].log);
+                    printf("%s", printed != NULL ? printed : "");
+                }
+            }
+            unit_ok = taken && pipe_same;
         }
         if (status != 0)
         {
@@ -840,6 +1002,8 @@ static bool rad_test_builds(RadTest* t, const char* list)
 
 static int run_raddebugger_tests(int argc, char** argv)
 {
+    // --tape is one thread, and --tape-pipe the pipe, whatever the command's environment asks of every compile.
+    unsetenv("BUSTER_TAPE_PIPE");
     RadTest t = { 0 };
     const char* parent = getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp";
     const char* tree = NULL;

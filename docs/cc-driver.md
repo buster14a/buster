@@ -40,19 +40,26 @@ all rules in order. `-M/-MM/-E` with several inputs and one `-o` is refused.
 
 A named regular depfile is written to a private temporary sibling and renamed
 only after a successful write and close. An old depfile survives compilation or
-rule-construction failure. Each rename is atomic; a command publishing several
+rule-construction failure. This includes dependency-only `-M`/`-MM` with either
+`-o` or `-MF`: primary-output cleanup never removes their destination. When both
+options name files, `-MF` selects the depfile and a failed scan preserves both
+existing files. Ordinary `-E` failure still removes its primary `-o` output.
+Each rename is atomic; a command publishing several
 files is **not** a filesystem transaction, so a later publication failure can
 leave earlier complete files replaced. Primary objects/executables are not
 rolled back on a later dependency-output error. Existing input/output aliases,
 including hard links, and the same new output spelled through an aliased parent
 directory, are rejected before compilation. Dangling symlink aliases are
-conservatively rejected. Publication replaces a regular-file symlink itself;
-it does not promise to preserve that link. A new depfile gets the mode `fopen`
-would give it (`0666` less the umask), and one replacing a regular file keeps
-that file's permission bits, as clang's truncation does.
-A symlink is not replaced: the bytes are written through it, so the target
-changes and `lstat` still reports the link. `/dev/null` works as a sink and is
-never replaced. Other special destinations are refused. Stdout writes are
+conservatively rejected. A new depfile gets the mode `fopen` would give it
+(`0666` less the umask), and one replacing a regular file keeps that file's
+permission bits, as clang's truncation does.
+A symlink, to a regular file or dangling, is never replaced: publication opens
+the path itself (`fopen` with `"wb"`, no temporary or rename), so the bytes go
+to the link's target, a dangling link's target is created, and `lstat` still
+reports the link afterwards; the #1531 regression in
+`c_driver_compatibility_test.c` checks this. That write happens only after the
+command succeeded, but it is not atomic: a failure while writing can leave the
+target truncated. `/dev/null` works as a sink and is never replaced. Other special destinations are refused. Stdout writes are
 checked but cannot be rolled back.
 
 ### Destination admission complexity (#1314)
@@ -97,7 +104,10 @@ snapshot semantics against concurrent external filesystem changes.
 memory. The source is named `<stdin>` for diagnostics, and replay reads the same
 bytes. It contributes no filesystem dependency; included headers still do.
 Compilation requires an explicit language for stdin. Repeated `-` inputs are
-rejected rather than racing or reading an exhausted stream.
+rejected rather than racing or reading an exhausted stream. A refusal the
+command line already decides (an option that needs `--tier1`, an unsupported
+instrumentation option, a missing linker input) is reported before standard
+input or any other stream is read, so a pipe held open doesn't stall it (#4223).
 
 A primary input that is a character device, FIFO, socket, or `/dev/fd/N` pipe
 is read the same way, once, with `read()` until EOF. `/dev/null` is an empty

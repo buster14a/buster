@@ -146,7 +146,10 @@ c-testsuite's subset: 85 taken, 66 equal, 19 not selected, 0 different; Lua
    `c_tape_stream.h` (with the `((void)0)` twin); nothing else changes in the
    shared files. A mutable `static` the shared files gain is this unit's too:
    guard it with `BUSTER_TAPE_VARIANT` or keep it in `TapeCC`, and run
-   `./build.sh check-call-graph --config Release`.
+   `./build.sh check-call-graph --config Release`. The sink reads the unit's
+   identifiers as the generator does (`Tape.names`, `TapeCompiled.identifiers`):
+   this unit repeats `c_tape.c`'s `#pragma GCC poison idents TapeFront
+   tape_front_of`, the pipe's contract ([tape](tape.md)).
 3. Add the cases to a fixture and its refused neighbours to `outside.c`, run
    the rows above and one-construct probes against the lowering (they found
    what the corpora didn't: the library's inline forms, the returns-twice

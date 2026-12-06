@@ -261,7 +261,12 @@ the full pipeline unless `--tape` asks for the tape path (#3817's step 2), whose
 second unit, `c_tape_g.c`, writes [its debug information](../tape-path.md#debug-information-3743).
 Its third, `c_tape_stream.c`, writes typed streams and no object ([tape-stream](tape-stream.md), #4191): no
 command compiles by it yet, and `test-tape-stream` compares its streams with the lowering's.
-`BUSTER_TEST_TAPE_BAILS=FILE` appends the reason the path leaves a unit.
+`BUSTER_TEST_TAPE_BAILS=FILE` appends the reason the path leaves a unit, and
+`BUSTER_TEST_TAPE_PIPED=FILE` the windows a compile by `--tape-pipe` took
+through the pipe ([the tape guide](tape.md)).
+`-S` of one C file goes to the path too (#3817's step 2), with `-o -` and
+without `-masm=intel`, and prints the object the path made
+([-S on the tape path](#-s-on-the-tape-path-3817)).
 
 A `-c` of several inputs (#3817's step 2) sends each of its C source files to
 the tape path too, on the lane that takes the unit (`check_units_tape`,
@@ -274,8 +279,8 @@ the command line's order) and its exit status are therefore still the full
 pipeline's. The options that send a plain `-c` to the full pipeline send these
 commands there whole, but `--lanes N`: of one unit it asks for the full
 pipeline's lanes, of several it is how many units compile at once, by either
-path. `--tape-pipe` is a plain `-c`'s alone. `-S` and `-fsyntax-only` are the
-full pipeline's. `test-check-units`' tape section
+path. `--tape-pipe` is a plain `-c`'s alone. `-S` of several files and
+`-fsyntax-only` are the full pipeline's. `test-check-units`' tape section
 ([the guide](translation-units.md)) holds these commands to today's output and
 to each unit's own object.
 
@@ -552,6 +557,12 @@ The `-E`, `-M` and `-MM` driver uses the same positional language classification
 `.S` and `-x assembler-with-cpp` enable assembly tokenization and
 `__ASSEMBLER__` for that input alone; `.s` and `-x assembler` have no
 preprocessing action. `-x c` overrides either suffix and `-x none` restores it.
+A linker input has no preprocessing action either: as clang does, an existing
+object, archive or unknown suffix is left unread with a `linker input unused`
+warning, a missing one fails, and a known unsupported language (C++ and the
+rest above) is refused before any output is written (#4220). `-l`, `-L` and
+their operands, joined or separate, are accepted and unused (#4224); `-oFILE`
+names the output as `-o FILE` does, here and in the compile driver (#4225).
 Preprocessing stdin defaults to C. Option operands never select a language, and
 after `--` every argument is an input filename. The shared option parser collects
 per-input language records once, then each unit initializes its own preprocessor
@@ -582,7 +593,10 @@ link keep their named-search identity and as-needed state. `-no-pie`'s
 mixed links use its runtime's startup files (`crt1.o`, `crtbegin.o`,
 `crtend.o`) and write the same position-dependent executable through the
 foreign resolver. Exact `-l:FILE`
-DSO-only links retain the direct importer's existing refusal. No new runtime or
+DSO-only links stay direct, where the importer takes the file itself (#4197);
+a static link refuses a shared library, as GNU ld does, and takes a script or a
+relocatable object through the mixed path, as `-l:FILE` takes an object in any
+link. No new runtime or
 writer mode is introduced. `-c` and syntax checking do not resolve libraries.
 Selected nonempty `.a` files also use the mixed path when they are GNU ld scripts
 that name archives, as glibc's `libm.a` does; `-static` and `-static-pie` select
@@ -600,7 +614,12 @@ units and the final link succeed. The foreign link reuses the command's worker
 session and leases its active lanes from the same worker budget.
 
 `-c` writes each C/assembly source's object and warns about unused linker inputs.
-An explicit `-o` requires at most one source, not at most one input. Assembly
+A linker input that doesn't exist fails `-c` and `-fsyntax-only` as it fails
+clang, before any source or standard input is read (#4226).
+An explicit `-o` requires at most one source, not at most one input; `-o -`
+writes that source's object to standard output (#4221). `-mzvector` and
+`-fzvector` are accepted, unused, when every source is assembly, as clang and
+`-E` accept them (#4227); beside a C source they remain refused. Assembly
 syntax checking does not write an object. The explicit `assemble` command keeps
 its standalone options; preprocessing-only commands retain their own driver.
 Existing unsupported C code-generation and linker options remain refusals.
@@ -620,6 +639,50 @@ unloaded for that reference alone. Both reader paths at one and three lanes
 check execution and defined dynamic symbols: an ordinary reference
 still extracts, and a source definition or a member loaded for another name
 still exports the unversioned definition that the library uses at runtime.
+The named-library regressions (`c_driver_named_libraries_test.c`) link and run
+libraries of one soname (#4194) as GNU ld does: a provider shadowed in the
+round that needs it, a provider before a needed library of its name or
+eclipsed in the round its referrer is followed (refused where the needed one
+lacks the name), a version need checked against the needed library of its
+name, a library shadowed in the round that needs it, whose versioned
+provider stays unneeded, and a library's reference before an eclipsed library
+of a name, unversioned and versioned, which needs it (refused after it); a
+name another library's `DT_NEEDED` list names, as GNU ld's `on_needed_list`
+takes it: the library's reference refused where only an eclipsed library
+has it, a reference going to the needed library of the name, a regular
+reference after a library's, one after a library's where a library
+without `--as-needed`, or one needed in the same round, lists the name,
+and a versioned reference, each needing no earlier library of the name; a reference refused where the
+library loaded for the name lacks it; a library needed only for a later
+library's reference listing nothing; a library's first reference needing
+the first library of a name nothing lists, whose later namesake's
+references load nothing; an archive member left out past an eclipsed library that a
+later round needs, and past one for a later library that exports the name,
+loaded past one GNU ld had dropped for a library's reference and a regular
+one, and left out where its archive comes before the reference;
+and a shadowed library without `--as-needed` keeping its name needed; the
+providers of a versioned reference placed by a library a regular reference
+before it roots, and by one placed two archive hops later, a library kept for
+a reference an archive member after it defines, and a member settled past an
+eclipsed library keeping the library that the reference retained meanwhile
+out, and a provider for a versioned reference that the program, an archive
+member before it, a library needed before it, or a member read two rounds
+after it was placed defines listing no names, a later reference that such
+a provider's list kept out decided again, and a provider after an unneeded
+library that exports the name at another version still listing its names,
+one an unversioned reference places staying placed though a definition
+before it satisfies its versioned one, and a provider of a shared name
+needed for a reference that an archive member after it defines, past a
+lister nothing needs; a reference left to the loader where the needed
+library of its name lists a library off the line, where only a shadowed
+library has it, and in a `-shared` output, but refused where only another
+library lists one off the line; a
+static link's `-l:` script naming a shared
+library, refused needed or not, as GNU ld and lld refuse it, a script given
+by path under `-static` and `-static-pie` taking its `-l` input's archive,
+and an unneeded shared library given by path under `-static`, refused as
+both refuse it; and script siblings by a `-L` directory with or
+without a final `/` (#4195), `-l:FILE` (#4197) and repeated names (#4198).
 
 The last command runs the focused original argv-level fixtures, also included
 in `test-checker-driver`: own/Clang objects, object-only links, lazy archives,
@@ -713,6 +776,75 @@ compile.
 ./build/compiler --tier1 -S main.c -o - | less
 ./build/compiler test-assembly-output --c-testsuite build/c-testsuite --subset tests/c-testsuite/subset.txt
 ./build/compiler test-assembly-output --option -march=native --compare tools/ci/costs.c
+```
+
+### -S on the tape path (#3817)
+
+`-S` of one C file goes to [the tape path](tape.md) as a plain `-c` does
+([A plain -c's paths](#a-plain--cs-paths-3820)), the same options sending it to
+the full pipeline, `-masm=intel` too; `-o -` is taken. Where the path takes the
+unit, the text is the object the path made of it, printed back
+(`c_tape_assembly.c`): the path hands the finished ELF file to the driver
+(`CTapeRequest.object_sink`, `check_driver_tape_assembly`) in place of writing
+it, and the writer reads it through the disassembler and prints it with the
+sink's spellings. The tape path keeps no records or symbolic view to print
+from; the object is what it makes, so the text is held to that object: clang
+assembles it into the path's own `-c` object (its sections' bytes,
+relocations and symbols, below). Section by section, in the file's order:
+
+- each section's directive with its flags and type, its `.p2align`, and its
+  section symbol as a local label (`.Lbuster.s` and its number), which
+  relocations against the section name;
+- each symbol at its offset with `.globl` or `.weak`, its visibility, `.type`
+  and `.size`;
+- code by the disassembler (`x86_64_disassembler.c`), each record the
+  encoder gives back its bytes for in the sink's AT&T syntax
+  (`assembly_instruction`): a relocated field as its symbol and addend
+  (`name@PLT`, `name(%rip)`, `name@GOTPCREL(%rip)`, the TLS forms), a branch
+  the path resolved itself to the label of the record it reaches
+  (`.Lbuster.` section `.` record, `{disp32}` keeping its rel32), with the
+  name of a function there after it as a comment, int3's padding as
+  `.p2align 4, 0xcc`, and a switch's table, which the path puts in `.text`
+  after its dispatch, as `.long` of each case's label less the table's;
+- a record an assembler encodes otherwise whatever it is written as is its
+  bytes, `.byte`, after a comment: the sink's escaped forms
+  (`assembly_escaped`), and two that clang encodes otherwise where GNU as
+  doesn't, a move between registers in the load direction (spelled with
+  `{load}` in the comment: clang doesn't take the pseudo-prefix) and `xchg`
+  between two registers (clang puts its AT&T first operand in ModRM.rm);
+- data as the sink prints it: rows of `.byte`, `.string`, `.zero`, and
+  relocated fields as `.quad`, `.long` (`-.` for a PC-relative one) or
+  `.reloc` and the field's bytes; `.eh_frame` as its bytes and relocations,
+  not `.cfi_*` directives, and with `-g --tape` the debug sections the same
+  way;
+- `.comment` as `.ident`, and the symbols the unit names without defining them
+  (`.globl`, `.weak`, their visibility and TLS type).
+
+What the writer can't print leaves the unit, with nothing written, to the full
+pipeline, which prints its own `-S`; `BUSTER_TEST_TAPE_BAILS` names the
+reason. Of `tests/`'s units one leaves: an inline definition beside an
+external reference of its own name, which the path's object holds as a local
+and an undefined symbol of one name, and an assembler can't. `-S` costs a
+plain `-c` one test of the request's sink.
+
+`test-tape --assembly` ([the guide](tape.md#the-gates-3818)) compiles every C
+file under some directories with `-c` and `-S`, both by default, and holds
+clang's object of each `-S` text the path wrote to the `-c` object
+(`c_tape_assembly_test.c`): each section of either in the other with its
+type, flags, size, alignment and bytes, each section's relocations by offset,
+type, target and addend (a local target as its section and offset, since an
+assembler names it by its section's symbol, and a PC-relative one of the
+path's to its own section applied to the bytes first, as an assembler
+resolves it), and each named symbol with its binding, type, visibility,
+section, value and size. `--assembler PATH` names another assembler. GNU as
+takes the text too: run without `SOURCE_DATE_EPOCH` (which the tape path's gate
+refuses, and CI sets), `test-assembly-output --c-testsuite` hands its
+programs' Tier 0 `-S` and `-c` to the tape path where it takes them, and all
+440 compiles' GNU as objects are their `-c` objects.
+
+```sh
+./build/compiler -S file.c -o file.s && clang -c file.s -o file.s.o
+./build/compiler test-tape --assembly --tape-ceiling 0 --tape-floor 511 --leave-ceiling 1 tests
 ```
 
 ## The assembly sink (#1362)

@@ -922,10 +922,14 @@ arenas. Popping a context gives its tokens back when they are on top.
   - a missing name, at the line's end (`pp_line_end_location`).
 - **Includes** (#119) are searched as clang searches them. A quoted name looks
   in the includer's directory, then the `-iquote` directories. Both forms then
-  look in `-I`, `-isystem`, clang's resource directory (the highest version
-  under `/usr/lib/clang`; with `--buster-headers`, buster's own headers and
-  then that directory without their names, as "The compiler's own headers"
-  says), `/usr/local/include`, `/usr/include` and `-idirafter`. `#include_next`
+  look in `-I`, `-isystem`, clang's resource directory
+  (`BUSTER_CLANG_RESOURCE_DIR`'s `include`; or else the highest version under
+  `/usr/lib/clang`; or else, as `clang -print-resource-dir` finds it, the
+  highest under `lib/clang` beside the real path of the first `clang` on
+  `PATH`, a staged release's own headers, #4202; with `--buster-headers`,
+  buster's own headers and then that directory without their names, as "The
+  compiler's own headers" says), `/usr/local/include`, `/usr/include` and
+  `-idirafter`. `#include_next`
   resumes after the directory that found the includer: this inclusion of it,
   which each file context keeps, since a file can be found through two entries
   (`-iquote d` and `-I d`). `__has_include` and `__has_include_next` use the

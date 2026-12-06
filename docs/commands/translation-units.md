@@ -263,7 +263,10 @@ the census below measures, run in the compile). `--attested=MODE` picks:
   across processes, in a file of the directory for each key: the compiler's
   build (its GNU build ID, read from its own program headers, or its
   executable file's identity) and the command's options but for its inputs,
-  outputs, lanes and reports (`check_attested_memo_key`). A lane loads the
+  outputs (`-o FILE` and `-oFILE`), lanes and reports
+  (`check_attested_memo_key`), in their order among themselves: moving an
+  ignored option keys the same memo, and a kept option's value is never read
+  as an option (`-D -MD` names a macro; #4230). A lane loads the
   file as it opens (`check_attested_memo_load`, the table sized once for its
   records) and appends the hashes it learned as it closes
   (`check_attested_memo_save`), each under the file's `flock`, so that a

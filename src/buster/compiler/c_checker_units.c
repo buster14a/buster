@@ -277,6 +277,9 @@ struct CheckUnitsRun
     uint32_t started;
     // The units the tape path compiled (#3817), which a link counts: with any, it is the foreign objects'.
     uint32_t taped;
+    // The assembler's matcher for the command's target (#4229), which every assembly input's lane reads: made once before
+    // the lanes start, as the asm statements' index is (#2532), rather than by each input; null without assembly inputs.
+    const X86MatchIndex* assembly_index;
 };
 
 static CheckAttested* check_attested_lane_open(uint8_t mode, const char* memo, const uint64_t* key, bool alone);
@@ -2581,7 +2584,7 @@ static void check_units_compile(CheckUnitsRun* run, CheckUnitsLane* lane, CheckU
         arena_small_floor = unit->bytes < BUSTER_CHECK_UNITS_LARGE_SOURCE ? BUSTER_CHECK_UNITS_SMALL_BYTES : 0;
         if (unit->kind == CHECK_DRIVER_INPUT_ASSEMBLY || unit->kind == CHECK_DRIVER_INPUT_ASSEMBLY_CPP)
         {
-            unit->status = check_driver_assembly(command, &options, unit, lane, errors);
+            unit->status = check_driver_assembly(command, &options, unit, lane, run->assembly_index, errors);
         }
         else
         {
@@ -2940,6 +2943,7 @@ static int check_driver_units_once(const CheckDriverCommand* command, char** inp
         // inverted, so that the stable sort puts the costliest first, the command line's order among equals.
         memset(units, 0, (uint64_t)count * sizeof(*units));
         uint32_t preprocessing_units = 0;
+        uint32_t assembly_units = 0;
         uint32_t tape_units = 0;
         for (uint32_t u = 0; u < count; u += 1)
         {
@@ -2959,6 +2963,7 @@ static int check_driver_units_once(const CheckDriverCommand* command, char** inp
             units[u].kind = command->inputs != NULL ? command->inputs[u].kind : CHECK_DRIVER_INPUT_C;
             units[u].preprocessed = command->inputs != NULL && command->inputs[u].preprocessed;
             preprocessing_units += units[u].kind == CHECK_DRIVER_INPUT_C || units[u].kind == CHECK_DRIVER_INPUT_ASSEMBLY_CPP;
+            assembly_units += units[u].kind == CHECK_DRIVER_INPUT_ASSEMBLY || units[u].kind == CHECK_DRIVER_INPUT_ASSEMBLY_CPP;
             tape_units += command->tape_units && units[u].kind == CHECK_DRIVER_INPUT_C && !units[u].preprocessed;
             units[u].bytes = units[u].kind != CHECK_DRIVER_INPUT_LINK ? size : 0;
             keys[u] = (uint64_t)(UINT32_MAX - cost) << 32 | u;
@@ -3009,6 +3014,13 @@ static int check_driver_units_once(const CheckDriverCommand* command, char** inp
         if (ready && emitting && command->unwind_tables && !unwind_ready)
         {
             ready = unwind_initialize();
+        }
+        // And the assembly inputs' matcher (#4229): about half a megabyte cleared and two walks of the form table, which
+        // each input made for itself, for the same target. The target is the command's, so its diagnostics stay its own.
+        X86MatchIndex* assembly_index = ready && assembly_units != 0 ? BUSTER_ARENA_PUSH_ARRAY(&arena, X86MatchIndex, 1) : NULL;
+        if (assembly_index != NULL)
+        {
+            x86_match_initialize(assembly_index, &command->options.target);
         }
         // A lane per unit, and past the units, lanes whose only work is the units' functions' parts (#777): one per
         // BUSTER_CHECK_UNITS_LANE_BYTES of the units' sources, so that a few large units' functions get about the lanes
@@ -3086,6 +3098,7 @@ static int check_driver_units_once(const CheckDriverCommand* command, char** inp
                 .memory = &memory,
                 .release = release || command->link,
                 .taking = active,
+                .assembly_index = assembly_index,
             };
             // The units' run is a round of the command's flow (#905), whose lanes keep their scratch arenas from one round
             // to the next (#778), on lane 0 alone in a flow of one; its slots go back after it.

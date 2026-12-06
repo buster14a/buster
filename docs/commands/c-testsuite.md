@@ -78,7 +78,14 @@ through `testfixture` (below).
   must be that path's: `BUSTER_TEST_TAPE_BAILS` must not list `sqlite3.c`, nor
   a link of the path's objects that failed (a unit that path leaves is the
   full pipeline's, which Tier 0's build already is; `shell.c` may be either's,
-  and the command says which). Each
+  and the command says which). Each unit the path took is then compiled alone
+  by `-c --tape` and by `-c --tape-pipe` (#3743, the front on a thread of its
+  own), which must write the same bytes; its line says so and whether it
+  piped (`--tape-pipe's sqlite3.c: --tape's object, piped (49 windows)`), and
+  an object that differs fails the tape path's build. The inventory's negative
+  case gives a stand-in `sqlite3.c` a variable under `#ifdef
+  BUSTER_PIPE_FAULT`, which `BUSTER_TEST_PIPE_FAULT` defines in the piped
+  compiles alone. Each
   build runs SQLite's CLI tests (the nine `.sql`
   files `test/shellB.test` runs, in `--tests`, each as `sqlite3 :memory:
   ".read FILE"`), which must end "N tests run with 0 errors", and the scripts
@@ -102,13 +109,18 @@ through `testfixture` (below).
   with the objects in the files' places. That build's line says how many of
   the units' objects the tape path wrote, and `sqlite3.c`'s must be one
   (SQLite's test sources may be the full pipeline's where the path leaves
-  them; it writes 85 of the 86 today, all but `tclsqlite-ex.c`).
+  them; it writes 85 of the 86 today, all but `tclsqlite-ex.c`). `tape-cc`
+  compiles each object the tape path wrote again by `-c --tape-pipe`, and a
+  second line says for how many the piped object is the same and whether the
+  compiles piped (`the same as --tape's for 85 of the tape path's 85 units,
+  piped (289 windows)`); one that differs fails that build, before any run.
   The inventory's row first runs the command on a stand-in tree that needs
   no Tcl (`tests/sqlite/testfixture-stand-in`, whose `configure` writes a
   Makefile that compiles and links as SQLite's does): the tape path's `CC`
   must split the command and count both units as that path's, and with a
   `sqlite3.c` the path leaves (a case range) the command must fail at that
-  build, before any run.
+  build, before any run; so must a third tree's, whose `sqlite3.c` gains a
+  variable in the piped compiles alone (`BUSTER_TEST_PIPE_FAULT`).
   `--tree` is `fetch-sqlite.sh`'s tree and `--tcl` the directory of Tcl 8.6's
   `tclConfig.sh` (`tools/ci/tcl-config.sh` finds it). The Makefile's
   `CFLAGS.core=` drops `-fPIC`, which the driver refused until #2101:
@@ -189,6 +201,17 @@ offline bundle alike. CI puts it in `build/raddebugger`.
   must say "buster tape". A unit the path leaves is another path's, and its
   line says why: `--tape's lnk.c: the tape path left it (FAILED: REASON; the
   compile exited N)`, the reason `BUSTER_TEST_TAPE_BAILS` gives.
+- Each unit is compiled by `-c --tape-pipe` too (#3743), beside its `--tape`
+  compile, and the tape path's object must be the same bytes: `--tape-pipe's
+  lnk.c: --tape's object, piped (65 windows)`. `lnk.c` embeds `__TIME__`
+  (`lnk_config.c`) and every unit `__DATE__`, and the path's string merging
+  keeps one copy of another string or two depending on them, so two compiles
+  a second apart differ by more than the stamps: where the objects differ and
+  so do the clocks they read, both are compiled again at once, up to three
+  times, and the line says how many (`compiled again 1 time: the clocks
+  __TIME__ and __DATE__ read differed`). Objects of one clock that differ fail
+  the build. The piped compiles add about 2.5 s of CPU to the build, beside the
+  `--tape` ones.
 - Each build then runs eight commands, every one in the same directory
   (`DIR/run`, with `HOME` there too: `metagen` and `radlink` print the
   directory they work in), on a copy of its inputs:
@@ -240,7 +263,11 @@ offline bundle alike. CI puts it in `build/raddebugger`.
 - Every correctness row first runs the tape build on a stand-in tree whose
   `lnk.c` the tape path leaves (a case range, which clang and the path's
   fallback compile): it must fail at the tape path's build, on that unit's own
-  line, with clang's build built and no run started. The real tree must build
+  line, with clang's build built and no run started. A second stand-in's
+  `lnk.c` gains a variable in the piped compiles alone
+  (`BUSTER_TEST_PIPE_FAULT=BUSTER_PIPE_FAULT`): its five units are the tape
+  path's, four piped objects are `--tape`'s, `lnk.c`'s isn't, and the build
+  fails there (0.5 s). The real tree must build
   all five units at each tier, write five objects with the tape marker, and
   match clang's on all eight runs in each mode.
   [The record](https://github.com/buster14a/buster-performance/tree/853e1edf849e72bf8b8d1dd241aaeccfff500259/docs/measurements/raddebugger-ci-3880-2026-12-01)

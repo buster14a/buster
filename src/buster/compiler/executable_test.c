@@ -3255,8 +3255,10 @@ static void executable_test_frames_build(ExecutableTestFrames* frames, Executabl
     const uint32_t extra_cies = change == EXECUTABLE_TEST_CHANGE_CIES_PAST_LIMIT ? BUSTER_EXECUTABLE_EH_FRAME_CIES
                                 : change == EXECUTABLE_TEST_CHANGE_CIES_AT_LIMIT ? BUSTER_EXECUTABLE_EH_FRAME_CIES - 1
                                                                                  : 0;
+    uint32_t cie_starts[BUSTER_EXECUTABLE_EH_FRAME_CIES] = { 0 };
     for (uint32_t c = 0; c < extra_cies; c += 1)
     {
+        cie_starts[c] = frames->size;
         executable_test_frames_cie(frames, EXECUTABLE_TEST_CIE_ZR, personality);
     }
     executable_test_frames_cie(frames, cie, personality);
@@ -3310,6 +3312,11 @@ static void executable_test_frames_build(ExecutableTestFrames* frames, Executabl
         memcpy(&length, frames->bytes + fde, sizeof(length));
         uint32_t pointer = 0;
         memcpy(&pointer, frames->bytes + fde + 4, sizeof(pointer));
+        if (change == EXECUTABLE_TEST_CHANGE_CIES_AT_LIMIT && cie == EXECUTABLE_TEST_CIE_ZR && j % BUSTER_EXECUTABLE_EH_FRAME_CIES < extra_cies)
+        {
+            // With identical CIEs, let successive FDEs use every earlier CIE as well as the most recent one.
+            pointer = fde + 4 - cie_starts[j % BUSTER_EXECUTABLE_EH_FRAME_CIES];
+        }
         if (j == at && change == EXECUTABLE_TEST_CHANGE_SHORT_FDE)
         {
             length = 8;
@@ -3383,6 +3390,39 @@ static void executable_test_frames_build(ExecutableTestFrames* frames, Executabl
     *refused = changed && (change == EXECUTABLE_TEST_CHANGE_ENTRY_ABOVE || change == EXECUTABLE_TEST_CHANGE_ENTRY_BELOW);
 }
 
+static void executable_test_frame_tails(ExecutableTestTally* tally)
+{
+    const uint64_t page = BUSTER_EXECUTABLE_PAGE_BYTES;
+    uint8_t* guarded = mmap(0, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    const bool mapped = guarded != MAP_FAILED && mprotect(guarded + page, page, PROT_NONE) == 0;
+    executable_test_expect(tally, mapped, "the unwind scanner's guard page", 0);
+    uint8_t* bytes = 0;
+    uint64_t size = 0;
+    FixupId first = 0;
+    uint32_t count = 0;
+    const Link link = {
+        .atoms = {
+            .bytes = &bytes,
+            .size = &size,
+            .fixup_begin = &first,
+            .fixup_count = &count,
+        },
+    };
+    for (size = 1; mapped && size < 8; size += 1)
+    {
+        bytes = guarded + page - size;
+        memset(bytes, 0, size);
+        const uint32_t count_with_zero = executable_eh_frame_walk(&link, 0, 0, 0, 0);
+        executable_test_expect(tally, count_with_zero == (size >= 4 ? 0 : UINT32_MAX), "a short unwind tail ends only with a full terminator", size);
+        bytes[0] = 4;
+        executable_test_expect(tally, executable_eh_frame_walk(&link, 0, 0, 0, 0) == UINT32_MAX, "a short unwind tail cannot contain a record", size);
+    }
+    if (guarded != MAP_FAILED)
+    {
+        munmap(guarded, 2 * page);
+    }
+}
+
 static bool executable_test_frames(uint64_t seed)
 {
     ExecutableTestTally tally = {
@@ -3408,6 +3448,7 @@ static bool executable_test_frames(uint64_t seed)
     Arena bytes = arena_reserve(2 * BUSTER_EXECUTABLE_TEST_FRAMES_BYTES);
     bool ready = frames != 0 && walk_entries != 0 && vector_entries != 0 && expected != 0 && tables.base != 0 && names.base != 0 && bytes.base != 0;
     executable_test_expect(&tally, ready, "room for the atoms", 0);
+    executable_test_frame_tails(&tally);
     uint64_t vector_taken = 0;
     uint64_t walk_taken = 0;
     uint64_t round = 0;

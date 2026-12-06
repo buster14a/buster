@@ -19,9 +19,23 @@
 #include "buster/compiler/c_tape_base.c"
 #include "buster/compiler/c_tape_front.c"
 #include "buster/compiler/c_tape_pipe.c"
+
+// The generator's side of the pipe's contract (c_tape_pipe.c), held at compile time for everything after this line:
+// the generator, the object's writer, the entry and the tests. In a piped compile the generator's tape is the pipe's
+// view, whose own identifier table is empty and whose front is none: the unit's identifiers are Tape.names, and the
+// front's state is its thread's until the generator takes the unit's last window. So no code below names a tape's own
+// table (`idents`), the front's state (`TapeFront`) or the way to it from a tape (`tape_front_of`); a one-thread
+// compile would pass with either, and only a piped one would read the wrong table or race with the front's thread.
+#pragma GCC poison idents TapeFront tape_front_of
+
 #include "buster/compiler/c_tape_cc.c"
 
 #include <stdio.h>
+
+// -S's pieces of the object are its image's iovecs, read as they are.
+_Static_assert(sizeof(struct iovec) == sizeof(CTapePiece) && offsetof(struct iovec, iov_base) == offsetof(CTapePiece, bytes) &&
+                   offsetof(struct iovec, iov_len) == offsetof(CTapePiece, size) && sizeof(((struct iovec*)0)->iov_len) == sizeof(uint64_t),
+               "an iovec is a CTapePiece");
 
 // The address space every table of a compile is carved from. Nothing of it costs anything until a page is written.
 #define BUSTER_TAPE_RESERVATION (UINT64_C(1) << 34)
@@ -106,7 +120,12 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
             }
             if (compiled_ok)
             {
-                status = request->object_memory != NULL ? tape_object_copy(&compiled, request) : tape_object_write(&compiled, output) == 0 ? 0 : -1;
+                // -S (#3817's step 2): the file's pieces (iovecs, CTapePiece's layout) to the driver's writer of its
+                // text, which may still leave the unit; a link's unit (object_memory): its bytes in memory.
+                const TapeElfImage* const image = compiled.image;
+                status = request->object_sink != NULL ? request->object_sink(request->object_sink_context, (const CTapePiece*)image->vectors, image->vector_count, image->file_size, &bail) :
+                         request->object_memory != NULL ? tape_object_copy(&compiled, request) :
+                                                          tape_object_write(&compiled, output) == 0 ? 0 : -1;
                 if (request->mark_stage != NULL)
                 {
                     request->mark_stage(request->clock_context, request->stage_object_write);

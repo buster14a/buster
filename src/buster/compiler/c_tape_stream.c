@@ -21,6 +21,11 @@ static __thread const CTapeStreamReader* tape_stream_reader;
 #include "buster/compiler/c_tape_base.c"
 #include "buster/compiler/c_tape_front.c"
 #include "buster/compiler/c_tape_pipe.c"
+
+// As c_tape.c: nothing below names a tape's own identifier table, the front's state or the way to it from a tape, so
+// that the sink reads the generator's tape as a piped compile's generator must (c_tape_pipe.c's contract).
+#pragma GCC poison idents TapeFront tape_front_of
+
 #include "buster/compiler/c_tape_cc.c"
 #include "buster/compiler/c_tape_stream_sink.c"
 
@@ -48,8 +53,8 @@ static const char* tape_stream_symbol_name(const TapeCompiled* compiled, const T
     }
     else if (sym->name == 0 && sym->ident != 0)
     {
-        name = tape_ident_text(compiled->idents, sym->ident);
-        *length = tape_ident_length(compiled->idents, sym->ident);
+        name = tape_ident_text(compiled->identifiers, sym->ident);
+        *length = tape_ident_length(compiled->identifiers, sym->ident);
     }
     else if (sym->name != 0)
     {
