@@ -710,7 +710,7 @@ static const EmissionFrameRow* emitted_descriptor_rows(const UnwindFunction* fun
 }
 
 // Whether two descriptors are the same CFI: the same size and the same rows in order, a remembered state's offset aside
-// (the writers take none for it: unwind_rows_scalar); EMITTED_SAME_MEMORY where `scratch` has no room for a fixed
+// (the writers take none for it: unwind_rows); EMITTED_SAME_MEMORY where `scratch` has no room for a fixed
 // shape's rows, which says neither. Leaves `scratch` as it was.
 static EmittedSame emitted_unwind_same(const UnwindFunction* a, const UnwindFunction* b, Arena* scratch)
 {
