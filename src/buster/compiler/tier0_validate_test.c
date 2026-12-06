@@ -1078,6 +1078,166 @@ static void tier0_test_scan_large(Tier0TestTally* tally, Tier0TestStream* stream
 // (each local named, each call made of operands of its arguments' classes), so that the stream's own rules hold and the
 // tables' decide: on a plain function (the vector path's own checks of them, tier0_scan_tables) and on one with a result
 // object (the scalar helpers'), the twins' verdicts the same on every one.
+// The asm bodies' rows (#1839) and a volatile local (#3310), which the vector path takes (#3450): a function of a
+// volatile I32, two U64 and a volatile U64, whose calls are a body's row of two arguments in rax and r10 (a syscall's
+// number and an argument), a callee's of one in rdi, and a row of no argument whose body leaves one result in rax (a
+// group of one: its CALL and the SET_LOCAL after it). The stream, after `pairs` pairs of code that move its entries
+// across the 64-entry blocks: the first row's CALL of class VOID, the callee's, the group, and the volatile local's
+// address. Then each rule's break: tier0_validate_scalar refuses each, and the asm bodies' own check
+// (tier0_asm_bodies_valid, whose entries go 64 kinds at a time) where the rule is its own.
+static void tier0_test_scan_asm(Tier0TestTally* tally, Tier0TestStream* stream, uint8_t* guard, uint64_t* taken)
+{
+    static const uint32_t pads[] = { 0, 1, 20, 27, 28, 29, 30, 31, 32, 59, 60, 61, 62, 63, 64, 100 };
+    for (uint32_t p = 0; p < BUSTER_ARRAY_LENGTH(pads); p += 1)
+    {
+        uint8_t local_classes[4] = { BUSTER_TYPED_CLASS_I32, BUSTER_TYPED_CLASS_I32, BUSTER_TYPED_CLASS_U64, BUSTER_TYPED_CLASS_U64 };
+        uint8_t local_flags[4] = { 0, BUSTER_TYPED_LOCAL_ADDRESS_TAKEN | BUSTER_TYPED_LOCAL_VOLATILE, 0, BUSTER_TYPED_LOCAL_ADDRESS_TAKEN | BUSTER_TYPED_LOCAL_VOLATILE };
+        SymbolId call_targets[3] = { BUSTER_TIER0_CALL_ASM_TARGET, 5, BUSTER_TIER0_CALL_ASM_TARGET };
+        const uint32_t call_first[3] = { 0, 2, 3 };
+        const uint32_t call_counts[3] = { 2, 1, 0 };
+        uint8_t call_variadic[3] = { 0, 0, 0 };
+        uint32_t call_asm[3] = { 1, 0, 2 };
+        AbiCall calls[3];
+        memset(calls, 0, sizeof(calls));
+        for (uint32_t c = 0; c < 3; c += 1)
+        {
+            calls[c].stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2;
+            for (uint32_t part = 0; part < BUSTER_ABI_RESULT_PARTS; part += 1)
+            {
+                calls[c].result.registers[part] = BUSTER_ABI_REGISTER_NONE;
+            }
+        }
+        AbiLocation argument_locations[3] = {
+            { .registers = { X86_REGISTER_RAX, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS },
+            { .registers = { X86_REGISTER_R10, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS },
+            { .registers = { BUSTER_ABI_RDI, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS },
+        };
+        uint8_t argument_classes[3] = { BUSTER_TYPED_CLASS_U64, BUSTER_TYPED_CLASS_U64, BUSTER_TYPED_CLASS_I32 };
+        X86Instruction record;
+        memset(&record, 0, sizeof(record));
+        Tier0AsmBody bodies[2] = {
+            {
+                .records = &record,
+                .count = 1,
+                .block = BUSTER_TIER0_ASM_NO_BLOCK,
+                .touched = 1u << X86_REGISTER_RAX | 1u << X86_REGISTER_RCX | 1u << X86_REGISTER_R11,
+            },
+            {
+                .records = &record,
+                .count = 1,
+                .block = BUSTER_TIER0_ASM_NO_BLOCK,
+                .touched = 1u << X86_REGISTER_RAX,
+                .result = X86_REGISTER_RAX + 1,
+                .result_registers = 1u << X86_REGISTER_RAX,
+                .result_wide = 1u << X86_REGISTER_RAX,
+            },
+        };
+        stream->count = 0;
+        tier0_test_stream_pad(stream, pads[p]);
+        tier0_test_stream_add(stream, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 0);
+        tier0_test_stream_add(stream, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 0);
+        const uint32_t row = tier0_test_stream_add(stream, BUSTER_TYPED_CALL, BUSTER_TYPED_CLASS_VOID, 0);
+        tier0_test_stream_add(stream, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_I32, 0);
+        tier0_test_stream_add(stream, BUSTER_TYPED_CALL, BUSTER_TYPED_CLASS_I64, 1);
+        tier0_test_stream_add(stream, BUSTER_TYPED_DISCARD, BUSTER_TYPED_CLASS_I64, 0);
+        const uint32_t group = tier0_test_stream_add(stream, BUSTER_TYPED_CALL, BUSTER_TYPED_CLASS_U64, 2);
+        const uint32_t output = tier0_test_stream_add(stream, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, 2);
+        tier0_test_stream_add(stream, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, 1);
+        tier0_test_stream_add(stream, BUSTER_TYPED_DISCARD, BUSTER_TYPED_CLASS_U64, 0);
+        const uint32_t jump = tier0_test_stream_add(stream, BUSTER_TYPED_JUMP, BUSTER_TYPED_CLASS_VOID, stream->count + 1);
+        tier0_test_stream_add(stream, BUSTER_TYPED_RETURN, BUSTER_TYPED_CLASS_VOID, 0);
+        Tier0TestScan scan;
+        tier0_test_scan_function(&scan, stream->count, false);
+        Tier0Function* function = &scan.function;
+        function->local_classes = local_classes;
+        function->local_flags = local_flags;
+        function->local_sizes = 0;
+        function->local_alignments = 0;
+        function->local_count = 4;
+        function->call_targets = call_targets;
+        function->call_first = call_first;
+        function->call_argument_counts = call_counts;
+        function->call_variadic = call_variadic;
+        function->calls = calls;
+        function->argument_locations = argument_locations;
+        function->argument_classes = argument_classes;
+        function->call_result_objects = 0;
+        function->call_count = 3;
+        function->argument_count = 3;
+        function->call_asm = call_asm;
+        function->asm_bodies = bodies;
+        function->asm_body_count = 2;
+        // The stream's own columns, for the bodies' check below (the twins' judge takes them from the stream).
+        function->kinds = stream->kinds;
+        function->classes = stream->classes;
+        function->values = stream->values;
+        uint8_t* edge = p % 2 == 0 ? guard : 0;
+        tier0_test_stream_judge(tally, "asm rows and a volatile local", stream, function, true, false, edge, taken);
+        tier0_test_expect(tally, tier0_asm_bodies_valid(function), "validation", "asm rows after %u pairs: the bodies' check refuses them", pads[p]);
+        // The first row's second argument in each register: any general one but rsp and rax, which its first takes.
+        for (uint32_t reg = 0; reg <= 16; reg += 1)
+        {
+            argument_locations[1].registers[0] = (uint8_t)reg;
+            const bool valid = reg < 16 && reg != X86_REGISTER_RSP && reg != X86_REGISTER_RAX;
+            tier0_test_stream_judge(tally, "an asm row's argument in each general register", stream, function, valid, false, edge, taken);
+        }
+        // And in each vector register as an F64: xmm0 to xmm15.
+        argument_classes[1] = BUSTER_TYPED_CLASS_F64;
+        stream->classes[row - 1] = BUSTER_TYPED_CLASS_F64;
+        for (uint32_t reg = 0; reg <= 16; reg += 1)
+        {
+            argument_locations[1].registers[0] = (uint8_t)(BUSTER_ABI_REGISTER_VECTOR | reg);
+            tier0_test_stream_judge(tally, "an asm row's argument in each vector register", stream, function, reg < 16, false, edge, taken);
+        }
+        argument_locations[1].registers[0] = X86_REGISTER_R10;
+        tier0_test_stream_judge(tally, "an asm row's F64 in a general register", stream, function, false, false, edge, taken);
+        argument_classes[1] = BUSTER_TYPED_CLASS_U64;
+        stream->classes[row - 1] = BUSTER_TYPED_CLASS_U64;
+        // A callee's row keeps the argument registers alone.
+        argument_locations[2].registers[0] = X86_REGISTER_RAX;
+        tier0_test_stream_judge(tally, "a callee's argument in rax", stream, function, false, false, edge, taken);
+        argument_locations[2].registers[0] = BUSTER_ABI_RDI;
+        // The rows' own rules: a row's class (VOID, or I32 for an asm goto's exit), its target, no variadic one, a body
+        // within the bodies, its registers; each the asm bodies' check's.
+        stream->classes[row] = BUSTER_TYPED_CLASS_I64;
+        tier0_test_expect(tally, !tier0_asm_bodies_valid(function), "validation", "asm rows after %u pairs: a row of class I64 without a result is taken", pads[p]);
+        stream->classes[row] = BUSTER_TYPED_CLASS_VOID;
+        call_variadic[0] = 1;
+        tier0_test_stream_judge(tally, "a variadic asm row", stream, function, false, false, edge, taken);
+        call_variadic[0] = 0;
+        call_targets[0] = 5;
+        tier0_test_stream_judge(tally, "an asm row with a callee's target", stream, function, false, false, edge, taken);
+        call_targets[0] = BUSTER_TIER0_CALL_ASM_TARGET;
+        call_asm[1] = 1;
+        tier0_test_stream_judge(tally, "a callee's row with a body", stream, function, false, false, edge, taken);
+        call_asm[1] = 0;
+        call_asm[0] = 3;
+        tier0_test_stream_judge(tally, "a row of a body past the bodies", stream, function, false, false, edge, taken);
+        call_asm[0] = 1;
+        bodies[0].touched |= 1u << X86_REGISTER_RSP;
+        tier0_test_stream_judge(tally, "a body that touches rsp", stream, function, false, false, edge, taken);
+        bodies[0].touched &= ~(1u << X86_REGISTER_RSP);
+        // The group's: its output a local of its class that is no volatile one, and no branch into it.
+        stream->values[output] = 3;
+        tier0_test_stream_judge(tally, "an asm result into a volatile local", stream, function, false, false, edge, taken);
+        stream->values[output] = 2;
+        stream->classes[group] = BUSTER_TYPED_CLASS_U32;
+        stream->classes[output] = BUSTER_TYPED_CLASS_U32;
+        tier0_test_stream_judge(tally, "an asm result of four bytes in a register of eight", stream, function, false, false, edge, taken);
+        stream->classes[group] = BUSTER_TYPED_CLASS_U64;
+        stream->classes[output] = BUSTER_TYPED_CLASS_U64;
+        stream->values[jump] = output;
+        tier0_test_stream_judge(tally, "a jump into an asm result's group", stream, function, false, false, edge, taken);
+        tier0_test_expect(tally, !tier0_asm_bodies_valid(function), "validation", "asm rows after %u pairs: a jump into a result's group is taken", pads[p]);
+        stream->values[jump] = jump + 1;
+        // A volatile local without its address taken.
+        local_flags[3] = BUSTER_TYPED_LOCAL_VOLATILE;
+        tier0_test_stream_judge(tally, "a volatile local without its address taken", stream, function, false, false, edge, taken);
+        local_flags[3] = BUSTER_TYPED_LOCAL_ADDRESS_TAKEN | BUSTER_TYPED_LOCAL_VOLATILE;
+        tier0_test_stream_judge(tally, "asm rows and a volatile local, restored", stream, function, true, false, edge, taken);
+    }
+}
+
 typedef struct Tier0TestMeta Tier0TestMeta;
 struct Tier0TestMeta
 {
@@ -1250,12 +1410,19 @@ static void tier0_test_scan_metadata(Tier0TestTally* tally, uint64_t* taken)
         // The base tables, local 0's class as it is: valid, which the vector path must take too.
         tier0_test_expect(tally, tier0_test_meta_check(tally, objects != 0, 0, 0, BUSTER_TYPED_CLASS_I32, taken), "validation", "metadata (%s): the base tables are refused",
                           objects != 0 ? "with an object" : "plain");
+        tier0_test_expect(tally, tier0_test_meta_check(tally, objects != 0, 1, 1, BUSTER_TYPED_LOCAL_ADDRESS_TAKEN | BUSTER_TYPED_LOCAL_VOLATILE, taken), "validation",
+                          "metadata (%s): a volatile local with its address taken is refused", objects != 0 ? "with an object" : "plain");
         for (uint32_t l = 0; l < BUSTER_TIER0_TEST_SCAN_LOCALS; l += 1)
         {
             for (uint64_t v = 0; v < BUSTER_TYPED_CLASS_LIMIT + 2; v += 1)
             {
                 tier0_test_meta_check(tally, objects != 0, 0, l, v, taken);
                 tier0_test_meta_check(tally, objects != 0, 1, l, v < 16 ? v : v == 16 ? 0x10 : 0x80, taken);
+            }
+            // A volatile local (#3310) with each of the other flags: valid with its address taken.
+            for (uint64_t v = 1; v < 16; v += 1)
+            {
+                tier0_test_meta_check(tally, objects != 0, 1, l, BUSTER_TYPED_LOCAL_VOLATILE | v, taken);
             }
             for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(sizes); v += 1)
             {
@@ -1377,6 +1544,7 @@ static void tier0_test_validation(Tier0TestTally* tally)
         tier0_test_scan_large(tally, &stream, &arena, 200, 200, taken);
         tier0_test_scan_large(tally, &stream, &arena, 100, 100, taken);
         tier0_test_scan_metadata(tally, taken);
+        tier0_test_scan_asm(tally, &stream, guard, taken);
     }
     if (pages != MAP_FAILED)
     {

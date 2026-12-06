@@ -1429,8 +1429,9 @@ static __attribute__((noinline)) void tape_cc_to_flags_code(TapeCC* cc, TapeValu
 }
 
 // A scalar value as a condition "it isn't zero". The value has decayed. (A condition already, a constant and an
-// address make no code and are answered here, with no frame; the rest is the call at the end, which is this
-// function's last act on every path that takes it.)
+// non-weak address make no code and are answered here, with no frame; the rest is the call at the end, which is this
+// function's last act on every path that takes it. An undefined weak function's address can be null, so it takes
+// the same runtime test as a pointer stored in an object.)
 static void tape_cc_to_flags(TapeCC* cc, TapeValue* v, uint32_t cls)
 {
     const uint32_t kind = v->kind;
@@ -1446,7 +1447,8 @@ static void tape_cc_to_flags(TapeCC* cc, TapeValue* v, uint32_t cls)
         v->imm = 0;
         v->type = BUSTER_TAPE_T_INT;
     }
-    else if (kind == TAPE_VALUE_ADDR_LOCAL || kind == TAPE_VALUE_ADDR_GLOBAL)
+    else if (kind == TAPE_VALUE_ADDR_LOCAL ||
+             (kind == TAPE_VALUE_ADDR_GLOBAL && (cc->compiled->syms[v->sym].flags & BUSTER_TAPE_SYM_WEAK) == 0))
     {
         v->kind = TAPE_VALUE_FLAGS;
         v->reg = BUSTER_TAPE_CC_TRUE;
@@ -4389,6 +4391,15 @@ static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool 
         // const record is marked as a place too (BUSTER_TAPE_VALUE_OWN_CONST, which the assignment's check reads, #3820).
         v->disp += (int32_t)member->offset;
         v->type = member->type;
+        // The alignment the access is known to have, as clang's: the record's, lowered by the offset's lowest bit.
+        // Below the member type's own (a packed or #pragma pack record), an atomic builtin reaching it leaves (#4304).
+        // Alignments are powers of two, so the offset lowers it exactly where it has a bit below the member's own; a
+        // pointer's own is 8 (tape_cc_align), made without a branch on this path every member takes.
+        const uint32_t record_align = cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].align;
+        const uint32_t base_align = cc->types[member->type >> BUSTER_TAPE_TYPE_SHIFT].align;
+        const uint32_t pointer = (uint32_t)((member->type & BUSTER_TAPE_TYPE_DEPTH) != 0u);
+        const uint32_t natural = base_align + pointer * (8u - base_align);
+        cc->underaligned_members += (uint32_t)(record_align < natural) | (uint32_t)((member->offset & (natural - 1u)) != 0u);
         if (__builtin_expect((type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS) != 0, 0))
         {
             v->type = tape_cc_qualify(cc, member->type, tape_cc_own_qualifiers(type));

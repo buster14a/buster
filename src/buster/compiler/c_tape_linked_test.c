@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+//
+// #4300 and #4303's linked programs, owned by c_tape_test.c. --cross-check uses Clang's linker for weak-symbol
+// resolution and crosses caller/callee objects so a matching pair of tape ABI mistakes cannot hide a failure.
+
+static bool tape_test_linked_command(const char* name, char* const* arguments)
+{
+    pid_t child = 0;
+    int status = -1;
+    fflush(NULL);
+    bool ok = posix_spawnp(&child, arguments[0], NULL, NULL, arguments, environ) == 0;
+    if (ok)
+    {
+        pid_t waited;
+        do
+        {
+            waited = waitpid(child, &status, 0);
+        }
+        while (waited < 0 && errno == EINTR);
+        ok = waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: linked %s: %s failed (wait status %d)\n", name, arguments[0], status);
+    }
+    return ok;
+}
+
+static bool tape_test_linked_object(const char* source, const char* object)
+{
+    TapeTestPaths paths;
+    const int source_length = snprintf(paths.source, sizeof(paths.source), "%s", source);
+    const int object_length = snprintf(paths.object, sizeof(paths.object), "%s", object);
+    uint64_t size = 0;
+    const bool fits = source_length > 0 && (size_t)source_length < sizeof(paths.source) && object_length > 0 && (size_t)object_length < sizeof(paths.object);
+    uint8_t* const bytes = fits ? tape_test_objects(&paths, source, &size) : NULL;
+    const bool ok = bytes != NULL;
+    free(bytes);
+    return ok;
+}
+
+static bool tape_test_linked(const TapeTestPaths* paths)
+{
+    char executable[sizeof(paths->object) + 32];
+    char weak_object[sizeof(paths->object) + 32];
+    char definition[sizeof(paths->object) + 32];
+    char library[sizeof(paths->object) + 32];
+    char tape[2][sizeof(paths->object) + 32];
+    char oracle[2][sizeof(paths->object) + 32];
+    snprintf(executable, sizeof(executable), "%s.linked", paths->object);
+    snprintf(weak_object, sizeof(weak_object), "%s.weak.o", paths->object);
+    snprintf(definition, sizeof(definition), "%s.definition.o", paths->object);
+    snprintf(library, sizeof(library), "%s.definition.so", paths->object);
+    for (uint32_t i = 0; i < 2u; i += 1)
+    {
+        snprintf(tape[i], sizeof(tape[i]), "%s.tape-%u.o", paths->object, i);
+        snprintf(oracle[i], sizeof(oracle[i]), "%s.clang-%u.o", paths->object, i);
+    }
+    char* define[] = { (char*)"clang", (char*)"-c", (char*)"-fPIC", (char*)"tests/tape/linked/weak-definition.c", (char*)"-o", definition, NULL };
+    char* shared[] = { (char*)"clang", (char*)"-shared", definition, (char*)"-o", library, NULL };
+    bool ok = tape_test_linked_command("weak definition", define) && tape_test_linked_command("weak library", shared);
+    tape_test_quiet = false;
+    for (uint32_t pic = 0; pic < 2u && ok; pic += 1)
+    {
+        tape_test_pic = pic != 0;
+        ok = tape_test_linked_object("tests/tape/linked/weak-address.c", weak_object);
+        // Missing, supplied by another object, and supplied by a retained shared library; both PIC and non-PIC.
+        for (uint32_t linked = 0; linked < 3u && ok; linked += 1)
+        {
+            char* link[] = { (char*)"clang", (char*)(pic != 0 ? "-pie" : "-no-pie"), (char*)"-Wl,--no-as-needed", weak_object,
+                             (char*)"tests/tape/linked/weak-main.c", (char*)"-o", executable, linked == 1u ? definition : linked == 2u ? library : NULL, NULL };
+            char* run[] = { executable, linked != 0 ? (char*)"defined" : NULL, NULL };
+            ok = tape_test_linked_command("weak address link", link) && tape_test_linked_command("weak address execution", run);
+        }
+    }
+    tape_test_pic = false;
+    static const char* const sources[2] = { "tests/tape/linked/va-records-caller.c", "tests/tape/linked/va-records-callee.c" };
+    for (uint32_t i = 0; i < 2u && ok; i += 1)
+    {
+        ok = tape_test_linked_object(sources[i], tape[i]);
+    }
+    for (uint32_t optimization = 0; optimization < 2u && ok; optimization += 1)
+    {
+        for (uint32_t i = 0; i < 2u && ok; i += 1)
+        {
+            char* compile[] = { (char*)"clang", (char*)"-c", (char*)(optimization == 0 ? "-O0" : "-O2"), (char*)"-fwrapv", (char*)sources[i], (char*)"-o", oracle[i], NULL };
+            ok = tape_test_linked_command("variadic record oracle", compile);
+        }
+        // Each mixed pair, plus the same-compiler controls, must agree with the source's semantic checks.
+        for (uint32_t pair = 0; pair < 4u && ok; pair += 1)
+        {
+            char* link[] = { (char*)"clang", (char*)"-no-pie", (pair & 1u) != 0 ? oracle[0] : tape[0], (pair & 2u) != 0 ? oracle[1] : tape[1], (char*)"-o", executable, NULL };
+            char* run[] = { executable, NULL };
+            ok = tape_test_linked_command("variadic record link", link) && tape_test_linked_command("variadic record execution", run);
+        }
+    }
+    tape_test_quiet = true;
+    tape_test_pic = false;
+    (void)unlink(executable);
+    (void)unlink(weak_object);
+    (void)unlink(definition);
+    (void)unlink(library);
+    for (uint32_t i = 0; i < 2u; i += 1)
+    {
+        (void)unlink(tape[i]);
+        (void)unlink(oracle[i]);
+    }
+    if (ok)
+    {
+        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; record varargs matched Clang -O0/-O2 across caller/callee pairs\n");
+    }
+    return ok;
+}

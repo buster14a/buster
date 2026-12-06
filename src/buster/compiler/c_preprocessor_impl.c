@@ -12960,10 +12960,21 @@ static bool pp_parse_character(Preprocessor* pp, uint8_t kind, const uint8_t* sp
     return !error;
 }
 
+// A reduction can run after another token changed the current macro origin. Its warning belongs to the operator,
+// including its expansion and system-header provenance, and still uses the ordinary suppression/promotion policy.
+static __attribute__((noinline, cold)) void pp_expression_warning(Preprocessor* pp, PPExpressionContext context, PPWarning warning, const char* message)
+{
+    const uint32_t saved_origin = pp->diagnostic_origin;
+    pp->diagnostic_origin = context.origin;
+    pp_diagnose_group(pp, warning, context.location, "%s", message);
+    pp->diagnostic_origin = saved_origin;
+}
+
 // Applies an operator to the values on top of the stack (two for a binary one, three for ?:, which is COLON here).
 static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, uint32_t operator, uint32_t location, PPExpressionContext context)
 {
     bool result = true;
+    bool overflow = false;
     const bool unary = operator == PP_OPERATOR_PLUS || operator == PP_OPERATOR_MINUS || operator == PP_OPERATOR_NOT || operator == PP_OPERATOR_COMPLEMENT;
     const uint32_t operands = unary ? 1 : operator == PP_OPERATOR_COLON ? 3 : 2;
     if (*value_count < operands)
@@ -12976,7 +12987,10 @@ static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, 
         PPValue* v = &values[*value_count - 1];
         switch (operator)
         {
-            case PP_OPERATOR_MINUS: v->bits = (uint64_t)0 - v->bits; break;
+            case PP_OPERATOR_MINUS:
+                overflow = !v->is_unsigned && v->bits == (uint64_t)INT64_MIN;
+                v->bits = (uint64_t)0 - v->bits;
+                break;
             case PP_OPERATOR_NOT: v->bits = v->bits == 0; v->is_unsigned = false; break;
             case PP_OPERATOR_COMPLEMENT: v->bits = ~v->bits; break;
         }
@@ -13000,6 +13014,7 @@ static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, 
         PPValue r = { .is_unsigned = is_unsigned, .division_by_zero = a.division_by_zero || b.division_by_zero };
         const int64_t sa = (int64_t)a.bits;
         const int64_t sb = (int64_t)b.bits;
+        int64_t signed_bits;
         // Shifts, logical operators and comma do not apply the usual arithmetic conversions. ?: keeps its
         // common unsigned type above, but clang does not warn for the conversion of its selected arm itself.
         const bool converts = operator != PP_OPERATOR_SHIFT_LEFT && operator != PP_OPERATOR_SHIFT_RIGHT &&
@@ -13026,7 +13041,10 @@ static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, 
         }
         switch (operator)
         {
-            case PP_OPERATOR_MULTIPLY: r.bits = a.bits * b.bits; break;
+            case PP_OPERATOR_MULTIPLY:
+                overflow = __builtin_mul_overflow(sa, sb, &signed_bits) && !is_unsigned;
+                r.bits = (uint64_t)signed_bits;
+                break;
             case PP_OPERATOR_DIVIDE:
             case PP_OPERATOR_REMAINDER:
                 if (b.bits == 0)
@@ -13040,17 +13058,27 @@ static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, 
                 else if (sa == INT64_MIN && sb == -1)
                 {
                     r.bits = operator == PP_OPERATOR_DIVIDE ? a.bits : 0;
+                    // Clang diagnoses the unrepresentable quotient, but the zero remainder is representable.
+                    overflow = operator == PP_OPERATOR_DIVIDE;
                 }
                 else
                 {
                     r.bits = (uint64_t)(operator == PP_OPERATOR_DIVIDE ? sa / sb : sa % sb);
                 }
                 break;
-            case PP_OPERATOR_ADD: r.bits = a.bits + b.bits; break;
-            case PP_OPERATOR_SUBTRACT: r.bits = a.bits - b.bits; break;
+            case PP_OPERATOR_ADD:
+                overflow = __builtin_add_overflow(sa, sb, &signed_bits) && !is_unsigned;
+                r.bits = (uint64_t)signed_bits;
+                break;
+            case PP_OPERATOR_SUBTRACT:
+                overflow = __builtin_sub_overflow(sa, sb, &signed_bits) && !is_unsigned;
+                r.bits = (uint64_t)signed_bits;
+                break;
             case PP_OPERATOR_SHIFT_LEFT:
                 r.is_unsigned = a.is_unsigned;
                 r.bits = b.bits >= 64 ? 0 : a.bits << b.bits;
+                // Unlike unsigned arithmetic wrap, a left shift that loses value bits warns in Clang too.
+                overflow = b.bits >= 64 || (a.is_unsigned ? (r.bits >> b.bits) != a.bits : ((int64_t)r.bits >> b.bits) != sa);
                 break;
             case PP_OPERATOR_SHIFT_RIGHT:
             {
@@ -13060,6 +13088,7 @@ static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, 
                 const uint32_t amount = low >= 64 ? 63 : low;
                 r.is_unsigned = a.is_unsigned;
                 r.bits = a.is_unsigned ? a.bits >> amount : (uint64_t)(sa >> amount);
+                overflow = low >= 64;
             } break;
             case PP_OPERATOR_LESS: r.bits = is_unsigned ? a.bits < b.bits : sa < sb; r.is_unsigned = false; break;
             case PP_OPERATOR_LESS_EQUAL: r.bits = is_unsigned ? a.bits <= b.bits : sa <= sb; r.is_unsigned = false; break;
@@ -13083,6 +13112,10 @@ static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, 
             case PP_OPERATOR_COMMA:
                 r = b;
                 r.division_by_zero |= a.division_by_zero;
+                if (context.live && !r.division_by_zero)
+                {
+                    pp_expression_warning(pp, context, PP_WARNING_PEDANTIC, "comma operator in operand of #if");
+                }
                 break;
             default:
                 pp_diagnose(pp, PP_SEVERITY_ERROR, location, "'?' without ':' in preprocessor expression");
@@ -13091,6 +13124,10 @@ static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, 
         }
         *value_count -= 1;
         values[*value_count - 1] = r;
+    }
+    if (overflow && context.live)
+    {
+        pp_expression_warning(pp, context, PP_WARNING_PLAIN, "integer overflow in preprocessor expression");
     }
     return result;
 }

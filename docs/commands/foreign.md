@@ -33,6 +33,25 @@ requirements. [Command index](README.md).
   producer tests.
 ## Foreign tests
 
+`foreign_section_flags_test.c` covers `SHF_EXCLUDE` in direct inputs and selected
+regular/thin archive members, excluded definitions that retain their archive
+selection position, replacement definitions, live references to excluded
+definitions, nonallocated notes, pruned unwind records and section bounds.
+The original assembly inputs live in `tests/foreign/section-flags/`. References
+retain the binding, type and visibility of excluded definitions, matching the
+external linkers. An excluded global definition makes a retained weak reference
+strong at final conversion; it still blocks a later replacement archive from
+loading. A direct replacement definition can win instead, following GNU ld;
+lld diagnoses a retained reference to the original discarded section in that
+case. The oracle tests record this difference explicitly. Existing undefined
+symbols retain GNU ld/LLD's archive extraction behavior; only retained
+relocations require a final definition. Both
+resolver paths and 1/2/3/8 lanes must agree for static/shared conversion and the
+conversion before GC. `SHF_LINK_ORDER` inputs, in an unselected member and in an
+excluded section, stay harmless; a retained one links as any other allocated
+section, without its ordering ([#4305](https://github.com/buster14a/buster/issues/4305)).
+GNU ld and lld link and run the supported controls under `--cross-check`.
+
 `./build/compiler test-foreign [--seed N] [--functions N] [--directory PATH]
 [--cross-check] [--keep]` (about 2.4 s on the 9700X, and 2.9 s with
 `--cross-check`, 1.7 s of each the slow lanes' pauses below) checks

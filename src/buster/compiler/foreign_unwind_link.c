@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // The foreign producer's COMDAT unwind handoff. Included by foreign_link.c after its section/symbol import helpers.
-// Only objects with discarded COMDAT sections need filtering. Original Foreign bytes and headers stay unchanged;
+// Only objects with discarded COMDAT or excluded sections need filtering. Original Foreign bytes and headers stay unchanged;
 // compact bytes and records live in the output arena. The ordinary importer consumes those records directly.
 // foreign_check_tables already guarantees at most one RELA table per target section.
 // Symbol import first validates original extents; this adapter then maps retained EH symbols into compact bytes.
@@ -27,14 +27,14 @@ static ForeignLinkUnwind* foreign_link_unwind(const ForeignLink* output, uint32_
 }
 
 // One object's unwind plans: for each of its relocation sections that applies to an .eh_frame atom, the pruned frame
-// (foreign_unwind_prune), pushed from `arena` with its record and put first in `*list`. An object without discarded
-// sections has none.
+// (foreign_unwind_prune), pushed from `arena` with its record and put first in `*list`. An object without discarded or
+// excluded allocated sections has none.
 static ForeignLinkResult foreign_link_object_unwind(const ForeignLink* output, const Foreign* foreign, uint32_t id, Arena* arena, ForeignLinkUnwind** list)
 {
     ForeignLinkResult result = { 0 };
     const ForeignObject* input = &foreign->objects[id];
     const ImportObject* object = &output->objects[id];
-    if (input->library == 0 && input->discarded != 0)
+    if (input->library == 0 && (input->discarded != 0 || input->excluded_allocated))
     {
         for (uint32_t r = 0; result.error == FOREIGN_LINK_ERROR_NONE && r < input->relocation_count; r += 1)
         {
@@ -101,7 +101,7 @@ static ForeignLinkResult foreign_link_prepare_unwind(ForeignLink* output, const 
     for (uint32_t id = 1; result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
     {
         const ForeignObject* input = &foreign->objects[id];
-        if (input->library == 0 && input->discarded != 0)
+        if (input->library == 0 && (input->discarded != 0 || input->excluded_allocated))
         {
             if (output->unwind == 0 && !foreign_link_unwind_table(output, foreign, arena))
             {
