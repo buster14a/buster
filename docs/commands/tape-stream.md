@@ -85,7 +85,10 @@ function the variant took, the test makes a `Tier0Function` over the
 hand-over's columns, which must pass `tier0_validate`, and writes it as text
 beside the lowering's function of the same name: every entry, the locals, the
 calls, the ABI rows and every scalar field, with symbols by name. **The two
-texts must be equal.** The last line counts the functions:
+texts must be equal.** A field `Tier0Function` gains is compared only once the
+text has it (`tape_stream_print`) and the reader sets it: #4278's `avx512f`
+would have differed unseen. After a merge of main, read `typed_stream.h`'s
+changes. The last line counts the functions:
 
 ```text
 test-tape-stream: 6 files: 247 functions taken (245 equal to the lowering's, 0 different, 0 invalid, 2 the lowering didn't select), 50 refused, 0 of the lowering's without a tape function, 0 units left the tape path
