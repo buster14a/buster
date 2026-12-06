@@ -2,8 +2,9 @@
 
 Tier 0 (#136) is the backend's first tier. It turns a function's typed stream into `X86Instruction` records by
 expanding a template per entry. A value's register is its depth on a value stack, and the locals live in registers or
-frame slots. There is no IR and no liveness analysis. `src/buster/compiler/tier0.c` holds it; `tier0_generate.c`,
-`tier0_test.c` and `tier0_benchmark.c` hold the generator, the tests and the benchmark.
+frame slots. There is no IR and no liveness analysis. `src/buster/compiler/tier0.c` holds it; `typed_stream.h` and
+`typed_stream.c` hold the stream's contract and its validator (#3817), and `tier0_generate.c`, `tier0_test.c` and
+`tier0_benchmark.c` the generator, the tests and the benchmark.
 
 ## Status
 
@@ -88,8 +89,8 @@ Generated programs (below) stand in for #142's random programs.
 
 ## The typed stream (#133 → #136)
 
-**A function** is three columns over its `count` entries, in evaluation order (`Tier0Function` in `tier0.c` has the
-exact rules):
+**A function** is three columns over its `count` entries, in evaluation order (`Tier0Function` in `typed_stream.h` has
+the exact rules):
 
 - `kinds`: `BUSTER_TYPED_*`, below 64;
 - `classes`: `BUSTER_TYPED_CLASS_*`, the machine class;

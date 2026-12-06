@@ -29,6 +29,13 @@ case "$offline" in
     1) [ -n "$cache" ] || { printf 'fetch-performance.sh: BUSTER_CI_OFFLINE needs the prepared bundle, BUSTER_CI_CACHE\n' >&2; exit 1; } ;;
     *) printf 'fetch-performance.sh: BUSTER_CI_OFFLINE must be 0 or 1, not %s\n' "$offline" >&2; exit 1 ;;
 esac
+# A fetch can launch detached maintenance, including a lazy fetch from the
+# sparse checkout. These checkouts run inside a bounded measurement block.
+git()
+{
+    command git -c maintenance.auto=false "$@"
+}
+
 # The checkout from `source`: the commit and its trees, then DIRECTORY's blobs as the sparse checkout needs them. A
 # failure leaves no checkout behind.
 checkout()

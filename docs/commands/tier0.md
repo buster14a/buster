@@ -6,8 +6,17 @@ requirements. [Command index](README.md).
 
 ## Module overview
 
+- `src/buster/compiler/typed_stream.h` and `typed_stream.c` are the typed
+  stream's contract and its rules, a unit of their own (#3817): the classes
+  (`BUSTER_TYPED_CLASS_*`), the kinds (`BUSTER_TYPED_*`), `Tier0Function` with
+  its locals' and calls' tables, `Tier0Error` and `Tier0Check`, and
+  `tier0_validate` with the helpers it shares with Tier 0's code generation.
+  The checker's lowering (`c_check_program_lower.c`) writes the stream; Tier 0,
+  the IR lowering (`ir_lower.c`), the interpreter and the tests read it.
+  `tier0.c` includes `typed_stream.c`, so a unit with Tier 0 has the
+  validator. The names keep Tier 0's prefix.
 - `src/buster/compiler/tier0.c` is Tier 0 (#136): a function's typed stream (the
-  checker's output, #133, which `Tier0Function` defines until #133 produces it:
+  checker's output, #133, which `typed_stream.h`'s `Tier0Function` defines:
   entries in evaluation order, control flow as branches to entry indices, and
   the locals and calls tables with #137's locations) to `X86Instruction`
   records by expanding a template per entry, with each value's register its
@@ -65,8 +74,8 @@ requirements. [Command index](README.md).
   finds the fusions, effects and depths 64 entries at a time in AVX-512, then
   selects, measures and emits 8 at a time from a 64-bit word per entry,
   expanding each template with one `vpermb` (its scalar twin was deleted,
-  #2972). `tier0_validate`, the stream's rules (the compile paths'
-  precondition, which the lowering checks on every function it lowers), runs a
+  #2972). `tier0_validate` (`typed_stream.c`), the stream's rules (the compile
+  paths' precondition, which the lowering checks on every function it lowers), runs a
   vector path 64 entries at a time (`tier0_validate_accepts`, #569) and leaves
   every stream it doesn't take to the scalar validator (`tier0_validate_scalar`,
   its twin, which `--scalar` runs alone), so that a refusal and its rule are

@@ -8,22 +8,22 @@
 //
 // The splice reads a caller's stream F and, per call row, the stream of the callee it inlines (or none), and writes a
 // new stream G that tier0_validate accepts or the caller keeps F. It knows nothing of C: every entry's value has one
-// meaning per kind and class (tier0.c, "The kinds"), and a copied entry is rebased by its meaning's base
+// meaning per kind and class (typed_stream.h, "The kinds"), and a copied entry is rebased by its meaning's base
 // (tier0_inline_meanings).
 //
 // A site is a CALL whose row names a callee, with as many arguments as the callee has parameters, not variadic, whose
 // result the callee returns the way the call takes it. Each argument is bound to its parameter right after its own
 // evaluation, before the next argument's first entry (the argument's start, found by tier0_inline_starts), and the last
 // one at the call: binding them all at the call would put a SET_LOCAL of one class after another of another, whose
-// operand's class Tier 0 reads from the entry before (tier0.c's "the operand"). A value takes SET_LOCAL; an aggregate,
-// whose value is its address, a LOAD of a vector of its bytes and a SET_LOCAL of them into the parameter's object where
-// its size is a vector's that the transport has (an intrinsic's __m256i), else a COPY of its bytes through one U64
-// temporary of the caller's (`t`). A COPY moves 16 bytes at a time, and a vector's next read of the object takes them
-// whole: on Zen 5 a load that two stores wrote isn't forwarded, which made #1398's kernels 8 times slower than their
-// calls. The callee's entries follow, but its last, a RETURN, whose operand the call's result then is; an aggregate
-// result in registers goes into the call's result object the same way. With --tier0-inline-shapes (step 5, off by
-// default), a RETURN before it is a JUMP, or with a value a JUMP_VALUE, to the copy's end, which finds the value where
-// the last RETURN's operand falls through, and a result in memory is written through the call's object's address.
+// operand's class Tier 0 reads from the entry before (typed_stream.h's "the operand"). A value takes SET_LOCAL; an
+// aggregate, whose value is its address, a LOAD of a vector of its bytes and a SET_LOCAL of them into the parameter's
+// object where its size is a vector's that the transport has (an intrinsic's __m256i), else a COPY of its bytes through
+// one U64 temporary of the caller's (`t`). A COPY moves 16 bytes at a time, and a vector's next read of the object
+// takes them whole: on Zen 5 a load that two stores wrote isn't forwarded, which made #1398's kernels 8 times slower
+// than their calls. The callee's entries follow, but its last, a RETURN, whose operand the call's result then is; an
+// aggregate result in registers goes into the call's result object the same way. With --tier0-inline-shapes (step 5,
+// off by default), a RETURN before it is a JUMP, or with a value a JUMP_VALUE, to the copy's end, which finds the value
+// where the last RETURN's operand falls through, and a result in memory is written through the call's object's address.
 //
 // A callee's locals are appended once per caller and level: a site inside another site's arguments, of the same
 // callee, after that one's first binding, takes the next level's copy, since both sites' locals are live at once.
@@ -41,7 +41,7 @@
 
 // A site's levels at most: a deeper nesting of one callee's calls in its own arguments keeps the deeper calls.
 #define BUSTER_TIER0_INLINE_LEVELS 8
-// An aggregate argument or result copied by a COPY, at most (tier0.c's COPY).
+// An aggregate argument or result copied by a COPY, at most (typed_stream.h's COPY).
 #define BUSTER_TIER0_INLINE_COPY_BYTES BUSTER_TIER0_MAX_COPY_BYTES
 // How a binding moves its argument, or the result: none (no result), a value (SET_LOCAL), a vector of an aggregate's
 // bytes (LOAD, SET_LOCAL), or a copy of them (SET_LOCAL t, LOCAL_ADDRESS p, LOCAL t, COPY): its kind is its entries.
