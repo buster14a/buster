@@ -1494,6 +1494,85 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "const object",
     },
     {
+        .name = "an atomic store through a pointer to const (clang's error, #4214)",
+        .source = "long run(long x)\n{\n    const long* p = &x;\n    __atomic_store_n(p, 2, 0);\n    return x;\n}\n",
+        .reason = "const object",
+    },
+    {
+        .name = "an atomic store through a pointer to a const volatile object (clang's error, #4214)",
+        .source = "long run(long x)\n{\n    const volatile long* p = &x;\n    __atomic_store_n(p, 2, 5);\n    return x;\n}\n",
+        .reason = "const object",
+    },
+    {
+        .name = "an atomic store through a pointer to a pointer const itself (clang's error, #4214)",
+        .source = "long run(long x)\n{\n    long* q = &x;\n    long* const* pp = &q;\n    __atomic_store_n(pp, 0, 5);\n    return x;\n}\n",
+        .reason = "const object",
+    },
+    {
+        .name = "an atomic fetch-or of a const object (clang's error, #4214)",
+        .source = "long run(long x)\n{\n    const long* p = &x;\n    return __atomic_fetch_or(p, 1, 5);\n}\n",
+        .reason = "const object",
+    },
+    {
+        .name = "an atomic compare-exchange of a const object (clang's error, #4214)",
+        .source = "long run(long x)\n{\n    long e = x;\n    const long* p = &x;\n    return __atomic_compare_exchange_n(p, &e, 1, 0, 5, 5);\n}\n",
+        .reason = "const object",
+    },
+    {
+        .name = "an atomic compare-exchange whose expected object is const (-Wincompatible-pointer-types-discards-qualifiers, left with -w too, #4214)",
+        .source = "long run(long x)\n{\n    const long e = x;\n    int ok = __atomic_compare_exchange_n(&x, &e, 1, 0, 5, 5);\n    return x + ok;\n}\n",
+        .reason = "expected object is qualified",
+    },
+    {
+        .name = "an atomic compare-exchange whose expected object is volatile (-Wincompatible-pointer-types-discards-qualifiers, left with -w too, #4214)",
+        .source = "long run(long x)\n{\n    volatile long e = x;\n    int ok = __atomic_compare_exchange_n(&x, &e, 1, 0, 5, 5);\n    return x + ok;\n}\n",
+        .reason = "expected object is qualified",
+    },
+    {
+        .name = "__builtin_offsetof without a member designator (clang's error, #4215)",
+        .source = "struct S { int a; };\nlong run(long x)\n{\n    return x + __builtin_offsetof(struct S,);\n}\n",
+        .reason = "without a member designator",
+    },
+    {
+        .name = "__builtin_offsetof's subscript of a scalar member (clang's error, #4215)",
+        .source = "struct S { int a; };\nlong run(long x)\n{\n    return x + __builtin_offsetof(struct S, a[2]);\n}\n",
+        .reason = "isn't an array",
+    },
+    {
+        .name = "__builtin_offsetof's subscript of a pointer member (clang's error, #4215)",
+        .source = "struct S { int a; int* p; };\nlong run(long x)\n{\n    return x + __builtin_offsetof(struct S, p[1]);\n}\n",
+        .reason = "isn't an array",
+    },
+    {
+        .name = "__builtin_offsetof's subscript of an array's element that is a scalar (clang's error, #4215)",
+        .source = "struct S { int a[3]; };\nlong run(long x)\n{\n    return x + __builtin_offsetof(struct S, a[1][0]);\n}\n",
+        .reason = "isn't an array",
+    },
+    {
+        .name = "a pointer compared with an integer variable on its right, without -w (-Wpointer-integer-compare, #4216)",
+        .source = "long run(long x)\n{\n    long* p = &x;\n    return p == x;\n}\n",
+        .reason = "-Wpointer-integer-compare",
+        .loud = true,
+    },
+    {
+        .name = "a pointer compared with an int parameter on its right, without -w (-Wpointer-integer-compare, #4216)",
+        .source = "static int f(int* p, int n)\n{\n    return p != n;\n}\nlong run(long x)\n{\n    return x + f(0, 1);\n}\n",
+        .reason = "-Wpointer-integer-compare",
+        .loud = true,
+    },
+    {
+        .name = "a pointer ordered against an integer variable on its right, without -w (#4216)",
+        .source = "long run(long x)\n{\n    long* p = &x;\n    return p < x;\n}\n",
+        .reason = "an ordered comparison of a pointer and an integer",
+        .loud = true,
+    },
+    {
+        .name = "a pointer compared with a constant past 32 bits, without -w (-Wpointer-integer-compare, #4216)",
+        .source = "long run(long x)\n{\n    long* p = &x;\n    return p == 0x100000000;\n}\n",
+        .reason = "-Wpointer-integer-compare",
+        .loud = true,
+    },
+    {
         .name = "a builtin function's name that isn't called",
         .source = "long run(long x)\n{\n    (void)__builtin_trap;\n    return x;\n}\n",
         .reason = "isn't called",

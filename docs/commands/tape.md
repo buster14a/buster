@@ -190,7 +190,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 170 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 171 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -600,7 +600,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   is past its caller's and one that isn't, and a target string clang ignores
   with and without `-w`. A unit the features allow is the path's object; one
   they don't names its reason in the path's log and isn't.
-- **Refusals.** 488 units the path must leave (a syntax error, an
+- **Refusals.** 507 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -696,6 +696,20 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   and an increment, an assignment and a call in `__builtin_expect`'s second
   argument, and a volatile object discarded and added in place there (#4196's
   reads, which clang makes where it doesn't fold the first argument).
+  Seven are atomic builtins on
+  qualified objects (#4214): a store through a pointer to a `const`, to a
+  `const volatile` and to a pointer `const` itself, a fetch-or and a
+  compare-exchange of a `const` object (clang's errors), and a
+  compare-exchange whose expected object is `const` or `volatile` (clang's
+  `-Wincompatible-pointer-types-discards-qualifiers`, which the path leaves
+  with `-w` too); a `volatile` object's stores and loads stay the path's.
+  Four are `__builtin_offsetof`'s designators clang refuses (#4215): none at
+  all, and a subscript of a scalar member, of a pointer member and of an
+  array's scalar element. Four are a pointer compared with an integer that is
+  no null pointer constant on its right (#4216): a variable with `==`, an
+  `int` parameter with `!=`, a variable with `<` and a constant past 32 bits,
+  each compiled without `-w` and the path's under it. Clang 23.1 and
+  `--no-tape` give each unit the same verdict.
 
 - **`-g`** (`c_tape_debug_test.c`). Every program above is compiled with
   `-g` too (the path's second unit, `c_tape_compile_g`): its object must be

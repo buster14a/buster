@@ -536,6 +536,106 @@ in the committed code. This does not rule out every narrower future policy
 or filesystem; such a policy still needs its own repeated whole-pipeline
 measurements and failure/cleanup tests.
 
+## The conversion's objects on lanes, 2026-12-06
+
+The table above has the conversion's `sections` step "not on lanes": lane 0
+alone imported every object's sections and local symbols and pruned the
+unwind frames of the ones with discarded COMDAT sections
+(`foreign_link_build_begin`). On a C++ link that step was the largest thing
+left on one thread: 16.5 ms of the 32.6 ms that #4273's 129 C++ objects
+(357,000 sections, 3,449 atoms) took on eight lanes of the 9700X. Since
+#4273 it runs on the lanes (`foreign_link_objects_lanes` and
+`foreign_link_unwind_lanes` in `foreign_link_lanes.c`):
+
+- The link's tables have room for every section and local symbol of every
+  object (`foreign_link_capacity`). Each lane takes the room of its objects, a
+  stretch of the link's order shared by cost (sections and local symbols),
+  and imports them there through a view of the link whose counts and
+  capacities are that room, by the vector passes alone. Lane 0 then moves
+  each lane's records down after those of the lanes before it
+  (`link_move_*`), and each lane takes that distance off the ids its records
+  hold of one another (`link_rebase_ids`): its objects' maps of their
+  sections' atoms and of their locals' symbols, its symbols' atoms and names,
+  its priorities' atoms. The tables come out as the calling thread's pass
+  fills them, record for record.
+- A local symbol's name stays where its object's string table has it
+  (`import_vector_symbols`' `borrow_names`), on any lane count: the inputs
+  stay mapped as long as the link, as its atoms' bytes need, and the link's
+  one name arena is then nothing the lanes share.
+- A lane that meets an object the vector passes leave to the exact path (an
+  executable stack's request, a priority out of range, a symbol the vector
+  pass doesn't take) stops, and the calling thread's pass then takes every
+  object in order and reports as it does without lanes.
+- Each lane prunes its objects' unwind frames in its scratch and counts their
+  bytes; lane 0 pushes the lanes' bytes from the link's arena in one piece,
+  and each lane copies its frames into its part.
+- What the tables need for the relocations is the sum of the relocation
+  sections' sizes, which the header pass now keeps as it reads the headers
+  (`ForeignObject.relocation_bytes`), where `foreign_link_capacity` read each
+  relocation section's header again (1.2 ms of the C++ link, on any lane
+  count).
+
+On the 9700X, main `d9e33d54`, the change before this one (#4315: no atom for
+a discarded section, names read once) and this one, `link-foreign --time`'s
+`sections` step and whole link on the default lanes, medians of 3 to 5 runs,
+and whole processes timed in turn with bald's, wild's, mold's and lld's
+(medians of 21 links, ms; [the
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-foreign-sections-4273-2026-12-06)):
+
+| Input | `sections`: main | #4315 | this | Process: main | #4315 | this | fastest other |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 128 C++ objects `-O2` | 16.51 | 12.16 | 4.93 | 34.90 | 30.37 | 24.19 | bald 14.05 |
+| 512 C objects `-O2` | 2.97 | 2.92 | 1.92 | 30.44 | 30.70 | 30.25 | wild 26.17 |
+| 512 C objects `-O2 -g` | 3.38 | 3.26 | 2.03 | 56.89 | 56.64 | 56.13 | bald 41.00 |
+| buster's 45 objects, static `-g` | 5.33 | 5.14 | 3.84 | 56.89 | 56.55 | 55.62 | bald 49.28 |
+
+On one lane the C++ link is 58.29, 53.80 and 52.97 ms, the last step the
+relocation sections' sizes. What is left of the step on lanes is lane 0's
+alone (the order, the capacity and the tables' columns, whose first pages are
+new, about 2.5 ms on the 7940HS) and the lanes' passes, which don't scale
+with the lanes yet: on that machine's eight lanes the objects' pass took 2.1
+ms against 3.6 on one, and the unwind plans' 2.0 against 5.5.
+
+## Mapping a large debug link's output, 2026-12-06
+
+#4273 asked again for the output written through a shared mapping of its
+file, for the link the comparison there lost most on: 128 C++ objects at
+`-g`, a 777 MB output, written by eight lanes that take the file's inode
+lock in turn. A prototype on top of #4301 and #4302 wrote each chunk into a
+`MAP_SHARED` mapping instead of staging it and calling `pwritev`, populated
+with `MADV_POPULATE_WRITE`, and unmapped either once at the end or by each
+lane for its share. It is not in the code. On the 9700X, `link-foreign
+--time`'s whole link on tmpfs, medians of 5 runs in ms ([the
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-foreign-kernel-4273-2026-12-06),
+"A shared mapping of the output"):
+
+| Output | Lanes | `pwritev` | Mapped, one `munmap` | Mapped, a lane's `munmap` |
+| --- | ---: | ---: | ---: | ---: |
+| over the last output | 1 | 217.1 | 242.9 | 242.3 |
+| | 2 | 134.8 | 150.9 | 150.4 |
+| | 4 | 109.7 | 114.5 | 114.4 |
+| | 8 | 106.7 | 105.2 | 104.8 |
+| a new file | 1 | 244.5 | 284.2 | 284.9 |
+| | 2 | 162.1 | 181.3 | 179.9 |
+| | 4 | 146.9 | 125.4 | 127.1 |
+| | 8 | 142.5 | 107.6 | 109.5 |
+
+Over an existing output, which is what a rebuild writes and what `link-foreign`
+overwrites in place, the mapping is the same link on eight lanes and 12%
+slower on one and two: its chunks are faster on four and eight lanes (50 ms
+against 71), and the mapping's teardown, 16 ms for 777 MB whoever does it,
+takes the difference back. Into a new file it is 22 to 24% faster on eight
+lanes and 16% slower on one: the lanes' `pwritev`s allocate a new tmpfs
+file's pages one at a time under the inode lock (105 ms of chunks against 71
+into an existing file), and the mapping's faults allocate them on every lane.
+The 512 C objects' `-g` link and buster's own objects moved the same ways by
+less. A write through a mapping to a full filesystem is also a `SIGBUS` where
+`pwritev` returns `ENOSPC`, and reserving the space first serializes the
+allocation again, as "Integrated mapping experiment" found. The writer
+stays as it is. A route that mapped only a new file, on four lanes or more,
+would keep that case's gain; it would be a second way to write, with that
+failure mode, for the first link into a directory.
+
 ## Correctness and remaining work
 
 The frozen baseline passed `test-lanes --seed 87`, `test-executable`,
