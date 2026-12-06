@@ -263,7 +263,8 @@ Its third, `c_tape_stream.c`, writes typed streams and no object ([tape-stream](
 command compiles by it yet, and `test-tape-stream` compares its streams with the lowering's.
 `BUSTER_TEST_TAPE_BAILS=FILE` appends the reason the path leaves a unit, and
 `BUSTER_TEST_TAPE_PIPED=FILE` the windows a compile by `--tape-pipe` took
-through the pipe ([the tape guide](tape.md)).
+through the pipe, whose thread such a compile starts before the unit's first
+window ([the tape guide](tape.md)).
 An object the tape path can't write (its directory missing, its device full)
 goes to the full pipeline, which fails to write its own and ends the compile
 with status 1 and `error: could not write object file PATH` (#4217);

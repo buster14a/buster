@@ -3918,10 +3918,10 @@ static bool tape_cc_type_x87(const TapeCC* cc, uint32_t type)
 
 // Whether a function's result of `type` is one the path doesn't return: a record of 16 bytes that is a long double
 // and nothing else, which the ABI returns on the x87 stack (the path would return it as it passes it, in memory),
-// or one it doesn't class.
+// or one it doesn't class (BUSTER_TAPE_TYPE_UNCLASSED).
 static inline bool tape_cc_result_refused(const TapeCC* cc, uint32_t type, uint32_t cls)
 {
-    return cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & (BUSTER_TAPE_TYPE_X87 | BUSTER_TAPE_TYPE_X87_OTHER)) != 0;
+    return cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & (BUSTER_TAPE_TYPE_X87 | BUSTER_TAPE_TYPE_UNCLASSED)) != 0;
 }
 
 // Whether an argument or a parameter of `type` is one the path doesn't pass: a record it doesn't class, or one aligned
@@ -3931,7 +3931,7 @@ static inline bool tape_cc_result_refused(const TapeCC* cc, uint32_t type, uint3
 static inline bool tape_cc_argument_refused(const TapeCC* cc, uint32_t type, uint32_t cls)
 {
     const TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
-    return cls == TAPE_CLASS_RECORD && ((record->flags & BUSTER_TAPE_TYPE_X87_OTHER) != 0 || (record->align > 16u && record->kind != TAPE_TYPE_VECTOR));
+    return cls == TAPE_CLASS_RECORD && ((record->flags & BUSTER_TAPE_TYPE_UNCLASSED) != 0 || (record->align > 16u && record->kind != TAPE_TYPE_VECTOR));
 }
 
 // A bit-field's access unit belongs to its run, not to the integer type it was declared with (#4279). A run starts
@@ -4116,7 +4116,9 @@ static bool tape_cc_abi_merge(const TapeCC* cc, uint8_t* abi, uint32_t type, uin
 // With a floating member the merge depends on the members' order (X87 with SSE is memory's, unless an integer came
 // first; the quarters, where an integer hides a float under it, don't keep the order), and integers in the second
 // eightbyte alone leave X87 without its X87UP: those the path doesn't class, nor a record that holds such a record.
-// (Rare, so it is here and not in the members' loop: sqlite3.c has no such record.)
+// Nor one that holds a type the path has no class for (#4096): a __float128 (SSE, SSEUP, which clang passes in a
+// vector register, and which the path, without SSEUP, made memory's), an array of them, or a vector the path makes no
+// code for. (Rare, so it is here and not in the members' loop: sqlite3.c has no such record.)
 static __attribute__((noinline)) uint8_t tape_cc_record_x87(const TapeCC* cc, const TapeMember* members, uint32_t count, bool packed, uint8_t* flags)
 {
     uint8_t others = 0;
@@ -4139,7 +4141,7 @@ static __attribute__((noinline)) uint8_t tape_cc_record_x87(const TapeCC* cc, co
         {
             uint8_t alone = 0;
             mixed = true;
-            other = other || (cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_X87_OTHER) != 0);
+            other = other || cls == TAPE_CLASS_UNSUPPORTED || (cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_UNCLASSED) != 0);
             if (cls == TAPE_CLASS_UNSUPPORTED || (packed && (offset & (tape_cc_align(cc, type) - 1u)) != 0) || !tape_cc_abi_merge(cc, &others, type, offset))
             {
                 memory = true;
@@ -4156,8 +4158,9 @@ static __attribute__((noinline)) uint8_t tape_cc_record_x87(const TapeCC* cc, co
     uint8_t abi = BUSTER_TAPE_ABI_MEMORY;
     if (!x87)
     {
-        // Memory's by another member, as it was; a record the path doesn't class makes the one around it another.
-        *flags = (uint8_t)(other ? BUSTER_TAPE_TYPE_X87_OTHER : 0);
+        // Memory's by another member, as it was; a member the path has no class for, or a record the path doesn't
+        // class, makes the one around it another.
+        *flags = (uint8_t)(other ? BUSTER_TAPE_TYPE_UNCLASSED : 0);
     }
     else if (!mixed)
     {
@@ -4165,7 +4168,7 @@ static __attribute__((noinline)) uint8_t tape_cc_record_x87(const TapeCC* cc, co
     }
     else if (memory || other || sse || !low)
     {
-        *flags = BUSTER_TAPE_TYPE_X87_OTHER;
+        *flags = BUSTER_TAPE_TYPE_UNCLASSED;
     }
     else if (high)
     {
@@ -4848,7 +4851,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 record->abi = f->memory || size > 16u || size == 0 ? BUSTER_TAPE_ABI_MEMORY : f->abi;
                 if (size == 16u && f->memory && cc->bail == NULL)
                 {
-                    // Memory's by a member: by a long double, perhaps, which the ABI doesn't class so.
+                    // Memory's by a member: by a long double, perhaps, which the ABI doesn't class so, or a __float128.
                     uint8_t x87_flags = 0;
                     record->abi = tape_cc_record_x87(cc, cc->members + record->first, record->count, f->packed != 0, &x87_flags);
                     record->flags |= x87_flags;
