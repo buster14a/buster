@@ -537,7 +537,12 @@ units and the final link succeed. The foreign link reuses the command's worker
 session and leases its active lanes from the same worker budget.
 
 `-c` writes each C/assembly source's object and warns about unused linker inputs.
-An explicit `-o` requires at most one source, not at most one input. Assembly
+A linker input that doesn't exist fails `-c` and `-fsyntax-only` as it fails
+clang, before any source or standard input is read (#4226).
+An explicit `-o` requires at most one source, not at most one input; `-o -`
+writes that source's object to standard output (#4221). `-mzvector` and
+`-fzvector` are accepted, unused, when every source is assembly, as clang and
+`-E` accept them (#4227); beside a C source they remain refused. Assembly
 syntax checking does not write an object. The explicit `assemble` command keeps
 its standalone options; preprocessing-only commands retain their own driver.
 Existing unsupported C code-generation and linker options remain refusals.

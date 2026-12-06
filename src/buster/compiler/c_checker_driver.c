@@ -12922,6 +12922,22 @@ static SymbolId check_driver_atom_symbol(const Link* link, AtomId atom)
     return result;
 }
 
+// A unit's output, -c's object or -S's text, written to `path`, or to standard output where `path` is "-", as clang's
+// `-o -` writes it (#4221): a file named - is spelled ./-. Whether it was all written.
+static bool check_driver_write_output(const char* path, const uint8_t* bytes, uint64_t size)
+{
+    bool result = false;
+    if (strcmp(path, "-") == 0)
+    {
+        result = fwrite(bytes, 1, size, stdout) == size && fflush(stdout) == 0;
+    }
+    else
+    {
+        result = object_write_file(path, bytes, size) == OBJECT_ERROR_NONE;
+    }
+    return result;
+}
+
 // -S's text of a unit's emitted code (#1362): the assembly sink's (assembly_output.c) over what -c's object is made of
 // (check_driver_object_build: the link, checked, its `sections` and its temporaries), pushed on `text`, named after
 // `source_path` and written to `output_path` ("-" for standard output), as -c writes its object. A unit with what the
@@ -12965,14 +12981,7 @@ static bool check_driver_assembly_text(CheckProgramCode* code, ObjectAtomSection
     {
         fprintf(errors, "fatal error: can't print the unit's assembly: %s\n", linked ? "no memory" : "its link isn't valid");
     }
-    if (valid && strcmp(output_path, "-") == 0)
-    {
-        valid = fwrite(printed.bytes, 1, printed.length, stdout) == printed.length && fflush(stdout) == 0;
-    }
-    else if (valid)
-    {
-        valid = object_write_file(output_path, printed.bytes, printed.length) == OBJECT_ERROR_NONE;
-    }
+    valid = valid && check_driver_write_output(output_path, printed.bytes, printed.length);
     if (!valid && printed.error == ASSEMBLY_OK)
     {
         fprintf(errors, "error: could not write assembly file %s\n", output_path);
@@ -13772,7 +13781,7 @@ static bool check_driver_object_finish(CheckDriverCode* state, const CheckProgra
         if (object.error == OBJECT_ERROR_NONE)
         {
             check_clock_mark(stage_clock, CHECK_STAGE_OBJECT_BUILD);
-            valid = valid && object_write_file(output_path, object.bytes, object.size) == OBJECT_ERROR_NONE;
+            valid = valid && check_driver_write_output(output_path, object.bytes, object.size);
             check_clock_mark(stage_clock, CHECK_STAGE_OBJECT_WRITE);
         }
         if (!valid)
@@ -18237,7 +18246,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     clock_storage.warm_arenas = (arena.warm != 0 ? 1 : 0) + (scratch.warm != 0 ? 1 : 0) + (output_arena.warm != 0 ? 1 : 0);
     // The command fails at once if one of them can't be reserved, though a command of several units uses only the first.
     const bool reserved = arena.base != NULL && scratch.base != NULL && output_arena.base != NULL;
-    char** filtered = arena_push_array(&arena, (uint64_t)count + 1, sizeof(char*), _Alignof(char*));
+    // (Room for one more argument than the command's: the language the assembly exemption gives, below.)
+    char** filtered = arena_push_array(&arena, (uint64_t)count + 2, sizeof(char*), _Alignof(char*));
     uint32_t filtered_count = 0;
     // The source files: every argument that is neither an option nor an option's value (#152). pp_parse_options reads the
     // first, as it reads -E's one file, and the others are each a unit too.
@@ -18881,6 +18891,25 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             }
         }
     }
+    // A command whose sources are all assembly takes the options clang ignores for it, as -E's does (pp_settle_families:
+    // -fzvector, #4227). pp_parse_options reads the first input's language from a -x before it, and the loop above keeps
+    // every -x from it (positional, each unit's own): assembler-with-cpp's, first, gives the exemption. Each assembly
+    // unit is preprocessed as assembly whatever the command's options say (asm_preprocess_unit).
+    bool assembly_sources = input_count != 0 && filtered != NULL;
+    bool any_assembly = false;
+    for (uint32_t u = 0; assembly_sources && u < input_count; u += 1)
+    {
+        const CheckDriverInputKind kind = input_kinds[u].kind;
+        assembly_sources = kind == CHECK_DRIVER_INPUT_ASSEMBLY || kind == CHECK_DRIVER_INPUT_ASSEMBLY_CPP || kind == CHECK_DRIVER_INPUT_LINK;
+        any_assembly |= kind == CHECK_DRIVER_INPUT_ASSEMBLY || kind == CHECK_DRIVER_INPUT_ASSEMBLY_CPP;
+    }
+    const bool assembly_exempt = assembly_sources && any_assembly;
+    if (assembly_exempt)
+    {
+        memmove(filtered + 1, filtered, (uint64_t)filtered_count * sizeof(*filtered));
+        filtered[0] = (char*)"-xassembler-with-cpp";
+        filtered_count += 1;
+    }
     // Syntax-only takes precedence over -S, and -S over -c, whichever came first, as clang's phases do: the earliest stops.
     emit_assembly = emit_assembly && !syntax_only;
     emit_object = (emit_object || emit_assembly) && !syntax_only;
@@ -18993,6 +19022,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     invalid_lanes |= pinned_cpus_seen && (!lanes->every_lane || pinned_cpu_count != lanes->lanes);
     bool parsed = reserved && arguments_ready && linker_valid && !runtime_path_refused && !pie_conflict && codegen.error == CHECK_REQUEST_ACCEPTED && !missing_value &&
                   !invalid_lanes && !invalid_id_order && !invalid_units_memory && !invalid_attested && !invalid_root_image && !invalid_helper_forms && !invalid_tier1_schedule && !invalid_tier1_passes && pp_parse_options((int)filtered_count, filtered, &options, &arena, &path, &output, &markers);
+    // The language placed for the exemption decides nothing else: the command's options stay a C compile's, as without
+    // it, and each unit's own (check_driver_assembly) are assembly's.
+    options.assembly = assembly_exempt ? false : options.assembly;
+    options.explicit_language = assembly_exempt ? false : options.explicit_language;
     if (parsed && (stdin_count > 1 || invalid_stdin))
     {
         fprintf(stderr, "error: standard input may appear once and requires -x c, assembler or assembler-with-cpp when compiling\n");
@@ -19011,6 +19044,19 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             parsed = false;
         }
     }
+    // A linker input that a command without a link leaves unused must still exist, as clang's driver checks every input
+    // (#4226): a missing one is an error, said here, not a warning, so a typo or a missing generated object fails the
+    // build. A link's inputs are the linker's to find.
+    bool inputs_missing = false;
+    for (uint32_t i = 0; parsed && !link && i < input_count; i += 1)
+    {
+        struct stat status;
+        if (input_kinds[i].kind == CHECK_DRIVER_INPUT_LINK && stat(inputs[i], &status) != 0)
+        {
+            fprintf(stderr, "error: no such file or directory: '%s'\n", inputs[i]);
+            inputs_missing = true;
+        }
+    }
     parsed = parsed && dependency_check_destinations(&options.dependencies, inputs, input_count, output, emit_object, link, &arena);
     // Resolve the remaining request refusals before the archive probe or any source stream is opened: PIC/PIE,
     // instrumentation, ABI layouts and the language/target. The Tier 1 combination check has no source dependency.
@@ -19019,12 +19065,17 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                                                tier1_gvn || lanes->tier1_no_lifetimes || lanes->tier1_no_inline || lanes->tier1_no_hold || tier1_schedule_seen || tier1_passes_seen);
     const bool libraries_ready = !parsed || refusal.error != CHECK_REQUEST_ACCEPTED || !link || mixed_inputs || libraries.count == 0 ||
                                  worker_budget.dry_run || invalid_tier1 || check_driver_named_archives(&libraries, runtime_kind, &arena, &mixed_inputs);
-    if (parsed && libraries_ready && stdin_count != 0)
+    // The sources are read, standard input's to its end, only for a request accepted so far (#4223): a refusal known
+    // already (the request's, Tier 1's options without --tier1, -S's mixed inputs, a missing input) is said below without
+    // waiting for input that a caller may keep open.
+    const bool sources_wanted = parsed && libraries_ready && !inputs_missing && refusal.error == CHECK_REQUEST_ACCEPTED && !invalid_tier1 &&
+                                !(emit_assembly && mixed_inputs);
+    if (sources_wanted && stdin_count != 0)
     {
         parsed = driver_read_stdin(&arena, &options.stdin_source);
         options.stdin_ready = parsed;
     }
-    if (parsed && libraries_ready)
+    if (sources_wanted && parsed)
     {
         parsed = driver_cache_streams(&arena, inputs, input_kinds, input_count, &options);
     }
@@ -19209,6 +19260,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         fprintf(stderr, "usage: compiler [check] [--scalar] [--verify] [--check-transitions] [--node-window | --node-window-assignments | --node-window-constants] [--node-bodies] [--dump-typed] [--dump-static] [-flazy-system-headers] [--deferred-bodies | --no-deferred-bodies] [--attested=on|verify|off] [--attested-memo=DIRECTORY] [--root-image=on|off] [--lower-all] [--poison-arenas] [--shared-parts] [--units-memory=BYTES] [--lanes N] [--lane-cpus LIST] "
                         "[--worker-budget N] [--time-stages] [--id-order N] [--tier1 [--tier1-strict] [--tier1-report] [--tier1-refusals] [--tier1-function-sizes] [--tier1-no-rematerialize] [--tier1-gvn] [--tier1-no-lifetimes] [--tier1-schedule=none|post|pre] [--tier1-passes=LIST]] [--helper-report] [--helper-forms=LIST] [-fsyntax-only | -c | -S] [-o file] [-lNAME] [-LDIR] [preprocessor options] file.c...\n");
         fprintf(stderr, "note: -O flags set preprocessor optimization macros but do not select Tier 1; Tier 0 is the default, and --tier1 opts into Tier 1 (with per-function Tier 0 fallback)\n");
+    }
+    else if (inputs_missing)
+    {
+        // Said where the inputs were checked (#4226).
     }
     // The rest of the request's refusals (check_request_refusal), before any source, worker session or output is
     // opened: the instrumentation's, decided from the resolved predefines rather than from an enabling option, which a

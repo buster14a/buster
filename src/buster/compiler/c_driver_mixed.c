@@ -57,7 +57,7 @@ static int check_driver_assembly(const CheckDriverCommand* command, const PPOpti
             const Object object = asm_object(&assembled, foreign_string(unit->path), &lane->arena);
             const bool written = object.error == OBJECT_ERROR_NONE &&
                 (command->link ? check_units_keep_object(&unit->kept, &object) :
-                 output != NULL && object_write_file(output, object.bytes, object.size) == OBJECT_ERROR_NONE);
+                 output != NULL && check_driver_write_output(output, object.bytes, object.size));
             result = written ? 0 : 1;
             if (!written)
             {

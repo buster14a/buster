@@ -100,7 +100,10 @@ snapshot semantics against concurrent external filesystem changes.
 memory. The source is named `<stdin>` for diagnostics, and replay reads the same
 bytes. It contributes no filesystem dependency; included headers still do.
 Compilation requires an explicit language for stdin. Repeated `-` inputs are
-rejected rather than racing or reading an exhausted stream.
+rejected rather than racing or reading an exhausted stream. A refusal the
+command line already decides (an option that needs `--tier1`, an unsupported
+instrumentation option, a missing linker input) is reported before standard
+input or any other stream is read, so a pipe held open doesn't stall it (#4223).
 
 A primary input that is a character device, FIFO, socket, or `/dev/fd/N` pipe
 is read the same way, once, with `read()` until EOF. `/dev/null` is an empty
