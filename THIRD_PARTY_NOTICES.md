@@ -27,7 +27,7 @@ imported.
 
 The preprocessor expression diagnostics (#4307, #4308), tape weak-address and
 variadic-record corrections (#4300, #4303), atomic alignment handoff (#4304),
-and foreign section-flag handling (#4305, #4306) are original project material
+and foreign SHF_EXCLUDE handling (#4306) are original project material
 under the default terms. Their runtime fixtures and private harnesses are
 original too. Clang 23.1.4 at LLVM revision
 `7a941dfb2877a0b8cf30323fefa85ad019e0b0f5` runs externally as the diagnostic,

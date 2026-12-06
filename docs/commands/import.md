@@ -42,9 +42,6 @@ requirements. [Command index](README.md).
 
 `SHF_EXCLUDE` sections do not create atoms, definitions or fixups in final
 links. The symbol importer drops global and weak definitions from them too.
-Retained allocated `SHF_LINK_ORDER` sections are explicitly unsupported until
-the representation preserves their linked-section ordering and GC dependencies;
-an excluded section does not require that support.
 
 `./build/compiler test-import [--seed N] [--cross-check]` (about 0.21 s on
 the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// Original ELF fixtures for SHF_EXCLUDE and the explicit SHF_LINK_ORDER boundary. Excluded definitions must disappear
+// Original ELF fixtures for SHF_EXCLUDE, beside SHF_LINK_ORDER inputs. Excluded definitions must disappear
 // without losing their archive-selection position or binding. The same objects go through both resolver
 // paths, every test lane count, static/shared conversion and the conversion used before section GC.
 
@@ -29,7 +29,6 @@ struct ForeignSectionFlagsTestCase
     uint8_t oracle_failures;
     bool replacement;
     bool undefined;
-    bool link_order;
     bool weak;
 };
 
@@ -106,20 +105,6 @@ static const ForeignSectionFlagsTestCase foreign_section_flags_test_cases[] = {
         .objects = 4,
         .undefined = true,
         .oracle_failures = 3,
-    },
-    {
-        .name = "direct link order",
-        .inputs = { "fsec_start.o", "fsec_order.o" },
-        .count = 2,
-        .objects = 3,
-        .link_order = true,
-    },
-    {
-        .name = "selected link order member",
-        .inputs = { "fsec_start.o", "fsec_order.a" },
-        .count = 2,
-        .objects = 3,
-        .link_order = true,
     },
     {
         .name = "unselected link order member",
@@ -255,21 +240,12 @@ static void foreign_section_flags_test_case(ForeignTestTally* tally, const char*
                 const ForeignLinkResult built = mode == 2 ? foreign_link_build_for_gc(&converted, &foreign, arena, &names, RUNTIME_KIND_STATIC, (String8){ 0 }, options) :
                                                           foreign_link_build_kind(&converted, &foreign, arena, &names, mode == 0 ? RUNTIME_KIND_STATIC : RUNTIME_KIND_SHARED,
                                                                                   (String8){ 0 }, options);
-                const ForeignLinkError expected = fixture->link_order ? FOREIGN_LINK_ERROR_IMPORT : fixture->undefined && mode == 0 ? FOREIGN_LINK_ERROR_UNDEFINED : FOREIGN_LINK_ERROR_NONE;
+                const ForeignLinkError expected = fixture->undefined && mode == 0 ? FOREIGN_LINK_ERROR_UNDEFINED : FOREIGN_LINK_ERROR_NONE;
                 char detail[192];
                 snprintf(detail, sizeof(detail), "%s, path %u, lanes %u, mode %u: error %u, import %u, section %u", fixture->name, path, foreign_test_lanes[l], mode,
                          (unsigned)built.error, (unsigned)built.import.error, built.import.section);
                 foreign_test_expect(tally, built.error == expected, "section flags conversion result", detail);
-                if (fixture->link_order && built.error == expected)
-                {
-                    const ForeignObject* object = built.object < foreign.object_count ? &foreign.objects[built.object] : 0;
-                    const bool identified = object != 0 && built.import.section != 0 && built.import.section < object->elf.section_count;
-                    const Elf64_Shdr header = identified ? import_section_header(&object->elf, built.import.section) : (Elf64_Shdr){ 0 };
-                    foreign_test_expect(tally, identified && built.import.error == IMPORT_ERROR_UNSUPPORTED && (header.sh_flags & SHF_LINK_ORDER) != 0 &&
-                                        built.import.offset == object->elf.section_offset + (uint64_t)built.import.section * sizeof(Elf64_Shdr),
-                                        "link order refusal identifies its original section", detail);
-                }
-                else if (built.error == FOREIGN_LINK_ERROR_NONE && !fixture->undefined)
+                if (built.error == FOREIGN_LINK_ERROR_NONE && !fixture->undefined)
                 {
                     foreign_test_expect(tally, link_check(&converted.link) == LINK_ERROR_NONE && foreign_link_test_symbol(&foreign, &converted, "fsec_data") == 0 &&
                                         foreign_link_test_symbol(&foreign, &converted, "fsec_missing") == 0 &&

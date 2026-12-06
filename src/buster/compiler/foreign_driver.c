@@ -495,15 +495,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
         const char* compression = result.import.error == IMPORT_ERROR_UNSUPPORTED ?
                                       "a debug section compressed otherwise than with zlib (-gz=zstd's), which link-foreign doesn't decompress: compile with -gz=zlib or -gz=none" :
                                       messages[FOREIGN_LINK_ERROR_COMPRESSION];
-        bool link_order = false;
-        if (result.error == FOREIGN_LINK_ERROR_IMPORT && result.import.error == IMPORT_ERROR_UNSUPPORTED && result.object < foreign->object_count)
-        {
-            const ImportElf* elf = &foreign->objects[result.object].elf;
-            link_order = result.import.section != 0 && result.import.section < elf->section_count &&
-                         (import_section_header(elf, result.import.section).sh_flags & (SHF_ALLOC | SHF_EXCLUDE | SHF_LINK_ORDER)) == (SHF_ALLOC | SHF_LINK_ORDER);
-        }
-        const char* message = link_order                                                   ? "unsupported SHF_LINK_ORDER section: linked-section ordering and garbage collection are not implemented" :
-                              result.error == FOREIGN_LINK_ERROR_IFUNC                      ? ifunc :
+        const char* message = result.error == FOREIGN_LINK_ERROR_IFUNC                      ? ifunc :
                               result.error == FOREIGN_LINK_ERROR_COMPRESSION                ? compression :
                               (uint32_t)result.error < BUSTER_ARRAY_LENGTH(messages) ? messages[result.error] :
                                                                                        "conversion failed";

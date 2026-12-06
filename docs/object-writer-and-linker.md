@@ -4121,14 +4121,16 @@ encoded and its tables are resolved):
   name; and the NOPs are the 15-byte tuning's whatever `-march`'s tuning is
   (clang's `-march=atom` writes ones of 10 bytes at most).
 
-Foreign input conversion refuses retained allocated `SHF_LINK_ORDER` sections
-with an explicit unsupported-input diagnostic. Their linked-section ordering
-and garbage-collection dependencies are not implemented, so accepting another
-compiler's patchable-entry sections could silently produce an incorrect table.
-This boundary also applies when Buster's own `-c` output is later passed to
-`link-foreign`; GNU ld and lld can link those objects. Direct executable emission
-does not pass through foreign ELF import. Excluded sections are discarded before
-this check, and unselected archive members are never imported.
+The linker takes another compiler's `SHF_LINK_ORDER` sections as it takes any
+other allocated section of an unknown name: clang's objects' patchable
+entries link and run, and `__start_`/`__stop_` bound them. It doesn't yet order
+their pieces by their `sh_link` sections' addresses, as the gABI asks: they keep
+their input order, so a table whose code the layout reorders isn't sorted
+([#4305](https://github.com/buster14a/buster/issues/4305)). Its garbage
+collection (`link-foreign --gc-sections`) doesn't yet make such a section
+depend on its `sh_link` section, as lld does: GNU ld's result where
+`__start_` or `__stop_` refers to them (their references keep their
+functions), none of them where nothing does.
 
 `test-checker-driver`'s `check_test_driver_patchable`
 (`c_check_patchable_driver_test.c`) compares `-c`'s objects (vector, scalar

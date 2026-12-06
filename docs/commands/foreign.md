@@ -47,10 +47,10 @@ case. The oracle tests record this difference explicitly. Existing undefined
 symbols retain GNU ld/LLD's archive extraction behavior; only retained
 relocations require a final definition. Both
 resolver paths and 1/2/3/8 lanes must agree for static/shared conversion and the
-conversion before GC. Retained allocated `SHF_LINK_ORDER` input is explicitly
-refused, including selected members; unselected members and excluded sections
-remain harmless. GNU ld and lld link and run the supported controls under
-`--cross-check`.
+conversion before GC. `SHF_LINK_ORDER` inputs, in an unselected member and in an
+excluded section, stay harmless; a retained one links as any other allocated
+section, without its ordering ([#4305](https://github.com/buster14a/buster/issues/4305)).
+GNU ld and lld link and run the supported controls under `--cross-check`.
 
 `./build/compiler test-foreign [--seed N] [--functions N] [--directory PATH]
 [--cross-check] [--keep]` (about 2.4 s on the 9700X, and 2.9 s with

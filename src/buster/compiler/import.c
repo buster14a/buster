@@ -644,7 +644,7 @@ static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool
     {
         result = BUSTER_LINK_CLASS_NONE;
     }
-    else if (!contents || (flags & SHF_LINK_ORDER) != 0)
+    else if (!contents)
     {
         *supported = false;
     }
@@ -1670,9 +1670,8 @@ static bool import_vector_sections(Link* link, const ImportElf* elf, uint32_t un
                                         import_lanes_equal(entry_size, 1);
         // import_section_class's order: each mask takes its lanes from what the ones before it left.
         uint32_t left = active & ~unsupported & ~dropped;
-        const uint32_t link_order = left & import_lanes_have(flags, SHF_LINK_ORDER);
         const uint32_t no_contents = left & ~contents;
-        left &= contents & ~link_order;
+        left &= contents;
         const uint32_t eh_frame = left & (unwind | matches[IMPORT_PATTERN_EH_FRAME]);
         left &= ~eh_frame;
         const uint32_t init_arrays = left & init_array;
@@ -1707,7 +1706,7 @@ static bool import_vector_sections(Link* link, const ImportElf* elf, uint32_t un
         const uint32_t zero_fill = (tls | data) & nobits;
         // A zero-fill class exactly for a NOBITS section.
         const uint32_t mismatched = classed & ~zero_fill & nobits;
-        const uint32_t failed = active & ((~in_file & ~nobits) | ~named | ~aligned | unsupported | no_contents | link_order | read_only_nobits | mismatched);
+        const uint32_t failed = active & ((~in_file & ~nobits) | ~named | ~aligned | unsupported | no_contents | read_only_nobits | mismatched);
         // A discarded section was checked above like the others, and makes no atom.
         const __m128i marks = discarded != 0 ? _mm_maskz_loadu_epi8((__mmask16)import_lane_mask(n), discarded + first) : _mm_setzero_si128();
         const uint32_t kept = classed & ~(uint32_t)_mm_test_epi8_mask(marks, marks);

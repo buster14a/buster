@@ -1760,8 +1760,6 @@ static bool import_test_objects(Arena* arena)
         import_test_case(&tally, o, f, "an alignment of 3", text + offsetof(Elf64_Shdr, sh_addralign), 8, 3, text_bounds, arena);
         import_test_case(&tally, o, f, "an alignment of 2^33", text + offsetof(Elf64_Shdr, sh_addralign), 8, 1ull << 33, text_bounds, arena);
         const uint64_t data = f->headers[IMPORT_TEST_DATA];
-        import_test_case(&tally, o, f, "allocated SHF_LINK_ORDER is not silently imported", data + offsetof(Elf64_Shdr, sh_flags), 8, SHF_WRITE | SHF_ALLOC | SHF_LINK_ORDER,
-                         import_test_result(IMPORT_ERROR_UNSUPPORTED, data, IMPORT_TEST_DATA, 0, 0, SHT_PROGBITS), arena);
         import_test_case(&tally, o, f, "SHF_GROUP in no group", data + offsetof(Elf64_Shdr, sh_flags), 8, SHF_WRITE | SHF_ALLOC | SHF_GROUP,
                          import_test_result(IMPORT_ERROR_BOUNDS, data, IMPORT_TEST_DATA, 0, 0, 0), arena);
         import_test_case(&tally, o, f, ".ctors", data + offsetof(Elf64_Shdr, sh_name), 4, f->spare_names[IMPORT_TEST_NAME_CTORS],
