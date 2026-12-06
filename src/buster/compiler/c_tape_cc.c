@@ -805,14 +805,15 @@ static void tape_cc_init_designate(TapeCC* cc, TapeInitFrame* frames, uint32_t* 
 // Under -w clang is silent, and the unit stays where the path writes clang's object: a later entry writes over an
 // earlier one's place, and the resolve zeroes what a replacing list left of earlier entries. It leaves, as without -w,
 // where an overridden run held what the path can't take back (TapeCC.init_kept: a static object's address, whose
-// relocation would stay, and a local's computed value, which clang doesn't compute), where a local's record's value
-// was replaced (clang doesn't compute it either), and where the walk chose a union's member (clang drops the other
-// member's bytes).
+// relocation would stay, and a local's value whose expression had an effect, which clang doesn't evaluate), where a
+// local's record's value with an effect was replaced (clang doesn't evaluate it either), and where the walk chose a
+// union's member (clang drops the other member's bytes). A local's value without an effect, a load's included, is
+// written over as a constant is (RAD's `arena_alloc(...)`: defaults read from globals, then the caller's).
 
 #define BUSTER_TAPE_INIT_RUN 1u          // entries written over [start, end)
 #define BUSTER_TAPE_INIT_KEPT 2u         // a run that holds an entry an override can't take back
 #define BUSTER_TAPE_INIT_LIST 4u         // a braced list's sub-object, which the list replaces (written by runs)
-#define BUSTER_TAPE_INIT_RECORD 8u       // a local's record's value (written by its run)
+#define BUSTER_TAPE_INIT_RECORD 8u       // a local's record's value with an effect (written by its run)
 #define BUSTER_TAPE_INIT_KEY_BITS 24u    // tape_cc_init_resolve's keys: a place above an endpoint's index
 #define BUSTER_TAPE_INIT_LOG_MAX (1u << (BUSTER_TAPE_INIT_KEY_BITS - 1u))
 
@@ -840,6 +841,13 @@ static uint64_t tape_cc_init_position(const TapeCC* cc, const TapeInitFrame* fra
         d -= 1;
     }
     return tape_cc_init_bit(cc, frames + d - 1u);
+}
+
+// The assignments, ++, -- and calls compiled so far: an initializer's entry that adds none has no effect to lose when a
+// later entry overrides it (a load is no effect; wider: a volatile one, which the path doesn't keep).
+static inline uint32_t tape_cc_init_effects(const TapeCC* cc)
+{
+    return cc->seq_mods + cc->calls;
 }
 
 // A walk's track: its log starts at the log's end.
@@ -1196,11 +1204,11 @@ static __attribute__((noinline, cold)) void tape_cc_init_resolve(TapeCC* cc, con
                 else if ((untaken & BUSTER_TAPE_INIT_KEPT) != 0)
                 {
                     tape_cc_bail(cc, target->is_static ? "an initializer under -w that overrides an earlier one's address (its relocation would stay)" :
-                                                         "an initializer under -w that overrides an earlier one's computed value (clang doesn't compute it)");
+                                                         "an initializer under -w that overrides an earlier one's effect (clang doesn't evaluate it)");
                 }
                 else if ((untaken & BUSTER_TAPE_INIT_RECORD) != 0)
                 {
-                    tape_cc_bail(cc, "an initializer under -w that replaces an earlier record's value (clang doesn't compute it)");
+                    tape_cc_bail(cc, "an initializer under -w that replaces an earlier record's value with an effect (clang doesn't evaluate it)");
                 }
                 else if (cc->init_unions != track->unions)
                 {
@@ -1708,11 +1716,10 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                             }
                             else
                             {
-                                const uint8_t* const code = cc->cp;
+                                const uint32_t effects = tape_cc_init_effects(cc);
                                 tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
-                                // (A value that isn't a constant, or one whose expression wrote code, `(f(), 1)`: an
-                                // override can't take it back.)
-                                cc->init_kept += (uint32_t)(cc->vtop->kind != TAPE_VALUE_IMM) | (uint32_t)(cc->cp != code);
+                                // (A value whose expression had an effect, `(f(), 1)` too: an override can't take it back.)
+                                cc->init_kept += (uint32_t)(tape_cc_init_effects(cc) != effects);
                                 tape_cc_init_store(cc, target, sub_type, sub_offset, NULL);
                             }
                             (void)tape_cc_accept(cc, TAPE_COMMA);
@@ -1771,7 +1778,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         // An expression. A local's is compiled first: a record's value initializes a whole record.
                         TapeValue constant = { 0 };
                         bool whole = false;
-                        uint32_t computed = 0;
+                        uint32_t effect = 0;
                         if (target->is_static)
                         {
                             if (!tape_cc_constant_token(cc, &constant))
@@ -1781,10 +1788,10 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         }
                         else
                         {
-                            const uint8_t* const code = cc->cp;
+                            const uint32_t effects = tape_cc_init_effects(cc);
                             tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
-                            // (A value that isn't a constant, or one whose expression wrote code, `(f(), 1)`.)
-                            computed = (uint32_t)(cc->vtop->kind != TAPE_VALUE_IMM) | (uint32_t)(cc->cp != code);
+                            // (A value whose expression had an effect, `(f(), 1)` too.)
+                            effect = (uint32_t)(tape_cc_init_effects(cc) != effects);
                             whole = sub_class == TAPE_CLASS_RECORD && tape_cc_class(cc, cc->vtop->type) == TAPE_CLASS_RECORD && tape_cc_size(cc, cc->vtop->type) == tape_cc_size(cc, sub_type);
                         }
                         // The cursor goes into aggregates down to the scalar the expression is for.
@@ -1823,12 +1830,12 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                             {
                                 f->high = f->index;
                             }
-                            // A local's computed scalar is what an override can't take back; a record's value is
-                            // logged, since only a list or a value that replaces it would leave clang's object
-                            // without it (one that overrides a member of it doesn't).
-                            cc->init_kept += computed & (uint32_t)!whole;
+                            // A local's scalar with an effect is what an override can't take back; a record's value
+                            // with one is logged, since only a list or a value that replaces it would leave clang's
+                            // object without it (one that overrides a member of it doesn't).
+                            cc->init_kept += effect & (uint32_t)!whole;
                             tape_cc_init_store(cc, target, sub_type, sub_offset, &constant);
-                            if (whole)
+                            if (whole && effect != 0)
                             {
                                 tape_cc_init_log(cc, &track, sub_offset * 8u, (sub_offset + tape_cc_size(cc, sub_type)) * 8u, BUSTER_TAPE_INIT_RECORD);
                             }
@@ -2748,8 +2755,8 @@ static TapeExprState tape_cc_compound_elements(TapeCC* cc)
                 }
                 else
                 {
-                    // (Where the element's code starts: tape_cc_compound_next asks whether it wrote any.)
-                    c->entry_code = cc->cp;
+                    // (The effects before the element's expression: tape_cc_compound_next asks whether it had any.)
+                    c->entry_effects = tape_cc_init_effects(cc);
                     state = TAPE_EXPR_OPERAND;
                     looking = false;
                 }
@@ -2817,8 +2824,8 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_compound_next(TapeC
     TapeCompound* const c = cc->compounds + cc->compound_count - 1u;
     TapeInitFrame* const frames = cc->compound_frames + c->frame_base;
     TapeInitTarget target = { .is_static = false, .base = c->base };
-    // (A value that isn't a constant, or one whose expression wrote code, `(f(), 1)`: tape_cc_init_resolve.)
-    const uint32_t computed = (uint32_t)(cc->vtop->kind != TAPE_VALUE_IMM) | (uint32_t)(cc->cp != c->entry_code);
+    // (A value whose expression had an effect, `(f(), 1)` too: tape_cc_init_resolve.)
+    const uint32_t effect = (uint32_t)(tape_cc_init_effects(cc) != c->entry_effects);
     if (cc->vtop->kind == TAPE_VALUE_FLAGS)
     {
         tape_cc_flags_to_reg(cc, cc->vtop);
@@ -2860,10 +2867,11 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_compound_next(TapeC
         f->index += 1;
         f->high = f->index > f->high ? f->index : f->high;
         const TapeValue none = { 0 };
-        // As an initializer's entry: a computed scalar is what an override can't take back, a record's value is logged.
-        cc->init_kept += computed & (uint32_t)!whole;
+        // As an initializer's entry: a scalar with an effect is what an override can't take back, a record's value with
+        // one is logged.
+        cc->init_kept += effect & (uint32_t)!whole;
         tape_cc_init_store(cc, &target, sub_type, sub_offset, &none);
-        if (whole)
+        if (whole && effect != 0)
         {
             tape_cc_init_log(cc, &c->track, sub_offset * 8u, (sub_offset + tape_cc_size(cc, sub_type)) * 8u, BUSTER_TAPE_INIT_RECORD);
         }

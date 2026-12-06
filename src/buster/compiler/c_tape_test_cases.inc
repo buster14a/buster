@@ -5400,3 +5400,45 @@
           "    return (long)(h % 1000000007u);\n"
           "}\n",
     },
+    {
+        .name = "overrides under -w of values without an effect stay on the path (#4203; the RAD Debugger's arena_alloc(...)): a compound literal's defaults read from globals and then the caller's, loads and constants overridden by later entries and by calls, a record's value partly overridden",
+        .argument = 5,
+        .expected = INT64_C(2294357),
+        .source =
+          "struct P { unsigned long flags, reserve, commit; void *backing; const char *file; int line; const char *name; };\n"
+          "struct Q { struct P p; long tail; };\n"
+          "static unsigned long default_reserve = 64, default_commit = 8, default_flags = 3;\n"
+          "static long counter;\n"
+          "static unsigned long hash(unsigned long h, const void *p, unsigned long n)\n"
+          "{\n"
+          "    const unsigned char *b = p;\n"
+          "    for (unsigned long i = 0; i < n; i++)\n"
+          "        h = (h ^ b[i]) * 1099511628211u;\n"
+          "    return h;\n"
+          "}\n"
+          "static long take(const struct P *p)\n"
+          "{\n"
+          "    long name = p->name != 0 ? p->name[0] : 0;\n"
+          "    return (long)(p->flags * 100000 + p->reserve * 1000 + p->commit * 10) + p->line + p->file[0] + name + (p->backing != 0);\n"
+          "}\n"
+          "static long bump(long x) { counter += x; return counter; }\n"
+          "#define make(...) take(&(struct P){ .reserve = default_reserve, .commit = default_commit, .flags = default_flags, \\\n"
+          "                                     .file = \"f\", .line = __LINE__, __VA_ARGS__ })\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long total = make();\n"
+          "    total += make(.reserve = (unsigned long)x, .commit = (unsigned long)x + 1, .flags = default_flags + 1,\n"
+          "                  .file = \"x\", .line = (int)x, .name = \"n\");\n"
+          "    total += make(.reserve = default_commit, .reserve = (unsigned long)bump(x));\n"
+          "    struct P local = { .reserve = default_reserve, .line = (int)x, .reserve = default_commit, .line = 2,\n"
+          "                       .file = \"y\", .commit = (unsigned long)counter, .commit = 5 };\n"
+          "    long arr[4] = { [2] = x, [0] = (long)default_reserve, [2] = x + 1, [0] = 4, [3] = counter, [3] = bump(1) };\n"
+          "    struct Q q = { .p.reserve = default_reserve, .p = { .flags = default_flags, .file = \"z\" }, .tail = x };\n"
+          "    struct Q r = { .p = local, .p.line = 9, .tail = counter };\n"
+          "    unsigned long h = hash(14695981039346656037u, arr, sizeof(arr));\n"
+          "    h = hash(h, &q.p.reserve, sizeof(q.p.reserve));\n"
+          "    h = hash(h, &q.p.commit, sizeof(q.p.commit));\n"
+          "    h = hash(h, &q.tail, sizeof(q.tail));\n"
+          "    return total + take(&local) + take(&q.p) + take(&r.p) + r.tail + (long)(h % 1000003u);\n"
+          "}\n",
+    },

@@ -132,7 +132,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 165 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 166 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -1092,15 +1092,19 @@ It leaves, under `-w` as without it, where the path can't take back what it wrot
 - an overridden static address: its `R_X86_64_64` would stay
   (`int* p[1] = { [0] = &x, [0] = 0 }`). The marks are per run (`TapeCC.init_kept`):
   wider, a run with an address, of which only a constant was overridden;
-- an overridden local's or compound literal's computed value, which clang doesn't compute (`[0] = f(), [0] = 1`,
-  `(g(), 1)` too: code the entry emitted marks it), and a local's record's value that a later entry replaces;
+- an overridden local's or compound literal's value whose expression had an effect, which clang doesn't evaluate
+  (`[0] = f(), [0] = 1`, `(g(), 1)` and `(y = x)` too), and a local's record's value with an effect that a later list
+  or value replaces. An effect is an assignment, `++`, `--` or a call that the entry compiled (`TapeCC.seq_mods` and
+  `TapeCC.calls`, `tape_cc_init_effects`): wider, a pure function's or a builtin's call; a miss, a volatile read,
+  which the path doesn't keep. A value without one, a load's included, is written over as a constant is: the RAD
+  Debugger's `arena_alloc(...)` reads its defaults from globals in a compound literal and then takes the caller's;
 - a walk that designated a union's member, where an override drops the other member's bytes (wider: any override in
   that walk);
 - a replacing list that leaves part of a byte of a local's bit-field.
 
 `test-tape`'s refusals hold each, with and without `-w` (a refusal's `quiet_reason`); its programs hold the
-overrides the path takes, static and local, nested and partial, and designators in descending, shuffled and repeated
-order.
+overrides the path takes, static and local, nested and partial, loads and constants a later entry overrides in the
+RAD Debugger's way, and designators in descending, shuffled and repeated order.
 
 The log costs one store a run whatever the order of the designators; the old insertion kept the spans sorted with a
 binary search and a `memmove` each, 8×N×(N−1) bytes moved for N designators going down. The whole compile of
@@ -1117,6 +1121,6 @@ binary search and a `memmove` each, 8×N×(N−1) bytes moved for N designators 
 
 Descending designators take the one pass over the log; shuffled ones the radix sort of the runs' starts, 60
 instructions a designator at 16,384 over ascending's. The sort and the sweeps stay scalar: they run only where a jump
-went back, which `sqlite3.c`'s initializers never do (G2's count moved by 169 of 23.8 million), the sort's passes are
+went back, which `sqlite3.c`'s initializers never do (G2's count moved by 315 of 23.8 million), the sort's passes are
 a histogram's and a scatter's over the bytes that vary, and each sweep's union-find depends on the one before it.
 

@@ -225,7 +225,7 @@ struct TapeCompound
     uint32_t frame_base;       // its first frame
     uint32_t depth;            // its frames
     uint8_t declaration;       // a statement expression's declaration's object: its end leaves no value
-    const uint8_t* entry_code; // the code where the current element's expression started (TapeCC.init_kept)
+    uint32_t entry_effects;    // tape_cc_init_effects where the current element's expression started (TapeCC.init_kept)
     TapeInitTrack track;
 };
 
@@ -605,6 +605,7 @@ struct TapeCC
     uint32_t seq_start;        // UINT32_MAX, or the first token of the full expression being compiled, kept across
                                // refills for -Wunsequenced's second look (c_tape_sequence.c)
     uint32_t seq_mods;         // the assignments, ++ and -- compiled so far (BUSTER_TAPE_SEQ_END)
+    uint32_t calls;            // the calls compiled so far: with seq_mods, an expression's effects (tape_cc_init_effects)
     uint8_t* seq_scratch;      // c_tape_sequence.c's tables: its masks, a full expression's tree, its regions
     uint64_t seq_scratch_capacity;
     uint64_t seq_scratch_used;
@@ -780,7 +781,8 @@ struct TapeCC
     uint8_t* init_kinds;       // and each entry's kind (BUSTER_TAPE_INIT_*)
     uint32_t init_span_count;
     uint32_t init_span_capacity;
-    uint32_t init_kept;        // stores an override can't take back: a static object's address, a local's computed value
+    uint32_t init_kept;        // stores an override can't take back: a static object's address, a local's value with an
+                               // effect
     uint32_t init_unions;      // designators that chose a union's member
     uint64_t* init_scratch;    // tape_cc_init_resolve's words
     uint64_t init_scratch_words;
