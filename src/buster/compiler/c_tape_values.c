@@ -4258,9 +4258,35 @@ static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool 
     }
 }
 
+// Static address constants keep an array's bound until its decay here. A negative index or one beyond the
+// one-past address needs the full pipeline's -Warray-bounds diagnostic (#4109); a pointer has no bound to check.
+static __attribute__((cold, noinline)) void tape_cc_constant_index_check(TapeCC* cc, const TapeValue* a, const TapeValue* i)
+{
+    const TapeValue* array = a;
+    const TapeValue* index = i;
+    if (tape_cc_class(cc, i->type) == TAPE_CLASS_ARRAY)
+    {
+        array = i;
+        index = a;
+    }
+    if (index->kind == TAPE_VALUE_IMM && tape_class_in(tape_cc_class(cc, index->type), BUSTER_TAPE_CLASSES_INTEGER) &&
+        tape_cc_class(cc, array->type) == TAPE_CLASS_ARRAY && tape_cc_evaluated(cc))
+    {
+        const TapeType* const type = cc->types + (array->type >> BUSTER_TAPE_TYPE_SHIFT);
+        if ((type->flags & BUSTER_TAPE_TYPE_COMPLETE) != 0 && type->count != 0 && (uint64_t)index->imm > type->count)
+        {
+            tape_cc_bail_warning(cc, "a static address's subscript outside its array (-Warray-bounds)");
+        }
+    }
+}
+
 // a[i]: the element. `a` is the value below the top, `i` the top; the result replaces `a`.
 static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i)
 {
+    if (__builtin_expect(cc->constant != 0, 0) && !cc->request->quiet)
+    {
+        tape_cc_constant_index_check(cc, a, i);
+    }
     if (i->kind == TAPE_VALUE_FLAGS)
     {
         tape_cc_flags_to_reg(cc, i);

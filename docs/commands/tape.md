@@ -1056,6 +1056,15 @@ is one test where the code is hot, without a branch inside, and a cold function 
   returned where either function lacks its convention's feature leaves (clang's error where one lacks it, `-Wpsabi`
   where both do). A target string the driver doesn't read is clang's warning: it leaves, but under `-w` the attribute
   is dropped as clang drops it. Declarations of one function whose strings differ leave.
+- **Static addresses outside arrays** (#4109): before a constant subscript decays its array,
+  `tape_cc_constant_index_check` compares the index with the known bound. A negative index or one beyond
+  the one-past address leaves for `-Warray-bounds`; reversing the operands, a record's array member and
+  a nested array keep the same check. One-past addresses, incomplete and zero-length arrays, unevaluated
+  operands, unselected constant arms and `-w` stay on the path. Pointer arithmetic that has lost the array's
+  type is not checked here. A complete trailing array member can conservatively leave even where Clang's
+  flexible-tail rule suppresses the warning; the full pipeline decides the diagnostic. Runtime fixtures in
+  `tests/tape/static-address/` cover the bounds and the original packed-member initializer examples,
+  with each refusal repeated at ordinary and single-token windows, both ways of running the front.
 - **Address constants past 32 bits of offset** (`tests/checker/sources/0015.c`, `0019.c`): a constant expression's
   address of a symbol moved by an offset past 32 bits, in 64 bits and wrapping as clang's evaluator's, is
   `TAPE_VALUE_ADDR_WIDE`, its offset kept in `TapeCC.wide_offsets` (`tape_cc_wide_address`), and an address again
