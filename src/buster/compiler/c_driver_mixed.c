@@ -5,8 +5,9 @@
 // (ForeignCommand.library_versions, #1590). C-only links without selected named archives retain their direct link path
 // and runtime snapshot.
 
+// `index` is the command's matcher for its target (CheckUnitsRun.assembly_index, #4229), null where it couldn't be made.
 static int check_driver_assembly(const CheckDriverCommand* command, const PPOptions* preprocessing, CheckUnitsUnit* unit,
-                                 CheckUnitsLane* lane, FILE* errors)
+                                 CheckUnitsLane* lane, const X86MatchIndex* index, FILE* errors)
 {
     PPOptions options = *preprocessing;
     // The C lane's file cache was configured for C tokenization, not assembly punctuation. The preprocessor owns
@@ -33,7 +34,6 @@ static int check_driver_assembly(const CheckDriverCommand* command, const PPOpti
     {
         ready = asm_read_file(unit->path, &lane->arena, &source);
     }
-    X86MatchIndex* index = ready ? BUSTER_ARENA_PUSH_ARRAY(&lane->arena, X86MatchIndex, 1) : NULL;
     int result = 1;
     if (!ready || index == NULL)
     {
@@ -41,7 +41,6 @@ static int check_driver_assembly(const CheckDriverCommand* command, const PPOpti
     }
     else
     {
-        x86_match_initialize(index, &options.target);
         const AsmOptions assembly = { .intel = command->assembly_intel };
         AsmResult assembled = asm_assemble(source, index, assembly, &lane->arena);
         if (assembled.error != NULL)
