@@ -5,29 +5,30 @@
 // that may run on two hardware threads (a core's two, or two cores'). Asked for (CTapeRequest.tape_pipe); a compile
 // that isn't asked, or may run on one CPU alone, has no pipe and is the one-thread path as it was.
 //
-// The unit's first window is filled on the generator's thread, at its first refill, in the front's tape as one thread
-// fills it, and the front's thread starts only where the unit doesn't end in it (tape_pipe_first): a unit of one
-// window (an empty one, most small ones) starts no thread and pays nothing for asking, and a longer one's thread starts
-// while the generator has the first window to compile. The front's thread fills the windows after it, each from its
-// first token (it keeps none), into a ring of BUSTER_TAPE_PIPE_WINDOWS buffers, and publishes each with the places of
-// the tables its tokens index (TapePipeWindow). The generator's thread reads through a Tape of its own, the pipe's
-// view: tape_pipe_refill, which it calls where the one-thread path calls tape_refill, makes the next published window
-// the view's, in place where the generator keeps no token of the window before, after its kept tokens in the buffer's
-// headroom where they fit there, and otherwise as a copy in the pipe's scratch arrays; then it gives the window before
-// back to the front. So the generator reads each token where the front wrote it, and the tokens are the one-thread
-// path's: an object doesn't depend on where its tokens fall in the windows (c_tape_test.c), and the pipe only changes
-// where they fall. Where the thread can't be had (its memory, its creation), the generator fills the windows itself,
-// through tape_refill, as on one thread.
+// The unit's first windows (BUSTER_TAPE_PIPE_ALONE_WINDOWS) are filled on the generator's thread, at its refills, in
+// the front's tape as one thread fills them, and the front's thread starts only where the unit goes on past them
+// (tape_pipe_refill): a unit that ends in them starts no thread and pays nothing for asking but a check, and a longer
+// one's thread starts while the generator has a window to compile. The front's thread fills the windows after, each
+// from its first token (it keeps none), into a ring of BUSTER_TAPE_PIPE_WINDOWS buffers, and publishes each with the
+// places of the tables its tokens index (TapePipeWindow). The generator's thread reads through a Tape of its own, the
+// pipe's view: tape_pipe_refill, which it calls where the one-thread path calls tape_refill, makes the next published
+// window the view's, in place where the generator keeps no token of the window before, after its kept tokens in the
+// buffer's headroom where they fit there, and otherwise as a copy in the pipe's scratch arrays; then it gives the
+// window before back to the front. So the generator reads each token where the front wrote it, and the tokens are the
+// one-thread path's: an object doesn't depend on where its tokens fall in the windows (c_tape_test.c), and the pipe
+// only changes where they fall. Where the thread can't be had (its memory, its creation), the generator fills the
+// windows itself, through tape_refill, as on one thread.
 //
 // What the two threads share, and why each read is of settled bytes:
 //   - A window's arrays, its descriptor and the tables its tokens index (numbers, strings): the front writes them
 //     before it publishes the window (a release that the generator's wait acquires) and never after. A table that grows
 //     moves to a new block of the front's heap, which frees nothing, so a published place stays good; the view takes
-//     the tables' places with each window. The first window, the generator's own, is in the tape's arrays, which the
-//     front's thread never writes: it fills the ring's buffers, or blocks of the heap where a window outgrows one.
+//     the tables' places with each window. The windows the generator filled itself are in the tape's arrays, which
+//     the front's thread never writes: it fills the ring's buffers, or blocks of the heap where a window outgrows one.
 //   - Identifiers: the front interns while the generator runs, and a growth of the table moves its slots. The
-//     generator interns its own names before the front's thread starts filling (tape_cc_init; the vector builtins' in
-//     a piped compile too), and asks for a name's text through TapeIdents.name_of, which no growth moves.
+//     generator's names are interned before the front's thread starts (tape_cc_init's, and the vector builtins' by
+//     tape_pipe_start), and it asks for a name's text through TapeIdents.name_of, which no growth moves and which is
+//     made, with the names interned until then, when the thread starts.
 //   - A buffer: the front's until it publishes the window in it, the generator's (its headroom too) until
 //     tape_pipe_refill gives it back, which it does only after it has copied what it keeps.
 //   - The driver's feature query (CTapeRequest.feature_query), which both threads may call: it reads the command's
@@ -58,10 +59,15 @@
 #define BUSTER_TAPE_PIPE_HEADROOM 2048u
 // The most tokens the scratch arrays hold (kept ones and a window): the generator's own bound on a window.
 #define BUSTER_TAPE_PIPE_SCRATCH_TOKENS (UINT32_C(1) << 24)
+// The windows the generator fills itself, as on one thread, before it starts the front's thread for the rest of the
+// unit: a unit that ends in them starts none.
+#ifndef BUSTER_TAPE_PIPE_ALONE_WINDOWS
+#define BUSTER_TAPE_PIPE_ALONE_WINDOWS 1u
+#endif
 // A test's: the tokens the scratch arrays hold, or 0 for the bound above. (The unit with debug information has no
 // tests of its own to set it, as tape_huge_way_forced.)
 // A test's: the front's thread started for every unit, before its first window, so that it fills them all, as a
-// unit's programs of a few tokens otherwise never start it (tape_pipe_first).
+// unit's programs of a few tokens otherwise never start it (BUSTER_TAPE_PIPE_ALONE_WINDOWS).
 #if BUSTER_TAPE_DWARF
 static const uint32_t tape_pipe_scratch_forced = 0;
 static const bool tape_pipe_thread_forced = false;
@@ -137,10 +143,18 @@ struct TapePipe
     uint16_t* scratch_files;
 #endif
     uint32_t scratch_tokens;
-    uint32_t taken;        // windows the generator has taken
-    uint32_t alone;        // the window from which the generator fills them itself (the thread couldn't be had), or
-                           // UINT32_MAX
+    uint32_t taken;        // windows the generator has taken, those it filled itself among them
+    uint32_t ahead;        // the windows it fills itself before it starts the front's thread: 0 where a test forces
+                           // the thread, BUSTER_TAPE_PIPE_ALONE_WINDOWS otherwise
+    bool threaded;         // the windows from `first` on come from the front's thread
+    bool alone;            // the generator fills every window itself (the unit ended in its first, the compile may
+                           // run on one CPU alone, or the thread couldn't be had)
     uint32_t ways[BUSTER_TAPE_PIPE_WAYS];
+    // The names the generator would intern while the front's thread runs (the vector builtins'), interned into
+    // `late_ids` before the thread starts (tape_cc_init's), so that the two threads never intern at once.
+    const char* const* late_names;
+    uint32_t* late_ids;
+    uint32_t late_count;
     bool done;             // the last window is taken and the front's thread joined, where one started
     bool started;
     pthread_t thread;
@@ -249,16 +263,17 @@ static bool tape_pipe_two_cpus(void)
     return sched_getaffinity(0, sizeof(cpus), &cpus) == 0 && CPU_COUNT(&cpus) >= 2;
 }
 
-// The pipe over the front's tape (opened with TapeArena.piped): the generator's view, an empty window whose first
-// refill takes the unit's first (tape_pipe_first). NULL where the compile may run on one CPU alone: the caller compiles
-// the tape itself then, on one thread. Nothing else is made until the unit outlasts its first window.
+// The pipe over the front's tape: the generator's view, an empty window whose first refill fills the unit's first
+// (tape_pipe_refill). Nothing else is made, and the CPUs the compile may run on aren't asked, until the unit outlasts
+// the windows the generator fills itself. NULL where the arena has no room: the caller compiles the tape itself then,
+// on one thread.
 static Tape* tape_pipe_open(Tape* tape, TapeArena* arena)
 {
-    TapePipe* const pipe = tape->idents.name_of != NULL && tape_pipe_two_cpus() ? (TapePipe*)tape_arena_span(arena, sizeof(TapePipe)) : NULL;
+    TapePipe* const pipe = (TapePipe*)tape_arena_span(arena, sizeof(TapePipe));
     if (pipe != NULL)
     {
         pipe->tape = tape;
-        pipe->alone = UINT32_MAX;
+        pipe->ahead = tape_pipe_thread_forced ? 0u : BUSTER_TAPE_PIPE_ALONE_WINDOWS;
         pipe->scratch_tokens = tape_pipe_scratch_forced != 0 ? tape_pipe_scratch_forced : BUSTER_TAPE_PIPE_SCRATCH_TOKENS;
         // The view's empty window is the tape's, which holds no token yet (its padding is TAPE_END's zeros).
         Tape* const view = &pipe->view;
@@ -275,8 +290,8 @@ static Tape* tape_pipe_open(Tape* tape, TapeArena* arena)
     return pipe != NULL ? &pipe->view : NULL;
 }
 
-// The front's thread started at window `first`, with the ring's buffers and the scratch arrays: whether it was. The
-// first refill's (tape_pipe_first), so that a unit of one window makes none of it.
+// The front's thread started at window `first`, the windows before it the generator's own, with the ring's buffers
+// and the scratch arrays: whether it was. Made only once the unit outlasts those windows (tape_pipe_refill).
 static bool tape_pipe_start(TapePipe* pipe, uint32_t first)
 {
     Tape* const tape = pipe->tape;
@@ -285,9 +300,18 @@ static bool tape_pipe_start(TapePipe* pipe, uint32_t first)
     pipe->buffer_tokens = BUSTER_FRONT_WINDOW_TOKENS * 2u;
     const uint64_t tokens = (uint64_t)BUSTER_TAPE_PIPE_HEADROOM + pipe->buffer_tokens + BUSTER_FRONT_SLACK;
     const uint64_t heap_used = F->heap_used;
+    // The names by id, which the generator reads from now on as the front's thread interns, and the generator's late
+    // names interned, before the thread (tape_idents_name_table): a table that can't have them leaves the unit to one
+    // thread, which answers as it would.
+    bool ok = tape_idents_name_table(&tape->idents, arena);
+    for (uint32_t i = 0; i < pipe->late_count && ok; i += 1)
+    {
+        pipe->late_ids[i] = tape_intern(&tape->idents, pipe->late_names[i], (uint32_t)strlen(pipe->late_names[i]));
+        ok = pipe->late_ids[i] != 0;
+    }
     // The buffers are the front's heap's (huge pages where the host gives them), if it has the room: a heap too small
     // for them says nothing about the unit, which then compiles on one thread.
-    bool ok = tokens * 11u * BUSTER_TAPE_PIPE_WINDOWS + 4096u <= F->heap_limit - F->heap_used;
+    ok = ok && tokens * 11u * BUSTER_TAPE_PIPE_WINDOWS + 4096u <= F->heap_limit - F->heap_used;
     for (uint32_t i = 0; i < BUSTER_TAPE_PIPE_WINDOWS && ok; i += 1)
     {
         pipe->buffer_kinds[i] = (uint8_t*)front_heap(F, tokens, 64);
@@ -309,9 +333,11 @@ static bool tape_pipe_start(TapePipe* pipe, uint32_t first)
     ok = pipe->scratch_lines != NULL && pipe->scratch_files != NULL;
 #endif
     // What the thread reads first, before it is made (its creation orders them before its start): where it starts,
-    // and the ring's windows it may fill, up to the ring's from the first the generator takes.
+    // and the ring's windows it may fill, from there. The windows before are taken and published, as the generator's.
     pipe->first = first;
-    pipe->limit = BUSTER_TAPE_PIPE_WINDOWS * 2u;
+    pipe->limit = (first + BUSTER_TAPE_PIPE_WINDOWS) * 2u;
+    pipe->published = first * 2u;
+    pipe->taken = first;
     // The thread, with every asynchronous signal blocked, as the session's lanes are created (lane.c): a signal sent
     // to the process reaches the thread that called.
     sigset_t blocked;
@@ -343,47 +369,6 @@ static bool tape_pipe_start(TapePipe* pipe, uint32_t first)
         F->heap_used = heap_used;
     }
     return ok;
-}
-
-// The generator's first refill, its names interned: the unit's first window filled here, in the tape's arrays as one
-// thread fills it, and published to the view as the front's thread publishes one; the thread started for the windows
-// after it only where the unit goes on and the window is one the generator takes. Where a test forces the thread, it
-// starts before the first window and fills that too. Where the thread can't be had, the generator fills what is left.
-static void tape_pipe_first(TapePipe* pipe)
-{
-    Tape* const tape = pipe->tape;
-    TapeFront* const F = tape_front_of(tape);
-    bool thread = tape_pipe_thread_forced;
-    uint32_t first = 0;
-    if (!thread)
-    {
-        front_window_fill(F, 0);
-        const bool last = F->unit_done || F->bailed;
-        pipe->windows[0] = (TapePipeWindow){
-            .kinds = tape->kinds,
-            .data = tape->data,
-#if BUSTER_TAPE_DWARF
-            .lines = tape->lines,
-            .line_files = tape->line_files,
-#endif
-            .count = tape->count,
-            .headroom = 0,
-            .grown = false,
-            .numbers = tape->numbers,
-            .strings = tape->strings,
-            .string_bytes = tape->string_bytes,
-            .string_count = tape->string_count,
-            .last = last,
-            .bail = tape->bail,
-        };
-        pipe->published = 2u;
-        thread = !last && tape->count <= pipe->scratch_tokens;
-        first = 1;
-    }
-    if (thread && !tape_pipe_start(pipe, first))
-    {
-        pipe->alone = first;
-    }
 }
 
 // The front's thread ended: told to stop where it hasn't published the unit's last window (the generator left the
@@ -567,22 +552,45 @@ static void tape_pipe_alone(Tape* view, uint32_t keep)
     }
 }
 
-// tape_refill for the generator's view: the tokens from `keep` on, then the next window the front published (which
-// the call waits for); at the unit's end, as tape_refill there. The first call fills the unit's first window itself.
+// tape_refill for the generator's view: the tokens from `keep` on, then the next window. The generator fills the first
+// ones itself, as on one thread (tape_pipe_alone), and where the unit goes on past them starts the front's thread,
+// which fills the rest while the generator compiles the last of its own; from then on the call waits for the thread's
+// next published window (tape_pipe_take).
 static void tape_pipe_refill(Tape* view, uint32_t keep)
 {
     TapePipe* const pipe = view->pipe;
-    if (pipe->taken == 0 && pipe->alone == UINT32_MAX && !pipe->done)
+    if (!pipe->threaded && !pipe->alone && pipe->ahead == 0)
     {
-        tape_pipe_first(pipe);
+        // A test's: the thread for the whole unit.
+        pipe->threaded = tape_pipe_two_cpus() && tape_pipe_start(pipe, 0);
+        pipe->alone = !pipe->threaded;
     }
-    if (pipe->taken >= pipe->alone)
+    if (pipe->threaded)
     {
-        tape_pipe_alone(view, keep);
+        tape_pipe_take(view, keep);
     }
     else
     {
-        tape_pipe_take(view, keep);
+        tape_pipe_alone(view, keep);
+        pipe->taken += 1;
+        const TapeFront* const F = tape_front_of(pipe->tape);
+        if (!pipe->alone && pipe->taken == pipe->ahead)
+        {
+            // The thread for what is left of the unit, where something is, the compile may run on two CPUs and the
+            // thread can be had. The view keeps the window the generator filled, in the tape's arrays, until its next
+            // refill; the files of the debug information are the front's again, the view's at the unit's end.
+            pipe->threaded = !(F->unit_done || F->bailed) && tape_pipe_two_cpus() && tape_pipe_start(pipe, pipe->taken);
+            pipe->alone = !pipe->threaded;
+#if BUSTER_TAPE_DWARF
+            if (pipe->threaded)
+            {
+                view->files = NULL;
+                view->file_count = 0;
+                view->file_names = NULL;
+                view->file_names_used = 0;
+            }
+#endif
+        }
     }
 }
 

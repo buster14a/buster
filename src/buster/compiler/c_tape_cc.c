@@ -226,17 +226,17 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
             cc->mode_ids[i * 2u + 1u] = tape_intern(idents, wrapped, length + 4u);
             ok = cc->mode_ids[i * 2u] != 0 && cc->mode_ids[i * 2u + 1u] != 0;
         }
-        // A piped compile's front interns on its own thread from the first refill on (c_tape_pipe.c), so the names
-        // the generator would intern later, the vector builtins', are interned now: their ids alone. They are bound
-        // where a one-thread compile binds them (tape_cc_vector_builtins_bind), so the two compile alike.
+        // A piped compile's front may intern on its own thread from the unit's second window on (c_tape_pipe.c), so
+        // the names the generator would intern later, the vector builtins', are the pipe's to intern before that
+        // thread starts: their ids alone. They are bound where a one-thread compile binds them
+        // (tape_cc_vector_builtins_bind), which interns those the pipe hasn't, so the two compile alike.
         if (ok && tape->pipe != NULL)
         {
             cc->vector_ids = (uint32_t*)tape_arena_span(arena, (uint64_t)TAPE_VB_COUNT * sizeof(uint32_t));
             ok = cc->vector_ids != NULL;
-            for (uint32_t i = 0; i < TAPE_VB_COUNT && ok; i += 1)
-            {
-                cc->vector_ids[i] = tape_intern(idents, tape_vector_builtin_names[i], (uint32_t)strlen(tape_vector_builtin_names[i]));
-            }
+            tape->pipe->late_names = tape_vector_builtin_names;
+            tape->pipe->late_ids = cc->vector_ids;
+            tape->pipe->late_count = ok ? TAPE_VB_COUNT : 0;
         }
     }
     return ok;

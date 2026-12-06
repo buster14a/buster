@@ -4885,13 +4885,20 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     }
     free(generated_text);
     // A unit that ends in its first window, compiled with the front on a thread of its own as asked, starts no
-    // thread: its one window is filled on the compile's own thread (tape_pipe_first) and taken in place, to the one
-    // thread's object. At windows of a token the unit goes on past its first and starts the thread, as it does where
-    // the thread is forced.
+    // thread: its one window is filled on the compile's own thread, as one thread fills it (tape_pipe_refill), and no
+    // window is taken from the front's, to the one thread's object. At windows of a token the unit, a function a
+    // window, goes on past the windows the generator fills itself (BUSTER_TAPE_PIPE_ALONE_WINDOWS, of which it has
+    // more) and starts the thread, as it does where the thread is forced.
     if (ok && tape_pipe_two_cpus())
     {
         const char* const name = "a unit of one window, piped";
-        static const char text[] = "long run(long x)\n{\n    return x * 3 + 1;\n}\n";
+        static const char text[] = "long one(long x)\n{\n    return x + 1;\n}\nlong two(long x)\n{\n    return x + 2;\n}\n"
+                                   "long three(long x)\n{\n    return x + 3;\n}\nlong four(long x)\n{\n    return x + 4;\n}\n"
+                                   "long five(long x)\n{\n    return x + 5;\n}\nlong six(long x)\n{\n    return x + 6;\n}\n"
+                                   "long seven(long x)\n{\n    return x + 7;\n}\nlong eight(long x)\n{\n    return x + 8;\n}\n"
+                                   "long nine(long x)\n{\n    return x + 9;\n}\nlong ten(long x)\n{\n    return x + 10;\n}\n"
+                                   "long run(long x)\n{\n    return one(x) + two(x) + three(x) + four(x) + five(x) - six(x) - seven(x) - eight(x) - nine(x) - ten(x) + x * 8 + 1;\n}\n";
+        _Static_assert(BUSTER_TAPE_PIPE_ALONE_WINDOWS < 11u, "the unit's functions outnumber the windows the generator fills itself");
         static const struct
         {
             uint32_t tokens;
@@ -4918,10 +4925,10 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             const bool same = piped != NULL && piped_size == size && memcmp(piped, object, (size_t)size) == 0;
             const uint32_t started = tape_test_pipe_ways[BUSTER_TAPE_PIPE_STARTED];
             const uint32_t taken = tape_test_pipe_ways[BUSTER_TAPE_PIPE_IN_PLACE] + tape_test_pipe_ways[BUSTER_TAPE_PIPE_ROOM] + tape_test_pipe_ways[BUSTER_TAPE_PIPE_COPIED];
-            ok = same && started == runs[r].started && (runs[r].started != 0 || (taken == 1 && tape_test_pipe_ways[BUSTER_TAPE_PIPE_IN_PLACE] == 1));
+            ok = same && started == runs[r].started && (runs[r].started != 0 || taken == 0);
             if (!ok)
             {
-                fprintf(stderr, "test-tape: %s: at %s windows%s the compile answered %d (%s), started %u threads for %u expected and took %u windows%s\n", name, runs[r].tokens == 0 ? "the path's" : "a token's",
+                fprintf(stderr, "test-tape: %s: at %s windows%s the compile answered %d (%s), started %u threads for %u expected and took %u windows from the front's thread%s\n", name, runs[r].tokens == 0 ? "the path's" : "a token's",
                         runs[r].forced ? " with the thread forced" : "", status, bail != NULL ? bail : "no reason", started, runs[r].started, taken, same ? "" : "; its object differs");
             }
             free(piped);
