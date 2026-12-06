@@ -21,4 +21,6 @@ member 0 0 packed-cast.c
 member 0 0 packed-variadic.c
 member 0 0 packed-sizeof.c
 member 0 0 packed-subscript.c
+member 0 0 packed-atomic.c
+member 0 0 packed-constant-p.c
 accept 0 17 accepted.c

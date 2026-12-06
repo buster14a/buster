@@ -1276,9 +1276,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   of the marked value leaves where it is a record, an array or a pointer, and otherwise is a pointer to its type's
   packed view whose shape (`BUSTER_TAPE_LAST_PACKED`) makes every operator leave (a comparison, arithmetic, `*`, a
   subscript, sizeof, `&&`, a conditional's condition or arm, a comma's left operand) but a cast to an integer or to a
-  pointer to a type of alignment 1 or an incomplete one; a variadic call's argument that is such a pointer leaves.
-  Wider than clang: a record's, an array's or a pointer's address converted to `void*` or bytes, and a conditional
-  whose other arm is `void*`. Under `-w` there are no views: the warning is off,
+  pointer to a type of alignment 1 or an incomplete one; a variadic call's argument that is such a pointer leaves, and
+  so does a builtin's (`tape_cc_packed_builtin`): the atomic builtins and `__builtin_constant_p` check their own
+  arguments' types, so no parameter's type converts the pointer. Wider than clang: a record's, an array's or a
+  pointer's address converted to `void*` or bytes, a conditional whose other arm is `void*`, and a builtin's argument
+  that a prototype converts (`__builtin_prefetch`'s `const void *`). Under `-w` there are no views: the warning is off,
   and the incompatible pointer they make would be an error `-w` keeps (the RAD Debugger's PE headers take such
   addresses).
 - **Bit-field access units** (#4279): an ordinary member, a zero-width separator or the record's end closes a

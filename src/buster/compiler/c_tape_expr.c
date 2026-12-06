@@ -1277,16 +1277,37 @@ static __attribute__((noinline, cold)) void tape_cc_plain_check(TapeCC* cc, cons
     }
 }
 
+// Whether `type` is a packed record's member's address: a pointer to the member's packed view (tape_cc_address_packed,
+// #4109), which only a unit with a packed record has (TapeCC.packed_records).
+static inline bool tape_cc_packed_pointer(const TapeCC* cc, uint32_t type)
+{
+    return (type & BUSTER_TAPE_TYPE_DEPTH) == 1u && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].marks & BUSTER_TAPE_MARK_PACKED_VIEW) != 0;
+}
+
 // A variadic call's arguments that are a packed record's member's address (tape_cc_address_packed, #4109): no parameter
 // converts them, so clang keeps its -Waddress-of-packed-member.
 static __attribute__((noinline, cold)) void tape_cc_packed_variadic(TapeCC* cc, const TapeValue* args, uint32_t count)
 {
     for (uint32_t i = 0; i < count; i += 1)
     {
-        const uint32_t type = args[i].type;
-        if ((type & BUSTER_TAPE_TYPE_DEPTH) == 1u && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].marks & BUSTER_TAPE_MARK_PACKED_VIEW) != 0)
+        if (tape_cc_packed_pointer(cc, args[i].type))
         {
             tape_cc_bail_warning(cc, "a packed record's member's address as a variadic argument (-Waddress-of-packed-member)");
+        }
+    }
+}
+
+// A builtin's arguments that are a packed record's member's address (#4109): the builtins that check their own
+// arguments' types, as the atomic ones and __builtin_constant_p do, convert them to no parameter's type, so clang keeps
+// its -Waddress-of-packed-member. (Wider than clang for a builtin with a prototype, as __builtin_prefetch's `const
+// void *`, which discards it: the unit leaves needlessly.)
+static __attribute__((noinline, cold)) void tape_cc_packed_builtin(TapeCC* cc, const TapeValue* args, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        if (tape_cc_packed_pointer(cc, args[i].type))
+        {
+            tape_cc_bail_warning(cc, "a packed record's member's address as a builtin's argument (-Waddress-of-packed-member)");
         }
     }
 }
@@ -1346,6 +1367,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     }
     if (callee->kind == TAPE_VALUE_BUILTIN)
     {
+        if (__builtin_expect(cc->packed_records != 0, 0))
+        {
+            tape_cc_packed_builtin(cc, args, argc);
+        }
         tape_cc_builtin(cc, callee, args, argc);
         return;
     }
