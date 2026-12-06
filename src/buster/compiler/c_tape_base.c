@@ -612,6 +612,13 @@ struct TapeIdents
 #define BUSTER_TAPE_IDENT_GROWN (UINT32_C(1) << 16)
 #define BUSTER_TAPE_IDENT_BYTES_MAX (UINT32_C(1) << 27)
 
+// The live lanes of a block of eight 64-bit keys with `left` keys still to read. _bzhi_u32 takes its index's low byte
+// alone, so a block 256 to 263 keys from the end would otherwise read one to seven (#4219).
+static inline __mmask8 tape_lanes8(uint32_t left)
+{
+    return (__mmask8)_bzhi_u32(0xffu, left < 8u ? left : 8u);
+}
+
 // A name's first 32 bytes, zero past its end (bytes past it aren't read). The first 16 are its key, the slot's.
 static inline __m256i tape_ident_first32(const uint8_t* text, uint32_t length)
 {

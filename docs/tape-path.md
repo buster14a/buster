@@ -2504,7 +2504,11 @@ other.
 [`test-tape`](commands/tape.md#test-tape) compiles every one of its programs and refusals both ways, at every
 window size, with `-g` and without; 6,747 units of `tests/`, musl 1.2.5 and SQLite compiled both ways gave the same
 status, messages, reason for leaving and object (1,941 of them the tape path's), as did RAD's five with `-g` and
-without.
+without. CI holds that in standing checks, each of which says whether its compiles piped and fails on a planted
+fault ([the tape guide](commands/tape.md)): `test-tape` under ThreadSanitizer as well, the paths' differential's
+third compile of every file in `tests/` and c-testsuite's programs, and the SQLite, testfixture and RAD builds' piped
+compile of each unit the tape path wrote. `c_tape.c` poisons the names of the tape's own identifier table and the
+front's state for the generator, so that it reads `Tape.names` alone.
 
 ## What is left to take out
 

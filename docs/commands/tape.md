@@ -28,6 +28,17 @@ built either.
   `c_tape_types.c`, `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
 - `c_tape_pipe.c` is the pipe: the front on a thread of its own and the
   generator's view of its windows, where a compile asks for it (`--tape-pipe`).
+  The generator then reads the pipe's view of the tape, whose own identifier
+  table is empty and whose front is none, so `c_tape.c` poisons
+  (`#pragma GCC poison`) for everything included after the pipe a tape's own
+  table (`idents`: the unit's identifiers are `Tape.names`), the front's state
+  (`TapeFront`) and the way to it (`tape_front_of`): a compile on one thread
+  would pass with either, and only a piped one would read the wrong table or
+  race with the front's thread. The inventory's row "Hold the tape path's
+  generator to the pipe's identifiers" plants each in a copy of `c_tape_cc.c`
+  that `-I` finds first: clang, with the build's flags, must refuse the unit on
+  that name alone, and must compile the three plants with the pragma taken out
+  of a copy of `c_tape.c` (about 2.5 s).
 - `c_tape_g.c` is the same unit compiled a second time with
   `BUSTER_TAPE_DWARF` set: the path with `-g`, entered by
   `c_tape_try_compile_g`. `c_tape_dwarf.c` is its debug information's
@@ -85,6 +96,17 @@ core's two hardware threads, or two cores. The object is the path's byte for
 byte, with `-g` too, and a unit is left for the same reason. A compile whose
 affinity holds it to one CPU stays on one thread.
 [What it measures and how it works](../tape-path.md#the-front-on-a-thread-of-its-own-3743).
+`BUSTER_TEST_TAPE_PIPED=FILE` appends a line for each compile that asked for
+the pipe: the generator's windows taken in place, behind kept tokens, as copies
+and grown past their buffers (all 0 where it stayed on one thread), then the
+input. Besides `test-tape`, every check that compiles by `--tape-pipe` says by
+it whether it piped: `test-sqlite`, `test-sqlite-testfixture` and
+`test-raddebugger` compile each unit the tape path wrote again by
+`-c --tape-pipe`, which must write `--tape`'s bytes
+([the harnesses](c-testsuite.md#sqlites-tests-146)), and the differential compiles every
+file a third time so (below). Their negative cases set
+`BUSTER_TEST_PIPE_FAULT=MACRO`, which the harnesses pass as `-DMACRO` to their
+piped compiles alone, on stand-in sources that `#ifdef MACRO` changes.
 
 ```sh
 ./build/compiler -c --tape-pipe file.c -o file.o
@@ -162,7 +184,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 167 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 168 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -533,7 +555,14 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   first window's place, and the bound applied a window late. Under
   ThreadSanitizer (`BUSTER_SANITIZER=thread ./build.sh --config Release`) the
   test and a piped `sqlite3.c` report nothing; a window's descriptor written
-  after its publication, planted, reports 165 races.
+  after its publication, planted, reports 165 races. CI's runs this test so
+  too: the thread configuration of the hosted `vector` row (merge-queue,
+  daily and dispatched runs, not pull requests) runs the inventory's row with
+  the instrumented compiler on its 4 CPUs, unpinned, so the test pipes there,
+  and nothing in that row excludes it. Merge-queue run 47577710261's thread
+  draw that ran it (job 145855065893) passed in 68.3 s and printed the pipe's
+  line, 30,012 windows taken in place. The harnesses' and the differential's
+  piped compiles (above) run in the same rows.
 - **The driver's order.** Where the test runs in the compiler itself, three
   command lines by the driver, each in a child of the test's, on a unit the
   path leaves (an asm statement that is no template of this path's table): a
@@ -549,7 +578,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   is past its caller's and one that isn't, and a target string clang ignores
   with and without `-w`. A unit the features allow is the path's object; one
   they don't names its reason in the path's log and isn't.
-- **Refusals.** 476 units the path must leave (a syntax error, an
+- **Refusals.** 479 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -799,6 +828,16 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
   pipeline prints, and one it can't tell yet leaves to the full pipeline. A change that makes the path leave
   silent units on purpose, a check that is wider than the full pipeline's, lowers the floor by them and says so.
+  Each file is compiled a third time by `--tape-pipe -c` (#3743), which must be the default compile: the same exit,
+  output and bail log, and, where the tape path wrote the object, the same bytes (two objects whose `__TIME__` or
+  `__DATE__` read another second aren't compared, and the line counts them). Each piped compile's log
+  (`BUSTER_TEST_TAPE_PIPED`) says whether it piped; the run's line counts the written objects that did, and the
+  row requires every one (`the same object for N of the tape path's N, N of those piped`). `--list` gives the
+  piped run's verdict too: `differs`, `piped`, `unpiped` or `clocked`. The row's negative case runs first, on three
+  stand-in files with `BUSTER_TEST_PIPE_FAULT=BUSTER_PIPE_FAULT`: one whose piped object gains a variable, one whose
+  piped compile prints a `#warning` (and leaves the path), each named on a `DIFF` line, and the run fails. The
+  third run costs what the default one does: on a 4-CPU container, `tests/` went from 5.3 s to 9.0 s (12.4 to 20.2
+  s of system time) and c-testsuite's programs from 0.2 to 0.3 s.
 - **-S's text** (`test-tape --assembly`, #3817's step 2, `c_paths_differential.c` and `c_tape_assembly_test.c`)
   compiles the same files with a plain `-c` and with `-S`, both by default, and, where the path writes the `-c`
   object, assembles the `-S` text with clang (`--assembler PATH`) in the worker: its object must be the `-c` one
@@ -1156,7 +1195,13 @@ is one test where the code is hot, without a branch inside, and a cold function 
   - A bit-field of an enum's type reads as a view of the enum with the promoted type's class, made once a field.
   - Each enum's enumerators' values are kept together (TapeCC.enum_values). A switch on an enum's object (not on an
     enumerator, which is an int) checks its cases at its end: a case no enumerator has, and without a default an
-    enumerator no case has.
+    enumerator no case has. Sixteen or more cases over a range under sixteen times their count mark a byte table in
+    the case array's unused tail. Other switches (#4219) sort rather than search: the enumerators' values by an LSD
+    radix pass for each byte in which they differ (`tape_cc_sort_keys`), their aliases dropped by a compare of each
+    block of eight with itself shifted one lane and a compress (`tape_cc_sorted_repeats`), then those U values sorted
+    again with the cases'. A case with an enumerator is an adjacent equal pair: every case has one where there are as
+    many pairs as cases, and every enumerator a case where there are also U. A switch of N sparse values does work
+    linear in N for each varying byte, where searching each list did N × (N + 1) compares.
   - Each leaves but under `-w`.
 - **Pointers compared with integers** (`-Wpointer-integer-compare` and its ordered form): in
   `tape_cc_binary_pointer`'s comparison, each test where the code already tells the operands apart. An integer on the

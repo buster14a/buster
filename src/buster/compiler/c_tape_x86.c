@@ -728,6 +728,7 @@ struct TapeCC
     uint32_t case_count;
     uint32_t case_capacity;
     uint64_t* case_keys;       // two scratch columns for sorting a completed switch's values
+    uint64_t* enum_keys;       // two scratch columns for an enum switch's -Wswitch check (tape_cc_switch_enum_check)
 
     TapeF80* f80_values;       // the long double constants: a constant value's imm is its index here (c_tape_f80.c)
     uint32_t f80_count;

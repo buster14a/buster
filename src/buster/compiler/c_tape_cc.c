@@ -214,14 +214,14 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
         cc->type_classes[TAPE_BASIC_VA_LIST] = TAPE_CLASS_ARRAY;
         cc->type_count = TAPE_BASIC_COUNT;
 
-        TapeIdents* const idents = tape->names;
-        cc->id_va_list = tape_intern(idents, "__builtin_va_list", 17);
-        cc->id_main = tape_intern(idents, "main", 4);
-        cc->id_memset = tape_intern(idents, "memset", 6);
-        cc->id_c11_alignof = tape_intern(idents, "_Alignof", 8);
+        TapeIdents* const names = tape->names;
+        cc->id_va_list = tape_intern(names, "__builtin_va_list", 17);
+        cc->id_main = tape_intern(names, "main", 4);
+        cc->id_memset = tape_intern(names, "memset", 6);
+        cc->id_c11_alignof = tape_intern(names, "_Alignof", 8);
         ok = cc->id_va_list != 0 && cc->id_main != 0 && cc->id_memset != 0 && cc->id_c11_alignof != 0;
-        const uint32_t id_int128 = tape_intern(idents, "__int128_t", 10);
-        const uint32_t id_uint128 = tape_intern(idents, "__uint128_t", 11);
+        const uint32_t id_int128 = tape_intern(names, "__int128_t", 10);
+        const uint32_t id_uint128 = tape_intern(names, "__uint128_t", 11);
         ok = ok && id_int128 != 0 && id_uint128 != 0;
         if (ok)
         {
@@ -237,7 +237,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
         }
         for (uint32_t i = 0; i < BUSTER_TAPE_BUILTIN_NAMES && ok; i += 1)
         {
-            const uint32_t id = tape_intern(idents, tape_builtin_names[i].text, (uint32_t)strlen(tape_builtin_names[i].text));
+            const uint32_t id = tape_intern(names, tape_builtin_names[i].text, (uint32_t)strlen(tape_builtin_names[i].text));
             ok = id != 0;
             if (ok)
             {
@@ -251,8 +251,8 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
             memcpy(wrapped, "__", 2);
             memcpy(wrapped + 2, tape_attribute_names[i].text, length);
             memcpy(wrapped + 2 + length, "__", 2);
-            cc->attribute_ids[i * 2u] = tape_intern(idents, tape_attribute_names[i].text, length);
-            cc->attribute_ids[i * 2u + 1u] = tape_intern(idents, wrapped, length + 4u);
+            cc->attribute_ids[i * 2u] = tape_intern(names, tape_attribute_names[i].text, length);
+            cc->attribute_ids[i * 2u + 1u] = tape_intern(names, wrapped, length + 4u);
             ok = cc->attribute_ids[i * 2u] != 0 && cc->attribute_ids[i * 2u + 1u] != 0 && cc->attribute_ids[i * 2u] < cc->ident_capacity &&
                  cc->attribute_ids[i * 2u + 1u] < cc->ident_capacity;
             if (ok)
@@ -268,8 +268,8 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
             memcpy(wrapped, "__", 2);
             memcpy(wrapped + 2, tape_mode_names[i].text, length);
             memcpy(wrapped + 2 + length, "__", 2);
-            cc->mode_ids[i * 2u] = tape_intern(idents, tape_mode_names[i].text, length);
-            cc->mode_ids[i * 2u + 1u] = tape_intern(idents, wrapped, length + 4u);
+            cc->mode_ids[i * 2u] = tape_intern(names, tape_mode_names[i].text, length);
+            cc->mode_ids[i * 2u + 1u] = tape_intern(names, wrapped, length + 4u);
             ok = cc->mode_ids[i * 2u] != 0 && cc->mode_ids[i * 2u + 1u] != 0;
         }
         // A piped compile's front interns on its own thread from the first refill on (c_tape_pipe.c), so the names
@@ -282,7 +282,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
             ok = cc->vector_ids != NULL && tape_cc_census_specials(cc);
             for (uint32_t i = 0; i < TAPE_VB_COUNT && ok; i += 1)
             {
-                cc->vector_ids[i] = tape_intern(idents, tape_vector_builtin_names[i], (uint32_t)strlen(tape_vector_builtin_names[i]));
+                cc->vector_ids[i] = tape_intern(names, tape_vector_builtin_names[i], (uint32_t)strlen(tape_vector_builtin_names[i]));
             }
         }
     }
@@ -4071,7 +4071,7 @@ static __attribute__((noinline)) void tape_cc_switch_check_many(TapeCC* cc, cons
         __mmask8 duplicates = 0;
         for (uint32_t i = 1; i < count; i += 8u)
         {
-            const __mmask8 live = (__mmask8)_bzhi_u32(0xffu, count - i);
+            const __mmask8 live = tape_lanes8(count - i);
             const __m512i previous = _mm512_maskz_loadu_epi64(live, from + i - 1u);
             const __m512i current = _mm512_maskz_loadu_epi64(live, from + i);
             duplicates |= _mm512_mask_cmpeq_epi64_mask(live, previous, current);
@@ -5036,13 +5036,19 @@ static const uint8_t tape_census_lanes[64] = {
         chosen += (uint32_t)(key_ != 0); \
     } while (0)
 
-// The census's serials have run out (a unit of a million functions): every name's count is stale again.
+// The census's serials have run out (a unit of a million functions): every name's count is stale again. The whole
+// table, as far as it was reserved: the identifier table's count isn't the generator's to read (in a piped compile it is
+// the front's thread's, c_tape.c's guard), and a word past the names the unit has is 0 already. A word left as it is
+// isn't written, so pages no name reached stay unwritten.
 static __attribute__((noinline, cold)) void tape_cc_census_restart(TapeCC* cc)
 {
-    const uint32_t count = cc->tape->idents.count + 1u;
-    for (uint32_t id = 0; id < count && id < cc->ident_capacity; id += 1)
+    const __m512i keep = _mm512_set1_epi32(BUSTER_TAPE_CENSUS_SPECIAL);
+    const __m512i stale_bits = _mm512_set1_epi32((int32_t)~BUSTER_TAPE_CENSUS_SPECIAL);
+    for (uint32_t id = 0; id < BUSTER_TAPE_IDENT_SLOTS_MAX; id += 16u)
     {
-        cc->census[id] &= BUSTER_TAPE_CENSUS_SPECIAL;
+        const __m512i words = _mm512_loadu_si512(cc->census + id);
+        const __mmask16 stale = _mm512_test_epi32_mask(words, stale_bits);
+        _mm512_mask_storeu_epi32(cc->census + id, stale, _mm512_and_si512(words, keep));
     }
 }
 
