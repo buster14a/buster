@@ -136,7 +136,9 @@ units it leaves, both, an assembly file with them, one unit alone, an
 undefined reference, one in a function nothing calls (which only the path's
 object has), a duplicate definition, a unit with an error, a unit the kept
 links refuse, a function named and not used, one whose address is taken and
-not used and one the emission folds away
+not used, one the emission folds away and one a hint's operand names
+(`__builtin_expect`'s second argument, #4207: an address, a read and a pure
+call, whose code the path doesn't keep and the full pipeline evaluates)
 (each undefined, and defined by another unit), and a table of addresses, more
 unused functions than the path's vector of them holds and names in code that
 isn't kept, which the path keeps, at the same lane counts, `-MD` and `-o`
