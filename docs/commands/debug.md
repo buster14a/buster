@@ -11,9 +11,9 @@ requirements. [Command index](README.md).
   `ExecutableOptions.debug` attaches one unit or several (#395), each written
   after the others at its bases (`DebugOutput.bases`) and finalized at its
   functions' TEXT addresses, with nonallocated debug sections and a regular
-  function symbol table; `ExecutableOptions.debug_sections` takes sections a
-  producer built whole instead (`link-foreign`'s), with the references the
-  layout decides as columns the writer patches on its lanes.
+  function symbol table; `ExecutableOptions.debug_sections` takes sections
+  whose bytes are a producer's inputs' instead (`link-foreign`'s), as parts
+  with their relocations, which the writer applies to each chunk it stages.
   `test-debug --cross-check` checks original fixtures, as one unit and as two,
   with readelf, GDB and perf, linked by GNU ld, by the native writer and from
   the object writer's objects (`ObjectOptions.debug`) by GNU ld and lld; a

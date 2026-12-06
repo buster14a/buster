@@ -325,7 +325,7 @@ ET_REL output or another GC/original-import pass.
 ## Debug information
 
 The importer leaves the inputs' non-allocated sections out of the link, so the
-conversion builds the output's DWARF beside it (`foreign_debug.c`, #395): each
+conversion describes the output's DWARF beside it (`foreign_debug.c`, #395): each
 selected object's debug sections (`.debug_info`, `.debug_abbrev`,
 `.debug_line`, `.debug_str`, `.debug_line_str`, `.debug_loclists`,
 `.debug_rnglists`, `.debug_aranges`, `.debug_addr`, `.debug_str_offsets`,
@@ -341,17 +341,24 @@ section has its contributions' largest alignment (a compressed one's
 `ch_addralign`), in the file and in its `sh_addralign`, as GNU ld and lld
 align it.
 
-Each debug relocation is applied where the layout doesn't decide it and left
-to the writer where it does:
+No byte of a debug section is copied before the write (#4273). Each
+contribution is a part of its output section (`ExecutableDebugPart`) that the
+writer reads where the input has it, in its file's mapping, with its
+relocation section's entries and a table of what each of its object's symbols
+means to them. As a lane stages a chunk of the output that holds a part's
+bytes, it copies them into its buffer, applies the relocations whose fields
+are in the chunk, hashes the buffer and writes it (`executable_debug_apply`).
+A relocation's value:
 
 - a reference into a debug section (`DW_FORM_sec_offset`'s and `DW_FORM_strp`'s
   `R_X86_64_32`, or `R_X86_64_64` in 64-bit DWARF) is that section's place in
-  its output section plus the symbol's value and the addend, written now;
+  its output section plus the symbol's value and the addend;
 - a reference to code or data the link keeps (a `DW_AT_low_pc`'s or a line
   program's `R_X86_64_64`, an `R_X86_64_32` address, a thread-local's
-  `R_X86_64_DTPOFF32` or `_64`) is the writer's, by the link's symbol
-  (`ExecutableOptions.debug_sections`), which patches the definition's address
-  or the thread-local's offset in the TLS segment after the layout;
+  `R_X86_64_DTPOFF32` or `_64`) is the link's symbol's: the definition's
+  address, or the thread-local's offset in the TLS segment, which the lanes
+  work out for every symbol once the layout is known
+  (`executable_debug_addresses`);
 - a reference to a section that COMDAT selection or `--gc-sections` dropped, or
   to an excluded debug section, or to a symbol the link has none of, gets lld's
   tombstone: all ones in `.debug_names`, whose name index would read 0 as its
@@ -365,37 +372,80 @@ section and a 4-byte field's value past its range: `R_X86_64_32`'s unsigned,
 `R_X86_64_DTPOFF32`'s signed, as GNU ld and lld check them. So are two fields
 of a section that overlap, which GNU ld and lld write in the relocations'
 order and compilers never emit: their bytes would otherwise depend on which of
-the writer's lanes patched last, or on a field written in the conversion being
-patched again after. Fields out of order that don't overlap are taken. A relocation
+the output's chunks they fell in. Fields out of order that don't overlap are
+taken: the writer gets a sorted copy of their relocations. A relocation
 without a symbol is its addend, as GNU ld writes an address's (lld writes its
 tombstone for any relocation without a symbol in a debug section). A compressed section (`SHF_COMPRESSED` of type `ELFCOMPRESS_ZLIB`, which
 GNU as writes for `-g` by default and GCC's and clang's `-gz` ask for)
-contributes its bytes decompressed by `inflate.c` (written from RFCs 1950 and
+is a part whose bytes `inflate.c` decompresses (written from RFCs 1950 and
 1951), at the size and alignment its compression header gives; another
 compression (`-gz=zstd`'s) is refused, and so is a zlib stream that doesn't
 decompress to its size or whose Adler-32 differs, even where the header
 declares no bytes.
 
-The build is a plan and two passes. The plan, on the calling thread or lane 0,
-places each section in its output section and lists the contributions and the
-relocation sections. The bytes pass copies or decompresses each contribution,
-and the relocations pass applies each relocation section's relocations, each
-into its own range of the records, which the end compacts in order. On lanes,
-each pass's items go costliest first (a large object's sections are separate
+The conversion's part is a plan and two passes. The plan, on the calling thread
+or lane 0, places each section in its output section, lists the parts by kind
+and resolves each object's symbols once into the table of what they mean (a
+place in a debug section, the link's symbol, nothing, or left to the check
+below). The streams pass decompresses the compressed contributions, and the
+relocations pass checks each relocation section's entries, so that the writer,
+which has opened the output by then, meets none it can't apply but one whose
+value the layout decides (an address past an `R_X86_64_32`'s 4 bytes, a
+thread-local offset of a symbol that isn't thread-local). On lanes, each
+pass's items go costliest first (a large object's sections are separate
 streams to decompress) with a sync between the passes; the calling thread takes
-them in order. Either way the same bytes and records come out. A relocation
-section's relocations go eight at a time by the vector path: the plan resolves
-each object's symbols once into a table of what they mean (a place in a debug
-section, the link's symbol, a tombstone, or left to the exact path), so that a
-batch takes one gather, then scatters its fields and compresses its records
-for the writer. A batch with a rare relocation (a type DWARF doesn't use, a
-field outside the section, a symbol through `SHN_XINDEX`, a value that doesn't
-fit, fields out of order) goes to the exact path, its twin, which reads the
-symbols themselves and which `--scalar` takes for all of them. A
+them in order. The check takes a section's relocations eight at a time, the
+last ones under a mask: a batch takes one gather of its symbols' meanings and
+compares each value it knows with its field's range. A batch with a rare
+relocation (a type DWARF doesn't use, `R_X86_64_NONE`, a field outside the
+section, a symbol through `SHN_XINDEX` without its table, a value that doesn't
+fit, fields out of order) is checked one relocation at a time from the symbols
+themselves, as `--scalar` checks all of them. A
 DEFLATE stream is one chain of dependent codes, so its decoding stays serial,
 spread over the lanes stream by stream; its Adler-32 is computed 64 bytes at a
-time. `-S` and `-s` skip the whole build, and `--time` reports it as the
-conversion's `debug` phase.
+time. `-S` and `-s` skip the whole build, and `--time` reports the
+conversion's part as its `debug` phase.
+
+The writer finds a chunk's first relocation of a part by a binary search of the
+entries' offsets, which the check found in order, and takes them eight at a
+time from there: the records de-interleaved by permutes, the meanings and the
+symbols' addresses by gathers, the fields by scatters. A field that a chunk
+boundary cuts is written in both chunks, each the bytes it holds; that lane of
+its batch, a thread-local offset and a value that doesn't fit go one at a
+time. An output written in order (a FIFO), whose chunks are patched before
+any is written, gets a copy of the parts in the writer's arena first.
+
+Before #4273 the conversion built every output debug section whole in the
+link's arena, and the writer copied it from there: on that issue's 128 C++
+objects at `-g`, 770 MB of debug sections, the build was 198 ms of a 345 ms
+link on one lane and 181 ms on eight, and the link's memory peaked at 1.9 GB
+where it now peaks at 1.1 GB. On the 9700X, `--time` had main's `debug` at
+101.5 ms in one hold and at 412 ms in another, in which the kernel compacted
+memory for its arenas, and its write's `chunks` at 73 to 77 ms, on one lane;
+this change has 25.4 and 126.6 ms there, the check, and the chunks with the
+debug bytes' one copy in them. On eight lanes main had 75.3 and 71.1 ms, and this change has 6.5
+and 71.7.
+
+Whole processes on the 9700X, main `d9e33d54` against this change alone,
+timed in turn from one list an input with bald's, wild's, mold's and lld's
+links of it, every link over the same output path on tmpfs, medians of 15 to
+31 links in ms ([the
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-foreign-kernel-4273-2026-12-06)).
+The kernel stalled in compaction 2,258 times during the C++ program's
+one-lane list, which main's 1.9 GB of advised arenas wait for; an earlier
+list, with 182 stalls, had 266.2 and 221.3 ms there. The RAD Debugger unit's default-lanes row
+is within the lists' spread (3.239 and 3.171 ms in the earlier one). The last
+two rows have no debug sections:
+
+| Input | 1 lane, CPU 2: main | this | | Default lanes: main | this | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SQLite `-O2 -g` | 2.237 | 1.732 | −22.6% | 2.589 | 2.372 | −8.4% |
+| RAD Debugger unit, `-O0 -g` | 3.279 | 2.872 | −12.4% | 3.201 | 3.327 | +3.9% |
+| 512 C objects `-O2 -g` | 97.77 | 90.46 | −7.5% | 58.72 | 48.18 | −18.0% |
+| buster's 45 objects, static `-g` | 71.70 | 67.35 | −6.1% | 57.02 | 45.49 | −20.2% |
+| 128 C++ objects `-O2 -g` | 351.6 | 223.5 | −36.4% | 212.7 | 125.4 | −41.0% |
+| 512 C objects `-O2` | 58.86 | 58.66 | −0.3% | 29.98 | 30.23 | +0.9% |
+| 128 C++ objects `-O2` | 58.37 | 57.81 | −1.0% | 34.18 | 33.74 | −1.3% |
 
 ## Regular symbols
 

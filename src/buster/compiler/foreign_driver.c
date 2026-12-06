@@ -1028,7 +1028,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         uint64_t debug_bytes = 0;
         for (uint32_t kind = 0; debug && kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
         {
-            debug_bytes += converted.debug.sections[kind].length;
+            debug_bytes += converted.debug.sizes[kind];
         }
         debug = debug && debug_bytes != 0;
         ForeignDriverWrite write = {
