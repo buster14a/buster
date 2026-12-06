@@ -294,16 +294,20 @@ must be exactly the expected one:
   runs in the design's first two rows, the copies' names, and
   nothing left after the run, nor after a copy that fails; and the builds'
   comparison on values worked out by hand, with placements and copies,
-  without either, and with more placements than the reference's.
+  without either, and with more placements than the reference's; and two
+  builds compared with `--uncounted`, whose cycles and instructions print
+  and stay 0, with no note of cycles left uncounted.
 
 The commands are `ab [--rounds N] [--cpu N] [--lock PATH] TREE... --
 ARGUMENT... [-- ARGUMENT...]...`, `time-runs [--runs N] [--warmups N]
-[--after-scalar MS] [--copies N] [--directory PATH] [--executable PATH |
---build NAME PATH]... --list ARGUMENT... [--list ARGUMENT...]...` (whole
-processes of this executable, or of each build's placements, from fresh
-copies with `--copies`, in a Williams design's order, with their wall time, rusage, peak
-resident set, page faults and user cycles and instructions, and the builds
-compared over their placements and copies; under `ab`), `hot-loops FUNCTION DISASSEMBLY SAMPLES
+[--after-scalar MS] [--copies N] [--directory PATH] [--uncounted]
+[--executable PATH | --build NAME PATH]... --list ARGUMENT... [--list
+ARGUMENT...]...` (whole processes of this executable, or of each build's
+placements, from fresh copies with `--copies`, in a Williams design's order,
+with their wall time, rusage, peak resident set, page faults and user cycles
+and instructions, and the builds compared over their placements and copies;
+under `ab`; `--uncounted` opens no counters, so that a command that counts
+its own processes keeps the 9700X's five free ones), `hot-loops FUNCTION DISASSEMBLY SAMPLES
 [--loops N]`, `label-spills FUNCTION TAG INPUT.s OUTPUT.s`, `spill-report
 FUNCTION LABELED.s DISASSEMBLY SAMPLES [--slots N]`, `branch-misses BRSTACK [--bias
 ADDRESS] [--disassembly FILE] [--branches N]`, `start-trace OUTPUT

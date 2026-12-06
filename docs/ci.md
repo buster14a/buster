@@ -2082,7 +2082,11 @@ source/corpus directory; a source edit must not change the lexer's workload
 between sides. A candidate's benchmark/profiling implementation changes make
 a generic comparison incompatible rather than a claimed compiler speedup.
 The protected-main base supplies the matching `time-runs` collector, so the
-candidate does not supply its own sample-accounting executable.
+candidate does not supply its own sample-accounting executable. The collector
+runs with `--uncounted` and opens no hardware counters: the report takes wall
+time alone, and counters inherited by every process of a recipe left too few
+of the 9700X's five free ones to steps that count processes of their own,
+which failed `measure-tier1-rows`' lexer rows in a full request (#1432).
 
 Default/named/compare requests use one warmup and three measured rounds per
 recipe group. A comparison adds the repeated base control in Williams order.
