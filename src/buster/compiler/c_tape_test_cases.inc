@@ -3023,6 +3023,20 @@
           "}\n",
     },
     {
+        .name = "naturally aligned atomic loads and stores after stronger alignment annotations (#4304)",
+        .argument = 17,
+        .expected = 37,
+        .loud = true,
+        .source_path = "tests/tape/atomic-alignment/aligned.c",
+    },
+    {
+        .name = "byte atomics remain aligned in packed records (#4304)",
+        .argument = 17,
+        .expected = 18,
+        .loud = true,
+        .source_path = "tests/tape/atomic-alignment/packed-byte.c",
+    },
+    {
         .name = "#pragma pack(1) records, packed bit-fields across their units, a record packed after its body",
         .argument = 3,
         .expected = INT64_C(171388),

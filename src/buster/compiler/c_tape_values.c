@@ -1420,8 +1420,9 @@ static __attribute__((noinline)) void tape_cc_to_flags_code(TapeCC* cc, TapeValu
 }
 
 // A scalar value as a condition "it isn't zero". The value has decayed. (A condition already, a constant and an
-// address make no code and are answered here, with no frame; the rest is the call at the end, which is this
-// function's last act on every path that takes it.)
+// non-weak address make no code and are answered here, with no frame; the rest is the call at the end, which is this
+// function's last act on every path that takes it. An undefined weak function's address can be null, so it takes
+// the same runtime test as a pointer stored in an object.)
 static void tape_cc_to_flags(TapeCC* cc, TapeValue* v, uint32_t cls)
 {
     const uint32_t kind = v->kind;
@@ -1437,7 +1438,8 @@ static void tape_cc_to_flags(TapeCC* cc, TapeValue* v, uint32_t cls)
         v->imm = 0;
         v->type = BUSTER_TAPE_T_INT;
     }
-    else if (kind == TAPE_VALUE_ADDR_LOCAL || kind == TAPE_VALUE_ADDR_GLOBAL)
+    else if (kind == TAPE_VALUE_ADDR_LOCAL ||
+             (kind == TAPE_VALUE_ADDR_GLOBAL && (cc->compiled->syms[v->sym].flags & BUSTER_TAPE_SYM_WEAK) == 0))
     {
         v->kind = TAPE_VALUE_FLAGS;
         v->reg = BUSTER_TAPE_CC_TRUE;

@@ -48,6 +48,7 @@ struct TapeTestCase
     int64_t argument;
     int64_t expected;
     const char* source;
+    const char* source_path;   // regression source under tests/, when source is NULL
     bool loud;                 // compiled without -w too: no warning the path looks for may take it off the path
 };
 
@@ -63,6 +64,7 @@ struct TapeTestRefusal
     const char* source_path;   // regression source under tests/, when source is NULL
     const char* reason;        // where set, the path's reason must hold it: the unit leaves for this rule and no other
     bool loud;             // compiled without -w: the unit leaves for a warning that -w would turn off
+    bool loud_too;         // a semantic refusal: also leaves with warnings enabled, for the same reason
     bool pic;              // compiled as position-independent code: an object another module may define is reached
                            // through the GOT
 };
@@ -101,6 +103,72 @@ static const TapeTestOrder tape_test_orders[] = {
 #define BUSTER_TAPE_TEST_TERMS_300 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50
 
 static const TapeTestRefusal tape_test_refusals[] = {
+    {
+        .name = "an atomic load from a packed member, including under -w (#4304)",
+        .source_path = "tests/tape/atomic-alignment/load-packed.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic store to a packed member, including under -w (#4304)",
+        .source_path = "tests/tape/atomic-alignment/store-packed.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic load from a nested packed record (#4304)",
+        .source_path = "tests/tape/atomic-alignment/load-nested.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic load from a packed array member (#4304)",
+        .source_path = "tests/tape/atomic-alignment/load-array.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic load from an explicitly packed member (#4304)",
+        .source_path = "tests/tape/atomic-alignment/load-member.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic store after pragma pack was restored (#4304)",
+        .source_path = "tests/tape/atomic-alignment/store-pragma.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic load after pragma pack inside a function (#4304)",
+        .source_path = "tests/tape/atomic-alignment/load-pragma-local.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic load through a reduced-alignment typedef (#4304)",
+        .source_path = "tests/tape/atomic-alignment/load-typedef.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic store to a reduced-alignment declaration (#4304)",
+        .source_path = "tests/tape/atomic-alignment/store-declaration.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "a later declaration cannot underalign an already emitted atomic (#4304)",
+        .source_path = "tests/tape/atomic-alignment/load-late-declaration.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "a packed atomic exchange uses the same alignment boundary (#4304)",
+        .source_path = "tests/tape/atomic-alignment/exchange-packed.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
     {
         .name = "a nonconstant comma operand in a file-scope initializer",
         .source_path = "tests/tape/constant-initializers/comma-object.c",
@@ -2619,15 +2687,16 @@ static const TapeTestRefusal tape_test_refusals[] = {
     },
 };
 
-// A file's bytes in fresh memory (the caller frees), NULL when it can't be read.
+// A file's bytes and a trailing NUL in fresh memory (the caller frees), NULL when it can't be read. The size excludes
+// the NUL, so the same reader serves ELF objects and runtime source fixtures.
 static uint8_t* tape_test_read(const char* path, uint64_t* size)
 {
     uint8_t* bytes = NULL;
     const int fd = open(path, O_RDONLY | O_CLOEXEC);
     struct stat status;
-    if (fd >= 0 && fstat(fd, &status) == 0 && status.st_size > 0)
+    if (fd >= 0 && fstat(fd, &status) == 0 && status.st_size > 0 && (uint64_t)status.st_size < SIZE_MAX)
     {
-        bytes = (uint8_t*)malloc((size_t)status.st_size);
+        bytes = (uint8_t*)malloc((size_t)status.st_size + 1u);
         uint64_t done = 0;
         bool reading = bytes != NULL;
         while (reading && done < (uint64_t)status.st_size)
@@ -2641,6 +2710,10 @@ static uint8_t* tape_test_read(const char* path, uint64_t* size)
             free(bytes);
             bytes = NULL;
         }
+        if (bytes != NULL)
+        {
+            bytes[done] = 0;
+        }
         *size = done;
     }
     if (fd >= 0)
@@ -2648,6 +2721,18 @@ static uint8_t* tape_test_read(const char* path, uint64_t* size)
         (void)close(fd);
     }
     return bytes;
+}
+
+static const char* tape_test_case_source(const TapeTestCase* test, uint8_t** owned)
+{
+    uint64_t size = 0;
+    *owned = test->source_path != NULL ? tape_test_read(test->source_path, &size) : NULL;
+    const char* const source = test->source_path != NULL ? (const char*)*owned : test->source;
+    if (source == NULL)
+    {
+        fprintf(stderr, "test-tape: %s: source fixture could not be read\n", test->name);
+    }
+    return source;
 }
 
 static bool tape_test_write(const char* path, const char* text, uint64_t length)
@@ -5533,6 +5618,7 @@ static bool tape_test_volatile(const TapeTestPaths* paths, bool cross_check)
 #include "buster/compiler/c_tape_assembly_test.c"
 #include "buster/compiler/c_paths_differential.c"
 #include "buster/compiler/c_tape_static_address_test.c"
+#include "buster/compiler/c_tape_linked_test.c"
 
 static int run_c_tape_unit_tests(int argc, char** argv)
 {
@@ -5572,7 +5658,10 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         const TapeTestCase* const test = &tape_test_cases[i];
         uint64_t size = 0;
         tape_test_quiet = !test->loud;
-        uint8_t* const object = tape_test_write(paths.source, test->source, strlen(test->source)) ? tape_test_objects(&paths, test->name, &size) : NULL;
+        uint8_t* source_bytes = NULL;
+        const char* const source = tape_test_case_source(test, &source_bytes);
+        uint8_t* const object = source != NULL && tape_test_write(paths.source, source, strlen(source)) ? tape_test_objects(&paths, test->name, &size) : NULL;
+        free(source_bytes);
         tape_test_quiet = true;
         const bool passed = object != NULL && tape_test_call(object, size, test->name, test->argument, test->expected);
         free(object);
@@ -5622,6 +5711,18 @@ static int run_c_tape_unit_tests(int argc, char** argv)
                 tape_test_quiet = true;
                 quiet_status = tape_test_compile(&paths, tokens, tokens, &quiet_bail);
             }
+            bool loud_left = true;
+            if (test->loud_too && left)
+            {
+                tape_test_quiet = false;
+                const char* loud_bail = NULL;
+                const int loud_status = tape_test_compile(&paths, tokens, tokens, &loud_bail);
+                loud_left = loud_status == 1 && loud_bail != NULL && strcmp(loud_bail, reason) == 0 && access(paths.object, F_OK) != 0;
+                if (!loud_left)
+                {
+                    fprintf(stderr, "test-tape: %s: with warnings, %s, the path answered %d (%s)\n", test->name, ways[way], loud_status, loud_bail != NULL ? loud_bail : "no reason");
+                }
+            }
             tape_test_pipe = false;
             tape_test_quiet = true;
             (void)unlink(paths.object);
@@ -5635,7 +5736,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             {
                 fprintf(stderr, "test-tape: %s: with -w, %s, the path answered %d (%s)\n", test->name, ways[way], quiet_status, quiet_bail != NULL ? quiet_bail : "no reason");
             }
-            passed = passed && same && quiet_status == 0;
+            passed = passed && same && quiet_status == 0 && loud_left;
         }
         tape_test_pic = false;
         ok = ok && passed;
@@ -6301,6 +6402,10 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     if (ok)
     {
         ok = tape_test_static_addresses(&paths);
+    }
+    if (ok && cross_check)
+    {
+        ok = tape_test_linked(&paths);
     }
     // -g: the same programs with debug information, and the programs that stop at lines they mark.
     uint32_t debugged = 0;
