@@ -247,7 +247,7 @@ struct Tier1EmitPrepared
     uint32_t x87_count;
     // The function the CFG consumer prepared, whose long double phis its edges copy (tier1_emit_cfg_x87_phis).
     const IrFunction* function;
-    // Allowed register forms for converting an unsigned qword to float or double.
+    // Allowed native unsigned conversions: qword to float/double, and float/double to qword or dword.
     uint8_t unsigned_i64_float_forms;
 };
 

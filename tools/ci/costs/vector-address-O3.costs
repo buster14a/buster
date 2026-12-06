@@ -27,6 +27,7 @@
 #: unmeasured Hold the tape path's generator to the pipe's identifiers [1 CPU]
 #: unmeasured Hold the tape path's -S text to its -c object [4 CPUs]
 #: unmeasured Test Tier 1 floating comparisons' exception flags against Clang under FENV_ACCESS
+#: unmeasured Test unsigned floating truncations' results and exception flags in both tiers
 #: peak 82 Test the early driver feedback corpus
 #: peak 194 Test deterministic work and growth contracts [1 CPU]
 #: peak 128 Test runtime fixture roots and catalog contracts [1 CPU]
@@ -368,6 +369,7 @@
 3.8 Test the partial Zen 5 model and instruction harness
 1.0 Test Tier 1 integer truth round trips against native and instruction-shape oracles
 20.7 Test Tier 1 floating comparisons' exception flags against Clang under FENV_ACCESS
+20.7 Test unsigned floating truncations' results and exception flags in both tiers
 5.8 Test Tier 1's truth values across blocks, stored constants, identities and computed-goto dispatch against native and shape oracles
 1.1 Test Tier 1's rip-relative symbols against a linked native oracle and their instruction shapes
 7.5 Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects

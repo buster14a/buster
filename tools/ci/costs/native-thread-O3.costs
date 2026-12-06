@@ -67,6 +67,7 @@
 #: unmeasured Link Tier 1's literal pools with clang's and merge their equal entries
 #: unmeasured Test volatile accesses and compiler barriers through the IR and Tier 1's opt-in passes
 #: unmeasured Test Tier 1 floating comparisons' exception flags against Clang under FENV_ACCESS
+#: unmeasured Test unsigned floating truncations' results and exception flags in both tiers
 #: unmeasured Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects
 #: peak 229 Check unity fixture ownership without rebuilding
 #: peak 174 Test the foreign inputs [8 CPUs]
@@ -394,6 +395,7 @@
 45.7 Test the partial Zen 5 model and instruction harness
 1.4 Test Tier 1 integer truth round trips against native and instruction-shape oracles
 34.3 Test Tier 1 floating comparisons' exception flags against Clang under FENV_ACCESS
+34.3 Test unsigned floating truncations' results and exception flags in both tiers
 7.2 Test Tier 1's truth values across blocks, stored constants, identities and computed-goto dispatch against native and shape oracles
 2.0 Test Tier 1's rip-relative symbols against a linked native oracle and their instruction shapes
 34.3 Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects

@@ -5072,6 +5072,7 @@ static bool tape_test_volatile(const TapeTestPaths* paths, bool cross_check)
 #include "buster/compiler/c_tape_debug_test.c"
 #include "buster/compiler/c_tape_assembly_test.c"
 #include "buster/compiler/c_paths_differential.c"
+#include "buster/compiler/c_tape_static_address_test.c"
 
 static int run_c_tape_unit_tests(int argc, char** argv)
 {
@@ -5831,6 +5832,10 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         ok = ok && driver;
+    }
+    if (ok)
+    {
+        ok = tape_test_static_addresses(&paths);
     }
     // -g: the same programs with debug information, and the programs that stop at lines they mark.
     uint32_t debugged = 0;

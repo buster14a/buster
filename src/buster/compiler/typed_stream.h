@@ -767,6 +767,9 @@ struct Tier0Function
     // has the VEX forms of Tier 0's legacy SSE records (tier0_vex, x86_vex_forms_tier0), and a vzeroupper before each
     // call, each tail call's teardown and the epilogue's where it names ymm0 to ymm15 or zmm0 to zmm15 (`zero_upper`).
     bool avx;
+    // Whether the generated target has AVX-512F: its scalar float/double to U32/U64 truncations use the unsigned
+    // forms, including their floating exceptions. Independent of vector transport, which can also need AVX512VL.
+    bool avx512f;
     // Tier 0's own (#3335): set by tier0_compile on its copy of the function, never by a front end. Whether the code
     // names a ymm or zmm register below 16, which leaves the upper state dirty, so that a vzeroupper precedes each call but
     // an asm body's, each musttail call's teardown and the epilogue's, but where a ymm or zmm argument or result is live
