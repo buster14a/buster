@@ -26,70 +26,119 @@ static ForeignLinkUnwind* foreign_link_unwind(const ForeignLink* output, uint32_
     return found;
 }
 
+// One object's unwind plans: for each of its relocation sections that applies to an .eh_frame atom, the pruned frame
+// (foreign_unwind_prune), pushed from `arena` with its record and put first in `*list`. An object without discarded or
+// excluded allocated sections has none.
+static ForeignLinkResult foreign_link_object_unwind(const ForeignLink* output, const Foreign* foreign, uint32_t id, Arena* arena, ForeignLinkUnwind** list)
+{
+    ForeignLinkResult result = { 0 };
+    const ForeignObject* input = &foreign->objects[id];
+    const ImportObject* object = &output->objects[id];
+    if (input->library == 0 && (input->discarded != 0 || input->excluded_allocated))
+    {
+        for (uint32_t r = 0; result.error == FOREIGN_LINK_ERROR_NONE && r < input->relocation_count; r += 1)
+        {
+            const uint32_t section = input->relocations[r];
+            const Elf64_Shdr header = import_section_header(&input->elf, section);
+            const AtomId atom = object->section_atoms[header.sh_info];
+            if (atom != 0 && output->link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
+            {
+                ForeignLinkUnwind* frame = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLinkUnwind, 1);
+                const String8 relocations = import_section_bytes(&input->elf, &header);
+                if (frame == 0)
+                {
+                    result.error = FOREIGN_LINK_ERROR_MEMORY;
+                }
+                else
+                {
+                    *frame = (ForeignLinkUnwind){ .section = header.sh_info };
+                    const ForeignUnwindInput source = {
+                        .bytes = {
+                            .pointer = (char*)output->link.atoms.bytes[atom],
+                            .length = output->link.atoms.size[atom],
+                        },
+                        .relocations = (const Elf64_Rela*)relocations.pointer,
+                        .relocation_count = (uint32_t)(relocations.length / sizeof(Elf64_Rela)),
+                        .symbols = &input->symbols,
+                        .sections = object->section_atoms,
+                        .section_count = object->section_count,
+                    };
+                    const ForeignUnwindResult pruned = foreign_unwind_prune(&source, foreign->path, arena, &frame->plan);
+                    if (pruned.error != FOREIGN_UNWIND_ERROR_NONE)
+                    {
+                        result.error = pruned.error == FOREIGN_UNWIND_ERROR_MEMORY ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_UNSUPPORTED;
+                        result.import.section = pruned.relocation != 0 ? section : header.sh_info;
+                        result.import.relocation = pruned.relocation != 0 ? pruned.relocation - 1 : 0;
+                        result.import.offset = pruned.offset;
+                    }
+                    else
+                    {
+                        frame->next = *list;
+                        *list = frame;
+                    }
+                }
+                result.object = result.error != FOREIGN_LINK_ERROR_NONE ? id : 0;
+            }
+        }
+    }
+    return result;
+}
+
+// The table of the objects' unwind plans, empty: false without room for it.
+static bool foreign_link_unwind_table(ForeignLink* output, const Foreign* foreign, Arena* arena)
+{
+    output->unwind = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLinkUnwind*, foreign->object_count);
+    if (output->unwind != 0)
+    {
+        memset(output->unwind, 0, (uint64_t)foreign->object_count * sizeof(ForeignLinkUnwind*));
+    }
+    return output->unwind != 0;
+}
+
 static ForeignLinkResult foreign_link_prepare_unwind(ForeignLink* output, const Foreign* foreign, Arena* arena)
 {
     ForeignLinkResult result = { 0 };
     for (uint32_t id = 1; result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
     {
         const ForeignObject* input = &foreign->objects[id];
-        ImportObject* object = &output->objects[id];
         if (input->library == 0 && (input->discarded != 0 || input->excluded_allocated))
         {
-            for (uint32_t r = 0; result.error == FOREIGN_LINK_ERROR_NONE && r < input->relocation_count; r += 1)
+            if (output->unwind == 0 && !foreign_link_unwind_table(output, foreign, arena))
             {
-                const uint32_t section = input->relocations[r];
-                const Elf64_Shdr header = import_section_header(&input->elf, section);
-                const AtomId atom = object->section_atoms[header.sh_info];
-                if (atom != 0 && output->link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
-                {
-                    if (output->unwind == 0)
-                    {
-                        output->unwind = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLinkUnwind*, foreign->object_count);
-                        if (output->unwind != 0)
-                        {
-                            memset(output->unwind, 0, (uint64_t)foreign->object_count * sizeof(ForeignLinkUnwind*));
-                        }
-                    }
-                    ForeignLinkUnwind* frame = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLinkUnwind, 1);
-                    const String8 relocations = import_section_bytes(&input->elf, &header);
-                    if (output->unwind == 0 || frame == 0)
-                    {
-                        result.error = FOREIGN_LINK_ERROR_MEMORY;
-                    }
-                    else
-                    {
-                        *frame = (ForeignLinkUnwind){ .section = header.sh_info };
-                        const ForeignUnwindInput source = {
-                            .bytes = {
-                                .pointer = (char*)output->link.atoms.bytes[atom],
-                                .length = output->link.atoms.size[atom],
-                            },
-                            .relocations = (const Elf64_Rela*)relocations.pointer,
-                            .relocation_count = (uint32_t)(relocations.length / sizeof(Elf64_Rela)),
-                            .symbols = &input->symbols,
-                            .sections = object->section_atoms,
-                            .section_count = object->section_count,
-                        };
-                        const ForeignUnwindResult pruned = foreign_unwind_prune(&source, foreign->path, arena, &frame->plan);
-                        if (pruned.error != FOREIGN_UNWIND_ERROR_NONE)
-                        {
-                            result.error = pruned.error == FOREIGN_UNWIND_ERROR_MEMORY ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_UNSUPPORTED;
-                            result.import.section = pruned.relocation != 0 ? section : header.sh_info;
-                            result.import.relocation = pruned.relocation != 0 ? pruned.relocation - 1 : 0;
-                            result.import.offset = pruned.offset;
-                        }
-                        else
-                        {
-                            frame->next = output->unwind[id];
-                            output->unwind[id] = frame;
-                        }
-                    }
-                    result.object = result.error != FOREIGN_LINK_ERROR_NONE ? id : 0;
-                }
+                result.error = FOREIGN_LINK_ERROR_MEMORY;
+            }
+            else
+            {
+                result = foreign_link_object_unwind(output, foreign, id, arena, &output->unwind[id]);
             }
         }
     }
     return result;
+}
+
+// How many bytes foreign_link_unwind_copy pushes for a frame: its record and its plan's three arrays, each from an
+// 8-byte boundary.
+static __attribute__((unused)) uint64_t foreign_link_unwind_bytes(const ForeignLinkUnwind* frame)
+{
+    const uint64_t records = (uint64_t)frame->plan.record_count * sizeof(ForeignUnwindRecord);
+    const uint64_t relocations = (uint64_t)frame->plan.relocation_count * sizeof(Elf64_Rela);
+    return sizeof(ForeignLinkUnwind) + records + relocations + ((frame->plan.bytes.length + 7) & ~UINT64_C(7));
+}
+
+// A copy of a frame in `arena`, which has room for it (foreign_link_unwind_bytes): what a lane pruned into its scratch,
+// kept for the link.
+static __attribute__((unused)) ForeignLinkUnwind* foreign_link_unwind_copy(const ForeignLinkUnwind* frame, Arena* arena)
+{
+    ForeignLinkUnwind* copy = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLinkUnwind, 1);
+    *copy = *frame;
+    copy->next = 0;
+    copy->plan.records = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignUnwindRecord, frame->plan.record_count);
+    copy->plan.relocations = BUSTER_ARENA_PUSH_ARRAY(arena, Elf64_Rela, frame->plan.relocation_count);
+    copy->plan.bytes.pointer = arena_push(arena, (frame->plan.bytes.length + 7) & ~UINT64_C(7), 8);
+    memcpy(copy->plan.records, frame->plan.records, (uint64_t)frame->plan.record_count * sizeof(ForeignUnwindRecord));
+    memcpy(copy->plan.relocations, frame->plan.relocations, (uint64_t)frame->plan.relocation_count * sizeof(Elf64_Rela));
+    memcpy(copy->plan.bytes.pointer, frame->plan.bytes.pointer, frame->plan.bytes.length);
+    return copy;
 }
 
 static String8 foreign_link_relocation_bytes(const ForeignLink* output, const ForeignObject* input, uint32_t id, const Elf64_Shdr* header)
