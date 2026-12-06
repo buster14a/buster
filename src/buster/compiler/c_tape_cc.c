@@ -100,6 +100,8 @@ static __attribute__((noinline, cold)) bool tape_cc_census_specials(TapeCC* cc)
     return ok;
 }
 
+#include "buster/compiler/c_tape_cleanup.c"
+
 static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRequest* request, TapeCompiled* compiled)
 {
     cc->tape = tape;
@@ -166,6 +168,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
         cc->text = compiled->sections[TAPE_SECTION_TEXT].bytes;
         cc->cp = cc->text;
         cc->text_limit = cc->text + compiled->sections[TAPE_SECTION_TEXT].capacity - BUSTER_TAPE_TEXT_MARGIN;
+        cc->statement_limit = (uintptr_t)cc->text_limit;
         cc->vtop = cc->values;
         cc->argument_limit = cc->values + BUSTER_TAPE_VALUE_STACK - 8u;
         cc->otop = cc->ops;
@@ -242,7 +245,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
             ok = id != 0;
             if (ok)
             {
-                cc->bindings[id] = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_BUILTIN, .imm = tape_builtin_names[i].builtin };
+                cc->bindings[id] = (TapeValue){ .type = BUSTER_TAPE_T_UNSUPPORTED, .kind = TAPE_VALUE_BUILTIN, .imm = tape_builtin_names[i].builtin };
             }
         }
         for (uint32_t i = 0; i < BUSTER_TAPE_ATTRIBUTE_NAMES && ok; i += 1)
@@ -1854,6 +1857,11 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     if (__builtin_expect(block, 0))
     {
         tape_cc_block_linkage(cc, name, sym);
+        if ((flags & BUSTER_TAPE_ATTR_CLEANUP) != 0)
+        {
+            // A function's or an extern's in a block, its specifiers' among them: clang ignores it (-Wignored-attributes).
+            tape_cc_bail(cc, "a cleanup attribute on a block's function or extern declaration (-Wignored-attributes)");
+        }
     }
     if (sym == 0)
     {
@@ -3612,16 +3620,20 @@ static bool tape_cc_declaration(TapeCC* cc)
         else if (local && spec.storage != TAPE_STORAGE_STATIC && spec.storage != TAPE_STORAGE_EXTERN)
         {
             // An automatic object: a slot of the frame. A name that is a local already may be one of this scope's
-            // (tape_cc_local_again). A weak one is clang's error, as its name has no linkage (#3820); one test finds all.
-            const uint32_t weak = (spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_WEAK;
+            // (tape_cc_local_again). A weak one is clang's error, as its name has no linkage (#3820), and a cleanup's is
+            // c_tape_cleanup.c's; one test finds all.
+            const uint32_t rare = (spec.attributes.flags | declarator.attributes.flags) & (BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_CLEANUP);
             const TapeValueKind bound = cc->bindings[name].kind;
-            if (__builtin_expect((uint32_t)(bound == TAPE_VALUE_LOCAL) | (uint32_t)(bound == TAPE_VALUE_IND_SLOT) | weak, 0))
+            if (__builtin_expect((uint32_t)(bound == TAPE_VALUE_LOCAL) | (uint32_t)(bound == TAPE_VALUE_IND_SLOT) | rare, 0))
             {
-                if (weak != 0)
+                if (rare != 0)
                 {
-                    tape_cc_bail(cc, "a weak declaration without linkage");
+                    tape_cc_local_attributes(cc, &spec, declarator.attributes.flags, name);
                 }
-                tape_cc_local_again(cc, name);
+                if (bound == TAPE_VALUE_LOCAL || bound == TAPE_VALUE_IND_SLOT)
+                {
+                    tape_cc_local_again(cc, name);
+                }
             }
             const bool flexible = cls == TAPE_CLASS_ARRAY && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
             const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
@@ -3715,7 +3727,8 @@ static bool tape_cc_declaration(TapeCC* cc)
                 if (align != 0)
                 {
                     // A home (#3820) takes a byte of the frame, its slot's place among the scope's (tape_cc_local_again).
-                    const uint32_t allowed = BUSTER_TAPE_HOME_ALLOWED(cls, type) & (uint32_t)(align <= size) & (uint32_t)(declarator.attributes.asm_name == 0);
+                    // A cleanup's variable is none: its address is its function's argument (c_tape_cleanup.c).
+                    const uint32_t allowed = BUSTER_TAPE_HOME_ALLOWED(cls, type) & (uint32_t)(align <= size) & (uint32_t)(declarator.attributes.asm_name == 0) & (uint32_t)(rare == 0);
                     uint32_t home;
                     BUSTER_TAPE_HOME_TAKE(cc, name, allowed, home);
                     const uint32_t homed = 0u - (uint32_t)(home != 0);
@@ -5483,9 +5496,10 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     while (running && cc->bail == NULL)
     {
         cc->temps = cc->locals;
-        if (__builtin_expect(cc->cp > cc->text_limit, 0))
+        // .text's room, and a statement while a cleanup is in scope (c_tape_cleanup.c): one test.
+        if (__builtin_expect((uintptr_t)cc->cp > cc->statement_limit, 0))
         {
-            tape_cc_bail(cc, ".text is full");
+            tape_cc_statement_rare(cc);
         }
         const uint32_t kind = tape_cc_peek(cc, 0);
         bool ended = false;
@@ -6128,6 +6142,10 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* re
                 if (cc->vector_pending != 0)
                 {
                     tape_cc_bail(cc, "a vector_size attribute the path doesn't apply (on anything but a typedef)");
+                }
+                if (cc->cleanups != NULL)
+                {
+                    tape_cc_cleanups_end(cc);
                 }
             }
             else if (kind == TAPE_SEMI)

@@ -2895,6 +2895,243 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "__builtin_isnan of two arguments",
         .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isnan(d, d);\n}\n",
+    },    {
+        .name = "a goto out of a cleanup variable's scope (#3817)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    {\n        long a __attribute__((cleanup(f))) = x;\n        if (x)\n            goto out;\n    }\nout:\n    return x;\n}\n",
+        .reason = "a goto or a label in a cleanup variable's scope",
+    },
+    {
+        .name = "a label in a cleanup variable's scope",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    long a __attribute__((cleanup(f))) = x;\nagain:\n    if (x-- > 0)\n        goto again;\n    return a;\n}\n",
+        .reason = "a goto or a label in a cleanup variable's scope",
+    },
+    {
+        .name = "a case past a cleanup variable of the switch's body, clang's jump into its scope",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    switch (x)\n    {\n        case 0:;\n            long a __attribute__((cleanup(f))) = x;\n            break;\n        case 1:\n            break;\n    }\n    return x;\n}\n",
+        .reason = "a case label in a cleanup variable's scope",
+    },
+    {
+        .name = "two cleanup attributes on a variable (-Wignored-attributes)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    long a __attribute__((cleanup(f), cleanup(f))) = x;\n    return a;\n}\n",
+        .reason = "two cleanup attributes",
+    },
+    {
+        .name = "a specifiers' and a declarator's cleanup on a variable (-Wignored-attributes)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    __attribute__((cleanup(f))) long a __attribute__((cleanup(f))) = x;\n    return a;\n}\n",
+        .reason = "two cleanup attributes",
+    },
+    {
+        .name = "a cleanup on a parameter, which clang ignores (-Wignored-attributes)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x __attribute__((cleanup(f))))\n{\n    return x;\n}\n",
+        .reason = "on something but a block's automatic variable",
+    },
+    {
+        .name = "a cleanup on a file-scope object (-Wignored-attributes)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong g __attribute__((cleanup(f)));\nlong run(long x)\n{\n    return x + g;\n}\n",
+        .reason = "on something but a block's automatic variable",
+    },
+    {
+        .name = "a cleanup on a static local (-Wignored-attributes)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    static long s __attribute__((cleanup(f)));\n    return x + s;\n}\n",
+        .reason = "on something but a block's automatic variable",
+    },
+    {
+        .name = "a specifiers' cleanup on a block's function declaration and a variable (-Wignored-attributes)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    __attribute__((cleanup(f))) long a = x, h(void);\n    return a;\n}\n",
+        .reason = "a block's function or extern declaration",
+    },
+    {
+        .name = "a cleanup on a statement expression's variable",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    return ({ long a __attribute__((cleanup(f))) = x; a; });\n}\n",
+        .reason = "on something but a block's automatic variable",
+    },
+    {
+        .name = "a cleanup in a for statement's first clause",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    long r = 0;\n    for (long i __attribute__((cleanup(f))) = 0; i < x; i += 1)\n        r += i;\n    return r;\n}\n",
+        .reason = "a for statement's first clause",
+    },
+    {
+        .name = "a record returned past a cleanup (clang's named result sees the cleanup's writes)",
+        .source = "struct S\n{\n    long a[4];\n};\nstatic void g(struct S** p)\n{\n    (*p)->a[0] += 1;\n}\nstruct S h(long x)\n{\n    struct S s = { { x } };\n    struct S* p __attribute__((cleanup(g))) = &s;\n    return s;\n}\nlong run(long x)\n{\n    return h(x).a[0];\n}\n",
+        .reason = "a return of a record",
+    },
+    {
+        .name = "a cleanup whose parameter is a pointer to another type (clang's error)",
+        .source = "static void f(int* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    long a __attribute__((cleanup(f))) = x;\n    return a;\n}\n",
+        .reason = "doesn't take the variable's address",
+    },
+    {
+        .name = "a cleanup whose parameter's pointee has other qualifiers below its own (clang's error)",
+        .source = "static void f(char** p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    const char* a __attribute__((cleanup(f))) = \"x\";\n    return x + a[0];\n}\n",
+        .reason = "doesn't take the variable's address",
+    },
+    {
+        .name = "a cleanup naming a variable (clang's error)",
+        .source = "long run(long x)\n{\n    long g = x;\n    long a __attribute__((cleanup(g))) = x;\n    return a;\n}\n",
+        .reason = "isn't a declared function",
+    },
+    {
+        .name = "a cleanup naming an undeclared function (clang's error)",
+        .source = "long run(long x)\n{\n    long a __attribute__((cleanup(nowhere))) = x;\n    return a;\n}\n",
+        .reason = "isn't a declared function",
+    },
+    {
+        .name = "a cleanup function of two parameters (clang's error)",
+        .source = "static void f(long* p, long q)\n{\n    (void)p;\n    (void)q;\n}\nlong run(long x)\n{\n    long a __attribute__((cleanup(f))) = x;\n    return a;\n}\n",
+        .reason = "doesn't take one parameter",
+    },
+    {
+        .name = "a cleanup function without a prototype (clang's error)",
+        .source = "static void f();\nlong run(long x)\n{\n    long a __attribute__((cleanup(f))) = x;\n    return a;\n}\nstatic void f(long* p)\n{\n    (void)p;\n}\n",
+        .reason = "doesn't take one parameter",
+    },
+    {
+        .name = "a cleanup of a string (clang's error)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    long a __attribute__((cleanup(\"f\"))) = x;\n    return a;\n}\n",
+        .reason = "whose argument isn't a name",
+    },
+    {
+        .name = "a cleanup on an over-aligned variable",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    _Alignas(64) long a __attribute__((cleanup(f))) = x;\n    return a;\n}\n",
+        .reason = "over-aligned variable",
+    },
+    {
+        .name = "isinf of an integer (clang's error)",
+        .source = "long run(long x)\n{\n    return __builtin_isinf(x);\n}\n",
+        .reason = "a classification or absolute value builtin of something but a float or a double of its own type",
+    },
+    {
+        .name = "isinf of a long double, whose classes the path doesn't encode",
+        .source = "long run(long x)\n{\n    long double d = (long double)x;\n    return __builtin_isinf(d);\n}\n",
+        .reason = "a classification or absolute value builtin of something but a float or a double of its own type",
+    },
+    {
+        .name = "signbitf of a double, which clang converts",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_signbitf(d) != 0;\n}\n",
+        .reason = "a classification or absolute value builtin of something but a float or a double of its own type",
+    },
+    {
+        .name = "an unused classification, a const builtin's (-Wunused-value)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    __builtin_isinf(d);\n    return x;\n}\n",
+        .reason = "a statement's value without an effect",
+        .loud = true,
+    },
+    {
+        .name = "an unused isnan, a const builtin's (-Wunused-value)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    __builtin_isnan(d);\n    return x;\n}\n",
+        .reason = "a statement's value without an effect",
+        .loud = true,
+    },
+    {
+        .name = "an align_up as a comma's left operand, a const builtin's (-Wunused-value)",
+        .source = "long run(long x)\n{\n    long q = (__builtin_align_up(x, 8), x);\n    return q;\n}\n",
+        .reason = "a comma's left operand without an effect",
+        .loud = true,
+    },
+    {
+        .name = "an alignment of 3 (clang's error)",
+        .source = "long run(long x)\n{\n    return __builtin_align_up(x, 3);\n}\n",
+        .reason = "an alignment that isn't a power of two",
+    },
+    {
+        .name = "an alignment of 0 (clang's error)",
+        .source = "long run(long x)\n{\n    return __builtin_align_down(x, 0);\n}\n",
+        .reason = "an alignment below 1",
+    },
+    {
+        .name = "an alignment of -8 (clang's error)",
+        .source = "long run(long x)\n{\n    return __builtin_is_aligned(x, -8);\n}\n",
+        .reason = "an alignment below 1",
+    },
+    {
+        .name = "an alignment past a char's width (clang's error)",
+        .source = "long run(long x)\n{\n    char c = (char)x;\n    return __builtin_align_up(c, 256);\n}\n",
+        .reason = "an alignment past the value's width",
+    },
+    {
+        .name = "an alignment of 1 (clang's -Wtautological-compare)",
+        .source = "long run(long x)\n{\n    return __builtin_align_up(x, 1);\n}\n",
+        .reason = "an alignment of 1",
+        .loud = true,
+    },
+    {
+        .name = "an alignment a const object holds, which clang folds (clang's error)",
+        .source = "long run(long x)\n{\n    const int a = 3;\n    return __builtin_align_up(x, a);\n}\n",
+        .reason = "an alignment the path doesn't fold and clang may",
+    },
+    {
+        .name = "an alignment after a comma's call, which clang folds with its effects (clang's error)",
+        .source = "static int f(void)\n{\n    return 0;\n}\nlong run(long x)\n{\n    return __builtin_align_up(x, (f(), 3));\n}\n",
+        .reason = "an alignment that isn't a power of two",
+    },
+    {
+        .name = "an alignment of a function (clang's error)",
+        .source = "static long f(void)\n{\n    return 0;\n}\nlong run(long x)\n{\n    return (long)__builtin_align_up(f, 8) + x;\n}\n",
+        .reason = "an alignment builtin of something but an integer or an object's pointer, or by something but an integer",
+    },
+    {
+        .name = "an alignment of a double (clang's error)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return (long)__builtin_align_up(d, 8);\n}\n",
+        .reason = "an alignment builtin of something but an integer or an object's pointer, or by something but an integer",
+    },
+    {
+        .name = "an alignment of an enum's value and by one (clang's errors; an enumerator is an int)",
+        .source = "enum E\n{\n    A = 8\n};\nlong run(long x)\n{\n    enum E e = A;\n    return __builtin_align_up(x, A) + __builtin_align_down(e, 4) + __builtin_is_aligned(x, (enum E)8);\n}\n",
+        .reason = "an alignment builtin of something but an integer or an object's pointer, or by something but an integer",
+    },
+    {
+        .name = "an alignment by a double (clang's error)",
+        .source = "long run(long x)\n{\n    double a = 8.0;\n    return __builtin_align_up(x, a);\n}\n",
+        .reason = "an alignment builtin of something but an integer or an object's pointer, or by something but an integer",
+    },
+    {
+        .name = "an overflow builtin into a const integer (clang's error)",
+        .source = "long run(long x)\n{\n    const int r = 0;\n    return __builtin_add_overflow(x, 1, &r);\n}\n",
+        .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
+    },
+    {
+        .name = "an overflow builtin into a null pointer (clang's error)",
+        .source = "long run(long x)\n{\n    return __builtin_sub_overflow(x, 1, 0);\n}\n",
+        .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
+    },
+    {
+        .name = "an overflow builtin into a bool, which the path leaves",
+        .source = "long run(long x)\n{\n    _Bool r;\n    return __builtin_mul_overflow(x, 2, &r) + r;\n}\n",
+        .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
+    },
+    {
+        .name = "a typed overflow builtin into another type's object (clang's -Wincompatible-pointer-types error)",
+        .source = "long run(long x)\n{\n    long r;\n    return __builtin_sadd_overflow((int)x, 1, &r) + r;\n}\n",
+        .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
+    },
+    {
+        .name = "an overflow builtin of a double (clang's error)",
+        .source = "long run(long x)\n{\n    long r;\n    double d = (double)x;\n    return __builtin_add_overflow(d, 1, &r) + r;\n}\n",
+        .reason = "an overflow builtin's operand that isn't an integer",
+    },
+    {
+        .name = "fpclassify, which the path leaves: it evaluates only the selected class's argument",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_fpclassify(0, 1, 2, 3, 4, d);\n}\n",
+        .reason = "a name that isn't declared",
+    },
+    {
+        .name = "isfpclass, which the path leaves: its mask must be an integer constant expression",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isfpclass(d, 3);\n}\n",
+        .reason = "a name that isn't declared",
+    },
+    {
+        .name = "sizeof of a builtin function's name, which isn't called (clang's error)",
+        .source = "long run(long x)\n{\n    return (long)sizeof(__builtin_align_up) + (long)sizeof(__builtin_clz) + x;\n}\n",
+        .reason = "sizeof of a value whose type has no size",
+    },
+    {
+        .name = "_Generic of a builtin function's name, which isn't called (clang's error)",
+        .source = "long run(long x)\n{\n    return _Generic(__builtin_clz, int: 1, default: 2) + x;\n}\n",
+    },
+    {
+        .name = "a fence by a double, which clang converts",
+        .source = "long run(long x)\n{\n    __atomic_thread_fence(5.0);\n    return x;\n}\n",
+        .reason = "a fence whose order isn't an int",
     },
     {
         // (#4196: a discarded volatile object is read all the same; clang copies a record's, which the path doesn't.)

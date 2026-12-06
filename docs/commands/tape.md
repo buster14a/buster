@@ -28,6 +28,8 @@ whole compiler, none built.
   lexer, names, directives, macros, includes).
 - `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_f80.c`,
   `c_tape_types.c`, `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
+  `c_tape_cleanup.c` (the cleanup attribute) and `c_tape_builtins.c` (the builtins bound where they are first named)
+  are parts of it ([Builtins and attributes](#builtins-and-attributes-3817)).
 - `c_tape_pipe.c` is the pipe: the front on a thread of its own and the
   generator's view of its windows, where a compile asks for it (`--tape-pipe`).
   The generator then reads the pipe's view of the tape, whose own identifier
@@ -198,7 +200,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 185 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 188 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -241,6 +243,15 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   popcounts, `#pragma pack(1)` with packed bit-fields, `_Alignas` and locals
   aligned past the frame, and `offsetof` with a variable index with
   `__func__` and empty asm barriers.
+  Two are #3817's families: cleanup attributes (a block's end, returns of
+  each class placed across the calls, break and continue out of nested loops
+  and a switch, a specifiers' cleanup, register and const variables, a
+  function with a result, a variadic one and one through `void *`: the calls'
+  order is clang's), and the builtins bound late (float classification on each
+  class of double and float, `fabs` and `fabsf`, fences, the alignment
+  builtins on integers, pointers and arrays by constant and variable
+  alignments, the generic and typed overflow builtins over mixed widths and
+  signs, and each one's type through `_Generic` and `sizeof`).
   One is GNU C's labels as values: a static table of labels' addresses and one
   that isn't constant, a forward and a backward label's address in code, and
   computed gotos whose operand is a conditional, a sum, a comma and an
@@ -895,7 +906,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 567 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 600 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -906,7 +917,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 567 and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
+  files") holds `tests/` at 0 and 600 (567 until #3817's cleanup attribute and late builtins took 33) and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
   pipeline prints, and one it can't tell yet leaves to the full pipeline. A change that makes the path leave
@@ -928,7 +939,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 550 and 1 (an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 599 and 1 (an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
   and 198 (with `-g --tape` too), musl's `src/` at 0 and 1,116 with its build's options, and SQLite's
   two files at 0 and 1 (`shell.c` leaves the path) with the differential's. Lua 5.4.8's 34 files hold too (with `-g --tape` as well), out of the inventory: the
@@ -943,6 +954,76 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   the statements of the tape path's own count before #3820). #3817 holds a step's stated moves to zero or less.
 - **The 9700X's count after the merge**: "Hold sqlite3.c's compile to its instructions' baseline" holds the default
   compile's user instructions, the tape path's, to `tools/ci/compile-instructions.txt`.
+
+## Builtins and attributes (#3817)
+
+#3817's list 1 counts the units the path leaves to the full pipeline. Its two largest families were a builtin's name
+the path hasn't bound and an attribute it doesn't know ([the recount by name](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-builtins-attributes-3817-2026-12-05)).
+Each one the path takes keeps clang's semantics and diagnostics. Where the path can't tell what clang would say, the
+unit leaves.
+
+**The cleanup attribute** (`c_tape_cleanup.c`): a block's automatic variable with `__attribute__((cleanup(f)))`. `f`
+is bound when the attribute is read, and the variable joins a table of the unit's, made at its first cleanup. The
+calls `f(&variable)` are made innermost first wherever the scope is left: its block's closing brace, a break or a
+continue, and a return, whose GP or float result waits in a slot across them. The statement loop's one test of
+`.text`'s room stands for "a cleanup is in scope" too (`statement_limit` is 0 then), so a unit without one pays
+nothing more. These leave: a goto or a label in a cleanup's scope, a case label past one, a for statement's first
+clause, a statement expression's variable, a return of a record, a vector, a `long double` or an `__int128` past one,
+two cleanups on one declaration, one on anything but a block's automatic variable (`-Wignored-attributes`), and a
+function whose parameter doesn't take the variable's address. A cleanup's variable is never a home (#3820): the call
+takes its address, so it keeps its slot of the frame even where the census chose its name. The typed stream's sink
+(#4191) refuses a function with a cleanup or a builtin bound late, which the lowering keeps.
+
+**The builtins bound late** (`c_tape_builtins.c`). They have no entry in `tape_builtin_names` and are not interned at
+init, which would cost every unit its pages. A name with no binding already reaches a rare branch,
+`tape_cc_operand_ident_slow`'s `TAPE_VALUE_NONE`. There `tape_cc_builtin_late` asks `cbuiltin_resolve`
+(`c_builtin_catalog.c`, the full pipeline's catalog) and binds a taken builtin as `TAPE_BUILTIN_LATE` plus its
+catalog number. A plain compile without one runs none of it:
+
+- **Classification**: `__builtin_isinf`, `isfinite`, `isnormal`, `issubnormal`, `iszero`, `signbit`, `signbitf`,
+  `isinf_sign`, `fabs` and `fabsf`, of a float or a double. The value's bits make one class number (zero, subnormal,
+  normal, infinity, signalling and quiet NaN, plus 6 if negative) by a carry chain of five compares, and a
+  predicate's result is one `bt` against its table of classes (`isinf_sign` subtracts two; `fabs` clears the sign).
+- **Fences**: `__atomic_thread_fence`, `__atomic_signal_fence` and the `__c11_` ones. On x86 only a thread fence
+  that is sequentially consistent, or whose order isn't a constant, is code (`mfence`), as clang emits it.
+- **Alignment**: `__builtin_align_up`, `align_down` and `is_aligned`, of an integer, an object's pointer or an
+  array, in the value's own width and type, as clang's `BuiltinAlignment` does. Clang folds the alignment
+  (EvaluateAsInt, side effects allowed) and checks it (at least 1, a power of two, within the value's width; 1 warns).
+  The path takes a constant it folded and checks it the same way, or a plain read of an object that isn't const. Any
+  other alignment may be one clang folds, so it leaves. A bool's or an enum's value or alignment is clang's error, but
+  an enumerator is an int.
+- **Overflow**: `__builtin_add_overflow`, `sub` and `mul` over any integers but bool, and the 18 typed ones
+  (`__builtin_sadd_overflow` to `__builtin_umulll_overflow`), whose operands are converted to their prototype's with a
+  call's checks. The result goes through a pointer to a plain integer (to the typed one's type exactly; a pointer's
+  constant too). The exact result is computed against the destination's range in fixed registers, after the values
+  leave them as for a call.
+
+**What a call is**: a const builtin's unused value is `-Wunused-value` ("ignoring return value of function declared
+with const attribute"), in a statement, a comma's left operand or a for's third clause. `tape_builtin_calls` marks
+the path's const builtins as pure, the new ones and the old (`__builtin_expect`, the infinities and NaNs, the bit
+builtins, `__builtin_isnan`), as clang's catalog has them. The fences and the overflow builtins have effects. A
+builtin's name is bound with an unsupported type, so that `sizeof`, `typeof` or `_Generic` of one that isn't called
+(clang's error: "builtin functions must be directly called") leaves; a call's value has its own type.
+
+**Left listed**, with why:
+
+- The library builtins (`__builtin_memcpy`, `memset`, `sqrt`, the math and printf families): their calls are the
+  library's, with `-Wfortify-source` and the format checks to answer first.
+- `__builtin_setjmp` and `__builtin_longjmp`: every callee-saved register is the frame's, which register homes
+  (#3820) change.
+- `__builtin_fpclassify`, which evaluates only the selected class's argument; `__builtin_isfpclass`, whose mask must
+  be an integer constant expression the path doesn't fold.
+- `__builtin_verbose_trap` (its strings must be constant), `__builtin_expect_with_probability` (clang folds a const
+  global's probability), `__builtin_clzg` and `ctzg` (a bit-field's or an enum's promotion), `__builtin_clear_padding`,
+  and the classification of a `long double` (the x87 encodings).
+- An alignment from a const object's initializer, which the path doesn't keep (`tests/checker/align/0043.c`).
+- Cleanup, ten units of `tests/`: a goto or a label in its scope (four), a for statement's first clause (two), a
+  record returned past one (two), a statement expression's variable (one), and two cleanups on one declaration (one:
+  clang's `-Wignored-attributes`, which the full pipeline doesn't print).
+
+The 30 units `tests/` gained on the branch's base: the cleanup attribute 17, the overflow builtins 6, the alignment
+builtins 3, the fences 2, the classification builtins 2. Merged with main (`16319d60`), the floor rose from 567 to 600. c-testsuite's, musl's and the RAD Debugger's units had none of either family (the
+recount), and Lua's are all the path's already.
 
 ## Strictness (#3820)
 
