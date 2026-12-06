@@ -941,7 +941,8 @@ static __attribute__((noinline, cold)) void tape_cc_volatile_load(TapeCC* cc, Ta
 
 static void tape_cc_hint_effect(TapeCC* cc);
 
-// A volatile object's value: read where code is kept (tape_cc_volatile_load). In a hint's operand, whose code isn't kept
+// A volatile object's value: read where code is kept (tape_cc_volatile_load). Code that isn't kept reads nothing, and
+// says so (TapeCC.unseen, for __builtin_constant_p's answer, #4122). In a hint's operand, whose code isn't kept
 // (#4207), the read is an effect, as an assignment is there, and clang's -Wassume: __builtin_expect's second argument,
 // which clang reads where it can't fold the first, leaves too (tape_cc_hint_effect). Not in sizeof's operand.
 static __attribute__((noinline, cold)) void tape_cc_volatile_read(TapeCC* cc, TapeValue* v, uint32_t cls)
@@ -950,9 +951,13 @@ static __attribute__((noinline, cold)) void tape_cc_volatile_read(TapeCC* cc, Ta
     {
         tape_cc_volatile_load(cc, v, cls);
     }
-    else if ((cc->hinted != 0) & (cc->unevaluated == 0))
+    else
     {
-        tape_cc_hint_effect(cc);
+        cc->unseen = 1;
+        if ((cc->hinted != 0) & (cc->unevaluated == 0))
+        {
+            tape_cc_hint_effect(cc);
+        }
     }
 }
 
@@ -1588,10 +1593,15 @@ static __attribute__((noinline, cold)) void tape_cc_discard_volatile(TapeCC* cc,
         }
         (void)tape_cc_decay_slow(cc, &value, cls);
     }
-    else if (object && (cc->hinted != 0) & (cc->unevaluated == 0))
+    else if (object)
     {
-        // In a hint's operand, whose code isn't kept, the read is an effect (#4207, tape_cc_volatile_read).
-        tape_cc_hint_effect(cc);
+        // Code that isn't kept reads nothing, and says so (TapeCC.unseen, #4122); in a hint's operand the read is an
+        // effect (#4207, tape_cc_volatile_read).
+        cc->unseen = 1;
+        if ((cc->hinted != 0) & (cc->unevaluated == 0))
+        {
+            tape_cc_hint_effect(cc);
+        }
     }
     tape_cc_discard_value(cc, &value);
 }
