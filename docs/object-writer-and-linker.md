@@ -4123,7 +4123,10 @@ encoded and its tables are resolved):
 
 The linker takes another compiler's `SHF_LINK_ORDER` sections as it takes any
 other allocated section of an unknown name: clang's objects' patchable
-entries link and run, and `__start_`/`__stop_` bound them. Its garbage
+entries link and run, and `__start_`/`__stop_` bound them. It doesn't yet order
+their pieces by their `sh_link` sections' addresses, as the gABI asks: they keep
+their input order, so a table whose code the layout reorders isn't sorted
+([#4305](https://github.com/buster14a/buster/issues/4305)). Its garbage
 collection (`link-foreign --gc-sections`) doesn't yet make such a section
 depend on its `sh_link` section, as lld does: GNU ld's result where
 `__start_` or `__stop_` refers to them (their references keep their

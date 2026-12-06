@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// #4191 (#3817's step 3): functions outside the stream sink's first slice, one for each thing it refuses. The sink must
+// #4191 (#3817's step 3): functions outside what the stream sink writes, one for each thing it refuses. The sink must
 // refuse each (the lowering compiles it) and write nothing for it: test-tape-stream counts them, and a function taken
-// by mistake would have to be the lowering's stream.
+// by mistake would have to be the lowering's stream. The control flow the sink does write is in control.c, logic.c and
+// switches.c; what it refuses of it is here: conditions and a switch's value the lowering folds, a switch it dispatches
+// through a table or one of 128 cases, a statement after a jump (it writes none), and a conversion sunk into the arm
+// of an arm.
 struct S { int a; int b; };
 union U { int a; long b; };
 extern int ext(int a, long b);
@@ -14,12 +17,7 @@ extern int array[4];
 extern volatile int port;
 extern double real;
 extern _Bool truth;
-int branch(int a) { if (a) return 1; return 2; }
-int loop(int a) { while (a) a = a - 1; return a; }
-int loop_for(int a) { int s = 0; for (int i = 0; i < a; i = i + 1) s = s + i; return s; }
-int loop_do(int a) { do a = a - 1; while (a); return a; }
-int choose(int a) { switch (a) { case 1: return 2; default: return 3; } }
-int jump(int a) { goto out; out: return a; }
+extern int g_outside;
 int member(struct S* s) { return s->a; }
 int member_value(struct S s) { return s.b; }
 int member_union(union U* u) { return u->a; }
@@ -37,14 +35,25 @@ int compound(int a) { a += 2; return a; }
 int increment(int a) { a++; return a; }
 int decrement(int a) { return --a; }
 int comma(int a) { return (ext(a, 1), a); }
-int ternary(int a) { return a ? 1 : 2; }
-int both(int a, int b) { return a && b; }
-int either(int a, int b) { return a || b; }
 int through(int a) { return pointer(a); }
 int unprototyped(void) { return old(); }
 int variadic(int a, ...) { return a; }
 void stops(void) { never(); }
 int after(int a) { return a; a = 1; }
+int after_goto(int a) { goto end; a = 1; end: return a; }
+int after_both(int a) { if (a) return 1; else return 2; return 3; }
+int constant_if(int a) { if (1) return a; return 2; }
+int constant_else(int a) { if (0) return a; return 2; }
+int constant_choice(int a) { return 1 ? a : 2; }
+int constant_first(int a) { return 0 && a; }
+long arm_of_arm(int a, int b, int c) { return a ? (b && c) : 2; }
+int expects(int a) { if (__builtin_expect(a, 0)) return 1; return 0; }
+int constant_switch(int a) { switch (3) { case 3: g_outside = a; break; default: g_outside = 2; } return a; }
+int table(int a) { switch (a) { case 1: return 1; case 3: return 2; case 5: return 3; case 7: return 4; } return 0; }
+int before_cases(int a) { int x; switch (a) { int y; case 1: y = 2; x = y; break; default: x = 0; } return x; }
+#define CASES_8(n) case n: case n + 1: case n + 2: case n + 3: case n + 4: case n + 5: case n + 6: case n + 7:
+#define CASES_64(n) CASES_8(n) CASES_8(n + 8) CASES_8(n + 16) CASES_8(n + 24) CASES_8(n + 32) CASES_8(n + 40) CASES_8(n + 48) CASES_8(n + 56)
+int many_cases(int a) { switch (a) { CASES_64(0) CASES_64(64) return 1; } return 0; }
 int size(int a) { return sizeof(a) + a; }
 int reads_port(void) { return port; }
 void writes_port(int a) { port = a; }

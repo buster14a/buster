@@ -1927,6 +1927,58 @@ static bool import_test_objects(Arena* arena)
     return import_test_report(&tally);
 }
 
+// Original ELF records exercise excluded global/weak definitions across symbol batches and tails, including a
+// relocation to an undefined name that lives only in the excluded section, and an empty relocation table.
+static bool import_test_excluded(Arena* arena)
+{
+    ImportTestTally tally = { .check = "excluded sections" };
+    for (uint32_t count = 0; count <= 17; count += 1)
+    {
+        const uint64_t saved = arena->length;
+        ImportTestSymbols symbols = { .count = 1 };
+        const uint8_t bytes[8] = { 0xc3 };
+        const uint32_t live = import_test_add_symbol(&symbols, "live", ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), STV_DEFAULT, 1, 0, 1,
+                                                    BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION, 1);
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            char name[32];
+            snprintf(name, sizeof(name), "excluded_%u", i);
+            import_test_add_symbol(&symbols, name, ELF64_ST_INFO(i % 2 == 0 ? STB_GLOBAL : STB_WEAK, STT_FUNC), STV_DEFAULT, 2, 0, 1, 0, 0);
+        }
+        const uint32_t missing = import_test_add_symbol(&symbols, "missing", ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE), STV_DEFAULT, SHN_UNDEF, 0, 0,
+                                                       BUSTER_LINK_SYMBOL_GLOBAL, 0);
+        const Elf64_Rela relocation = { .r_info = ELF64_R_INFO(missing, R_X86_64_64) };
+        ImportTestSection sections[6] = { 0 };
+        sections[1] = import_test_section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 1, 0, 0, 0, bytes, 1);
+        sections[2] = import_test_section(".text.excluded", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR | SHF_EXCLUDE, 1, 0, 0, 0, bytes, sizeof(bytes));
+        sections[3] = import_test_section(".rela.text.excluded", SHT_RELA, SHF_INFO_LINK, 8, sizeof(Elf64_Rela), 4, 2, &relocation, count == 0 ? 0 : sizeof(relocation));
+        sections[4] = import_test_section(".symtab", SHT_SYMTAB, 0, 8, sizeof(Elf64_Sym), 5, 1, symbols.entries, (uint64_t)symbols.count * sizeof(Elf64_Sym));
+        sections[5] = import_test_section(".strtab", SHT_STRTAB, 0, 1, 0, 0, 0, symbols.names.bytes, symbols.names.length);
+        ImportTestFile file;
+        const bool made = import_test_elf(&file, ET_REL, sections, BUSTER_ARRAY_LENGTH(sections), arena);
+        import_test_expect(&tally, made, "make excluded global-symbol batches", count);
+        if (made)
+        {
+            const String8 input = import_test_bytes(&file);
+            import_test_paths(&tally, input, IMPORT_TEST_VECTOR, "excluded symbols and relocations on both paths", count, arena);
+            Link link;
+            ImportObject object = { 0 };
+            const bool linked = import_test_link(&link, input, arena);
+            const ImportResult read = linked ? import_object(&link, input, BUSTER_IMPORT_TEST_UNIT, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, &object) :
+                                              import_test_result(IMPORT_ERROR_MEMORY, 0, 0, 0, 0, 0);
+            const bool kept = read.error == IMPORT_ERROR_NONE && object.section_atoms[1] != 0 && object.section_atoms[2] == 0 && object.symbols[live] != 0 &&
+                              link.atoms.count == 2 && link.fixups.count == 1 && link.symbols.count == 3;
+            import_test_expect(&tally, kept, "only live code and the undefined symbol survive import", count);
+            for (uint32_t i = 0; read.error == IMPORT_ERROR_NONE && i < count; i += 1)
+            {
+                import_test_expect(&tally, object.symbols[live + 1 + i] == 0, "excluded global and weak definitions have no symbol", i);
+            }
+        }
+        arena_pop_to(arena, saved);
+    }
+    return import_test_report(&tally);
+}
+
 // An input's stack request is independent of its atom map. These original ELF records need no external assembler:
 // move exact names across every section lane and tail, retain the first request, and leave lookalikes unchanged.
 static bool import_test_stack(Arena* arena)
@@ -4376,6 +4428,7 @@ static int run_import_tests(int argc, char** argv)
         bool passed = arena.base != 0;
         passed = import_test_round_trips(seed, &arena) && passed;
         passed = import_test_objects(&arena) && passed;
+        passed = import_test_excluded(&arena) && passed;
         passed = import_test_stack(&arena) && passed;
         passed = import_test_archives(&arena) && passed;
         passed = import_test_libraries(&arena) && passed;

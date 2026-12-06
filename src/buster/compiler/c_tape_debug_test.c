@@ -1908,6 +1908,7 @@ static int tape_debug_compile(const TapeTestPaths* paths, uint32_t window_tokens
         .raw_strings = 1,
         .trigraphs = false,
         .tape_pipe = tape_test_pipe,
+        .tape_pipe_thread = tape_test_pipe_thread,
         .out_bail_reason = bail,
     };
     *bail = NULL;
@@ -1949,23 +1950,30 @@ static bool tape_debug_verify(const TapeTestPaths* paths, const char* name)
     return ok;
 }
 
-// The source compiled with -g and the front on a thread of its own, at the given window sizes: whether its object is
-// the given bytes, with a message printed where it isn't.
+// The source compiled with -g and the front on a thread of its own, at the given window sizes, twice: as asked, where a
+// unit that ends in its first window starts no thread, and with the thread from the first window
+// (tape_test_pipe_thread): whether both objects are the given bytes, with a message printed where one isn't.
 static bool tape_debug_piped(const TapeTestPaths* paths, const char* name, uint32_t window_tokens, uint32_t segment_tokens, const uint8_t* object, uint64_t size)
 {
-    const char* bail = NULL;
-    uint64_t other_size = 0;
-    tape_test_pipe = true;
-    const int status = tape_debug_compile(paths, window_tokens, segment_tokens, &bail);
-    tape_test_pipe = false;
-    uint8_t* const other = status == 0 ? tape_test_read(paths->object, &other_size) : NULL;
-    const bool same = other != NULL && other_size == size && memcmp(other, object, (size_t)size) == 0;
-    if (!same)
+    bool same = true;
+    for (uint32_t forced = 0; forced < 2 && same; forced += 1)
     {
-        fprintf(stderr, "test-tape: %s: with -g, the front on a thread of its own, windows of %u tokens and segments of %u, the path answered %d (%s) and its object differs\n", name, window_tokens,
-                segment_tokens, status, bail != NULL ? bail : "no reason");
+        const char* bail = NULL;
+        uint64_t other_size = 0;
+        tape_test_pipe = true;
+        tape_test_pipe_thread = forced != 0;
+        const int status = tape_debug_compile(paths, window_tokens, segment_tokens, &bail);
+        tape_test_pipe_thread = false;
+        tape_test_pipe = false;
+        uint8_t* const other = status == 0 ? tape_test_read(paths->object, &other_size) : NULL;
+        same = other != NULL && other_size == size && memcmp(other, object, (size_t)size) == 0;
+        if (!same)
+        {
+            fprintf(stderr, "test-tape: %s: with -g, the front on a thread of its own%s, windows of %u tokens and segments of %u, the path answered %d (%s) and its object differs\n", name,
+                    forced != 0 ? " (forced)" : "", window_tokens, segment_tokens, status, bail != NULL ? bail : "no reason");
+        }
+        free(other);
     }
-    free(other);
     return same;
 }
 
@@ -2047,10 +2055,12 @@ static __attribute__((no_sanitize("function"))) uint32_t tape_debug_tests(const 
         const char* bail = NULL;
         uint64_t plain_size = 0;
         uint64_t size = 0;
-        TapeTestProgram program;
-        TapeDebugInfo info;
-        uint8_t* const plain = tape_test_write(paths->source, test->source, strlen(test->source)) && tape_test_compile(paths, 0, 0, &bail) == 0 ? tape_test_read(paths->object, &plain_size) : NULL;
-        uint8_t* const object = plain != NULL ? tape_debug_object(paths, test->name, plain, plain_size, tape_debug_own_lines(test->source) ? test->source : NULL, verify, &size, &program, &info) : NULL;
+        TapeTestProgram program = { 0 };
+        TapeDebugInfo info = { 0 };
+        uint8_t* source_bytes = NULL;
+        const char* const source = tape_test_case_source(test, &source_bytes);
+        uint8_t* const plain = source != NULL && tape_test_write(paths->source, source, strlen(source)) && tape_test_compile(paths, 0, 0, &bail) == 0 ? tape_test_read(paths->object, &plain_size) : NULL;
+        uint8_t* const object = plain != NULL ? tape_debug_object(paths, test->name, plain, plain_size, tape_debug_own_lines(source) ? source : NULL, verify, &size, &program, &info) : NULL;
         ok = object != NULL;
         if (ok)
         {
@@ -2066,6 +2076,7 @@ static __attribute__((no_sanitize("function"))) uint32_t tape_debug_tests(const 
         tape_test_unload(&program);
         free(object);
         free(plain);
+        free(source_bytes);
         passed += ok ? 1u : 0u;
     }
     const uint64_t capacity = UINT64_C(1) << 20;

@@ -185,9 +185,10 @@ typedef enum TapeTypeKind
 #define BUSTER_TAPE_TYPE_FLEXIBLE  0x20u // an array without a size
 // A record of 16 bytes with a long double in it (tape_cc_record_x87 has the ABI's cases): one that is long doubles
 // and nothing else, which is passed in memory and returned on the x87 stack; one whose classes the path doesn't
-// decide, which it neither passes nor returns.
+// decide, which it neither passes nor returns. A record of 16 bytes with a __float128 in it is one of the second
+// (#4096): the ABI's SSEUP, which it would need, is no class of the path's.
 #define BUSTER_TAPE_TYPE_X87       0x40u
-#define BUSTER_TAPE_TYPE_X87_OTHER 0x80u
+#define BUSTER_TAPE_TYPE_UNCLASSED 0x80u
 
 // A record with a field that is const itself (#3820), or a record field that has one: as clang's RecordType's
 // hasConstFields, which makes an assignment of the record its error (an array of const elements counts, an array of
@@ -672,6 +673,12 @@ struct TapeCC
     uint32_t live_gp;          // and the registers free there
     uint32_t live_xmm;
     uint32_t constant;         // nesting of constant expressions: a GOT object's name stays its symbol
+    // What code that isn't kept did that its bytes don't show (#4122): a volatile object's read it skipped, a comma's
+    // left operand that isn't a constant. __builtin_constant_p's argument starts it at 0 (tape_cc_constant_p).
+    uint32_t unseen;
+    // 1 while the innermost constant expression is __builtin_constant_p's argument: its commas are the answer's
+    // (TapeCC.unseen), not a constant initializer's (tape_expr_comma).
+    uint32_t constant_p;
     // What the full pipeline's checks ask of an operation's place (#3820): code no path reaches is quiet where a
     // statement after a return or a jump, or a branch a constant condition never takes, is (clang's
     // DiagRuntimeBehavior); a condition's constant, for the statements' reachability (BUSTER_TAPE_CONDITION_*).
@@ -702,8 +709,10 @@ struct TapeCC
     uint32_t enum_value_count;
     uint32_t type_capacity;
     uint32_t ident_capacity;   // the bindings' tables cover identifiers below it
-    uint32_t* vector_ids;      // a piped compile's: the vector builtins' names, interned before the front's thread
-                               // starts (tape_cc_vector_builtins_bind interns them itself otherwise); NULL otherwise
+    uint32_t* vector_ids;      // a piped compile's: the vector builtins' names' ids, which the pipe interns when the
+                               // front's thread starts, 0 until then (tape_cc_vector_builtins_bind interns a name
+                               // itself where it is 0); NULL otherwise
+    uint32_t* special_ids;     // ... and setjmp's family's, after them (tape_cc_census_specials's, alike)
 
     // The function being compiled.
     int32_t locals;            // bytes of the frame the locals in scope take
@@ -731,7 +740,7 @@ struct TapeCC
     uint32_t home_push_at;     // the prologue's pushes
     uint32_t home_return_count; // the returns' restores (each where the code is), BUSTER_TAPE_HOME_RETURNS of them kept
     uint32_t home_returns[BUSTER_TAPE_HOME_RETURNS];
-    uint32_t census_ready;     // a census ran: setjmp's family is marked (a piped compile's init marks it)
+    uint32_t census_ready;     // a census ran: setjmp's family is marked
     uint32_t* census;          // by identifier: the census's word (BUSTER_TAPE_CENSUS_*)
     uint32_t* census_params;   // the parameters it marked
 #ifdef BUSTER_TAPE_HOME_CHECK
@@ -863,6 +872,11 @@ struct TapeCC
     uint32_t init_span_capacity;
     uint32_t declared_alignment;   // 1 once the unit declared an alignment (aligned, packed, _Alignas, #pragma pack): a
                                    // name's or a member's own may then differ from its type's (__alignof__, #3820)
+    uint32_t atomic_alignment_limit; // the smallest file-scope aligned(N): a typedef's or a declaration's can underalign
+    uint32_t function_alignment_limit; // the smallest aligned(N) in the function being made, for its own atomics alone
+    uint32_t atomic_object_size;     // the widest atomic already emitted, so a later annotation cannot evade the handoff
+    uint32_t underaligned_members;   // member accesses whose record or offset gives less than their type's alignment
+                                     // (packed, #pragma pack): an atomic builtin reaching one leaves (tape_cc_member)
 
     // Identifiers the generator knows by name.
     uint32_t id_va_start;

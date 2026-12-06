@@ -27,13 +27,17 @@ is built and its test.
 - `c_tape_stream.h` has the hooks: one macro per place the generator calls the
   sink (an operator pushed, a reduction, a call, an initializer, a statement, a
   return, a parameter, a local, a function's start and end, an attribute's
-  name, a refusal). In `c_tape.c` and `c_tape_g.c` each is `((void)0)`, so the
+  name, a refusal; for control flow a statement's record pushed and closed, a
+  condition, a loop's top and its continue point, an else, a logical
+  operator's first operand, a conditional's `?` and `:`). In `c_tape.c` and `c_tape_g.c` each is `((void)0)`, so the
   units a plain `-c` and a `-g` compile run have none of it ([G2](#g2-the-plain-unit-is-untouched)).
 - `c_tape_stream_sink.c` is what the hooks write. It keeps a shadow of the
   generator's value stack: a lazy value (a constant, a local, a global) is a
   leaf written when it is first used, a reduction writes its entry, and a
-  conversion is inserted where the lowering's stream has one. Its header
-  comment has the rules.
+  conversion is inserted where the lowering's stream has one. Jumps whose
+  target isn't written yet are chains patched at the target, and the result
+  of `!`, `&&` or `||` waits until its use says whether the lowering writes
+  it as branches or as a value. Its header comment has the rules.
 - `c_tape_stream_test.c` is `test-tape-stream`, the first reader of the
   hand-over; `tests/tape-stream/` has its fixtures.
 
@@ -47,17 +51,33 @@ set (`avx` and `avx512f` from the target's features). The sink asks the reader
 one question through `CTapeStreamReader`: whether a called function is one the
 lowering gives a form of its own (`lowered_call`).
 
-**What the sink takes** (the first slice): functions whose locals, parameters
-and result are integers or pointers and whose body is straight-line: local
+**What the sink takes**: functions whose locals, parameters and result are
+integers or pointers. The first slice wrote their straight-line code: local
 declarations with initializers, assignments to scalar locals and globals, the
 arithmetic, bitwise, shift and comparison operators with C's conversions,
-casts between integer classes and pointers, direct calls with scalar arguments
-and results, and a `return` as the last statement alone. Anything else it
-**refuses with a reason**, for the function alone: the function is counted and
-left to the lowering, and nothing of it is handed over. The reasons are the
-next slices' work lists (control flow, members and pointers' objects, `_Bool`
-and floats, records, strings, compound assignment, `++`, the comma, calls
-through pointers, variadic and `noreturn` functions).
+casts between integer classes and pointers, and direct calls with scalar
+arguments and results. The second wrote control flow: `if` and `else`,
+`while`, `do` and `for`, `break` and `continue`, `goto` and labels, a `return`
+anywhere, `!`, `&&` and `||` as conditions and as values, `?:`, and a `switch`
+the lowering dispatches by compares. Anything else it **refuses with a
+reason**, for the function alone: the function is counted and left to the
+lowering, and nothing of it is handed over. The reasons are the next slices'
+work lists (members and pointers' objects, `_Bool` and floats, records,
+strings, compound assignment, `++`, the comma, calls through pointers,
+variadic and `noreturn` functions).
+
+Of control flow the sink refuses what the lowering writes in a form the
+generator's one pass can't follow yet:
+
+| refusal | the lowering's form |
+| --- | --- |
+| a constant condition (an `if`'s, a conditional's, a logical operator's first operand) | folded: the arm not taken is dropped (an `if` with a label in that arm tests the constant). A loop's constant condition is always tested, and the sink writes it |
+| a statement after a jump | nothing until the next label or case. The sink drops a `break`, `continue`, `goto` or `return;` there and refuses any other statement, a declaration before a switch's first case included |
+| a switch on a constant | folded: the entries of the case the constant selects alone |
+| a switch dispatched through a jump table | four cases or more in four runs or more of consecutive values at one entry, a range of 65,536 at most, the cases a tenth of it at least (`tape_stream_switch_table`). The table's labels are symbols the hand-over doesn't carry yet |
+| a switch of 128 cases or more without a table | a tree of compares |
+| a conversion of a conditional whose arm is itself a join (`a ? (b && c) : 2` as a `long`) | sunk into the arm's own arms |
+| `__builtin_expect` and its kin | a call the lowering gives temporaries |
 
 Three refusals are for what the hand-over doesn't carry yet, not for the
 stream: a function's static object (the lowering names it `function.name`), a
@@ -71,7 +91,7 @@ attribute, and the lowering's caller has `calls_returns_twice`).
 ```sh
 ./build/compiler test-tape-stream -w tests/tape-stream/*.c
 ./build/compiler test-tape-stream -w -fPIC tests/tape-stream/*.c
-./build/compiler test-tape-stream -w --expect-taken 245 tests/tape-stream/*.c
+./build/compiler test-tape-stream -w --expect-taken 427 tests/tape-stream/*.c
 ./build/compiler test-tape-stream -w --fault 1 tests/tape-stream/*.c
 ./build/compiler test-tape-stream -w --refusals file.c
 ./build/compiler test-tape-stream -w --print NAME file.c
@@ -91,8 +111,8 @@ would have differed unseen. After a merge of main, read `typed_stream.h`'s
 changes. The last line counts the functions:
 
 ```text
-test-tape-stream: 6 files: 247 functions taken (245 equal to the lowering's, 0 different, 0 invalid, 2 the lowering didn't select), 50 refused, 0 of the lowering's without a tape function, 0 units left the tape path
-  refused 6: control flow
+test-tape-stream: 9 files: 429 functions taken (427 equal to the lowering's, 0 different, 0 invalid, 2 the lowering didn't select), 53 refused, 0 of the lowering's without a tape function, 0 units left the tape path
+  refused 4: a statement after a jump
   ...
 ```
 
@@ -125,20 +145,22 @@ The fixtures, one family a file, each function a case:
 | `forms.c` | the lowering's normal forms: constants' classes, late conversions, divisions and remainders by powers of two, shifts, comparisons' results |
 | `linkage.c` | how code reaches a symbol: hidden, protected, internal, weak, undefined and aliased functions and objects, under each pic option |
 | `expressions.c` | expressions of one-construct probes that were equal |
+| `control.c` | `if`, the loops with their continue points, `break`, `continue`, `goto`, returns anywhere, constant loop conditions, loops nothing leaves, dropped jump statements |
+| `logic.c` | `!`, `&&` and `||` as conditions and as values, negated first operands, `?:` and its arms' classes, conversions sunk into a join's ways |
+| `switches.c` | switches by compares: fallthrough, shared entries, a default anywhere, nested switches and loops, each integer class |
 | `outside.c` | one function per refused construct, so that a refusal that starts being taken wrongly shows as a difference |
 | `twice.c` | a unit that declares a `returns_twice` function: its callers are refused, its other functions taken |
 
-Beyond the fixtures, the rows the slice was accepted on (CI runs the first):
+Beyond the fixtures, the rows a slice is accepted on (CI runs the first):
 
 ```sh
-./build/compiler test-tape-stream -w --expect-taken 66 PINNED $(sed -n 's|^\([0-9][0-9]*\)$|build/c-testsuite/tests/single-exec/\1.c|p' tests/c-testsuite/subset.txt)
+./build/compiler test-tape-stream -w --expect-taken 94 PINNED $(sed -n 's|^\([0-9][0-9]*\)$|build/c-testsuite/tests/single-exec/\1.c|p' tests/c-testsuite/subset.txt)
 ./build/compiler test-tape-stream -w -std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX lua-5.4.8/src/*.c
 ```
 
 `PINNED` is the pinned corpus's target and headers, as CI's row has them.
-c-testsuite's subset: 85 taken, 66 equal, 19 not selected, 0 different; Lua
-5.4.8's 34 files: 78 taken, 78 equal, 0 different, 1026 refused (1010 without
-`luac.c`).
+c-testsuite's subset: 113 taken, 94 equal, 19 not selected, 0 different; Lua
+5.4.8's 34 files: 128 taken, 128 equal, 0 different, 976 refused.
 
 ## Adding to the sink
 

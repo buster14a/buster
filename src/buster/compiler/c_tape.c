@@ -81,7 +81,6 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
     {
         // (Whether the unit is large, the front decides from the main file it opens.)
         arena.huge_way = request->avoid_huge_pages ? BUSTER_TAPE_HUGE_NONE : BUSTER_TAPE_HUGE_UNREAD;
-        arena.piped = request->tape_pipe;
         Tape tape = { 0 };
         const char* bail = NULL;
         if (tape_front_open(&tape, &arena, request))
@@ -94,9 +93,10 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
             {
                 request->mark_stage(request->clock_context, request->stage_setup);
             }
-            // Where asked, and the compile may run on two CPUs, the front on a thread of its own: the generator
-            // reads the pipe's view of the tape then (c_tape_pipe.c).
-            Tape* const view = request->tape_pipe ? tape_pipe_open(&tape, &arena) : NULL;
+            // Where asked, the front on a thread of its own: the generator reads the pipe's view of the tape
+            // (c_tape_pipe.c), whose thread starts once the unit outlasts its first window, where the compile may run
+            // on two CPUs (before the first, where a test asks).
+            Tape* const view = request->tape_pipe ? tape_pipe_open(&tape, &arena, request->tape_pipe_thread) : NULL;
             TapeCompiled compiled;
             bool compiled_ok = tape_cc_compile(view != NULL ? view : &tape, &arena, request, &compiled);
             if (view != NULL)

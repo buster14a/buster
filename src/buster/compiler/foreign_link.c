@@ -1345,7 +1345,7 @@ static ForeignLinkError foreign_link_bounds_plan(const Foreign* foreign, const u
             {
                 const Elf64_Shdr header = import_section_header(&input->elf, section);
                 String8 name = { 0 };
-                if ((header.sh_flags & SHF_ALLOC) == 0 || (input->discarded != NULL && input->discarded[section] != 0) || !import_section_name(&input->elf, &header, &name))
+                if ((header.sh_flags & (SHF_ALLOC | SHF_EXCLUDE)) != SHF_ALLOC || (input->discarded != NULL && input->discarded[section] != 0) || !import_section_name(&input->elf, &header, &name))
                 {
                     continue;
                 }

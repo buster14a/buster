@@ -1,4 +1,47 @@
     {
+        .name = "preprocessor addition wraps under -w (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/add.c",
+    },
+    {
+        .name = "preprocessor subtraction wraps under -w (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/subtract.c",
+    },
+    {
+        .name = "preprocessor multiplication wraps under -w (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/multiply.c",
+    },
+    {
+        .name = "preprocessor negation wraps under -w (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/negate.c",
+    },
+    {
+        .name = "preprocessor signed left shift wraps under -w (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/shift-signed.c",
+    },
+    {
+        .name = "preprocessor unsigned left shift wraps under -w (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/shift-unsigned.c",
+    },
+    {
+        .name = "preprocessor arithmetic boundaries, unsigned wrap and dead operands stay quiet (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/quiet-controls.c",
+        .loud = true,
+    },
+    {
         .name = "address spills preserve a pending condition: branches, SETcc, positive, negative and zero displacements",
         .argument = 5,
         .expected = INT64_C(5),
@@ -695,6 +738,58 @@
           "    h = mix(h, dbits(x > 0 ? __builtin_nan(\"7\") : 1.0));\n"
           "    return (long)(h >> 1) + (long)(u.bits & 255) * 0;\n"
           "}\n",
+    },
+    {
+        // #4122: the issue's three operands answer 1; what the path answers is what clang and the full pipeline answer,
+        // in code, in a static initializer and in case labels.
+        .name = "__builtin_constant_p of constants, a string literal, a parameter, a local, addresses and pointers",
+        .argument = 2,
+        .expected = INT64_C(1892383),
+        .source =
+          "#define CHOOSE(e, other) (__builtin_constant_p(e) ? (e) : (other))\n"
+          "static int table[4];\n"
+          "static char* names;\n"
+          "static long folded = __builtin_constant_p(\"abc\") + __builtin_constant_p(1 ? 2 : table[0]) * 2 + __builtin_constant_p(&table[1]) * 4;\n"
+          "long run(long x)\n"
+          "{\n"
+          "    int local = (int)x;\n"
+          "    long r = __builtin_constant_p(\"abc\");\n"
+          "    r += __builtin_constant_p(1.0 / 3) * 2;\n"
+          "    r += __builtin_constant_p(1 ? 2 : x) * 4;\n"
+          "    r += __builtin_constant_p((char *)0) * 8;\n"
+          "    r += __builtin_constant_p(sizeof(x) + 'a') * 16;\n"
+          "    r += __builtin_constant_p(x) * 32;\n"
+          "    r += __builtin_constant_p(local) * 64;\n"
+          "    r += __builtin_constant_p(&local) * 128;\n"
+          "    r += __builtin_constant_p(table) * 256;\n"
+          "    r += __builtin_constant_p(&table[1]) * 512;\n"
+          "    r += __builtin_constant_p(run) * 1024;\n"
+          "    r += __builtin_constant_p(names) * 2048;\n"
+          "    switch (x)\n"
+          "    {\n"
+          "        case __builtin_constant_p(x):\n"
+          "            r += 4096;\n"
+          "            break;\n"
+          "        case 1 + __builtin_constant_p(0 && x):\n"
+          "            r += 8192;\n"
+          "            break;\n"
+          "    }\n"
+          "    return r + folded * 16384 + CHOOSE(6, 1) * 131072 + CHOOSE(local, 1) * 1048576;\n"
+          "}\n",
+        .loud = true,
+    },
+    {
+        // #4122: clang's -Wunsequenced doesn't look inside __builtin_constant_p's argument, which isn't evaluated.
+        .name = "__builtin_constant_p of an object an increment beside it modifies, without -w",
+        .argument = 5,
+        .expected = INT64_C(16),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long y = x++ + __builtin_constant_p(x);\n"
+          "    return y * 2 + x + __builtin_constant_p(y);\n"
+          "}\n",
+        .loud = true,
     },
     {
         .name = "an array parameter's element size, a pointer's size apart from memory functions",
@@ -3112,6 +3207,34 @@
           "}\n",
     },
     {
+        .name = "naturally aligned atomic loads and stores after stronger alignment annotations (#4304)",
+        .argument = 17,
+        .expected = 37,
+        .loud = true,
+        .source_path = "tests/tape/atomic-alignment/aligned.c",
+    },
+    {
+        .name = "byte atomics remain aligned in packed records (#4304)",
+        .argument = 17,
+        .expected = 18,
+        .loud = true,
+        .source_path = "tests/tape/atomic-alignment/packed-byte.c",
+    },
+    {
+        .name = "aligned atomics in a unit with #pragma pack records elsewhere (#4304)",
+        .argument = 17,
+        .expected = 41,
+        .loud = true,
+        .source_path = "tests/tape/atomic-alignment/pack-elsewhere.c",
+    },
+    {
+        .name = "aligned atomics beside another function's reduced-alignment typedef (#4304)",
+        .argument = 17,
+        .expected = 18,
+        .loud = true,
+        .source_path = "tests/tape/atomic-alignment/unaligned-read-elsewhere.c",
+    },
+    {
         .name = "#pragma pack(1) records, packed bit-fields across their units, a record packed after its body",
         .argument = 3,
         .expected = INT64_C(171388),
@@ -3757,6 +3880,29 @@
           "{\n"
           "    return sizeof(struct Q) == 48 && _Alignof(struct Q) == 16 && __builtin_offsetof(struct Q, value) == 16\n"
           "        && __builtin_offsetof(struct Q, last) == 32 && rows[x & 1].first + rows[x & 1].last == 78 ? x : -1;\n"
+          "}\n",
+    },
+    {
+        // Records of 16 bytes with a __float128 in them leave the path where they are passed or returned (#4096), not
+        // where they are only copied.
+        .name = "records of 16 bytes with a __float128 in them, copied",
+        .argument = 7,
+        .expected = 137,
+        .source =
+          "struct quad { __float128 v; };\n"
+          "union either { __float128 v; long l[2]; };\n"
+          "static union either rows[2];\n"
+          "static struct quad quads[2];\n"
+          "long run(long x)\n"
+          "{\n"
+          "    union either a;\n"
+          "    a.l[0] = x;\n"
+          "    a.l[1] = 3;\n"
+          "    rows[x & 1] = a;\n"
+          "    union either b = rows[x & 1];\n"
+          "    struct quad q = quads[0];\n"
+          "    quads[1] = q;\n"
+          "    return b.l[0] * 10 + b.l[1] + (long)sizeof(q) + (long)_Alignof(union either) + (long)sizeof(quads);\n"
           "}\n",
     },
     {
