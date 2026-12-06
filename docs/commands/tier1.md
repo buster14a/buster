@@ -607,7 +607,9 @@ select of floating values. Clang's main runs every function on 13 operands of
 each type: NaNs, infinities and zeros of both signs, and finite and subnormal
 values. Each result and `fetestexcept(FE_ALL_EXCEPT)` must match Clang's, and the
 invalid flag must follow from the operands' kinds. The supervisor compiles the
-subject at x86-64 and at x86-64-v4 by `--tier1 --tier1-strict --verify`.
+subject at x86-64 and at x86-64-v4 by `--tier1 --tier1-strict --verify` and by
+`--no-tape` (Tier 0, #4270), whose long-double relational operators use
+`fcomip` too, while equality keeps `fucomip`.
 `objdump` must find no quiet comparison in a relational operator's functions and
 no signaling one in an equality's (a macro's code has both):
 
