@@ -323,10 +323,13 @@ objects from passing where the kept links' fails:
 - The full pipeline's object refers to a symbol whose address the unit takes
   and discards (`(void)f;`); the path writes nothing for it. In a link's unit
   (`CTapeRequest.linked`) the path leaves the unit unless its object defines
-  or refers to the symbol (`tape_cc_discard_address`). Code that isn't kept
+  or refers to the symbol (`tape_cc_keep_symbol`). Code that isn't kept
   is no such use (`sizeof`'s operand, a constant condition's other arm, a
   constant initializer, whose reader keeps the address): neither path's
-  object refers to the symbol there. The symbols wait for the unit's end in
+  object refers to the symbol there. A hint's operand (#4207) is: the path
+  writes nothing for it and the full pipeline evaluates it, so a symbol an
+  address, a read or a pure call there names is kept the same way. The
+  symbols wait for the unit's end in
   one vector of 16; a unit with more that its object neither defines nor
   refers to, all at once, leaves.
 
