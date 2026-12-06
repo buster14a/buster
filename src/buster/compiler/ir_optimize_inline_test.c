@@ -24,7 +24,7 @@ struct IrInlineTest
     uint64_t digest;
 };
 
-#define BUSTER_IR_INLINE_TEST_DIGEST UINT64_C(0xf2140f99bcbea37a)
+#define BUSTER_IR_INLINE_TEST_DIGEST UINT64_C(0xfc3f2f8ef4680052)
 
 typedef unsigned __int128 IrInlineTestValue;
 

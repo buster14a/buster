@@ -21,8 +21,8 @@
 // block's branches in go to its first part and its edges out leave its last, which its successors' phis name. The
 // callee's slots without lifetime markers, and the aggregate arguments' copies, are bracketed by a start in the head and an
 // end in the continuation, after the result's copy. Its calls keep their ABI records, appended to the caller's. The callee's
-// operand columns are rebased 16 nodes a vector by kind tables looked up by opcode (ir_inline_splice_vector), where the
-// callee's parameters begin it and are at most 16; any other callee is spliced a node at a time (ir_inline_splice_scalar).
+// operand columns are rebased 16 nodes a vector by kind tables looked up by opcode (ir_inline_splice), wherever its
+// parameters are and however many (#3449).
 //
 // #1282 takes SIMD functions, the x86 intrinsic wrappers': a callee's vectors, masks and machine rows are copied with it
 // (its vector constants and rows appended to the caller's, IR_VCONST's index and IrCall.row rebased, a row call staying a
@@ -155,8 +155,10 @@ struct IrInlineBody
     bool general;
     uint32_t returns;
     uint32_t parameters;
-    // The PARAM nodes that begin its first block, which the vector splice maps by a permute (ir_inline_splice_vector).
+    // The PARAM nodes that begin its first block, which the splice skips, and one past its last PARAM node: a value below
+    // it is a parameter or a node among the parameters, which the splice maps by its table (ir_inline_splice).
     uint32_t prefix;
+    uint32_t mapped;
     // Its slots without lifetime markers of their own, which an expansion brackets (`marked`, a byte a slot, says which).
     uint32_t unmarked;
     const uint8_t* marked;
@@ -640,12 +642,14 @@ static bool ir_inline_general(const IrFunction* function, Arena* scratch, IrInli
     uint32_t returns = 0;
     uint32_t parameters = 0;
     uint32_t prefix = 0;
+    uint32_t mapped = 0;
     for (uint32_t node = 0; general && node < function->instruction_count; node += 1)
     {
         const uint32_t op = function->op[node];
         general = ir_inline_general_op(op);
         parameters += op == IR_PARAM;
         prefix += op == IR_PARAM && prefix == node;
+        mapped = op == IR_PARAM ? node + 1 : mapped;
         returns += op == IR_RET;
         if (op == IR_CALL || op == IR_CALL_INDIRECT)
         {
@@ -701,6 +705,7 @@ static bool ir_inline_general(const IrFunction* function, Arena* scratch, IrInli
             .returns = returns,
             .parameters = parameters,
             .prefix = prefix,
+            .mapped = mapped,
             .unmarked = unmarked,
             .marked = marked,
             .extra = (uint32_t)extra,
@@ -1371,8 +1376,8 @@ static IrInlineLayout ir_inline_layout(const IrFunction* caller, uint32_t node, 
 }
 
 // The splice's operand kinds (IrInlineKinds) from the IR's own operand tables, which ir_value_mask reads too: a value, or an
-// optional one, where the operation's operand is; and the rows and blocks that the node-at-a-time splice rebases by
-// operation (ir_inline_node, ir_inline_splice_scalar).
+// optional one, where the operation's operand is; and the rows and blocks that a straight line's copy rebases by
+// operation (ir_inline_node).
 static void ir_inline_kinds(IrInlineKinds* kinds)
 {
     memset(kinds, 0, sizeof(*kinds));
@@ -1407,7 +1412,7 @@ struct IrInlineReturns
 };
 
 // The operands of a general expansion's node `inner` (of callee block `block`) at `at` that its columns don't give (#2541),
-// in node order, by both splices: a phi's slice and a switch's, their blocks rebased; a call's fresh descriptor; a ternary
+// in node order: a phi's slice and a switch's, their blocks rebased; a call's fresh descriptor; a ternary
 // intrinsic's third operand; and a ret, which becomes a br to the continuation and gives the result its value and block.
 static void ir_inline_rebuild(const IrFunction* callee, uint32_t inner, uint32_t block, IrFunction* rewritten, uint32_t at, const uint32_t* inner_values, IrInlineBases bases,
                               uint32_t block_base, IrInlineCursor* cursor, IrInlineReturns* returns)
@@ -1460,58 +1465,160 @@ static void ir_inline_rebuild(const IrFunction* callee, uint32_t inner, uint32_t
     }
 }
 
-// The callee's blocks at the cursor (#2541), a node at a time, for a callee the vector path doesn't take (its parameters
-// don't begin it, or there are more than 16; phase D of #2924): through ir_inline_node, which maps its values through
-// `inner_values` and rebases its rows by operation, then its blocks by `block_base`, then its rebuilt operands
-// (ir_inline_rebuild).
-static void ir_inline_splice_scalar(const IrFunction* callee, IrFunction* rewritten, const uint32_t* inner_values, IrInlineBases bases, uint32_t block_base, IrInlineCursor* cursor, IrInlineReturns* returns)
+// The PARAM nodes among a callee's nodes [first, end), 64 opcodes at a time.
+static uint32_t ir_inline_parameter_count(const IrFunction* callee, uint32_t first, uint32_t end)
 {
-    for (uint32_t block = 0; block < callee->block_count; block += 1)
+    uint32_t parameters = 0;
+    for (uint32_t at = first; at < end; at += 64)
     {
-        rewritten->block_offsets[block_base + block] = cursor->node;
-        for (uint32_t inner = callee->block_offsets[block]; inner < callee->block_offsets[block + 1]; inner += 1)
+        const uint32_t remaining = end - at;
+        const __mmask64 active = remaining >= 64 ? ~UINT64_C(0) : (UINT64_C(1) << remaining) - 1;
+        parameters += (uint32_t)__builtin_popcountll(_mm512_mask_cmpeq_epi8_mask(active, _mm512_maskz_loadu_epi8(active, callee->op + at), _mm512_set1_epi8(IR_PARAM)));
+    }
+    return parameters;
+}
+
+// What the splice's batches share: the callee's first values as the caller's (`head`), the bases' row, the first node
+// past the parameters and the run's shift.
+typedef struct IrInlineSplice IrInlineSplice;
+struct IrInlineSplice
+{
+    const IrFunction* callee;
+    const IrInlineKinds* kinds;
+    IrFunction* rewritten;
+    const uint32_t* inner_values;
+    IrInlineCursor* cursor;
+    IrInlineReturns* returns;
+    IrInlineBases bases;
+    uint32_t block_base;
+    uint32_t shift;
+    __m512i head;
+    __m512i base_row;
+    __m512i map_end;
+    __m512i run;
+};
+
+// One batch of the splice: the callee's nodes `first` on, 16 or the body's last, at the caller's node `at`. `packed`
+// takes the batch's parameters out, where it may hold some, and `wide` says that the values the table maps are more than
+// its first 16. Returns the nodes written, and in *rebuilt the batch's lanes whose operands ir_inline_rebuild writes.
+static inline __attribute__((always_inline)) uint32_t ir_inline_splice_batch(const IrInlineSplice* splice, uint32_t first, uint32_t at, bool packed, bool wide, uint32_t* rebuilt)
+{
+    const IrFunction* callee = splice->callee;
+    IrFunction* rewritten = splice->rewritten;
+    const uint32_t remaining = callee->instruction_count - first;
+    const __mmask16 mask = remaining >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << remaining) - 1);
+    __m128i op = _mm_maskz_loadu_epi8(mask, callee->op + first);
+    __m128i type = _mm_maskz_loadu_epi8(mask, callee->type + first);
+    __m128i flags = _mm_maskz_loadu_epi8(mask, callee->flags + first);
+    __m128i alignment = _mm_maskz_loadu_epi8(mask, callee->alignment_log2 + first);
+    const __m512i rebuilt_kinds = ir_lookup_bytes(splice->kinds->rebuilt, op);
+    const __m512i none = _mm512_set1_epi32((int32_t)BUSTER_IR_NONE);
+    const uint32_t* inputs[3] = {
+        callee->a,
+        callee->b,
+        callee->c,
+    };
+    __m512i operands[3];
+    for (uint32_t column = 0; column < 3; column += 1)
+    {
+        const __m512i kind = ir_lookup_bytes(splice->kinds->columns[column], op);
+        const __m512i operand = _mm512_maskz_loadu_epi32(mask, inputs[column] + first);
+        const __mmask16 optional = _mm512_cmpeq_epi32_mask(kind, _mm512_set1_epi32(BUSTER_IR_INLINE_OPTIONAL)) & _mm512_cmpneq_epi32_mask(operand, none);
+        const __mmask16 value = _mm512_cmpeq_epi32_mask(kind, _mm512_set1_epi32(BUSTER_IR_INLINE_VALUE)) | optional;
+        const __mmask16 early = value & _mm512_cmplt_epu32_mask(operand, splice->map_end);
+        __m512i rebased = _mm512_add_epi32(operand, _mm512_permutexvar_epi32(kind, splice->base_row));
+        rebased = _mm512_mask_add_epi32(rebased, value, operand, splice->run);
+        rebased = _mm512_mask_permutexvar_epi32(rebased, early, operand, splice->head);
+        if (wide)
         {
-            const uint32_t op = callee->op[inner];
-            if (op != IR_PARAM)
+            const __mmask16 far = early & _mm512_cmpge_epu32_mask(operand, _mm512_set1_epi32(16));
+            if (far != 0)
             {
-                const uint32_t at = cursor->node++;
-                if (op != IR_RET)
-                {
-                    ir_inline_node(callee, inner, rewritten, at, inner_values, bases);
-                }
-                if (op == IR_BR)
-                {
-                    rewritten->a[at] += block_base;
-                }
-                else if (op == IR_CBR)
-                {
-                    rewritten->b[at] += block_base;
-                    rewritten->c[at] += block_base;
-                }
-                ir_inline_rebuild(callee, inner, block, rewritten, at, inner_values, bases, block_base, cursor, returns);
+                rebased = _mm512_mask_mov_epi32(rebased, far, ir_gather32(splice->inner_values, far, operand));
             }
         }
+        operands[column] = rebased;
+    }
+    __mmask16 stored = mask;
+    if (packed)
+    {
+        const __mmask16 keep = _mm_mask_cmpneq_epi8_mask(mask, op, _mm_set1_epi8(IR_PARAM));
+        stored = (__mmask16)((1u << (uint32_t)__builtin_popcount(keep)) - 1);
+        op = _mm_maskz_compress_epi8(keep, op);
+        type = _mm_maskz_compress_epi8(keep, type);
+        flags = _mm_maskz_compress_epi8(keep, flags);
+        alignment = _mm_maskz_compress_epi8(keep, alignment);
+        operands[0] = _mm512_maskz_compress_epi32(keep, operands[0]);
+        operands[1] = _mm512_maskz_compress_epi32(keep, operands[1]);
+        operands[2] = _mm512_maskz_compress_epi32(keep, operands[2]);
+    }
+    _mm_mask_storeu_epi8(rewritten->op + at, stored, op);
+    _mm_mask_storeu_epi8(rewritten->type + at, stored, type);
+    _mm_mask_storeu_epi8(rewritten->flags + at, stored, flags);
+    _mm_mask_storeu_epi8(rewritten->alignment_log2 + at, stored, alignment);
+    _mm512_mask_storeu_epi32(rewritten->a + at, stored, operands[0]);
+    _mm512_mask_storeu_epi32(rewritten->b + at, stored, operands[1]);
+    _mm512_mask_storeu_epi32(rewritten->c + at, stored, operands[2]);
+    *rebuilt = (uint32_t)(mask & _mm512_test_epi32_mask(rebuilt_kinds, rebuilt_kinds));
+    return (uint32_t)__builtin_popcount(stored);
+}
+
+// A batch's rebuilt nodes (its lanes `rebuilt`, from the callee's node `first`), in node order; *block is the callee's
+// block of the last one. `packed` reads a node's place from the table; past the parameters it is the run's shift on.
+static inline __attribute__((always_inline)) void ir_inline_splice_rebuild(const IrInlineSplice* splice, uint32_t first, uint32_t rebuilt, uint32_t* block, bool packed)
+{
+    const IrFunction* callee = splice->callee;
+    while (rebuilt != 0)
+    {
+        const uint32_t inner = first + (uint32_t)__builtin_ctz(rebuilt);
+        while (inner >= callee->block_offsets[*block + 1])
+        {
+            *block += 1;
+        }
+        const uint32_t at = packed ? splice->inner_values[inner] : inner + splice->shift;
+        ir_inline_rebuild(callee, inner, *block, splice->rewritten, at, splice->inner_values, splice->bases, splice->block_base, splice->cursor, splice->returns);
+        rebuilt &= rebuilt - 1;
     }
 }
 
-// The callee's blocks at the cursor (#2541), the vector path, for a callee whose parameters begin it (IrInlineBody.prefix),
-// at most 16: its nodes past them are one run of the caller's, so its four byte columns are copied 16 nodes a vector, and
-// each operand column's lanes get their kinds by one table lookup of their opcodes (IrInlineKinds): a value past the
-// parameters moves by the run's shift, a parameter becomes its argument by a permute of their row, and a block or a row
-// of a side table gets its kind's base by a permute of the bases' row. The nodes whose operands are rebuilt then go
-// through ir_inline_rebuild in node order.
-static void ir_inline_splice_vector(const IrFunction* callee, const IrInlineBody* shape, const IrInlineKinds* kinds, IrFunction* rewritten, const uint32_t* inner_values, IrInlineBases bases,
-                                    uint32_t block_base, IrInlineCursor* cursor, IrInlineReturns* returns)
+// The callee's blocks at the cursor (#2541): its nodes but its parameters, in order, one run of the caller's. The four
+// byte columns are copied 16 nodes a vector, and each operand column's lanes get their kinds by one table lookup of their
+// opcodes (IrInlineKinds): a block or a row of a side table gets its kind's base by a permute of the bases' row, and a
+// value becomes the caller's. Every node from the callee's last parameter on (IrInlineBody.mapped) moves by the run's
+// shift, and so does a use of one. A value before that is a parameter, which becomes its argument, or a node among the
+// parameters: `inner_values` has both, its first 16 entries by a permute and the rest by a gather (#3449). The batches
+// that begin before the last parameter are packed; a callee whose parameters begin it (IrInlineBody.prefix) has none,
+// since the splice starts past them. The nodes whose operands are rebuilt then go through ir_inline_rebuild in node order.
+static void ir_inline_splice(const IrFunction* callee, const IrInlineBody* shape, const IrInlineKinds* kinds, IrFunction* rewritten, const uint32_t* inner_values, IrInlineBases bases,
+                             uint32_t block_base, IrInlineCursor* cursor, IrInlineReturns* returns)
 {
     const uint32_t parameters = shape->parameters;
+    const uint32_t mapped = shape->mapped;
     const uint32_t count = callee->instruction_count;
     const uint32_t start = cursor->node;
     const uint32_t shift = start - parameters;
-    for (uint32_t block = 0; block < callee->block_count; block += 1)
+    // The entry begins the run. A later block that begins among the parameters has only those before it taken out, and
+    // the rest move by the run's shift, 16 offsets a vector.
+    rewritten->block_offsets[block_base] = start;
+    uint32_t block = 1;
+    uint32_t counted = 0;
+    uint32_t before = 0;
+    while (__builtin_expect(block < callee->block_count && callee->block_offsets[block] < mapped, 0))
     {
-        rewritten->block_offsets[block_base + block] = block == 0 ? start : callee->block_offsets[block] + shift;
+        const uint32_t offset = callee->block_offsets[block];
+        before += ir_inline_parameter_count(callee, counted, offset);
+        counted = offset;
+        rewritten->block_offsets[block_base + block] = offset - before + start;
+        block += 1;
     }
-    const __m512i arguments = _mm512_maskz_loadu_epi32((__mmask16)((1u << parameters) - 1), inner_values);
+    while (block < callee->block_count)
+    {
+        const uint32_t remaining = callee->block_count - block;
+        const __mmask16 mask = remaining >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << remaining) - 1);
+        const __m512i offsets = _mm512_add_epi32(_mm512_maskz_loadu_epi32(mask, callee->block_offsets + block), _mm512_set1_epi32((int32_t)shift));
+        _mm512_mask_storeu_epi32(rewritten->block_offsets + block_base + block, mask, offsets);
+        block += 16;
+    }
     const uint32_t row[16] = {
         [BUSTER_IR_INLINE_BLOCK] = block_base,
         [BUSTER_IR_INLINE_CONSTANT] = bases.constants,
@@ -1519,54 +1626,51 @@ static void ir_inline_splice_vector(const IrFunction* callee, const IrInlineBody
         [BUSTER_IR_INLINE_SLOT] = bases.slots,
         [BUSTER_IR_INLINE_ADDRESS] = bases.addresses,
     };
-    const __m512i base_row = _mm512_loadu_si512(row);
-    const __m512i none = _mm512_set1_epi32((int32_t)BUSTER_IR_NONE);
-    const __m512i first_value = _mm512_set1_epi32((int32_t)parameters);
-    const __m512i run = _mm512_set1_epi32((int32_t)shift);
-    const uint32_t* inputs[3] = {
-        callee->a,
-        callee->b,
-        callee->c,
+    const IrInlineSplice splice = {
+        .callee = callee,
+        .kinds = kinds,
+        .rewritten = rewritten,
+        .inner_values = inner_values,
+        .cursor = cursor,
+        .returns = returns,
+        .bases = bases,
+        .block_base = block_base,
+        .shift = shift,
+        .head = _mm512_maskz_loadu_epi32(mapped >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << mapped) - 1), inner_values),
+        .base_row = _mm512_loadu_si512(row),
+        .map_end = _mm512_set1_epi32((int32_t)mapped),
+        .run = _mm512_set1_epi32((int32_t)shift),
     };
-    uint32_t* outputs[3] = {
-        rewritten->a,
-        rewritten->b,
-        rewritten->c,
-    };
-    uint32_t block = 0;
-    for (uint32_t first = parameters; first < count; first += 16)
+    const bool wide = mapped > 16;
+    uint32_t first = shape->prefix;
+    uint32_t at = start;
+    uint32_t rebuilt = 0;
+    block = 0;
+    // The corpora's callees mostly begin with their parameters, 16 at most (#3449's census): the other batches are out
+    // of the way of those.
+    while (__builtin_expect(first < mapped, 0))
     {
-        const uint32_t remaining = count - first;
-        const __mmask16 mask = remaining >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << remaining) - 1);
-        const uint32_t at = first + shift;
-        const __m128i op = _mm_maskz_loadu_epi8(mask, callee->op + first);
-        _mm_mask_storeu_epi8(rewritten->op + at, mask, op);
-        _mm_mask_storeu_epi8(rewritten->type + at, mask, _mm_maskz_loadu_epi8(mask, callee->type + first));
-        _mm_mask_storeu_epi8(rewritten->flags + at, mask, _mm_maskz_loadu_epi8(mask, callee->flags + first));
-        _mm_mask_storeu_epi8(rewritten->alignment_log2 + at, mask, _mm_maskz_loadu_epi8(mask, callee->alignment_log2 + first));
-        for (uint32_t column = 0; column < 3; column += 1)
+        at += ir_inline_splice_batch(&splice, first, at, true, wide, &rebuilt);
+        ir_inline_splice_rebuild(&splice, first, rebuilt, &block, true);
+        first += 16;
+    }
+    // Past the last parameter a node's place is the run's shift on, and no batch is packed.
+    if (__builtin_expect(wide, 0))
+    {
+        while (first < count)
         {
-            const __m512i kind = ir_lookup_bytes(kinds->columns[column], op);
-            const __m512i operand = _mm512_maskz_loadu_epi32(mask, inputs[column] + first);
-            const __mmask16 optional = _mm512_cmpeq_epi32_mask(kind, _mm512_set1_epi32(BUSTER_IR_INLINE_OPTIONAL)) & _mm512_cmpneq_epi32_mask(operand, none);
-            const __mmask16 value = _mm512_cmpeq_epi32_mask(kind, _mm512_set1_epi32(BUSTER_IR_INLINE_VALUE)) | optional;
-            const __mmask16 parameter = value & _mm512_cmplt_epu32_mask(operand, first_value);
-            __m512i rebased = _mm512_add_epi32(operand, _mm512_permutexvar_epi32(kind, base_row));
-            rebased = _mm512_mask_add_epi32(rebased, value, operand, run);
-            rebased = _mm512_mask_permutexvar_epi32(rebased, parameter, operand, arguments);
-            _mm512_mask_storeu_epi32(outputs[column] + at, mask, rebased);
+            ir_inline_splice_batch(&splice, first, first + shift, false, true, &rebuilt);
+            ir_inline_splice_rebuild(&splice, first, rebuilt, &block, false);
+            first += 16;
         }
-        const __m512i rebuilt_kinds = ir_lookup_bytes(kinds->rebuilt, op);
-        uint32_t rebuilt = (uint32_t)(mask & _mm512_test_epi32_mask(rebuilt_kinds, rebuilt_kinds));
-        while (rebuilt != 0)
+    }
+    else
+    {
+        while (first < count)
         {
-            const uint32_t inner = first + (uint32_t)__builtin_ctz(rebuilt);
-            while (inner >= callee->block_offsets[block + 1])
-            {
-                block += 1;
-            }
-            ir_inline_rebuild(callee, inner, block, rewritten, inner + shift, inner_values, bases, block_base, cursor, returns);
-            rebuilt &= rebuilt - 1;
+            ir_inline_splice_batch(&splice, first, first + shift, false, false, &rebuilt);
+            ir_inline_splice_rebuild(&splice, first, rebuilt, &block, false);
+            first += 16;
         }
     }
     cursor->node = start + count - parameters;
@@ -1638,14 +1742,7 @@ static void ir_inline_expand_general(const IrFunction* source, uint32_t node, co
         returns.slice = cursor->extra;
         cursor->extra += shape->returns * 2;
     }
-    if (shape->prefix == shape->parameters && shape->parameters <= 16)
-    {
-        ir_inline_splice_vector(callee, shape, kinds, rewritten, inner_values, bases, block_base, cursor, &returns);
-    }
-    else
-    {
-        ir_inline_splice_scalar(callee, rewritten, inner_values, bases, block_base, cursor, &returns);
-    }
+    ir_inline_splice(callee, shape, kinds, rewritten, inner_values, bases, block_base, cursor, &returns);
     rewritten->block_offsets[returns.continuation] = cursor->node;
     *block = returns.continuation + 1;
     const uint32_t type = callee->result_type;

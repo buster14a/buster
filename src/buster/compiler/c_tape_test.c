@@ -360,6 +360,55 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "struct wide { _Alignas(32) long a; int b; };\nstatic long take(int n, ...)\n{\n    __builtin_va_list ap;\n    __builtin_va_start(ap, n);\n    long a = __builtin_va_arg(ap, struct wide).a;\n    __builtin_va_end(ap);\n    return a + n;\n}\nlong run(long x)\n{\n    return take(1, x);\n}\n",
     },
     {
+        // A record of 16 bytes with a __float128 in it (#4096): SSE and SSEUP, a vector register's where clang passes
+        // and returns it, and no class of the path's, which made it memory's (a caller read zeros, a callee crashed).
+        .name = "an argument that is a record of one __float128",
+        .source = "struct quad { __float128 v; };\nextern long take(struct quad q);\nstruct quad g;\nlong run(long x)\n{\n    return take(g) + x;\n}\n",
+        .reason = "an argument of a type the path doesn't pass",
+    },
+    {
+        .name = "a parameter that is a record of one __float128",
+        .source = "struct quad { __float128 v; };\nlong take(struct quad q) { return sizeof(q); }\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a parameter of an incomplete record type, or of one the path doesn't class",
+    },
+    {
+        .name = "a function that returns a record of one __float128",
+        .source = "struct quad { __float128 v; };\nstruct quad g;\nstruct quad make(void) { return g; }\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a function whose result's type the path doesn't return",
+    },
+    {
+        .name = "a call whose result is a record of one __float128",
+        .source = "struct quad { __float128 v; };\nextern struct quad make(void);\nstruct quad g;\nlong run(long x)\n{\n    g = make();\n    return x;\n}\n",
+        .reason = "a call whose result's type the path doesn't return",
+    },
+    {
+        .name = "va_arg of a record of one __float128",
+        .source = "struct quad { __float128 v; };\nstruct quad g;\nstatic long take(int n, ...)\n{\n    __builtin_va_list ap;\n    __builtin_va_start(ap, n);\n    g = __builtin_va_arg(ap, struct quad);\n    __builtin_va_end(ap);\n    return n;\n}\nlong run(long x)\n{\n    return take((int)x);\n}\n",
+        .reason = "va_arg of a type the path doesn't fetch",
+    },
+    {
+        .name = "an argument that is a record of an array of one __float128",
+        .source = "struct quads { __float128 v[1]; };\nextern long take(struct quads q);\nstruct quads g;\nlong run(long x)\n{\n    return take(g) + x;\n}\n",
+        .reason = "an argument of a type the path doesn't pass",
+    },
+    {
+        .name = "an argument that is a record around a record of one __float128",
+        .source = "struct quad { __float128 v; };\nstruct holder { struct quad q; };\nextern long take(struct holder h);\nstruct holder g;\nlong run(long x)\n{\n    return take(g) + x;\n}\n",
+        .reason = "an argument of a type the path doesn't pass",
+    },
+    {
+        // INTEGER, then SSEUP alone, which is SSE: a general register and a vector one.
+        .name = "an argument that is a union of a __float128 and a long",
+        .source = "union either { __float128 v; long l; };\nextern long take(union either e);\nlong run(long x)\n{\n    union either e;\n    e.l = x;\n    return take(e);\n}\n",
+        .reason = "an argument of a type the path doesn't pass",
+    },
+    {
+        // SSE, then SSEUP merged with SSE: two vector registers.
+        .name = "a parameter that is a union of a __float128 and two doubles",
+        .source = "union either { __float128 v; double d[2]; };\nlong take(union either e) { return (long)e.d[1]; }\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a parameter of an incomplete record type, or of one the path doesn't class",
+    },
+    {
         .name = "a designator in a scalar's compound literal",
         .source = "long run(long x)\n{\n    return (int){ [0] = (int)x };\n}\n",
     },
@@ -2743,6 +2792,73 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "struct S\n{\n    int a;\n    int b;\n};\nlong run(long x)\n{\n    volatile struct S* p = (volatile struct S*)x;\n    (void)*p;\n    return 0;\n}\n",
         .reason = "a volatile record's value, discarded",
     },
+    // #4122: __builtin_constant_p's operands the path doesn't answer, each where it isn't sure of the full pipeline's.
+    {
+        // (The path folds it; the full pipeline answers 0, clang 1.)
+        .name = "__builtin_constant_p of a string literal's element",
+        .source = "long run(long x)\n{\n    return x + __builtin_constant_p(\"abc\"[1]);\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        // (Clang's fold stops at the left operand; a pointer it doesn't fold answers 0.)
+        .name = "__builtin_constant_p of a null pointer after a comma's left operand that isn't a constant",
+        .source = "long run(long x)\n{\n    return x + __builtin_constant_p((x, (char*)0));\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        // (The read is an effect: 0. Code that isn't kept doesn't read it.)
+        .name = "__builtin_constant_p of a constant after a volatile object's read",
+        .source = "static volatile int v;\nlong run(long x)\n{\n    return x + __builtin_constant_p(((void)v, 1));\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        .name = "__builtin_constant_p of a volatile object in a _Generic's controlling expression",
+        .source = "static volatile int v;\nlong run(long x)\n{\n    return x + __builtin_constant_p(_Generic(v, int: 1, default: 2));\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        // (Clang reads its initializer and answers 1; the full pipeline answers 0.)
+        .name = "__builtin_constant_p of a const local",
+        .source = "long run(long x)\n{\n    const long c = 3;\n    return x + __builtin_constant_p(c);\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        .name = "__builtin_constant_p of a const global pointer",
+        .source = "static const char* const name = \"tape\";\nlong run(long x)\n{\n    return x + __builtin_constant_p(name);\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        // (The full pipeline reads it, through a symbol that may be weak or undefined.)
+        .name = "__builtin_constant_p of a global integer",
+        .source = "long g;\nlong run(long x)\n{\n    return x + __builtin_constant_p(g);\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        .name = "__builtin_constant_p of a call",
+        .source = "static long f(long v)\n{\n    return v;\n}\nlong run(long x)\n{\n    return x + __builtin_constant_p(f(x));\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        .name = "__builtin_constant_p of an increment",
+        .source = "long run(long x)\n{\n    return __builtin_constant_p(x++) + x;\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        .name = "__builtin_constant_p of two arguments",
+        .source = "long run(long x)\n{\n    return __builtin_constant_p(x, 1);\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        .name = "__builtin_constant_p that isn't called",
+        .source = "long run(long x)\n{\n    return x + (__builtin_constant_p == 0);\n}\n",
+        .reason = "__builtin_constant_p that isn't called",
+    },
+    {
+        .name = "__builtin_constant_p as a statement, without -w (-Wunused-value)",
+        .source = "long run(long x)\n{\n    __builtin_constant_p(x);\n    return x;\n}\n",
+        .reason = "a statement's value without an effect",
+        .loud = true,
+    },
 };
 
 // A file's bytes in fresh memory (the caller frees), NULL when it can't be read.
@@ -3042,11 +3158,15 @@ static bool tape_test_pic;
 static bool tape_test_avoid_huge_pages;
 
 // Whether the compiles put the front on a thread of its own (CTapeRequest.tape_pipe, c_tape_pipe.c), the ways such
-// a compile's generator took its windows (all zero where the compile ran on one thread: a host of one CPU), and
-// those of every such compile together.
+// a compile's generator took its windows and the threads it started (all zero where the compile ran on one thread: a
+// host of one CPU), those of every such compile together, and how many such compiles there were.
 static bool tape_test_pipe;
 static uint32_t tape_test_pipe_ways[BUSTER_TAPE_PIPE_WAYS];
+// Whether such a compile starts the front's thread before the unit's first window (CTapeRequest.tape_pipe_thread),
+// as a unit of one window otherwise never does.
+static bool tape_test_pipe_thread;
 static uint64_t tape_test_pipe_total[BUSTER_TAPE_PIPE_WAYS];
+static uint64_t tape_test_pipe_compiles;
 
 // The directories the compiles search, each for quoted and angled names alike: none, but for the search's own tests,
 // and which of them are system directories (NULL: none).
@@ -3074,6 +3194,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
         .trigraphs = tape_test_trigraphs,
         .avoid_huge_pages = tape_test_avoid_huge_pages,
         .tape_pipe = tape_test_pipe,
+        .tape_pipe_thread = tape_test_pipe_thread,
         .out_bail_reason = bail,
         .out_pipe_windows = tape_test_pipe_ways,
     };
@@ -3085,6 +3206,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
     {
         tape_test_pipe_total[way] += tape_test_pipe_ways[way];
     }
+    tape_test_pipe_compiles += tape_test_pipe;
     return status;
 }
 
@@ -3102,23 +3224,30 @@ static const uint8_t tape_test_huge_ways[] = { BUSTER_TAPE_HUGE_ASK, BUSTER_TAPE
 
 _Static_assert(sizeof(tape_test_huge_ways) == sizeof(tape_test_windows) / sizeof(tape_test_windows[0]), "a way for each window size");
 
-// The source compiled with the front on a thread of its own, at the given window sizes: whether its object is the
-// given bytes, with a message printed where it isn't.
+// The source compiled with the front on a thread of its own, at the given window sizes, twice: as asked, where a
+// unit that ends in its first window starts no thread, and with the thread forced (tape_test_pipe_thread), which
+// then fills every window: whether both objects are the given bytes, with a message printed where one isn't.
 static bool tape_test_piped(const TapeTestPaths* paths, const char* name, uint32_t window_tokens, uint32_t segment_tokens, const uint8_t* object, uint64_t size)
 {
-    const char* bail = NULL;
-    uint64_t other_size = 0;
-    tape_test_pipe = true;
-    const int status = tape_test_compile(paths, window_tokens, segment_tokens, &bail);
-    tape_test_pipe = false;
-    uint8_t* const other = status == 0 ? tape_test_read(paths->object, &other_size) : NULL;
-    const bool same = other != NULL && other_size == size && memcmp(other, object, (size_t)size) == 0;
-    if (!same)
+    bool same = true;
+    for (uint32_t forced = 0; forced < 2 && same; forced += 1)
     {
-        fprintf(stderr, "test-tape: %s: with the front on a thread of its own, windows of %u tokens and segments of %u, the path answered %d (%s) and its object differs\n", name,
-                window_tokens, segment_tokens, status, bail != NULL ? bail : "no reason");
+        const char* bail = NULL;
+        uint64_t other_size = 0;
+        tape_test_pipe = true;
+        tape_test_pipe_thread = forced != 0;
+        const int status = tape_test_compile(paths, window_tokens, segment_tokens, &bail);
+        tape_test_pipe_thread = false;
+        tape_test_pipe = false;
+        uint8_t* const other = status == 0 ? tape_test_read(paths->object, &other_size) : NULL;
+        same = other != NULL && other_size == size && memcmp(other, object, (size_t)size) == 0;
+        if (!same)
+        {
+            fprintf(stderr, "test-tape: %s: with the front on a thread of its own%s, windows of %u tokens and segments of %u, the path answered %d (%s) and its object differs\n", name,
+                    forced != 0 ? " (forced)" : "", window_tokens, segment_tokens, status, bail != NULL ? bail : "no reason");
+        }
+        free(other);
     }
-    free(other);
     return same;
 }
 
@@ -5721,18 +5850,25 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         {
             fprintf(stderr, "test-tape: %s: the source wasn't written\n", test->name);
         }
-        // The unit leaves, and for the same reason, at the path's windows and at windows of a token, on one thread and
-        // with the front on a thread of its own (where at a token's windows the front is still at work when the
-        // generator leaves): where a window ends and which thread reads the bytes may not decide what the path takes.
-        // What a loud refusal leaves for is a warning: under -w the same unit is the path's, each way too.
-        static const char* const ways[] = { "on one thread", "with the front on a thread of its own", "with windows of a token on one thread",
-                                            "with windows of a token and the front on a thread of its own" };
+        // The unit leaves, and for the same reason, at the path's windows and at windows of a token, on one thread, with
+        // the front on a thread of its own as the path starts it (from the unit's second window, where at a token's
+        // windows the front is still at work when the generator leaves) and with that thread forced from the first
+        // window (tape_test_pipe_thread, which at the path's windows fills the unit's one window): where a window ends
+        // and which thread reads the bytes may not decide what the path takes. What a loud refusal leaves for is a
+        // warning: under -w the same unit is the path's, each way too.
+        static const char* const ways[] = { "on one thread",
+                                            "with the front on a thread of its own",
+                                            "with the front's thread forced",
+                                            "with windows of a token on one thread",
+                                            "with windows of a token and the front on a thread of its own",
+                                            "with windows of a token and the front's thread forced" };
         char reason[512] = { 0 };
         for (uint32_t way = 0; way < sizeof(ways) / sizeof(ways[0]) && source && (way == 0 || reason[0] != 0); way += 1)
         {
-            const uint32_t tokens = way >> 1;
+            const uint32_t tokens = way / 3u;
             const char* bail = NULL;
-            tape_test_pipe = (way & 1u) != 0;
+            tape_test_pipe = way % 3u != 0;
+            tape_test_pipe_thread = way % 3u == 2u;
             tape_test_quiet = !test->loud;
             const int status = tape_test_compile(&paths, tokens, tokens, &bail);
             const bool written = access(paths.object, F_OK) == 0;
@@ -5748,6 +5884,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
                 tape_test_quiet = true;
                 quiet_status = tape_test_compile(&paths, tokens, tokens, &quiet_bail);
             }
+            tape_test_pipe_thread = false;
             tape_test_pipe = false;
             tape_test_quiet = true;
             (void)unlink(paths.object);
@@ -6331,6 +6468,57 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         free(object);
     }
     free(generated_text);
+    // A unit that ends in its first window, compiled with the front on a thread of its own as asked, starts no
+    // thread: its one window is filled on the compile's own thread, as one thread fills it (tape_pipe_refill), and no
+    // window is taken from the front's, to the one thread's object. At windows of a token the unit, a function a
+    // window, goes on past the windows the generator fills itself (BUSTER_TAPE_PIPE_ALONE_WINDOWS, of which it has
+    // more) and starts the thread, as it does where the thread is forced.
+    if (ok && tape_pipe_two_cpus())
+    {
+        const char* const name = "a unit of one window, piped";
+        static const char text[] = "long one(long x)\n{\n    return x + 1;\n}\nlong two(long x)\n{\n    return x + 2;\n}\n"
+                                   "long three(long x)\n{\n    return x + 3;\n}\nlong four(long x)\n{\n    return x + 4;\n}\n"
+                                   "long five(long x)\n{\n    return x + 5;\n}\nlong six(long x)\n{\n    return x + 6;\n}\n"
+                                   "long seven(long x)\n{\n    return x + 7;\n}\nlong eight(long x)\n{\n    return x + 8;\n}\n"
+                                   "long nine(long x)\n{\n    return x + 9;\n}\nlong ten(long x)\n{\n    return x + 10;\n}\n"
+                                   "long run(long x)\n{\n    return one(x) + two(x) + three(x) + four(x) + five(x) - six(x) - seven(x) - eight(x) - nine(x) - ten(x) + x * 8 + 1;\n}\n";
+        _Static_assert(BUSTER_TAPE_PIPE_ALONE_WINDOWS < 11u, "the unit's functions outnumber the windows the generator fills itself");
+        static const struct
+        {
+            uint32_t tokens;
+            bool forced;
+            uint32_t started;
+        } runs[] = {
+            { 0, false, 0 },
+            { 1, false, 1 },
+            { 0, true, 1 },
+        };
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, text, sizeof(text) - 1u) ? tape_test_objects(&paths, name, &size) : NULL;
+        ok = object != NULL && tape_test_call(object, size, name, 5, 16);
+        for (uint32_t r = 0; r < sizeof(runs) / sizeof(runs[0]) && ok; r += 1)
+        {
+            const char* bail = NULL;
+            uint64_t piped_size = 0;
+            tape_test_pipe = true;
+            tape_test_pipe_thread = runs[r].forced;
+            const int status = tape_test_compile(&paths, runs[r].tokens, runs[r].tokens, &bail);
+            tape_test_pipe_thread = false;
+            tape_test_pipe = false;
+            uint8_t* const piped = status == 0 ? tape_test_read(paths.object, &piped_size) : NULL;
+            const bool same = piped != NULL && piped_size == size && memcmp(piped, object, (size_t)size) == 0;
+            const uint32_t started = tape_test_pipe_ways[BUSTER_TAPE_PIPE_STARTED];
+            const uint32_t taken = tape_test_pipe_ways[BUSTER_TAPE_PIPE_IN_PLACE] + tape_test_pipe_ways[BUSTER_TAPE_PIPE_ROOM] + tape_test_pipe_ways[BUSTER_TAPE_PIPE_COPIED];
+            ok = same && started == runs[r].started && (runs[r].started != 0 || taken == 0);
+            if (!ok)
+            {
+                fprintf(stderr, "test-tape: %s: at %s windows%s the compile answered %d (%s), started %u threads for %u expected and took %u windows from the front's thread%s\n", name, runs[r].tokens == 0 ? "the path's" : "a token's",
+                        runs[r].forced ? " with the thread forced" : "", status, bail != NULL ? bail : "no reason", started, runs[r].started, taken, same ? "" : "; its object differs");
+            }
+            free(piped);
+        }
+        free(object);
+    }
     // Every way the pipe's generator takes a window was taken (c_tape_pipe.c): where the tests may run on one CPU
     // alone no compile was piped, and the note below says so.
     const bool piped = tape_pipe_two_cpus();
@@ -6339,8 +6527,8 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         ok = tape_test_pipe_total[way] != 0;
         if (!ok)
         {
-            fprintf(stderr, "test-tape: no piped compile took a window %s\n", way == BUSTER_TAPE_PIPE_IN_PLACE ? "in place" : way == BUSTER_TAPE_PIPE_ROOM ? "behind kept tokens in its buffer" :
-                    way == BUSTER_TAPE_PIPE_COPIED ? "as a copy" : "that the front had grown");
+            fprintf(stderr, "test-tape: no piped compile %s\n", way == BUSTER_TAPE_PIPE_IN_PLACE ? "took a window in place" : way == BUSTER_TAPE_PIPE_ROOM ? "took a window behind kept tokens in its buffer" :
+                    way == BUSTER_TAPE_PIPE_COPIED ? "took a window as a copy" : way == BUSTER_TAPE_PIPE_GROWN ? "took a window that the front had grown" : "started the front's thread");
         }
     }
     // The driver's order (c_checker_driver.c, #3820): a plain -c goes to the path first, and a unit it reads and leaves
@@ -6444,9 +6632,9 @@ static int run_c_tape_unit_tests(int argc, char** argv)
                driver ? ", the driver checked fallback routing, target-specific popcount and target features" : "");
         if (piped)
         {
-            printf("test-tape: with the front on a thread of its own every object and refusal was the same: %llu windows taken in place, %llu behind kept tokens, %llu as copies, %llu of them grown past their buffers\n",
-                   (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_IN_PLACE], (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_ROOM],
-                   (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_COPIED], (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_GROWN]);
+            printf("test-tape: with the front on a thread of its own every object and refusal was the same: %llu compiles started %llu threads, and took %llu windows in place, %llu behind kept tokens, %llu as copies, %llu of them grown past their buffers\n",
+                   (unsigned long long)tape_test_pipe_compiles, (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_STARTED], (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_IN_PLACE],
+                   (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_ROOM], (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_COPIED], (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_GROWN]);
         }
         else
         {
