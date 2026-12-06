@@ -905,7 +905,12 @@ static __attribute__((noinline, cold)) void tape_cc_volatile_load(TapeCC* cc, Ta
     }
     else if (cls == TAPE_CLASS_F80)
     {
-        tape_cc_f80_push(cc, v, cls);
+        // fldt, as tape_cc_f80_push loads an object: not that function, whose conversions reach tape_cc_discard,
+        // which comes here (the call graph has no cycle).
+        tape_cc_ready(cc, v);
+        tape_x_rm(cc, 0xdb, 5, v, 0);
+        tape_cc_release(cc, v);
+        cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
         tape_cc_f80_pop_temp(cc, v);
     }
     else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128))
