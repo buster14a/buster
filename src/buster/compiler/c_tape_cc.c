@@ -2684,6 +2684,7 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             const uint32_t type = d.type;
             const uint32_t cls = tape_cc_class(cc, type);
             const uint32_t wanted = d.attributes.aligned > s->spec_align ? d.attributes.aligned : s->spec_align;
+            tape_cc_atomic_annotation(cc, type, wanted);
             declarator = false;
             if (d.name == 0)
             {
@@ -3497,6 +3498,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                 cls = tape_cc_class(cc, type);
             }
         }
+        tape_cc_atomic_annotation(cc, type, wanted_align);
         if (name == 0)
         {
             tape_cc_bail(cc, "a declaration without a name");
@@ -5982,6 +5984,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->label_ref_count = 0;
     cc->scope_depth = 0;
     cc->control_count = 0;
+    cc->function_alignment_limit = 0;
     const uint32_t end = tape_cc_here(cc);
     compiled->syms[sym].size = end - start;
 #if BUSTER_TAPE_DWARF

@@ -9,6 +9,14 @@ Well-formed floating constants retain the preprocessor-specific rejection;
 integer overflow retains its existing diagnostic. Valid integer evaluation
 does not run the extra diagnostic scan.
 
+Evaluated arithmetic in `#if` and `#elif` diagnoses signed overflow, and shifts
+diagnose a result or shift amount outside their representable range, as Clang
+does (#4307). Unsigned arithmetic wrap stays quiet. A comma operator in an
+evaluated operand is a pedantic extension (#4308). Both use the operator's
+source location and macro provenance and the ordinary warning policy, including
+`-Werror`, `-pedantic-errors`, `-w` and system headers. Short-circuited `&&`,
+`||` and conditional arms retain syntax checks without evaluation warnings.
+
 The directive diagnostic fixtures in `c_preprocessor_directives_test.c` check
 exact messages and columns with both kernels, independently of Clang.
 `test-preprocessor --clang` also compares them with Clang's complete diagnostic
@@ -181,7 +189,7 @@ or `test-preprocessor --tables path...`:
   expectations outside the checkout. A later in-process run reloads its data;
   it cannot reuse the previous root's catalog or digest cache.
 
-- without files, the 419 built-in cases (`pp_test_cases`), runtime data
+- without files, the 437 built-in cases (`pp_test_cases`), runtime data
   (#2053): `tests/preprocessor/cases/catalog.tsv` (`buster-fixtures v1
   preprocessor-cases`: ID, STANDARD, FLAGS, OPTIONS and NAME a line; FLAGS
   `fails`, `warnings=N`, `errors=N`, `other`, `markers` and `files=TREE`)

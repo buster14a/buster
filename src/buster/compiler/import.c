@@ -631,7 +631,11 @@ static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool
     uint8_t result = BUSTER_LINK_CLASS_NONE;
     *supported = true;
     *priority = BUSTER_IMPORT_NO_PRIORITY;
-    if (type == SHT_REL || type == SHT_PREINIT_ARRAY || import_section_family(name, import_section_patterns[IMPORT_PATTERN_CTORS]) ||
+    if ((flags & SHF_EXCLUDE) != 0)
+    {
+        result = BUSTER_LINK_CLASS_NONE;
+    }
+    else if (type == SHT_REL || type == SHT_PREINIT_ARRAY || import_section_family(name, import_section_patterns[IMPORT_PATTERN_CTORS]) ||
         import_section_family(name, import_section_patterns[IMPORT_PATTERN_DTORS]))
     {
         *supported = false;
@@ -934,6 +938,8 @@ static ImportResult import_object_symbols(Link* link, const ImportElf* elf, cons
                                   symbol.st_value != 0 && (symbol.st_value & (symbol.st_value - 1)) == 0 &&
                                   (uint32_t)__builtin_ctzll(symbol.st_value) <= BUSTER_LINK_MAX_ALIGNMENT_LOG2;
         const AtomId atom = section != SHN_UNDEF && !reserved && section < elf->section_count ? object->section_atoms[section] : 0;
+        const bool excluded = section != SHN_UNDEF && !reserved && section < elf->section_count &&
+                              (import_section_header(elf, section).sh_flags & SHF_EXCLUDE) != 0;
         String8 name = { 0 };
         uint8_t flags = 0;
         const bool named = symbol.st_name == 0 || import_string(symbols->names, symbol.st_name, &name);
@@ -944,7 +950,7 @@ static ImportResult import_object_symbols(Link* link, const ImportElf* elf, cons
         {
             result = import_fail(IMPORT_ERROR_BOUNDS, offset);
         }
-        else if (type == STT_FILE || (type == STT_SECTION && atom == 0) || (binding == STB_LOCAL && section != SHN_UNDEF && !reserved && atom == 0))
+        else if (excluded || type == STT_FILE || (type == STT_SECTION && atom == 0) || (binding == STB_LOCAL && section != SHN_UNDEF && !reserved && atom == 0))
         {
             added = 0;
         }
@@ -1652,9 +1658,10 @@ static bool import_vector_sections(Link* link, const ImportElf* elf, uint32_t un
         const uint32_t fini_array = import_lanes_equal(type, SHT_FINI_ARRAY);
         const uint32_t contents = import_lanes_equal(type, SHT_PROGBITS) | nobits | init_array | fini_array | unwind;
         const uint32_t group = import_lanes_equal(type, SHT_GROUP);
-        const uint32_t unsupported = import_lanes_equal(type, SHT_REL) | import_lanes_equal(type, SHT_PREINIT_ARRAY) | matches[IMPORT_PATTERN_CTORS] |
-                                     matches[IMPORT_PATTERN_CTORS_DOT] | matches[IMPORT_PATTERN_DTORS] | matches[IMPORT_PATTERN_DTORS_DOT];
-        const uint32_t dropped = ~import_lanes_have(flags, SHF_ALLOC) | group | import_lanes_equal(type, SHT_NOTE) | import_lanes_equal(type, BUSTER_IMPORT_SHT_GNU_SFRAME) |
+        const uint32_t excluded = import_lanes_have(flags, SHF_EXCLUDE);
+        const uint32_t unsupported = ~excluded & (import_lanes_equal(type, SHT_REL) | import_lanes_equal(type, SHT_PREINIT_ARRAY) | matches[IMPORT_PATTERN_CTORS] |
+                                     matches[IMPORT_PATTERN_CTORS_DOT] | matches[IMPORT_PATTERN_DTORS] | matches[IMPORT_PATTERN_DTORS_DOT]);
+        const uint32_t dropped = excluded | ~import_lanes_have(flags, SHF_ALLOC) | group | import_lanes_equal(type, SHT_NOTE) | import_lanes_equal(type, BUSTER_IMPORT_SHT_GNU_SFRAME) |
                                  matches[IMPORT_PATTERN_SFRAME];
         // An init or fini array named other than .init_array and .fini_array has a priority, read below.
         const uint32_t prioritized = (init_array & ~matches[IMPORT_PATTERN_INIT_ARRAY]) | (fini_array & ~matches[IMPORT_PATTERN_FINI_ARRAY]);
@@ -1899,9 +1906,18 @@ static bool import_vector_symbols(Link* link, const ImportElf* elf, const Import
         const uint32_t has_atom = _mm512_test_epi64_mask(atom, atom);
         const uint32_t local = import_lanes_equal(binding, STB_LOCAL);
         const uint32_t section_type = import_lanes_equal(type, STT_SECTION);
+        const uint32_t dropped_globals = active & ordinary & ~has_atom & ~local;
+        uint32_t excluded = 0;
+        if (dropped_globals != 0)
+        {
+            const __m512i offsets = _mm512_slli_epi64(section, 6);
+            const __m512i section_flags = _mm512_mask_i64gather_epi64(zero, (__mmask8)dropped_globals, offsets,
+                                                                    elf->bytes.pointer + elf->section_offset + offsetof(Elf64_Shdr, sh_flags), 1);
+            excluded = import_lanes_have(section_flags, SHF_EXCLUDE);
+        }
         // import_object_symbols' order: FILE symbols and those of dropped sections are skipped, a section's symbol is a
         // local at its atom's start, and the others are records or unsupported.
-        const uint32_t skipped = import_lanes_equal(type, STT_FILE) | (section_type & ~has_atom) | (local & ordinary & ~has_atom);
+        const uint32_t skipped = excluded | import_lanes_equal(type, STT_FILE) | (section_type & ~has_atom) | (local & ordinary & ~has_atom);
         const uint32_t section_symbols = active & section_type & ~skipped;
         const uint32_t regular = active & ~skipped & ~section_type;
         const uint32_t tls_type = import_lanes_equal(type, STT_TLS);

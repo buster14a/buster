@@ -1,4 +1,47 @@
     {
+        .name = "preprocessor addition wraps under -w (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/add.c",
+    },
+    {
+        .name = "preprocessor subtraction wraps under -w (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/subtract.c",
+    },
+    {
+        .name = "preprocessor multiplication wraps under -w (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/multiply.c",
+    },
+    {
+        .name = "preprocessor negation wraps under -w (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/negate.c",
+    },
+    {
+        .name = "preprocessor signed left shift wraps under -w (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/shift-signed.c",
+    },
+    {
+        .name = "preprocessor unsigned left shift wraps under -w (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/shift-unsigned.c",
+    },
+    {
+        .name = "preprocessor arithmetic boundaries, unsigned wrap and dead operands stay quiet (#4307)",
+        .argument = 5,
+        .expected = 47,
+        .source_path = "tests/tape/preprocessor-overflow/quiet-controls.c",
+        .loud = true,
+    },
+    {
         .name = "address spills preserve a pending condition: branches, SETcc, positive, negative and zero displacements",
         .argument = 5,
         .expected = INT64_C(5),
@@ -3162,6 +3205,34 @@
           "    __builtin_assume(x > 0);\n"
           "    return (long)(r1 + r2 * 3 + r3 * 5 + r1b + r2b + r4 + r5 * 7 + r6 * 11 + r6b + r6c * 13 + r6d + r7 * 17 + r8 + c + ok1 * 19 + ok2 * 23 + expect + ok3 * 29 + (U64)(big >> 64) + (U64)big + rot) + __builtin_popcount((unsigned)x) + __builtin_popcountll((U64)x * 0x101) + __builtin_popcountl((unsigned long)a);\n"
           "}\n",
+    },
+    {
+        .name = "naturally aligned atomic loads and stores after stronger alignment annotations (#4304)",
+        .argument = 17,
+        .expected = 37,
+        .loud = true,
+        .source_path = "tests/tape/atomic-alignment/aligned.c",
+    },
+    {
+        .name = "byte atomics remain aligned in packed records (#4304)",
+        .argument = 17,
+        .expected = 18,
+        .loud = true,
+        .source_path = "tests/tape/atomic-alignment/packed-byte.c",
+    },
+    {
+        .name = "aligned atomics in a unit with #pragma pack records elsewhere (#4304)",
+        .argument = 17,
+        .expected = 41,
+        .loud = true,
+        .source_path = "tests/tape/atomic-alignment/pack-elsewhere.c",
+    },
+    {
+        .name = "aligned atomics beside another function's reduced-alignment typedef (#4304)",
+        .argument = 17,
+        .expected = 18,
+        .loud = true,
+        .source_path = "tests/tape/atomic-alignment/unaligned-read-elsewhere.c",
     },
     {
         .name = "#pragma pack(1) records, packed bit-fields across their units, a record packed after its body",
