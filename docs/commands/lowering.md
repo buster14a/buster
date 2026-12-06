@@ -48,6 +48,25 @@ lowers other than its warm-up, and a run that measures no file fail the command
 the 9700X's lock with `taskset -c 2`. [The lowering guide](../../docs/c-lowering.md) records the
 contract, the comparisons' results and the completed `main.c` measurement.
 
+## Volatile lvalue reads (#4281)
+
+A volatile local's read uses its address and a marked `LOAD`, as a global's
+does. A `LOCAL` may fold its home into a narrower consumer or disappear when
+discarded; either would change the volatile access. The node machine leaves
+these reads to the same lowering rule.
+
+A discarded record retains its void context through commas, conditional
+arms, selected expressions, statement expressions and casts to its own type.
+At a volatile lvalue, its source is read in disjoint 8-, 4-, 2- and 1-byte pieces; objects larger
+than 128 bytes use a bounded loop for the eightbytes. Each read is discarded
+without allocating a result object. Used aggregate values keep the existing
+copy lowering. Taking an address, `sizeof`, an unqualified record with a
+volatile member, and an assignment's already-produced result do not introduce
+another read. `test-checker`'s folds group checks the emitted read widths and
+counts on `tests/checker/volatile-reads.c`, including a 4,099-byte
+record whose emitted loop and entry count stay bounded, and a compound
+literal whose initializer runs once.
+
 ## Jump-table address reuse (#1217)
 
 Each switch dispatch emits one `GLOBAL_ADDRESS` followed by `DUP`. The indexed

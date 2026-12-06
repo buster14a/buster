@@ -60,6 +60,7 @@ struct TapeTestRefusal
 {
     const char* name;
     const char* source;
+    const char* source_path;   // regression source under tests/, when source is NULL
     const char* reason;        // where set, the path's reason must hold it: the unit leaves for this rule and no other
     bool loud;             // compiled without -w: the unit leaves for a warning that -w would turn off
     bool pic;              // compiled as position-independent code: an object another module may define is reached
@@ -100,6 +101,26 @@ static const TapeTestOrder tape_test_orders[] = {
 #define BUSTER_TAPE_TEST_TERMS_300 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50
 
 static const TapeTestRefusal tape_test_refusals[] = {
+    {
+        .name = "a nonconstant comma operand in a file-scope initializer",
+        .source_path = "tests/tape/constant-initializers/comma-object.c",
+        .reason = "a comma operator in a constant initializer",
+    },
+    {
+        .name = "a volatile comma operand in a file-scope initializer",
+        .source_path = "tests/tape/constant-initializers/comma-volatile.c",
+        .reason = "a comma operator in a constant initializer",
+    },
+    {
+        .name = "a nonconstant comma operand in a static local initializer",
+        .source_path = "tests/tape/constant-initializers/comma-static-local.c",
+        .reason = "a comma operator in a constant initializer",
+    },
+    {
+        .name = "a nonconstant nested comma in an aggregate initializer",
+        .source_path = "tests/tape/constant-initializers/comma-aggregate.c",
+        .reason = "a comma operator in a constant initializer",
+    },
     {
         .name = "a syntax error",
         .source = "long run(long x)\n{\n    return x +;\n}\n",
@@ -4728,6 +4749,7 @@ struct TapeTestVolatile
 {
     const char* name;
     const char* source;        // `long run(long address)`, given the object's address
+    const char* source_path;   // regression source under tests/, when source is NULL
     uint64_t bytes[2];         // the object's bytes before the run
     uint64_t written[2];       // and after it, where it writes them
     uint8_t width;             // its bytes, the ones an access must read or write
@@ -4737,6 +4759,198 @@ struct TapeTestVolatile
 };
 
 static const TapeTestVolatile tape_test_volatiles[] = {
+    {
+        .name = "an explicitly volatile bit-field assignment keeps its narrowed value",
+        .source_path = "tests/tape/volatile-assignments/qualified-bitfield.c",
+        .bytes = { 0x81u },
+        .written = { 0x85u },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 5,
+    },
+    {
+        .name = "an explicitly volatile bit-field is read when discarded",
+        .source_path = "tests/tape/volatile-bitfields/qualified-discard.c",
+        .bytes = { 0x81u },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .result = 7,
+    },
+    {
+        .name = "an explicitly volatile packed bit-field assignment keeps its narrowed value",
+        .source_path = "tests/tape/volatile-assignments/qualified-packed-bitfield.c",
+        .bytes = { 0x81u },
+        .written = { 0x85u },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 5,
+    },
+    {
+        .name = "an explicitly volatile packed bit-field is read when discarded",
+        .source_path = "tests/tape/volatile-bitfields/qualified-packed-discard.c",
+        .bytes = { 0x81u },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .result = 7,
+    },
+    {
+        .name = "an explicitly volatile union bit-field assignment keeps its narrowed value",
+        .source_path = "tests/tape/volatile-assignments/qualified-union-bitfield.c",
+        .bytes = { 0x81u },
+        .written = { 0x85u },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 5,
+    },
+    {
+        .name = "an explicitly volatile union bit-field is read when discarded",
+        .source_path = "tests/tape/volatile-bitfields/qualified-union-discard.c",
+        .bytes = { 0x81u },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .result = 7,
+    },
+    {
+        .name = "a bit-field run before a short member, read",
+        .source_path = "tests/tape/volatile-bitfields/short-read.c",
+        .bytes = { 0x8483u },
+        .width = 2,
+        .reads = { 1, 1, 1 },
+        .result = 0x1090,
+    },
+    {
+        .name = "a bit-field run before a short member, written",
+        .source_path = "tests/tape/volatile-bitfields/short-write.c",
+        .bytes = { 0x8483u },
+        .written = { 0x91a3u },
+        .width = 2,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 7,
+    },
+    {
+        .name = "a bit-field run after a byte member, read",
+        .source_path = "tests/tape/volatile-bitfields/byte-read.c",
+        .bytes = { 0x81u },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "a bit-field run after a byte member, written",
+        .source_path = "tests/tape/volatile-bitfields/byte-write.c",
+        .bytes = { 0x81u },
+        .written = { 0x85u },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 7,
+    },
+    {
+        .name = "a long bit-field run before an int member, read",
+        .source_path = "tests/tape/volatile-bitfields/long-read.c",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 0x38281,
+    },
+    {
+        .name = "a long bit-field run before an int member, written",
+        .source_path = "tests/tape/volatile-bitfields/long-write.c",
+        .bytes = { 0x84838281u },
+        .written = { 0x84854321u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 7,
+    },
+    {
+        .name = "a signed bit-field through its shorter storage run",
+        .source_path = "tests/tape/volatile-bitfields/signed-read.c",
+        .bytes = { 0x8483u },
+        .width = 2,
+        .reads = { 1, 1, 1 },
+        .result = -3952,
+    },
+    {
+        .name = "a zero-width field ends its preceding storage run",
+        .source_path = "tests/tape/volatile-bitfields/zero-width.c",
+        .bytes = { 0x81u },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "an unnamed nonzero field stays within its storage run",
+        .source_path = "tests/tape/volatile-bitfields/unnamed.c",
+        .bytes = { 0x8483u },
+        .width = 2,
+        .reads = { 2, 2, 2 },
+        .result = 135,
+    },
+    {
+        .name = "a three-byte bit-field run between ordinary members, read",
+        .source_path = "tests/tape/volatile-bitfields/three-read.c",
+        .bytes = { 0x838281u },
+        .width = 3,
+        .reads = { 2, 1, 1 },
+        .result = 0x38281,
+    },
+    {
+        .name = "a three-byte bit-field run between ordinary members, written",
+        .source_path = "tests/tape/volatile-bitfields/three-write.c",
+        .bytes = { 0x838281u },
+        .written = { 0x854321u },
+        .width = 3,
+        .reads = { 2, 1, 1 },
+        .writes = { 2, 1, 1 },
+        .result = 7,
+    },
+    {
+        .name = "a five-byte bit-field run before a byte member, read",
+        .source_path = "tests/tape/volatile-bitfields/five-read.c",
+        .bytes = { UINT64_C(0x8584838281) },
+        .width = 5,
+        .reads = { 2, 1, 1 },
+        .result = INT64_C(0x0584838281),
+    },
+    {
+        .name = "a five-byte bit-field run before a byte member, written",
+        .source_path = "tests/tape/volatile-bitfields/five-write.c",
+        .bytes = { UINT64_C(0x8584838281) },
+        .written = { UINT64_C(0x9abcdef012) },
+        .width = 5,
+        .reads = { 2, 1, 1 },
+        .writes = { 2, 1, 1 },
+        .result = 7,
+    },
+    {
+        .name = "a six-byte bit-field run before a byte member",
+        .source_path = "tests/tape/volatile-bitfields/six-read.c",
+        .bytes = { UINT64_C(0x868584838281) },
+        .width = 6,
+        .reads = { 2, 1, 1 },
+        .result = INT64_C(0x068584838281),
+    },
+    {
+        .name = "a seven-byte bit-field run before a byte member",
+        .source_path = "tests/tape/volatile-bitfields/seven-read.c",
+        .bytes = { UINT64_C(0x87868584838281) },
+        .width = 7,
+        .reads = { 3, 1, 1 },
+        .result = INT64_C(0x07868584838281),
+    },
+    {
+        .name = "a union's bit-field has its own storage unit",
+        .source_path = "tests/tape/volatile-bitfields/union-read.c",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 0x38281,
+    },
     {
         .name = "the issue's discard",
         .source = "void discard(volatile int* p)\n{\n    (void)*p;\n}\nlong run(long address)\n{\n    discard((volatile int*)address);\n    return 1;\n}\n",
@@ -4973,6 +5187,149 @@ static const TapeTestVolatile tape_test_volatiles[] = {
         .writes = { 1, 1, 1 },
         .result = 9,
     },
+    {
+        .name = "a used assignment keeps its written value",
+        .source_path = "tests/tape/volatile-assignments/assign.c",
+        .bytes = { 0x84838281u },
+        .written = { 0x5a5a1234u },
+        .width = 4,
+        .writes = { 1, 1, 1 },
+        .result = 0x5a5a1234,
+    },
+    {
+        .name = "a used integer compound assignment keeps its written value",
+        .source_path = "tests/tape/volatile-assignments/compound.c",
+        .bytes = { 0x84838281u },
+        .written = { 0x84838283u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 0x84838283u,
+    },
+    {
+        .name = "a used prefix increment keeps its written value",
+        .source_path = "tests/tape/volatile-assignments/prefix.c",
+        .bytes = { 0x84838281u },
+        .written = { 0x84838282u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 0x84838282u,
+    },
+    {
+        .name = "a used prefix decrement keeps its converted narrow value",
+        .source_path = "tests/tape/volatile-assignments/prefix-wrap.c",
+        .bytes = { 0 },
+        .written = { 255 },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 255,
+    },
+    {
+        .name = "a used postfix increment still keeps its previous value",
+        .source_path = "tests/tape/volatile-assignments/postfix.c",
+        .bytes = { 0x84838281u },
+        .written = { 0x84838282u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 0x84838281u,
+    },
+    {
+        .name = "a used assignment keeps the destination's signed narrow value",
+        .source_path = "tests/tape/volatile-assignments/narrow.c",
+        .bytes = { 0 },
+        .written = { 0x81 },
+        .width = 1,
+        .writes = { 1, 1, 1 },
+        .result = -127,
+    },
+    {
+        .name = "a used multiply assignment keeps its converted narrow value",
+        .source_path = "tests/tape/volatile-assignments/compound-wrap.c",
+        .bytes = { 0x8281 },
+        .written = { 0x0381 },
+        .width = 2,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 0x0381,
+    },
+    {
+        .name = "a used assignment keeps its converted boolean value",
+        .source_path = "tests/tape/volatile-assignments/bool.c",
+        .bytes = { 0 },
+        .written = { 1 },
+        .width = 1,
+        .writes = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "a used volatile pointer assignment keeps its written value",
+        .source_path = "tests/tape/volatile-assignments/pointer.c",
+        .bytes = { UINT64_C(0x8887868584838281) },
+        .written = { 0 },
+        .width = 8,
+        .writes = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "a used assignment keeps its converted float value",
+        .source_path = "tests/tape/volatile-assignments/float.c",
+        .bytes = { 0 },
+        .written = { 0x3fa00000u },
+        .width = 4,
+        .writes = { 1, 1, 1 },
+        .result = 125,
+    },
+    {
+        .name = "a used double compound assignment keeps its written value",
+        .source_path = "tests/tape/volatile-assignments/double-compound.c",
+        .bytes = { UINT64_C(0x400c000000000000) },
+        .written = { UINT64_C(0x4014000000000000) },
+        .width = 8,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 5,
+    },
+    {
+        .name = "a used long double assignment keeps a private value",
+        .source_path = "tests/tape/volatile-assignments/long-double.c",
+        .bytes = { UINT64_C(0x8000000000000000), 0x4000 },
+        .written = { UINT64_C(0xc000000000000000), 0x3fff },
+        .width = 10,
+        .writes = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "a used 128-bit assignment keeps a private value",
+        .source_path = "tests/tape/volatile-assignments/int128.c",
+        .bytes = { 1, 2 },
+        .written = { 13, 7 },
+        .width = 16,
+        .writes = { 2, 1, 1 },
+        .result = 13,
+    },
+    {
+        .name = "a used bit-field assignment keeps its narrowed value",
+        .source_path = "tests/tape/volatile-assignments/bitfield.c",
+        .bytes = { 0x84838281u },
+        .written = { 0x12348281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 0x1234,
+    },
+    {
+        .name = "a used signed bit-field assignment keeps its extended value",
+        .source_path = "tests/tape/volatile-assignments/signed-bitfield.c",
+        .bytes = { 0x84838281u },
+        .written = { 0x80018281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = -32767,
+    },
 };
 
 #define BUSTER_TAPE_TEST_TRAP_FLAG 0x100u
@@ -5126,7 +5483,16 @@ static bool tape_test_volatile(const TapeTestPaths* paths, bool cross_check)
     {
         const TapeTestVolatile* const test = &tape_test_volatiles[i];
         uint64_t size = 0;
-        uint8_t* object = tape_test_write(paths->source, test->source, strlen(test->source)) ? tape_test_objects(paths, test->name, &size) : NULL;
+        uint64_t source_size = test->source != NULL ? strlen(test->source) : 0;
+        uint8_t* const source_bytes = test->source_path != NULL ? tape_test_read(test->source_path, &source_size) : NULL;
+        const void* const source = test->source_path != NULL ? source_bytes : (const void*)test->source;
+        const bool source_written = source != NULL && tape_test_write(paths->source, source, source_size);
+        free(source_bytes);
+        if (!source_written)
+        {
+            fprintf(stderr, "test-tape: volatile, %s: could not read or write its source\n", test->name);
+        }
+        uint8_t* object = source_written ? tape_test_objects(paths, test->name, &size) : NULL;
         bool passed = object != NULL && tape_test_volatile_run(test, object, size, "the tape path");
         free(object);
         if (cross_check)
@@ -5218,7 +5584,12 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         const TapeTestRefusal* const test = &tape_test_refusals[i];
         tape_test_pic = test->pic;
-        const bool source = tape_test_write(paths.source, test->source, strlen(test->source));
+        uint64_t source_size = 0;
+        uint8_t* const source_bytes = test->source_path != NULL ? tape_test_read(test->source_path, &source_size) : NULL;
+        const char* const source_text = test->source_path != NULL ? (const char*)source_bytes : test->source;
+        const uint64_t source_length = test->source_path != NULL ? source_size : source_text != NULL ? strlen(source_text) : 0;
+        const bool source = source_text != NULL && tape_test_write(paths.source, source_text, source_length);
+        free(source_bytes);
         bool passed = source;
         if (!source)
         {

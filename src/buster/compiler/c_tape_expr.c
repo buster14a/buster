@@ -457,8 +457,82 @@ static inline void tape_cc_effect_check(TapeCC* cc)
     }
 }
 
+// A volatile assignment's result is the converted value written, not another read of the destination (#4280).
+// Ordinary scalars keep that value in a register (or as an immediate). A bit-field and the values represented in
+// memory keep a private, unqualified temporary, so their later use cannot reread the volatile object either.
+static __attribute__((noinline, cold)) void tape_cc_store_volatile_result(TapeCC* cc, TapeValue* place, TapeValue* value)
+{
+    const uint32_t type = tape_cc_unqualified(place->type);
+    const uint32_t to = tape_cc_class(cc, type);
+    if (tape_class_in(to, BUSTER_TAPE_CLASSES_SCALAR))
+    {
+        const uint32_t from = tape_cc_decay(cc, value);
+        tape_cc_convert(cc, value, from, type);
+        if (value->kind != TAPE_VALUE_IMM)
+        {
+            if (tape_class_in(to, BUSTER_TAPE_CLASSES_GP))
+            {
+                tape_cc_to_reg(cc, value, to);
+            }
+            else
+            {
+                tape_cc_to_xmm(cc, value, to);
+            }
+        }
+        tape_cc_store_classes(cc, place, value, to, to);
+        tape_cc_release(cc, place);
+        *place = *value;
+        // The store consumed the value's register; the expression now owns it instead.
+        if (place->kind == TAPE_VALUE_REG)
+        {
+            cc->gp_free &= ~(1u << place->reg);
+        }
+        else if (place->kind == TAPE_VALUE_XMM)
+        {
+            cc->xmm_free &= ~(1u << place->reg);
+        }
+    }
+    else
+    {
+        const uint32_t size = tape_cc_size(cc, type);
+        const uint32_t align = tape_cc_align(cc, type);
+        TapeValue result = {
+            .type = type,
+            .kind = TAPE_VALUE_LOCAL,
+            .reg = TAPE_RBP,
+            .flags = BUSTER_TAPE_VALUE_TEMPORARY,
+            .disp = tape_cc_temp_slot(cc, size, align),
+        };
+        if (to == TAPE_CLASS_BITFIELD)
+        {
+            // Its other bits belong only to this temporary, and must be defined before the field's masked store.
+            tape_cc_zero(cc, &result, size);
+        }
+        tape_cc_store(cc, &result, value);
+        *value = result;
+        if (tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128))
+        {
+            // A volatile 128-bit integer is two 8-byte accesses, as its load is; an ordinary record copy may use
+            // one vector access, which would change the width of the observable stores.
+            tape_cc_ready(cc, place);
+            TapeValue high = *place;
+            high.disp += 8;
+            tape_cc_wide_half_load(cc, TAPE_R11, &result, false);
+            tape_x_rm(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, place, 0);
+            tape_cc_wide_half_load(cc, TAPE_R11, &result, true);
+            tape_x_rm(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, &high, 0);
+        }
+        else
+        {
+            tape_cc_store(cc, place, value);
+        }
+        tape_cc_release(cc, place);
+        *place = result;
+    }
+}
+
 // place op= value, for the operator `token` (TAPE_STAR to TAPE_PIPE). The place is vtop[-1], the value vtop[0];
-// the place stays as the result.
+// an ordinary place stays as the result; a volatile one's converted value is kept separately.
 static void tape_cc_compound(TapeCC* cc, uint32_t token)
 {
     TapeValue* const place = cc->vtop - 1;
@@ -470,7 +544,8 @@ static void tape_cc_compound(TapeCC* cc, uint32_t token)
     }
     uint32_t vc = tape_cc_decay(cc, value);
     tape_cc_ready(cc, place);
-    const bool in_place = ((BUSTER_TAPE_KINDS_MEMORY >> place->kind) & 1u) != 0 && tape_class_in(vc, BUSTER_TAPE_CLASSES_INTEGER) &&
+    const bool keep_value = (tape_cc_own_qualifiers(place->type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0;
+    const bool in_place = !keep_value && ((BUSTER_TAPE_KINDS_MEMORY >> place->kind) & 1u) != 0 && tape_class_in(vc, BUSTER_TAPE_CLASSES_INTEGER) &&
                           ((tape_class_in(pc, BUSTER_TAPE_CLASSES_INTEGER) && pc != TAPE_CLASS_BOOL && (token == TAPE_PLUS || token == TAPE_MINUS || token == TAPE_AMP || token == TAPE_CARET || token == TAPE_PIPE)) ||
                            (pc == TAPE_CLASS_PTR && (token == TAPE_PLUS || token == TAPE_MINUS)));
     if (in_place)
@@ -523,10 +598,15 @@ static void tape_cc_compound(TapeCC* cc, uint32_t token)
         (void)tape_cc_load_copy(cc, place, current);
         tape_cc_binary(cc, token, current, operand);
         cc->vtop = current;
-        tape_cc_store(cc, place, current);
+        if (keep_value)
+        {
+            tape_cc_store_volatile_result(cc, place, current);
+        }
+        else
+        {
+            tape_cc_store(cc, place, current);
+        }
     }
-    // (The object written is the value: discarded, a volatile one isn't read back, #4196.)
-    place->flags |= (uint8_t)BUSTER_TAPE_WRITTEN_MARK(place->type);
     cc->vtop = place;
 }
 
@@ -575,18 +655,24 @@ static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before, uint32_t
                 tape_cc_enum_conversion(cc, value->type, place->type);
             }
         }
-        tape_cc_store_classes(cc, place, value, to, from);
-        // (A record's assignment's value is no object, #3820. A volatile object's is the object written, #4196:
-        // discarded, it isn't read back.)
-        place->flags |= (uint8_t)((uint32_t)(to == TAPE_CLASS_RECORD) * BUSTER_TAPE_VALUE_TEMPORARY | BUSTER_TAPE_WRITTEN_MARK(place->type));
-        if (constant)
+        if (__builtin_expect((tape_cc_own_qualifiers(place->type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0, 0))
         {
-            // The assignment's value is the constant, as the object's type holds it: no reading back.
-            tape_cc_release(cc, place);
-            place->kind = TAPE_VALUE_IMM;
-            place->index = 0;
-            place->flags = 0;
-            place->imm = tape_imm_normalize(tape_cc_class(cc, place->type), imm);
+            tape_cc_store_volatile_result(cc, place, value);
+        }
+        else
+        {
+            tape_cc_store_classes(cc, place, value, to, from);
+            // (A record's assignment's value is no object, #3820.)
+            place->flags |= (uint8_t)((uint32_t)(to == TAPE_CLASS_RECORD) * BUSTER_TAPE_VALUE_TEMPORARY | BUSTER_TAPE_WRITTEN_MARK(place->type));
+            if (constant)
+            {
+                // The assignment's value is the constant, as the object's type holds it: no reading back.
+                tape_cc_release(cc, place);
+                place->kind = TAPE_VALUE_IMM;
+                place->index = 0;
+                place->flags = 0;
+                place->imm = tape_imm_normalize(tape_cc_class(cc, place->type), imm);
+            }
         }
         cc->vtop = place;
     }
@@ -3885,6 +3971,12 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
         if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_PACKED) != 0, 0))
         {
             tape_cc_packed_operand(cc, 0);
+        }
+        if (__builtin_expect(cc->constant != 0 && cc->unevaluated == 0, 0))
+        {
+            // The right operand's value alone cannot prove that the whole initializer is constant. The full
+            // checker distinguishes GNU constant commas from a discarded read or effect that requires evaluation.
+            tape_cc_bail(cc, "a comma operator in a constant initializer");
         }
         if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
         {
