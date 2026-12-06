@@ -4145,8 +4145,9 @@ static __attribute__((noinline)) uint8_t tape_cc_record_x87(const TapeCC* cc, co
 // pointer of the type is compatible with, so storing it in an `int*`, passing it or returning it leaves as clang's
 // -Waddress-of-packed-member does, and a cast to a pointer to bytes or void, which clang takes as said on purpose,
 // doesn't. The record's own members (its layout, initializers, -g's entries) keep the type: only the lookup's slot has
-// the copy, so a member access costs what it did. (Narrower than clang: a record, an array or a pointer member, the
-// address compared, in sizeof's operand or cast to another aligned pointer.) Under -w there is no warning to leave for,
+// the copy, so a member access costs what it did. A member's member (`s.in.x`), a record, an array or a pointer
+// member, and an address that is an operand (compared, in sizeof's operand, cast to another aligned pointer, passed
+// to `...`) are tape_cc_address_packed's (#4109). Under -w there is no warning to leave for,
 // and an incompatible pointer is an error -w keeps: the member keeps its type (the RAD Debugger's PE headers).
 static __attribute__((noinline, cold)) uint32_t tape_cc_packed_view(TapeCC* cc, uint32_t type)
 {
@@ -4155,8 +4156,35 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_packed_view(TapeCC* cc, 
     if (!cc->request->quiet && (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && tape_cc_align(cc, type) > 1u && cls != TAPE_CLASS_RECORD && cls != TAPE_CLASS_ARRAY && cls != TAPE_CLASS_BITFIELD &&
         cls != TAPE_CLASS_FUNCTION)
     {
-        const uint32_t copy = tape_cc_type_new(cc, cc->types[type >> BUSTER_TAPE_TYPE_SHIFT], cls);
+        TapeType copied = cc->types[type >> BUSTER_TAPE_TYPE_SHIFT];
+        copied.marks |= BUSTER_TAPE_MARK_PACKED_VIEW;
+        const uint32_t copy = tape_cc_type_new(cc, copied, cls);
         view = copy == BUSTER_TAPE_T_UNSUPPORTED ? type : copy | (type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS);
+    }
+    return view;
+}
+
+// The packed view of a scalar type that a packed record's member's member has (`s.in.x`, #4109): a view each type, the
+// first few kept (tape_cc_packed_view); a view's own view is itself.
+static __attribute__((noinline, cold)) uint32_t tape_cc_packed_view_of(TapeCC* cc, uint32_t type)
+{
+    const uint32_t base = type >> BUSTER_TAPE_TYPE_SHIFT;
+    const uint32_t qualifiers = type & BUSTER_TAPE_TYPE_QUALIFIERS;
+    uint32_t view = (cc->types[base].marks & BUSTER_TAPE_MARK_PACKED_VIEW) != 0 ? type : 0u;
+    for (uint32_t i = 0; view == 0 && i < cc->packed_view_count; i += 1)
+    {
+        view = cc->packed_view_bases[i] == base ? cc->packed_views[i] | qualifiers : 0u;
+    }
+    if (view == 0)
+    {
+        const uint32_t made = tape_cc_packed_view(cc, BUSTER_TAPE_TYPE(base));
+        if (made != BUSTER_TAPE_TYPE(base) && cc->packed_view_count < sizeof(cc->packed_views) / sizeof(cc->packed_views[0]))
+        {
+            cc->packed_view_bases[cc->packed_view_count] = base;
+            cc->packed_views[cc->packed_view_count] = made;
+            cc->packed_view_count += 1;
+        }
+        view = made | qualifiers;
     }
     return view;
 }
@@ -4809,6 +4837,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                                       (BUSTER_TAPE_CLASS_BIT(tape_cc_class(cc, last)) & (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_ARRAY) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_RECORD))) != 0 &&
                                       (cc->types[last >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
                 record->flags |= BUSTER_TAPE_TYPE_COMPLETE | (f->packed ? BUSTER_TAPE_TYPE_PACKED : 0) | (flexible ? BUSTER_TAPE_TYPE_FLEXIBLE : 0);
+                cc->packed_records += (uint32_t)(f->packed && !cc->request->quiet);
                 record->qualified = f->qualified;
                 record->abi = f->memory || size > 16u || size == 0 ? BUSTER_TAPE_ABI_MEMORY : f->abi;
                 if (size == 16u && f->memory && cc->bail == NULL)

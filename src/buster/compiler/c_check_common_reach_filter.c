@@ -559,7 +559,11 @@ static void check_common_reach_step(const CheckCommonReachFilter* filter, const 
         const uint32_t index = graph->operand1[node];
         const uint32_t classes = operand < count ? check_common_reach_class(filter, stream->value_types[operand]) : 0;
         const bool dereference = (dereferences >> lane & 1) != 0;
-        const bool subscript = !dereference && index < count && (filter->traits[index] & BUSTER_CHECK_TRAIT_INTEGER) != 0 && (classes & BUSTER_CHECK_CLASS_ARRAY) != 0;
+        // Either order (`a[4]`, `4[a]`): check_common_own takes the operand that is an array or a pointer as the base (#4109).
+        const uint32_t reversed = !dereference && index < count ? check_common_reach_class(filter, stream->value_types[index]) : 0;
+        const bool subscript = !dereference && index < count &&
+                               (((filter->traits[index] & BUSTER_CHECK_TRAIT_INTEGER) != 0 && (classes & BUSTER_CHECK_CLASS_ARRAY) != 0) ||
+                                (operand < count && (filter->traits[operand] & BUSTER_CHECK_TRAIT_INTEGER) != 0 && (reversed & BUSTER_CHECK_CLASS_ARRAY) != 0));
         kept |= (uint64_t)(subscript || (dereference && (classes & BUSTER_CHECK_CLASS_NULLPTR) != 0) ? 1u : 0u) << lane;
     }
     rows &= ~kept;

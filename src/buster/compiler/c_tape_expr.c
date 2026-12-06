@@ -1277,6 +1277,41 @@ static __attribute__((noinline, cold)) void tape_cc_plain_check(TapeCC* cc, cons
     }
 }
 
+// Whether `type` is a packed record's member's address: a pointer to the member's packed view (tape_cc_address_packed,
+// #4109), which only a unit with a packed record has (TapeCC.packed_records).
+static inline bool tape_cc_packed_pointer(const TapeCC* cc, uint32_t type)
+{
+    return (type & BUSTER_TAPE_TYPE_DEPTH) == 1u && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].marks & BUSTER_TAPE_MARK_PACKED_VIEW) != 0;
+}
+
+// A variadic call's arguments that are a packed record's member's address (tape_cc_address_packed, #4109): no parameter
+// converts them, so clang keeps its -Waddress-of-packed-member.
+static __attribute__((noinline, cold)) void tape_cc_packed_variadic(TapeCC* cc, const TapeValue* args, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        if (tape_cc_packed_pointer(cc, args[i].type))
+        {
+            tape_cc_bail_warning(cc, "a packed record's member's address as a variadic argument (-Waddress-of-packed-member)");
+        }
+    }
+}
+
+// A builtin's arguments that are a packed record's member's address (#4109): the builtins that check their own
+// arguments' types, as the atomic ones and __builtin_constant_p do, convert them to no parameter's type, so clang keeps
+// its -Waddress-of-packed-member. (Wider than clang for a builtin with a prototype, as __builtin_prefetch's `const
+// void *`, which discards it: the unit leaves needlessly.)
+static __attribute__((noinline, cold)) void tape_cc_packed_builtin(TapeCC* cc, const TapeValue* args, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        if (tape_cc_packed_pointer(cc, args[i].type))
+        {
+            tape_cc_bail_warning(cc, "a packed record's member's address as a builtin's argument (-Waddress-of-packed-member)");
+        }
+    }
+}
+
 static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
 {
     TapeOp* const op = cc->otop;
@@ -1332,6 +1367,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     }
     if (callee->kind == TAPE_VALUE_BUILTIN)
     {
+        if (__builtin_expect(cc->packed_records != 0, 0))
+        {
+            tape_cc_packed_builtin(cc, args, argc);
+        }
         tape_cc_builtin(cc, callee, args, argc);
         return;
     }
@@ -1373,6 +1412,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     else if (argc < param_count || (argc > param_count && !variadic))
     {
         tape_cc_bail(cc, "a call with the wrong number of arguments");
+    }
+    else if (__builtin_expect(cc->packed_records != 0, 0) && argc > param_count)
+    {
+        tape_cc_packed_variadic(cc, args + param_count, argc - param_count);
     }
     if (__builtin_expect(result_class >= TAPE_CLASS_RECORD, 0) && (result_class == TAPE_CLASS_UNSUPPORTED || result_class == TAPE_CLASS_ARRAY || tape_cc_result_refused(cc, result_type, result_class)))
     {
@@ -3468,6 +3511,42 @@ static __attribute__((noinline, cold)) void tape_cc_sizeof_division(TapeCC* cc, 
     }
 }
 
+// `&` of a packed record's member whose type wants more alignment than packing gives (tape_cc_member_packed, #4109):
+// clang's -Waddress-of-packed-member, unless the address is converted at once to an integer, or to a pointer to bytes,
+// to void or to another type of alignment 1. Where the member is a record, an array or a pointer, the unit leaves. A
+// scalar's address is a pointer to its packed view (tape_cc_packed_view), which no pointer of another type is
+// compatible with, so that its conversion to one leaves; its shape (BUSTER_TAPE_LAST_PACKED) makes an operator but such
+// a cast leave (tape_cc_packed_operand). Under -w no record is looked at (TapeCC.packed_records).
+static __attribute__((noinline, cold)) uint32_t tape_cc_address_packed(TapeCC* cc, TapeValue* v)
+{
+    const uint32_t cls = tape_cc_class(cc, v->type);
+    if ((v->type & BUSTER_TAPE_TYPE_DEPTH) != 0 || cls == TAPE_CLASS_RECORD || cls == TAPE_CLASS_ARRAY)
+    {
+        tape_cc_bail_warning(cc, "the address of a packed record's member that is a record, an array or a pointer (-Waddress-of-packed-member)");
+    }
+    else
+    {
+        v->type = tape_cc_packed_view_of(cc, v->type);
+    }
+    cc->misaligned = (TapeValue){ .kind = TAPE_VALUE_NONE };
+    return BUSTER_TAPE_LAST_PACKED;
+}
+
+// An operand that is a packed record's member's address (BUSTER_TAPE_LAST_PACKED, #4109): clang's
+// -Waddress-of-packed-member, but for a cast to `to` that is an integer's, or a pointer to a type that is incomplete
+// (void) or of alignment 1 (`to` is 0 for any other operator).
+static __attribute__((noinline, cold)) void tape_cc_packed_operand(TapeCC* cc, uint32_t to)
+{
+    const uint32_t cls = to != 0 ? tape_cc_class(cc, to) : TAPE_CLASS_VOID;
+    const uint32_t pointee = cls == TAPE_CLASS_PTR ? tape_cc_pointee(cc, to) : 0u;
+    const bool discarded = tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) ||
+                           (cls == TAPE_CLASS_PTR && (!tape_cc_type_complete(cc, pointee) || tape_cc_class(cc, pointee) == TAPE_CLASS_FUNCTION || tape_cc_align(cc, pointee) <= 1u));
+    if (!discarded)
+    {
+        tape_cc_bail_warning(cc, "the address of a packed record's member as an operand (-Waddress-of-packed-member)");
+    }
+}
+
 static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
 {
     const TapeOp op = *cc->otop;
@@ -3487,6 +3566,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             if (__builtin_expect(((op.a | before) & tape_binary_triggers[at]) != 0, 0))
             {
                 tape_cc_precedence_check(cc, op.token, op.a, before);
+            }
+            if (__builtin_expect(((op.a | before) & BUSTER_TAPE_LAST_PACKED) != 0, 0))
+            {
+                tape_cc_packed_operand(cc, 0);
             }
             uint32_t shape = tape_binary_shapes[at];
             if (((BUSTER_TAPE_BINARY_OPERANDS >> at) & 1u) != 0)
@@ -3518,6 +3601,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             tape_cc_assign(cc, op.token, before, op.flags & BUSTER_TAPE_OP_DECLARATION);
             break;
         case TAPE_OP_UNARY:
+            if (__builtin_expect((before & BUSTER_TAPE_LAST_PACKED) != 0, 0))
+            {
+                tape_cc_packed_operand(cc, 0);
+            }
             switch (op.token)
             {
                 case TAPE_STAR: tape_cc_deref(cc, cc->vtop, true); break;
@@ -3543,8 +3630,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                     const bool element = v->kind == TAPE_VALUE_IND && v->index != 0;
                     const bool symbol = v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT || (v->kind == TAPE_VALUE_IND && v->sym != 0);
                     const bool weak = symbol && (cc->compiled->syms[v->sym].flags & BUSTER_TAPE_SYM_WEAK) != 0;
+                    // (A packed record's member that wants more alignment, tape_cc_member_packed: #4109.)
+                    const uint32_t packed = __builtin_expect(cc->packed_records != 0, 0) && tape_cc_value_same(v, &cc->misaligned) ? tape_cc_address_packed(cc, cc->vtop) : 0u;
                     tape_cc_address(cc, cc->vtop);
-                    cc->last = (uint32_t)(!element && !weak) * BUSTER_TAPE_LAST_ADDRESS;
+                    cc->last = (uint32_t)(!element && !weak) * BUSTER_TAPE_LAST_ADDRESS | packed;
                     break;
                 }
                 case TAPE_INC:
@@ -3577,6 +3666,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
         {
             TapeValue* const v = cc->vtop;
             const uint32_t to = tape_cc_class(cc, op.a);
+            if (__builtin_expect((before & BUSTER_TAPE_LAST_PACKED) != 0, 0))
+            {
+                tape_cc_packed_operand(cc, to == TAPE_CLASS_VOID ? 0u : op.a);
+            }
             if (to == TAPE_CLASS_VOID)
             {
                 // (A builtin function's name not called is clang's error, #3820.)
@@ -3621,6 +3714,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
         case TAPE_OP_OROR:
         {
             TapeValue* const b = cc->vtop;
+            if (__builtin_expect((before & BUSTER_TAPE_LAST_PACKED) != 0, 0))
+            {
+                tape_cc_packed_operand(cc, 0);
+            }
             const uint32_t cls = tape_cc_decay_truth(cc, b);
             const bool is_and = op.kind == TAPE_OP_ANDAND;
             if (__builtin_expect(b->kind == TAPE_VALUE_IMM, 0))
@@ -3669,6 +3766,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
         }
         case TAPE_OP_TERNARY:
         {
+            if (__builtin_expect((before & BUSTER_TAPE_LAST_PACKED) != 0, 0))
+            {
+                tape_cc_packed_operand(cc, 0);
+            }
             // (Both arms nonzero integer constants: a truth clang knows, #3820.)
             const uint32_t second = (cc->vtop->kind == TAPE_VALUE_IMM) & (cc->vtop->imm != 0) & tape_class_in(tape_cc_class(cc, cc->vtop->type), BUSTER_TAPE_CLASSES_INTEGER);
             const uint32_t first = (op.flags & BUSTER_TAPE_OP_CONSTANT) != 0
@@ -3883,6 +3984,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
         case TAPE_OP_SIZEOF:
         {
             TapeValue* const v = cc->vtop;
+            if (__builtin_expect((before & BUSTER_TAPE_LAST_PACKED) != 0, 0))
+            {
+                tape_cc_packed_operand(cc, 0);
+            }
             const uint32_t cls = tape_cc_class(cc, v->type);
             uint64_t value = 1;
             // A parameter declared as an array is a pointer: clang asks whether its size was meant (#3820). So does
@@ -4047,6 +4152,10 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
     {
         BUSTER_TAPE_STREAM_REFUSE(cc, "a comma operator");
         tape_cc_dead_check(cc);
+        if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_PACKED) != 0, 0))
+        {
+            tape_cc_packed_operand(cc, 0);
+        }
         if (__builtin_expect(cc->constant != 0 && cc->constant_p == 0 && cc->unevaluated == 0, 0))
         {
             // The right operand's value alone cannot prove that the whole initializer is constant. The full
@@ -4093,7 +4202,10 @@ static inline __attribute__((always_inline)) void tape_expr_binary(TapeCC* cc, u
         // The left operand's class and where the operator came from wait for a constant right operand (#3820).
         TapeOp op = { .kind = (uint8_t)(is_and ? TAPE_OP_ANDAND : TAPE_OP_OROR), .prec = (uint8_t)prec, .token = (uint8_t)token, .b = cc->last & BUSTER_TAPE_LAST_EFFECT, .c = cls | (*operator_data != 0) * BUSTER_TAPE_LOGICAL_MACRO };
         const uint32_t left = cc->last;
-        cc->last = 0;
+        if (__builtin_expect((left & BUSTER_TAPE_LAST_PACKED) != 0, 0))
+        {
+            tape_cc_packed_operand(cc, 0);
+        }
         if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH))
         {
             tape_cc_bail(cc, "a logical operator on a value that isn't scalar");
@@ -4114,9 +4226,11 @@ static inline __attribute__((always_inline)) void tape_expr_binary(TapeCC* cc, u
         }
         else
         {
+            // (tape_cc_to_flags reads the operand's shape: `&x && y` is clang's -Wpointer-bool-conversion.)
             tape_cc_to_flags(cc, a, cls);
             op.a = is_and ? tape_cc_flags_branch_false(cc, a) : tape_cc_flags_branch_true(cc, a);
         }
+        cc->last = 0;
         cc->vtop -= 1;
         tape_cc_push_op(cc, op);
     }
@@ -4148,6 +4262,10 @@ static __attribute__((noinline)) void tape_expr_question(TapeCC* cc)
     while (cc->otop->prec > 3u)
     {
         tape_cc_reduce(cc);
+    }
+    if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_PACKED) != 0, 0))
+    {
+        tape_cc_packed_operand(cc, 0);
     }
     BUSTER_TAPE_STREAM_QUESTION(cc);
     tape_cc_spill_before_branch(cc);
@@ -4193,6 +4311,10 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
     TapeOp* const op = cc->otop;
     if (op->kind == TAPE_OP_TERNARY)
     {
+        if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_PACKED) != 0, 0))
+        {
+            tape_cc_packed_operand(cc, 0);
+        }
         state = TAPE_EXPR_OPERAND;
         BUSTER_TAPE_STREAM_COLON(cc);
         TapeValue* const x = cc->vtop;
@@ -4302,8 +4424,45 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
     return state;
 }
 
-// `]`: the subscript closes.
-static inline __attribute__((always_inline)) TapeExprState tape_expr_close_index(TapeCC* cc)
+// Clang's -Warray-bounds for a constant subscript of an array, which the full pipeline gives (check_common_own, #4109):
+// the unit leaves where the subscript is diagnosed (tape_cc_diagnosed) and its index is before the array's start or
+// past its end. One past the end is an address, and stays, only as `&`'s operand through parentheses (`&a[3]`,
+// `&(a)[3]`, and `&a[3].x` or `&m[2][0]`, whose suffixes come after this subscript closes). The array is the operand
+// that has the array type, so `4[a]` counts. A brace's element is checked by neither: one whose subscript is its
+// whole value, through `&`, `*`, casts and a conditional's second arm, as the token after the `]` (`follow`) ends the
+// element (check_common_brace_element). Wider than clang elsewhere, so that the path never misses one: the full
+// pipeline decides an array member that is a flexible array member's emulation (a record's last, whose literal bound
+// the path can't tell from a macro's, or a union's of one element) and the other operands it doesn't check (a cast's
+// or a condition's outside a brace).
+static __attribute__((noinline, cold)) void tape_cc_bounds_check(TapeCC* cc, const TapeValue* array, const TapeValue* index, uint32_t follow)
+{
+    const TapeType* const type = cc->types + (array->type >> BUSTER_TAPE_TYPE_SHIFT);
+    const uint64_t value = (uint64_t)index->imm;
+    if ((type->flags & BUSTER_TAPE_TYPE_COMPLETE) != 0 && type->count != 0 && value >= type->count && tape_cc_diagnosed(cc) &&
+        tape_class_in(tape_cc_class(cc, index->type), BUSTER_TAPE_CLASSES_INTEGER))
+    {
+        const TapeOp* op = cc->otop;
+        while (op > cc->ops && op->kind == TAPE_OP_PAREN && op->token == 0)
+        {
+            op -= 1;
+        }
+        const bool address = op->kind == TAPE_OP_UNARY && op->token == TAPE_AMP;
+        const TapeOp* root = cc->otop;
+        while (root > cc->ops && ((root->kind == TAPE_OP_UNARY && (root->token == TAPE_AMP || root->token == TAPE_STAR)) || root->kind == TAPE_OP_CAST ||
+                                  (root->kind == TAPE_OP_TERNARY && (root->flags & BUSTER_TAPE_OP_ELSE) != 0)))
+        {
+            root -= 1;
+        }
+        const bool element = root == cc->brace_base && (follow == TAPE_COMMA || follow == TAPE_RBRACE);
+        if ((value != type->count || !address) && !element)
+        {
+            tape_cc_bail_warning(cc, "a constant subscript outside its array (-Warray-bounds)");
+        }
+    }
+}
+
+// `]`: the subscript closes. `follow` is the token after it.
+static inline __attribute__((always_inline)) TapeExprState tape_expr_close_index(TapeCC* cc, uint32_t follow)
 {
     while (cc->otop->prec != 0)
     {
@@ -4312,8 +4471,12 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_close_index
     TapeExprState state = TAPE_EXPR_END;
     if (cc->otop->kind == TAPE_OP_INDEX)
     {
+        if (__builtin_expect(((cc->otop->a | cc->last) & BUSTER_TAPE_LAST_PACKED) != 0, 0))
+        {
+            tape_cc_packed_operand(cc, 0);
+        }
         cc->otop -= 1;
-        tape_cc_index(cc, cc->vtop - 1, cc->vtop);
+        tape_cc_index(cc, cc->vtop - 1, cc->vtop, follow);
         cc->vtop -= 1;
         // The element is an operand of no operation of its own (#3820).
         cc->last = 0;
@@ -5544,7 +5707,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 {
                     const void* const next = operator_labels[operator_nexts[kinds[pos + 2u]]];
                     tape_expr_push_ident(cc, data[pos], false);
-                    state = tape_expr_close_index(cc);
+                    state = tape_expr_close_index(cc, kinds[pos + 2u]);
                     pos += 1u + (state != TAPE_EXPR_END);
                     if (state == TAPE_EXPR_OPERATOR)
                     {
@@ -5626,7 +5789,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 {
                     const void* const next = operator_labels[operator_nexts[kinds[pos + 2u]]];
                     tape_expr_push_int(cc, data[pos]);
-                    state = tape_expr_close_index(cc);
+                    state = tape_expr_close_index(cc, kinds[pos + 2u]);
                     pos += 1u + (state != TAPE_EXPR_END);
                     if (state == TAPE_EXPR_OPERATOR)
                     {
@@ -5795,7 +5958,8 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 operator_lbracket:
                 {
                     const void* const next = operand_labels[operand_nexts[pairs[pos + 1u]]];
-                    tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_INDEX, .prec = 0 });
+                    // (The base's shape, for a packed member's address, tape_cc_address_packed.)
+                    tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_INDEX, .prec = 0, .a = cc->last & BUSTER_TAPE_LAST_PACKED });
                     pos += 1;
                     state = TAPE_EXPR_OPERAND;
                     goto *next;
@@ -5804,7 +5968,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 operator_rbracket:
                 {
                     const void* const next = operator_labels[operator_nexts[kinds[pos + 1u]]];
-                    state = tape_expr_close_index(cc);
+                    state = tape_expr_close_index(cc, kinds[pos + 1u]);
                     pos += state != TAPE_EXPR_END;
                     if (state == TAPE_EXPR_OPERATOR)
                     {

@@ -2,8 +2,10 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // #4109's static-address regressions, owned by c_tape_test.c. Sources and case metadata are runtime data: changing
-// an input rebuilds nothing. A warning must leave without an object, at each window/thread arrangement; -w must
-// take the same source. The accepted boundary program runs against its frozen Clang result.
+// an input rebuilds nothing. A warning must leave without an object, at each window/thread arrangement, for its kind's
+// reason (`bounds`, `packed` for a packed member's address made another pointer, `member` for a packed member's
+// address as an operand, or a record's, an array's or a pointer's); -w must take the same source. The accepted
+// programs run against their frozen Clang results.
 
 #include <inttypes.h>
 
@@ -46,7 +48,7 @@ static bool tape_test_static_addresses(const TapeTestPaths* paths)
             ok = source != NULL && tape_test_write(paths->source, (const char*)source, size);
             free(source);
             const bool run = strcmp(kind, "accept") == 0;
-            const char* const reason = strcmp(kind, "bounds") == 0 ? "-Warray-bounds" : strcmp(kind, "packed") == 0 ? "aren't compatible" : NULL;
+            const char* const reason = strcmp(kind, "bounds") == 0 ? "-Warray-bounds" : strcmp(kind, "packed") == 0 ? "aren't compatible" : strcmp(kind, "member") == 0 ? "-Waddress-of-packed-member" : NULL;
             if (ok && run)
             {
                 tape_test_quiet = false;

@@ -96,6 +96,9 @@ comma-assignment-conversions-visit-the-right-operand-first	comma-assignment-conv
 # A brace initializer's or a compound literal's element is checked for -Warray-bounds only by an operator above
 # its subscript, as clang's CheckArrayAccess of the full expression sees the initializer list (#2252).
 brace-elements-array-bounds-only-under-an-operator	brace-elements-array-bounds-only-under-an-operator.c	5	0	4	-	-	brace elements' array bounds only under an operator
+# -Warray-bounds of a record's or a union's array member, either operand order and a dereferenced array's address, in
+# static addresses and bodies; one past the end only under &, flexible array members' emulation, a brace's element (#4109).
+array-bounds-of-members-reversed-and-dereferenced-subscripts	array-bounds-of-members-reversed-and-dereferenced-subscripts.c	14	0	11	-	-	array bounds of members, reversed and dereferenced subscripts
 reverse-conversions-precede-source-ordered-bounds-and-unused-res	reverse-conversions-precede-source-ordered-bounds-and-unused-res.c	6	0	2	-	-	reverse conversions precede source ordered bounds and unused results
 reverse-conversions-preserve-each-inner-comma-marker-before-its	reverse-conversions-preserve-each-inner-comma-marker-before-its.c	6	0	2	-	-	reverse conversions preserve each inner comma marker before its bounds warning
 comma-integer-call-conversions-follow-the-same-reverse-walk	comma-integer-call-conversions-follow-the-same-reverse-walk.c	2	0	0	-	-	comma integer call conversions follow the same reverse walk

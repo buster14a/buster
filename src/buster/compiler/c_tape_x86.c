@@ -190,6 +190,10 @@ typedef enum TapeTypeKind
 #define BUSTER_TAPE_TYPE_X87       0x40u
 #define BUSTER_TAPE_TYPE_UNCLASSED 0x80u
 
+// What a type's copy is for: a packed record's member's view (tape_cc_packed_view), whose address only a cast to an
+// integer or to a pointer to bytes or void takes without clang's -Waddress-of-packed-member (#4109).
+#define BUSTER_TAPE_MARK_PACKED_VIEW 0x01u
+
 // A record with a field that is const itself (#3820), or a record field that has one: as clang's RecordType's
 // hasConstFields, which makes an assignment of the record its error (an array of const elements counts, an array of
 // such records doesn't); and as its default initialization's rule (-Wdefault-const-init-field-unsafe, through a
@@ -295,7 +299,8 @@ struct TapeType
     uint8_t bit_offset;    // a bit-field's first bit in its storage unit
     uint8_t bit_width;
     uint8_t qualified;     // a record's const fields: BUSTER_TAPE_RECORD_CONST_*
-    uint8_t pad[2];
+    uint8_t marks;         // BUSTER_TAPE_MARK_*
+    uint8_t pad;
     uint32_t size;
     uint32_t align;
     uint32_t inner;        // an array's element, a function's result, a bit-field's declared type, an aligned record's original index
@@ -660,6 +665,7 @@ struct TapeCC
     // An expression's stacks.
     TapeValue* vtop;           // the top operand
     TapeOp* otop;              // the top operator
+    const TapeOp* brace_base;  // the bottom of the expression that is a brace's element (tape_cc_brace_element), or NULL
     uint32_t gp_free;          // the temporaries' registers that hold nothing
     uint32_t xmm_free;
 
@@ -904,6 +910,15 @@ struct TapeCC
     uint8_t* deferred_body_pairs;
     uint32_t vector_types[TAPE_BASIC_COUNT][3]; // the operators' vector types by element and size (c_tape_vector.c)
     uint32_t vectors_made;     // vector types made (tape_cc_vector_make): none, and no record holds a vector
+    // Packed records' members whose type wants more alignment than packing gives (#4109): the records made where
+    // warnings are on (none, and a member access looks for nothing), the last member access's value where it is such a
+    // member (TAPE_VALUE_NONE otherwise, tape_cc_member_packed), and the packed views of the types such a member's
+    // members have (tape_cc_packed_view_of).
+    uint32_t packed_records;
+    TapeValue misaligned;
+    uint32_t packed_view_count;
+    uint32_t packed_view_bases[8];
+    uint32_t packed_views[8];
     // Compound literals and statement expressions open in the expression (c_tape_cc.c's tape_cc_compound_*,
     // tape_cc_stmt_expr_*): frames of the expression engine, so that nothing recurses.
     TapeCompound compounds[BUSTER_TAPE_COMPOUND_OPEN];
