@@ -324,10 +324,13 @@ has the scripts, the logs and the dropped first version's round.
 classify operand roles and semantic rules; type-set membership, operand/result
 agreement and terminator masks are vector comparisons. An operand's type is a
 byte permute of two registers holding the 128 types that end with the batch's
-own (all of a function of at most 128 instructions), or of one holding the
-function's first 64 (its parameters' and entry constants'); only a value in
-neither is a byte load of its own, so no read is a hardware gather or an
-accidental four-byte read from a byte column (`ir_operand_types`, #786).
+own (all of a function of at most 128 instructions), or of the two holding the
+function's first 128 (its parameters', its entry constants' and its first frame
+slots' addresses'). A value in neither is past the first 128, so the four bytes
+that end with its type are the column's own: one masked gather reads them for
+all of a batch's such lanes and none past the column (`ir_operand_types`, #786,
+#3449). Until #3449 each such lane was a byte load of its own through a stored
+copy of the operands, and the second window held the first 64 types.
 The rows that end a block are a comparison of the next 16 blocks' ends, and a
 constant's payload is tested against its type's width eight at a time, a gather
 of each half (`ir_constant_fits_batch`, #1379). Reading the payloads from a
@@ -340,6 +343,17 @@ of the payloads' four, took `ir_check_rows` 14% fewer cycles but the compile
 none fewer, and was left out (#1379). Calls, phis, switches and conversions use
 exact scalar handling; a failing vector batch also uses the scalar rule to
 produce the diagnostic.
+
+#3449 measured vector forms of those rules in the batch: a call's arguments and
+an indirect branch's labels 16 at a time, and the parameters', casts', fences'
+and atomic accesses' rules as masks. About half of compiled code's batches hold
+such a row, a call mostly, and the vector forms keep more of the batch's
+registers and masks live across the common path. Over sqlite3.c's, Lua's and
+musl's `--tier1` compiles on the 9700X, the best of three took `ir_check_rows`
+11% fewer ticks in functions under 32 rows and 1% to 2% more in those from 512
+to 8,192, 0.7% more over all 12.7 M rows, so the exact check stays as these
+rules' one implementation and #4317 keeps the design
+([the record](https://github.com/buster14a/buster-performance/tree/67f918d47/docs/measurements/ir-verifier-3449-2026-12-06)).
 
 The verifier's scalar twin, `ir_verify_scalar`, which checked one instruction
 at a time, is deleted (#2924). In #2924's C9 gate on the 9700X, the area of the
@@ -372,13 +386,40 @@ block and then two of that block's interval made a dependent chain that held a
 quarter of the check's cycles; one gather took the check from 250 M to 188 M
 cycles over five sqlite3.c `--tier1` compiles on the 9700X (#1379). A caller
 without scratch, or a tree whose intervals don't fit 16 bits, keeps the block
-gathers. A use at or after its own
-instruction, a phi's and a call's operands, and a failing lane go to the exact
-per-instruction check (`ir_check_operands`), in order, so the first error is
-reported. Proving phis' and calls' operands by the vector rules over their
-extra-array slices took the dominance check from 215 M to 238 M cycles over five
-sqlite3.c `--tier1` compiles on the 9700X: their gathers cost more than the
-exact check's few loads for a two-input phi or a short call (#1379). `dominance_checked` distinguishes complete interval checking from
+gathers.
+
+The uses a batch's columns don't decide go to a stream (`IrUseStream`, #3449):
+a use of a later block's value, a phi's inputs, each at its predecessor's end,
+and the operands a call, a scatter or a ternary intrinsic keeps in the extra
+array that are of another block. Each is a value and the block that uses it.
+Once the stream holds 16, one gather of the values' blocks and one of each
+side's packed interval decide them (`ir_use_flush`): a use is right where its
+value's block is the use's or encloses it. A listed operand of the use's own
+block is compared with the instruction's index 16 at a time
+(`ir_dominance_list`). A batch with a use at or after its instruction in its
+block, a lane that fails the tree, or a stream that held a failing use sends the
+instructions since the stream was last empty to the exact per-instruction check
+(`ir_check_operands`), in order, so the first error is reported. Without a tree
+the batches have none of this work, only the order within a block
+(`ir_check_order`), which is also all the lowered path's proof needs
+(`ir_lowered_ordered`).
+
+Until #3449 every phi's, call's, scatter's and ternary intrinsic's lane went to
+the exact check. #1379 had tried the vector rules over each such instruction's
+own extra-array slice, which took the check from 215 M to 238 M cycles over five
+sqlite3.c `--tier1` compiles: a gather for a two-input phi or a short call costs
+more than the exact check's few loads. The stream pays because its gathers are
+full: 16 uses of whichever instructions came. Over sqlite3.c's, Lua's and
+musl's `--tier1` compiles and sqlite3.c's with `--tier1-passes=+all` on the
+9700X, the dominance check takes 0.877 of main's ticks (6.06 to 5.31 a row over
+14.3 M rows), the lowered path's order proof 0.772, and all of the verifier
+0.941; `benchmark-ir-source`'s `verify` over sqlite3.c's functions goes from
+6.45 ms to 6.13 ms. In functions under 32 rows, 1.1% of the rows, the verifier
+is at 1.018 of main's: their `ir_check_rows`, whose source did not change with
+the stream, measured 0.985 to 1.043 over four builds of it
+([the record](https://github.com/buster14a/buster-performance/tree/67f918d47/docs/measurements/ir-verifier-3449-2026-12-06)).
+
+`dominance_checked` distinguishes complete interval checking from
 structural verification. The verifier does not construct or prove the supplied
 dominator tree: #174 owns that analysis.
 

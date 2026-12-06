@@ -263,7 +263,14 @@ Its third, `c_tape_stream.c`, writes typed streams and no object ([tape-stream](
 command compiles by it yet, and `test-tape-stream` compares its streams with the lowering's.
 `BUSTER_TEST_TAPE_BAILS=FILE` appends the reason the path leaves a unit, and
 `BUSTER_TEST_TAPE_PIPED=FILE` the windows a compile by `--tape-pipe` took
-through the pipe ([the tape guide](tape.md)).
+through the pipe, whose thread such a compile starts before the unit's first
+window ([the tape guide](tape.md)).
+An object the tape path can't write (its directory missing, its device full)
+goes to the full pipeline, which fails to write its own and ends the compile
+with status 1 and `error: could not write object file PATH` (#4217);
+`test-checker-driver`'s
+`check_test_driver_unwritable_object` compiles both cases with the path and with
+`--no-tape` and holds each to that line.
 `-S` of one C file goes to the path too (#3817's step 2), with `-o -` and
 without `-masm=intel`, and prints the object the path made
 ([-S on the tape path](#-s-on-the-tape-path-3817)).
@@ -676,10 +683,25 @@ library that exports the name at another version still listing its names,
 one an unversioned reference places staying placed though a definition
 before it satisfies its versioned one, and a provider of a shared name
 needed for a reference that an archive member after it defines, past a
-lister nothing needs; a reference left to the loader where the needed
-library of its name lists a library off the line, where only a shadowed
-library has it, and in a `-shared` output, but refused where only another
-library lists one off the line; a
+lister nothing needs; a provider's list read in link order: one placed by an
+unversioned reference in the rounds, for a later round's reference, and in
+the unversioned providers' pass, one retained in the round a later reference
+was followed, a reference that chose a library the list names by then
+followed again, and one of a version that isn't its name's default listing
+its names though the program defines the name; a namesake the list names
+passed over for a later exporter, eclipsed or not, in the rounds and in the
+unversioned providers' pass, and a choice the list makes stale twice
+followed again each time, but not one the round needs for the program's
+reference; seven references followed again four times each, a later one's
+choice still followed again; and a reference keeping a listed namesake no
+later library passes for, which a later round needs once a placed provider
+that listed its name no longer is; a reference left to the
+loader where the needed library of its name lists a library off the line,
+where only a shadowed library has it, where the referrer's closure reaches
+one, and in a `-shared` output, but refused where only another library
+lists one off the line; a `DT_NEEDED` name taken for the file on the line by
+that name, as given or as a `-l` search finds it, before a library whose
+soname it is, refused or reaching one off the line; a
 static link's `-l:` script naming a shared
 library, refused needed or not, as GNU ld and lld refuse it, a script given
 by path under `-static` and `-static-pie` taking its `-l` input's archive,

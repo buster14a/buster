@@ -3760,6 +3760,29 @@
           "}\n",
     },
     {
+        // Records of 16 bytes with a __float128 in them leave the path where they are passed or returned (#4096), not
+        // where they are only copied.
+        .name = "records of 16 bytes with a __float128 in them, copied",
+        .argument = 7,
+        .expected = 137,
+        .source =
+          "struct quad { __float128 v; };\n"
+          "union either { __float128 v; long l[2]; };\n"
+          "static union either rows[2];\n"
+          "static struct quad quads[2];\n"
+          "long run(long x)\n"
+          "{\n"
+          "    union either a;\n"
+          "    a.l[0] = x;\n"
+          "    a.l[1] = 3;\n"
+          "    rows[x & 1] = a;\n"
+          "    union either b = rows[x & 1];\n"
+          "    struct quad q = quads[0];\n"
+          "    quads[1] = q;\n"
+          "    return b.l[0] * 10 + b.l[1] + (long)sizeof(q) + (long)_Alignof(union either) + (long)sizeof(quads);\n"
+          "}\n",
+    },
+    {
         .name = "long double: arguments on the stack, results on the x87 stack, variable arguments",
         .argument = 5,
         .expected = INT64_C(-506561731942268889),
@@ -5526,5 +5549,25 @@
           "                  (void)(d + 19.0), (void)(d + 20.0),\n"
           "                  d * 2.0);\n"
           "    return (long)(sum * 4.0);\n"
+          "}\n",
+    },
+    {
+        .name = "atomic stores and loads of a volatile object, a const object loaded, a pointer compared with null constants and a pointer to const, offsetof of arrays' elements, without -w (#4214, #4215, #4216)",
+        .argument = 5,
+        .expected = INT64_C(3880),
+        .loud = true,
+        .source =
+          "struct T { long a; long b[3]; struct { long c[2]; } d[2]; };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    volatile long v = 0;\n"
+          "    long cell = x;\n"
+          "    long* p = &cell;\n"
+          "    const long* c = &cell;\n"
+          "    __atomic_store_n(&v, x + 1, 5);\n"
+          "    __atomic_store_n(&v, __atomic_load_n(&v, 0) * 2, 0);\n"
+          "    long r = __atomic_load_n(&v, 5) + __atomic_load_n(c, 5) + __atomic_fetch_add(&v, 3, 5);\n"
+          "    r += (p != 0) + (p == (long*)0) * 2 + (0 == p) * 4 + (p == c) * 8;\n"
+          "    return r * 100 + (long)__builtin_offsetof(struct T, d[1].c[1]) + (long)__builtin_offsetof(struct T, b[2]);\n"
           "}\n",
     },

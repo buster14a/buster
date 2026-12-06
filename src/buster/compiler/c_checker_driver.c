@@ -19542,14 +19542,20 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             if (tape_ready)
             {
                 uint32_t tape_tokens = 0;
-                // The windows the generator took through the pipe (c_tape_pipe.c's four ways), all 0 where the compile
-                // ran on one thread: the affinity held it to one CPU, or the pipe's memory or thread couldn't be had.
-                uint32_t tape_pipe_windows[4] = { 0 };
+                // The windows the generator took through the pipe (c_tape_pipe.c's four ways) and the threads it
+                // started, all 0 where the compile ran on one thread: the affinity held it to one CPU, or the pipe's
+                // memory or thread couldn't be had.
+                uint32_t tape_pipe_windows[BUSTER_C_TAPE_PIPE_COUNTS] = { 0 };
+                // A test's piped compile, which says whether it piped (BUSTER_TEST_TAPE_PIPED, below), starts the
+                // front's thread before the unit's first window, so that a unit of one window, which starts none
+                // otherwise, runs through it too: the checks that ask are checks of the pipe's thread.
+                const char* const tape_piped = tape_pipe ? getenv("BUSTER_TEST_TAPE_PIPED") : NULL;
                 CTapeRequest tape_request = check_driver_tape_request(&options, &tape_search, predef_buf, predef_len, flt_eval_method, unwind_tables, quiet);
                 tape_request.input_path = path;
                 tape_request.output_path = output;
                 tape_request.release = release;
                 tape_request.tape_pipe = tape_pipe;
+                tape_request.tape_pipe_thread = tape_piped != NULL && tape_piped[0] != 0;
                 tape_request.mark_stage = stage_clock != NULL ? check_driver_tape_mark_stage : NULL;
                 tape_request.clock_context = stage_clock;
                 tape_request.stage_setup = CHECK_STAGE_SETUP;
@@ -19579,7 +19585,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 // BUSTER_TEST_TAPE_PIPED names, the generator's windows taken in place, behind kept tokens, as copies
                 // and grown past their buffers, then the input. A compile held to one CPU pipes nothing, and a check
                 // that ran there proved nothing of the pipe: the harnesses say which it was.
-                const char* tape_piped = tape_pipe ? getenv("BUSTER_TEST_TAPE_PIPED") : NULL;
                 if (tape_piped != NULL && tape_piped[0] != 0)
                 {
                     FILE* file = fopen(tape_piped, "a");
