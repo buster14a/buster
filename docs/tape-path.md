@@ -1613,6 +1613,40 @@ ModRM.reg, so one spelling assembles two ways. A unit whose object has a local a
 (an inline definition beside an external reference of its own name, C99's inline rules) can't be printed, since an
 assembler names a symbol by its name alone; that unit leaves to the full pipeline.
 
+**Cost on the 9700X** (2026-12-06, branch 18ac24c9 against main 3866c56d, Release, CPU 2 under the lock;
+buster-performance's
+[tape-s-3817-2026-12-05](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-s-3817-2026-12-05)).
+`-S` by default against `--no-tape -S`, the same compiles in turn, medians of 11 rounds (musl 5), outputs on tmpfs:
+
+| unit | tape path's `-S` | full pipeline's `-S` | |
+|---|---|---|---|
+| the empty unit | 180 us | 323 us | -44.2% |
+| `sqlite3.c` | 53.9 ms | 158.5 ms | -66.0% |
+| Lua 5.4.8's 33 units | 55.4 ms | 141.7 ms | -60.9% |
+| musl's 1,355 units | 1,190 ms | 1,776 ms | -33.0% |
+
+No unit of the first three left; 291 of musl's left at `-c`'s own rules (236 of them for an operator's precedence
+clang questions) and paid the path's attempt and the full pipeline's `-S`, none at the writer's. On the host's btrfs the
+outputs' file system came into the times. Where both paths wrote the same names, each tape text, shorter than the full
+pipeline's for 31 of Lua's 33 units and for `sqlite3.c`, shortened the file the other had just written
+(`object_write_file`'s `ftruncate`), and Lua's `-S` took 150.8 ms a round against 55.4 ms on tmpfs (likely btrfs
+writing a shortened file's tail back first); with names of their own, Lua's rounds of both paths still fell in two
+modes. The record has all three runs.
+
+`-S` against `-c`, both the path's: the empty unit 172 us against 165 us, `sqlite3.c` 53.4 ms against 14.0 ms, Lua's
+units 54.8 ms against 37.3 ms. So the text is most of a large unit's `-S`: a profile of twenty `-S` compiles of
+`sqlite3.c` puts about 70% of the samples in printing, and 2.8% in the decoder (`x86_disassemble`). The printing is
+the sink's (`assembly_instruction` 18.8%, `assembly_append` 10.3%, the walk itself 7.4%), and 14% is libc's string
+functions (`strcmp` 7.9%, `strlen` 4.9%) on spellings that depend on a record's form alone: the AT&T mnemonic's
+table of renamed names, the indirect jmp and call, `bnd`, `mov`. It stays per record, as the sink is, since each line
+is variable-length text whose spelling depends on the record's form, operands and relocation; finding the switches'
+dispatches is AVX-512, and the decoding and the encoder's check run over a section at a time. The spellings that
+depend on the form alone could be read from a table built per form, which would serve both paths' `-S`.
+
+A plain `-c` doesn't change: 165,555,759 user instructions at the base and 165,555,791 at the branch for `sqlite3.c`
+(medians of five rounds of `measure-compile --runs 3`, each round's spread about 100), 68.5 M cycles at both;
+`compile-count.sh`'s instrumented count 23,792,663 and 23,792,662.
+
 ## Where the cycles go
 
 The fused compile at the PR's `32a59149`, 31 compiles in a process: **76.6 M cycles, 203.5 M instructions, 852 K
