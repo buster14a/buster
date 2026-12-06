@@ -1282,15 +1282,25 @@ is one test where the code is hot, without a branch inside, and a cold function 
   returned where either function lacks its convention's feature leaves (clang's error where one lacks it, `-Wpsabi`
   where both do). A target string the driver doesn't read is clang's warning: it leaves, but under `-w` the attribute
   is dropped as clang drops it. Declarations of one function whose strings differ leave.
-- **Static addresses outside arrays** (#4109): before a constant subscript decays its array,
-  `tape_cc_constant_index_check` compares the index with the known bound. A negative index or one beyond
-  the one-past address leaves for `-Warray-bounds`; reversing the operands, a record's array member and
-  a nested array keep the same check. One-past addresses, incomplete and zero-length arrays, unevaluated
-  operands, unselected constant arms and `-w` stay on the path. Pointer arithmetic that has lost the array's
-  type is not checked here. A complete trailing array member can conservatively leave even where Clang's
-  flexible-tail rule suppresses the warning; the full pipeline decides the diagnostic. Runtime fixtures in
-  `tests/tape/static-address/` cover the bounds and the original packed-member initializer examples,
-  with each refusal repeated at ordinary and single-token windows, both ways of running the front.
+- **Constant subscripts outside arrays** (#4109): before a constant subscript decays its array, `tape_cc_index`
+  compares the index with the known bound, a test and a cold call (`tape_cc_bounds_check`) where it is past the end,
+  in a static address and in a function's body alike. An index before the array's start or past its end leaves for
+  the full pipeline's `-Warray-bounds` where the subscript is diagnosed (`tape_cc_diagnosed`); one past the end
+  stays only as `&`'s operand through parentheses (`&a[3]`, `&(a)[3]`, `&m[2][0]`), as clang's rule has it, so
+  `m[2]` of an `int m[2][2]` leaves. The array is the operand that has the array type (`4[a]`), and a record's array
+  member and a nested array keep the same check. A brace's element whose subscript is its whole value, through `&`,
+  `*`, casts and a conditional's second arm, stays (`{ a, &a[4] }`), as clang's CheckArrayAccess doesn't look into
+  an initializer list (`check_common_brace_element`; `TapeCC.brace_base` marks the element's first operator).
+  Incomplete and zero-length arrays, unevaluated operands, unselected constant arms and `-w` stay. Wider than clang,
+  so that the path never misses one: a record's last array member, whose literal bound the path can't tell from a
+  macro's, and a union's member of one element (clang's flexible array members' emulation), and a subscript that is
+  a cast's or a condition's operand outside a brace leave, and the full pipeline decides. Pointer arithmetic that has
+  lost the array's type isn't checked, as the full pipeline's isn't. Runtime fixtures in `tests/tape/static-address/`
+  cover static addresses, function bodies and the packed members' addresses below, each refusal repeated at ordinary
+  and single-token windows, both ways of running the front, and with `-w`; an accepted program holds the brace
+  elements and conversions that stay. `tests/driver/warnings/default-warning/`'s
+  `array-bounds-of-members-reversed-and-dereferenced-subscripts.c` compares the default `-c`'s complete diagnostics
+  with clang's.
 - **Address constants past 32 bits of offset** (`tests/checker/sources/0015.c`, `0019.c`): a constant expression's
   address of a symbol moved by an offset past 32 bits, in 64 bits and wrapping as clang's evaluator's, is
   `TAPE_VALUE_ADDR_WIDE`, its offset kept in `TapeCC.wide_offsets` (`tape_cc_wide_address`), and an address again
@@ -1360,8 +1370,18 @@ is one test where the code is hot, without a branch inside, and a cold function 
   type is compatible with: stored as an `int*`, passed or returned, it leaves as clang's warning does, while a cast to
   an integer or to a pointer to bytes or void, or a conversion to `void*`, which clang takes as said on purpose,
   doesn't. A record packed after its body gives its members' slots their views; one with an anonymous member leaves, as
-  does a packed bit-field member. Narrower than clang: a record, an array or a pointer member, and the address
-  compared, in sizeof's operand or cast to another aligned pointer. Under `-w` there are no views: the warning is off,
+  does a packed bit-field member. The rest is `tape_cc_address_packed`'s (#4109), all cold and asked only once the
+  unit has a packed record (`TapeCC.packed_records`): a member access of a packed record's member that wants more
+  alignment marks the value (`TapeCC.misaligned`, through its own members: `s.in.x`, `p->in.x`, `t.s.in`), and `&`
+  of the marked value leaves where it is a record, an array or a pointer, and otherwise is a pointer to its type's
+  packed view whose shape (`BUSTER_TAPE_LAST_PACKED`) makes every operator leave (a comparison, arithmetic, `*`, a
+  subscript, sizeof, `&&`, a conditional's condition or arm, a comma's left operand) but a cast to an integer or to a
+  pointer to a type of alignment 1 or an incomplete one; a variadic call's argument that is such a pointer leaves, and
+  so does a builtin's, after the builtin's own refusals (`tape_cc_packed_builtin`): `__builtin_constant_p` and the
+  atomic builtins check their own arguments' types, so no parameter's type converts the pointer (an atomic one has
+  left already for its object's alignment, `tape_cc_atomic_operand`). Wider than clang: a record's, an array's or a
+  pointer's address converted to `void*` or bytes, a conditional whose other arm is `void*`, and a builtin's argument
+  that a prototype converts (`__builtin_prefetch`'s `const void *`). Under `-w` there are no views: the warning is off,
   and the incompatible pointer they make would be an error `-w` keeps (the RAD Debugger's PE headers take such
   addresses).
 - **Atomic alignment** (#4304): an atomic leaves for the full pipeline, with warnings enabled or under `-w`, where

@@ -7897,8 +7897,16 @@ comma's left operand's, get the note; an unused binary operator's and a sign
 comparison's don't), and the notes of a warning's own notes, such as the unused
 comparison's fix-it.
 `-Warray-bounds` reports a direct array object, including a nested subscript
-such as `b[1][5]` at `b`, treats a zero extent as unknown, and leaves
-struct-member arrays to a full bounds analysis. `-Wunused-function` reports a
+such as `b[1][5]` at `b`, a record's or a union's array member (`s.a[3]`,
+`p->a[3]`), either operand order (`4[a]`) and a dereferenced array's address
+(`(*&a)[4]`), and treats a zero extent as unknown (#4109). A member that is
+clang's flexible array member's emulation isn't checked, as its
+`isFlexibleArrayMemberLike` at the default `-fstrict-flex-arrays` has it: a
+record's last member whose bound, its declarator's or a typedef's, is an
+integer literal written outside a macro (`int a[2];`, not `int a[N];`), and a
+union's member of one element (`check_common_bounds_flexible`). The array is
+found through implicit conversions only, so a cast's operand isn't checked
+(`((int*)a)[4]`, which clang checks), nor is `*&a[3]`. `-Wunused-function` reports a
 declaration chain once, at its definition when it has one and otherwise at its
 first declaration; a shadowing local use does not keep a file-scope variable
 used. `-Wreturn-stack-address` traces `&x[0]` and `&s.m` to their local object
