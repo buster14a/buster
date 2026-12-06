@@ -565,11 +565,16 @@ of a name, unversioned and versioned, which needs it (refused after it); a
 name another library's `DT_NEEDED` list names, as GNU ld's `on_needed_list`
 takes it: the library's reference refused where only an eclipsed library
 has it, a reference going to the needed library of the name, a regular
-reference after a library's, a versioned reference, and an archive member
-loaded for a library's reference past an eclipsed one, each needing no
-earlier library of the name, a member left out past an eclipsed library
-for a later one that exports the name, and a shadowed library without
-`--as-needed` keeping its name needed; a static link's `-l:` script naming a shared
+reference after a library's, one after a library's where a library
+without `--as-needed`, or one needed in the same round, lists the name,
+and a versioned reference, each needing no earlier library of the name; a reference refused where the
+library loaded for the name lacks it; a library needed only for a later
+library's reference listing nothing; a library's first reference needing
+the first library of a name nothing lists, whose later namesake's
+references load nothing; an archive member left out past an eclipsed library that a
+later round needs, and past one for a later library that exports the name;
+and a shadowed library without `--as-needed` keeping its name needed; a
+static link's `-l:` script naming a shared
 library, refused needed or not, as GNU ld and lld refuse it, a script given
 by path under `-static` and `-static-pie` taking its `-l` input's archive,
 and an unneeded shared library given by path under `-static`, refused as

@@ -4614,20 +4614,31 @@ are the later parts.
     shadowed and exports nothing, an earlier one eclipsed. As GNU ld's
     `on_needed_list` (`elflink.c`) has it, a library's reference needs no
     library of a name that the `DT_NEEDED` list of a library before it
-    already names, whether or not that library is the referrer, where the
-    listing library is under `--no-as-needed`, needed, or itself listed
-    (`foreign_list_names`, `ForeignLibrary.listed`): the reference goes to
-    the needed library of the name, and an eclipsed one is no provider for
-    it. A regular reference after a library's needs no namesake before it
-    either; the entry keeps only the earliest reference's position, so where
-    the library's comes first a cold scan of the partition's records finds
-    the regular one (`foreign_regular_reference`). A needed library's
-    reference keeps no archive member from loading on account of an
-    eclipsed, unneeded library before it, though the next library that
-    exports the name does (`foreign_member_shadow`), and a
-    shadowed library under `--no-as-needed` keeps its name needed when the
-    keep pass rebuilds the needs from their roots, as GNU ld appends a
-    skipped library's name. Lane 0 marks
+    already names, whether or not that library is the referrer, where GNU
+    ld had the listing library when it came: under `--no-as-needed`, a root,
+    needed for the reference of a library before it that GNU ld had too
+    (`ForeignLibrary.placed`), or itself listed; not one needed only for a
+    later library's reference, lld's rule (`foreign_list_names`,
+    `ForeignLibrary.listed`). The first round reads the list as the
+    libraries without `--as-needed` give it, and each round reads it again.
+    The reference goes to the needed library of the name, and an eclipsed
+    one is no provider for it; where no library the program loads exports
+    it (GNU ld's `DT_NEEDED` search loads the needed library of the name,
+    else the first), the version check refuses it (`foreign_loaded_exports`).
+    A library's reference that comes first needs the first library of such a
+    name after it only where no library before that one lists the name
+    (`foreign_library_mentioned`), as one needed in the same round may list
+    it; otherwise a regular reference after the
+    library's needs no namesake before it, and as the entry keeps only the
+    earliest reference's position, a cold scan of the partition's records
+    finds the regular one (`foreign_regular_reference`). An eclipsed library
+    before a library's reference still keeps an archive member from loading
+    for it. GNU ld loads the member where it had dropped the library when it
+    came, but a later round can bring an earlier reference that needs the
+    library, and a loaded member stays, so this link refuses instead (a
+    known difference). A shadowed library under `--no-as-needed` keeps its
+    name needed when the keep pass rebuilds the needs from their roots, as
+    GNU ld appends a skipped library's name. Lane 0 marks
     the needs, and the members not loaded before and the newly needed
     libraries' objects of references are the next round's objects, in
     position order. A needed library's versioned reference does not establish
