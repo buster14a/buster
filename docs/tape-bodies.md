@@ -6,11 +6,33 @@ thread of its own) at 1.14 to 1.17 times one thread on one core, and reads the r
 compiled on both threads, which "would go on to more cores as this pipe cannot". This page is that design taken as
 far as the measurements that decide it ([#3743](https://github.com/buster14a/buster/issues/3743)). They say:
 
-@@SUMMARY@@
+- **It can be done, to the same object.** With every body recorded as the walk passes it, compiled after the
+  unit's last token in source order, in reverse or shuffled, and merged back by key, 54 of 54 compiles of
+  `sqlite3.c` and RAD's five units are the one-thread path's bytes, and so are 507 of the 512 test programs the
+  tape path writes (5 stop in the instrument with a reason; none writes another object). It took six hooks in the
+  generator and a merge. Two things it does not give: the file scope as of each body's own position, which decides
+  the verdict (not the bytes) of three of six units written to probe it, and `-g`.
+- **Bodies are 25 to 49% of a compile's cycles** and 58 to 85% of the generator's. The front is 43 to 57% and the
+  file scope, which stays in order, 8 to 19%.
+- **Passing a body costs about a cycle a token**, 1 to 2% of compiling it; recording it as much again.
+- **Compiling the bodies away from their place costs 4 to 12% of the one-thread time** (2 to 8% of the cycles): the
+  record, the merge (0.5 ms of `sqlite3.c`'s 13, 2.3 of the GUI unit's 56), the tied bodies entered cold, and the
+  bodies themselves when out of order.
+- **On one core it gains nothing** (the model, fitted to the pipe on one core and checked against it on two). The
+  pipe measures 11.41 ms for `sqlite3.c`'s 13.38 on one thread. With every cost of the design at zero, bodies on
+  both threads would reach 10.69 ms, 6% under the pipe (2 to 4% in RAD's units); with the costs measured, form A
+  reads 11.50 to 11.76 ms, 1 to 3% behind the pipe, and 2 to 7% behind it in RAD's units. Form B is no faster
+  than one thread there.
+- **On more cores it gains on the third and stops** (the model alone). Against the pipe on two cores (measured:
+  9.49 ms), form A on three reads 7.28 to 7.38 ms for `sqlite3.c`, 22 to 23% under, and 4 to 11% under in RAD's
+  units; four and eight cores add nothing, because the front is one thread. Whole walkers run at once as
+  processes, which is measured, stay behind the two-core pipe on any number of cores.
+- **A build of several units has a better use for the threads** (measured): two plain compiles of `sqlite3.c` at
+  once on one core's two threads take 10.0 ms a unit where the pipe takes 11.41, and eight on eight cores 2.2.
 
-So the recommendation is **to leave it**: not to build bodies on more threads for the one-core goal, where it
-gains nothing over the pipe, and not to start a several-core build with it, where the front and the file scope
-bound every unit measured. The rest of this page is the evidence.
+So [the recommendation](#the-recommendation) is **to leave it**: not to build bodies on more threads for the
+one-core goal, where it gains nothing over the pipe, and not to start a several-core build with it, where the
+front and the file scope bound every unit measured. The rest of this page is the evidence.
 
 Every figure is the 9700X's, under the lock, from Release builds at `fe606dc7`, unless a line says otherwise: one
 thread is CPU 3, one core is CPUs 3 and 11 (its two hardware threads), two cores are CPUs 3 and 4. The units are
@@ -254,6 +276,224 @@ And the whole compile on one thread, ms inside the process:
 | radlink | 20.25 | 21.84 (+7.8%) | 22.57 (+11.4%) |
 | GUI | 56.37 | 60.62 (+7.5%) | 62.06 (+10.1%) |
 
-@@SCHEDULES@@
+## Schedules
 
-@@RECOMMENDATION@@
+No threaded build exists, so a schedule's time is computed. The model (`schedule.py` in the record) replays a
+unit's one-thread trace on several threads: every window's front work, every stretch of file scope, every body
+(its cost in place, its cost away, whether it is tied), its recording, the merge, the layout and the file, each
+as long as the 9700X measured it on one thread. Its rules:
+
+- a thread works at full speed while its core's other thread sleeps and at **σ** of it while both work; with more
+  than one core at work every thread is slower again, by a factor **κ** that depends on how many are; a thread
+  with nothing to do sleeps, and is at work 2 us after there is something;
+- the front fills a window when the ring has room (four windows in the pipe as built; sixteen in the designs,
+  which have to let the front run ahead);
+- the walk takes each window in order, does its file scope, passes and records each body and compiles the tied
+  ones; the others go to a queue in source order; the merge, the layout and the file come last, on one thread,
+  when every body is in.
+
+| schedule | threads | who compiles the bodies |
+| --- | --- | --- |
+| the pipe, as built | the front; the generator | the generator, in place |
+| A on one core | the front; the walk | both, whenever they have nothing else to do: the front's thread when the ring is full or the unit is read, the walk's when it waits for a window or has passed every body |
+| A on N cores | the front; the walk; N - 2 body threads | the body threads, and the other two when they have nothing else |
+| B on one core | two walkers, the first with the front inline (today's one-thread path, publishing its windows) | the first the tied bodies, the second all the others |
+| B on N cores | the front; N - 1 walkers | each walker its own, dealt by number; the first the tied ones too |
+
+Form A's bodies cost what the emulation measured for each of them compiled after the unit's last token, in source
+order and shuffled (the two ends of each range below); the tied ones what they cost on the walk. Form B's walkers
+each repeat the file scope and the passing, and compile their own bodies at the same costs.
+
+### The model's two numbers, and its check
+
+**σ, a thread beside a busy sibling.** Measured with processes on CPUs 3 and 11: two whole compiles of `sqlite3.c`
+at once take 20.01 ms each for 13.36 alone (0.668), two half-walkers 0.664, two walks 0.633, two compiles of the
+GUI unit 0.606. By part, from a trace taken beside a compile on the sibling: the front 0.638, the file scope
+0.634, the bodies 0.705. The model takes one number a unit, the one at which its pipe on one core is that unit's
+measured pipe: 0.656, 0.612, 0.608, 0.628, 0.648 and 0.616 in the tables' order. So the model's pipe on one core
+is a fit and checks nothing.
+
+**κ, a thread's speed by the number of cores at work.** Whole compiles of `sqlite3.c` at once, a core each, against
+one alone (13.36 ms):
+
+| cores | ms each | κ | user cycles, M | the kernel's, M | page faults | clock, GHz |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 13.36 | | 66.93 | 5.25 | 963 | 5.50 |
+| 2 | 14.32 to 14.36 | 0.931 | 68.76 | 8.43 | 1,222 to 1,414 | 5.50 |
+| 3 | 14.66 to 14.67 | 0.911 | 68.61 | 9.07 | 1,763 | 5.47 |
+| 4 | 15.38 to 15.40 | 0.868 | 69.17 | 10.53 | 1,800 | 5.38 |
+| 8 | 17.02 to 17.66 | 0.761 | 71.47 | 12.58 | 1,764 | 4.99 |
+
+About half of the loss up to four cores is the kernel's, whose cycles double (pages cleared and mapped, a process
+each); at eight the clock is 9% lower too. Two compiles of the GUI unit on two cores read 0.935. The model slows
+every thread by κ, which is the largest thing it takes on trust: it was measured on whole compiles, front and
+all, as processes; threads of one process share an address space, and what that costs them was not measured.
+
+**The check** is the pipe on two cores, a thread each, which nothing was fitted to (ms):
+
+| | `sqlite3.c` | metagen | server | radbin | radlink | GUI |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| measured | 9.49 | 6.87 | 7.93 | 11.42 | 13.61 | 38.82 |
+| the model | 9.55 | 6.91 | 7.88 | 11.58 | 13.90 | 39.74 |
+| the model over the measurement | +0.7% | +0.7% | -0.6% | +1.3% | +2.1% | +2.4% |
+
+And with processes: four quarter-walkers on two cores' four threads take 13.9 to 14.1 ms each for 8.61 alone,
+0.618, where σκ is 0.611.
+
+### What the model says
+
+Milliseconds for the whole process; **measured** rows are measured, every other row is the model's:
+
+| | `sqlite3.c` | metagen | server | radbin | radlink | GUI |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| one thread, **measured** | 13.38 | 9.42 | 10.71 | 16.57 | 20.29 | 57.05 |
+| **one core** (CPUs 3 and 11): the pipe, **measured** | 11.41 | 8.43 | 9.63 | 14.38 | 17.14 | 50.01 |
+| bodies on both threads at no cost | 10.69 | 8.29 | 9.43 | 14.04 | 16.52 | 48.04 |
+| form A: bodies on both threads | 11.50 to 11.76 | 8.68 to 8.85 | 9.86 to 10.07 | 15.01 to 15.43 | 17.64 to 18.24 | 51.43 to 52.73 |
+| form B: two walkers, the front inline in the first | 13.10 to 13.44 | 10.47 to 10.63 | 11.82 to 12.03 | 17.59 to 17.96 | 20.63 to 21.20 | 63.57 to 64.62 |
+| **two cores** (CPUs 3 and 4): the pipe, **measured** | 9.49 | 6.87 | 7.93 | 11.42 | 13.61 | 38.82 |
+| form A, a thread on each | 8.84 to 9.03 | 6.91 to 7.02 | 7.75 to 7.90 | 11.68 to 11.97 | 13.66 to 14.09 | 37.89 to 38.76 |
+| form A on their four threads | 8.21 to 8.31 | 6.89 to 6.96 | 7.77 to 7.83 | 11.47 to 11.62 | 13.35 to 13.42 | 37.56 to 38.06 |
+| form B on their four threads (the front and three walkers) | 9.64 to 9.76 | 8.19 to 8.25 | 9.25 to 9.32 | 13.48 to 13.65 | 15.48 to 15.68 | 47.16 to 47.62 |
+| **three cores**: bodies at no cost | 6.64 | 6.26 | 6.98 | 9.99 | 11.34 | 32.21 |
+| form A (the front, the walk, one body thread) | 7.28 to 7.38 | 6.57 to 6.60 | 7.30 to 7.33 | 10.68 to 10.76 | 12.12 to 12.23 | 34.87 to 34.98 |
+| form B (the front and two walkers) | 8.18 to 8.37 | 6.69 to 6.73 | 7.56 to 7.64 | 10.77 to 10.84 | 12.61 to 12.76 | 37.42 to 37.83 |
+| **four cores**: form A | 7.16 to 7.20 | 6.51 to 6.54 | 7.29 to 7.34 | 10.68 to 10.75 | 12.06 to 12.14 | 34.80 to 34.93 |
+| form B (the front and three walkers) | 7.75 to 7.87 | 6.75 to 6.79 | 7.55 to 7.60 | 10.90 to 10.97 | 12.43 to 12.53 | 36.33 to 36.57 |
+| **eight cores**, a thread each: form A | 7.14 to 7.18 | 6.46 to 6.46 | 7.28 to 7.31 | 10.67 to 10.74 | 12.04 to 12.11 | 34.64 to 34.73 |
+| form B (the front and seven walkers) | 7.55 to 7.59 | 6.88 to 6.90 | 7.79 to 7.82 | 11.14 to 11.21 | 12.78 to 12.86 | 37.96 to 38.09 |
+| the floor: the front alone on a core, then the layout and the file | 6.20 | 5.83 | 6.49 | 9.30 | 10.62 | 29.36 |
+
+"At no cost" is the bound: every body free to go to any thread, compiled at its cost in place, with no record and
+no merge. The ranges are the bodies' two measured costs away from their place (in source order, and shuffled).
+Form B's walkers are charged the record as well as the pass, which a build that keeps the windows could spare
+them: 0.35 ms of `sqlite3.c` a walker.
+
+### Whole walkers at once, measured
+
+One thing of form B can be run today: its walkers, as processes. `own:K:N` is one of N, with a front of its own and
+no merge, so N of them at once on N cores are form B without the shared front and without its last step:
+
+| at once | on | ms each | one alone | speed beside the others |
+| --- | --- | ---: | ---: | ---: |
+| `sqlite3.c`: two walkers | two cores | 10.82 to 10.91 | 10.29 to 10.42 | 0.953 |
+| four walkers | four cores | 9.86 to 10.01 | 8.61 | 0.873 |
+| four walkers | two cores' four threads | 13.93 to 14.12 | 8.61 | 0.618 |
+| eight walkers | eight cores | 10.77 to 10.86 | 7.92 to 8.00 | 0.737 |
+| GUI: two walkers | two cores | 49.77 to 50.17 | 48.56 | 0.968 |
+| four walkers | four cores | 50.26 to 50.49 | 44.28 | 0.877 |
+
+Every one of them repeats the front, so none can pass the walk alone (7.00 ms for `sqlite3.c`, 38.29 for the GUI
+unit), and each is slower for the others' company. On any number of cores they stay behind the pipe on two
+(9.49 and 38.82 ms), before any merge.
+
+### One core
+
+The pipe is what there is to beat: 11.41 ms for `sqlite3.c`, 1.17 times one thread, and 1.11 to 1.18 times in
+RAD's units.
+
+- **The bound is 2 to 6% under it.** With every body free to run on either thread at its cost in place, no record
+  and no merge, the model reads 10.69 ms for `sqlite3.c` and 1.7 to 3.9% under the measured pipe in RAD's units.
+  The pipe already has both threads at work for most of the compile (in the model, for 6.2 of `sqlite3.c`'s
+  10.9 ms from the front's start to the file; one thread works alone for the other 4.7), a core gives two busy
+  threads 1.31 times what it gives one, and where one thread is alone there is often no body to give the other:
+  a unit begins in its headers, where the generator waits and the front has passed few bodies or none.
+- **Form A is behind the pipe**: 11.50 to 11.76 ms for `sqlite3.c`, 0.7 to 3.1% more, and 2.4 to 7.3% more in
+  RAD's units. What compiling apart costs on one thread (4 to 12% of the compile) is more than what the second
+  thread has left to give.
+- **Form B is no faster than one thread** (13.10 to 13.44 ms for `sqlite3.c`'s 13.38, and 2 to 12% slower than one
+  thread in RAD's units): on one core the front is inline in the first walker, and the second repeats the file
+  scope.
+
+No better merge or cheaper record turns this: with both at zero the bound is still within 6% of the pipe.
+
+### More cores
+
+These rows need cores the one-core goal does not have, and every one of them is the model's.
+
+- **Two cores.** The pipe measures 9.49 ms for `sqlite3.c`, and 1.35 to 1.49 times one thread over the six units.
+  Form A with a thread on each reads 8.84 to 9.03 ms for `sqlite3.c`, 5 to 7% under the pipe, and between 2% under
+  and 5% over it in RAD's units; on all four threads 12 to 14% under it for `sqlite3.c` and between 3% under and
+  2% over for RAD's. Form B on the four threads is behind the pipe in every unit.
+- **Three cores** are where the design gains: the front, the walk and one body thread read 7.28 to 7.38 ms for
+  `sqlite3.c`, 22 to 23% under the two-core pipe and 1.81 to 1.84 times one thread; RAD's units read 4 to 11%
+  under their two-core pipe, 1.43 to 1.67 times one thread. Form B there (the front and two walkers) is 12 to 14%
+  under the pipe for `sqlite3.c` and 2 to 7% under it for RAD's units.
+- **From the fourth core on, nothing.** Form A on four and on eight cores reads within 3% of three in every unit.
+  The front is one thread, 43 to 57% of every unit's cycles, and the file scope behind it is ordered: the floor
+  is 1.62 to 2.16 times one thread, and form A on three cores is already within 12 to 19% of it. Form B is at its
+  best on three or four cores and slower again on eight in RAD's units: every walker repeats the file scope, and
+  every core at work slows the others.
+
+So for one unit alone on an idle machine, the most this design reaches is 1.4 to 1.9 times one thread, on three
+cores or more, where the pipe as built measures 1.35 to 1.49 on two.
+
+### A build of many units
+
+The schedules above are for one unit with the machine to itself. A build has many, and then the threads have a
+better use, all of it measured: plain compiles of `sqlite3.c` at once, one to a core (to a thread in the first
+row).
+
+| | ms a unit | the best schedule above for one unit on the same cores |
+| --- | ---: | ---: |
+| two at once on one core's two threads (20.01 ms each) | 10.01 | 11.41 (the pipe, measured) |
+| two at once on two cores (14.32 to 14.36 each) | 7.17 | 8.21 to 8.31 (form A on the four threads, the model) |
+| three on three cores (14.66 to 14.67) | 4.89 | 7.28 to 7.38 (form A, the model) |
+| four on four cores (15.38 to 15.40) | 3.85 | 7.16 to 7.20 (form A, the model) |
+| eight on eight cores (17.02 to 17.66) | 2.19 | 7.14 to 7.18 (form A, the model) |
+
+Whenever a build has as many units as threads, one compile a thread is ahead of every schedule here, the pipe
+included, and none of them should be on. What this design could serve is the one large unit compiled alone.
+
+## The recommendation
+
+**Leave it.** Neither form is worth building now, for these reasons in order:
+
+1. **On one core, which is the goal's scope, it cannot gain.** In the pipe the second thread is already at work
+   for most of the compile, and the bound on putting bodies on both threads (2 to 6% under the pipe, with every
+   cost of the design at zero) is smaller than the design's measured cost on one thread (4 to 12%). Form A reads
+   1 to 7% behind the pipe in all six units. This does not turn on how the merge or the record is written.
+2. **On more cores it gains on the third core and stops**, and only for a unit compiled alone. The front is one
+   thread and 43 to 57% of every unit; the file scope behind it is ordered and another 8 to 19%. The most the
+   design reaches is 1.4 to 1.9 times one thread where the pipe on two cores measures 1.35 to 1.49: a third core
+   buys 22% of `sqlite3.c`'s two-core time and 4 to 11% of RAD's units'. A build with as many units as threads
+   does better with one compile a thread than with any of it.
+3. **Its price is in the generator's hottest paths.** Form A needs every table a body reads to answer as of a
+   token, and a private place for everything a body writes (block scopes overwrite the file scope's slots; every
+   string literal appends a type): none of that is built or measured, and all of it is on the path of every name
+   looked up. Form B avoids it and is exact by construction, but pays a walk a thread: it is no faster than one
+   thread on one core and 1 to 13% behind form A on three. `-g` has no design in either.
+
+What would change this is a front that is not one thread. With the front's work split, the bodies become the
+largest ordered piece left, and then what this page found is what is needed: the object comes out the same with
+six hooks and a merge that costs 0.5 ms of `sqlite3.c`'s 13. Form B would be the one to build then (a ring with
+several readers, a generator's state a walker, the tied bodies on the first), for what it leaves alone.
+
+Two things from the study stand on their own:
+
+- **Passing a body by its token kinds, 64 at a time**, costs 1.3 cycles a token where a loop costs about 3.
+  `tape_cc_defer`, which sets aside the intrinsic headers' functions for their first use, copies them a token at a
+  time today; what the scan would save there was not measured.
+- **Found in passing:** a body that `tape_cc_defer` sets aside is compiled at the unit's end with the parameter
+  masks of the unit's last declarator, so
+  `static __attribute__((nodebug)) int f(register int a) { return *&a; }` with a caller is written with no
+  diagnostic, where the path leaves the unit without `nodebug` (reported on
+  [#3743](https://github.com/buster14a/buster/issues/3743)).
+
+## What was not measured
+
+- **Threads.** Beyond the pipe, every schedule is the model's: one thread's costs, with warm tables, replayed. Its
+  check is one schedule (the pipe on two cores, within 2.4%); its κ comes from whole compiles at once, as
+  processes; nothing in it knows what several threads compiling bodies do to each other's caches.
+- **Form A's tables**: no versions, no overlay for block scopes, no private regions. The emulation reads the unit's
+  last file scope, which three constructed units show is not always the body's own.
+- **`-g`**, a `long double` constant or an `_Alignas` in a late body, and one relocation form: the instrument is
+  compiled out or stops with a reason.
+- **Static locals off the walk.** A body with a `static` is tied (15.5% of `sqlite3.c`'s body tokens, 25% of the
+  GUI unit's); laying its data out by key at the merge would free it, and was not tried.
+- **Other units.** Six units from two code bases, of 9 to 57 ms each; a small unit (Lua's, musl's) was not looked
+  at.
+- **One run a hold.** After the first three scripts the readings were taken in rounds: one hold of the 9700X's
+  lock for 1 to 18 seconds of short processes, each its own measurement, because the lock had 10 to 27 waiters.
+  [The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-bodies-3743-2026-12-06)
+  says which, and its logs give each round's length.

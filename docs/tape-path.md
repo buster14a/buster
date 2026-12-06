@@ -2333,6 +2333,10 @@ second thread saves is 0.41 of the work moved onto it. A split with both threads
 (f + g) / 1.26: about 10.3 ms for this file, 0.9 GB/s, against the 11.06 measured. That is this shape's ceiling on
 one core, whatever the split: function bodies compiled on both threads, behind a front that shares one of them,
 would reach it, and would go on to more cores as this pipe cannot (its third core has nothing to do).
+[That design has been measured in emulation](tape-bodies.md) and is not built: free of its own costs it would
+come within 1% of that ceiling (10.69 ms where the pipe measured 11.41 and one thread 13.38 that day), but
+recording the bodies, compiling them apart and merging them costs more than is left to gain, and on more cores it
+gains on the third and stops, behind a front that is one thread.
 
 **What it leaves.** The kernel's work moved into the waits (the generator's first 0.9 ms, the front's 45% late in
 the unit) is worth at most its share of the cycles times that 0.41: under 3%. The front's early stretch is the
