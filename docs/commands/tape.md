@@ -162,7 +162,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 164 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 165 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -541,7 +541,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   is past its caller's and one that isn't, and a target string clang ignores
   with and without `-w`. A unit the features allow is the path's object; one
   they don't names its reason in the path's log and isn't.
-- **Refusals.** 458 units the path must leave (a syntax error, an
+- **Refusals.** 467 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -586,7 +586,15 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   arguments is at a multiple of its alignment, from a stack pointer the
   caller aligned for it. (Twelve faults planted in those checks each fail a
   case; [the cross-check](#against-the-checkers-programs) found the
-  shapes.) Five are the edges of type names that define and of scalars'
+  shapes.) Nine are records of 16 bytes with a `__float128` in them
+  (#4096), SSE and SSEUP to the ABI, which clang passes and returns in
+  vector registers, and which the path, without SSEUP, made memory's (a
+  caller read zeros, a callee crashed): a record of one as an argument, a
+  parameter, a function's result, a call's and `va_arg`'s type, a record of
+  an array of one and one around such a record as arguments, and unions of
+  one with a `long` (INTEGER, SSE) and with two `double`s (SSE, SSE). With
+  the rule taken out all nine fail; such records only copied stay on the
+  path (a program). Five are the edges of type names that define and of scalars'
   compound literals: a designator in a scalar's (clang's error), a second
   element (clang's warning), a storage class after a record defined in a
   type name, a record defined in a parameter's type, and one defined after a

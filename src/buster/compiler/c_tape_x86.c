@@ -185,9 +185,10 @@ typedef enum TapeTypeKind
 #define BUSTER_TAPE_TYPE_FLEXIBLE  0x20u // an array without a size
 // A record of 16 bytes with a long double in it (tape_cc_record_x87 has the ABI's cases): one that is long doubles
 // and nothing else, which is passed in memory and returned on the x87 stack; one whose classes the path doesn't
-// decide, which it neither passes nor returns.
+// decide, which it neither passes nor returns. A record of 16 bytes with a __float128 in it is one of the second
+// (#4096): the ABI's SSEUP, which it would need, is no class of the path's.
 #define BUSTER_TAPE_TYPE_X87       0x40u
-#define BUSTER_TAPE_TYPE_X87_OTHER 0x80u
+#define BUSTER_TAPE_TYPE_UNCLASSED 0x80u
 
 // A record with a field that is const itself (#3820), or a record field that has one: as clang's RecordType's
 // hasConstFields, which makes an assignment of the record its error (an array of const elements counts, an array of
