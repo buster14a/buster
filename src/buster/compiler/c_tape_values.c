@@ -1044,7 +1044,7 @@ static void tape_cc_to_reg(TapeCC* cc, TapeValue* v, uint32_t cls)
     if (v->kind == TAPE_VALUE_LOCAL && (load & 0x0600u) == 0)
     {
         const uint32_t reg = tape_cc_gp_alloc(cc);
-        tape_x_rb_plain(cc, load, reg, TAPE_RBP, v->disp);
+        BUSTER_TAPE_X_LOCAL(cc, load, reg, v);
         v->kind = TAPE_VALUE_REG;
         v->reg = (uint8_t)reg;
         v->index = 0;
@@ -1217,8 +1217,9 @@ static void tape_cc_load_into(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t 
     const bool wide = tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE);
     if (v->kind == TAPE_VALUE_LOCAL && tape_class_in(from, BUSTER_TAPE_CLASSES_GP))
     {
-        // A local, half of sqlite3.c's arguments: its class's row with rbp for a base; it holds no register.
-        tape_x_rb_plain(cc, tape_x_extend_ops[wide][from], reg, TAPE_RBP, v->disp);
+        // A local, half of sqlite3.c's arguments: its class's row with rbp for a base (or its home's register); it
+        // holds no temporary.
+        BUSTER_TAPE_X_LOCAL(cc, tape_x_extend_ops[wide][from], reg, v);
     }
     else
     {
@@ -2062,7 +2063,7 @@ static void tape_cc_store_classes(TapeCC* cc, TapeValue* target, TapeValue* valu
             value->type = to_type;
         }
         const int32_t imm = (int32_t)value->imm;
-        tape_x_rb_plain(cc, size == 1u ? 0xc6u : (size == 8u ? 0xc7u | BUSTER_TAPE_X_W : 0xc7u), 0, target->reg, target->disp);
+        tape_x_rb_any(cc, size == 1u ? 0xc6u : (size == 8u ? 0xc7u | BUSTER_TAPE_X_W : 0xc7u), 0, target->reg, target->disp, BUSTER_TAPE_X_HOME(target));
         memcpy(cc->cp, &imm, 4);
         cc->cp += size == 1u ? 1 : 4;
     }
@@ -2072,13 +2073,13 @@ static void tape_cc_store_classes(TapeCC* cc, TapeValue* target, TapeValue* valu
         {
             // The value's load: into its own base where it has one to give, as tape_cc_to_reg chooses.
             const uint32_t reg = value_kind == TAPE_VALUE_IND && value->reg != TAPE_RBP ? value->reg : tape_cc_gp_alloc(cc);
-            tape_x_rb_plain(cc, tape_x_load_ops[from_class], reg, value->reg, value->disp);
+            tape_x_rb_any(cc, tape_x_load_ops[from_class], reg, value->reg, value->disp, BUSTER_TAPE_X_HOME(value));
             value->kind = TAPE_VALUE_REG;
             value->reg = (uint8_t)reg;
             value->index = 0;
             value->flags = 0;
         }
-        tape_x_rb_plain(cc, tape_x_store_ops[to], value->reg, target->reg, target->disp);
+        tape_x_rb_any(cc, tape_x_store_ops[to], value->reg, target->reg, target->disp, BUSTER_TAPE_X_HOME(target));
         cc->gp_free |= 1u << value->reg;
     }
     else
@@ -3978,7 +3979,7 @@ static inline void tape_cc_deref(TapeCC* cc, TapeValue* v, bool unary)
                 // A local pointer, seven of ten of sqlite3.c's members' bases: one load whose bytes are all known
                 // here but the register and the frame's offset.
                 const uint32_t reg = tape_cc_gp_alloc(cc);
-                tape_x_rb_plain(cc, 0x8b | BUSTER_TAPE_X_W, reg, TAPE_RBP, v->disp);
+                BUSTER_TAPE_X_LOCAL(cc, 0x8b | BUSTER_TAPE_X_W, reg, v);
                 v->kind = TAPE_VALUE_IND;
                 v->reg = (uint8_t)reg;
                 v->index = 0;
@@ -4036,10 +4037,11 @@ static __attribute__((noinline, cold)) void tape_cc_not_object(TapeCC* cc, TapeV
 // &x: an object's address.
 static void tape_cc_address(TapeCC* cc, TapeValue* v)
 {
-    if (__builtin_expect(v->kind == TAPE_VALUE_LOCAL && (v->sym & BUSTER_TAPE_LOCAL_REGISTER) != 0, 0))
+    if (__builtin_expect(v->kind == TAPE_VALUE_LOCAL && ((v->sym & BUSTER_TAPE_LOCAL_REGISTER) | BUSTER_TAPE_X_HOME(v)) != 0, 0))
     {
-        // A register object's address: clang's error (#3820).
-        tape_cc_bail(cc, "the address of a register object");
+        // A register object's address: clang's error (#3820). A home's has none, and the census that made it saw no
+        // `&` before its name: a path that takes an address unseen leaves rather than read the frame.
+        tape_cc_bail(cc, (v->sym & BUSTER_TAPE_LOCAL_REGISTER) != 0 ? "the address of a register object" : "the address of a home");
     }
     const uint32_t cls = tape_cc_class(cc, v->type);
     tape_cc_ready(cc, v);

@@ -57,6 +57,13 @@ pipeline's byte for byte (and a unit it leaves goes to the full pipeline with
 them); any `-W` option but `-w` sends a unit to the full pipeline before this
 path is tried.
 
+A `-c` of several inputs sends each of its C source files to the path on the
+lane that takes the unit (#3817's step 2, [the driver's
+paths](driver.md#a-plain--cs-paths-3820)): a unit's object is its plain `-c`'s,
+and a unit the path leaves is the full pipeline's on that lane. The path keeps
+no state between compiles or across threads but its tests' own switches, so
+units compile at once.
+
 `--tape-pipe`, or `BUSTER_TAPE_PIPE` set to anything but `0`, puts the path's
 front on a thread of its own, a few windows of tokens ahead of the generator
 (`c_tape_pipe.c`), and asks as `--tape` does: for a compile that may use a
@@ -433,6 +440,14 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 - **A generated unit** of 1,500 functions in four shapes, some sixty thousand
   tokens, crosses the windows of the path's own size; the test computes the
   result `run` must give.
+- **The census's unit** (#3820): 448 functions that take a local's address
+  through one to five parentheses (`&(((v)))`, `(&(u))[0]`) or read an
+  element or a member through them (`&((base + 2))[0]`, as Lua's
+  `&((base + i)->val)` does, and `&(n)->second`, as its `&(ra)->val`), each
+  after 0 to 63 empty statements, so that the `&` and its name fall at every lane of
+  the homes' census's steps of 59 tokens and across their edges. A name the
+  census missed would be a home whose address is taken, which leaves the
+  path; the test computes `run`'s result.
 - **Tables that grow** (#3743), in units of small main files, whose spans are
   of base pages: 111,110 names that macros paste grow the identifier table
   three times, from its block in the front's heap through both of its spans
@@ -586,7 +601,12 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   function, the blocks around the address and the objects they declare,
   reads each from the frame or from its address as its type's entry says
   (numbers, enumerators by name, bit-fields, records, arrays, strings,
-  pointers followed once), and walks out through the callers' frames. What
+  pointers followed once), and walks out through the callers' frames. A
+  local in a callee-saved register (a home, #3820: `DW_OP_reg3`, `reg12` to
+  `reg15`) is read where the register's value is: the probe's entry saves
+  rbx and r12 to r15 as the marked line left them, and each frame's prologue
+  pushes, read from its function's code, say where the frames below it saved
+  the caller's values. What
   it reads, with each function's rows' lines, is compared with a frozen
   text: scopes and shadowing; types; parameters in registers, on the stack,
   by value in memory, a variable list and a function's static object; lines

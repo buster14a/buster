@@ -15,7 +15,7 @@ for variant in optimized sanitize; do
     fi
     "${CC:-cc}" "${flags[@]}" tools/ci/campaign.c -o "$temporary/campaign-$variant"
     "${CC:-cc}" "${flags[@]}" tests/ci/campaign.c -o "$temporary/cli-$variant"
-    "${CC:-cc}" "${flags[@]}" tests/ci/campaign-process.c -o "$temporary/process-$variant"
+    "${CC:-cc}" "${flags[@]}" -pthread tests/ci/campaign-process.c -o "$temporary/process-$variant"
     ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=1:abort_on_error=1}" UBSAN_OPTIONS="${UBSAN_OPTIONS:-halt_on_error=1}" \
         timeout --kill-after=5s 60s "$temporary/process-$variant"
     ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=1:abort_on_error=1}" UBSAN_OPTIONS="${UBSAN_OPTIONS:-halt_on_error=1}" \
