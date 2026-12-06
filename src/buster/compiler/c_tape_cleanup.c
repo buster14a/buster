@@ -355,7 +355,7 @@ static __attribute__((noinline, cold)) void tape_cc_cleanups_end(TapeCC* cc)
 {
     if (cc->cleanups->unplaced != 0)
     {
-        tape_cc_bail(cc, "a cleanup attribute on something but a block's automatic variable (-Wignored-attributes)");
+        tape_cc_bail(cc, "a cleanup attribute on something but a block's automatic variable (-Wignored-attributes), or on one the path doesn't place (a statement expression's)");
     }
 }
 
