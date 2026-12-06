@@ -478,8 +478,9 @@ stack) and returns in st0; a struct of one returns in st0, and a struct of a `_C
   flag at each of those uses (#423's measurements, below). A struct result in x87 registers, which goes to its object,
   takes no slot: any function's calls handle one.
 - **The kinds:** `CONST`, `DUP`, `NEG` (`fchs`), `LOAD`, `STORE`, `SET`, `ADD`, `SUB`, `MUL` and `DIV` (`faddp` and the
-  others on st(1) and st(0)), the compares (`fucomip`, the operands swapped for `<` and `<=`, with clang's results for
-  unordered operands: true for `!=` alone), `CONVERT` to and from every class, `CALL`, `DISCARD`, `JUMP_VALUE` and
+  others on st(1) and st(0)), the compares (`fucomip` for `==` and `!=`, signaling `fcomip` for the relational operators
+  so a quiet NaN raises invalid too; the operands swapped for `<` and `<=`, with clang's results for unordered operands:
+  true for `!=` alone), `CONVERT` to and from every class, `CALL`, `DISCARD`, `JUMP_VALUE` and
   `RETURN`.
 - **Conversions:** from an integer by `fild` of it widened to 64 bits, an unsigned 64-bit one past 2^63 corrected by
   adding 2^64; to an integer by `fistp` with the rounding control set to truncation and restored (`fnstcw`, `fldcw`), an

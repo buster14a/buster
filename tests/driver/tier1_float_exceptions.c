@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// #4233: compile this original fixture's SUBJECT by Buster's Tier 1 and the same functions as its ORACLE by Clang, both
-// under FENV_ACCESS, and run both from its MAIN, Clang's too, on the same operands. C's <, <=, > and >= are IEC 60559's
+// #4233 and #4270: compile this original fixture's SUBJECT by Buster's Tier 0 and Tier 1 and the same functions as its
+// ORACLE by Clang, both under FENV_ACCESS, and run both from its MAIN, Clang's too, on the same operands. C's <, <=, > and >= are IEC 60559's
 // signaling comparisons, which raise invalid for a quiet NaN operand too, and == and != its quiet ones, which raise it
 // for a signaling NaN alone (C23 F.3), as are the comparison macros isgreater to isunordered (7.12.17), whose lowering
 // guards the relational comparison with quiet self-comparisons. For float, double and long double, each of the six
@@ -11,9 +11,9 @@
 // the side its operand order allows), and a select of floating values. Each function runs on every pair of operands
 // (quiet and signaling NaNs of both signs, infinities, zeros of both signs, finite and subnormal values): its result and
 // its exceptions (fetestexcept of FE_ALL_EXCEPT after feclearexcept) must be Clang's, and its invalid flag IEC 60559's,
-// from the operands' kinds alone. The supervisor compiles the subject strictly and verified at x86-64 (comiss and
-// comisd) and at x86-64-v4 (their VEX forms), and GNU objdump must find no quiet comparison (ucomis*, fucomi*) in a
-// relational operator's functions and no signaling one (comis*, fcomi*) in an equality's.
+// from the operands' kinds alone. The supervisor compiles the subject through --no-tape and strict verified Tier 1 at
+// x86-64 and at x86-64-v4, and GNU objdump must find no quiet comparison (ucomis*, fucomi*) in a relational operator's
+// functions and no signaling one (comis*, fcomi*) in an equality's.
 
 // A case's comparison of a and b, the operator's or the macro's.
 #define BUSTER_FX_EQ(a, b) ((a) == (b))
@@ -399,7 +399,7 @@ int main(void)
 #define BUSTER_FX_RUN(t, T, name, op, kind) fx_check_##t##_##name();
     BUSTER_FX_CASES(BUSTER_FX_RUN)
 #undef BUSTER_FX_RUN
-    printf("Tier 1 floating comparisons' exceptions against Clang and IEC 60559: %s (%u mismatches)\n", fx_failures == 0 ? "pass" : "FAIL", fx_failures);
+    printf("Floating comparisons' exceptions against Clang and IEC 60559: %s (%u mismatches)\n", fx_failures == 0 ? "pass" : "FAIL", fx_failures);
     return fx_failures == 0 ? 0 : 1;
 }
 
@@ -594,17 +594,21 @@ int main(int argc, char** argv)
     static char* const targets[] = { "-march=x86-64", "-march=x86-64-v4" };
     for (unsigned t = 0; valid && t < sizeof(targets) / sizeof(targets[0]); t += 1)
     {
-        // Fresh outputs: an unsuccessful command must never reuse the preceding target's files.
-        unlink(subject);
-        unlink(program);
-        unlink(assembly);
-        char* compile[] = { argv[1], "--tier1", "--tier1-strict", "--verify", "--lanes", "1", targets[t], "-std=c17", "-DBUSTER_TIER1_FLOAT_EXCEPTIONS_SUBJECT", "-c", source, "-o",
-                            subject, NULL };
-        char* link[] = { argv[2], runner, oracle, subject, "-lm", "-o", program, NULL };
-        char* execute[] = { program, NULL };
-        char* disassemble[] = { "objdump", "-d", "--no-show-raw-insn", subject, NULL };
-        valid = fx_run(compile, NULL) && fx_run(link, NULL) && fx_run(execute, NULL) && fx_run(disassemble, assembly) && fx_shape(assembly);
-        printf("Tier 1 floating comparisons' exceptions %s: %s\n", targets[t], valid ? "pass" : "FAIL");
+        for (unsigned tier = 0; valid && tier < 2; tier += 1)
+        {
+            // Fresh outputs: an unsuccessful command must never reuse the preceding target's or tier's files.
+            unlink(subject);
+            unlink(program);
+            unlink(assembly);
+            char* compile0[] = { argv[1], "--no-tape", "--lanes", "1", targets[t], "-std=c17", "-DBUSTER_TIER1_FLOAT_EXCEPTIONS_SUBJECT", "-c", source, "-o", subject, NULL };
+            char* compile1[] = { argv[1], "--tier1", "--tier1-strict", "--verify", "--lanes", "1", targets[t], "-std=c17", "-DBUSTER_TIER1_FLOAT_EXCEPTIONS_SUBJECT", "-c", source, "-o",
+                                subject, NULL };
+            char* link[] = { argv[2], runner, oracle, subject, "-lm", "-o", program, NULL };
+            char* execute[] = { program, NULL };
+            char* disassemble[] = { "objdump", "-d", "--no-show-raw-insn", subject, NULL };
+            valid = fx_run(tier == 0 ? compile0 : compile1, NULL) && fx_run(link, NULL) && fx_run(execute, NULL) && fx_run(disassemble, assembly) && fx_shape(assembly);
+            printf("Tier %u floating comparisons' exceptions %s: %s\n", tier, targets[t], valid ? "pass" : "FAIL");
+        }
     }
     if (valid)
     {
