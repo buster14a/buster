@@ -140,7 +140,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
     cc->pic = request != NULL && request->pic;
     cc->unsigned_char = request != NULL && request->unsigned_char;
     cc->ident_capacity = BUSTER_TAPE_IDENT_SLOTS_MAX;
-    cc->bindings = (TapeValue*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX + 16u) * sizeof(TapeValue));
+    cc->bindings = (TapeValue*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeValue));
     cc->tags = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
     cc->attribute_actions = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_IDENT_SLOTS_MAX);
     cc->globals = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
@@ -193,8 +193,6 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
     if (ok)
     {
         cc->tape = tape;
-        // The bindings of the census's padding names: none.
-        memset(cc->bindings + BUSTER_TAPE_IDENT_SLOTS_MAX, 0, 16u * sizeof(TapeValue));
         tape_cc_window(cc);
         cc->pos = 0;
         cc->hold = UINT32_MAX;
@@ -5614,7 +5612,8 @@ static __attribute__((noinline)) void tape_cc_census(TapeCC* cc, const TapeType*
         const __m512i words = _mm512_setr_epi32(
             (int32_t)word0, (int32_t)word1, (int32_t)word2, (int32_t)word3, (int32_t)word4, (int32_t)word5, (int32_t)word6, (int32_t)word7, (int32_t)word8, (int32_t)word9, (int32_t)word10, (int32_t)word11,
             (int32_t)word12, (int32_t)word13, (int32_t)word14, (int32_t)word15);
-        const __m512i bound = _mm512_i32gather_epi32(_mm512_slli_epi32(ids, 4), (const uint8_t*)bindings + offsetof(TapeValue, kind), 1);
+        // (Masked: a padding name has no binding to read, and its lane is not eligible.)
+        const __m512i bound = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), k, _mm512_slli_epi32(ids, 4), (const uint8_t*)bindings + offsetof(TapeValue, kind), 1);
         special |= k & _mm512_test_epi32_mask(words, _mm512_set1_epi32(BUSTER_TAPE_CENSUS_SPECIAL));
         // (The word is its two flags less the count's fours: taken from all the flags, the count's fours are left.)
         const __m512i count = _mm512_srli_epi32(_mm512_sub_epi32(_mm512_set1_epi32((int32_t)(BUSTER_TAPE_CENSUS_ONE - 1u)), words), BUSTER_TAPE_CENSUS_COUNT_SHIFT);
