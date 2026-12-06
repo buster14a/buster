@@ -2357,6 +2357,63 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "a switch on an enum of 300 sparse values without one of them (#4219), without -w (-Wswitch)",
+        .source =
+          "#define T(M, a, b) M(a, b, 0) M(a, b, 1) M(a, b, 2) M(a, b, 3) M(a, b, 4) M(a, b, 5) M(a, b, 6) M(a, b, 7) M(a, b, 8) M(a, b, 9)\n"
+          "#define H(M, a) T(M, a, 0) T(M, a, 1) T(M, a, 2) T(M, a, 3) T(M, a, 4) T(M, a, 5) T(M, a, 6) T(M, a, 7) T(M, a, 8) T(M, a, 9)\n"
+          "#define V(a, b, c) S##a##b##c = 32 * 1##a##b##c - 40000,\n"
+          "#define C(a, b, c) case S##a##b##c:\n"
+          "enum Sparse { H(V, 0) H(V, 1) H(V, 2) S_ALIAS = S144 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    switch ((enum Sparse)x)\n"
+          "    {\n"
+          "        H(C, 0) T(C, 1, 0) T(C, 1, 1) T(C, 1, 2) T(C, 1, 3) C(1, 4, 0) C(1, 4, 1) C(1, 4, 2) C(1, 4, 3) C(1, 4, 5) C(1, 4, 6) C(1, 4, 7) C(1, 4, 8) C(1, 4, 9)\n"
+          "        T(C, 1, 5) T(C, 1, 6) T(C, 1, 7) T(C, 1, 8) T(C, 1, 9) H(C, 2) return 1;\n"
+          "    }\n"
+          "    return 0;\n"
+          "}\n",
+        .reason = "-Wswitch",
+        .loud = true,
+    },
+    {
+        .name = "a switch on an enum of 300 sparse values with a case it doesn't have and a default (#4219), without -w (-Wswitch)",
+        .source =
+          "#define T(M, a, b) M(a, b, 0) M(a, b, 1) M(a, b, 2) M(a, b, 3) M(a, b, 4) M(a, b, 5) M(a, b, 6) M(a, b, 7) M(a, b, 8) M(a, b, 9)\n"
+          "#define H(M, a) T(M, a, 0) T(M, a, 1) T(M, a, 2) T(M, a, 3) T(M, a, 4) T(M, a, 5) T(M, a, 6) T(M, a, 7) T(M, a, 8) T(M, a, 9)\n"
+          "#define V(a, b, c) S##a##b##c = 32 * 1##a##b##c - 40000,\n"
+          "#define C(a, b, c) case S##a##b##c:\n"
+          "enum Sparse { H(V, 0) H(V, 1) H(V, 2) S_ALIAS = S144 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    switch ((enum Sparse)x)\n"
+          "    {\n"
+          "        H(C, 0) H(C, 1) H(C, 2) return 1;\n"
+          "        case 7: return 2;\n"
+          "        default: return 3;\n"
+          "    }\n"
+          "}\n",
+        .reason = "-Wswitch",
+        .loud = true,
+    },
+    {
+        .name = "a duplicate case value among 301, 256 to 263 keys from the end of a block of eight (#4219)",
+        .source =
+          "#define T(M, a, b) M(a, b, 0) M(a, b, 1) M(a, b, 2) M(a, b, 3) M(a, b, 4) M(a, b, 5) M(a, b, 6) M(a, b, 7) M(a, b, 8) M(a, b, 9)\n"
+          "#define H(M, a) T(M, a, 0) T(M, a, 1) T(M, a, 2) T(M, a, 3) T(M, a, 4) T(M, a, 5) T(M, a, 6) T(M, a, 7) T(M, a, 8) T(M, a, 9)\n"
+          "#define K(a, b, c) case 1##a##b##c:\n"
+          "long run(long x)\n"
+          "{\n"
+          "    switch (x)\n"
+          "    {\n"
+          "        H(K, 0) H(K, 1) H(K, 2) return 1;\n"
+          "        case 1044: return 2;\n"
+          "    }\n"
+          "    return 0;\n"
+          "}\n",
+        .reason = "duplicate case value",
+    },
+    {
         .name = "a statement expression's 0 made a pointer (clang's -Wint-conversion error)",
         .source = "long run(long x)\n{\n    long* p = ({ 0; });\n    return x + (p == 0);\n}\n",
         .reason = "made a pointer",

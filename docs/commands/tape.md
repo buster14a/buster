@@ -184,7 +184,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 164 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 165 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -570,7 +570,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   is past its caller's and one that isn't, and a target string clang ignores
   with and without `-w`. A unit the features allow is the path's object; one
   they don't names its reason in the path's log and isn't.
-- **Refusals.** 458 units the path must leave (a syntax error, an
+- **Refusals.** 461 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -1155,7 +1155,13 @@ is one test where the code is hot, without a branch inside, and a cold function 
   - A bit-field of an enum's type reads as a view of the enum with the promoted type's class, made once a field.
   - Each enum's enumerators' values are kept together (TapeCC.enum_values). A switch on an enum's object (not on an
     enumerator, which is an int) checks its cases at its end: a case no enumerator has, and without a default an
-    enumerator no case has.
+    enumerator no case has. Sixteen or more cases over a range under sixteen times their count mark a byte table in
+    the case array's unused tail. Other switches (#4219) sort rather than search: the enumerators' values by an LSD
+    radix pass for each byte in which they differ (`tape_cc_sort_keys`), their aliases dropped by a compare of each
+    block of eight with itself shifted one lane and a compress (`tape_cc_sorted_repeats`), then those U values sorted
+    again with the cases'. A case with an enumerator is an adjacent equal pair: every case has one where there are as
+    many pairs as cases, and every enumerator a case where there are also U. A switch of N sparse values does work
+    linear in N for each varying byte, where searching each list did N × (N + 1) compares.
   - Each leaves but under `-w`.
 - **Pointers compared with integers** (`-Wpointer-integer-compare` and its ordered form): in
   `tape_cc_binary_pointer`'s comparison, each test where the code already tells the operands apart. An integer on the
