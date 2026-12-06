@@ -165,7 +165,7 @@ provenance is separate from human authorship and DCO sign-off.
 
 Raw measurement evidence lives in
 [buster-performance/docs/measurements](https://github.com/buster14a/buster-performance/tree/main/docs/measurements).
-Put new logs, captures, receipts, harnesses and campaign artifacts there.
+Put new logs, receipts, harnesses and campaign artifacts there, within its size limits.
 Push buster-performance and `davidgmbb/llm-memory` work straight to `main`
 (rebase, `git push origin HEAD:main`); open no pull requests there. Keep design
 summaries and links here. The `Measurement storage policy` check rejects any
