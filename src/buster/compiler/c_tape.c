@@ -32,6 +32,11 @@
 
 #include <stdio.h>
 
+// -S's pieces of the object are its image's iovecs, read as they are.
+_Static_assert(sizeof(struct iovec) == sizeof(CTapePiece) && offsetof(struct iovec, iov_base) == offsetof(CTapePiece, bytes) &&
+                   offsetof(struct iovec, iov_len) == offsetof(CTapePiece, size) && sizeof(((struct iovec*)0)->iov_len) == sizeof(uint64_t),
+               "an iovec is a CTapePiece");
+
 // The address space every table of a compile is carved from. Nothing of it costs anything until a page is written.
 #define BUSTER_TAPE_RESERVATION (UINT64_C(1) << 34)
 
@@ -115,7 +120,12 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
             }
             if (compiled_ok)
             {
-                status = request->object_memory != NULL ? tape_object_copy(&compiled, request) : tape_object_write(&compiled, output) == 0 ? 0 : -1;
+                // -S (#3817's step 2): the file's pieces (iovecs, CTapePiece's layout) to the driver's writer of its
+                // text, which may still leave the unit; a link's unit (object_memory): its bytes in memory.
+                const TapeElfImage* const image = compiled.image;
+                status = request->object_sink != NULL ? request->object_sink(request->object_sink_context, (const CTapePiece*)image->vectors, image->vector_count, image->file_size, &bail) :
+                         request->object_memory != NULL ? tape_object_copy(&compiled, request) :
+                                                          tape_object_write(&compiled, output) == 0 ? 0 : -1;
                 if (request->mark_stage != NULL)
                 {
                     request->mark_stage(request->clock_context, request->stage_object_write);

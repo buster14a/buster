@@ -40,7 +40,11 @@ all rules in order. `-M/-MM/-E` with several inputs and one `-o` is refused.
 
 A named regular depfile is written to a private temporary sibling and renamed
 only after a successful write and close. An old depfile survives compilation or
-rule-construction failure. Each rename is atomic; a command publishing several
+rule-construction failure. This includes dependency-only `-M`/`-MM` with either
+`-o` or `-MF`: primary-output cleanup never removes their destination. When both
+options name files, `-MF` selects the depfile and a failed scan preserves both
+existing files. Ordinary `-E` failure still removes its primary `-o` output.
+Each rename is atomic; a command publishing several
 files is **not** a filesystem transaction, so a later publication failure can
 leave earlier complete files replaced. Primary objects/executables are not
 rolled back on a later dependency-output error. Existing input/output aliases,

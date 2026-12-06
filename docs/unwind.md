@@ -164,10 +164,10 @@ sizing they resolve into rows (`EmissionFrameRow`: an offset and a rule change)
 and lower to a descriptor (`unwind_rows_function`): the fixed shape where the
 rows are exactly one's (`unwind_function_rows` of it: pushes, one allocation,
 its release and pops), which the vector writer takes, and otherwise a row program
-(`UnwindFunction.open == BUSTER_UNWIND_ROWS`, its rows in `rows`), which the
-exact writer writes as call-frame instructions in their order
-(`unwind_rows_scalar`) and the vector writer leaves to it, as it leaves open
-functions. For any fixed shape's rows (a frame pointer's, tail calls', open
+(`UnwindFunction.open == BUSTER_UNWIND_ROWS`, its rows in `rows`). The row
+writer packs CFI opcodes with their LEB operands and stores instructions in order
+(`unwind_rows`). The fixed-frame template writer leaves open functions to the
+exact fixed writer. For any fixed shape's rows (a frame pointer's, tail calls', open
 ones) a row program is the fixed writer's bytes, which `test-emitted-code`
 checks for every descriptor `test-unwind` writes; so the driver's tables are the
 same bytes as before. A shape the fixed descriptor can't express, a probe loop's

@@ -262,6 +262,9 @@ second unit, `c_tape_g.c`, writes [its debug information](../tape-path.md#debug-
 `BUSTER_TEST_TAPE_BAILS=FILE` appends the reason the path leaves a unit, and
 `BUSTER_TEST_TAPE_PIPED=FILE` the windows a compile by `--tape-pipe` took
 through the pipe ([the tape guide](tape.md)).
+`-S` of one C file goes to the path too (#3817's step 2), with `-o -` and
+without `-masm=intel`, and prints the object the path made
+([-S on the tape path](#-s-on-the-tape-path-3817)).
 
 A `-c` of several inputs (#3817's step 2) sends each of its C source files to
 the tape path too, on the lane that takes the unit (`check_units_tape`,
@@ -274,8 +277,8 @@ the command line's order) and its exit status are therefore still the full
 pipeline's. The options that send a plain `-c` to the full pipeline send these
 commands there whole, but `--lanes N`: of one unit it asks for the full
 pipeline's lanes, of several it is how many units compile at once, by either
-path. `--tape-pipe` is a plain `-c`'s alone. `-S` and `-fsyntax-only` are the
-full pipeline's. `test-check-units`' tape section
+path. `--tape-pipe` is a plain `-c`'s alone. `-S` of several files and
+`-fsyntax-only` are the full pipeline's. `test-check-units`' tape section
 ([the guide](translation-units.md)) holds these commands to today's output and
 to each unit's own object.
 
@@ -771,6 +774,75 @@ compile.
 ./build/compiler --tier1 -S main.c -o - | less
 ./build/compiler test-assembly-output --c-testsuite build/c-testsuite --subset tests/c-testsuite/subset.txt
 ./build/compiler test-assembly-output --option -march=native --compare tools/ci/costs.c
+```
+
+### -S on the tape path (#3817)
+
+`-S` of one C file goes to [the tape path](tape.md) as a plain `-c` does
+([A plain -c's paths](#a-plain--cs-paths-3820)), the same options sending it to
+the full pipeline, `-masm=intel` too; `-o -` is taken. Where the path takes the
+unit, the text is the object the path made of it, printed back
+(`c_tape_assembly.c`): the path hands the finished ELF file to the driver
+(`CTapeRequest.object_sink`, `check_driver_tape_assembly`) in place of writing
+it, and the writer reads it through the disassembler and prints it with the
+sink's spellings. The tape path keeps no records or symbolic view to print
+from; the object is what it makes, so the text is held to that object: clang
+assembles it into the path's own `-c` object (its sections' bytes,
+relocations and symbols, below). Section by section, in the file's order:
+
+- each section's directive with its flags and type, its `.p2align`, and its
+  section symbol as a local label (`.Lbuster.s` and its number), which
+  relocations against the section name;
+- each symbol at its offset with `.globl` or `.weak`, its visibility, `.type`
+  and `.size`;
+- code by the disassembler (`x86_64_disassembler.c`), each record the
+  encoder gives back its bytes for in the sink's AT&T syntax
+  (`assembly_instruction`): a relocated field as its symbol and addend
+  (`name@PLT`, `name(%rip)`, `name@GOTPCREL(%rip)`, the TLS forms), a branch
+  the path resolved itself to the label of the record it reaches
+  (`.Lbuster.` section `.` record, `{disp32}` keeping its rel32), with the
+  name of a function there after it as a comment, int3's padding as
+  `.p2align 4, 0xcc`, and a switch's table, which the path puts in `.text`
+  after its dispatch, as `.long` of each case's label less the table's;
+- a record an assembler encodes otherwise whatever it is written as is its
+  bytes, `.byte`, after a comment: the sink's escaped forms
+  (`assembly_escaped`), and two that clang encodes otherwise where GNU as
+  doesn't, a move between registers in the load direction (spelled with
+  `{load}` in the comment: clang doesn't take the pseudo-prefix) and `xchg`
+  between two registers (clang puts its AT&T first operand in ModRM.rm);
+- data as the sink prints it: rows of `.byte`, `.string`, `.zero`, and
+  relocated fields as `.quad`, `.long` (`-.` for a PC-relative one) or
+  `.reloc` and the field's bytes; `.eh_frame` as its bytes and relocations,
+  not `.cfi_*` directives, and with `-g --tape` the debug sections the same
+  way;
+- `.comment` as `.ident`, and the symbols the unit names without defining them
+  (`.globl`, `.weak`, their visibility and TLS type).
+
+What the writer can't print leaves the unit, with nothing written, to the full
+pipeline, which prints its own `-S`; `BUSTER_TEST_TAPE_BAILS` names the
+reason. Of `tests/`'s units one leaves: an inline definition beside an
+external reference of its own name, which the path's object holds as a local
+and an undefined symbol of one name, and an assembler can't. `-S` costs a
+plain `-c` one test of the request's sink.
+
+`test-tape --assembly` ([the guide](tape.md#the-gates-3818)) compiles every C
+file under some directories with `-c` and `-S`, both by default, and holds
+clang's object of each `-S` text the path wrote to the `-c` object
+(`c_tape_assembly_test.c`): each section of either in the other with its
+type, flags, size, alignment and bytes, each section's relocations by offset,
+type, target and addend (a local target as its section and offset, since an
+assembler names it by its section's symbol, and a PC-relative one of the
+path's to its own section applied to the bytes first, as an assembler
+resolves it), and each named symbol with its binding, type, visibility,
+section, value and size. `--assembler PATH` names another assembler. GNU as
+takes the text too: run without `SOURCE_DATE_EPOCH` (which the tape path's gate
+refuses, and CI sets), `test-assembly-output --c-testsuite` hands its
+programs' Tier 0 `-S` and `-c` to the tape path where it takes them, and all
+440 compiles' GNU as objects are their `-c` objects.
+
+```sh
+./build/compiler -S file.c -o file.s && clang -c file.s -o file.s.o
+./build/compiler test-tape --assembly --tape-ceiling 0 --tape-floor 511 --leave-ceiling 1 tests
 ```
 
 ## The assembly sink (#1362)
