@@ -13,7 +13,9 @@ yet](../tape-path.md) are in its own document; this guide has the commands.
 [Compiling by columns](../tape-columns.md) is the design measured after it
 (statements batched by shape) and not built; [function bodies on more than
 one thread](../tape-bodies.md) is the next, measured in emulation and not
-built either.
+built either; [the supply of the path's own code](../tape-supply.md) is the
+third: three candidates, the hot code laid out by a trace measured in the
+whole compiler, none built.
 
 - `src/buster/compiler/c_tape.c` is the unit and its entry,
   `c_tape_try_compile` (`c_tape.h`), which takes the driver's request
