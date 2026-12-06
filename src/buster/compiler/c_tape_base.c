@@ -37,6 +37,13 @@
 #ifndef BUSTER_TAPE_DWARF
 #define BUSTER_TAPE_DWARF 0
 #endif
+// A third unit, c_tape_stream.c, sets BUSTER_TAPE_STREAM (#4191: the generator's stream sink, c_tape_stream.h).
+// BUSTER_TAPE_VARIANT is either of the two: a unit with no tests of its own, and so with no second copy of the state
+// the first unit's tests set and read (a command that reached both copies would set one and compile by the other).
+#ifndef BUSTER_TAPE_STREAM
+#define BUSTER_TAPE_STREAM 0
+#endif
+#define BUSTER_TAPE_VARIANT (BUSTER_TAPE_DWARF || BUSTER_TAPE_STREAM)
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Token kinds. A kind is a byte; the generator's tables are indexed by it, so the order below is part of the contract:
@@ -446,8 +453,9 @@ struct TapeArena
                                    // it (three system calls, 1.4 us of an empty unit's compile on the 9700X, #3820)
 
 // A test's: the way every compile takes whatever the system's mode, or 0 for the system's. (The unit with debug
-// information has no tests of its own to set it, and no second copy of the state: the system's mode there.)
-#if BUSTER_TAPE_DWARF
+// information has no tests of its own to set it, and no second copy of the state: the system's mode there. The
+// stream variant likewise.)
+#if BUSTER_TAPE_VARIANT
 static const uint8_t tape_huge_way_forced = BUSTER_TAPE_HUGE_NONE;
 #else
 static uint8_t tape_huge_way_forced;

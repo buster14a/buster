@@ -486,7 +486,11 @@ addition/subtraction, comparisons, and logical `&&/||`. Precedence follows
 and shifts, then bitwise, additive, comparisons, `&&`, and `||`. Comparisons
 are signed and return -1 or 0; logical operations return 1 or 0. There is no C parser assumption. Intermediate values must stay
 within `[INT64_MIN, UINT64_MAX]`; each output field has a separate range check.
-Bitwise operations use 64-bit two's-complement values (`~0` is `-1`).
+Bitwise operations use 64-bit two's-complement values (`~0` is `-1`). Division
+and remainder interpret those same bits as signed 64-bit operands, regardless
+of literal spelling. Their host arithmetic is widened after interpreting the
+sign: `0x8000000000000000 / -1` yields the 64-bit pattern
+`0x8000000000000000`, and its remainder is zero, without host overflow.
 One symbol plus an addend is relocatable. Same-section label differences can
 be used in data and `.size`; instruction operands require an absolute value
 or symbol plus addend. As GNU as does (#1115: GCC's PIE jump tables, `.long

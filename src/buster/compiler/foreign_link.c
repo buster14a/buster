@@ -240,50 +240,9 @@ static uint32_t* foreign_link_order(const Foreign* foreign, Arena* arena)
     return from;
 }
 
-// Compact this object's atoms only, before anything refers to them. The section map supplies the kept old-to-new
-// ids; priorities are rewritten while their section is visited. Objects without discarded COMDAT sections avoid it.
-static void foreign_link_keep_sections(Link* link, const ForeignObject* input, ImportObject* output, uint32_t first_atom, uint32_t first_priority)
-{
-    if (input->discarded != 0)
-    {
-        LinkAtoms* atoms = &link->atoms;
-        uint32_t next = first_atom;
-        uint32_t priority = first_priority;
-        uint32_t next_priority = first_priority;
-        for (uint32_t section = 1; section < output->section_count; section += 1)
-        {
-            const AtomId old = output->section_atoms[section];
-            const bool prioritized = priority < link->priorities.count && link->priorities.atom[priority] == old;
-            if (old != 0 && input->discarded[section] == 0)
-            {
-                atoms->class[next] = atoms->class[old];
-                atoms->alignment_log2[next] = atoms->alignment_log2[old];
-                atoms->unit[next] = atoms->unit[old];
-                atoms->size[next] = atoms->size[old];
-                atoms->bytes[next] = atoms->bytes[old];
-                atoms->fixup_begin[next] = 0;
-                atoms->fixup_count[next] = 0;
-                atoms->address[next] = 0;
-                output->section_atoms[section] = next;
-                if (prioritized)
-                {
-                    link->priorities.atom[next_priority] = next;
-                    link->priorities.priority[next_priority] = link->priorities.priority[priority];
-                    next_priority += 1;
-                }
-                next += 1;
-            }
-            else
-            {
-                output->section_atoms[section] = 0;
-            }
-            priority += prioritized ? 1 : 0;
-        }
-        atoms->count = next;
-        link->priorities.count = next_priority;
-    }
-}
-
+// An object's sections: an atom for each one with a class that the resolution kept. A section it discarded, a COMDAT
+// group's copy that lost, is checked as the others are and makes no atom, name or priority, so the atoms are dense in
+// section order with nothing to compact; a C++ link discards nearly every copy of an inline function's section.
 static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObject* input, uint32_t id, ForeignPath path, Arena* arena)
 {
     ImportObject* object = &output->objects[id];
@@ -312,7 +271,7 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
             found.symbol_tables = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
             found.extended = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
             found.relocations = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
-            vector = found.symbol_tables != 0 && found.extended != 0 && found.relocations != 0 && import_vector_sections(link, &input->elf, id, object, &found);
+            vector = found.symbol_tables != 0 && found.extended != 0 && found.relocations != 0 && import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, object, &found);
             scratch_end(scratch);
             if (!vector)
             {
@@ -324,11 +283,7 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
         }
         if (!vector)
         {
-            result = import_sections(link, &input->elf, id, object);
-        }
-        if (result.error == IMPORT_ERROR_NONE)
-        {
-            foreign_link_keep_sections(link, input, object, first_atom, first_priority);
+            result = import_sections(link, &input->elf, id, input->discarded, object);
         }
     }
     return result;

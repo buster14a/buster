@@ -342,6 +342,7 @@ static inline void tape_cc_push_op(TapeCC* cc, TapeOp op)
     {
         *top = op;
         cc->otop = top;
+        BUSTER_TAPE_STREAM_OPERATOR(cc, top);
     }
 }
 
@@ -708,6 +709,7 @@ static __attribute__((noinline, cold)) void tape_cc_incdec_other(TapeCC* cc, uin
 // and a modification for -Wunsequenced's count (c_tape_sequence.c).
 static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
 {
+    BUSTER_TAPE_STREAM_REFUSE(cc, "an increment or a decrement");
     tape_cc_effect_check(cc);
     tape_cc_const_place_check(cc, cc->vtop);
     cc->seq_mods += 1;
@@ -1382,6 +1384,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         tape_cc_target_call(cc, callee->sym, args, argc, old_style ? NULL : params, old_style ? 0u : param_count, result_type);
     }
 
+    BUSTER_TAPE_STREAM_CALL(cc, callee, function_type, through_pointer);
     // The values under the call leave the registers it clobbers.
     if (callee > cc->values)
     {
@@ -2268,7 +2271,7 @@ static uint32_t tape_cc_atomic_object(TapeCC* cc, TapeValue* p, bool wide_ok)
         tape_cc_ready(cc, p);
         const uint32_t object = tape_cc_class(cc, p->type);
         // (The builtins that come here change the object: a const one is clang's error, #3820.)
-        if ((p->type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST)
+        if ((tape_cc_own_qualifiers(p->type) & BUSTER_TAPE_QUALIFIER_CONST) != 0)
         {
             tape_cc_bail(cc, "an atomic builtin that changes a const object");
         }
@@ -2564,6 +2567,12 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
             if (tape_cc_class(cc, expected->type) != cls || ((BUSTER_TAPE_KINDS_MEMORY >> expected->kind) & 1u) == 0)
             {
                 tape_cc_bail(cc, "an atomic compare-exchange whose expected value isn't the object's type");
+            }
+            else if (tape_cc_own_qualifiers(expected->type) != 0)
+            {
+                // A const or volatile expected object discards its qualifiers: clang's warning (#4214). Left under -w
+                // too: the path doesn't write back to a qualified object here.
+                tape_cc_bail(cc, "an atomic compare-exchange whose expected object is qualified");
             }
             else if (wide)
             {
@@ -2911,6 +2920,11 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
                 if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_GP))
                 {
                     tape_cc_bail(cc, "an atomic builtin on an object that isn't an integer or a pointer");
+                }
+                else if (is_store && (tape_cc_own_qualifiers(args->type) & BUSTER_TAPE_QUALIFIER_CONST) != 0)
+                {
+                    // clang's error: the address must point to a non-const object (#4214).
+                    tape_cc_bail(cc, "an atomic store to a const object");
                 }
                 else if (is_store)
                 {
@@ -3462,6 +3476,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
     // conditional take their operands'.
     const uint32_t before = cc->last;
     cc->last = 0;
+    BUSTER_TAPE_STREAM_REDUCE(cc, &op);
     switch (op.kind)
     {
         case TAPE_OP_BINARY:
@@ -3909,6 +3924,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             tape_cc_bail(cc, "an expression that ends inside parentheses, brackets or a call");
             break;
     }
+    BUSTER_TAPE_STREAM_REDUCED(cc);
 }
 
 typedef enum TapeExprState
@@ -4029,6 +4045,7 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
     }
     else
     {
+        BUSTER_TAPE_STREAM_REFUSE(cc, "a comma operator");
         tape_cc_dead_check(cc);
         if (__builtin_expect(cc->constant != 0 && cc->constant_p == 0 && cc->unevaluated == 0, 0))
         {
@@ -4944,6 +4961,7 @@ static uint32_t tape_cc_generic_select(TapeCC* cc, uint32_t control_type)
 // The state after it.
 static __attribute__((noinline)) TapeExprState tape_cc_special(TapeCC* cc, bool closing)
 {
+    BUSTER_TAPE_STREAM_REFUSE(cc, "a compound literal, a statement expression, _Generic, va_arg or their kin");
     TapeOp* const op = cc->otop;
     TapeExprState state = TAPE_EXPR_OPERATOR;
     if (op->token == TAPE_KW_IF || op->token == TAPE_KW_DO || op->token == TAPE_KW_TYPEOF)

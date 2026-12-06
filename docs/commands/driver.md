@@ -259,9 +259,17 @@ it, as do the options the driver lists beside the path's call
 full pipeline alone, the control the tape path is compared with. `-g` goes to
 the full pipeline unless `--tape` asks for the tape path (#3817's step 2), whose
 second unit, `c_tape_g.c`, writes [its debug information](../tape-path.md#debug-information-3743).
+Its third, `c_tape_stream.c`, writes typed streams and no object ([tape-stream](tape-stream.md), #4191): no
+command compiles by it yet, and `test-tape-stream` compares its streams with the lowering's.
 `BUSTER_TEST_TAPE_BAILS=FILE` appends the reason the path leaves a unit, and
 `BUSTER_TEST_TAPE_PIPED=FILE` the windows a compile by `--tape-pipe` took
 through the pipe ([the tape guide](tape.md)).
+An object the tape path can't write (its directory missing, its device full)
+goes to the full pipeline, which fails to write its own and ends the compile
+with status 1 and `error: could not write object file PATH` (#4217);
+`test-checker-driver`'s
+`check_test_driver_unwritable_object` compiles both cases with the path and with
+`--no-tape` and holds each to that line.
 `-S` of one C file goes to the path too (#3817's step 2), with `-o -` and
 without `-masm=intel`, and prints the object the path made
 ([-S on the tape path](#-s-on-the-tape-path-3817)).

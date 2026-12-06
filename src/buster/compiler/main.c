@@ -903,6 +903,10 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) || BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
 #include "buster/compiler/ir_source_test.c"
+#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
+// #4191's test-tape-stream: the tape path's stream variant's typed streams against the lowering's.
+#include "buster/compiler/c_tape_stream_test.c"
+#endif
 #else
 // Keep the production pass at its first include position without the source-test preparation interface.
 #include "buster/compiler/ir_dataflow.c"
@@ -1924,6 +1928,10 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER) && argc >= 2 && strcmp(argv[1], "test-check-units") == 0)
     {
         result = run_check_units_tests(argc - 2, argv + 2);
+    }
+    else if (BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER) && argc >= 2 && strcmp(argv[1], "test-tape-stream") == 0)
+    {
+        result = run_tape_stream_tests(argc - 2, argv + 2);
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECK_BUILTINS)
