@@ -184,7 +184,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 164 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 165 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -384,7 +384,8 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   unqualified temporary for bit-fields, long doubles and 128-bit values.
   The assignment regressions under `tests/tape/volatile-assignments/` cover
   narrowing, signedness, boolean and floating conversions, a volatile pointer,
-  and prefix and postfix results. A result can't tell a narrower read, so the test counts: the
+  prefix and postfix results, and explicitly volatile bit-fields in ordinary,
+  packed and union records. Their discarded reads are checked too. A result can't tell a narrower read, so the test counts: the
   object lies at or across a page kept `PROT_NONE`, each fault there is
   counted as a read or a write (the fault's error code), the page is opened
   for that one instruction (the trap flag stops the program after it) and
@@ -577,7 +578,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   is past its caller's and one that isn't, and a target string clang ignores
   with and without `-w`. A unit the features allow is the path's object; one
   they don't names its reason in the path's log and isn't.
-- **Refusals.** 458 units the path must leave (a syntax error, an
+- **Refusals.** 461 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -799,7 +800,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 513 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 551 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -810,7 +811,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 513 (515 until #3820 moved two of its programs into `test-tape`) and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
+  files") holds `tests/` at 0 and 551 and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
   pipeline prints, and one it can't tell yet leaves to the full pipeline. A change that makes the path leave
@@ -832,7 +833,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 512 and 1 (an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 550 and 1 (an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
   and 198 (with `-g --tape` too), musl's `src/` at 0 and 1,116 with its build's options, and SQLite's
   two files at 0 and 1 (`shell.c` leaves the path) with the differential's. Lua 5.4.8's 34 files hold too (with `-g --tape` as well), out of the inventory: the
@@ -1145,8 +1146,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   contiguous run. `tape_cc_bitfield_units` gives runs of up to eight bytes one rounded storage unit, bounded by the
   next member or the record's end; longer runs keep each field's existing unit clipped to those bounds. A union's
   bit-fields each have their own unit. The access's byte and bit offsets change together, preserving the field's
-  absolute position and the record's layout and ABI. Unnamed nonzero fields contribute to the bounds. A unit of
-  3 or 5 to 7 bytes uses `TapeType.count` and disjoint 1-, 2- and 4-byte loads and stores
+  absolute position and the record's layout and ABI. Unnamed nonzero fields contribute to the bounds.
+  An explicitly qualified bit-field keeps the declared qualifiers on its storage view.
+  A unit of 3 or 5 to 7 bytes uses `TapeType.count` and disjoint 1-, 2- and 4-byte loads and stores
   (`tape_cc_bitfield_span_load`), so no byte is accessed twice and no neighboring ordinary member is accessed;
   a static initializer writes those same bytes. This fixes neighboring-member accesses; matching every Clang
   access choice within a longer bit-field run is outside this change.
@@ -1175,7 +1177,13 @@ is one test where the code is hot, without a branch inside, and a cold function 
   - A bit-field of an enum's type reads as a view of the enum with the promoted type's class, made once a field.
   - Each enum's enumerators' values are kept together (TapeCC.enum_values). A switch on an enum's object (not on an
     enumerator, which is an int) checks its cases at its end: a case no enumerator has, and without a default an
-    enumerator no case has.
+    enumerator no case has. Sixteen or more cases over a range under sixteen times their count mark a byte table in
+    the case array's unused tail. Other switches (#4219) sort rather than search: the enumerators' values by an LSD
+    radix pass for each byte in which they differ (`tape_cc_sort_keys`), their aliases dropped by a compare of each
+    block of eight with itself shifted one lane and a compress (`tape_cc_sorted_repeats`), then those U values sorted
+    again with the cases'. A case with an enumerator is an adjacent equal pair: every case has one where there are as
+    many pairs as cases, and every enumerator a case where there are also U. A switch of N sparse values does work
+    linear in N for each varying byte, where searching each list did N × (N + 1) compares.
   - Each leaves but under `-w`.
 - **Pointers compared with integers** (`-Wpointer-integer-compare` and its ordered form): in
   `tape_cc_binary_pointer`'s comparison, each test where the code already tells the operands apart. An integer on the

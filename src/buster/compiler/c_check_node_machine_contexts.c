@@ -50,11 +50,12 @@ static uint8_t node_machine_child_context(const NodeMachine* machine, uint32_t c
         const TypeId type = node_machine_record_type(machine, child);
         const uint8_t kind = aggregate ? type_kind(machine->types, type_conversion_operand(machine->types, type)) : 0;
         const bool record = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION;
+        const bool cast = op == CHECK_OP_CAST && (node_machine_record_conversion_flags(machine, child, 0) & BUSTER_CHECK_CONVERT_TO_UNION) == 0;
         // The comparison-only window and its reference keep unmarked reads (NodeMachine.marks). Forwarding a record's
         // discard is needed for the marked lowering's accesses, which those forms do not represent.
         const bool forwarded = machine->marks && record &&
                                (node_machine_record_category(machine, child) == CHECK_LVALUE || op == CHECK_OP_CONDITIONAL || op == CHECK_OP_SELECT ||
-                                op == CHECK_OP_STATEMENT_VALUE || op == CHECK_OP_CONVERT);
+                                op == CHECK_OP_STATEMENT_VALUE || op == CHECK_OP_CONVERT || cast);
         context = (store && aggregate) || bit_field || op == CHECK_OP_COMMA || forwarded ? BUSTER_CHECK_LOWER_TEMPLATE_DISCARD : 0;
     }
     return context;

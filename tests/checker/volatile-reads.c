@@ -121,3 +121,23 @@ void discard_conditional_assignment(volatile struct Pair* destination, const str
 {
     (void)(choose ? (*destination = *source) : *alternate);
 }
+
+void discard_cast(volatile struct Pair* pointer)
+{
+    (void)(struct Pair)*pointer;
+}
+
+void discard_qualified_cast(volatile struct Pair* pointer)
+{
+    (void)(volatile struct Pair)*pointer;
+}
+
+union DiscardUnion
+{
+    int member;
+};
+
+void discard_union_cast(volatile int* pointer)
+{
+    (void)(union DiscardUnion)*pointer;
+}

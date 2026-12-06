@@ -56,8 +56,8 @@ discarded; either would change the volatile access. The node machine leaves
 these reads to the same lowering rule.
 
 A discarded record retains its void context through commas, conditional
-arms, selected expressions and statement expressions. At a volatile lvalue,
-its source is read in disjoint 8-, 4-, 2- and 1-byte pieces; objects larger
+arms, selected expressions, statement expressions and casts to its own type.
+At a volatile lvalue, its source is read in disjoint 8-, 4-, 2- and 1-byte pieces; objects larger
 than 128 bytes use a bounded loop for the eightbytes. Each read is discarded
 without allocating a result object. Used aggregate values keep the existing
 copy lowering. Taking an address, `sizeof`, an unqualified record with a

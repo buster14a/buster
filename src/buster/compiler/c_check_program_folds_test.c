@@ -88,6 +88,9 @@ static void check_test_program_volatile_reads(CheckTest* test)
         { "discard_selected", 1, 8, 1, false },
         { "discard_compound", 2, 12, 2, false },
         { "discard_conditional_assignment", 2, 16, 1, false },
+        { "discard_cast", 1, 8, 1, false },
+        { "discard_qualified_cast", 1, 8, 1, false },
+        { "discard_union_cast", 1, 4, 1, false },
     };
     CheckTestFixtures fixture = { .storage = arena_reserve(UINT64_C(1) << 20) };
     char path[PATH_MAX + 128];

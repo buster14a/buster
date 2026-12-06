@@ -475,8 +475,93 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_enum_arms(TapeCC* cc, ui
     return result;
 }
 
+// Sort 64-bit keys in their unsigned order by an LSD radix pass for each byte in which they differ (a vector OR of
+// each key's difference from the first), so that values in 0 to 2^24 take three passes: a counting loop, the buckets'
+// starts by an in-register prefix sum of the 256 counts, then each key stored at its bucket's cursor, as c_bindings_sort
+// does. The counting and the stores stay a key at a time for the reason c_bindings_sort gives (#2924). Return the buffer
+// holding the sorted keys; both have count entries.
+static uint64_t* tape_cc_sort_keys(uint64_t* keys, uint64_t* spare, uint32_t count)
+{
+    __m512i difference = _mm512_setzero_si512();
+    if (count != 0)
+    {
+        const __m512i head = _mm512_set1_epi64((int64_t)keys[0]);
+        for (uint32_t i = 0; i < count; i += 8u)
+        {
+            const __mmask8 live = tape_lanes8(count - i);
+            difference = _mm512_or_si512(difference, _mm512_maskz_xor_epi64(live, head, _mm512_maskz_loadu_epi64(live, keys + i)));
+        }
+    }
+    const uint64_t varying = (uint64_t)_mm512_reduce_or_epi64(difference);
+    uint64_t* input = keys;
+    uint64_t* output = spare;
+    for (uint32_t shift = 0; shift < 64u; shift += 8u)
+    {
+        if (((varying >> shift) & 255u) != 0)
+        {
+            _Alignas(64) uint32_t histogram[256];
+            const __m512i zero = _mm512_setzero_si512();
+            for (uint32_t bucket = 0; bucket < 256u; bucket += 16u)
+            {
+                _mm512_store_si512(histogram + bucket, zero);
+            }
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                histogram[(uint32_t)(input[i] >> shift) & 255u] += 1;
+            }
+            __m512i carry = zero;
+            for (uint32_t bucket = 0; bucket < 256u; bucket += 16u)
+            {
+                const __m512i frequency = _mm512_load_si512(histogram + bucket);
+                __m512i sum = _mm512_add_epi32(frequency, _mm512_alignr_epi32(frequency, zero, 15));
+                sum = _mm512_add_epi32(sum, _mm512_alignr_epi32(sum, zero, 14));
+                sum = _mm512_add_epi32(sum, _mm512_alignr_epi32(sum, zero, 12));
+                sum = _mm512_add_epi32(sum, _mm512_alignr_epi32(sum, zero, 8));
+                _mm512_store_si512(histogram + bucket, _mm512_add_epi32(carry, _mm512_sub_epi32(sum, frequency)));
+                carry = _mm512_add_epi32(carry, _mm512_permutexvar_epi32(_mm512_set1_epi32(15), sum));
+            }
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                output[histogram[(uint32_t)(input[i] >> shift) & 255u]++] = input[i];
+            }
+            uint64_t* const swap = input;
+            input = output;
+            output = swap;
+        }
+    }
+    return input;
+}
+
+// The lanes of sorted keys equal to the key before them, eight at a time: each block's predecessors are its own keys
+// shifted one lane up under the last of the block before (none before the first key).
+static uint32_t tape_cc_sorted_repeats(const uint64_t* keys, uint32_t count, uint64_t* unique)
+{
+    uint32_t repeats = 0;
+    uint32_t kept = 0;
+    __m512i before = _mm512_setzero_si512();
+    for (uint32_t i = 0; i < count; i += 8u)
+    {
+        const __mmask8 live = tape_lanes8(count - i);
+        const __m512i current = _mm512_maskz_loadu_epi64(live, keys + i);
+        const __m512i previous = _mm512_alignr_epi64(current, before, 7);
+        const __mmask8 repeated = _mm512_mask_cmpeq_epi64_mask(live & (__mmask8)(i == 0 ? 0xfeu : 0xffu), previous, current);
+        if (unique != NULL)
+        {
+            _mm512_mask_compressstoreu_epi64(unique + kept, live & (__mmask8)~repeated, current);
+        }
+        kept += (uint32_t)__builtin_popcount(live & (__mmask8)~repeated);
+        repeats += (uint32_t)__builtin_popcount(repeated);
+        before = current;
+    }
+    return repeats;
+}
+
 // A switch on an enum's object (TapeControl.enumerated), at its end: a case value no enumerator has, and without a
-// default an enumerator no case has, are clang's -Wswitch, a warning -w turns off (#3820).
+// default an enumerator no case has, are clang's -Wswitch, a warning -w turns off (#3820). Dense values mark a byte
+// table; sparse ones (#4219) are sorted rather than each searched for in the other list: the enumerators' values
+// sorted, their aliases dropped (U distinct values), then sorted again with the case values (distinct, as
+// tape_cc_switch_check_cases has seen). Each adjacent equal pair is then a case with an enumerator, so every case has
+// one where there are as many pairs as cases, and every enumerator has a case where there are also U.
 static __attribute__((noinline, cold)) void tape_cc_switch_enum_check(TapeCC* cc, const TapeControl* control, int64_t low, uint64_t span)
 {
     const uint32_t identity = tape_cc_enum_identity(cc, control->enumerated);
@@ -514,25 +599,42 @@ static __attribute__((noinline, cold)) void tape_cc_switch_enum_check(TapeCC* cc
         }
         matches = matches && memchr(state, 1, (size_t)span + 1u) == NULL;
     }
-    else
+    else if (matches)
     {
-        for (uint32_t c = 0; c < case_count && matches; c += 1)
+        if (cc->enum_keys == NULL)
         {
-            bool known = false;
-            for (uint32_t e = 0; e < count && !known; e += 1)
-            {
-                known = (wide ? cc->enum_values[first + e] : (int64_t)(int32_t)cc->enum_values[first + e]) == cases[c].value;
-            }
-            matches = known;
+            cc->enum_keys = (uint64_t*)tape_arena_span(cc->arena, ((uint64_t)BUSTER_TAPE_ENUM_VALUES + cc->case_capacity) * 2u * sizeof(uint64_t));
         }
-        for (uint32_t e = 0; e < count && matches && !has_default; e += 1)
+        if (cc->enum_keys == NULL)
         {
-            bool handled = false;
-            for (uint32_t c = 0; c < case_count && !handled; c += 1)
+            tape_cc_bail(cc, "no room to check a switch's enumerators");
+        }
+        else
+        {
+            uint64_t* const a = cc->enum_keys;
+            uint64_t* const b = a + BUSTER_TAPE_ENUM_VALUES + cc->case_capacity;
+            const int64_t* const values = cc->enum_values + first;
+            for (uint32_t e = 0; e < count; e += 8u)
             {
-                handled = (wide ? cc->enum_values[first + e] : (int64_t)(int32_t)cc->enum_values[first + e]) == cases[c].value;
+                const __mmask8 live = tape_lanes8(count - e);
+                const __m512i value = _mm512_maskz_loadu_epi64(live, values + e);
+                const __m512i narrow = _mm512_cvtepi32_epi64(_mm512_cvtepi64_epi32(value));
+                _mm512_mask_storeu_epi64(a + e, live, wide ? value : narrow);
             }
-            matches = handled;
+            const uint64_t* const sorted = tape_cc_sort_keys(a, b, count);
+            uint64_t* const unique = sorted == a ? b : a;
+            const uint32_t distinct = count - tape_cc_sorted_repeats(sorted, count, unique);
+            _Static_assert(sizeof(TapeCase) == 16 && offsetof(TapeCase, value) == 0, "a case value is its first qword");
+            const __m256i offsets = _mm256_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14);
+            for (uint32_t c = 0; c < case_count; c += 8u)
+            {
+                const __mmask8 live = tape_lanes8(case_count - c);
+                const __m512i value = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), live, offsets, cases + c, 8);
+                _mm512_mask_storeu_epi64(unique + distinct + c, live, value);
+            }
+            const uint64_t* const merged = tape_cc_sort_keys(unique, (uint64_t*)sorted, distinct + case_count);
+            const uint32_t handled = tape_cc_sorted_repeats(merged, distinct + case_count, NULL);
+            matches = handled == case_count && (has_default || handled == distinct);
         }
     }
     if (!matches)
@@ -4855,6 +4957,9 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                         }
                         if (width != 0 && declarator.name != 0 && cc->bail == NULL)
                         {
+                            // The storage view keeps the declared field's qualifiers too: a volatile field of an
+                            // ordinary record has the same access and assignment-result rules as a volatile record's.
+                            type |= cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner & BUSTER_TAPE_TYPE_BASE_QUALIFIERS;
                             if (align > f->align)
                             {
                                 f->align = align;

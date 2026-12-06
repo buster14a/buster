@@ -4019,9 +4019,10 @@ static bool check_lower_discards(const CheckLowerWriter* writer, uint32_t node)
     const bool aggregate = check_lower_aggregate(writer, type);
     const uint8_t kind = aggregate ? type_kind(program->types, type_conversion_operand(program->types, type)) : 0;
     const bool record = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION;
+    const bool cast = op == CHECK_OP_CAST && (stream->conversions[node].operands[0].flags & BUSTER_CHECK_CONVERT_TO_UNION) == 0;
     return bit_field || op == CHECK_OP_COMMA || (aggregate && store) ||
            (record && (check_stream_category(stream, node) == CHECK_LVALUE || op == CHECK_OP_CONDITIONAL || op == CHECK_OP_SELECT ||
-                       op == CHECK_OP_STATEMENT_VALUE || op == CHECK_OP_CONVERT));
+                       op == CHECK_OP_STATEMENT_VALUE || op == CHECK_OP_CONVERT || cast));
 }
 
 // An operand pushed with its conversion. A pending overload set's leaf (its value's overload head) is refused; a unit
