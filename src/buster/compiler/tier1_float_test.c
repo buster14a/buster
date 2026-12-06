@@ -1266,6 +1266,7 @@ static void tier1_float_fma_factor_addresses(Tier1EmitTest* test)
 
 #include "tier1_float_resize_load_test.c"
 #include "tier1_float_unsigned_qword_load_test.c"
+#include "tier1_float_constant_conversion_test.c"
 
 static void tier1_float_cases(Tier1EmitTest* test)
 {
@@ -1277,6 +1278,7 @@ static void tier1_float_cases(Tier1EmitTest* test)
     tier1_float_resize_load_tests(test);
     tier1_float_unsigned_dword_memory(test);
     tier1_float_unsigned_qword_load_tests(test);
+    tier1_float_constant_conversion_tests(test);
     tier1_float_first_fma_load(test);
     tier1_float_fma_loads(test);
     tier1_float_fma_addend_addresses(test);

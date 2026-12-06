@@ -8213,34 +8213,44 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
             tier1_select_memory(forest, node, function->a[a], &folded, 0);
             tier1_select_add_candidate(&candidates, folded);
         }
-        // An integer constant's conversion is the floating constant it converts to, rounded as cvtsi2s* rounds under the
-        // default rounding mode, to nearest: C's conversion on this host computes it so.
+        // An integer constant's conversion is the floating constant it converts to only where the format holds the
+        // integer exactly (#4232): its magnitude's significant bits, from the highest set one to the lowest, fit the
+        // significand's 24 or 53, and every rounding mode then gives that value, which cvtsi2s* computes raising no
+        // flag. An inexact one stays a conversion at run time, whose rounding and inexact flag the floating environment
+        // decides: the IR carries no FENV_ACCESS state, so the rule is SCCP's (ir_optimize_float_conversion, #2720) and
+        // the checker's lowering's (#2678). It is restated here, not called: tier1_select_benchmark.c builds the selector
+        // in a translation unit without the optimizer. An I64's minimum is exact (one bit), UINT64_MAX not (64).
         uint64_t integer = 0;
         if ((op == IR_SITOFP || op == IR_UITOFP) && tier1_select_constant(function, a, &integer))
         {
             const uint32_t bits = ir_type_bits[source];
-            const uint64_t magnitude = bits < 64 ? integer & ((UINT64_C(1) << bits) - 1) : integer;
-            const int64_t signed_value = bits < 64 ? (int64_t)(magnitude << (64 - bits)) >> (64 - bits) : (int64_t)magnitude;
-            Tier1SelectPattern folded = base;
-            folded.rule = TIER1_RULE_FLOAT_CONSTANT;
-            folded.values[0] = BUSTER_IR_NONE;
-            folded.source_width = 0;
-            folded.scale = 0;
-            if (float_width == 8)
+            const uint64_t unsigned_value = bits < 64 ? integer & ((UINT64_C(1) << bits) - 1) : integer;
+            const int64_t signed_value = bits < 64 ? (int64_t)(unsigned_value << (64 - bits)) >> (64 - bits) : (int64_t)unsigned_value;
+            const uint64_t magnitude = op == IR_SITOFP && signed_value < 0 ? ~(uint64_t)signed_value + 1 : unsigned_value;
+            const uint32_t significant = magnitude == 0 ? 0 : 64 - (uint32_t)__builtin_clzll(magnitude) - (uint32_t)__builtin_ctzll(magnitude);
+            if (significant <= (float_width == 8 ? 53u : 24u))
             {
-                const double converted = op == IR_SITOFP ? (double)signed_value : (double)magnitude;
-                memcpy(&folded.immediate, &converted, sizeof(converted));
+                Tier1SelectPattern folded = base;
+                folded.rule = TIER1_RULE_FLOAT_CONSTANT;
+                folded.values[0] = BUSTER_IR_NONE;
+                folded.source_width = 0;
+                folded.scale = 0;
+                if (float_width == 8)
+                {
+                    const double converted = op == IR_SITOFP ? (double)signed_value : (double)unsigned_value;
+                    memcpy(&folded.immediate, &converted, sizeof(converted));
+                }
+                else
+                {
+                    const float converted = op == IR_SITOFP ? (float)signed_value : (float)unsigned_value;
+                    uint32_t pattern = 0;
+                    memcpy(&pattern, &converted, sizeof(converted));
+                    folded.immediate = pattern;
+                }
+                folded.intrinsic_cost = folded.immediate == 0 ? 1 : 2;
+                tier1_select_fold(forest, node, a, &folded);
+                tier1_select_add_candidate(&candidates, folded);
             }
-            else
-            {
-                const float converted = op == IR_SITOFP ? (float)signed_value : (float)magnitude;
-                uint32_t pattern = 0;
-                memcpy(&pattern, &converted, sizeof(converted));
-                folded.immediate = pattern;
-            }
-            folded.intrinsic_cost = folded.immediate == 0 ? 1 : 2;
-            tier1_select_fold(forest, node, a, &folded);
-            tier1_select_add_candidate(&candidates, folded);
         }
     }
     else if (op == IR_RET && a != BUSTER_IR_NONE && operand_float != 0)

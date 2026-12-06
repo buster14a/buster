@@ -522,7 +522,12 @@ patterns are:
   (`TIER1_RULE_FLOAT_CONSTANT` to `TIER1_RULE_FLOAT_RETURN`). A constant is zero's
   `xorps`, or its bits through the scratch register (`mov`, then `movd` or
   `movq`), and an integer constant's conversion is the floating constant it
-  converts to. A copy is a `movaps`. Addition, subtraction, multiplication and
+  converts to where the format holds the integer exactly (its significant bits
+  fit 24 or 53, #4232), which every rounding mode gives without a flag; an
+  inexact one stays a run-time conversion of the constant's register, rounded by
+  MXCSR's mode and raising inexact, as SCCP leaves it (#2720), since the IR
+  carries no `FENV_ACCESS` state.
+  A copy is a `movaps`. Addition, subtraction, multiplication and
   division are the two-operand `ss` or `sd` forms, the right operand from memory
   where it folds a load, as an integer's. A scalar FMA3 can fold its single-use
   second multiplicand into 132 or 231. A first multiplicand can occupy that

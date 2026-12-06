@@ -551,7 +551,12 @@ mask widths, and its byte-compress chain, keep their masks in opmask registers
 without a round trip through a general register. A mask shared by two consumers
 and an integer return retains the one move needed for the return. Independent
 byte-level expectations cover every mask bit, unaligned buffers, integer XOR
-and narrowing followed by zero extension. #3479's `int`-indexed clamp, which
+and narrowing followed by zero extension. #4232's conversions of integer
+constants to `float` and `double`, signed and unsigned, from 32 and 64 bits, run
+under all four rounding modes against C's own conversion under `FENV_ACCESS`,
+value and MXCSR's flags both: an inexact one must keep its `cvtsi2s*` or
+`cvtusi2s*`, whose rounding and inexact flag are the run's, and an exact one
+must fold to its constant, with no conversion left. #3479's `int`-indexed clamp, which
 vectorizes at znver5, runs at lengths around its 16 lanes and negative ones;
 its scalar loop, the one holding its `cmov`s, must have no sign extension and
 no stack access, and no shift in it may take its count in `cl`:

@@ -49,7 +49,12 @@
 //   --verify, and natively against the oracle);
 // - #1344's same-width masks carried through C integers from a vector comparison to a masked consumer: no GPR-to-k
 //   or k-to-GPR move unless the integer has an observable use. A shared mask can still return its integer bits, and
-//   changed or narrowed masks must keep their distinct semantics.
+//   changed or narrowed masks must keep their distinct semantics;
+// - #4232's conversions of integer constants under FENV_ACCESS: one the format can't hold exactly (2^24 + 1, its
+//   negation, INT_MAX and UINT_MAX to float, 2^53 + 1, LLONG_MAX and ULLONG_MAX to double, ULLONG_MAX to float) stays a
+//   conversion (cvtsi2s*, or an unsigned long long's sequence), whose result and flags under each of MXCSR's four
+//   rounding modes are C's run-time conversion's; an exact one (2^24 and -1 to float, LLONG_MIN, 2^53, 0 and UINT_MAX to
+//   double) is its constant, with no conversion.
 
 #if defined(BUSTER_TIER1_PATTERNS_SUBJECT)
 
@@ -730,6 +735,32 @@ __attribute__((noinline)) void patterns_whole_volatile(patterns_wrapper* out, co
     *out = r;
 }
 
+// #4232's conversions of constants, under FENV_ACCESS: an inexact one's rounding and inexact flag are the mode's at run
+// time, so it stays a conversion; an exact one is its constant, which every mode gives.
+#pragma STDC FENV_ACCESS ON
+#define PATTERNS_CONVERT(name, from, to, value) \
+    __attribute__((noinline)) to name(void) \
+    { \
+        from v = value; \
+        return (to)v; \
+    }
+PATTERNS_CONVERT(patterns_convert_int, int, float, 16777217)
+PATTERNS_CONVERT(patterns_convert_negative, int, float, -16777217)
+PATTERNS_CONVERT(patterns_convert_int_max, int, float, 2147483647)
+PATTERNS_CONVERT(patterns_convert_unsigned, unsigned, float, 4294967295u)
+PATTERNS_CONVERT(patterns_convert_long, long long, double, 9007199254740993ll)
+PATTERNS_CONVERT(patterns_convert_long_max, long long, double, 9223372036854775807ll)
+PATTERNS_CONVERT(patterns_convert_unsigned_long, unsigned long long, double, 18446744073709551615ull)
+PATTERNS_CONVERT(patterns_convert_unsigned_long_float, unsigned long long, float, 18446744073709551615ull)
+PATTERNS_CONVERT(patterns_convert_exact, int, float, 16777216)
+PATTERNS_CONVERT(patterns_convert_exact_minus_one, int, float, -1)
+PATTERNS_CONVERT(patterns_convert_exact_minimum, long long, double, -9223372036854775807ll - 1)
+PATTERNS_CONVERT(patterns_convert_exact_long, long long, double, 9007199254740992ll)
+PATTERNS_CONVERT(patterns_convert_exact_zero, long long, double, 0)
+PATTERNS_CONVERT(patterns_convert_exact_unsigned, unsigned, double, 4294967295u)
+#undef PATTERNS_CONVERT
+#pragma STDC FENV_ACCESS OFF
+
 #elif defined(BUSTER_TIER1_PATTERNS_MASK_SUBJECT)
 
 #include <immintrin.h>
@@ -925,6 +956,7 @@ __attribute__((noinline)) void patterns_construct_short_clamp(int* d, const int*
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include <xmmintrin.h>
 
 extern volatile unsigned long patterns_taken;
 long patterns_and(long a, long b, long c);
@@ -1852,6 +1884,98 @@ static bool mask_runs(void)
     return valid;
 }
 
+float patterns_convert_int(void);
+float patterns_convert_negative(void);
+float patterns_convert_int_max(void);
+float patterns_convert_unsigned(void);
+double patterns_convert_long(void);
+double patterns_convert_long_max(void);
+double patterns_convert_unsigned_long(void);
+float patterns_convert_unsigned_long_float(void);
+float patterns_convert_exact(void);
+float patterns_convert_exact_minus_one(void);
+double patterns_convert_exact_minimum(void);
+double patterns_convert_exact_long(void);
+double patterns_convert_exact_zero(void);
+double patterns_convert_exact_unsigned(void);
+
+// One of #4232's conversions: the subject's function, of a float or a double, and the constant it converts.
+struct patterns_conversion
+{
+    float (*single)(void);
+    double (*twice)(void);
+    long long value;
+    bool is_unsigned;
+};
+
+// #4232's conversions under each of MXCSR's rounding modes: each result's bits and its flags C's conversion's of the same
+// value at run time, as this unit compiles it under FENV_ACCESS (the mode honored, the flags kept).
+#pragma STDC FENV_ACCESS ON
+static bool convert_runs(void)
+{
+    static const struct patterns_conversion conversions[] = {
+        { patterns_convert_int, NULL, 16777217, false },
+        { patterns_convert_negative, NULL, -16777217, false },
+        { patterns_convert_int_max, NULL, 2147483647, false },
+        { patterns_convert_unsigned, NULL, 4294967295ll, true },
+        { NULL, patterns_convert_long, 9007199254740993ll, false },
+        { NULL, patterns_convert_long_max, 9223372036854775807ll, false },
+        { NULL, patterns_convert_unsigned_long, -1, true },
+        { patterns_convert_unsigned_long_float, NULL, -1, true },
+        { patterns_convert_exact, NULL, 16777216, false },
+        { patterns_convert_exact_minus_one, NULL, -1, false },
+        { NULL, patterns_convert_exact_minimum, -9223372036854775807ll - 1, false },
+        { NULL, patterns_convert_exact_long, 9007199254740992ll, false },
+        { NULL, patterns_convert_exact_zero, 0, false },
+        { NULL, patterns_convert_exact_unsigned, 4294967295ll, true },
+    };
+    const unsigned saved = _mm_getcsr();
+    bool valid = true;
+    for (unsigned mode = 0; mode < 4; mode += 1)
+    {
+        for (unsigned i = 0; i < sizeof(conversions) / sizeof(conversions[0]); i += 1)
+        {
+            const struct patterns_conversion* c = &conversions[i];
+            volatile long long signed_value = c->value;
+            volatile unsigned long long unsigned_value = (unsigned long long)c->value;
+            unsigned long long got = 0;
+            unsigned long long expected = 0;
+            _mm_setcsr(0x1f80u | mode << 13);
+            if (c->single != NULL)
+            {
+                const float result = c->single();
+                memcpy(&got, &result, sizeof(result));
+            }
+            else
+            {
+                const double result = c->twice();
+                memcpy(&got, &result, sizeof(result));
+            }
+            const unsigned flags = _mm_getcsr() & 0x3fu;
+            _mm_setcsr(0x1f80u | mode << 13);
+            if (c->single != NULL)
+            {
+                const float result = c->is_unsigned ? (float)unsigned_value : (float)signed_value;
+                memcpy(&expected, &result, sizeof(result));
+            }
+            else
+            {
+                const double result = c->is_unsigned ? (double)unsigned_value : (double)signed_value;
+                memcpy(&expected, &result, sizeof(result));
+            }
+            const unsigned expected_flags = _mm_getcsr() & 0x3fu;
+            _mm_setcsr(saved);
+            if (got != expected || flags != expected_flags)
+            {
+                fprintf(stderr, "conversion %u, rounding mode %u: %#llx flags %#x, C's %#llx flags %#x\n", i, mode, got, flags, expected, expected_flags);
+            }
+            valid = got == expected && flags == expected_flags && valid;
+        }
+    }
+    return valid;
+}
+#pragma STDC FENV_ACCESS OFF
+
 int main(void)
 {
     const long inputs[] = { LONG_MIN, -2, -1, 0, 1, 2, 3, LONG_MAX };
@@ -2073,6 +2197,7 @@ int main(void)
     valid = mask_runs() && valid;
     valid = patterns_construct_runs() && valid;
     valid = patterns_short_runs() && valid;
+    valid = convert_runs() && valid;
     puts(valid ? "Tier 1 patterns native oracle: pass" : "Tier 1 patterns native oracle: FAIL");
     return valid ? 0 : 1;
 }
@@ -2165,6 +2290,8 @@ typedef enum PatternsKind
     PATTERNS_CONSTRUCT_VOLATILE,
     PATTERNS_SEMANTIC,
     PATTERNS_SHORT_LOOP,
+    PATTERNS_CONVERT_RUNTIME,
+    PATTERNS_CONVERT_CONSTANT,
 } PatternsKind;
 
 typedef struct PatternsFunction PatternsFunction;
@@ -2241,6 +2368,20 @@ static const PatternsFunction patterns_functions[] = {
     { "patterns_construct_effects", PATTERNS_SEMANTIC },
     { "patterns_construct_call", PATTERNS_SEMANTIC },
     { "patterns_construct_escape", PATTERNS_SEMANTIC },
+    { "patterns_convert_int", PATTERNS_CONVERT_RUNTIME },
+    { "patterns_convert_negative", PATTERNS_CONVERT_RUNTIME },
+    { "patterns_convert_int_max", PATTERNS_CONVERT_RUNTIME },
+    { "patterns_convert_unsigned", PATTERNS_CONVERT_RUNTIME },
+    { "patterns_convert_long", PATTERNS_CONVERT_RUNTIME },
+    { "patterns_convert_long_max", PATTERNS_CONVERT_RUNTIME },
+    { "patterns_convert_unsigned_long", PATTERNS_CONVERT_RUNTIME },
+    { "patterns_convert_unsigned_long_float", PATTERNS_CONVERT_RUNTIME },
+    { "patterns_convert_exact", PATTERNS_CONVERT_CONSTANT },
+    { "patterns_convert_exact_minus_one", PATTERNS_CONVERT_CONSTANT },
+    { "patterns_convert_exact_minimum", PATTERNS_CONVERT_CONSTANT },
+    { "patterns_convert_exact_long", PATTERNS_CONVERT_CONSTANT },
+    { "patterns_convert_exact_zero", PATTERNS_CONVERT_CONSTANT },
+    { "patterns_convert_exact_unsigned", PATTERNS_CONVERT_CONSTANT },
 };
 
 #define BUSTER_PATTERNS_COUNT (sizeof(patterns_functions) / sizeof(patterns_functions[0]))
@@ -2705,6 +2846,8 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
     unsigned source_loads = 0;
     unsigned vector_stores = 0;
     unsigned calls = 0;
+    // Conversions of an integer to a floating value, signed or unsigned, legacy or VEX (#4232).
+    unsigned conversions = 0;
     for (unsigned i = 0; i < body->count; i += 1)
     {
         const PatternsInstruction* instruction = &body->instructions[i];
@@ -2729,6 +2872,7 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
         source_loads += strncmp(operation, "lea", 3) != 0 && comma != NULL && patterns_memory(operands) && !patterns_memory(destination) && !stack_memory && strstr(operands, "%rip") == NULL;
         vector_stores += strncmp(operation, "vmov", 4) == 0 && operands[0] == '%' && patterns_memory(destination);
         calls += strncmp(operation, "call", 4) == 0;
+        conversions += strstr(operation, "cvtsi2s") != NULL || strstr(operation, "cvtusi2s") != NULL;
         immediates += move && operands[0] == '$' && patterns_memory(destination);
         zeros += move && strncmp(operands, "$0x0,", 5) == 0 && patterns_memory(destination);
         registers += move && operands[0] == '%' && patterns_memory(destination);
@@ -2847,11 +2991,17 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
     case PATTERNS_SHORT_LOOP:
         valid = valid && patterns_short_loop(body);
         break;
+    case PATTERNS_CONVERT_RUNTIME:
+        valid = valid && conversions >= 1;
+        break;
+    case PATTERNS_CONVERT_CONSTANT:
+        valid = valid && conversions == 0;
+        break;
     }
     if (!valid)
     {
-        fprintf(stderr, "patterns shape %s: definitions=%u setcc=%u cmov=%u parity-cmov=%u shifts-by-zero=%u immediate-stores=%u register-stores=%u register-constants=%u indirect-jumps=%u jumps-to-them=%u clean-jumps=%u increments=%u early-increments=%u loaded-jumps=%u zero-stores=%u stored-back=%u register-copies=%u back-copies=%u r11=%u stack-accesses=%u source-loads=%u vector-stores=%u calls=%u mask-to-integer=%u integer-to-mask=%u mask-definitions=%u masked-consumers=%u\n",
-                function->name, body->definitions, sets, moves, parity, shifts, immediates, registers, constants, indirect, to_indirect, clean, increments, early, loaded, zeros, stored_back, copies, back_copies, scratch, stack_accesses, source_loads, vector_stores, calls, mask_to_integer, integer_to_mask, mask_definitions, masked_consumers);
+        fprintf(stderr, "patterns shape %s: definitions=%u setcc=%u cmov=%u parity-cmov=%u shifts-by-zero=%u immediate-stores=%u register-stores=%u register-constants=%u indirect-jumps=%u jumps-to-them=%u clean-jumps=%u increments=%u early-increments=%u loaded-jumps=%u zero-stores=%u stored-back=%u register-copies=%u back-copies=%u r11=%u stack-accesses=%u source-loads=%u vector-stores=%u calls=%u mask-to-integer=%u integer-to-mask=%u mask-definitions=%u masked-consumers=%u conversions=%u\n",
+                function->name, body->definitions, sets, moves, parity, shifts, immediates, registers, constants, indirect, to_indirect, clean, increments, early, loaded, zeros, stored_back, copies, back_copies, scratch, stack_accesses, source_loads, vector_stores, calls, mask_to_integer, integer_to_mask, mask_definitions, masked_consumers, conversions);
 
     }
     return valid;

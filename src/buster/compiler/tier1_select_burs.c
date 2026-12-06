@@ -343,8 +343,8 @@ static const Tier1BursPattern tier1_burs_patterns[] = {
     // Integer shifts have exactly one candidate. The encoder takes an immediate count wherever its
     // constant is defined, including a later-numbered block that dominates the shift's block.
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_SHIFT, 0, { TIER1_BURS_REG, TIER1_BURS_REG }, 4, TIER1_BURS_ACTION_PLAIN, TIER1_RULE_NONE },
-    // A single-use integer constant converts at compile time. A shared constant keeps the register
-    // conversion. Only the conversions with a memory encoding consume a foldable load.
+    // A single-use integer constant the format holds exactly converts at compile time (#4232). A shared or
+    // inexact one keeps the register conversion. Only the conversions with a memory encoding consume a foldable load.
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_FLOAT_CONVERT, 0, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 2, TIER1_BURS_ACTION_PLAIN, TIER1_RULE_NONE },
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_FLOAT_CONVERT, 1, { TIER1_BURS_REG, BUSTER_TIER1_BURS_NO_KID }, 2, TIER1_BURS_ACTION_PLAIN, TIER1_RULE_NONE },
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_FLOAT_CONVERT, 1, { TIER1_BURS_LOADF, BUSTER_TIER1_BURS_NO_KID }, 2, TIER1_BURS_ACTION_KIND, TIER1_RULE_FLOAT_CONVERT_LOAD },
@@ -1214,6 +1214,22 @@ static __m256i tier1_burs_constant_bits_vector(__m512i value, __m512i width)
     return _mm512_cvtepi64_epi32(bits);
 }
 
+// Which of 8 integer constants a floating format holds exactly (#4232), the ones whose conversion
+// tier1_select_candidates folds: `value` the constant's bits, `shift` 64 less its source's width, `signed_lanes` those an
+// SITOFP converts and `precision` the format's significand, 24 or 53. The value at its width is shifted to the top and
+// back, arithmetically for a signed source; its magnitude's significant bits, from the highest set one to the lowest,
+// are 1 + lzcnt(m & -m) - lzcnt(m), and 1 for zero. An I64's minimum, whose magnitude 2^63 vpabsq leaves as the same bits,
+// has one.
+static __mmask8 tier1_burs_exact_float_vector(__m512i value, __m512i shift, __mmask8 signed_lanes, __m512i precision)
+{
+    const __m512i top = _mm512_sllv_epi64(value, shift);
+    const __m512i extended = _mm512_mask_srav_epi64(_mm512_srlv_epi64(top, shift), signed_lanes, top, shift);
+    const __m512i magnitude = _mm512_mask_abs_epi64(extended, signed_lanes, extended);
+    const __m512i lowest = _mm512_and_si512(magnitude, _mm512_sub_epi64(_mm512_setzero_si512(), magnitude));
+    const __m512i significant = _mm512_sub_epi64(_mm512_add_epi64(_mm512_lzcnt_epi64(lowest), _mm512_set1_epi64(1)), _mm512_lzcnt_epi64(magnitude));
+    return _mm512_cmple_epu64_mask(significant, precision);
+}
+
 // Which of a function's first 64 slots are frame objects (tier1_select_stack_object), a bit each: eight 16-byte records
 // a step, their sizes and second qwords split by two permutes. The classifier looks a stack address's bit up in a
 // register, where a gather of its record would cost four gathers a block for the one or two lanes most blocks have.
@@ -1711,7 +1727,22 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
             {
                 const __m512i source_uses = _mm512_mask_i32gather_epi32(none, literals, a, forest->uses, 4);
                 const __m512i source_block = _mm512_mask_i32gather_epi32(none, literals, a, forest->blocks, 4);
-                const __mmask16 owned = literals & _mm512_cmpeq_epi32_mask(source_uses, _mm512_set1_epi32(1)) & _mm512_cmpeq_epi32_mask(source_block, block);
+                // Only a constant the format holds exactly converts at compile time (#4232): an inexact one's rounding
+                // and inexact flag are the floating environment's at run time, so it stays FLOAT_CONVERT's operand, a
+                // register. The source's width as a shift, by its type (I1 to I64), and the target's precision.
+                const __m512i zero = _mm512_setzero_si512();
+                const __m512i shifts = _mm512_setr_epi32(0, 63, 56, 48, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+                const __m512i shift = _mm512_permutexvar_epi32(a_type, shifts);
+                const __m512i precision = _mm512_mask_blend_epi32(_mm512_cmpeq_epi32_mask(type, _mm512_set1_epi32(IR_F64)), _mm512_set1_epi32(24), _mm512_set1_epi32(53));
+                const __m512i record = _mm512_slli_epi32(_mm512_mask_i32gather_epi32(zero, literals, a, function->a, 4), 1);
+                const __m512i value_low = _mm512_mask_i32gather_epi64(zero, (__mmask8)literals, _mm512_castsi512_si256(record), function->constants, 8);
+                const __m512i value_high = _mm512_mask_i32gather_epi64(zero, (__mmask8)(literals >> 8), _mm512_extracti64x4_epi64(record, 1), function->constants, 8);
+                const __mmask8 exact_low = tier1_burs_exact_float_vector(value_low, _mm512_cvtepu32_epi64(_mm512_castsi512_si256(shift)), (__mmask8)signed_to_float,
+                                                                         _mm512_cvtepu32_epi64(_mm512_castsi512_si256(precision)));
+                const __mmask8 exact_high = tier1_burs_exact_float_vector(value_high, _mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(shift, 1)), (__mmask8)(signed_to_float >> 8),
+                                                                          _mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(precision, 1)));
+                const __mmask16 exact = (__mmask16)(exact_low | ((uint32_t)exact_high << 8));
+                const __mmask16 owned = literals & exact & _mm512_cmpeq_epi32_mask(source_uses, _mm512_set1_epi32(1)) & _mm512_cmpeq_epi32_mask(source_block, block);
                 result = _mm512_mask_mov_epi32(result, owned, _mm512_set1_epi32(TIER1_BURS_OP_FLOAT_CONVERT_CONSTANT));
             }
         }
