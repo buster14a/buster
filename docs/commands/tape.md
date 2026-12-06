@@ -132,7 +132,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 162 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 165 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -874,15 +874,21 @@ is one test where the code is hot, without a branch inside, and a cold function 
   aggregate whose initializer was constants (`TapeCC.init_runtime`; wider: any element or member). Wider: a const
   volatile object, which clang doesn't fold; a miss: a divisor clang folds through arithmetic, a cast or a unary
   operator (`x / (k - 5)`, `x / (int)k`), and a thread-local one a zero initializer left in `.tbss`.
-- **Initializer overrides** (`-Winitializer-overrides`): without a designator a list's entries go forward through
-  the object and none writes what an earlier one did, so the walk keeps only where its entries since its last jump
-  started (`TapeInitTrack`, in bits: a bit-field's place is its first bit). A jump is a designator for a place other
-  than the walk's next, or a braced list that closed before its end (the rest of its sub-object is zero, not
-  written); it makes those entries a span, kept sorted and merged in `TapeCC.init_spans` (`tape_cc_init_jump`). Once
-  a jump goes below the highest place a jump left, each later span, and each braced list, which replaces its whole
-  sub-object (`tape_cc_init_braced`), is asked of the earlier spans; a string's or a record's value is one entry for
-  its whole sub-object, a union's entry spans the union. Compound literals' walks keep theirs in `TapeCompound`.
-  Nothing is added where no designator goes back; a designated entry pays for its place and its target's.
+- **Initializer overrides** (`-Winitializer-overrides`, #4203, #4218): without a designator a list's entries go
+  forward through the object and none writes what an earlier one did, so the walk keeps only where its entries since
+  its last jump started (`TapeInitTrack`, in bits: a bit-field's place is its first bit). A jump is a designator for a
+  place other than the walk's next, or a braced list that closed before its end (the rest of its sub-object is zero,
+  not written); it appends those entries as a run to the walk's log, `TapeCC.init_spans` and `init_kinds`, in the
+  walk's order: one store, whatever order the designators come in (`tape_cc_init_jump`). Once a jump goes below the
+  highest place a jump left, a braced list that may meet a run is logged too, since it replaces its whole sub-object
+  (`tape_cc_init_braced`), and so is a local's record's value. The walk's end asks the log at once
+  (`tape_cc_init_resolve`): runs that go down, or that sorted by their starts don't meet, override nothing; otherwise
+  the endpoints are radix-sorted by place into segments, and sweeps of the log in the walk's order, a union-find
+  skipping marked segments, mark each segment's earliest run and its latest run or list: a run that finds a later
+  mark was overridden. A string's or a record's value is one entry for its whole sub-object, a union's entry spans
+  the union. Compound literals' walks keep theirs in `TapeCompound`. Nothing is logged where no designator goes
+  back; a designated entry pays for its place and its target's, and 4,096 designators going down cost what as many
+  going up do ([measured](#initializer-overrides-under--w-4203-4218)).
 - **Transparent unions again**: a const pointer for a transparent union's parameter none of whose members is a
   pointer to const is clang's error; and a function declared once with the union's parameter and once with its first
   member's type (the typedef's handle, which can't tell them apart: the declaration's own tokens say which it spelled,
@@ -1052,9 +1058,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
 **Under `-w`** the full pipeline prints no warning, so a check of a warning alone must not leave the unit there. These
 checks ask (`tape_cc_bail_warning`, which reads `CTapeRequest.quiet`): a statement's value without an effect, a
 comma's left operand without one, an object compared with itself (the RAD Debugger's units have hundreds of each), an
-assignment or a parenthesized equality as a condition, a dangling else, a string literal added to or compared, and an
-address, an array or a function compared with null (musl's units have these). Every other check leaves the unit with
-`-w` as without it.
+assignment or a parenthesized equality as a condition, a dangling else, a string literal added to or compared, an
+address, an array or a function compared with null (musl's units have these), and an initializer that overrides an
+earlier one's sub-object where the path writes clang's object ([below](#initializer-overrides-under--w-4203-4218)).
+Every other check leaves the unit with `-w` as without it.
 That is right for an error and wider for a warning. A check moves to the same gate once its reason holds no error: a
 pointer's conversion holds `-Wpointer-sign` beside `-Wincompatible-pointer-types`, which is an error by default and
 which `-w` keeps. The differential above compiles without `-w` and says nothing of this; `test-tape`'s program and
@@ -1070,3 +1077,46 @@ that is no literal, a conditional's arm at a width's edge, a comma's floating va
 forward enum declarations, multiversioned functions, a warning a `#pragma clang diagnostic` turned off, a shift's
 count that a comma or an assignment makes a constant (`x << (f(), 32)`, which clang doesn't fold), and the expressions
 whose macro origin or volatile reads the path doesn't keep.
+
+### Initializer overrides under `-w` (#4203, #4218)
+
+Under `-w` clang prints nothing for an override, and its object is the later entry's, so the path stays only where it
+writes that object. A later entry writes over an earlier one's place, which is clang's object for a scalar. A braced
+list replaces its whole sub-object, which the path's entries didn't write: the resolve zeroes what the list left of
+the earlier entries (`tape_cc_init_zero_stale`), in a static object's bytes, or with stores at the walk's end for a
+local's or a compound literal's (`int a[1][2] = { [0] = {1, 2}, [0] = {3} }` leaves `a[0][1]` zero). A string
+literal replaces its whole array: its static bytes past the string are written zero too (`tape_cc_init_string`).
+
+It leaves, under `-w` as without it, where the path can't take back what it wrote:
+
+- an overridden static address: its `R_X86_64_64` would stay
+  (`int* p[1] = { [0] = &x, [0] = 0 }`). The marks are per run (`TapeCC.init_kept`):
+  wider, a run with an address, of which only a constant was overridden;
+- an overridden local's or compound literal's computed value, which clang doesn't compute (`[0] = f(), [0] = 1`,
+  `(g(), 1)` too: code the entry emitted marks it), and a local's record's value that a later entry replaces;
+- a walk that designated a union's member, where an override drops the other member's bytes (wider: any override in
+  that walk);
+- a replacing list that leaves part of a byte of a local's bit-field.
+
+`test-tape`'s refusals hold each, with and without `-w` (a refusal's `quiet_reason`); its programs hold the
+overrides the path takes, static and local, nested and partial, and designators in descending, shuffled and repeated
+order.
+
+The log costs one store a run whatever the order of the designators; the old insertion kept the spans sorted with a
+binary search and a `memmove` each, 8×N×(N−1) bytes moved for N designators going down. The whole compile of
+`int a[] = { [i] = 1, ... }` with N designators at even places, main's and this change's, on the 9700X (Release,
+`znver5`, `-c -w`, pinned to CPU 2, the mean of 50 runs under `perf stat`; every object's `.data` the same
+[record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-initializer-overrides-4218-2026-12-06)):
+
+| N | ascending | descending | shuffled |
+| ---: | ---: | ---: | ---: |
+| 1,024 | 0.19 → 0.19 ms | 0.21 → 0.17 ms | 0.21 → 0.18 ms |
+| 2,048 | 0.21 → 0.20 ms | 0.32 → 0.20 ms | 0.33 → 0.22 ms |
+| 4,096 | 0.28 → 0.26 ms | 0.84 → 0.26 ms | 0.65 → 0.29 ms |
+| 16,384 | 0.70 → 0.58 ms | 11.83 → 0.59 ms | 6.59 → 0.68 ms |
+
+Descending designators take the one pass over the log; shuffled ones the radix sort of the runs' starts, 60
+instructions a designator at 16,384 over ascending's. The sort and the sweeps stay scalar: they run only where a jump
+went back, which `sqlite3.c`'s initializers never do (G2's count moved by 169 of 23.8 million), the sort's passes are
+a histogram's and a scatter's over the bytes that vary, and each sweep's union-find depends on the one before it.
+

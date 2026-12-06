@@ -524,6 +524,8 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
                 }
                 uint8_t* const bytes = tape_cc_static_bytes(cc, target, offset + 8u);
                 memset(bytes + offset, 0, 8);
+                // (An override can't take back the relocation: tape_cc_init_resolve.)
+                cc->init_kept += 1;
                 if (__builtin_expect(cc->wide_pending, 0))
                 {
                     tape_cc_wide_reloc(cc, target->section, target->offset + offset, v.sym);
@@ -653,9 +655,11 @@ static uint32_t tape_cc_init_string(TapeCC* cc, TapeInitTarget* target, uint32_t
         const uint32_t copied = length < count ? length : count;
         if (target->is_static)
         {
+            // The array's every byte, as a local's: the zeros past the literal too, over an entry this one overrides.
             const uint8_t* const source = cc->compiled->sections[TAPE_SECTION_STRINGS].bytes + literal.disp;
-            uint8_t* const bytes = tape_cc_static_bytes(cc, target, offset + copied);
+            uint8_t* const bytes = tape_cc_static_bytes(cc, target, offset + count);
             memcpy(bytes + offset, source, copied);
+            memset(bytes + offset + copied, 0, count - copied);
             // The literal itself isn't used: the strings' section gives its bytes back.
             cc->compiled->sections[TAPE_SECTION_STRINGS].used = (uint64_t)literal.disp;
         }
@@ -762,8 +766,9 @@ static void tape_cc_init_designate(TapeCC* cc, TapeInitFrame* frames, uint32_t* 
         else
         {
             f->index = index;
-            // A union's designated member is the one initialized.
+            // A union's designated member is the one initialized (TapeCC.init_unions counts the choices).
             f->count = record->kind == TAPE_TYPE_UNION ? index + 1u : f->count;
+            cc->init_unions += (uint32_t)(record->kind == TAPE_TYPE_UNION);
             if (cc->members[record->first + index].name == name)
             {
                 descending = false;
@@ -786,14 +791,30 @@ static void tape_cc_init_designate(TapeCC* cc, TapeInitFrame* frames, uint32_t* 
     }
 }
 
-// -Winitializer-overrides (#3820). Without a designator a list's entries go forward through the object, and none
-// can write what an earlier one did; so the walk keeps, in bits of the object, only where its entries since the last
-// jump started (TapeInitTrack): a jump is a designator for a place other than the walk's next, or a braced list that
-// closed before its end (the rest of its sub-object is zero, not written). A jump makes those entries a span, kept in
-// TapeCC.init_spans in order and merged; once a jump goes back below the highest place a jump left, each later span,
-// and each braced list (which replaces its whole sub-object), is asked of the earlier spans, and clang names any that
-// meets one. A union's entry spans the union; a bit-field's place is its first bit; a string's or a record's value
-// is one entry for its whole sub-object.
+// -Winitializer-overrides (#3820, #4203, #4218). Without a designator a list's entries go forward through the object,
+// and none can write what an earlier one did; so the walk keeps, in bits of the object, only where its entries since
+// the last jump started (TapeInitTrack): a jump is a designator for a place other than the walk's next, or a braced
+// list that closed before its end (the rest of its sub-object is zero, not written). A jump logs those entries as a
+// run in TapeCC.init_spans, in the order the walk wrote them, which takes one store whatever the order of the
+// designators. Once a jump went back below the highest place a jump left, a braced list that may meet a run is logged
+// too (it replaces its whole sub-object), and a local's record's value is logged wherever it is (a later list or value
+// replaces it). The walk's end asks the whole log at once (tape_cc_init_resolve) whether a run met a later entry, and
+// clang names any that does. A union's entry spans the union; a bit-field's place is its first bit; a string's or a
+// record's value is one entry for its whole sub-object.
+//
+// Under -w clang is silent, and the unit stays where the path writes clang's object: a later entry writes over an
+// earlier one's place, and the resolve zeroes what a replacing list left of earlier entries. It leaves, as without -w,
+// where an overridden run held what the path can't take back (TapeCC.init_kept: a static object's address, whose
+// relocation would stay, and a local's computed value, which clang doesn't compute), where a local's record's value
+// was replaced (clang doesn't compute it either), and where the walk chose a union's member (clang drops the other
+// member's bytes).
+
+#define BUSTER_TAPE_INIT_RUN 1u          // entries written over [start, end)
+#define BUSTER_TAPE_INIT_KEPT 2u         // a run that holds an entry an override can't take back
+#define BUSTER_TAPE_INIT_LIST 4u         // a braced list's sub-object, which the list replaces (written by runs)
+#define BUSTER_TAPE_INIT_RECORD 8u       // a local's record's value (written by its run)
+#define BUSTER_TAPE_INIT_KEY_BITS 24u    // tape_cc_init_resolve's keys: a place above an endpoint's index
+#define BUSTER_TAPE_INIT_LOG_MAX (1u << (BUSTER_TAPE_INIT_KEY_BITS - 1u))
 
 // The place of a frame's cursor in bits, or the frame's end where it is full.
 static uint64_t tape_cc_init_bit(const TapeCC* cc, const TapeInitFrame* f)
@@ -821,91 +842,70 @@ static uint64_t tape_cc_init_position(const TapeCC* cc, const TapeInitFrame* fra
     return tape_cc_init_bit(cc, frames + d - 1u);
 }
 
-// Whether [start, end) meets a span of the walk's; `*at` receives the first span that starts at or past `start`.
-static bool tape_cc_init_meets(const TapeCC* cc, const TapeInitTrack* track, uint64_t start, uint64_t end, uint32_t* at)
+// A walk's track: its log starts at the log's end.
+static inline TapeInitTrack tape_cc_init_track(const TapeCC* cc)
 {
-    const uint64_t* const spans = cc->init_spans;
-    uint32_t low = track->base;
-    uint32_t high = cc->init_span_count;
-    while (low < high)
-    {
-        const uint32_t middle = low + (high - low) / 2u;
-        if (spans[middle * 2u] < start)
-        {
-            low = middle + 1u;
-        }
-        else
-        {
-            high = middle;
-        }
-    }
-    *at = low;
-    const bool before = low > track->base && spans[(low - 1u) * 2u + 1u] > start;
-    const bool after = low < cc->init_span_count && spans[low * 2u] < end;
-    return before || after;
+    return (TapeInitTrack){ .low = UINT64_MAX, .base = cc->init_span_count, .kept = cc->init_kept, .unions = cc->init_unions };
 }
 
-// The walk goes from `position` to `target`: its entries since the last jump are a span.
-static __attribute__((noinline, cold)) void tape_cc_init_jump(TapeCC* cc, TapeInitTrack* track, uint64_t position, uint64_t target)
+// The walk's log takes [start, end) of `kind`. A run that starts where the walk's last entry, a run, ends extends it:
+// nothing came between them.
+static __attribute__((noinline, cold)) void tape_cc_init_log(TapeCC* cc, const TapeInitTrack* track, uint64_t start, uint64_t end, uint32_t kind)
 {
-    const uint64_t start = track->run_start;
-    if (position > start)
+    const uint32_t count = cc->init_span_count;
+    const uint32_t last = count - 1u;
+    if (count > track->base && (kind & cc->init_kinds[last] & BUSTER_TAPE_INIT_RUN) != 0 && cc->init_spans[last * 2u + 1u] == start)
     {
-        uint32_t at;
-        if (cc->init_span_count >= cc->init_span_capacity)
+        cc->init_spans[last * 2u + 1u] = end;
+        cc->init_kinds[last] |= (uint8_t)kind;
+    }
+    else
+    {
+        if (count >= cc->init_span_capacity)
         {
             const uint32_t capacity = cc->init_span_capacity == 0 ? 64u : cc->init_span_capacity * 2u;
-            uint64_t* const grown = (uint64_t*)tape_arena_span(cc->arena, (uint64_t)capacity * 16u);
+            // The pairs, then the kinds.
+            uint64_t* const grown = capacity <= BUSTER_TAPE_INIT_LOG_MAX ? (uint64_t*)tape_arena_span(cc->arena, (uint64_t)capacity * 17u) : NULL;
             if (grown == NULL)
             {
                 tape_cc_bail(cc, "an initializer with too many designators for the path");
             }
             else
             {
-                if (cc->init_span_count != 0)
+                uint8_t* const kinds = (uint8_t*)(grown + (uint64_t)capacity * 2u);
+                if (count != 0)
                 {
-                    memcpy(grown, cc->init_spans, (size_t)cc->init_span_count * 16u);
+                    memcpy(grown, cc->init_spans, (size_t)count * 16u);
+                    memcpy(kinds, cc->init_kinds, count);
                 }
                 cc->init_spans = grown;
+                cc->init_kinds = kinds;
                 cc->init_span_capacity = capacity;
             }
         }
-        if (cc->bail != NULL)
+        if (count < cc->init_span_capacity)
         {
+            cc->init_spans[count * 2u] = start;
+            cc->init_spans[count * 2u + 1u] = end;
+            cc->init_kinds[count] = (uint8_t)kind;
+            cc->init_span_count = count + 1u;
         }
-        else if (tape_cc_init_meets(cc, track, start, position, &at))
-        {
-            tape_cc_bail_warning(cc, "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)");
-        }
-        else
-        {
-            uint64_t* const spans = cc->init_spans;
-            const bool joins_before = at > track->base && spans[(at - 1u) * 2u + 1u] == start;
-            const bool joins_after = at < cc->init_span_count && spans[at * 2u] == position;
-            if (joins_before && joins_after)
-            {
-                spans[(at - 1u) * 2u + 1u] = spans[at * 2u + 1u];
-                memmove(spans + at * 2u, spans + (at + 1u) * 2u, (size_t)(cc->init_span_count - at - 1u) * 16u);
-                cc->init_span_count -= 1;
-            }
-            else if (joins_before)
-            {
-                spans[(at - 1u) * 2u + 1u] = position;
-            }
-            else if (joins_after)
-            {
-                spans[at * 2u] = start;
-            }
-            else
-            {
-                memmove(spans + (at + 1u) * 2u, spans + at * 2u, (size_t)(cc->init_span_count - at) * 16u);
-                spans[at * 2u] = start;
-                spans[at * 2u + 1u] = position;
-                cc->init_span_count += 1;
-            }
-        }
+    }
+}
+
+// The walk goes from `position` to `target`: its entries since the last jump are a run, which holds what an override
+// can't take back where a store of one came since the run started.
+static __attribute__((noinline, cold)) void tape_cc_init_jump(TapeCC* cc, TapeInitTrack* track, uint64_t position, uint64_t target)
+{
+    const uint64_t start = track->run_start;
+    if (position > start)
+    {
+        const uint32_t kept = cc->init_kept != track->kept ? BUSTER_TAPE_INIT_KEPT : 0u;
+        tape_cc_init_log(cc, track, start, position, BUSTER_TAPE_INIT_RUN | kept);
+        track->low = start < track->low ? start : track->low;
         track->high = position > track->high ? position : track->high;
     }
+    track->kept = cc->init_kept;
     track->run_start = target;
     track->checking |= (uint32_t)(target < track->high);
 }
@@ -921,13 +921,319 @@ static __attribute__((noinline, cold)) void tape_cc_init_closed(TapeCC* cc, Tape
     tape_cc_init_jump(cc, track, position, end > position ? end : position);
 }
 
-// A braced list for the sub-object of `type` at `offset`, once a jump went back: it replaces the whole sub-object.
+// A braced list for the sub-object of `type` at `offset`, once a jump went back: it replaces the whole sub-object. It
+// is logged where a run may be under it: no logged run ends past its start and starts before its end otherwise, and
+// the walk's current one ends where the list starts.
 static __attribute__((noinline, cold)) void tape_cc_init_braced(TapeCC* cc, const TapeInitTrack* track, uint32_t type, uint64_t offset)
 {
-    uint32_t at;
-    if (tape_cc_init_meets(cc, track, offset * 8u, (offset + tape_cc_size(cc, type)) * 8u, &at))
+    const uint64_t start = offset * 8u;
+    const uint64_t end = (offset + tape_cc_size(cc, type)) * 8u;
+    if (end > track->low && start < track->high)
     {
-        tape_cc_bail_warning(cc, "a braced initializer that replaces an earlier one's sub-object (-Winitializer-overrides)");
+        tape_cc_init_log(cc, track, start, end, BUSTER_TAPE_INIT_LIST);
+    }
+}
+
+// tape_cc_init_resolve's words, kept from one walk's to the next.
+static uint64_t* tape_cc_init_words(TapeCC* cc, uint64_t words)
+{
+    if (words > cc->init_scratch_words)
+    {
+        const uint64_t grown = words > cc->init_scratch_words * 2u ? words : cc->init_scratch_words * 2u;
+        cc->init_scratch = (uint64_t*)tape_arena_span(cc->arena, grown * 8u);
+        cc->init_scratch_words = cc->init_scratch != NULL ? grown : 0u;
+    }
+    return cc->init_scratch;
+}
+
+// `count` keys sorted by their bits above BUSTER_TAPE_INIT_KEY_BITS, stably: LSD radix passes of a byte, each over a
+// byte in which some key differs from the first (as check_initializer_live's). The keys end in `keys` or in `spare`:
+// the result says which.
+static uint64_t* tape_cc_init_sort(uint64_t* keys, uint64_t* spare, uint32_t count)
+{
+    uint64_t varying = 0;
+    for (uint32_t i = 1; i < count; i += 1)
+    {
+        varying |= keys[i] ^ keys[0];
+    }
+    uint64_t* from = keys;
+    uint64_t* to = spare;
+    for (uint32_t shift = BUSTER_TAPE_INIT_KEY_BITS; shift < 64u; shift += 8u)
+    {
+        if (((varying >> shift) & 255u) != 0)
+        {
+            uint32_t counts[256] = { 0 };
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                counts[(from[i] >> shift) & 255u] += 1;
+            }
+            uint32_t sum = 0;
+            for (uint32_t digit = 0; digit < 256u; digit += 1)
+            {
+                const uint32_t here = counts[digit];
+                counts[digit] = sum;
+                sum += here;
+            }
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                const uint32_t digit = (uint32_t)(from[i] >> shift) & 255u;
+                to[counts[digit]] = from[i];
+                counts[digit] += 1;
+            }
+            uint64_t* const swapped = from;
+            from = to;
+            to = swapped;
+        }
+    }
+    return from;
+}
+
+// The resolve's union-find: the first segment at or past `s` that the sweep didn't mark yet (a marked one's `next` is
+// the one after it; the last segment's is itself, past every entry).
+static inline uint32_t tape_cc_init_unmarked(uint32_t* next, uint32_t s)
+{
+    uint32_t at = s;
+    while (next[at] != at)
+    {
+        next[at] = next[next[at]];
+        at = next[at];
+    }
+    return at;
+}
+
+// Zeroes bits [from, to) of a static object's bytes.
+static void tape_cc_init_clear(uint8_t* bytes, uint64_t from, uint64_t to)
+{
+    uint64_t bit = from;
+    while (bit < to && (bit & 7u) != 0)
+    {
+        bytes[bit >> 3] &= (uint8_t)~(1u << (bit & 7u));
+        bit += 1;
+    }
+    const uint64_t whole = to & ~(uint64_t)7u;
+    if (bit < whole)
+    {
+        memset(bytes + (bit >> 3), 0, (size_t)((whole - bit) >> 3));
+        bit = whole;
+    }
+    while (bit < to)
+    {
+        bytes[bit >> 3] &= (uint8_t)~(1u << (bit & 7u));
+        bit += 1;
+    }
+}
+
+// Bits [from, to) of the object a replacing list left of earlier entries are zero: a static object's bytes, a local's
+// stores at the walk's end (after every entry's). A local's bits that aren't whole bytes leave.
+static void tape_cc_init_zero_stale(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint64_t from, uint64_t to)
+{
+    if (target->is_static)
+    {
+        tape_cc_init_clear(cc->compiled->sections[target->section].bytes + target->offset, from, to);
+    }
+    else if (((from | to) & 7u) != 0)
+    {
+        tape_cc_bail(cc, "a braced initializer under -w that replaces part of a bit-field's unit a local's earlier one wrote");
+    }
+    else
+    {
+        TapeValue place = tape_cc_init_place(cc, target, type, from >> 3, NULL);
+        tape_cc_zero(cc, &place, (uint32_t)((to - from) >> 3));
+        tape_cc_release(cc, &place);
+    }
+}
+
+// The walk's log at its end, where a jump went back (#4203, #4218): whether a run met a later entry, which clang names,
+// and under -w whether the path wrote clang's object, which it finishes. A log of runs alone, each below the one before
+// it (designators that go down), meets nothing: one pass over the log shows it; runs alone in another order meet
+// nothing where, sorted by their starts, each ends at or before the next one starts. Otherwise the log's endpoints are
+// sorted by place (tape_cc_init_sort), which cuts the object into segments, and two sweeps of the log mark each segment
+// with the earliest run and the latest run or list that covers it, a union-find skipping the marked ones so that each
+// segment is marked once (each sweep is one entry after another, in the walk's order, as the overrides are): a run
+// that finds a segment marked by the backward sweep was overridden, and a segment a list marked over an earlier run's
+// is what the list left of that run. A third sweep marks each segment with the latest list or record's value over it:
+// a record's value that finds one marked was replaced.
+static __attribute__((noinline, cold)) void tape_cc_init_resolve(TapeCC* cc, const TapeInitTrack* track, TapeInitTarget* target, uint32_t type)
+{
+    const uint32_t n = cc->init_span_count - track->base;
+    const uint64_t* const spans = cc->init_spans + (uint64_t)track->base * 2u;
+    const uint8_t* const kinds = cc->init_kinds + track->base;
+    uint32_t all_kinds = n != 0 ? kinds[0] : 0u;
+    uint32_t descending = 1;
+    for (uint32_t i = 1; i < n; i += 1)
+    {
+        all_kinds |= kinds[i];
+        descending &= (uint32_t)(spans[i * 2u + 1u] <= spans[(i - 1u) * 2u]);
+    }
+    const bool runs = (all_kinds & ~(BUSTER_TAPE_INIT_RUN | BUSTER_TAPE_INIT_KEPT)) == 0;
+    bool apart = n < 2u || (runs && descending != 0);
+    uint64_t* const scratch = apart ? NULL : tape_cc_init_words(cc, (uint64_t)n * 10u + 1u);
+    if (!apart && scratch == NULL)
+    {
+        tape_cc_bail(cc, "an initializer with too many designators for the path");
+    }
+    else if (!apart && runs)
+    {
+        // Runs alone in another order: sorted by their starts, each must end at or before the next one's.
+        uint64_t highest = 0;
+        for (uint32_t i = 0; i < n; i += 1)
+        {
+            highest |= spans[i * 2u + 1u];
+            scratch[i] = spans[i * 2u] << BUSTER_TAPE_INIT_KEY_BITS | i;
+        }
+        const uint64_t* const sorted = tape_cc_init_sort(scratch, scratch + n, n);
+        uint32_t meets = 0;
+        for (uint32_t k = 1; k < n; k += 1)
+        {
+            const uint64_t previous = sorted[k - 1u] & (((uint64_t)1 << BUSTER_TAPE_INIT_KEY_BITS) - 1u);
+            meets |= (uint32_t)(spans[previous * 2u + 1u] > sorted[k] >> BUSTER_TAPE_INIT_KEY_BITS);
+        }
+        apart = (highest >> (64u - BUSTER_TAPE_INIT_KEY_BITS)) == 0 && meets == 0;
+    }
+    if (!apart && cc->bail == NULL)
+    {
+        const uint32_t ends = n * 2u;
+        const uint64_t index_mask = ((uint64_t)1 << BUSTER_TAPE_INIT_KEY_BITS) - 1u;
+        uint64_t* const keys = scratch;
+        uint64_t* const spare = scratch + ends;
+        uint64_t highest = 0;
+        for (uint32_t e = 0; e < ends; e += 1)
+        {
+            highest |= spans[e];
+            keys[e] = spans[e] << BUSTER_TAPE_INIT_KEY_BITS | e;
+        }
+        if ((highest >> (64u - BUSTER_TAPE_INIT_KEY_BITS)) != 0)
+        {
+            tape_cc_bail(cc, "an initializer of an object too large for the path's override check");
+        }
+        else
+        {
+            // The places, each once, in order (over the sorted keys, behind the one being read), and each endpoint's.
+            uint64_t* const places = tape_cc_init_sort(keys, spare, ends);
+            uint32_t* const point = (uint32_t*)(scratch + (uint64_t)ends * 2u);
+            const uint64_t first_key = places[0];
+            places[0] = first_key >> BUSTER_TAPE_INIT_KEY_BITS;
+            point[first_key & index_mask] = 0;
+            uint32_t unique = 0;
+            for (uint32_t k = 1; k < ends; k += 1)
+            {
+                const uint64_t key = places[k];
+                const uint64_t place = key >> BUSTER_TAPE_INIT_KEY_BITS;
+                unique += (uint32_t)(place != places[unique]);
+                places[unique] = place;
+                point[key & index_mask] = unique;
+            }
+            // Segment s is [places[s], places[s + 1]); the last place's index ends them all.
+            const uint32_t m = unique + 1u;
+            uint32_t* const earliest = point + ends;
+            uint32_t* const latest = earliest + m;
+            uint32_t* const forward = latest + m;
+            uint32_t* const backward = forward + m;
+            uint32_t* const replaced = backward + m;
+            for (uint32_t s = 0; s < m; s += 1)
+            {
+                earliest[s] = UINT32_MAX;
+                latest[s] = UINT32_MAX;
+                forward[s] = s;
+                backward[s] = s;
+                replaced[s] = s;
+            }
+            for (uint32_t i = 0; i < n; i += 1)
+            {
+                if ((kinds[i] & BUSTER_TAPE_INIT_RUN) != 0)
+                {
+                    const uint32_t end = point[i * 2u + 1u];
+                    for (uint32_t s = tape_cc_init_unmarked(forward, point[i * 2u]); s < end; s = tape_cc_init_unmarked(forward, s + 1u))
+                    {
+                        earliest[s] = i;
+                        forward[s] = s + 1u;
+                    }
+                }
+            }
+            uint32_t overridden = UINT32_MAX;
+            uint32_t untaken = 0;
+            for (uint32_t i = n; i-- > 0;)
+            {
+                const uint32_t kind = kinds[i];
+                const uint32_t start = point[i * 2u];
+                const uint32_t end = point[i * 2u + 1u];
+                if ((kind & (BUSTER_TAPE_INIT_RUN | BUSTER_TAPE_INIT_LIST)) != 0)
+                {
+                    uint32_t marked = 0;
+                    for (uint32_t s = tape_cc_init_unmarked(backward, start); s < end; s = tape_cc_init_unmarked(backward, s + 1u))
+                    {
+                        latest[s] = i;
+                        backward[s] = s + 1u;
+                        marked += 1;
+                    }
+                    const bool met = (kind & BUSTER_TAPE_INIT_RUN) != 0 && marked != end - start;
+                    overridden = met && overridden == UINT32_MAX ? i : overridden;
+                    untaken |= met ? kind & BUSTER_TAPE_INIT_KEPT : 0u;
+                }
+                if ((kind & (BUSTER_TAPE_INIT_LIST | BUSTER_TAPE_INIT_RECORD)) != 0)
+                {
+                    uint32_t marked = 0;
+                    for (uint32_t s = tape_cc_init_unmarked(replaced, start); s < end; s = tape_cc_init_unmarked(replaced, s + 1u))
+                    {
+                        replaced[s] = s + 1u;
+                        marked += 1;
+                    }
+                    untaken |= (kind & BUSTER_TAPE_INIT_RECORD) != 0 && marked != end - start ? BUSTER_TAPE_INIT_RECORD : 0u;
+                }
+            }
+            if (overridden != UINT32_MAX)
+            {
+                // (Which entry overrode it, for the reason: a list where one marked a segment of the run.)
+                bool braced = false;
+                for (uint32_t s = point[overridden * 2u]; s < point[overridden * 2u + 1u]; s += 1)
+                {
+                    braced |= latest[s] != overridden && latest[s] != UINT32_MAX && (kinds[latest[s]] & BUSTER_TAPE_INIT_LIST) != 0;
+                }
+                if (!cc->request->quiet)
+                {
+                    tape_cc_bail_warning(cc, braced ? "a braced initializer that replaces an earlier one's sub-object (-Winitializer-overrides)" : "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)");
+                }
+                else if ((untaken & BUSTER_TAPE_INIT_KEPT) != 0)
+                {
+                    tape_cc_bail(cc, target->is_static ? "an initializer under -w that overrides an earlier one's address (its relocation would stay)" :
+                                                         "an initializer under -w that overrides an earlier one's computed value (clang doesn't compute it)");
+                }
+                else if ((untaken & BUSTER_TAPE_INIT_RECORD) != 0)
+                {
+                    tape_cc_bail(cc, "an initializer under -w that replaces an earlier record's value (clang doesn't compute it)");
+                }
+                else if (cc->init_unions != track->unions)
+                {
+                    tape_cc_bail(cc, "an initializer under -w that overrides an earlier one where a union's member was designated (clang drops the other member's)");
+                }
+                else
+                {
+                    // The segments a list marked over an earlier run's, joined where they meet.
+                    uint64_t from = 0;
+                    uint64_t to = 0;
+                    for (uint32_t s = 0; s + 1u < m && cc->bail == NULL; s += 1)
+                    {
+                        const uint32_t last = latest[s];
+                        if (last != UINT32_MAX && (kinds[last] & BUSTER_TAPE_INIT_LIST) != 0 && earliest[s] < last)
+                        {
+                            if (to != places[s] || to == from)
+                            {
+                                if (to != from)
+                                {
+                                    tape_cc_init_zero_stale(cc, target, type, from, to);
+                                }
+                                from = places[s];
+                            }
+                            to = places[s + 1u];
+                        }
+                    }
+                    if (to != from && cc->bail == NULL)
+                    {
+                        tape_cc_init_zero_stale(cc, target, type, from, to);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1206,7 +1512,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
     {
         TapeInitFrame frames[BUSTER_TAPE_INIT_FRAMES];
         uint32_t depth = 1;
-        TapeInitTrack track = { .base = cc->init_span_count };
+        TapeInitTrack track = tape_cc_init_track(cc);
         cc->pos += 1;
         tape_cc_init_frame(cc, &frames[0], type, 0, true);
         if (!target->is_static)
@@ -1402,7 +1708,11 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                             }
                             else
                             {
+                                const uint8_t* const code = cc->cp;
                                 tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
+                                // (A value that isn't a constant, or one whose expression wrote code, `(f(), 1)`: an
+                                // override can't take it back.)
+                                cc->init_kept += (uint32_t)(cc->vtop->kind != TAPE_VALUE_IMM) | (uint32_t)(cc->cp != code);
                                 tape_cc_init_store(cc, target, sub_type, sub_offset, NULL);
                             }
                             (void)tape_cc_accept(cc, TAPE_COMMA);
@@ -1461,6 +1771,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         // An expression. A local's is compiled first: a record's value initializes a whole record.
                         TapeValue constant = { 0 };
                         bool whole = false;
+                        uint32_t computed = 0;
                         if (target->is_static)
                         {
                             if (!tape_cc_constant_token(cc, &constant))
@@ -1470,7 +1781,10 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         }
                         else
                         {
+                            const uint8_t* const code = cc->cp;
                             tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
+                            // (A value that isn't a constant, or one whose expression wrote code, `(f(), 1)`.)
+                            computed = (uint32_t)(cc->vtop->kind != TAPE_VALUE_IMM) | (uint32_t)(cc->cp != code);
                             whole = sub_class == TAPE_CLASS_RECORD && tape_cc_class(cc, cc->vtop->type) == TAPE_CLASS_RECORD && tape_cc_size(cc, cc->vtop->type) == tape_cc_size(cc, sub_type);
                         }
                         // The cursor goes into aggregates down to the scalar the expression is for.
@@ -1509,7 +1823,15 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                             {
                                 f->high = f->index;
                             }
+                            // A local's computed scalar is what an override can't take back; a record's value is
+                            // logged, since only a list or a value that replaces it would leave clang's object
+                            // without it (one that overrides a member of it doesn't).
+                            cc->init_kept += computed & (uint32_t)!whole;
                             tape_cc_init_store(cc, target, sub_type, sub_offset, &constant);
+                            if (whole)
+                            {
+                                tape_cc_init_log(cc, &track, sub_offset * 8u, (sub_offset + tape_cc_size(cc, sub_type)) * 8u, BUSTER_TAPE_INIT_RECORD);
+                            }
                         }
                         else if (!target->is_static)
                         {
@@ -1518,6 +1840,10 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                     }
                 }
             }
+        }
+        if (track.checking != 0 && cc->bail == NULL)
+        {
+            tape_cc_init_resolve(cc, &track, target, type);
         }
         cc->init_span_count = track.base;
     }
@@ -2261,6 +2587,10 @@ static TapeExprState tape_cc_compound_elements(TapeCC* cc)
             cc->pos += 1;
             if (c->depth == 0)
             {
+                if (c->track.checking != 0 && cc->bail == NULL)
+                {
+                    tape_cc_init_resolve(cc, &c->track, &target, c->type);
+                }
                 cc->init_span_count = c->track.base;
                 // Complete: its frame closes, and its object is the operand.
                 const bool declaration = c->declaration != 0;
@@ -2418,6 +2748,8 @@ static TapeExprState tape_cc_compound_elements(TapeCC* cc)
                 }
                 else
                 {
+                    // (Where the element's code starts: tape_cc_compound_next asks whether it wrote any.)
+                    c->entry_code = cc->cp;
                     state = TAPE_EXPR_OPERAND;
                     looking = false;
                 }
@@ -2466,7 +2798,7 @@ static __attribute__((noinline, cold)) void tape_cc_compound_open(TapeCC* cc, ui
         const int32_t at = base != 0 ? base : tape_cc_block_slot(cc, size, tape_cc_align(cc, object));
         const TapeValue place = { .type = object, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = at };
         tape_cc_zero(cc, &place, size);
-        cc->compounds[cc->compound_count] = (TapeCompound){ .type = object, .base = at, .frame_base = frame_base, .depth = 1, .declaration = (uint8_t)declaration, .track = { .base = cc->init_span_count } };
+        cc->compounds[cc->compound_count] = (TapeCompound){ .type = object, .base = at, .frame_base = frame_base, .depth = 1, .declaration = (uint8_t)declaration, .track = tape_cc_init_track(cc) };
         cc->compound_count += 1;
         tape_cc_init_frame(cc, &cc->compound_frames[frame_base], listed, 0, true);
         cc->pos += 1;
@@ -2485,6 +2817,8 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_compound_next(TapeC
     TapeCompound* const c = cc->compounds + cc->compound_count - 1u;
     TapeInitFrame* const frames = cc->compound_frames + c->frame_base;
     TapeInitTarget target = { .is_static = false, .base = c->base };
+    // (A value that isn't a constant, or one whose expression wrote code, `(f(), 1)`: tape_cc_init_resolve.)
+    const uint32_t computed = (uint32_t)(cc->vtop->kind != TAPE_VALUE_IMM) | (uint32_t)(cc->cp != c->entry_code);
     if (cc->vtop->kind == TAPE_VALUE_FLAGS)
     {
         tape_cc_flags_to_reg(cc, cc->vtop);
@@ -2526,7 +2860,13 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_compound_next(TapeC
         f->index += 1;
         f->high = f->index > f->high ? f->index : f->high;
         const TapeValue none = { 0 };
+        // As an initializer's entry: a computed scalar is what an override can't take back, a record's value is logged.
+        cc->init_kept += computed & (uint32_t)!whole;
         tape_cc_init_store(cc, &target, sub_type, sub_offset, &none);
+        if (whole)
+        {
+            tape_cc_init_log(cc, &c->track, sub_offset * 8u, (sub_offset + tape_cc_size(cc, sub_type)) * 8u, BUSTER_TAPE_INIT_RECORD);
+        }
         state = tape_cc_compound_elements(cc);
     }
     return state;
