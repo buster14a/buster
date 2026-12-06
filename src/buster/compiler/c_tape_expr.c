@@ -2646,7 +2646,8 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_constant_p(TapeCC* cc, 
 {
     const uint32_t strings = cc->compiled->section_syms[TAPE_SECTION_STRINGS];
     const uint32_t unseen = cc->unseen;
-    cc->unseen = callee->index;
+    cc->unseen = callee->index & 1u;
+    cc->constant_p = (uint32_t)callee->index >> 1;
     int64_t answer = -1;
     if (argc == 1u && cc->cp == cc->compiled->scratch + callee->sym)
     {
@@ -4029,10 +4030,11 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
     else
     {
         tape_cc_dead_check(cc);
-        if (__builtin_expect(cc->constant != 0 && cc->unevaluated == 0, 0))
+        if (__builtin_expect(cc->constant != 0 && cc->constant_p == 0 && cc->unevaluated == 0, 0))
         {
             // The right operand's value alone cannot prove that the whole initializer is constant. The full
             // checker distinguishes GNU constant commas from a discarded read or effect that requires evaluation.
+            // (__builtin_constant_p's argument isn't one: TapeCC.unseen marks its commas for the answer.)
             tape_cc_bail(cc, "a comma operator in a constant initializer");
         }
         if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
@@ -4706,8 +4708,9 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             // `__builtin_constant_p(`: a call's frame whose argument is read as a constant expression's (the
             // diagnostics of its operations as where they are evaluated, a GOT object's name its symbol) into code that
             // isn't kept, as clang doesn't evaluate it either; the answer reads what that code was (tape_cc_constant_p,
-            // #4122). The callee's value keeps where the code starts, in the code that isn't kept, and what the code around
-            // it did unseen (TapeCC.unseen), which the argument's starts at 0.
+            // #4122). The callee's value keeps where the code starts, in the code that isn't kept, what the code around
+            // it did unseen (TapeCC.unseen), which the argument's starts at 0, and whether the constant expression around
+            // it was another's argument (TapeCC.constant_p).
             cc->pos += 1;
             if (tape_cc_peek(cc, 0) != TAPE_LPAREN)
             {
@@ -4719,8 +4722,9 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             {
                 tape_cc_dead_enter(cc);
                 cc->constant += 1;
-                *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_BUILTIN, .index = (uint8_t)cc->unseen, .disp = TAPE_BUILTIN_CONSTANT_P, .sym = (uint32_t)(cc->cp - cc->compiled->scratch) };
+                *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_BUILTIN, .index = (uint8_t)(cc->unseen | cc->constant_p << 1), .disp = TAPE_BUILTIN_CONSTANT_P, .sym = (uint32_t)(cc->cp - cc->compiled->scratch) };
                 cc->unseen = 0;
+                cc->constant_p = 1;
                 cc->vtop = v;
                 tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_CALL, .prec = 0, .a = (uint32_t)(v - cc->values) });
                 cc->pos += 1;
