@@ -852,7 +852,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 561 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 567 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -863,7 +863,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 561 and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
+  files") holds `tests/` at 0 and 567 and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
   pipeline prints, and one it can't tell yet leaves to the full pipeline. A change that makes the path leave
@@ -1228,14 +1228,21 @@ is one test where the code is hot, without a branch inside, and a cold function 
   compared, in sizeof's operand or cast to another aligned pointer. Under `-w` there are no views: the warning is off,
   and the incompatible pointer they make would be an error `-w` keeps (the RAD Debugger's PE headers take such
   addresses).
-- **Atomic alignment** (#4304): the path has no per-value alignment provenance through members, casts and pointer
-  arithmetic. It records the smallest nonzero `aligned`, `_Alignas`, `packed` or `#pragma pack` annotation in the
-  unit and the widest atomic object it has used (`tape_cc_atomic_alignment`). If the former is smaller than the
-  latter, the whole unit leaves for the full pipeline, with warnings enabled or under `-w`. A later annotation
-  also checks earlier atomics; restoring a pragma does not erase the alignment of records already declared.
-  This conservatively includes annotations belonging to unrelated objects. Ordinary aligned atomic units,
-  annotations at least as large as their atomics, and byte atomics in packed records stay on the path. The full
-  pipeline owns precise alignment checks and its existing refusal of operations that would need libatomic.
+- **Atomic alignment** (#4304): an atomic leaves for the full pipeline, with warnings enabled or under `-w`, where
+  clang would judge its operand underaligned (its `-Watomic-alignment` warning and `__atomic_*` libcall). Members
+  are judged per operand: `tape_cc_member` counts accesses whose record alignment, lowered by the member offset's
+  lowest bit, is below the member type's own (packed records and members, `#pragma pack`), and an atomic builtin
+  whose arguments made such an access since its name was read leaves (`tape_cc_atomic_operand`; the count since
+  then is kept in the builtin's unused register bytes). A pointer that merely holds such an address is aligned to
+  clang as well, so it stays. The path's types keep no `aligned(N)` (a reduced-alignment typedef has its base
+  type's alignment there), so those annotations are judged by scope (`tape_cc_atomic_alignment`): a file-scope one
+  below the widest atomic used sends the unit away, also for an annotation after the atomic; one inside a function,
+  such as xxHash's block typedefs for unaligned reads, reaches only that function's later atomics. `_Alignas`
+  cannot lower an alignment and is not counted. Units with packed records or such block typedefs elsewhere, as the
+  RAD Debugger's unity builds are, keep their aligned atomics on the path
+  (`tests/tape/atomic-alignment/pack-elsewhere.c`, `unaligned-read-elsewhere.c`), as do byte atomics in packed
+  records. The full pipeline owns precise alignment checks and its existing refusal of operations that would need
+  libatomic.
 - **Bit-field access units** (#4279): an ordinary member, a zero-width separator or the record's end closes a
   contiguous run. `tape_cc_bitfield_units` gives runs of up to eight bytes one rounded storage unit, bounded by the
   next member or the record's end; longer runs keep each field's existing unit clipped to those bounds. A union's

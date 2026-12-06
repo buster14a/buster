@@ -3169,6 +3169,20 @@
         .source_path = "tests/tape/atomic-alignment/packed-byte.c",
     },
     {
+        .name = "aligned atomics in a unit with #pragma pack records elsewhere (#4304)",
+        .argument = 17,
+        .expected = 41,
+        .loud = true,
+        .source_path = "tests/tape/atomic-alignment/pack-elsewhere.c",
+    },
+    {
+        .name = "aligned atomics beside another function's reduced-alignment typedef (#4304)",
+        .argument = 17,
+        .expected = 18,
+        .loud = true,
+        .source_path = "tests/tape/atomic-alignment/unaligned-read-elsewhere.c",
+    },
+    {
         .name = "#pragma pack(1) records, packed bit-fields across their units, a record packed after its body",
         .argument = 3,
         .expected = INT64_C(171388),

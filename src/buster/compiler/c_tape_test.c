@@ -188,6 +188,12 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
+        .name = "an atomic load through a block's reduced-alignment typedef (#4304)",
+        .source_path = "tests/tape/atomic-alignment/load-block-typedef.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
         .name = "an atomic store to a reduced-alignment declaration (#4304)",
         .source_path = "tests/tape/atomic-alignment/store-declaration.c",
         .reason = "an atomic object's alignment after a layout annotation",

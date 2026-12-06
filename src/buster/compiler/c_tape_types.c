@@ -1213,25 +1213,41 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_section(TapeCC* cc
     }
 }
 
-// The path keeps no alignment provenance through members, casts and pointer arithmetic. A layout annotation that
-// can underalign an atomic therefore sends the unit to the full pipeline, even under -w (#4304). This is deliberately
-// conservative across the unit: the annotation may belong to another object. Looking only at the pointee's natural
-// alignment would miss packed members and reduced-alignment typedefs. Remember both sides, since an annotation may
-// follow a function that already used an extern object. Naturally aligned units and byte atomics keep their path.
+// An aligned(N) annotation can underalign a typedef's objects, or (to clang's alignment warning) a declaration's,
+// and the path keeps no alignment through types and names (#4304). One at file scope below an atomic's size sends
+// the unit to the full pipeline, even under -w: deliberately conservative across the unit, as the annotation may
+// belong to another object; both sides are remembered, since an annotation may follow a function that already used
+// an extern object. One in a function (a block's typedef, as xxHash's unaligned reads have) can reach only that
+// function's later atomics, which compare it alone. Packed and #pragma pack records are judged per atomic operand
+// instead (tape_cc_atomic_operand), and _Alignas never lowers an alignment. Naturally aligned units and byte atomics
+// keep their path.
 static __attribute__((noinline, cold)) void tape_cc_atomic_alignment(TapeCC* cc, uint32_t alignment, uint32_t size)
 {
-    const uint32_t previous = cc->atomic_alignment_limit;
-    if (alignment != 0 && (previous == 0 || alignment < previous))
+    uint32_t* const limit = cc->scope_depth != 0 ? &cc->function_alignment_limit : &cc->atomic_alignment_limit;
+    if (alignment != 0 && (*limit == 0 || alignment < *limit))
     {
-        cc->atomic_alignment_limit = alignment;
+        *limit = alignment;
     }
     if (size > cc->atomic_object_size)
     {
         cc->atomic_object_size = size;
     }
-    if (cc->atomic_alignment_limit != 0 && cc->atomic_alignment_limit < cc->atomic_object_size)
+    const uint32_t local = cc->function_alignment_limit;
+    if ((cc->atomic_alignment_limit != 0 && cc->atomic_alignment_limit < cc->atomic_object_size) || (size != 0 && local != 0 && local < size))
     {
         tape_cc_bail(cc, "an atomic object's alignment after a layout annotation");
+    }
+}
+
+// A declaration's or a typedef's aligned(N) (`aligned`, the larger of its attributes'), once its type is made: one
+// below an integer's or a pointer's own alignment can underalign an atomic object (tape_cc_atomic_alignment). A
+// vector's, as the intrinsics headers' unaligned typedefs have, can't be one.
+static inline void tape_cc_atomic_annotation(TapeCC* cc, uint32_t type, uint32_t aligned)
+{
+    if (__builtin_expect(aligned != 0u, 0) && tape_class_in(tape_cc_class(cc, type), BUSTER_TAPE_CLASSES_GP | BUSTER_TAPE_CLASSES_WIDE128) &&
+        aligned < tape_cc_align(cc, type))
+    {
+        tape_cc_atomic_alignment(cc, aligned, 0);
     }
 }
 
@@ -1259,10 +1275,6 @@ static __attribute__((noinline, cold)) void tape_cc_alignas(TapeCC* cc, TapeAttr
     else if ((uint32_t)value > attributes->aligned)
     {
         attributes->aligned = (uint32_t)value;
-    }
-    if (value > 0 && value <= 4096)
-    {
-        tape_cc_atomic_alignment(cc, (uint32_t)value, 0);
     }
 }
 
@@ -1438,11 +1450,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         // decides it here, as it is read, where a window's end can't hide it.
                         switch (action)
                         {
-                            case TAPE_ATTRIBUTE_PACKED:
-                                attributes->flags |= BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_DECLARATION;
-                                cc->declared_alignment = 1;
-                                tape_cc_atomic_alignment(cc, 1, 0);
-                                break;
+                            case TAPE_ATTRIBUTE_PACKED: attributes->flags |= BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_DECLARATION; cc->declared_alignment = 1; break;
                             case TAPE_ATTRIBUTE_TARGET: attributes->flags |= BUSTER_TAPE_ATTR_TARGET | BUSTER_TAPE_ATTR_DECLARATION; break;
                             case TAPE_ATTRIBUTE_ALWAYS_INLINE: attributes->flags |= BUSTER_TAPE_ATTR_ALWAYS_INLINE | BUSTER_TAPE_ATTR_DECLARATION; break;
                             case TAPE_ATTRIBUTE_FLATTEN: attributes->flags |= BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_DECLARATION; break;
@@ -1505,10 +1513,6 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                                 else if ((uint32_t)value > attributes->aligned)
                                 {
                                     attributes->aligned = (uint32_t)value;
-                                }
-                                if (value > 0 && value <= 4096)
-                                {
-                                    tape_cc_atomic_alignment(cc, (uint32_t)value, 0);
                                 }
                             }
                             else if (attributes->aligned < 16u)
