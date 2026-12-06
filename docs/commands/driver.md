@@ -513,7 +513,10 @@ link keep their named-search identity and as-needed state. `-no-pie`'s
 mixed links use its runtime's startup files (`crt1.o`, `crtbegin.o`,
 `crtend.o`) and write the same position-dependent executable through the
 foreign resolver. Exact `-l:FILE`
-DSO-only links retain the direct importer's existing refusal. No new runtime or
+DSO-only links stay direct, where the importer takes the file itself (#4197);
+a static link refuses a shared library, as GNU ld does, and takes a script or a
+relocatable object through the mixed path, as `-l:FILE` takes an object in any
+link. No new runtime or
 writer mode is introduced. `-c` and syntax checking do not resolve libraries.
 Selected nonempty `.a` files also use the mixed path when they are GNU ld scripts
 that name archives, as glibc's `libm.a` does; `-static` and `-static-pie` select
@@ -551,6 +554,14 @@ unloaded for that reference alone. Both reader paths at one and three lanes
 check execution and defined dynamic symbols: an ordinary reference
 still extracts, and a source definition or a member loaded for another name
 still exports the unversioned definition that the library uses at runtime.
+The named-library regressions (`c_driver_named_libraries_test.c`) link and run
+libraries of one soname (#4194) as GNU ld does: a provider shadowed in the
+round that needs it, a provider before a needed library of its name or
+eclipsed in the round its referrer is followed (refused where the needed one
+lacks the name), a version need checked against the needed library of its
+name, and a library shadowed in the round that needs it, whose versioned
+provider stays unneeded; and script siblings by a `-L` directory with or
+without a final `/` (#4195), `-l:FILE` (#4197) and repeated names (#4198).
 
 The last command runs the focused original argv-level fixtures, also included
 in `test-checker-driver`: own/Clang objects, object-only links, lazy archives,

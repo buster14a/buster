@@ -3,11 +3,12 @@
 //
 // Choose the archive-capable route before compiling a C-only source command. DSO-only commands keep the direct
 // importer's version checks and runtime snapshot (#1470); this probe reads no source or archive member.
-static bool check_driver_library_archive(const char* path, bool named_archive)
+static bool check_driver_library_archive(const char* path, bool named_archive, bool static_only)
 {
     const int file = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
     struct stat status;
-    char header[sizeof(BUSTER_IMPORT_ARCHIVE_MAGIC) - 1];
+    // An archive's magic, or an ELF file's identification and e_type.
+    uint8_t header[EI_NIDENT + sizeof(uint16_t)];
     uint32_t used = 0;
     const bool regular = file >= 0 && fstat(file, &status) == 0 && S_ISREG(status.st_mode) && status.st_size > 0;
     while (regular && used < sizeof(header))
@@ -29,11 +30,19 @@ static bool check_driver_library_archive(const char* path, bool named_archive)
     // Empty archives add nothing and already work on the direct path. A selected .a can also be a GNU ld script
     // naming archives (glibc's libm.a), which the foreign reader expands. Probe magic as well as the search's suffix:
     // -l:FILE can name an archive under any filename. A failed read stays with the ordinary importer's diagnostic.
+    const uint32_t magic_length = sizeof(BUSTER_IMPORT_ARCHIVE_MAGIC) - 1;
     const bool read = regular && (used == sizeof(header) || used == (uint64_t)status.st_size);
-    const bool magic = used == sizeof(header) && memcmp(header, BUSTER_IMPORT_ARCHIVE_MAGIC, sizeof(header)) == 0;
-    const bool empty = magic && status.st_size == (off_t)sizeof(header);
-    return read && !empty && (named_archive || magic ||
-                             (used == sizeof(header) && memcmp(header, BUSTER_IMPORT_THIN_ARCHIVE_MAGIC, sizeof(header)) == 0));
+    const bool magic = used >= magic_length && memcmp(header, BUSTER_IMPORT_ARCHIVE_MAGIC, magic_length) == 0;
+    const bool thin = used >= magic_length && memcmp(header, BUSTER_IMPORT_THIN_ARCHIVE_MAGIC, magic_length) == 0;
+    const bool empty = magic && status.st_size == (off_t)magic_length;
+    // -l:FILE also takes a relocatable object, which GNU ld links and the direct path doesn't read; and a static link
+    // takes a script whatever it names, as the foreign reader expands it. Only a shared library stays, which the
+    // direct path refuses in a static link (RUNTIME_ERROR_STATIC) as GNU ld and lld do.
+    const bool elf = used == sizeof(header) && memcmp(header, ELFMAG, SELFMAG) == 0;
+    const uint16_t type = elf ? (uint16_t)(header[EI_NIDENT] | (header[EI_NIDENT + 1] << 8)) : 0;
+    const bool relocatable = elf && type == ET_REL;
+    const bool script = static_only && !elf && !magic && !thin;
+    return read && !empty && (named_archive || magic || thin || relocatable || script);
 }
 
 static bool check_driver_named_archives(CheckDriverLibraries* libraries, RuntimeKind kind, Arena* arena, bool* mixed)
@@ -75,7 +84,7 @@ static bool check_driver_named_archives(CheckDriverLibraries* libraries, Runtime
             bool archive = false;
             const bool found = runtime_libraries_find(&runtime, argument->name, libraries->directories, libraries->directory_count, path, &archive,
                                                       static_only);
-            if (found && check_driver_library_archive(path, archive))
+            if (found && check_driver_library_archive(path, archive, static_only))
             {
                 const uint64_t length = strlen(path);
                 char* copy = arena_push(arena, length + 1, 1);

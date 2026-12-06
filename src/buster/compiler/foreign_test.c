@@ -1546,6 +1546,11 @@ static const ForeignTestSource foreign_test_sources[] = {
     { "clash_main.c", "", "extern int clash_payload(void); int main(void) { return clash_payload(); }\n" },
     { "clash_a.c", "-fPIC", "int clash_first(void) { return 11; }\n" },
     { "clash_b.c", "-fPIC", "int clash_payload(void) { return 37; }\n" },
+    { "clash_other.c", "-fPIC", "int clash_payload(void) { return 26; }\n" },
+    { "clash_both_main.c", "", "extern int clash_first(void); extern int clash_payload(void); int main(void) { return clash_first() + clash_payload(); }\n" },
+    { "clash_late_main.c", "", "extern int clash_head(void); extern int clash_payload(void); int main(void) { return clash_head() + clash_payload(); }\n" },
+    { "clash_head.c", "", "extern int clash_first(void); int clash_head(void) { return clash_first(); }\n" },
+    { "clash_tail.c", "", "int clash_payload(void) { return 30; }\n" },
 };
 
 static const char foreign_test_header_text[] =
@@ -1669,6 +1674,10 @@ static const ForeignTestCase foreign_test_cases[] = {
     { "an as-needed library by an earlier needed one's soname", { "clash_main.o", "libclash_a.so", "--as-needed", "libclash_b.so", "--no-as-needed" }, true, true, false },
     { "an unneeded as-needed library and a later one by its soname", { "clash_main.o", "--as-needed", "libclash_a.so", "libclash_b.so", "--no-as-needed" }, true, false, false },
     { "one as-needed library before and after its reference", { "--as-needed", "libclash_b.so", "clash_main.o", "libclash_b.so", "--no-as-needed" }, true, true, false },
+    // A library needed in the same round as an earlier one of its name, which shadows it: its name goes to the next
+    // library that exports it; and one needed in an earlier round: its name goes to the archive member after it.
+    { "a library shadowed in the round that needs it", { "clash_both_main.o", "--as-needed", "libclash_a.so", "libclash_b.so", "libclash_other.so", "--no-as-needed" }, true, true, false },
+    { "a library shadowed a round after it is needed", { "clash_late_main.o", "libclash_head.a", "--as-needed", "libclash_a.so", "libclash_b.so", "--no-as-needed", "libclash_tail.a" }, true, true, false },
 };
 
 // What a compiled case's resolution must be, whatever the linkers say: names, each with its resolution and where its
@@ -1938,6 +1947,25 @@ static const ForeignTestOutcome foreign_test_outcomes[] = {
         0,
     },
     {
+        "a library shadowed in the round that needs it",
+        {
+            { "clash_first", FOREIGN_RESOLUTION_SHARED, "libclash_a.so", 0, 0, 0 },
+            { "clash_payload", FOREIGN_RESOLUTION_SHARED, "libclash_other.so", 0, 0, 0 },
+        },
+        { 0 },
+        0,
+    },
+    {
+        "a library shadowed a round after it is needed",
+        {
+            { "clash_head", FOREIGN_RESOLUTION_STRONG, "libclash_head.a(clash_head.o)", 0, 0, 1 },
+            { "clash_first", FOREIGN_RESOLUTION_SHARED, "libclash_a.so", 0, 0, 0 },
+            { "clash_payload", FOREIGN_RESOLUTION_STRONG, "libclash_tail.a(clash_tail.o)", 0, 0, 1 },
+        },
+        { "libclash_head.a(clash_head.o)", "libclash_tail.a(clash_tail.o)" },
+        2,
+    },
+    {
         "a versioned library reference skips an unversioned member",
         {
             { "ver_call", FOREIGN_RESOLUTION_SHARED, "libverA.so", 0, 0, 0 },
@@ -2093,6 +2121,8 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
     static const char* const probe[] = { "pb_strong.o" };
     static const char* const dependency[] = { "dep_foo.o" };
     static const char* const versioned[] = { "ver_member.o" };
+    static const char* const clash_head[] = { "clash_head.o" };
+    static const char* const clash_tail[] = { "clash_tail.o" };
     bool made = c;
     made = made && foreign_test_archive(directory, "librule.a", rule, 4, false, arena) != 0;
     made = made && foreign_test_archive(directory, "libwk.a", weak, 3, false, arena) != 0;
@@ -2106,6 +2136,8 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
     made = made && foreign_test_archive(directory, "libpb.a", probe, 1, false, arena) != 0;
     made = made && foreign_test_archive(directory, "libdepfoo.a", dependency, 1, false, arena) != 0;
     made = made && foreign_test_archive(directory, "libverfoo.a", versioned, 1, false, arena) != 0;
+    made = made && foreign_test_archive(directory, "libclash_head.a", clash_head, 1, false, arena) != 0;
+    made = made && foreign_test_archive(directory, "libclash_tail.a", clash_tail, 1, false, arena) != 0;
     if (cplusplus)
     {
         made = made && foreign_test_archive(directory, "libco.a", comdat, 2, false, arena) != 0;
@@ -2158,10 +2190,11 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
         { "libverA.so", "ver_a.o", "-Wl,-soname,libverA.so" },
         { "libverWeak.so", "ver_weak.o", "-Wl,-soname,libverWeak.so" },
     };
-    // Two libraries by one soname, of different exports (#4194).
-    static const char* const clash_libraries[][2] = {
-        { "libclash_a.so", "clash_a.o" },
-        { "libclash_b.so", "clash_b.o" },
+    // Two libraries by one soname, of different exports (#4194), and another that exports the second one's.
+    static const char* const clash_libraries[][3] = {
+        { "libclash_a.so", "clash_a.o", "-Wl,-soname,libclash.so.1" },
+        { "libclash_b.so", "clash_b.o", "-Wl,-soname,libclash.so.1" },
+        { "libclash_other.so", "clash_other.o", "-Wl,-soname,libclash_other.so" },
     };
     for (uint32_t k = 0; made && k < BUSTER_ARRAY_LENGTH(clash_libraries); k += 1)
     {
@@ -2171,7 +2204,7 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
             (char*)"cc",
             (char*)"-shared",
             (char*)"-nostdlib",
-            (char*)"-Wl,-soname,libclash.so.1",
+            (char*)clash_libraries[k][2],
             (char*)"-o",
             library,
             library_object,
@@ -2662,21 +2695,31 @@ static bool foreign_test_refusals(const char* directory, Arena* arena)
                         "a script that doesn't parse", foreign_test_errors[failure.error]);
     failure = foreign_test_failure(bad_option, 1, arena);
     foreign_test_expect(&tally, failure.error == FOREIGN_ERROR_ARGUMENTS && failure.argument == 0, "an unknown option", foreign_test_errors[failure.error]);
-    // A file in the root has the root for its directory (#4201), so that a thin archive's members and a script's inputs
-    // are found beside it, not in the working directory; and a directory that ends in '/' takes no second one.
+    // A thin archive in the root has its members in the root (#4201), not in the working directory, as bfd finds them.
+    // A script's directory drops the '/'s that end it, as GNU ld's ldirname does: -L pkg/ finds a script at
+    // pkg//libscript.so and its input at pkg/bar.so. A script in the root or without a directory has none, and GNU ld
+    // looks for its inputs in the working directory. A -L directory that ends in '/' takes a second one, as GNU ld
+    // joins it, which a script's input found there without a soname gives its DT_NEEDED entry.
     {
-        char joined[BUSTER_FOREIGN_PATH_BYTES];
-        const String8 root = foreign_directory(BUSTER_S8("/thin.a"));
-        const String8 bare = foreign_directory(BUSTER_S8("thin.a"));
-        const String8 nested = foreign_directory(BUSTER_S8("/usr/lib/thin.a"));
-        const bool rooted = root.length == 1 && root.pointer[0] == '/' && foreign_join(joined, root, "", BUSTER_S8("standalone.o"), "") && strcmp(joined, "/standalone.o") == 0;
+        char joined[BUSTER_FOREIGN_PATH_BYTES] = { 0 };
+        const bool rooted = foreign_beside(joined, BUSTER_S8("/thin.a"), BUSTER_S8("standalone.o")) && strcmp(joined, "/standalone.o") == 0;
         foreign_test_expect(&tally, rooted, "a thin archive in the root has its members there", joined);
-        const bool beside = bare.length == 0 && foreign_join(joined, bare, "", BUSTER_S8("standalone.o"), "") && strcmp(joined, "standalone.o") == 0;
+        memset(joined, 0, sizeof(joined));
+        const bool beside = foreign_beside(joined, BUSTER_S8("thin.a"), BUSTER_S8("standalone.o")) && strcmp(joined, "standalone.o") == 0;
         foreign_test_expect(&tally, beside, "a thin archive without a directory has its members in the working one", joined);
-        const bool within = nested.length == 8 && foreign_join(joined, nested, "lib", BUSTER_S8("m"), ".so") && strcmp(joined, "/usr/lib/libm.so") == 0;
+        memset(joined, 0, sizeof(joined));
+        const bool within = foreign_beside(joined, BUSTER_S8("/usr/lib/thin.a"), BUSTER_S8("m.o")) && strcmp(joined, "/usr/lib/m.o") == 0;
         foreign_test_expect(&tally, within, "a thin archive's directory", joined);
-        const bool slashed = foreign_join(joined, BUSTER_S8("/usr/lib/"), "lib", BUSTER_S8("m"), ".a") && strcmp(joined, "/usr/lib/libm.a") == 0;
-        foreign_test_expect(&tally, slashed, "a directory that ends in a slash", joined);
+        memset(joined, 0, sizeof(joined));
+        const bool slashed = foreign_join(joined, BUSTER_S8("lib/"), "", BUSTER_S8("bar.so"), "") && strcmp(joined, "lib//bar.so") == 0;
+        foreign_test_expect(&tally, slashed, "a directory that ends in a slash, as GNU ld joins it", joined);
+        const String8 script = foreign_directory(BUSTER_S8("pkg//libscript.so"));
+        const bool trimmed = script.length == 3 && memcmp(script.pointer, "pkg", 3) == 0;
+        foreign_test_expect(&tally, trimmed, "a script's directory without the slashes that end it", "pkg//libscript.so");
+        const bool root = foreign_directory(BUSTER_S8("/libscript.so")).length == 0 && foreign_directory(BUSTER_S8("//libscript.so")).length == 0;
+        foreign_test_expect(&tally, root, "a script in the root has no directory", "/libscript.so");
+        const bool bare = foreign_directory(BUSTER_S8("libscript.so")).length == 0;
+        foreign_test_expect(&tally, bare, "a script without a directory has none", "libscript.so");
     }
     // Nested states restore all three input controls, including after changing them again inside an inner state.
     char* states[] = { (char*)"--as-needed", (char*)"-Bstatic", (char*)"--whole-archive", (char*)"--push-state", (char*)"--no-as-needed",

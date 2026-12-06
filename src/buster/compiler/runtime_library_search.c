@@ -14,20 +14,19 @@
 // GROUP names it after libgcc_s.so.1. That archive is whichever imported archive is named libgcc.a, not necessarily
 // archives[0]. A different archive selected by -L must not silently disappear.
 
-// A directory that ends in '/' (-L/, a script in the root) takes no other: a path a DT_NEEDED entry gives names it
-// as GNU ld and the foreign route (foreign_join) spell it.
+// A directory that ends in '/' takes a second one, as GNU ld and the foreign route (foreign_join) join a -L directory
+// and a name, which a DT_NEEDED entry then spells for a script's input without a soname.
 static bool runtime_libraries_in_directory(String8 directory, String8 name, bool exact, bool static_only, char* path, bool* archive)
 {
     const bool valid = directory.pointer != 0 && directory.length != 0 && directory.length < BUSTER_RUNTIME_PATH_BYTES &&
                        name.pointer != 0 && name.length != 0 && name.length < BUSTER_RUNTIME_PATH_BYTES;
-    const char* separator = valid && directory.pointer[directory.length - 1] == '/' ? "" : "/";
     bool found = false;
     *archive = false;
     const uint32_t begin = exact || !static_only ? 0 : 1;
     const uint32_t end = exact ? 1 : 2;
     for (uint32_t kind = begin; valid && !found && kind < end; kind += 1)
     {
-        const int length = snprintf(path, BUSTER_RUNTIME_PATH_BYTES, "%.*s%s%s%.*s%s", (int)directory.length, directory.pointer, separator,
+        const int length = snprintf(path, BUSTER_RUNTIME_PATH_BYTES, "%.*s/%s%.*s%s", (int)directory.length, directory.pointer,
                                     exact ? "" : "lib", (int)name.length, name.pointer, exact ? "" : kind == 0 ? ".so" : ".a");
         struct stat status;
         found = length > 0 && length < BUSTER_RUNTIME_PATH_BYTES && stat(path, &status) == 0 && S_ISREG(status.st_mode);
@@ -89,15 +88,21 @@ static bool runtime_libraries_find(const Runtime* runtime, String8 name, const S
     return runtime_libraries_search(runtime, file, exact, static_only, directories, directory_count, path, archive);
 }
 
-// `name` in the current directory, as GNU ld and the foreign route (foreign_find) open it: the name unchanged, not
-// ./name, which a DT_NEEDED entry would then spell (#4195).
-static bool runtime_libraries_current(String8 name, char* path, bool* archive)
+// `name` in `directory`, or alone in the current directory for an empty one: the paths the foreign route tries for a
+// script's input (foreign_find), which a DT_NEEDED entry then spells for a library without a soname (#4195).
+static bool runtime_libraries_at(String8 directory, String8 name, char* path, bool* archive)
 {
-    const bool valid = name.pointer != 0 && name.length != 0 && name.length < BUSTER_RUNTIME_PATH_BYTES;
+    const uint64_t length = directory.length + (directory.length != 0 ? 1 : 0) + name.length;
+    const bool valid = name.pointer != 0 && name.length != 0 && length < BUSTER_RUNTIME_PATH_BYTES;
     if (valid)
     {
-        memcpy(path, name.pointer, name.length);
-        path[name.length] = 0;
+        if (directory.length != 0)
+        {
+            memcpy(path, directory.pointer, directory.length);
+            path[directory.length] = '/';
+        }
+        memcpy(path + length - name.length, name.pointer, name.length);
+        path[length] = 0;
     }
     struct stat status;
     const bool found = valid && stat(path, &status) == 0 && S_ISREG(status.st_mode);
@@ -128,11 +133,21 @@ static RuntimeError runtime_libraries_script_path(const Runtime* runtime, const 
     }
     else if (result == RUNTIME_ERROR_NONE)
     {
+        // The script's directory without the '/'s that end it, as GNU ld's ldirname gives it (-L pkg/ finds the script
+        // at pkg//libscript.so and its input at pkg/bar.so), then the current directory: GNU ld's only place for a script
+        // in the root or without a directory, as the foreign route takes it (foreign_directory).
         const char* slash = strrchr(script, '/');
-        const String8 directory = slash != 0 ? (String8){ .pointer = (char*)script, .length = slash == script ? 1 : (uint64_t)(slash - script) }
-                                              : (String8){ .pointer = ".", .length = 1 };
-        found = runtime_libraries_in_directory(directory, name, true, static_only, path, archive);
-        found = found || runtime_libraries_current(name, path, archive);
+        String8 directory = {
+            .pointer = (char*)script,
+            .length = slash != 0 ? (uint64_t)(slash - script) : 0,
+        };
+        while (directory.length != 0 && script[directory.length - 1] == '/')
+        {
+            directory.length -= 1;
+        }
+        const String8 none = { 0 };
+        found = directory.length != 0 && runtime_libraries_at(directory, name, path, archive);
+        found = found || runtime_libraries_at(none, name, path, archive);
         found = found || runtime_libraries_search(runtime, name, true, static_only, directories, directory_count, path, archive);
     }
     result = result == RUNTIME_ERROR_NONE && !found ? RUNTIME_ERROR_MISSING : result;

@@ -108,6 +108,9 @@ typedef enum RuntimeError
     // A library a link names with -l (RuntimeLibraries) is an archive, which the direct path doesn't link yet
     // (RuntimeLibraries.failed says which).
     RUNTIME_ERROR_ARCHIVE,
+    // A static link's -l:FILE names a shared library (RuntimeLibraries.failed says which), which GNU ld and lld refuse
+    // as a static link of a dynamic object.
+    RUNTIME_ERROR_STATIC,
 } RuntimeError;
 
 // What the runtime is for: the files GCC's driver links around a program's objects (see the orientation comment).
@@ -569,8 +572,9 @@ struct RuntimeLibraries
 // a link against `runtime`, into an arena of their own that runtime_libraries_release frees. On failure,
 // RUNTIME_ERROR_MISSING for a name no directory has, RUNTIME_ERROR_ARCHIVE for one found as an archive first,
 // RUNTIME_ERROR_IMPORT for a file that is neither a shared library nor a script the reader takes, or for a nested
-// script; RUNTIME_ERROR_ARCHIVE for a script's archive other than the selected libgcc.a; RUNTIME_ERROR_FILE or
-// RUNTIME_ERROR_MEMORY, with `failed` saying where. A missing relative script input is RUNTIME_ERROR_MISSING.
+// script; RUNTIME_ERROR_ARCHIVE for a script's archive other than the selected libgcc.a; RUNTIME_ERROR_STATIC for a
+// static link's -l:<file> that is a shared library; RUNTIME_ERROR_FILE or RUNTIME_ERROR_MEMORY, with `failed` saying
+// where. A missing relative script input is RUNTIME_ERROR_MISSING.
 BUSTER_LINKER_ENTRY __attribute__((unused)) RuntimeError runtime_libraries_import(RuntimeLibraries* libraries, const Runtime* runtime, const String8* names,
                                                                     uint32_t name_count, const String8* directories, uint32_t directory_count);
 BUSTER_LINKER_ENTRY RuntimeError runtime_libraries_import_options(RuntimeLibraries* libraries, const Runtime* runtime, const String8* names,
@@ -583,8 +587,10 @@ static __attribute__((unused)) uint32_t runtime_libraries_export(const RuntimeLi
 // Whether library `l` refers to `name` without defining it.
 static __attribute__((unused)) bool runtime_libraries_refer(const RuntimeLibraries* libraries, uint32_t l, const uint8_t* name, uint32_t length,
                                                            uint64_t hash);
-// The name library `l` takes in a DT_NEEDED entry, as GNU ld and lld name it: its soname, or for a library without
-// one, its file's name where the -l search found it, and its path as a script gives it otherwise.
+// The name library `l` takes in a DT_NEEDED entry, as GNU ld and the foreign route name it: its soname, or for a
+// library without one, its file's name where the -l search found it, and otherwise the path a script's input was found
+// at (#4195): as the script gives it absolutely, in the script's directory, in the current directory or in a library
+// directory.
 static __attribute__((unused)) String8 runtime_libraries_name(const RuntimeLibraries* libraries, uint32_t l);
 // Whether library `l`'s own DT_NEEDED entries name library `m`, which the loader then loads for it.
 static __attribute__((unused)) bool runtime_libraries_lists(const RuntimeLibraries* libraries, uint32_t l, uint32_t m);
@@ -2602,6 +2608,19 @@ BUSTER_LINKER_ENTRY RuntimeError runtime_libraries_import_options(RuntimeLibrari
         if (result == RUNTIME_ERROR_NONE && read && archive && !empty)
         {
             result = RUNTIME_ERROR_ARCHIVE;
+            snprintf(libraries->failed, sizeof(libraries->failed), "%s", path);
+        }
+        // A static link searches only archives, but -l:<file> takes the file whatever it is: GNU ld and lld refuse a
+        // shared library there. A script goes on as an -l name's does.
+        uint16_t type = 0;
+        if (runtime_libraries_elf(bytes) && bytes.length >= sizeof(Elf64_Ehdr))
+        {
+            memcpy(&type, bytes.pointer + offsetof(Elf64_Ehdr, e_type), sizeof(type));
+        }
+        const bool shared = type == ET_DYN;
+        if (result == RUNTIME_ERROR_NONE && read && shared && static_only)
+        {
+            result = RUNTIME_ERROR_STATIC;
             snprintf(libraries->failed, sizeof(libraries->failed), "%s", path);
         }
         if (result != RUNTIME_ERROR_NONE || !read || archive)

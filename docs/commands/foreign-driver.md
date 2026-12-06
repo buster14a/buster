@@ -64,7 +64,12 @@ requirements. [Command index](README.md).
   RELATIVE relocation) and `-no-pie -pie` as a PIE, by both paths and every
   lane count into the same bytes, which run; test-checker-driver's
   compatibility cases compare a `-fno-pie` object's mixed `-no-pie` link,
-  copies and all, with clang and GNU ld's. Two `-L` directories' libraries of
-  one soname (#4194) link in four orders as GNU ld links them, the first
-  refused for the later one's export and the others needing one library and
-  running; and a script names a library by a quoted name with spaces (#4199).
+  copies and all, with clang and GNU ld's. Two libraries of one soname from
+  two directories, given by path (#4194), link in four orders as GNU ld links
+  them: both needed, refused for the later one's export; and both needed with
+  the exporter first, the first under `--as-needed` and unneeded before the
+  later one, and one library given before and after its reference, each
+  needing one library and running; and both under
+  `--as-needed`, needed in one round, the second's name going to a third
+  library, needed beside the first, as both linkers link it. A script names a
+  library by a quoted name with spaces (#4199).

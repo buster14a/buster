@@ -73,7 +73,10 @@ and every COMDAT group's fate.
   both, the later one's export is undefined, as GNU ld and lld refuse it; as
   needed after a needed one, skipped; as needed and unneeded before a later
   one, the later one binds it, as GNU ld (lld keeps the first, a counted
-  difference); and one library on both sides of its reference;
+  difference); one library on both sides of its reference; a library
+  shadowed in the round that needs it, whose name goes to the next library
+  that exports it; and one shadowed a round after it is needed, whose name
+  goes to the archive member after it, as both linkers link them;
 - versioned library references (#2911): a needed library's `foo@V1` leaves
   an archive's unversioned `foo` unloaded, including when `--as-needed`
   retains the library in a later round. Regular references still extract,
@@ -109,8 +112,11 @@ and every COMDAT group's fate.
   object, a script that doesn't parse, a `-l` name no directory has, a missing
   file, a FIFO (refused, not waited on), an input of four bytes (the ELF
   magic alone) and an unknown option; and the paths of a thin archive's members
-  and a script's inputs beside it, the root's for a file in the root (#4201),
-  without a second slash after a directory that ends in one. Each malformed object and each file
+  beside it, in the root for an archive in the root (#4201); a script's
+  directory without the slashes that end it, as GNU ld's `ldirname` gives it,
+  and none for a script in the root, whose inputs GNU ld looks for in the
+  working directory; and a `-L` directory that ends in a slash joined with a
+  second one, as GNU ld joins it. Each malformed object and each file
   that fails is resolved again on 2 and 3 lanes, each lane in turn pausing
   2 ms at every decision to go on (`ForeignCommand.slow_lane`), so that the
   others go on to the next phase and fail there while it decides: the

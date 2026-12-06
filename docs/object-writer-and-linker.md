@@ -2720,7 +2720,10 @@ names it to GCC's driver: `-lNAME`, with `-LDIR` for directories to search first
 (`runtime.c`) finds each as GNU ld does, `libNAME.so` or else `libNAME.a` in the first directory that has one, the
 `-L` ones, then the runtime's selected GCC installation and the native prefix's `lib64`, then glibc's library
 directories; a static executable considers only `libNAME.a`. `-l:FILE`, on the line or in a script, is the file
-itself in the same directories, and an archive by its bytes whatever its name (#4197). It imports what it finds with the same readers the runtime's
+itself in the same directories (#4197); on the line an archive is told by its bytes whatever its name, so an empty one
+adds nothing, and in a script by its `.a` name, as a script's other inputs are. A static executable refuses a shared
+library, as GNU ld refuses a static link of a dynamic object (`RUNTIME_ERROR_STATIC`); the driver's probe gives a
+script there, and a relocatable object anywhere, to the mixed route. It imports what it finds with the same readers the runtime's
 libraries take: a shared library by `import_library`, its exports indexed, and a linker script (glibc's `libm.so`,
 `GROUP ( libm.so.6 AS_NEEDED ( libmvec.so.1 ) )`) by `import_script`, standing for the libraries it names, by
 absolute path, relative path or `-l` name. A relative input is searched in the script's directory, the current
@@ -2730,9 +2733,11 @@ libraries' before it, as `runtime_move_loader_versions` moves the loader's, so t
 version in the link's symbols. A library that gives the `DT_NEEDED` name of one before it (its soname, or without one
 its file's name or path, below) is that library, linked once at its first place as GNU ld links it, and takes none of
 the 32 places, whatever the count (#4198); it passes on only its retention (`--no-as-needed`). A name the line repeats
-isn't searched again, and a file already read from the same place isn't read again (`runtime_names_first`,
-`runtime_libraries_again`, #4210): the driver's archive probe, which picks the route, takes the same name's first
-outcome. Each library's `DT_NEEDED` entries are read too, for the rule below.
+isn't searched again unless it retains what its first place didn't, and a shared library already read from the same
+place isn't read again (`runtime_names_first`, `runtime_libraries_again`, #4210); a script found again is read again
+for its inputs' retention, but its libraries aren't. The driver's archive probe, which picks the route, gives a name
+the line repeats under the same `-Bstatic` its first place's outcome. Each library's `DT_NEEDED` entries are read too,
+for the rule below.
 
 Binding (`bind.c`, `Bind.libraries`, which the caller sets between `bind_begin` and `bind_end`) takes a name that
 nothing in the link defines from the libraries before `libc.so.6`, where GCC's driver puts `-l` libraries on the
@@ -2788,7 +2793,9 @@ library on the line defines or refers to. `dynamic_inputs` lists the libraries b
 each required exactly when needed, and their versions in `.gnu.version_r`. A library's `DT_NEEDED` name is its
 soname, or without one, as GNU ld, lld and the foreign route name it, its file's name where the `-l` search found it,
 and otherwise the path a script's input was found at: as the script names it absolutely, beside the script (its
-directory's path then the name), as the name alone in the current directory, or in a library directory
+directory without the `/`s that end it, as GNU ld's `ldirname` gives it, then `/` and the name: `-L pkg/` finds
+`pkg//libscript.so` and its input at `pkg/bar.so`), as the name alone in the current directory (where GNU ld spells
+it `./bar.so`, and the only place it looks for a script in the root or without a directory), or in a library directory
 (`runtime_libraries_name`, #4195). A relative name beside the script, the issue's shape, then loads where the
 script's directory is absolute, as it does with GNU ld and lld.
 

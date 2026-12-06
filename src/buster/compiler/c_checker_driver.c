@@ -14278,6 +14278,10 @@ static void check_driver_libraries_failed(const RuntimeLibraries* libraries, Run
         fprintf(stderr, "error: %s isn't a shared library or a linker script the direct path reads (import error %u)\n", libraries->failed,
                 (uint32_t)libraries->import.error);
     }
+    else if (error == RUNTIME_ERROR_STATIC)
+    {
+        fprintf(stderr, "error: static output cannot use %s, which is a shared library; use -pie or -no-pie\n", libraries->failed);
+    }
     else
     {
         arena_report_failure(stderr, "the libraries", UINT64_C(1) << 36);

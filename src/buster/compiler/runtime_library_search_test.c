@@ -229,6 +229,13 @@ static void bind_test_named_repeats(BindTestTally* tally, const Runtime* runtime
         .name = "buster_4195_sibling",
         .export = "buster_4195_marker",
     };
+    const BindTestLibraryFile versioned = {
+        .name = "buster_4198_versioned",
+        .soname = "libbuster_4198_versioned.so.1",
+        .export = "buster_4198_versioned_marker",
+    };
+    char link[BUSTER_RUNTIME_PATH_BYTES];
+    snprintf(link, sizeof(link), "%s/libbuster_4198_versioned.so.1", directory);
     char script[BUSTER_RUNTIME_PATH_BYTES];
     char exact[BUSTER_RUNTIME_PATH_BYTES];
     char empty[BUSTER_RUNTIME_PATH_BYTES];
@@ -241,7 +248,8 @@ static void bind_test_named_repeats(BindTestTally* tally, const Runtime* runtime
     static const char exact_body[] = "INPUT ( -l:libbuster_4195_sibling.so )\n";
     const bool ready = arena.base != 0 && mkdir(directory, 0700) == 0 && bind_test_write_library(directory, &anonymous, &arena) &&
                        bind_test_write_library(directory, &sibling, &arena) && bind_test_write_file(script, script_body, sizeof(script_body) - 1) &&
-                       bind_test_write_file(exact, exact_body, sizeof(exact_body) - 1) && bind_test_write_file(empty, "!<arch>\n", 8);
+                       bind_test_write_file(exact, exact_body, sizeof(exact_body) - 1) && bind_test_write_file(empty, "!<arch>\n", 8) &&
+                       bind_test_write_library(directory, &versioned, &arena) && symlink("libbuster_4198_versioned.so", link) == 0;
     bind_test_expect(tally, ready, "libraries without sonames and their scripts created", 0);
     const String8 directories[] = { bind_test_gcc_string(directory) };
 
@@ -249,6 +257,14 @@ static void bind_test_named_repeats(BindTestTally* tally, const Runtime* runtime
     const String8 script_name = bind_test_gcc_string("buster_4195");
     RuntimeError error = ready ? runtime_libraries_import(&libraries, runtime, &script_name, 1, directories, 1) : RUNTIME_ERROR_FILE;
     bind_test_expect(tally, error == RUNTIME_ERROR_NONE && bind_test_needed_as(&libraries, 0, expected), "a script's sibling without a soname keeps its path", 0);
+    runtime_libraries_release(&libraries);
+    // A directory that ends in '/' finds the script at DIR//libbuster_4195.so, and its sibling at DIR/..., as GNU ld's
+    // ldirname drops the '/'s that end the script's directory.
+    char slashed[BUSTER_RUNTIME_PATH_BYTES];
+    snprintf(slashed, sizeof(slashed), "%s/", directory);
+    const String8 slashed_directories[] = { bind_test_gcc_string(slashed) };
+    error = ready ? runtime_libraries_import(&libraries, runtime, &script_name, 1, slashed_directories, 1) : RUNTIME_ERROR_FILE;
+    bind_test_expect(tally, error == RUNTIME_ERROR_NONE && bind_test_needed_as(&libraries, 0, expected), "a script's sibling by a directory ending in '/'", 0);
     runtime_libraries_release(&libraries);
 
     const String8 exact_names[] = { bind_test_gcc_string(":libbuster_4195_sibling.so"), bind_test_gcc_string("buster_4197") };
@@ -265,6 +281,28 @@ static void bind_test_named_repeats(BindTestTally* tally, const Runtime* runtime
     libraries = (RuntimeLibraries){ 0 };
     error = ready ? runtime_libraries_import(&libraries, runtime, &empty_name, 1, directories, 1) : RUNTIME_ERROR_FILE;
     bind_test_expect(tally, error == RUNTIME_ERROR_NONE && libraries.count == 0, "-l:<file> takes an empty archive", 0);
+    runtime_libraries_release(&libraries);
+
+    // A static link takes no shared library, though -l:<file> takes the file whatever it is (#4197), as GNU ld refuses
+    // a static link of a dynamic object; an empty archive still adds nothing.
+    Runtime static_runtime = *runtime;
+    static_runtime.kind = RUNTIME_KIND_STATIC;
+    const String8 static_names[] = { bind_test_gcc_string(":libbuster_4198.so"), empty_name };
+    for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(static_names); c += 1)
+    {
+        libraries = (RuntimeLibraries){ 0 };
+        error = ready ? runtime_libraries_import(&libraries, &static_runtime, &static_names[c], 1, directories, 1) : RUNTIME_ERROR_FILE;
+        bind_test_expect(tally, error == (c == 0 ? RUNTIME_ERROR_STATIC : RUNTIME_ERROR_NONE) && libraries.count == 0, "a static link's -l:<file>", c);
+        runtime_libraries_release(&libraries);
+    }
+
+    // Two paths of one library, by its soname (-lNAME, and -l:<soname> through a link): one library (#4198), which
+    // two different files are too, as the loader gets one file for the name.
+    const String8 versioned_names[] = { bind_test_gcc_string("buster_4198_versioned"), bind_test_gcc_string(":libbuster_4198_versioned.so.1") };
+    libraries = (RuntimeLibraries){ 0 };
+    error = ready ? runtime_libraries_import(&libraries, runtime, versioned_names, BUSTER_ARRAY_LENGTH(versioned_names), directories, 1) : RUNTIME_ERROR_FILE;
+    bind_test_expect(tally, error == RUNTIME_ERROR_NONE && libraries.count == 1 && bind_test_needed_as(&libraries, 0, "libbuster_4198_versioned.so.1"),
+                     "one library by its soname through two paths links once", 0);
     runtime_libraries_release(&libraries);
 
     // 33 places, more than the libraries' slots, of one library without a soname, and one by its file's name: one

@@ -1651,6 +1651,22 @@ static void foreign_driver_test_dynamic(ForeignTestTally* tally, const char* dir
         foreign_test_expect(tally, !links || (image.valid && found == 1 && needed[0] != 0 && strcmp(needed[0], "libfdriver_clash.so") == 0),
                             "libraries by one soname are one DT_NEEDED entry", names[order]);
     }
+    // Both needed in one round, for driver_unused and driver_pick: the first shadows the second, and driver_pick goes
+    // to the next library that exports it, which is needed, as GNU ld and lld link it (#4194).
+    {
+        char* arguments[] = {
+            (char*)"-pie", (char*)"--dynamic-linker", interpreter.pointer, (char*)"-rpath", (char*)"$ORIGIN/fdriver_clash_a:$ORIGIN",
+            files->objects[FOREIGN_DRIVER_TEST_SCOPED_CALL], (char*)"--as-needed", files->clash[0], files->clash[1], files->needed,
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "clash_shadowed_in_round", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 49, arena);
+        const DynamicTestImage image = dynamic_test_image(bytes);
+        const char* needed[3] = { 0 };
+        const uint32_t found = dynamic_test_needed(&image, needed, BUSTER_ARRAY_LENGTH(needed));
+        foreign_test_expect(tally,
+                            image.valid && found == 2 && needed[0] != 0 && strcmp(needed[0], "libfdriver_clash.so") == 0 && needed[1] != 0 &&
+                                strcmp(needed[1], "libfdriver_pick.so") == 0,
+                            "a library shadowed in the round that needs it leaves its name to the next", "clash_shadowed_in_round");
+    }
     {
         char* arguments[] = {
             (char*)"-pie", (char*)"--dynamic-linker", interpreter.pointer, files->objects[FOREIGN_DRIVER_TEST_CALL], (char*)"-L", (char*)directory, (char*)"-lfdriver_quoted",
