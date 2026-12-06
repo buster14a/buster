@@ -887,6 +887,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   address compared it folds, and the path doesn't). Either hint's name that its `(` doesn't follow leaves. Wider: a
   builtin's call counts as an effect, as a const one doesn't for clang. Narrower: a volatile object read in
   `__builtin_assume`'s operand is `-Wassume` for clang, which the full pipeline doesn't say either; it isn't read.
+  The code isn't kept, so a plain `-c`'s object names no symbol only a hint's operand reads, as clang's at `-O0`
+  doesn't; the full pipeline's does, so a link's unit keeps such a symbol as it keeps a discarded address
+  (`tape_cc_keep_symbol`: an address, a read and a pure call there) and leaves where its object neither defines nor
+  refers to it.
 - **Names and records declared again**: an enumerator whose name a file-scope declaration already has, or with a
   mode; a file-scope typedef named again with another handle that isn't the same type (`tape_cc_typedef_again`:
   arrays' sizes and functions' prototypes count, a builtin typedef's type too); a struct that ends with a flexible

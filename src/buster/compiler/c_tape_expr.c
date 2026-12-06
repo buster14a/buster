@@ -296,6 +296,11 @@ static __attribute__((noinline, cold)) void tape_cc_dead_call(TapeCC* cc, const 
     {
         tape_cc_hint_effect(cc);
     }
+    else if (cc->hinted != 0 && callee->kind == TAPE_VALUE_GLOBAL)
+    {
+        // A pure call there, whose code isn't kept: a link's unit keeps the function the full pipeline calls.
+        tape_cc_keep_symbol(cc, callee->sym);
+    }
 }
 
 // Before code that runs on one path only (the right operand of && or ||, a conditional's arms): the values under

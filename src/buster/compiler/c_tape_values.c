@@ -1411,12 +1411,14 @@ static inline __mmask16 tape_cc_discarded_open(const TapeCC* cc, __m512i table, 
 // referred to, so that a body set aside for its first use is compiled as the full pipeline compiles it
 // (tape_cc_deferred_run). Not in code that isn't kept (TapeCC.dead: sizeof's operand, a constant condition's other
 // arm, a constant initializer, whose value its reader keeps), where the full pipeline's object has no reference
-// either. The table is one vector: a symbol is looked for in it with one comparison, and a full table first drops
-// the symbols the object has defined or referred to since.
-static __attribute__((noinline, cold)) void tape_cc_discard_address(TapeCC* cc, const TapeValue* v)
+// either, but for a hint's operand (TapeCC.hinted, #4207), which the full pipeline evaluates: there the symbol a load,
+// an address or a call names is kept too (tape_x_global, tape_cc_dead_call). The table is one vector: a symbol is
+// looked for in it with one comparison, and a full table first drops the symbols the object has defined or referred
+// to since.
+static __attribute__((noinline, cold)) void tape_cc_keep_symbol(TapeCC* cc, uint32_t index)
 {
-    TapeObjSym* const sym = cc->compiled->syms + v->sym;
-    if (cc->request->linked && cc->dead == 0 && (sym->flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED | BUSTER_TAPE_SYM_TENTATIVE)) == 0)
+    TapeObjSym* const sym = cc->compiled->syms + index;
+    if (cc->request->linked && cc->dead == cc->hinted && (sym->flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED | BUSTER_TAPE_SYM_TENTATIVE)) == 0)
     {
         if ((sym->flags & BUSTER_TAPE_SYM_STATIC) != 0)
         {
@@ -1426,7 +1428,7 @@ static __attribute__((noinline, cold)) void tape_cc_discard_address(TapeCC* cc, 
         {
             __m512i table = _mm512_loadu_si512(cc->discarded);
             __mmask16 used = (__mmask16)((1u << cc->discarded_count) - 1u);
-            const bool kept = _mm512_mask_cmpeq_epi32_mask(used, table, _mm512_set1_epi32((int32_t)v->sym)) != 0;
+            const bool kept = _mm512_mask_cmpeq_epi32_mask(used, table, _mm512_set1_epi32((int32_t)index)) != 0;
             if (!kept && cc->discarded_count == BUSTER_TAPE_DISCARDED_MAX)
             {
                 used = tape_cc_discarded_open(cc, table, used);
@@ -1440,7 +1442,7 @@ static __attribute__((noinline, cold)) void tape_cc_discard_address(TapeCC* cc, 
             }
             else if (!kept)
             {
-                cc->discarded[cc->discarded_count] = v->sym;
+                cc->discarded[cc->discarded_count] = index;
                 cc->discarded_count += 1;
             }
         }
@@ -1459,7 +1461,7 @@ static __attribute__((noinline, cold)) void tape_cc_discarded_end(TapeCC* cc)
 }
 
 // A value no one uses: its registers free, a condition's jumps bound to here. The tests are tape_cc_release's, written
-// out so that a symbol or its address, which holds no register and which a link's unit keeps (tape_cc_discard_address),
+// out so that a symbol or its address, which holds no register and which a link's unit keeps (tape_cc_keep_symbol),
 // shares the vector register's test: 1,371 of sqlite3.c's 30,568 discards, and no other kind's path gains a test for
 // them. Inline at every use: as a call, which the rule's test first made it at 22 uses, it cost a plain -c of
 // sqlite3.c 0.6 M instructions on the 9700X, and with one test for a condition and a symbol in front, 0.37 M.
@@ -1490,7 +1492,7 @@ static inline __attribute__((always_inline)) void tape_cc_discard(TapeCC* cc, co
             }
             else
             {
-                tape_cc_discard_address(cc, v);
+                tape_cc_keep_symbol(cc, v->sym);
             }
         }
         cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
