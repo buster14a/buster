@@ -80,6 +80,14 @@ struct CTapeDependency
     bool system;
 };
 
+// A piece of the object's file for CTapeRequest.object_sink: `size` bytes at `bytes` (an iovec's layout).
+typedef struct CTapePiece CTapePiece;
+struct CTapePiece
+{
+    const void* bytes;
+    uint64_t size;
+};
+
 typedef struct CTapeRequest CTapeRequest;
 struct CTapeRequest
 {
@@ -134,6 +142,13 @@ struct CTapeRequest
     // NULL collects nothing.
     bool (*dependencies)(void* context, const CTapeDependency* files, uint32_t count);
     void* dependency_context;
+    // -S (#3817's step 2): where set, the finished object goes here in place of the file output_path names, the ELF
+    // file's bytes in `count` pieces (CTapePiece) in file order, `size` in all, for the driver to write as its text
+    // (c_tape_assembly.c). It answers as the path does: 0 written, 1 left to the full pipeline (with `*reason`, a static
+    // string, why), -1 a file it couldn't write, of which it says nothing (the full pipeline reports its own). NULL
+    // writes the object.
+    int (*object_sink)(void* context, const CTapePiece* pieces, uint32_t count, uint64_t size, const char** reason);
+    void* object_sink_context;
     // An executable's unit (#3817), whose link reads the object in memory: where set, no file is written (output_path
     // is not read), and the object's bytes, the file's, go where this returns for their count, which the caller keeps
     // past the compile; NULL from it fails the compile (-1).

@@ -99,6 +99,15 @@ pipeline unless `--tape` asks for this path (#3817's step 2), which writes DWARF
 llvm-dwarfdump --verify file.o
 ```
 
+`-S` of one C file goes to the path too (#3817's step 2), which prints the object it made as assembly
+(`c_tape_assembly.c`, [the driver's guide](driver.md#-s-on-the-tape-path-3817)): clang assembles the text into
+the object `-c` writes. With `-g --tape` the text has the debug sections.
+
+```sh
+./build/compiler -S file.c -o file.s
+./build/compiler -S -g --tape file.c -o - | less
+```
+
 The object is the one without `-g` with `.debug_abbrev`, `.debug_info`,
 `.debug_line` and `.debug_addr` added (`llvm-objcopy --strip-debug` of it is
 that file). A unit the path leaves with `-g` goes to the full pipeline.
@@ -153,7 +162,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 165 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 166 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -279,6 +288,13 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   reads them (#4209): decimal, octal (`0o` or a leading 0), binary and
   hexadecimal, masked below the quiet bit, of a `float`, a `double` and a
   `long double`.
+  One keeps a condition's flags across an earlier address's spill (#4237):
+  `?:`, `&&` and `||` after global, member and parameter addresses with
+  positive, negative or zero displacements, their short-circuit side effects,
+  and a plain compare made a value with all eight temporary registers held.
+  The callees read the pointed-to objects too, so both the address and the
+  condition must survive. Spills form a pending address with `lea` before
+  storing it; they never add its displacement in the frame and overwrite flags.
   One is `__builtin_isnan`, which glibc's `isnan` is and SQLite's configured
   build calls: of a `float`, a `double` and a `long double`, of a NaN made
   at run time, an infinity and plain values, as a condition, as a value,
@@ -340,6 +356,28 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   ([why](../tape-path.md#a-bodys-tokens-copied-as-runs-3743)): empty
   arguments at either end and in the middle, parameters with and without
   white space around them, and `##` operands.
+- **Volatile accesses** (#4196, `tape_test_volatiles`). 29 programs are each
+  given a volatile object's address, and each access the C program makes must
+  be one instruction's at the object's own width: a value discarded (`(void)*p`,
+  an expression statement, a comma's left operand, a statement expression's,
+  a constant condition's arm), narrowed by a cast, an argument, an initializer
+  or a return, tested (`if`, `!`, `==`, `&&`, `||`, `do`-`while`, `switch`), a
+  record's member and a volatile member, two bit-fields of one 32-bit unit,
+  `float`, `double`, `long double`, a pointer and `__int128` (two 8-byte
+  halves), and two discarded assignments and a compound one, which are not
+  read back. A result can't tell a narrower read, so the test counts: the
+  object lies at or across a page kept `PROT_NONE`, each fault there is
+  counted as a read or a write (the fault's error code), the page is opened
+  for that one instruction (the trap flag stops the program after it) and
+  closed again. Each program runs five times on the same bytes: with the
+  object within the page, with only its first byte in it and with only its
+  last (each access counted, so it covers both ends), and just after the page
+  and just before it (none counted, so none is wider); the bytes around the
+  object stay as they were. The counts and results are clang 23.1's at `-O2`,
+  and `--cross-check` checks clang's object and the full pipeline's
+  (`--no-tape`) against them too. Against the path before #4196 21 of them
+  fail. A bit-field narrower than its declared type, whose unit's bytes the
+  path reads and writes whole where clang takes fewer, is not among them.
 - **Search directories.** Five directories of real files, searched in
   turn ([what their lists are for](../tape-path.md#the-units-files-3743)).
   Two names that are nowhere have every directory listed or given up on,
@@ -511,7 +549,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   is past its caller's and one that isn't, and a target string clang ignores
   with and without `-w`. A unit the features allow is the path's object; one
   they don't names its reason in the path's log and isn't.
-- **Refusals.** 466 units the path must leave (a syntax error, an
+- **Refusals.** 467 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -532,7 +570,9 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   of a function whose symbol has another. Two are `typeof` of an expression
   and of a type name that isn't a typedef's; one is `__auto_type`. Three are
   `__builtin_isnan`'s: of an integer and of two arguments (clang's errors),
-  and `__builtin_isnanf`, a name clang doesn't have. Eight are the NaN
+  and `__builtin_isnanf`, a name clang doesn't have. One is a volatile
+  record's value discarded (#4196), which clang reads by copying it, as the
+  path doesn't. Eight are the NaN
   builtins' payloads clang doesn't fold, whose call of `nan` the paths behind
   make (#4209): a pointer that isn't a string literal (a parameter, a literal
   plus an offset), a null pointer constant, and strings `getAsInteger` refuses
@@ -753,6 +793,22 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
   pipeline prints, and one it can't tell yet leaves to the full pipeline. A change that makes the path leave
   silent units on purpose, a check that is wider than the full pipeline's, lowers the floor by them and says so.
+- **-S's text** (`test-tape --assembly`, #3817's step 2, `c_paths_differential.c` and `c_tape_assembly_test.c`)
+  compiles the same files with a plain `-c` and with `-S`, both by default, and, where the path writes the `-c`
+  object, assembles the `-S` text with clang (`--assembler PATH`) in the worker: its object must be the `-c` one
+  (sections' bytes, relocations and symbols: [the driver's guide](driver.md#-s-on-the-tape-path-3817)).
+  `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
+  `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
+  file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
+  path's -S text to its -c object") holds `tests/` at 0, 512 and 1 (an inline definition beside an external
+  reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
+  and 198 (with `-g --tape` too), musl's `src/` at 0 and 1,116 with its build's options, and SQLite's
+  two files at 0 and 1 (`shell.c` leaves the path) with the differential's. Lua 5.4.8's 34 files hold too (with `-g --tape` as well), out of the inventory: the
+  frozen corpus doesn't have them.
+
+  ```sh
+  ./build/compiler test-tape --assembly --tape-ceiling 0 --tape-floor 512 --leave-ceiling 1 --list texts.txt tests -- "${H[@]}"
+  ```
 - **The count before the merge** ([the CI guide](ci.md#the-compiles-count-before-the-merge)): the hosted row's
   instrumented count of `-c sqlite3.c`, the tape path's since #3820, judged against the change's base; a change that
   moves it states its move in a file of its own in `tools/ci/compile-count/` (`tools/ci/compile-count/tape/` holds

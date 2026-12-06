@@ -8190,7 +8190,9 @@ static __attribute__((unused)) int run_preprocessor_command_mode(int count, char
             {
                 const bool preprocessed = pp_run_input(&pp, input);
                 bool printed = true;
-                const bool file_output = output != NULL && strcmp(output, "-") != 0;
+                // In dependency-only mode, -o names a depfile (or -MF overrides it). Publication owns that path;
+                // primary-output cleanup must preserve it on both preprocessing and rule-construction failures.
+                const bool file_output = !options.dependencies.only && output != NULL && strcmp(output, "-") != 0;
                 // Do not create or truncate -o until preprocessing succeeded. A failure removes a previous file,
                 // as clang and gcc do, instead of leaving the truncated output (pp_driver_remove_output).
                 if (!preprocessed && file_output)
