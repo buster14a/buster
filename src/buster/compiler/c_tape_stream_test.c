@@ -207,10 +207,10 @@ static void tape_stream_print(FILE* out, const Tier0Function* function, const Ta
             function->call_noreturn != NULL ? " noreturn" : "", function->lifetime_entries != NULL ? " lifetimes" : "", function->twice_symbols != NULL ? " twice" : "",
             function->call_avx512_ocl != NULL ? " ocl" : "");
     fprintf(out, "flags result-size=%u hidden=%u x87=%u int128=%u vectors=%u masks=%u segments=%u volatiles=%u vector-bytes=%u frame-pointer=%u probe=%u protector=%u "
-                 "branch-tracking=%u interrupt=%u realign=%u avx=%u zero-upper=%u returns-twice=%u\n",
+                 "branch-tracking=%u interrupt=%u realign=%u avx=%u avx512f=%u zero-upper=%u returns-twice=%u\n",
             function->result_size, function->hidden_size, function->x87, function->int128, function->vectors, function->masks, function->segments, function->volatiles,
             function->vector_bytes, function->frame_pointer, function->probe_stack, function->stack_protector, function->branch_tracking, function->interrupt,
-            function->realign_stack, function->avx, function->zero_upper, function->returns_twice);
+            function->realign_stack, function->avx, function->avx512f, function->zero_upper, function->returns_twice);
     fprintf(out, "more calls-twice=%u unwind-init=%u eh-return=%u pool-x87=%u entry-records=%u choice-requests=%u context-registers=%#x asynchronous=%u swift-error=%u swift-async=%u "
                  "preserve=%#x,%#x,%u,%u hidden-alignment=%u hidden-copy=",
             function->calls_returns_twice, function->unwind_init, function->eh_return, function->pool_x87_constants, function->entry_records, function->choice_requests,
@@ -312,14 +312,15 @@ static AbiReturn tape_stream_return(uint32_t cls)
 // What the hand-over's reader takes from the command and not from the unit (#4191): the options as the driver reads them
 // (check_request_parse), from which the full pipeline makes its program's (check_request_program_options). Whether the
 // code may go into a shared library (-fPIC's and -fpic's alone: the tape path's own position-independent code is
-// -fPIE's too), which decides how a symbol is reached; and whether the target has AVX (Tier0Function.avx). The options
-// that set a function's other flags (the frame pointer, the stack's probes and protector, CET's branch tracking, the
-// patchable entries and -fvisibility=) are ones whose units the tape path leaves today.
+// -fPIE's too), which decides how a symbol is reached; and whether the target has AVX and AVX-512F (Tier0Function.avx
+// and avx512f). The options that set a function's other flags (the frame pointer, the stack's probes and protector,
+// CET's branch tracking, the patchable entries and -fvisibility=) are ones whose units the tape path leaves today.
 typedef struct TapeStreamOptions TapeStreamOptions;
 struct TapeStreamOptions
 {
     bool pic;
     bool avx;
+    bool avx512f;
 };
 
 // False where the options aren't a request the driver takes for `file`.
@@ -332,6 +333,7 @@ static bool tape_stream_options(TapeStreamOptions* result, const char* file, cha
     *result = (TapeStreamOptions){
         .pic = read && (options.predefines.pic == BUSTER_PREDEFINES_PIC_BIG || options.predefines.pic == BUSTER_PREDEFINES_PIC_SMALL),
         .avx = read && (options.target.features & BUSTER_X86_FEATURE(AVX)) != 0,
+        .avx512f = read && (options.target.features & BUSTER_X86_FEATURE(AVX512F)) != 0,
     };
     return read;
 }
@@ -423,6 +425,7 @@ static bool tape_stream_function(const CTapeStreamUnit* unit, const uint8_t* acc
             .symbol_access = access,
             .symbol_count = unit->symbol_count,
             .avx = options->avx,
+            .avx512f = options->avx512f,
         };
     }
     return ok;

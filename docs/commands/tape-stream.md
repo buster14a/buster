@@ -43,9 +43,9 @@ with its name and linkage (`BUSTER_C_TAPE_SYMBOL_*`: defined, internal, hidden,
 protected, weak, a function, thread-local). The reader makes the rest: a scalar
 signature's ABI rows, how code reaches each symbol (`symbol_access`, from the
 linkage and the command's `-fPIC`/`-fpic`), and the flags the command's options
-set (`avx` from the target's features). The sink asks the reader one question
-through `CTapeStreamReader`: whether a called function is one the lowering
-gives a form of its own (`lowered_call`).
+set (`avx` and `avx512f` from the target's features). The sink asks the reader
+one question through `CTapeStreamReader`: whether a called function is one the
+lowering gives a form of its own (`lowered_call`).
 
 **What the sink takes** (the first slice): functions whose locals, parameters
 and result are integers or pointers and whose body is straight-line: local
