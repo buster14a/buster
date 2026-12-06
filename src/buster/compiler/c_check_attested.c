@@ -61,6 +61,7 @@
 #include <sys/auxv.h>
 #include <sys/file.h>
 #include <sys/random.h>
+#include <sys/uio.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 
@@ -2960,9 +2961,9 @@ static void check_attested_build_note(CheckAttestedBuild* build)
     }
 }
 
-// Whether `argument` is one of a command's that changes no unit's reading: its inputs (`inputs`), outputs and
-// dependency files, its lanes, the stages' report, and the memo's own directory; `*valued` where its value is the next
-// argument.
+// Whether `argument` is one of a command's that changes no unit's reading: its inputs (`inputs`), outputs (-o FILE and
+// -oFILE, #4230) and dependency files, its lanes, the stages' report, and the memo's own directory; `*valued` where its
+// value is the next argument.
 static bool check_attested_memo_ignored(const char* argument, char* const* inputs, uint32_t input_count, bool* valued)
 {
     static const char* const spaced[] = { "-o", "-MF", "-MT", "-MQ", "--lanes", "--lane-cpus" };
@@ -2987,6 +2988,8 @@ static bool check_attested_memo_ignored(const char* argument, char* const* input
     {
         ignored = strncmp(argument, joined[i], strlen(joined[i])) == 0;
     }
+    // -oFILE, as the driver reads it: an -o followed by its value, which is no option's whole spelling.
+    ignored = ignored || (argument[0] == '-' && argument[1] == 'o' && argument[2] != 0 && c_option_exact(argument) == C_OPTION_NONE);
     return ignored;
 }
 
@@ -3011,8 +3014,10 @@ static void check_attested_build_file(CheckAttestedBuild* build)
 
 // A memo's key (`key`, two words) for the command of `count` arguments whose inputs are `inputs`: the compiler's build
 // (its GNU build ID, or without one its executable file's identity) and every argument but those
-// check_attested_memo_ignored leaves out, in order. Whether the build has an identity: without one there is no key, and
-// no memo kept across processes.
+// check_attested_memo_ignored leaves out, in order: each with its place among the kept ones, not in argv, so that an
+// output, a report or a lane count moved among them keys the same memo (#4230). A kept option's value is kept as it
+// is, never read as an option (-D -MD names a macro). Whether the build has an identity: without one there is no key,
+// and no memo kept across processes.
 static bool check_attested_memo_key(int count, char** arguments, char* const* inputs, uint32_t input_count, uint64_t* key)
 {
     CheckAttestedBuild build = { 0 };
@@ -3022,11 +3027,15 @@ static bool check_attested_memo_key(int count, char** arguments, char* const* in
         check_attested_build_file(&build);
     }
     CheckAttestedHash hash = build.hash;
+    uint64_t kept = 0;
+    bool value = false;
     for (int i = 0; build.found && i < count; i += 1)
     {
         bool valued = false;
-        const bool ignored = check_attested_memo_ignored(arguments[i], inputs, input_count, &valued);
-        hash = ignored ? hash : check_attested_step(hash, check_attested_bytes((const uint8_t*)arguments[i], (uint32_t)strlen(arguments[i])) ^ (uint64_t)i << 48);
+        const bool ignored = !value && check_attested_memo_ignored(arguments[i], inputs, input_count, &valued);
+        hash = ignored ? hash : check_attested_step(hash, check_attested_bytes((const uint8_t*)arguments[i], (uint32_t)strlen(arguments[i])) ^ kept << 48);
+        kept += ignored ? 0 : 1;
+        value = !ignored && !value && pp_option_takes_value(arguments[i]);
         i += valued ? 1 : 0;
     }
     key[0] = hash.low;
@@ -3126,6 +3135,23 @@ static bool check_attested_memo_load(CheckAttested* census)
     return valid;
 }
 
+// Create the directory requested for the persistent memo, if this is its first record.
+static void check_attested_memo_directory(const char* path)
+{
+    const char* const slash = strrchr(path, '/');
+    if (slash != NULL)
+    {
+        char directory[PATH_MAX];
+        const size_t length = (size_t)(slash - path);
+        if (length < sizeof(directory))
+        {
+            memcpy(directory, path, length);
+            directory[length] = 0;
+            mkdir(directory, 0777);
+        }
+    }
+}
+
 // The hashes the lane's memo learned since it was loaded, appended to the memo's file under its lock; or, where the file
 // is new, empty, torn or not this key's (its name is), or would grow past BUSTER_ATTESTED_MEMO_RECORDS, the file written
 // again with the header and the memo whole.
@@ -3133,20 +3159,12 @@ static void check_attested_memo_save(CheckAttested* census)
 {
     // (A command of one source file's fresh hashes are its memo's past those loaded.)
     const uint64_t fresh_count = census->alone ? census->memo_count - census->memo_loaded : census->fresh_count;
-    const char* const slash = census->memo_path != NULL && fresh_count != 0 ? strrchr(census->memo_path, '/') : NULL;
-    if (slash != NULL)
+    const bool saving = census->memo_path != NULL && fresh_count != 0;
+    if (saving)
     {
-        // The directory, made where it isn't there yet.
-        char directory[PATH_MAX];
-        const size_t length = (size_t)(slash - census->memo_path);
-        if (length < sizeof(directory))
-        {
-            memcpy(directory, census->memo_path, length);
-            directory[length] = 0;
-            mkdir(directory, 0777);
-        }
+        check_attested_memo_directory(census->memo_path);
     }
-    const int file = slash != NULL ? open(census->memo_path, O_RDWR | O_CREAT | O_CLOEXEC, 0666) : -1;
+    const int file = saving ? open(census->memo_path, O_RDWR | O_CREAT | O_CLOEXEC, 0666) : -1;
     const bool locked = file >= 0 && flock(file, LOCK_EX) == 0;
     struct stat status;
     const bool sized = locked && fstat(file, &status) == 0;
@@ -3331,20 +3349,228 @@ static void check_attested_summary(const CheckAttested* attested, uint64_t* coun
     }
 }
 
+// A repeated one-file compile can reuse the lists and the token part of the own hashes. Both are pure functions
+// of the parse columns below, including the numeric IDs in list entries, the spellings' words in the hashes, and
+// the system levels. Literal spellings, pragmas, semantic hashes and reach still come from this compilation.
+// Small units keep the list walk. Bound the optional record per input by the semantic memo's own byte limit.
+#define BUSTER_ATTESTED_SYNTAX_MIN_TOKENS (1u << 16)
+#define BUSTER_ATTESTED_SYNTAX_MAX_BYTES (BUSTER_ATTESTED_MEMO_RECORDS * sizeof(CheckAttestedHash))
+
+typedef struct CheckAttestedSyntaxHeader CheckAttestedSyntaxHeader;
+struct CheckAttestedSyntaxHeader
+{
+    CheckAttestedHash input;
+    CheckAttestedHash contents;
+    uint32_t declarations;
+    uint32_t names;
+    uint32_t declared;
+    uint32_t body_keys;
+    uint32_t strings;
+    uint32_t reserved;
+};
+
+// The executable writer's 128-bit chunk hash covers each input in order. Include the two dimensions before the
+// columns: a different split between token columns and spelling words cannot give the same byte stream.
+static CheckAttestedHash check_attested_syntax_key(const CheckAttested* census, const Parser* parser)
+{
+    const uint64_t count = parser->tokens.count;
+    ExecutableHash hash;
+    executable_hash_begin(&hash);
+    executable_hash_bytes(&hash, (const uint8_t*)&census->memo_key, sizeof(census->memo_key));
+    executable_hash_bytes(&hash, (const uint8_t*)&count, sizeof(count));
+    executable_hash_bytes(&hash, (const uint8_t*)&census->ids_known, sizeof(census->ids_known));
+    executable_hash_bytes(&hash, parser->tokens.kinds, count);
+    executable_hash_bytes(&hash, parser->tree.roles, count);
+    executable_hash_bytes(&hash, (const uint8_t*)parser->tree.parents, count * sizeof(uint32_t));
+    executable_hash_bytes(&hash, (const uint8_t*)parser->tokens.names, count * sizeof(uint32_t));
+    executable_hash_bytes(&hash, census->token_levels, count);
+    executable_hash_bytes(&hash, (const uint8_t*)census->id_words, (uint64_t)census->ids_known * sizeof(uint64_t));
+    CheckAttestedHash key;
+    executable_hash_end(&hash, (uint8_t*)&key);
+    return key;
+}
+
+// The lengths are bounded before making these slices. Use readv/writev to transfer their live prefixes in one call.
+static bool check_attested_syntax_columns(CheckAttested* census, CheckAttestedSyntaxHeader* header, int fd, bool load)
+{
+    const uint64_t d = header->declarations;
+    struct iovec columns[] = {
+        { census->lasts, d * sizeof(uint32_t) },
+        { census->flags, d },
+        { census->name_starts, (d + 1) * sizeof(uint32_t) },
+        { census->name_entries, (uint64_t)header->names * sizeof(uint32_t) },
+        { census->declared_starts, (d + 1) * sizeof(uint32_t) },
+        { census->declared_keys, (uint64_t)header->declared * sizeof(uint32_t) },
+        { census->body_begins, d * sizeof(uint32_t) },
+        { census->body_ends, d * sizeof(uint32_t) },
+        { census->body_key_starts, (d + 1) * sizeof(uint32_t) },
+        { census->body_keys, (uint64_t)header->body_keys * sizeof(uint32_t) },
+        { census->namings, 2 * (uint64_t)census->ids_known * sizeof(uint64_t) },
+        { census->string_tokens, (uint64_t)header->strings * sizeof(uint32_t) },
+        { census->string_declarations, (uint64_t)header->strings * sizeof(uint32_t) },
+        { census->owns, d * sizeof(CheckAttestedHash) },
+    };
+    const int count = BUSTER_ARRAY_LENGTH(columns);
+    uint64_t size = 0;
+    for (int i = 0; i < count; i += 1)
+    {
+        size += columns[i].iov_len;
+    }
+    struct stat status;
+    bool valid = size <= BUSTER_ATTESTED_SYNTAX_MAX_BYTES && (!load || (fstat(fd, &status) == 0 && S_ISREG(status.st_mode) && (uint64_t)status.st_size == sizeof(*header) + size &&
+                                                preadv(fd, columns, count, sizeof(*header)) == (ssize_t)size));
+    ExecutableHash hash;
+    executable_hash_begin(&hash);
+    const CheckAttestedHash expected = header->contents;
+    header->contents = (CheckAttestedHash){ 0 };
+    executable_hash_bytes(&hash, (const uint8_t*)header, sizeof(*header));
+    for (int i = 0; valid && i < count; i += 1)
+    {
+        executable_hash_bytes(&hash, columns[i].iov_base, columns[i].iov_len);
+    }
+    executable_hash_end(&hash, (uint8_t*)&header->contents);
+    if (load)
+    {
+        valid = valid && check_attested_equal(expected, header->contents);
+    }
+    else if (valid)
+    {
+        valid = pwrite(fd, header, sizeof(*header), 0) == sizeof(*header) && pwritev(fd, columns, count, sizeof(*header)) == (ssize_t)size;
+    }
+    return valid;
+}
+
+// Reconstruct the inferred columns. All offsets are checked against the live prefixes before any reader uses them.
+static bool check_attested_syntax_ranges(CheckAttested* census, const Parser* parser, const CheckAttestedSyntaxHeader* h)
+{
+    const uint32_t count = census->token_count;
+    const uint32_t keys = 2 * census->ids_known;
+    bool valid = census->name_starts[0] == 0 && census->declared_starts[0] == 0 && census->body_key_starts[0] == 0;
+    uint32_t first = 0;
+    bool definition = false;
+    for (uint32_t d = 0; valid && d < h->declarations; d += 1)
+    {
+        const uint32_t last = census->lasts[d];
+        const uint32_t begin = census->body_begins[d];
+        const uint32_t end = census->body_ends[d];
+        valid = first <= last && last < count && (last + 1 == count || parser->tree.parents[last] == BUSTER_ATTESTED_NONE) &&
+                ((begin == BUSTER_ATTESTED_NONE && end == BUSTER_ATTESTED_NONE) ||
+                (first <= begin && begin <= end && end <= last)) && census->name_starts[d] <= census->name_starts[d + 1] &&
+                census->declared_starts[d] <= census->declared_starts[d + 1] && census->body_key_starts[d] <= census->body_key_starts[d + 1];
+        census->firsts[d] = first;
+        first = last + 1;
+        definition |= (census->flags[d] & BUSTER_ATTESTED_DEFINITION) != 0;
+    }
+    valid = valid && first == count && census->name_starts[h->declarations] == h->names && census->declared_starts[h->declarations] == h->declared &&
+            census->body_key_starts[h->declarations] == h->body_keys;
+    uint32_t largest = 0;
+    for (uint32_t k = 0; k < h->names; k += 1)
+    {
+        const uint32_t key = census->name_entries[k] & BUSTER_ATTESTED_KEY_MASK;
+        largest = key > largest ? key : largest;
+    }
+    for (uint32_t k = 0; k < h->declared; k += 1)
+    {
+        largest = census->declared_keys[k] > largest ? census->declared_keys[k] : largest;
+    }
+    for (uint32_t k = 0; k < h->body_keys; k += 1)
+    {
+        largest = census->body_keys[k] > largest ? census->body_keys[k] : largest;
+    }
+    valid = valid && largest < keys;
+    for (uint32_t k = 0; valid && k < h->strings; k += 1)
+    {
+        const uint32_t d = census->string_declarations[k];
+        const uint32_t token = census->string_tokens[k];
+        valid = d < h->declarations && token >= census->firsts[d] && token <= census->lasts[d] && parser->tokens.kinds[token] == PARSE_KIND_STRING;
+    }
+    if (valid)
+    {
+        census->lasts[h->declarations] = UINT32_MAX;
+        memset(census->list_blocks, 0xff, (uint64_t)h->declarations * sizeof(uint32_t));
+        census->declaration_count = h->declarations;
+        census->name_count = h->names;
+        census->string_count = h->strings;
+        census->any_definition = definition;
+    }
+    return valid;
+}
+
+static bool check_attested_syntax_load(CheckAttested* census, const Parser* parser, const char* path, CheckAttestedHash key)
+{
+    const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    CheckAttestedSyntaxHeader h;
+    const uint32_t count = census->token_count;
+    const bool match = fd >= 0 && pread(fd, &h, sizeof(h), 0) == sizeof(h) && check_attested_equal(h.input, key) &&
+                       h.declarations > 0 && h.declarations <= count && h.names <= count && h.declared <= h.names && h.body_keys <= count && h.strings <= count;
+    const bool loaded = match && check_attested_syntax_columns(census, &h, fd, true) && check_attested_syntax_ranges(census, parser, &h);
+    if (match && !loaded)
+    {
+        // The walk overwrites every other live prefix. A key never named in this unit must have no naming stamp.
+        memset(census->namings, 0, 2 * (uint64_t)census->ids_known * sizeof(uint64_t));
+    }
+    if (fd >= 0)
+    {
+        close(fd);
+    }
+    return loaded;
+}
+
+static void check_attested_syntax_save(CheckAttested* census, const char* path, CheckAttestedHash key)
+{
+    const uint32_t d = census->declaration_count;
+    CheckAttestedSyntaxHeader h = {
+        .input = key,
+        .declarations = d,
+        .names = census->name_count,
+        .declared = census->declared_starts[d],
+        .body_keys = census->body_key_starts[d],
+        .strings = census->string_count,
+    };
+    char temp[PATH_MAX];
+    const int length = snprintf(temp, sizeof(temp), "%s.XXXXXX", path);
+    check_attested_memo_directory(path);
+    const int fd = length > 0 && (size_t)length < sizeof(temp) ? mkstemp(temp) : -1;
+    if (fd >= 0)
+    {
+        const bool written = check_attested_syntax_columns(census, &h, fd, false);
+        const bool closed = close(fd) == 0;
+        if (!written || !closed || rename(temp, path) != 0)
+        {
+            unlink(temp);
+        }
+    }
+}
+
 // The passes, untimed: whether the lists could be made (room, and every pragma's end). The marks then hold the
 // declarations attested and not reached (skipped_declarations of them, skipped_tokens tokens).
 static bool check_attested_decide(CheckAttested* attested, const Parser* parser, Preprocessor* pp)
 {
     attested->stamp += 1;
     const bool scalar = parser->options.scalar;
-    const bool listed = check_attested_lists(attested, parser, scalar) && check_attested_pragmas(attested, parser, pp);
+    char path[PATH_MAX];
+    CheckAttestedHash key = { 0 };
+    bool cache = attested->alone && attested->portable && attested->stamp == 1 && parser->tokens.count >= BUSTER_ATTESTED_SYNTAX_MIN_TOKENS && pp->history_path != NULL;
+    if (cache)
+    {
+        const uint64_t file = intern_hash_bytes((const uint8_t*)pp->history_path, strlen(pp->history_path));
+        const int length = snprintf(path, sizeof(path), "%s.%016" PRIx64 ".syntax", attested->memo_path, file);
+        cache = length > 0 && (size_t)length < sizeof(path);
+        key = check_attested_syntax_key(attested, parser);
+    }
+    const bool loaded = cache && check_attested_syntax_load(attested, parser, path, key);
+    bool listed = loaded || check_attested_lists(attested, parser, scalar);
+    if (listed && !loaded && check_attested_walks(attested, scalar))
+    {
+        check_attested_hashes(attested, parser, scalar);
+        if (cache)
+        {
+            check_attested_syntax_save(attested, path, key);
+        }
+    }
+    listed = listed && check_attested_pragmas(attested, parser, pp);
     if (listed)
     {
-        // (The cached path's lists made the own hashes, their key.)
-        if (check_attested_walks(attested, scalar))
-        {
-            check_attested_hashes(attested, parser, scalar);
-        }
         check_attested_literals(attested, parser, pp, scalar);
         check_attested_chain(attested);
         // Without the runtime functions' names: a runtime call takes a declaration's symbol only where the selection

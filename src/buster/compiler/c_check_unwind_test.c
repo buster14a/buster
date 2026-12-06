@@ -536,7 +536,7 @@ static const CheckUnwindTestSet check_unwind_test_sets[] = {
 
 // The driver (/proc/self/exe, or `compiler`) on `source` with the set's options (and -c, or --scalar), into `output`:
 // whether it succeeded, its errors in `output`.err.
-static bool check_unwind_test_compile(const char* compiler, const char* source, const char* output, const CheckUnwindTestSet* set, bool object, bool scalar)
+static bool check_unwind_test_compile(const char* compiler, const char* source, const char* output, const CheckUnwindTestSet* set, bool object, bool scalar, bool no_tape)
 {
     char errors[PATH_MAX + 8];
     snprintf(errors, sizeof(errors), "%s.err", output);
@@ -555,6 +555,11 @@ static bool check_unwind_test_compile(const char* compiler, const char* source, 
     if (scalar)
     {
         arguments[count] = (char*)"--scalar";
+        count += 1;
+    }
+    if (no_tape)
+    {
+        arguments[count] = (char*)"--no-tape";
         count += 1;
     }
     arguments[count] = (char*)"-o";
@@ -832,8 +837,8 @@ static void check_unwind_test_policy(CheckDebugTestTally* tally, const char* sou
     char theirs[PATH_MAX + 48];
     snprintf(ours, sizeof(ours), "%s/dbg_unwind.%s.policy.o", directory, set->name);
     snprintf(theirs, sizeof(theirs), "%s/dbg_unwind.%s.clang.o", directory, set->name);
-    const bool made = check_unwind_test_compile("/proc/self/exe", source, ours, set, true, false);
-    const bool compiled = check_unwind_test_compile("clang", source, theirs, set, true, false);
+    const bool made = check_unwind_test_compile("/proc/self/exe", source, ours, set, true, false, false);
+    const bool compiled = check_unwind_test_compile("clang", source, theirs, set, true, false, false);
     check_debug_test_expect(tally, made, "the driver writes the fixture's object with the set's options", ours);
     check_debug_test_expect(tally, compiled, "clang compiles the fixture with the set's options", theirs);
     const String8 object = made ? foreign_test_read(arena, ours) : (String8){ 0 };
@@ -879,7 +884,9 @@ static bool check_unwind_test_trap_run(const char* program, bool tables, Arena* 
 
 // The trap fixture (check_unwind_test_trap_text, #523) by default: its executable by each path, the same bytes, and
 // its object linked by cc through GNU ld, each of whose handlers must count the frames through the trap's helper; and
-// its executable without unwind tables, which must still trap into the handler (check_unwind_test_trap_run).
+// its executable without unwind tables, which must still trap into the handler (check_unwind_test_trap_run). The
+// helper and its frame are the full pipeline's, so its links are --no-tape's as its object is: the tape path's trap
+// is the instruction itself (#3817).
 static void check_unwind_test_trap(CheckDebugTestTally* tally, const char* directory, Arena* arena)
 {
     char source[PATH_MAX];
@@ -895,7 +902,7 @@ static void check_unwind_test_trap(CheckDebugTestTally* tally, const char* direc
         for (uint32_t path = 0; path < 2; path += 1)
         {
             snprintf(outputs[path], sizeof(outputs[path]), "%s/dbg_trap.%s%s", directory, sets[s]->name, path == 0 ? "" : ".scalar");
-            const bool made = check_unwind_test_compile("/proc/self/exe", source, outputs[path], sets[s], false, path != 0);
+            const bool made = check_unwind_test_compile("/proc/self/exe", source, outputs[path], sets[s], false, path != 0, true);
             check_debug_test_expect(tally, made, "the driver links the trap's fixture", outputs[path]);
             files[path] = made ? foreign_test_read(arena, outputs[path]) : (String8){ 0 };
         }
@@ -913,7 +920,9 @@ static void check_unwind_test_trap(CheckDebugTestTally* tally, const char* direc
             snprintf(object, sizeof(object), "%s.o", outputs[0]);
             snprintf(program, sizeof(program), "%s.bfd", object);
             snprintf(errors, sizeof(errors), "%s.err", program);
-            const bool made = check_unwind_test_compile("/proc/self/exe", source, object, sets[s], true, false);
+            // (The full pipeline's object, whose __builtin_trap calls the helper the walk counts: a plain -c is the tape
+            // path's since #3820, whose trap is its own ud2, one frame fewer.)
+            const bool made = check_unwind_test_compile("/proc/self/exe", source, object, sets[s], true, false, true);
             check_debug_test_expect(tally, made, "the driver writes the trap's object", object);
             char* arguments[] = { (char*)"cc", (char*)"-fuse-ld=bfd", (char*)"-o", program, object, 0 };
             const bool linked = made && object_test_run(arguments, "/dev/null", errors) == 0;
@@ -1342,7 +1351,7 @@ static void check_unwind_test_driver(CheckDebugTestTally* tally, const char* dir
             for (uint32_t path = 0; path < 2; path += 1)
             {
                 snprintf(outputs[path], sizeof(outputs[path]), "%s/dbg_unwind.%s%s%s", directory, set->name, path == 0 ? "" : ".scalar", object != 0 ? ".o" : "");
-                const bool made = check_unwind_test_compile("/proc/self/exe", source, outputs[path], set, object != 0, path != 0);
+                const bool made = check_unwind_test_compile("/proc/self/exe", source, outputs[path], set, object != 0, path != 0, false);
                 check_debug_test_expect(tally, made, object != 0 ? "the driver writes the unwind fixture's object" : "the driver links the unwind fixture", outputs[path]);
                 files[path] = made ? foreign_test_read(arena, outputs[path]) : (String8){ 0 };
             }

@@ -4599,6 +4599,8 @@ static int run_checker_tests(int argc, char** argv)
         .random = 133
     };
     const char* clang = "clang";
+    const char* clang_server = NULL;
+    bool differential = false;
     bool direct_initializers = false;
     bool program_initializers = false;
     bool program_selection = false;
@@ -4710,6 +4712,15 @@ static int run_checker_tests(int argc, char** argv)
             clang = argv[++i];
             options = *clang != 0;
         }
+        else if (strcmp(argv[i], "--clang-server") == 0 && i + 1 < argc)
+        {
+            clang_server = argv[++i];
+            options = *clang_server != 0;
+        }
+        else if (strcmp(argv[i], "--differential") == 0)
+        {
+            differential = true;
+        }
         else if (strcmp(argv[i], "--fixtures") == 0 && i + 1 < argc)
         {
             // The runtime fixtures' root (#2053), tests/ under the working directory unless given.
@@ -4740,11 +4751,16 @@ static int run_checker_tests(int argc, char** argv)
                                                            program_selection || program_fixtures));
     options = options && check_test_fixture_digests();
     CheckTestTypes types = { 0 };
-    check_test_expect(&test, options, "usage: test-checker [--seed N] [--clang PATH] [--fixtures DIR] [--part K/N] [--direct-initializers|--program-initializers|--program-selection|--program-fixtures|--program-vectors|--program-amx|--program-asm|--program-bits|--program-align|--program-float-constants|--program-overloads|--program-library|--embed-initializers|--requests|--attested|--const-values|--sizeof|--transitions|--semantic-diagnostics]");
+    options = options && (!differential || clang_server != NULL);
+    check_test_expect(&test, options, "usage: test-checker [--seed N] [--clang PATH] [--clang-server PATH [--differential]] [--fixtures DIR] [--part K/N] [--direct-initializers|--program-initializers|--program-selection|--program-fixtures|--program-vectors|--program-amx|--program-asm|--program-bits|--program-align|--program-float-constants|--program-overloads|--program-library|--embed-initializers|--requests|--attested|--const-values|--sizeof|--transitions|--semantic-diagnostics]");
     // The process's oracle cache, set up before any check runs clang through it (oracle_cache.c, #542).
     OracleCache* oracle = oracle_cache();
     if (options)
     {
+        if (clang_server != NULL)
+        {
+            oracle_serve(clang_server, clang, differential);
+        }
         const bool initialized = check_test_types_open(&types);
         check_test_expect(&test, initialized, "type-table allocation");
         if (initialized && program_fixtures)
@@ -5352,6 +5368,7 @@ static int run_checker_tests(int argc, char** argv)
     }
     check_test_expect(&test, check_test_part.count == 1 || check_test_part.taken != 0, "the checker test's part runs some of its checks");
     oracle_cache_report(oracle, "test-checker");
+    test.failures += !oracle_serve_end("test-checker");
     if (check_test_part.count > 1)
     {
         printf("test-checker: part %u of %u: %u of the %u units dealt\n", check_test_part.index + 1, check_test_part.count, check_test_part.taken,

@@ -2558,6 +2558,13 @@ BUSTER_INLINE bool pp_space_read(const PPMacro* macro, const PPFileData* data, u
     return t != macro->body_begin && pp_file_space(data, t) && (data->kinds[t - 1] & 0x7F) != C_TOKEN_HASHHASH;
 }
 
+// An optional item's following span, including its length item when present. Its first content item follows that
+// metadata; all consumers skip it explicitly, so its span is never read as a defining-file token index.
+BUSTER_INLINE uint32_t pp_va_opt_count(const PPItem* item)
+{
+    return (item->flags & BUSTER_PP_ITEM_VA_OPT_LARGE) != 0 ? item[1].token : item->parameter;
+}
+
 // Compiles a macro's replacement list into items (PPItem): its parameters by index, # with its parameter, ## and
 // __VA_OPT__ with its content. Returns false (with a diagnostic) if the list is invalid. A function-like macro without
 // parameters has only tokens and ##, as in clang (TokenLexer::Init substitutes nothing then): its definition's checks
@@ -2684,7 +2691,19 @@ static bool pp_compile_macro(Preprocessor* pp, PPMacroId id)
                     skipped |= pp_space_read(macro, data, k);
                 }
                 pp->items[va_opt_item].flags |= (uint8_t)((pp_space_read(macro, data, t) ? BUSTER_PP_ITEM_CLOSE_SPACE : 0) | (skipped ? BUSTER_PP_ITEM_SKIP_SPACE : 0));
-                pp->items[va_opt_item].parameter = (uint16_t)(pp->item_count - va_opt_item - 1);
+                const uint32_t content_count = pp->item_count - va_opt_item - 1;
+                if (content_count > UINT16_MAX)
+                {
+                    // The initial source-token budget includes the two omitted parentheses, so this extra item
+                    // fits without growing the recipe's reservation. Only a large optional body moves once here;
+                    // ordinary recipes retain their layout, and every PPItem remains eight bytes.
+                    PPItem* content = pp->items + va_opt_item + 1;
+                    memmove(content + 1, content, (uint64_t)content_count * sizeof(PPItem));
+                    content[0] = (PPItem){ .kind = PP_ITEM_VA_OPT_LENGTH, .token = content_count + 1 };
+                    pp->item_count += 1;
+                    pp->items[va_opt_item].flags |= BUSTER_PP_ITEM_VA_OPT_LARGE;
+                }
+                pp->items[va_opt_item].parameter = (uint16_t)(content_count > UINT16_MAX ? UINT16_MAX : content_count);
                 va_opt_item = BUSTER_PP_NONE;
                 continue;
             }
@@ -2753,8 +2772,9 @@ static bool pp_compile_macro(Preprocessor* pp, PPMacroId id)
             // __VA_OPT__ tests whether the expanded variadic argument has tokens (a macro that isn't variadic has none).
             const uint32_t variadic_index = parameter_count - 1U;
             macro->expanded_parameters |= variadic ? 1ull << (variadic_index < 63 ? variadic_index : 63) : 0;
-            content_end = i + 1 + items[i].parameter;
+            content_end = i + 1 + pp_va_opt_count(&items[i]);
             in_order = false;
+            i += (items[i].flags & BUSTER_PP_ITEM_VA_OPT_LARGE) != 0;
         }
     }
     scratch_end(scratch);
@@ -4455,7 +4475,9 @@ static void pp_substitute(Preprocessor* pp, const PPInvocation* invocation, uint
             case PP_ITEM_VA_OPT:
             case PP_ITEM_STRINGIZE_VA_OPT:
             {
-                const uint32_t content_end = i + 1 + item->parameter;
+                const uint32_t content_count = pp_va_opt_count(item);
+                const uint32_t content_first = i + 1 + ((item->flags & BUSTER_PP_ITEM_VA_OPT_LARGE) != 0);
+                const uint32_t content_end = i + 1 + content_count;
                 const bool content_pasted_after = content_end < count && items[content_end].kind == PP_ITEM_PASTE;
                 // # __VA_OPT__'s string takes the space pending at the #, which stays pending; its __VA_OPT__ is read next.
                 const bool string_space = next_space;
@@ -4463,14 +4485,15 @@ static void pp_substitute(Preprocessor* pp, const PPInvocation* invocation, uint
                 if (variadic_present)
                 {
                     va_opt_end = content_end;
-                    va_opt_first = i + 1;
+                    va_opt_first = content_first;
                     va_opt_begin = out->count;
                     va_opt_flags = item->flags;
                     va_opt_pasted_after = content_pasted_after;
                     va_opt_mark = item->kind == PP_ITEM_STRINGIZE_VA_OPT ? out->count : BUSTER_PP_NONE;
                     va_opt_string_space = string_space;
                     va_opt_string_location = pp->history_anchor;
-                    if (va_opt_pseudo_paste && va_opt_pseudo_lead > i + 1)
+                    i = content_first - 1;
+                    if (va_opt_pseudo_paste && va_opt_pseudo_lead > content_first)
                     {
                         // GNU's comma past empty arguments: clang drops them with their ##, and the variadic argument
                         // keeps its first token's own space, as at the content's start, which it is read as.
@@ -4498,7 +4521,7 @@ static void pp_substitute(Preprocessor* pp, const PPInvocation* invocation, uint
                         placemarkers = true;
                     }
                     va_opt_paste_left = false;
-                    i += item->parameter;
+                    i += content_count;
                 }
                 break;
             }
@@ -4635,8 +4658,9 @@ static void pp_substitute(Preprocessor* pp, const PPInvocation* invocation, uint
                     // argument follows it unpasted. So is one after empty arguments pasted onto what follows them
                     // (`d ## __VA_ARGS__`), which clang drops with their ## (TokenLexer::ExpandFunctionArguments), so
                     // that the variadic argument is the ##'s operand.
-                    const uint32_t content_end = operand + 1 + next->parameter;
-                    uint32_t lead = operand + 1;
+                    const uint32_t content_end = operand + 1 + pp_va_opt_count(next);
+                    const uint32_t content_first = operand + 1 + ((next->flags & BUSTER_PP_ITEM_VA_OPT_LARGE) != 0);
+                    uint32_t lead = content_first;
                     bool skipping = true;
                     while (skipping && lead + 2 < content_end && items[lead].kind == PP_ITEM_PARAMETER && items[lead].parameter != variadic_index &&
                            items[lead + 1].kind == PP_ITEM_PASTE)
@@ -4650,7 +4674,7 @@ static void pp_substitute(Preprocessor* pp, const PPInvocation* invocation, uint
                     }
                     va_opt_pseudo_paste = variadic_present && next->kind == PP_ITEM_VA_OPT && left.kind == C_TOKEN_COMMA && lead < content_end &&
                                           items[lead].kind == PP_ITEM_PARAMETER && items[lead].parameter == variadic_index &&
-                                          (lead > operand + 1 || (lead + 1 < content_end && items[lead + 1].kind == PP_ITEM_PASTE));
+                                          (lead > content_first || (lead + 1 < content_end && items[lead + 1].kind == PP_ITEM_PASTE));
                     va_opt_pseudo_lead = va_opt_pseudo_paste ? lead : BUSTER_PP_NONE;
                     va_opt_paste_left = !va_opt_pseudo_paste;
                     va_opt_paste_location = pp->history_anchor;
@@ -4863,17 +4887,18 @@ static void pp_continue_invocation(Preprocessor* pp)
             const uint32_t i = invocation->next;
             const PPItem* item = &items[i];
             const bool va_opt = item->kind == PP_ITEM_VA_OPT || item->kind == PP_ITEM_STRINGIZE_VA_OPT;
+            const uint32_t content_count = va_opt ? pp_va_opt_count(item) : 0;
             const bool pasted = (i > 0 && items[i - 1].kind == PP_ITEM_PASTE) || (i + 1 < count && i + 1 != invocation->content_end && items[i + 1].kind == PP_ITEM_PASTE);
             // An empty __VA_OPT__() expands nothing (clang looks at the variadic argument for its content's first token).
-            const bool tests = va_opt && variadic && item->parameter != 0;
+            const bool tests = va_opt && variadic && content_count != 0;
             const uint32_t parameter = item->kind == PP_ITEM_PARAMETER && !pasted ? item->parameter : tests ? variadic_index : BUSTER_PP_NONE;
             const PPArgument* argument = parameter != BUSTER_PP_NONE ? &pp->argument_records[invocation->arguments + parameter] : 0;
             waiting = argument != 0 && !argument->expanded && pp_expand_argument(pp, parameter);
             if (!waiting)
             {
                 const bool present = tests && argument->expanded_begin != argument->expanded_end;
-                invocation->content_end = present ? i + 1 + item->parameter : invocation->content_end;
-                invocation->next = va_opt && !present ? i + 1 + item->parameter : i + 1;
+                invocation->content_end = present ? i + 1 + content_count : invocation->content_end;
+                invocation->next = va_opt && !present ? i + 1 + content_count : i + 1 + (va_opt && (item->flags & BUSTER_PP_ITEM_VA_OPT_LARGE) != 0);
                 invocation->content_end = invocation->next >= invocation->content_end ? BUSTER_PP_NONE : invocation->content_end;
             }
         }
@@ -12935,10 +12960,21 @@ static bool pp_parse_character(Preprocessor* pp, uint8_t kind, const uint8_t* sp
     return !error;
 }
 
+// A reduction can run after another token changed the current macro origin. Its warning belongs to the operator,
+// including its expansion and system-header provenance, and still uses the ordinary suppression/promotion policy.
+static __attribute__((noinline, cold)) void pp_expression_warning(Preprocessor* pp, PPExpressionContext context, PPWarning warning, const char* message)
+{
+    const uint32_t saved_origin = pp->diagnostic_origin;
+    pp->diagnostic_origin = context.origin;
+    pp_diagnose_group(pp, warning, context.location, "%s", message);
+    pp->diagnostic_origin = saved_origin;
+}
+
 // Applies an operator to the values on top of the stack (two for a binary one, three for ?:, which is COLON here).
 static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, uint32_t operator, uint32_t location, PPExpressionContext context)
 {
     bool result = true;
+    bool overflow = false;
     const bool unary = operator == PP_OPERATOR_PLUS || operator == PP_OPERATOR_MINUS || operator == PP_OPERATOR_NOT || operator == PP_OPERATOR_COMPLEMENT;
     const uint32_t operands = unary ? 1 : operator == PP_OPERATOR_COLON ? 3 : 2;
     if (*value_count < operands)
@@ -12951,7 +12987,10 @@ static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, 
         PPValue* v = &values[*value_count - 1];
         switch (operator)
         {
-            case PP_OPERATOR_MINUS: v->bits = (uint64_t)0 - v->bits; break;
+            case PP_OPERATOR_MINUS:
+                overflow = !v->is_unsigned && v->bits == (uint64_t)INT64_MIN;
+                v->bits = (uint64_t)0 - v->bits;
+                break;
             case PP_OPERATOR_NOT: v->bits = v->bits == 0; v->is_unsigned = false; break;
             case PP_OPERATOR_COMPLEMENT: v->bits = ~v->bits; break;
         }
@@ -12975,6 +13014,7 @@ static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, 
         PPValue r = { .is_unsigned = is_unsigned, .division_by_zero = a.division_by_zero || b.division_by_zero };
         const int64_t sa = (int64_t)a.bits;
         const int64_t sb = (int64_t)b.bits;
+        int64_t signed_bits;
         // Shifts, logical operators and comma do not apply the usual arithmetic conversions. ?: keeps its
         // common unsigned type above, but clang does not warn for the conversion of its selected arm itself.
         const bool converts = operator != PP_OPERATOR_SHIFT_LEFT && operator != PP_OPERATOR_SHIFT_RIGHT &&
@@ -13001,7 +13041,10 @@ static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, 
         }
         switch (operator)
         {
-            case PP_OPERATOR_MULTIPLY: r.bits = a.bits * b.bits; break;
+            case PP_OPERATOR_MULTIPLY:
+                overflow = __builtin_mul_overflow(sa, sb, &signed_bits) && !is_unsigned;
+                r.bits = (uint64_t)signed_bits;
+                break;
             case PP_OPERATOR_DIVIDE:
             case PP_OPERATOR_REMAINDER:
                 if (b.bits == 0)
@@ -13015,17 +13058,27 @@ static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, 
                 else if (sa == INT64_MIN && sb == -1)
                 {
                     r.bits = operator == PP_OPERATOR_DIVIDE ? a.bits : 0;
+                    // Clang diagnoses the unrepresentable quotient, but the zero remainder is representable.
+                    overflow = operator == PP_OPERATOR_DIVIDE;
                 }
                 else
                 {
                     r.bits = (uint64_t)(operator == PP_OPERATOR_DIVIDE ? sa / sb : sa % sb);
                 }
                 break;
-            case PP_OPERATOR_ADD: r.bits = a.bits + b.bits; break;
-            case PP_OPERATOR_SUBTRACT: r.bits = a.bits - b.bits; break;
+            case PP_OPERATOR_ADD:
+                overflow = __builtin_add_overflow(sa, sb, &signed_bits) && !is_unsigned;
+                r.bits = (uint64_t)signed_bits;
+                break;
+            case PP_OPERATOR_SUBTRACT:
+                overflow = __builtin_sub_overflow(sa, sb, &signed_bits) && !is_unsigned;
+                r.bits = (uint64_t)signed_bits;
+                break;
             case PP_OPERATOR_SHIFT_LEFT:
                 r.is_unsigned = a.is_unsigned;
                 r.bits = b.bits >= 64 ? 0 : a.bits << b.bits;
+                // Unlike unsigned arithmetic wrap, a left shift that loses value bits warns in Clang too.
+                overflow = b.bits >= 64 || (a.is_unsigned ? (r.bits >> b.bits) != a.bits : ((int64_t)r.bits >> b.bits) != sa);
                 break;
             case PP_OPERATOR_SHIFT_RIGHT:
             {
@@ -13035,6 +13088,7 @@ static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, 
                 const uint32_t amount = low >= 64 ? 63 : low;
                 r.is_unsigned = a.is_unsigned;
                 r.bits = a.is_unsigned ? a.bits >> amount : (uint64_t)(sa >> amount);
+                overflow = low >= 64;
             } break;
             case PP_OPERATOR_LESS: r.bits = is_unsigned ? a.bits < b.bits : sa < sb; r.is_unsigned = false; break;
             case PP_OPERATOR_LESS_EQUAL: r.bits = is_unsigned ? a.bits <= b.bits : sa <= sb; r.is_unsigned = false; break;
@@ -13058,6 +13112,10 @@ static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, 
             case PP_OPERATOR_COMMA:
                 r = b;
                 r.division_by_zero |= a.division_by_zero;
+                if (context.live && !r.division_by_zero)
+                {
+                    pp_expression_warning(pp, context, PP_WARNING_PEDANTIC, "comma operator in operand of #if");
+                }
                 break;
             default:
                 pp_diagnose(pp, PP_SEVERITY_ERROR, location, "'?' without ':' in preprocessor expression");
@@ -13066,6 +13124,10 @@ static bool pp_reduce(Preprocessor* pp, PPValue* values, uint32_t* value_count, 
         }
         *value_count -= 1;
         values[*value_count - 1] = r;
+    }
+    if (overflow && context.live)
+    {
+        pp_expression_warning(pp, context, PP_WARNING_PLAIN, "integer overflow in preprocessor expression");
     }
     return result;
 }
@@ -14448,15 +14510,13 @@ static bool pp_buster_headers_directory(char* path, uint32_t capacity, uint64_t*
     return result;
 }
 
-// An explicitly selected Clang resource directory, or the highest installed
-// version's headers (Clang searches its resource directory first), if any.
-// Optionally counts its explicit stat attempt, not the directory enumeration's libc-internal system calls.
-static bool pp_clang_resource_directory(char* path, uint32_t capacity, uint64_t* stat_count)
+// The headers of the highest version in `root`, a resource directories' parent (/usr/lib/clang, or a clang
+// installation's lib/clang), in `path`. Optionally counts its stat attempt, not the enumeration's libc-internal
+// system calls.
+static bool pp_newest_resource_headers(const char* root, char* path, uint32_t capacity, uint64_t* stat_count)
 {
     bool result = false;
-    const char* selected = getenv("BUSTER_CLANG_RESOURCE_DIR");
-    const bool configured = selected != 0 && selected[0] != 0;
-    DIR* directory = configured ? 0 : opendir("/usr/lib/clang");
+    DIR* directory = opendir(root);
     uint32_t best = 0;
     if (directory != 0)
     {
@@ -14470,9 +14530,13 @@ static bool pp_clang_resource_directory(char* path, uint32_t capacity, uint64_t*
             }
         }
         closedir(directory);
-        if (best != 0)
+    }
+    if (best != 0)
+    {
+        const int length = snprintf(path, capacity, "%s/%u/include", root, best);
+        result = length >= 0 && (uint32_t)length < capacity;
+        if (result)
         {
-            snprintf(path, capacity, "/usr/lib/clang/%u/include", best);
             struct stat stats;
             if (stat_count != 0)
             {
@@ -14481,6 +14545,57 @@ static bool pp_clang_resource_directory(char* path, uint32_t capacity, uint64_t*
             result = stat(path, &stats) == 0 && S_ISDIR(stats.st_mode);
         }
     }
+    return result;
+}
+
+// The lib/clang directory of the first clang in `search`, a PATH value (or null), in `root`: clang finds its resource
+// directory beside its own executable, <prefix>/lib/clang/VERSION for <prefix>/bin/clang once the links are resolved,
+// so a staged release (CI's toolchain, which build.sh stages outside /usr/lib/clang, #4202) has its matching headers
+// there. Optionally counts a stat attempt for each entry tried.
+static bool pp_path_clang_root(const char* search, char* root, uint32_t capacity, uint64_t* stat_count)
+{
+    char executable[PATH_MAX];
+    bool found = false;
+    while (search != 0 && !found)
+    {
+        const char* colon = strchr(search, ':');
+        const size_t length = colon != 0 ? (size_t)(colon - search) : strlen(search);
+        char candidate[PATH_MAX];
+        // An empty entry is the working directory, as execvp reads it.
+        const int written = length != 0 ? snprintf(candidate, sizeof(candidate), "%.*s/clang", (int)length, search) : snprintf(candidate, sizeof(candidate), "clang");
+        struct stat stats;
+        const bool fits = written > 0 && (size_t)written < sizeof(candidate) && length < sizeof(candidate);
+        if (fits && stat_count != 0)
+        {
+            *stat_count += 1;
+        }
+        found = fits && stat(candidate, &stats) == 0 && S_ISREG(stats.st_mode) && access(candidate, X_OK) == 0 && realpath(candidate, executable) != 0;
+        search = colon != 0 ? colon + 1 : 0;
+    }
+    // <prefix>/bin/clang-VERSION: cut the file's name and its directory's.
+    char* file = found ? strrchr(executable, '/') : 0;
+    if (file != 0)
+    {
+        *file = 0;
+    }
+    char* bin = file != 0 ? strrchr(executable, '/') : 0;
+    if (bin != 0)
+    {
+        *bin = 0;
+    }
+    const int length = bin != 0 ? snprintf(root, capacity, "%s/lib/clang", executable) : -1;
+    return length > 0 && (uint32_t)length < capacity;
+}
+
+// An explicitly selected Clang resource directory's headers; or else the highest installed version's in
+// /usr/lib/clang (Clang searches its resource directory first); or else those of the clang PATH names first, as
+// clang -print-resource-dir would find them. Optionally counts its explicit stat attempts, not the directory
+// enumerations' libc-internal system calls.
+static bool pp_clang_resource_directory(char* path, uint32_t capacity, uint64_t* stat_count)
+{
+    bool result = false;
+    const char* selected = getenv("BUSTER_CLANG_RESOURCE_DIR");
+    const bool configured = selected != 0 && selected[0] != 0;
     if (configured)
     {
         const int length = snprintf(path, capacity, "%s/include", selected);
@@ -14494,6 +14609,12 @@ static bool pp_clang_resource_directory(char* path, uint32_t capacity, uint64_t*
             }
             result = stat(path, &stats) == 0 && S_ISDIR(stats.st_mode);
         }
+    }
+    else
+    {
+        char root[PATH_MAX];
+        result = pp_newest_resource_headers("/usr/lib/clang", path, capacity, stat_count) ||
+                 (pp_path_clang_root(getenv("PATH"), root, sizeof(root), stat_count) && pp_newest_resource_headers(root, path, capacity, stat_count));
     }
     return result;
 }

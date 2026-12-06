@@ -126,8 +126,10 @@ prologue's last transition and before the epilogue's first, which
 `unwind_check` checks. Their CFI remembers the body's rules before the teardown
 (`DW_CFA_remember_state`), follows the teardown as the epilogue's does, and
 restores the rules after the jump (`DW_CFA_restore_state`), where the body's
-code goes on. The vector writer leaves a function with tail calls to the exact
-writer, lane by lane, as it leaves a frame pointer's: tail calls are rarer.
+code goes on. The writer takes a function with tail calls in parts
+(`unwind_function_parts`): its template's bytes through the prologue, its tail
+calls' CFI from their own templates, as many tail calls a step as sixteen events
+and 64 bytes hold (`unwind_tails_vector`), and the template's epilogue.
 
 `unwind_tier0_frame_tails` reads them from Tier 0's published frame and its
 `Tier0Code.tail_records`: each teardown's records are checked as the epilogue's
@@ -147,9 +149,9 @@ trap) is open: `UnwindFunction.open`, whose events are the prologue's alone
 its end, and every one of whose returns is a tail. `unwind_tier0_frame_tails`
 refuses an open frame whose last record is a `ret`, which would be an epilogue
 read as the body's. A frameless function's open description is the closed one
-(no transitions either way), which keeps it on the vector writer's path; the
-vector writer leaves any other open function to the exact writer, lane by lane,
-as it leaves tail calls'. Tier 1's code no longer publishes its frame as Tier
+(no transitions either way), one template's bytes; any other open function is
+written in parts as a function with tail calls is, with no epilogue after them.
+Tier 1's code no longer publishes its frame as Tier
 0's: its frame emitter's own events say the same ("Row programs (#1056)" below).
 
 ### Row programs (#1056)
@@ -163,27 +165,27 @@ given no final offsets), and Tier 1's, its frame emitter's own. After branch
 sizing they resolve into rows (`EmissionFrameRow`: an offset and a rule change)
 and lower to a descriptor (`unwind_rows_function`): the fixed shape where the
 rows are exactly one's (`unwind_function_rows` of it: pushes, one allocation,
-its release and pops), which the vector writer takes, and otherwise a row program
-(`UnwindFunction.open == BUSTER_UNWIND_ROWS`, its rows in `rows`), which the
-exact writer writes as call-frame instructions in their order
-(`unwind_rows_scalar`) and the vector writer leaves to it, as it leaves open
-functions. For any fixed shape's rows (a frame pointer's, tail calls', open
-ones) a row program is the fixed writer's bytes, which `test-emitted-code`
-checks for every descriptor `test-unwind` writes; so the driver's tables are the
+its release and pops), which the vector writer takes, and otherwise a row
+program (`UnwindFunction.open == BUSTER_UNWIND_ROWS`, its rows in `rows`). The
+row writer packs CFI opcodes with their LEB operands and stores instructions in
+order (`unwind_rows`). For any fixed shape's rows (a frame pointer's, tail
+calls', open ones) a row program is the fixed writer's bytes, which
+`test-emitted-code` checks for every descriptor `test-unwind` writes and
+`test-unwind` for 6,272 shapes written in parts; so the driver's tables are the
 same bytes as before. A shape the fixed descriptor can't express, a probe loop's
-CFA in r11 between the loop's bound and its exit, is a row program only: Tier 1's
-probed frames', and Tier 0's under `-fstack-clash-protection` without a frame
-pointer (#177), whose fixed reader checks the probed records and whose emission
-adds the loop's two rows (`emitted_tier0_probe_rows`).
+CFA in r11 between the loop's bound and its exit, is a row program only: Tier
+1's probed frames', and Tier 0's under `-fstack-clash-protection` without a
+frame pointer (#177), whose fixed reader checks the probed records and whose
+emission adds the loop's two rows (`emitted_tier0_probe_rows`).
 `unwind_rows_check` refuses rows the writer can't encode (a saved register's
 offset that isn't a multiple of the data alignment, a negative CFA offset, rsp's
 or the return address's own rule, states remembered deeper than 16), and
 `unwind_rows_canonical` drops rows at a function's end (a closed frame's last
 epilogue's restored state, with its remembering). Rows carry signed 64-bit
-values (#1149), including CFA offsets past `INT32_MAX` for every supported
-imm32 allocation plus the pushes and return address. Those fixed shapes retain
-the fixed writer's bytes and vector lowering; larger row-only offsets use
-64-bit LEB operands and cannot narrow into a fixed allocation.
+values (#1149), including CFA offsets past `INT32_MAX` for every supported imm32
+allocation plus the pushes and return address. Those fixed shapes retain the
+fixed writer's bytes and vector lowering; larger row-only offsets use 64-bit LEB
+operands and cannot narrow into a fixed allocation.
 
 ### A fixed frame from Tier 0's frame (#2874)
 
@@ -259,22 +261,37 @@ pairs of more functions), and an executable's index takes one CIE and its FDEs
 in its vector path. A shared batch is the pairs' less 40 bytes per function but
 the first.
 
-The exact writer appends a function's instructions one by one after the CIE's
-bytes (`unwind_cie`, which every path copies). The vector writer classifies eight descriptors, forms CFA LEB bytes and expands original
-templates of FDEs with byte permutations. Its 384 shapes cover 64 save masks
-and no allocation or one of five CFA LEB widths. The advance opcodes, deltas,
-FDE length, CIE pointer, function range and CFA bytes fill the templates' holes.
-Register compaction removes unused delta operand bytes from each expanded
-chunk before a bounded store; only the compact record receives its final
-eight-byte alignment padding. The CIE is copied before each FDE, or once for
-a shared batch.
+The writer classifies eight descriptors, forms CFA LEB bytes and expands original
+templates of FDEs with byte permutations (the CIE's bytes are `unwind_cie`'s,
+which every path copies). Its 448 shapes cover 64 save masks and no allocation
+or one of five CFA LEB widths, and a frame pointer's 64 by its other saves. The
+advance opcodes, deltas, FDE length, CIE pointer, function range and CFA bytes
+fill the templates' holes. Register compaction removes unused delta operand
+bytes from each expanded chunk before a bounded store; only the compact record
+receives its final eight-byte alignment padding. The CIE is copied before each
+FDE, or once for a shared batch.
+
+A function with tail calls or an open frame is written in parts
+(`unwind_function_parts`, #3454): its template's bytes through the prologue
+(`unwind_prologues`), then its tail calls', then the template's epilogue unless
+the function is open, each compacted after the one before. A tail call's CFI
+has its own templates, 192 of them by the function's saves and whether it
+allocates or has a frame pointer (`unwind_tail_shape`), each holding as many
+tail calls one after another as sixteen events and 64 bytes do: a step loads
+their events' ends, subtracts each one's predecessor in the register, and fills,
+compacts and stores them as one template's chunk is. Until 2026-12-06 an exact
+writer appended those functions' instructions one by one in their lanes
+(`unwind_fixed_scalar`, `unwind_tails_scalar`); "Checks and measurements" has
+its gate.
 
 The capacity pass computes each FDE's compact size from its transition deltas
 before any output store. The emission pass recomputes those bounded batch
 sizes and places consecutive FDEs from them, so every published relocation and
-backward CIE pointer uses the compact layout. Frame pointers, open frames,
-tail calls and general row programs retain the exact writer in their lanes;
-their size calculations follow the same transition order as their emission.
+backward CIE pointer uses the compact layout. A function in parts has its
+template's sizes (`unwind_prologues`, `unwind_ends`) and its tail calls'
+segments less the operand bytes its deltas don't need, counted sixteen deltas
+a comparison (`unwind_parts_bytes`). General row programs keep the row writer
+in their lanes; its size calculation is its emission without the stores.
 A closed fixed-shape FDE occupies 24–144 bytes, and a pair 40 more, with the
 actual size determined by its PC deltas and CFA operand width. Initialization
 tables are shared and immutable afterward. Compaction needs no input or output
@@ -358,14 +375,21 @@ the function and `main`.
 
 ## Checks and measurements
 
-`test-unwind` checks scalar/vector identity, an independent CFI interpreter,
+`test-unwind` checks the emitters' bytes against frozen digests (the exact
+writer's, which wrote them until #3454), an independent CFI interpreter,
 all 64 save masks across CFA LEB boundaries and the 32 a frame pointer leaves,
 as pairs and with one CIE, capacity refusal, signed limits, each rule a frame
 pointer's descriptor must keep, and protected descriptor/byte/location tails
 from zero through 65 functions, a frame pointer's every third, a tail call's
 every fifth and an open function's every seventh; and open descriptions of every
 save mask, with and without a frame pointer, with no returns to three, and their
-descriptors' rules (#177). The generated transition deltas cover both sides of
+descriptors' rules (#177); and each of 6,272 shapes written in parts (64 save
+masks with no allocation, one of 16 bytes and one of 4,096, and a frame
+pointer's 32; closed and open; with none to 28 tail calls, which cross the tail
+templates' steps)
+against the row writer's bytes for that descriptor's rows
+(`unwind_function_rows`), by the interpreter too, their tail events ending at a
+protected page. The generated transition deltas cover both sides of
 the 63/64, 255/256 and 65,535/65,536 encoding boundaries in mixed-width
 templates. The independent interpreter rejects unnecessarily wide advances.
 A short-advance fixture checks an 80-byte FDE at exact output capacity across
@@ -424,6 +448,46 @@ The latter runs the CFI writer alone (`unwind_write` of the analyzer's
 descriptions) before every timed path, with the same duration for each; it does
 not condition with the vector backend chain. (Until #2924 it ran the exact
 writer, which `unwind_write`'s `exact` selected for every function.)
+
+`benchmark-unwind --writer` times `unwind_write` alone, with one CIE, on
+`--functions N` descriptors of one shape: `--saved MASK`, `--frame BYTES`,
+`--pointer`, `--open`, `--tails N` tail calls each (at most 1,024) and
+`--delta BYTES` between transitions (4 by default, an advance's one-byte
+form; 100, 300 and 70,000 take its one-, two- and four-byte operands). It
+prints the CFI's bytes and their hash, and the 21-pass median and range of
+nanoseconds and user cycles per function.
+
+### Frame pointers, tail calls and open frames from templates (#3454)
+
+Until 2026-12-06 an exact writer (`unwind_fixed_scalar`, `unwind_tails_scalar`)
+appended those functions' instructions one by one. With `-g`, the 6,521
+functions of `sqlite3.c`, Lua's units and musl's at Tier 0 are 6,514 from
+templates and 7 with a frame pointer, none with tail calls or open; Tier 1's
+3,857 are 2,507 from templates and 1,350 row programs. On the 9700X (Release,
+the lock, CPU 2; main `61a04307e` against the change, 234 configurations of
+`benchmark-unwind --writer`, the same bytes in each, five rounds' median cycles
+per function) the change takes 0.56 to 0.89 of main's cycles on the shapes the
+templates already had, at one to 1,024 functions a call, 0.33 to 0.79 with a
+frame pointer, 0.46 to 1.00 open, and 0.18 to 0.99 with one to 256 tail calls;
+but 1.26 and 1.02 for a frameless function's one tail call and two in calls of
+64 functions, whose few bytes the exact writer stored faster than the parts'
+sizing and three stores do. No function of the corpus has tail calls in a fixed
+descriptor, so under #2924's rule the templates cover that shape and
+`test-unwind`'s shapes reach it (#4334 is to bring it under main's). The backend
+chain with CFI (`benchmark-unwind`, 256 and 4,096 functions) is 0.98 to 0.99 of
+main's; `-c -g` of `sqlite3.c` is main's within the runs' spread at both tiers,
+its objects the same bytes. [The
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/unwind-parts-3454-2026-12-06)
+has the census, the gates and the profiles.
+
+A constant `__mmask16` is not free in a loop: clang materializes it as `mov
+$imm16, %r16w`, a write of a register's low 16 bits that keeps the rest as an
+input, and where that register last held a lane's result the lanes chain (the
+change's first form took 1.2 to 1.5 times main's cycles on the plain shapes from
+eight functions a call, with fewer instructions). The writer's deltas and holes
+are formed without mask constants: the offsets' load is the whole 64 bytes
+within the descriptor, their predecessors come by `valignd` with zero, and the
+holes' last lanes by a two-source permute and an OR with a constant vector.
 
 All builds, tests and measurements use the approved 9700X through the shared
 lock; measurements use CPU 2. File I/O, source-map production, parsing and

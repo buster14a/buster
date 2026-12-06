@@ -243,6 +243,7 @@ static void snapshot_test_same_runtime(SnapshotTestTally* tally, const Runtime* 
     // Each packet's names retain their relative positions and NULs from the imported run.
     bool names_run = true;
     bool symbol_names = true;
+    bool marks = true;
     const uint64_t pieces = RUNTIME_OBJECTS + (uint64_t)imported->member_count;
     for (uint32_t piece = 0; names_run && symbol_names && piece < pieces; piece += 1)
     {
@@ -256,13 +257,17 @@ static void snapshot_test_same_runtime(SnapshotTestTally* tally, const Runtime* 
             names_run = runtime_view_name_bytes(loaded, &view, name) - (view.names + begin.name_bytes) ==
                         imported->link.names.bytes[name] - (imported->names.base + begin.name_bytes);
         }
+        const RuntimePiece* original = &imported->pieces[piece];
+        const RuntimePiece* stored = &loaded->pieces[piece];
+        marks = marks && memcmp(&original->begin, &stored->begin, sizeof(ImportMark)) == 0 &&
+                memcmp(&original->end, &stored->end, sizeof(ImportMark)) == 0 && original->atom_room == stored->atom_room;
         symbol_names = snapshot_test_same_column(view.symbol_names + begin.symbols, imported->symbol_names + begin.symbols,
                                                  (uint64_t)(end.symbols - begin.symbols) * sizeof(uint32_t));
     }
     snapshot_test_expect(tally, names_run, "each piece's names run, each name where the import put it", index);
     const uint64_t symbols = imported->link.symbols.count;
     snapshot_test_expect(tally, loaded->member_count == imported->member_count && loaded->member_unit == imported->member_unit &&
-                                    snapshot_test_same_column(loaded->pieces, imported->pieces, pieces * sizeof(RuntimePiece)),
+                                    marks,
                          "the pieces", index);
     bool archives = loaded->kind == imported->kind && loaded->archive_count == imported->archive_count;
     for (uint32_t a = 0; archives && a < imported->archive_count; a += 1)
@@ -719,6 +724,86 @@ static bool snapshot_test_links(const ExecutableTestDirectory* directory, const 
             snapshot_test_link(&tally, directory, imported, &loaded, options[i], name, i);
             linked += 1;
         }
+    }
+    if (status == SNAPSHOT_STATUS_LOADED && runtime_kind_is_static(imported->kind))
+    {
+        // A single application unit exercises the driver's checked ranges. Its own relocations
+        // must still be checked even when the runtime immediately before and after it is certified.
+        LinkProgramOptions one = options[5];
+        one.units = 1;
+        BindTestProgram single;
+        const bool bound = snapshot_test_borrowed_program(&single, &loaded, one);
+        Link* link = &single.program.link;
+        const bool checked = bound && single.bind.checked_count != 0 && bind_check_link(&single.bind, link) == LINK_ERROR_NONE;
+        snapshot_test_expect(&tally, checked, "single-unit runtime ranges checked", 0);
+        bool compared = false;
+        for (AtomId atom = 1; checked && !compared && atom < link->atoms.count; atom += 1)
+        {
+            if (link->atoms.unit[atom] == 0 && link->atoms.fixup_count[atom] != 0)
+            {
+                const uint32_t fixup = link->atoms.fixup_begin[atom];
+                const SymbolId saved = link->fixups.target[fixup];
+                link->fixups.target[fixup] = link->symbols.count;
+                const LinkError complete = link_check(link);
+                link->error = LINK_ERROR_NONE;
+                const LinkError ranged = bind_check_link(&single.bind, link);
+                link->fixups.target[fixup] = saved;
+                link->error = LINK_ERROR_NONE;
+                compared = complete != LINK_ERROR_NONE && ranged == complete;
+                break;
+            }
+        }
+        snapshot_test_expect(&tally, compared, "the application fixup diagnosed through the runtime ranges", 0);
+        // A runtime target can change class when the application supplies a definition. Choose a
+        // global used only by certified relocations, so the ordinary application checks cannot mask
+        // a missed recheck of the runtime's global binding facts.
+        Scratch scratch = scratch_begin(NULL);
+        uint8_t* outside = checked ? arena_push(scratch.arena, link->symbols.count, 1) : NULL;
+        bool mismatch = false;
+        if (outside != NULL)
+        {
+            memset(outside, 0, link->symbols.count);
+            uint32_t range = 0;
+            for (FixupId f = 1; f < link->fixups.count; f += 1)
+            {
+                while (range < single.bind.checked_count && single.bind.checked_ranges[range].fixup_end <= f)
+                {
+                    range += 1;
+                }
+                if (range == single.bind.checked_count || f < single.bind.checked_ranges[range].fixup_begin)
+                {
+                    outside[link->fixups.target[f]] = 1;
+                }
+            }
+            for (FixupId f = 1; !mismatch && f < link->fixups.count; f += 1)
+            {
+                const SymbolId target = link->fixups.target[f];
+                const uint8_t flags = link->symbols.flags[target];
+                const uint8_t kind = link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
+                if (outside[target] != 0 || (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL ||
+                    (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS || kind == BUSTER_LINK_FIXUP_SIZE32 || kind == BUSTER_LINK_FIXUP_SIZE64)
+                {
+                    continue;
+                }
+                const AtomId atom = link->symbols.atom[target];
+                const uint8_t source = link->symbols.source[target];
+                link->symbols.atom[target] = 0;
+                link->symbols.source[target] = BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE;
+                link->symbols.flags[target] = (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_TYPE) | BUSTER_LINK_SYMBOL_TLS);
+                const LinkError complete = link_check(link);
+                link->error = LINK_ERROR_NONE;
+                const LinkError ranged = bind_check_link(&single.bind, link);
+                mismatch = complete == LINK_ERROR_BINDING && ranged == complete;
+                link->symbols.flags[target] = flags;
+                link->symbols.source[target] = source;
+                link->symbols.atom[target] = atom;
+                link->error = LINK_ERROR_NONE;
+                break;
+            }
+        }
+        scratch_end(scratch);
+        snapshot_test_expect(&tally, mismatch, "a changed global TLS class invalidates the runtime check", 0);
+        bind_test_release(&single);
     }
     if (status == SNAPSHOT_STATUS_LOADED && imported->kind == RUNTIME_KIND_DYNAMIC)
     {
@@ -1393,12 +1478,14 @@ static bool snapshot_test_invalid(const ExecutableTestDirectory* directory, cons
     }
     // The directory hash authenticates packet bounds, but even a recomputed hash cannot authorize an invalid span or
     // an inconsistent global-id range. No packet body may be read to reject these cases.
-    for (uint32_t change = 0; edited != 0 && change < 10; change += 1)
+    const bool clustered = bytes != NULL && ((const SnapshotHeader*)bytes)->cold_offset != 0;
+    for (uint32_t change = 0; edited != 0 && change < (clustered ? 15u : 11u); change += 1)
     {
         memcpy(edited, bytes, good.length);
         SnapshotHeader* header = (SnapshotHeader*)edited;
         uint64_t* offsets = (uint64_t*)(edited + header->regions[SNAPSHOT_REGION_PIECE_DATA].offset);
         RuntimePiece* pieces = (RuntimePiece*)(edited + header->regions[SNAPSHOT_REGION_PIECES].offset);
+        RuntimeBatch* batches = (RuntimeBatch*)(edited + header->regions[SNAPSHOT_REGION_BATCHES].offset);
         switch (change)
         {
         case 0:
@@ -1431,6 +1518,21 @@ static bool snapshot_test_invalid(const ExecutableTestDirectory* directory, cons
             break;
         case 9:
             pieces[header->counts.pieces - 1].end.symbols -= 1;
+            break;
+        case 10:
+            pieces[0].packet_offset = UINT64_MAX;
+            break;
+        case 11:
+            header->cold_offset += 8;
+            break;
+        case 12:
+            batches[0].original_offset += 8;
+            break;
+        case 13:
+            batches[0].original_bytes += 8;
+            break;
+        case 14:
+            batches[0].bytes = UINT64_MAX;
             break;
         }
         snapshot_hash(edited, header->directory_bytes, header->hash);
@@ -1528,7 +1630,7 @@ static uint32_t snapshot_test_piece_at(const SnapshotHeader* header, Runtime* vi
     uint32_t result = UINT32_MAX;
     for (uint32_t piece = 0; inside && piece < header->counts.pieces; piece += 1)
     {
-        result = within >= view->piece_data[piece] && within < view->piece_data[piece + 1] ? piece : result;
+        result = within >= view->pieces[piece].packet_offset && within - view->pieces[piece].packet_offset < view->piece_data[piece + 1] - view->piece_data[piece] ? piece : result;
     }
     return result;
 }
@@ -1540,7 +1642,7 @@ static uint64_t snapshot_test_piece_byte(const SnapshotHeader* header, const Run
     const ImportMark begin = view->pieces[piece].begin;
     const ImportMark end = view->pieces[piece].end;
     uint64_t result = snapshot_record_offset(header, SNAPSHOT_REGION_ATOM_SIZE, begin.atoms);
-    result = view->piece_data[piece] != view->piece_data[piece + 1] ? header->regions[SNAPSHOT_REGION_DATA].offset + view->piece_data[piece] : result;
+    result = view->piece_data[piece] != view->piece_data[piece + 1] ? header->regions[SNAPSHOT_REGION_DATA].offset + view->pieces[piece].packet_offset : result;
     result = begin.names != end.names ? snapshot_record_offset(header, SNAPSHOT_REGION_NAME_LENGTH, begin.names) : result;
     result = begin.symbols != end.symbols ? snapshot_record_offset(header, SNAPSHOT_REGION_SYMBOL_VALUE, begin.symbols) : result;
     return result;
@@ -1619,8 +1721,8 @@ static bool snapshot_test_damaged(const ExecutableTestDirectory* directory, cons
     // must keep their hashes, including an empty one sharing the same boundary. Never decode the damaged record.
     for (uint32_t piece = 0; piece < pieces; piece += 1)
     {
-        const uint64_t first = view.piece_data[piece];
-        const uint64_t end = view.piece_data[piece + 1];
+        const uint64_t first = view.pieces[piece].packet_offset;
+        const uint64_t end = first + (view.piece_data[piece + 1] - view.piece_data[piece]);
         for (uint32_t edge = 0; first != end && edge < 2; edge += 1)
         {
             const uint64_t offset = header->regions[SNAPSHOT_REGION_DATA].offset + (edge == 0 ? first : end - 1);
@@ -1722,6 +1824,44 @@ static bool snapshot_test_damaged(const ExecutableTestDirectory* directory, cons
             repaired = repaired && snapshot_test_edit(file, good, good.length, 0, flip, true);
         }
         printf("  %s damaged: %s\n", d == 0 ? "the first crt object" : d == 1 ? "crtend's" : d == 2 ? "a member the program joins" : "a member it doesn't", piece == UINT32_MAX ? "none to damage" : "checked");
+    }
+    // A matched batch verifies both representations before reading either one's columns. Damage to a
+    // different member still has no bearing on the borrowed link.
+    for (uint32_t w = 0; referenced && runtime_kind_is_static(kind) && w < (view.member_count + 63) / 64; w += 1)
+    {
+        const RuntimeBatch* batch = &view.batches[w];
+        if (batch->bytes != 0 && batch->startup == reference.bind.members_joined[w])
+        {
+            const uint32_t words = (view.member_count + 63) / 64;
+            const uint32_t first = w / BUSTER_RUNTIME_BATCH_WORDS * BUSTER_RUNTIME_BATCH_WORDS;
+            const RuntimeBatch* group = &view.batches[words + w / BUSTER_RUNTIME_BATCH_WORDS];
+            bool matches = group->bytes != 0;
+            for (uint32_t i = first; matches && i < words && i - first < BUSTER_RUNTIME_BATCH_WORDS; i += 1)
+            {
+                matches = view.batches[i].startup == reference.bind.members_joined[i];
+            }
+            batch = matches ? group : batch;
+            const uint64_t offsets[] = {
+                header->regions[SNAPSHOT_REGION_BATCH_DATA].offset + batch->offset + batch->bytes - 1,
+                header->regions[SNAPSHOT_REGION_DATA].offset + batch->original_offset,
+            };
+            for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(offsets); i += 1)
+            {
+                Runtime loaded;
+                const SnapshotStatus status = snapshot_test_damage(&loaded, file, path, good, offsets[i], kind, compiler);
+                BindTestProgram borrowed = { 0 };
+                const bool bound = status == SNAPSHOT_STATUS_LOADED && snapshot_test_borrowed_program(&borrowed, &loaded, options);
+                snapshot_test_expect(&tally, status == SNAPSHOT_STATUS_LOADED && !bound && borrowed.bind.error == BIND_ERROR_SNAPSHOT,
+                                     "a borrowed link rejects a damaged startup batch", i);
+                if (status == SNAPSHOT_STATUS_LOADED)
+                {
+                    bind_test_release(&borrowed);
+                    runtime_release(&loaded);
+                }
+                repaired = repaired && snapshot_test_edit(file, good, good.length, 0, offsets[i], true);
+            }
+            break;
+        }
     }
     snapshot_test_expect(&tally, repaired, "each damaged copy made in place, and repaired", cases);
     // After a binding found a damaged piece: the snapshot discarded, and the runtime opened again, imported, written.
@@ -2125,7 +2265,9 @@ static bool snapshot_test_packet_hashes(void)
         uint64_t offsets[2] = { 0, length };
         uint8_t expected[16];
         uint8_t actual[16];
+        RuntimePiece piece = { 0 };
         Runtime runtime = {
+            .pieces = &piece,
             .snapshot = mapping,
             .snapshot_data = reference,
             .piece_data = offsets,

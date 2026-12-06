@@ -629,6 +629,53 @@ static void check_attested_test_memos_remove(const char* memo)
     rmdir(memo);
 }
 
+// The memo's key (check_attested_memo_key, #4230): an output, a report or a lane count moved among the kept options keys
+// the same memo, -oFILE as -o FILE; the kept options' order and values are the key's, and a kept option's value is never
+// read as an option (-D -MD names a macro, which -MD alone would not).
+static __attribute__((noinline)) void check_test_attested_memo_key(CheckTest* test)
+{
+    char* input = "unit.c";
+    char* inputs[] = { input };
+    char* first[] = { "-c", "-o", "one.o", "-DTEST=1", input };
+    char* moved[] = { "-c", "-DTEST=1", "-o", "two.o", input };
+    char* joined[] = { "-c", "--time-stages", "-DTEST=1", "-othree.o", "--lanes=2", "-MD", input };
+    char* other[] = { "-c", "-o", "one.o", "-DTEST=2", input };
+    char* defined[] = { "-c", "-DA", "-UA", input };
+    char* undefined[] = { "-c", "-UA", "-DA", input };
+    char* macro[] = { "-c", "-D", "-MD", input };
+    char* dependencies[] = { "-c", "-D", "-MMD", input };
+    char* plain[] = { "-c", input };
+    char* const* commands[] = { first, moved, joined, other, defined, undefined, macro, dependencies, plain };
+    const int counts[] = {
+        BUSTER_ARRAY_LENGTH(first),
+        BUSTER_ARRAY_LENGTH(moved),
+        BUSTER_ARRAY_LENGTH(joined),
+        BUSTER_ARRAY_LENGTH(other),
+        BUSTER_ARRAY_LENGTH(defined),
+        BUSTER_ARRAY_LENGTH(undefined),
+        BUSTER_ARRAY_LENGTH(macro),
+        BUSTER_ARRAY_LENGTH(dependencies),
+        BUSTER_ARRAY_LENGTH(plain),
+    };
+    uint64_t keys[BUSTER_ARRAY_LENGTH(commands)][2];
+    bool keyed = true;
+    for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(commands); c += 1)
+    {
+        keyed = check_attested_memo_key(counts[c], (char**)commands[c], inputs, 1, keys[c]) && keyed;
+    }
+    const bool same = memcmp(keys[0], keys[1], sizeof(keys[0])) == 0 && memcmp(keys[0], keys[2], sizeof(keys[0])) == 0;
+    bool distinct = true;
+    for (uint32_t c = 3; c < BUSTER_ARRAY_LENGTH(commands); c += 1)
+    {
+        for (uint32_t d = 0; d < c; d += 1)
+        {
+            distinct &= memcmp(keys[c], keys[d], sizeof(keys[c])) != 0;
+        }
+    }
+    check_test_expect(test, keyed && same && distinct,
+                      "--attested-memo: an output, report or lane count moved among the options keys the same memo; the kept options' order and values another");
+}
+
 // Step 4, a memo kept across processes (--attested-memo): each of the compile fixture's units without an error compiled
 // alone, by -c, first with no memo (--attested=off), then twice with the memo: a command of one source file runs the passes
 // with it, and the second time each unit skips what the units before it, and its own first time, attested. Then the units
@@ -720,6 +767,97 @@ static __attribute__((noinline)) void check_test_attested_memo(CheckTest* test, 
         unlink(path);
     }
     unlink(header);
+}
+
+// A large one-file command exercises the syntax record through -c. The body switches to an already interned
+// name (same ID count and parse shape). A literal-only edit keeps the lists but must change the object's data.
+static __attribute__((noinline)) void check_test_attested_syntax(CheckTest* test, const char* directory)
+{
+    char header[700];
+    char memo[700];
+    char option[760];
+    snprintf(header, sizeof(header), "%s/large.h", directory);
+    snprintf(memo, sizeof(memo), "%s/syntax-memo", directory);
+    snprintf(option, sizeof(option), "--attested-memo=%s", memo);
+    const char* const flags[] = { "-nostdinc", "-std=gnu17", "-c", option };
+    const char* const first[] = { "int read_value(void) { return left() + table[0]; }\n" };
+    const char* const other[] = { "int read_value(void) { return next() + table[0]; }\n" };
+    const char* const include = "#include \"large.h\"\n";
+    FILE* file = fopen(header, "w");
+    bool ready = file != NULL;
+    long assertion = -1;
+    long literal = -1;
+    if (file != NULL)
+    {
+        fputs("_Static_assert(", file);
+        assertion = ftell(file);
+        fputs("1, \"syntax fixture\");\n", file);
+        fputs("extern int left(void); extern int next(void);\nunsigned char table[] = {", file);
+        literal = ftell(file);
+        for (uint32_t i = 0; i < 32768; i += 1)
+        {
+            fputs("1,", file);
+        }
+        fputs("};\n", file);
+        ready = !ferror(file) && literal >= 0 && assertion >= 0;
+        ready = fclose(file) == 0 && ready;
+    }
+    check_test_expect(test, ready, "write the large attested syntax fixture");
+    const char* const phases[] = { "syntax-cold", "syntax-warm", "syntax-other", "syntax-literal", "syntax-torn", "syntax-diagnostic" };
+    char record[900] = { 0 };
+    struct stat previous = { 0 };
+    for (uint32_t i = 0; ready && i < BUSTER_ARRAY_LENGTH(phases); i += 1)
+    {
+        if (i == 3 || i == 5)
+        {
+            const int fd = open(header, O_WRONLY);
+            ready = fd >= 0 && pwrite(fd, i == 3 ? "9" : "0", 1, i == 3 ? literal : assertion) == 1;
+            if (fd >= 0)
+            {
+                close(fd);
+            }
+        }
+        else if (i == 4)
+        {
+            ready = truncate(record, sizeof(CheckAttestedSyntaxHeader) + 1) == 0;
+        }
+        const bool error = i == 5;
+        const char* const* unit = i < 2 ? first : other;
+        ready = ready && check_attested_test_units_range(directory, phases[i], "on", flags, BUSTER_ARRAY_LENGTH(flags), include, unit, 0, 1, error ? 1 : 0) &&
+                check_attested_test_units_range(directory, "syntax-off", "off", flags, BUSTER_ARRAY_LENGTH(flags) - 1, include, unit, 0, 1, error ? 1 : 0) &&
+                check_attested_test_compiled_same(directory, phases[i], "syntax-off", 1, !error);
+        if (i == 0)
+        {
+            DIR* listing = opendir(memo);
+            for (struct dirent* e = listing != NULL ? readdir(listing) : NULL; e != NULL; e = readdir(listing))
+            {
+                const char* dot = strrchr(e->d_name, '.');
+                if (dot != NULL && strcmp(dot, ".syntax") == 0)
+                {
+                    snprintf(record, sizeof(record), "%s/%s", memo, e->d_name);
+                }
+            }
+            if (listing != NULL)
+            {
+                closedir(listing);
+            }
+        }
+        struct stat saved;
+        ready = ready && stat(record, &saved) == 0 && saved.st_size > (off_t)sizeof(CheckAttestedSyntaxHeader);
+        if (ready)
+        {
+            // A hit keeps the record's inode; a miss atomically installs a new one alongside the old one.
+            ready = i == 0 || ((saved.st_ino == previous.st_ino) == (i == 1 || i == 3 || i == 5));
+            previous = saved;
+        }
+        check_test_expect(test, ready, phases[i]);
+        check_attested_test_compiled_remove(directory, phases[i], 1);
+        check_attested_test_compiled_remove(directory, "syntax-off", 1);
+    }
+    unlink(header);
+    snprintf(header, sizeof(header), "%s/unit1.c", directory);
+    unlink(header);
+    check_attested_test_memos_remove(memo);
 }
 
 // The reader's state by class (docs/attested-declarations.md, "Risks and open questions": an input of a reading that the
@@ -1547,7 +1685,9 @@ static __attribute__((noinline)) void check_test_attested(CheckTest* test)
     if (ready)
     {
         check_test_attested_compile(test, directory);
+        check_test_attested_memo_key(test);
         check_test_attested_memo(test, directory);
+        check_test_attested_syntax(test, directory);
         check_test_attested_fields(test);
         rmdir(directory);
     }

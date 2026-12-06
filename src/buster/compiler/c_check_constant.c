@@ -3295,7 +3295,7 @@ static bool check_constant_builtin_type(CheckConstantInput* input, uint32_t toke
                 if (valid)
                 {
                     type = type_element(reader->types, type);
-                    const uint64_t size = type_size(reader->types, type);
+                    const uint64_t size = type_storage_stride(reader->types, type);
                     valid = runtime || size == 0 || (uint64_t)index <= (UINT64_MAX - number) / size;
                     number += runtime ? 0 : (uint64_t)index * size;
                 }
@@ -3447,6 +3447,9 @@ static bool check_constant_builtin(CheckConstantInput* input, uint32_t token, Ch
     return valid;
 }
 
+// The type an alignof of an expression queries: a name's declaration's alignment (clang's getDeclAlign, #4134), its
+// aligned attributes', its earlier declarations' among them (#4162), alone, which may be less than its type's, as the
+// type aligned so; a function's type takes no alignment, so a function's is a char's aligned so, the same answer.
 static TypeId check_constant_object_alignment(CheckInputReader* reader, uint32_t query, TypeId type)
 {
     const Parser* parser = reader->parser;
@@ -3466,13 +3469,44 @@ static TypeId check_constant_object_alignment(CheckInputReader* reader, uint32_t
     {
         const uint32_t declaration = reader->output->declarations[first];
         const CheckInputAttributes* attributes = declaration < parser->tokens.count ? check_input_attributes_at(reader->output, declaration) : 0;
-        if (attributes != 0 && attributes->alignment_log2 > type_alignment_log2(reader->types, type) + 1 &&
-            type_kind(reader->types, type) != BUSTER_TYPE_KIND_FUNCTION)
+        const uint8_t alignment = check_input_declared_alignment(attributes);
+        const bool function = type_kind(reader->types, type_strip_aligned(reader->types, type)) == BUSTER_TYPE_KIND_FUNCTION;
+        if (alignment != 0 && type != 0)
         {
-            type = check_input_type_result(reader, type_aligned(reader->types, type, attributes->alignment_log2 - 1));
+            type = check_input_type_result(reader, type_aligned(reader->types, function ? BUSTER_TYPE_CHAR : type, alignment - 1u));
         }
     }
     return type;
+}
+
+// An alignof of a member access asks check_action_query for its field's alignment (#4134), as the graph's does
+// (check_graph_alignof_member): by the access's base, as operand 1, whose type its operator's evaluation kept
+// (CheckConstantInput.queries), and member. `value` is the token that produced the operand's value, which it follows
+// through what clang's IgnoreParens looks past: parentheses, the alignof's own among them, and __extension__, each of
+// which gives its one operand's value at its own token.
+static void check_constant_alignof_member(CheckConstantInput* input, uint32_t value, CheckAction* action)
+{
+    const CheckInputReader* reader = input->reader;
+    const Parser* parser = reader->parser;
+    uint32_t at = value;
+    bool through = true;
+    for (uint32_t steps = 0; through && steps < input->end - input->first; steps += 1)
+    {
+        const uint8_t role = at >= input->first && at < input->end ? parser->tree.roles[at] : PARSE_ROLE_NONE;
+        through = role == PARSE_ROLE_CLOSE_GROUP || role == PARSE_ROLE_CLOSE_SIZEOF || (role == PARSE_ROLE_PREFIX && parser->tokens.kinds[at] == PARSE_KIND_EXTENSION);
+        uint32_t child = through ? reader->first_child[at] : BUSTER_CHECK_NONE;
+        while (child != BUSTER_CHECK_NONE && (child < input->first || child >= input->end || input->first_value[child - input->first] == BUSTER_CHECK_NONE))
+        {
+            child = reader->next_child[child];
+        }
+        at = through ? (child != BUSTER_CHECK_NONE ? input->first_value[child - input->first] : BUSTER_CHECK_NONE) : at;
+    }
+    const bool inside = at >= input->first && at + 1 < input->end;
+    if (inside && parser->tree.roles[at] == PARSE_ROLE_MEMBER_OPERATOR && parser->tree.roles[at + 1] == PARSE_ROLE_MEMBER)
+    {
+        action->operands[1] = (CheckValue){ .type = input->queries[at - input->first] };
+        action->member = parser->tokens.names[at + 1];
+    }
 }
 
 // Type-only declaration queries retain a runtime sizeof result. The source graph subsequently constructs the
@@ -4678,6 +4712,10 @@ static bool check_constant_evaluate(CheckConstantInput* input)
                 const TypeId aligned = check_constant_object_alignment(reader, token, action.operands[0].type);
                 action.type = aligned != action.operands[0].type ? aligned : 0;
                 valid = aligned != 0;
+                if (action.type == 0)
+                {
+                    check_constant_alignof_member(input, first, &action);
+                }
             }
             const uint64_t action_mark = reader->scratch->length;
             if (action.op == CHECK_OP_CALL)

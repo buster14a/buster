@@ -4262,6 +4262,9 @@ test: it runs in the warning's, so that the parts are dealt as on main
 
 ## Fused AVX-512 direct-to-ELF64 compiler (`c_direct`)
 
+**Deleted in #3820**: [the tape path](tape-path.md) took a plain `-c`'s place first and the files below went with
+it; this section is the record of what it was, and its sources are in git before #3820's merge.
+
 Rather than feeding 266 K intermediate expression nodes through separate parse, semantic-check, IR-lowering, Tier 0
 instruction selection, encoding, branch-sizing, and link-object passes, `c_direct` (`src/buster/compiler/c_direct.c`,
 with private unity fragments `c_direct_lex.c`, `c_direct_x86.c`, `c_direct_types.c`, `c_direct_cc.c`) compiles clean

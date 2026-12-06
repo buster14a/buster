@@ -1415,17 +1415,26 @@ static bool bind_test_steps(const Runtime* runtime)
     return result;
 }
 
-// Three objects reuse the same scratch, with each object's old global referring to the preceding object's new one.
-// The other symbols are local, and every public fixup has an addend outside int32. With groups, the middle object's
-// local COMDAT atom is discarded; a reference to it from the kept atom must be refused instead of using an old map.
-static bool bind_test_piece_symbols(uint32_t count, bool groups, bool invalid)
+static int64_t bind_test_piece_addend(uint32_t i, bool groups)
 {
+    const int64_t magnitude = (!groups || (i & 2) == 0 ? INT64_C(1) << 40 : 0) + i;
+    return (i & 1) != 0 ? -magnitude : magnitude;
+}
+
+#define BUSTER_BIND_TEST_PIECE_SYMBOLS 256
+
+// Three objects reuse the same scratch, with each object's old global referring to the preceding object's new one.
+// With groups, the middle object's local COMDAT atom is discarded and its kept fixups mix narrow and wide addends.
+// A fixup at `discard_at` targets that local and must stop the join after exactly its prefix.
+static bool bind_test_piece_symbols(uint32_t count, bool groups, uint32_t discard_at)
+{
+    const bool invalid = groups && discard_at < count;
     const LinkCapacity capacity = {
         .names = 16,
         .atoms = 16,
-        .symbols = 96,
-        .fixups = 96,
-        .wide_addends = 96,
+        .symbols = 3 * (BUSTER_BIND_TEST_PIECE_SYMBOLS + 1),
+        .fixups = 3 * (BUSTER_BIND_TEST_PIECE_SYMBOLS + 1),
+        .wide_addends = 3 * BUSTER_BIND_TEST_PIECE_SYMBOLS,
         .priorities = 1,
     };
     const char* const names[] = { "owner", "first", "second", "third" };
@@ -1433,8 +1442,8 @@ static bool bind_test_piece_symbols(uint32_t count, bool groups, bool invalid)
     RuntimeGroup grouped[3] = { 0 };
     uint32_t group_begin[RUNTIME_OBJECTS + 1] = { 0 };
     AtomId group_atoms[3] = { 0 };
-    uint32_t symbol_names[96] = { 0 };
-    uint64_t data[3][17] = { 0 };
+    uint32_t symbol_names[3 * (BUSTER_BIND_TEST_PIECE_SYMBOLS + 1) + 1] = { 0 };
+    uint64_t data[3][BUSTER_BIND_TEST_PIECE_SYMBOLS] = { 0 };
     uint64_t group_data[3] = { 0 };
     Runtime runtime = {
         .kind = RUNTIME_KIND_STATIC,
@@ -1454,7 +1463,7 @@ static bool bind_test_piece_symbols(uint32_t count, bool groups, bool invalid)
         pieces[p].begin = import_mark(&runtime.link, &runtime.files);
         const AtomId atom = link_add_atom(&runtime.link, BUSTER_LINK_CLASS_DATA, 3, 8 * (count != 0 ? count : 1), (uint8_t*)data[p], p);
         result = atom != 0;
-        SymbolId targets[17] = { 0 };
+        SymbolId targets[BUSTER_BIND_TEST_PIECE_SYMBOLS] = { 0 };
         for (uint32_t i = 0; result && i < count; i += 1)
         {
             const uint32_t entry = i == 0 ? (count > 1 ? p : 0) : p + 1;
@@ -1472,8 +1481,8 @@ static bool bind_test_piece_symbols(uint32_t count, bool groups, bool invalid)
         result = result && (!groups || local != 0);
         for (uint32_t i = 0; result && i < count; i += 1)
         {
-            const int64_t addend = (i & 1) != 0 ? -(INT64_C(1) << 40) - i : (INT64_C(1) << 40) + i;
-            const SymbolId target = invalid && p == 1 && i + 1 == count ? local : targets[i];
+            const int64_t addend = bind_test_piece_addend(i, groups);
+            const SymbolId target = invalid && p == 1 && i == discard_at ? local : targets[i];
             result = link_add_fixup(&runtime.link, atom, 8 * i, BUSTER_LINK_FIXUP_ABS64, target, addend) != 0;
         }
         if (result && groups)
@@ -1520,24 +1529,31 @@ static bool bind_test_piece_symbols(uint32_t count, bool groups, bool invalid)
         result = bind_test_dirty_arena(scratch.arena, 4096);
         const AtomId atom = test.link.atoms.count;
         const FixupId first = test.link.fixups.count;
+        const uint32_t wide_start = test.link.fixups.wide_count;
         const bool refused = invalid && p == 1;
         const bool joined = result && bind_join(&test.bind, &test.link, p);
         result = result && scratch.arena->length == scratch.length && joined != refused &&
                  test.bind.error == (refused ? BIND_ERROR_DISCARDED : BIND_ERROR_NONE);
         // Poison the map immediately after the join: the output retains ids, not pointers into it.
         result = result && bind_test_dirty_arena(scratch.arena, 4096);
-        for (uint32_t i = 0; result && !refused && i < count; i += 1)
+        const uint32_t fixed = refused ? discard_at : count;
+        uint32_t wide = 0;
+        for (uint32_t i = 0; result && i < fixed; i += 1)
         {
             const FixupId fixup = first + i;
             const SymbolId target = test.link.fixups.target[fixup];
-            const int64_t addend = (i & 1) != 0 ? -(INT64_C(1) << 40) - i : (INT64_C(1) << 40) + i;
+            const int64_t addend = bind_test_piece_addend(i, groups);
             const bool global = i < 2 && target == name_symbols[i == 0 ? (count > 1 ? p : 0) : p + 1];
             const bool local = i >= 2 && target < test.link.symbols.count && test.link.symbols.name[target] == 0 &&
                                test.link.symbols.atom[target] == atom && test.link.symbols.value[target] == 8 * i;
             result = target != 0 && (global || local) && test.link.fixups.offset[fixup] == 8 * i && link_fixup_addend(&test.link, fixup) == addend;
+            wide += addend < INT32_MIN || addend > INT32_MAX;
         }
         const bool dropped = groups && p == 1;
-        result = result && (refused || test.link.atoms.count == atom + 1 + (groups && !dropped ? 1 : 0));
+        result = result && test.link.atoms.count == atom + 1 + (groups && !dropped ? 1 : 0) &&
+                 test.link.atoms.fixup_count[atom] == fixed && test.link.atoms.fixup_begin[atom] == (fixed == 0 ? 0 : first) &&
+                 test.link.fixups.count == first + fixed + (groups && !dropped ? 1 : 0) &&
+                 test.link.fixups.wide_count == wide_start + wide && test.link.error == LINK_ERROR_NONE;
     }
     result = result && (invalid || link_check(&test.link) == LINK_ERROR_NONE);
     scratch_end(scratch);
@@ -1577,13 +1593,17 @@ static bool bind_test_rules(const Runtime* runtime)
     scratch_end(scratch);
     bind_test_expect(&tally, bind_test_strong_after_weak(), "a strong reference joining a weak one left to nothing", 0);
     bind_test_expect(&tally, bind_test_steps(runtime), "a name left to crtendS.o, and an import a member defined", 0);
-    const uint32_t counts[] = { 0, 1, 7, 8, 9, 16, 17 };
+    const uint32_t counts[] = { 0, 1, 7, 8, 9, 16, 17, BUSTER_BIND_TEST_PIECE_SYMBOLS };
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(counts); i += 1)
     {
-        bind_test_expect(&tally, bind_test_piece_symbols(counts[i], false, false), "consecutive objects' symbols and wide addends over reused scratch", counts[i]);
+        const uint32_t count = counts[i];
+        bind_test_expect(&tally, bind_test_piece_symbols(count, false, count), "consecutive objects' symbols and wide addends over reused scratch", count);
+        bind_test_expect(&tally, bind_test_piece_symbols(count, true, count), "keep ordered fixups and mixed addends after a COMDAT discard", count);
+        if (count != 0)
+        {
+            bind_test_expect(&tally, bind_test_piece_symbols(count, true, count / 2), "a refused discarded local keeps only the preceding fixups", count);
+        }
     }
-    bind_test_expect(&tally, bind_test_piece_symbols(17, true, false), "a discarded COMDAT's local symbol between two complete joins", 0);
-    bind_test_expect(&tally, bind_test_piece_symbols(17, true, true), "a kept atom's reference to a discarded COMDAT local is refused", 0);
     return bind_test_report(&tally);
 }
 #endif
@@ -1774,8 +1794,8 @@ typedef enum BindTestDependency
 #define BUSTER_BIND_TEST_CALLS_C 2u
 #define BUSTER_BIND_TEST_CALLS_D 4u
 #endif
-// A shared library made by hand: the name -l takes (the file is lib<name>.so), its soname, the function it exports,
-// the name it refers to strongly, and optionally a name it refers to weakly and a DT_NEEDED entry.
+// A shared library made by hand: the name -l takes (the file is lib<name>.so), its soname (none when null), the
+// function it exports, the name it refers to strongly, and optionally a name it refers to weakly and a DT_NEEDED entry.
 typedef struct BindTestLibraryFile BindTestLibraryFile;
 struct BindTestLibraryFile
 {
@@ -1811,9 +1831,12 @@ static bool bind_test_write_library(const char* directory, const BindTestLibrary
         dynamic[entries].d_un.d_val = import_test_string(&symbols.names, file->needed);
         entries += 1;
     }
-    dynamic[entries].d_tag = DT_SONAME;
-    dynamic[entries].d_un.d_val = import_test_string(&symbols.names, file->soname);
-    entries += 1;
+    if (file->soname != 0)
+    {
+        dynamic[entries].d_tag = DT_SONAME;
+        dynamic[entries].d_un.d_val = import_test_string(&symbols.names, file->soname);
+        entries += 1;
+    }
     dynamic[entries].d_tag = DT_NULL;
     entries += 1;
     ImportTestSection sections[5] = { 0 };

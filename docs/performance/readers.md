@@ -172,8 +172,8 @@ reports `not_measured`.
 
 ### Population and decision
 
-Each plan covers a single case with one argument list and three time-runs
-builds, in order: `main`, `head` and `main-again`. The last build repeats the
+Each plan covers a single case with one argument list and three roles,
+`main`, `head` and `main-again`. The last build repeats the
 base source and every base binary. The reader checks the declared count, role,
 layout, completed warmup rounds and slots, measured round, copy, Williams
 order, zero exit status and successful end of each invocation. It accepts wall, user and system milliseconds. PMU and profile
@@ -236,13 +236,23 @@ The manifest's `extensions.paired` object binds the SHA-256 of the plan's
 original bytes (`plan_sha256`) and content identities for `harness`, `recipe`,
 `toolchain`, `corpus` and `host`. These six digests determine the series.
 Each role has a Git `source` ID and an ordered `binaries` array of SHA-256s
-corresponding to the plan's layouts. New `observations` resources use
+corresponding to the plan's layouts. Checker `observations` resources use
 `time-runs-v2`. Before its first measured row, each invocation records how
 many warmup rounds completed successfully and how many slots each contained.
 The reader requires exactly one matching receipt per session. Imported
 `time-runs-v1` resources support historical replay. Only measured v2 captures are eligible for promotion. A measured v1
 capture without warmup receipts retains its statistics and reports
 `invalid_incomplete`.
+
+The compiler portfolio uses `procbench-paired-v1`. Its resource retains the
+process-tree probe's direct and late resource fields, along with a digest
+of each observation's checked output inventory. The reader verifies each
+warmup and measured position against the Williams order and the matching
+role's reference digest. Settled time includes waiting for the process tree
+to finish. Tree CPU sums direct and late user and system time. Driver peak
+RSS is diagnostic, as is CPU time in the first portfolio plan. These
+fixed-executable comparisons yield per-case verdicts with same-base
+controls. Baseline promotion remains disabled for this resource type.
 The producer checks source revisions, binary digests and environment before
 timing. Both revisions must share a build recipe fingerprint covering the
 build driver, CMake tree and presets, code generation tools and toolchain setup.

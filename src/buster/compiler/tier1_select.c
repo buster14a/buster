@@ -158,11 +158,12 @@ typedef enum Tier1SelectRule
     // paired COPY's 16-byte load has source_width 8 and reads its halves by movsd and movhps, or their VEX forms.
     // The CFG consumer resolves a frame object's base and offset before expansion. A comparison's truth value,
     // `condition` its IR predicate (EQ to GE): clear the general
-    // result, ucomis and setcc, and for == and != the parity flag's setcc and their and or or, since unordered sets ZF. A branch
+    // result, the comparison (comis for <, <=, > and >= and ucomis for == and !=, tier1_select_float_compare_form, #4233)
+    // and setcc, and for == and != the parity flag's setcc and their and or or, since unordered sets ZF. A branch
     // on one, < and <= with its operands swapped, `condition` the unsigned condition (UGT, UGE, or their negations ULE and
-    // ULT) whose jump reads ucomis's flags: ja and jae are false for unordered operands, and jbe and jb, !(a > b) and
+    // ULT) whose jump reads comis's flags: ja and jae are false for unordered operands, and jbe and jb, !(a > b) and
     // !(a >= b), true. A select of one (FLOAT_SELECT_COMPARE, #2791), whose integer result is a general register's:
-    // values[0] and values[1] the ucomis's operands and `condition` as the branch's, or EQ and NE, unswapped, which read
+    // values[0] and values[1] the comparison's operands and `condition` as the branch's, or EQ and NE, unswapped, which read
     // the parity flag too (#2922); values[2] and values[3] the select's values where the comparison holds and where it
     // doesn't, `width` the select's and `source_width` the comparison's (tier1_select_expand's records). The conversions
     // (FLOAT_CONVERT, `scale` its kind: BUSTER_TIER1_FLOAT_FROM_SIGNED and the others, `width` and `source_width` the
@@ -472,14 +473,16 @@ typedef enum Tier1SelectRule
 // - FROM_UNSIGNED, uitofp of an integer narrower than 64 bits: its zero extension's, which the 32-bit form converts
 //   exactly below 2^16 and the 64-bit form of the scratch register's copy for an I32;
 // - TO_SIGNED and TO_UNSIGNED, fptosi to 8 to 64 bits and fptoui to 8 to 32: cvttss2si or cvttsd2si, a narrow result
-//   zero-extended into its canonical storage, and an unsigned 32-bit one converted to 64 bits, whose low 32 are its;
+//   zero-extended into its canonical storage. An unsigned I32 uses the target's vcvtts*2usi where admitted (#4271),
+//   raising invalid outside its range; other targets convert to signed 64 bits and keep the low 32;
 // - RESIZE, fext and ftrunc: cvtss2sd and cvtsd2ss;
 // - FROM_BITS and TO_BITS, a bitcast between an F32 and an I32 or an F64 and an I64: movd or movq.
 // Each conversion to a floating value zeroes its destination first (xorps), but a resize: cvtsi2s* writes its low
 // element alone, which would otherwise wait for the register's last writer.
 // TIER1_RULE_FLOAT_CONVERT_WIDE is an unsigned I64's (#141), FROM_UNSIGNED or TO_UNSIGNED by its `scale`.
-// The fixed-register path (tier1_select_fixed) holds the software sequence or, for FROM_UNSIGNED on targets
-// admitting its EVEX register form, a cleared destination and a direct conversion using MXCSR rounding.
+// The fixed-register path (tier1_select_fixed) holds the software sequence or, on targets admitting the precision's
+// EVEX register form (Tier1SelectHoles.unsigned_i64_float_forms), one conversion: for FROM_UNSIGNED a cleared
+// destination and vcvtusi2ss or vcvtusi2sd, rounded by MXCSR; for TO_UNSIGNED vcvttss2usi or vcvttsd2usi alone (#4235).
 #define BUSTER_TIER1_FLOAT_FROM_SIGNED 0
 #define BUSTER_TIER1_FLOAT_FROM_UNSIGNED 1
 #define BUSTER_TIER1_FLOAT_TO_SIGNED 2
@@ -858,7 +861,8 @@ struct Tier1SelectHoles
     bool sse;
     // The target has AVX2 (Tier1EmitPrepared.avx2): without it, a VEX target's 32-byte vectors take AVX's forms alone.
     bool avx2;
-    // Bits 0 and 1 allow the target's unsigned qword register conversion to float and double.
+    // The target's unsigned conversions (tier1_select_unsigned_qword_forms): bits 0 and 1 allow a qword to float and
+    // to double, bits 2 and 3 the truncation from float and from double to a qword (#4235), bits 4 and 5 to a dword (#4271).
     uint8_t unsigned_i64_float_forms;
     // The opmask register a floating select's blend may write (TIER1_RULE_FLOAT_BLEND, #2842), k1, or 0 for none: the CFG
     // consumer's where the target has AVX512VL and the function has no mask values, so that no opmask register holds a
@@ -1034,9 +1038,10 @@ static const Tier1SelectMaskForms* tier1_select_mask_forms(uint32_t width)
 
 // The scalar SSE forms of a floating value of each width (#141): single precision's (4 bytes), double precision's (8),
 // then a row of none for any other width, which no target's allow-list takes (the consumer then refuses its record:
-// TIER1_EMIT_TARGET). Moves from and to memory, the arithmetic in IR_FADD's order, ucomis, the bits from and to a general
-// register, the conversions from a 32- or 64-bit integer (a row of its result's width) and to one, truncating (a row
-// of its operand's width), and the other precision's (a row of its operand's: cvtss2sd widens, cvtsd2ss narrows).
+// TIER1_EMIT_TARGET). Moves from and to memory, the arithmetic in IR_FADD's order, ucomis (the quiet comparison) and
+// comis (the signaling one, tier1_select_float_compare_form), the bits from and to a general register, the conversions
+// from a 32- or 64-bit integer (a row of its result's width) and to one, truncating (a row of its operand's width), and
+// the other precision's (a row of its operand's: cvtss2sd widens, cvtsd2ss narrows).
 typedef struct Tier1SelectFloatForms Tier1SelectFloatForms;
 struct Tier1SelectFloatForms
 {
@@ -1044,6 +1049,7 @@ struct Tier1SelectFloatForms
     uint16_t store;
     uint16_t arithmetic[4];
     uint16_t compare;
+    uint16_t signaling_compare;
     uint16_t from_general;
     uint16_t to_general;
     uint16_t from_integer[2];
@@ -1054,46 +1060,46 @@ struct Tier1SelectFloatForms
 static const Tier1SelectFloatForms tier1_select_float_forms_table[9] =
 {
     {
-        X86_FORM_MOVSS_X_XM32, X86_FORM_MOVSS_XM32_X, { X86_FORM_ADDSS_X_XM32, X86_FORM_SUBSS_X_XM32, X86_FORM_MULSS_X_XM32, X86_FORM_DIVSS_X_XM32 }, X86_FORM_UCOMISS_X_XM32,
+        X86_FORM_MOVSS_X_XM32, X86_FORM_MOVSS_XM32_X, { X86_FORM_ADDSS_X_XM32, X86_FORM_SUBSS_X_XM32, X86_FORM_MULSS_X_XM32, X86_FORM_DIVSS_X_XM32 }, X86_FORM_UCOMISS_X_XM32, X86_FORM_COMISS_X_XM32,
         X86_FORM_MOVD_X_RM32, X86_FORM_MOVD_RM32_X, { X86_FORM_CVTSI2SS_X_RM32, X86_FORM_CVTSI2SS_X_RM64 }, { X86_FORM_CVTTSS2SI_R32_XM32, X86_FORM_CVTTSS2SI_R64_XM32 },
         X86_FORM_CVTSS2SD_X_XM32,
     },
     {
-        X86_FORM_MOVSD_X_XM64, X86_FORM_MOVSD_XM64_X, { X86_FORM_ADDSD_X_XM64, X86_FORM_SUBSD_X_XM64, X86_FORM_MULSD_X_XM64, X86_FORM_DIVSD_X_XM64 }, X86_FORM_UCOMISD_X_XM64,
+        X86_FORM_MOVSD_X_XM64, X86_FORM_MOVSD_XM64_X, { X86_FORM_ADDSD_X_XM64, X86_FORM_SUBSD_X_XM64, X86_FORM_MULSD_X_XM64, X86_FORM_DIVSD_X_XM64 }, X86_FORM_UCOMISD_X_XM64, X86_FORM_COMISD_X_XM64,
         X86_FORM_MOVQ_X_RM64, X86_FORM_MOVQ_RM64_X, { X86_FORM_CVTSI2SD_X_RM32, X86_FORM_CVTSI2SD_X_RM64 }, { X86_FORM_CVTTSD2SI_R32_XM64, X86_FORM_CVTTSD2SI_R64_XM64 },
         X86_FORM_CVTSD2SS_X_XM64,
     },
     {
-        X86_FORM_NONE, X86_FORM_NONE, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, { X86_FORM_NONE, X86_FORM_NONE },
+        X86_FORM_NONE, X86_FORM_NONE, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, { X86_FORM_NONE, X86_FORM_NONE },
         { X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE,
     },
     // A vector's (#141), 16, 32 and 64 bytes: its loads, stores, spills and reloads, vmovdqu32 at its width.
     {
-        X86_FORM_VMOVDQU32_X_XM128, X86_FORM_VMOVDQU32_XM128_X, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
+        X86_FORM_VMOVDQU32_X_XM128, X86_FORM_VMOVDQU32_XM128_X, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
         { X86_FORM_NONE, X86_FORM_NONE }, { X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE,
     },
     {
-        X86_FORM_VMOVDQU32_Y_YM256, X86_FORM_VMOVDQU32_YM256_Y, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
+        X86_FORM_VMOVDQU32_Y_YM256, X86_FORM_VMOVDQU32_YM256_Y, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
         { X86_FORM_NONE, X86_FORM_NONE }, { X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE,
     },
     {
-        X86_FORM_VMOVDQU32_Z_ZM512, X86_FORM_VMOVDQU32_ZM512_Z, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
+        X86_FORM_VMOVDQU32_Z_ZM512, X86_FORM_VMOVDQU32_ZM512_Z, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
         { X86_FORM_NONE, X86_FORM_NONE }, { X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE,
     },
     // A 16- and a 32-byte vector's at a target without AVX512VL (#1281): AVX's vmovdqu of its xmm or ymm register, which
     // names registers below 16 alone, as the vector class's are.
     {
-        X86_FORM_VMOVDQU_X_XM128, X86_FORM_VMOVDQU_XM128_X, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
+        X86_FORM_VMOVDQU_X_XM128, X86_FORM_VMOVDQU_XM128_X, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
         { X86_FORM_NONE, X86_FORM_NONE }, { X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE,
     },
     {
-        X86_FORM_VMOVDQU_Y_YM256, X86_FORM_VMOVDQU_YM256_Y, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
+        X86_FORM_VMOVDQU_Y_YM256, X86_FORM_VMOVDQU_YM256_Y, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
         { X86_FORM_NONE, X86_FORM_NONE }, { X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE,
     },
     // A 16-byte vector's at a target without AVX (#141's SSE targets): legacy movups, which leaves no upper half to keep
     // there (a target without AVX has no ymm register).
     {
-        X86_FORM_MOVUPS_X_XM, X86_FORM_MOVUPS_XM_X, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
+        X86_FORM_MOVUPS_X_XM, X86_FORM_MOVUPS_XM_X, { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE,
         { X86_FORM_NONE, X86_FORM_NONE }, { X86_FORM_NONE, X86_FORM_NONE }, X86_FORM_NONE,
     },
 };
@@ -1101,6 +1107,19 @@ static const Tier1SelectFloatForms tier1_select_float_forms_table[9] =
 static const Tier1SelectFloatForms* tier1_select_float_forms(uint32_t width)
 {
     return &tier1_select_float_forms_table[width == 4 ? 0 : width == 8 ? 1 : width == 16 ? 3 : width == 32 ? 4 : width == 64 ? 5 : 2];
+}
+
+// The scalar comparison into the flags of operands of `width` bytes for a floating pattern's `condition` (#4233): ucomis,
+// IEC 60559's quiet comparison, for == and != (EQ and NE), which raises invalid for a signaling NaN alone; and comis,
+// its signaling one, for every other condition, which are C's <, <=, > and >= (FCMP's LT to GE, and a fused branch's or
+// select's UGT and UGE, or their negations ULE and ULT): those raise invalid for a quiet NaN too (C23 F.3), as Tier 0's
+// cmpsd of LT_OS and LE_OS and clang's code under FENV_ACCESS do. The IR doesn't record FENV_ACCESS, so every
+// relational comparison is the signaling one. Both set ZF, PF and CF alike, so the flags' readers don't change.
+static uint16_t tier1_select_float_compare_form(uint32_t width, uint32_t condition)
+{
+    const Tier1SelectFloatForms* forms = tier1_select_float_forms(width);
+    const bool quiet = condition == IR_EQ || condition == IR_NE;
+    return quiet ? forms->compare : forms->signaling_compare;
 }
 
 // The vector class's loads, stores, spills and reloads of a value of `width` bytes: a floating value's movss or movsd, and
@@ -3546,14 +3565,15 @@ static Tier1SelectRecords tier1_select_expand(const Tier1SelectHoles* holes)
     }
     case TIER1_RULE_FLOAT_COMPARE:
     {
-        // ucomis sets ZF, PF and CF: 0, 0, 0 for greater, 0, 0, 1 for less, 1, 0, 0 for equal and 1, 1, 1 for unordered.
-        // a > b is seta and a >= b setae; a < b and a <= b are b > a and b >= a. a == b is ZF without PF, a != b either.
+        // comis (ucomis for == and !=, tier1_select_float_compare_form) sets ZF, PF and CF: 0, 0, 0 for greater, 0, 0, 1 for
+        // less, 1, 0, 0 for equal and 1, 1, 1 for unordered. a > b is seta and a >= b setae; a < b and a <= b are b > a and
+        // b >= a. a == b is ZF without PF, a != b either.
         const uint32_t condition = holes->condition;
         const bool swapped = !holes->compare_memory && (condition == IR_LT || condition == IR_LE);
         const uint8_t first = tier1_select_vector_register(swapped ? holes->right : holes->left);
         const uint8_t second = tier1_select_vector_register(swapped ? holes->left : holes->right);
         // A folded address is in the general class and may die in the result's register. Read it before clearing an
-        // aliased result, with mov's zero preserving ucomis's flags as for an integer memory comparison.
+        // aliased result, with mov's zero preserving the comparison's flags as for an integer memory comparison.
         const bool aliases = holes->compare_memory &&
                              (((holes->memory.mode & BUSTER_X86_MODE_BASE) != 0 && destination == holes->memory.rm) ||
                               ((holes->memory.mode & BUSTER_X86_MODE_INDEX) != 0 && destination == holes->memory.index));
@@ -3562,7 +3582,7 @@ static Tier1SelectRecords tier1_select_expand(const Tier1SelectHoles* holes)
             tier1_select_append(&result, tier1_select_register_record(X86_FORM_XOR_R32_RM32, destination, destination));
         }
         X86Instruction comparison = holes->compare_memory ? holes->memory : tier1_select_register_record(X86_FORM_NONE, first, second);
-        comparison.form = tier1_select_float_forms(width)->compare;
+        comparison.form = tier1_select_float_compare_form(width, condition);
         comparison.reg = first;
         tier1_select_append(&result, comparison);
         if (aliases)
@@ -3586,7 +3606,9 @@ static Tier1SelectRecords tier1_select_expand(const Tier1SelectHoles* holes)
     case TIER1_RULE_FLOAT_BRANCH_COMPARE:
     {
         X86Instruction comparison = holes->compare_memory ? holes->memory : tier1_select_register_record(X86_FORM_NONE, tier1_select_vector_register(holes->left), tier1_select_vector_register(holes->right));
-        comparison.form = tier1_select_float_forms(width)->compare;
+        // The branch's condition is UGT or UGE, or their negations ULE and ULT: C's <, <=, > and >=, whose comparison
+        // signals (tier1_select_float_compare_form) however the branch reads its flags.
+        comparison.form = tier1_select_float_compare_form(width, holes->condition);
         comparison.reg = tier1_select_vector_register(holes->left);
         tier1_select_append(&result, comparison);
         tier1_select_append(&result, (X86Instruction){ .form = tier1_select_condition_branches[holes->condition] });
@@ -3595,16 +3617,17 @@ static Tier1SelectRecords tier1_select_expand(const Tier1SelectHoles* holes)
     }
     case TIER1_RULE_FLOAT_SELECT_COMPARE:
     {
-        // ucomis, then the select's mov and cmov (#2791), whose condition is the branch's: true for unordered operands only
+        // comis, then the select's mov and cmov (#2791), whose condition is the branch's: true for unordered operands only
         // negated. The comparison's operands are in the vector class, so the general destination holds neither. == and !=
-        // (#2922) take their equal value only where ZF is set and PF clear: the select's true value for ==, its false value
-        // for !=, then cmovne and cmovp of the other one, as clang's select of an `fcmp oeq`. Where the destination holds
-        // that other value, the scratch register keeps it for the cmovp past the cmove of the equal value.
+        // (#2922) compare by ucomis (tier1_select_float_compare_form, #4233) and take their equal value only where ZF is
+        // set and PF clear: the select's true value for ==, its false value for !=, then cmovne and cmovp of the other
+        // one, as clang's select of an `fcmp oeq`. Where the destination holds that other value, the scratch register
+        // keeps it for the cmovp past the cmove of the equal value.
         X86Instruction comparison = holes->compare_memory ? holes->memory : tier1_select_register_record(X86_FORM_NONE, tier1_select_vector_register(holes->left), tier1_select_vector_register(holes->right));
-        comparison.form = tier1_select_float_forms(holes->source_width)->compare;
+        const uint32_t condition = holes->condition;
+        comparison.form = tier1_select_float_compare_form(holes->source_width, condition);
         comparison.reg = tier1_select_vector_register(holes->left);
         tier1_select_append(&result, comparison);
-        const uint32_t condition = holes->condition;
         if (condition == IR_EQ || condition == IR_NE)
         {
             const uint16_t* moves = tier1_select_condition_moves[width == 8];
@@ -3665,9 +3688,12 @@ static Tier1SelectRecords tier1_select_expand(const Tier1SelectHoles* holes)
         case BUSTER_TIER1_FLOAT_TO_SIGNED:
         case BUSTER_TIER1_FLOAT_TO_UNSIGNED:
         {
-            // An unsigned 32-bit result is the low half of the 64-bit conversion, whose range holds it.
+            // The unsigned dword form raises invalid at its own range's limits (#4271). Without it, preserve the
+            // signed qword conversion whose low half holds every in-range unsigned dword.
+            const bool native_unsigned = holes->scale == BUSTER_TIER1_FLOAT_TO_UNSIGNED && width == 4 && (holes->unsigned_i64_float_forms & (source_width == 4 ? 16u : 32u)) != 0;
             const bool wide = width == 8 || (holes->scale == BUSTER_TIER1_FLOAT_TO_UNSIGNED && width == 4);
-            tier1_select_append(&result, tier1_select_register_record(tier1_select_float_forms(source_width)->to_integer[wide], destination, tier1_select_vector_register(holes->left)));
+            const uint16_t form = native_unsigned ? (source_width == 4 ? X86_FORM_VCVTTSS2USI_R32_XM32 : X86_FORM_VCVTTSD2USI_R32_XM64) : tier1_select_float_forms(source_width)->to_integer[wide];
+            tier1_select_append(&result, tier1_select_register_record(form, destination, tier1_select_vector_register(holes->left)));
             if (width < 4)
             {
                 tier1_select_append(&result, tier1_select_register_record(width == 1 ? X86_FORM_MOVZX_R32_RM8 : X86_FORM_MOVZX_R32_RM16, destination, destination));
@@ -3739,6 +3765,18 @@ static Tier1SelectRecords tier1_select_expand(const Tier1SelectHoles* holes)
             // Legacy destinations and EVEX merge inputs both get a dependency-breaking zero.
             tier1_select_append(&result, tier1_select_register_record(X86_FORM_XORPS_X_XM128, x, x));
         }
+        else if (holes->condition == BUSTER_TIER1_FLOAT_TO_UNSIGNED && width == 8)
+        {
+            // An unsigned I64 (#4235), which a plan folds only for a target with the EVEX form, as #3767's from a qword:
+            // vcvttss2usi or vcvttsd2usi of the loaded value. A consumer whose target lacks it refuses the record.
+            record.form = holes->source_width == 4 ? X86_FORM_VCVTTSS2USI_R64_XM32 : X86_FORM_VCVTTSD2USI_R64_XM64;
+        }
+        else if (holes->condition == BUSTER_TIER1_FLOAT_TO_UNSIGNED && width == 4 && (holes->unsigned_i64_float_forms & (holes->source_width == 4 ? 16u : 32u)) != 0)
+        {
+            // The same single-use load proof applies at every target. Its native unsigned dword form also preserves
+            // the conversion's invalid flag at the dword limits, as the register form does (#4271).
+            record.form = holes->source_width == 4 ? X86_FORM_VCVTTSS2USI_R32_XM32 : X86_FORM_VCVTTSD2USI_R32_XM64;
+        }
         else
         {
             // Truncate to a general register. An unsigned I32 fits in the signed 64-bit conversion's result.
@@ -3775,7 +3813,8 @@ static uint32_t tier1_select_fixed_registers(uint32_t rule)
 {
     const uint32_t divide = (1u << X86_REGISTER_RAX) | (1u << X86_REGISTER_RDX);
     // An unsigned I64's conversion (#141) writes the scratch register alone, which no value lives in: nothing is saved for
-    // it, but its sequence takes the path's room.
+    // it, but its sequence takes the path's room. A target's single EVEX conversion (#4235) writes no scratch register at
+    // all; the reservation of the one no value lives in costs it nothing.
     return rule == TIER1_RULE_DIVIDE || rule == TIER1_RULE_DIVIDE_RECIPROCAL || rule == TIER1_RULE_MULTIPLY_HIGH ? divide : rule == TIER1_RULE_SHIFT ? 1u << X86_REGISTER_RCX :
            rule == TIER1_RULE_FLOAT_CONVERT_WIDE ? 1u << BUSTER_TIER1_SELECT_SCRATCH : 0;
 }
@@ -3996,6 +4035,16 @@ static uint32_t tier1_select_fixed(const Tier1SelectHoles* holes, X86Instruction
         records[count++] = tier1_select_register_record(forms->from_general, xs, scratch);
         records[count++] = tier1_select_register_record(width == 8 ? X86_FORM_PADDQ_X_XM128 : X86_FORM_PADDD_X_XM128, x, xs);
     }
+    else if (holes->rule == TIER1_RULE_FLOAT_CONVERT_WIDE && holes->scale == BUSTER_TIER1_FLOAT_TO_UNSIGNED &&
+             (holes->unsigned_i64_float_forms & (holes->source_width == 4 ? 4u : 8u)) != 0)
+    {
+        // A floating value x to an unsigned I64 on a target with the precision's EVEX truncation (#4235): vcvttss2usi or
+        // vcvttsd2usi, x unchanged, clang's code for C's conversion there. Its only flags are the conversion's own: invalid
+        // where x is unordered or its integral part is outside U64's range (Annex F's, a value of -1 or less among them),
+        // and inexact for a fraction in range. It writes the destination alone, neither scratch register.
+        const uint16_t form = holes->source_width == 4 ? X86_FORM_VCVTTSS2USI_R64_XM32 : X86_FORM_VCVTTSD2USI_R64_XM64;
+        records[count++] = tier1_select_register_record(form, holes->destination, tier1_select_vector_register(holes->left));
+    }
     else if (holes->rule == TIER1_RULE_FLOAT_CONVERT_WIDE)
     {
         // A floating value x to an unsigned I64 (#141), x unchanged, raising the floating exceptions C's conversion raises
@@ -4006,6 +4055,8 @@ static uint32_t tier1_select_fixed(const Tier1SelectHoles* holes, X86Instruction
         // writes: cmovb keeps x's own bits, movq or movd, cvtts*2si and lea leave them, and cmovae takes the double. No
         // floating arithmetic runs, so the truncation's are the only flags: a subtraction of 2^63 from x would raise
         // inexact below it, and a second truncation invalid (#2562's spurious flags, and SIGFPE with invalid unmasked).
+        // The comparison stays the quiet one, not C's < (#4233's comis): it is no comparison of the program's, and a NaN x
+        // raises invalid in the truncation already, which C's conversion raises, so it is the only record that does.
         const uint8_t x = tier1_select_vector_register(holes->left);
         const uint8_t xs = BUSTER_TIER1_SELECT_FLOAT_SCRATCH;
         const uint8_t d = holes->destination;
@@ -4161,8 +4212,8 @@ struct Tier1SelectPlan
     const uint8_t* symbol_access;
     uint32_t symbol_count;
     // The target bits the plan was selected by (Tier1SelectForest.unsigned_qword_forms): a folded unsigned I64's
-    // conversion is vcvtusi2ss or vcvtusi2sd's memory form, which a consumer for a target without it refuses
-    // (TIER1_EMIT_TARGET).
+    // conversion is vcvtusi2ss or vcvtusi2sd's memory form, or vcvttss2usi or vcvttsd2usi's (#4235), which a consumer
+    // for a target without it refuses (TIER1_EMIT_TARGET).
     uint8_t unsigned_qword_forms;
 };
 
@@ -4229,9 +4280,12 @@ struct Tier1SelectForest
     // Whether the function has vectors (#141, ir_function_has_vectors_path): one scan of it, so that a function without
     // one pays no node's vector checks (tier1_select_candidates).
     bool vectors;
-    // The output target's vcvtusi2ss and vcvtusi2sd from a qword, bit 0 and bit 1 (tier1_select_unsigned_qword_forms):
-    // an unsigned I64's single-use load folds into the precision's (#3767). Its register path's software sequence, any
-    // other target's, reads its source five times, so the plan decides the fold and not the expansion. 0 folds none.
+    // The output target's vcvtusi2ss and vcvtusi2sd from a qword, bits 0 and 1, and vcvttss2usi and vcvttsd2usi to one,
+    // bits 2 and 3 (tier1_select_unsigned_qword_forms): an unsigned I64's single-use load folds into the precision's
+    // (#3767), and a floating value's single-use load into its truncation to an unsigned I64 (#4235). Their register
+    // path's software sequences, any other target's, read their source several times, so the plan decides the fold and
+    // not the expansion. Bits 4 and 5 also name the truncation to an unsigned dword (#4271), whose load folds with
+    // or without the native form. 0 folds no unsigned I64 conversion.
     uint8_t unsigned_qword_forms;
 };
 
@@ -4705,6 +4759,8 @@ static uint32_t tier1_select_argument_type(const IrFunction* function, const IrC
 #define BUSTER_TIER1_SELECT_CHAIN_INDEX 6
 #define BUSTER_TIER1_SELECT_CONTEXT_INDEX 7
 #define BUSTER_TIER1_SELECT_ASYNC_CONTEXT_INDEX 8
+#define BUSTER_TIER1_SELECT_ERROR_INDEX 9
+#define BUSTER_TIER1_SELECT_SWIFT_RESULT_INDEX 10
 #define BUSTER_TIER1_PLACE_VECTOR 1
 #define BUSTER_TIER1_PLACE_STACK 2
 // A by-value aggregate's place (#789): its ABI record says where its bytes go (tier1_select_location_parts, or its stack
@@ -4792,11 +4848,18 @@ static bool tier1_select_aggregate_record(const IrPassed* record)
     return record != 0 && (record->size != 0 || record->location.kind == BUSTER_ABI_LOCATION_IGNORE);
 }
 
+// Swift's error argument carries the pointee in r12. The IR parameter is the address of the callee's frame copy.
+static bool tier1_select_swift_error(const IrPassed* record)
+{
+    return record != 0 && record->size == 0 && record->location.kind == BUSTER_ABI_LOCATION_REGISTERS && record->location.registers[0] == BUSTER_ABI_R12;
+}
+
 // Whether parameter `parameter` is a by-value aggregate (#789, tier1_select_aggregate_record), whose IR value is a ptr to
 // its bytes, the function's own copy (tier1_emit_cfg.c's frame object, or its stack slots in the incoming area).
 static bool tier1_select_aggregate_parameter(const IrFunction* function, uint32_t parameter)
 {
-    return tier1_select_aggregate_record(tier1_select_parameter_record(function, parameter));
+    const IrPassed* record = tier1_select_parameter_record(function, parameter);
+    return tier1_select_aggregate_record(record) || tier1_select_swift_error(record);
 }
 
 // Whether node `node` is a parameter where the entry puts it, in its incoming register or slot: IR_PARAM, but a by-value
@@ -4819,7 +4882,9 @@ static Tier1SelectPlace tier1_select_record_place(const IrPassed* record)
     }
     index = reg == BUSTER_ABI_R10 ? BUSTER_TIER1_SELECT_CHAIN_INDEX :
             reg == BUSTER_ABI_R13 ? BUSTER_TIER1_SELECT_CONTEXT_INDEX :
-            reg == BUSTER_ABI_R14 ? BUSTER_TIER1_SELECT_ASYNC_CONTEXT_INDEX : index;
+            reg == BUSTER_ABI_R14 ? BUSTER_TIER1_SELECT_ASYNC_CONTEXT_INDEX :
+            reg == BUSTER_ABI_R12 ? BUSTER_TIER1_SELECT_ERROR_INDEX :
+            reg == BUSTER_ABI_RAX ? BUSTER_TIER1_SELECT_SWIFT_RESULT_INDEX : index;
     const bool vector = reg != BUSTER_ABI_REGISTER_NONE && (reg & 0xe0) == BUSTER_ABI_REGISTER_VECTOR;
     const uint8_t kind = tier1_select_aggregate_record(record)                   ? BUSTER_TIER1_PLACE_AGGREGATE
                          : record->location.kind == BUSTER_ABI_LOCATION_STACK ? BUSTER_TIER1_PLACE_STACK
@@ -4855,7 +4920,7 @@ static Tier1SelectPlace tier1_select_argument_place(const IrFunction* function, 
 static bool tier1_select_context_place(Tier1SelectPlace place)
 {
     return place.kind == BUSTER_TIER1_PLACE_GENERAL &&
-           (place.index == BUSTER_TIER1_SELECT_CONTEXT_INDEX || place.index == BUSTER_TIER1_SELECT_ASYNC_CONTEXT_INDEX);
+           (place.index == BUSTER_TIER1_SELECT_CONTEXT_INDEX || place.index == BUSTER_TIER1_SELECT_ASYNC_CONTEXT_INDEX || place.index == BUSTER_TIER1_SELECT_ERROR_INDEX);
 }
 
 // The bytes a call's arguments take in its outgoing area: its records' total where it has them (#789), else the 8-byte
@@ -4877,8 +4942,8 @@ static uint32_t tier1_select_call_stack_bytes(const IrFunction* function, const 
 typedef struct Tier1SelectPart Tier1SelectPart;
 struct Tier1SelectPart
 {
+    uint16_t offset;
     uint8_t reg;
-    uint8_t offset;
     uint8_t bytes;
 };
 
@@ -4964,6 +5029,16 @@ static bool tier1_select_part_payload(uint32_t bytes)
     return tier1_select_part_width(bytes) != bytes;
 }
 
+// Within a Swift pair both slots are eight bytes wide even though each carries four bytes.
+static uint32_t tier1_select_part_stack(AbiLocation location, uint32_t k)
+{
+    if (abi_swift_direct_location(location))
+    {
+        return (uint32_t)abi_swift_stack_position(location, k);
+    }
+    return location.stack_offset + (location.kind == BUSTER_ABI_LOCATION_STACK_PARTS ? k * BUSTER_ABI_SLOT_BYTES : 0);
+}
+
 // The parts of an aggregate argument or parameter of `size` bytes at `location` (#789, #141): in argument registers, a
 // SPLIT location's register and stack slot, or a STACK location's high or low eightbyte alone in its slot
 // (tier1_select_parts_of), or a PAYLOAD one's (#2798) record's vector payload alone in its slot of the payload's
@@ -4971,6 +5046,15 @@ static bool tier1_select_part_payload(uint32_t bytes)
 // register; none on the stack whole or ignored.
 static uint32_t tier1_select_location_parts(AbiLocation location, uint32_t size, Tier1SelectPart* parts)
 {
+    if (abi_swift_direct_location(location))
+    {
+        const uint32_t count = abi_swift_components_valid(location, size) ? abi_swift_part_count(location) : 0;
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            parts[k] = (Tier1SelectPart){ .reg = abi_swift_component_register(location, k), .offset = abi_swift_part_offset(location, k), .bytes = abi_swift_part_bytes(location, k) };
+        }
+        return count;
+    }
     // A FIRST location's (#1844: a transparent union of a stack slot of its own past 16 bytes, in its member's registers),
     // of the value's first 16 bytes alone.
     size = abi_location_size(location, size);
@@ -4987,6 +5071,17 @@ static uint32_t tier1_select_location_parts(AbiLocation location, uint32_t size,
     const bool prefix_slot = location.kind == BUSTER_ABI_LOCATION_STACK && (location.flags & BUSTER_ABI_FLAG_PREFIX) != 0;
     const uint32_t general = BUSTER_TIER1_SELECT_ARGUMENT_GENERAL | (size == BUSTER_ABI_SLOT_BYTES ? BUSTER_TIER0_CONTEXT_REGISTERS : 0);
     uint32_t count = taken ? tier1_select_parts_of(location.registers, high, low, location.kind != BUSTER_ABI_LOCATION_REGISTERS, size, general, BUSTER_ABI_VECTOR_ARGUMENTS, parts) : 0;
+    if (flags == BUSTER_ABI_FLAG_SWIFT_PAIR)
+    {
+        const bool stacked = location.kind == BUSTER_ABI_LOCATION_STACK_PARTS && location.registers[0] == BUSTER_ABI_SLOT_BYTES &&
+                             location.registers[1] == BUSTER_ABI_REGISTER_NONE;
+        count = size != 8 ? 0 : stacked ? 2 : registers || split ? tier1_select_parts_of(location.registers, false, false, split, 16, general, BUSTER_ABI_VECTOR_ARGUMENTS, parts) : 0;
+        count = count == 2 ? count : 0;
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            parts[k] = (Tier1SelectPart){ .reg = stacked ? BUSTER_ABI_REGISTER_NONE : location.registers[k], .offset = (uint8_t)(4 * k), .bytes = 4 };
+        }
+    }
     if (payload_slot || prefix_slot)
     {
         parts[0] = (Tier1SelectPart){ .reg = BUSTER_ABI_REGISTER_NONE, .offset = 0, .bytes = (uint8_t)(prefix_slot ? size : payload_bytes) };
@@ -5058,6 +5153,24 @@ static bool tier1_select_part_direct(Tier1SelectPart part)
 // function's own return loads straight from the result's address (tier1_select_part_direct). None for any other result. `parts` has room for BUSTER_TIER1_SELECT_RESULT_PARTS.
 static uint32_t tier1_select_result_parts(AbiReturn result, uint32_t size, Tier1SelectPart* parts)
 {
+    if (abi_swift_direct_result(result))
+    {
+        const uint32_t count = abi_swift_result_components(result);
+        if (size < abi_swift_result_extent(result))
+        {
+            return 0;
+        }
+        uint32_t placed = 0;
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            if (abi_x87_register(result.registers[k]))
+            {
+                continue;
+            }
+            parts[placed++] = (Tier1SelectPart){ .reg = result.registers[k], .offset = abi_swift_result_offset(result, k), .bytes = abi_swift_result_width(result, k) };
+        }
+        return placed;
+    }
     uint32_t vectors = 0;
     while (vectors < BUSTER_ABI_RESULT_PARTS && result.registers[vectors] == (uint8_t)(BUSTER_ABI_REGISTER_VECTOR | vectors))
     {
@@ -5072,6 +5185,15 @@ static uint32_t tier1_select_result_parts(AbiReturn result, uint32_t size, Tier1
                        (result.part_bytes == 16 || result.part_bytes == 32 || result.part_bytes == 64) && size == vectors * result.part_bytes;
     const bool registers = !split && result.kind == BUSTER_ABI_RESULT_REGISTERS && result.registers[2] == BUSTER_ABI_REGISTER_NONE && result.registers[3] == BUSTER_ABI_REGISTER_NONE;
     uint32_t count = registers ? tier1_select_parts_of(result.registers, (result.flags & BUSTER_ABI_FLAG_HIGH) != 0, false, false, size, BUSTER_TIER1_SELECT_RESULT_GENERAL, 2, parts) : 0;
+    if (result.flags == BUSTER_ABI_FLAG_SWIFT_PAIR && size == 8 && registers && result.part_bytes == 4 && result.registers[1] != BUSTER_ABI_REGISTER_NONE)
+    {
+        count = tier1_select_parts_of(result.registers, false, false, false, 16, BUSTER_TIER1_SELECT_RESULT_GENERAL, 2, parts);
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            parts[k].offset = (uint8_t)(4 * k);
+            parts[k].bytes = 4;
+        }
+    }
     for (uint32_t k = 0; split && k < vectors; k += 1)
     {
         parts[k] = (Tier1SelectPart){ .reg = result.registers[k], .offset = (uint8_t)(k * result.part_bytes), .bytes = result.part_bytes };
@@ -5095,7 +5217,7 @@ static bool tier1_select_call_wide(const IrFunction* function, const IrCall* cal
     for (uint32_t argument = 0; call->abi != 0 && argument < call->argument_count; argument += 1)
     {
         const IrPassed* record = tier1_select_argument_record(function, call, argument);
-        Tier1SelectPart parts[2];
+        Tier1SelectPart parts[BUSTER_ABI_SWIFT_MAX_PARTS];
         const uint32_t count = tier1_select_location_whole(record->location) ? 0 : tier1_select_location_parts(record->location, record->size, parts);
         for (uint32_t k = 0; k < count; k += 1)
         {
@@ -5113,7 +5235,7 @@ static bool tier1_select_parameters_wide(const IrFunction* function)
     for (uint32_t parameter = 0; function->parameter_passed != 0 && parameter < function->parameter_count; parameter += 1)
     {
         const IrPassed* record = tier1_select_parameter_record(function, parameter);
-        Tier1SelectPart parts[2];
+        Tier1SelectPart parts[BUSTER_ABI_SWIFT_MAX_PARTS];
         const uint32_t count = tier1_select_location_whole(record->location) ? 0 : tier1_select_location_parts(record->location, record->size, parts);
         for (uint32_t k = 0; k < count; k += 1)
         {
@@ -5152,8 +5274,8 @@ static uint32_t tier1_select_result_slot(const Tier1SelectPart* parts, uint32_t 
 }
 
 // The part a function's own result loads `k`th of its `count` parts on the way out (#3299), from the address in general
-// register `source`: the parts in order, but a general register's part loaded straight from the address
-// (tier1_select_part_direct) into `source` itself, which goes last, so that no load reads the address after another
+// register `source`: the parts in order, but a general register's part that overwrites `source` itself
+// (whether loaded directly or from staging), which goes last, so that no load reads the address after another
 // overwrote it. Its registers differ, so one part at most is that.
 static uint32_t tier1_select_result_order(const Tier1SelectPart* parts, uint32_t count, uint8_t source, uint32_t k)
 {
@@ -5161,7 +5283,7 @@ static uint32_t tier1_select_result_order(const Tier1SelectPart* parts, uint32_t
     for (uint32_t j = 0; j < count; j += 1)
     {
         const bool general = (parts[j].reg & 0xe0) != BUSTER_ABI_REGISTER_VECTOR;
-        last = general && tier1_select_part_direct(parts[j]) && parts[j].reg == source ? j : last;
+        last = general && parts[j].reg == source ? j : last;
     }
     return last == count ? k : k + 1 == count ? last : k < last ? k : k + 1;
 }
@@ -5188,12 +5310,16 @@ static bool tier1_select_record_supported(const IrPassed* record, uint32_t type)
     const bool floating = tier1_select_float_width(type) != 0;
     const bool vector = reg != BUSTER_ABI_REGISTER_NONE && (reg & 0xe0) == BUSTER_ABI_REGISTER_VECTOR;
     const bool stacked = location.kind == BUSTER_ABI_LOCATION_STACK && location.stack_offset % BUSTER_ABI_SLOT_BYTES == 0 && location.stack_offset < BUSTER_TIER1_SELECT_MAX_STACK_OFFSET;
-    Tier1SelectPart parts[2];
+    Tier1SelectPart parts[BUSTER_ABI_SWIFT_MAX_PARTS];
     bool supported = false;
     if (location.kind == BUSTER_ABI_LOCATION_IGNORE)
     {
         // Whatever its IR type: an empty struct's argument, of no bytes, is its class's value (ir_typed_call).
         supported = location.flags == 0;
+    }
+    else if (tier1_select_swift_error(record))
+    {
+        supported = type == IR_I64 && location.flags == 0 && location.registers[1] == BUSTER_ABI_REGISTER_NONE;
     }
     else if (record->size == 0)
     {
@@ -5218,7 +5344,7 @@ static bool tier1_select_record_supported(const IrPassed* record, uint32_t type)
         // So is a FIRST location's (#1844), whose parts are its first 16 bytes' alone; a FIRST location on the stack whole
         // isn't taken (tier1_select_location_whole).
         supported = type == IR_PTR && abi_location_prefix_valid(location, record->size) &&
-                    (abi_location_flags(location) & ~(BUSTER_ABI_FLAG_HIGH | BUSTER_ABI_FLAG_LOW | BUSTER_ABI_FLAG_PAYLOAD | BUSTER_ABI_FLAG_FIRST)) == 0 &&
+                    (abi_swift_direct_location(location) ? count != 0 : abi_location_flags(location) == BUSTER_ABI_FLAG_SWIFT_PAIR ? count == 2 : (abi_location_flags(location) & ~(BUSTER_ABI_FLAG_HIGH | BUSTER_ABI_FLAG_LOW | BUSTER_ABI_FLAG_PAYLOAD | BUSTER_ABI_FLAG_FIRST)) == 0) &&
                     (placed || (whole && stacked && record->size <= BUSTER_TIER1_SELECT_MAX_STACK_AGGREGATE));
     }
     return supported;
@@ -5229,6 +5355,10 @@ static bool tier1_select_record_supported(const IrPassed* record, uint32_t type)
 // packs into 10 bytes, isn't one). How many parts, or 0.
 static uint32_t tier1_select_x87_parts(AbiReturn result, uint32_t size)
 {
+    if (abi_swift_direct_result(result))
+    {
+        return size >= abi_swift_result_extent(result) ? abi_swift_x87_results(result) : 0;
+    }
     const bool first = result.kind == BUSTER_ABI_RESULT_REGISTERS && result.registers[0] == BUSTER_ABI_REGISTER_X87 && result.part_bytes == 16 && result.registers[2] == BUSTER_ABI_REGISTER_NONE &&
                        result.registers[3] == BUSTER_ABI_REGISTER_NONE;
     const uint32_t count = !first ? 0 : result.registers[1] == (BUSTER_ABI_REGISTER_X87 | 1) ? 2 : result.registers[1] == BUSTER_ABI_REGISTER_NONE ? 1 : 0;
@@ -5244,7 +5374,7 @@ static bool tier1_select_result_supported(AbiReturn result, uint32_t size)
 {
     Tier1SelectPart parts[BUSTER_TIER1_SELECT_RESULT_PARTS];
     const uint32_t high = size != 0 ? BUSTER_ABI_FLAG_HIGH : 0;
-    const bool flags = (result.flags & ~(BUSTER_ABI_FLAG_SIGN | BUSTER_ABI_FLAG_ZERO | high)) == 0;
+    const bool flags = (abi_swift_direct_result(result) && abi_swift_result_components(result) != 0) || (result.kind == BUSTER_ABI_RESULT_MEMORY && result.flags == BUSTER_ABI_RESULT_SWIFT_INDIRECT) || (result.flags & ~(BUSTER_ABI_FLAG_SIGN | BUSTER_ABI_FLAG_ZERO | high)) == 0;
     const bool registers = tier1_select_result_parts(result, size, parts) != 0;
     return flags && (size == 0 || registers || tier1_select_x87_parts(result, size) != 0 || result.kind == BUSTER_ABI_RESULT_MEMORY || result.kind == BUSTER_ABI_RESULT_IGNORE);
 }
@@ -5310,7 +5440,7 @@ static bool tier1_select_call_abi(const IrFunction* function, uint32_t node, con
 // on (tier1_select_argument_part_slots).
 static uint32_t tier1_select_argument_slots(const IrPassed* record)
 {
-    Tier1SelectPart parts[2];
+    Tier1SelectPart parts[BUSTER_ABI_SWIFT_MAX_PARTS];
     const uint32_t count = record != 0 && record->size != 0 && !tier1_select_location_whole(record->location) ? tier1_select_location_parts(record->location, record->size, parts) : 0;
     uint32_t slots = 0;
     for (uint32_t k = 0; k < count; k += 1)
@@ -5625,7 +5755,8 @@ static bool tier1_select_call_supported(const IrFunction* function, uint32_t nod
         // object its into operand is the address of, as parts or through the hidden pointer (tier1_emit_call).
         // A chained indirect variadic call (#148) isn't one (#1411's review): its callee would wait in rax
         // (tier1_select_callee_register), which its al then overwrites; the typed stream's adapter refuses it too (ir_lower).
-        const bool clobbered = function->op[node] == IR_CALL_INDIRECT && call.variadic && tier1_select_call_chained(function, &call);
+        const bool swift_hidden = call.abi != 0 && call.abi <= function->abi_call_count && abi_hidden_register(function->abi_calls[call.abi - 1].call.result) == BUSTER_ABI_RAX;
+        const bool clobbered = function->op[node] == IR_CALL_INDIRECT && (call.variadic || swift_hidden) && tier1_select_call_chained(function, &call);
         supported = call.argument_count <= BUSTER_TIER1_SELECT_MAX_ARGUMENTS && tier1_select_call_arity(&call) && tier1_select_call_result(function->type[node]) &&
                     tier1_select_call_abi(function, node, &call) && !clobbered;
         // Argument staging is the frame planner's: calls past the red zone's capacity reserve a frame object. Selection
@@ -6098,12 +6229,13 @@ static bool tier1_select_may_recur(const IrFunction* function)
 static bool tier1_select_equality_select(const Tier1SelectForest* forest, uint32_t select, uint32_t tested);
 
 // The comparison `tested`, an FCMP of F32 or F64 values by <, <=, > or >= that only `root`'s pattern uses, as the
-// pattern's own (#141, TIER1_RULE_FLOAT_BRANCH_COMPARE): ucomis of its operands, swapped for < and <=, and the unsigned
-// condition that reads its flags, UGT (ja) for a strict one and UGE (jae) for the other, which are false for unordered
-// operands; with `negated`, their negations ULE and ULT (jbe and jb), which are true for them, as !(a > b) and
-// !(a >= b) are. == and != read the parity flag too, which a single jump can't: a branch tests their truth value
-// instead. A select's two cmovs can (`equality`, TIER1_RULE_FLOAT_SELECT_COMPARE, #2922): their operands in order, and
-// the predicate, negated to the other one, since !(a == b) is a != b for unordered operands too.
+// pattern's own (#141, TIER1_RULE_FLOAT_BRANCH_COMPARE): comis of its operands (C's signaling comparison, #4233),
+// swapped for < and <=, and the unsigned condition that reads its flags, UGT (ja) for a strict one and UGE (jae) for
+// the other, which are false for unordered operands; with `negated`, their negations ULE and ULT (jbe and jb), which
+// are true for them, as !(a > b) and !(a >= b) are, and whose comparison still signals. == and != read the parity flag
+// too, which a single jump can't: a branch tests their truth value instead. A select's two cmovs can (`equality`,
+// TIER1_RULE_FLOAT_SELECT_COMPARE, #2922): their operands in order, and the predicate, negated to the other one, since
+// !(a == b) is a != b for unordered operands too, and both are quiet.
 static bool tier1_select_float_comparison(const Tier1SelectForest* forest, uint32_t root, uint32_t tested, bool negated, bool equality, Tier1SelectPattern* pattern)
 {
     const IrFunction* function = forest->function;
@@ -6125,9 +6257,10 @@ static bool tier1_select_float_comparison(const Tier1SelectForest* forest, uint3
     return result;
 }
 
-// Fold the memory operand in ucomis's actual order, after normalizing < and <= to > and >=. Equality may exchange
-// operands: its result and exception flags are symmetric, including unordered inputs. The load-motion proof is at
-// the final consumer, not the original FCMP, so fusing a later select cannot move a load past an intervening access.
+// Fold the memory operand in the comparison's actual order (comis's, or ucomis's for == and !=), after normalizing < and
+// <= to > and >=. Equality may exchange operands: its result and exception flags are symmetric, including unordered
+// inputs. The load-motion proof is at the final consumer, not the original FCMP, so fusing a later select cannot move a
+// load past an intervening access.
 // A select keeps its two result values in slots 2 and 3; an indexed pointer then remains a value instead of an index.
 static inline __attribute__((always_inline)) void tier1_select_add_float_comparison(const Tier1SelectForest* forest, uint32_t node, Tier1SelectCandidates* candidates, Tier1SelectPattern pattern, uint32_t select_width)
 {
@@ -8093,8 +8226,9 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
     }
     // Conversions (BUSTER_TIER1_FLOAT_FROM_SIGNED and the others): from an I8 to I64 signed, and an I1 to I64 unsigned, to
     // a floating value; from one to an I8 to I64, signed or unsigned; between the two precisions; and the bits of an F32
-    // as an I32's or an F64 as an I64's, and back. An unsigned I64's, whose values past INT64_MAX no single conversion
-    // takes, is TIER1_RULE_FLOAT_CONVERT_WIDE's sequence.
+    // as an I32's or an F64 as an I64's, and back. An unsigned I64's, whose values past INT64_MAX no signed conversion
+    // takes, is TIER1_RULE_FLOAT_CONVERT_WIDE's: the precision's single EVEX conversion where the plan's target has it
+    // (`native`, Tier1SelectForest.unsigned_qword_forms), costed as a signed one's, else its sequence.
     else if ((float_width != 0 && ((op == IR_SITOFP && function->type[a] >= IR_I8 && function->type[a] <= IR_I64) || (op == IR_UITOFP && function->type[a] >= IR_I1 && function->type[a] <= IR_I64))) ||
              (operand_float != 0 && ((op == IR_FPTOSI && type >= IR_I8 && type <= IR_I64) || (op == IR_FPTOUI && type >= IR_I8 && type <= IR_I64))) ||
              (float_width != 0 && operand_float != 0 && (op == IR_FTRUNC || op == IR_FEXT)) ||
@@ -8103,6 +8237,9 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
     {
         const uint32_t source = function->type[a];
         const bool wide = (op == IR_UITOFP && source == IR_I64) || (op == IR_FPTOUI && type == IR_I64);
+        // vcvtusi2ss and vcvtusi2sd are bits 0 and 1, vcvttss2usi and vcvttsd2usi bits 2 and 3 (#4235).
+        const uint32_t qword_form = op == IR_UITOFP ? (float_width == 4 ? 1u : 2u) : (operand_float == 4 ? 4u : 8u);
+        const bool native = wide && (forest->unsigned_qword_forms & qword_form) != 0;
         base.rule = wide ? TIER1_RULE_FLOAT_CONVERT_WIDE : TIER1_RULE_FLOAT_CONVERT;
         base.values[0] = a;
         base.width = (uint8_t)(float_width != 0 ? float_width : tier1_select_memory_width(type));
@@ -8114,13 +8251,13 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
         {
             base.source_width = 8;
         }
-        base.intrinsic_cost = op == IR_BITCAST ? 1 : wide ? 10 : 2;
+        base.intrinsic_cost = op == IR_BITCAST ? 1 : wide && !native ? 10 : 2;
         tier1_select_add_candidate(&candidates, base);
-        // An unsigned I64's load folds only where the plan's target has vcvtusi2ss or vcvtusi2sd's memory form (#3767):
-        // the software sequence of any other reads its source five times (TIER1_RULE_FLOAT_CONVERT_WIDE).
-        const bool unsigned_qword = op == IR_UITOFP && source == IR_I64 && (forest->unsigned_qword_forms & (float_width == 4 ? 1u : 2u)) != 0;
-        const bool from_integer = (op == IR_SITOFP && (source == IR_I32 || source == IR_I64)) || (op == IR_UITOFP && source == IR_I32) || unsigned_qword;
-        const bool to_integer = (op == IR_FPTOSI && (type == IR_I32 || type == IR_I64)) || (op == IR_FPTOUI && type == IR_I32);
+        // An unsigned I64's conversion folds its load only where the plan's target has the precision's EVEX memory form,
+        // vcvtusi2ss's or vcvtusi2sd's (#3767), vcvttss2usi's or vcvttsd2usi's (#4235): the software sequence of any
+        // other reads its source several times (TIER1_RULE_FLOAT_CONVERT_WIDE).
+        const bool from_integer = (op == IR_SITOFP && (source == IR_I32 || source == IR_I64)) || (op == IR_UITOFP && source == IR_I32) || (op == IR_UITOFP && native);
+        const bool to_integer = (op == IR_FPTOSI && (type == IR_I32 || type == IR_I64)) || (op == IR_FPTOUI && type == IR_I32) || (op == IR_FPTOUI && native);
         const bool resize = op == IR_FEXT || op == IR_FTRUNC;
         if ((from_integer || to_integer || resize) && tier1_select_load_folds(forest, node, a))
         {
@@ -8131,39 +8268,48 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
             // (above) converts its register's 8 bytes.
             folded.condition = base.scale;
             folded.source_width = op == IR_UITOFP ? (uint8_t)tier1_select_memory_width(source) : base.source_width;
-            folded.intrinsic_cost = unsigned_qword ? 2 : base.intrinsic_cost;
             tier1_select_fold(forest, node, a, &folded);
             tier1_select_memory(forest, node, function->a[a], &folded, 0);
             tier1_select_add_candidate(&candidates, folded);
         }
-        // An integer constant's conversion is the floating constant it converts to, rounded as cvtsi2s* rounds under the
-        // default rounding mode, to nearest: C's conversion on this host computes it so.
+        // An integer constant's conversion is the floating constant it converts to only where the format holds the
+        // integer exactly (#4232): its magnitude's significant bits, from the highest set one to the lowest, fit the
+        // significand's 24 or 53, and every rounding mode then gives that value, which cvtsi2s* computes raising no
+        // flag. An inexact one stays a conversion at run time, whose rounding and inexact flag the floating environment
+        // decides: the IR carries no FENV_ACCESS state, so the rule is SCCP's (ir_optimize_float_conversion, #2720) and
+        // the checker's lowering's (#2678). It is restated here, not called: tier1_select_benchmark.c builds the selector
+        // in a translation unit without the optimizer. An I64's minimum is exact (one bit), UINT64_MAX not (64).
         uint64_t integer = 0;
         if ((op == IR_SITOFP || op == IR_UITOFP) && tier1_select_constant(function, a, &integer))
         {
             const uint32_t bits = ir_type_bits[source];
-            const uint64_t magnitude = bits < 64 ? integer & ((UINT64_C(1) << bits) - 1) : integer;
-            const int64_t signed_value = bits < 64 ? (int64_t)(magnitude << (64 - bits)) >> (64 - bits) : (int64_t)magnitude;
-            Tier1SelectPattern folded = base;
-            folded.rule = TIER1_RULE_FLOAT_CONSTANT;
-            folded.values[0] = BUSTER_IR_NONE;
-            folded.source_width = 0;
-            folded.scale = 0;
-            if (float_width == 8)
+            const uint64_t unsigned_value = bits < 64 ? integer & ((UINT64_C(1) << bits) - 1) : integer;
+            const int64_t signed_value = bits < 64 ? (int64_t)(unsigned_value << (64 - bits)) >> (64 - bits) : (int64_t)unsigned_value;
+            const uint64_t magnitude = op == IR_SITOFP && signed_value < 0 ? ~(uint64_t)signed_value + 1 : unsigned_value;
+            const uint32_t significant = magnitude == 0 ? 0 : 64 - (uint32_t)__builtin_clzll(magnitude) - (uint32_t)__builtin_ctzll(magnitude);
+            if (significant <= (float_width == 8 ? 53u : 24u))
             {
-                const double converted = op == IR_SITOFP ? (double)signed_value : (double)magnitude;
-                memcpy(&folded.immediate, &converted, sizeof(converted));
+                Tier1SelectPattern folded = base;
+                folded.rule = TIER1_RULE_FLOAT_CONSTANT;
+                folded.values[0] = BUSTER_IR_NONE;
+                folded.source_width = 0;
+                folded.scale = 0;
+                if (float_width == 8)
+                {
+                    const double converted = op == IR_SITOFP ? (double)signed_value : (double)unsigned_value;
+                    memcpy(&folded.immediate, &converted, sizeof(converted));
+                }
+                else
+                {
+                    const float converted = op == IR_SITOFP ? (float)signed_value : (float)unsigned_value;
+                    uint32_t pattern = 0;
+                    memcpy(&pattern, &converted, sizeof(converted));
+                    folded.immediate = pattern;
+                }
+                folded.intrinsic_cost = folded.immediate == 0 ? 1 : 2;
+                tier1_select_fold(forest, node, a, &folded);
+                tier1_select_add_candidate(&candidates, folded);
             }
-            else
-            {
-                const float converted = op == IR_SITOFP ? (float)signed_value : (float)magnitude;
-                uint32_t pattern = 0;
-                memcpy(&pattern, &converted, sizeof(converted));
-                folded.immediate = pattern;
-            }
-            folded.intrinsic_cost = folded.immediate == 0 ? 1 : 2;
-            tier1_select_fold(forest, node, a, &folded);
-            tier1_select_add_candidate(&candidates, folded);
         }
     }
     else if (op == IR_RET && a != BUSTER_IR_NONE && operand_float != 0)
@@ -8192,7 +8338,7 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
     }
     // A by-value aggregate parameter (#789): its copy's address, a frame object's past the IR's slots (or its stack slots'
     // in the incoming area, tier1_emit_cfg.c), as a frame object's is (TIER1_RULE_STACK_ADDRESS).
-    else if (op == IR_PARAM && type == IR_PTR && tier1_select_aggregate_parameter(function, a))
+    else if (op == IR_PARAM && (type == IR_PTR || type == IR_I64) && tier1_select_aggregate_parameter(function, a))
     {
         base.rule = TIER1_RULE_STACK_ADDRESS;
         base.immediate = (uint64_t)function->slot_count + a;
@@ -8932,10 +9078,10 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
             folded.values[3] = c;
             tier1_select_add_comparison(forest, node, &candidates, folded, base.width);
         }
-        // A floating comparison (#2791): its ucomis, then the select's mov and cmovCC. For == and != a cmovne and a cmovp
-        // (#2922), where the condition is their comparison or its copy (ir_truth.c's), no truth value's chain of theirs,
-        // and the select's values don't recur through it (tier1_select_recurrent); the grammar takes the same
-        // (tier1_burs_recurrent_equalities).
+        // A floating comparison (#2791): its comis (#4233), then the select's mov and cmovCC. For == and != ucomis, and a
+        // cmovne and a cmovp (#2922), where the condition is their comparison or its copy (ir_truth.c's), no truth
+        // value's chain of theirs, and the select's values don't recur through it (tier1_select_recurrent); the grammar
+        // takes the same (tier1_burs_recurrent_equalities).
         else if (tier1_select_float_comparison(forest, node, tested, negated, true, &folded))
         {
             folded.rule = TIER1_RULE_FLOAT_SELECT_COMPARE;
@@ -9293,7 +9439,7 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
         .function = function,
         .symbol_access = symbol_access,
         .symbol_count = symbol_access != 0 ? symbol_count : 0,
-        .unsigned_qword_forms = unsigned_qword_forms & 3u,
+        .unsigned_qword_forms = unsigned_qword_forms & 63u,
     };
     if (!arguments)
     {
@@ -9370,12 +9516,16 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
     if (error == TIER1_SELECT_OK && function->parameter_passed != 0)
     {
         bool supported = function->parameter_count <= BUSTER_TIER1_SELECT_MAX_ARGUMENTS && tier1_select_result_supported(function->result_abi, function->result_size) &&
-                         (function->result_size == 0 || function->result_type == IR_PTR) && function->result_size <= BUSTER_TIER1_SELECT_MAX_RESULT_COPY;
+                         (function->result_size == 0 || function->result_type == IR_PTR) &&
+                         (function->result_size <= BUSTER_TIER1_SELECT_MAX_RESULT_COPY || abi_swift_direct_result(function->result_abi));
         // A parameter's record never r10, a static chain's (#148), which only a call's argument may be.
         for (uint32_t p = 0; supported && p < function->parameter_count; p += 1)
         {
             const IrPassed* record = tier1_select_parameter_record(function, p);
-            supported = tier1_select_record_supported(record, function->parameter_types[p]) &&
+            const bool hidden = p == 0 && abi_hidden_register(function->result_abi) == BUSTER_ABI_RAX && function->parameter_types[p] == IR_I64 &&
+                                record->size == 0 && record->location.kind == BUSTER_ABI_LOCATION_REGISTERS && record->location.registers[0] == BUSTER_ABI_RAX &&
+                                record->location.registers[1] == BUSTER_ABI_REGISTER_NONE && record->location.flags == 0;
+            supported = (hidden || tier1_select_record_supported(record, function->parameter_types[p])) &&
                         !(record->location.kind == BUSTER_ABI_LOCATION_REGISTERS && record->location.registers[0] == BUSTER_ABI_R10);
         }
         error = supported ? error : TIER1_SELECT_ERROR_UNSUPPORTED;
@@ -9725,13 +9875,18 @@ static Tier1SelectError tier1_select_plan_verified(const IrFunction* function, c
     return tier1_select_plan_checked(function, dominance, symbol_access, symbol_count, unsigned_qword_forms, output, scratch, false, result, error_node);
 }
 
-// Whether a target allows vcvtusi2ss (bit 0) and vcvtusi2sd (bit 1) from a qword (AVX512F's): an unsigned I64's
-// conversion's single record, from a register (Tier1SelectHoles.unsigned_i64_float_forms) or, folded by a plan for the
-// target, from its load (Tier1SelectForest.unsigned_qword_forms, #3767).
+// Whether a target allows vcvtusi2ss (bit 0) and vcvtusi2sd (bit 1) from a qword, and vcvttss2usi (bit 2) and
+// vcvttsd2usi (bit 3) to one, and their dword truncations (bits 4 and 5, #4271). These AVX512F forms convert from a register
+// (Tier1SelectHoles.unsigned_i64_float_forms) or, folded by a plan for the target, from its load
+// (Tier1SelectForest.unsigned_qword_forms, #3767 and #4235).
 static uint8_t tier1_select_unsigned_qword_forms(const uint8_t* allowed_forms)
 {
     return (uint8_t)(x86_target_form_allowed(allowed_forms, X86_FORM_VCVTUSI2SS_X_X_RM64) |
-                     (x86_target_form_allowed(allowed_forms, X86_FORM_VCVTUSI2SD_X_X_RM64) << 1));
+                     (x86_target_form_allowed(allowed_forms, X86_FORM_VCVTUSI2SD_X_X_RM64) << 1) |
+                     (x86_target_form_allowed(allowed_forms, X86_FORM_VCVTTSS2USI_R64_XM32) << 2) |
+                     (x86_target_form_allowed(allowed_forms, X86_FORM_VCVTTSD2USI_R64_XM64) << 3) |
+                     (x86_target_form_allowed(allowed_forms, X86_FORM_VCVTTSS2USI_R32_XM32) << 4) |
+                     (x86_target_form_allowed(allowed_forms, X86_FORM_VCVTTSD2USI_R32_XM64) << 5));
 }
 
 static X86Instruction tier1_select_memory_holes(const Tier1SelectPattern* pattern, const uint8_t* registers, uint32_t first)
@@ -9905,6 +10060,8 @@ static const uint8_t tier1_select_parameter_registers[] =
     X86_REGISTER_R10,
     X86_REGISTER_R13,
     X86_REGISTER_R14,
+    X86_REGISTER_R12,
+    [BUSTER_TIER1_SELECT_SWIFT_RESULT_INDEX] = X86_REGISTER_RAX,
 };
 
 // The plan and allocation are validated internal compiler products. All records receive the same independent target,

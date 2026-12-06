@@ -13,9 +13,14 @@
 //   orders    two functions of the same statements in another order have the same size: a statement's code does not
 //             depend on the one before it (a temporary's register left taken shows as another register, whose
 //             encoding has another length, in the next).
+//   volatile  programs given a volatile object's address, whose accesses to it are counted (#4196): each the
+//             object's whole width, as many as clang's.
 
 #include <elf.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +28,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 #if defined(__has_feature)
@@ -42,6 +48,8 @@ struct TapeTestCase
     int64_t argument;
     int64_t expected;
     const char* source;
+    const char* source_path;   // regression source under tests/, when source is NULL
+    bool loud;                 // compiled without -w too: no warning the path looks for may take it off the path
 };
 
 static const TapeTestCase tape_test_cases[] = {
@@ -53,8 +61,12 @@ struct TapeTestRefusal
 {
     const char* name;
     const char* source;
+    const char* source_path;   // regression source under tests/, when source is NULL
     const char* reason;        // where set, the path's reason must hold it: the unit leaves for this rule and no other
     bool loud;             // compiled without -w: the unit leaves for a warning that -w would turn off
+    bool loud_too;         // a semantic refusal: also leaves with warnings enabled, for the same reason
+    bool pic;              // compiled as position-independent code: an object another module may define is reached
+                           // through the GOT
 };
 
 // A unit whose functions `first` and `second` have the same statements in another order.
@@ -84,7 +96,141 @@ static const TapeTestOrder tape_test_orders[] = {
     },
 };
 
+// 300 terms of a sum, 600 tokens: a type name that holds them is longer than a small unit's window (512 new tokens,
+// front_small_unit), so that a window ends inside it wherever it starts.
+#define BUSTER_TAPE_TEST_TERMS_10 " + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0"
+#define BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_10 BUSTER_TAPE_TEST_TERMS_10 BUSTER_TAPE_TEST_TERMS_10 BUSTER_TAPE_TEST_TERMS_10 BUSTER_TAPE_TEST_TERMS_10
+#define BUSTER_TAPE_TEST_TERMS_300 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50 BUSTER_TAPE_TEST_TERMS_50
+
 static const TapeTestRefusal tape_test_refusals[] = {
+    {
+        .name = "evaluated preprocessor addition overflow (#4307)",
+        .source_path = "tests/tape/preprocessor-overflow/add.c",
+        .reason = "a directive's expression the front doesn't take",
+        .loud = true,
+    },
+    {
+        .name = "evaluated preprocessor subtraction overflow (#4307)",
+        .source_path = "tests/tape/preprocessor-overflow/subtract.c",
+        .reason = "a directive's expression the front doesn't take",
+        .loud = true,
+    },
+    {
+        .name = "evaluated preprocessor multiplication overflow (#4307)",
+        .source_path = "tests/tape/preprocessor-overflow/multiply.c",
+        .reason = "a directive's expression the front doesn't take",
+        .loud = true,
+    },
+    {
+        .name = "evaluated preprocessor negation overflow (#4307)",
+        .source_path = "tests/tape/preprocessor-overflow/negate.c",
+        .reason = "a directive's expression the front doesn't take",
+        .loud = true,
+    },
+    {
+        .name = "evaluated preprocessor signed left shift overflow (#4307)",
+        .source_path = "tests/tape/preprocessor-overflow/shift-signed.c",
+        .reason = "a directive's expression the front doesn't take",
+        .loud = true,
+    },
+    {
+        .name = "evaluated preprocessor unsigned left shift overflow (#4307)",
+        .source_path = "tests/tape/preprocessor-overflow/shift-unsigned.c",
+        .reason = "a directive's expression the front doesn't take",
+        .loud = true,
+    },
+    {
+        .name = "an atomic load from a packed member, including under -w (#4304)",
+        .source_path = "tests/tape/atomic-alignment/load-packed.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic store to a packed member, including under -w (#4304)",
+        .source_path = "tests/tape/atomic-alignment/store-packed.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic load from a nested packed record (#4304)",
+        .source_path = "tests/tape/atomic-alignment/load-nested.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic load from a packed array member (#4304)",
+        .source_path = "tests/tape/atomic-alignment/load-array.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic load from an explicitly packed member (#4304)",
+        .source_path = "tests/tape/atomic-alignment/load-member.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic store after pragma pack was restored (#4304)",
+        .source_path = "tests/tape/atomic-alignment/store-pragma.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic load after pragma pack inside a function (#4304)",
+        .source_path = "tests/tape/atomic-alignment/load-pragma-local.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic load through a reduced-alignment typedef (#4304)",
+        .source_path = "tests/tape/atomic-alignment/load-typedef.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic load through a block's reduced-alignment typedef (#4304)",
+        .source_path = "tests/tape/atomic-alignment/load-block-typedef.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic store to a reduced-alignment declaration (#4304)",
+        .source_path = "tests/tape/atomic-alignment/store-declaration.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "a later declaration cannot underalign an already emitted atomic (#4304)",
+        .source_path = "tests/tape/atomic-alignment/load-late-declaration.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "a packed atomic exchange uses the same alignment boundary (#4304)",
+        .source_path = "tests/tape/atomic-alignment/exchange-packed.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
+        .name = "a nonconstant comma operand in a file-scope initializer",
+        .source_path = "tests/tape/constant-initializers/comma-object.c",
+        .reason = "a comma operator in a constant initializer",
+    },
+    {
+        .name = "a volatile comma operand in a file-scope initializer",
+        .source_path = "tests/tape/constant-initializers/comma-volatile.c",
+        .reason = "a comma operator in a constant initializer",
+    },
+    {
+        .name = "a nonconstant comma operand in a static local initializer",
+        .source_path = "tests/tape/constant-initializers/comma-static-local.c",
+        .reason = "a comma operator in a constant initializer",
+    },
+    {
+        .name = "a nonconstant nested comma in an aggregate initializer",
+        .source_path = "tests/tape/constant-initializers/comma-aggregate.c",
+        .reason = "a comma operator in a constant initializer",
+    },
     {
         .name = "a syntax error",
         .source = "long run(long x)\n{\n    return x +;\n}\n",
@@ -324,6 +470,55 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "struct wide { _Alignas(32) long a; int b; };\nstatic long take(int n, ...)\n{\n    __builtin_va_list ap;\n    __builtin_va_start(ap, n);\n    long a = __builtin_va_arg(ap, struct wide).a;\n    __builtin_va_end(ap);\n    return a + n;\n}\nlong run(long x)\n{\n    return take(1, x);\n}\n",
     },
     {
+        // A record of 16 bytes with a __float128 in it (#4096): SSE and SSEUP, a vector register's where clang passes
+        // and returns it, and no class of the path's, which made it memory's (a caller read zeros, a callee crashed).
+        .name = "an argument that is a record of one __float128",
+        .source = "struct quad { __float128 v; };\nextern long take(struct quad q);\nstruct quad g;\nlong run(long x)\n{\n    return take(g) + x;\n}\n",
+        .reason = "an argument of a type the path doesn't pass",
+    },
+    {
+        .name = "a parameter that is a record of one __float128",
+        .source = "struct quad { __float128 v; };\nlong take(struct quad q) { return sizeof(q); }\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a parameter of an incomplete record type, or of one the path doesn't class",
+    },
+    {
+        .name = "a function that returns a record of one __float128",
+        .source = "struct quad { __float128 v; };\nstruct quad g;\nstruct quad make(void) { return g; }\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a function whose result's type the path doesn't return",
+    },
+    {
+        .name = "a call whose result is a record of one __float128",
+        .source = "struct quad { __float128 v; };\nextern struct quad make(void);\nstruct quad g;\nlong run(long x)\n{\n    g = make();\n    return x;\n}\n",
+        .reason = "a call whose result's type the path doesn't return",
+    },
+    {
+        .name = "va_arg of a record of one __float128",
+        .source = "struct quad { __float128 v; };\nstruct quad g;\nstatic long take(int n, ...)\n{\n    __builtin_va_list ap;\n    __builtin_va_start(ap, n);\n    g = __builtin_va_arg(ap, struct quad);\n    __builtin_va_end(ap);\n    return n;\n}\nlong run(long x)\n{\n    return take((int)x);\n}\n",
+        .reason = "va_arg of a type the path doesn't fetch",
+    },
+    {
+        .name = "an argument that is a record of an array of one __float128",
+        .source = "struct quads { __float128 v[1]; };\nextern long take(struct quads q);\nstruct quads g;\nlong run(long x)\n{\n    return take(g) + x;\n}\n",
+        .reason = "an argument of a type the path doesn't pass",
+    },
+    {
+        .name = "an argument that is a record around a record of one __float128",
+        .source = "struct quad { __float128 v; };\nstruct holder { struct quad q; };\nextern long take(struct holder h);\nstruct holder g;\nlong run(long x)\n{\n    return take(g) + x;\n}\n",
+        .reason = "an argument of a type the path doesn't pass",
+    },
+    {
+        // INTEGER, then SSEUP alone, which is SSE: a general register and a vector one.
+        .name = "an argument that is a union of a __float128 and a long",
+        .source = "union either { __float128 v; long l; };\nextern long take(union either e);\nlong run(long x)\n{\n    union either e;\n    e.l = x;\n    return take(e);\n}\n",
+        .reason = "an argument of a type the path doesn't pass",
+    },
+    {
+        // SSE, then SSEUP merged with SSE: two vector registers.
+        .name = "a parameter that is a union of a __float128 and two doubles",
+        .source = "union either { __float128 v; double d[2]; };\nlong take(union either e) { return (long)e.d[1]; }\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a parameter of an incomplete record type, or of one the path doesn't class",
+    },
+    {
         .name = "a designator in a scalar's compound literal",
         .source = "long run(long x)\n{\n    return (int){ [0] = (int)x };\n}\n",
     },
@@ -397,6 +592,36 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    double _Complex z = x;\n    return (long)__real__ z;\n}\n",
     },
     {
+        .name = "a complex floating member of unknown layout",
+        .source = "struct S { char c; _Complex float value; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
+        .reason = "a member of a type that has no objects",
+    },
+    {
+        .name = "a typedef array of complex integers whose layout is unknown",
+        .source = "typedef _Complex short C;\nstruct S { char c; C value[2]; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
+        .reason = "an array of a type that has no objects",
+    },
+    {
+        .name = "a member declared with the atomic qualifier",
+        .source = "struct S { char c; _Atomic int value; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
+        .reason = "a member of a type that has no objects",
+    },
+    {
+        .name = "an atomic pointer member through a typedef",
+        .source = "typedef _Atomic(char *) P;\nstruct S { char c; P value; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
+        .reason = "a member of a type that has no objects",
+    },
+    {
+        .name = "a _Float16 member of unknown layout",
+        .source = "union U { char c; _Float16 value; };\nlong run(long x) { return x + sizeof(union U); }\n",
+        .reason = "a member of a type that has no objects",
+    },
+    {
+        .name = "a packed __bf16 member of unknown layout",
+        .source = "struct __attribute__((packed)) S { char c; __bf16 value; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
+        .reason = "a member of a type that has no objects",
+    },
+    {
         .name = "a vector_size attribute on a member (only a typedef's makes a vector)",
         .source = "struct S { int v __attribute__((vector_size(16))); };\nlong run(long x)\n{\n    struct S s;\n    (void)s;\n    return x;\n}\n",
     },
@@ -432,6 +657,8 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "an extern array compared with null, its address loaded through the GOT (-Wtautological-pointer-compare)",
         .source = "extern int table[];\nlong run(long x)\n{\n    return x + (table != 0);\n}\n",
+        .reason = "-Wtautological-pointer-compare",
+        .loud = true,
     },
     {
         .name = "a char compared with a constant it can't hold (-Wtautological-constant-out-of-range-compare)",
@@ -462,6 +689,66 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "static const long table[2] = { 1, 2 };\nlong run(long x)\n{\n    return x + table[1]++;\n}\n",
     },
     {
+        .name = "an assignment to a local const pointer",
+        .source = "int x; void f(void) { int* const p = &x; p = 0; }\n",
+        .reason = "const object",
+    },
+    {
+        .name = "a compound assignment to a const pointer",
+        .source = "void f(int* const p) { p += 1; }\n",
+        .reason = "const object",
+    },
+    {
+        .name = "a postfix increment of a const pointer",
+        .source = "void f(char* const p) { p++; }\n",
+        .reason = "const object",
+    },
+    {
+        .name = "a prefix decrement of a const pointer reached through a pointer",
+        .source = "void f(int* const* p) { --*p; }\n",
+        .reason = "const object",
+    },
+    {
+        .name = "an assignment to a global const pointer",
+        .source = "int* const p = 0; void f(void) { p = 0; }\n",
+        .reason = "const object",
+    },
+    {
+        .name = "an assignment to a const pointer parameter",
+        .source = "void f(int* const p) { p = 0; }\n",
+        .reason = "const object",
+    },
+    {
+        .name = "an assignment to a const pointer qualified through a typedef",
+        .source = "typedef int* P; const P p = 0; void f(void) { p = 0; }\n",
+        .reason = "const object",
+    },
+    {
+        .name = "an assignment to a record with a const member",
+        .source = "struct S { const int x; }; struct S a, b; void f(void) { a = b; }\n",
+        .reason = "record with a const member",
+    },
+    {
+        .name = "an indirect assignment to a record with a nested const member",
+        .source = "struct S { const int x; }; struct T { struct S s; }; void f(struct T* a, struct T* b) { *a = *b; }\n",
+        .reason = "record with a const member",
+    },
+    {
+        .name = "an assignment to a record with a const array element",
+        .source = "struct S { const int xs[2]; }; void f(struct S* a, struct S* b) { *a = *b; }\n",
+        .reason = "record with a const member",
+    },
+    {
+        .name = "an assignment to a record containing a multidimensional array of records with a const pointer member",
+        .source = "union U { int* const p; long x; }; struct S { union U a[2][2]; }; void f(struct S* a, struct S* b) { *a = *b; }\n",
+        .reason = "record with a const member",
+    },
+    {
+        .name = "an assignment to a record with a const bit-field in an anonymous union",
+        .source = "struct S { union { const unsigned x : 1; unsigned y; }; }; void f(struct S* a, struct S* b) { *a = *b; }\n",
+        .reason = "record with a const member",
+    },
+    {
         .name = "a pointer to const passed where a pointer to non-const is (-Wincompatible-pointer-types-discards-qualifiers)",
         .source = "static long first(long* p)\n{\n    return *p;\n}\nlong run(long x)\n{\n    const long y = x;\n    return first(&y);\n}\n",
     },
@@ -474,12 +761,82 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    const long* a = &x;\n    const long** b = &a;\n    long** c = b;\n    return **c;\n}\n",
     },
     {
+        .name = "a pointer conversion dropping its volatile target qualifier",
+        .source = "int* f(volatile int* p) { return p; }\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "a volatile record's member's address returned as a pointer to non-volatile (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "struct S\n{\n    unsigned value;\n};\nstatic unsigned* address(volatile struct S* p)\n{\n    return &p->value;\n}\nlong run(long x)\n{\n    struct S s = { 1 };\n    return x + *address(&s);\n}\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "a volatile array passed for a void * (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "void* memset(void* p, int c, unsigned long n);\nstatic volatile char buffer[8];\nlong run(long x)\n{\n    memset(buffer, 0, 8);\n    return x;\n}\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "a conditional of a pointer to volatile and one to non-volatile made the latter (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "long run(long x)\n{\n    volatile long v = x;\n    long* p = x > 0 ? &v : &x;\n    return *p;\n}\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "a conditional whose second arm points to volatile, made a pointer to non-volatile (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "long run(long x)\n{\n    volatile long v = x;\n    long* p = x > 0 ? &x : &v;\n    return *p;\n}\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "a constant conditional whose other arm points to volatile, made a pointer to non-volatile (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "long run(long x)\n{\n    volatile long v = x;\n    long* p = 1 ? &x : &v;\n    return *p;\n}\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "a nested pointer's volatile dropped (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "long run(long x)\n{\n    volatile long* a = &x;\n    volatile long** b = &a;\n    long** c = b;\n    return **c;\n}\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "a const volatile object's address made a pointer to const alone (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "static const volatile long table[2] = { 1, 2 };\nlong run(long x)\n{\n    const long* p = table;\n    return x + p[1];\n}\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "a volatile record's array member returned as a pointer to non-volatile (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "struct S\n{\n    long a[2];\n};\nstatic long* first(volatile struct S* s)\n{\n    return s->a;\n}\nlong run(long x)\n{\n    struct S s = { { 1, 2 } };\n    return x + *first(&s);\n}\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "an indirect pointer's own const discarded by a conversion",
+        .source = "int** f(int* const* p) { return p; }\n",
+        .reason = "-Wincompatible-pointer-types-discards-qualifiers",
+    },
+    {
+        .name = "two function pointers whose parameter types differ in a volatile target qualifier",
+        .source = "void f(int (*p)(int*), int (*q)(volatile int*)) { p = q; }\n",
+        .reason = "pointer's conversion between types",
+    },
+    {
+        .name = "a block declaration changes a pointer parameter's volatile target qualification",
+        .source = "int f(volatile int*);\nlong run(long n) { int f(int*); return n; }\n",
+        .reason = "conflicts",
+    },
+    {
+        .name = "a const pointer above the second level",
+        .source = "int*** const p = 0;\n",
+        .reason = "qualified pointer above the second level",
+    },
+    {
         .name = "a format attribute's function: %d given a string (-Wformat)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%d\\n\", \"x\");\n    return x;\n}\n",
     },
     {
         .name = "a format attribute's function given a long for %d (-Wformat)",
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%d\", x);\n    return x;\n}\n",
+    },
+    {
+        .name = "a format attribute's function given a long long expression for %lx (-Wformat)",
+        .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%lx\", (unsigned)x + 0ULL);\n    return x;\n}\n",
+        .reason = "-Wformat",
     },
     {
         .name = "a format attribute's function: a format that isn't a literal, without data arguments (-Wformat-security)",
@@ -617,6 +974,70 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "repeated",
     },
     {
+        .name = "a 128-bit constant's left shift of a negative value (-Wshift-negative-value)",
+        .source = "long run(long x)\n{\n    __int128 v = ((__int128)0 - ((__int128)1 << 64)) << 2;\n    return x + (long)(v >> 64);\n}\n",
+        .reason = "a constant operation the full pipeline questions (a shift, a division by zero, an overflow)",
+    },
+    {
+        .name = "a signed 128-bit constant shifted to a result that needs more bits than it has (-Wshift-overflow)",
+        .source = "long run(long x)\n{\n    __int128 v = ((__int128)3 << 64) << 63;\n    return x + (long)(v >> 64);\n}\n",
+        .reason = "a constant operation the full pipeline questions (a shift, a division by zero, an overflow)",
+    },
+    {
+        .name = "a 128-bit constant multiplication that overflows (-Winteger-overflow)",
+        .source = "long run(long x)\n{\n    __int128 v = ((__int128)1 << 100) * ((__int128)1 << 40);\n    return x + (long)(v >> 64);\n}\n",
+        .reason = "a constant operation the full pipeline questions (a shift, a division by zero, an overflow)",
+    },
+    {
+        .name = "an int compared with a 128-bit constant it can't hold (-Wtautological-constant-out-of-range-compare)",
+        .source = "long run(long x)\n{\n    int i = (int)x;\n    return i == ((unsigned __int128)1 << 64);\n}\n",
+        .reason = "a comparison with a constant the operand's type doesn't hold (-Wtautological-constant-out-of-range-compare)",
+    },
+    {
+        .name = "an unsigned char compared with a negative 128-bit constant it can't hold (-Wtautological-constant-out-of-range-compare)",
+        .source = "long run(long x)\n{\n    unsigned char c = (unsigned char)x;\n    return c < ((__int128)0 - ((__int128)1 << 64));\n}\n",
+        .reason = "a comparison with a constant the operand's type doesn't hold (-Wtautological-constant-out-of-range-compare)",
+    },
+    {
+        .name = "an __int128 made a pointer without a cast (clang's error, -Wint-conversion)",
+        .source = "long run(long x)\n{\n    long* p = (__int128)x;\n    return *p;\n}\n",
+        .reason = "an integer made a pointer without a cast (-Wint-conversion)",
+    },
+    {
+        .name = "a pointer made an unsigned __int128 without a cast (clang's error, -Wint-conversion)",
+        .source = "long run(long x)\n{\n    unsigned __int128 u = &x;\n    return (long)u;\n}\n",
+        .reason = "a pointer made an integer without a cast (-Wint-conversion)",
+    },
+    {
+        .name = "a 128-bit constant past 64 bits stored in a long (-Wconstant-conversion)",
+        .source = "long run(long x)\n{\n    long l = ((unsigned __int128)1 << 70) + 5;\n    return x + l;\n}\n",
+        .reason = "an integer constant an implicit conversion changes (-Wconstant-conversion)",
+    },
+    {
+        .name = "a comparison's truth compared with 2 (-Wtautological-constant-out-of-range-compare)",
+        .source = "long run(long x)\n{\n    return (x > 3) == 2;\n}\n",
+        .reason = "a truth compared with a constant other than 0 or 1 (-Wtautological-constant-out-of-range-compare)",
+        .loud = true,
+    },
+    {
+        .name = "a _Bool compared with <= 1 (-Wtautological-constant-compare)",
+        .source = "long run(long x)\n{\n    _Bool b = x;\n    return b <= 1;\n}\n",
+        .reason = "a truth compared with 0 or 1 so that the comparison is decided (-Wtautological-constant-compare)",
+        .loud = true,
+    },
+    {
+        .name = "a | of two comparisons compared with > 1 (-Wtautological-constant-compare)",
+        .source = "long run(long x)\n{\n    return ((x > 3) | (x < 1)) > 1;\n}\n",
+        .reason = "a truth compared with 0 or 1 so that the comparison is decided (-Wtautological-constant-compare)",
+        .loud = true,
+    },
+    {
+        .name = "0 <= a conditional whose arms are comparisons (-Wtautological-constant-compare)",
+        .source = "long run(long x)\n{\n    return 0 <= (x ? (x > 3) : (x < 1));\n}\n",
+        .reason = "a truth compared with 0 or 1 so that the comparison is decided (-Wtautological-constant-compare)",
+        .loud = true,
+    },
+    {
         .name = "_Noreturn twice (-Wduplicate-decl-specifier)",
         .source = "_Noreturn void _Noreturn stop(void)\n{\n    for (;;)\n    {\n    }\n}\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "repeated",
@@ -671,6 +1092,21 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "compound assignment to a pointer",
     },
     {
+        .name = "an __int128 plus-assigned an array, a pointer (clang's error, -Wint-conversion; #4205)",
+        .source = "long run(long x)\n{\n    long a[2] = { x, 2 };\n    __int128 v = 0;\n    v += a;\n    return (long)v;\n}\n",
+        .reason = "of a pointer to an object that is neither a pointer nor a _Bool",
+    },
+    {
+        .name = "a long minus-assigned an array, a pointer (clang's error; #4205)",
+        .source = "long run(long x)\n{\n    long a[2] = { x, 2 };\n    long n = x;\n    n -= a;\n    return n;\n}\n",
+        .reason = "of a pointer to an object that is neither a pointer nor a _Bool",
+    },
+    {
+        .name = "a pointer and an __int128 operand of & (clang's error; #4205)",
+        .source = "long run(long x)\n{\n    long* p = &x;\n    return (long)(p & (__int128)1);\n}\n",
+        .reason = "an operator that pointer operands don't have",
+    },
+    {
         .name = "a discarded increment of a pointer to an incomplete struct",
         .source = "struct S;\nvoid f(struct S* p) { p++; }\n",
         .reason = "arithmetic on a pointer to an incomplete type",
@@ -704,6 +1140,116 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "an assignment of an incomplete struct",
         .source = "struct S;\nvoid f(struct S* p, struct S* q) { *p = *q; }\n",
         .reason = "an assignment of an incomplete record",
+    },
+    {
+        .name = "a local pointer initialized from a floating value",
+        .source = "void f(void) { int* p = 1.0; (void)p; }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a static pointer initialized from a floating value",
+        .source = "int* p = 1.0;\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a local floating object initialized from a null pointer",
+        .source = "void f(void) { float x = (void*)0; (void)x; }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a floating assignment to a pointer",
+        .source = "void f(int* p) { p = 1.0; (void)p; }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a pointer assignment to a floating object",
+        .source = "void f(int* p, double x) { x = p; (void)x; }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a floating value returned as a pointer",
+        .source = "int* f(void) { return 1.5; }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a pointer returned as a floating value",
+        .source = "double f(int* p) { return p; }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a floating value passed to a pointer parameter",
+        .source = "void g(int*); void f(void) { g(2.0); }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a pointer passed to a floating parameter",
+        .source = "void g(double); void f(int* p) { g(p); }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "pointer equality with a floating operand",
+        .source = "int f(int* p, double x) { return p == x; }\n",
+        .reason = "a comparison of a pointer with an operand that is neither a pointer nor an integer",
+    },
+    {
+        .name = "a floating operand ordered against a function pointer",
+        .source = "int f(void (*p)(void), double x) { return x < p; }\n",
+        .reason = "a comparison of a pointer with an operand that is neither a pointer nor an integer",
+    },
+    {
+        .name = "a cast from a pointer to a floating type",
+        .source = "double f(int* p) { return (double)p; }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a cast from a floating type to a pointer",
+        .source = "void* f(float x) { return (void*)x; }\n",
+        .reason = "a conversion between pointer and floating types",
+    },
+    {
+        .name = "a conditional with a pointer and a floating operand",
+        .source = "double f(int test, int* p, double x) { return test ? p : x; }\n",
+        .reason = "a conditional between pointer and floating types",
+    },
+    {
+        .name = "a constant conditional with a pointer and a floating operand",
+        .source = "double f(int* p, double x) { return 0 ? p : x; }\n",
+        .reason = "a conditional between pointer and floating types",
+    },
+    {
+        .name = "subtraction of pointers to different object types",
+        .source = "long f(int* p, char* q) { return p - q; }\n",
+        .reason = "subtraction of pointers to incompatible types",
+    },
+    {
+        .name = "a same-sized record used as the wrong argument type",
+        .source = "struct A { int a; }; struct B { int a; }; void g(struct A); void f(struct B b) { g(b); }\n",
+        .reason = "a record argument of another type",
+    },
+    {
+        .name = "a same-sized record used as the wrong result type",
+        .source = "struct A { int a; }; struct B { int a; }; struct A f(struct B b) { return b; }\n",
+        .reason = "a return of another type than the function's record",
+    },
+    {
+        .name = "one same-sized record initialized from another",
+        .source = "struct A { int a; }; struct B { int a; }; void f(struct B b) { struct A a = b; (void)a; }\n",
+        .reason = "an assignment between different record types",
+    },
+    {
+        .name = "one same-sized record assigned another",
+        .source = "struct A { int a; }; struct B { int a; }; void f(struct A* a, struct B b) { *a = b; }\n",
+        .reason = "an assignment between different record types",
+    },
+    {
+        .name = "a conditional between same-sized records of different types",
+        .source = "struct A { int a; }; struct B { int a; }; int f(int i, struct A a, struct B b) { return (i ? a : b).a; }\n",
+        .reason = "a conditional between different record types",
+    },
+    {
+        .name = "a constant conditional between same-sized records of different types",
+        .source = "struct A { int a; }; struct B { int a; }; int f(struct A a, struct B b) { return (0 ? a : b).a; }\n",
+        .reason = "a conditional between different record types",
     },
     {
         .name = "a parameter list's ... without a comma before it",
@@ -781,6 +1327,101 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "conflicts",
     },
     {
+        .name = "a function definition with a conflicting return type",
+        .source = "int f(void); long f(void) { return 0; }\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "a function prototype with a conflicting return type after the definition",
+        .source = "int f(void) { return 0; } long f(void);\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "two incompatible file-scope function prototypes",
+        .source = "int f(void); long f(void); long run(long x) { return x + f(); }\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "function redeclarations with incompatible pointer parameters",
+        .source = "void f(int* p); void f(long* p) { (void)p; }\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "function redeclarations with differently qualified pointees",
+        .source = "void f(const int* p); void f(int* p);\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "function redeclarations returning pointers to different array types",
+        .source = "int (*f(void))[3]; int (*f(void))[4];\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "function redeclarations returning pointers to different record types",
+        .source = "struct A; struct B; struct A* f(void); struct B* f(void);\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "an object definition with a conflicting type",
+        .source = "extern int x; long x = 3;\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "two extern declarations with conflicting qualifiers",
+        .source = "extern const int x; extern int x;\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "two tentative definitions with conflicting types",
+        .source = "int x; long x;\n",
+        .reason = "type conflicts",
+    },
+    {
+        .name = "a non-static object declaration following a static declaration",
+        .source = "static int x; int x; int* f(void) { return &x; }\n",
+        .reason = "conflicting linkage",
+    },
+    {
+        .name = "a static object declaration following an external declaration",
+        .source = "int x; static int x; int* f(void) { return &x; }\n",
+        .reason = "conflicting linkage",
+    },
+    {
+        .name = "a static function definition following an external declaration",
+        .source = "int f(void); static int f(void) { return 0; } int g(void) { return f(); }\n",
+        .reason = "conflicting linkage",
+    },
+    {
+        .name = "a block extern of the same name as an automatic object in the block",
+        .source = "void g(void) { int x; extern long x; }\n",
+        .reason = "conflicts with a local of the same scope",
+    },
+    {
+        .name = "a block extern of the same name as a static local in the block",
+        .source = "void g(void) { static int x; extern int x; }\n",
+        .reason = "conflicts with a local of the same scope",
+    },
+    {
+        .name = "a block extern of the same name as a typedef in the block",
+        .source = "void g(void) { typedef int T; extern int T; }\n",
+        .reason = "conflicts with a local of the same scope",
+    },
+    {
+        .name = "a block extern of the same name as an enumerator in the block",
+        .source = "void g(void) { enum { K = 1 }; extern int K; }\n",
+        .reason = "conflicts with a local of the same scope",
+    },
+    {
+        .name = "a block automatic declaration of the same name as an earlier extern",
+        .source = "void g(void) { extern int x; int x; x = 1; (void)x; }\n",
+        .reason = "a local declaration conflicts with a declaration with linkage in the same scope",
+    },
+    {
+        .name = "a block typedef of the same name as an earlier extern",
+        .source = "void g(void) { extern int T; typedef int T; }\n",
+        .reason = "a local declaration conflicts with a declaration with linkage in the same scope",
+    },
+    {
         .name = "an object declared thread-local, then not",
         .source = "extern _Thread_local long shared;\nlong shared;\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "thread-local",
@@ -796,9 +1437,150 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "__builtin_prefetch",
     },
     {
+        .name = "__builtin_prefetch's address that is an integer variable",
+        .source = "void f(int x) { __builtin_prefetch(x); }\n",
+        .reason = "__builtin_prefetch without an address",
+    },
+    {
+        .name = "__builtin_prefetch's floating access argument",
+        .source = "void f(int* p) { __builtin_prefetch(p, 0.0); }\n",
+        .reason = "__builtin_prefetch's arguments that aren't integer constants",
+    },
+    {
+        .name = "__builtin_nan's integer payload argument",
+        .source = "double f(void) { return __builtin_nan(1); }\n",
+        .reason = "a NaN builtin without a valid payload argument",
+    },
+    {
+        .name = "__builtin_nanf's missing payload argument in a static initializer",
+        .source = "float value = __builtin_nanf();\n",
+        .reason = "a NaN builtin without a valid payload argument",
+    },
+    {
+        // (#4209: clang folds a literal alone, and calls nan with another pointer.)
+        .name = "__builtin_nan of a pointer that isn't a string literal",
+        .source = "double f(const char* s) { return __builtin_nan(s); }\n",
+        .reason = "a NaN builtin whose payload isn't a string literal: a call at run time",
+    },
+    {
+        .name = "__builtin_nanf of a string literal plus an offset",
+        .source = "float f(void) { return __builtin_nanf(\"0x42\" + 1); }\n",
+        .reason = "a NaN builtin whose payload isn't a string literal: a call at run time",
+    },
+    {
+        .name = "__builtin_nan of a null pointer constant",
+        .source = "double f(void) { return __builtin_nan(0); }\n",
+        .reason = "a NaN builtin without a valid payload argument",
+    },
+    {
+        .name = "__builtin_nan of a prefix without digits",
+        .source = "double f(void) { return __builtin_nan(\"0x\"); }\n",
+        .reason = "a NaN builtin whose payload string clang doesn't read: a call at run time",
+    },
+    {
+        .name = "__builtin_nanl of an octal payload with a digit past 7",
+        .source = "long double f(void) { return __builtin_nanl(\"08\"); }\n",
+        .reason = "a NaN builtin whose payload string clang doesn't read: a call at run time",
+    },
+    {
+        .name = "__builtin_nanf of a payload with a capital octal prefix",
+        .source = "float f(void) { return __builtin_nanf(\"0O17\"); }\n",
+        .reason = "a NaN builtin whose payload string clang doesn't read: a call at run time",
+    },
+    {
+        .name = "__builtin_nan of a payload with a NUL in it",
+        .source = "double f(void) { return __builtin_nan(\"4\\0\"); }\n",
+        .reason = "a NaN builtin whose payload string clang doesn't read: a call at run time",
+    },
+    {
+        .name = "__builtin_nan of a payload that isn't a number, in a static initializer",
+        .source = "double value = __builtin_nan(\"1.5\");\n",
+        .reason = "a NaN builtin whose payload string clang doesn't read: a call at run time",
+    },
+    {
+        // (#4208: the full pipeline converts a 128-bit integer to a float with one rounding.)
+        .name = "an __int128 constant converted to float",
+        .source = "float f(void) { return (float)(__int128)0x4000004000000001LL; }\n",
+        .reason = "a conversion of a 128-bit integer the path doesn't make",
+    },
+    {
+        .name = "__builtin_infl given an argument",
+        .source = "long double f(void) { return __builtin_infl(1); }\n",
+        .reason = "an infinity builtin's argument count",
+    },
+    {
+        .name = "__builtin_inf given an argument in a static initializer",
+        .source = "double value = __builtin_inf(1);\n",
+        .reason = "an infinity builtin's argument count",
+    },
+    {
+        .name = "__builtin_trap given an argument",
+        .source = "void f(void) { __builtin_trap(1); }\n",
+        .reason = "a terminating builtin's argument count",
+    },
+    {
+        .name = "__sync_synchronize given an argument",
+        .source = "void f(void) { __sync_synchronize(1); }\n",
+        .reason = "a synchronization builtin's argument count",
+    },
+    {
         .name = "__builtin_assume of a record",
         .source = "struct S\n{\n    long a;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    __builtin_assume(s);\n    return x;\n}\n",
         .reason = "__builtin_assume",
+    },
+    {
+        .name = "an increment in __builtin_assume's operand, without -w (-Wassume; #4207)",
+        .source = "long run(long x)\n{\n    __builtin_assume(++x > 0);\n    return x;\n}\n",
+        .reason = "(-Wassume)",
+        .loud = true,
+    },
+    {
+        .name = "a call of a function neither const nor pure in __builtin_assume's operand, without -w (-Wassume; #4207)",
+        .source = "long work(long);\nlong run(long x)\n{\n    __builtin_assume(work(x) > 0);\n    return x;\n}\n",
+        .reason = "(-Wassume)",
+        .loud = true,
+    },
+    {
+        .name = "a volatile object compared in place in __builtin_assume's operand, without -w (-Wassume; #4196, #4207)",
+        .source = "volatile long v = 3;\nlong run(long x)\n{\n    __builtin_assume(v > 0);\n    return x;\n}\n",
+        .reason = "(-Wassume)",
+        .loud = true,
+    },
+    {
+        .name = "a volatile member read in __builtin_assume's operand, without -w (-Wassume; #4196, #4207)",
+        .source = "struct S\n{\n    volatile long m;\n};\nstruct S s = { 4 };\nlong run(long x)\n{\n    __builtin_assume(s.m);\n    return x;\n}\n",
+        .reason = "(-Wassume)",
+        .loud = true,
+    },
+    {
+        .name = "__builtin_assume's name in parentheses, called (the full pipeline's refusal; #4207)",
+        .source = "long run(long x)\n{\n    (__builtin_assume)(x > 0);\n    return x;\n}\n",
+        .reason = "a hint's builtin that isn't called",
+    },
+    {
+        .name = "an increment in __builtin_expect's second argument, which clang doesn't run where the first folds (#4207)",
+        .source = "long run(long x)\n{\n    long i = 0;\n    long r = __builtin_expect(1, ++i);\n    return x + r + i;\n}\n",
+        .reason = "an effect in __builtin_expect's second argument",
+    },
+    {
+        .name = "a call in __builtin_expect's second argument (#4207)",
+        .source = "long work(long);\nlong run(long x)\n{\n    return __builtin_expect(x, work(x));\n}\n",
+        .reason = "an effect in __builtin_expect's second argument",
+    },
+    {
+        .name = "an assignment in __builtin_expect's second argument (#4207)",
+        .source = "long run(long x)\n{\n    long r = __builtin_expect(x, x = 1);\n    return r + x;\n}\n",
+        .reason = "an effect in __builtin_expect's second argument",
+    },
+    {
+        .name = "a volatile object discarded as __builtin_expect's second argument, which clang reads where the first doesn't fold (#4196, #4207)",
+        .source = "volatile long v = 3;\nlong run(long x)\n{\n    return __builtin_expect(x, v);\n}\n",
+        .reason = "an effect in __builtin_expect's second argument",
+    },
+    {
+        .name = "a volatile object added in place in __builtin_expect's second argument (#4196, #4207)",
+        .source = "volatile long v = 3;\nlong run(long x)\n{\n    return __builtin_expect(x, x + v);\n}\n",
+        .reason = "an effect in __builtin_expect's second argument",
     },
     {
         .name = "a warn_unused_result typedef",
@@ -871,6 +1653,85 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "const object",
     },
     {
+        .name = "an atomic store through a pointer to const (clang's error, #4214)",
+        .source = "long run(long x)\n{\n    const long* p = &x;\n    __atomic_store_n(p, 2, 0);\n    return x;\n}\n",
+        .reason = "const object",
+    },
+    {
+        .name = "an atomic store through a pointer to a const volatile object (clang's error, #4214)",
+        .source = "long run(long x)\n{\n    const volatile long* p = &x;\n    __atomic_store_n(p, 2, 5);\n    return x;\n}\n",
+        .reason = "const object",
+    },
+    {
+        .name = "an atomic store through a pointer to a pointer const itself (clang's error, #4214)",
+        .source = "long run(long x)\n{\n    long* q = &x;\n    long* const* pp = &q;\n    __atomic_store_n(pp, 0, 5);\n    return x;\n}\n",
+        .reason = "const object",
+    },
+    {
+        .name = "an atomic fetch-or of a const object (clang's error, #4214)",
+        .source = "long run(long x)\n{\n    const long* p = &x;\n    return __atomic_fetch_or(p, 1, 5);\n}\n",
+        .reason = "const object",
+    },
+    {
+        .name = "an atomic compare-exchange of a const object (clang's error, #4214)",
+        .source = "long run(long x)\n{\n    long e = x;\n    const long* p = &x;\n    return __atomic_compare_exchange_n(p, &e, 1, 0, 5, 5);\n}\n",
+        .reason = "const object",
+    },
+    {
+        .name = "an atomic compare-exchange whose expected object is const (-Wincompatible-pointer-types-discards-qualifiers, left with -w too, #4214)",
+        .source = "long run(long x)\n{\n    const long e = x;\n    int ok = __atomic_compare_exchange_n(&x, &e, 1, 0, 5, 5);\n    return x + ok;\n}\n",
+        .reason = "expected object is qualified",
+    },
+    {
+        .name = "an atomic compare-exchange whose expected object is volatile (-Wincompatible-pointer-types-discards-qualifiers, left with -w too, #4214)",
+        .source = "long run(long x)\n{\n    volatile long e = x;\n    int ok = __atomic_compare_exchange_n(&x, &e, 1, 0, 5, 5);\n    return x + ok;\n}\n",
+        .reason = "expected object is qualified",
+    },
+    {
+        .name = "__builtin_offsetof without a member designator (clang's error, #4215)",
+        .source = "struct S { int a; };\nlong run(long x)\n{\n    return x + __builtin_offsetof(struct S,);\n}\n",
+        .reason = "without a member designator",
+    },
+    {
+        .name = "__builtin_offsetof's subscript of a scalar member (clang's error, #4215)",
+        .source = "struct S { int a; };\nlong run(long x)\n{\n    return x + __builtin_offsetof(struct S, a[2]);\n}\n",
+        .reason = "isn't an array",
+    },
+    {
+        .name = "__builtin_offsetof's subscript of a pointer member (clang's error, #4215)",
+        .source = "struct S { int a; int* p; };\nlong run(long x)\n{\n    return x + __builtin_offsetof(struct S, p[1]);\n}\n",
+        .reason = "isn't an array",
+    },
+    {
+        .name = "__builtin_offsetof's subscript of an array's element that is a scalar (clang's error, #4215)",
+        .source = "struct S { int a[3]; };\nlong run(long x)\n{\n    return x + __builtin_offsetof(struct S, a[1][0]);\n}\n",
+        .reason = "isn't an array",
+    },
+    {
+        .name = "a pointer compared with an integer variable on its right, without -w (-Wpointer-integer-compare, #4216)",
+        .source = "long run(long x)\n{\n    long* p = &x;\n    return p == x;\n}\n",
+        .reason = "-Wpointer-integer-compare",
+        .loud = true,
+    },
+    {
+        .name = "a pointer compared with an int parameter on its right, without -w (-Wpointer-integer-compare, #4216)",
+        .source = "static int f(int* p, int n)\n{\n    return p != n;\n}\nlong run(long x)\n{\n    return x + f(0, 1);\n}\n",
+        .reason = "-Wpointer-integer-compare",
+        .loud = true,
+    },
+    {
+        .name = "a pointer ordered against an integer variable on its right, without -w (#4216)",
+        .source = "long run(long x)\n{\n    long* p = &x;\n    return p < x;\n}\n",
+        .reason = "an ordered comparison of a pointer and an integer",
+        .loud = true,
+    },
+    {
+        .name = "a pointer compared with a constant past 32 bits, without -w (-Wpointer-integer-compare, #4216)",
+        .source = "long run(long x)\n{\n    long* p = &x;\n    return p == 0x100000000;\n}\n",
+        .reason = "-Wpointer-integer-compare",
+        .loud = true,
+    },
+    {
         .name = "a builtin function's name that isn't called",
         .source = "long run(long x)\n{\n    (void)__builtin_trap;\n    return x;\n}\n",
         .reason = "isn't called",
@@ -912,16 +1773,746 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a float compared with a double constant it can't hold (-Wliteral-range)",
         .source = "long run(long x)\n{\n    float f = (float)x;\n    return f == 0.1;\n}\n",
         .reason = "-Wliteral-range",
+        .loud = true,
     },
     {
         .name = "an if whose unbraced body's if has an else (-Wdangling-else)",
         .source = "long run(long x)\n{\n    if (x > 1)\n        if (x > 2)\n            x += 1;\n        else\n            x -= 1;\n    return x;\n}\n",
         .reason = "-Wdangling-else",
+        .loud = true,
     },
     {
         .name = "an if whose unbraced loop's if has an else (-Wdangling-else)",
         .source = "long run(long x)\n{\n    if (x > 1)\n        while (x > 10)\n            if (x > 20)\n                x -= 2;\n            else\n                x -= 1;\n    return x;\n}\n",
         .reason = "-Wdangling-else",
+        .loud = true,
+    },
+    {
+        .name = "a string literal added to (-Wstring-plus-int)",
+        .source = "long run(long x)\n{\n    const char* s = \"abcdef\" + 2;\n    return x + s[0];\n}\n",
+        .reason = "-Wstring-plus-int",
+        .loud = true,
+    },
+    {
+        .name = "a string literal compared (-Wstring-compare)",
+        .source = "long run(long x)\n{\n    const char* s = x > 3 ? \"a\" : \"b\";\n    return s == \"a\";\n}\n",
+        .reason = "-Wstring-compare",
+        .loud = true,
+    },
+    {
+        .name = "an object's address compared with null (-Wtautological-pointer-compare)",
+        .source = "long run(long x)\n{\n    long y = x;\n    return &y != 0;\n}\n",
+        .reason = "-Wtautological-pointer-compare",
+        .loud = true,
+    },
+    {
+        .name = "an if's condition that is an assignment (-Wparentheses)",
+        .source = "long run(long x)\n{\n    long y = 0;\n    if (y = x)\n        return y;\n    return 0;\n}\n",
+        .reason = "-Wparentheses",
+        .loud = true,
+    },
+    {
+        .name = "a while's condition that is an assignment (-Wparentheses)",
+        .source = "long run(long x)\n{\n    long r = 0;\n    while (x = x - 1)\n        r += 1;\n    return r;\n}\n",
+        .reason = "-Wparentheses",
+        .loud = true,
+    },
+    {
+        .name = "a do statement's condition in extraneous parentheses (-Wparentheses-equality)",
+        .source = "long run(long x)\n{\n    do\n        x += 1;\n    while ((x == 3));\n    return x;\n}\n",
+        .reason = "-Wparentheses-equality",
+        .loud = true,
+    },
+    {
+        .name = "a for statement's condition in extraneous parentheses (-Wparentheses-equality)",
+        .source = "long run(long x)\n{\n    for (long i = 0; (i == 0); i += 1)\n        x += 1;\n    return x;\n}\n",
+        .reason = "-Wparentheses-equality",
+        .loud = true,
+    },
+    {
+        .name = "an automatic object with a weak attribute (clang's error: no linkage)",
+        .source = "long run(long x)\n{\n    long y __attribute__((weak)) = x;\n    return y;\n}\n",
+        .reason = "a weak declaration without linkage",
+    },
+    {
+        .name = "an automatic object with a weak attribute among its specifiers (clang's error: no linkage)",
+        .source = "long run(long x)\n{\n    __attribute__((weak)) long y = x;\n    return y;\n}\n",
+        .reason = "a weak declaration without linkage",
+    },
+    {
+        .name = "an automatic pointer const itself assigned (clang's error)",
+        .source = "long run(long x)\n{\n    long* const p = &x;\n    p = 0;\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "an automatic pointer const itself, parenthesized, assigned (clang's error)",
+        .source = "long run(long x)\n{\n    long* const p = &x;\n    (p) = 0;\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "a parameter declared `a[const 2]` assigned (clang's error)",
+        .source = "static long f(long a[const 2])\n{\n    a = 0;\n    return 1;\n}\nlong run(long x)\n{\n    long a[2] = { x, x };\n    return f(a);\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "a function pointer parameter const itself assigned (clang's error)",
+        .source = "static long g(long v)\n{\n    return v;\n}\nstatic long f(long (*const h)(long), long v)\n{\n    h = g;\n    return h(v);\n}\nlong run(long x)\n{\n    return f(g, x);\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "const on a pointer's typedef, incremented (clang's error)",
+        .source = "typedef long* LP;\nlong run(long x)\n{\n    const LP p = &x;\n    p++;\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "a parameter that is const on a pointer's typedef, assigned (clang's error)",
+        .source = "typedef long* LP;\nstatic long f(const LP p)\n{\n    p = 0;\n    return 1;\n}\nlong run(long x)\n{\n    return f(&x);\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "a typedef of a pointer const itself, added to (clang's error)",
+        .source = "typedef long* const CLP;\nlong run(long x)\n{\n    CLP p = &x;\n    p += 1;\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "a static local of a typedef of a pointer const itself, assigned (clang's error)",
+        .source = "typedef long* const CLP;\nlong run(long x)\n{\n    static CLP p = 0;\n    p = &x;\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "typeof of a pointer const itself, assigned (clang's error)",
+        .source = "long run(long x)\n{\n    long* const p = &x;\n    __typeof__(p) q = p;\n    q = 0;\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "a file-scope pointer const itself assigned (clang's error)",
+        .source = "static long* const g = 0;\nlong run(long x)\n{\n    g = &x;\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "a tentative definition of an array without its size that nothing completes (-Wtentative-definition-array)",
+        .source = "static long tab[];\nlong run(long x)\n{\n    return x + tab[0];\n}\n",
+        .reason = "-Wtentative-definition-array",
+    },
+    {
+        .name = "an array without its size defined twice, the second with an initializer of another size (clang's error)",
+        .source = "static long tab[];\nstatic long tab[2] = { 1, 2, 3 };\nlong run(long x)\n{\n    return x + tab[0];\n}\n",
+    },
+    {
+        .name = "an element of a pointer to pointers const themselves assigned (clang's error)",
+        .source = "static long store(long* const* p, long* v)\n{\n    p[0] = v;\n    return 0;\n}\nlong run(long x)\n{\n    long* a[1] = { 0 };\n    return x + store(a, &x);\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "an element of an array of pointers const themselves assigned (clang's error)",
+        .source = "static long x0;\nstatic long* const table[2] = { &x0, &x0 };\nlong run(long x)\n{\n    table[1] = 0;\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "a non-const record's member that is a pointer const itself, assigned through -> (clang's error)",
+        .source = "struct S\n{\n    long* const p;\n};\nstatic void set(struct S* s)\n{\n    s->p = 0;\n}\nlong run(long x)\n{\n    struct S s = { &x };\n    set(&s);\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "a const record's pointer member assigned (clang's error)",
+        .source = "struct S\n{\n    long* p;\n};\nstatic void set(const struct S* s, long* v)\n{\n    s->p = v;\n}\nlong run(long x)\n{\n    struct S s = { 0 };\n    set(&s, &x);\n    return x;\n}\n",
+        .reason = "an assignment, ++ or -- of a const object",
+    },
+    {
+        .name = "a record with a const field in a union's struct, assigned (clang's error)",
+        .source = "struct M\n{\n    const long m;\n};\nunion V\n{\n    struct M s;\n    long i;\n};\nlong run(long x)\n{\n    union V a = { { x } };\n    union V b = { { 1 } };\n    a = b;\n    return a.i;\n}\n",
+        .reason = "an assignment of a record with a const member",
+    },
+    {
+        .name = "a record whose member is const on a pointer's typedef, assigned (clang's error)",
+        .source = "typedef long* LP;\nstruct A\n{\n    const LP p;\n};\nlong run(long x)\n{\n    struct A a = { &x };\n    struct A b = { 0 };\n    a = b;\n    return x;\n}\n",
+        .reason = "an assignment of a record with a const member",
+    },
+    {
+        .name = "a record whose member's typedef is a pointer const itself, assigned (clang's error)",
+        .source = "typedef long* const CLP;\nstruct A\n{\n    CLP p;\n};\nlong run(long x)\n{\n    struct A a = { &x };\n    struct A b = { 0 };\n    a = b;\n    return x;\n}\n",
+        .reason = "an assignment of a record with a const member",
+    },
+    {
+        .name = "the address of a comma's value (clang's error)",
+        .source = "long run(long x)\n{\n    long* p = &((void)0, x);\n    return *p;\n}\n",
+        .reason = "the address of something that isn't an object",
+    },
+    {
+        .name = "the address of a comma's function (clang's error)",
+        .source = "static long one(void)\n{\n    return 1;\n}\nlong run(long x)\n{\n    return (&((void)0, one))() + x;\n}\n",
+        .reason = "the address of something that isn't an object",
+    },
+    {
+        .name = "a member of a comma's record assigned (clang's error)",
+        .source = "struct S\n{\n    long m;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    ((void)0, s).m = 1;\n    return s.m;\n}\n",
+        .reason = "an assignment to something that isn't an object",
+    },
+    {
+        .name = "the address of a cast to a value's own type (clang's error)",
+        .source = "long run(long x)\n{\n    long* p = &(long)x;\n    return *p;\n}\n",
+        .reason = "the address of something that isn't an object",
+    },
+    {
+        .name = "a unary +'s value assigned (clang's error)",
+        .source = "long run(long x)\n{\n    +x = 1;\n    return x;\n}\n",
+        .reason = "an assignment to something that isn't an object",
+    },
+    {
+        .name = "a member of a call's record assigned (clang's error)",
+        .source = "struct S\n{\n    long m;\n};\nstatic struct S make(long v)\n{\n    struct S s = { v };\n    return s;\n}\nlong run(long x)\n{\n    make(x).m = 1;\n    return x;\n}\n",
+        .reason = "an assignment to something that isn't an object",
+    },
+    {
+        .name = "the address of a call's record's array (clang's error)",
+        .source = "struct S\n{\n    long a[2];\n};\nstatic struct S make(long v)\n{\n    struct S s = { { v, v } };\n    return s;\n}\nlong run(long x)\n{\n    long (*p)[2] = &make(x).a;\n    return (*p)[0];\n}\n",
+        .reason = "the address of something that isn't an object",
+    },
+    {
+        .name = "the address of a call's record (clang's error)",
+        .source = "struct S\n{\n    long m;\n};\nstatic struct S make(long v)\n{\n    struct S s = { v };\n    return s;\n}\nlong run(long x)\n{\n    struct S* p = &make(x);\n    return p->m;\n}\n",
+        .reason = "the address of something that isn't an object",
+    },
+    {
+        .name = "the address of a conditional's record's member (clang's error)",
+        .source = "struct S\n{\n    long m;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    struct S t = { 2 };\n    long* p = &(x > 3 ? s : t).m;\n    return *p;\n}\n",
+        .reason = "the address of something that isn't an object",
+    },
+    {
+        .name = "a conditional's record assigned (clang's error)",
+        .source = "struct S\n{\n    long m;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    struct S t = { 2 };\n    (x > 3 ? s : t) = s;\n    return s.m;\n}\n",
+        .reason = "an assignment to something that isn't an object",
+    },
+    {
+        .name = "a constant conditional assigned (clang's error; #4206)",
+        .source = "long run(long x)\n{\n    long a = x;\n    long b = 2;\n    (1 ? a : b) = 5;\n    return a;\n}\n",
+        .reason = "an assignment to something that isn't an object",
+    },
+    {
+        .name = "a constant conditional incremented (clang's error; #4206)",
+        .source = "long run(long x)\n{\n    long a = x;\n    long b = 2;\n    (0 ? a : b)++;\n    return b;\n}\n",
+        .reason = "an assignment to something that isn't an object",
+    },
+    {
+        .name = "the address of a constant conditional (clang's error; #4206)",
+        .source = "long run(long x)\n{\n    long a = x;\n    long b = 2;\n    long* p = &(1 ? a : b);\n    return *p;\n}\n",
+        .reason = "the address of something that isn't an object",
+    },
+    {
+        .name = "a constant conditional's record's member assigned (clang's error; #4206)",
+        .source = "struct S\n{\n    long m;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    struct S t = { 2 };\n    (1 ? s : t).m = 5;\n    return s.m;\n}\n",
+        .reason = "an assignment to something that isn't an object",
+    },
+    {
+        .name = "a constant conditional of an int and a record (clang's error; #4206)",
+        .source = "struct S\n{\n    long m;\n};\nlong run(long x)\n{\n    return x + (1 ? 3 : (struct S){ x });\n}\n",
+        .reason = "a conditional whose arms' types the path doesn't join",
+    },
+    {
+        .name = "a member of an assignment's record assigned (clang's error)",
+        .source = "struct S\n{\n    long m;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    struct S t = { 2 };\n    (s = t).m = 1;\n    return s.m;\n}\n",
+        .reason = "an assignment to something that isn't an object",
+    },
+    {
+        .name = "the address of a long double cast (clang's error)",
+        .source = "long run(long x)\n{\n    long double d = x;\n    long double* p = &(long double)d;\n    return (long)*p;\n}\n",
+        .reason = "the address of something that isn't an object",
+    },
+    {
+        .name = "a hex escape in a static assertion's message (clang's error)",
+        .source = "_Static_assert(1, \"\\x61\");\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+    },
+    {
+        .name = "an octal escape a macro joins to a static assertion's message, in a function (clang's error)",
+        .source = "#define MESSAGE \"\\141\"\nlong run(long x)\n{\n    _Static_assert(1, \"first \" MESSAGE);\n    return x;\n}\n",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+    },
+    {
+        .name = "a numeric escape a stringizing makes of a stray backslash, in a static assertion's message (clang's error)",
+        .source = "#define S(x) #x\n_Static_assert(1, S(\\x61));\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+    },
+    {
+        .name = "a hex escape in a static assertion's message among a record's members (clang's error)",
+        .source = "struct S\n{\n    _Static_assert(1, \"\\x61\");\n    long l;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    return s.l;\n}\n",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+    },
+    {
+        .name = "GNU's \\e in a static assertion's message (clang's error)",
+        .source = "_Static_assert(sizeof(\"\\e\") == 2, \"escape \\e\");\nlong run(long x)\n{\n    return x + \"\\E\"[0];\n}\n",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+    },
+    {
+        .name = "__extension__ before a static assertion among a record's members (clang's error)",
+        .source = "struct S\n{\n    __extension__ _Static_assert(1, \"x\");\n    long l;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    return s.l;\n}\n",
+        .reason = "expected a member declaration",
+    },
+    {
+        .name = "an empty attribute before a `;` among a record's members (clang's error)",
+        .source = "struct S\n{\n    long l;\n    __attribute__(()) ;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    return s.l;\n}\n",
+        .reason = "expected a member declaration",
+    },
+    {
+        .name = "a static assertion that fails among a record's members (clang's error)",
+        .source = "struct S\n{\n    char c;\n    _Static_assert(sizeof(long) == 4, \"long\");\n    long l;\n};\nlong run(long x)\n{\n    struct S s = { 1, x };\n    return s.l + s.c;\n}\n",
+        .reason = "a static assertion that fails",
+    },
+    {
+        .name = "a \\0 in a deprecated attribute's message (clang's error)",
+        .source = "long old(long x) __attribute__((deprecated(\"\\0\")));\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+    },
+    {
+        .name = "a section's name spelled with a hex escape (clang's error)",
+        .source = "static const long t[2] __attribute__((section(\"\\x2erodata\"))) = { 1, 2 };\nlong run(long x)\n{\n    return x + t[1];\n}\n",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+    },
+    {
+        .name = "a visibility spelled with a hex escape (clang's error)",
+        .source = "long helper(long x) __attribute__((visibility(\"\\x68idden\")));\nlong helper(long x)\n{\n    return x + 1;\n}\nlong run(long x)\n{\n    return helper(x);\n}\n",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+    },
+    {
+        .name = "an alias's name spelled with a hex escape (clang's error)",
+        .source = "long impl(long x)\n{\n    return x + 1;\n}\nlong other(long x) __attribute__((alias(\"\\x69mpl\")));\nlong run(long x)\n{\n    return impl(x);\n}\n",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+    },
+    {
+        .name = "an octal escape in a u8 static assertion's message, under -w (clang's error)",
+        .source = "_Static_assert(1, u8\"\\101\");\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+    },
+    {
+        .name = "a hex escape in a wide static assertion's message, under -w (clang's error)",
+        .source = "_Static_assert(1, L\"\\x61\");\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a numeric escape or \\e in a string that isn't evaluated (a static assertion's message, an attribute's argument)",
+    },
+    {
+        .name = "__alignof__ of an object _Alignas aligned past its type (clang reads its declaration)",
+        .source = "static _Alignas(16) long v = 1;\nlong run(long x)\n{\n    return x + (long)__alignof__(v) + v;\n}\n",
+        .reason = "__alignof__ of an object, whose declaration clang reads",
+    },
+    {
+        .name = "__alignof__ of a member a file's #pragma pack packed (clang reads its declaration)",
+        .source = "#pragma pack(1)\nstruct P\n{\n    char c;\n    long l;\n};\n#pragma pack()\nstatic struct P p;\nlong run(long x)\n{\n    return x + (long)__alignof__(p.l) + p.c;\n}\n",
+        .reason = "__alignof__ of an object, whose declaration clang reads",
+    },
+    {
+        .name = "__alignof__ of a member a function's #pragma pack packed (clang reads its declaration)",
+        .source = "long run(long x)\n{\n#pragma pack(1)\n    struct P\n    {\n        char c;\n        long l;\n    } p = { 1, x };\n#pragma pack()\n    return (long)__alignof__(p.l) + p.c;\n}\n",
+        .reason = "__alignof__ of an object, whose declaration clang reads",
+    },
+    {
+        .name = "a wide static assertion's message, without -w (-Winvalid-unevaluated-string)",
+        .source = "_Static_assert(1, L\"wide\");\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "an encoding prefix on a string that isn't evaluated (-Winvalid-unevaluated-string)",
+        .loud = true,
+    },
+    {
+        .name = "a u8 deprecated attribute's message, without -w (-Winvalid-unevaluated-string)",
+        .source = "long old(long x) __attribute__((deprecated(u8\"old\")));\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "an encoding prefix on a string that isn't evaluated (-Winvalid-unevaluated-string)",
+        .loud = true,
+    },
+    {
+        .name = "__alignof__ of an automatic object aligned below its type (clang reads its declaration)",
+        .source = "long run(long x)\n{\n    long l __attribute__((aligned(4))) = x;\n    return (long)__alignof__(l);\n}\n",
+        .reason = "__alignof__ of an object, whose declaration clang reads",
+    },
+    {
+        .name = "__alignof__ of a packed record's member (clang reads its declaration)",
+        .source = "struct __attribute__((packed)) P\n{\n    char c;\n    long l;\n};\nstatic struct P p;\nlong run(long x)\n{\n    return x + (long)__alignof__(p.l) + p.c;\n}\n",
+        .reason = "__alignof__ of an object, whose declaration clang reads",
+    },
+    {
+        .name = "a visibility attribute unlike an earlier declaration's (clang's error)",
+        .source = "extern long value __attribute__((visibility(\"hidden\")));\nextern long value;\nextern long value __attribute__((visibility(\"protected\")));\nlong value = 1;\nlong run(long x)\n{\n    return x + value;\n}\n",
+        .reason = "a visibility that doesn't match an earlier declaration's",
+    },
+    {
+        .name = "a default visibility after a hidden one (clang's error)",
+        .source = "long helper(long x) __attribute__((visibility(\"hidden\")));\nlong helper(long x) __attribute__((visibility(\"default\")));\nlong helper(long x)\n{\n    return x + 1;\n}\nlong run(long x)\n{\n    return helper(x);\n}\n",
+        .reason = "a visibility that doesn't match an earlier declaration's",
+    },
+    {
+        .name = "a universal character name of a basic character in an unused macro's body (clang's error)",
+        .source = "#define F \\u0041\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a universal character name outside a literal",
+    },
+    {
+        .name = "a universal character name of a basic character in a skipped group (clang's error)",
+        .source = "#if 0\n\\u0041\n#endif\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a universal character name clang refuses, in a skipped group",
+    },
+    {
+        .name = "a universal character name after a string, in a skipped group's #error (clang's error)",
+        .source = "#if 0\n#error \"a\" \\u0041\n#endif\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a universal character name clang refuses, in a skipped group",
+    },
+    {
+        .name = "a universal character name of a control character in a skipped group's word (clang's error)",
+        .source = "#ifdef NEVER\nab\\U0000007fcd\n#endif\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a universal character name clang refuses, in a skipped group",
+    },
+    {
+        .name = "a universal character name of a surrogate in a skipped group (clang's error)",
+        .source = "#if 0\n\\ud800\n#endif\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a universal character name clang refuses, in a skipped group",
+    },
+    {
+        .name = "a universal character name of a dollar sign in a skipped group, far from its directives (clang's error)",
+        .source = "#if 0\n/* padding, so that the mark scan passes blocks */\n/* padding, so that the mark scan passes blocks */\n/* padding, so that the mark scan passes blocks */\n/* padding, so that the mark scan passes blocks */\n/* padding, so that the mark scan passes blocks */\n/* padding, so that the mark scan passes blocks */\n    x = \\u0024;\nint padding_line;\nint padding_line;\nint padding_line;\nint padding_line;\nint padding_line;\nint padding_line;\n#endif\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a universal character name clang refuses, in a skipped group",
+    },
+    {
+        .name = "a universal character name a splice breaks, in a skipped group (clang's error)",
+        .source = "#if 0\n\\u00\\\n41\n#endif\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a universal character name clang refuses, in a skipped group",
+    },
+    {
+        .name = "a named universal character in a skipped group (clang's error)",
+        .source = "#if 0\n\\N{LATIN CAPITAL LETTER A}\n#endif\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a universal character name clang refuses, in a skipped group",
+    },
+    {
+        .name = "a division by a const object's zero, one another module may define (-Wdivision-by-zero)",
+        .source = "const long k = 0;\nlong run(long x)\n{\n    return x / k;\n}\n",
+        .reason = "a division or a remainder by a const object clang folds to zero",
+        .loud = true,
+    },
+    {
+        .name = "a remainder by a static const array's zero element (-Wdivision-by-zero)",
+        .source = "static const int ka[2] = { 1, 0 };\nlong run(long x)\n{\n    return x % ka[1];\n}\n",
+        .reason = "a division or a remainder by a const object clang folds to zero",
+        .loud = true,
+    },
+    {
+        .name = "a remainder by a static const record's zero member (-Wdivision-by-zero)",
+        .source = "struct P\n{\n    long a;\n    int m;\n};\nstatic const struct P kp = { 1, 0 };\nlong run(long x)\n{\n    return x % kp.m;\n}\n",
+        .reason = "a division or a remainder by a const object clang folds to zero",
+        .loud = true,
+    },
+    {
+        .name = "a division by an automatic const object the constant 0 initialized (-Wdivision-by-zero)",
+        .source = "long run(long x)\n{\n    const unsigned char lk = 0;\n    return x / lk;\n}\n",
+        .reason = "a division or a remainder by a const object clang folds to zero",
+        .loud = true,
+    },
+    {
+        .name = "a division by an automatic const array's zero element (-Wdivision-by-zero)",
+        .source = "long run(long x)\n{\n    const int la[2] = { 1, 0 };\n    return x / la[1];\n}\n",
+        .reason = "a division or a remainder by a const object clang folds to zero",
+        .loud = true,
+    },
+    {
+        .name = "a division by an automatic const record's member its initializer left zero (-Wdivision-by-zero)",
+        .source = "struct P\n{\n    long a;\n    int m;\n};\nlong run(long x)\n{\n    const struct P lp = { 1 };\n    return x / lp.m;\n}\n",
+        .reason = "a division or a remainder by a const object clang folds to zero",
+        .loud = true,
+    },
+    {
+        .name = "a default visibility after a protected one (clang's error)",
+        .source = "long helper(long x) __attribute__((visibility(\"protected\")));\nlong helper(long x) __attribute__((visibility(\"default\")));\nlong helper(long x)\n{\n    return x + 1;\n}\nlong run(long x)\n{\n    return helper(x);\n}\n",
+        .reason = "a visibility that doesn't match an earlier declaration's",
+    },
+    {
+        .name = "a division by a const object's zero another module may define, reached through the GOT (-Wdivision-by-zero)",
+        .source = "const long kg = 0;\nlong run(long x)\n{\n    return x / kg;\n}\n",
+        .reason = "a division or a remainder by a const object clang folds to zero",
+        .loud = true,
+        .pic = true,
+    },
+    {
+        .name = "a declaration's attribute in a cast's declarator, without -w (-Wignored-attributes)",
+        .source = "long run(long x)\n{\n    void *p = (void *)0;\n    return x + (p != (void *)0 ? ((long (__attribute__((noinline)) *)(long))p)(x) : 0);\n}\n",
+        .reason = "a declaration's attribute in a type name (-Wignored-attributes)",
+        .loud = true,
+    },
+    {
+        .name = "an alignment after a pointer in sizeof's type name, without -w (-Wignored-attributes)",
+        .source = "long run(long x)\n{\n    return x + (long)sizeof(long (* __attribute__((aligned(8))))(long));\n}\n",
+        .reason = "a declaration's attribute in a type name (-Wignored-attributes)",
+        .loud = true,
+    },
+    {
+        .name = "a const pointer for a transparent union's parameter none of whose members is one (clang's error)",
+        .source = "typedef union\n{\n    void *v;\n    int *i;\n} U __attribute__((transparent_union));\nlong take(U u);\nlong run(long x)\n{\n    const int k = 1;\n    return x + (long)sizeof(take(&k));\n}\n",
+        .reason = "a pointer's conversion that drops its pointee's qualifiers (-Wincompatible-pointer-types-discards-qualifiers)",
+    },
+    {
+        .name = "a function with a transparent union's parameter declared again with its first member's type (clang's error)",
+        .source = "typedef union\n{\n    int *i;\n    double *d;\n} D __attribute__((transparent_union));\nlong take(D u);\nlong take(int *i);\nlong run(long x)\n{\n    double d = 1.0;\n    return x + (long)sizeof(take(&d));\n}\n",
+        .reason = "a pointer's conversion between types that aren't compatible (-Wincompatible-pointer-types, -Wpointer-sign)",
+    },
+    {
+        .name = "a function declared with a transparent union's first member's type, then with the union (clang's error)",
+        .source = "typedef union\n{\n    int *i;\n    double *d;\n} D __attribute__((transparent_union));\nlong take(int *i);\nlong take(D u);\nlong run(long x)\n{\n    double d = 1.0;\n    return x + (long)sizeof(take(&d));\n}\n",
+        .reason = "a pointer's conversion between types that aren't compatible (-Wincompatible-pointer-types, -Wpointer-sign)",
+    },
+    {
+        .name = "an initializer that overrides part of a record a runtime value initialized (-Winitializer-overrides)",
+        .source = "struct S\n{\n    int x, y;\n};\nstruct P\n{\n    struct S s;\n    int z;\n};\nstruct S make(long x);\nlong run(long x)\n{\n    struct P p = { .s = make(x), .s.x = 1 };\n    return p.s.x + p.s.y;\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+    },
+    {
+        .name = "a table's entries after a designator that goes back, over a designated one (-Winitializer-overrides)",
+        .source = "static const int table[4] = { [2] = 1, [0] = 2, 3, 4 };\nlong run(long x)\n{\n    return x + table[2];\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+    },
+    {
+        .name = "a union's second member designated after its first (-Winitializer-overrides)",
+        .source = "union U\n{\n    int x;\n    char c;\n};\nlong run(long x)\n{\n    union U u = { .x = (int)x, .c = 2 };\n    return u.x;\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+    },
+    {
+        .name = "a braced list for a record a member of which was designated before (-Winitializer-overrides)",
+        .source = "struct S\n{\n    int x, y;\n};\nstruct P\n{\n    struct S s;\n    int z;\n};\nlong run(long x)\n{\n    struct P p = { .s.y = 3, .s = { (int)x } };\n    return p.s.x + p.s.y;\n}\n",
+        .reason = "a braced initializer that replaces an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+    },
+    {
+        .name = "a compound literal's member designated twice (-Winitializer-overrides)",
+        .source = "struct S\n{\n    int x, y;\n};\nlong run(long x)\n{\n    struct S *s = &(struct S){ .y = 1, .x = 2, .y = (int)x };\n    return s->x + s->y;\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+    },
+    {
+        .name = "a bit-field designated again after its neighbour (-Winitializer-overrides)",
+        .source = "struct B\n{\n    unsigned a : 4, b : 4, c : 4;\n};\nlong run(long x)\n{\n    struct B b = { .b = 1, .a = 2, .b = (unsigned)x };\n    return b.a + b.b;\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+    },
+    {
+        .name = "an element of an array a string initialized, designated (-Winitializer-overrides)",
+        .source = "struct T\n{\n    char s[4];\n    int x;\n};\nlong run(long x)\n{\n    struct T t = { .s = \"ab\", .s[3] = (char)x };\n    return t.s[3];\n}\n",
+        .reason = "an initializer that overrides an earlier one's sub-object (-Winitializer-overrides)",
+        .loud = true,
+    },
+    {
+        .name = "a 0 an operation made, passed for a pointer parameter (-Wnon-literal-null-conversion)",
+        .source = "long take(long a, const long *p);\nlong run(long x)\n{\n    return x > 100 ? take(x, 1 - 1) : x;\n}\n",
+        .reason = "an integer 0 an operation made, made a pointer (-Wnon-literal-null-conversion)",
+    },
+    {
+        .name = "a 0 an operation made, the first argument, passed for a pointer parameter (-Wnon-literal-null-conversion)",
+        .source = "long take(const long *p, long a);\nlong run(long x)\n{\n    return x > 100 ? take(1 - 1, x) : x;\n}\n",
+        .reason = "an integer 0 an operation made, made a pointer (-Wnon-literal-null-conversion)",
+    },
+    {
+        .name = "a target attribute naming a processor (an always_inline function's call may be clang's error)",
+        .source = "__attribute__((target(\"arch=x86-64-v3\"))) static long other(long x)\n{\n    return x + 1;\n}\nlong run(long x)\n{\n    return other(x);\n}\n",
+        .reason = "a target attribute naming a processor",
+    },
+    {
+        .name = "a post-increment and a read of the object in one operation (-Wunsequenced)",
+        .source = "long run(long x) { long y = x++ + x; return y; }\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
+        .name = "a post-increment and a read of the object in two arguments of one call (-Wunsequenced)",
+        .source = "int g(int, int);\nlong run(long x) { int i = 0; g(i++, i); return x; }\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
+        .name = "a read and a post-increment of the object in two elements of one initializer list (-Wunsequenced)",
+        .source = "long run(long x) { int i = 0; int b[2] = { i, i++ }; return x + b[0]; }\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
+        .name = "a subscript that reads the object an assignment's value increments (-Wunsequenced)",
+        .source = "long run(long x) { int a[4] = {0}; int i = 0; a[i] = i++; return x + a[0]; }\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
+        .name = "a compound assignment whose value post-increments its own object (-Wunsequenced)",
+        .source = "long run(long x) { x += x++; return x; }\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
+        .name = "a conditional whose arms both increment, and a read of the object beside it (-Wunsequenced)",
+        .source = "long run(long x, int c) { long y = (c ? x++ : x++) + x; return y; }\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
+        .name = "an assignment of the object's own post-increment, in a condition (-Wunsequenced)",
+        .source = "long run(long x) { if ((x = x++)) return 1; return x; }\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
+        .name = "a post-increment and a read in a statement of a statement expression (-Wunsequenced)",
+        .source = "long run(long x) { long y = ({ long t = x++ + x; t; }); return y; }\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
+        .name = "a modification and a read of the object more than 64 tokens apart (-Wunsequenced)",
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long a = x;\n"
+          "    long b = 2;\n"
+          "    long c = 3;\n"
+          "    x = (a + b + c + a + b + c + a + b + c + a + b + c + a + b + c + a + b + c + a + b + c + a + b + c + a + b + c + a + b + c) * x++;\n"
+          "    return x;\n"
+          "}\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
+        .name = "a read and a post-increment of the object among more than 16 names (-Wunsequenced)",
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long a = x;\n"
+          "    long b = 2;\n"
+          "    long c = 3;\n"
+          "    long y = a + b + c + a + b + c + a + b + c + a + b + c + a + b + c + a + b + c + (b++);\n"
+          "    return y;\n"
+          "}\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
+        .name = "a post-increment and a read of the object, the read after a && inside parentheses opened 60 tokens before (-Wunsequenced)",
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long a = x;\n"
+          "    long b = 2;\n"
+          "    long y = x++ + (a + b + a + b + a + b + a + b + a + b + a + b + a + b + a + b + a + b + a + b + a + b + a + b + a + b + a + b + a + b > 0 && x);\n"
+          "    return y;\n"
+          "}\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
+        .name = "a read of the object and an assignment of it in parentheses (-Wunsequenced)",
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long y = x + ((x) = 1);\n"
+          "    return y;\n"
+          "}\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
+        .name = "an assignment in the subscript of another's target, and a read of the object in that one's value (-Wunsequenced)",
+        .source =
+          "long a[4];\n"
+          "long run(long x)\n"
+          "{\n"
+          "    a[x = 1] = x;\n"
+          "    return a[1];\n"
+          "}\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
+        .name = "a 0 a cast made, the last argument of nine, passed for a pointer parameter (-Wnon-literal-null-conversion)",
+        .source = "long take(long a, long b, long c, long d, long e, long f, long g, long h, long *p);\nlong run(long x)\n{\n    return x > 100 ? take(x, 0, 0, 0, 0, 0, 0, 0, (long)0) : x;\n}\n",
+        .reason = "an integer 0 an operation made, made a pointer (-Wnon-literal-null-conversion)",
+    },
+    {
+        .name = "a float cast to a double, compared with a double constant a float doesn't hold, without -w (-Wliteral-range)",
+        .source = "long run(long x)\n{\n    float f = (float)x;\n    return (double)f == 0.1;\n}\n",
+        .reason = "a cast's floating value compared with a constant its operand's type can't hold (-Wliteral-range)",
+        .loud = true,
+    },
+    {
+        .name = "a double cast to a long double, compared with a constant a double doesn't hold, without -w (-Wliteral-range)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return 0.1L != (long double)d;\n}\n",
+        .reason = "a cast's floating value compared with a constant its operand's type can't hold (-Wliteral-range)",
+        .loud = true,
+    },
+    {
+        .name = "a long double cast through a float, in parentheses, compared with a constant a float doesn't hold, without -w (-Wliteral-range)",
+        .source = "long run(long x)\n{\n    long double l = (long double)x;\n    return ((long double)(float)l) == 0.1L;\n}\n",
+        .reason = "a cast's floating value compared with a constant its operand's type can't hold (-Wliteral-range)",
+        .loud = true,
+    },
+    {
+        .name = "a double compared with a long double constant it doesn't hold (-Wliteral-range)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return d == 0.1L;\n}\n",
+        .reason = "a float or a double compared with a long double constant it can't hold (-Wliteral-range)",
+        .loud = true,
+    },
+    {
+        .name = "sizeof of an array a comma made a pointer (-Wsizeof-array-decay)",
+        .source = "long run(long x)\n{\n    long a[4] = { x, x, x, x };\n    return (long)sizeof(((void)0, a)) + a[0];\n}\n",
+        .reason = "an array a comma made a pointer, in an operand that isn't evaluated (-Wsizeof-array-decay)",
+        .loud = true,
+    },
+    {
+        .name = "a record with a const array field, assigned (clang's error)",
+        .source = "struct A\n{\n    const long a[2];\n};\nlong run(long x)\n{\n    struct A a = { { x, x } };\n    struct A b = { { 1, 2 } };\n    a = b;\n    return a.a[0];\n}\n",
+        .reason = "an assignment of a record with a const member",
+    },
+    {
+        .name = "an automatic struct whose union holds a const field, without an initializer (-Wdefault-const-init-field-unsafe)",
+        .source = "struct M\n{\n    const long m;\n};\nunion V\n{\n    struct M s;\n    long i;\n};\nstruct W\n{\n    union V v;\n};\nlong run(long x)\n{\n    struct W w;\n    (void)w;\n    return x;\n}\n",
+        .reason = "-Wdefault-const-init-field-unsafe",
+    },
+    {
+        .name = "an automatic struct with a pointer field const itself, without an initializer (-Wdefault-const-init-field-unsafe)",
+        .source = "struct P\n{\n    long* const p;\n};\nlong run(long x)\n{\n    struct P p;\n    (void)p;\n    return x;\n}\n",
+        .reason = "-Wdefault-const-init-field-unsafe",
+    },
+    {
+        .name = "an automatic pointer const itself without an initializer (-Wdefault-const-init-var-unsafe)",
+        .source = "long run(long x)\n{\n    long* const p;\n    (void)p;\n    return x;\n}\n",
+        .reason = "-Wdefault-const-init-var-unsafe",
+    },
+    {
+        .name = "an automatic object named __func__ (clang's error: a keyword)",
+        .source = "long run(long x)\n{\n    long __func__ = x;\n    return __func__;\n}\n",
+        .reason = "a declaration without a name",
+    },
+    {
+        .name = "an object named __PRETTY_FUNCTION__ at file scope (clang's error: a keyword)",
+        .source = "long __PRETTY_FUNCTION__;\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a declaration without a name",
+    },
+    {
+        .name = "a prototype's parameter named __func__ (clang's error: a keyword)",
+        .source = "long f(long __func__);\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a parameter without a type",
+    },
+    {
+        .name = "a parameter named __FUNCTION__ (clang's error: a keyword)",
+        .source = "static long f(long __FUNCTION__)\n{\n    return 1;\n}\nlong run(long x)\n{\n    return f(x);\n}\n",
+        .reason = "a parameter without a type",
+    },
+    {
+        .name = "a prototype's parameters named alike (clang's redefinition)",
+        .source = "long twice(long a, long b, long a);\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "names two parameters alike",
+    },
+    {
+        .name = "a function pointer's parameters named alike, in a parameter (clang's redefinition)",
+        .source = "long apply(long (*f)(long v, long w, long v), long x);\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "names two parameters alike",
+    },
+    {
+        .name = "the 17th parameter named as the 2nd (clang's redefinition)",
+        .source = "long many(int a, int b, int c, int d, int e, int f, int g, int h, int i, int j, int k, int l, int m, int n, int o, int p, int b);\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "names two parameters alike",
+    },
+    {
+        .name = "a parameter list with a comma before its ) (clang's error)",
+        .source = "void accept(void (*callback)(int,));\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a comma before its )",
     },
     {
         .name = "a 0 an operation made, made a pointer (-Wnon-literal-null-conversion)",
@@ -984,6 +2575,11 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "sizeof of a type that has no size",
     },
     {
+        .name = "an array of enum elements aligned beyond their size",
+        .source = "enum __attribute__((aligned(8))) E { A };\nenum E elements[2];\n",
+        .reason = "an array element whose size is not a multiple of its alignment",
+    },
+    {
         .name = "a member of an enum declared before its definition, before it",
         .source = "typedef enum E E;\nstruct S { E e; };\nenum E { A };\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "a member of a type that has no objects",
@@ -1011,7 +2607,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a parameter named twice in a definition (clang's redefinition)",
         .source = "static long twice(long a, long a)\n{\n    return a;\n}\nlong run(long x)\n{\n    return twice(x, x);\n}\n",
-        .reason = "a parameter named twice",
+        .reason = "names two parameters alike",
     },
     {
         .name = "the address of a packed record's member as a long*, without -w (-Waddress-of-packed-member)",
@@ -1161,6 +2757,63 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "a switch on an enum of 300 sparse values without one of them (#4219), without -w (-Wswitch)",
+        .source =
+          "#define T(M, a, b) M(a, b, 0) M(a, b, 1) M(a, b, 2) M(a, b, 3) M(a, b, 4) M(a, b, 5) M(a, b, 6) M(a, b, 7) M(a, b, 8) M(a, b, 9)\n"
+          "#define H(M, a) T(M, a, 0) T(M, a, 1) T(M, a, 2) T(M, a, 3) T(M, a, 4) T(M, a, 5) T(M, a, 6) T(M, a, 7) T(M, a, 8) T(M, a, 9)\n"
+          "#define V(a, b, c) S##a##b##c = 32 * 1##a##b##c - 40000,\n"
+          "#define C(a, b, c) case S##a##b##c:\n"
+          "enum Sparse { H(V, 0) H(V, 1) H(V, 2) S_ALIAS = S144 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    switch ((enum Sparse)x)\n"
+          "    {\n"
+          "        H(C, 0) T(C, 1, 0) T(C, 1, 1) T(C, 1, 2) T(C, 1, 3) C(1, 4, 0) C(1, 4, 1) C(1, 4, 2) C(1, 4, 3) C(1, 4, 5) C(1, 4, 6) C(1, 4, 7) C(1, 4, 8) C(1, 4, 9)\n"
+          "        T(C, 1, 5) T(C, 1, 6) T(C, 1, 7) T(C, 1, 8) T(C, 1, 9) H(C, 2) return 1;\n"
+          "    }\n"
+          "    return 0;\n"
+          "}\n",
+        .reason = "-Wswitch",
+        .loud = true,
+    },
+    {
+        .name = "a switch on an enum of 300 sparse values with a case it doesn't have and a default (#4219), without -w (-Wswitch)",
+        .source =
+          "#define T(M, a, b) M(a, b, 0) M(a, b, 1) M(a, b, 2) M(a, b, 3) M(a, b, 4) M(a, b, 5) M(a, b, 6) M(a, b, 7) M(a, b, 8) M(a, b, 9)\n"
+          "#define H(M, a) T(M, a, 0) T(M, a, 1) T(M, a, 2) T(M, a, 3) T(M, a, 4) T(M, a, 5) T(M, a, 6) T(M, a, 7) T(M, a, 8) T(M, a, 9)\n"
+          "#define V(a, b, c) S##a##b##c = 32 * 1##a##b##c - 40000,\n"
+          "#define C(a, b, c) case S##a##b##c:\n"
+          "enum Sparse { H(V, 0) H(V, 1) H(V, 2) S_ALIAS = S144 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    switch ((enum Sparse)x)\n"
+          "    {\n"
+          "        H(C, 0) H(C, 1) H(C, 2) return 1;\n"
+          "        case 7: return 2;\n"
+          "        default: return 3;\n"
+          "    }\n"
+          "}\n",
+        .reason = "-Wswitch",
+        .loud = true,
+    },
+    {
+        .name = "a duplicate case value among 301, 256 to 263 keys from the end of a block of eight (#4219)",
+        .source =
+          "#define T(M, a, b) M(a, b, 0) M(a, b, 1) M(a, b, 2) M(a, b, 3) M(a, b, 4) M(a, b, 5) M(a, b, 6) M(a, b, 7) M(a, b, 8) M(a, b, 9)\n"
+          "#define H(M, a) T(M, a, 0) T(M, a, 1) T(M, a, 2) T(M, a, 3) T(M, a, 4) T(M, a, 5) T(M, a, 6) T(M, a, 7) T(M, a, 8) T(M, a, 9)\n"
+          "#define K(a, b, c) case 1##a##b##c:\n"
+          "long run(long x)\n"
+          "{\n"
+          "    switch (x)\n"
+          "    {\n"
+          "        H(K, 0) H(K, 1) H(K, 2) return 1;\n"
+          "        case 1044: return 2;\n"
+          "    }\n"
+          "    return 0;\n"
+          "}\n",
+        .reason = "duplicate case value",
+    },
+    {
         .name = "a statement expression's 0 made a pointer (clang's -Wint-conversion error)",
         .source = "long run(long x)\n{\n    long* p = ({ 0; });\n    return x + (p == 0);\n}\n",
         .reason = "made a pointer",
@@ -1214,6 +2867,20 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        // (#3820: a type name longer than a small unit's window, at the path's own windows. The attribute's name is
+        // judged as it is read; read again from the type name's start after a window had moved, it was missed.)
+        .name = "aligned among the specifiers of a type name a window ends inside, without -w (-Wignored-attributes)",
+        .source = "long run(long x)\n{\n    long y = x + 1;\n    return y + (long)sizeof(__attribute__((aligned(16" BUSTER_TAPE_TEST_TERMS_300 "))) long);\n}\n",
+        .reason = "-Wignored-attributes",
+        .loud = true,
+    },
+    {
+        .name = "an alignment after a pointer in the declarator of a type name a window ends inside, without -w (-Wignored-attributes)",
+        .source = "long run(long x)\n{\n    long y = x + 1;\n    return y + (long)sizeof(long (* __attribute__((aligned(8))))[1" BUSTER_TAPE_TEST_TERMS_300 "]);\n}\n",
+        .reason = "-Wignored-attributes",
+        .loud = true,
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },
@@ -1228,18 +2895,329 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "__builtin_isnan of two arguments",
         .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isnan(d, d);\n}\n",
+    },    {
+        .name = "a goto out of a cleanup variable's scope (#3817)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    {\n        long a __attribute__((cleanup(f))) = x;\n        if (x)\n            goto out;\n    }\nout:\n    return x;\n}\n",
+        .reason = "a goto or a label in a cleanup variable's scope",
+    },
+    {
+        .name = "a label in a cleanup variable's scope",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    long a __attribute__((cleanup(f))) = x;\nagain:\n    if (x-- > 0)\n        goto again;\n    return a;\n}\n",
+        .reason = "a goto or a label in a cleanup variable's scope",
+    },
+    {
+        .name = "a case past a cleanup variable of the switch's body, clang's jump into its scope",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    switch (x)\n    {\n        case 0:;\n            long a __attribute__((cleanup(f))) = x;\n            break;\n        case 1:\n            break;\n    }\n    return x;\n}\n",
+        .reason = "a case label in a cleanup variable's scope",
+    },
+    {
+        .name = "two cleanup attributes on a variable (-Wignored-attributes)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    long a __attribute__((cleanup(f), cleanup(f))) = x;\n    return a;\n}\n",
+        .reason = "two cleanup attributes",
+    },
+    {
+        .name = "a specifiers' and a declarator's cleanup on a variable (-Wignored-attributes)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    __attribute__((cleanup(f))) long a __attribute__((cleanup(f))) = x;\n    return a;\n}\n",
+        .reason = "two cleanup attributes",
+    },
+    {
+        .name = "a cleanup on a parameter, which clang ignores (-Wignored-attributes)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x __attribute__((cleanup(f))))\n{\n    return x;\n}\n",
+        .reason = "on something but a block's automatic variable",
+    },
+    {
+        .name = "a cleanup on a file-scope object (-Wignored-attributes)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong g __attribute__((cleanup(f)));\nlong run(long x)\n{\n    return x + g;\n}\n",
+        .reason = "on something but a block's automatic variable",
+    },
+    {
+        .name = "a cleanup on a static local (-Wignored-attributes)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    static long s __attribute__((cleanup(f)));\n    return x + s;\n}\n",
+        .reason = "on something but a block's automatic variable",
+    },
+    {
+        .name = "a specifiers' cleanup on a block's function declaration and a variable (-Wignored-attributes)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    __attribute__((cleanup(f))) long a = x, h(void);\n    return a;\n}\n",
+        .reason = "a block's function or extern declaration",
+    },
+    {
+        .name = "a cleanup on a statement expression's variable",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    return ({ long a __attribute__((cleanup(f))) = x; a; });\n}\n",
+        .reason = "on something but a block's automatic variable",
+    },
+    {
+        .name = "a cleanup in a for statement's first clause",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    long r = 0;\n    for (long i __attribute__((cleanup(f))) = 0; i < x; i += 1)\n        r += i;\n    return r;\n}\n",
+        .reason = "a for statement's first clause",
+    },
+    {
+        .name = "a record returned past a cleanup (clang's named result sees the cleanup's writes)",
+        .source = "struct S\n{\n    long a[4];\n};\nstatic void g(struct S** p)\n{\n    (*p)->a[0] += 1;\n}\nstruct S h(long x)\n{\n    struct S s = { { x } };\n    struct S* p __attribute__((cleanup(g))) = &s;\n    return s;\n}\nlong run(long x)\n{\n    return h(x).a[0];\n}\n",
+        .reason = "a return of a record",
+    },
+    {
+        .name = "a cleanup whose parameter is a pointer to another type (clang's error)",
+        .source = "static void f(int* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    long a __attribute__((cleanup(f))) = x;\n    return a;\n}\n",
+        .reason = "doesn't take the variable's address",
+    },
+    {
+        .name = "a cleanup whose parameter's pointee has other qualifiers below its own (clang's error)",
+        .source = "static void f(char** p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    const char* a __attribute__((cleanup(f))) = \"x\";\n    return x + a[0];\n}\n",
+        .reason = "doesn't take the variable's address",
+    },
+    {
+        .name = "a cleanup naming a variable (clang's error)",
+        .source = "long run(long x)\n{\n    long g = x;\n    long a __attribute__((cleanup(g))) = x;\n    return a;\n}\n",
+        .reason = "isn't a declared function",
+    },
+    {
+        .name = "a cleanup naming an undeclared function (clang's error)",
+        .source = "long run(long x)\n{\n    long a __attribute__((cleanup(nowhere))) = x;\n    return a;\n}\n",
+        .reason = "isn't a declared function",
+    },
+    {
+        .name = "a cleanup function of two parameters (clang's error)",
+        .source = "static void f(long* p, long q)\n{\n    (void)p;\n    (void)q;\n}\nlong run(long x)\n{\n    long a __attribute__((cleanup(f))) = x;\n    return a;\n}\n",
+        .reason = "doesn't take one parameter",
+    },
+    {
+        .name = "a cleanup function without a prototype (clang's error)",
+        .source = "static void f();\nlong run(long x)\n{\n    long a __attribute__((cleanup(f))) = x;\n    return a;\n}\nstatic void f(long* p)\n{\n    (void)p;\n}\n",
+        .reason = "doesn't take one parameter",
+    },
+    {
+        .name = "a cleanup of a string (clang's error)",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    long a __attribute__((cleanup(\"f\"))) = x;\n    return a;\n}\n",
+        .reason = "whose argument isn't a name",
+    },
+    {
+        .name = "a cleanup on an over-aligned variable",
+        .source = "static void f(long* p)\n{\n    (void)p;\n}\nlong run(long x)\n{\n    _Alignas(64) long a __attribute__((cleanup(f))) = x;\n    return a;\n}\n",
+        .reason = "over-aligned variable",
+    },
+    {
+        .name = "isinf of an integer (clang's error)",
+        .source = "long run(long x)\n{\n    return __builtin_isinf(x);\n}\n",
+        .reason = "a classification or absolute value builtin of something but a float or a double of its own type",
+    },
+    {
+        .name = "isinf of a long double, whose classes the path doesn't encode",
+        .source = "long run(long x)\n{\n    long double d = (long double)x;\n    return __builtin_isinf(d);\n}\n",
+        .reason = "a classification or absolute value builtin of something but a float or a double of its own type",
+    },
+    {
+        .name = "signbitf of a double, which clang converts",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_signbitf(d) != 0;\n}\n",
+        .reason = "a classification or absolute value builtin of something but a float or a double of its own type",
+    },
+    {
+        .name = "an unused classification, a const builtin's (-Wunused-value)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    __builtin_isinf(d);\n    return x;\n}\n",
+        .reason = "a statement's value without an effect",
+        .loud = true,
+    },
+    {
+        .name = "an unused isnan, a const builtin's (-Wunused-value)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    __builtin_isnan(d);\n    return x;\n}\n",
+        .reason = "a statement's value without an effect",
+        .loud = true,
+    },
+    {
+        .name = "an align_up as a comma's left operand, a const builtin's (-Wunused-value)",
+        .source = "long run(long x)\n{\n    long q = (__builtin_align_up(x, 8), x);\n    return q;\n}\n",
+        .reason = "a comma's left operand without an effect",
+        .loud = true,
+    },
+    {
+        .name = "an alignment of 3 (clang's error)",
+        .source = "long run(long x)\n{\n    return __builtin_align_up(x, 3);\n}\n",
+        .reason = "an alignment that isn't a power of two",
+    },
+    {
+        .name = "an alignment of 0 (clang's error)",
+        .source = "long run(long x)\n{\n    return __builtin_align_down(x, 0);\n}\n",
+        .reason = "an alignment below 1",
+    },
+    {
+        .name = "an alignment of -8 (clang's error)",
+        .source = "long run(long x)\n{\n    return __builtin_is_aligned(x, -8);\n}\n",
+        .reason = "an alignment below 1",
+    },
+    {
+        .name = "an alignment past a char's width (clang's error)",
+        .source = "long run(long x)\n{\n    char c = (char)x;\n    return __builtin_align_up(c, 256);\n}\n",
+        .reason = "an alignment past the value's width",
+    },
+    {
+        .name = "an alignment of 1 (clang's -Wtautological-compare)",
+        .source = "long run(long x)\n{\n    return __builtin_align_up(x, 1);\n}\n",
+        .reason = "an alignment of 1",
+        .loud = true,
+    },
+    {
+        .name = "an alignment a const object holds, which clang folds (clang's error)",
+        .source = "long run(long x)\n{\n    const int a = 3;\n    return __builtin_align_up(x, a);\n}\n",
+        .reason = "an alignment the path doesn't fold and clang may",
+    },
+    {
+        .name = "an alignment after a comma's call, which clang folds with its effects (clang's error)",
+        .source = "static int f(void)\n{\n    return 0;\n}\nlong run(long x)\n{\n    return __builtin_align_up(x, (f(), 3));\n}\n",
+        .reason = "an alignment that isn't a power of two",
+    },
+    {
+        .name = "an alignment of a function (clang's error)",
+        .source = "static long f(void)\n{\n    return 0;\n}\nlong run(long x)\n{\n    return (long)__builtin_align_up(f, 8) + x;\n}\n",
+        .reason = "an alignment builtin of something but an integer or an object's pointer, or by something but an integer",
+    },
+    {
+        .name = "an alignment of a double (clang's error)",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return (long)__builtin_align_up(d, 8);\n}\n",
+        .reason = "an alignment builtin of something but an integer or an object's pointer, or by something but an integer",
+    },
+    {
+        .name = "an alignment of an enum's value and by one (clang's errors; an enumerator is an int)",
+        .source = "enum E\n{\n    A = 8\n};\nlong run(long x)\n{\n    enum E e = A;\n    return __builtin_align_up(x, A) + __builtin_align_down(e, 4) + __builtin_is_aligned(x, (enum E)8);\n}\n",
+        .reason = "an alignment builtin of something but an integer or an object's pointer, or by something but an integer",
+    },
+    {
+        .name = "an alignment by a double (clang's error)",
+        .source = "long run(long x)\n{\n    double a = 8.0;\n    return __builtin_align_up(x, a);\n}\n",
+        .reason = "an alignment builtin of something but an integer or an object's pointer, or by something but an integer",
+    },
+    {
+        .name = "an overflow builtin into a const integer (clang's error)",
+        .source = "long run(long x)\n{\n    const int r = 0;\n    return __builtin_add_overflow(x, 1, &r);\n}\n",
+        .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
+    },
+    {
+        .name = "an overflow builtin into a null pointer (clang's error)",
+        .source = "long run(long x)\n{\n    return __builtin_sub_overflow(x, 1, 0);\n}\n",
+        .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
+    },
+    {
+        .name = "an overflow builtin into a bool, which the path leaves",
+        .source = "long run(long x)\n{\n    _Bool r;\n    return __builtin_mul_overflow(x, 2, &r) + r;\n}\n",
+        .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
+    },
+    {
+        .name = "a typed overflow builtin into another type's object (clang's -Wincompatible-pointer-types error)",
+        .source = "long run(long x)\n{\n    long r;\n    return __builtin_sadd_overflow((int)x, 1, &r) + r;\n}\n",
+        .reason = "an overflow builtin whose result isn't a plain integer's pointer of its type",
+    },
+    {
+        .name = "an overflow builtin of a double (clang's error)",
+        .source = "long run(long x)\n{\n    long r;\n    double d = (double)x;\n    return __builtin_add_overflow(d, 1, &r) + r;\n}\n",
+        .reason = "an overflow builtin's operand that isn't an integer",
+    },
+    {
+        .name = "fpclassify, which the path leaves: it evaluates only the selected class's argument",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_fpclassify(0, 1, 2, 3, 4, d);\n}\n",
+        .reason = "a name that isn't declared",
+    },
+    {
+        .name = "isfpclass, which the path leaves: its mask must be an integer constant expression",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isfpclass(d, 3);\n}\n",
+        .reason = "a name that isn't declared",
+    },
+    {
+        .name = "sizeof of a builtin function's name, which isn't called (clang's error)",
+        .source = "long run(long x)\n{\n    return (long)sizeof(__builtin_align_up) + (long)sizeof(__builtin_clz) + x;\n}\n",
+        .reason = "sizeof of a value whose type has no size",
+    },
+    {
+        .name = "_Generic of a builtin function's name, which isn't called (clang's error)",
+        .source = "long run(long x)\n{\n    return _Generic(__builtin_clz, int: 1, default: 2) + x;\n}\n",
+    },
+    {
+        .name = "a fence by a double, which clang converts",
+        .source = "long run(long x)\n{\n    __atomic_thread_fence(5.0);\n    return x;\n}\n",
+        .reason = "a fence whose order isn't an int",
+    },
+    {
+        // (#4196: a discarded volatile object is read all the same; clang copies a record's, which the path doesn't.)
+        .name = "a volatile record's value, discarded",
+        .source = "struct S\n{\n    int a;\n    int b;\n};\nlong run(long x)\n{\n    volatile struct S* p = (volatile struct S*)x;\n    (void)*p;\n    return 0;\n}\n",
+        .reason = "a volatile record's value, discarded",
+    },
+    // #4122: __builtin_constant_p's operands the path doesn't answer, each where it isn't sure of the full pipeline's.
+    {
+        // (The path folds it; the full pipeline answers 0, clang 1.)
+        .name = "__builtin_constant_p of a string literal's element",
+        .source = "long run(long x)\n{\n    return x + __builtin_constant_p(\"abc\"[1]);\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        // (Clang's fold stops at the left operand; a pointer it doesn't fold answers 0.)
+        .name = "__builtin_constant_p of a null pointer after a comma's left operand that isn't a constant",
+        .source = "long run(long x)\n{\n    return x + __builtin_constant_p((x, (char*)0));\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        // (The read is an effect: 0. Code that isn't kept doesn't read it.)
+        .name = "__builtin_constant_p of a constant after a volatile object's read",
+        .source = "static volatile int v;\nlong run(long x)\n{\n    return x + __builtin_constant_p(((void)v, 1));\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        .name = "__builtin_constant_p of a volatile object in a _Generic's controlling expression",
+        .source = "static volatile int v;\nlong run(long x)\n{\n    return x + __builtin_constant_p(_Generic(v, int: 1, default: 2));\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        // (Clang reads its initializer and answers 1; the full pipeline answers 0.)
+        .name = "__builtin_constant_p of a const local",
+        .source = "long run(long x)\n{\n    const long c = 3;\n    return x + __builtin_constant_p(c);\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        .name = "__builtin_constant_p of a const global pointer",
+        .source = "static const char* const name = \"tape\";\nlong run(long x)\n{\n    return x + __builtin_constant_p(name);\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        // (The full pipeline reads it, through a symbol that may be weak or undefined.)
+        .name = "__builtin_constant_p of a global integer",
+        .source = "long g;\nlong run(long x)\n{\n    return x + __builtin_constant_p(g);\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        .name = "__builtin_constant_p of a call",
+        .source = "static long f(long v)\n{\n    return v;\n}\nlong run(long x)\n{\n    return x + __builtin_constant_p(f(x));\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        .name = "__builtin_constant_p of an increment",
+        .source = "long run(long x)\n{\n    return __builtin_constant_p(x++) + x;\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        .name = "__builtin_constant_p of two arguments",
+        .source = "long run(long x)\n{\n    return __builtin_constant_p(x, 1);\n}\n",
+        .reason = "__builtin_constant_p of an operand the path can't answer",
+    },
+    {
+        .name = "__builtin_constant_p that isn't called",
+        .source = "long run(long x)\n{\n    return x + (__builtin_constant_p == 0);\n}\n",
+        .reason = "__builtin_constant_p that isn't called",
+    },
+    {
+        .name = "__builtin_constant_p as a statement, without -w (-Wunused-value)",
+        .source = "long run(long x)\n{\n    __builtin_constant_p(x);\n    return x;\n}\n",
+        .reason = "a statement's value without an effect",
+        .loud = true,
     },
 };
 
-// A file's bytes in fresh memory (the caller frees), NULL when it can't be read.
+// A file's bytes and a trailing NUL in fresh memory (the caller frees), NULL when it can't be read. The size excludes
+// the NUL, so the same reader serves ELF objects and runtime source fixtures.
 static uint8_t* tape_test_read(const char* path, uint64_t* size)
 {
     uint8_t* bytes = NULL;
     const int fd = open(path, O_RDONLY | O_CLOEXEC);
     struct stat status;
-    if (fd >= 0 && fstat(fd, &status) == 0 && status.st_size > 0)
+    if (fd >= 0 && fstat(fd, &status) == 0 && status.st_size > 0 && (uint64_t)status.st_size < SIZE_MAX)
     {
-        bytes = (uint8_t*)malloc((size_t)status.st_size);
+        bytes = (uint8_t*)malloc((size_t)status.st_size + 1u);
         uint64_t done = 0;
         bool reading = bytes != NULL;
         while (reading && done < (uint64_t)status.st_size)
@@ -1253,6 +3231,10 @@ static uint8_t* tape_test_read(const char* path, uint64_t* size)
             free(bytes);
             bytes = NULL;
         }
+        if (bytes != NULL)
+        {
+            bytes[done] = 0;
+        }
         *size = done;
     }
     if (fd >= 0)
@@ -1260,6 +3242,18 @@ static uint8_t* tape_test_read(const char* path, uint64_t* size)
         (void)close(fd);
     }
     return bytes;
+}
+
+static const char* tape_test_case_source(const TapeTestCase* test, uint8_t** owned)
+{
+    uint64_t size = 0;
+    *owned = test->source_path != NULL ? tape_test_read(test->source_path, &size) : NULL;
+    const char* const source = test->source_path != NULL ? (const char*)*owned : test->source;
+    if (source == NULL)
+    {
+        fprintf(stderr, "test-tape: %s: source fixture could not be read\n", test->name);
+    }
+    return source;
 }
 
 static bool tape_test_write(const char* path, const char* text, uint64_t length)
@@ -1521,8 +3515,22 @@ static bool tape_test_trigraphs;
 // Whether the compiles are -w's, as they are but for a refusal that says otherwise (TapeTestRefusal.loud).
 static bool tape_test_quiet = true;
 
-// Whether the compiles take no huge pages, as a busy host's do (CDirectRequest.avoid_huge_pages).
+// Whether the compiles make position-independent code, as a refusal may ask (TapeTestRefusal.pic).
+static bool tape_test_pic;
+
+// Whether the compiles take no huge pages, as a busy host's do (CTapeRequest.avoid_huge_pages).
 static bool tape_test_avoid_huge_pages;
+
+// Whether the compiles put the front on a thread of its own (CTapeRequest.tape_pipe, c_tape_pipe.c), the ways such
+// a compile's generator took its windows and the threads it started (all zero where the compile ran on one thread: a
+// host of one CPU), those of every such compile together, and how many such compiles there were.
+static bool tape_test_pipe;
+static uint32_t tape_test_pipe_ways[BUSTER_TAPE_PIPE_WAYS];
+// Whether such a compile starts the front's thread before the unit's first window (CTapeRequest.tape_pipe_thread),
+// as a unit of one window otherwise never does.
+static bool tape_test_pipe_thread;
+static uint64_t tape_test_pipe_total[BUSTER_TAPE_PIPE_WAYS];
+static uint64_t tape_test_pipe_compiles;
 
 // The directories the compiles search, each for quoted and angled names alike: none, but for the search's own tests,
 // and which of them are system directories (NULL: none).
@@ -1530,10 +3538,11 @@ static const char* const* tape_test_directories;
 static uint32_t tape_test_directory_count;
 static const uint8_t* tape_test_directory_system;
 
-// One compile of the source file by the path: no predefined macros, no search directories but a test's, no PIC.
+// One compile of the source file by the path: no predefined macros, no search directories but a test's, no PIC but a
+// refusal's that asks.
 static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens, uint32_t segment_tokens, const char** bail)
 {
-    const CDirectRequest request = {
+    const CTapeRequest request = {
         .input_path = paths->source,
         .output_path = paths->object,
         .directories = tape_test_directories,
@@ -1541,23 +3550,34 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
         .directory_system = tape_test_directory_system,
         .predefines_text = "",
         .predefines_length = 0,
-        .pic = false,
+        .pic = tape_test_pic,
         .unwind_tables = true,
         .quiet = tape_test_quiet,
         .release = true,
         .raw_strings = 1,
         .trigraphs = tape_test_trigraphs,
         .avoid_huge_pages = tape_test_avoid_huge_pages,
+        .tape_pipe = tape_test_pipe,
+        .tape_pipe_thread = tape_test_pipe_thread,
         .out_bail_reason = bail,
+        .out_pipe_windows = tape_test_pipe_ways,
     };
     *bail = NULL;
     (void)unlink(paths->object);
-    return c_tape_compile(&request, window_tokens, segment_tokens);
+    memset(tape_test_pipe_ways, 0, sizeof(tape_test_pipe_ways));
+    const int status = c_tape_compile(&request, window_tokens, segment_tokens);
+    for (uint32_t way = 0; way < BUSTER_TAPE_PIPE_WAYS; way += 1)
+    {
+        tape_test_pipe_total[way] += tape_test_pipe_ways[way];
+    }
+    tape_test_pipe_compiles += tape_test_pipe;
+    return status;
 }
 
 // The window sizes every case is compiled at beside the path's own: {new tokens a refill, raw tokens a segment},
 // and the way each of those compiles takes its huge pages (the first two whatever the system's mode: a span that
-// asks, a span mapped afresh that asks for nothing).
+// asks, a span mapped afresh that asks for nothing). The last is compiled as a small unit too, whatever its main file
+// (front_small_unit): its tables start small and grow.
 static const uint32_t tape_test_windows[][2] = {
     { 1, 1 },
     { 7, 3 },
@@ -1568,8 +3588,35 @@ static const uint8_t tape_test_huge_ways[] = { BUSTER_TAPE_HUGE_ASK, BUSTER_TAPE
 
 _Static_assert(sizeof(tape_test_huge_ways) == sizeof(tape_test_windows) / sizeof(tape_test_windows[0]), "a way for each window size");
 
-// A source compiled at each window size: every object the same bytes as the first's, which is returned (the caller
-// frees it), or NULL with a message printed.
+// The source compiled with the front on a thread of its own, at the given window sizes, twice: as asked, where a
+// unit that ends in its first window starts no thread, and with the thread forced (tape_test_pipe_thread), which
+// then fills every window: whether both objects are the given bytes, with a message printed where one isn't.
+static bool tape_test_piped(const TapeTestPaths* paths, const char* name, uint32_t window_tokens, uint32_t segment_tokens, const uint8_t* object, uint64_t size)
+{
+    bool same = true;
+    for (uint32_t forced = 0; forced < 2 && same; forced += 1)
+    {
+        const char* bail = NULL;
+        uint64_t other_size = 0;
+        tape_test_pipe = true;
+        tape_test_pipe_thread = forced != 0;
+        const int status = tape_test_compile(paths, window_tokens, segment_tokens, &bail);
+        tape_test_pipe_thread = false;
+        tape_test_pipe = false;
+        uint8_t* const other = status == 0 ? tape_test_read(paths->object, &other_size) : NULL;
+        same = other != NULL && other_size == size && memcmp(other, object, (size_t)size) == 0;
+        if (!same)
+        {
+            fprintf(stderr, "test-tape: %s: with the front on a thread of its own%s, windows of %u tokens and segments of %u, the path answered %d (%s) and its object differs\n", name,
+                    forced != 0 ? " (forced)" : "", window_tokens, segment_tokens, status, bail != NULL ? bail : "no reason");
+        }
+        free(other);
+    }
+    return same;
+}
+
+// A source compiled at each window size, on one thread and with the front on a thread of its own: every object the
+// same bytes as the first's, which is returned (the caller frees it), or NULL with a message printed.
 static uint8_t* tape_test_objects(const TapeTestPaths* paths, const char* name, uint64_t* size)
 {
     const char* bail = NULL;
@@ -1587,17 +3634,30 @@ static uint8_t* tape_test_objects(const TapeTestPaths* paths, const char* name, 
             fprintf(stderr, "test-tape: %s: no object was written\n", name);
         }
     }
+    if (object != NULL && !tape_test_piped(paths, name, 0, 0, object, *size))
+    {
+        free(object);
+        object = NULL;
+    }
     for (uint32_t w = 0; w < sizeof(tape_test_windows) / sizeof(tape_test_windows[0]) && object != NULL; w += 1)
     {
         uint64_t other_size = 0;
         tape_huge_way_forced = tape_test_huge_ways[w];
+        tape_front_small_forced = w + 1u == sizeof(tape_test_windows) / sizeof(tape_test_windows[0]);
         const int other_status = tape_test_compile(paths, tape_test_windows[w][0], tape_test_windows[w][1], &bail);
-        tape_huge_way_forced = BUSTER_TAPE_HUGE_NONE;
         uint8_t* const other = other_status == 0 ? tape_test_read(paths->object, &other_size) : NULL;
-        if (other == NULL || other_size != *size || memcmp(other, object, (size_t)other_size) != 0)
+        bool same = other != NULL && other_size == *size && memcmp(other, object, (size_t)other_size) == 0;
+        if (!same)
         {
             fprintf(stderr, "test-tape: %s: with windows of %u tokens and segments of %u the path answered %d (%s) and its object differs\n", name, tape_test_windows[w][0],
                     tape_test_windows[w][1], other_status, bail != NULL ? bail : "no reason");
+        }
+        // (The piped compile with the same pages and the same front, a small unit's among them.)
+        same = same && tape_test_piped(paths, name, tape_test_windows[w][0], tape_test_windows[w][1], object, *size);
+        tape_huge_way_forced = BUSTER_TAPE_HUGE_NONE;
+        tape_front_small_forced = false;
+        if (!same)
+        {
             free(object);
             object = NULL;
         }
@@ -1790,7 +3850,9 @@ static bool tape_test_search(const TapeTestPaths* paths, const char* directory)
         tape_test_directories = search;
         tape_test_directory_count = 5;
         uint64_t size = 0;
+        tape_front_listing_counted = true;
         uint8_t* const object = tape_test_write(paths->source, source, sizeof(source) - 1u) ? tape_test_objects(paths, "the search directories", &size) : NULL;
+        tape_front_listing_counted = false;
         const uint32_t skips = tape_front_listing_skips;
         ok = object != NULL && tape_test_call(object, size, "the search directories", 5, 1111111246);
         if (ok && skips != answered)
@@ -2387,6 +4449,267 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
             .reason = "a line splice inside a token",
         },
         {
+            // #if's integers are intmax_t and uintmax_t (C17 6.10.1, #4204): an unsuffixed constant is signed unless it
+            // is past INTMAX_MAX, one with a `u` is unsigned, whatever type it has outside #if. An unsuffixed
+            // hexadecimal or octal constant past INT_MAX that fits unsigned int (0xffffffff, 037777777777) is signed
+            // here, its complement and its negation negative. Each base at 2^31, 2^32 and 2^63; u, l and ll suffixes;
+            // ~, unary -, shifts, / and %, comparisons and ?:; signed and unsigned operands together (never a negative
+            // one converted, which clang warns of and the path leaves); macros of one such number; the simple reading's
+            // lines; an #elif chain. clang 23.1 gives 317031677982420 at -O0 and at -O2 with -fwrapv, and under its
+            // undefined-behaviour sanitizer, as the full path does.
+            .name = "conditions' integers as intmax_t and uintmax_t",
+            .header = "#define X 1\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\n"
+                      "#define UMAX32 0xffffffff\n"
+                      "#define UMAX32U 0xffffffffu\n"
+                      "#if ~0xffffffff < 0\n"
+                      "#define C0 1\n"
+                      "#else\n"
+                      "#define C0 0\n"
+                      "#endif\n"
+                      "#if ~0XFFFFFFFF < 0\n"
+                      "#define C1 1\n"
+                      "#else\n"
+                      "#define C1 0\n"
+                      "#endif\n"
+                      "#if ~0x7fffffff < 0\n"
+                      "#define C2 1\n"
+                      "#else\n"
+                      "#define C2 0\n"
+                      "#endif\n"
+                      "#if ~0x80000000 < 0\n"
+                      "#define C3 1\n"
+                      "#else\n"
+                      "#define C3 0\n"
+                      "#endif\n"
+                      "#if ~0x80000000u < 0\n"
+                      "#define C4 1\n"
+                      "#else\n"
+                      "#define C4 0\n"
+                      "#endif\n"
+                      "#if ~0xffffffffU < 0\n"
+                      "#define C5 1\n"
+                      "#else\n"
+                      "#define C5 0\n"
+                      "#endif\n"
+                      "#if ~0xffffffffl < 0\n"
+                      "#define C6 1\n"
+                      "#else\n"
+                      "#define C6 0\n"
+                      "#endif\n"
+                      "#if ~0xffffffffLL < 0\n"
+                      "#define C7 1\n"
+                      "#else\n"
+                      "#define C7 0\n"
+                      "#endif\n"
+                      "#if ~0xffffffffull < 0\n"
+                      "#define C8 1\n"
+                      "#else\n"
+                      "#define C8 0\n"
+                      "#endif\n"
+                      "#if ~037777777777 < 0\n"
+                      "#define C9 1\n"
+                      "#else\n"
+                      "#define C9 0\n"
+                      "#endif\n"
+                      "#if ~020000000000 < 0\n"
+                      "#define C10 1\n"
+                      "#else\n"
+                      "#define C10 0\n"
+                      "#endif\n"
+                      "#if ~037777777777u < 0\n"
+                      "#define C11 1\n"
+                      "#else\n"
+                      "#define C11 0\n"
+                      "#endif\n"
+                      "#if ~4294967295 < 0\n"
+                      "#define C12 1\n"
+                      "#else\n"
+                      "#define C12 0\n"
+                      "#endif\n"
+                      "#if ~2147483648 < 0\n"
+                      "#define C13 1\n"
+                      "#else\n"
+                      "#define C13 0\n"
+                      "#endif\n"
+                      "#if ~4294967295u < 0\n"
+                      "#define C14 1\n"
+                      "#else\n"
+                      "#define C14 0\n"
+                      "#endif\n"
+                      "#if -0xffffffff < 0\n"
+                      "#define C15 1\n"
+                      "#else\n"
+                      "#define C15 0\n"
+                      "#endif\n"
+                      "#if -0x80000000 < 0\n"
+                      "#define C16 1\n"
+                      "#else\n"
+                      "#define C16 0\n"
+                      "#endif\n"
+                      "#if -0x80000000u < 0\n"
+                      "#define C17 1\n"
+                      "#else\n"
+                      "#define C17 0\n"
+                      "#endif\n"
+                      "#if -020000000000 < 0\n"
+                      "#define C18 1\n"
+                      "#else\n"
+                      "#define C18 0\n"
+                      "#endif\n"
+                      "#if -0x7fffffffffffffff < 0\n"
+                      "#define C19 1\n"
+                      "#else\n"
+                      "#define C19 0\n"
+                      "#endif\n"
+                      "#if ~0x7fffffffffffffff < 0\n"
+                      "#define C20 1\n"
+                      "#else\n"
+                      "#define C20 0\n"
+                      "#endif\n"
+                      "#if ~0x8000000000000000 < 0\n"
+                      "#define C21 1\n"
+                      "#else\n"
+                      "#define C21 0\n"
+                      "#endif\n"
+                      "#if -0x8000000000000000 < 0\n"
+                      "#define C22 1\n"
+                      "#else\n"
+                      "#define C22 0\n"
+                      "#endif\n"
+                      "#if (0x80000000u << 32) < 0\n"
+                      "#define C23 1\n"
+                      "#else\n"
+                      "#define C23 0\n"
+                      "#endif\n"
+                      "#if (-0xffffffff >> 4) < 0\n"
+                      "#define C24 1\n"
+                      "#else\n"
+                      "#define C24 0\n"
+                      "#endif\n"
+                      "#if (-0x80000000 >> 1) == -0x40000000\n"
+                      "#define C25 1\n"
+                      "#else\n"
+                      "#define C25 0\n"
+                      "#endif\n"
+                      "#if -0xffffffff / 2 < 0\n"
+                      "#define C26 1\n"
+                      "#else\n"
+                      "#define C26 0\n"
+                      "#endif\n"
+                      "#if -0xffffffff % 0x80000000 < 0\n"
+                      "#define C27 1\n"
+                      "#else\n"
+                      "#define C27 0\n"
+                      "#endif\n"
+                      "#if -0xffffffff % 7 == -3\n"
+                      "#define C28 1\n"
+                      "#else\n"
+                      "#define C28 0\n"
+                      "#endif\n"
+                      "#if 0x80000000u / 0x80000000 == 1\n"
+                      "#define C29 1\n"
+                      "#else\n"
+                      "#define C29 0\n"
+                      "#endif\n"
+                      "#if (0 - 0xffffffff) < 0\n"
+                      "#define C30 1\n"
+                      "#else\n"
+                      "#define C30 0\n"
+                      "#endif\n"
+                      "#if (0 - 0xffffffffu) < 0\n"
+                      "#define C31 1\n"
+                      "#else\n"
+                      "#define C31 0\n"
+                      "#endif\n"
+                      "#if 0x80000000 - 0x80000001 < 0\n"
+                      "#define C32 1\n"
+                      "#else\n"
+                      "#define C32 0\n"
+                      "#endif\n"
+                      "#if 0x80000000u - 0x80000001 < 0\n"
+                      "#define C33 1\n"
+                      "#else\n"
+                      "#define C33 0\n"
+                      "#endif\n"
+                      "#if (1 ? -1 : 0x80000000) < 0\n"
+                      "#define C34 1\n"
+                      "#else\n"
+                      "#define C34 0\n"
+                      "#endif\n"
+                      "#if (0xffffffff ^ ~0) < 0\n"
+                      "#define C35 1\n"
+                      "#else\n"
+                      "#define C35 0\n"
+                      "#endif\n"
+                      "#if (~0xffffffff & ~0) < 0\n"
+                      "#define C36 1\n"
+                      "#else\n"
+                      "#define C36 0\n"
+                      "#endif\n"
+                      "#if UMAX32 > 0x7fffffff\n"
+                      "#define C37 1\n"
+                      "#else\n"
+                      "#define C37 0\n"
+                      "#endif\n"
+                      "#if ~UMAX32 < 0\n"
+                      "#define C38 1\n"
+                      "#else\n"
+                      "#define C38 0\n"
+                      "#endif\n"
+                      "#if ~UMAX32U < 0\n"
+                      "#define C39 1\n"
+                      "#else\n"
+                      "#define C39 0\n"
+                      "#endif\n"
+                      "#if 0x80000000 > 2147483647\n"
+                      "#define C40 1\n"
+                      "#else\n"
+                      "#define C40 0\n"
+                      "#endif\n"
+                      "#if 0xffffffffu == 4294967295\n"
+                      "#define C41 1\n"
+                      "#else\n"
+                      "#define C41 0\n"
+                      "#endif\n"
+                      "#if !0x80000000 == 0\n"
+                      "#define C42 1\n"
+                      "#else\n"
+                      "#define C42 0\n"
+                      "#endif\n"
+                      "#if 0x80000000 >= 020000000000\n"
+                      "#define C43 1\n"
+                      "#else\n"
+                      "#define C43 0\n"
+                      "#endif\n"
+                      "#if ~0x80000000u < 0\n"
+                      "#define CHAIN 1\n"
+                      "#elif ~0x80000000 > 0\n"
+                      "#define CHAIN 2\n"
+                      "#elif -0xffffffff < 0\n"
+                      "#define CHAIN 3\n"
+                      "#else\n"
+                      "#define CHAIN 4\n"
+                      "#endif\n"
+                      "long run(long v)\n"
+                      "{\n"
+                      "    return v + CHAIN * 100000000000000L + (long)C0 * 1 + (long)C1 * 2 + (long)C2 * 4 + (long)C3 * 8 + (long)C4 * 16 + (long)C5 * 32 + (long)C6 * 64 + (long)C7 * 128 + (long)C8 * 256 + (long)C9 * 512 + (long)C10 * 1024 + (long)C11 * 2048 + (long)C12 * 4096 + (long)C13 * 8192 + (long)C14 * 16384 + (long)C15 * 32768 + (long)C16 * 65536 + (long)C17 * 131072 + (long)C18 * 262144 + (long)C19 * 524288 + (long)C20 * 1048576 + (long)C21 * 2097152 + (long)C22 * 4194304 + (long)C23 * 8388608 + (long)C24 * 16777216 + (long)C25 * 33554432 + (long)C26 * 67108864 + (long)C27 * 134217728 + (long)C28 * 268435456 + (long)C29 * 536870912 + (long)C30 * 1073741824 + (long)C31 * 2147483648 + (long)C32 * 4294967296 + (long)C33 * 8589934592 + (long)C34 * 17179869184 + (long)C35 * 34359738368 + (long)C36 * 68719476736 + (long)C37 * 137438953472 + (long)C38 * 274877906944 + (long)C39 * 549755813888 + (long)C40 * 1099511627776 + (long)C41 * 2199023255552 + (long)C42 * 4398046511104 + (long)C43 * 8796093022208;\n"
+                      "}\n",
+            .reason = NULL,
+            .expected = INT64_C(317031677982420),
+        },
+        {
+            // #4204's line, and the same as an #elif: tape gave 2, clang 1.
+            .name = "a condition's unsuffixed hexadecimal complement, negative",
+            .header = "#define X 1\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\n#if ~0xffffffff < 0\n#define A 1\n#else\n#define A 2\n#endif\n#if 0\n#define B 3\n#elif ~0xffffffff < 0\n#define B 10\n#else\n#define B 20\n#endif\n"
+                      "long run(long v)\n{\n    return v + A + B;\n}\n",
+            .reason = NULL,
+            .expected = 16,
+        },
+        {
             // Plans whose expansion holds a # of a marker, a __LINE__ and a __FILE__, each made at the use (#3743:
             // glibc's assert, which Zydis's ZYAN_ASSERT wraps): its GNU and ISO forms through wrappers, a variadic one,
             // a __LINE__ alone; the system header's made where lazy_big.h uses it (its own #line) and used again in the
@@ -2655,21 +4978,68 @@ static uint64_t tape_test_generate(char* text, uint64_t capacity, int64_t argume
     return length;
 }
 
+// Homes' census (#3820): a unit whose functions take a local's address through a run of one to five parentheses
+// (`&(((v)))`, `(&(u))[0]`, which keep v and u from homes) or read an element or a member through one
+// (`&((base + 2))[0]`, which leaves base its home, as Lua's `&((base + i)->val)` does, and `&(n)->second`, `&(m)[2]`, as
+// its `&(ra)->val`), each after 0 to 63 empty statements: the & and its name fall at every lane of the census's steps
+// of 59 tokens and across their edges. A name the census misses would be a home whose address is taken, which leaves
+// the path. Returns the text's length and gives the result `run(argument)` must have.
+#define BUSTER_TAPE_TEST_CENSUS_PLACES 64u
+#define BUSTER_TAPE_TEST_CENSUS_FUNCTIONS (BUSTER_TAPE_TEST_CENSUS_PLACES * 7u)
+static uint64_t tape_test_census_unit(char* text, uint64_t capacity, int64_t argument, int64_t* expected)
+{
+    static const int64_t table[4] = { 3, 5, 7, 11 };
+    char semis[BUSTER_TAPE_TEST_CENSUS_PLACES];
+    memset(semis, ';', sizeof(semis));
+    uint64_t length = (uint64_t)snprintf(text, capacity, "long table[4] = { 3, 5, 7, 11 };\nstruct pair\n{\n    long first;\n    long second;\n};\nstruct pair pairs[2] = { { 13, 17 }, { 19, 23 } };\n");
+    uint64_t folded = 0;
+    for (uint32_t place = 0; place < BUSTER_TAPE_TEST_CENSUS_PLACES && length + 1024u < capacity; place += 1)
+    {
+        const int64_t x = argument + place;
+        for (uint32_t parens = 1; parens <= 5; parens += 1)
+        {
+            length += (uint64_t)snprintf(text + length, capacity - length, "static long a%u_%u(long x)\n{\n    long v = x;\n    %.*s\n    long* p = &%.*sv%.*s;\n    *p += %u;\n    v += 2;\n    return v * 3 + v;\n}\n",
+                                         place, parens, (int)place, semis, (int)parens, "(((((", (int)parens, ")))))", place);
+            folded = folded * 1099511628211u + (uint64_t)(4 * (x + place + 2));
+        }
+        length += (uint64_t)snprintf(text + length, capacity - length,
+                                     "static long b%u(long x)\n{\n    long* base = table;\n    %.*s\n    long* q = &((base + (x & 1)))[0];\n    long w = *&((((base + 2))))[0];\n    return *q + w + base[3] + base[0];\n}\n", place,
+                                     (int)place, semis);
+        folded = folded * 1099511628211u + (uint64_t)(table[x & 1] + 7 + 11 + 3);
+        length += (uint64_t)snprintf(text + length, capacity - length,
+                                     "static long c%u(long x)\n{\n    struct pair* n = pairs + (x & 1);\n    long* m = table;\n    long u = x;\n    %.*s\n    long* f = &(n)->second;\n    long* g = &(m)[2 + (x & 1)];\n    long y = (&(u))[0] + u;\n    return *f + *g + n->first + m[0] + y + u;\n}\n",
+                                     place, (int)place, semis);
+        folded = folded * 1099511628211u + (uint64_t)(((x & 1) != 0 ? 23 + 11 + 19 + 3 : 17 + 7 + 13 + 3) + 3 * x);
+    }
+    length += (uint64_t)snprintf(text + length, capacity - length, "long run(long x)\n{\n    unsigned long r = 0;\n");
+    for (uint32_t place = 0; place < BUSTER_TAPE_TEST_CENSUS_PLACES && length + 512u < capacity; place += 1)
+    {
+        for (uint32_t parens = 1; parens <= 5; parens += 1)
+        {
+            length += (uint64_t)snprintf(text + length, capacity - length, "    r = r * 1099511628211ul + (unsigned long)a%u_%u(x + %u);\n", place, parens, place);
+        }
+        length += (uint64_t)snprintf(text + length, capacity - length, "    r = r * 1099511628211ul + (unsigned long)b%u(x + %u);\n", place, place);
+        length += (uint64_t)snprintf(text + length, capacity - length, "    r = r * 1099511628211ul + (unsigned long)c%u(x + %u);\n", place, place);
+    }
+    length += (uint64_t)snprintf(text + length, capacity - length, "    return (long)r;\n}\n");
+    *expected = (int64_t)folded;
+    return length;
+}
+
 // The driver's entry (main.c), where this unit is the compiler's: a harness that builds the unit alone has none, and
 // the driver's check below is not run there.
 int main_source_command_pooled(int argc, char** argv) __attribute__((weak));
 
-// One command line by the driver, in a child of the test's whose environment names the two paths' logs of what they
-// left (BUSTER_TEST_TAPE_BAILS, BUSTER_TEST_DIRECT_BAILS): its exit status, or -1.
-static int tape_test_driver(char* const* arguments, int count, const char* tape_log, const char* direct_log)
+// One command line by the driver, in a child of the test's whose environment names the path's log of what it left
+// (BUSTER_TEST_TAPE_BAILS): its exit status, or -1.
+static int tape_test_driver(char* const* arguments, int count, const char* tape_log)
 {
     int status = -1;
     fflush(NULL);
     const pid_t child = fork();
     if (child == 0)
     {
-        const bool ready = setenv("BUSTER_TEST_TAPE_BAILS", tape_log, 1) == 0 && setenv("BUSTER_TEST_DIRECT_BAILS", direct_log, 1) == 0 && unsetenv("BUSTER_NO_DIRECT") == 0 &&
-                           unsetenv("SOURCE_DATE_EPOCH") == 0 && unsetenv("BUSTER_TAPE") == 0;
+        const bool ready = setenv("BUSTER_TEST_TAPE_BAILS", tape_log, 1) == 0 && unsetenv("BUSTER_NO_TAPE") == 0 && unsetenv("SOURCE_DATE_EPOCH") == 0;
         const int code = ready ? main_source_command_pooled(count, (char**)arguments) : 127;
         fflush(NULL);
         _exit(code & 0xff);
@@ -2682,8 +5052,172 @@ static int tape_test_driver(char* const* arguments, int count, const char* tape_
     return status;
 }
 
+// Match Clang's placement of standalone arrays, including completed array types: a plain -c's object, the path's.
+static bool tape_test_array_alignment(TapeTestPaths* paths, const char* tape_log)
+{
+    static const char name[] = "standalone array alignment";
+    static const char source[] =
+        "char before_bss;\n"
+        "char bss_array[64];\n"
+        "char before_data = 1;\n"
+        "char data_array[] = { [16] = 7 };\n"
+        "char string_array[] = \"abcdefghijklmnop\";\n"
+        "char* small_pointers[] = { &before_data };\n"
+        "struct Pointer { char* value; };\n"
+        "const struct Pointer aligned_pointers[] = { { &before_data }, { &before_bss } };\n"
+        "extern char stronger[] __attribute__((aligned(32)));\n"
+        "char stronger[64];\n"
+        // Use data relocations for the tentative globals: the test loader applies only direct relocations, not the
+        // GOT's.
+        "static char* bss_address = &bss_array[0];\n"
+        "static char* stronger_address = &stronger[0];\n"
+        "struct Holder { char head; char member[32]; };\n"
+        "static __attribute__((noinline)) long aligned(const void* p, unsigned long mask) { return ((unsigned long)p & mask) == 0; }\n"
+        "long run(long x)\n"
+        "{\n"
+        "    char before = (char)x;\n"
+        "    char local[17];\n"
+        "    short initialized[] = { 1, 2, 3, 4, 5, 6, 7, 8 };\n"
+        "    static char before_static;\n"
+        "    static char local_static[33];\n"
+        "    local[0] = before;\n"
+        "    before_static = local[0];\n"
+        "    return aligned(bss_address, 15) && aligned(data_array, 15) && aligned(string_array, 15) &&\n"
+        "           aligned(local, 15) && aligned(initialized, 15) && aligned(local_static, 15) &&\n"
+        "           aligned(aligned_pointers, 15) && aligned(stronger_address, 31) && *small_pointers[0] == 1 &&\n"
+        "           before_static == x && data_array[16] == 7 && initialized[7] == 8 &&\n"
+        "           _Alignof(char[64]) == 1 && __builtin_offsetof(struct Holder, member) == 1;\n"
+        "}\n";
+    bool ok = tape_test_write(paths->source, source, sizeof(source) - 1u);
+    char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-w", (char*)"-fno-pic", paths->source, (char*)"-o", paths->object, NULL };
+    (void)unlink(paths->object);
+    const int status = ok ? tape_test_driver(arguments, 7, tape_log) : -1;
+    uint64_t size = 0;
+    uint8_t* const object = ok ? tape_test_read(paths->object, &size) : NULL;
+    ok = status == 0 && object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL && tape_test_call(object, size, name, 5, 1);
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: %s, by a plain -c: status %d\n", name, status);
+    }
+    free(object);
+    return ok;
+}
+
+// -MD and -MMD (#3820): the rule the path writes with a unit is the full pipeline's, byte for byte, and the path wrote the
+// object. The files: a forced include and the predefines read before the main file; a header with #pragma once and a
+// guarded system header, each included twice (a skipped reading is recorded too); a system header's file read again
+// by a user file's quoted path (a user file's for -MMD), and the same file reached again through the system directory
+// by another spelling (one record, by device and inode); a file only a system header includes, by a quoted name; a file
+// #pragma GCC system_header marks, read again by a user file's __has_include (clang lists it for -MMD); and a file only
+// __has_include finds, and one it doesn't.
+static uint32_t tape_test_log_lines(const char* path, const char* word, bool* has_word);
+
+static bool tape_test_dependency_rules(TapeTestPaths* paths, const char* tape_log)
+{
+    char directory[sizeof(paths->source) + 16];
+    char file[sizeof(paths->source) + 64];
+    char forced[sizeof(paths->source) + 64];
+    char predefines[sizeof(paths->source) + 64];
+    char system[sizeof(paths->source) + 64];
+    char rules[2][sizeof(paths->source) + 16];
+    snprintf(directory, sizeof(directory), "%s.dir", paths->source);
+    snprintf(forced, sizeof(forced), "%s/forced.h", directory);
+    snprintf(predefines, sizeof(predefines), "%s/predefines.h", directory);
+    snprintf(system, sizeof(system), "%s/sys", directory);
+    snprintf(rules[0], sizeof(rules[0]), "%s.tape.d", paths->source);
+    snprintf(rules[1], sizeof(rules[1]), "%s.full.d", paths->source);
+    const char* const base = strrchr(directory, '/') != NULL ? strrchr(directory, '/') + 1 : directory;
+    static const struct
+    {
+        const char* name;
+        const char* text;
+    } headers[] = {
+        { "forced.h", "#define FORCED 2\n" },
+        { "predefines.h", "#define PREDEFINED 5\n" },
+        { "user.h", "#pragma once\nlong user_value(long x);\n" },
+        { "sys/guarded.h", "#ifndef GUARDED_H\n#define GUARDED_H\n#include \"inner.h\"\n#include \"nested.h\"\n#endif\n" },
+        { "sys/nested.h", "#define NESTED 4\n" },
+        { "sys/probed.h", "#error\n" },
+        { "sys/inner.h", "#ifndef INNER\n#define INNER 3\n#endif\n" },
+        { "sys/marked.h", "#pragma GCC system_header\n#define MARKED 1\n" },
+    };
+    bool ok = mkdir(directory, 0700) == 0 || errno == EEXIST;
+    ok = ok && (mkdir(system, 0700) == 0 || errno == EEXIST);
+    for (uint32_t i = 0; ok && i < sizeof(headers) / sizeof(headers[0]); i += 1)
+    {
+        snprintf(file, sizeof(file), "%s/%s", directory, headers[i].name);
+        ok = tape_test_write(file, headers[i].text, strlen(headers[i].text));
+    }
+    char source[2048];
+    const int length = snprintf(source, sizeof(source),
+                                "#include \"%s/user.h\"\n"
+                                "#include \"%s/user.h\"\n"
+                                "#include <guarded.h>\n"
+                                "#include <guarded.h>\n"
+                                "#include \"%s/sys/inner.h\"\n"
+                                "#include <./inner.h>\n"
+                                "#include <marked.h>\n"
+                                "#if __has_include(<buster_missing.h>) || !__has_include(\"%s/sys/marked.h\") || !__has_include(<probed.h>)\n"
+                                "#error\n"
+                                "#endif\n"
+                                "long run(long x)\n"
+                                "{\n"
+                                "    return x + INNER + MARKED + FORCED + PREDEFINED;\n"
+                                "}\n",
+                                base, base, base, base);
+    ok = ok && length > 0 && (size_t)length < sizeof(source) && tape_test_write(paths->source, source, (uint64_t)length);
+    static const char* const kinds[] = { "-MD", "-MMD" };
+    for (uint32_t k = 0; ok && k < sizeof(kinds) / sizeof(kinds[0]); k += 1)
+    {
+        uint64_t sizes[2] = { 0, 0 };
+        uint8_t* texts[2] = { NULL, NULL };
+        bool by_tape = false;
+        uint32_t tape_lines = 0;
+        for (uint32_t path = 0; path < 2u; path += 1)
+        {
+            // A plain -c, the tape path's, then the full pipeline's alone (--no-tape).
+            char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-w", (char*)kinds[k], (char*)"-MF", rules[path], (char*)"-isystem", system, (char*)"-include", forced,
+                                  (char*)"--predefines", predefines, paths->source, (char*)"-o", paths->object, path == 0 ? NULL : (char*)"--no-tape", NULL };
+            (void)unlink(paths->object);
+            (void)unlink(rules[path]);
+            (void)unlink(tape_log);
+            const int status = tape_test_driver(arguments, 15 + (int)path, tape_log);
+            texts[path] = status == 0 ? tape_test_read(rules[path], &sizes[path]) : NULL;
+            if (path == 0)
+            {
+                uint64_t size = 0;
+                uint8_t* const object = tape_test_read(paths->object, &size);
+                by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+                bool word = false;
+                tape_lines = tape_test_log_lines(tape_log, NULL, &word);
+                free(object);
+            }
+        }
+        const bool same = texts[0] != NULL && texts[1] != NULL && sizes[0] == sizes[1] && memcmp(texts[0], texts[1], (size_t)sizes[0]) == 0;
+        ok = same && by_tape && tape_lines == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: %s: the tape path %s the unit (%u reasons), and its rule %s the full pipeline's\n%.*s---\n%.*s", kinds[k], by_tape ? "wrote" : "didn't write", tape_lines,
+                    same ? "is" : "isn't", texts[0] != NULL ? (int)sizes[0] : 0, texts[0] != NULL ? (const char*)texts[0] : "", texts[1] != NULL ? (int)sizes[1] : 0,
+                    texts[1] != NULL ? (const char*)texts[1] : "");
+        }
+        free(texts[0]);
+        free(texts[1]);
+    }
+    for (uint32_t i = 0; i < sizeof(headers) / sizeof(headers[0]); i += 1)
+    {
+        snprintf(file, sizeof(file), "%s/%s", directory, headers[i].name);
+        (void)unlink(file);
+    }
+    (void)rmdir(system);
+    (void)rmdir(directory);
+    (void)unlink(rules[0]);
+    (void)unlink(rules[1]);
+    return ok;
+}
+
 // The command-line target selects POPCNT. A function with an overriding declaration stays baseline-safe.
-static bool tape_test_popcount_target(TapeTestPaths* paths, const char* tape_log, const char* direct_log)
+static bool tape_test_popcount_target(TapeTestPaths* paths, const char* tape_log)
 {
     static const char source[] =
         "unsigned word(unsigned x) { return __builtin_popcount(x); }\n"
@@ -2698,11 +5232,10 @@ static bool tape_test_popcount_target(TapeTestPaths* paths, const char* tape_log
     bool ok = tape_test_write(paths->source, source, sizeof(source) - 1u);
     for (uint32_t i = 0; ok && i < 3u; i += 1)
     {
-        char* arguments[] = { (char*)"buster", (char*)"--tape", (char*)"-c", (char*)"-w",
-                              (char*)(i == 2u ? "-march=znver5" : "-march=x86-64"), (char*)(i == 1u ? "-mpopcnt" : "-mno-popcnt"),
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-w", (char*)(i == 2u ? "-march=znver5" : "-march=x86-64"), (char*)(i == 1u ? "-mpopcnt" : "-mno-popcnt"),
                               paths->source, (char*)"-o", paths->object, NULL };
         (void)unlink(paths->object);
-        const int status = tape_test_driver(arguments, 9, tape_log, direct_log);
+        const int status = tape_test_driver(arguments, 8, tape_log);
         uint64_t size = 0;
         uint8_t* const object = tape_test_read(paths->object, &size);
         ok = status == 0 && object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL &&
@@ -2741,8 +5274,885 @@ static uint32_t tape_test_log_lines(const char* path, const char* word, bool* ha
     return lines;
 }
 
+// The target's features and functions' target attributes (#3820), each unit compiled by the driver for the target
+// named: one whose code or calls clang's check of target features, or its AVX calling convention, takes otherwise than
+// the path would leaves the path for the reason given; one the features allow is the path's. (The full pipeline's
+// diagnostics of the units that leave aren't shown.)
+static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log)
+{
+#define BUSTER_TAPE_TEST_V8 "typedef int v8 __attribute__((vector_size(32)));\n"
+#define BUSTER_TAPE_TEST_V16 "typedef int v16 __attribute__((vector_size(64)));\n"
+    static const struct
+    {
+        const char* name;
+        const char* march;
+        bool quiet;
+        const char* source;
+        const char* reason;    // NULL: the tape path writes the unit
+    } cases[] = {
+        { "a 32-byte vector without AVX", "-march=x86-64", true, BUSTER_TAPE_TEST_V8 "v8 twice(v8 x) { return x + x; }\n", "target features don't allow" },
+        { "a 32-byte vector with AVX2", "-march=x86-64-v3", true, BUSTER_TAPE_TEST_V8 "v8 twice(v8 x) { return x + x; }\n", NULL },
+        { "a 64-byte vector without AVX-512", "-march=x86-64-v3", true, BUSTER_TAPE_TEST_V16 "v16 twice(v16 x) { return x + x; }\n", "target features don't allow" },
+        { "a 64-byte vector with AVX-512", "-march=znver5", true, BUSTER_TAPE_TEST_V16 "v16 twice(v16 x) { return x + x; }\n", NULL },
+        { "a 32-byte vector in a function whose target is AVX2", "-march=x86-64", true,
+          BUSTER_TAPE_TEST_V8 "__attribute__((target(\"avx2\"))) v8 twice(v8 x) { return x + x; }\n", NULL },
+        { "a call from a function whose target is AVX2 to one without AVX", "-march=x86-64", true,
+          BUSTER_TAPE_TEST_V8 "v8 other(v8 x);\n__attribute__((target(\"avx2\"))) v8 call(v8 x) { return other(x); }\n", "lack its convention's" },
+        { "an always_inline callee whose target is past its caller's", "-march=x86-64", true,
+          "static inline __attribute__((always_inline, target(\"avx2\"))) int one(void) { return 1; }\nint call(void) { return one(); }\n", "past its caller's" },
+        { "an always_inline callee whose target is its caller's", "-march=x86-64", true,
+          "static inline __attribute__((always_inline, target(\"avx\"))) int one(void) { return 1; }\n__attribute__((target(\"avx2\"))) int call(void) { return one(); }\n", NULL },
+        { "a flatten function's call of a function whose target is past it", "-march=x86-64", true,
+          "__attribute__((target(\"avx2\"))) int one(void) { return 1; }\n__attribute__((flatten)) int call(void) { return one(); }\n", "past its caller's" },
+        { "the same with AVX2", "-march=x86-64-v3", true,
+          "__attribute__((target(\"avx2\"))) int one(void) { return 1; }\n__attribute__((flatten)) int call(void) { return one(); }\n", NULL },
+        { "a target attribute clang ignores", "-march=x86-64", false, "__attribute__((target(\"nonesuch\"))) int same(int a) { return a; }\n", "clang ignores" },
+        { "the same under -w", "-march=x86-64", true, "__attribute__((target(\"nonesuch\"))) int same(int a) { return a; }\n", NULL },
+    };
+#undef BUSTER_TAPE_TEST_V8
+#undef BUSTER_TAPE_TEST_V16
+    bool ok = true;
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)cases[i].march, (char*)(cases[i].quiet ? "-w" : "-O0"), paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        int status = -1;
+        if (tape_test_write(paths->source, cases[i].source, strlen(cases[i].source)))
+        {
+            fflush(stderr);
+            const int saved = dup(2);
+            const int quiet = open("/dev/null", O_WRONLY);
+            if (saved >= 0 && quiet >= 0 && dup2(quiet, 2) == 2)
+            {
+                status = tape_test_driver(arguments, 7, tape_log);
+                (void)dup2(saved, 2);
+            }
+            if (saved >= 0)
+            {
+                close(saved);
+            }
+            if (quiet >= 0)
+            {
+                close(quiet);
+            }
+        }
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, cases[i].reason, &has_reason);
+        const bool passed = cases[i].reason == NULL ? status == 0 && by_tape && lines == 0 : !by_tape && lines == 1u && has_reason;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: target features, %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].name, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, has_reason ? "" : " (not the expected one)");
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
+// #4196: a volatile object is accessed once, at its own width, wherever its value is taken (C17 6.7.3p7): discarded,
+// narrowed, tested, passed, an operand of `!`, `?:`, `,`, `&&`, `||` or a statement expression, a member, a
+// bit-field. A program's result can't tell (a narrower read gives the same one), so the test counts its accesses.
+// The object lies at or across a page the test keeps closed; each fault there is counted, a read or a write by the
+// fault's error code, and the page is opened for that one instruction (the trap flag stops the program after it,
+// and the page is closed again). Each program runs five times on the same bytes, the object placed within the page,
+// with only its first byte in it and with only its last, where each access is counted (one that misses an end is
+// narrower than the object), and just after the page and just before it, where none may be (one that reaches the
+// page is wider); the bytes around the object stay as they were. With --cross-check clang -O2's object of each
+// program and the full pipeline's (--no-tape) count the same.
+typedef struct TapeTestVolatile TapeTestVolatile;
+struct TapeTestVolatile
+{
+    const char* name;
+    const char* source;        // `long run(long address)`, given the object's address
+    const char* source_path;   // regression source under tests/, when source is NULL
+    uint64_t bytes[2];         // the object's bytes before the run
+    uint64_t written[2];       // and after it, where it writes them
+    uint8_t width;             // its bytes, the ones an access must read or write
+    uint8_t reads[3];          // the reads counted with the object within the page, with its first byte in it, its last
+    uint8_t writes[3];         // the writes, likewise
+    int64_t result;            // clang's
+};
+
+static const TapeTestVolatile tape_test_volatiles[] = {
+    {
+        .name = "an explicitly volatile bit-field assignment keeps its narrowed value",
+        .source_path = "tests/tape/volatile-assignments/qualified-bitfield.c",
+        .bytes = { 0x81u },
+        .written = { 0x85u },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 5,
+    },
+    {
+        .name = "an explicitly volatile bit-field is read when discarded",
+        .source_path = "tests/tape/volatile-bitfields/qualified-discard.c",
+        .bytes = { 0x81u },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .result = 7,
+    },
+    {
+        .name = "an explicitly volatile packed bit-field assignment keeps its narrowed value",
+        .source_path = "tests/tape/volatile-assignments/qualified-packed-bitfield.c",
+        .bytes = { 0x81u },
+        .written = { 0x85u },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 5,
+    },
+    {
+        .name = "an explicitly volatile packed bit-field is read when discarded",
+        .source_path = "tests/tape/volatile-bitfields/qualified-packed-discard.c",
+        .bytes = { 0x81u },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .result = 7,
+    },
+    {
+        .name = "an explicitly volatile union bit-field assignment keeps its narrowed value",
+        .source_path = "tests/tape/volatile-assignments/qualified-union-bitfield.c",
+        .bytes = { 0x81u },
+        .written = { 0x85u },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 5,
+    },
+    {
+        .name = "an explicitly volatile union bit-field is read when discarded",
+        .source_path = "tests/tape/volatile-bitfields/qualified-union-discard.c",
+        .bytes = { 0x81u },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .result = 7,
+    },
+    {
+        .name = "a bit-field run before a short member, read",
+        .source_path = "tests/tape/volatile-bitfields/short-read.c",
+        .bytes = { 0x8483u },
+        .width = 2,
+        .reads = { 1, 1, 1 },
+        .result = 0x1090,
+    },
+    {
+        .name = "a bit-field run before a short member, written",
+        .source_path = "tests/tape/volatile-bitfields/short-write.c",
+        .bytes = { 0x8483u },
+        .written = { 0x91a3u },
+        .width = 2,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 7,
+    },
+    {
+        .name = "a bit-field run after a byte member, read",
+        .source_path = "tests/tape/volatile-bitfields/byte-read.c",
+        .bytes = { 0x81u },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "a bit-field run after a byte member, written",
+        .source_path = "tests/tape/volatile-bitfields/byte-write.c",
+        .bytes = { 0x81u },
+        .written = { 0x85u },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 7,
+    },
+    {
+        .name = "a long bit-field run before an int member, read",
+        .source_path = "tests/tape/volatile-bitfields/long-read.c",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 0x38281,
+    },
+    {
+        .name = "a long bit-field run before an int member, written",
+        .source_path = "tests/tape/volatile-bitfields/long-write.c",
+        .bytes = { 0x84838281u },
+        .written = { 0x84854321u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 7,
+    },
+    {
+        .name = "a signed bit-field through its shorter storage run",
+        .source_path = "tests/tape/volatile-bitfields/signed-read.c",
+        .bytes = { 0x8483u },
+        .width = 2,
+        .reads = { 1, 1, 1 },
+        .result = -3952,
+    },
+    {
+        .name = "a zero-width field ends its preceding storage run",
+        .source_path = "tests/tape/volatile-bitfields/zero-width.c",
+        .bytes = { 0x81u },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "an unnamed nonzero field stays within its storage run",
+        .source_path = "tests/tape/volatile-bitfields/unnamed.c",
+        .bytes = { 0x8483u },
+        .width = 2,
+        .reads = { 2, 2, 2 },
+        .result = 135,
+    },
+    {
+        .name = "a three-byte bit-field run between ordinary members, read",
+        .source_path = "tests/tape/volatile-bitfields/three-read.c",
+        .bytes = { 0x838281u },
+        .width = 3,
+        .reads = { 2, 1, 1 },
+        .result = 0x38281,
+    },
+    {
+        .name = "a three-byte bit-field run between ordinary members, written",
+        .source_path = "tests/tape/volatile-bitfields/three-write.c",
+        .bytes = { 0x838281u },
+        .written = { 0x854321u },
+        .width = 3,
+        .reads = { 2, 1, 1 },
+        .writes = { 2, 1, 1 },
+        .result = 7,
+    },
+    {
+        .name = "a five-byte bit-field run before a byte member, read",
+        .source_path = "tests/tape/volatile-bitfields/five-read.c",
+        .bytes = { UINT64_C(0x8584838281) },
+        .width = 5,
+        .reads = { 2, 1, 1 },
+        .result = INT64_C(0x0584838281),
+    },
+    {
+        .name = "a five-byte bit-field run before a byte member, written",
+        .source_path = "tests/tape/volatile-bitfields/five-write.c",
+        .bytes = { UINT64_C(0x8584838281) },
+        .written = { UINT64_C(0x9abcdef012) },
+        .width = 5,
+        .reads = { 2, 1, 1 },
+        .writes = { 2, 1, 1 },
+        .result = 7,
+    },
+    {
+        .name = "a six-byte bit-field run before a byte member",
+        .source_path = "tests/tape/volatile-bitfields/six-read.c",
+        .bytes = { UINT64_C(0x868584838281) },
+        .width = 6,
+        .reads = { 2, 1, 1 },
+        .result = INT64_C(0x068584838281),
+    },
+    {
+        .name = "a seven-byte bit-field run before a byte member",
+        .source_path = "tests/tape/volatile-bitfields/seven-read.c",
+        .bytes = { UINT64_C(0x87868584838281) },
+        .width = 7,
+        .reads = { 3, 1, 1 },
+        .result = INT64_C(0x07868584838281),
+    },
+    {
+        .name = "a union's bit-field has its own storage unit",
+        .source_path = "tests/tape/volatile-bitfields/union-read.c",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 0x38281,
+    },
+    {
+        .name = "the issue's discard",
+        .source = "void discard(volatile int* p)\n{\n    (void)*p;\n}\nlong run(long address)\n{\n    discard((volatile int*)address);\n    return 1;\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "the issue's narrow",
+        .source = "unsigned char narrow(volatile unsigned* p)\n{\n    return (unsigned char)*p;\n}\nlong run(long address)\n{\n    return narrow((volatile unsigned*)address);\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 0x81,
+    },
+    {
+        .name = "an expression statement of the object alone",
+        .source = "long run(long address)\n{\n    volatile long* p = (volatile long*)address;\n    *p;\n    return 2;\n}\n",
+        .bytes = { UINT64_C(0x8887868584838281) },
+        .width = 8,
+        .reads = { 1, 1, 1 },
+        .result = 2,
+    },
+    {
+        .name = "a long cast to short",
+        .source = "long run(long address)\n{\n    return (short)*(volatile long*)address;\n}\n",
+        .bytes = { UINT64_C(0x8887868584838281) },
+        .width = 8,
+        .reads = { 1, 1, 1 },
+        .result = -32127,
+    },
+    {
+        .name = "a short cast to signed char",
+        .source = "long run(long address)\n{\n    return (signed char)*(volatile unsigned short*)address;\n}\n",
+        .bytes = { 0x8281u },
+        .width = 2,
+        .reads = { 1, 1, 1 },
+        .result = -127,
+    },
+    {
+        .name = "an int cast to _Bool",
+        .source = "long run(long address)\n{\n    return (_Bool)*(volatile int*)address;\n}\n",
+        .bytes = { 0x00010000u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "an if's condition",
+        .source = "long run(long address)\n{\n    if (*(volatile long*)address)\n    {\n        return 2;\n    }\n    return 3;\n}\n",
+        .bytes = { UINT64_C(0x0100000000000000) },
+        .width = 8,
+        .reads = { 1, 1, 1 },
+        .result = 2,
+    },
+    {
+        .name = "an operand of !",
+        .source = "long run(long address)\n{\n    return !*(volatile short*)address;\n}\n",
+        .bytes = { 0x0100u },
+        .width = 2,
+        .reads = { 1, 1, 1 },
+        .result = 0,
+    },
+    {
+        .name = "an operand of == with a constant",
+        .source = "long run(long address)\n{\n    return *(volatile unsigned*)address == 0x84838281u;\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "a narrowed operand of ==",
+        .source = "long run(long address)\n{\n    return (unsigned char)*(volatile unsigned*)address == 0x81;\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "a narrowed arm of ?:",
+        .source = "long run(long address)\n{\n    volatile unsigned* p = (volatile unsigned*)address;\n    return address != 0 ? (unsigned char)*p : 7;\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 0x81,
+    },
+    {
+        .name = "a discarded ?: of a constant condition",
+        .source = "long run(long address)\n{\n    volatile int* p = (volatile int*)address;\n    (void)(1 ? *p : 0);\n    return 4;\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 4,
+    },
+    {
+        .name = "both operands of a comma",
+        .source = "long run(long address)\n{\n    volatile unsigned* p = (volatile unsigned*)address;\n    *p, (void)*p;\n    return ((void)*p, 5) + (unsigned char)(address, *p);\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 4, 4, 4 },
+        .result = 0x86,
+    },
+    {
+        .name = "statement expressions",
+        .source = "long run(long address)\n{\n    volatile unsigned* p = (volatile unsigned*)address;\n    ({ *p; });\n    return ({ (void)*p; (unsigned char)*p; });\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 3, 3, 3 },
+        .result = 0x81,
+    },
+    {
+        .name = "operands of && and ||",
+        .source = "long run(long address)\n{\n    volatile long* p = (volatile long*)address;\n    (void)(*p && address);\n    return (address && *p) + (!address || *p);\n}\n",
+        .bytes = { UINT64_C(0x0100000000000000) },
+        .width = 8,
+        .reads = { 3, 3, 3 },
+        .result = 2,
+    },
+    {
+        .name = "a volatile record's member",
+        .source = "struct S\n{\n    int a;\n    int b;\n};\nlong run(long address)\n{\n    volatile struct S* s = (volatile struct S*)(address - 4);\n    return (unsigned char)s->b;\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 0x81,
+    },
+    {
+        .name = "a volatile member, discarded",
+        .source = "struct S\n{\n    long a;\n    volatile short b;\n};\nlong run(long address)\n{\n    struct S* s = (struct S*)(address - 8);\n    (void)s->b;\n    return 6;\n}\n",
+        .bytes = { 0x8281u },
+        .width = 2,
+        .reads = { 1, 1, 1 },
+        .result = 6,
+    },
+    {
+        .name = "bit-fields of one unit",
+        .source = "struct B\n{\n    unsigned a : 16;\n    unsigned b : 16;\n};\nlong run(long address)\n{\n    volatile struct B* s = (volatile struct B*)address;\n    (void)s->a;\n    return s->b;\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 2, 2, 2 },
+        .result = 0x8483,
+    },
+    {
+        .name = "a double through float",
+        .source = "long run(long address)\n{\n    return (long)(float)*(volatile double*)address;\n}\n",
+        .bytes = { UINT64_C(0x400c000000000000) },
+        .width = 8,
+        .reads = { 1, 1, 1 },
+        .result = 3,
+    },
+    {
+        .name = "a float, discarded",
+        .source = "long run(long address)\n{\n    (void)*(volatile float*)address;\n    return 7;\n}\n",
+        .bytes = { 0x3f800000u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 7,
+    },
+    {
+        .name = "a long double, discarded and converted",
+        .source = "long run(long address)\n{\n    volatile long double* x = (volatile long double*)address;\n    (void)*x;\n    return (long)*x;\n}\n",
+        .bytes = { UINT64_C(0xe000000000000000), 0x4000u },
+        .width = 10,
+        .reads = { 2, 2, 2 },
+        .result = 3,
+    },
+    {
+        .name = "an __int128 cast to long, in two halves",
+        .source = "long run(long address)\n{\n    return (long)*(volatile __int128*)address;\n}\n",
+        .bytes = { UINT64_C(0x0807060504030201), UINT64_C(0x1817161514131211) },
+        .width = 16,
+        .reads = { 2, 1, 1 },
+        .result = INT64_C(0x0807060504030201),
+    },
+    {
+        .name = "a volatile pointer",
+        .source = "long run(long address)\n{\n    int* volatile* p = (int* volatile*)address;\n    return (unsigned char)(unsigned long)*p;\n}\n",
+        .bytes = { UINT64_C(0x8887868584838281) },
+        .width = 8,
+        .reads = { 1, 1, 1 },
+        .result = 0x81,
+    },
+    {
+        .name = "an argument, an initializer and a return, narrowed",
+        .source = "static long take(unsigned char c)\n{\n    return c;\n}\nstatic unsigned char get(volatile unsigned* p)\n{\n    return *p;\n}\n"
+                  "long run(long address)\n{\n    volatile unsigned* p = (volatile unsigned*)address;\n    unsigned char c = *p;\n    return take(*p) + c + get(p);\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 3, 3, 3 },
+        .result = 3 * 0x81,
+    },
+    {
+        .name = "a loop's narrowed reads",
+        .source = "long run(long address)\n{\n    volatile unsigned* p = (volatile unsigned*)address;\n    long sum = 0;\n    for (int i = 0; i < 3; i += 1)\n    {\n        sum += (unsigned char)*p;\n    }\n    return sum;\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 3, 3, 3 },
+        .result = 3 * 0x81,
+    },
+    {
+        .name = "a do-while's condition",
+        .source = "long run(long address)\n{\n    volatile unsigned* p = (volatile unsigned*)address;\n    long n = 0;\n    do\n    {\n        n += 1;\n    } while ((unsigned char)*p == 0x81 && n < 4);\n    return n;\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 4, 4, 4 },
+        .result = 4,
+    },
+    {
+        .name = "a switch's narrowed controlling expression",
+        .source = "long run(long address)\n{\n    switch ((unsigned char)*(volatile unsigned*)address)\n    {\n        case 0x81:\n            return 1;\n        default:\n            return 2;\n    }\n}\n",
+        .bytes = { 0x84838281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "discarded assignments, not read back",
+        .source = "static void put(volatile int* p, int v)\n{\n    *p = v;\n    (void)(*p = v + 1);\n}\nlong run(long address)\n{\n    put((volatile int*)address, 0x5a5a1234);\n    return 8;\n}\n",
+        .bytes = { 0x84838281u },
+        .written = { 0x5a5a1235u },
+        .width = 4,
+        .writes = { 2, 2, 2 },
+        .result = 8,
+    },
+    {
+        .name = "a discarded compound assignment, read and written once",
+        .source = "static void add(volatile double* d, double v)\n{\n    *d += v;\n}\nlong run(long address)\n{\n    add((volatile double*)address, 1.5);\n    return 9;\n}\n",
+        .bytes = { UINT64_C(0x400c000000000000) },
+        .written = { UINT64_C(0x4014000000000000) },
+        .width = 8,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 9,
+    },
+    {
+        .name = "a used assignment keeps its written value",
+        .source_path = "tests/tape/volatile-assignments/assign.c",
+        .bytes = { 0x84838281u },
+        .written = { 0x5a5a1234u },
+        .width = 4,
+        .writes = { 1, 1, 1 },
+        .result = 0x5a5a1234,
+    },
+    {
+        .name = "a used integer compound assignment keeps its written value",
+        .source_path = "tests/tape/volatile-assignments/compound.c",
+        .bytes = { 0x84838281u },
+        .written = { 0x84838283u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 0x84838283u,
+    },
+    {
+        .name = "a used prefix increment keeps its written value",
+        .source_path = "tests/tape/volatile-assignments/prefix.c",
+        .bytes = { 0x84838281u },
+        .written = { 0x84838282u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 0x84838282u,
+    },
+    {
+        .name = "a used prefix decrement keeps its converted narrow value",
+        .source_path = "tests/tape/volatile-assignments/prefix-wrap.c",
+        .bytes = { 0 },
+        .written = { 255 },
+        .width = 1,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 255,
+    },
+    {
+        .name = "a used postfix increment still keeps its previous value",
+        .source_path = "tests/tape/volatile-assignments/postfix.c",
+        .bytes = { 0x84838281u },
+        .written = { 0x84838282u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 0x84838281u,
+    },
+    {
+        .name = "a used assignment keeps the destination's signed narrow value",
+        .source_path = "tests/tape/volatile-assignments/narrow.c",
+        .bytes = { 0 },
+        .written = { 0x81 },
+        .width = 1,
+        .writes = { 1, 1, 1 },
+        .result = -127,
+    },
+    {
+        .name = "a used multiply assignment keeps its converted narrow value",
+        .source_path = "tests/tape/volatile-assignments/compound-wrap.c",
+        .bytes = { 0x8281 },
+        .written = { 0x0381 },
+        .width = 2,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 0x0381,
+    },
+    {
+        .name = "a used assignment keeps its converted boolean value",
+        .source_path = "tests/tape/volatile-assignments/bool.c",
+        .bytes = { 0 },
+        .written = { 1 },
+        .width = 1,
+        .writes = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "a used volatile pointer assignment keeps its written value",
+        .source_path = "tests/tape/volatile-assignments/pointer.c",
+        .bytes = { UINT64_C(0x8887868584838281) },
+        .written = { 0 },
+        .width = 8,
+        .writes = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "a used assignment keeps its converted float value",
+        .source_path = "tests/tape/volatile-assignments/float.c",
+        .bytes = { 0 },
+        .written = { 0x3fa00000u },
+        .width = 4,
+        .writes = { 1, 1, 1 },
+        .result = 125,
+    },
+    {
+        .name = "a used double compound assignment keeps its written value",
+        .source_path = "tests/tape/volatile-assignments/double-compound.c",
+        .bytes = { UINT64_C(0x400c000000000000) },
+        .written = { UINT64_C(0x4014000000000000) },
+        .width = 8,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 5,
+    },
+    {
+        .name = "a used long double assignment keeps a private value",
+        .source_path = "tests/tape/volatile-assignments/long-double.c",
+        .bytes = { UINT64_C(0x8000000000000000), 0x4000 },
+        .written = { UINT64_C(0xc000000000000000), 0x3fff },
+        .width = 10,
+        .writes = { 1, 1, 1 },
+        .result = 1,
+    },
+    {
+        .name = "a used 128-bit assignment keeps a private value",
+        .source_path = "tests/tape/volatile-assignments/int128.c",
+        .bytes = { 1, 2 },
+        .written = { 13, 7 },
+        .width = 16,
+        .writes = { 2, 1, 1 },
+        .result = 13,
+    },
+    {
+        .name = "a used bit-field assignment keeps its narrowed value",
+        .source_path = "tests/tape/volatile-assignments/bitfield.c",
+        .bytes = { 0x84838281u },
+        .written = { 0x12348281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = 0x1234,
+    },
+    {
+        .name = "a used signed bit-field assignment keeps its extended value",
+        .source_path = "tests/tape/volatile-assignments/signed-bitfield.c",
+        .bytes = { 0x84838281u },
+        .written = { 0x80018281u },
+        .width = 4,
+        .reads = { 1, 1, 1 },
+        .writes = { 1, 1, 1 },
+        .result = -32767,
+    },
+};
+
+#define BUSTER_TAPE_TEST_TRAP_FLAG 0x100u
+#define BUSTER_TAPE_TEST_FILLER 0x5au
+
+// The closed page while a program runs, its size, and the reads and writes counted there.
+static uint8_t* tape_test_guard;
+static uint64_t tape_test_guard_bytes;
+static volatile uint32_t tape_test_guard_counts[2];
+// The handlers of SIGSEGV and SIGTRAP before the test's.
+static struct sigaction tape_test_guard_before[2];
+
+// A fault in the closed page: counted, the page opened and the instruction run again with the trap flag set. Any other
+// fault is the program's own, and goes to the handler before the test's (the default one ends the process). Only
+// async-signal-safe calls.
+static void tape_test_guard_fault(int signal_number, siginfo_t* info, void* context)
+{
+    const int saved = errno;
+    ucontext_t* const frame = (ucontext_t*)context;
+    const uintptr_t offset = (uintptr_t)info->si_addr - (uintptr_t)tape_test_guard;
+    const bool ours = tape_test_guard != NULL && offset < tape_test_guard_bytes && mprotect(tape_test_guard, tape_test_guard_bytes, PROT_READ | PROT_WRITE) == 0;
+    if (ours)
+    {
+        // Bit 1 of a page fault's error code: the access was a write.
+        const uint32_t writing = (uint32_t)((uint64_t)frame->uc_mcontext.gregs[REG_ERR] >> 1) & 1u;
+        tape_test_guard_counts[writing] += 1u;
+        frame->uc_mcontext.gregs[REG_EFL] |= (greg_t)BUSTER_TAPE_TEST_TRAP_FLAG;
+    }
+    else
+    {
+        static const char message[] = "test-tape: a volatile program faulted outside its object's page\n";
+        ssize_t written = write(STDERR_FILENO, message, sizeof(message) - 1u);
+        (void)written;
+        (void)sigaction(signal_number, &tape_test_guard_before[0], NULL);
+    }
+    errno = saved;
+}
+
+// The instruction ran: the trap flag cleared, the page closed again.
+static void tape_test_guard_step(int signal_number, siginfo_t* info, void* context)
+{
+    const int saved = errno;
+    ucontext_t* const frame = (ucontext_t*)context;
+    frame->uc_mcontext.gregs[REG_EFL] &= ~(greg_t)BUSTER_TAPE_TEST_TRAP_FLAG;
+    (void)mprotect(tape_test_guard, tape_test_guard_bytes, PROT_NONE);
+    (void)signal_number;
+    (void)info;
+    errno = saved;
+}
+
+// The object's five runs (the closed page is tape_test_guard, between two open ones): false, with what differed said,
+// where a count, the result or the bytes after a run are not the ones expected.
+static __attribute__((no_sanitize("function"))) bool tape_test_volatile_run(const TapeTestVolatile* test, const uint8_t* object, uint64_t size, const char* compiler)
+{
+    static const char* const placed[] = { "within the page", "with its first byte in the page", "with its last byte in the page", "just after the page", "just before the page" };
+    TapeTestProgram program;
+    const char* why = NULL;
+    bool ok = tape_test_load(object, size, &program, &why);
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: volatile, %s: %s's object: %s\n", test->name, compiler, why != NULL ? why : "the object could not be loaded");
+    }
+    const struct sigaction fault = {
+        .sa_sigaction = tape_test_guard_fault,
+        .sa_flags = SA_SIGINFO,
+    };
+    const struct sigaction step = {
+        .sa_sigaction = tape_test_guard_step,
+        .sa_flags = SA_SIGINFO,
+    };
+    ok = ok && sigaction(SIGSEGV, &fault, &tape_test_guard_before[0]) == 0;
+    ok = ok && sigaction(SIGTRAP, &step, &tape_test_guard_before[1]) == 0;
+    const int64_t page = (int64_t)tape_test_guard_bytes;
+    const int64_t offsets[] = { 64, page - 1, 1 - (int64_t)test->width, page, -(int64_t)test->width };
+    uint8_t* const pages = tape_test_guard - page;
+    const uint64_t* const after = test->writes[0] != 0 ? test->written : test->bytes;
+    for (uint32_t k = 0; k < sizeof(offsets) / sizeof(offsets[0]) && ok; k += 1)
+    {
+        uint8_t* const at = tape_test_guard + offsets[k];
+        memset(pages, BUSTER_TAPE_TEST_FILLER, (size_t)(3 * page));
+        memcpy(at, test->bytes, test->width);
+        tape_test_guard_counts[0] = 0;
+        tape_test_guard_counts[1] = 0;
+        ok = mprotect(tape_test_guard, (size_t)page, PROT_NONE) == 0;
+        int64_t result = ok ? program.run((int64_t)(uintptr_t)at) : 0;
+        BUSTER_TAPE_TEST_UNPOISON(&result, sizeof(result));
+        ok = ok && mprotect(tape_test_guard, (size_t)page, PROT_READ | PROT_WRITE) == 0;
+        const uint32_t reads = tape_test_guard_counts[0];
+        const uint32_t writes = tape_test_guard_counts[1];
+        const uint32_t expected_reads = k < 3u ? test->reads[k] : 0;
+        const uint32_t expected_writes = k < 3u ? test->writes[k] : 0;
+        const bool same = ok && memcmp(at, after, test->width) == 0;
+        // (The bytes around the object: the filler alone.)
+        uint64_t touched = 0;
+        if (same)
+        {
+            memset(at, BUSTER_TAPE_TEST_FILLER, test->width);
+            for (int64_t i = 0; i < 3 * page; i += 1)
+            {
+                touched += pages[i] != BUSTER_TAPE_TEST_FILLER;
+            }
+        }
+        const bool counted = reads == expected_reads && writes == expected_writes && result == test->result;
+        if (!(same && counted && touched == 0))
+        {
+            fprintf(stderr, "test-tape: volatile, %s: %s's program, with the object %s, read it %u times and wrote it %u (expected %u and %u) and returned %lld (expected %lld)%s%s\n",
+                    test->name, compiler, placed[k], reads, writes, expected_reads, expected_writes, (long long)result, (long long)test->result,
+                    same ? "" : ", and the object's bytes after it differ", touched == 0 ? "" : ", and it wrote bytes beside the object");
+            ok = false;
+        }
+    }
+    (void)sigaction(SIGSEGV, &tape_test_guard_before[0], NULL);
+    (void)sigaction(SIGTRAP, &tape_test_guard_before[1], NULL);
+    tape_test_unload(&program);
+    return ok;
+}
+
+extern char** environ;
+
+// clang -O2's object of the source, at the object's path: whether clang wrote one.
+static bool tape_test_clang_object(const TapeTestPaths* paths)
+{
+    char tool[] = "clang";
+    char* const arguments[] = { tool, (char*)"-c", (char*)"-O2", (char*)"-fPIC", (char*)"-w", (char*)"-o", (char*)paths->object, (char*)paths->source, NULL };
+    pid_t child = 0;
+    int status = -1;
+    (void)unlink(paths->object);
+    fflush(NULL);
+    const bool ok = posix_spawnp(&child, tool, NULL, NULL, arguments, environ) == 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    return ok;
+}
+
+// The volatile programs, compiled by the path (at every window size) and, with --cross-check, by clang -O2 and the
+// full pipeline: whether every object's accesses were the ones counted.
+static bool tape_test_volatile(const TapeTestPaths* paths, bool cross_check)
+{
+    const uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
+    void* const mapping = mmap(NULL, (size_t)(3u * page), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    bool ok = mapping != MAP_FAILED;
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: volatile: no pages for the objects\n");
+    }
+    tape_test_guard = ok ? (uint8_t*)mapping + page : NULL;
+    tape_test_guard_bytes = page;
+    char tape_log[sizeof(paths->object) + 16];
+    (void)snprintf(tape_log, sizeof(tape_log), "%s.bails", paths->object);
+    // (Every program, where the pages were mapped: each that differs says so.)
+    const bool mapped = ok;
+    for (uint32_t i = 0; i < sizeof(tape_test_volatiles) / sizeof(tape_test_volatiles[0]) && mapped; i += 1)
+    {
+        const TapeTestVolatile* const test = &tape_test_volatiles[i];
+        uint64_t size = 0;
+        uint64_t source_size = test->source != NULL ? strlen(test->source) : 0;
+        uint8_t* const source_bytes = test->source_path != NULL ? tape_test_read(test->source_path, &source_size) : NULL;
+        const void* const source = test->source_path != NULL ? source_bytes : (const void*)test->source;
+        const bool source_written = source != NULL && tape_test_write(paths->source, source, source_size);
+        free(source_bytes);
+        if (!source_written)
+        {
+            fprintf(stderr, "test-tape: volatile, %s: could not read or write its source\n", test->name);
+        }
+        uint8_t* object = source_written ? tape_test_objects(paths, test->name, &size) : NULL;
+        bool passed = object != NULL && tape_test_volatile_run(test, object, size, "the tape path");
+        free(object);
+        if (cross_check)
+        {
+            object = tape_test_clang_object(paths) ? tape_test_read(paths->object, &size) : NULL;
+            if (object == NULL)
+            {
+                fprintf(stderr, "test-tape: volatile, %s: clang wrote no object\n", test->name);
+            }
+            passed = object != NULL && tape_test_volatile_run(test, object, size, "clang -O2") && passed;
+            free(object);
+        }
+        if (cross_check && main_source_command_pooled != NULL)
+        {
+            char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-w", (char*)"--no-tape", (char*)paths->source, (char*)"-o", (char*)paths->object, NULL };
+            (void)unlink(paths->object);
+            const int status = tape_test_driver(arguments, 7, tape_log);
+            object = status == 0 ? tape_test_read(paths->object, &size) : NULL;
+            if (object == NULL)
+            {
+                fprintf(stderr, "test-tape: volatile, %s: the full pipeline answered %d and wrote no object\n", test->name, status);
+            }
+            passed = object != NULL && tape_test_volatile_run(test, object, size, "the full pipeline") && passed;
+            free(object);
+            (void)unlink(tape_log);
+        }
+        ok = passed && ok;
+    }
+    if (mapping != MAP_FAILED)
+    {
+        (void)munmap(mapping, (size_t)(3u * page));
+    }
+    tape_test_guard = NULL;
+    return ok;
+}
+
 #include "buster/compiler/c_tape_debug_test.c"
+#include "buster/compiler/c_tape_assembly_test.c"
 #include "buster/compiler/c_paths_differential.c"
+#include "buster/compiler/c_tape_static_address_test.c"
+#include "buster/compiler/c_tape_linked_test.c"
 
 static int run_c_tape_unit_tests(int argc, char** argv)
 {
@@ -2775,12 +6185,18 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     if (started)
     {
         ok = tape_test_narrow_call(&paths);
+        ok = tape_test_volatile(&paths, cross_check) && ok;
     }
     for (uint32_t i = 0; i < sizeof(tape_test_cases) / sizeof(tape_test_cases[0]) && started; i += 1)
     {
         const TapeTestCase* const test = &tape_test_cases[i];
         uint64_t size = 0;
-        uint8_t* const object = tape_test_write(paths.source, test->source, strlen(test->source)) ? tape_test_objects(&paths, test->name, &size) : NULL;
+        tape_test_quiet = !test->loud;
+        uint8_t* source_bytes = NULL;
+        const char* const source = tape_test_case_source(test, &source_bytes);
+        uint8_t* const object = source != NULL && tape_test_write(paths.source, source, strlen(source)) ? tape_test_objects(&paths, test->name, &size) : NULL;
+        free(source_bytes);
+        tape_test_quiet = true;
         const bool passed = object != NULL && tape_test_call(object, size, test->name, test->argument, test->expected);
         free(object);
         ok = ok && passed;
@@ -2790,27 +6206,81 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     for (uint32_t i = 0; i < sizeof(tape_test_refusals) / sizeof(tape_test_refusals[0]) && started; i += 1)
     {
         const TapeTestRefusal* const test = &tape_test_refusals[i];
-        const char* bail = NULL;
-        tape_test_quiet = !test->loud;
-        int status = tape_test_write(paths.source, test->source, strlen(test->source)) ? tape_test_compile(&paths, 0, 0, &bail) : -1;
-        tape_test_quiet = true;
-        if (test->loud && status == 1 && bail != NULL)
+        tape_test_pic = test->pic;
+        uint64_t source_size = 0;
+        uint8_t* const source_bytes = test->source_path != NULL ? tape_test_read(test->source_path, &source_size) : NULL;
+        const char* const source_text = test->source_path != NULL ? (const char*)source_bytes : test->source;
+        const uint64_t source_length = test->source_path != NULL ? source_size : source_text != NULL ? strlen(source_text) : 0;
+        const bool source = source_text != NULL && tape_test_write(paths.source, source_text, source_length);
+        free(source_bytes);
+        bool passed = source;
+        if (!source)
         {
-            // What a loud refusal leaves for is a warning: under -w the same unit is the path's.
-            const char* quiet_bail = NULL;
-            const int quiet_status = tape_test_compile(&paths, 0, 0, &quiet_bail);
-            if (quiet_status != 0)
+            fprintf(stderr, "test-tape: %s: the source wasn't written\n", test->name);
+        }
+        // The unit leaves, and for the same reason, at the path's windows and at windows of a token, on one thread, with
+        // the front on a thread of its own as the path starts it (from the unit's second window, where at a token's
+        // windows the front is still at work when the generator leaves) and with that thread forced from the first
+        // window (tape_test_pipe_thread, which at the path's windows fills the unit's one window): where a window ends
+        // and which thread reads the bytes may not decide what the path takes. What a loud refusal leaves for is a
+        // warning: under -w the same unit is the path's, each way too.
+        static const char* const ways[] = { "on one thread",
+                                            "with the front on a thread of its own",
+                                            "with the front's thread forced",
+                                            "with windows of a token on one thread",
+                                            "with windows of a token and the front on a thread of its own",
+                                            "with windows of a token and the front's thread forced" };
+        char reason[512] = { 0 };
+        for (uint32_t way = 0; way < sizeof(ways) / sizeof(ways[0]) && source && (way == 0 || reason[0] != 0); way += 1)
+        {
+            const uint32_t tokens = way / 3u;
+            const char* bail = NULL;
+            tape_test_pipe = way % 3u != 0;
+            tape_test_pipe_thread = way % 3u == 2u;
+            tape_test_quiet = !test->loud;
+            const int status = tape_test_compile(&paths, tokens, tokens, &bail);
+            const bool written = access(paths.object, F_OK) == 0;
+            const bool left = status == 1 && bail != NULL && !written && (test->reason == NULL || strstr(bail, test->reason) != NULL);
+            if (way == 0 && left)
             {
-                fprintf(stderr, "test-tape: %s: with -w the path answered %d (%s)\n", test->name, quiet_status, quiet_bail != NULL ? quiet_bail : "no reason");
-                status = -1;
+                (void)snprintf(reason, sizeof(reason), "%s", bail);
             }
+            int quiet_status = 0;
+            const char* quiet_bail = NULL;
+            if (test->loud && left)
+            {
+                tape_test_quiet = true;
+                quiet_status = tape_test_compile(&paths, tokens, tokens, &quiet_bail);
+            }
+            bool loud_left = true;
+            if (test->loud_too && left)
+            {
+                tape_test_quiet = false;
+                const char* loud_bail = NULL;
+                const int loud_status = tape_test_compile(&paths, tokens, tokens, &loud_bail);
+                loud_left = loud_status == 1 && loud_bail != NULL && strcmp(loud_bail, reason) == 0 && access(paths.object, F_OK) != 0;
+                if (!loud_left)
+                {
+                    fprintf(stderr, "test-tape: %s: with warnings, %s, the path answered %d (%s)\n", test->name, ways[way], loud_status, loud_bail != NULL ? loud_bail : "no reason");
+                }
+            }
+            tape_test_pipe_thread = false;
+            tape_test_pipe = false;
+            tape_test_quiet = true;
             (void)unlink(paths.object);
+            const bool same = left && strcmp(bail, reason) == 0;
+            if (!same)
+            {
+                fprintf(stderr, "test-tape: %s: %s the path answered %d (%s)%s%s%s\n", test->name, ways[way], status, bail != NULL ? bail : "no reason", written ? " and wrote an object" : "",
+                        way != 0 && reason[0] != 0 ? ", and on one thread at its own windows it left for: " : "", way != 0 ? reason : "");
+            }
+            else if (quiet_status != 0)
+            {
+                fprintf(stderr, "test-tape: %s: with -w, %s, the path answered %d (%s)\n", test->name, ways[way], quiet_status, quiet_bail != NULL ? quiet_bail : "no reason");
+            }
+            passed = passed && same && quiet_status == 0 && loud_left;
         }
-        const bool passed = status == 1 && bail != NULL && access(paths.object, F_OK) != 0 && (test->reason == NULL || strstr(bail, test->reason) != NULL);
-        if (!passed)
-        {
-            fprintf(stderr, "test-tape: %s: the path answered %d (%s)%s\n", test->name, status, bail != NULL ? bail : "no reason", access(paths.object, F_OK) == 0 ? " and wrote an object" : "");
-        }
+        tape_test_pic = false;
         ok = ok && passed;
         refused += passed;
     }
@@ -3183,6 +6653,25 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         }
         free(text);
     }
+    bool censused = false;
+    if (ok)
+    {
+        const uint64_t capacity = (uint64_t)BUSTER_TAPE_TEST_CENSUS_FUNCTIONS * 320u + 4096u;
+        char* const text = (char*)malloc((size_t)capacity);
+        int64_t expected = 0;
+        const uint64_t length = text != NULL ? tape_test_census_unit(text, capacity, -77, &expected) : 0;
+        const char* bail = NULL;
+        uint64_t size = 0;
+        uint8_t* const object = text != NULL && tape_test_write(paths.source, text, length) && tape_test_compile(&paths, 0, 0, &bail) == 0 ? tape_test_read(paths.object, &size) : NULL;
+        if (object == NULL)
+        {
+            fprintf(stderr, "test-tape: the census's unit: %s\n", text == NULL ? "no memory" : (bail != NULL ? bail : "it did not compile"));
+        }
+        censused = object != NULL && tape_test_call(object, size, "the census's unit", -77, expected);
+        free(object);
+        free(text);
+        ok = ok && censused;
+    }
     // The tables that grow, in units of small main files: their spans are of base pages, and a grown table of a huge
     // page or more takes huge pages the way the compile does (#3743). The identifier table grows three times, from its
     // block in the front's heap to 65,536 slots in one span, 131,072 in the other and 262,144 in the first again, for
@@ -3229,6 +6718,23 @@ static int run_c_tape_unit_tests(int argc, char** argv)
                 .argument = 12345,
                 .expected = INT64_C(62345),
             },
+            {
+                // One expansion of 40,000 tokens, more than a window's buffer of the pipe's at any window size, behind
+                // the few tokens of the initializer the generator holds by then.
+                .name = "a window grown past its buffer behind held tokens",
+                .source = "#define D(a) a##0, a##1, a##2, a##3, a##4, a##5, a##6, a##7, a##8, a##9,\n"
+                          "#define C(a) D(a##0) D(a##1) D(a##2) D(a##3) D(a##4) D(a##5) D(a##6) D(a##7) D(a##8) D(a##9)\n"
+                          "#define B(a) C(a##0) C(a##1) C(a##2) C(a##3) C(a##4) C(a##5) C(a##6) C(a##7) C(a##8) C(a##9)\n"
+                          "#define A(a) B(a##0) B(a##1) B(a##2) B(a##3) B(a##4) B(a##5) B(a##6) B(a##7) B(a##8) B(a##9)\n"
+                          "#define E(a) A(a##1) A(a##2)\n"
+                          "long run(long x)\n"
+                          "{\n"
+                          "    int t[] = { 7, 7, 7, E(3) };\n"
+                          "    return t[x] + (long)(sizeof(t) / sizeof(t[0]));\n"
+                          "}\n",
+                .argument = 12345,
+                .expected = INT64_C(342345),
+            },
         };
         // {the way of huge pages, new tokens a refill, raw tokens a segment}: the last takes none, as a busy host's
         // compile does.
@@ -3257,8 +6763,6 @@ static int run_c_tape_unit_tests(int argc, char** argv)
                 tape_test_avoid_huge_pages = runs[r][0] == BUSTER_TAPE_HUGE_NONE;
                 uint64_t other_size = 0;
                 uint8_t* const other = tape_test_compile(&paths, runs[r][1], runs[r][2], &bail) == 0 ? tape_test_read(paths.object, &other_size) : NULL;
-                tape_huge_way_forced = BUSTER_TAPE_HUGE_NONE;
-                tape_test_avoid_huge_pages = false;
                 same = other != NULL && other_size == size && memcmp(other, object, (size_t)size) == 0;
                 if (!same)
                 {
@@ -3266,6 +6770,11 @@ static int run_c_tape_unit_tests(int argc, char** argv)
                             runs[r][0] == BUSTER_TAPE_HUGE_ASK ? "spans that ask for huge pages" : runs[r][0] == BUSTER_TAPE_HUGE_PLAIN ? "spans mapped afresh" : "no huge pages",
                             bail != NULL ? bail : "no reason");
                 }
+                // The same with the front on a thread of its own: an expansion's tokens grow a window out of its
+                // buffer.
+                same = same && tape_test_piped(&paths, units[u].name, runs[r][1], runs[r][2], object, size);
+                tape_huge_way_forced = BUSTER_TAPE_HUGE_NONE;
+                tape_test_avoid_huge_pages = false;
                 free(other);
             }
             const bool passed = same && tape_test_call(object, size, units[u].name, units[u].argument, units[u].expected);
@@ -3274,10 +6783,139 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             grew += passed;
         }
     }
-    // The driver's order (c_checker_driver.c). A unit the path reads and leaves goes to the full pipeline without the
-    // direct path's attempt; without --tape the direct path tries it; and where a dependency rule is wanted, which this
-    // path doesn't write, the path does not read the unit and the direct path tries it first. The unit is one both
-    // paths leave and the full pipeline compiles: an asm statement that is no template of this path's table.
+    // An initializer the generator holds across windows: 3,000 elements written out, about 6,000 tokens, which the
+    // generator keeps to count them. With the front on a thread of its own they are more than a window's buffer has
+    // room for before it, so the generator reads copies. Then the pipe's bound on what the generator holds made
+    // 4,096 tokens: the generator stops the front's thread and leaves the unit, at the path's windows (the first is
+    // more than the bound) and at small ones (the held tokens come to it while the front is at work).
+    enum
+    {
+        TAPE_TEST_HELD_ELEMENTS = 3000,
+        TAPE_TEST_TABLE_ENTRIES = 1500,
+    };
+    char* const generated_text = ok ? (char*)malloc(4096u + (size_t)TAPE_TEST_HELD_ELEMENTS * 8u + (size_t)TAPE_TEST_TABLE_ENTRIES * 64u) : NULL;
+    ok = ok && generated_text != NULL;
+    if (ok)
+    {
+        const char* const name = "an initializer held across windows";
+        char* const text = generated_text;
+        int length = snprintf(text, 64, "long run(long x)\n{\n    int t[] = {\n");
+        for (uint32_t i = 0; i < TAPE_TEST_HELD_ELEMENTS; i += 1)
+        {
+            length += snprintf(text + length, 16, "%u,%s", i, i % 8u == 7u ? "\n" : " ");
+        }
+        length += snprintf(text + length, 128, "};\n    return t[x] + (long)(sizeof(t) / sizeof(t[0]));\n}\n");
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, text, (uint64_t)length) ? tape_test_objects(&paths, name, &size) : NULL;
+        ok = object != NULL && tape_test_call(object, size, name, 5, 5 + TAPE_TEST_HELD_ELEMENTS);
+        free(object);
+        for (uint32_t r = 0; r < 2 && ok && tape_pipe_two_cpus(); r += 1)
+        {
+            const char* bail = NULL;
+            tape_pipe_scratch_forced = 4096;
+            tape_test_pipe = true;
+            const int status = tape_test_compile(&paths, r == 0 ? 0 : 64, r == 0 ? 0 : 5, &bail);
+            tape_test_pipe = false;
+            tape_pipe_scratch_forced = 0;
+            ok = status == 1 && bail != NULL && strcmp(bail, "more tokens held than a window takes") == 0 && access(paths.object, F_OK) != 0;
+            if (!ok)
+            {
+                fprintf(stderr, "test-tape: %s, more than the pipe's bound: the path answered %d (%s)\n", name, status, bail != NULL ? bail : "no reason");
+            }
+        }
+    }
+    // The front's tables of strings and numbers grown several times through a unit, 1,500 literals of each: with the
+    // front on a thread of its own a growth moves a table while the generator reads tokens of windows before it,
+    // through the places those windows were published with.
+    if (ok)
+    {
+        const char* const name = "strings and numbers whose tables grow through the unit";
+        char* const text = generated_text;
+        int length = snprintf(text, 64, "static const char* const names[] = {\n");
+        for (uint32_t i = 0; i < TAPE_TEST_TABLE_ENTRIES; i += 1)
+        {
+            length += snprintf(text + length, 48, "    \"string number %u\",\n", i);
+        }
+        length += snprintf(text + length, 64, "};\nstatic const double values[] = {\n");
+        for (uint32_t i = 0; i < TAPE_TEST_TABLE_ENTRIES; i += 1)
+        {
+            length += snprintf(text + length, 32, "    %u.5,\n", i);
+        }
+        length += snprintf(text + length, 128, "};\nlong run(long x)\n{\n    return names[x][14] + (long)values[x + 1000];\n}\n");
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, text, (uint64_t)length) ? tape_test_objects(&paths, name, &size) : NULL;
+        ok = object != NULL && tape_test_call(object, size, name, 7, '7' + 1007);
+        free(object);
+    }
+    free(generated_text);
+    // A unit that ends in its first window, compiled with the front on a thread of its own as asked, starts no
+    // thread: its one window is filled on the compile's own thread, as one thread fills it (tape_pipe_refill), and no
+    // window is taken from the front's, to the one thread's object. At windows of a token the unit, a function a
+    // window, goes on past the windows the generator fills itself (BUSTER_TAPE_PIPE_ALONE_WINDOWS, of which it has
+    // more) and starts the thread, as it does where the thread is forced.
+    if (ok && tape_pipe_two_cpus())
+    {
+        const char* const name = "a unit of one window, piped";
+        static const char text[] = "long one(long x)\n{\n    return x + 1;\n}\nlong two(long x)\n{\n    return x + 2;\n}\n"
+                                   "long three(long x)\n{\n    return x + 3;\n}\nlong four(long x)\n{\n    return x + 4;\n}\n"
+                                   "long five(long x)\n{\n    return x + 5;\n}\nlong six(long x)\n{\n    return x + 6;\n}\n"
+                                   "long seven(long x)\n{\n    return x + 7;\n}\nlong eight(long x)\n{\n    return x + 8;\n}\n"
+                                   "long nine(long x)\n{\n    return x + 9;\n}\nlong ten(long x)\n{\n    return x + 10;\n}\n"
+                                   "long run(long x)\n{\n    return one(x) + two(x) + three(x) + four(x) + five(x) - six(x) - seven(x) - eight(x) - nine(x) - ten(x) + x * 8 + 1;\n}\n";
+        _Static_assert(BUSTER_TAPE_PIPE_ALONE_WINDOWS < 11u, "the unit's functions outnumber the windows the generator fills itself");
+        static const struct
+        {
+            uint32_t tokens;
+            bool forced;
+            uint32_t started;
+        } runs[] = {
+            { 0, false, 0 },
+            { 1, false, 1 },
+            { 0, true, 1 },
+        };
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, text, sizeof(text) - 1u) ? tape_test_objects(&paths, name, &size) : NULL;
+        ok = object != NULL && tape_test_call(object, size, name, 5, 16);
+        for (uint32_t r = 0; r < sizeof(runs) / sizeof(runs[0]) && ok; r += 1)
+        {
+            const char* bail = NULL;
+            uint64_t piped_size = 0;
+            tape_test_pipe = true;
+            tape_test_pipe_thread = runs[r].forced;
+            const int status = tape_test_compile(&paths, runs[r].tokens, runs[r].tokens, &bail);
+            tape_test_pipe_thread = false;
+            tape_test_pipe = false;
+            uint8_t* const piped = status == 0 ? tape_test_read(paths.object, &piped_size) : NULL;
+            const bool same = piped != NULL && piped_size == size && memcmp(piped, object, (size_t)size) == 0;
+            const uint32_t started = tape_test_pipe_ways[BUSTER_TAPE_PIPE_STARTED];
+            const uint32_t taken = tape_test_pipe_ways[BUSTER_TAPE_PIPE_IN_PLACE] + tape_test_pipe_ways[BUSTER_TAPE_PIPE_ROOM] + tape_test_pipe_ways[BUSTER_TAPE_PIPE_COPIED];
+            ok = same && started == runs[r].started && (runs[r].started != 0 || taken == 0);
+            if (!ok)
+            {
+                fprintf(stderr, "test-tape: %s: at %s windows%s the compile answered %d (%s), started %u threads for %u expected and took %u windows from the front's thread%s\n", name, runs[r].tokens == 0 ? "the path's" : "a token's",
+                        runs[r].forced ? " with the thread forced" : "", status, bail != NULL ? bail : "no reason", started, runs[r].started, taken, same ? "" : "; its object differs");
+            }
+            free(piped);
+        }
+        free(object);
+    }
+    // Every way the pipe's generator takes a window was taken (c_tape_pipe.c): where the tests may run on one CPU
+    // alone no compile was piped, and the note below says so.
+    const bool piped = tape_pipe_two_cpus();
+    for (uint32_t way = 0; way < BUSTER_TAPE_PIPE_WAYS && ok && piped; way += 1)
+    {
+        ok = tape_test_pipe_total[way] != 0;
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: no piped compile %s\n", way == BUSTER_TAPE_PIPE_IN_PLACE ? "took a window in place" : way == BUSTER_TAPE_PIPE_ROOM ? "took a window behind kept tokens in its buffer" :
+                    way == BUSTER_TAPE_PIPE_COPIED ? "took a window as a copy" : way == BUSTER_TAPE_PIPE_GROWN ? "took a window that the front had grown" : "started the front's thread");
+        }
+    }
+    // The driver's order (c_checker_driver.c, #3820): a plain -c goes to the path first, and a unit it reads and leaves
+    // goes to the full pipeline, which writes the dependency rule where one is wanted too (the path writes one of a
+    // unit it compiles); --no-tape sends it to the full pipeline alone, and so does -g, but where --tape asks (#3817's
+    // step 2). The unit is one the path leaves and the full pipeline compiles: an asm statement that is no template of
+    // this path's table.
     bool driver = false;
     if (ok && main_source_command_pooled != NULL)
     {
@@ -3285,21 +6923,21 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         static const struct
         {
             const char* name;
-            bool tape;
+            const char* option;
             bool rule;
+            bool debug;
             uint32_t tape_lines;
-            uint32_t direct_lines;
             const char* tape_word;
         } runs[] = {
-            { "--tape", true, false, 1, 0, "inline assembly" },
-            { "without --tape", false, false, 0, 1, NULL },
-            { "--tape with -MD", true, true, 1, 1, "dependency" },
+            { "a plain -c", NULL, false, false, 1, "inline assembly" },
+            { "--no-tape", "--no-tape", false, false, 0, NULL },
+            { "-MD", NULL, true, false, 1, "inline assembly" },
+            { "-g", NULL, false, true, 0, NULL },
+            { "--tape -g", "--tape", false, true, 1, "inline assembly" },
         };
         char tape_log[sizeof(paths.source) + 16];
-        char direct_log[sizeof(paths.source) + 16];
         char rule[sizeof(paths.source) + 16];
         snprintf(tape_log, sizeof(tape_log), "%s.tape.log", paths.source);
-        snprintf(direct_log, sizeof(direct_log), "%s.direct.log", paths.source);
         snprintf(rule, sizeof(rule), "%s.d", paths.source);
         driver = tape_test_write(paths.source, source, sizeof(source) - 1u);
         for (uint32_t r = 0; r < sizeof(runs) / sizeof(runs[0]) && driver; r += 1)
@@ -3309,9 +6947,13 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             arguments[count++] = (char*)"buster";
             arguments[count++] = (char*)"-c";
             arguments[count++] = (char*)"-w";
-            if (runs[r].tape)
+            if (runs[r].option != NULL)
             {
-                arguments[count++] = (char*)"--tape";
+                arguments[count++] = (char*)runs[r].option;
+            }
+            if (runs[r].debug)
+            {
+                arguments[count++] = (char*)"-g";
             }
             if (runs[r].rule)
             {
@@ -3325,29 +6967,38 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             arguments[count] = NULL;
             (void)unlink(paths.object);
             (void)unlink(tape_log);
-            (void)unlink(direct_log);
-            const int status = tape_test_driver(arguments, count, tape_log, direct_log);
+            (void)unlink(rule);
+            const int status = tape_test_driver(arguments, count, tape_log);
             uint64_t size = 0;
             uint8_t* const object = tape_test_read(paths.object, &size);
-            const bool by_full = object != NULL && memmem(object, (size_t)size, "buster tape", 11) == NULL && memmem(object, (size_t)size, "buster direct", 13) == NULL;
+            const bool by_full = object != NULL && memmem(object, (size_t)size, "buster tape", 11) == NULL;
             bool tape_word = false;
-            bool direct_word = false;
             const uint32_t tape_lines = tape_test_log_lines(tape_log, runs[r].tape_word, &tape_word);
-            const uint32_t direct_lines = tape_test_log_lines(direct_log, NULL, &direct_word);
             const bool rule_written = !runs[r].rule || access(rule, F_OK) == 0;
-            const bool passed = status == 0 && by_full && tape_lines == runs[r].tape_lines && direct_lines == runs[r].direct_lines && tape_word && rule_written;
+            const bool passed = status == 0 && by_full && tape_lines == runs[r].tape_lines && tape_word && rule_written;
             if (!passed)
             {
-                fprintf(stderr, "test-tape: the driver, %s: status %d, the object %s, %u lines of the tape path's reasons (expected %u%s), %u of the direct path's (expected %u)%s\n", runs[r].name, status,
-                        object == NULL ? "is missing" : by_full ? "is the full pipeline's" : "is a fast path's", tape_lines, runs[r].tape_lines, tape_word ? "" : ", with another reason", direct_lines,
-                        runs[r].direct_lines, rule_written ? "" : ", no dependency rule");
+                fprintf(stderr, "test-tape: the driver, %s: status %d, the object %s, %u lines of the tape path's reasons (expected %u%s)%s\n", runs[r].name, status,
+                        object == NULL ? "is missing" : by_full ? "is the full pipeline's" : "is the tape path's", tape_lines, runs[r].tape_lines, tape_word ? "" : ", with another reason",
+                        rule_written ? "" : ", no dependency rule");
             }
             free(object);
             driver = passed;
         }
         (void)unlink(rule);
-        driver = driver && tape_test_popcount_target(&paths, tape_log, direct_log);
+        driver = driver && tape_test_popcount_target(&paths, tape_log);
+        driver = driver && tape_test_target_features(&paths, tape_log);
+        driver = driver && tape_test_dependency_rules(&paths, tape_log);
+        driver = driver && tape_test_array_alignment(&paths, tape_log);
         ok = ok && driver;
+    }
+    if (ok)
+    {
+        ok = tape_test_static_addresses(&paths);
+    }
+    if (ok && cross_check)
+    {
+        ok = tape_test_linked(&paths);
     }
     // -g: the same programs with debug information, and the programs that stop at lines they mark.
     uint32_t debugged = 0;
@@ -3360,9 +7011,21 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     (void)unlink(paths.object);
     if (ok)
     {
-        printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran, %u units grew their tables%s\n",
-               ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS, grew,
-               driver ? ", the driver checked fallback routing and target-specific popcount" : "");
+        printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran, and the census's of %u, %u units grew their tables%s\n",
+               ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS, BUSTER_TAPE_TEST_CENSUS_FUNCTIONS, grew,
+               driver ? ", the driver checked fallback routing, target-specific popcount and target features" : "");
+        if (piped)
+        {
+            printf("test-tape: with the front on a thread of its own every object and refusal was the same: %llu compiles started %llu threads, and took %llu windows in place, %llu behind kept tokens, %llu as copies, %llu of them grown past their buffers\n",
+                   (unsigned long long)tape_test_pipe_compiles, (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_STARTED], (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_IN_PLACE],
+                   (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_ROOM], (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_COPIED], (unsigned long long)tape_test_pipe_total[BUSTER_TAPE_PIPE_GROWN]);
+        }
+        else
+        {
+            printf("test-tape: the tests may run on one CPU alone, where a compile has no thread for its front: the pipe was not tested\n");
+        }
+        printf("test-tape: %u volatile programs accessed their objects as counted, each access at the object's width%s\n", (uint32_t)(sizeof(tape_test_volatiles) / sizeof(tape_test_volatiles[0])),
+               cross_check ? " (and so did clang -O2's objects and the full pipeline's)" : "");
         printf("test-tape: -g: %u programs' objects are the plain ones with debug sections that read as they must%s, %u of them stopped at their marked lines with the frozen objects in scope\n", debugged,
                cross_check ? " (and llvm-dwarfdump --verify agrees)" : "", (uint32_t)(sizeof(tape_debug_cases) / sizeof(tape_debug_cases[0])));
     }
@@ -3375,6 +7038,10 @@ int run_c_tape_tests(int argc, char** argv)
     if (argc >= 1 && strcmp(argv[0], "--differential") == 0)
     {
         result = c_paths_differential("test-tape", argc - 1, argv + 1);
+    }
+    else if (argc >= 1 && strcmp(argv[0], "--assembly") == 0)
+    {
+        result = c_paths_assembly("test-tape", argc - 1, argv + 1);
     }
     else
     {

@@ -32,6 +32,10 @@
 # answers are part of the identity. A native build is its runner's CPU's and is never packed or installed; the scalar
 # host's x86-64 target, which every runner ran, is gone (#2924).
 set -euo pipefail
+# Scope the optional compiler launcher to building and verifying this product. Inventory and regression builds keep
+# their usual clean compiler command.
+export BUSTER_CI_OBJECT_LAUNCHER=${BUSTER_QUEUE_OBJECT_LAUNCHER:-}
+
 shopt -s inherit_errexit
 
 format='buster-hosted-product 1'
@@ -197,10 +201,141 @@ provenance()
         libzstd-dev libxml2-dev zlib1g-dev 2> /dev/null || true; } | LC_ALL=C sort > "$out/packages"
 }
 
-build_products()
+# The original build graph on both runners, including split, each native part and the relocatable join.
+# Its command stream covers the options, paths, tools and start order. The instrumented IR also covers
+# the preprocessor inputs (including system headers), flags and the whole-unit optimizer's actual output.
+checker_identity()
+{
+    local tree=$1 revision graph root toolchain ir
+    portable
+    [[ "${BUSTER_SANITIZER:?}" = address || "$BUSTER_SANITIZER" = memory ]] && [ "${GITHUB_RUN_ATTEMPT:?}" = 1 ] || die "unexpected checker helper configuration"
+    git diff --quiet HEAD -- || die "the checker checkout differs from its commit"
+    revision=$(git rev-parse HEAD)
+    [ "$revision" = "${GITHUB_SHA:?}" ] || die "the checker checkout differs from the candidate"
+    graph=$(ninja -C "$tree" -f build-Release.ninja -t commands Release/codegen/main_unit_checker/native.o | sha256sum)
+    root=$(toolchain_root)
+    toolchain=$(tree_digest "$root")
+    ir=$(sha256sum "$tree/CMakeFiles/buster_main_unit_checker.dir/Release/src/buster/compiler/main_unit_checker.c.o")
+    printf '%s\n' "${GITHUB_REPOSITORY_ID:?}" "${GITHUB_RUN_ID:?}" "$GITHUB_RUN_ATTEMPT" "$revision" "$BUSTER_SANITIZER" "$toolchain" "${graph%% *}" "${ir%% *}"
+    sha256sum < "$tree/build.sh.configuration"
+    if [ -f "$tree/start-order/main_unit_checker.txt" ]; then
+        sha256sum < "$tree/start-order/main_unit_checker.txt"
+    fi
+}
+
+# Auto codegen can select whole-unit compilation. Both items then follow the ordinary build path.
+checker_prepare()
+{
+    local role=$1 tree
+    ./build.sh configure
+    tree=$(dirname "$(dirname "$(./build.sh print-output --config Release)")")
+    if ! ninja -C "$tree" -f build-Release.ninja -t query buster_sanitizer_product_inputs > /dev/null 2>&1; then
+        summary "the $BUSTER_SANITIZER build uses whole units; the owner builds the complete compiler locally"
+    elif [ "$role" = inputs ]; then
+        ./build.sh --config Release --target buster_sanitizer_product_inputs --jobs "$(nproc)"
+        # Do the once-only oracle builds while item 2 finishes code generation and uploads.
+        build_oracles
+        printf 'BUSTER_CI_ORACLES_READY=1\n' >> "$GITHUB_ENV"
+        printf 'ready=true\ntree=%s\n' "$tree" >> "${GITHUB_OUTPUT:?}"
+    else
+        checker_build "${RUNNER_TEMP:?}/sanitizer-checker"
+    fi
+}
+
+# The first four lines identify the protected run. For an ancestor, its authenticated archive
+# establishes those coordinates. Every compiler input in the rest of the identity must match.
+checker_key()
+{
+    {
+        head -n 1 "$1" &&
+            tail -n +5 "$1" &&
+            sha256sum < "$RUNNER_TEMP/parent-objects/identity" &&
+            git ls-tree HEAD -- tools/ci/hosted-product.sh tools/ci/verified-checker.sh
+    } | sha256sum | cut -d ' ' -f1
+}
+
+checker_export()
+{
+    local tree=$1 directory=$2 package=${BUSTER_VERIFIED_CHECKER:?}
+    local native="$tree/Release/codegen/main_unit_checker/native.o" key hash ir
+    # The helper and the owner must have agreed, including on the runner image and packages.
+    cmp -s "$RUNNER_TEMP/expected-checker" "$package/identity" || return 1
+    [ -f "$package/parent-environment" ] || return 0
+    sha256sum < "$RUNNER_TEMP/parent-objects/identity" | cmp -s - "$package/parent-environment" || return 0
+    cmp -s "$native" "$package/native.o" || return 1
+    ir=$(sha256sum < "$tree/CMakeFiles/buster_main_unit_checker.dir/Release/src/buster/compiler/main_unit_checker.c.o")
+    hash=$(sha256sum < "$native")
+    printf '%s  checker.bc\n%s  native.o\n' "${ir%% *}" "${hash%% *}" | cmp -s - "$package/hashes" || return 1
+    key=$(checker_key "$package/identity")
+    local partial="$RUNNER_TEMP/parent-objects/linked-checker.partial"
+    zstd -q -1 -c -- "$native" > "$partial"
+    mv -- "$partial" "$directory/checker-$key-${hash%% *}.zst"
+}
+
+checker_restore()
+{
+    local identity=$1 output=$2 entry=${BUSTER_PARENT_CHECKER_ENTRY:?} key hash
+    key=$(checker_key "$identity") || return 1
+    [[ $entry =~ ^checker-$key-([0-9a-f]{64})\.zst$ ]] || return 1
+    hash=${BASH_REMATCH[1]}
+    (ulimit -f 524288 && unzip -p "$RUNNER_TEMP/parent-objects/parent.zip" "$entry" | zstd -qdc > "$output") || return 1
+    printf '%s  %s\n' "$hash" "$output" | sha256sum --check --status
+}
+
+checker_digest()
+{
+    local package=$1
+    {
+        cat -- "$package/identity" "$package/hashes"
+        if [ -f "$package/parent-environment" ]; then cat -- "$package/parent-environment"; fi
+    } | sha256sum
+}
+
+checker_build()
+{
+    local package=$1 tree ir native digest
+    tree=$(dirname "$(dirname "$(./build.sh print-output --config Release)")")
+    mkdir -p "$package"
+    if [ -n "${BUSTER_PARENT_CHECKER_ENTRY:-}" ]; then
+        ./build.sh --config Release --target CMakeFiles/buster_main_unit_checker.dir/Release/src/buster/compiler/main_unit_checker.c.o --jobs "$(nproc)"
+        checker_identity "$tree" > "$package/identity"
+    fi
+    if [ -n "${BUSTER_PARENT_CHECKER_ENTRY:-}" ] && checker_restore "$package/identity" "$package/native.o"; then
+        summary "reused the passing ancestor's linked native checker after comparing the current instrumented IR and native build graph"
+    else
+        ./build.sh --config Release --target Release/codegen/main_unit_checker/native.o --jobs "$(nproc)"
+        checker_identity "$tree" > "$package/identity"
+        cp -- "$tree/Release/codegen/main_unit_checker/native.o" "$package/native.o"
+    fi
+    ir=$(sha256sum "$tree/CMakeFiles/buster_main_unit_checker.dir/Release/src/buster/compiler/main_unit_checker.c.o")
+    native=$(sha256sum "$package/native.o")
+    printf '%s  checker.bc\n%s  native.o\n' "${ir%% *}" "${native%% *}" > "$package/hashes"
+    if [ -f "$RUNNER_TEMP/parent-objects/identity" ]; then
+        sha256sum < "$RUNNER_TEMP/parent-objects/identity" > "$package/parent-environment"
+    fi
+    digest=$(checker_digest "$package")
+    printf 'digest=%s\n' "${digest%% *}" >> "${GITHUB_OUTPUT:?}"
+}
+
+checker_select()
+{
+    local package=$1 expected=$2 tree digest
+    digest=$(checker_digest "$package")
+    [[ "$expected" =~ ^[0-9a-f]{64}$ ]] && [ "${digest%% *}" = "$expected" ] || die "the checker manifest differs from its artifact name"
+    tree=$(dirname "$(dirname "$(./build.sh print-output --config Release)")")
+    checker_identity "$tree" > "$RUNNER_TEMP/expected-checker"
+    if cmp -s "$RUNNER_TEMP/expected-checker" "$package/identity"; then
+        printf 'BUSTER_VERIFIED_CHECKER=%s\n' "$package" >> "${GITHUB_ENV:?}"
+        summary "the checker helper matched this runner's instrumented IR, toolchain and native build graph"
+    else
+        summary "the checker helper differed from this runner's identity; generating native code locally"
+    fi
+}
+
+build_oracles()
 {
     : "${RUNNER_TEMP:?}" "${GITHUB_ENV:?}"
-    local oracle="$RUNNER_TEMP/preprocessor-pragma-oracle" server="$RUNNER_TEMP/clang-server" served=0 compiler hosted
+    local oracle="$RUNNER_TEMP/preprocessor-pragma-oracle" server="$RUNNER_TEMP/clang-server" served=0 hosted
     printf 'Building on: %s, %s CPUs\n' "$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)" "$(nproc)"
     bash tools/build-preprocessor-pragma-oracle.sh "$oracle"
     # The clang server that the semantic driver's checks send the oracle clang's runs to (#2071), linked with the
@@ -217,22 +352,29 @@ build_products()
     elif [ "$served" -ne 0 ]; then
         exit "$served"
     fi
+    printf 'BUSTER_PPF_PRAGMA_ORACLE=%s\n' "$oracle" >> "$GITHUB_ENV"
+    if [ "$served" -eq 0 ]; then
+        printf 'BUSTER_CLANG_SERVER=%s\n' "$server" >> "$GITHUB_ENV"
+    fi
+}
+
+build_products()
+{
+    : "${RUNNER_TEMP:?}" "${GITHUB_ENV:?}"
+    local compiler
+    if [ "${BUSTER_CI_ORACLES_READY:-0}" != 1 ]; then
+        build_oracles
+    fi
     # A compile per CPU: build.sh's default, one per physical core, is two on these runners' two cores of two threads,
     # which left the address row's build waiting on CPU (#2030).
-    ./build.sh --config Release --jobs "$(nproc)"
+    BUSTER_CI_SANITIZER_CHECKER="${BUSTER_VERIFIED_CHECKER:-}" ./build.sh --config Release --jobs "$(nproc)"
     # The steps after this run the Release configuration's own executable (BUSTER_COMPILER); build/compiler, the
     # compatibility path, is that same file, and the only executable build.sh leaves in build/ itself.
     compiler=$(./build.sh print-output --config Release)
     test -x "$compiler"
     test build/compiler -ef "$compiler"
     test "$(find build -maxdepth 1 -type f -executable | wc -l)" -eq 1
-    {
-        printf 'BUSTER_COMPILER=%s\n' "$compiler"
-        printf 'BUSTER_PPF_PRAGMA_ORACLE=%s\n' "$oracle"
-        if [ "$served" -eq 0 ]; then
-            printf 'BUSTER_CLANG_SERVER=%s\n' "$server"
-        fi
-    } >> "$GITHUB_ENV"
+    printf 'BUSTER_COMPILER=%s\n' "$compiler" >> "$GITHUB_ENV"
     clang --version
     llvm-config --version
 }
@@ -373,6 +515,11 @@ install_product()
 }
 
 case "${1:-}" in
+    toolchain-digest) tree_digest "$(toolchain_root)" ;;
+    checker-build) checker_prepare helper ;;
+    checker-inputs) checker_prepare inputs ;;
+    checker-export) checker_export "${2:?build tree}" "${3:?publish directory}" ;;
+    checker-select) checker_select "${2:?checker package directory}" "${3:?checker artifact digest}" ;;
     build)
         [ $# -eq 1 ] || { echo 'usage: hosted-product.sh build' >&2; exit 2; }
         build_products

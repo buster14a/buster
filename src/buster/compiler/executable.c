@@ -135,7 +135,9 @@
 // kernel, but each lane's overlaps the others' patching (docs/object-writer-and-linker.md, "Patching and writing", has
 // what one lane writing them all costs instead). With ExecutableOptions.stage (link-foreign's, whose atoms' bytes are
 // mapped from its input files), a lane copies the chunk into its scratch and patches, hashes and writes the copy, so that
-// no page of an input is copied on a write to it (executable_stage_chunk). The build ID is a tree of the chunks' hashes:
+// no page of an input is copied on a write to it (executable_stage_chunk); and a producer's debug sections
+// (ExecutableOptions.debug_sections) are parts of such bytes whose relocations are applied to the staged chunk
+// (executable_debug_apply), so that no copy of them is built before the write. The build ID is a tree of the chunks' hashes:
 // the hash of the chunks' hashes in chunk order, so that the lanes need nothing from each other to compute it and it
 // doesn't depend on how many there are. Its note is hashed as zeros and written last.
 //
@@ -321,37 +323,70 @@ struct ExecutableDebug
     uint32_t unit_count;
 };
 
-// Debug sections a producer built whole, as a foreign link's are (foreign_debug.c, #395): each DWARF section's bytes by
-// kind (section EXECUTABLE_SECTION_DEBUG_INFO + kind, empty for none), its contributions one after another, each
-// section-relative reference among them resolved already, and the references whose values the layout decides, which
-// the writer patches into those bytes in place, whatever their fields held: an address (ABS64, and ABS32 that must fit
-// 32 bits) of a symbol's definition (its atom's place, not a stub's, an absolute symbol's value, or for a symbol
-// without a definition its reference: address 0 for a weak one defined nowhere), plus the addend, as a debugger reads
-// it from the file (a PIE's at its base of 0: no dynamic relocation reaches a section that isn't loaded); or a
-// thread-local's offset in the TLS segment (DTPOFF32, which must fit 32 signed bits, and DTPOFF64) plus the addend. A
-// reference whose target is 0 is one to discarded code (a section that section GC dropped): it gets lld's tombstone
-// (executable_debug_tombstone). The references are columns, which a producer's vector paths fill a batch at a
-// time: each one's field's offset in its section, its addend, its target, its section's kind (the field's section is
-// EXECUTABLE_SECTION_DEBUG_INFO plus it) and its kind (EXECUTABLE_DEBUG_ABS64 and the others). Each section's
-// alignment (`alignments`, 0 or 1 for none, else a power of two to 4096), its contributions' largest, places it in the
-// file and is its sh_addralign, as GNU ld and lld align an output section. The bytes are the producer's, writable, and
-// alive through executable_write with the columns; the writer takes this or ExecutableDebug, not both.
+// Debug sections a producer gives as their inputs' own bytes, as a foreign link's are (foreign_debug.c, #395, #4273):
+// each DWARF section by kind (section EXECUTABLE_SECTION_DEBUG_INFO + kind) is `sizes[kind]` bytes (0 for none), its
+// parts one after another at their offsets in it, the bytes between them zero. A part is `size` bytes read from
+// `bytes`, which the writer never writes (an input file's mapping, or what the producer decompressed), and the ELF
+// relocations of those bytes (`relocations`, `relocation_count` Elf64_Rela records, which needn't be aligned), whose
+// r_offset is from the part's start. The writer copies each chunk of the file that holds a part's bytes into a lane's
+// buffer and applies there the relocations whose fields are in it, a field that a chunk's boundary cuts in each chunk
+// its bytes are in, then hashes and writes the buffer: no copy of a section is built before the write, and a chunk
+// with a part is staged whatever ExecutableOptions.stage says. An output written in order (a FIFO), whose chunks are
+// patched before any is written, gets a copy of each part from the writer's arena first.
+//
+// The producer has checked each part's relocations, and the writer relies on it: their types are R_X86_64_64,
+// R_X86_64_32, R_X86_64_DTPOFF32 or R_X86_64_DTPOFF64, their fields are in the part, in the order of their offsets
+// without overlapping, and their symbol indices are below `meaning_count`. (The writer checks the types, the fields
+// and the indices again where it applies them, and fails the link rather than write outside its buffer.) A
+// relocation's value:
+//   - without a symbol (index 0), its addend;
+//   - else by `meanings[index]`, what the part's object's symbol of that index means, its class in the top two bits
+//     and a value in the others: EXECUTABLE_DEBUG_PLACE, a place in a debug section, the value plus the addend (the
+//     producer has checked that a 4-byte field holds it); EXECUTABLE_DEBUG_SYMBOL, the link's symbol of that id (0: a
+//     symbol of discarded code, which section GC dropped), whose value the layout decides: an address (R_X86_64_64,
+//     and R_X86_64_32, which must fit 32 unsigned bits) of the symbol's definition (its atom's place, not a stub's, an
+//     absolute symbol's value, or for a symbol without a definition its reference: address 0 for a weak one defined
+//     nowhere), plus the addend, as a debugger reads it from the file (a PIE's at its base of 0: no dynamic relocation
+//     reaches a section that isn't loaded); or a thread-local's offset in the TLS segment (R_X86_64_DTPOFF32, which
+//     must fit 32 signed bits, and R_X86_64_DTPOFF64) plus the addend; and EXECUTABLE_DEBUG_NOTHING, or a symbol of id
+//     0: lld's tombstone (executable_debug_tombstone).
+// Each section's alignment (`alignments`, 0 or 1 for none, else a power of two to 4096), its parts' largest, places it
+// in the file and is its sh_addralign, as GNU ld and lld align an output section. `parts` holds every kind's parts,
+// kind k's from part_begin[k] to part_begin[k + 1], in the order of their offsets, each of at least a byte (an empty
+// contribution is no part); `owner` is the producer's own, which the writer doesn't read. The parts, their bytes,
+// relocations and meanings stay alive and unchanged through executable_write; the writer takes this or
+// ExecutableDebug, not both.
 #define EXECUTABLE_DEBUG_ABS64 0
 #define EXECUTABLE_DEBUG_ABS32 1
 #define EXECUTABLE_DEBUG_DTPOFF32 2
 #define EXECUTABLE_DEBUG_DTPOFF64 3
 
+#define EXECUTABLE_DEBUG_NOTHING 0ull
+#define EXECUTABLE_DEBUG_PLACE 1ull
+#define EXECUTABLE_DEBUG_SYMBOL 2ull
+#define BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT 62
+#define BUSTER_EXECUTABLE_DEBUG_VALUE_MASK ((1ull << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT) - 1)
+
+typedef struct ExecutableDebugPart ExecutableDebugPart;
+struct ExecutableDebugPart
+{
+    uint64_t offset;
+    uint64_t size;
+    const uint8_t* bytes;
+    const uint8_t* relocations;
+    uint64_t relocation_count;
+    const uint64_t* meanings;
+    uint32_t meaning_count;
+    uint32_t owner;
+};
+
 typedef struct ExecutableDebugSections ExecutableDebugSections;
 struct ExecutableDebugSections
 {
-    String8 sections[BUSTER_EXECUTABLE_DEBUG_KINDS];
+    uint64_t sizes[BUSTER_EXECUTABLE_DEBUG_KINDS];
     uint64_t alignments[BUSTER_EXECUTABLE_DEBUG_KINDS];
-    const uint32_t* offsets;
-    const int64_t* addends;
-    const SymbolId* targets;
-    const uint8_t* section_kinds;
-    const uint8_t* kinds;
-    uint64_t relocation_count;
+    const ExecutableDebugPart* parts;
+    uint32_t part_begin[BUSTER_EXECUTABLE_DEBUG_KINDS + 1];
 };
 
 // Optional regular symbol table, independent of DWARF. IDs are strictly increasing and remain valid through writing.
@@ -609,7 +644,7 @@ struct ExecutableOptions
     // a static PIE's (dynamic.c's dynamic_static_pie_inputs fills both); 0 for one without, and for a dynamic PIE.
     const ExecutableRuntime* runtime;
     // Optional caller-produced DWARF bytes, finalized with this layout and written outside the loaded segments: debug.c's
-    // units, or debug sections a producer built whole (a foreign link's), not both.
+    // units, or debug sections of a producer's inputs' bytes (a foreign link's), not both.
     const ExecutableDebug* debug;
     const ExecutableDebugSections* debug_sections;
     const ExecutableSymbols* symbols;
@@ -618,6 +653,8 @@ struct ExecutableOptions
     // place, each page of a mapped file would be copied on its first write. An output written in order (a FIFO) is
     // patched in place still.
     bool stage;
+    // A serial writer can stage a chunk in the unused tail of the caller's link arena.
+    Arena* workspace;
     // For a link whose runtime atoms' bytes are borrowed from a runtime snapshot's mapping (bind_begin_borrowed), the
     // mapping, or null: a chunk with a piece whose bytes are in it is staged, as with `stage`, and the others patched in
     // place, so that the snapshot is only read and a large program's own bytes are copied no more than before. An output
@@ -729,7 +766,7 @@ static const uint64_t executable_hash_constants[48] __attribute__((aligned(64)))
     0xcc06c31652ebf438ull, 0xecee65630a691e37ull, 0x3e84ecb1763e79adull, 0x690ed476743aae49ull,
 };
 
-static void executable_hash_begin(ExecutableHash* hash)
+static inline void executable_hash_begin(ExecutableHash* hash)
 {
     for (uint32_t i = 0; i < BUSTER_EXECUTABLE_HASH_LANES; i += 1)
     {
@@ -794,7 +831,7 @@ static void executable_hash_block(ExecutableHash* hash, const uint8_t* bytes, ui
 }
 
 // The next `length` bytes of the stream. Every load is within the bytes, or within the carry.
-static void executable_hash_bytes(ExecutableHash* hash, const uint8_t* bytes, uint64_t length)
+static inline void executable_hash_bytes(ExecutableHash* hash, const uint8_t* bytes, uint64_t length)
 {
     uint64_t used = 0;
     const uint64_t carried = hash->length % BUSTER_EXECUTABLE_HASH_BLOCK_BYTES;
@@ -830,7 +867,7 @@ static void executable_hash_bytes(ExecutableHash* hash, const uint8_t* bytes, ui
     hash->length += length;
 }
 
-static void executable_hash_end(ExecutableHash* hash, uint8_t* output)
+static inline void executable_hash_end(ExecutableHash* hash, uint8_t* output)
 {
     const uint64_t carried = hash->length % BUSTER_EXECUTABLE_HASH_BLOCK_BYTES;
     if (carried != 0)
@@ -1005,18 +1042,6 @@ static bool executable_cie_indexable(const uint8_t* bytes, uint64_t cie, uint32_
     }
     return valid && encoded && position <= data_end;
 }
-
-// lld's tombstone for a debug section's reference to discarded code or data (a field of EXECUTABLE_DEBUG_ABS64's kind or
-// another in `section`): all ones in .debug_names, whose name index would read 0 as its first unit's offset (an ABS32's
-// 32 bits, as lld truncates R_X86_64_32's), 1 in .debug_ranges and .debug_loc, whose lists 0 would end, and 0 elsewhere.
-static uint64_t executable_debug_tombstone(uint32_t section, uint8_t kind)
-{
-    const uint64_t tombstone = section == EXECUTABLE_SECTION_DEBUG_NAMES                                          ? UINT64_MAX :
-                               section == EXECUTABLE_SECTION_DEBUG_RANGES || section == EXECUTABLE_SECTION_DEBUG_LOC ? 1 :
-                                                                                                                     0;
-    return kind == EXECUTABLE_DEBUG_ABS32 ? (uint32_t)tombstone : tombstone;
-}
-
 
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_COMPLETE_DRIVER
 #include "buster/compiler/executable_impl.c"

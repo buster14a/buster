@@ -21,7 +21,6 @@
 typedef struct X86DisassemblyPlan X86DisassemblyPlan;
 struct X86DisassemblyPlan
 {
-    const char* mnemonic;
     uint64_t operands;
     uint64_t memory;
     uint16_t flags;
@@ -121,7 +120,6 @@ static void x86_disassembly_initialize(void)
             X86DisassemblyPlan* plan = &x86_disassembly_plans[row];
             if (mnemonic_length < 256 && count < 8)
             {
-                plan->mnemonic = form->mnemonic;
                 plan->mnemonic_length = (uint8_t)mnemonic_length;
                 memcpy(&plan->operands, operands, count);
                 // Prefixes total <=31 bytes; each operand, including memory and a separator, <=66. Decorations
@@ -293,7 +291,8 @@ static char* x86_disassembly_write_memory(char* output, const X86Decoded* decode
 static int64_t x86_disassembly_format(const X86Decoded* decoded, char* output, uint64_t capacity)
 {
     const X86Instruction* instruction = &decoded->instruction;
-    const X86DisassemblyPlan* plan = &x86_disassembly_plans[x86_form_description(instruction->form) - x86_form_descriptions];
+    const X86FormDescription* form = x86_form_description(instruction->form);
+    const X86DisassemblyPlan* plan = &x86_disassembly_plans[form - x86_form_descriptions];
     int64_t length;
     if (output == 0 || plan->bound == 0 || capacity < plan->bound)
     {
@@ -329,7 +328,7 @@ static int64_t x86_disassembly_format(const X86Decoded* decoded, char* output, u
             memcpy(at, "addr32 ", 7);
             at += 7;
         }
-        memcpy(at, plan->mnemonic, plan->mnemonic_length);
+        memcpy(at, form->mnemonic, plan->mnemonic_length);
         at += plan->mnemonic_length;
         static const char rounding_names[4][8] = {"{rn-sae}", "{rd-sae}", "{ru-sae}", "{rz-sae}"};
         const bool rounding_mode = (plan->flags & BUSTER_X86_TEXT_ROUNDING_MODE) != 0;

@@ -190,6 +190,7 @@ static void check_tier1_lane_release(CheckTier1Lane* lane)
     }
     arena_release(&lane->scratch);
     arena_release(&lane->forms);
+    arena_release(&lane->inline_arena);
     *lane = (CheckTier1Lane){ 0 };
 }
 
@@ -1238,7 +1239,8 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
         uint32_t node = BUSTER_IR_NONE;
         // Full final SSA verification produced this exact revision and these intervals. No intervening pass mutates
         // it; the revision and both owners remain live until selection and emission have finished (#1055). The plan
-        // folds an unsigned I64's load where the emission's target has the conversion's memory form (#3767).
+        // folds an unsigned I64's load where the emission's target has the conversion's memory form (#3767), and a
+        // floating load into its truncation to an unsigned I64 where it has vcvttss2usi's or vcvttsd2usi's (#4235).
         check_tier1_lane_target(lane, target);
         const uint8_t unsigned_qword_forms = tier1_select_unsigned_qword_forms(lane->allowed);
         const Tier1SelectError selected = tier1_select_plan_verified(ir, &dominance, function->symbol_access, function->symbol_count, unsigned_qword_forms, &lane->steps[0], scratch, &plan, &node);
@@ -1472,6 +1474,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
             .frames = emitted.frame_event_count != 0 ? frames : 0,
             .frame_count = emitted.frame_event_count,
             .frame_status = EMITTED_FRAME_DESCRIBED,
+            .swift_error_return = function->swift_error_parameter != 0,
             // An asm body that moves a value into rsp (#1846) leaves the frame to the program, which the verifier doesn't read.
             .assembly = tier0_asm_stack(function),
         };

@@ -40,6 +40,9 @@ requirements. [Command index](README.md).
   `benchmark-import`.
 ## Import tests
 
+`SHF_EXCLUDE` sections do not create atoms, definitions or fixups in final
+links. The symbol importer drops global and weak definitions from them too.
+
 `./build/compiler test-import [--seed N] [--cross-check]` (about 0.21 s on
 the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and
 `runtime.c`:
@@ -85,7 +88,9 @@ the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and
   references (with their versions' indices), and a name exported twice (the
   index finds the first); the same without `.gnu.version`; then malformed ones;
 - linker scripts: `libc.so`'s and GCC's `_asneeded` ones, commas, comments
-  and `OUTPUT_FORMAT`, then each error at its offset;
+  and `OUTPUT_FORMAT`; quoted names, each one word with its spaces and never
+  a `-l` name or a keyword, as GNU ld reads them (#4199); then each error at
+  its offset, an unterminated quote's among them;
 - page edges: every prefix of each input made by hand (the object also with
   its relocations in order), and the input with each byte set to 0, 0xff and
   a random value, ending at a `PROT_NONE` page, through every reader: each

@@ -1,34 +1,320 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// The tape path (#3743): a one-core -c for a single C file, built for throughput. The front streams small windows of
+// The tape path (#3743): a plain -c of a single C file (#3820), built for throughput. The front streams small windows of
 // final tokens (AVX-512 lexing, interned identifiers, directives and macros done) that stay in the core's own caches,
-// and the generator turns each window into x86-64 code as it arrives. It takes the direct path's request and answers
-// as it does: a unit it doesn't compile leaves, with nothing written, for the paths behind it.
+// and the generator turns each window into x86-64 code as it arrives. A unit it doesn't compile leaves, with nothing
+// written, for the full pipeline, which prints what the unit needs: the path prints nothing itself (#3817).
 
 #ifndef BUSTER_C_TAPE_H
 #define BUSTER_C_TAPE_H
 
-#include "buster/compiler/c_direct.h"
+#include <stdbool.h>
+#include <stdint.h>
 
-// Returns 0 on success (object written), 1 on a clean bailout (nothing written: the caller runs the paths behind it),
-// or -1 on a fatal output-file error (reported on stderr).
-int c_tape_try_compile(const CDirectRequest* request);
+// What a builtin feature query (__has_attribute, __is_target_os, ...) in an #if asks (#3577): the driver answers it from
+// the full pipeline's tables (pp_feature), so that both take every #if alike.
+typedef enum CTapeQuery
+{
+    C_TAPE_QUERY_HAS_ATTRIBUTE,
+    C_TAPE_QUERY_HAS_BUILTIN,
+    C_TAPE_QUERY_HAS_FEATURE,
+    C_TAPE_QUERY_HAS_EXTENSION,
+    C_TAPE_QUERY_HAS_C_ATTRIBUTE,
+    C_TAPE_QUERY_HAS_DECLSPEC_ATTRIBUTE,
+    C_TAPE_QUERY_HAS_CONSTEXPR_BUILTIN,
+    C_TAPE_QUERY_IS_TARGET_ARCH,
+    C_TAPE_QUERY_IS_TARGET_VENDOR,
+    C_TAPE_QUERY_IS_TARGET_OS,
+    C_TAPE_QUERY_IS_TARGET_ENVIRONMENT,
+    C_TAPE_QUERY_IS_TARGET_VARIANT_OS,
+    C_TAPE_QUERY_IS_TARGET_VARIANT_ENVIRONMENT,
+    C_TAPE_QUERY_BUILDING_MODULE,
+    // Not a query of #if's: whether a function of that name, with external linkage, is one of the library's builtins
+    // that are const or pure (abs, isalpha, ...), whose discarded call the full pipeline warns of.
+    C_TAPE_QUERY_PURE_LIBRARY_FUNCTION,
+    // The same, with its marks (#3820): BUSTER_C_TAPE_LIBRARY_PURE where the builtin is const or pure, and
+    // BUSTER_C_TAPE_LIBRARY_NORETURN where it doesn't return (abort, exit), whose call ends what follows it.
+    C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS,
+    // The features (#3820) of a function whose target attribute's string is `name` (NULL: of one
+    // without, the unit's), as code generation's check of target features reads them (check_target_feature_text_map):
+    // BUSTER_C_TAPE_FEATURE_*.
+    C_TAPE_QUERY_TARGET_FEATURES,
+} CTapeQuery;
+
+// C_TAPE_QUERY_TARGET_FEATURES' answer: of a function's feature map, the features the path's code and builtins need (an instruction of VEX's encoding AVX and AVX2, of EVEX's AVX512F, BW, DQ and VL; a builtin its own), whether
+// every feature of the map is the unit's and every one of the unit's the map's, and whether clang takes the string as
+// the function's features at all (not "default", and not one it ignores with a warning).
+#define BUSTER_C_TAPE_FEATURE_SSE2 0x0001u
+#define BUSTER_C_TAPE_FEATURE_SSSE3 0x0002u
+#define BUSTER_C_TAPE_FEATURE_AVX 0x0004u
+#define BUSTER_C_TAPE_FEATURE_AVX2 0x0008u
+#define BUSTER_C_TAPE_FEATURE_AVX512F 0x0010u
+#define BUSTER_C_TAPE_FEATURE_AVX512BW 0x0020u
+#define BUSTER_C_TAPE_FEATURE_AVX512DQ 0x0040u
+#define BUSTER_C_TAPE_FEATURE_AVX512VL 0x0080u
+#define BUSTER_C_TAPE_FEATURE_AVX512VBMI 0x0100u
+#define BUSTER_C_TAPE_FEATURE_BMI2 0x0200u
+#define BUSTER_C_TAPE_FEATURE_SHA 0x0400u
+#define BUSTER_C_TAPE_FEATURE_XSAVE 0x0800u
+#define BUSTER_C_TAPE_FEATURE_WITHIN_UNIT 0x1000u
+#define BUSTER_C_TAPE_FEATURE_HOLDS_UNIT 0x2000u
+#define BUSTER_C_TAPE_FEATURE_READ 0x4000u
+#define BUSTER_C_TAPE_FEATURES 0x0fffu
+
+// The counts CTapeRequest.out_pipe_windows receives (c_tape_pipe.c's ways).
+#define BUSTER_C_TAPE_PIPE_COUNTS 5u
+
+#define BUSTER_C_TAPE_LIBRARY_PURE 1u
+#define BUSTER_C_TAPE_LIBRARY_NORETURN 2u
+// A printf or scanf of the library, its format checked (#3820): its kind (BUSTER_TAPE_FORMAT_*, c_tape_expr.c) from bit
+// 4, its format's argument index from bit 8.
+#define BUSTER_C_TAPE_LIBRARY_FORMAT 4u
+
+// A file the unit read, for -MD and its kin (#3592): its path as the include search spelled it, whether the rule lists
+// it (the main file's record is read but not listed, as the full pipeline's pp_dependencies has it) and whether every
+// reading of it was a system header's.
+typedef struct CTapeDependency CTapeDependency;
+struct CTapeDependency
+{
+    const char* path;
+    uint32_t length;
+    bool used;
+    bool system;
+};
+
+// A piece of the object's file for CTapeRequest.object_sink: `size` bytes at `bytes` (an iovec's layout).
+typedef struct CTapePiece CTapePiece;
+struct CTapePiece
+{
+    const void* bytes;
+    uint64_t size;
+};
+
+typedef struct CTapeRequest CTapeRequest;
+struct CTapeRequest
+{
+    const char* input_path;
+    const char* output_path;         // NULL -> default <basename>.o in current directory
+    const char* predefines_text;     // built-in predefines buffer (when predefines_path == NULL)
+    uint32_t predefines_length;
+    uint32_t flt_eval_method;        // the builtin __FLT_EVAL_METHOD__'s value, with either predefines (#3577)
+    const char* predefines_path;     // optional --predefines FILE path
+    const char* const* directories;
+    const uint8_t* directory_system;
+    uint32_t directory_count;
+    uint32_t angled_first;
+    const char* const* macros;       // "Dname", "Dname=val", or "Uname"
+    uint32_t macro_count;
+    const char* const* includes;     // -include files
+    uint32_t include_count;
+    bool pic;
+    bool popcnt;                     // the selected output target permits POPCNT
+    bool unwind_tables;
+    bool unsigned_char;
+    bool c23;
+    bool strict_iso;                 // -std=cNN without GNU's extensions: `, ## __VA_ARGS__` and main as clang has them there
+    bool no_gnu_keywords;            // asm, and typeof before C23, are identifiers (-std=cNN, -fno-gnu-keywords, -fno-asm)
+    bool trigraphs;                  // trigraphs are replaced (-std=c99/c11/c17, -trigraphs): a unit that has one leaves
+    uint8_t raw_strings;             // raw string literals (#3600): 1 their R and LR forms (GNU's modes from C99, as the full
+                                     // pipeline's pp_raw_strings), 2 also u8R, uR and UR (from C11); a unit with one leaves
+    bool quiet;                      // -w (suppress warnings)
+    bool release;                    // release arenas before return (false for terminal CLI exit)
+    bool avoid_huge_pages;           // busy host (#672/#1561): advise MADV_NOHUGEPAGE to avoid 8-core THP lock contention
+    uint8_t huge_way;                // cached THP mode from arena_page_policy (0: probe, 1: ask, 2: plain fresh mmap)
+    bool tape_pipe;                  // the front on a thread of its own (c_tape_pipe.c, #3743), where the compile may run on two CPUs
+    bool tape_pipe_thread;           // a test's, with tape_pipe: the front's thread started before the unit's first window, so that
+                                     // a unit of one window, which starts none otherwise, runs through it too
+    void (*mark_stage)(void* context, uint32_t stage_id);
+    void* clock_context;
+    uint32_t stage_setup;
+    uint32_t stage_preprocess;
+    uint32_t stage_codegen;
+    uint32_t stage_object_write;
+    uint32_t* out_token_count;       // optional: receives preprocessed token count for --time-stages
+    const char** out_bail_reason;    // optional: on a bailout, receives the rule that refused (a static string, #3577)
+    uint32_t* out_pipe_windows;      // optional: where the front ran on a thread of its own, receives the
+                                     // BUSTER_C_TAPE_PIPE_COUNTS counts of the windows its generator took and the threads
+                                     // it started (c_tape_pipe.c's ways)
+    // The full pipeline's answer to a feature query on a name as written (CTapeQuery, #3577); NULL refuses them all.
+    uint32_t (*feature_query)(void* context, uint32_t query, const uint8_t* name, uint32_t length);
+    void* feature_context;
+    // The check of target features (#3820), of feature_context: whether a function whose target
+    // attribute's string is `callee` (NULL: one without) holds only features one whose string is `caller` (NULL:
+    // likewise) holds, as code generation's check reads them (check_target_feature_text_map). NULL: never.
+    bool (*target_covers)(void* context, const uint8_t* caller, uint32_t caller_length, const uint8_t* callee, uint32_t callee_length);
+    // -MD and its kin (#3592): once the unit has compiled and before its object is written, the files it read, one
+    // record a file (by device and inode, under the first path it was read by) in the order of their first reading, as
+    // the full pipeline's pp_dependency_observe records them. A false return leaves the unit to the full pipeline.
+    // NULL collects nothing.
+    bool (*dependencies)(void* context, const CTapeDependency* files, uint32_t count);
+    void* dependency_context;
+    // -S (#3817's step 2): where set, the finished object goes here in place of the file output_path names, the ELF
+    // file's bytes in `count` pieces (CTapePiece) in file order, `size` in all, for the driver to write as its text
+    // (c_tape_assembly.c). It answers as the path does: 0 written, 1 left to the full pipeline (with `*reason`, a static
+    // string, why), -1 a file it couldn't write, of which it says nothing (the full pipeline reports its own). NULL
+    // writes the object.
+    int (*object_sink)(void* context, const CTapePiece* pieces, uint32_t count, uint64_t size, const char** reason);
+    void* object_sink_context;
+    // An executable's unit (#3817), whose link reads the object in memory: where set, no file is written (output_path
+    // is not read), and the object's bytes, the file's, go where this returns for their count, which the caller keeps
+    // past the compile; NULL from it fails the compile (-1).
+    uint8_t* (*object_memory)(void* context, uint64_t bytes);
+    void* object_context;
+    // The unit's object goes to a link (#3817), which must end as the full pipeline's object's does. That one refers to
+    // a symbol whose address the unit takes and discards (`(void)f;`), and the path's doesn't: a unit whose object
+    // would neither define nor refer to such a symbol leaves, as a link of it could pass where today's fails.
+    bool linked;
+};
+
+// Returns 0 on success (object written), 1 on a clean bailout (nothing written: the caller runs the full pipeline),
+// or -1 where the object couldn't be written (the path prints nothing: the caller's full pipeline compiles the unit
+// and reports its own failure to write).
+int c_tape_try_compile(const CTapeRequest* request);
 
 // The same with the unit's debug information (-g): DWARF 5 sections in the object, whose code and data are what
 // c_tape_try_compile writes. It is the path compiled a second time (c_tape_g.c), so that a compile without -g runs
 // no code of it. docs/tape-path.md, "Debug information".
-int c_tape_try_compile_g(const CDirectRequest* request);
+int c_tape_try_compile_g(const CTapeRequest* request);
 
 // The tests' entry to that unit: a compile at the windows' sizes given (0: the front's own).
-int c_tape_compile_g(const CDirectRequest* request, uint32_t window_tokens, uint32_t segment_tokens);
+int c_tape_compile_g(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens);
+
+// The stream variant (#4191, step 3 of #3817): the path compiled a third time (c_tape_stream.c), with its second sink
+// compiled in. Where the generator's x86 sink writes an instruction for a reduction, the stream sink writes an entry of
+// the typed stream Tier 1 reads (typed_stream.h's Tier0Function): a function's entries in evaluation order, its locals and its
+// calls. The unit's object isn't written. What comes back is the hand-over: the unit's functions as columns, in the
+// typed stream's own numbering, with the unit's symbols by name. A function the sink doesn't write yet has its reason
+// in `refusal` and no columns, and is the lowering's while the lowering exists.
+//
+// The kinds and classes the sink writes, numbered as the typed stream numbers them (BUSTER_TYPED_*): the tape path's
+// unit reads no header of the backend's, and c_tape_stream_test.c, which reads both, asserts each.
+#define BUSTER_C_TAPE_TYPED_CONST 1
+#define BUSTER_C_TAPE_TYPED_LOCAL 2
+#define BUSTER_C_TAPE_TYPED_GLOBAL 4
+#define BUSTER_C_TAPE_TYPED_GLOBAL_ADDRESS 5
+#define BUSTER_C_TAPE_TYPED_DUP 6
+#define BUSTER_C_TAPE_TYPED_NEG 7
+#define BUSTER_C_TAPE_TYPED_NOT 8
+#define BUSTER_C_TAPE_TYPED_CONVERT 9
+#define BUSTER_C_TAPE_TYPED_ADD 11
+#define BUSTER_C_TAPE_TYPED_SUB 12
+#define BUSTER_C_TAPE_TYPED_MUL 13
+#define BUSTER_C_TAPE_TYPED_DIV 14
+#define BUSTER_C_TAPE_TYPED_MOD 15
+#define BUSTER_C_TAPE_TYPED_AND 16
+#define BUSTER_C_TAPE_TYPED_OR 17
+#define BUSTER_C_TAPE_TYPED_XOR 18
+#define BUSTER_C_TAPE_TYPED_SHL 19
+#define BUSTER_C_TAPE_TYPED_SHR 20
+#define BUSTER_C_TAPE_TYPED_EQ 22
+#define BUSTER_C_TAPE_TYPED_NE 23
+#define BUSTER_C_TAPE_TYPED_LT 24
+#define BUSTER_C_TAPE_TYPED_LE 25
+#define BUSTER_C_TAPE_TYPED_GT 26
+#define BUSTER_C_TAPE_TYPED_GE 27
+#define BUSTER_C_TAPE_TYPED_STORE_LOCAL 30
+#define BUSTER_C_TAPE_TYPED_SET_LOCAL 31
+#define BUSTER_C_TAPE_TYPED_STORE_GLOBAL 32
+#define BUSTER_C_TAPE_TYPED_SET_GLOBAL 33
+#define BUSTER_C_TAPE_TYPED_CALL 34
+#define BUSTER_C_TAPE_TYPED_DISCARD 35
+#define BUSTER_C_TAPE_TYPED_BRANCH_FALSE 36
+#define BUSTER_C_TAPE_TYPED_BRANCH_TRUE 37
+#define BUSTER_C_TAPE_TYPED_JUMP 38
+#define BUSTER_C_TAPE_TYPED_JUMP_VALUE 39
+#define BUSTER_C_TAPE_TYPED_RETURN 40
+#define BUSTER_C_TAPE_TYPED_CLASS_VOID 0
+#define BUSTER_C_TAPE_TYPED_CLASS_I8 1
+#define BUSTER_C_TAPE_TYPED_CLASS_U8 2
+#define BUSTER_C_TAPE_TYPED_CLASS_I16 3
+#define BUSTER_C_TAPE_TYPED_CLASS_U16 4
+#define BUSTER_C_TAPE_TYPED_CLASS_I32 5
+#define BUSTER_C_TAPE_TYPED_CLASS_U32 6
+#define BUSTER_C_TAPE_TYPED_CLASS_I64 7
+#define BUSTER_C_TAPE_TYPED_CLASS_U64 8
+// A symbol's linkage, for the hand-over (CTapeStreamUnit.symbol_flags): what decides how code reaches it.
+#define BUSTER_C_TAPE_SYMBOL_DEFINED 0x01u      // the unit defines it (a tentative definition too)
+#define BUSTER_C_TAPE_SYMBOL_INTERNAL 0x02u     // internal linkage
+#define BUSTER_C_TAPE_SYMBOL_HIDDEN 0x04u
+#define BUSTER_C_TAPE_SYMBOL_PROTECTED 0x08u
+#define BUSTER_C_TAPE_SYMBOL_WEAK 0x10u
+#define BUSTER_C_TAPE_SYMBOL_FUNCTION 0x20u
+#define BUSTER_C_TAPE_SYMBOL_THREAD_LOCAL 0x40u
+
+// One function of the unit. The entries: kinds, classes and values, `count` of each. The locals: the parameters first,
+// in the signature's order, then the block's objects in their declarations' order; a class and the typed stream's
+// flags each. The calls: call c's callee (a unit symbol; 0 is none), its result's class, whether its callee's type is
+// variadic, and its arguments' classes, `call_argument_counts[c]` of them from `call_first[c]` in `argument_classes`.
+// A scalar signature's ABI rows follow from these classes; the reader makes them.
+typedef struct CTapeStreamFunction CTapeStreamFunction;
+struct CTapeStreamFunction
+{
+    // The function's symbol in the unit's, and its name (the symbol's).
+    const uint8_t* name;
+    uint32_t name_length;
+    uint32_t symbol;
+    // Null where the columns are the function's; else what the sink doesn't write yet (a static string).
+    const char* refusal;
+    const uint8_t* kinds;
+    const uint8_t* classes;
+    const uint64_t* values;
+    uint32_t count;
+    const uint8_t* local_classes;
+    const uint8_t* local_flags;
+    uint32_t local_count;
+    uint32_t parameter_count;
+    uint8_t result_class;
+    const uint32_t* call_targets;
+    const uint32_t* call_first;
+    const uint32_t* call_argument_counts;
+    const uint8_t* call_variadic;
+    const uint8_t* call_result_classes;
+    const uint8_t* argument_classes;
+    uint32_t call_count;
+    uint32_t argument_count;
+};
+
+// A unit's hand-over. Symbol s (0 is no symbol) is named symbol_names[s], symbol_name_lengths[s] bytes and a NUL, and
+// has the linkage symbol_flags[s] says (BUSTER_C_TAPE_SYMBOL_*), from which the reader decides how code reaches it
+// (Tier0Function.symbol_access), as the emission does for the lowering's. A GLOBAL's, a store's and a call row's
+// symbol is one of these. Everything is in the unit's own memory, which c_tape_stream_release frees.
+typedef struct CTapeStreamUnit CTapeStreamUnit;
+struct CTapeStreamUnit
+{
+    const CTapeStreamFunction* functions;
+    uint32_t function_count;
+    const uint8_t* const* symbol_names;
+    const uint32_t* symbol_name_lengths;
+    const uint8_t* symbol_flags;
+    uint32_t symbol_count;
+    void* memory;
+    uint64_t memory_bytes;
+};
+
+// What the hand-over's reader answers while the unit is compiled.
+typedef struct CTapeStreamReader CTapeStreamReader;
+struct CTapeStreamReader
+{
+    // Whether the reader gives a direct call of the function named `name` a form of its own, which a CALL entry of its
+    // symbol isn't: the lowering computes abs's and memcpy's calls inline, and marks the function that calls setjmp
+    // (Tier0Function.calls_returns_twice). The sink refuses a function that calls one. NULL: no name.
+    bool (*lowered_call)(void* context, const uint8_t* name, uint32_t length);
+    void* context;
+};
+
+// Compiles the request's unit by the stream variant into `unit`, for `reader` (NULL: one that answers nothing).
+// Returns 0 with the hand-over, or 1 where the unit leaves the tape path (the reason at request->out_bail_reason), with
+// nothing to release. No object is written.
+int c_tape_stream_compile(const CTapeRequest* request, const CTapeStreamReader* reader, CTapeStreamUnit* unit);
+void c_tape_stream_release(CTapeStreamUnit* unit);
 
 // The path's tests (`build/compiler test-tape`).
 int run_c_tape_tests(int argc, char** argv);
 
-// The paths' differential (c_paths_differential.c): every C file under the directories ARGV names compiled with -c by the
-// full pipeline and by the paths under test, which must print what it prints; COMMAND names the command in its report.
-// `test-tape --differential` and `test-direct --differential` (#3577, #3818).
+// The paths' differential (c_paths_differential.c): every C file under the directories ARGV names compiled with -c by
+// default and by the full pipeline alone, which must print alike; COMMAND names the command in its report.
+// `test-tape --differential` (#3577, #3818).
 int c_paths_differential(const char* command, int argc, char** argv);
 
 #endif

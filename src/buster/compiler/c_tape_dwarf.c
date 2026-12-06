@@ -222,9 +222,6 @@ typedef enum TapeSugarKind
     TAPE_SUGAR_ENUM            // target: its TapeDwarfEnum
 } TapeSugarKind;
 
-#define BUSTER_TAPE_QUALIFIER_CONST 1u
-#define BUSTER_TAPE_QUALIFIER_VOLATILE 2u
-#define BUSTER_TAPE_QUALIFIER_RESTRICT 4u
 
 typedef struct TapeSugar TapeSugar;
 struct TapeSugar
@@ -432,10 +429,9 @@ static inline uint8_t* tape_dwarf_sleb(uint8_t* p, int64_t value)
 // An identifier's name with its NUL. (Copied 32 bytes a step: the names' bytes are readable past any name's end.)
 static inline uint8_t* tape_dwarf_name(const TapeCC* cc, uint8_t* p, uint32_t ident)
 {
-    const TapeIdents* const idents = &cc->tape->idents;
-    const TapeIdentMeta* const meta = idents->slots + idents->slot_of[ident];
-    const uint8_t* const text = idents->bytes + meta->text;
-    const uint32_t length = meta->length;
+    const TapeIdents* const names = cc->tape->names;
+    const uint8_t* const text = (const uint8_t*)tape_ident_text(names, ident);
+    const uint32_t length = tape_ident_length(names, ident);
     for (uint32_t i = 0; i <= length; i += 32)
     {
         _mm256_storeu_si256((__m256i*)(p + i), _mm256_loadu_si256((const __m256i*)(text + i)));
@@ -843,6 +839,32 @@ static inline uint32_t tape_dwarf_pointer(TapeCC* cc, uint32_t dtype)
     return result;
 }
 
+// Keep the small DIE-state rows. Qualifiers other than the base's const use the existing DWARF sugar entries.
+static __attribute__((noinline)) uint32_t tape_dwarf_qualified_handle(TapeCC* cc, uint32_t type)
+{
+    uint32_t dtype = type & ~BUSTER_TAPE_TYPE_DECORATION;
+    const uint32_t depth = type & BUSTER_TAPE_TYPE_DEPTH;
+    for (uint32_t i = 0; i <= depth; i += 1)
+    {
+        const uint32_t qualifiers = tape_cc_own_qualifiers((type & ~BUSTER_TAPE_TYPE_DEPTH) | i);
+        if (i != 0)
+        {
+            dtype = tape_dwarf_pointer(cc, dtype);
+        }
+        if (qualifiers != 0)
+        {
+            dtype = tape_dwarf_qualified(cc, dtype, qualifiers);
+        }
+    }
+    return dtype;
+}
+
+static inline uint32_t tape_dwarf_handle_dtype(TapeCC* cc, uint32_t dtype)
+{
+    const uint32_t qualifiers = BUSTER_TAPE_TYPE_QUALIFIERS & ~BUSTER_TAPE_TYPE_CONST;
+    return __builtin_expect((dtype & qualifiers) != 0 && (dtype & BUSTER_TAPE_DTYPE_SUGAR) == 0, 0) ? tape_dwarf_qualified_handle(cc, dtype) : dtype;
+}
+
 // What a parameter declared as an array or a function is: a pointer to the element or to the function. `adjusted` is
 // the handle its reader made of it. A typedef's name for such a type is not kept: the parameter is a pointer, as the
 // handle says.
@@ -926,17 +948,11 @@ static inline void tape_dwarf_enumerator_used(TapeCC* cc, uint32_t ident)
     }
 }
 
-// The specifiers' dtype, once their handle is known: what a typedef's name or an enum gave (`sugar`), or the handle,
-// with the qualifiers the handle doesn't hold.
+// The specifiers' dtype, once their handle is known: what a typedef's name or an enum gave (`sugar`), or the handle.
 static inline uint32_t tape_dwarf_spec(TapeCC* cc, uint32_t type, uint32_t sugar, uint32_t qualifiers)
 {
     TapeDwarf* const dw = cc->dwarf;
-    uint32_t dtype = sugar != 0 ? sugar : type;
-    if (__builtin_expect(qualifiers != 0, 0))
-    {
-        // (The handle has a base type's const already.)
-        dtype = tape_dwarf_qualified(cc, sugar != 0 ? sugar : (type & ~BUSTER_TAPE_TYPE_CONST) | ((type & BUSTER_TAPE_TYPE_DEPTH) != 0 ? type & BUSTER_TAPE_TYPE_CONST : 0u), qualifiers);
-    }
+    const uint32_t dtype = sugar != 0 ? tape_dwarf_qualified(cc, sugar, qualifiers) : tape_dwarf_handle_dtype(cc, type);
     dw->spec_type = type;
     dw->spec_dtype = dtype;
     return dtype;
@@ -1088,7 +1104,7 @@ static uint32_t tape_dwarf_named_count(const TapeCC* cc, uint32_t dtype)
     return count;
 }
 
-static uint32_t tape_dwarf_named(const TapeCC* cc, uint32_t dtype, uint32_t index)
+static uint32_t tape_dwarf_named(TapeCC* cc, uint32_t dtype, uint32_t index)
 {
     const TapeDwarf* const dw = cc->dwarf;
     uint32_t named = BUSTER_TAPE_T_VOID;
@@ -1131,13 +1147,14 @@ static uint32_t tape_dwarf_named(const TapeCC* cc, uint32_t dtype, uint32_t inde
                 break;
         }
     }
-    return named;
+    return tape_dwarf_handle_dtype(cc, named);
 }
 
 // A reference to `dtype`'s entry, at `p` in the types: its offset, or, for a record not written yet, a link of the
 // chain that waits for it.
 static uint8_t* tape_dwarf_reference(TapeCC* cc, uint8_t* p, uint32_t dtype)
 {
+    dtype = tape_dwarf_handle_dtype(cc, dtype);
     TapeDwarf* const dw = cc->dwarf;
     uint32_t* const die = tape_dwarf_die(dw, dtype);
     uint32_t value = *die;
@@ -1636,6 +1653,7 @@ static __attribute__((noinline)) uint32_t tape_dwarf_type_new(TapeCC* cc, uint32
 // The offset of `dtype`'s entry in the unit, written now where nothing named it before; 0 for void.
 static inline uint32_t tape_dwarf_type(TapeCC* cc, uint32_t dtype)
 {
+    dtype = tape_dwarf_handle_dtype(cc, dtype);
     uint32_t offset = 0;
     if (dtype != BUSTER_TAPE_T_VOID)
     {
@@ -1716,6 +1734,24 @@ static inline uint8_t* tape_dwarf_frame_location(uint8_t* p, int32_t disp, bool 
     return q + (through ? 1 : 0);
 }
 
+// A local's or a parameter's location: its home's register (#3820: DW_OP_reg3 for rbx, DW_OP_reg12 to 15 for r12 to
+// r15, the DWARF numbers those registers have), or its place in the frame.
+static inline uint8_t* tape_dwarf_object_location(uint8_t* p, const TapeValue* binding)
+{
+    uint8_t* result;
+    if (binding->reg != TAPE_RBP)
+    {
+        p[0] = 1;
+        p[1] = (uint8_t)(0x50u + binding->reg);
+        result = p + 2;
+    }
+    else
+    {
+        result = tape_dwarf_frame_location(p, binding->disp, false);
+    }
+    return result;
+}
+
 // The function's parameter `index`, bound as `binding` (in the frame, or where the caller pushed it).
 static void tape_dwarf_parameter(TapeCC* cc, const TapeType* function, uint32_t index, uint32_t name, const TapeValue* binding)
 {
@@ -1738,7 +1774,7 @@ static void tape_dwarf_parameter(TapeCC* cc, const TapeType* function, uint32_t 
                 p += 1;
             }
             memcpy(p, &type, 4);
-            dw->entry = tape_dwarf_frame_location(p + 4, binding->disp, false);
+            dw->entry = tape_dwarf_object_location(p + 4, binding);
         }
     }
 }
@@ -1815,7 +1851,7 @@ static void tape_dwarf_local(TapeCC* cc, uint32_t name, uint32_t dtype, uint64_t
             p += 4;
             if (binding->kind == TAPE_VALUE_LOCAL)
             {
-                p = tape_dwarf_frame_location(p, binding->disp, false);
+                p = tape_dwarf_object_location(p, binding);
             }
             else if (binding->kind == TAPE_VALUE_IND_SLOT)
             {

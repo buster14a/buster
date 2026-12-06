@@ -7897,8 +7897,16 @@ comma's left operand's, get the note; an unused binary operator's and a sign
 comparison's don't), and the notes of a warning's own notes, such as the unused
 comparison's fix-it.
 `-Warray-bounds` reports a direct array object, including a nested subscript
-such as `b[1][5]` at `b`, treats a zero extent as unknown, and leaves
-struct-member arrays to a full bounds analysis. `-Wunused-function` reports a
+such as `b[1][5]` at `b`, a record's or a union's array member (`s.a[3]`,
+`p->a[3]`), either operand order (`4[a]`) and a dereferenced array's address
+(`(*&a)[4]`), and treats a zero extent as unknown (#4109). A member that is
+clang's flexible array member's emulation isn't checked, as its
+`isFlexibleArrayMemberLike` at the default `-fstrict-flex-arrays` has it: a
+record's last member whose bound, its declarator's or a typedef's, is an
+integer literal written outside a macro (`int a[2];`, not `int a[N];`), and a
+union's member of one element (`check_common_bounds_flexible`). The array is
+found through implicit conversions only, so a cast's operand isn't checked
+(`((int*)a)[4]`, which clang checks), nor is `*&a[3]`. `-Wunused-function` reports a
 declaration chain once, at its definition when it has one and otherwise at its
 first declaration; a shadowing local use does not keep a file-scope variable
 used. `-Wreturn-stack-address` traces `&x[0]` and `&s.m` to their local object
@@ -10966,6 +10974,31 @@ arguments against the function. The checker now gives these as clang does.
   an undeclared name, which the walk builds no node of, gets it too, after the
   name's error, as clang reads it as an expression; a type name's doesn't
   (`check_input_alignof_undeclared`, #1946).
+- **alignof of a declaration** (#4134, #4162). An alignof of an expression
+  that names a variable or a function, or accesses a member, answers its
+  declaration's alignment, as clang's `GetAlignOfExpr` and
+  `ASTContext::getDeclAlign` do, not its type's. A variable's or a function's
+  aligned attributes (`_Alignas` too) give it alone, the largest of them, even
+  below the type's: its own and those the entity's earlier declarations pass
+  on (clang's `mergeDeclAttributes` and `Decl::getMaxAlignment`). A
+  redeclaration keeps the larger in its attributes' `inherited_alignment_log2`
+  (`check_input_alignment_inherit`), which `check_input_declared_alignment`
+  reads beside its own; the layout summary reads only its own, and a symbol
+  takes every declaration's. A member's is the larger of its attribute's and
+  its type's, no more than its record's alignment (an anonymous member's own
+  record) and the lowest set bit of its offset there; in a packed record, or for a packed
+  member, its attribute's alone, 1 without one (`#pragma pack` counts through
+  the record's alignment). Parentheses, `__extension__`, `_Generic` and
+  `__builtin_choose_expr` are looked through (the constant reader looks through
+  the first two), a comma isn't. The reader turns a name's query into one of
+  the type aligned so, a function's, whose type takes none, into a `char`'s
+  (`check_input_expression_act`, the constant reader's
+  `check_constant_object_alignment`); a member access's builder gives
+  `check_action_query` the access's base as alignof's otherwise unused operand
+  1 and the member's name (`check_graph_alignof_member`,
+  `check_constant_alignof_member`, the node machine's fallback action), and the
+  transitions' memo, which doesn't key on the record, leaves those nodes out.
+  Without an attribute a function's is 4, as clang and GNU answer.
 - **`-Wgnu-designator`** (#2202, `check_input_gnu_designator`). GNU's designators
   get the warnings clang's parser gives as it reads them, where the reader
   prepares the initializer: an array designation of one designator without

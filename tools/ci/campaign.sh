@@ -4,7 +4,7 @@
 # the machine lock; this script never acquires or releases that lock.
 set -euo pipefail
 controller=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-action=${1:?usage: campaign.sh prepare-tree|save|begin BLOCK|finish BLOCK OUTCOMES|collect DIRECTORY}
+action=${1:?usage: campaign.sh prepare-tree|save|begin BLOCK|finish BLOCK OUTCOMES|collect DIRECTORY|portfolio-environment}
 job_temp=${RUNNER_TEMP:?}
 corpus_digest=391e729af6587355050881752558e790299cfe638c7dc7803bd028a8535ebcbd
 
@@ -98,6 +98,7 @@ load_prepared()
     if [ "${1:-verify}" = verify ]; then
         test "$(git -C "$tree" rev-parse HEAD)" = "$(jq -r .source "$contract")"
         check_source
+        check_bundle
     fi
     # Runtime binaries and plans are hashed again by campaign.c before and
     # after each case. The source and corpus closure is checked per block.
@@ -108,6 +109,24 @@ check_corpus()
     # Reuse the frozen archive's exact file hashes, counts and kinds without
     # downloading or modifying the shared input while a block is running.
     bash "$controller/tools/ci/fetch-corpus.sh" --verify "$1"
+}
+
+check_bundle()
+{
+    local digest builds
+    digest=$(jq -r '.environment.BUSTER_BUNDLE_RUNTIME_DIGEST // empty' "$prepared")
+    if [ -n "$digest" ]; then
+        builds=$(jq -er .environment.BUSTER_BENCHMARK_BUILDS "$prepared")
+        bash "$controller/tools/ci/zen5-bundle.sh" verify-runtime "$builds" "$digest"
+    fi
+}
+
+check_campaign_corpus()
+{
+    check_corpus "$(jq -r .environment.BUSTER_CORPUS "$prepared")"
+    if [ -z "$(jq -r '.environment.BUSTER_BUNDLE_RUNTIME_DIGEST // empty' "$prepared")" ]; then
+        check_corpus /var/lib/buster-9700x/corpora/preprocessor-391e729af658
+    fi
 }
 
 export_environment()
@@ -140,6 +159,20 @@ latest_artifact()
         if [ "$number" -gt "$highest" ]; then latest=$candidate; highest=$number; fi
     done
     if [ -n "$latest" ]; then printf '%s\n' "$latest"; else return 1; fi
+}
+
+verify_preparation_artifact()
+{
+    local preparation=$1 report=$2 digest prepared_digest environment_digest
+    cp -- "$preparation/contract.json" "$preparation/prepared.json" "$report/" || return 1
+    digest=$(hash < "$report/contract.json") || return 1
+    prepared_digest=$(jq -er .campaign "$report/prepared.json") || return 1
+    [ "$digest" = "$prepared_digest" ] || return 1
+    [ -z "${BUSTER_CAMPAIGN_ID:-}" ] || [ "$digest" = "$BUSTER_CAMPAIGN_ID" ] || return 1
+    environment_digest=$(jq -er '.inputs[] | select(.path|endswith("/environment.json")) | .sha256' "$report/contract.json") || return 1
+    [ "$(hash < "$preparation/environment.json")" = "$environment_digest" ] || return 1
+    jq -S '{host,native,environment}' "$report/prepared.json" > "$report/environment.json" || return 1
+    cmp "$report/environment.json" "$preparation/environment.json"
 }
 
 case "$action" in
@@ -179,10 +212,10 @@ prepare-tree)
     jq -S -n --arg request "$key" --arg source "$source" --arg base "${PAIRED_BASE:-}" \
         --arg program_base "${PROGRAM_QUALITY_BASE:-}" --arg purpose "${BUSTER_CAMPAIGN_PURPOSE:-full}" --arg snapshot "${BUSTER_CAMPAIGN_SNAPSHOT:-}" \
         --arg measure "${MEASURE:-all}" --arg recipe "$recipe" --arg config "$config" \
-        --argjson selector "$selector" --arg native_mode "$native_mode" --arg cycle "$cycle" \
+        --argjson selector "$selector" --arg native_mode "$native_mode" --arg cycle "$cycle" --arg bundle "${BUSTER_CAMPAIGN_BUNDLE:-}" \
         '{version:1,request:$request,source:$source,base:$base,program_base:$program_base,purpose:$purpose,snapshot:$snapshot,
           measure:$measure,recipe:$recipe,config:$config,selector:$selector,native_mode:$native_mode,cycle:$cycle,
-          host_arch:"znver5",debug_info:"0"}' > "$directory/specification.tmp"
+          host_arch:"znver5",debug_info:"0"} + (if $bundle == "yes" then {measurement_bundle:"hosted"} else {} end)' > "$directory/specification.tmp"
     publish "$directory/specification.tmp" "$directory/specification.json"
     environment BUSTER_CAMPAIGN_DIRECTORY "$directory"
     environment BUSTER_CAMPAIGN_TREE "$directory/tree"
@@ -204,7 +237,7 @@ prepare-tree)
             fi
             mkdir -p "$directory/preparations"
             old=$(mktemp -d "$directory/preparations/incomplete.XXXXXXXX")
-            for provisional in tree prepare-tmp state contract.json contract.tmp prepared.json prepared.tmp \
+            for provisional in tree prepare-tmp bundle-runtime state contract.json contract.tmp prepared.json prepared.tmp \
                 prepared.sha256 prepared.sha256.tmp source.sha256 source.entries environment.json inputs.json inputs.jsonl \
                 blocks.json campaign paired preparation.started prepared.complete.tmp; do
                 if [ -e "$directory/$provisional" ]; then mv "$directory/$provisional" "$old/$provisional"; fi
@@ -232,12 +265,17 @@ save)
         cd "$tree"
         test "$(git rev-parse HEAD)" = "${GITHUB_SHA:?}"
         git diff --exit-code HEAD --
+        bundle_digest=${BUSTER_BUNDLE_RUNTIME_DIGEST:-}
         {
             git ls-files -z
             for checkout in build/c-testsuite build/sqlite build/raddebugger; do
                 test -d "$checkout"
-                while IFS= read -r -d '' file; do printf '%s/%s\0' "$checkout" "$file"; done \
-                    < <(git -C "$checkout" ls-files -z)
+                if [ -n "$bundle_digest" ]; then
+                    find "$checkout" -type f -print0 | LC_ALL=C sort -z
+                else
+                    while IFS= read -r -d '' file; do printf '%s/%s\0' "$checkout" "$file"; done \
+                        < <(git -C "$checkout" ls-files -z)
+                fi
             done
         } | xargs -0 sha256sum > "$directory/source.sha256"
         source_entries > "$directory/source.entries"
@@ -248,15 +286,21 @@ save)
         canonical=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
         # Most historical measurement recipes deliberately use this frozen
         # absolute corpus. Bind and verify the actual input they will read.
-        check_corpus "$canonical"
+        if [ -n "$bundle_digest" ]; then
+            canonical=$BUSTER_CORPUS
+            bash "$controller/tools/ci/zen5-bundle.sh" verify-runtime "$BUSTER_BENCHMARK_BUILDS" "$bundle_digest"
+        else
+            check_corpus "$canonical"
+        fi
         jq -S -n --arg host "$BUSTER_CAMPAIGN_HOST" --arg native_mode "$BUSTER_CAMPAIGN_NATIVE_MODE" \
             --arg compiler "$BUSTER_COMPILER" --arg oracle "$BUSTER_PPF_PRAGMA_ORACLE" \
             --arg ab "$BUSTER_BENCHMARK_BUILDS" --arg placements "$BUSTER_CHECKER_PLACEMENTS" \
-            --arg corpus "$BUSTER_CORPUS" --arg reader "$directory/paired" \
+            --arg corpus "$BUSTER_CORPUS" --arg reader "$directory/paired" --arg bundle "$bundle_digest" \
             '{host:$host,native:"passed",environment:{BUSTER_COMPILER:$compiler,
               BUSTER_PPF_PRAGMA_ORACLE:$oracle,BUSTER_BENCHMARK_BUILDS:$ab,
               BUSTER_CHECKER_PLACEMENTS:$placements,BUSTER_CORPUS:$corpus,BUSTER_PAIRED_READER:$reader,
-              BUSTER_CAMPAIGN_NATIVE_MODE:$native_mode}}' \
+              BUSTER_CAMPAIGN_NATIVE_MODE:$native_mode}} |
+              if $bundle != "" then .environment += {BUSTER_BUNDLE_RUNTIME_DIGEST:$bundle,BUSTER_MEASUREMENT_CORPUS:$corpus} else . end' \
             > "$directory/environment.json"
         # Existing recipes invoke the published hard-link path and read the
         # generated predefines, not only the configuration's native binary.
@@ -270,6 +314,7 @@ save)
                "$canonical/provenance/gnu17-pinned-predefines.txt" "$canonical/sqlite/sqlite3.c")
         for tool in clang ld gcc tcc perf; do files+=("$(command -v "$tool")"); done
         ab=${BUSTER_BENCHMARK_BUILDS:?}
+        if [ -n "$bundle_digest" ]; then files+=("$ab/runtime.sha256"); fi
         if [ -f "$ab/base/build/compiler" ]; then files+=("$ab/base/build/compiler"); fi
         if [ "${BUSTER_CHECKER_PLACEMENTS:?}" != none ]; then
             for side in main head; do
@@ -318,7 +363,10 @@ save)
     load_prepared
     test "$(jq -r .host "$prepared")" = "${BUSTER_CAMPAIGN_HOST:?}"
     export_environment
-    matrix=$(jq -c '{include:[.blocks[] | {block:.id,seconds,minutes:((.seconds/60|ceil)+2)}]}' "$contract")
+    # GitHub starts the job timer before the runner hook, which may wait up to ten minutes for the shared lock.
+    # The ledger still limits measurement time from campaign begin, after the hook has acquired the lock.
+    matrix=$(jq -c --argjson lock_wait_minutes 10 \
+        '{include:[.blocks[] | {block:.id,seconds,minutes:((.seconds/60|ceil)+2+$lock_wait_minutes)}]}' "$contract")
     output directory "$directory"
     output campaign "$campaign"
     output matrix "$matrix"
@@ -326,14 +374,29 @@ save)
     mkdir -p "$job_temp/campaign-prepare"
     cp "$contract" "$prepared" "$directory/prepared.sha256" "$directory/specification.json" \
         "$directory/environment.json" "$job_temp/campaign-prepare/"
+    if [ -d "$directory/bundle-runtime/evidence" ]; then
+        cp -a -- "$directory/bundle-runtime/evidence" "$job_temp/campaign-prepare/bundle"
+        cp -- "$directory/bundle-runtime/provenance/ownership" "$job_temp/campaign-prepare/bundle/head-ownership"
+    fi
+    ;;
+portfolio-environment)
+    [ "$#" -eq 1 ]
+    load_prepared
+    test "$(jq -er .source "$contract")" = "${GITHUB_SHA:?}"
+    test "$(jq -er .base "$contract")" = "${PAIRED_BASE:?}"
+    builds=$(jq -er .environment.BUSTER_BENCHMARK_BUILDS "$prepared")
+    test "$(git -C "$builds/base" rev-parse HEAD)" = "$PAIRED_BASE"
+    test -x "$builds/base/build/compiler"
+    export_environment
+    environment BUSTER_PORTFOLIO_BASE_TREE "$builds/base"
+    environment BUSTER_PORTFOLIO_HOST "$(jq -er .host "$prepared" | hash)"
     ;;
 begin)
     [ "$#" -eq 2 ]
     block=$2
     load_prepared
     test "$(jq -r .host "$prepared")" = "${BUSTER_CAMPAIGN_HOST:?}"
-    check_corpus "$(jq -r .environment.BUSTER_CORPUS "$prepared")"
-    check_corpus /var/lib/buster-9700x/corpora/preprocessor-391e729af658
+    check_campaign_corpus
     attempt="${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
     export_environment
     environment BUSTER_CAMPAIGN_BLOCK "$block"
@@ -361,8 +424,7 @@ finish)
     if [ "${BUSTER_CAMPAIGN_WINDOW:-}" = closed ] ||
         ! jq -r '.inputs[] | "\(.sha256)  \(.path)"' "$contract" | sha256sum --check --status ||
         ! check_source ||
-        ! check_corpus "$(jq -r .environment.BUSTER_CORPUS "$prepared")" ||
-        ! check_corpus /var/lib/buster-9700x/corpora/preprocessor-391e729af658; then
+        ! check_bundle || ! check_campaign_corpus; then
         result=1
     else
         "$directory/campaign" finish "$contract" "$directory/state" "$block" "$attempt" "$destination/outcomes.json" || result=$?
@@ -383,21 +445,27 @@ collect)
     evidence=$2
     report="$job_temp/campaign-report"
     mkdir "$report"
-    mkdir -p "$report/state/blocks"
-    compile_tool "$report/campaign"
     output paired false
     shopt -s nullglob
-    preparation=$(latest_artifact "$evidence" campaign-prepare-)
-    cp "$preparation/contract.json" "$report/contract.json"
-    cp "$preparation/prepared.json" "$report/prepared.json"
-    digest=$(hash < "$report/contract.json")
-    test "$digest" = "$(jq -r .campaign "$report/prepared.json")"
-    if [ -n "${BUSTER_CAMPAIGN_ID:-}" ]; then test "$digest" = "$BUSTER_CAMPAIGN_ID"; fi
-    environment_digest=$(jq -er '.inputs[] | select(.path|endswith("/environment.json")) | .sha256' "$report/contract.json")
-    test "$(hash < "$preparation/environment.json")" = "$environment_digest"
-    jq -S '{host,native,environment}' "$report/prepared.json" > "$report/environment.json"
-    cmp "$report/environment.json" "$preparation/environment.json"
-    "$report/campaign" init "$report/contract.json" "$report/state"
+    preparation_error=
+    if ! preparation=$(latest_artifact "$evidence" campaign-prepare-); then
+        preparation_error='missing or ambiguous preparation artifact'
+    elif ! verify_preparation_artifact "$preparation" "$report"; then
+        preparation_error='unverifiable preparation artifact'
+    else
+        mkdir -p "$report/state/blocks"
+        compile_tool "$report/campaign"
+        if ! "$report/campaign" init "$report/contract.json" "$report/state"; then
+            preparation_error='unverifiable preparation artifact'
+        fi
+    fi
+    if [ -n "$preparation_error" ]; then
+        jq -n --arg preparation_result "${BUSTER_CAMPAIGN_PREPARE_RESULT:-unknown}" --arg reason "$preparation_error" \
+            '{version:1,status:"incomplete",complete:false,completed_blocks:0,blocks:[],
+              preparation_result:$preparation_result,reason:$reason}' |
+            tee "$report/report.json"
+        exit 1
+    fi
     complete=true
     while IFS= read -r block; do
         if ! artifact=$(latest_artifact "$evidence" "campaign-block-$block-"); then

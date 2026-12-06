@@ -12,9 +12,8 @@
 // parse_tables_initialize: it zeroes the section, runs the twelve initializers, checks that they wrote nothing in the image's writable memory outside the
 // section (but the GOT, which the loader may fill as functions are first called), and copies the section's bytes over
 // its place in /proc/self/exe's. The file's GNU build ID is then recomputed over the baked bytes, since the linker's
-// note is over the pre-bake file. A PIE, whose section would hold its load address's pointers if any table had one, and
-// a link without the section exit with status 77, and build.sh keeps that executable as it is: its initializers build
-// the tables when it runs, as they did before.
+// note is over the pre-bake file. A TSan or MSan PIE verifies the table bytes in a fresh process at a different address.
+// Fuzzing PIEs, hosts that repeat the same mapping, and links without the section use the cold path (status 77).
 //
 // The baked file's tables are only read (#2886): where the link placed the section in a segment of its own, with the
 // compiler's own relocated read-only data (.data.rel.ro.buster: the start order's link script,
@@ -23,8 +22,7 @@
 // than as private writable pages, which no huge page maps. A build of the tables in a process of such a file (this
 // command's, or test-baked-tables') first makes the section's pages writable.
 //
-// `test-baked-tables` makes the same build and checks in any executable, a PIE too (TSan, MSan and fuzzing builds,
-// which aren't baked): nothing written outside the section, a second build the same bytes as the first, and in a baked
+// `test-baked-tables` rebuilds and checks the tables in any executable, including a PIE: nothing written outside the section, a second build the same bytes as the first, and in a baked
 // executable the first the bytes it started with, which are the file's, and its build ID. A link without the section
 // fails this test rather than skipping it.
 //
@@ -65,6 +63,7 @@ static bool bake_node_machine_ready(void)
 #define BUSTER_BAKE_REPORTED 16
 #define BUSTER_BAKE_RANGES 16
 #define BUSTER_BAKE_SKIPPED 77
+#define BUSTER_BAKE_VERIFY_STAGED_PIE 78
 // ThreadSanitizer and MemorySanitizer keep their runtimes' state (the metadata of the globals they instrument, among it)
 // in the executable's .bss and write it as instrumented accesses run, so the initializers' writes outside buster_baked
 // can't be told from theirs there. The outside check is the compiler's annotation of its tables, which every other build
@@ -76,6 +75,12 @@ static bool bake_node_machine_ready(void)
 #endif
 #ifndef BUSTER_BAKE_RUNTIME_STATE
 #define BUSTER_BAKE_RUNTIME_STATE 0
+#endif
+
+#if BUSTER_BAKE_RUNTIME_STATE && !BUSTER_FUZZ_AVAILABLE
+#define BUSTER_BAKE_PIE 1
+#else
+#define BUSTER_BAKE_PIE 0
 #endif
 
 extern char __start_buster_baked[] __attribute__((weak));
@@ -199,14 +204,17 @@ static int bake_read_image(BakeImage* image)
     else
     {
         image->length = (uint64_t)status.st_size;
-        image->bytes = malloc(image->length);
-        uint64_t done = 0;
-        while (image->bytes && done < image->length)
+        // A verifier at the baker's mapping needs just the headers and table bytes. A private file mapping
+        // also lets the baker edit its copy of the tables and build ID without changing the linked input.
+        void* mapping = mmap(NULL, image->length, PROT_READ | PROT_WRITE, MAP_PRIVATE, file, 0);
+        if (mapping == MAP_FAILED)
         {
-            const ssize_t got = pread(file, image->bytes + done, image->length - done, (off_t)done);
-            done = got > 0 ? done + (uint64_t)got : image->length + 1;
+            result = 1;
         }
-        result = image->bytes && done == image->length ? 0 : 1;
+        else
+        {
+            image->bytes = mapping;
+        }
     }
     if (file >= 0)
     {
@@ -496,20 +504,49 @@ static bool bake_build_id_current(const BakeImage* image)
     return result;
 }
 
+// A fresh instrumented process must observe the published table bytes and reproduce them at a different load address.
+// A host that fixes both mappings can still use the ordinary cold PIE.
+static int bake_verify_pie(const char* path)
+{
+    char address[2 + 2 * sizeof(uintptr_t) + 1];
+    snprintf(address, sizeof(address), "%p", (void*)__start_buster_baked);
+    char* arguments[] = { (char*)path, "test-baked-tables", "--verify-pie", address, NULL };
+    pid_t child;
+    int result = 1;
+    if (posix_spawn(&child, path, NULL, NULL, arguments, environ) != 0)
+    {
+        fprintf(stderr, "bake-tables: couldn't start the PIE verifier\n");
+    }
+    else
+    {
+        int status;
+        pid_t waited;
+        do
+        {
+            waited = waitpid(child, &status, 0);
+        }
+        while (waited < 0 && errno == EINTR);
+        result = waited == child && WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+    }
+    return result;
+}
+
 static int run_bake_command(int argc, char** argv)
 {
     BakeImage image;
     memset(&image, 0, sizeof(image));
-    int result = argc == 2 ? bake_read_image(&image) : 1;
-    if (argc != 2)
+    const bool stage = argc == 3 && strcmp(argv[2], "--stage-pie") == 0;
+    const bool valid = argc == 2 || stage;
+    int result = valid ? bake_read_image(&image) : 1;
+    if (!valid)
     {
-        fprintf(stderr, "usage: compiler bake-tables OUTPUT\n");
+        fprintf(stderr, "usage: compiler bake-tables OUTPUT [--stage-pie]\n");
     }
     else if (result == BUSTER_BAKE_SKIPPED)
     {
         fprintf(stderr, "bake-tables: this executable has no buster_baked section\n");
     }
-    else if (result == 0 && image.position_independent)
+    else if (result == 0 && image.position_independent && !BUSTER_BAKE_PIE)
     {
         fprintf(stderr, "bake-tables: a position-independent executable builds its tables when it runs\n");
         result = BUSTER_BAKE_SKIPPED;
@@ -530,23 +567,59 @@ static int run_bake_command(int argc, char** argv)
             result = 1;
         }
     }
-    free(image.bytes);
+    if (result == 0 && image.position_independent)
+    {
+        // The build driver owns the unpublished partial file. Give it the address from this instrumented run so
+        // it can start the verifier independently, including when the sanitizer relaunched this process.
+        if (stage)
+        {
+            printf("%p\n", (void*)__start_buster_baked);
+            result = BUSTER_BAKE_VERIFY_STAGED_PIE;
+        }
+        else
+        {
+            result = bake_verify_pie(argv[1]);
+            if (result != 0)
+            {
+                unlink(argv[1]);
+            }
+        }
+    }
+    if (image.bytes)
+    {
+        munmap(image.bytes, image.length);
+    }
     return result;
 }
 
 static int run_baked_tables_test(int argc, char** argv)
 {
-    (void)argv;
+    const bool verify_pie = argc == 3 && strcmp(argv[1], "--verify-pie") == 0;
     BakeImage image;
     memset(&image, 0, sizeof(image));
-    int result = argc == 1 ? bake_read_image(&image) : 1;
+    int result = argc == 1 || verify_pie ? bake_read_image(&image) : 1;
     if (result == BUSTER_BAKE_SKIPPED)
     {
         fprintf(stderr, "test-baked-tables: this executable has no buster_baked section\n");
         result = 1;
     }
+    if (result == 0 && verify_pie)
+    {
+        char address[2 + 2 * sizeof(uintptr_t) + 1];
+        snprintf(address, sizeof(address), "%p", (void*)__start_buster_baked);
+        if (!image.position_independent || memcmp(__start_buster_baked, image.bytes + image.section_offset, bake_section_size()) != 0)
+        {
+            fprintf(stderr, "test-baked-tables: PIE loader changed the published table bytes\n");
+            result = 1;
+        }
+        else if (strcmp(address, argv[2]) == 0)
+        {
+            fprintf(stderr, "test-baked-tables: the verifier mapped at the baker's address\n");
+            result = BUSTER_BAKE_SKIPPED;
+        }
+    }
     // Whether this executable started with any table built: then its file must be a fresh build's, and a complete bake
-    // has every initializer's state. A file that starts with none is the unbaked path (a PIE, BUSTER_BAKE=0, or a link
+    // has every initializer's state. A file that starts with none is the unbaked path (BUSTER_BAKE=0, or a link
     // without build.sh), which builds the tables when it runs.
     const bool tier1_ready = tier1_select_initialized();
     const bool parser_ready = parse_tables_initialized();
@@ -558,7 +631,7 @@ static int run_baked_tables_test(int argc, char** argv)
                           unwind_ready && tier1_ready && parser_ready && check_lower_runtime_names_ready && machine_ready && check_asm_index_ready &&
                           builtin_intrinsic_table_ready && x86_decode_initialized;
     uint8_t* first = result == 0 ? malloc(bake_section_size()) : NULL;
-    if (argc != 1)
+    if (argc != 1 && !verify_pie)
     {
         fprintf(stderr, "usage: compiler test-baked-tables\n");
     }
@@ -582,9 +655,12 @@ static int run_baked_tables_test(int argc, char** argv)
                (unsigned long long)bake_section_size(), state, same ? "the same bytes" : "DIFFERENT BYTES",
                BUSTER_BAKE_RUNTIME_STATE ? "not checked (the sanitizer runtime's state)" : built_twice ? "yes" : "NO",
                !initialized ? "not checked" : build_id ? "current" : "STALE");
-        result = built_twice && same && current && build_id ? 0 : 1;
+        result = built_twice && same && current && build_id && (!verify_pie || complete) ? 0 : 1;
     }
     free(first);
-    free(image.bytes);
+    if (image.bytes)
+    {
+        munmap(image.bytes, image.length);
+    }
     return result;
 }

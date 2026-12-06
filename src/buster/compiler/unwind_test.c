@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// Independent decoding of the emitted call-frame program, scalar/vector equality, bounded-tail checks and native
+// Independent decoding of the emitted call-frame program, frozen bytes, the row writer's bytes for the shapes written in parts, bounded-tail checks and native
 // consumers. The row oracle models the stack after each machine transition; it does not reuse the writer's tables.
 
 typedef struct UnwindTestReader UnwindTestReader;
@@ -397,8 +397,8 @@ static UnwindFunction unwind_test_open_description(uint32_t saved, uint32_t fram
 }
 
 // Every save mask's descriptions across the CFA LEB's widths, and each frame pointer's mask among them, with tail calls
-// (#147) and open (#177), so that the vector path's batches leave their lanes to the exact writer here and there: written
-// as pairs and with one shared CIE, by both writers into the same bytes, each read back by the independent interpreter.
+// (#147) and open (#177), so that the batches write lanes in parts here and there: written as pairs and with one
+// shared CIE, into bytes frozen when another writer wrote them too, each read back by the independent interpreter.
 static bool unwind_test_emitters(void)
 {
     const uint32_t thresholds[] = { 128, 16384, 2097152, 268435456 };
@@ -450,7 +450,8 @@ static bool unwind_test_emitters(void)
         memset(bytes, 0xa5, sizeof(bytes));
         valid &= unwind_write(functions, count, &output) == UNWIND_OK && unwind_test_decode(functions, count, &output);
         // The bytes and locations, frozen (FNV-1a) while the vector writer and the exact one (unwind_write's `exact`
-        // until #2924) wrote the same: pairs, then one shared CIE.
+        // until #2924) wrote the same, and unchanged since the templates took the exact one's lanes (#3454): pairs,
+        // then one shared CIE.
         static const uint64_t frozen[2] = { UINT64_C(0xf339e5aad4c85f73), UINT64_C(0x386e7d0eb0a3cfb0) };
         uint64_t digest = UINT64_C(0xcbf29ce484222325);
         for (uint64_t byte = 0; byte < output.size; byte += 1)
@@ -501,6 +502,86 @@ static bool unwind_test_emitters(void)
     printf("unwind emitters: %u save/frame combinations, frame pointers and %u with tail calls or open among them, as pairs and with one CIE, independent CFI "
            "rows and atomic capacity refusal: %s\n",
            count, tailed, valid ? "pass" : "FAIL");
+    return valid;
+}
+
+// Every shape the writer takes in parts (#3454): a frame pointer's, tail calls' and open ones, with from no tail call
+// to more than three steps of their template's (each count that leaves a step partial among them), at every advance
+// width. Each is written by the templates and, as its rows (unwind_function_rows), by the row writer, into the same
+// bytes, and read back by the independent interpreter. The tail calls' events end at a page that can't be read.
+static bool unwind_test_parts(void)
+{
+    enum
+    {
+        TAILS = 28,
+        EVENTS = TAILS * 8,
+        ROWS = 2 * BUSTER_UNWIND_EVENTS + TAILS * 16,
+        BYTES = 4096,
+    };
+    const uint32_t tail_counts[] = { 0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 17, 18, 19, TAILS };
+    const uint32_t frames[] = { 0, 16, 4096 };
+    static EmissionFrameRow rows[ROWS];
+    static uint8_t fixed_bytes[BYTES];
+    static uint8_t rows_bytes[BYTES];
+    const uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
+    uint8_t* mapping = mmap(0, 2 * page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    bool valid = mapping != MAP_FAILED && mprotect(mapping, page, PROT_READ | PROT_WRITE) == 0 && EVENTS * sizeof(uint32_t) <= page;
+    uint32_t shapes = 0;
+    for (uint32_t variant = 0; valid && variant < 64 * 4 * 2; variant += 1)
+    {
+        const uint32_t saved = variant & 63;
+        const uint32_t way = variant >> 6 & 3;
+        const bool open = variant >> 8 != 0;
+        const bool pointer = way == 3;
+        for (uint32_t t = 0; valid && (!pointer || (saved & 2) == 0) && t < BUSTER_ARRAY_LENGTH(tail_counts); t += 1)
+        {
+            const uint32_t tail_count = tail_counts[t];
+            const uint32_t frame = pointer ? 0 : frames[way];
+            const uint32_t per = (uint32_t)__builtin_popcount(saved) + (pointer || frame != 0 ? 1 : 0) + 1;
+            uint32_t* tails = (uint32_t*)(mapping + page) - (uint64_t)tail_count * per;
+            const UnwindFunction function = open ? unwind_test_open_description(saved, frame, pointer, tail_count, tails) :
+                                                   unwind_test_tail_description(saved, frame, pointer, tail_count, tails);
+            uint32_t fixed_location = 0;
+            uint32_t rows_location = 0;
+            UnwindOutput fixed = {
+                .bytes = fixed_bytes,
+                .capacity = BYTES,
+                .locations = &fixed_location,
+                .location_capacity = 1,
+            };
+            UnwindOutput program_output = {
+                .bytes = rows_bytes,
+                .capacity = BYTES,
+                .locations = &rows_location,
+                .location_capacity = 1,
+            };
+            const uint32_t row_count = unwind_function_rows(&function, rows, ROWS);
+            const UnwindFunction program = {
+                .size = function.size,
+                .open = BUSTER_UNWIND_ROWS,
+                .rows = row_count != 0 ? rows : 0,
+                .row_count = row_count,
+            };
+            memset(fixed_bytes, 0xa5, BYTES);
+            memset(rows_bytes, 0x5a, BYTES);
+            valid &= per == unwind_tail_events(&function) && row_count <= ROWS && unwind_check(&function, 1) == UNWIND_OK && unwind_check(&program, 1) == UNWIND_OK;
+            valid = valid && unwind_write(&function, 1, &fixed) == UNWIND_OK && unwind_write(&program, 1, &program_output) == UNWIND_OK;
+            valid = valid && fixed.size == program_output.size && fixed.size < BYTES && memcmp(fixed_bytes, rows_bytes, fixed.size) == 0 && fixed_location == rows_location &&
+                    fixed_bytes[fixed.size] == 0xa5 && unwind_test_decode(&function, 1, &fixed);
+            if (!valid)
+            {
+                printf("unwind-test: parts: saved 0x%x, frame %u, %s%s%u tail calls: the templates' %" PRIu64 " bytes and the rows' %" PRIu64 " differ or misread\n", saved, frame,
+                       pointer ? "a frame pointer, " : "", open ? "open, " : "", tail_count, fixed.size, program_output.size);
+            }
+            shapes += 1;
+        }
+    }
+    if (mapping != MAP_FAILED)
+    {
+        munmap(mapping, 2 * page);
+    }
+    printf("unwind emitters: %u shapes in parts (frame pointers, 0 to %u tail calls, open frames) as the templates' bytes and their rows', guarded tail events: %s\n", shapes,
+           (uint32_t)TAILS, valid ? "pass" : "FAIL");
     return valid;
 }
 
@@ -640,7 +721,48 @@ static bool unwind_test_compact(void)
             valid &= reader.valid && reader.at == output.size;
         }
     }
-    printf("unwind compact advances: exact compact capacities, width boundaries and rows at unchanged PCs: %s\n", valid ? "pass" : "FAIL");
+    // The full-width CFA and slot operands cross a packet's eight-byte boundary. A remember row does not advance
+    // the PC, even here where its offset is greater than the last encoded row's.
+    const EmissionFrameRow wide_rows[] = {
+        { .offset = 65536, .reg = 11, .kind = EMISSION_FRAME_CFA, .value = INT64_MAX },
+        { .offset = 65536, .reg = 125, .kind = EMISSION_FRAME_OFFSET, .value = INT64_MIN },
+        { .offset = 65537, .reg = 3, .kind = EMISSION_FRAME_OFFSET, .value = INT64_MAX - 7 },
+        { .offset = 65538, .kind = EMISSION_FRAME_REMEMBER_STATE },
+        { .offset = 65539, .kind = EMISSION_FRAME_RESTORE_STATE },
+    };
+    const uint8_t wide_instructions[] =
+        "\x04\x00\x00\x01\x00\x0c\x0b\xff\xff\xff\xff\xff\xff\xff\xff\x7f"
+        "\x11\x7d\x80\x80\x80\x80\x80\x80\x80\x80\x10"
+        "\x41\x11\x03\x81\x80\x80\x80\x80\x80\x80\x80\x70"
+        "\x0a\x42\x0b\x00\x00\x00\x00\x00";
+    const UnwindFunction wide = {
+        .size = 65540,
+        .open = BUSTER_UNWIND_ROWS,
+        .rows = wide_rows,
+        .row_count = BUSTER_ARRAY_LENGTH(wide_rows),
+    };
+    memset(bytes, 0x5a, sizeof(bytes));
+    locations[0] = UINT32_MAX;
+    UnwindOutput output = {
+        .bytes = bytes,
+        .capacity = 103,
+        .locations = locations,
+        .location_capacity = 1,
+        .shared = true,
+    };
+    valid &= unwind_check(&wide, 1) == UNWIND_OK && unwind_write(&wide, 1, &output) == UNWIND_ERROR_CAPACITY && output.size == 104 && locations[0] == UINT32_MAX;
+    for (uint32_t i = 0; i < 104; i += 1)
+    {
+        valid &= bytes[i] == 0x5a;
+    }
+    output.capacity += 1;
+    valid &= unwind_write(&wide, 1, &output) == UNWIND_OK && output.size == 104 && locations[0] == BUSTER_UNWIND_LOCATION &&
+             memcmp(bytes + BUSTER_UNWIND_CIE_BYTES + 17, wide_instructions, sizeof(wide_instructions) - 1) == 0;
+    for (uint32_t i = 104; i < 120; i += 1)
+    {
+        valid &= bytes[i] == 0x5a;
+    }
+    printf("unwind compact advances: exact capacities, width boundaries, wide operands and rows at unchanged PCs: %s\n", valid ? "pass" : "FAIL");
     return valid;
 }
 
@@ -774,7 +896,7 @@ static bool unwind_test_guards(void)
             for (uint32_t i = 0; i < count; i += 1)
             {
                 // Every third a frame pointer's, every fifth with a tail call and every seventh open, so that a batch's
-                // last lanes are the exact writer's too.
+                // last lanes are written in parts too.
                 functions[i] = i % 7 == 6 ? unwind_test_open_description(i & 61, i % 2 != 0 ? 64 : 0, i % 3 == 2, 1, tail_events[i]) :
                                i % 5 == 4 ? unwind_test_tail_description(i & 61, i % 2 != 0 ? 64 : 0, i % 3 == 2, 1, tail_events[i]) :
                                i % 3 == 2 ? unwind_test_pointer_description(i & 61) : unwind_test_description(i & 63, i % 2 != 0 ? INT32_MAX : 0);
@@ -881,6 +1003,7 @@ static int run_unwind_tests(int argc, char** argv)
     if (valid)
     {
         valid &= unwind_test_emitters();
+        valid &= unwind_test_parts();
         valid &= unwind_test_compact();
         valid &= unwind_test_terminal_rows();
         valid &= unwind_test_diagnostics();

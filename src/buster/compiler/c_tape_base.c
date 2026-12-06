@@ -16,6 +16,7 @@
 //   TapeIdents, tape_intern              identifiers: 32-byte slots that hold the name's first 16 bytes, dense ids
 //   TapeNumber, TapeString               the constants a token's word can't hold
 //   Tape, tape_refill (declared)         the window and the one call the generator makes for more tokens
+//   tape_pipe_refill (declared)          that call where the front runs on a thread of its own (c_tape_pipe.c)
 
 #ifndef BUSTER_C_TAPE_BASE_C
 #define BUSTER_C_TAPE_BASE_C
@@ -36,6 +37,13 @@
 #ifndef BUSTER_TAPE_DWARF
 #define BUSTER_TAPE_DWARF 0
 #endif
+// A third unit, c_tape_stream.c, sets BUSTER_TAPE_STREAM (#4191: the generator's stream sink, c_tape_stream.h).
+// BUSTER_TAPE_VARIANT is either of the two: a unit with no tests of its own, and so with no second copy of the state
+// the first unit's tests set and read (a command that reached both copies would set one and compile by the other).
+#ifndef BUSTER_TAPE_STREAM
+#define BUSTER_TAPE_STREAM 0
+#endif
+#define BUSTER_TAPE_VARIANT (BUSTER_TAPE_DWARF || BUSTER_TAPE_STREAM)
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Token kinds. A kind is a byte; the generator's tables are indexed by it, so the order below is part of the contract:
@@ -113,8 +121,8 @@ typedef enum TapeKind
     TAPE_KW_BOOL,
     TAPE_KW_COMPLEX,
     TAPE_KW_INT128,        // __int128 (__int128_t and __uint128_t are typedef names the generator declares)
-    TAPE_KW_FLOAT128,      // __float128, _Float16 and __bf16, which the generator refuses alike (glibc's headers make
-                           // _Float32, _Float64, _Float128, _Float32x and _Float64x typedef names for clang: identifiers)
+    TAPE_KW_FLOAT128,      // __float128 (glibc's headers make _Float128 and similar names typedefs for clang)
+    TAPE_KW_SMALL_FLOAT,   // _Float16 and __bf16, which the generator does not lay out
     TAPE_KW_STRUCT,
     TAPE_KW_UNION,
     TAPE_KW_ENUM,
@@ -157,7 +165,9 @@ typedef enum TapeKind
     TAPE_KW_OFFSETOF,      // __builtin_offsetof
     TAPE_KW_TYPES_COMPATIBLE, // __builtin_types_compatible_p
     TAPE_KW_CHOOSE_EXPR,   // __builtin_choose_expr
-    TAPE_KW_LAST = TAPE_KW_CHOOSE_EXPR,
+    TAPE_KW_CONSTANT_P,    // __builtin_constant_p: its argument isn't code (TAPE_BUILTIN_CONSTANT_P, #4122)
+    TAPE_KW_FUNC_NAME,     // __func__, __FUNCTION__ and __PRETTY_FUNCTION__: clang's keywords, no declaration's name (#3820)
+    TAPE_KW_LAST = TAPE_KW_FUNC_NAME,
     TAPE_PRAGMA_PACK,      // #pragma pack, at file scope: data the alignment records' members are packed to from here
                            // on, 1, or 0 for their own (the front's pragma stack, front_pragma_pack)
     TAPE_PRAGMA_LOOP,      // #pragma clang loop: data its hints (tape_loop_hints_combine); a loop must follow (#3820)
@@ -257,6 +267,7 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_KW_COMPLEX] = "_Complex",
     [TAPE_KW_INT128] = "__int128",
     [TAPE_KW_FLOAT128] = "__float128",
+    [TAPE_KW_SMALL_FLOAT] = "16-bit floating type",
     [TAPE_KW_STRUCT] = "struct",
     [TAPE_KW_UNION] = "union",
     [TAPE_KW_ENUM] = "enum",
@@ -299,6 +310,8 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_KW_OFFSETOF] = "__builtin_offsetof",
     [TAPE_KW_TYPES_COMPATIBLE] = "__builtin_types_compatible_p",
     [TAPE_KW_CHOOSE_EXPR] = "__builtin_choose_expr",
+    [TAPE_KW_CONSTANT_P] = "__builtin_constant_p",
+    [TAPE_KW_FUNC_NAME] = "__func__",
     [TAPE_PRAGMA_PACK] = "#pragma pack",
     [TAPE_PRAGMA_LOOP] = "#pragma clang loop",
     [TAPE_RAW_BYTES] = "<raw-bytes>",
@@ -340,8 +353,8 @@ static const TapeKeyword tape_keywords[] = {
     BUSTER_TAPE_KW("__complex__", TAPE_KW_COMPLEX, 0),
     BUSTER_TAPE_KW("__int128", TAPE_KW_INT128, 0),
     BUSTER_TAPE_KW("__float128", TAPE_KW_FLOAT128, 0),
-    BUSTER_TAPE_KW("_Float16", TAPE_KW_FLOAT128, 0),
-    BUSTER_TAPE_KW("__bf16", TAPE_KW_FLOAT128, 0),
+    BUSTER_TAPE_KW("_Float16", TAPE_KW_SMALL_FLOAT, 0),
+    BUSTER_TAPE_KW("__bf16", TAPE_KW_SMALL_FLOAT, 0),
     BUSTER_TAPE_KW("struct", TAPE_KW_STRUCT, 0),
     BUSTER_TAPE_KW("union", TAPE_KW_UNION, 0),
     BUSTER_TAPE_KW("enum", TAPE_KW_ENUM, 0),
@@ -404,6 +417,10 @@ static const TapeKeyword tape_keywords[] = {
     BUSTER_TAPE_KW("__builtin_offsetof", TAPE_KW_OFFSETOF, 0),
     BUSTER_TAPE_KW("__builtin_types_compatible_p", TAPE_KW_TYPES_COMPATIBLE, 0),
     BUSTER_TAPE_KW("__builtin_choose_expr", TAPE_KW_CHOOSE_EXPR, 0),
+    BUSTER_TAPE_KW("__builtin_constant_p", TAPE_KW_CONSTANT_P, 0),
+    BUSTER_TAPE_KW("__func__", TAPE_KW_FUNC_NAME, 0),
+    BUSTER_TAPE_KW("__FUNCTION__", TAPE_KW_FUNC_NAME, 0),
+    BUSTER_TAPE_KW("__PRETTY_FUNCTION__", TAPE_KW_FUNC_NAME, 0),
 };
 #undef BUSTER_TAPE_KW
 
@@ -438,14 +455,16 @@ struct TapeArena
 // the system gives every mapping huge pages (`always`), a span that asks for nothing gets one when one is at hand
 // and base pages at once when none is, so there the span is mapped afresh, without the reservation's
 // MADV_NOHUGEPAGE, and asks for nothing. Elsewhere it asks: without that it would get none.
-#define BUSTER_TAPE_HUGE_NONE 0u     // no huge pages
-#define BUSTER_TAPE_HUGE_ASK 1u      // MADV_HUGEPAGE
-#define BUSTER_TAPE_HUGE_PLAIN 2u    // a mapping of its own, as the system gives every mapping
-#define BUSTER_TAPE_HUGE_UNPROBED 3u // probe /sys/kernel/mm/transparent_hugepage/enabled only if a huge span is requested
+#define BUSTER_TAPE_HUGE_NONE 0u   // no huge pages
+#define BUSTER_TAPE_HUGE_ASK 1u    // MADV_HUGEPAGE
+#define BUSTER_TAPE_HUGE_PLAIN 2u  // a mapping of its own, as the system gives every mapping
+#define BUSTER_TAPE_HUGE_UNREAD 3u // the system's mode, not read yet: a unit that never needs a huge page never reads
+                                   // it (three system calls, 1.4 us of an empty unit's compile on the 9700X, #3820)
 
 // A test's: the way every compile takes whatever the system's mode, or 0 for the system's. (The unit with debug
-// information has no tests of its own to set it, and no second copy of the state: the system's mode there.)
-#if BUSTER_TAPE_DWARF
+// information has no tests of its own to set it, and no second copy of the state: the system's mode there. The
+// stream variant likewise.)
+#if BUSTER_TAPE_VARIANT
 static const uint8_t tape_huge_way_forced = BUSTER_TAPE_HUGE_NONE;
 #else
 static uint8_t tape_huge_way_forced;
@@ -454,6 +473,7 @@ static uint8_t tape_huge_way_forced;
 static uint8_t tape_huge_way(void)
 {
     uint8_t way = tape_huge_way_forced;
+    // (Read where a span first needs it: BUSTER_TAPE_HUGE_UNREAD until then.)
     if (way == BUSTER_TAPE_HUGE_NONE)
     {
         char text[16] = { 0 };
@@ -466,15 +486,6 @@ static uint8_t tape_huge_way(void)
         way = got >= 8 && memcmp(text, "[always]", 8) == 0 ? BUSTER_TAPE_HUGE_PLAIN : BUSTER_TAPE_HUGE_ASK;
     }
     return way;
-}
-
-static inline uint8_t tape_arena_huge_way(TapeArena* arena)
-{
-    if (__builtin_expect(arena->huge_way == BUSTER_TAPE_HUGE_UNPROBED, 0))
-    {
-        arena->huge_way = tape_huge_way();
-    }
-    return arena->huge_way;
 }
 
 // The span at `start` (in a mapping the path made, not yet written) given huge pages the given way. False when the
@@ -494,6 +505,8 @@ static bool tape_huge_span(void* start, uint64_t bytes, uint8_t way)
 }
 
 #define BUSTER_TAPE_HUGE_PAGE (UINT64_C(1) << 21)
+// The main file's size from which the unit's large tables are of huge pages (tape_arena_span_huge).
+#define BUSTER_TAPE_LARGE_UNIT (UINT64_C(1) << 18)
 
 #define BUSTER_TAPE_PAGE UINT64_C(4096)
 
@@ -525,6 +538,16 @@ static void tape_arena_destroy(TapeArena* arena)
     arena->base = NULL;
     arena->size = 0;
     arena->used = 0;
+}
+
+// The way the compile's spans are given huge pages, read at the first span that asks (BUSTER_TAPE_HUGE_UNREAD).
+static uint8_t tape_arena_huge_way(TapeArena* arena)
+{
+    if (arena->huge_way == BUSTER_TAPE_HUGE_UNREAD)
+    {
+        arena->huge_way = tape_huge_way();
+    }
+    return arena->huge_way;
 }
 
 // A span of the reservation, page aligned (so that two tables never share a page), NULL when it is spent.
@@ -619,7 +642,11 @@ struct TapeIdents
     uint32_t other_used;
     TapeSlot* spare;       // while the first table is the caller's block: the span the second growth takes
     uint32_t* slot_of;     // id -> its slot's index
-    uint8_t* bytes;        // the names, each followed by a NUL
+    uint64_t* name_of;     // id -> its name's offset in `bytes` and, above it, its length, written once with the
+                           // name: only once the front runs on a thread of its own (c_tape_pipe.c, from the names
+                           // interned before it starts), whose growths move the slots under a generator that asks for
+                           // a name. NULL otherwise.
+    uint8_t* bytes;        // the names, each followed by a NUL (for the object's string table and libc's boundaries)
     uint32_t capacity;
     uint32_t mask;
     uint32_t count;        // ids are 1..count
@@ -651,7 +678,14 @@ static inline void tape_ident_set_token(TapeIdents* idents, uint32_t id, uint8_t
     slot->data = data;
 }
 
-// A name's first 32 bytes, zero past its end. The first 16 are its slot key.
+// The live lanes of a block of eight 64-bit keys with `left` keys still to read. _bzhi_u32 takes its index's low byte
+// alone, so a block 256 to 263 keys from the end would otherwise read one to seven (#4219).
+static inline __mmask8 tape_lanes8(uint32_t left)
+{
+    return (__mmask8)_bzhi_u32(0xffu, left < 8u ? left : 8u);
+}
+
+// A name's first 32 bytes, zero past its end (bytes past it aren't read). The first 16 are its key, the slot's.
 static inline __m256i tape_ident_first32(const uint8_t* text, uint32_t length)
 {
     return _mm256_maskz_loadu_epi8((__mmask32)_bzhi_u32(UINT32_MAX, length), text);
@@ -672,7 +706,12 @@ static inline uint32_t tape_ident_hash(__m128i folded, uint32_t length)
 
 #define BUSTER_TAPE_MADV_POPULATE_WRITE 23 // MADV_POPULATE_WRITE (Linux 5.14), which older headers don't name
 
-static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t first_capacity, TapeSlot* first)
+// `first`, where the caller gives it, is the first table: a page-aligned block of `first_capacity` slots (a power of
+// two of at least 1024) that the caller has not written. The front gives a block of its heap, whose first huge page
+// its own state's first write has already taken and cleared: a span of the table's own was 64 base pages more that
+// every small unit populated, 60 K of its 1 M kernel cycles on the 9700X (#3743). `populate`: whether the table's
+// pages are populated here; false where the caller populates them with more of its own (a small unit's front).
+static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t first_capacity, TapeSlot* first, bool populate)
 {
     uint32_t capacity = 1024;
     while (capacity < first_capacity && capacity < BUSTER_TAPE_IDENT_SLOTS_MAX)
@@ -696,7 +735,7 @@ static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t firs
         idents->id_capacity = BUSTER_TAPE_IDENT_SLOTS_MAX;
         idents->bytes_used = 16; // offset 0 is no name
         idents->grown_way = arena->huge ? BUSTER_TAPE_HUGE_NONE : arena->huge_way;
-        if (capacity >= 4096u && (first == NULL || (uint64_t)capacity * sizeof(TapeSlot) >= BUSTER_TAPE_HUGE_PAGE))
+        if (populate && capacity >= 4096u && (first == NULL || (uint64_t)capacity * sizeof(TapeSlot) >= BUSTER_TAPE_HUGE_PAGE))
         {
             (void)madvise(idents->slots, (uint64_t)capacity * sizeof(TapeSlot), BUSTER_TAPE_MADV_POPULATE_WRITE);
         }
@@ -714,10 +753,7 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
     uint32_t used = idents->other_used;
     if (ok && idents->grown_way != BUSTER_TAPE_HUGE_NONE && (uint64_t)capacity * sizeof(TapeSlot) >= BUSTER_TAPE_HUGE_PAGE)
     {
-        if (idents->grown_way == BUSTER_TAPE_HUGE_UNPROBED)
-        {
-            idents->grown_way = tape_huge_way();
-        }
+        idents->grown_way = idents->grown_way == BUSTER_TAPE_HUGE_UNREAD ? tape_huge_way() : idents->grown_way;
         ok = tape_huge_span(slots, (uint64_t)capacity * sizeof(TapeSlot), idents->grown_way);
         used = idents->grown_way == BUSTER_TAPE_HUGE_PLAIN ? 0u : used;
     }
@@ -789,6 +825,13 @@ static __attribute__((noinline)) uint32_t tape_ident_insert(TapeIdents* idents, 
         slot->kind = TAPE_IDENT;
         slot->flags = 0;
         idents->slot_of[id] = at;
+        if (idents->name_of != NULL)
+        {
+            idents->name_of[id] = (uint64_t)length << 32 | idents->bytes_used;
+        }
+        // A name of 63 bytes or fewer, nearly every one, with its terminating zero as one store of 64 bytes (zeros past
+        // it, where the next name goes), where the bytes have that room: a call of memcpy for some 13 bytes cost three
+        // times the copy (#3743, a system header's thousands of new names).
         uint8_t* const to = idents->bytes + idents->bytes_used;
         if (length < 64u && (uint64_t)idents->bytes_used + 64u <= idents->bytes_capacity)
         {
@@ -847,6 +890,8 @@ static __attribute__((noinline)) TapeSlot* tape_intern_slot_slow(TapeIdents* ide
     return result;
 }
 
+// The slot of a name, made at its first sight: NULL only when the tables are full. No byte past the name is read.
+// The slot's address is good until the next new name (the table may grow); its id for good.
 static inline __attribute__((always_inline)) TapeSlot* tape_intern_slot(TapeIdents* idents, const uint8_t* text, uint32_t length)
 {
     const __m256i first32 = tape_ident_first32(text, length);
@@ -937,6 +982,9 @@ static uint32_t tape_ident_find(const TapeIdents* idents, const uint8_t* text, u
     return slot != NULL ? slot->id : 0;
 }
 
+// A name's id (0 when the tables are full), from text that need not be padded: tape_intern_slot reads no byte past
+// the name (its loads are masked to the length), so the name is read where it is. (A padded copy on the stack took a
+// frame of 4 KB, a fresh page of the stack in an empty unit's compile, #3820.)
 static inline uint32_t tape_intern(TapeIdents* idents, const char* text, uint32_t length)
 {
     uint32_t id = 0;
@@ -948,14 +996,32 @@ static inline uint32_t tape_intern(TapeIdents* idents, const char* text, uint32_
     return id;
 }
 
+// The table of the names by id (name_of), for a front about to run on a thread of its own (c_tape_pipe.c): the names
+// interned so far written into it, the later ones as they are interned. Whether it could be had.
+static bool tape_idents_name_table(TapeIdents* idents, TapeArena* arena)
+{
+    uint64_t* const name_of = (uint64_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint64_t));
+    for (uint32_t id = 1; id <= idents->count && name_of != NULL; id += 1)
+    {
+        const TapeSlot* const slot = idents->slots + idents->slot_of[id];
+        name_of[id] = (uint64_t)slot->length << 32 | slot->text;
+    }
+    idents->name_of = name_of;
+    return name_of != NULL;
+}
+
+// A name's text and its length. Where the front runs on a thread of its own they come from name_of, which no growth
+// of the table moves: the generator asks while the front interns (the id itself came with a published window, after
+// the name was written).
 static inline const char* tape_ident_text(const TapeIdents* idents, uint32_t id)
 {
-    return (const char*)(idents->bytes + idents->slots[idents->slot_of[id]].text);
+    const uint32_t text = idents->name_of != NULL ? (uint32_t)idents->name_of[id] : idents->slots[idents->slot_of[id]].text;
+    return (const char*)(idents->bytes + text);
 }
 
 static inline uint32_t tape_ident_length(const TapeIdents* idents, uint32_t id)
 {
-    return idents->slots[idents->slot_of[id]].length;
+    return idents->name_of != NULL ? (uint32_t)(idents->name_of[id] >> 32) : idents->slots[idents->slot_of[id]].length;
 }
 
 // The keywords, each spelling a slot with its kind. `gnu` has `asm` and `typeof`, `c23` the C23 spellings.
@@ -965,7 +1031,7 @@ static bool tape_idents_keywords(TapeIdents* idents, bool gnu, bool c23)
     bool ok = true;
     if (idents->count == 0 && idents->capacity >= 1024u)
     {
-        uint8_t picked[96];
+        uint8_t picked[128];
         uint32_t n = 0;
         for (uint32_t i = 0; i < BUSTER_TAPE_KEYWORD_SPELLINGS; i += 1u)
         {
@@ -982,8 +1048,8 @@ static bool tape_idents_keywords(TapeIdents* idents, bool gnu, bool c23)
         uint8_t* const bytes = idents->bytes;
         const uint32_t mask = idents->mask;
         const uint32_t pmask = mask & ~1u;
-        _Alignas(64) __m128i keys[96];
-        _Alignas(64) uint32_t hashes[96];
+        _Alignas(64) __m128i keys[128];
+        _Alignas(64) uint32_t hashes[128];
         for (uint32_t j = 0; j < n; j += 1u)
         {
             const TapeKeyword* const kw = tape_keywords + picked[j];
@@ -1061,6 +1127,9 @@ typedef enum TapeNumberType
     TAPE_NUMBER_FLOAT16    // a _Float16 constant (f16): bits the value as a double's, which holds every _Float16 value
 } TapeNumberType;
 
+// An integer zero from a character literal keeps its spelling kind for pointer comparisons.
+#define BUSTER_TAPE_NUMBER_NULL_CHAR UINT32_MAX
+
 typedef struct TapeNumber TapeNumber;
 struct TapeNumber
 {
@@ -1078,8 +1147,15 @@ struct TapeString
     uint32_t offset;       // in Tape.string_bytes
     uint32_t length;
     uint8_t prefix;
-    uint8_t pad[3];
+    uint8_t flags;         // BUSTER_TAPE_STRING_*
+    uint8_t pad[2];
 };
+
+// What clang's unevaluated strings (a _Static_assert's message, an attribute's string argument) refuse or warn of in a
+// literal (#3820): a numeric escape (\x or octal) or GNU's \e, its error (other escapes the front doesn't take leave
+// anyway), and a u8 prefix (-Winvalid-unevaluated-string, as `prefix` is for the others).
+#define BUSTER_TAPE_STRING_NUMERIC 1u
+#define BUSTER_TAPE_STRING_U8 2u
 
 // A run of comma-terminated 0x00..0xff byte literals parsed directly from raw bytes by AVX-512 (#3743).
 typedef struct TapeRawBytes TapeRawBytes;
@@ -1116,7 +1192,6 @@ struct TapeRawFuncSlot
 
 #define BUSTER_TAPE_RAW_FUNCS_MAX (UINT32_C(1) << 15)
 #define BUSTER_TAPE_RAW_FUNC_SLOTS (UINT32_C(1) << 16)
-
 // ---------------------------------------------------------------------------------------------------------------------
 // The tape: a window of final tokens. kinds[0 .. count) and data[0 .. count) are the tokens; kinds[count] is TAPE_END,
 // and so are the 63 bytes after it, so a reader may load a vector of kinds at any token. The generator reads forward
@@ -1152,6 +1227,8 @@ struct Tape
     uint32_t capacity;     // tokens the window's arrays hold (the padding beyond)
 
     TapeIdents idents;
+    TapeIdents* names;     // the identifiers its tokens name: its own `idents`, or, for the generator's view of a
+                           // piped tape (c_tape_pipe.c), the front's tape's
 
     TapeNumber* numbers;
     uint32_t number_count;
@@ -1182,6 +1259,8 @@ struct Tape
 
     TapeArena* arena;
     void* front;           // the front's own state
+    struct TapePipe* pipe; // for the generator's view of a piped tape: the pipe its windows come through
+                           // (tape_pipe_refill, not tape_refill); NULL otherwise
 #if BUSTER_TAPE_DWARF
     // -g's: where each token of the window was written, beside kinds and data. A token's line is its presumed one (a
     // #line counts); a macro's expansion's tokens all have the line of the name that was expanded, as clang's debug
@@ -1199,6 +1278,9 @@ struct Tape
 
 // The front's: more tokens (see above). Defined by the front the unit is built with.
 static uint32_t tape_refill(Tape* tape, uint32_t keep);
+// The same for the generator's view of a piped tape (Tape.pipe), whose front runs on a thread of its own: the window
+// is the view's, the tokens the same. Defined by c_tape_pipe.c.
+static void tape_pipe_refill(Tape* view, uint32_t keep);
 
 // On-demand lex+expand of one deferred raw system-header function at its original macro state (#3743).
 static bool tape_front_lex_raw_func(Tape* tape, uint32_t rf_idx, uint8_t* out_kinds, uint32_t* out_data, uint32_t max_tokens, uint32_t* out_count);

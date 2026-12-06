@@ -578,6 +578,7 @@ struct CheckLowerAbi
     uint32_t* first;
     uint8_t* variadic;
     bool ocl;
+    bool swift_records;
     uint32_t count;
     uint32_t argument_count;
     uint32_t capacity;
@@ -738,6 +739,17 @@ struct CheckLowerWrapperFrame
 };
 
 typedef struct CheckLowerTransparent CheckLowerTransparent;
+// LLVM demotes some direct Swift multi-register results to memory. Its hidden
+// object uses the scalar coercion's layout, which can differ from the C object.
+typedef struct CheckSwiftCopy CheckSwiftCopy;
+struct CheckSwiftCopy
+{
+    uint32_t object_offset[BUSTER_ABI_RESULT_PARTS];
+    uint8_t abi_offset[BUSTER_ABI_RESULT_PARTS], bytes[BUSTER_ABI_RESULT_PARTS];
+    uint8_t count, size, alignment_log2;
+    bool clear_transport;
+};
+
 typedef struct CheckLowerWriter CheckLowerWriter;
 struct CheckLowerWriter
 {
@@ -884,6 +896,8 @@ struct CheckLowerWriter
     bool aggregates;
     const CheckProgramBody* body;
     TypeId result;
+    AbiReturn return_abi;
+    CheckSwiftCopy swift_result_copy;
     // Every type's classification, made before the bodies, so that a function's own result (in registers, or through
     // the hidden pointer that is then local `hidden`, parameter 0) decides its returns.
     const AbiTable* abi_table;
@@ -1125,6 +1139,7 @@ static inline uint32_t check_lower_initializer_of(const CheckLowerWriter* writer
 #define BUSTER_CHECK_LOWER_VLA_NONE 0
 #define BUSTER_CHECK_LOWER_VLA_DECLARED 1
 #define BUSTER_CHECK_LOWER_VLA_ALLOCATED 2
+#define BUSTER_CHECK_LOWER_INDIRECT_PARAMETER 3
 
 // A writer's token that is an expression node's (check_lower_expand's and check_lower_plain's), the node marked by the top
 // bit (no unit has 2^31 nodes, and BUSTER_CHECK_NONE is no node), which a failure (check_lower_fail) and the part's end
@@ -1289,17 +1304,865 @@ static __attribute__((noinline)) uint16_t check_lower_place_contexts(CheckLowerA
     return registers;
 }
 
-static bool check_lower_swift_scalar_signature(const TypeTable* types, TypeId function)
+// Two adjacent four-byte scalar fields, at least one of them a float. Swift keeps the two
+// components separate, including the two elements of float[2]. Return the floating component mask.
+static uint32_t check_lower_swift_pair(const TypeTable* types, TypeId type)
+{
+    const TypeId base = type_unqualified(type_strip_aligned(types, type));
+    uint32_t floating = 0;
+    if (type_kind(types, base) == BUSTER_TYPE_KIND_STRUCT && type_size(types, base) == 8 &&
+        type_alignment_log2(types, type) >= 2 && type_alignment_log2(types, type) <= 3)
+    {
+        const uint32_t tag = types->types.index[type_index(base)];
+        const uint32_t first = types->tags.member_begin[tag];
+        const uint32_t count = types->tags.member_count[tag];
+        uint32_t lanes = 0;
+        for (uint32_t m = 0; m < count && count <= 2; m += 1)
+        {
+            const TypeId field = type_unqualified(type_strip_aligned(types, types->members.type[first + m]));
+            const bool array = type_kind(types, field) == BUSTER_TYPE_KIND_ARRAY;
+            const TypeId element = array ? type_unqualified(type_strip_aligned(types, type_element(types, field))) : field;
+            if (types->members.flags[first + m] == 0 && types->members.offset[first + m] == m * 32 &&
+                type_size(types, element) == 4 && check_lower_swift_scalar(types, element))
+            {
+                const uint32_t mask = count == 1 && array && type_size(types, field) == 8 ? 3u : type_size(types, field) == 4 ? 1u << m : 0;
+                lanes |= mask;
+                floating |= element == BUSTER_TYPE_FLOAT ? mask : 0;
+            }
+        }
+        floating = lanes == 3 ? floating : 0;
+    }
+    return floating;
+}
+
+// A dense packed record containing only integer storage uses ordinary integer eightbytes.
+// An unaligned floating field also contributes opaque bytes, while an aligned float keeps its SSE class.
+static uint32_t check_lower_swift_packed_bytes(const TypeTable* types, TypeId type)
+{
+    const TypeId base = type_unqualified(type_strip_aligned(types, type));
+    const uint64_t size = type_size(types, base);
+    if (type_kind(types, base) != BUSTER_TYPE_KIND_STRUCT || size == 0 || size > 16 || !type_is_complete(types, base))
+    {
+        return 0;
+    }
+    const uint32_t tag = types->types.index[type_index(base)];
+    const uint32_t first = types->tags.member_begin[tag];
+    const uint32_t count = types->tags.member_count[tag];
+    uint64_t offset = 0;
+    bool packed = false;
+    for (uint32_t m = first; m < first + count; m += 1)
+    {
+        const TypeId field = type_unqualified(type_strip_aligned(types, types->members.type[m]));
+        const TypeId element = type_kind(types, field) == BUSTER_TYPE_KIND_ARRAY ? type_unqualified(type_strip_aligned(types, type_element(types, field))) : field;
+        const uint64_t bytes = type_size(types, element);
+        const uint64_t extent = type_size(types, field);
+        if (types->members.flags[m] != 0 || !check_lower_swift_scalar(types, element) || bytes == 0 || extent == 0 ||
+            extent > size - offset || types->members.offset[m] != 8 * offset)
+        {
+            return 0;
+        }
+        const bool aligned = offset % bytes == 0;
+        if (aligned && (element == BUSTER_TYPE_FLOAT || element == BUSTER_TYPE_DOUBLE))
+        {
+            return 0;
+        }
+        packed |= !aligned || type_alignment_log2(types, base) < type_alignment_log2(types, element);
+        offset += extent;
+    }
+    return packed && offset == size ? (uint32_t)size : 0;
+}
+
+static AbiReturn check_lower_swift_packed_result(uint32_t bytes)
+{
+    return abi_registers_result(8, BUSTER_ABI_RAX, bytes > 8 ? BUSTER_ABI_RDX : BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE);
+}
+
+// Swift coalesces integer fields in an eightbyte but passes each float separately. For these direct records
+// each occupied eightbyte holds one component. Bit k of floating identifies an SSE component at offset 8*k.
+static bool check_lower_swift_record(const TypeTable* types, TypeId type, uint32_t* floating)
+{
+    const TypeId base = type_unqualified(type_strip_aligned(types, type));
+    const uint64_t size = type_size(types, base);
+    bool supported = type_kind(types, base) == BUSTER_TYPE_KIND_STRUCT && type_is_complete(types, base) &&
+                     size != 0 && size <= 2 * BUSTER_ABI_SLOT_BYTES && type_alignment_log2(types, type) <= BUSTER_ABI_SLOT_LOG2;
+    uint32_t integers = 0;
+    uint32_t floats = 0;
+    if (supported)
+    {
+        const uint32_t tag = types->types.index[type_index(base)];
+        const uint32_t first = types->tags.member_begin[tag];
+        const uint32_t count = types->tags.member_count[tag];
+        for (uint32_t m = first; supported && m < first + count; m += 1)
+        {
+            const TypeId field = type_unqualified(type_strip_aligned(types, types->members.type[m]));
+            const bool array = type_kind(types, field) == BUSTER_TYPE_KIND_ARRAY;
+            const TypeId element = array ? type_unqualified(type_strip_aligned(types, type_element(types, field))) : field;
+            const uint64_t bytes = type_size(types, element);
+            const uint64_t extent = type_size(types, field);
+            const uint64_t offset = types->members.offset[m] / 8;
+            supported = types->members.flags[m] == 0 && check_lower_swift_scalar(types, element) && bytes != 0 && bytes <= 8 &&
+                        extent != 0 && extent <= size && offset <= size - extent && extent % bytes == 0 &&
+                        (offset & (bytes - 1)) == 0 && type_alignment_log2(types, base) >= type_alignment_log2(types, element);
+            for (uint64_t at = offset; supported && at < offset + extent; at += bytes)
+            {
+                const uint32_t bit = 1u << (at / 8);
+                if (element == BUSTER_TYPE_FLOAT || element == BUSTER_TYPE_DOUBLE)
+                {
+                    supported = (at % 8) == 0 && ((integers | floats) & bit) == 0;
+                    floats |= bit;
+                }
+                else
+                {
+                    supported = (floats & bit) == 0;
+                    integers |= bit;
+                }
+            }
+        }
+        supported = supported && (integers | floats) == (size > 8 ? 3u : 1u);
+    }
+    *floating = floats;
+    return supported || check_lower_swift_pair(types, type) != 0 || check_lower_swift_packed_bytes(types, type) != 0;
+}
+
+static uint32_t check_lower_swift_touched_lanes(uint32_t offset, uint32_t bytes)
+{
+    return ((1u << ((offset + bytes + 3) / 4)) - 1u) & ~((1u << (offset / 4)) - 1u);
+}
+
+// Adding integer storage to a union overrides any floating component it overlaps.
+static void check_lower_swift_integer_bytes(uint32_t offset, uint32_t bytes, uint32_t* integers, uint32_t* starts, uint32_t* singles, uint32_t* doubles)
+{
+    const uint32_t first_lane = offset / 4;
+    const uint32_t lanes = check_lower_swift_touched_lanes(offset, bytes);
+    const uint32_t overlapping = *doubles & (lanes | (lanes >> 1));
+    *starts |= (*singles & lanes) | overlapping | (overlapping << 1) | (lanes & ~(offset % 4 == 0 ? 0u : (1u << first_lane)));
+    *integers |= lanes | overlapping | (overlapping << 1);
+    *singles &= ~*integers;
+    *doubles &= ~overlapping;
+}
+
+// Complex values contribute their real and imaginary parts. Short GNU vectors with multiple
+// elements also decompose into scalars, while a legal 16-byte vector is one vector component.
+static TypeId check_lower_swift_element(const TypeTable* types, TypeId type, uint32_t kind)
+{
+    if (kind == BUSTER_TYPE_KIND_ARRAY || kind == BUSTER_TYPE_KIND_COMPLEX)
+    {
+        return type_element(types, type);
+    }
+    if (kind == BUSTER_TYPE_KIND_VECTOR || kind == BUSTER_TYPE_KIND_EXT_VECTOR)
+    {
+        const TypeId element = type_unqualified(type_element(types, type));
+        const uint64_t size = type_size(types, type);
+        const uint64_t stride = type_size(types, element);
+        const uint64_t lanes = types->types.extent[type_index(type)];
+        if (stride == 0 || lanes != size / stride || size % stride != 0 || element == BUSTER_TYPE_BOOL)
+        {
+            return 0;
+        }
+        if ((size == 4 || size == 8) && stride < size)
+        {
+            return element;
+        }
+        if (size >= 16 && size % 16 == 0)
+        {
+            // Swift splits a wide vector into legal 128-bit vector pieces.
+            // A quad scalar has the same width, SSE class and bitwise transport.
+            // A split vector of i128 instead contributes individual GP pairs.
+            if (element == BUSTER_TYPE_INT128 || element == BUSTER_TYPE_UINT128)
+            {
+                return size == 16 ? BUSTER_TYPE_FLOAT128 : element;
+            }
+            if (element == BUSTER_TYPE_FLOAT128 || element == BUSTER_TYPE_FLOAT16 || element == BUSTER_TYPE_HALF || element == BUSTER_TYPE_BF16 ||
+                check_lower_swift_scalar(types, element))
+            {
+                return BUSTER_TYPE_FLOAT128;
+            }
+        }
+    }
+    return 0;
+}
+
+// Map occupied bytes to the two sixteen-byte regions encoded in a Swift layout. Sparse
+// records can have a large alignment gap between these regions. A leaf must fit in full.
+static uint32_t check_lower_swift_region(uint32_t offset, uint32_t bytes, uint32_t* upper, bool count_only)
+{
+    if (count_only || offset + bytes <= 16)
+    {
+        return offset;
+    }
+    const uint32_t base = offset < 16 ? 16u : 1u << (31u - (uint32_t)__builtin_clz(offset));
+    if ((*upper != 0 && *upper != base) || base > (16u << BUSTER_ABI_SWIFT_MAX_UPPER_SHIFT) || offset + bytes > base + 16)
+    {
+        return UINT32_MAX;
+    }
+    *upper = base;
+    return 16 + offset - base;
+}
+
+// A naturally laid out record can cross several lane windows or contain halves
+// beside 16-byte fields. Mark its leaf starts while walking the same type tree.
+enum { CHECK_SWIFT_LEAF_INTEGER = 4, CHECK_SWIFT_LEAF_BYTE = 7, CHECK_SWIFT_LEAF_FLOAT = 8, CHECK_SWIFT_LEAF_PAIR = 12, CHECK_SWIFT_LEAF_X87 = 13 };
+
+static uint8_t check_lower_swift_natural_leaf(const TypeTable* types, TypeId type, uint32_t kind, uint32_t bytes)
+{
+    if (type == BUSTER_TYPE_LONG_DOUBLE)
+    {
+        return CHECK_SWIFT_LEAF_X87;
+    }
+    if (type == BUSTER_TYPE_INT128 || type == BUSTER_TYPE_UINT128)
+    {
+        return CHECK_SWIFT_LEAF_PAIR;
+    }
+    const bool vector = kind == BUSTER_TYPE_KIND_VECTOR && bytes == 16 && type_unqualified(type_element(types, type)) != BUSTER_TYPE_BOOL &&
+                        check_lower_swift_scalar(types, type_element(types, type));
+    const bool floating = type == BUSTER_TYPE_FLOAT16 || type == BUSTER_TYPE_HALF || type == BUSTER_TYPE_BF16 ||
+                          type == BUSTER_TYPE_FLOAT || type == BUSTER_TYPE_DOUBLE || type == BUSTER_TYPE_FLOAT128 || vector;
+    if (bytes == 1 && !floating && check_lower_swift_scalar(types, type))
+    {
+        return CHECK_SWIFT_LEAF_BYTE;
+    }
+    if (bytes < 2 || bytes > (floating ? 16u : 8u) || (bytes & (bytes - 1)) != 0 || (!floating && !check_lower_swift_scalar(types, type)))
+    {
+        return 0;
+    }
+    return (uint8_t)((floating ? CHECK_SWIFT_LEAF_FLOAT : CHECK_SWIFT_LEAF_INTEGER) + __builtin_ctz(bytes) - 1);
+}
+
+static AbiSwiftLayout check_lower_swift_natural_layout(const uint8_t* leaves, uint32_t size)
+{
+    AbiSwiftLayout layout = { 0 };
+    uint32_t end = 0;
+    for (uint32_t at = 0; at < size; at += 1)
+    {
+        const uint32_t leaf = leaves[at];
+        if (leaf == 0)
+        {
+            continue;
+        }
+        const bool pair = leaf == CHECK_SWIFT_LEAF_PAIR;
+        const bool extended = leaf == CHECK_SWIFT_LEAF_X87;
+        const bool floating = leaf >= CHECK_SWIFT_LEAF_FLOAT && leaf < CHECK_SWIFT_LEAF_PAIR;
+        uint32_t bytes = pair || extended ? 16u : leaf == CHECK_SWIFT_LEAF_BYTE ? 1u : 2u << (leaf & 3u);
+        uint32_t start = at;
+        uint32_t source_end = at + bytes;
+        if (!pair && !extended && !floating)
+        {
+            // Swift packs consecutive integer storage in an eightbyte into one GP value.
+            const uint32_t limit = (at & ~7u) + 8;
+            uint32_t last = at + bytes;
+            for (uint32_t next = last; next < size && next < limit; next += 1)
+            {
+                if (leaves[next] == 0)
+                {
+                    continue;
+                }
+                if (leaves[next] < CHECK_SWIFT_LEAF_INTEGER || leaves[next] >= CHECK_SWIFT_LEAF_FLOAT)
+                {
+                    break;
+                }
+                last = next + (leaves[next] == CHECK_SWIFT_LEAF_BYTE ? 1u : 2u << (leaves[next] & 3u));
+                next = last - 1;
+            }
+            const uint32_t difference = at ^ (last - 1);
+            bytes = difference == 0 ? 1u : 1u << (32u - (uint32_t)__builtin_clz(difference));
+            start &= ~(bytes - 1);
+            source_end = last;
+        }
+        const bool overlap = start < end;
+        uint32_t alignment = bytes;
+        if (start > end && abi_swift_natural_start(end, bytes, false, false) != start && layout.align32 == 0 && (layout.count == 1 || layout.count == 2))
+        {
+            alignment = 32;
+            layout.align32 = layout.count;
+        }
+        if (start + bytes > size || (overlap && (layout.count == 0 || start + bytes < end || pair || extended || (floating && bytes != 2))) ||
+            abi_swift_natural_start(end, alignment, overlap, floating) != start)
+        {
+            return (AbiSwiftLayout){ 0 };
+        }
+        end = start + bytes;
+        if (layout.count + (pair ? 2u : 1u) <= BUSTER_ABI_SWIFT_MAX_PARTS)
+        {
+            const uint32_t k = layout.count;
+            if (overlap)
+            {
+                const uint32_t previous = 1u << (k - 1);
+                if ((layout.extended & previous) != 0 || ((layout.floating & previous) != 0) == floating)
+                {
+                    return (AbiSwiftLayout){ 0 };
+                }
+                layout.overlap |= (uint8_t)previous;
+            }
+            layout.indirect_result |= floating && bytes == 2 && __builtin_popcount(layout.floating) == 3;
+            layout.indirect_result |= extended && __builtin_popcount(layout.extended) == 2;
+            layout.scalar_bytes[k] = pair ? 8u : (uint8_t)bytes;
+            if (pair)
+            {
+                layout.scalar_bytes[k + 1] = 8;
+            }
+            layout.byte_parts |= (uint8_t)((uint32_t)(bytes == 1) << k);
+            layout.integer_pairs |= (uint8_t)((uint32_t)pair << k);
+            layout.extended |= (uint8_t)((uint32_t)extended << k);
+            layout.floating |= (uint8_t)((uint32_t)floating << k);
+            layout.wide |= (uint8_t)((pair ? 10u : bytes == 1 ? 3u : (uint32_t)__builtin_ctz(bytes) - 1) << (2 * k));
+        }
+        layout.count += pair ? 2u : 1u;
+        at = source_end - 1;
+    }
+    if (layout.count <= BUSTER_ABI_SWIFT_MAX_PARTS && layout.align32 != 0 && (layout.integer_pairs != 0 || layout.overlap != 0))
+    {
+        return (AbiSwiftLayout){ 0 };
+    }
+    layout.starts = layout.count != 0;
+    return layout;
+}
+
+// Classify a record in scalar or vector units. An unaligned scalar contributes integer bytes.
+// A union preserves a floating component only when its overlapping members agree on its type.
+static AbiSwiftLayout check_lower_swift_layout_units(const TypeTable* types, TypeId type, uint32_t unit_bytes, bool count_only, uint8_t* natural)
+{
+    const bool vector_parts = unit_bytes == 8;
+    const bool half_parts = unit_bytes == 2;
+    const TypeId base = type_unqualified(type_strip_aligned(types, type));
+    const uint32_t kind = type_kind(types, base);
+    const uint64_t size = type_size(types, base);
+    AbiSwiftLayout layout = { 0 };
+    if ((kind != BUSTER_TYPE_KIND_STRUCT && kind != BUSTER_TYPE_KIND_UNION) || size == 0 || size > UINT16_MAX || (count_only && size > 64) || !type_is_complete(types, base))
+    {
+        return layout;
+    }
+    struct { TypeId type; uint32_t offset; } pending[32] = { { base, 0 } };
+    uint32_t left = 1;
+    uint32_t integers = 0;
+    uint32_t integer_starts = 0;
+    uint32_t upper = 0;
+    uint32_t singles = 0;
+    uint32_t halves = 0;
+    uint32_t single_floats = 0;
+    uint32_t doubles = 0;
+    uint32_t visits = 0;
+    bool has_wide_leaf = false;
+    uint32_t half_integer_slots = 0;
+    uint32_t full_eightbytes = 0;
+    uint32_t pair_starts = 0;
+    uint32_t extended_starts = 0;
+    bool overlay = false;
+    while (left != 0)
+    {
+        if (++visits > 1024)
+        {
+            return layout;
+        }
+        left -= 1;
+        const TypeId field = type_unqualified(type_strip_aligned(types, pending[left].type));
+        const uint32_t offset = pending[left].offset;
+        const uint32_t field_kind = type_kind(types, field);
+        const uint64_t bytes = type_size(types, field);
+        const TypeId element = check_lower_swift_element(types, field, field_kind);
+        if (offset > size || bytes > size - offset || bytes == 0)
+        {
+            return layout;
+        }
+        if (field_kind == BUSTER_TYPE_KIND_STRUCT || field_kind == BUSTER_TYPE_KIND_UNION)
+        {
+            const uint32_t tag = types->types.index[type_index(field)];
+            const uint32_t first = types->tags.member_begin[tag];
+            const uint32_t count = types->tags.member_count[tag];
+            overlay |= field_kind == BUSTER_TYPE_KIND_UNION && count > 1;
+            if (count > BUSTER_ARRAY_LENGTH(pending) - left || (unit_bytes != 4 && overlay))
+            {
+                return layout;
+            }
+            for (uint32_t m = first; m < first + count; m += 1)
+            {
+                const uint64_t bits = types->members.offset[m];
+                if (types->members.flags[m] == BUSTER_TYPE_MEMBER_BIT_FIELD)
+                {
+                    const uint32_t width = types->members.bit_width[m];
+                    if (unit_bytes != 4 || bits > bytes * 8 || width > bytes * 8 - bits)
+                    {
+                        return layout;
+                    }
+                    if (width != 0)
+                    {
+                        const uint32_t span = (uint32_t)((bits % 8 + width + 7) / 8);
+                        const uint32_t at = check_lower_swift_region(offset + (uint32_t)(bits / 8), span, &upper, count_only);
+                        if (at == UINT32_MAX || (halves != 0 && (halves & check_lower_swift_touched_lanes(at, span)) != 0))
+                        {
+                            return layout;
+                        }
+                        check_lower_swift_integer_bytes(at, span, &integers, &integer_starts, &singles, &doubles);
+                    }
+                    continue;
+                }
+                if (types->members.flags[m] != 0 || (bits & 7u) != 0 || bits / 8 > bytes)
+                {
+                    return layout;
+                }
+                pending[left].type = types->members.type[m];
+                pending[left++].offset = offset + (uint32_t)(bits / 8);
+            }
+        }
+        else if (element != 0)
+        {
+            const uint64_t item = type_size(types, element);
+            if (item == 0 || bytes % item != 0 || bytes / item > BUSTER_ARRAY_LENGTH(pending) - left)
+            {
+                return layout;
+            }
+            for (uint32_t at = 0; at < bytes; at += (uint32_t)item)
+            {
+                pending[left].type = element;
+                pending[left++].offset = offset + at;
+            }
+        }
+        else
+        {
+            if (natural != NULL)
+            {
+                const uint8_t leaf = check_lower_swift_natural_leaf(types, field, field_kind, (uint32_t)bytes);
+                if (leaf == 0 || offset % bytes != 0 || natural[offset] != 0)
+                {
+                    return layout;
+                }
+                natural[offset] = leaf;
+                continue;
+            }
+            const bool vector = vector_parts && bytes == 16 && (field == BUSTER_TYPE_FLOAT128 ||
+                                (field_kind == BUSTER_TYPE_KIND_VECTOR && type_unqualified(type_element(types, field)) != BUSTER_TYPE_BOOL &&
+                                 check_lower_swift_scalar(types, type_element(types, field))));
+            const bool half = field == BUSTER_TYPE_FLOAT16 || field == BUSTER_TYPE_HALF || field == BUSTER_TYPE_BF16;
+            const bool scalar = check_lower_swift_scalar(types, field);
+            const bool ordinary = scalar && (bytes == 1 || bytes == 2 || bytes == 4 || bytes == 8);
+            if (!half_parts && (field == BUSTER_TYPE_INT128 || field == BUSTER_TYPE_UINT128 || field == BUSTER_TYPE_LONG_DOUBLE))
+            {
+                const uint32_t at = check_lower_swift_region(vector_parts ? offset / 2u : offset, vector_parts ? 8u : 16u, &upper, count_only);
+                if (offset % 16 != 0 || at == UINT32_MAX)
+                {
+                    return layout;
+                }
+                const uint32_t lane = at / 4;
+                const uint32_t occupied = (vector_parts ? 3u : 15u) << lane;
+                has_wide_leaf = true;
+                if (field == BUSTER_TYPE_LONG_DOUBLE)
+                {
+                    extended_starts |= 1u << lane;
+                    continue;
+                }
+                pair_starts |= 1u << lane;
+                integers |= occupied;
+                integer_starts |= occupied;
+                continue;
+            }
+            if (half_parts)
+            {
+                // In a sixteen-byte record each bit denotes two bytes. Each half remains
+                // independent, as does a naturally aligned float or an isolated integer.
+                const uint32_t bit = 1u << (offset / 2);
+                const uint32_t slot = 1u << (offset / 8);
+                if (offset % bytes != 0)
+                {
+                    return layout;
+                }
+                if (half)
+                {
+                    singles |= bit;
+                    halves |= bit;
+                }
+                else if (field == BUSTER_TYPE_FLOAT || field == BUSTER_TYPE_DOUBLE)
+                {
+                    doubles |= bit;
+                }
+                else if (ordinary && (half_integer_slots & slot) == 0 && offset % 2 == 0)
+                {
+                    integers |= bytes >= 4 ? bit | (bit << 1) : bit;
+                    integer_starts |= bit;
+                    half_integer_slots |= slot;
+                }
+                else
+                {
+                    return layout;
+                }
+                full_eightbytes |= bytes == 8 ? bit : 0;
+                continue;
+            }
+            if (vector_parts && ordinary && field != BUSTER_TYPE_FLOAT && field != BUSTER_TYPE_DOUBLE &&
+                (bytes == 4 || bytes == 8) && offset % bytes == 0)
+            {
+                // Two adjacent integer fields in the same eightbyte can share its GP
+                // component. Its first field establishes the start of the storage.
+                const uint32_t cell = check_lower_swift_region((offset / 8u) * 4u, 4, &upper, false);
+                if (cell == UINT32_MAX)
+                {
+                    return layout;
+                }
+                const uint32_t bit = 1u << (cell / 4);
+                if (((singles | doubles | (doubles << 1)) & bit) != 0)
+                {
+                    return layout;
+                }
+                integers |= bit;
+                integer_starts |= offset % 8 == 0 ? bit : 0;
+                continue;
+            }
+            // In a record containing a 128-bit field, a scalar can occupy the low bytes of a whole
+            // eightbyte. Requiring every scalar to start at that boundary keeps its padding separate.
+            const bool fits = vector_parts ? (vector || ordinary || half) && offset % (vector ? 16u : 8u) == 0 : ordinary || (size > 16 && half && offset % 4 == 0);
+            const uint32_t extent = vector_parts ? (vector ? 8u : 4u) : (uint32_t)bytes;
+            const uint32_t at = check_lower_swift_region(vector_parts ? offset / 2u : offset, extent, &upper, count_only);
+            if (!fits || at == UINT32_MAX)
+            {
+                return layout;
+            }
+            // A half alone in a four-byte lane can use the scalar layout. If a
+            // different field shares those bytes, try the exact two-byte layout.
+            if (!vector_parts && (half || halves != 0))
+            {
+                const uint32_t touched = check_lower_swift_touched_lanes(at, extent);
+                const uint32_t occupied = integers | singles | doubles | (doubles << 1);
+                if ((touched & (half ? occupied : halves)) != 0)
+                {
+                    return layout;
+                }
+            }
+            has_wide_leaf |= vector;
+            const uint32_t start = 1u << (at / 4);
+            const uint32_t occupied = extent <= 4 ? start : start | (start << 1);
+            if (vector_parts && (integers & occupied) != 0 && (half || vector || field == BUSTER_TYPE_FLOAT || field == BUSTER_TYPE_DOUBLE))
+            {
+                return layout;
+            }
+            const uint32_t overlapping = doubles & (occupied | (occupied >> 1));
+            const bool single = (half || field == BUSTER_TYPE_FLOAT || (vector_parts && field == BUSTER_TYPE_DOUBLE)) && offset % bytes == 0 && overlapping == 0 && (integers & occupied) == 0;
+            const bool wide = (vector_parts ? vector : field == BUSTER_TYPE_DOUBLE) && offset % bytes == 0 && ((singles | integers) & occupied) == 0;
+            if (single)
+            {
+                singles |= start;
+                single_floats |= field == BUSTER_TYPE_FLOAT ? start : 0;
+                halves |= half ? start : 0;
+            }
+            else if (wide)
+            {
+                doubles |= start;
+            }
+            else
+            {
+                check_lower_swift_integer_bytes(at, extent, &integers, &integer_starts, &singles, &doubles);
+            }
+        }
+    }
+    if (natural != NULL)
+    {
+        return check_lower_swift_natural_layout(natural, (uint32_t)size);
+    }
+    if ((vector_parts && (!has_wide_leaf || upper > 16)) || (half_parts && halves == 0) || ((pair_starts | extended_starts) != 0 && overlay) || (extended_starts != 0 && upper > 16))
+    {
+        return layout;
+    }
+    layout.unit_bytes = (uint8_t)unit_bytes;
+    layout.upper_shift = upper == 0 ? 0 : (uint8_t)(__builtin_ctz(upper) - 4);
+    uint32_t count = 0;
+    for (uint32_t k = 0; k < (count_only ? 16u : 8u); k += 1)
+    {
+        const uint32_t bit = 1u << k;
+        if (((integers | singles | doubles | extended_starts) & bit) == 0)
+        {
+            continue;
+        }
+        const bool floating = ((singles | doubles) & bit) != 0;
+        const bool wide = (doubles & bit) != 0 || (!vector_parts && !floating && (k & 1u) == 0 && (integers & (bit << 1)) != 0);
+        const bool extended = (extended_starts & bit) != 0;
+        const uint32_t lanes = extended ? 16u / unit_bytes : (full_eightbytes & bit) != 0 ? 4u : wide ? 2u : 1u;
+        if ((!floating && !extended && (integer_starts & bit) == 0) || (abi_swift_lane_offset(k, layout.upper_shift) / 4u + lanes) * unit_bytes > size)
+        {
+            return (AbiSwiftLayout){ 0 };
+        }
+        if (count_only)
+        {
+            count += 1;
+            k += lanes - 1;
+            continue;
+        }
+        if (count < BUSTER_ABI_RESULT_PARTS)
+        {
+            layout.scalar_bytes[count] = (uint8_t)((halves & bit) != 0 ? 2 : (single_floats & bit) != 0 && floating ? 4 : lanes * unit_bytes);
+        }
+        // LLVM demotes a result whose fourth SSE component is a half. Its arguments still use the direct layout.
+        layout.indirect_result |= floating && (halves & bit) != 0 && __builtin_popcount(layout.floating) == 3;
+        layout.indirect_result |= extended && __builtin_popcount(layout.extended) == 2;
+        layout.extended |= (uint8_t)((uint32_t)extended << count);
+        layout.starts |= (uint8_t)bit;
+        layout.integer_pairs |= (uint8_t)((uint32_t)((pair_starts & bit) != 0) << count);
+        layout.floating |= (uint8_t)((uint32_t)floating << count);
+        layout.wide |= half_parts ? (uint8_t)((lanes / 2) << (k / 2)) : (uint8_t)((uint32_t)wide << count);
+        count += 1;
+        k += lanes - 1;
+    }
+    layout.count = (uint8_t)count;
+    return unit_bytes != 4 && count < 2 ? (AbiSwiftLayout){ 0 } : layout;
+}
+
+#include "c_check_program_swift_storage.c"
+
+static AbiSwiftLayout check_lower_swift_layout(const TypeTable* types, TypeId type)
+{
+    AbiSwiftLayout layout = check_lower_swift_layout_units(types, type, 4, false, NULL);
+    const uint64_t size = type_size(types, type);
+    if (layout.starts == 0)
+    {
+        layout = check_lower_swift_layout_units(types, type, size <= 16 ? 2 : 8, false, NULL);
+    }
+    if (layout.starts == 0 && size <= 128)
+    {
+        uint8_t leaves[128] = { 0 };
+        layout = check_lower_swift_layout_units(types, type, 0, false, leaves);
+    }
+    if (layout.starts == 0 && check_lower_swift_packed_bytes(types, type) == 0 && check_lower_swift_pair(types, type) == 0)
+    {
+        layout = check_lower_swift_storage(types, type);
+    }
+    return layout;
+}
+
+static AbiSwiftLayout check_lower_swift_direct_layout(const TypeTable* types, TypeId type)
+{
+    const AbiSwiftLayout layout = check_lower_swift_layout(types, type);
+    return layout.count <= BUSTER_ABI_SWIFT_MAX_PARTS ? layout : (AbiSwiftLayout){ 0 };
+}
+
+static AbiReturn check_lower_swift_mixed_result(AbiSwiftLayout layout)
+{
+    const uint32_t count = layout.count;
+    const uint32_t format = layout.unit_bytes == 2 ? BUSTER_ABI_RESULT_SWIFT_HALF : layout.unit_bytes == 8 ? BUSTER_ABI_RESULT_SWIFT_VECTOR :
+                            BUSTER_ABI_RESULT_SWIFT_MIXED + (layout.upper_shift << 4);
+    const bool natural = layout.unit_bytes == 0;
+    uint8_t flags = (uint8_t)(format | layout.wide);
+    if (natural)
+    {
+        flags = (uint8_t)(BUSTER_ABI_RESULT_SWIFT_NATURAL | layout.integer_pairs);
+        if (layout.align32 != 0)
+        {
+            flags = layout.align32 == 1 ? BUSTER_ABI_RESULT_SWIFT_ALIGN32_AT_1 : BUSTER_ABI_RESULT_SWIFT_ALIGN32_AT_2;
+        }
+        else if (layout.overlap != 0)
+        {
+            flags = layout.integer_pairs != 0 ? BUSTER_ABI_RESULT_SWIFT_PAIR_OVERLAP : (uint8_t)(BUSTER_ABI_RESULT_SWIFT_OVERLAP | layout.overlap);
+        }
+    }
+    AbiReturn result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = flags, .part_bytes = natural ? layout.wide : layout.starts };
+    uint32_t general = 0;
+    uint32_t vector = 0;
+    uint32_t extended = 0;
+    for (uint32_t k = 0; k < BUSTER_ABI_RESULT_PARTS; k += 1)
+    {
+        result.registers[k] = k >= count ? BUSTER_ABI_REGISTER_NONE : (layout.extended & (1u << k)) != 0 ? (uint8_t)(BUSTER_ABI_REGISTER_X87 | extended++) :
+                              (layout.floating & (1u << k)) != 0 ? (uint8_t)(BUSTER_ABI_REGISTER_VECTOR + vector++) : abi_swift_integer_results[general++];
+    }
+    return result;
+}
+
+// A lower bound in eighths of a Swift scalar component. An aligned float outside an
+// overlay consumes a whole component. Integer bytes can share one eightbyte. A union's
+// overlapping members contribute the largest guaranteed occupied byte count only.
+static uint32_t check_lower_swift_weight(const TypeTable* types, TypeId type)
+{
+    struct Fields { uint32_t next, end, size, alignment, factor, weight; bool shared, overlay; };
+    struct Fields fields[64];
+    uint32_t depth = 0;
+    uint32_t factor = 1;
+    bool overlay = false;
+    for (uint32_t visits = 0; visits < 1024; visits += 1)
+    {
+        const TypeId base = type_unqualified(type_strip_aligned(types, type));
+        const uint64_t size = type_size(types, base);
+        const uint32_t kind = type_kind(types, base);
+        if (size == 0 || size > UINT32_MAX)
+        {
+            return 0;
+        }
+        const TypeId element = check_lower_swift_element(types, base, kind);
+        if (element != 0)
+        {
+            const uint64_t stride = type_size(types, element);
+            if (stride == 0 || size % stride != 0 || type_alignment_log2(types, base) < type_alignment_log2(types, element))
+            {
+                return 0;
+            }
+            const uint64_t repeated = factor * (size / stride);
+            factor = repeated > 32 ? 33 : (uint32_t)repeated;
+            type = element;
+            continue;
+        }
+        uint32_t weight = 0;
+        const bool half = base == BUSTER_TYPE_FLOAT16 || base == BUSTER_TYPE_HALF || base == BUSTER_TYPE_BF16;
+        const bool wide_integer = base == BUSTER_TYPE_INT128 || base == BUSTER_TYPE_UINT128;
+        const bool wide_float = base == BUSTER_TYPE_FLOAT128 || base == BUSTER_TYPE_LONG_DOUBLE;
+        const bool vector = kind == BUSTER_TYPE_KIND_VECTOR && size == 16;
+        if (check_lower_swift_scalar(types, base) || half || wide_integer || wide_float || vector)
+        {
+            // A legal 128-bit vector or floating value can occupy one component. Count two bytes
+            // for a half in an overlay, where its storage can coalesce with another member.
+            const bool fp = half || base == BUSTER_TYPE_FLOAT || base == BUSTER_TYPE_DOUBLE;
+            const uint32_t bytes = wide_float || vector || (!overlay && fp) ? 8u : (uint32_t)size;
+            weight = bytes * factor;
+        }
+        else
+        {
+            const bool shared = kind == BUSTER_TYPE_KIND_UNION;
+            if ((!shared && kind != BUSTER_TYPE_KIND_STRUCT) || !type_is_complete(types, base) || depth == BUSTER_ARRAY_LENGTH(fields))
+            {
+                return 0;
+            }
+            const uint32_t tag = types->types.index[type_index(base)];
+            const uint32_t first = types->tags.member_begin[tag];
+            if (types->tags.member_count[tag] == 0)
+            {
+                return 0;
+            }
+            fields[depth++] = (struct Fields){ .next = first, .end = first + types->tags.member_count[tag], .size = (uint32_t)size,
+                                               .alignment = type_alignment_log2(types, base), .factor = factor, .shared = shared, .overlay = overlay || shared };
+        }
+        while (depth != 0)
+        {
+            struct Fields* row = &fields[depth - 1];
+            row->weight = row->shared ? (weight > row->weight ? weight : row->weight) : row->weight + weight;
+            // Members of an ordinary struct cannot overlap the scalar storage already counted.
+            if (row->next == row->end || (!row->overlay && row->weight > 32))
+            {
+                weight = (row->weight > 32 ? 33u : row->weight) * row->factor;
+                depth -= 1;
+                continue;
+            }
+            const uint32_t m = row->next++;
+            type = types->members.type[m];
+            const uint64_t bits = types->members.offset[m];
+            if (types->members.flags[m] == BUSTER_TYPE_MEMBER_BIT_FIELD)
+            {
+                const uint32_t width = types->members.bit_width[m];
+                if (bits > (uint64_t)row->size * 8 || width > (uint64_t)row->size * 8 - bits)
+                {
+                    return 0;
+                }
+                // Count whole bytes only. Adjacent bit-fields may share the same partial byte.
+                weight = width / 8;
+                continue;
+            }
+            const uint32_t align = type_alignment_log2(types, type_strip_aligned(types, type));
+            if (types->members.flags[m] != 0 || (bits & 7) != 0 || align >= 32 ||
+                bits / 8 > row->size || type_size(types, type) > row->size - bits / 8)
+            {
+                return 0;
+            }
+            factor = 1;
+            overlay = row->overlay || align > row->alignment || (bits & ((8ull << align) - 1)) != 0;
+            break;
+        }
+        if (depth == 0)
+        {
+            return weight;
+        }
+    }
+    return 0;
+}
+
+static bool check_lower_swift_indirect(const TypeTable* types, TypeId type)
+{
+    const TypeId base = type_unqualified(type_strip_aligned(types, type));
+    const uint32_t kind = type_kind(types, base);
+    const uint64_t size = type_size(types, base);
+    if ((kind != BUSTER_TYPE_KIND_STRUCT && kind != BUSTER_TYPE_KIND_UNION) || size == 0)
+    {
+        return false;
+    }
+    const AbiSwiftLayout layout = check_lower_swift_layout(types, type);
+    if (layout.storage)
+    {
+        return layout.count > BUSTER_ABI_RESULT_PARTS;
+    }
+    if (check_lower_swift_weight(types, base) > 32)
+    {
+        return true;
+    }
+    // A dense record can span three aligned regions. Count its components even
+    // when their starts cannot all be stored in an eight-bit direct layout.
+    return layout.count > 4 || (layout.count == 0 && size > 32 && size <= 64 && check_lower_swift_layout_units(types, type, 4, true, NULL).count > 4);
+}
+
+static bool check_lower_swift_type(const TypeTable* types, TypeId type)
+{
+    const TypeFunctionABI convention = type_function_convention(types, type);
+    return convention == TYPE_FUNCTION_ABI_SWIFT || convention == TYPE_FUNCTION_ABI_SWIFT_ASYNC;
+}
+
+// A naturally aligned wrapper around one half or 128-bit value uses the wrapped type's register class.
+static TypeId check_lower_swift_wrapped_scalar(const TypeTable* types, TypeId type)
+{
+    TypeId field = type_unqualified(type_strip_aligned(types, type));
+    uint32_t kind = type_kind(types, field);
+    const uint64_t size = type_size(types, field);
+    if ((kind != BUSTER_TYPE_KIND_STRUCT && kind != BUSTER_TYPE_KIND_UNION) || (size != 2 && size != 16) ||
+        type_alignment_log2(types, field) < (size == 2 ? 1u : 4u))
+    {
+        return 0;
+    }
+    for (uint32_t depth = 0; depth < 64 && type_size(types, field) == size; depth += 1)
+    {
+        if (field == BUSTER_TYPE_FLOAT16 || field == BUSTER_TYPE_HALF || field == BUSTER_TYPE_BF16 ||
+            field == BUSTER_TYPE_INT128 || field == BUSTER_TYPE_UINT128 || field == BUSTER_TYPE_FLOAT128 || field == BUSTER_TYPE_LONG_DOUBLE)
+        {
+            return field;
+        }
+        if (kind == BUSTER_TYPE_KIND_VECTOR && size == 16)
+        {
+            const TypeId element = type_unqualified(type_strip_aligned(types, type_element(types, field)));
+            return check_lower_swift_scalar(types, element) && element != BUSTER_TYPE_BOOL && type_size(types, element) <= 8 ? field : 0;
+        }
+        if (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION)
+        {
+            const uint32_t tag = types->types.index[type_index(field)];
+            const uint32_t member = types->tags.member_begin[tag];
+            if (types->tags.member_count[tag] != 1 || types->members.flags[member] != 0 || types->members.offset[member] != 0)
+            {
+                return 0;
+            }
+            field = types->members.type[member];
+        }
+        else if (kind == BUSTER_TYPE_KIND_ARRAY)
+        {
+            field = type_element(types, field);
+        }
+        else
+        {
+            return 0;
+        }
+        field = type_unqualified(type_strip_aligned(types, field));
+        kind = type_kind(types, field);
+    }
+    return 0;
+}
+
+static bool check_lower_swift_empty(const TypeTable* types, TypeId type)
+{
+    const TypeId base = type_unqualified(type_strip_aligned(types, type));
+    const uint32_t kind = type_kind(types, base);
+    return (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION) && type_is_complete(types, base) && type_size(types, base) == 0;
+}
+
+static bool check_lower_swift_signature(const TypeTable* types, TypeId function)
 {
     uint32_t count = 0;
     const TypeId* parameters = type_parameters(types, function, &count);
     const TypeId result = type_return(types, function);
     const uint8_t flags = types->types.flags[type_index(function)];
+    uint32_t floating = 0;
     bool supported = (flags & (BUSTER_TYPE_FLAG_PROTOTYPE | BUSTER_TYPE_FLAG_VARIADIC)) == BUSTER_TYPE_FLAG_PROTOTYPE &&
-                     (type_kind(types, result) == BUSTER_TYPE_KIND_VOID || check_lower_swift_scalar(types, result));
+                     (type_kind(types, result) == BUSTER_TYPE_KIND_VOID || check_lower_swift_scalar(types, result) || check_lower_swift_empty(types, result) ||
+                      check_lower_swift_record(types, result, &floating) || check_lower_swift_wrapped_scalar(types, result) != 0 || check_lower_swift_direct_layout(types, result).starts != 0 || check_lower_swift_indirect(types, result));
     for (uint32_t i = 0; supported && i < count; i += 1)
     {
-        supported = check_lower_swift_scalar(types, parameters[i]);
+        supported = check_lower_swift_scalar(types, parameters[i]) ||
+                    (type_parameter_abi(types, function, i) == TYPE_PARAMETER_ABI_ORDINARY &&
+                     (check_lower_swift_empty(types, parameters[i]) || check_lower_swift_record(types, parameters[i], &floating) || check_lower_swift_wrapped_scalar(types, parameters[i]) != 0 || check_lower_swift_direct_layout(types, parameters[i]).starts != 0 || check_lower_swift_indirect(types, parameters[i])));
     }
     return supported;
 }
@@ -1312,8 +2175,8 @@ static bool check_lower_swift_scalar_signature(const TypeTable* types, TypeId fu
 // (check_lower_preserve), and their calls are System V's, whose callees keep whatever a System V caller expects. The same
 // for a definition's type and a call's callee's. Intel OpenCL uses clang's System V type classifier and its own
 // argument placement (abi_assign_lanes). Tier 0 saves its clobbered rbp, r12 and r13 on AVX-512 (check_lower_call_ocl).
-// The Swift scalar subset uses the ordinary location plan, with context and error parameters placed independently and
-// asynchronous stack pops derived after assignment. Swift aggregates need separate lowering.
+// Swift context and error parameters have fixed registers. Direct record components are placed independently
+// before deriving asynchronous stack pops.
 static const char* check_lower_convention(const TypeTable* types, TypeId function)
 {
     // (no_caller_saved_registers beside a convention, #1447, is that convention's arguments.)
@@ -1326,10 +2189,10 @@ static const char* check_lower_convention(const TypeTable* types, TypeId functio
         case TYPE_FUNCTION_ABI_REG: result = "functions of the regcall calling convention"; break;
         case TYPE_FUNCTION_ABI_PRESERVE_NONE: result = "functions of the preserve_none calling convention"; break;
         case TYPE_FUNCTION_ABI_SWIFT:
-            result = check_lower_swift_scalar_signature(types, function) ? NULL : "functions of the swiftcall calling convention";
+            result = check_lower_swift_signature(types, function) ? NULL : "functions of the swiftcall calling convention";
             break;
         case TYPE_FUNCTION_ABI_SWIFT_ASYNC:
-            result = check_lower_swift_scalar_signature(types, function) ? NULL : "functions of the swiftasynccall calling convention";
+            result = check_lower_swift_signature(types, function) ? NULL : "functions of the swiftasynccall calling convention";
             break;
         case TYPE_FUNCTION_ABI_INTEL_OCL:
             if (type_function_has_parameter_abis(types, function))
@@ -1351,11 +2214,214 @@ static const char* check_lower_convention(const TypeTable* types, TypeId functio
     return result;
 }
 
+// A Swift signature with record arguments needs scalar assignment per component, independent of the
+// System V register rollback for an aggregate. Scalar-only signatures keep the ordinary batch assignment.
+#define BUSTER_CHECK_LOWER_SWIFT_RECORDS 0x04u
 static uint8_t check_lower_abi_flags(CheckLowerAbi* abi, const TypeTable* types, TypeId type, bool variadic)
 {
-    const bool ocl = type_function_convention(types, type) == TYPE_FUNCTION_ABI_INTEL_OCL;
+    const TypeFunctionABI convention = type_function_convention(types, type);
+    bool records = false;
+    if (convention == TYPE_FUNCTION_ABI_SWIFT || convention == TYPE_FUNCTION_ABI_SWIFT_ASYNC)
+    {
+        uint32_t count = 0;
+        const TypeId* parameters = type_parameters(types, type, &count);
+        const TypeId result = type_return(types, type);
+        records = check_lower_swift_empty(types, result) || check_lower_swift_pair(types, result) != 0 || check_lower_swift_packed_bytes(types, result) != 0 || check_lower_swift_direct_layout(types, result).starts != 0 || check_lower_swift_indirect(types, result);
+        for (uint32_t i = 0; !records && i < count; i += 1)
+        {
+            const uint32_t kind = type_kind(types, type_strip_aligned(types, parameters[i]));
+            records = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION;
+        }
+    }
+    const bool ocl = convention == TYPE_FUNCTION_ABI_INTEL_OCL;
     abi->ocl |= ocl;
-    return (variadic ? BUSTER_ABI_SIGNATURE_VARIADIC : 0) | (ocl ? BUSTER_ABI_SIGNATURE_INTEL_OCL : 0);
+    abi->swift_records |= records;
+    return (variadic ? BUSTER_ABI_SIGNATURE_VARIADIC : 0) | (ocl ? BUSTER_ABI_SIGNATURE_INTEL_OCL : 0) | (records ? BUSTER_CHECK_LOWER_SWIFT_RECORDS : 0);
+}
+
+static AbiLocation check_lower_swift_location(AbiSwiftLayout layout, uint8_t cursors, uint32_t stack)
+{
+    const bool natural = layout.unit_bytes == 0;
+    const uint32_t high = natural ? layout.integer_pairs | layout.byte_parts : layout.wide;
+    return (AbiLocation){ .kind = abi_swift_location_kind(layout), .flags = natural ? layout.wide : layout.starts, .stack_offset = stack,
+                          .registers = { cursors, (uint8_t)((high << 4) | layout.floating) } };
+}
+
+static CheckSwiftCopy check_lower_swift_copy(const TypeTable* types, TypeId type, bool result)
+{
+    const AbiSwiftLayout layout = check_lower_swift_direct_layout(types, type);
+    CheckSwiftCopy copy = { 0 };
+    const bool demoted = result && layout.indirect_result;
+    if (!layout.storage && !demoted)
+    {
+        return copy;
+    }
+    const AbiLocation location = check_lower_swift_location(layout, 0, 0);
+    uint32_t end = 0;
+    uint32_t alignment = 1;
+    bool different = false;
+    for (uint32_t k = 0; k < layout.count; k += 1)
+    {
+        const uint32_t width = layout.scalar_bytes[k];
+        const uint32_t align = (layout.integer_pairs & (1u << k)) != 0 ? 16 : width;
+        const uint32_t offset = (end + align - 1) & ~(align - 1);
+        copy.object_offset[k] = layout.storage ? layout.object_offsets[k] : abi_swift_part_offset(location, k);
+        copy.abi_offset[k] = (uint8_t)offset;
+        copy.bytes[k] = layout.storage ? layout.value_bytes[k] : (layout.extended & (1u << k)) != 0 ? 10 : (uint8_t)width;
+        copy.clear_transport |= copy.bytes[k] != width && (layout.extended & (1u << k)) == 0;
+        different |= offset != copy.object_offset[k] || (uint64_t)copy.object_offset[k] + width > type_size(types, type);
+        alignment = align > alignment ? align : alignment;
+        end = offset + width;
+    }
+    copy.size = (uint8_t)((end + alignment - 1) & ~(alignment - 1));
+    copy.alignment_log2 = (uint8_t)__builtin_ctz(alignment);
+    copy.count = different || (demoted && copy.size != type_size(types, type)) ? layout.count : 0;
+    return copy;
+}
+
+// Use the same result classification when preparing either end of a Swift call and when
+// forwarding its destination. Even a small record can need an indirect Swift result.
+static AbiReturn check_lower_swift_result(const TypeTable* types, TypeId type, AbiReturn ordinary)
+{
+    if (check_lower_swift_empty(types, type))
+    {
+        return (AbiReturn){ .kind = BUSTER_ABI_RESULT_IGNORE };
+    }
+    const AbiSwiftLayout layout = check_lower_swift_direct_layout(types, type);
+    if (layout.starts != 0 && !layout.indirect_result)
+    {
+        return check_lower_swift_mixed_result(layout);
+    }
+    const uint32_t packed = check_lower_swift_packed_bytes(types, type);
+    if (packed != 0)
+    {
+        return check_lower_swift_packed_result(packed);
+    }
+    if (layout.indirect_result || check_lower_swift_indirect(types, type))
+    {
+        return (AbiReturn){ .kind = BUSTER_ABI_RESULT_MEMORY, .flags = BUSTER_ABI_RESULT_SWIFT_INDIRECT,
+                            .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE } };
+    }
+    const uint32_t pair = check_lower_swift_pair(types, type);
+    if (pair != 0)
+    {
+        const uint8_t first = (pair & 1u) != 0 ? BUSTER_ABI_REGISTER_VECTOR : BUSTER_ABI_RAX;
+        const uint8_t second = (pair & 2u) != 0 ? BUSTER_ABI_REGISTER_VECTOR + (pair & 1u) : BUSTER_ABI_RAX;
+        AbiReturn result = abi_registers_result(4, first, second, BUSTER_ABI_REGISTER_NONE);
+        result.flags = BUSTER_ABI_FLAG_SWIFT_PAIR;
+        return result;
+    }
+    return ordinary;
+}
+
+static void check_lower_place_swift_records(const TypeTable* types, const CheckLowerAbi* abi, AbiLocation* locations, AbiCall* calls)
+{
+    for (uint32_t c = 0; c < abi->count; c += 1)
+    {
+        if ((abi->variadic[c] & BUSTER_CHECK_LOWER_SWIFT_RECORDS) == 0)
+        {
+            continue;
+        }
+        AbiCall* call = &calls[c];
+        call->result = check_lower_swift_result(types, abi->results[c], call->result);
+        call->integer_registers = 0;
+        call->vector_registers = 0;
+        call->stack_bytes = 0;
+        for (uint32_t i = abi->first[c]; i < abi->first[c] + abi->counts[c]; i += 1)
+        {
+            const TypeId type = type_unqualified(type_strip_aligned(types, abi->arguments[i]));
+            if (type == BUSTER_TYPE_VOID)
+            {
+                continue; // Static chain and fixed Swift registers are placed after the ordinary pieces.
+            }
+            const bool record = type_kind(types, type) == BUSTER_TYPE_KIND_STRUCT || type_kind(types, type) == BUSTER_TYPE_KIND_UNION;
+            if (record && check_lower_swift_empty(types, type))
+            {
+                locations[i] = (AbiLocation){ .kind = BUSTER_ABI_LOCATION_IGNORE, .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE } };
+                continue;
+            }
+            const AbiSwiftLayout layout = record ? check_lower_swift_direct_layout(types, type) : (AbiSwiftLayout){ 0 };
+            if (layout.starts != 0)
+            {
+                const AbiLocation location = check_lower_swift_location(layout, (uint8_t)((call->vector_registers << 4) | call->integer_registers), call->stack_bytes);
+                const uint32_t count = abi_swift_part_count(location);
+                for (uint32_t k = 0; k < count; k += 1)
+                {
+                    const uint8_t reg = abi_swift_component_register(location, k);
+                    call->integer_registers += reg < BUSTER_ABI_REGISTER_VECTOR;
+                    call->vector_registers += reg != BUSTER_ABI_REGISTER_NONE && (reg & 0xe0u) == BUSTER_ABI_REGISTER_VECTOR;
+                }
+                call->stack_bytes = (uint32_t)abi_swift_stack_position(location, count);
+                locations[i] = location;
+                continue;
+            }
+            const TypeId wrapped = record ? check_lower_swift_wrapped_scalar(types, type) : 0;
+            if (wrapped != 0)
+            {
+                const bool integer = wrapped == BUSTER_TYPE_INT128 || wrapped == BUSTER_TYPE_UINT128;
+                AbiLocation location = { .kind = BUSTER_ABI_LOCATION_REGISTERS, .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE } };
+                if (integer && call->integer_registers + 2u <= BUSTER_ABI_INTEGER_ARGUMENTS)
+                {
+                    location.registers[0] = abi_integer_arguments[call->integer_registers++];
+                    location.registers[1] = abi_integer_arguments[call->integer_registers++];
+                }
+                else if (!integer && wrapped != BUSTER_TYPE_LONG_DOUBLE && call->vector_registers < BUSTER_ABI_VECTOR_ARGUMENTS)
+                {
+                    location.registers[0] = BUSTER_ABI_REGISTER_VECTOR | call->vector_registers++;
+                }
+                else
+                {
+                    location.kind = BUSTER_ABI_LOCATION_STACK;
+                    const uint32_t slot = type_size(types, wrapped) == 2 ? 8u : 16u;
+                    location.stack_offset = (call->stack_bytes + slot - 1) & ~(slot - 1);
+                    call->stack_bytes = location.stack_offset + slot;
+                }
+                locations[i] = location;
+                continue;
+            }
+            const uint32_t pair = record ? check_lower_swift_pair(types, type) : 0;
+            const uint32_t parts = pair != 0 || (record && type_size(types, type) > BUSTER_ABI_SLOT_BYTES) ? 2 : 1;
+            uint32_t floating = type == BUSTER_TYPE_FLOAT || type == BUSTER_TYPE_DOUBLE;
+            if (pair != 0)
+            {
+                floating = pair;
+            }
+            else if (record)
+            {
+                (void)check_lower_swift_record(types, type, &floating); // Already admitted by check_lower_swift_signature.
+            }
+            AbiLocation location = { .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE },
+                                     .flags = pair != 0 ? BUSTER_ABI_FLAG_SWIFT_PAIR : record ? 0 : locations[i].flags & (BUSTER_ABI_FLAG_SIGN | BUSTER_ABI_FLAG_ZERO) };
+            uint32_t spilled = 0;
+            for (uint32_t k = 0; k < parts; k += 1)
+            {
+                const bool vector = (floating & (1u << k)) != 0;
+                if (vector && call->vector_registers < BUSTER_ABI_VECTOR_ARGUMENTS)
+                {
+                    location.registers[k] = BUSTER_ABI_REGISTER_VECTOR | call->vector_registers++;
+                }
+                else if (!vector && call->integer_registers < BUSTER_ABI_INTEGER_ARGUMENTS)
+                {
+                    location.registers[k] = abi_integer_arguments[call->integer_registers++];
+                }
+                else
+                {
+                    if (spilled++ == 0)
+                    {
+                        location.stack_offset = call->stack_bytes;
+                    }
+                    call->stack_bytes += BUSTER_ABI_SLOT_BYTES;
+                }
+            }
+            location.kind = spilled == 0 ? BUSTER_ABI_LOCATION_REGISTERS : spilled == parts ? BUSTER_ABI_LOCATION_STACK : BUSTER_ABI_LOCATION_SPLIT;
+            if (pair != 0 && spilled == 2)
+            {
+                location.kind = BUSTER_ABI_LOCATION_STACK_PARTS;
+                location.registers[0] = BUSTER_ABI_SLOT_BYTES;
+            }
+            locations[i] = location;
+        }
+    }
 }
 
 // AVX-512 intel_ocl_bicc can clobber rbp, r12 and r13 (LLVM's CSR_64_Intel_OCL_BI_AVX512).
@@ -1406,6 +2472,21 @@ static void check_lower_preserve(const TypeTable* types, TypeId function, uint64
     output->preserve_mask_bytes = wide || ocl_wide ? ((target & BUSTER_X86_FEATURE(AVX512BW)) != 0 ? 8 : 2) : 0;
 }
 
+// A three-lane x86_fp80 vector has a 64-byte C type and 30 value bytes.
+// Clang can allocate just 32 bytes for it. Keep the C object size for
+// sizeof, and limit typed loads and stores to the value.
+static uint64_t check_lower_value_bytes(const TypeTable* types, TypeId type)
+{
+    const TypeId base = type_conversion_operand(types, type);
+    const uint32_t kind = type_kind(types, base);
+    if ((kind == BUSTER_TYPE_KIND_VECTOR || kind == BUSTER_TYPE_KIND_EXT_VECTOR) &&
+        type_resolved_index(types, type_element(types, base)) == type_index(BUSTER_TYPE_LONG_DOUBLE))
+    {
+        return types->types.extent[type_index(base)] * 10;
+    }
+    return type_size(types, type);
+}
+
 // A vector type's bytes, where Tier 0 takes its values (BUSTER_TYPED_CLASS_VECTOR): GNU C's and Clang's extended
 // vectors of 4, 8, 16, 32 or 64 bytes, as the intrinsics' __m64 and __m128 to __m512i and the narrow vectors of their
 // shuffles and conversions, of elements other than bool (whose extended vectors pack a bit per element); 0 for any
@@ -1417,7 +2498,8 @@ static uint32_t check_lower_vector_bytes(const TypeTable* types, TypeId type)
     const uint8_t kind = type_kind(types, base);
     const uint64_t size = kind == BUSTER_TYPE_KIND_VECTOR || kind == BUSTER_TYPE_KIND_EXT_VECTOR ? type_size(types, base) : 0;
     const bool boolean = size != 0 && type_unqualified(type_strip_aligned(types, type_element(types, base))) == BUSTER_TYPE_BOOL;
-    return (size == 4 || size == 8 || size == 16 || size == 32 || size == 64) && !boolean ? (uint32_t)size : 0;
+    const bool compact = size != 0 && type_storage_stride(types, base) != size;
+    return (size == 4 || size == 8 || size == 16 || size == 32 || size == 64) && !boolean && !compact ? (uint32_t)size : 0;
 }
 
 // AMX's _tile1024i is a 1024-byte vector of int. Its C value and ABI are a memory object's, never a Tier 0 VECTOR's
@@ -2921,6 +4003,28 @@ static inline __attribute__((always_inline)) void check_lower_convert_operand(Ch
     }
 }
 
+// Nodes whose void context is handled by their expansion rather than a following conversion. A record's lvalue must
+// keep the context until its read, before forwarding through a comma, conditional or wrapper erases its qualifiers.
+static bool check_lower_discards(const CheckLowerWriter* writer, uint32_t node)
+{
+    const CheckProgram* program = writer->program;
+    const CheckGraph* graph = &program->input->graph;
+    const CheckStream* stream = program->stream;
+    const CheckOp op = graph->ops[node];
+    const bool store = op == CHECK_OP_ASSIGN || op == CHECK_OP_INITIALIZE;
+    const uint32_t destination = graph->operand0[node];
+    const bool bit_field = (op == CHECK_OP_ASSIGN || (op >= CHECK_OP_PRE_INCREMENT && op <= CHECK_OP_BIT_XOR_ASSIGN)) && destination < stream->count &&
+                           (check_stream_flags(stream, destination) & BUSTER_CHECK_BIT_FIELD) != 0;
+    const TypeId type = check_stream_type(stream, node);
+    const bool aggregate = check_lower_aggregate(writer, type);
+    const uint8_t kind = aggregate ? type_kind(program->types, type_conversion_operand(program->types, type)) : 0;
+    const bool record = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION;
+    const bool cast = op == CHECK_OP_CAST && (stream->conversions[node].operands[0].flags & BUSTER_CHECK_CONVERT_TO_UNION) == 0;
+    return bit_field || op == CHECK_OP_COMMA || (aggregate && store) ||
+           (record && (check_stream_category(stream, node) == CHECK_LVALUE || op == CHECK_OP_CONDITIONAL || op == CHECK_OP_SELECT ||
+                       op == CHECK_OP_STATEMENT_VALUE || op == CHECK_OP_CONVERT || cast));
+}
+
 // An operand pushed with its conversion. A pending overload set's leaf (its value's overload head) is refused; a unit
 // without overload sets has none, and its operands don't read their payload rows for it (#1048: on the 9700X that read
 // cost sqlite3.c's statements 0.38 ms, docs/c-lowering.md's "The operands' overload tests").
@@ -2929,15 +4033,7 @@ static void check_lower_expression(CheckLowerWriter* writer, uint32_t node, bool
     const CheckProgram* program = writer->program;
     if (node < program->stream->count && (!writer->overloads || check_stream_overload_head(program->stream, node) == 0))
     {
-        // A statement's assignment of an aggregate copies the bytes and leaves no address to discard, and one into a
-        // bit-field (an update's too) leaves no value. A discarded comma discards its right operand in its place.
-        const CheckOp op = program->input->graph.ops[node];
-        const bool store = op == CHECK_OP_ASSIGN || op == CHECK_OP_INITIALIZE;
-        const uint32_t destination = program->input->graph.operand0[node];
-        const bool bit_field = (op == CHECK_OP_ASSIGN || (op >= CHECK_OP_PRE_INCREMENT && op <= CHECK_OP_BIT_XOR_ASSIGN)) &&
-                               destination < program->stream->count && (check_stream_flags(program->stream, destination) & BUSTER_CHECK_BIT_FIELD) != 0;
-        const bool discard = !address && target == BUSTER_TYPE_VOID &&
-                             ((store && check_lower_aggregate(writer, check_stream_type(program->stream, node))) || bit_field || op == CHECK_OP_COMMA);
+        const bool discard = !address && target == BUSTER_TYPE_VOID && check_lower_discards(writer, node);
         if (!address && !discard)
         {
             check_lower_convert_operand(writer, node, check_stream_type(program->stream, node), target);
@@ -2966,17 +4062,7 @@ static void check_lower_operand(CheckLowerWriter* writer, uint32_t node, uint32_
                                operand - 3 < graph->argument_counts[node] ? graph->argument_nodes[graph->argument_offsets[node] + operand - 3] : BUSTER_CHECK_NONE;
         if (child < stream->count)
         {
-            // check_lower_expression's discard: a statement's aggregate assignment, a bit-field's store or update, a comma.
-            bool discard = false;
-            if (!address && target == BUSTER_TYPE_VOID)
-            {
-                const CheckOp op = graph->ops[child];
-                const bool store = op == CHECK_OP_ASSIGN || op == CHECK_OP_INITIALIZE;
-                const uint32_t destination = graph->operand0[child];
-                const bool bit_field = (op == CHECK_OP_ASSIGN || (op >= CHECK_OP_PRE_INCREMENT && op <= CHECK_OP_BIT_XOR_ASSIGN)) && destination < stream->count &&
-                                       (check_stream_flags(stream, destination) & BUSTER_CHECK_BIT_FIELD) != 0;
-                discard = (store && check_lower_aggregate(writer, check_stream_type(stream, child))) || bit_field || op == CHECK_OP_COMMA;
-            }
+            const bool discard = !address && target == BUSTER_TYPE_VOID && check_lower_discards(writer, child);
             if (!address && !discard && target != 0)
             {
                 const TypeId from = check_stream_type(stream, child);
@@ -3625,7 +4711,7 @@ static void check_lower_address(CheckLowerWriter* writer, uint32_t object, int64
         {
             // A variable-length array's address, which its local holds once its allocation came: the control stream
             // allocates an array at its declaration, before any code in its scope, which no jump enters.
-            if (writer->indirect[local] != BUSTER_CHECK_LOWER_VLA_ALLOCATED)
+            if (writer->indirect[local] != BUSTER_CHECK_LOWER_VLA_ALLOCATED && writer->indirect[local] != BUSTER_CHECK_LOWER_INDIRECT_PARAMETER)
             {
                 check_lower_fail(writer, CHECK_PROGRAM_INVALID);
             }
@@ -3662,11 +4748,11 @@ static void check_lower_offset(CheckLowerWriter* writer, uint64_t offset)
     }
 }
 
-// The size in bytes of `type`, an array with variable-length dimensions, onto the stack as `class` (U64, or I64 for a
+// The size in bytes of `type`, an array with variable-length dimensions, onto the stack as U64 (I64 for a pointer
 // stride): the extents' locals, which their bounds set where they were declared (VLA_BOUND), multiplied, then by the
 // product of the constant dimensions and the element's size. A variable-length dimension's type holds its bound's first
 // token plus one, by which its array (and its extent's local) is found.
-static void check_lower_vla_size(CheckLowerWriter* writer, TypeId type, uint8_t class)
+static void check_lower_vla_size(CheckLowerWriter* writer, TypeId type, bool stride)
 {
     const CheckProgram* program = writer->program;
     const TypeTable* types = program->types;
@@ -3698,7 +4784,7 @@ static void check_lower_vla_size(CheckLowerWriter* writer, TypeId type, uint8_t 
         }
         at = type_strip_aligned(types, type_element(types, at));
     }
-    factor *= type_size(types, at);
+    factor *= stride ? type_storage_stride(types, at) : type_size(types, at);
     if (valid && extents != 0)
     {
         if (factor != 1)
@@ -3706,9 +4792,9 @@ static void check_lower_vla_size(CheckLowerWriter* writer, TypeId type, uint8_t 
             check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, factor);
             check_lower_emit(writer, BUSTER_TYPED_MUL, BUSTER_TYPED_CLASS_U64, 0);
         }
-        if (class != BUSTER_TYPED_CLASS_U64)
+        if (stride)
         {
-            check_lower_emit(writer, BUSTER_TYPED_CONVERT, class, 0);
+            check_lower_emit(writer, BUSTER_TYPED_CONVERT, BUSTER_TYPED_CLASS_I64, 0);
         }
     }
     else
@@ -7579,6 +8665,49 @@ static void check_lower_call_noreturn(CheckLowerWriter* writer, uint32_t call, T
 // points (#2684): the call passes that pointer on, its result object BUSTER_TIER0_RESULT_HIDDEN, one past this.
 #define BUSTER_CHECK_LOWER_HIDDEN (BUSTER_TIER0_RESULT_HIDDEN - 1)
 
+// Schedule the addresses in the lowerer's reverse task order. Each result
+// crosses the boundary once, even when its source is a call or is volatile.
+static void check_lower_swift_copy_address(CheckLowerWriter* writer, uint32_t local, bool pointer, uint32_t offset)
+{
+    if (offset != 0)
+    {
+        check_lower_instruction(writer, BUSTER_TYPED_PTR_ADD, BUSTER_TYPED_CLASS_U64, 1);
+        check_lower_instruction(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_I64, offset);
+    }
+    check_lower_instruction(writer, pointer ? BUSTER_TYPED_LOCAL : BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, local);
+}
+
+static void check_lower_swift_copy_parts(CheckLowerWriter* writer, const CheckSwiftCopy* copy, uint32_t object, bool object_pointer,
+                                         uint32_t abi, bool abi_pointer, bool pack, bool volatile_copy)
+{
+    for (uint32_t k = copy->count; k-- > 0;)
+    {
+        check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = copy->bytes[k], .volatile_copy = volatile_copy });
+        if (pack)
+        {
+            check_lower_swift_copy_address(writer, object, object_pointer, copy->object_offset[k]);
+            check_lower_swift_copy_address(writer, abi, abi_pointer, copy->abi_offset[k]);
+        }
+        else
+        {
+            check_lower_swift_copy_address(writer, abi, abi_pointer, copy->abi_offset[k]);
+            check_lower_swift_copy_address(writer, object, object_pointer, copy->object_offset[k]);
+        }
+    }
+    if (pack && !abi_pointer && copy->clear_transport)
+    {
+        check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_CLEAR, .type = copy->size, .value = abi });
+    }
+}
+
+static void check_lower_swift_pack_return(CheckLowerWriter* writer, uint32_t node, uint32_t abi, bool hidden)
+{
+    const uint32_t source = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+    check_lower_swift_copy_parts(writer, &writer->swift_result_copy, source, true, abi, hidden, true, check_lower_copy_node_volatile(writer, node, writer->result));
+    check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, source);
+    check_lower_expression(writer, node, false, 0);
+}
+
 // A call's entries, as check_lower_call_to and check_lower_call_halves compile them: a normal source call, or an exactly
 // typed fortified libc call (`runtime`), with `halves` one that passes a half-precision argument, in an XMM register's low
 // 16 bits (a float's, its bits moved there as it is passed: check_lower_half_entry's CONVERT); without, any other, whose
@@ -7630,8 +8759,16 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
     // What the parameters' and the arguments' types need that isn't lowered, the first one's (a struct or a union passes
     // its address, and its bytes go where abi_assign puts them), after the callee's calling convention.
     const char* passed = check_lower_convention(types, type);
+    const bool swift = !builtin && (flags & BUSTER_TYPE_FLAG_FUNCTION_INFO) != 0 && check_lower_swift_type(types, type);
     const bool contexts = !builtin && type_function_has_parameter_abis(types, type);
     const bool asynchronous = !builtin && (flags & BUSTER_TYPE_FLAG_FUNCTION_INFO) != 0 && type_function_convention(types, type) == TYPE_FUNCTION_ABI_SWIFT_ASYNC;
+    for (uint32_t p = 0; swift && tail && passed == NULL && p < parameters; p += 1)
+    {
+        if (check_lower_swift_indirect(types, parameter_types[p]))
+        {
+            passed = "a Swift musttail argument requiring a private indirect copy";
+        }
+    }
     if (passed == NULL && tail && writer->swift_error_parameter != 0)
     {
         passed = "musttail calls requiring swift_error_result writeback";
@@ -7718,7 +8855,9 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
             check_lower_call_noreturn(writer, call, type, flags, direct ? value.object : 0);
             check_lower_call_ocl(writer, call, ocl);
         }
-        writer->call_result_objects[call] = !object_result ? 0 : object == BUSTER_CHECK_LOWER_HIDDEN ? BUSTER_TIER0_RESULT_HIDDEN : object + 1;
+        const CheckSwiftCopy copy = swift && object_result && aggregate_result ? check_lower_swift_copy(types, result, true) : (CheckSwiftCopy){ 0 };
+        const uint32_t transport = copy.count == 0 ? object : check_lower_object(writer, copy.size, copy.alignment_log2);
+        writer->call_result_objects[call] = !object_result ? 0 : transport == BUSTER_CHECK_LOWER_HIDDEN ? BUSTER_TIER0_RESULT_HIDDEN : transport + 1;
         // Tier 1 returns a forwarded result into an object of its own and copies it (ir_lower): past the inline copy's
         // limit by memmove, as the lowering's copy of a call's object was (Tier0Function.hidden_copy).
         if (object == BUSTER_CHECK_LOWER_HIDDEN && type_size(types, result) > BUSTER_TIER0_MAX_COPY_BYTES)
@@ -7790,8 +8929,10 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
                 class = aggregate ? BUSTER_TYPED_CLASS_U64 : member_class;
                 transparent = true;
             }
-            abi->arguments[abi->argument_count++] = check_lower_transparent_abi(writer, passed_type, ordinary_union);
-            writer->argument_sizes[writer->argument_count] = aggregate ? (uint32_t)type_size(types, passed_type) : vector != 0 ? vector : wide ? 16 : 0;
+            const bool indirect = swift && aggregate && check_lower_swift_indirect(types, passed_type);
+            abi->arguments[abi->argument_count++] = indirect ? BUSTER_TYPE_ULONG : check_lower_transparent_abi(writer, passed_type, ordinary_union);
+            const CheckSwiftCopy copy_argument = swift && aggregate && !indirect ? check_lower_swift_copy(types, passed_type, false) : (CheckSwiftCopy){ 0 };
+            writer->argument_sizes[writer->argument_count] = indirect ? 0 : copy_argument.count != 0 ? copy_argument.size : aggregate ? (uint32_t)type_size(types, passed_type) : vector != 0 ? vector : wide ? 16 : 0;
             writer->aggregates |= aggregate || wide || vector != 0;
             writer->argument_classes[writer->argument_count++] = class;
         }
@@ -7810,6 +8951,11 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
         {
             check_lower_instruction(writer, BUSTER_TYPED_LOCAL, result_class, object);
         }
+        if (copy.count != 0)
+        {
+            const bool hidden = object == BUSTER_CHECK_LOWER_HIDDEN;
+            check_lower_swift_copy_parts(writer, &copy, hidden ? writer->hidden : object, hidden, transport, false, false, false);
+        }
         check_lower_instruction(writer, tail ? BUSTER_TYPED_TAIL_CALL : BUSTER_TYPED_CALL,
                                 tail || aggregate_result || wide_result ? BUSTER_TYPED_CLASS_VOID : result_class, call);
         for (uint32_t kept = count; plain && kept-- > 0 && writer->output->status == CHECK_PROGRAM_OK;)
@@ -7823,6 +8969,7 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
             const TypeId argument = conversion->type;
             const bool atomic = a < parameters && check_action_kind(types, parameter_types[a]) == BUSTER_TYPE_KIND_ATOMIC;
             const TypeId member = transparent ? check_lower_transparent_argument(writer, conversion, a < parameters ? parameter_types[a] : 0) : 0;
+            const CheckSwiftCopy copy_argument = swift && check_lower_aggregate(writer, argument) ? check_lower_swift_copy(types, argument, false) : (CheckSwiftCopy){ 0 };
             if (member != 0)
             {
                 // A signature arranged before the attribute still passes an ordinary union. A later member conversion
@@ -7831,6 +8978,28 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
                 const bool ordinary_union = !check_lower_transparent_active(writer, union_type, signature_point);
                 const TypeId own = ordinary_union || check_lower_passed_as(writer, union_type) == union_type ? union_type : 0;
                 check_lower_transparent_value(writer, node, a + 3, argument, ordinary_union ? union_type : member, own);
+            }
+            else if (copy_argument.count != 0)
+            {
+                const uint32_t transport = check_lower_object(writer, copy_argument.size, copy_argument.alignment_log2);
+                const uint32_t source = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+                check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, transport);
+                check_lower_swift_copy_parts(writer, &copy_argument, source, true, transport, false, true,
+                                             check_lower_copy_node_volatile(writer, graph->argument_nodes[first + a], argument));
+                check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, source);
+                check_lower_operand(writer, node, a + 3, false, argument);
+            }
+            else if (swift && check_lower_swift_indirect(types, argument))
+            {
+                // Capture the value once before the call. The native callee may mutate or take
+                // the address of its parameter, including when another argument aliases the source.
+                const uint64_t bytes = type_size(types, argument);
+                const uint32_t local = check_lower_object(writer, bytes, type_alignment_log2(types, argument));
+                check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, local);
+                check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = bytes,
+                                 .volatile_copy = check_lower_copy_node_volatile(writer, graph->argument_nodes[first + a], argument) });
+                check_lower_operand(writer, node, a + 3, false, argument);
+                check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, local);
             }
             else if (atomic && check_lower_aggregate(writer, argument))
             {
@@ -12400,7 +13569,8 @@ static __attribute__((noinline)) void check_lower_floating_strict(CheckLowerWrit
     {
         // Match the checked conditional classifier: zero, unordered, infinity, then normal magnitude. Quiet
         // comparisons retain signaling-NaN exceptions and the machine's DAZ treatment without changing MXCSR; a long
-        // double's are the x87's (fucomip), and its fabsl clears the argument's sign, which nothing reads after it.
+        // double's are the x87's (fucomip), and its fabsl clears the argument's sign, which nothing reads after it. No
+        // NaN reaches the magnitude's LT, C's <, which signals (a long double's at Tier 1 too, #4233).
         const uint64_t infinity = check_lower_float_bits(writer, class, __builtin_infl());
         const uint64_t smallest = check_lower_float_bits(writer, class, narrow ? 0x1p-126L : x87 ? 0x1p-16382L : 0x1p-1022L);
         const uint32_t zero = check_lower_label(writer);
@@ -12519,11 +13689,11 @@ static void check_lower_selector_test(CheckLowerWriter* writer, uint32_t local, 
 
 // isgreater ... isunordered of `node`'s two arguments, converted to `common`, the real floating type of their usual
 // arithmetic conversions, with quiet compares, as clang -O0's are (ucomiss, ucomisd, fucomip): a NaN raises FE_INVALID
-// only when it signals. Tier 0's EQ and NE are quiet in every class, but its LT and LE of floats and doubles signal
-// (cmpsd's LT_OS and LE_OS, C's relational operators'). Their operands stay in their common format, so that the SSE
-// comparisons retain MXCSR's DAZ policy. Evaluate both once before any comparison, then test both with quiet self-EQs:
-// their eager AND raises FE_INVALID for either signaling NaN, including one beside a quiet NaN. Only an ordered pair
-// reaches LT/LE/GT/GE. The x87's own ordered compares are quiet already and need no guard.
+// only when it signals. EQ and NE are quiet in every class, but LT, LE, GT and GE are C's relational operators, which
+// signal: Tier 0's of floats and doubles (cmpsd's LT_OS and LE_OS) and Tier 1's of every class (comis, and the x87's
+// fcomip, #4233). Their operands stay in their common format, so that the SSE comparisons retain MXCSR's DAZ policy.
+// Evaluate both once before any comparison, then test both with quiet self-EQs: their eager AND raises FE_INVALID for
+// either signaling NaN, including one beside a quiet NaN. Only an ordered pair reaches LT/LE/GT/GE, a long double's too.
 // islessgreater is `(a == a) & (b == b) & (a != b)` of temporaries that hold them, and isunordered `(a != a) | (b != b)`.
 // Pushed in reverse, as tasks run.
 static void check_lower_floating_compare(CheckLowerWriter* writer, uint32_t node, CBuiltinId id, TypeId common)
@@ -12557,38 +13727,29 @@ static void check_lower_floating_compare(CheckLowerWriter* writer, uint32_t node
     {
         const uint8_t kind = id == CBUILTIN_ISGREATER ? BUSTER_TYPED_GT : id == CBUILTIN_ISGREATEREQUAL ? BUSTER_TYPED_GE :
                              id == CBUILTIN_ISLESS ? BUSTER_TYPED_LT : BUSTER_TYPED_LE;
-        if (class == BUSTER_TYPED_CLASS_F80)
-        {
-            check_lower_instruction(writer, kind, BUSTER_TYPED_CLASS_I32, 0);
-            check_lower_operand(writer, node, 4, false, common);
-            check_lower_operand(writer, node, 3, false, common);
-        }
-        else
-        {
-            const uint32_t a = check_lower_temporary(writer, class);
-            const uint32_t b = check_lower_temporary(writer, class);
-            const uint32_t unordered = check_lower_label(writer);
-            const uint32_t end = check_lower_label(writer);
-            check_lower_mark(writer, end);
-            check_lower_instruction(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_I32, 0);
-            check_lower_mark(writer, unordered);
-            check_lower_instruction(writer, BUSTER_TYPED_JUMP_VALUE, BUSTER_TYPED_CLASS_I32, end);
-            check_lower_instruction(writer, kind, BUSTER_TYPED_CLASS_I32, 0);
-            check_lower_instruction(writer, BUSTER_TYPED_LOCAL, class, b);
-            check_lower_instruction(writer, BUSTER_TYPED_LOCAL, class, a);
-            check_lower_instruction(writer, BUSTER_TYPED_BRANCH_FALSE, BUSTER_TYPED_CLASS_I32, unordered);
-            check_lower_instruction(writer, BUSTER_TYPED_AND, BUSTER_TYPED_CLASS_I32, 0);
-            check_lower_instruction(writer, BUSTER_TYPED_EQ, BUSTER_TYPED_CLASS_I32, 0);
-            check_lower_instruction(writer, BUSTER_TYPED_LOCAL, class, b);
-            check_lower_instruction(writer, BUSTER_TYPED_LOCAL, class, b);
-            check_lower_instruction(writer, BUSTER_TYPED_EQ, BUSTER_TYPED_CLASS_I32, 0);
-            check_lower_instruction(writer, BUSTER_TYPED_LOCAL, class, a);
-            check_lower_instruction(writer, BUSTER_TYPED_LOCAL, class, a);
-            check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, class, b);
-            check_lower_operand(writer, node, 4, false, common);
-            check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, class, a);
-            check_lower_operand(writer, node, 3, false, common);
-        }
+        const uint32_t a = check_lower_temporary(writer, class);
+        const uint32_t b = check_lower_temporary(writer, class);
+        const uint32_t unordered = check_lower_label(writer);
+        const uint32_t end = check_lower_label(writer);
+        check_lower_mark(writer, end);
+        check_lower_instruction(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_I32, 0);
+        check_lower_mark(writer, unordered);
+        check_lower_instruction(writer, BUSTER_TYPED_JUMP_VALUE, BUSTER_TYPED_CLASS_I32, end);
+        check_lower_instruction(writer, kind, BUSTER_TYPED_CLASS_I32, 0);
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL, class, b);
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL, class, a);
+        check_lower_instruction(writer, BUSTER_TYPED_BRANCH_FALSE, BUSTER_TYPED_CLASS_I32, unordered);
+        check_lower_instruction(writer, BUSTER_TYPED_AND, BUSTER_TYPED_CLASS_I32, 0);
+        check_lower_instruction(writer, BUSTER_TYPED_EQ, BUSTER_TYPED_CLASS_I32, 0);
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL, class, b);
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL, class, b);
+        check_lower_instruction(writer, BUSTER_TYPED_EQ, BUSTER_TYPED_CLASS_I32, 0);
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL, class, a);
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL, class, a);
+        check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, class, b);
+        check_lower_operand(writer, node, 4, false, common);
+        check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, class, a);
+        check_lower_operand(writer, node, 3, false, common);
     }
 }
 
@@ -12784,7 +13945,7 @@ static void check_lower_region(CheckLowerWriter* writer, CheckLowerTask task)
         }
         const uint32_t end = writer->local_count;
         const TypeId type = check_stream_type(program->stream, task.node);
-        const uint8_t class = task.address ? BUSTER_TYPED_CLASS_U64 : check_lower_value_class(writer, type);
+        const uint8_t class = task.discard ? BUSTER_TYPED_CLASS_VOID : task.address ? BUSTER_TYPED_CLASS_U64 : check_lower_value_class(writer, type);
         const uint32_t result = class == BUSTER_TYPED_CLASS_VOID ? BUSTER_CHECK_NONE :
                                 task.address                     ? check_lower_temporary(writer, class) :
                                                                    check_lower_temporary_of(writer, type);
@@ -12816,7 +13977,7 @@ static void check_lower_region(CheckLowerWriter* writer, CheckLowerTask task)
             check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, copy);
             check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = type_size(program->types, converted), .address = false });
         }
-        check_lower_operand(writer, task.node, 0, task.address, converted);
+        check_lower_operand(writer, task.node, 0, task.address, task.discard ? BUSTER_TYPE_VOID : converted);
         if (copied)
         {
             check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, copy);
@@ -13007,11 +14168,16 @@ static __attribute__((noinline)) CheckLowerJoin check_lower_join(CheckLowerWrite
 // arms (check_lower_conditional_target; 0 for none), that conversion's task tagged with the arm's node, so that it folds
 // into a constant arm's CONST after the arm's own: a vector's conditional (`vector`) splats a scalar arm, as a vector
 // operator splats a scalar operand (check_lower_vector_operand).
-static inline __attribute__((always_inline)) void check_lower_logical_arm(CheckLowerWriter* writer, uint32_t node, uint32_t arm, TypeId type, bool vector, TypeId target)
+static inline __attribute__((always_inline)) void check_lower_logical_arm(CheckLowerWriter* writer, uint32_t node, uint32_t arm, TypeId type, bool vector, TypeId target,
+                                                                         bool discard)
 {
     if (vector)
     {
         check_lower_vector_operand(writer, node, arm, type);
+    }
+    else if (discard)
+    {
+        check_lower_operand(writer, node, arm, false, BUSTER_TYPE_VOID);
     }
     else
     {
@@ -13228,7 +14394,8 @@ static __attribute__((noinline)) bool check_lower_condition_branches(CheckLowerW
 // conditional (check_lower_vector_operation's), with `vector` set, which splats a scalar arm (check_lower_logical_arm):
 // check_lower_expand's copy, with `vector` false, has no test of it.
 static inline __attribute__((always_inline)) void check_lower_logical(CheckLowerWriter* writer, const CheckProgram* program, uint32_t node, CheckOp op, uint32_t a,
-                                                                      uint32_t b, TypeId type_a, TypeId type_b, const CheckValue* value, uint8_t class, bool vector)
+                                                                      uint32_t b, TypeId type_a, TypeId type_b, const CheckValue* value, uint8_t class, bool vector,
+                                                                      bool discard)
 {
     const bool reuse = op == CHECK_OP_CONDITIONAL && a == b;
     bool truth = false;
@@ -13241,15 +14408,15 @@ static inline __attribute__((always_inline)) void check_lower_logical(CheckLower
     const bool converted = below.kind == CHECK_LOWER_CONVERSION && below.value == (uint64_t)node + 1;
     const CheckLowerJoin join = converted && !vector && !reuse ? check_lower_join(writer, node, op, value->type, class, b, known, truth) :
                                 (CheckLowerJoin){ .constant = op == CHECK_OP_LOGICAL_OR, .target = 0, .joined = class, .constant_class = BUSTER_TYPED_CLASS_I32 };
-    const TypeId target = join.target;
-    const uint8_t joined = join.joined;
+    const TypeId target = discard ? BUSTER_TYPE_VOID : join.target;
+    const uint8_t joined = discard ? BUSTER_TYPED_CLASS_VOID : join.joined;
     const uint8_t constant_class = join.constant_class;
     const uint64_t constant = join.constant;
     if (known)
     {
         if (conditional)
         {
-            check_lower_logical_arm(writer, node, truth ? 1 : 2, value->type, vector, target);
+            check_lower_logical_arm(writer, node, truth ? 1 : 2, value->type, vector, target, discard);
         }
         else if (decided)
         {
@@ -13273,7 +14440,7 @@ static inline __attribute__((always_inline)) void check_lower_logical(CheckLower
         check_lower_mark(writer, end);
         if (conditional)
         {
-            check_lower_logical_arm(writer, node, 2, value->type, vector, target);
+            check_lower_logical_arm(writer, node, 2, value->type, vector, target, discard);
         }
         else
         {
@@ -13297,7 +14464,7 @@ static inline __attribute__((always_inline)) void check_lower_logical(CheckLower
             }
             else
             {
-                check_lower_logical_arm(writer, node, 1, value->type, vector, target);
+                check_lower_logical_arm(writer, node, 1, value->type, vector, target, discard);
             }
         }
         else
@@ -13375,7 +14542,7 @@ static __attribute__((noinline)) void check_lower_vector_operation(CheckLowerWri
     {
         const CheckValue value = check_stream_value(stream, node);
         check_lower_logical(writer, program, node, op, a, b, stream->conversions[node].operands[0].type, stream->conversions[node].operands[1].type,
-                            &value, BUSTER_TYPED_CLASS_VECTOR, true);
+                            &value, BUSTER_TYPED_CLASS_VECTOR, true, false);
     }
     else if (op == CHECK_OP_NEGATIVE || op == CHECK_OP_BIT_NOT)
     {
@@ -16765,14 +17932,15 @@ static bool check_lower_segment_access(const CheckLowerWriter* writer, uint32_t 
 // struct's, a union's, a complex value's, a __float128's, a wide _BitInt's limbs or a transport vector's), which the
 // value's consumers (a copy, a call's argument, a register return, a complex operation, a comma's or a conditional's
 // forwarding) would read as a flat address: its bytes copied to a frame object of its own through the segment's override
-// (check_lower_copy_segmented, which clang's code does the same as for a copy), whose address the value is. A discarded one
-// is its address alone, as anywhere else, which nothing reads.
+// (check_lower_copy_segmented, which clang's code does the same as for a copy), whose address the value is. A discarded
+// nonvolatile one only evaluates its address.
 static __attribute__((noinline)) void check_lower_segment_read(CheckLowerWriter* writer, uint32_t node, const CheckValue* value, bool discard)
 {
     const TypeTable* types = writer->program->types;
     if (discard)
     {
-        check_lower_expression(writer, node, true, 0);
+        check_lower_instruction(writer, BUSTER_TYPED_DISCARD, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_EXPRESSION, .node = node, .address = true, .initialized = true });
     }
     else
     {
@@ -16782,10 +17950,65 @@ static __attribute__((noinline)) void check_lower_segment_read(CheckLowerWriter*
         check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, local);
         // A volatile object's read is a volatile copy (#3329).
         const bool volatile_copy = (type_qualifiers(value->type) & BUSTER_TYPE_VOLATILE) != 0;
-        check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = size, .volatile_copy = volatile_copy, .segments = from });
+        check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = check_lower_value_bytes(types, value->type), .volatile_copy = volatile_copy, .segments = from });
         check_lower_expression(writer, node, true, 0);
         check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, local);
     }
+}
+
+// A discarded volatile record's lvalue conversion reads its object before comma/conditional forwarding erases its
+// qualifiers. Ordinary copies may overlap their last pieces, so use disjoint 8/4/2/1-byte reads, with no result object.
+// Larger objects use the fill path's bounded loop shape, so the task and entry counts do not grow with their size.
+static __attribute__((noinline)) void check_lower_volatile_discard(CheckLowerWriter* writer, uint32_t node, const CheckValue* value)
+{
+    const TypeTable* types = writer->program->types;
+    const uint64_t size = check_lower_value_bytes(types, value->type);
+    const uint32_t source = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+    const uint64_t segment = __builtin_expect(writer->segments, 0) ? check_lower_segment_override(types, value->type) : 0;
+    writer->segment_entries = writer->segment_entries || segment != 0;
+    writer->volatile_entries = true;
+    const uint64_t loop_bytes = size > BUSTER_CHECK_LOWER_FILL_UNROLLED ? size / 8 * 8 : 0;
+    for (uint64_t left = size; left != loop_bytes && writer->output->status == CHECK_PROGRAM_OK;)
+    {
+        const uint32_t piece = (left & 1) != 0 ? 1 : (left & 2) != 0 ? 2 : (left & 4) != 0 ? 4 : 8;
+        const uint8_t class = check_lower_piece_class(piece);
+        const uint64_t offset = left - piece;
+        check_lower_instruction(writer, BUSTER_TYPED_DISCARD, class, 0);
+        check_lower_instruction(writer, BUSTER_TYPED_LOAD, class, segment | BUSTER_TYPED_ACCESS_VOLATILE);
+        if (offset != 0)
+        {
+            check_lower_instruction(writer, BUSTER_TYPED_PTR_ADD, BUSTER_TYPED_CLASS_U64, 1);
+            check_lower_instruction(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, offset);
+        }
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, source);
+        left = offset;
+    }
+    if (loop_bytes != 0)
+    {
+        const uint32_t index = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+        const uint32_t top = check_lower_label(writer);
+        const uint32_t end = check_lower_label(writer);
+        check_lower_mark(writer, end);
+        check_lower_instruction(writer, BUSTER_TYPED_JUMP, BUSTER_TYPED_CLASS_VOID, top);
+        check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, index);
+        check_lower_instruction(writer, BUSTER_TYPED_ADD, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_instruction(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 1);
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, index);
+        check_lower_instruction(writer, BUSTER_TYPED_DISCARD, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_instruction(writer, BUSTER_TYPED_LOAD, BUSTER_TYPED_CLASS_U64, segment | BUSTER_TYPED_ACCESS_VOLATILE);
+        check_lower_instruction(writer, BUSTER_TYPED_PTR_ADD, BUSTER_TYPED_CLASS_U64, 8);
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, index);
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, source);
+        check_lower_instruction(writer, BUSTER_TYPED_BRANCH_FALSE, BUSTER_TYPED_CLASS_I32, end);
+        check_lower_instruction(writer, BUSTER_TYPED_LT, BUSTER_TYPED_CLASS_I32, 0);
+        check_lower_instruction(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, size / 8);
+        check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, index);
+        check_lower_mark(writer, top);
+        check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, index);
+        check_lower_instruction(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 0);
+    }
+    check_lower_instruction(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, source);
+    check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_EXPRESSION, .node = node, .address = true, .initialized = true });
 }
 
 // GCC's cast to a union (#2301, clang's CK_ToUnion), whose operand the checker converted to the member `member` it
@@ -16827,7 +18050,14 @@ static __attribute__((noinline)) void check_lower_segment_refused(CheckLowerWrit
     const bool reader = op == CHECK_OP_DEREFERENCE || op == CHECK_OP_MEMBER || op == CHECK_OP_ARROW || op == CHECK_OP_SUBSCRIPT || op == CHECK_OP_VALUE;
     if (aggregate && read && reader)
     {
-        check_lower_segment_read(writer, node, value, discard);
+        if (discard && check_lower_node_volatile(writer, node))
+        {
+            check_lower_volatile_discard(writer, node, value);
+        }
+        else
+        {
+            check_lower_segment_read(writer, node, value, discard);
+        }
     }
     else
     {
@@ -17019,6 +18249,18 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
     {
         check_lower_atomic_prepare(writer, node, false, discard);
     }
+    else if (discard && aggregate && value->category == CHECK_LVALUE)
+    {
+        if (check_lower_node_volatile(writer, node))
+        {
+            check_lower_volatile_discard(writer, node, value);
+        }
+        else
+        {
+            check_lower_instruction(writer, BUSTER_TYPED_DISCARD, BUSTER_TYPED_CLASS_U64, 0);
+            check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_EXPRESSION, .node = node, .address = true, .initialized = true });
+        }
+    }
     else if (constant && op != CHECK_OP_INITIALIZE && op != CHECK_OP_BUILTIN_QUERY &&
              ((value->category == CHECK_RVALUE && !address) || ((address || address_value) && value->constant_kind == CHECK_CONSTANT_ADDRESS)))
     {
@@ -17057,12 +18299,12 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
             // A global register variable's read (#1846): its register's value.
         }
         else if (value->category == CHECK_LVALUE && object != 0 && object < program->object_count &&
-                 (check_lower_memory_class(class) || (__builtin_expect(writer->segments, 0) && check_lower_segment_override(types, value->type) != 0) ||
-                  check_lower_volatile(class, value->type)) &&
-                 check_lower_local_of(writer, object) == BUSTER_CHECK_NONE)
+                 (check_lower_volatile(class, value->type) ||
+                  ((check_lower_memory_class(class) || (__builtin_expect(writer->segments, 0) && check_lower_segment_override(types, value->type) != 0)) &&
+                   check_lower_local_of(writer, object) == BUSTER_CHECK_NONE)))
         {
-            // A global of a memory class, in a segment's space (#1447) or volatile (#3310), through its address (a local's
-            // object takes LOCAL below).
+            // A global of a memory class or in a segment's space, and every volatile object, through its address. A
+            // volatile local must be an explicit LOAD too: LOCAL's home folding can narrow or discard the read (#4281).
             check_lower_address(writer, object, value->offset);
             check_lower_emit(writer, BUSTER_TYPED_LOAD, class, check_lower_access(writer, class, value->type));
         }
@@ -17090,7 +18332,7 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
     }
     else if (op == CHECK_OP_SELECT)
     {
-        check_lower_operand(writer, node, 0, address, 0);
+        check_lower_operand(writer, node, 0, address, discard ? BUSTER_TYPE_VOID : 0);
     }
     else if (op == CHECK_OP_REAL || op == CHECK_OP_IMAGINARY)
     {
@@ -17399,7 +18641,8 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
     }
     else if (op == CHECK_OP_CAST || op == CHECK_OP_CONVERT || op == CHECK_OP_POSITIVE)
     {
-        check_lower_operand(writer, node, 0, false, value->type);
+        // check_lower_discards gives only record forwarding this context; scalar conversions keep their effects.
+        check_lower_operand(writer, node, 0, false, discard ? BUSTER_TYPE_VOID : value->type);
     }
     else if (((op == CHECK_OP_NOT || op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR) && check_lower_transport_is_vector(types, value->type)) ||
              (op == CHECK_OP_CONDITIONAL && check_lower_transport_is_vector(types, type_a)))
@@ -17479,7 +18722,7 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
         }
         else
         {
-            check_lower_logical(writer, program, node, op, a, b, type_a, type_b, value, class, false);
+            check_lower_logical(writer, program, node, op, a, b, type_a, type_b, value, class, false, discard);
         }
     }
     else if (op == CHECK_OP_CALL)
@@ -17533,7 +18776,7 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
                                    declaration < program->input->token_count ? program->input->declared_types[declaration] : value->type;
         const bool volatile_copy = check_lower_copy_node_volatile(writer, op == CHECK_OP_INITIALIZE ? a : b, destination) ||
                                    (op == CHECK_OP_ASSIGN && (check_stream_flags(stream, a) & BUSTER_CHECK_VOLATILE_PART) != 0);
-        check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = type_size(types, value->type), .address = !discard, .volatile_copy = volatile_copy,
+        check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = check_lower_value_bytes(types, value->type), .address = !discard, .volatile_copy = volatile_copy,
                                                  .segments = check_lower_copy_segments_of(writer, destination) });
         check_lower_operand(writer, node, op == CHECK_OP_INITIALIZE ? 0 : 1, false, value->type);
         if (op == CHECK_OP_ASSIGN)
@@ -17626,7 +18869,7 @@ static inline __attribute__((always_inline)) void check_lower_expand(CheckLowerW
             {
                 check_lower_instruction(writer, BUSTER_TYPED_LOAD, class, check_lower_element_segment(writer, node));
             }
-            check_lower_instruction(writer, BUSTER_TYPED_PTR_ADD, BUSTER_TYPED_CLASS_U64, type_size(types, value->type));
+            check_lower_instruction(writer, BUSTER_TYPED_PTR_ADD, BUSTER_TYPED_CLASS_U64, type_store_bytes(types, value->type));
             check_lower_operand(writer, node, 1, false, BUSTER_TYPE_LONG);
             if (check_stream_category(stream, a) == CHECK_LVALUE)
             {
@@ -17928,7 +19171,7 @@ static inline __attribute__((always_inline)) void check_lower_drain_body(CheckLo
                 // "The leaf path and the runtimes' names"). The wrappers' and truth tests' path pays, and stays.
                 const bool value_node = writer->program->input->graph.ops[node] == CHECK_OP_VALUE;
                 // (A unit with a segment's space takes the expansion alone, which refuses its accesses: check_lower_segment_access.)
-                const bool plain = !value_node && !sources && !writer->segments && check_lower_plain(writer, node, (flags & 1) != 0);
+                const bool plain = !value_node && !sources && !writer->segments && (flags & 4) == 0 && check_lower_plain(writer, node, (flags & 1) != 0);
                 const bool batched = !value_node && !plain && !writer->segments && writer->fragments && !sources && !writer->track &&
                                      writer->type_templates != NULL && (flags & 5) == 0 && check_lower_batch_expression(writer, node);
                 if (!batched)
@@ -18055,7 +19298,7 @@ static inline __attribute__((always_inline)) void check_lower_drain_body(CheckLo
         }
         else if (kind == CHECK_LOWER_SIZE)
         {
-            check_lower_vla_size(writer, type, BUSTER_TYPED_CLASS_I64);
+            check_lower_vla_size(writer, type, true);
         }
         else if (kind == CHECK_LOWER_ATOMIC)
         {
@@ -18222,7 +19465,7 @@ static void check_lower_object_part(CheckLowerWriter* writer, uint32_t plan, uin
         {
             // Initializer plans carry a part's value type; the declared object's volatility still governs its stores.
             const TypeId copy_type = write->type | type_qualifiers(destination);
-            check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = type_size(types, write->type),
+            check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_COPY, .value = check_lower_value_bytes(types, write->type),
                                                      .volatile_copy = write->node < writer->program->stream->count ?
                                                                       check_lower_copy_node_volatile(writer, write->node, copy_type) :
                                                                       check_lower_copy_volatile(writer, &write->value, copy_type),
@@ -18512,6 +19755,20 @@ static bool check_lower_forwards(CheckLowerWriter* writer)
 // one check_program_call_computed computes inline), in a body whose calls may (check_lower_forwards), whose result is the
 // function's own, of its unqualified type, its size and its ABI's hidden pointer, whose canonical alignment the caller's
 // storage has.
+static bool check_lower_call_memory_result(const CheckLowerWriter* writer, uint32_t call, TypeId result)
+{
+    const TypeTable* types = writer->program->types;
+    const AbiReturn ordinary = writer->abi_table->results[type_index(result)];
+    const uint32_t callee = writer->program->input->graph.operand0[call];
+    TypeId function = type_strip_aligned(types, check_stream_type(writer->program->stream, callee));
+    if (type_kind(types, function) == BUSTER_TYPE_KIND_POINTER)
+    {
+        function = type_strip_aligned(types, type_element(types, function));
+    }
+    const bool swift = type_kind(types, function) == BUSTER_TYPE_KIND_FUNCTION && check_lower_swift_type(types, function);
+    return (swift ? check_lower_swift_result(types, result, ordinary) : ordinary).kind == BUSTER_ABI_RESULT_MEMORY;
+}
+
 static bool check_lower_call_forwards(const CheckLowerWriter* writer, uint32_t call)
 {
     const CheckProgram* program = writer->program;
@@ -18519,7 +19776,7 @@ static bool check_lower_call_forwards(const CheckLowerWriter* writer, uint32_t c
     const bool called = writer->forwards && check_program_call_computed(program, call, &writer->target) == BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS;
     const TypeId result = called ? check_stream_type(program->stream, call) : 0;
     return called && type_unqualified(type_strip_aligned(types, result)) == type_unqualified(type_strip_aligned(types, writer->result)) &&
-           type_size(types, result) == type_size(types, writer->result) && writer->abi_table->results[type_index(result)].kind == BUSTER_ABI_RESULT_MEMORY;
+           type_size(types, result) == type_size(types, writer->result) && check_lower_call_memory_result(writer, call, result);
 }
 
 // The call that a return of a struct or a union through the hidden pointer (`node` its value) passes that pointer on to
@@ -18603,7 +19860,7 @@ static bool check_lower_init_call(CheckLowerWriter* writer, const CheckInitializ
     const bool named = local == writer->named_result;
     const bool aligned = named ? single && check_lower_call_forwards(writer, part->node) : writer->local_alignments[local] >= type_alignment_log2(types, canonical);
     const bool inplace = single && type_unqualified(canonical) == type_unqualified(written) &&
-                         writer->abi_table->results[type_index(result)].kind == BUSTER_ABI_RESULT_MEMORY &&
+                         check_lower_call_memory_result(writer, part->node, result) &&
                          type_size(types, result) == writer->local_sizes[local] && plan->object_size == writer->local_sizes[local] && aligned &&
                          !check_lower_init_names_destination(writer, declaration) && !check_lower_init_relabelled(writer, declaration) &&
                          !check_lower_init_reentry(writer);
@@ -19155,13 +20412,17 @@ static void check_lower_return_aggregate(CheckLowerWriter* writer, uint32_t node
     const TypeTable* types = writer->program->types;
     const uint64_t size = type_size(types, writer->result);
     const uint64_t value_size = type_size(types, type_conversion_operand(types, writer->result));
-    const AbiReturn returned = writer->abi_table->results[type_index(writer->result)];
+    const AbiReturn returned = writer->return_abi;
     if (writer->hidden != BUSTER_CHECK_NONE)
     {
         const uint32_t forwarded = node != BUSTER_CHECK_NONE && writer->named_result == BUSTER_CHECK_NONE ? check_lower_return_forward(writer, node) : BUSTER_CHECK_NONE;
         check_lower_instruction(writer, BUSTER_TYPED_RETURN, BUSTER_TYPED_CLASS_U64, 0);
         check_lower_instruction(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, writer->hidden);
-        if (node != BUSTER_CHECK_NONE && writer->named_result != BUSTER_CHECK_NONE)
+        if (node != BUSTER_CHECK_NONE && writer->swift_result_copy.count != 0)
+        {
+            check_lower_swift_pack_return(writer, node, writer->hidden, true);
+        }
+        else if (node != BUSTER_CHECK_NONE && writer->named_result != BUSTER_CHECK_NONE)
         {
             // The named result (#1375), already where the hidden pointer points: nothing to copy. A compound literal's is
             // initialized where it is evaluated, which a declared object's name needn't be.
@@ -19213,7 +20474,16 @@ static void check_lower_return_aggregate(CheckLowerWriter* writer, uint32_t node
     else if (returned.kind == BUSTER_ABI_RESULT_REGISTERS)
     {
         check_lower_instruction(writer, BUSTER_TYPED_RETURN, BUSTER_TYPED_CLASS_U64, 0);
-        if (node != BUSTER_CHECK_NONE)
+        if (writer->swift_result_copy.count != 0)
+        {
+            const uint32_t transport = check_lower_object(writer, writer->swift_result_copy.size, writer->swift_result_copy.alignment_log2);
+            check_lower_instruction(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, transport);
+            if (node != BUSTER_CHECK_NONE)
+            {
+                check_lower_swift_pack_return(writer, node, transport, false);
+            }
+        }
+        else if (node != BUSTER_CHECK_NONE)
         {
             check_lower_expression(writer, node, false, 0);
         }
@@ -19295,7 +20565,7 @@ static void check_lower_allocate(CheckLowerWriter* writer, CheckControl control)
     }
     else
     {
-        check_lower_vla_size(writer, type, BUSTER_TYPED_CLASS_U64);
+        check_lower_vla_size(writer, type, false);
         if (alignment_log2 > 4)
         {
             check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, alignment - 16);
@@ -19318,7 +20588,7 @@ static void check_lower_allocate(CheckLowerWriter* writer, CheckControl control)
             const uint32_t call = check_lower_runtime_call(writer, CHECK_LOWER_RUNTIME_MEMSET, BUSTER_TYPE_ULONG, arguments, 3, BUSTER_CHECK_NONE);
             check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, local);
             check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_I32, 0);
-            check_lower_vla_size(writer, type, BUSTER_TYPED_CLASS_U64);
+            check_lower_vla_size(writer, type, false);
             check_lower_emit(writer, BUSTER_TYPED_CALL, BUSTER_TYPED_CLASS_U64, call);
             check_lower_emit(writer, BUSTER_TYPED_DISCARD, BUSTER_TYPED_CLASS_U64, 0);
         }
@@ -19910,11 +21180,19 @@ static void check_lower_result(CheckLowerWriter* writer, uint32_t node)
     const TypeTable* types = writer->program->types;
     const bool aggregate = check_lower_aggregate(writer, writer->result);
     const bool hidden = writer->hidden != BUSTER_CHECK_NONE;
-    const bool registers = aggregate && !hidden && writer->abi_table->results[type_index(writer->result)].kind == BUSTER_ABI_RESULT_REGISTERS;
+    const bool registers = aggregate && !hidden && writer->return_abi.kind == BUSTER_ABI_RESULT_REGISTERS;
     const uint8_t class = aggregate || writer->result_object != BUSTER_CHECK_NONE ? BUSTER_TYPED_CLASS_U64 : check_lower_class(writer, writer->result);
     writer->kept_class = aggregate && !hidden && !registers ? BUSTER_TYPED_CLASS_VOID : class;
     writer->kept_address = registers || (!hidden && !aggregate && writer->result_object != BUSTER_CHECK_NONE);
-    if (hidden || registers)
+    if (writer->swift_result_copy.count != 0)
+    {
+        if (writer->kept_local == BUSTER_CHECK_NONE)
+        {
+            writer->kept_local = hidden ? writer->hidden : check_lower_object(writer, writer->swift_result_copy.size, writer->swift_result_copy.alignment_log2);
+        }
+        check_lower_swift_pack_return(writer, node, writer->kept_local, hidden);
+    }
+    else if (hidden || registers)
     {
         const uint64_t size = type_size(types, writer->result);
         if (writer->kept_local == BUSTER_CHECK_NONE)
@@ -22173,6 +23451,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
     writer->label_symbol_capacity = shared->label_symbol_capacity + lowered->case_symbol_count - writer->label_symbol_used;
     abi->count = 0;
     abi->ocl = false;
+    abi->swift_records = false;
     abi->argument_count = 0;
     abi->chains = 0;
     abi->placed_count = 0;
@@ -22319,6 +23598,11 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         // A struct or union result goes through a hidden pointer (parameter 0, in rdi) or comes back in registers from
         // the address each return gives (Tier0Function.result_size).
         const bool aggregate_result = check_lower_aggregate(writer, result);
+        const bool object_result = aggregate_result || check_lower_vector_of(writer, result) != 0;
+        const bool swift_result = aggregate_result && !bare && check_lower_swift_type(types, type);
+        const AbiReturn ordinary = object_result ? table->results[type_index(result)] : (AbiReturn){ 0 };
+        writer->return_abi = swift_result ? check_lower_swift_result(types, result, ordinary) : ordinary;
+        writer->swift_result_copy = swift_result ? check_lower_swift_copy(types, result, true) : (CheckSwiftCopy){ 0 };
         const char* returned = aggregate_result ? check_lower_by_value(writer, result, true) : check_lower_class(writer, result) == UINT8_MAX ? check_lower_type_feature(types, result) : NULL;
         const char* convention = bare ? NULL : check_lower_convention(types, type);
         if (body_target == BUSTER_CHECK_PROGRAM_TARGET_VERSIONS)
@@ -22338,24 +23622,23 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         {
             check_lower_unsupported(writer, returned);
         }
-        else if ((aggregate_result || check_lower_vector_of(writer, result) != 0) &&
-                 table->results[type_index(result)].kind == BUSTER_ABI_RESULT_MEMORY)
+        else if (object_result && writer->return_abi.kind == BUSTER_ABI_RESULT_MEMORY)
         {
             // An aggregate's hidden-pointer result, or a vector's whose width the target's registers can't hold
             // (abi_value_result's demotion): the caller's object the callee returns through parameter 0, its bytes and
             // their alignment, the canonical type's or more (Tier0Function.hidden_size, which a call that passes the
             // pointer on writes: #2684).
-            const uint64_t hidden_size = type_size(types, result);
+            const uint64_t hidden_size = writer->swift_result_copy.count != 0 ? writer->swift_result_copy.size : type_size(types, result);
             const uint32_t declared_alignment = type_alignment_log2(types, result);
             const uint32_t canonical_alignment = type_alignment_log2(types, type_strip_aligned(types, result));
             writer->hidden = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
             function->parameter_count += 1;
             function->hidden_size = hidden_size <= UINT32_MAX ? (uint32_t)hidden_size : 0;
-            function->hidden_alignment = (uint8_t)(declared_alignment > canonical_alignment ? declared_alignment : canonical_alignment);
+            function->hidden_alignment = writer->swift_result_copy.count != 0 ? writer->swift_result_copy.alignment_log2 : (uint8_t)(declared_alignment > canonical_alignment ? declared_alignment : canonical_alignment);
         }
-        else if (aggregate_result && table->results[type_index(result)].kind == BUSTER_ABI_RESULT_REGISTERS)
+        else if (aggregate_result && writer->return_abi.kind == BUSTER_ABI_RESULT_REGISTERS)
         {
-            function->result_size = (uint32_t)type_size(types, result);
+            function->result_size = writer->swift_result_copy.count != 0 ? writer->swift_result_copy.size : (uint32_t)type_size(types, result);
         }
         else if (check_lower_wide(writer, result) || check_lower_vector_of(writer, result) != 0)
         {
@@ -22375,6 +23658,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         uint32_t parameter_count = 0;
         const TypeId* parameter_types = type_parameters(types, type, &parameter_count);
         const bool fixed_parameters = !bare && type_function_has_parameter_abis(types, type);
+        const bool swift_parameters = !bare && check_lower_swift_type(types, type);
         uint32_t parameter = check_sparse_get(input->parameters, body.opening);
         for (uint32_t p = 0; !bare && p < parameter_count; p += 1)
         {
@@ -22387,6 +23671,28 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             const uint32_t info = !kr && writer->type_templates != NULL ? check_lower_type_info(writer, parameter_type) : UINT8_MAX;
             const bool plain = check_lower_plain_scalar(info, false) && ((info >> 8) & BUSTER_CHECK_LOWER_TYPE_ADDRESS) == 0;
             const CheckInputAttributes* plain_attributes = plain && named ? check_input_attributes_at(input, parameter) : NULL;
+            if (swift_parameters && check_lower_swift_indirect(types, parameter_type))
+            {
+                const uint32_t local = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+                const CheckInputAttributes* attributes = named ? check_input_attributes_at(input, parameter) : NULL;
+                if (attributes != NULL && attributes->alignment_log2 > type_alignment_log2(types, parameter_type) + 1u)
+                {
+                    check_lower_unsupported(writer, "an over-aligned indirect Swift parameter");
+                }
+                if (local < writer->local_count)
+                {
+                    writer->indirect[local] = BUSTER_CHECK_LOWER_INDIRECT_PARAMETER;
+                }
+                if (named)
+                {
+                    writer->local_map[input->objects[parameter]] = local;
+                    parameter = check_sparse_get(input->parameter_next, parameter);
+                }
+                abi->arguments[abi->argument_count++] = BUSTER_TYPE_ULONG;
+                function->parameter_count += 1;
+                declared += 1;
+                continue;
+            }
             if (fixed_parameters && type_parameter_abi(types, type, p) == TYPE_PARAMETER_ABI_SWIFT_ERROR_RESULT)
             {
                 // The incoming register contains the error value. Give it a distinct address and initialize the C
@@ -22453,7 +23759,9 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
                 {
                     check_lower_unsupported(writer, passed);
                 }
-                const uint32_t local = object ? check_lower_object(writer, type_size(types, parameter_type), alignment) :
+                const CheckSwiftCopy copy = swift_parameters && aggregate ? check_lower_swift_copy(types, parameter_type, false) : (CheckSwiftCopy){ 0 };
+                const uint32_t local = copy.count != 0 ? check_lower_object(writer, copy.size, copy.alignment_log2) :
+                                       object ? check_lower_object(writer, type_size(types, parameter_type), alignment) :
                                                 check_lower_temporary(writer, check_lower_class(writer, parameter_type));
                 if (!promoted && ((type_qualifiers(declared_type) & BUSTER_TYPE_VOLATILE) != 0 ||
                                   type_kind(types, type_strip_aligned(types, declared_type)) == BUSTER_TYPE_KIND_ATOMIC) && local < writer->local_count)
@@ -22473,6 +23781,34 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             }
             function->parameter_count += 1;
             declared += 1;
+        }
+        // The ABI parameter locals are contiguous. After all of them exist,
+        // bind each noncanonical record to its own C object before the body runs.
+        if (swift_parameters)
+        {
+            for (parameter = check_sparse_get(input->parameters, body.opening); parameter != BUSTER_CHECK_NONE && status->status == CHECK_PROGRAM_OK;
+                 parameter = check_sparse_get(input->parameter_next, parameter))
+            {
+                const TypeId declared_type = input->declared_types[parameter];
+                if (!check_lower_aggregate(writer, declared_type))
+                {
+                    continue;
+                }
+                const CheckSwiftCopy copy = check_lower_swift_copy(types, declared_type, false);
+                if (copy.count == 0)
+                {
+                    continue;
+                }
+                const uint32_t binding = input->objects[parameter];
+                const uint32_t abi_local = writer->local_map[binding];
+                const CheckInputAttributes* attributes = check_input_attributes_at(input, parameter);
+                const uint32_t requested = attributes != NULL && attributes->alignment_log2 != 0 ? attributes->alignment_log2 - 1u : 0;
+                const uint32_t alignment = type_alignment_log2(types, declared_type);
+                const uint32_t local = check_lower_object(writer, type_size(types, declared_type), requested > alignment ? requested : alignment);
+                writer->local_map[binding] = local;
+                check_lower_swift_copy_parts(writer, &copy, local, false, abi_local, false, false, false);
+                check_lower_drain(writer);
+            }
         }
         if (writer->swift_error_binding != 0 && status->status == CHECK_PROGRAM_OK)
         {
@@ -22681,7 +24017,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         }
         // The local its returns name, built in the caller's storage (#1375), before any statement takes its address; and
         // whether its calls may pass the hidden pointer on (#2684).
-        if (!bare && writer->hidden != BUSTER_CHECK_NONE && aggregate_result && status->status == CHECK_PROGRAM_OK)
+        if (!bare && writer->hidden != BUSTER_CHECK_NONE && aggregate_result && writer->swift_result_copy.count == 0 && status->status == CHECK_PROGRAM_OK)
         {
             writer->named_result = check_lower_named_result(writer, first_declared);
             writer->forwards = check_lower_forwards(writer);
@@ -22999,6 +24335,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         // A target with AVX (#3335): Tier 0's legacy SSE records become their VEX twins, and a vzeroupper clears a dirty upper
         // state on the way out.
         function->avx = (writer->target.features & BUSTER_X86_FEATURE(AVX)) != 0;
+        function->avx512f = (writer->target.features & BUSTER_X86_FEATURE(AVX512F)) != 0;
         if (writer->vectors)
         {
             const uint64_t evex = BUSTER_X86_FEATURE(AVX512F) | BUSTER_X86_FEATURE(AVX512VL);
@@ -23161,6 +24498,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         __mmask16 unsupported = 0;
         for (uint32_t k = 0; k < 2; k += 1)
         {
+            uint32_t signature = 0;
             const TypeId* types = k == 0 ? abi->arguments : abi->results;
             const uint32_t count = k == 0 ? abi->argument_count : abi->count;
             for (uint32_t i = 0; i < count; i += 16)
@@ -23171,8 +24509,28 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
                 const __m512i indices = _mm512_srli_epi32(_mm512_maskz_loadu_epi32(lanes, (const void*)(types + i)), BUSTER_TYPE_INDEX_SHIFT);
                 const __m512i pass = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, indices, (const void*)table->pass, 4);
                 const __m512i bytes = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, indices, (const void*)table->stack_bytes, 4);
-                unsupported |= lanes & (_mm512_testn_epi32_mask(pass, _mm512_set1_epi32(BUSTER_ABI_PASS_CLASSIFIED)) | _mm512_test_epi32_mask(pass, _mm512_set1_epi32(BUSTER_ABI_PASS_UNSUPPORTED)) |
-                                        _mm512_cmpeq_epi32_mask(bytes, _mm512_set1_epi32(-1)));
+                __mmask16 sysv = lanes & _mm512_test_epi32_mask(pass, _mm512_set1_epi32(BUSTER_ABI_PASS_UNSUPPORTED));
+                // Swift independently classifies records such as a wrapper around <1 x x86_fp80>.
+                // Only an explicitly replaced argument or result can ignore the System V refusal.
+                if (sysv != 0 && abi->swift_records)
+                {
+                    for (uint32_t marked = sysv; marked != 0; marked &= marked - 1)
+                    {
+                        const uint32_t lane = (uint32_t)__builtin_ctz(marked);
+                        const uint32_t at = i + lane;
+                        while (k == 0 && signature + 1 < abi->count && abi->first[signature + 1] <= at)
+                        {
+                            signature += 1;
+                        }
+                        if ((abi->variadic[k == 0 ? signature : at] & BUSTER_CHECK_LOWER_SWIFT_RECORDS) != 0 &&
+                            (check_lower_swift_direct_layout(program->types, types[at]).starts != 0 || check_lower_swift_indirect(program->types, types[at])))
+                        {
+                            sysv &= (__mmask16)~(1u << lane);
+                        }
+                    }
+                }
+                unsupported |= sysv | (lanes & (_mm512_testn_epi32_mask(pass, _mm512_set1_epi32(BUSTER_ABI_PASS_CLASSIFIED)) |
+                                                _mm512_cmpeq_epi32_mask(bytes, _mm512_set1_epi32(-1))));
             }
         }
         if (unsupported != 0)
@@ -23192,6 +24550,10 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             .arguments = abi->arguments,
         };
         abi_assign(table, signature, locations, calls);
+        if (abi->swift_records)
+        {
+            check_lower_place_swift_records(program->types, abi, locations, calls);
+        }
         for (uint32_t k = 0; k < abi->asynchronous_count && status->status == CHECK_PROGRAM_OK; k += 1)
         {
             AbiCall* call = &calls[abi->asynchronous[k]];
@@ -23284,7 +24646,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
                 }
                 else
                 {
-                    parameters[0] = (AbiLocation){ .registers = { BUSTER_ABI_RDI, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS };
+                    parameters[0] = (AbiLocation){ .registers = { abi_hidden_register(function->result), BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS };
                     memcpy(parameters + 1, locations + first, (uint64_t)declared * sizeof(AbiLocation));
                     function->parameters = parameters;
                 }

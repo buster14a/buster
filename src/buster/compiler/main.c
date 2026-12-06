@@ -194,8 +194,7 @@ int run_lane_benchmark(int argc, char** argv);
 int run_dataflow_benchmark(int argc, char** argv);
 // The tier-neutral emission metadata protocol's tests, for test-emission-metadata.
 int run_emission_metadata_tests(int argc, char** argv);
-// Fused AVX-512 direct-to-ELF64 C17 compiler (#2850).
-#include "buster/compiler/c_direct.h"
+// The tape path, a plain -c's compiler (#3743, #3820).
 #include "buster/compiler/c_tape.h"
 
 // Entry-rooted dominance, frontiers and natural loops over borrowed CFG columns.
@@ -471,6 +470,11 @@ int run_branch_sizing_benchmark(int argc, char** argv);
 #if BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)
 #include "buster/compiler/assembly_output_test.c"
 #endif
+// The tape path's -S (#3817's step 2): the object the path made of a unit printed back as assembly, through the
+// disassembler and the sink's spellings, for the driver's -S of one C file (c_checker_driver.c).
+#if BUSTER_SOURCE_CONSUMER
+#include "buster/compiler/c_tape_assembly.c"
+#endif
 
 #include "buster/compiler/x86_semantics_test.c"
 // The Zen 5 model's harness and tests (#181), whose fixtures come from the form table and the effects tables, and
@@ -602,6 +606,9 @@ int run_calling_convention_benchmark(int argc, char** argv);
 #include "buster/compiler/tier1_frame_execution_test.c"
 #endif
 
+// The typed stream (#3817): the contract the checker's lowering writes and Tier 0, the IR lowering and the interpreter
+// read (typed_stream.h), with its rules (tier0_validate). Tier 0 includes it too, for its own translation units.
+#include "buster/compiler/typed_stream.c"
 // Tier 0 (a function's typed stream to instruction records, by templates with registers from the value stack's
 // depths), the programs its tests and benchmark generate, and its tests, for the test-tier0 command. Its benchmark
 // (benchmark-backend) is another translation unit.
@@ -896,6 +903,10 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) || BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
 #include "buster/compiler/ir_source_test.c"
+#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
+// #4191's test-tape-stream: the tape path's stream variant's typed streams against the lowering's.
+#include "buster/compiler/c_tape_stream_test.c"
+#endif
 #else
 // Keep the production pass at its first include position without the source-test preparation interface.
 #include "buster/compiler/ir_dataflow.c"
@@ -1811,6 +1822,9 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "link-foreign") == 0)
     {
         result = run_foreign_link(argc - 2, argv + 2);
+        // The process exits next, with the link's inputs still mapped and its arenas reserved (ForeignDriverRun.terminal,
+        // #4273): one that started no lane leaves its address space's teardown to a helper (#1444).
+        lane_exit_helper_start();
     }
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "benchmark-foreign-gc") == 0)
@@ -1914,6 +1928,10 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER) && argc >= 2 && strcmp(argv[1], "test-check-units") == 0)
     {
         result = run_check_units_tests(argc - 2, argv + 2);
+    }
+    else if (BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER) && argc >= 2 && strcmp(argv[1], "test-tape-stream") == 0)
+    {
+        result = run_tape_stream_tests(argc - 2, argv + 2);
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECK_BUILTINS)
@@ -2584,12 +2602,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-direct") == 0)
-    {
-        result = run_c_direct_tests(argc - 2, argv + 2);
-    }
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-tape") == 0)
     {
         result = run_c_tape_tests(argc - 2, argv + 2);
@@ -2657,7 +2669,7 @@ int main_source_command_reusable(int argc, char** argv)
 static ArenaPool main_source_pool;
 
 // main_source_command_reusable for a caller that runs many command lines one after another in this process, one thread
-// at a time (#2658): test-checker-driver's in-process runs and test-direct --differential's workers. The runs share a
+// at a time (#2658): test-checker-driver's in-process runs and test-tape --differential's workers. The runs share a
 // pool (lane.c's ArenaPool), the thread's while a run lasts, so that a run takes the arenas the runs before it released
 // rather than reserving its own and unmapping them at its end. A run reserved about 140 arenas, most of 64 GiB of
 // address space; under TSan and MSan each mmap and munmap also resets its range's shadow, whose pages the next run
@@ -2738,8 +2750,11 @@ static int main_driver(int argc, char** argv)
         main_baked_writable();
     }
     // Base pages on a virtual machine, or as BUSTER_HUGE_PAGES says (#1109), before any arena is reserved; a compile's
-    // huge pages unadvised where the host gives them to every mapping (#1213).
-    arena_page_policy(getenv("BUSTER_HUGE_PAGES"), source || compiles);
+    // huge pages unadvised where the host gives them to every mapping (#1213), and a link's of other compilers' objects
+    // (#4273), whose advised arenas' faults compacted the 9700X's memory for 18% of a debug link's samples on one lane
+    // and 24% on eight.
+    const bool links = argc >= 2 && strcmp(argv[1], "link-foreign") == 0;
+    arena_page_policy(getenv("BUSTER_HUGE_PAGES"), source || compiles || links);
 #if BUSTER_SANITIZER_RESOURCES
     const char* no_threads = getenv("BUSTER_TEST_NO_LANE_THREADS");
     lane_test_resources.no_threads = no_threads != 0 && strcmp(no_threads, "1") == 0;

@@ -785,6 +785,17 @@ static void fixture_driver_root_controls(FixtureTest* test)
     char root[PATH_MAX];
     char original[PATH_MAX];
     char path[PATH_MAX];
+    // Resolve the configured Clang server before the children enter the private fixture directory.
+    // The differential row keeps its standalone Clang as an independent reference.
+    const char* server = getenv("BUSTER_CLANG_SERVER");
+    const char* differential = getenv("BUSTER_DRIVER_DIFFERENTIAL");
+    const bool serve = server != NULL && server[0] != '\0' && (differential == NULL || differential[0] == '\0');
+    char server_path[PATH_MAX];
+    const bool server_ready = !serve || realpath(server, server_path) != NULL;
+    if (!server_ready)
+    {
+        fixture_expect(test, false, "resolve the configured Clang server for the driver recovery fixtures");
+    }
     bool ready = test_fixture_path(root, sizeof(root), test->work, "driver-root-fixtures") &&
                  test_fixture_path(original, sizeof(original), test->repo, "tests") && fixture_copy_tree(test, original, root);
     fixture_expect(test, ready, "copy driver fixtures for an explicit-root recovery contract");
@@ -799,7 +810,7 @@ static void fixture_driver_root_controls(FixtureTest* test)
             fixture_write(test, path, declaration, sizeof(declaration) - 1);
     const char* const arguments[] = {
         test->compiler, "test-checker-driver", "--clang", test->clang, "--executable", test->compiler,
-        "--fixtures", root, "--attribute-recovery-only", "--in-process", NULL,
+        "--fixtures", root, "--attribute-recovery-only", "--in-process", serve && server_ready ? "--clang-server" : NULL, server_path, NULL,
     };
     if (ready)
     {

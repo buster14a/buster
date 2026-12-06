@@ -389,7 +389,7 @@ static const ChangesModule changes_modules[] = {
     // tokens out, and Tier 0 writes each entry's first record, so a change to them changes the build pass's input.
     {
         .name = "check_debug",
-        .sources = "c_check_debug[a-z0-9_]*|c_check_program_emit|c_check_program_lower|debug|tier0",
+        .sources = "c_check_debug[a-z0-9_]*|c_check_program_emit|c_check_program_lower|debug|tier0|typed_stream",
     },
     // Every pass in the same states (the synthetic raw rows, their lines and the rows kept, besides the two above),
     // where the rows' own passes change: c_check_debug.c's code and debug.c's. Every pass's samples took 22 s, most of
@@ -474,7 +474,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .name = "backend-source",
         .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
                    "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|"
-                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|calling_convention(_builtins)?|"
+                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|calling_convention(_builtins)?|"
                    "branch_sizing|unwind[a-z0-9_]*|debug|link|lane|x86_64_encoder|x86_semantics|x86_target[a-z0-9_]*|"
                    "x86_match|assembler[a-z0-9_]*|object_writer|bind|import|runtime",
     },
@@ -495,14 +495,14 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
                    "c_lowering|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
                    "c_types_transparent|c_types_sugar|branch_sizing|calling_convention(_builtins)?|debug|foreign_test|lane|link|object_writer|"
-                   "object_writer_test|tier0|unwind[a-z0-9_]*|x86_64_encoder|x86_semantics|x86_target[a-z0-9_]*|"
+                   "object_writer_test|tier0|typed_stream|unwind[a-z0-9_]*|x86_64_encoder|x86_semantics|x86_target[a-z0-9_]*|"
                    "x86_match|assembler[a-z0-9_]*|bind|import|runtime",
     },
     {
         .name = "check-lanes",
         .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
                    "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|"
-                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|calling_convention(_builtins)?|"
+                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|calling_convention(_builtins)?|"
                    "branch_sizing|unwind[a-z0-9_]*|debug|link|object_writer|import|lane|x86_64_encoder|x86_semantics|"
                    "x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|bind|runtime",
     },
@@ -510,7 +510,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .name = "check-units",
         .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
                    "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|"
-                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|calling_convention(_builtins)?|"
+                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|calling_convention(_builtins)?|"
                    "branch_sizing|unwind[a-z0-9_]*|debug|link|object_writer|import|lane|x86_64_encoder|x86_semantics|"
                    "x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|bind|runtime|profile",
     },
@@ -588,7 +588,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
     },
     {
         .name = "ir-lowering",
-        .sources = "ir|ir_validate|ir_benchmark|ir_lower[a-z0-9_]*|ssa|ssa_ir|dataflow|dominators|tier0[a-z0-9_]*|"
+        .sources = "ir|ir_validate|ir_benchmark|ir_lower[a-z0-9_]*|ssa|ssa_ir|dataflow|dominators|tier0[a-z0-9_]*|typed_stream|"
                    "c_types|calling_convention(_builtins)?|link|object_writer|lane|x86_64_encoder|x86_semantics",
     },
     {
@@ -606,7 +606,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .sources = "ir|ir_validate|ir_lower[a-z0-9_]*|ir_source[a-z0-9_]*|ir_optimize[a-z0-9_]*|ssa|ssa_ir|dominators|c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|"
                    "c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|"
                    "c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|"
-                   "tier0[a-z0-9_]*|calling_convention|branch_sizing|unwind[a-z0-9_]*|debug|link|lane|x86_64_encoder|"
+                   "tier0[a-z0-9_]*|typed_stream|calling_convention|branch_sizing|unwind[a-z0-9_]*|debug|link|lane|x86_64_encoder|"
                    "x86_semantics|x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|object_writer|bind|import|runtime",
     },
     {
@@ -629,7 +629,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .name = "lowering-source",
         .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
                    "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|"
-                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|calling_convention(_builtins)?|"
+                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|calling_convention(_builtins)?|"
                    "branch_sizing|unwind[a-z0-9_]*|debug|link|object_writer|import|lane|x86_64_encoder|x86_semantics|"
                    "x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|bind|runtime",
     },
@@ -676,7 +676,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
     {
         .name = "streaming",
         .sources = "streaming[a-z0-9_]*|unwind[a-z0-9_]*|debug|executable(_impl)?|link[a-z0-9_]*|object_writer[a-z0-9_]*|"
-                   "c_types|calling_convention(_builtins)?|lane|tier0|tier0_generate|x86_64_encoder|x86_semantics|branch_sizing",
+                   "c_types|calling_convention(_builtins)?|lane|tier0|tier0_generate|typed_stream|x86_64_encoder|x86_semantics|branch_sizing",
     },
     {
         // #939's certificates of tier1_cfg.c's allocations of real C's functions: the corpus's preparation, as
@@ -686,7 +686,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .sources = "tier1_certificate[a-z0-9_]*|tier1_cfg[a-z0-9_]*|tier1_allocate|dataflow|ir|ir_validate|ir_lower[a-z0-9_]*|ir_source[a-z0-9_]*|"
                    "ssa|ssa_ir|dominators|c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
                    "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
-                   "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|calling_convention|branch_sizing|unwind[a-z0-9_]*|"
+                   "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|calling_convention|branch_sizing|unwind[a-z0-9_]*|"
                    "debug|link|lane|x86_64_encoder|x86_semantics|x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|object_writer|"
                    "bind|import|runtime",
     },
@@ -699,7 +699,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
                    "tier1_rematerialize|tier1_liveness|tier1_cfg[a-z0-9_]*|tier1_allocate|ir_optimize[a-z0-9_]*|dataflow|ir|ir_validate|ir_lower[a-z0-9_]*|"
                    "ir_source[a-z0-9_]*|ssa|ssa_ir|dominators|c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|"
                    "c_lexer[a-z0-9_]*|c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
-                   "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|calling_convention|branch_sizing|unwind[a-z0-9_]*|"
+                   "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|calling_convention|branch_sizing|unwind[a-z0-9_]*|"
                    "debug|link|lane|x86_64_encoder|x86_semantics|x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|object_writer|"
                    "bind|import|runtime",
     },
@@ -709,7 +709,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
     },
     {
         .name = "unwind",
-        .sources = "unwind[a-z0-9_]*|debug[a-z0-9_]*|c_types|calling_convention(_builtins)?|lane|tier0|tier0_generate|"
+        .sources = "unwind[a-z0-9_]*|debug[a-z0-9_]*|c_types|calling_convention(_builtins)?|lane|tier0|tier0_generate|typed_stream|"
                    "x86_64_encoder|x86_semantics|branch_sizing",
     },
     {
@@ -2191,6 +2191,13 @@ static const ChangesFixture changes_fixtures[] = {
         .measured = "backend backend-source check-debug",
     },
     {
+        .name = "the typed stream's rules (#3817), Tier 0's input, select what Tier 0's code does",
+        .files = "src/buster/compiler/typed_stream.c",
+        .outputs_true = "check_debug",
+        .outputs_false = "check_debug_rows checker",
+        .measured = "backend backend-source check-debug ir-lowering ir-source lowering-source",
+    },
+    {
         .name = "the -g rows' own passes",
         .files = "src/buster/compiler/c_check_debug.c",
         .outputs_true = "check_debug check_debug_rows checker",
@@ -3190,7 +3197,7 @@ static bool changes_oracle_policy(Text workflow, Text row)
         hosted_vector |= job == 1 && text_equal_c(line, BUSTER_CHANGES_VECTOR_ROWS);
         hosted_calls |= job == 1 && text_equal_c(line, "    uses: " BUSTER_CHANGES_ROW_WORKFLOW_USES);
         native_needs |= job == 2 && text_equal_c(line, "    needs: [changes, evidence, test, fuzz, prepare-zen5]");
-        native_success |= job == 2 && text_equal_c(line, "    if: ${{ !cancelled() && github.repository_id == '1421805693' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && (inputs.measurement_bundle != 'qualify' || needs.prepare-zen5.result == 'success') && ((needs.test.result == 'success' && (needs.fuzz.result == 'success' || ((github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.scope == 'plain')) && needs.fuzz.result == 'skipped'))) || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.hosted == 'reused' && needs.test.result == 'skipped' && needs.fuzz.result == 'skipped')) }}");
+        native_success |= job == 2 && text_equal_c(line, "    if: ${{ !cancelled() && github.repository_id == '1421805693' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && (needs.evidence.outputs.bundle == 'host' || needs.prepare-zen5.result == 'success') && ((needs.test.result == 'success' && (needs.fuzz.result == 'success' || ((github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.scope == 'plain')) && needs.fuzz.result == 'skipped'))) || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.hosted == 'reused' && needs.test.result == 'skipped' && needs.fuzz.result == 'skipped')) }}");
         native_modes |= job == 2 && text_equal_c(line, "      BUSTER_ORACLE_CACHE: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog')) && 'check' || 'use' }}");
         native_revision |= job == 2 && text_equal_c(line, "          ref: ${{ github.sha }}");
         const bool comment = line.length > 8 && memcmp(line.data, "        #", 9) == 0;
@@ -3374,6 +3381,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     valid = valid && strstr(preparation, "      BUSTER_CAMPAIGN_REQUEST: ${{ inputs.campaign_request }}\n") != NULL;
     valid = valid && strstr(preparation, "      BUSTER_NIGHTLY_REQUEST: ${{ inputs.request }}\n") != NULL;
     valid = valid && strstr(preparation, "      BUSTER_CAMPAIGN_NATIVE_MODE: ${{ needs.evidence.outputs.native == 'run' && 'full' || needs.evidence.outputs.native }}\n") != NULL;
+    valid = valid && strstr(preparation, "          if [ -n \"${BUSTER_BUNDLE_RUNTIME_DIGEST:-}\" ]; then\n              export BUSTER_PRODUCT=\"$BUSTER_BENCHMARK_BUILDS\"\n          fi\n") != NULL;
     valid = valid && strstr(execution, "    needs: [changes, evidence, benchmark-prepare]\n") != NULL;
     valid = valid && strstr(execution, "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' }}\n") != NULL;
     valid = valid && strstr(execution, "      max-parallel: 1\n") != NULL && strstr(execution, "      fail-fast: false\n") != NULL;
@@ -3393,7 +3401,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     // Qualification compares the persisted campaign's binaries even when preparation is reused. Its artifacts
     // stay in this job's temporary directory, outside the scratch directory campaign-step gives the command.
     const ChangesSteps preparation_steps = changes_split_steps(prepare);
-    const ChangesStep* download = changes_find_step(&preparation_steps, text_c("Download-the-successfully-prepared-qualification-bundle"));
+    const ChangesStep* download = changes_find_step(&preparation_steps, text_c("Download-the-successfully-prepared-measurement-bundle"));
     const ChangesStep* install = changes_find_step(&preparation_steps, text_c("Verify-the-bundle-before-executing-any-of-its-programs"));
     const ChangesStep* capture = changes_find_step(&preparation_steps, text_c("Capture-hosted-and-host-built-compiler-behavior-under-the-existing-lock"));
     const ChangesStep* upload = changes_find_step(&preparation_steps, text_c("Preserve-complete-or-interrupted-bundle-qualification-evidence"));
@@ -3407,22 +3415,26 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     const char* raddebugger_body = raddebugger != NULL ? text_terminated(raddebugger->body) : "";
     const char* bundle_report = text_terminated(changes_campaign_job(workflow, "zen5-bundle-report"));
     valid = valid && strstr(preparation, "      bundle_capture_digest: ${{ steps.zen5_capture.outputs.capture_digest }}\n") != NULL;
-    valid = valid && strstr(download_body, "        if: inputs.measurement_bundle == 'qualify'\n        timeout-minutes: 4\n") != NULL;
+    valid = valid && strstr(download_body, "        if: needs.evidence.outputs.bundle == 'qualify' || (env.BUSTER_CAMPAIGN_BUNDLE == 'yes' && steps.campaign_tree.outputs.prepare != 'false')\n        timeout-minutes: 4\n") != NULL;
     valid = valid && strstr(download_body, "          ARTIFACT: ${{ needs.prepare-zen5.outputs.artifact }}\n") != NULL;
     valid = valid && strstr(download_body, "        run: bash tools/ci/zen5-bundle.sh download \"$ARTIFACT\" \"$RUNNER_TEMP/zen5-download\"\n") != NULL;
     valid = valid && strstr(download_body, "continue-on-error:") == NULL;
     valid = valid && download != NULL && install != NULL && download < install;
-    valid = valid && strstr(install_body, "        run: bash tools/ci/zen5-bundle.sh install \"$RUNNER_TEMP/zen5-download\" \"$DIGEST\" \"$IDENTITY_DIGEST\" \"$RUNNER_TEMP/zen5-installed\"\n") != NULL;
+    valid = valid && strstr(install_body, "          DIGEST: ${{ needs.prepare-zen5.outputs.digest }}\n          IDENTITY_DIGEST: ${{ needs.prepare-zen5.outputs.identity_digest }}\n") != NULL;
+    valid = valid && strstr(install_body, "          BUSTER_BUNDLE_ATTEMPT: ${{ needs.prepare-zen5.outputs.producer_attempt }}\n") != NULL;
+    valid = valid && strstr(install_body, "              bash tools/ci/zen5-bundle.sh install-runtime \"${arguments[@]}\" \"$BUSTER_CAMPAIGN_TREE\" \"$BUSTER_CAMPAIGN_DIRECTORY/bundle-runtime\"\n") != NULL;
+    valid = valid && strstr(install_body, "              bash tools/ci/zen5-bundle.sh install \"${arguments[@]}\"\n") != NULL;
+    valid = valid && strstr(install_body, "continue-on-error:") == NULL;
     valid = valid && strstr(install_body, "tools/ci/campaign-step.sh") == NULL;
-    valid = valid && strstr(capture_body, "        if: inputs.measurement_bundle == 'qualify'\n") != NULL;
+    valid = valid && strstr(capture_body, "        if: needs.evidence.outputs.bundle == 'qualify'\n") != NULL;
     valid = valid && strstr(capture_body, "        shell: bash tools/ci/campaign-step.sh {0}\n") != NULL;
     valid = valid && strstr(capture_body, "          BUNDLE: ${{ steps.zen5_install.outputs.installed }}\n") != NULL;
     valid = valid && strstr(capture_body, "          CAPTURE: ${{ runner.temp }}/zen5-qualification-record\n") != NULL;
     valid = valid && strstr(capture_body, "        run: bash tools/ci/zen5-qualify.sh capture \"$BUNDLE\" \"$CAPTURE\"\n") != NULL;
     valid = valid && strstr(upload_body, "          path: ${{ runner.temp }}/zen5-qualification-record/\n") != NULL;
-    valid = valid && strstr(cleanup_body, "        if: ${{ always() && inputs.measurement_bundle == 'qualify' }}\n") != NULL;
+    valid = valid && strstr(cleanup_body, "        if: ${{ always() && needs.evidence.outputs.bundle != 'host' }}\n") != NULL;
     valid = valid && strstr(cleanup_body, "        run: rm -rf -- \"$RUNNER_TEMP/zen5-installed\" \"$RUNNER_TEMP/zen5-download\"\n") != NULL;
-    valid = valid && strstr(raddebugger_body, "        if: steps.campaign_tree.outputs.prepare != 'false'\n") != NULL;
+    valid = valid && strstr(raddebugger_body, "        if: steps.campaign_tree.outputs.prepare != 'false' && env.BUSTER_CAMPAIGN_BUNDLE != 'yes'\n") != NULL;
     valid = valid && strstr(raddebugger_body, "        shell: bash tools/ci/campaign-step.sh {0}\n") != NULL;
     valid = valid && strstr(bundle_report, "    needs: [benchmark-prepare, prepare-zen5]\n") != NULL;
     valid = valid && strstr(bundle_report, "          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmark-prepare.outputs.bundle_capture_digest }}\n") != NULL;
@@ -3493,6 +3505,7 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         const char* after;
     } mutants[] = {
         { "      BUSTER_CAMPAIGN_NATIVE_MODE: ${{ needs.evidence.outputs.native == 'run' && 'full' || needs.evidence.outputs.native }}\n", "      BUSTER_CAMPAIGN_NATIVE_MODE: smoke\n" },
+        { "          if [ -n \"${BUSTER_BUNDLE_RUNTIME_DIGEST:-}\" ]; then\n              export BUSTER_PRODUCT=", "          if true; then\n              export BUSTER_PRODUCT=" },
         { "      max-parallel: 1\n", "      max-parallel: 10\n" },
         { "      fail-fast: false\n", "      fail-fast: true\n" },
         { "    timeout-minutes: ${{ matrix.minutes }}\n", "    timeout-minutes: 25\n" },
@@ -3509,16 +3522,18 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         { "        run: bash tools/ci/campaign.sh collect \"$RUNNER_TEMP/campaign-evidence\"\n", "        run: true\n" },
         { "          RECORD_HARDWARE_PROTOCOL: campaign\n", "          RECORD_HARDWARE_PROTOCOL: single\n" },
         { "      bundle_capture_digest: ${{ steps.zen5_capture.outputs.capture_digest }}\n", "" },
-        { "      - name: Download the successfully prepared qualification bundle\n        if: inputs.measurement_bundle == 'qualify'\n        timeout-minutes: 4\n", "      - name: Download the successfully prepared qualification bundle\n        if: inputs.measurement_bundle == 'qualify'\n" },
+        { "      - name: Download the successfully prepared measurement bundle\n        if: needs.evidence.outputs.bundle == 'qualify' || (env.BUSTER_CAMPAIGN_BUNDLE == 'yes' && steps.campaign_tree.outputs.prepare != 'false')\n        timeout-minutes: 4\n", "      - name: Download the successfully prepared measurement bundle\n        if: needs.evidence.outputs.bundle == 'qualify' || (env.BUSTER_CAMPAIGN_BUNDLE == 'yes' && steps.campaign_tree.outputs.prepare != 'false')\n" },
         { "          ARTIFACT: ${{ needs.prepare-zen5.outputs.artifact }}\n", "          ARTIFACT: other-run\n" },
-        { "        run: bash tools/ci/zen5-bundle.sh install", "        shell: bash tools/ci/campaign-step.sh {0}\n        run: bash tools/ci/zen5-bundle.sh install" },
-        { "      - name: Capture hosted and host-built compiler behavior under the existing lock\n        if: inputs.measurement_bundle == 'qualify'\n", "      - name: Capture hosted and host-built compiler behavior under the existing lock\n        if: inputs.measurement_bundle == 'qualify' && steps.campaign_tree.outputs.prepare != 'false'\n" },
+        { "          IDENTITY_DIGEST: ${{ needs.prepare-zen5.outputs.identity_digest }}\n", "          IDENTITY_DIGEST: other-run\n" },
+        { "              bash tools/ci/zen5-bundle.sh install-runtime", "              bash tools/ci/zen5-bundle.sh install" },
+        { "              bash tools/ci/zen5-bundle.sh install-runtime", "        shell: bash tools/ci/campaign-step.sh {0}\n              bash tools/ci/zen5-bundle.sh install-runtime" },
+        { "      - name: Capture hosted and host-built compiler behavior under the existing lock\n        if: needs.evidence.outputs.bundle == 'qualify'\n", "      - name: Capture hosted and host-built compiler behavior under the existing lock\n        if: needs.evidence.outputs.bundle == 'qualify' && steps.campaign_tree.outputs.prepare != 'false'\n" },
         { "        shell: bash tools/ci/campaign-step.sh {0}\n        run: bash tools/ci/zen5-qualify.sh capture", "        shell: bash\n        run: bash tools/ci/zen5-qualify.sh capture" },
         { "          CAPTURE: ${{ runner.temp }}/zen5-qualification-record\n", "          CAPTURE: ${{ runner.temp }}/campaign-capture\n" },
         { "        run: bash tools/ci/zen5-qualify.sh capture \"$BUNDLE\" \"$CAPTURE\"\n", "        run: bash tools/ci/zen5-qualify.sh capture \"$BUNDLE\" \"$RUNNER_TEMP/zen5-qualification-record\"\n" },
         { "          path: ${{ runner.temp }}/zen5-qualification-record/\n", "          path: ${{ runner.temp }}/campaign-capture/\n" },
         { "      - name: Remove this job's installed measurement bundle\n", "      - name: Removed bundle cleanup\n" },
-        { "      - name: Fetch the RAD Debugger's sources at their pinned commit\n        if: steps.campaign_tree.outputs.prepare != 'false'\n", "      - name: Fetch the RAD Debugger's sources at their pinned commit\n        if: true\n" },
+        { "      - name: Fetch the RAD Debugger's sources at their pinned commit\n        if: steps.campaign_tree.outputs.prepare != 'false' && env.BUSTER_CAMPAIGN_BUNDLE != 'yes'\n", "      - name: Fetch the RAD Debugger's sources at their pinned commit\n        if: true\n" },
         { "        shell: bash tools/ci/campaign-step.sh {0}\n        run: bash tools/ci/fetch-raddebugger.sh", "        shell: bash\n        run: bash tools/ci/fetch-raddebugger.sh" },
         { "    needs: [benchmark-prepare, prepare-zen5]\n", "    needs: [benchmarks, prepare-zen5]\n" },
         { "          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmark-prepare.outputs.bundle_capture_digest }}\n", "          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmarks.outputs.bundle_capture_digest }}\n" },
@@ -3857,12 +3872,15 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
     }
 }
 
+static const char changes_vector_product_wait[] =
+    "\n      - name: Wait for the vector configuration's product\n        id: product\n        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'\n        uses: ./.github/actions/vector-runtime\n";
+
 // The hosted rows' workflow, which the test job calls for each row (#2032; docs/ci.md, "Shared row products"). Both its
 // jobs take the row's settings from the workflow's environment and check out the triggering commit with the verified
 // hosted inputs. A native row's shards build their own compiler (the x86-64 rows, whose portable compiler one job built
 // for their shards, are gone with the scalar host, #2924). A vector configuration's item 1 builds,
 // checks ownership, packs and publishes its product under a name with the attempt and the SHA-256, and its other items
-// build nothing: they wait for it (`vector-draw.sh product`), download it by that name and install it by that SHA-256
+// wait for it (`vector-draw.sh product`), download it by name and verify its SHA-256 before installation
 // (#2033). Nothing comes from a cache or another run. This pins the repository's YAML spelling, as the other policies
 // do; it is not a general YAML evaluator.
 static bool changes_row_policy(Text row)
@@ -3883,7 +3901,6 @@ static bool changes_row_policy(Text row)
         { 2, "        if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')" },
         { 2, "        run: bash tools/ci/feedback.sh build \"$RUNNER_TEMP/feedback-build\"" },
         { 2, "        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'" },
-        { 2, "        uses: ./.github/actions/vector-runtime" },
         { 2, "          script: bash tools/ci/vector-draw.sh product \"$BUSTER_SANITIZER\"" },
         { 2, "          name: ${{ steps.product.outputs.name }}" },
         { 2, "          DIGEST: ${{ steps.product.outputs.digest }}" },
@@ -3922,7 +3939,7 @@ static bool changes_row_policy(Text row)
     }
     // Products stay in their run: no cache, and no download of another run's artifacts.
     const char* text = text_terminated(row);
-    return valid && strstr(text, "actions/cache") == NULL && strstr(text, "run-id:") == NULL && strstr(text, "github-token:") == NULL;
+    return valid && strstr(text, changes_vector_product_wait) != NULL && strstr(text, "actions/cache") == NULL && strstr(text, "run-id:") == NULL && strstr(text, "github-token:") == NULL;
 }
 
 static void changes_test_row_policy(ChangesTest* test, Text row)
@@ -3939,7 +3956,7 @@ static void changes_test_row_policy(ChangesTest* test, Text row)
         { "  draw-1:", "        if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')", "        if: false", "native rows unbuilt" },
         { "  draw-1:", "        if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')", "        if: env.BUSTER_SHARD != '' && inputs.host_arch != 'x86-64'", "every vector item builds its own" },
         { "  draw-1:", "          script: bash tools/ci/vector-draw.sh product \"$BUSTER_SANITIZER\"", "          script: 'true'", "a vector item that doesn't wait for its product" },
-        { "  draw-1:", "        uses: ./.github/actions/vector-runtime", "        uses: ./unrelated-action", "a vector product wait without the artifact runtime" },
+        { "  draw-1:", "        uses: ./.github/actions/vector-runtime\n        env:\n          GH_TOKEN:", "        uses: ./unrelated-action\n        env:\n          GH_TOKEN:", "a vector product wait without the artifact runtime" },
         { "  draw-1:", "          DIGEST: ${{ steps.product.outputs.digest }}", "          DIGEST: ''", "an unchecked vector digest" },
         { "  draw-1:", "          name: ${{ steps.product.outputs.name }}", "          name: ${{ steps.product.outputs.name }}\n          run-id: 1", "another run's vector product" },
         { "  draw-1:", "          name: ${{ steps.probe.outputs.product }}-${{ env.BUSTER_SANITIZER }}-${{ steps.pack.outputs.digest }}", "          name: ${{ steps.probe.outputs.product }}-${{ env.BUSTER_SANITIZER }}", "a vector product named without its SHA-256" },
@@ -4201,7 +4218,7 @@ static bool changes_sqlite_policy(Text workflow, Text row)
         { 1, "\n          git worktree add --detach \"$RUNNER_TEMP/sqlite-base\" \"$base\"\n          cd \"$RUNNER_TEMP/sqlite-base\"\n          ./build.sh --config Release --jobs \"$(nproc)\"\n" },
         { 2, "\n        if: inputs.compare-sqlite && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n2'\n        env:\n          SQLITE_EXPECT_STABLE: ${{ inputs.sqlite-stable }}\n        run: |\n" },
         { 2, "\n          sqlite=\"$BUSTER_CORPUS/sqlite\"\n          options=(-c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE \"-I$sqlite\" \"$sqlite/sqlite3.c\")\n" },
-        { 2, "\n          \"$RUNNER_TEMP/sqlite-base/build/compiler\" \"${options[@]}\" -o \"$RUNNER_TEMP/base-sqlite.o\"\n          \"$BUSTER_COMPILER\" \"${options[@]}\" -o \"$RUNNER_TEMP/pr-sqlite.o\"\n          bash tools/ci/compare-sqlite-objects.sh \"$RUNNER_TEMP/base-sqlite.o\" \"$RUNNER_TEMP/pr-sqlite.o\" \"$SQLITE_EXPECT_STABLE\"\n" },
+        { 2, "\n          \"$RUNNER_TEMP/sqlite-base/build/compiler\" --tape \"${options[@]}\" -o \"$RUNNER_TEMP/base-sqlite.o\"\n          \"$BUSTER_COMPILER\" \"${options[@]}\" -o \"$RUNNER_TEMP/pr-sqlite.o\"\n          bash tools/ci/compare-sqlite-objects.sh \"$RUNNER_TEMP/base-sqlite.o\" \"$RUNNER_TEMP/pr-sqlite.o\" \"$SQLITE_EXPECT_STABLE\"\n" },
     };
     for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
     {
@@ -4393,7 +4410,7 @@ static bool changes_vector_policy(Text row, Text host_isa, Text settings, Text p
     static const char* const required[] = {
         "\n          case \" $BUSTER_VECTOR_CONFIGURATIONS \" in\n              *\" $BUSTER_SANITIZER \"*) ;;\n",
         "\n          test \"${BUSTER_VECTOR_ITEM:0:1}\" = \"${BUSTER_SANITIZER:0:1}\"\n          test \"${BUSTER_VECTOR_ITEM:1}\" = \"$BUSTER_SHARD\"\n",
-        "\n      - name: Wait for the vector configuration's product\n        id: product\n        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'\n        uses: ./.github/actions/vector-runtime\n",
+        changes_vector_product_wait,
         "\n          script: bash tools/ci/vector-draw.sh product \"$BUSTER_SANITIZER\"\n",
         "\n      - name: Record that the vector builder has finished publishing\n        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' }}\n",
         "\n          name: ${{ steps.probe.outputs.prefix }}-builder-${{ env.BUSTER_SANITIZER }}-ended\n          path: ${{ runner.temp }}/vector-draw/record\n          overwrite: false\n",
@@ -4457,7 +4474,7 @@ static void changes_test_vector_policy(ChangesTest* test, Text row, Text host_is
         { 0, "            bash \"$RUNNER_TEMP/vector-draw.sh\" take ", "            true ", "candidates that take an item without an assignment" },
         { 0, "        uses: ./.vector-draw-script/.github/actions/vector-runtime", "        uses: ./unrelated-action", "a candidate without runtime artifact polling" },
         { 0, "        id: assign\n        uses: ./.vector-draw-script/.github/actions/vector-runtime", "        id: assign\n        uses: ./unrelated-action", "a collector without runtime artifact polling" },
-        { 0, "        uses: ./.github/actions/vector-runtime", "        uses: ./unrelated-action", "a product wait without runtime artifact polling" },
+        { 0, "        uses: ./.github/actions/vector-runtime\n        env:\n          GH_TOKEN:", "        uses: ./unrelated-action\n        env:\n          GH_TOKEN:", "a product wait without runtime artifact polling" },
         { 0, "            .github/actions/vector-runtime\n", "", "a sparse checkout without the artifact runtime" },
         { 0, "            bash \"$RUNNER_TEMP/vector-draw.sh\" take ", "            rm -rf -- \"$GITHUB_WORKSPACE/.vector-draw-script\"\n            bash \"$RUNNER_TEMP/vector-draw.sh\" take ", "a polling step that removes its runtime helper" },
         { 0, "            cat \"$RUNNER_TEMP/vector-assignment\"", "            gh api repos/owner/repo/actions/runs/1/artifacts?per_page=100\n            cat \"$RUNNER_TEMP/vector-assignment\"", "REST artifact polling restored in the collector" },

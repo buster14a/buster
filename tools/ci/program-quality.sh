@@ -13,7 +13,11 @@ action=${1:-capture}
 compile_capture()
 {
     local evidence=$1 destination=$2
-    test "$(git -C "$evidence" rev-parse HEAD)" = "$performance_commit"
+    if [ -n "${BUSTER_BUNDLE_RUNTIME_DIGEST:-}" ] && [ "$evidence" = "${BUSTER_BENCHMARK_BUILDS:?}/harness/program-quality" ]; then
+        test "$(cat "$evidence/REVISION")" = "$performance_commit"
+    else
+        test "$(git -C "$evidence" rev-parse HEAD)" = "$performance_commit"
+    fi
     timeout --kill-after=5s 30s "${CC:-clang}" -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror \
         -I "$root/tools/performance" -I "$root/src/buster/compiler" \
         "$evidence/$performance_directory/capture.c" -lm -o "$destination"
@@ -67,7 +71,7 @@ case "$action" in
             begin="${BUSTER_CAMPAIGN_DIRECTORY:?}/state/blocks/$BUSTER_CAMPAIGN_BLOCK/attempts/$BUSTER_CAMPAIGN_ATTEMPT/begin.json"
             # /proc/uptime's first clock includes suspend, as does the block ledger.
             limit=$(jq -er --arg uptime "$(awk '{print $1}' /proc/uptime)" '
-                (.budget_ms - ((($uptime|tonumber) * 1000) - (.started_boottime_ns/1000000))) | floor
+                .record | (.budget_ms - ((($uptime|tonumber) * 1000) - (.started_boottime_ns/1000000))) | floor
             ' "$begin")
         fi
         if [ "$limit" -gt 180000 ]; then limit=180000; fi
@@ -114,6 +118,7 @@ case "$action" in
             echo 'program-quality: incompatible compiler build recipes' >&2
             exit 1
         fi
+        recipe=$(printf '%s\n' "$base_config" "BUSTER_EXIT_HELPER=${BUSTER_EXIT_HELPER:-auto}" | sha256sum | cut -d' ' -f1)
         if [ "$(capture_budget)" -le 60000 ]; then
             failure_reason='Insufficient remaining job/step budget for preparation, capture and evidence retention.'
             echo 'program-quality: insufficient job/step time for preparation, capture and evidence retention' >&2
@@ -121,8 +126,12 @@ case "$action" in
         fi
         evidence="$RUNNER_TEMP/program-quality-evidence"
         failure_reason='The reviewed capture harness could not be fetched within its preparation budget.'
-        timeout --kill-after=5s 30s bash tools/ci/fetch-performance.sh "$performance_commit" "$performance_directory" "$evidence" \
-            > "$output/preparation.log" 2>&1
+        if [ -n "${BUSTER_BUNDLE_RUNTIME_DIGEST:-}" ]; then
+            evidence="$BUSTER_BENCHMARK_BUILDS/harness/program-quality"
+        else
+            timeout --kill-after=5s 30s bash tools/ci/fetch-performance.sh "$performance_commit" "$performance_directory" "$evidence" \
+                > "$output/preparation.log" 2>&1
+        fi
         capture="$RUNNER_TEMP/program-quality-capture"
         failure_reason='The reviewed capture harness could not be built within its preparation budget.'
         compile_capture "$evidence" "$capture" >> "$output/preparation.log" 2>&1
@@ -133,7 +142,7 @@ case "$action" in
         mv "$output/request.tmp" "$output/request.json"
         arguments=(--plan "$root/$plan" --profile "$profile" --budget-ms "$budget" --base "$base" --candidate "$candidate"
             --base-revision "$PROGRAM_QUALITY_BASE" --candidate-revision "$GITHUB_SHA" --clang "$(command -v clang)"
-            --fixtures "$evidence/$performance_directory" --recipe "$base_config" --host "${PROGRAM_QUALITY_HOST:?}"
+            --fixtures "$evidence/$performance_directory" --recipe "$recipe" --host "${PROGRAM_QUALITY_HOST:?}"
             --output "$output/capture")
         if [ "$profile" = nightly ]; then
             # Existing nightly measurements prepare and verify these exact

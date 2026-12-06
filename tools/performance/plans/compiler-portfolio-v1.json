@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "case": "compiler-portfolio-v1",
+  "observation": "procbench-paired-v1",
+  "unit": "block",
+  "layouts": ["fixed-executable-pair"],
+  "sessions": 1,
+  "rounds": 24,
+  "rounds_per_block": 6,
+  "copies": 1,
+  "warmups": 1,
+  "metrics": [
+    {"name": "settled_ms", "role": "primary", "budget_ppm": 30000},
+    {"name": "tree_cpu_ms", "role": "diagnostic", "budget_ppm": 30000},
+    {"name": "driver_peak_kib", "role": "diagnostic", "budget_ppm": 30000}
+  ]
+}

@@ -270,6 +270,13 @@ zero masks to `x86_zen5_rows.c`, build, and on the 9700X run `measure-x86-zen5
 file. CI reproduces three eighths of the rows on the 9700X (`--check --sample 8`
 with `--offset` 0, 1 and 2).
 
+The register `KORTESTD` check accepts the documented half-cycle mode when all
+independent passes stay within 1/32 cycle of it and the independent loop has
+the archived code hash. The model still uses its committed one-cycle value,
+and the check still requires the other columns. The original measurements
+record both modes for those loop bytes. Two full-request invocations recorded
+the half-cycle mode throughout. [Original measurements](https://github.com/buster14a/buster-performance/tree/bc0d91079228ea73939dea045226c73ccd3fe7dd/docs/measurements/x86-zen5-181-2026-11-07/logs-e9c2e280) · [Full-request evidence](https://github.com/buster14a/buster/actions/runs/47527090046/artifacts/15936463457)
+
 ## The 9700X record
 
 The record, with the scripts, every process's output, the receipt and the
@@ -433,6 +440,25 @@ rows, one macro-op at half a cycle's throughput and a latency of 7.5 cycles (8.5
 of them the load's. The same process printed every other row as committed. No complete function of
 the coverage checks folds such a load, so `test-tier1-emit` checks the fold's expansion at both
 kinds (`tier1_float_unsigned_dword_memory`). With #3767's, the 2,139 rows share 221 IDs. [The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-unsigned-dword-rows-3776-2026-11-30)
+has the process's output.
+
+[#4233](https://github.com/buster14a/buster/issues/4233) added nine rows: the register and memory kinds of
+`comiss` and `comisd` (`COMISS_X_XM32`, `COMISD_X_XM64`) and of their VEX forms, and `fcomip`'s register kind
+(`FCOMIP_ST0_ST`). Tier 1 now compares C's `<`, `<=`, `>` and `>=` by these signaling comparisons, and `==` and `!=` by
+`ucomis` and `fucomip`, as before. One `--missing --table` process on the 9700X (CPU 2, under the lock, built
+`BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0` at the change, with #4235's rows below) measured them: every row is
+its quiet twin's, so the signaling comparisons cost what `ucomis` and `fucomip` do (`comiss` and `comisd` are the
+`ucomiss` and `ucomisd` rows, `fcomip` the `fucomip` row). The one difference is in the VEX forms' memory kinds:
+`vcomiss` and `vcomisd` from memory have the legacy memory rows' throughput, 132/256 of a cycle, where `vucomiss` and
+`vucomisd` have 140/256. The same process printed every other row as committed. The 2,159 rows share 221 IDs.
+
+[#4235](https://github.com/buster14a/buster/issues/4235) added six rows: the register, memory and indexed memory
+kinds of `vcvttss2usi` and `vcvttsd2usi` into a qword (`VCVTTSS2USI_R64_XM32`, `VCVTTSD2USI_R64_XM64`), by which Tier 1
+truncates a floating value to an unsigned I64 on targets with AVX512F, folding a single-use load. The same process
+measured them: the signed `vcvttss2si`'s and `vcvttsd2si`'s values, a latency of 7.5 cycles from a register and 12
+from memory (13 indexed), 4.5 (5.5) of them the load's, and two macro-ops at a throughput of half a cycle from a
+register (140/256 and 148/256 of one from memory). With #4233's,
+the 2,165 rows share 222 IDs: the indexed kind's values are new. [The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-signaling-compares-unsigned-truncations-4233-4235-2026-12-06)
 has the process's output.
 
 ## Consumers

@@ -88,9 +88,9 @@ set(BUSTER_SOURCES
     src/buster/compiler/main_unit_checker.c
     src/buster/compiler/main_unit_check_builtins.c
     src/buster/compiler/main_unit_backend.c
-    src/buster/compiler/c_direct.c
     src/buster/compiler/c_tape.c
     src/buster/compiler/c_tape_g.c
+    src/buster/compiler/c_tape_stream.c
     src/buster/compiler/c_lexer_benchmark.c
     src/buster/compiler/x86_64_encoder_benchmark.c
     src/buster/compiler/lane_benchmark.c
@@ -132,7 +132,7 @@ set(BUSTER_SOURCES
 set(BUSTER_COMPILE_ORDER
     main_unit_checker.c main_unit_backend.c main_unit_frontend.c main_unit_executable.c main_unit_dynamic.c
     main_unit_link.c c_parser_benchmark.c main.c main_unit_x86.c main_unit_types.c main_unit_check_builtins.c
-    c_direct.c c_tape.c c_tape_g.c c_files_benchmark.c c_preprocessor_benchmark.c link_benchmark.c executable_benchmark.c
+    c_tape.c c_tape_g.c c_tape_stream.c c_files_benchmark.c c_preprocessor_benchmark.c link_benchmark.c executable_benchmark.c
     main_unit_assembler.c foreign_benchmark.c tier0_benchmark.c snapshot_benchmark.c x86_64_encoder_benchmark.c
     bind_benchmark.c c_refine_benchmark.c c_checker_benchmark.c import_benchmark.c tier1_select_benchmark.c
     c_lexer_benchmark.c branch_sizing_benchmark.c object_writer_benchmark.c x86_64_disassembler_benchmark.c
@@ -249,7 +249,7 @@ function(buster_settings_normalize)
         set(pgo 0)
     endif()
     set(pgo_train "${BUSTER_PGO_TRAIN}")
-    # BUSTER_PGO_CORPUS names the frozen corpus (tools/ci/fetch-corpus.sh), whose sqlite3.c trains the direct path's
+    # BUSTER_PGO_CORPUS names the frozen corpus (tools/ci/fetch-corpus.sh), whose sqlite3.c trains the tape path's
     # own profile (#3582).
     set(pgo_corpus "${BUSTER_PGO_CORPUS}")
     if(pgo STREQUAL "0")

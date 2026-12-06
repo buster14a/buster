@@ -11,6 +11,11 @@
 // consumption and integration with an unwinder, not a native code-generator unwind producer.
 // benchmark-debug times validation, sizing and writing together, plus final address patching, into reused buffers.
 
+// The link unit also uses this emitter for GNU as input with labels inside an atom.
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_BACKEND
+void link_test_print_bytes(FILE* file, const uint8_t* bytes, uint64_t begin, uint64_t end);
+#endif
+
 #define BUSTER_DEBUG_TEST_BYTES (1u << 20)
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_BACKEND
 static bool debug_test_native_write(const char* object_path, const char* executable_path, const DebugUnit* unit, const DebugOutput* output);
@@ -910,7 +915,8 @@ static bool debug_test_consumers(bool keep, uint32_t way, bool split, const Test
             char path[512];
             snprintf(path, sizeof(path), "%s/section%u", directory, section);
             valid &= debug_test_write_file(path, output.sections[section].bytes, output.sections[section].size);
-            fprintf(source, ".section %s,\"\",@progbits\n.incbin \"%s\"\n", names[section], path);
+            fprintf(source, ".section %s,\"\",@progbits\n", names[section]);
+            link_test_print_bytes(source, output.sections[section].bytes, 0, output.sections[section].size);
         }
         valid &= fclose(source) == 0;
         char path[512];

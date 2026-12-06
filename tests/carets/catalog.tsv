@@ -237,6 +237,8 @@ initialized-member-bound-syntax	initialized-member-bound.c	-	-std=gnu23 -fsyntax
 initialized-member-bound-object	initialized-member-bound.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	invalid array objects retain siblings and initializer operands through the object driver
 initialized-member-bound-valid	initialized-member-bound.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	an ordinary complete array still converts a braced initializer and emits an object
 ranges-extra-warnings	ranges-extra-warnings.c	-	-fsyntax-only	unused operands, array bounds and returned local ranges
+return-value-range	return-value-range.c	-	-std=gnu23 -fsyntax-only	a void return highlights its expression, including grouping and macro calls
+return-value-range-warning	return-value-range.c	-	-std=gnu17 -fsyntax-only -Wno-error=return-mismatch	demoting the return mismatch keeps the expression range
 discarded-array-bounds	discarded-array-bounds.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	discarded declarators retain array bound diagnostics in source order
 discarded-array-bounds-object	discarded-array-bounds.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	discarded array bounds retain diagnostic locations and macro expansion notes
 discarded-array-bounds-valid	discarded-array-bounds.c	-	-std=gnu23 -c -o /dev/null -DVALID_ONLY	well-formed comma declarators keep their array types and bindings

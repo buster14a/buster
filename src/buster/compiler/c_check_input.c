@@ -4678,6 +4678,33 @@ static bool check_input_object_sizes_conflict(const CheckInputReader* reader, ui
     }
     return result;
 }
+
+// An object's or a function's redeclaration inherits the alignment of the declaration before it, where larger than its
+// own (#4162): clang's mergeDeclAttributes copies the earlier one's aligned attributes, and getDeclAlign takes the
+// largest. Into a copy of its attributes, as check_input_naked_inherit's: another reader may borrow the first.
+static void check_input_alignment_inherit(CheckInputReader* reader, uint32_t token, uint32_t previous, CBindingKind kind)
+{
+    CheckInput* input = reader->output;
+    const bool entity = (kind == C_BINDING_OBJECT || kind == C_BINDING_FUNCTION) && check_sparse_wide_present(input->attributes);
+    const CheckInputAttributes* own = entity ? check_input_attributes_at(input, token) : NULL;
+    const uint8_t earlier = entity ? check_input_declared_alignment(check_input_attributes_at(input, previous)) : 0;
+    if (earlier > check_input_declared_alignment(own) && (own == NULL || own->error == CHECK_ATTRIBUTE_ERROR_NONE))
+    {
+        CheckInputAttributes* attributes = BUSTER_ARENA_PUSH_ARRAY(reader->arena, CheckInputAttributes, 1);
+        bool valid = attributes != NULL;
+        if (valid)
+        {
+            *attributes = (CheckInputAttributes){ 0 };
+            valid = own == NULL || check_input_attribute_copy(reader, own, attributes);
+        }
+        input->resource |= !valid;
+        if (valid)
+        {
+            attributes->inherited_alignment_log2 = earlier;
+            check_input_set_attributes_at(input, token, attributes);
+        }
+    }
+}
 #include "c_check_noderef_input.c"
 static const CheckInputAttribute* check_input_naked_attribute(const CheckInputAttributes* attributes);
 static uint32_t check_input_noreturn_keyword(const CheckInputAttributes* attributes);
@@ -13238,13 +13265,14 @@ static bool check_input_main_arguments(const TypeTable* types, TypeId type)
 // GNU's), and with a prototype more than three parameters, or a first one other than int and others other than char **,
 // at the name. Its warnings (static, _Noreturn, variadic, one parameter) don't change the verdict; an inline main, which
 // clang refuses at the inline before these, is its caller's.
-static uint32_t check_input_main(CheckInputReader* reader, TypeId type, uint32_t first, uint32_t name)
+static uint32_t check_input_main(CheckInputReader* reader, TypeId type, uint32_t first, uint32_t name, uint32_t completion)
 {
     const Parser* parser = reader->parser;
     const TypeTable* types = reader->types;
     const TypeId function = type_strip_aligned(types, type);
     uint32_t result = BUSTER_CHECK_NONE;
-    if (!parser->language.gnu && type_strip_aligned(types, type_return(types, function)) != BUSTER_TYPE_INT)
+    const TypeId returned = type_strip_aligned(types, type_return(types, function));
+    if ((parser->language.gnu ? type_unqualified(returned) : returned) != BUSTER_TYPE_INT)
     {
         uint32_t token = first;
         uint32_t qualifiers = 0;
@@ -13253,7 +13281,30 @@ static uint32_t check_input_main(CheckInputReader* reader, TypeId type, uint32_t
         {
             token = check_input_attribute_starts(parser, token, name) ? check_input_skip_attributes(parser, token, name) : token + 1;
         }
-        result = token < name ? token : first;
+        token = token < name ? token : first;
+        if (parser->language.gnu)
+        {
+            const CheckWarningEvent event = {
+                .id = CHECK_WARNING_ID_MAIN_RETURN_TYPE,
+                .kind = CHECK_WARNING_EVENT_MAIN_RETURN_TYPE,
+                .token = token,
+                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+                .completion = completion,
+                .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+            };
+            const CheckWarningNote note = {
+                .kind = CHECK_WARNING_NOTE_MAIN_RETURN_TYPE,
+                .token = token,
+                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                .payload = { .data = token + 1 == name },
+            };
+            check_input_warning_event(reader, &event, &note, 1);
+        }
+        else
+        {
+            result = token;
+        }
     }
     if (result == BUSTER_CHECK_NONE && (types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_PROTOTYPE) != 0)
     {
@@ -14982,7 +15033,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 // A hosted program's main, at file scope or in a block, as clang checks it there too: an inline one
                 // first, at its inline.
                 const uint32_t specifier = is_inline ? check_input_inline_token(parser, first, name) : BUSTER_CHECK_NONE;
-                const uint32_t failed = !is_inline ? check_input_main(reader, type, first, name) : specifier != BUSTER_CHECK_NONE ? specifier : name;
+                const uint32_t failed = !is_inline ? check_input_main(reader, type, first, name, i) : specifier != BUSTER_CHECK_NONE ? specifier : name;
                 if (failed != BUSTER_CHECK_NONE)
                 {
                     check_input_report(reader, failed, CHECK_INPUT_DECLARATION);
@@ -15920,6 +15971,7 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
                 check_input_attribute_merge_checks(reader, token, previous, true, point);
             }
             check_input_naked_inherit(reader, token, previous);
+            check_input_alignment_inherit(reader, token, previous, kind);
             const TypeId composite = (library_redeclaration && compatible == TYPE_ANSWER_NO) || invalid_previous ? reader->declared_types[token] :
                 check_input_type_result(reader, type_composite(reader->types, reader->declared_types[previous], reader->declared_types[token]));
             if (composite == 0)
@@ -16084,6 +16136,7 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
                     }
                 }
                 check_input_naked_inherit(reader, token, previous);
+                check_input_alignment_inherit(reader, token, previous, kind);
                 if (library_redeclaration && compatible == TYPE_ANSWER_NO)
                 {
                     const CheckWarningEvent event =
@@ -18956,15 +19009,24 @@ static __attribute__((noinline)) void check_input_expression_act(CheckInputReade
         if (op == CHECK_OP_ALIGNOF && reader->query_types[token] == 0 && a != BUSTER_CHECK_NONE)
         {
             check_input_alignof_expression(reader, token);
-            const uint32_t operand = graph->tokens[a];
-            const uint32_t declaration = operand < parser->tokens.count ? reader->output->declarations[operand] : BUSTER_CHECK_NONE;
-            CheckInputAttributes* attributes = declaration < parser->tokens.count ? check_input_attributes_at(reader->output, declaration) : 0;
-            if (attributes != 0 && attributes->alignment_log2 != 0)
+            // A name's alignment is its declaration's (clang's getDeclAlign, #4134), through the selections clang's
+            // IgnoreParens looks past (check_graph_alignof_access): its aligned attributes', its earlier declarations'
+            // among them (#4162), alone, which may be less than the type's, as a query of the type aligned so. A
+            // function's type takes no alignment, so a function's is a char's aligned so, the same answer.
+            uint32_t named = a;
+            while (named < graph->count && graph->ops[named] == CHECK_OP_SELECT)
             {
-                const TypeId type = reader->declared_types[declaration];
-                const uint32_t requested = attributes->alignment_log2 - 1;
-                const uint32_t natural = type_alignment_log2(reader->types, type);
-                reader->query_types[token] = check_input_type_result(reader, type_aligned(reader->types, type, requested > natural ? requested : natural));
+                named = graph->operand0[named];
+            }
+            const uint32_t operand = named < graph->count && graph->ops[named] == CHECK_OP_VALUE ? graph->tokens[named] : BUSTER_CHECK_NONE;
+            const uint32_t declaration = operand < parser->tokens.count ? reader->output->declarations[operand] : BUSTER_CHECK_NONE;
+            const CheckInputAttributes* attributes = declaration < parser->tokens.count ? check_input_attributes_at(reader->output, declaration) : 0;
+            const uint8_t alignment = check_input_declared_alignment(attributes);
+            const TypeId type = alignment != 0 ? reader->declared_types[declaration] : 0;
+            const bool function = type != 0 && type_kind(reader->types, type_strip_aligned(reader->types, type)) == BUSTER_TYPE_KIND_FUNCTION;
+            if (type != 0)
+            {
+                reader->query_types[token] = check_input_type_result(reader, type_aligned(reader->types, function ? BUSTER_TYPE_CHAR : type, alignment - 1u));
             }
         }
         const bool arguments = check_graph_has_arguments(op) && op != CHECK_OP_CALL;

@@ -343,8 +343,8 @@ static const Tier1BursPattern tier1_burs_patterns[] = {
     // Integer shifts have exactly one candidate. The encoder takes an immediate count wherever its
     // constant is defined, including a later-numbered block that dominates the shift's block.
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_SHIFT, 0, { TIER1_BURS_REG, TIER1_BURS_REG }, 4, TIER1_BURS_ACTION_PLAIN, TIER1_RULE_NONE },
-    // A single-use integer constant converts at compile time. A shared constant keeps the register
-    // conversion. Only the conversions with a memory encoding consume a foldable load.
+    // A single-use integer constant the format holds exactly converts at compile time (#4232). A shared or
+    // inexact one keeps the register conversion. Only the conversions with a memory encoding consume a foldable load.
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_FLOAT_CONVERT, 0, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 2, TIER1_BURS_ACTION_PLAIN, TIER1_RULE_NONE },
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_FLOAT_CONVERT, 1, { TIER1_BURS_REG, BUSTER_TIER1_BURS_NO_KID }, 2, TIER1_BURS_ACTION_PLAIN, TIER1_RULE_NONE },
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_FLOAT_CONVERT, 1, { TIER1_BURS_LOADF, BUSTER_TIER1_BURS_NO_KID }, 2, TIER1_BURS_ACTION_KIND, TIER1_RULE_FLOAT_CONVERT_LOAD },
@@ -444,7 +444,7 @@ static const Tier1BursPattern tier1_burs_patterns[] = {
     { TIER1_BURS_STMT, TIER1_BURS_FAMILY_CBR_ADJ, 0, { TIER1_BURS_REG, BUSTER_TIER1_BURS_NO_KID }, 3, TIER1_BURS_ACTION_KIND, TIER1_RULE_BRANCH },
     // A select of an integer comparison's condition code, cmp and cmovCC (#2676), and one that tests its truth value.
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_SELECT, 0, { TIER1_BURS_COND, BUSTER_TIER1_BURS_NO_KID }, 3, TIER1_BURS_ACTION_KIND, TIER1_RULE_SELECT_COMPARE },
-    // A select of a floating comparison's flags, ucomis and cmovCC (#2791).
+    // A select of a floating comparison's flags, comis and cmovCC (#2791, #4233).
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_SELECT, 0, { TIER1_BURS_FCOND, BUSTER_TIER1_BURS_NO_KID }, 3, TIER1_BURS_ACTION_KIND, TIER1_RULE_FLOAT_SELECT_COMPARE },
     // A select of a floating == or !='s flags, ucomis, cmovne and cmovp (#2922).
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_SELECT, 0, { TIER1_BURS_ECOND, BUSTER_TIER1_BURS_NO_KID }, 4, TIER1_BURS_ACTION_KIND, TIER1_RULE_FLOAT_SELECT_COMPARE },
@@ -469,6 +469,9 @@ static const Tier1BursPattern tier1_burs_patterns[] = {
 #define BUSTER_TIER1_BURS_BOUND 8u
 // The tables' bounds: the generator fails past them, which tier1_select_initialize reports.
 #define BUSTER_TIER1_BURS_MAX_STATES 1088u
+#define BUSTER_TIER1_BURS_STATE_SLOTS 2048u
+_Static_assert(BUSTER_TIER1_BURS_MAX_STATES < BUSTER_TIER1_BURS_STATE_SLOTS &&
+               (BUSTER_TIER1_BURS_STATE_SLOTS & (BUSTER_TIER1_BURS_STATE_SLOTS - 1)) == 0, "state lookup needs a free slot and a power of two");
 #define BUSTER_TIER1_BURS_MAX_REPRESENTERS 128u
 #define BUSTER_TIER1_BURS_MAX_RULES 512u
 // Maps contain one 16-bit representer per state. Each transition contains a 16-bit subtree state followed by its
@@ -694,6 +697,10 @@ struct Tier1BursBuilder
     uint8_t (*costs)[TIER1_BURS_NONTERMINALS];
     uint16_t (*rules)[TIER1_BURS_NONTERMINALS];
     uint32_t state_count;
+    // Open-addressed state numbers plus one, and rule lists in grammar order (the final list is for chains).
+    uint16_t state_slots[BUSTER_TIER1_BURS_STATE_SLOTS];
+    uint16_t first_rule[TIER1_BURS_OPERATORS + 1];
+    uint16_t next_rule[BUSTER_TIER1_BURS_MAX_RULES];
     // Per operator and position: the nonterminals its patterns read there (a bit each), its representers and the map.
     uint32_t relevant[2][TIER1_BURS_OPERATORS];
     uint8_t (*representers)[BUSTER_TIER1_BURS_MAX_REPRESENTERS][TIER1_BURS_NONTERMINALS];
@@ -715,10 +722,10 @@ static uint32_t tier1_burs_intern(Tier1BursBuilder* builder, uint8_t* costs, uin
     for (uint32_t round = 0; changed && round < TIER1_BURS_NONTERMINALS; round += 1)
     {
         changed = false;
-        for (uint32_t r = 1; r < tier1_burs_rule_count; r += 1)
+        for (uint32_t r = builder->first_rule[TIER1_BURS_OPERATORS]; r != 0; r = builder->next_rule[r])
         {
             const Tier1BursRule* rule = &tier1_burs_rules[r];
-            const uint32_t through = rule->op == BUSTER_TIER1_BURS_CHAIN && costs[rule->kids[0]] != BUSTER_TIER1_BURS_INFINITE ? (uint32_t)costs[rule->kids[0]] + rule->cost : UINT32_MAX;
+            const uint32_t through = costs[rule->kids[0]] != BUSTER_TIER1_BURS_INFINITE ? (uint32_t)costs[rule->kids[0]] + rule->cost : UINT32_MAX;
             if (through < costs[rule->lhs])
             {
                 costs[rule->lhs] = (uint8_t)(through > BUSTER_TIER1_BURS_SATURATED ? BUSTER_TIER1_BURS_SATURATED : through);
@@ -732,20 +739,30 @@ static uint32_t tier1_burs_intern(Tier1BursBuilder* builder, uint8_t* costs, uin
     {
         minimum = costs[k] < minimum ? costs[k] : minimum;
     }
+    uint32_t hash = 0;
     for (uint32_t k = 0; k < TIER1_BURS_NONTERMINALS; k += 1)
     {
         const uint32_t delta = costs[k] - minimum;
         costs[k] = costs[k] == BUSTER_TIER1_BURS_INFINITE ? BUSTER_TIER1_BURS_INFINITE : (uint8_t)(delta > BUSTER_TIER1_BURS_BOUND ? BUSTER_TIER1_BURS_BOUND : delta);
         rules[k] = costs[k] == BUSTER_TIER1_BURS_INFINITE ? 0 : rules[k];
+        hash = _mm_crc32_u32(hash, costs[k] | (uint32_t)rules[k] << 8);
     }
+    uint32_t slot = hash & (BUSTER_TIER1_BURS_STATE_SLOTS - 1);
     uint32_t found = UINT32_MAX;
-    for (uint32_t s = 0; found == UINT32_MAX && s < builder->state_count; s += 1)
+    while (builder->state_slots[slot] != 0)
     {
-        found = memcmp(builder->costs[s], costs, TIER1_BURS_NONTERMINALS) == 0 && memcmp(builder->rules[s], rules, TIER1_BURS_NONTERMINALS * sizeof(uint16_t)) == 0 ? s : UINT32_MAX;
+        const uint32_t state = builder->state_slots[slot] - 1u;
+        if (memcmp(builder->costs[state], costs, sizeof(builder->costs[state])) == 0 && memcmp(builder->rules[state], rules, sizeof(builder->rules[state])) == 0)
+        {
+            found = state;
+            break;
+        }
+        slot = (slot + 1) & (BUSTER_TIER1_BURS_STATE_SLOTS - 1);
     }
     if (found == UINT32_MAX && builder->state_count < BUSTER_TIER1_BURS_MAX_STATES)
     {
         found = builder->state_count;
+        builder->state_slots[slot] = (uint16_t)(found + 1);
         memcpy(builder->costs[found], costs, TIER1_BURS_NONTERMINALS);
         memcpy(builder->rules[found], rules, TIER1_BURS_NONTERMINALS * sizeof(uint16_t));
         builder->state_count += 1;
@@ -763,10 +780,11 @@ static uint32_t tier1_burs_derive(Tier1BursBuilder* builder, uint32_t op, const 
     memset(costs, BUSTER_TIER1_BURS_INFINITE, sizeof(costs));
     memset(rules, 0, sizeof(rules));
     const bool constant = op >= TIER1_BURS_OP_CONST && op < TIER1_BURS_OP_ALU;
-    for (uint32_t r = 1; r < tier1_burs_rule_count; r += 1)
+    const uint32_t list = constant ? TIER1_BURS_OP_CONST : op;
+    for (uint32_t r = builder->first_rule[list]; r != 0; r = builder->next_rule[r])
     {
         const Tier1BursRule* rule = &tier1_burs_rules[r];
-        const bool applies = constant ? rule->op == TIER1_BURS_OP_CONST && ((op - TIER1_BURS_OP_CONST) & rule->requires) == rule->requires : rule->op == op;
+        const bool applies = !constant || ((op - TIER1_BURS_OP_CONST) & rule->requires) == rule->requires;
         uint32_t cost = applies ? rule->cost : UINT32_MAX;
         for (uint32_t k = 0; cost != UINT32_MAX && k < tier1_burs_arity[op]; k += 1)
         {
@@ -889,6 +907,14 @@ static bool tier1_burs_build(uint8_t* working)
                 }
             }
         }
+    }
+    // Prepending in reverse keeps the first rule on equal costs, just as the grammar-order scan does.
+    for (uint32_t r = tier1_burs_rule_count - 1; r != 0; r -= 1)
+    {
+        const uint32_t op = tier1_burs_rules[r].op;
+        const uint32_t list = op == BUSTER_TIER1_BURS_CHAIN ? TIER1_BURS_OPERATORS : op;
+        builder.next_rule[r] = builder.first_rule[list];
+        builder.first_rule[list] = (uint16_t)r;
     }
     // The leaves' states, the REG leaf's first; then burg's fixpoint: each state's representers at every operator's
     // positions, and for each new representer, its table's pairs with the other position's representers.
@@ -1186,6 +1212,22 @@ static __m256i tier1_burs_constant_bits_vector(__m512i value, __m512i width)
     bits = _mm512_or_si512(bits, _mm512_maskz_set1_epi64((__mmask8)~nonzero, BUSTER_TIER1_BURS_ZERO));
     bits = _mm512_or_si512(bits, _mm512_maskz_set1_epi64(extended, BUSTER_TIER1_BURS_DISP));
     return _mm512_cvtepi64_epi32(bits);
+}
+
+// Which of 8 integer constants a floating format holds exactly (#4232), the ones whose conversion
+// tier1_select_candidates folds: `value` the constant's bits, `shift` 64 less its source's width, `signed_lanes` those an
+// SITOFP converts and `precision` the format's significand, 24 or 53. The value at its width is shifted to the top and
+// back, arithmetically for a signed source; its magnitude's significant bits, from the highest set one to the lowest,
+// are 1 + lzcnt(m & -m) - lzcnt(m), and 1 for zero. An I64's minimum, whose magnitude 2^63 vpabsq leaves as the same bits,
+// has one.
+static __mmask8 tier1_burs_exact_float_vector(__m512i value, __m512i shift, __mmask8 signed_lanes, __m512i precision)
+{
+    const __m512i top = _mm512_sllv_epi64(value, shift);
+    const __m512i extended = _mm512_mask_srav_epi64(_mm512_srlv_epi64(top, shift), signed_lanes, top, shift);
+    const __m512i magnitude = _mm512_mask_abs_epi64(extended, signed_lanes, extended);
+    const __m512i lowest = _mm512_and_si512(magnitude, _mm512_sub_epi64(_mm512_setzero_si512(), magnitude));
+    const __m512i significant = _mm512_sub_epi64(_mm512_add_epi64(_mm512_lzcnt_epi64(lowest), _mm512_set1_epi64(1)), _mm512_lzcnt_epi64(magnitude));
+    return _mm512_cmple_epu64_mask(significant, precision);
 }
 
 // Which of a function's first 64 slots are frame objects (tier1_select_stack_object), a bit each: eight 16-byte records
@@ -1669,14 +1711,17 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
             result = _mm512_mask_mov_epi32(result, from_int | to_int | resize | (bits & (same32 | same64)), _mm512_set1_epi32(TIER1_BURS_OP_FLOAT_CONVERT));
 
             // A precision change folds its load too (#2829): cvtss2sd and cvtsd2ss read 4 and 8 bytes. An unsigned I64's
-            // does where the plan's target has the precision's vcvtusi2s* from a qword (#3767): the floating types it
-            // converts to in one record, read here, in the rare branch, so that the loop keeps no register for them.
+            // does where the plan's target has the precision's vcvtusi2s* from a qword (#3767) or vcvtts*2usi to one
+            // (#4235): the floating types it converts to or from in one record, read here, in the rare branch, so that
+            // the loop keeps no register for them.
             const uint32_t qword_forms = forest->unsigned_qword_forms;
             const uint32_t unsigned_qword_types = ((qword_forms & 1u) << IR_F32) | (((qword_forms >> 1) & 1u) << IR_F64);
+            const uint32_t unsigned_truncated_types = (((qword_forms >> 2) & 1u) << IR_F32) | (((qword_forms >> 3) & 1u) << IR_F64);
             const __mmask16 memory_form = resize | tier1_burs_types(signed_to_float, a_type, integers) | tier1_burs_types(float_to_signed, type, integers) |
                                           _mm512_mask_cmpeq_epi32_mask(unsigned_to_float, a_type, _mm512_set1_epi32(IR_I32)) |
                                           _mm512_mask_cmpeq_epi32_mask(tier1_burs_types(unsigned_to_float, type, unsigned_qword_types), a_type, _mm512_set1_epi32(IR_I64)) |
-                                          _mm512_mask_cmpeq_epi32_mask(float_to_unsigned, type, _mm512_set1_epi32(IR_I32));
+                                          _mm512_mask_cmpeq_epi32_mask(float_to_unsigned, type, _mm512_set1_epi32(IR_I32)) |
+                                          _mm512_mask_cmpeq_epi32_mask(tier1_burs_types(float_to_unsigned, a_type, unsigned_truncated_types), type, _mm512_set1_epi32(IR_I64));
             const __m512i source_op = _mm512_and_si512(a_word, byte);
             const __mmask16 memory_input = _mm512_mask_cmpeq_epi32_mask(a_valid & memory_form, source_op, _mm512_set1_epi32(IR_LOAD));
             result = _mm512_mask_mov_epi32(result, memory_input, _mm512_set1_epi32(TIER1_BURS_OP_FLOAT_CONVERT_LOAD));
@@ -1685,7 +1730,22 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
             {
                 const __m512i source_uses = _mm512_mask_i32gather_epi32(none, literals, a, forest->uses, 4);
                 const __m512i source_block = _mm512_mask_i32gather_epi32(none, literals, a, forest->blocks, 4);
-                const __mmask16 owned = literals & _mm512_cmpeq_epi32_mask(source_uses, _mm512_set1_epi32(1)) & _mm512_cmpeq_epi32_mask(source_block, block);
+                // Only a constant the format holds exactly converts at compile time (#4232): an inexact one's rounding
+                // and inexact flag are the floating environment's at run time, so it stays FLOAT_CONVERT's operand, a
+                // register. The source's width as a shift, by its type (I1 to I64), and the target's precision.
+                const __m512i zero = _mm512_setzero_si512();
+                const __m512i shifts = _mm512_setr_epi32(0, 63, 56, 48, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+                const __m512i shift = _mm512_permutexvar_epi32(a_type, shifts);
+                const __m512i precision = _mm512_mask_blend_epi32(_mm512_cmpeq_epi32_mask(type, _mm512_set1_epi32(IR_F64)), _mm512_set1_epi32(24), _mm512_set1_epi32(53));
+                const __m512i record = _mm512_slli_epi32(_mm512_mask_i32gather_epi32(zero, literals, a, function->a, 4), 1);
+                const __m512i value_low = _mm512_mask_i32gather_epi64(zero, (__mmask8)literals, _mm512_castsi512_si256(record), function->constants, 8);
+                const __m512i value_high = _mm512_mask_i32gather_epi64(zero, (__mmask8)(literals >> 8), _mm512_extracti64x4_epi64(record, 1), function->constants, 8);
+                const __mmask8 exact_low = tier1_burs_exact_float_vector(value_low, _mm512_cvtepu32_epi64(_mm512_castsi512_si256(shift)), (__mmask8)signed_to_float,
+                                                                         _mm512_cvtepu32_epi64(_mm512_castsi512_si256(precision)));
+                const __mmask8 exact_high = tier1_burs_exact_float_vector(value_high, _mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(shift, 1)), (__mmask8)(signed_to_float >> 8),
+                                                                          _mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(precision, 1)));
+                const __mmask16 exact = (__mmask16)(exact_low | ((uint32_t)exact_high << 8));
+                const __mmask16 owned = literals & exact & _mm512_cmpeq_epi32_mask(source_uses, _mm512_set1_epi32(1)) & _mm512_cmpeq_epi32_mask(source_block, block);
                 result = _mm512_mask_mov_epi32(result, owned, _mm512_set1_epi32(TIER1_BURS_OP_FLOAT_CONVERT_CONSTANT));
             }
         }

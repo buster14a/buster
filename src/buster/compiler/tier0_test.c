@@ -1415,7 +1415,7 @@ static void tier0_test_coverage(const Tier0Functions* functions, uint64_t* cover
                 const uint32_t size = t->argument_sizes != 0 ? t->argument_sizes[argument] : 0;
                 records |= size != 0;
                 const AbiLocation location = t->argument_locations[argument];
-                Tier0Part parts[2];
+                Tier0Part parts[BUSTER_ABI_SWIFT_MAX_PARTS];
                 const uint32_t count = size != 0 ? tier0_location_parts(location, size, parts) : 0;
                 coverage[0] += size != 0 && location.kind == BUSTER_ABI_LOCATION_STACK ? 1 : 0;
                 coverage[1] += size != 0 && location.kind == BUSTER_ABI_LOCATION_IGNORE ? 1 : 0;
@@ -5553,7 +5553,7 @@ static void tier0_test_aggregate_calls(Tier0TestTally* tally)
                 }
                 else
                 {
-                    Tier0Part parts[2];
+                    Tier0Part parts[BUSTER_ABI_SWIFT_MAX_PARTS];
                     const uint32_t part_count = tier0_location_parts(location, passed->size, parts);
                     for (uint32_t k = 0; k < part_count; k += 1)
                     {
@@ -5641,7 +5641,7 @@ static void tier0_test_aggregate_functions(Tier0TestTally* tally)
             }
             else
             {
-                Tier0Part parts[2];
+                Tier0Part parts[BUSTER_ABI_SWIFT_MAX_PARTS];
                 const uint32_t part_count = tier0_location_parts(location, passed->size, parts);
                 for (uint32_t k = 0; k < part_count; k += 1)
                 {
@@ -5692,7 +5692,7 @@ static void tier0_test_aggregate_functions(Tier0TestTally* tally)
                 }
                 else
                 {
-                    Tier0Part parts[2];
+                    Tier0Part parts[BUSTER_ABI_SWIFT_MAX_PARTS];
                     const uint32_t part_count = tier0_location_parts(location, passed->size, parts);
                     for (uint32_t k = 0; k < part_count; k += 1)
                     {

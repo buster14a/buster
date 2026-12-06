@@ -1,7 +1,7 @@
 # Benchmark compiler preparation
 
-The production 9700X job prepares its current compiler, pragma oracle and any
-required comparison base in one step, before its native correctness or measurements.
+The 9700X campaign verifies or prepares its current compiler, pragma oracle and
+comparison base before its native correctness and measurements.
 Build scheduling follows the [CI admission policy](commands/ci.md) and the
 shared host lock.
 
@@ -13,11 +13,11 @@ batch, one base shared by every requested comparison, and the same ordinary
 and checker placement executables. It does not extend the portable vector
 correctness product's contract (`hosted-product.sh`, #2032).
 
-The rollout is **qualification only**. Production consumers still use the
-host-built path. The issue's final acceptance requires a reviewed representative
-cross-host capture and before/after lock-occupation evidence; neither a hosted
-build nor the offline fixtures establish that result. No production switch or
-new measurement scheduler is enabled by these changes.
+The [representative Benchpress capture](https://github.com/buster14a/buster-performance/tree/e6cf43e4e19a5d1d7b1f8ceea949fe32ad7b1bae/docs/measurements/zen5-bundle-2035-2026-12-02)
+verified 200 compiler cases and the oracle's version and pragma cases. It
+records source paths, target probes, runtime differences and the actual
+manual lock holds. The rollout setting remains gated on before/after CI
+runner-hook accounting for the new consumers.
 
 ### Producer and identity
 
@@ -49,8 +49,8 @@ recipe digest; exact harness pin; and frozen corpus digest. The bundle contains:
 | `head/`, optional `base/` | Each revision's complete tracked source/resources, compiler in `build/compiler`, predefines and requested placements inside `build/placements/` |
 | `toolchain/`, `sysroot/` | Pinned compiler/resource headers/linkers/build tools and the explicit C build root |
 | `oracle/` | Pragma oracle, ELF loader, resolved shared-library closure and notices |
-| `corpus/`, `inputs/` | Verified frozen sources, headers and predefines; pinned c-testsuite and SQLite trees and revision records |
-| `harness/` | The existing exact branch-sizing and Tier 1 harness pins, plus revision records |
+| `corpus/`, `inputs/` | Verified frozen sources, headers and predefines, plus pinned c-testsuite, SQLite and RAD Debugger trees |
+| `harness/` | The exact branch-sizing, Tier 1 and generated-program harness pins and revision records |
 | `records/` | Effective configuration, compile/link commands, target probes, source identities, generated input digests, package provenance and preparation costs |
 | `identity.tsv`, `files.tsv` | Canonical identity and exact file inventory with mode, size and SHA-256 |
 
@@ -59,6 +59,35 @@ executable's path and the last `/build/` component. Both revisions and every
 placement keep that layout after relocation. The oracle carries its loader
 and libraries so that Ubuntu library names do not resolve to unrelated Arch
 libraries when it runs.
+
+### Nightly and requested benchmark consumers
+
+`measurement_bundle=bundle` in `9700x.yml` pilots the consumer. Set the
+repository variable `BUSTER_ZEN5_BUNDLES=on` after reviewing the comparison to
+enable `auto` for eligible nightly states and the `/bench` request worker.
+Nightly states and requests pinned before the sysroot build interface retain
+host preparation. `measurement_bundle=host` selects that path for a new
+manual campaign. A request resumes only the preparation it originally sealed.
+
+The two consumers wait for the successful hosted producer before requesting
+Benchpress. Under the existing runner lock they verify and install the
+archive, check the exact head/base trees and placement selection, probe the
+native CPU and OS state, then bake and sanity-check the binaries on CPU 2.
+The isolated oracle loader must resolve all named dependencies inside the
+verified bundle. The installed binaries and resources have a separate digest
+for the native campaign to verify when blocks start and finish. The requested
+worker installs once and shares that exact head/base pair across its blocks.
+The producer checks unity fixture ownership against each revision's live
+Ninja graph with a generic tool and seals the passing records. The nightly
+campaign reads the head's record for that inventory item and runs the
+remaining full inventory or vector smoke against the measured binary.
+Missing or changed inputs fail the selected bundle path.
+
+Native preparation evidence records the hosted build, archive verification,
+activation and baking costs. Use the actual acquisition and release lines
+from both runner hooks for lock occupation, with native correctness and the
+measurement blocks reported separately. GitHub step timestamps identify the
+transport span. Time spent running a measured compilation stays on Benchpress.
 
 Publication is a same-filesystem rename after successful head/base/oracle
 completion, resource verification and packing. The upload step runs only on
@@ -73,7 +102,16 @@ values for both files.
 The consumer receives the successful producer's artifact name and both
 digests through job dependencies. Benchpress uses bounded parallel GitHub
 artifact ranges and verifies the reassembled ZIP against GitHub's published
-digest before reading its two expected entries. `zen5-bundle.sh install` checks the
+digest before reading its two expected entries. Staging checks free space on the
+volumes it uses. Transfer can use `/tmp` tmpfs for the ZIP when the normal volume
+only has room for the published download. Assembly retires each byte range after
+appending it. The installer validates the compressed archive in one pass and extracts it in a second pass,
+so neither pass writes an unpacked tar to disk. If the runner's volume cannot
+hold the expanded bundle, runtime installation can use a private directory on
+Benchpress's executable `/tmp` tmpfs after checking its space and available RAM.
+It removes this staging directory before the native suite. The runtime consumers
+release the download and extracted bundle after activation. The sealed runtime
+stays in the job's normal campaign or request cache. `zen5-bundle.sh install` checks the
 admitted repository/run/producer-attempt/head/base identity. It verifies the
 archive digest, rejects unsafe ustar entries before extraction, and checks
 every file and required resource before an atomic installation. Symlinks,
@@ -83,10 +121,10 @@ identities fail explicitly. Installation executes no incoming program and
 never fetches or rebuilds a replacement for a bad bundle.
 
 The hosted-only `zen5-bundle.yml` workflow exercises real preparation and
-relocation for changes to this contract. Its PR fixture builds the requested
-revision in both worktrees, including every checker placement; this checks
-paired transport before an older `main` supports sysroots, without asserting
-behavioral equivalence. Its manual dispatch optionally accepts a full base SHA.
+relocation for changes to this contract. Its PR fixture prepares the exact PR
+head and the merge commit, including every checker placement. This exercises
+the requested workflow's separate source and controller identities. Its manual
+dispatch optionally accepts a full base SHA.
 It never requests Benchpress. The existing
 `9700x.yml` dispatch has an explicit `measurement_bundle=qualify` option:
 

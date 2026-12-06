@@ -296,8 +296,8 @@ static __attribute__((unused)) void arena_pool_trim(ArenaPool* pool, uint64_t cl
 // whose tasks runnable at the start are at least a quarter of its CPUs online (#672: arena_host_busy), its own arenas
 // take base pages (arena_pages_busy). That leaves the process's other memory, and the processes it starts, as they were.
 // It also reads the kernel's release, which says whether a reservation can be mapped base pages
-// (arena_stack_base_pages), and for a command that `compiles` a source, whether its arenas take huge pages unadvised
-// (arena_pages_unadvised).
+// (arena_stack_base_pages), and for a command that `compiles` a source (or links other compilers' objects), whether
+// its arenas take huge pages unadvised (arena_pages_unadvised).
 static __attribute__((unused)) void arena_page_policy(const char* setting, bool compiles);
 // Whether arena_page_policy found the host busy (#672): then every arena the process reserves is advised base pages
 // (MADV_NOHUGEPAGE over its mapping) and never huge ones, which --time-stages reports as `busy`. Set once, before the
@@ -373,9 +373,10 @@ static bool arena_stack_base_pages;
 // huge pages as the host gives them, and an arena whose base pages are
 // 2 MB or more isn't mapped MAP_STACK where it has huge pages past them (arena_reservation_flags): a mapping MAP_STACK
 // made VM_NOHUGEPAGE takes huge pages only by that advice. Base pages stay advised (MADV_NOHUGEPAGE) or mapped so as
-// before. Only a command that compiles a source decides so (a test or a benchmark keeps the advice, whose flags it
-// checks); BUSTER_TEST_HUGE_ADVICE ("1" or "0") decides it instead of the host's knob, for tests. arena_page_policy
-// sets it once, before the process starts any thread; main.c's units share it.
+// before. Only a command that compiles a source decides so, and link-foreign (#4273: on a debug link of 777 MB the
+// advised arenas' faults compacted the 9700X's memory for 18% of one lane's samples and 24% of eight lanes'); a test or
+// a benchmark keeps the advice, whose flags it checks. BUSTER_TEST_HUGE_ADVICE ("1" or "0") decides it instead of the
+// host's knob, for tests. arena_page_policy sets it once, before the process starts any thread; main.c's units share it.
 #if defined(BUSTER_UNIT) && BUSTER_UNIT != BUSTER_UNIT_DRIVER
 extern bool arena_pages_unadvised;
 #elif defined(BUSTER_UNIT)

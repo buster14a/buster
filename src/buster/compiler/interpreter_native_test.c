@@ -848,6 +848,265 @@ static void interpreter_native_test_swift(InterpreterNativeTestTally* tally)
     interpreter_native_test_expect(tally, ok && result.low == 37, "a typed no-argument Swift async call still leaves space for the callee pop");
 }
 
+// A split float pair and a fully stacked pair. Return the sum of all four fields in
+// xmm0 and a distinct integer sentinel in eax, and pop the three stack slots.
+static __attribute__((naked, noinline)) void interpreter_native_test_swift_record_callee(void)
+{
+    __asm__("addss 8(%rsp), %xmm0; addss 16(%rsp), %xmm0; addss 24(%rsp), %xmm0; movl $179, %eax; retq $24");
+}
+
+static void interpreter_native_test_swift_records(InterpreterNativeTestTally* tally)
+{
+    const float fields[2][2] = { { 1.5f, 4.0f }, { 8.5f, 16.0f } };
+    const uint16_t types[] = { IR_PTR, IR_PTR };
+    const InterpreterValue arguments[] = { { .low = (uintptr_t)fields[0] }, { .low = (uintptr_t)fields[1] } };
+    const IrPassed passed[] = {
+        { .size = 8, .location = { .kind = BUSTER_ABI_LOCATION_SPLIT, .flags = BUSTER_ABI_FLAG_SWIFT_PAIR, .registers = { BUSTER_ABI_REGISTER_VECTOR, BUSTER_ABI_REGISTER_NONE } } },
+        { .size = 8, .location = { .kind = BUSTER_ABI_LOCATION_STACK_PARTS, .flags = BUSTER_ABI_FLAG_SWIFT_PAIR, .stack_offset = 8, .registers = { 8, BUSTER_ABI_REGISTER_NONE } } },
+    };
+    const AbiCall abi = {
+        .result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = BUSTER_ABI_FLAG_SWIFT_PAIR, .part_bytes = 4,
+                    .registers = { BUSTER_ABI_REGISTER_VECTOR, BUSTER_ABI_RAX, BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE }, .callee_pop_slots = 3 },
+        .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .stack_bytes = 24, .vector_registers = 1,
+    };
+    struct { float sum; int sentinel; } object = { 0 };
+    const InterpreterNativeBinding binding = { .address = (void*)interpreter_native_test_swift_record_callee };
+    const InterpreterNativeRequest request = {
+        .binding = &binding, .types = types, .arguments = arguments, .argument_count = 2, .named_count = 2,
+        .abi = &abi, .passed = passed, .result_type = IR_VOID, .result_size = sizeof(object), .destination = (uintptr_t)&object,
+    };
+    InterpreterValue returned = { 0 };
+    const bool ok = interpreter_native_invoke(&request, &returned);
+    interpreter_native_test_expect(tally, ok && object.sum == 30.0f && object.sentinel == 179, "Swift record components reach their native slots and return registers");
+}
+
+// Two incoming words are still in argument registers, two have spilled. Write all
+// four to the Swift result registers, in a different order from their arrivals.
+static __attribute__((naked, noinline)) void interpreter_native_test_swift_component_callee(void)
+{
+    __asm__("movq %r8, %rax; movq %r9, %rdx; movq 8(%rsp), %rcx; movq 16(%rsp), %r8; retq");
+}
+
+static void interpreter_native_test_swift_components(InterpreterNativeTestTally* tally)
+{
+    const uint16_t type = IR_PTR;
+    const InterpreterNativeBinding binding = { .address = (void*)interpreter_native_test_swift_component_callee };
+    const uint8_t shifts[] = { 0, 5 };
+    for (uint32_t t = 0; t < BUSTER_ARRAY_LENGTH(shifts); t += 1)
+    {
+        const uint32_t shift = shifts[t];
+        const uint32_t upper = 2u << shift;
+        uint64_t fields[66] = { 11, 23 };
+        fields[upper] = 37;
+        fields[upper + 1] = UINT64_C(0x1234567800000000);
+        const uint32_t size = (upper + 2) * sizeof(fields[0]);
+        const InterpreterValue argument = { .low = (uintptr_t)fields };
+        const IrPassed passed = { .size = size, .location = { .kind = (uint8_t)(BUSTER_ABI_LOCATION_SWIFT_MIXED + shift), .flags = 0x55, .registers = { 4, 0xf0 } } };
+        const AbiCall abi = {
+            .result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = (uint8_t)((BUSTER_ABI_RESULT_SWIFT_MIXED + (shift << 4)) | 15u), .part_bytes = 0x55,
+                        .registers = { BUSTER_ABI_RAX, BUSTER_ABI_RDX, BUSTER_ABI_RCX, BUSTER_ABI_R8 } },
+            .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .stack_bytes = 16,
+        };
+        uint64_t object[66] = { 0 };
+        const InterpreterNativeRequest request = {
+            .binding = &binding, .types = &type, .arguments = &argument, .argument_count = 1, .named_count = 1,
+            .abi = &abi, .passed = &passed, .result_type = IR_VOID, .result_size = size, .destination = (uintptr_t)object,
+        };
+        InterpreterValue returned = { 0 };
+        const bool ok = interpreter_native_invoke(&request, &returned);
+        interpreter_native_test_expect(tally, ok && memcmp(object, fields, size) == 0,
+            shift == 0 ? "four native Swift result words survive the register/stack boundary" : "four sparse Swift result words retain their object offsets");
+    }
+}
+
+// Six scalar parameters fill xmm0 through xmm5. Two wrappers take the last registers and a third spills.
+static __attribute__((naked, noinline)) void interpreter_native_test_swift_vector_callee(void)
+{
+    __asm__("movdqu 8(%rsp), %xmm0; paddd %xmm6, %xmm0; paddd %xmm7, %xmm0; retq $24");
+}
+
+static __attribute__((naked, noinline)) void interpreter_native_test_swift_three_vectors(void)
+{
+    __asm__("movdqa %xmm7, %xmm0; movdqu 8(%rsp), %xmm1; movdqa %xmm6, %xmm2; retq $24");
+}
+
+static void interpreter_native_test_swift_vector(InterpreterNativeTestTally* tally)
+{
+    const uint32_t fields[3][4] = { { 1, 3, 5, 7 }, { 11, 13, 17, 19 }, { 23, 29, 31, 37 } };
+    const uint32_t expected[] = { 35, 45, 53, 63 };
+    const uint16_t types[] = { IR_F64, IR_F64, IR_F64, IR_F64, IR_F64, IR_F64, IR_PTR, IR_PTR, IR_PTR };
+    const InterpreterValue arguments[] = { [6] = { .low = (uintptr_t)fields[0] }, [7] = { .low = (uintptr_t)fields[1] }, [8] = { .low = (uintptr_t)fields[2] } };
+    IrPassed passed[BUSTER_ARRAY_LENGTH(types)] = { 0 };
+    for (uint32_t k = 0; k < BUSTER_ABI_VECTOR_ARGUMENTS; k += 1)
+    {
+        passed[k].size = k >= 6 ? 16 : 0;
+        passed[k].location = (AbiLocation){ .kind = BUSTER_ABI_LOCATION_REGISTERS, .registers = { (uint8_t)(BUSTER_ABI_REGISTER_VECTOR + k), BUSTER_ABI_REGISTER_NONE } };
+    }
+    passed[8] = (IrPassed){ .size = 16, .location = { .kind = BUSTER_ABI_LOCATION_STACK, .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE } } };
+    const AbiCall abi = {
+        .result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .part_bytes = 8, .callee_pop_slots = 3,
+                    .registers = { BUSTER_ABI_REGISTER_VECTOR, BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE } },
+        .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .stack_bytes = 16, .vector_registers = BUSTER_ABI_VECTOR_ARGUMENTS,
+    };
+    uint32_t object[4] = { 0 };
+    const InterpreterNativeBinding binding = { .address = (void*)interpreter_native_test_swift_vector_callee };
+    const InterpreterNativeRequest request = { .binding = &binding, .types = types, .arguments = arguments, .argument_count = BUSTER_ARRAY_LENGTH(types), .named_count = BUSTER_ARRAY_LENGTH(types),
+        .abi = &abi, .passed = passed, .result_type = IR_VOID, .result_size = sizeof(object), .destination = (uintptr_t)object };
+    InterpreterValue returned = { 0 };
+    const bool ok = interpreter_native_invoke(&request, &returned);
+    interpreter_native_test_expect(tally, ok && memcmp(object, expected, sizeof(object)) == 0, "native Swift vector wrappers preserve all 128 bits in registers and on the stack");
+
+    // The same locations carry the three fields of one Swift record. Rotate them on return.
+    passed[6] = (IrPassed){ .size = sizeof(fields), .location = { .kind = BUSTER_ABI_LOCATION_SWIFT_VECTOR, .flags = 0x15, .registers = { 0x60, 0x77 } } };
+    AbiCall combined = abi;
+    combined.result = (AbiReturn){ .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = BUSTER_ABI_RESULT_SWIFT_VECTOR | 7, .part_bytes = 0x15, .callee_pop_slots = 3,
+        .registers = { BUSTER_ABI_REGISTER_VECTOR, BUSTER_ABI_REGISTER_VECTOR + 1, BUSTER_ABI_REGISTER_VECTOR + 2, BUSTER_ABI_REGISTER_NONE } };
+    const InterpreterNativeBinding rotate = { .address = (void*)interpreter_native_test_swift_three_vectors };
+    uint32_t rotated[3][4] = { 0 };
+    InterpreterNativeRequest record = request;
+    record.argument_count = 7;
+    record.named_count = 7;
+    record.binding = &rotate;
+    record.abi = &combined;
+    record.result_size = sizeof(rotated);
+    record.destination = (uintptr_t)rotated;
+    const bool success = interpreter_native_invoke(&record, &returned);
+    interpreter_native_test_expect(tally, success && memcmp(rotated[0], fields[1], 16) == 0 && memcmp(rotated[1], fields[2], 16) == 0 && memcmp(rotated[2], fields[0], 16) == 0,
+        "an asynchronous Swift record crosses the stack boundary and returns every vector lane in xmm0 through xmm2");
+}
+
+// A native Swift callee sees the ordinary argument in rdi and the separate result pointer in rax.
+// Rotate the last available SSE argument and two halfwords in separate stack slots.
+static __attribute__((naked, noinline)) void interpreter_native_test_half_callee(void)
+{
+    __asm__("movd 16(%rsp), %xmm0; movaps %xmm7, %xmm1; movd 8(%rsp), %xmm2; retq");
+}
+
+static void interpreter_native_test_swift_halves(InterpreterNativeTestTally* tally)
+{
+    const uint16_t fields[] = { 0x3c00, 0x4000, 0x4200 };
+    uint16_t object[] = { 0, 0, 0, 0xbeef };
+    const uint16_t type = IR_PTR;
+    const InterpreterValue argument = { .low = (uintptr_t)fields };
+    const IrPassed passed = { .size = sizeof(fields), .location = { .kind = BUSTER_ABI_LOCATION_SWIFT_HALF, .flags = 7, .registers = { 0x70, 7 } } };
+    const AbiCall abi = {
+        .result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = BUSTER_ABI_RESULT_SWIFT_HALF, .part_bytes = 7,
+                    .registers = { BUSTER_ABI_REGISTER_VECTOR, BUSTER_ABI_REGISTER_VECTOR + 1, BUSTER_ABI_REGISTER_VECTOR + 2, BUSTER_ABI_REGISTER_NONE } },
+        .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .stack_bytes = 16,
+    };
+    const InterpreterNativeBinding binding = { .address = (void*)interpreter_native_test_half_callee };
+    const InterpreterNativeRequest request = {
+        .binding = &binding, .types = &type, .arguments = &argument, .argument_count = 1, .named_count = 1,
+        .abi = &abi, .passed = &passed, .result_type = IR_VOID, .result_size = sizeof(fields), .destination = (uintptr_t)object,
+    };
+    InterpreterValue returned = { 0 };
+    const bool ok = interpreter_native_invoke(&request, &returned);
+    interpreter_native_test_expect(tally, ok && object[0] == fields[2] && object[1] == fields[0] && object[2] == fields[1] && object[3] == 0xbeef,
+                                   "native Swift half components preserve adjacent fields and the result boundary");
+}
+
+// A pair requiring two GPRs spills together, leaving r9 available for the next field.
+static __attribute__((naked, noinline)) void interpreter_native_test_integer_pair_callee(void)
+{
+    __asm__("movq 16(%rsp), %rax; movq %r9, %rdx; movq 8(%rsp), %rcx; retq");
+}
+
+static void interpreter_native_test_swift_integer_pair(InterpreterNativeTestTally* tally)
+{
+    const uint64_t fields[] = { UINT64_C(0x1234567887654321), UINT64_C(0xfedcba989abcdef0), 37, 0 };
+    uint64_t object[] = { 0, 0, 0, 53 };
+    const uint16_t type = IR_PTR;
+    const InterpreterValue argument = { .low = (uintptr_t)fields };
+    const IrPassed passed = { .size = sizeof(fields), .location = { .kind = BUSTER_ABI_LOCATION_SWIFT_SCALAR_PAIRS, .flags = 0x15, .registers = { 5, 0x70 } } };
+    const AbiCall abi = {
+        .result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = BUSTER_ABI_RESULT_SWIFT_MIXED | 7, .part_bytes = 0x15,
+                    .registers = { BUSTER_ABI_RAX, BUSTER_ABI_RDX, BUSTER_ABI_RCX, BUSTER_ABI_REGISTER_NONE } },
+        .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .stack_bytes = 16,
+    };
+    const InterpreterNativeBinding binding = { .address = (void*)interpreter_native_test_integer_pair_callee };
+    const InterpreterNativeRequest request = {
+        .binding = &binding, .types = &type, .arguments = &argument, .argument_count = 1, .named_count = 1,
+        .abi = &abi, .passed = &passed, .result_type = IR_VOID, .result_size = sizeof(object), .destination = (uintptr_t)object,
+    };
+    InterpreterValue returned = { 0 };
+    const bool ok = interpreter_native_invoke(&request, &returned);
+    interpreter_native_test_expect(tally, ok && object[0] == fields[1] && object[1] == fields[2] && object[2] == fields[0] && object[3] == 53,
+                                   "native Swift integer pairs spill together and leave a register for the following scalar");
+    AbiLocation separated = passed.location;
+    separated.flags = 0x51;
+    interpreter_native_test_expect(tally, !abi_swift_components_valid(separated, sizeof(fields)), "paired integer halves must occupy adjacent eightbytes");
+}
+
+// The second stack argument becomes st0, the first becomes st1, and the intervening
+// double returns in xmm0. Repeated calls exercise both x87 pops in the bridge.
+static __attribute__((naked, noinline)) void interpreter_native_test_extended_callee(void)
+{
+    __asm__("fldt 8(%rsp); fldt 24(%rsp); movaps %xmm7, %xmm0; retq");
+}
+
+static void interpreter_native_test_swift_extended(InterpreterNativeTestTally* tally)
+{
+    struct Values { long double first; double middle; long double last; };
+    const struct Values fields = { 0x1.0000000000000002p0L, 7.25, 0x1.0000000000000002p3L };
+    struct Values object = { 0 };
+    const uint16_t type = IR_PTR;
+    const InterpreterValue argument = { .low = (uintptr_t)&fields };
+    IrPassed passed = { .size = sizeof(fields), .location = { .kind = BUSTER_ABI_LOCATION_SWIFT_X87_VECTOR + 5, .flags = 0x15, .registers = { 0x70, 2 } } };
+    AbiCall abi = {
+        .result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .flags = BUSTER_ABI_RESULT_SWIFT_VECTOR, .part_bytes = 0x15,
+                    .registers = { BUSTER_ABI_REGISTER_X87, BUSTER_ABI_REGISTER_VECTOR, BUSTER_ABI_REGISTER_X87 | 1, BUSTER_ABI_REGISTER_NONE } },
+        .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .stack_bytes = 32,
+    };
+    const InterpreterNativeBinding binding = { .address = (void*)interpreter_native_test_extended_callee };
+    const InterpreterNativeRequest request = {
+        .binding = &binding, .types = &type, .arguments = &argument, .argument_count = 1, .named_count = 1,
+        .abi = &abi, .passed = &passed, .result_type = IR_VOID, .result_size = sizeof(object), .destination = (uintptr_t)&object,
+    };
+    InterpreterValue returned = { 0 };
+    bool ok = true;
+    for (uint32_t k = 0; ok && k < 12; k += 1)
+    {
+        ok = interpreter_native_invoke(&request, &returned) && object.first == fields.last && object.middle == fields.middle && object.last == fields.first;
+    }
+    interpreter_native_test_expect(tally, ok, "native Swift results return st0, xmm0 and st1 with full precision and a balanced x87 stack");
+    passed.location.kind = BUSTER_ABI_LOCATION_SWIFT_NATURAL + 2;
+    passed.location.flags = 0x3b; // widths 16, 8, 16
+    abi.result.flags = BUSTER_ABI_RESULT_SWIFT_NATURAL;
+    abi.result.part_bytes = passed.location.flags;
+    object = (struct Values){ 0 };
+    interpreter_native_test_expect(tally, interpreter_native_invoke(&request, &returned) && object.first == fields.last && object.middle == fields.middle && object.last == fields.first,
+                                   "natural Swift component offsets preserve both extended values and the intervening SSE result");
+    passed.location.registers[1] |= 0x20;
+    interpreter_native_test_expect(tally, !abi_swift_components_valid(passed.location, sizeof(fields)), "a floating component cannot start an integer pair");
+    abi.result.flags |= 1;
+    interpreter_native_test_expect(tally, abi_swift_result_components(abi.result) == 0, "an x87 result cannot start an integer pair");
+}
+
+static __attribute__((naked, noinline)) void interpreter_native_test_swift_indirect_callee(void)
+{
+    __asm__("movq %rdi, (%rax); movq %rdi, 32(%rax); retq");
+}
+
+static void interpreter_native_test_swift_indirect(InterpreterNativeTestTally* tally)
+{
+    const uint16_t type = IR_I64;
+    const InterpreterValue argument = { .low = 73 };
+    const IrPassed passed = { .location = { .kind = BUSTER_ABI_LOCATION_REGISTERS, .registers = { BUSTER_ABI_RDI, BUSTER_ABI_REGISTER_NONE } } };
+    const AbiCall abi = {
+        .result = { .kind = BUSTER_ABI_RESULT_MEMORY, .flags = BUSTER_ABI_RESULT_SWIFT_INDIRECT },
+        .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2,
+    };
+    uint64_t object[5] = { 0 };
+    const InterpreterNativeBinding binding = { .address = (void*)interpreter_native_test_swift_indirect_callee };
+    const InterpreterNativeRequest request = {
+        .binding = &binding, .types = &type, .arguments = &argument, .argument_count = 1, .named_count = 1,
+        .abi = &abi, .passed = &passed, .result_type = IR_VOID, .result_size = sizeof(object), .destination = (uintptr_t)object,
+    };
+    InterpreterValue returned = { 0 };
+    const bool ok = interpreter_native_invoke(&request, &returned);
+    interpreter_native_test_expect(tally, ok && object[0] == 73 && object[4] == 73, "Swift indirect result uses rax independently of ordinary arguments");
+}
+
 static void interpreter_native_test_rejections(InterpreterNativeTestTally* tally)
 {
     const InterpreterNativeBinding binding = {
@@ -923,6 +1182,13 @@ static __attribute__((unused)) int run_interpreter_native_tests(int argc, char**
     interpreter_native_test_copy_definedness(&tally);
     interpreter_native_test_rejections(&tally);
     interpreter_native_test_swift(&tally);
+    interpreter_native_test_swift_records(&tally);
+    interpreter_native_test_swift_indirect(&tally);
+    interpreter_native_test_swift_components(&tally);
+    interpreter_native_test_swift_vector(&tally);
+    interpreter_native_test_swift_halves(&tally);
+    interpreter_native_test_swift_integer_pair(&tally);
+    interpreter_native_test_swift_extended(&tally);
     interpreter_native_test_host_state(&tally);
     interpreter_native_test_host_files(&tally);
     printf("interpreter-native: %" PRIu64 " checks, %" PRIu64 " failures\n", tally.checks, tally.failures);

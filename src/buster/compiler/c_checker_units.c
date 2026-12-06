@@ -56,11 +56,18 @@ struct CheckUnitsKept
     // unit's that the lane compiled until the link).
     Arena* arena;
     Arena* bytes;
+    // An object kept for a link that was the kept links' before the tape path's objects made it the foreign objects'
+    // (#3817): refused what a kept link is (check_units_group_unkept), as the command without the path refuses it.
+    bool keyed;
+    // With `keyed`, the names the unit's kept link would need defined that its object doesn't name
+    // (check_units_keep_required): the foreign objects' link takes each as a -u's (check_driver_mixed_link).
+    String8* required;
+    uint32_t required_count;
 };
 
 // A unit of the command: its source file, and its size, and what compiling it gave: its exit status, its diagnostics'
 // text in the order it wrote them (from open_memstream, or null), whether publication reached a fatal, whether it was
-// compiled, and its kept link. `object` is the object -c writes.
+// compiled, whether by the tape path (#3817, check_units_tape), and its kept link. `object` is the object -c writes.
 struct CheckUnitsUnit
 {
     const char* path;
@@ -75,9 +82,15 @@ struct CheckUnitsUnit
     bool unbuffered;
     bool fatal;
     bool compiled;
+    bool tape;
     CheckUnitsKept kept;
     DependencyOutput dependency;
 };
+
+static bool check_units_kept_keyed(const CheckUnitsKept* kept)
+{
+    return kept->keyed;
+}
 
 static bool check_units_keep_object(CheckUnitsKept* kept, const Object* object)
 {
@@ -88,6 +101,69 @@ static bool check_units_keep_object(CheckUnitsKept* kept, const Object* object)
         kept->object = (String8){ .pointer = bytes, .length = object->size };
     }
     return bytes != NULL;
+}
+
+// The names of `link`'s undefined global symbols that none of its fixups refers to, into `kept` (#3817). The emission
+// gives a symbol to every function and object the unit's code names, and folds some of the code away (`if (&f)`,
+// `!!f`): the unit's kept link holds such a symbol, undefined, and the units' link fails where nothing defines it,
+// while the unit's object, which lists the symbols its relocations refer to, doesn't name it. A weak one binds to 0 in
+// either link. False without room.
+static bool check_units_keep_required(CheckUnitsKept* kept, const Link* link, Arena* scratch)
+{
+    const uint32_t symbols = link->symbols.count;
+    const uint64_t mark = scratch->length;
+    uint8_t* const referred = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, symbols);
+    uint64_t* const unreferred = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)symbols / 64 + 1);
+    bool result = referred != NULL && unreferred != NULL;
+    uint32_t count = 0;
+    if (result)
+    {
+        memset(referred, 0, symbols);
+        // A scatter of bytes, which AVX-512 has no instruction for: a fixup's target is any symbol.
+        for (FixupId f = 1; f < link->fixups.count; f += 1)
+        {
+            referred[link->fixups.target[f]] = 1;
+        }
+        const __m512i none = _mm512_set1_epi8(BUSTER_LINK_SOURCE_NONE);
+        const __m512i binding = _mm512_set1_epi8(BUSTER_LINK_SYMBOL_BINDING);
+        const __m512i global = _mm512_set1_epi8(BUSTER_LINK_SYMBOL_GLOBAL);
+        for (uint32_t block = 0; block < symbols; block += 64)
+        {
+            // Symbol 0 is no symbol.
+            const __mmask64 loaded = _bzhi_u64(UINT64_MAX, symbols - block < 64 ? symbols - block : 64) & (block == 0 ? ~UINT64_C(1) : UINT64_MAX);
+            const __m512i sources = _mm512_maskz_loadu_epi8(loaded, link->symbols.source + block);
+            const __m512i flags = _mm512_maskz_loadu_epi8(loaded, link->symbols.flags + block);
+            const __m512i targets = _mm512_maskz_loadu_epi8(loaded, referred + block);
+            const __mmask64 undefined = _mm512_mask_cmpeq_epi8_mask(loaded, sources, none);
+            const __mmask64 globals = _mm512_mask_cmpeq_epi8_mask(undefined, _mm512_and_si512(flags, binding), global);
+            const uint64_t found = _mm512_mask_testn_epi8_mask(globals, targets, targets);
+            unreferred[block / 64] = found;
+            count += (uint32_t)__builtin_popcountll(found);
+        }
+    }
+    kept->required = result && count != 0 ? BUSTER_ARENA_PUSH_ARRAY(kept->arena, String8, count) : NULL;
+    result = result && (count == 0 || kept->required != NULL);
+    uint32_t kept_count = 0;
+    for (uint32_t block = 0; result && count != 0 && block < symbols; block += 64)
+    {
+        for (uint64_t found = unreferred[block / 64]; result && found != 0; found &= found - 1)
+        {
+            const NameId name = link->symbols.name[block + (uint32_t)__builtin_ctzll(found)];
+            const uint32_t length = link->names.length[name];
+            char* const bytes = arena_push(kept->arena, (uint64_t)length + 1, 1);
+            result = bytes != NULL;
+            if (result)
+            {
+                memcpy(bytes, link->names.bytes[name], length);
+                bytes[length] = 0;
+                kept->required[kept_count] = (String8){ .pointer = bytes, .length = length };
+                kept_count += 1;
+            }
+        }
+    }
+    kept->required_count = result ? kept_count : 0;
+    arena_pop_to(scratch, mark);
+    return result;
 }
 
 // The memory the units' lanes may hold at once (#1109), against which each unit, once preprocessed, takes an estimate of
@@ -172,6 +248,9 @@ struct CheckUnitsRun
 {
     const CheckDriverCommand* command;
     const PPSearchDirectories* search;
+    // The tape path's request for the command's units (#3817, check_driver_tape_request), which each C unit goes to
+    // first; null in a command whose options the path doesn't take.
+    const CTapeRequest* tape;
     CheckUnitsUnit* units;
     uint32_t count;
     // The units' indices, costliest first.
@@ -196,6 +275,11 @@ struct CheckUnitsRun
     // (check_units_discard_huge). A lane counts its unit after taking it, so the count may lag the takes, never lead
     // them.
     uint32_t started;
+    // The units the tape path compiled (#3817), which a link counts: with any, it is the foreign objects'.
+    uint32_t taped;
+    // The assembler's matcher for the command's target (#4229), which every assembly input's lane reads: made once before
+    // the lanes start, as the asm statements' index is (#2532), rather than by each input; null without assembly inputs.
+    const X86MatchIndex* assembly_index;
 };
 
 static CheckAttested* check_attested_lane_open(uint8_t mode, const char* memo, const uint64_t* key, bool alone);
@@ -2231,9 +2315,25 @@ static void check_units_admit(CheckUnitsLane* lane, uint32_t tokens)
     lane->unit_need = need;
 }
 
+// The lane's memory of what outlives its units, reserved once (what it kept stays there): only a link's bytes and
+// metadata, or a unit's deferred dependency output. False if it can't be reserved.
+static bool check_units_lane_kept(CheckUnitsLane* lane, const CheckDriverCommand* command)
+{
+    const bool keep = command->link || command->options.dependencies.enabled;
+    if (keep && lane->kept.base == NULL)
+    {
+        lane->kept = arena_reserve(1ull << 36);
+    }
+    if (command->link && lane->kept_bytes.base == NULL)
+    {
+        lane->kept_bytes = arena_reserve(1ull << 36);
+    }
+    return (!keep || lane->kept.base != NULL) && (!command->link || lane->kept_bytes.base != NULL);
+}
+
 // The lanes' setup: the intern table and the file cache a lane's units share, the arenas they take turns with, and the
-// memory of the links it keeps (once: the links it kept stay there), the first time the lane takes a unit. False, with
-// the lane failed, if it can't be reserved: what was stays the lane's, for its release.
+// memory of the links it keeps (check_units_lane_kept), the first time the lane takes a unit that the full pipeline
+// compiles. False, with the lane failed, if it can't be reserved: what was stays the lane's, for its release.
 static bool check_units_lane_ready(CheckUnitsLane* lane, const CheckDriverCommand* command)
 {
     if (!lane->ready && !lane->failed)
@@ -2241,18 +2341,7 @@ static bool check_units_lane_ready(CheckUnitsLane* lane, const CheckDriverComman
         lane->arena = arena_reserve(1ull << 36);
         lane->scratch = arena_reserve(1ull << 36);
         lane->output = arena_reserve(1ull << 36);
-        // Only a link's bytes and metadata, or a unit's deferred dependency output, outlive the unit.
-        const bool keep = command->link || command->options.dependencies.enabled;
-        if (keep && lane->kept.base == NULL)
-        {
-            lane->kept = arena_reserve(1ull << 36);
-        }
-        if (command->link && lane->kept_bytes.base == NULL)
-        {
-            lane->kept_bytes = arena_reserve(1ull << 36);
-        }
-        lane->ready = lane->arena.base != NULL && lane->scratch.base != NULL && lane->output.base != NULL &&
-                      (!keep || lane->kept.base != NULL) && (!command->link || lane->kept_bytes.base != NULL) &&
+        lane->ready = lane->arena.base != NULL && lane->scratch.base != NULL && lane->output.base != NULL && check_units_lane_kept(lane, command) &&
                       intern_initialize(&lane->identifiers) && file_cache_initialize(&lane->cache, &lane->identifiers, pp_prepare_options(&command->options));
         lane->failed = !lane->ready;
         // Its root image, which a lane does without (#3070); --poison-arenas checks what it keeps after each unit.
@@ -2342,6 +2431,113 @@ static void check_units_lane_functions(const CheckUnitsRun* run, CheckUnitsLane*
     lane->functions.arenas[0].scratch = columns;
 }
 
+// CTapeRequest.object_memory for a link's unit (#3817): the object's bytes with the lane's kept ones, where the link
+// reads them.
+typedef struct CheckUnitsTapeObject CheckUnitsTapeObject;
+struct CheckUnitsTapeObject
+{
+    Arena* bytes;
+    String8 object;
+};
+
+static uint8_t* check_units_tape_object(void* context, uint64_t bytes)
+{
+    CheckUnitsTapeObject* const state = (CheckUnitsTapeObject*)context;
+    char* const memory = arena_push(state->bytes, bytes, 16);
+    state->object = (String8){ .pointer = memory, .length = memory != NULL ? bytes : 0 };
+    return (uint8_t*)memory;
+}
+
+// The unit by the tape path (#3817), where the command's options let its units go to it (CheckUnitsRun.tape) and the
+// unit is a C source file's: its object written where -c names it, or kept in memory for a link, and its dependency
+// rule made for the command to publish with the others, by the lane alone, with none of the lane's own setup. The path
+// prints nothing: false, with nothing written and nothing kept, for a unit it leaves or whose object it couldn't
+// write, which the full pipeline then compiles as it would have.
+static bool check_units_tape(CheckUnitsRun* run, CheckUnitsLane* lane, CheckUnitsUnit* unit)
+{
+    const CheckDriverCommand* command = run->command;
+    bool taken = false;
+    if (run->tape != NULL && unit->kind == CHECK_DRIVER_INPUT_C && !unit->preprocessed && check_units_lane_kept(lane, command))
+    {
+        const uint64_t kept_mark = lane->kept.length;
+        const uint64_t bytes_mark = lane->kept_bytes.length;
+        const char* reason = "the driver's setup";
+        CheckUnitsTapeObject object = { .bytes = &lane->kept_bytes };
+        CheckDriverTapeDependencies dependencies = {
+            .options = &command->options.dependencies,
+            .source = unit->path,
+            .primary = command->output,
+            .arena = &lane->kept,
+        };
+        CTapeRequest request = *run->tape;
+        request.input_path = unit->path;
+        request.output_path = command->output != NULL ? command->output : unit->object;
+        // Its tables go back as it ends: the lane's next unit maps its own.
+        request.release = true;
+        request.out_bail_reason = &reason;
+        request.dependencies = command->options.dependencies.enabled ? check_driver_tape_dependencies : NULL;
+        request.dependency_context = &dependencies;
+        request.object_memory = command->link ? check_units_tape_object : NULL;
+        request.linked = command->link;
+        request.object_context = &object;
+        const int status = command->tape_debug ? c_tape_try_compile_g(&request) : c_tape_try_compile(&request);
+        taken = status == 0;
+        if (taken)
+        {
+            unit->dependency = dependencies.output;
+            unit->kept.object = object.object;
+            unit->tape = true;
+            __atomic_add_fetch(&run->taped, 1, __ATOMIC_RELAXED);
+        }
+        else
+        {
+            check_driver_tape_left(status, reason, unit->path);
+            if (lane->kept.base != NULL)
+            {
+                arena_pop_to(&lane->kept, kept_mark);
+            }
+            if (lane->kept_bytes.base != NULL)
+            {
+                arena_pop_to(&lane->kept_bytes, bytes_mark);
+            }
+        }
+    }
+    return taken;
+}
+
+// A link of one C unit whose object the tape path made (#3817, check_driver_command), before the command's session:
+// the foreign objects' link of it on the calling thread, which says nothing where it fails.
+static bool check_driver_tape_link(const CheckDriverCommand* command, const char* path, String8 object)
+{
+    const CheckUnitsUnit unit = {
+        .path = path,
+        .kind = CHECK_DRIVER_INPUT_C,
+        .compiled = true,
+        .tape = true,
+        .kept = { .object = object },
+    };
+    return check_driver_mixed_link(command, &unit, 1, NULL, true);
+}
+
+// A lane of the tape path's round (#3817), which a link whose units' links would be kept runs before the units' own:
+// each C unit to the path, costliest first, and those it takes are compiled. Whether any is decides how the others
+// compile: for the foreign objects' link with the path's objects, or as the command did before the path, their links
+// kept.
+static void check_units_tape_lane(void* argument)
+{
+    CheckUnitsRun* run = argument;
+    CheckUnitsLane* lane = run->lanes + lane_index();
+    for (uint64_t taken = lane_take(run->count); taken < run->count; taken = lane_take(run->count))
+    {
+        CheckUnitsUnit* unit = run->units + run->order[taken];
+        if (check_units_tape(run, lane, unit))
+        {
+            unit->status = 0;
+            unit->compiled = true;
+        }
+    }
+}
+
 // A unit, on the lane that took it: compiled by check_driver_unit with the lane's intern table and file cache, its
 // functions on the lane alone, its diagnostics into its own stream, and with a link to make, its link kept. The arenas
 // it reserves start with BUSTER_CHECK_UNITS_SMALL_BYTES of base pages unless its source is large. The lane's three
@@ -2349,7 +2545,7 @@ static void check_units_lane_functions(const CheckUnitsRun* run, CheckUnitsLane*
 // with the bytes the unit left there: the compile reads nothing in them it didn't write, which --poison-arenas checks
 // (arena_poison: a pattern in place of those bytes; docs/translation-units.md, "Memory", has why and what reserving or
 // clearing them again costs).
-static void check_units_compile(const CheckUnitsRun* run, CheckUnitsLane* lane, CheckUnitsUnit* unit)
+static void check_units_compile(CheckUnitsRun* run, CheckUnitsLane* lane, CheckUnitsUnit* unit)
 {
     const CheckDriverCommand* command = run->command;
     FILE* errors = open_memstream(&unit->diagnostics, &unit->diagnostic_bytes);
@@ -2357,6 +2553,10 @@ static void check_units_compile(const CheckUnitsRun* run, CheckUnitsLane* lane, 
     unit->status = 1;
     unit->compiled = true;
     if (errors != NULL && unit->kind == CHECK_DRIVER_INPUT_LINK)
+    {
+        unit->status = 0;
+    }
+    else if (errors != NULL && check_units_tape(run, lane, unit))
     {
         unit->status = 0;
     }
@@ -2376,7 +2576,7 @@ static void check_units_compile(const CheckUnitsRun* run, CheckUnitsLane* lane, 
         // The lane's root image (#3070): its units' options are the command's but for the three above, the only ones
         // PPOptions.root lets differ.
         options.root = lane->root;
-        unit->kept = (CheckUnitsKept){ .arena = &lane->kept, .bytes = &lane->kept_bytes };
+        unit->kept = (CheckUnitsKept){ .arena = &lane->kept, .bytes = &lane->kept_bytes, .keyed = command->tape_keyed };
         check_units_lane_functions(run, lane, errors, lane->functions.arenas[0].scratch);
         lane->memory = run->memory;
         lane->run = run;
@@ -2384,7 +2584,7 @@ static void check_units_compile(const CheckUnitsRun* run, CheckUnitsLane* lane, 
         arena_small_floor = unit->bytes < BUSTER_CHECK_UNITS_LARGE_SOURCE ? BUSTER_CHECK_UNITS_SMALL_BYTES : 0;
         if (unit->kind == CHECK_DRIVER_INPUT_ASSEMBLY || unit->kind == CHECK_DRIVER_INPUT_ASSEMBLY_CPP)
         {
-            unit->status = check_driver_assembly(command, &options, unit, lane, errors);
+            unit->status = check_driver_assembly(command, &options, unit, lane, run->assembly_index, errors);
         }
         else
         {
@@ -2411,7 +2611,7 @@ static void check_units_compile(const CheckUnitsRun* run, CheckUnitsLane* lane, 
                 arena_pop_to(&lane->arena, 0);
                 arena_pop_to(&lane->functions.arenas[0].scratch, 0);
                 check_units_lane_functions(run, lane, errors, lane->functions.arenas[0].scratch);
-                unit->kept = (CheckUnitsKept){ .arena = &lane->kept, .bytes = &lane->kept_bytes };
+                unit->kept = (CheckUnitsKept){ .arena = &lane->kept, .bytes = &lane->kept_bytes, .keyed = command->tape_keyed };
                 unit->fatal = false;
                 memset(ticks, 0, sizeof(ticks));
                 check_attested_begin(lane->attested, true);
@@ -2564,9 +2764,13 @@ static void check_units_lane(void* argument)
     for (uint64_t taken = lane_take(run->count); taken < run->count; taken = lane_take(run->count))
     {
         __atomic_add_fetch(&run->started, 1, __ATOMIC_RELAXED);
-        const Lane group = lane_alone();
-        check_units_compile(run, lane, run->units + run->order[taken]);
-        lane_restore(group);
+        // (A unit the tape path's round compiled, #3817, is done.)
+        if (!run->units[run->order[taken]].compiled)
+        {
+            const Lane group = lane_alone();
+            check_units_compile(run, lane, run->units + run->order[taken]);
+            lane_restore(group);
+        }
     }
     // The lanes that still take units after this one: the board's, which help the units' emissions (#777) from now on,
     // and the run's, which counts them without a board too. Every lane counts itself out of the board's first, so the
@@ -2678,6 +2882,7 @@ static void check_units_follow(CheckUnitsFlow* flow)
                 case CHECK_UNITS_ROUND_CHECK: check_driver_check_main(argument); break;
                 case CHECK_UNITS_ROUND_WRITE: check_driver_write_main(argument); break;
                 case CHECK_UNITS_ROUND_FOREIGN: foreign_driver_flow(argument); break;
+                case CHECK_UNITS_ROUND_TAPE: check_units_tape_lane(argument); break;
                 case CHECK_UNITS_ROUND_END: break;
             }
         }
@@ -2709,9 +2914,11 @@ static void check_units_slots_back(CheckUnitsFlow* flow, WorkerBudgetLease* leas
 // With `stage_clock`, the setup, the lanes' run, the link and the release are its stages. Without `release` (a command
 // whose process exits after it) and without a link, the last lane to stop taking units leaves its memory to the exit.
 // Returns the command's exit status: 0 when every unit compiled without errors and every output was written.
-static int check_driver_units(const CheckDriverCommand* command, char** inputs, uint32_t count, CheckProgramLanes* lanes, CheckClock* stage_clock, bool release)
+static int check_driver_units_once(const CheckDriverCommand* command, char** inputs, uint32_t count, CheckProgramLanes* lanes, CheckClock* stage_clock,
+                                   bool release, bool* failed_tape_link)
 {
     int result = 1;
+    bool again = false;
     Arena arena = arena_reserve(1ull << 36);
     CheckUnitsUnit* units = arena.base != 0 ? BUSTER_ARENA_PUSH_ARRAY(&arena, CheckUnitsUnit, count) : NULL;
     uint64_t* keys = units != NULL ? BUSTER_ARENA_PUSH_ARRAY(&arena, uint64_t, count) : NULL;
@@ -2736,6 +2943,8 @@ static int check_driver_units(const CheckDriverCommand* command, char** inputs, 
         // inverted, so that the stable sort puts the costliest first, the command line's order among equals.
         memset(units, 0, (uint64_t)count * sizeof(*units));
         uint32_t preprocessing_units = 0;
+        uint32_t assembly_units = 0;
+        uint32_t tape_units = 0;
         for (uint32_t u = 0; u < count; u += 1)
         {
             uint64_t size;
@@ -2754,6 +2963,8 @@ static int check_driver_units(const CheckDriverCommand* command, char** inputs, 
             units[u].kind = command->inputs != NULL ? command->inputs[u].kind : CHECK_DRIVER_INPUT_C;
             units[u].preprocessed = command->inputs != NULL && command->inputs[u].preprocessed;
             preprocessing_units += units[u].kind == CHECK_DRIVER_INPUT_C || units[u].kind == CHECK_DRIVER_INPUT_ASSEMBLY_CPP;
+            assembly_units += units[u].kind == CHECK_DRIVER_INPUT_ASSEMBLY || units[u].kind == CHECK_DRIVER_INPUT_ASSEMBLY_CPP;
+            tape_units += command->tape_units && units[u].kind == CHECK_DRIVER_INPUT_C && !units[u].preprocessed;
             units[u].bytes = units[u].kind != CHECK_DRIVER_INPUT_LINK ? size : 0;
             keys[u] = (uint64_t)(UINT32_MAX - cost) << 32 | u;
         }
@@ -2804,6 +3015,13 @@ static int check_driver_units(const CheckDriverCommand* command, char** inputs, 
         {
             ready = unwind_initialize();
         }
+        // And the assembly inputs' matcher (#4229): about half a megabyte cleared and two walks of the form table, which
+        // each input made for itself, for the same target. The target is the command's, so its diagnostics stay its own.
+        X86MatchIndex* assembly_index = ready && assembly_units != 0 ? BUSTER_ARENA_PUSH_ARRAY(&arena, X86MatchIndex, 1) : NULL;
+        if (assembly_index != NULL)
+        {
+            x86_match_initialize(assembly_index, &command->options.target);
+        }
         // A lane per unit, and past the units, lanes whose only work is the units' functions' parts (#777): one per
         // BUSTER_CHECK_UNITS_LANE_BYTES of the units' sources, so that a few large units' functions get about the lanes
         // they would get alone; no more than `lanes->lanes`, and those past the calling thread's own as the budget gives
@@ -2850,9 +3068,28 @@ static int check_driver_units(const CheckDriverCommand* command, char** inputs, 
                 .limit = command->units_memory != 0 ? command->units_memory : available / 8 * BUSTER_CHECK_UNITS_MEMORY_EIGHTHS,
             };
             PPSearchDirectories search = { 0 };
+            const bool searched = (preprocessing_units > 1 || tape_units != 0) && pp_prepare_search(&search, &arena, &command->options);
+            // The tape path's request for the units (#3817): the command's predefines' text, made once for them all.
+            CTapeRequest tape = { 0 };
+            char* predefines = NULL;
+            uint32_t predefines_length = 0;
+            uint32_t flt_eval_method = command->options.predefines_path != NULL ? pp_predefines_eval_method(&command->options) : 0;
+            const bool taped = tape_units != 0 && searched &&
+                               (command->options.predefines_path != NULL ||
+                                pp_build_predefines(&command->options, &arena, &predefines, &predefines_length, &flt_eval_method));
+            if (taped)
+            {
+                tape = check_driver_tape_request(&command->options, &search, predefines, predefines_length, flt_eval_method, command->unwind_tables, command->quiet);
+            }
+            // A link with the path's objects is the foreign objects' (check_driver_mixed_link), which the others'
+            // objects go to as a mixed command's do: `foreign` is the command for them.
+            CheckDriverCommand foreign = *command;
+            foreign.mixed_inputs = true;
+            foreign.tape_keyed = !command->mixed_inputs;
             CheckUnitsRun run = {
                 .command = command,
-                .search = preprocessing_units > 1 && pp_prepare_search(&search, &arena, &command->options) ? &search : NULL,
+                .search = preprocessing_units > 1 && searched ? &search : NULL,
+                .tape = taped ? &tape : NULL,
                 .units = units,
                 .count = count,
                 .order = order,
@@ -2861,10 +3098,22 @@ static int check_driver_units(const CheckDriverCommand* command, char** inputs, 
                 .memory = &memory,
                 .release = release || command->link,
                 .taking = active,
+                .assembly_index = assembly_index,
             };
             // The units' run is a round of the command's flow (#905), whose lanes keep their scratch arenas from one round
             // to the next (#778), on lane 0 alone in a flow of one; its slots go back after it.
             check_clock_mark(stage_clock, CHECK_STAGE_SETUP);
+            // A link whose units' links would be kept (#3817): every C unit to the tape path first, a round of its
+            // own, since how the others compile waits on whether it takes any. With none taken the command goes on
+            // as it did before the path; with some, the others compile to objects, for the foreign objects' link.
+            if (taped && command->link && !command->mixed_inputs)
+            {
+                lane_flow_round_begin(&lanes->units_flow->rounds, CHECK_UNITS_ROUND_TAPE, &run, active);
+                check_units_tape_lane(&run);
+                lane_flow_round_end(&lanes->units_flow->rounds);
+                run.tape = NULL;
+                run.command = run.taped != 0 ? &foreign : command;
+            }
             lane_flow_round_begin(&lanes->units_flow->rounds, CHECK_UNITS_ROUND_UNITS, &run, active);
             check_units_lane(&run);
             lane_flow_round_end(&lanes->units_flow->rounds);
@@ -2896,11 +3145,12 @@ static int check_driver_units(const CheckDriverCommand* command, char** inputs, 
             bool stopped = false;
             for (uint32_t u = 0; u < count; u += 1)
             {
-                if (!stopped && units[u].diagnostic_bytes != 0)
+                // (Not again where the command runs a second time, after the tape path's objects' link failed.)
+                if (!stopped && units[u].diagnostic_bytes != 0 && !command->units_quiet)
                 {
                     result = fwrite(units[u].diagnostics, 1, units[u].diagnostic_bytes, stderr) == units[u].diagnostic_bytes ? result : 1;
                 }
-                if (!stopped && units[u].unbuffered)
+                if (!stopped && units[u].unbuffered && !command->units_quiet)
                 {
                     fprintf(stderr, "fatal error: %s: can't buffer its diagnostics\n", units[u].path);
                 }
@@ -2984,10 +3234,13 @@ static int check_driver_units(const CheckDriverCommand* command, char** inputs, 
                 // The executable is written on as many lanes as the units' run took, each of its rounds (the merge, the
                 // link's check and the write) on those the worker budget gives of them.
                 CheckProgramLanes writers = { .lanes = active, .budget = lanes->budget, .units_flow = lanes->units_flow };
-                const bool linked = command->mixed_inputs ? check_driver_mixed_link(command, units, count, lanes) :
+                // With the tape path's objects (#3817) the link is the foreign objects', and one that fails prints
+                // nothing: the command runs again below as it did before the path, whose link reports its own.
+                const bool linked = command->mixed_inputs || run.taped != 0 ? check_driver_mixed_link(run.command, units, count, lanes, run.taped != 0) :
                     check_driver_executable(NULL, NULL, NULL, NULL, NULL, command->output != NULL ? command->output : "a.out", command->scalar,
-                                            command->verify, command->source_rows, command->unwind_tables, command->libraries, &writers, &arena,
+                                            command->verify, command->source_rows, command->unwind_tables, command->libraries, &writers, NULL, &arena,
                                             stage_clock, units, count, command->runtime_kind);
+                again = !linked && run.taped != 0;
                 result = linked ? 0 : 1;
             }
             for (uint32_t u = 0; result == 0 && u < count; u += 1)
@@ -3010,5 +3263,25 @@ static int check_driver_units(const CheckDriverCommand* command, char** inputs, 
         }
     }
     arena_release(&arena);
+    *failed_tape_link = again;
+    return result;
+}
+
+// The command's units and its link (check_driver_units_once). Where the link of the tape path's objects failed (#3817:
+// an uncalled static function's undefined reference, say, is the path's object's alone), which printed nothing, the
+// command once more as it ran before the path, its units' diagnostics printed already: its link's result and errors
+// are the command's.
+static int check_driver_units(const CheckDriverCommand* command, char** inputs, uint32_t count, CheckProgramLanes* lanes, CheckClock* stage_clock, bool release)
+{
+    bool failed_tape_link = false;
+    int result = check_driver_units_once(command, inputs, count, lanes, stage_clock, release, &failed_tape_link);
+    if (failed_tape_link)
+    {
+        CheckDriverCommand before = *command;
+        before.tape_units = false;
+        before.units_quiet = true;
+        check_driver_tape_left(1, "a link of the path's objects that failed", command->output != NULL ? command->output : "a.out");
+        result = check_driver_units_once(&before, inputs, count, lanes, stage_clock, release, &failed_tape_link);
+    }
     return result;
 }

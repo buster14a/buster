@@ -147,7 +147,11 @@ git -C "$upstream" add -A
 git -C "$upstream" -c user.name=t -c user.email=t@example.com commit -q -m more
 second=$(git -C "$upstream" rev-parse HEAD)
 export BUSTER_PERFORMANCE_URL="file://$upstream"
-bash tools/ci/fetch-performance.sh "$first" docs/measurements/wanted "$work/performance-1"
+GIT_TRACE="$work/performance.trace" bash tools/ci/fetch-performance.sh "$first" docs/measurements/wanted "$work/performance-1"
+test -s "$work/performance.trace" || fail 'the performance checkout traced its Git commands'
+if grep -q 'git maintenance run --auto' "$work/performance.trace"; then
+    fail 'the performance checkout launched automatic maintenance'
+fi
 cmp "$work/performance-1/docs/measurements/wanted/one.lua" "$upstream/docs/measurements/wanted/one.lua" || fail 'the directory is checked out'
 test ! -e "$work/performance-1/docs/measurements/other" || fail 'only the directory is checked out'
 test ! -e "$work/performance-1/docs/measurements/wanted/two.lua" || fail 'the checkout is the pinned commit'

@@ -59,7 +59,8 @@
 // BUSTER_LINK_BENCHMARK_SLOW_RUNS with 500 ms; --runs N sets every count. Every program written must run and print what
 // the program's model predicts; wild doesn't link the static executable or the static PIE of a program whose .tbss is
 // more aligned than its .tdata, whose TLS segment wild 0.10 may start off its alignment (link_benchmark_wild_tls).
-// --only direct and --only linkers run one side, and --keep leaves the directory. The exit status is 1 if the arguments
+// --no-linker-fork includes mold's and wild's teardown in each measured run. --only direct and --only linkers run
+// one side, and --keep leaves the directory. The exit status is 1 if the arguments
 // are invalid, a runtime doesn't load from its snapshot, the lanes don't start, a link fails, or a program doesn't
 // print what it should.
 
@@ -273,6 +274,7 @@ struct LinkBenchmarkSettings
     uint64_t runs;
     bool direct;
     bool linking;
+    bool no_linker_fork;
     // The kinds of link to measure, a dynamic PIE's, a static executable's, a static PIE's and a shared library's
     // (--kinds), and each one's runtime, opened once: the linkers' inputs come from its paths, and its records size the
     // programs' room.
@@ -1355,7 +1357,8 @@ static bool link_benchmark_linker(const LinkBenchmarkSettings* settings, const R
     const bool one_thread = way == LINK_BENCHMARK_WAY_ONE || way == LINK_BENCHMARK_WAY_ONE_UNPINNED;
     const char* thread_option = one_thread ? linker->one_thread : way == LINK_BENCHMARK_WAY_MOST ? linker->most_threads : 0;
     char** command = arguments + BUSTER_LINK_BENCHMARK_HELPER_ARGUMENTS;
-    link_benchmark_arguments(command, linker->name, thread_option, 0, runtime, search, objects, object_count, output);
+    const char* no_fork = settings->no_linker_fork ? linker->no_fork : 0;
+    link_benchmark_arguments(command, linker->name, thread_option, no_fork, runtime, search, objects, object_count, output);
     int status = -1;
     link_benchmark_spawn(command, settings->output_path, settings->error_path, &status, 0);
     if (result && status != 0)
@@ -1684,13 +1687,20 @@ static uint32_t link_benchmark_parse_linkers(const char* text)
 }
 
 // Prints the first line `name --version` prints. False if it doesn't run.
-static bool link_benchmark_version(const LinkBenchmarkSettings* settings, const char* name)
+static bool link_benchmark_version(const LinkBenchmarkSettings* settings, const LinkBenchmarkLinker* linker)
 {
     char* arguments[] = {
-        (char*)name,
-        "--version",
+        (char*)linker->name,
+        0,
+        0,
         0,
     };
+    uint32_t count = 1;
+    if (settings->no_linker_fork && linker->no_fork != 0)
+    {
+        arguments[count++] = (char*)linker->no_fork;
+    }
+    arguments[count] = "--version";
     int status = -1;
     link_benchmark_spawn(arguments, settings->output_path, settings->error_path, &status, 0);
     char line[256];
@@ -1702,11 +1712,11 @@ static bool link_benchmark_version(const LinkBenchmarkSettings* settings, const 
     }
     if (status == 0)
     {
-        printf("  %s: %s\n", name, line);
+        printf("  %s: %s\n", linker->name, line);
     }
     else
     {
-        printf("  %s: doesn't run (status %d); is it on PATH?\n", name, status);
+        printf("  %s: doesn't run (status %d); is it on PATH?\n", linker->name, status);
     }
     return status == 0;
 }
@@ -1819,6 +1829,10 @@ int run_link_benchmark(int argc, char** argv)
             valid = link_benchmark_parse_u64(argv[i + 1], &settings.runs) && settings.runs >= 1 && settings.runs < BUSTER_LINK_BENCHMARK_MAX_RUNS;
             i += 1;
         }
+        else if (strcmp(argv[i], "--no-linker-fork") == 0)
+        {
+            settings.no_linker_fork = true;
+        }
         else if (strcmp(argv[i], "--only") == 0 && has_value)
         {
             settings.direct = strcmp(argv[i + 1], "direct") == 0;
@@ -1898,7 +1912,7 @@ int run_link_benchmark(int argc, char** argv)
     else if (!valid)
     {
         fprintf(stderr, "usage: benchmark-link [--functions LIST] [--filler N] [--seed N] [--directory PATH] [--cache PATH] [--cpus LIST] [--linkers LIST] [--runs N] "
-                        "[--only direct|linkers] [--kinds LIST of dynamic, static, static-pie and shared] [--keep]\n");
+                        "[--only direct|linkers] [--kinds LIST of dynamic, static, static-pie and shared] [--no-linker-fork] [--keep]\n");
     }
     else if (!known_cpus || settings.cache == 0)
     {
@@ -1941,7 +1955,7 @@ int run_link_benchmark(int argc, char** argv)
     {
         if ((settings.linkers >> l & 1) != 0 && strcmp(link_benchmark_linkers[l].name, "link-foreign") != 0)
         {
-            result = link_benchmark_version(&settings, link_benchmark_linkers[l].name);
+            result = link_benchmark_version(&settings, &link_benchmark_linkers[l]);
         }
     }
     // What the helper counts of a program that does nothing: the least it can, its own peak resident set among it.

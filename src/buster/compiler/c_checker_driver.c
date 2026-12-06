@@ -2232,7 +2232,8 @@ static bool check_driver_initializer_warning_events(const Parser* parser, Prepro
             const CheckWarningEvents one = { .events = event, .count = 1, .notes = view->notes, .note_count = view->note_count };
             const PPDiagnosticRecord* previous = pp->diagnostic_last;
             valid = check_driver_warning_events(parser, pp, input, types, &one, repair, scratch);
-            if (event->kind == CHECK_WARNING_EVENT_INITIALIZER_OVERRIDES || event->kind == CHECK_WARNING_EVENT_MANY_SCALAR_BRACES)
+            if (event->kind == CHECK_WARNING_EVENT_INITIALIZER_OVERRIDES || event->kind == CHECK_WARNING_EVENT_MANY_SCALAR_BRACES ||
+                event->kind == CHECK_WARNING_EVENT_COMPLEX_COMPONENT_INIT)
             {
                 check_driver_initializer_order(parser, pp, previous, event->token);
             }
@@ -9441,19 +9442,10 @@ static uint32_t check_driver_statement_expression_fate(const Parser* parser, con
     Scratch scratch = scratch_begin(0);
     uint8_t* dropped = terminator < count ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, (uint64_t)count + 1) : NULL;
     const bool classified = dropped != NULL && check_driver_dropped_statements(parser, input, dropped, scratch.arena) && dropped[terminator] != 0;
-    // A member of a statement expression's block, past its labels.
-    uint32_t block = classified ? parser->tree.parents[terminator] : count;
-    for (uint32_t steps = 0; block < count && (parser->tree.roles[block] == PARSE_ROLE_LABEL || parser->tree.roles[block] == PARSE_ROLE_CLOSE_CASE) &&
-         steps < count; steps += 1)
-    {
-        block = parser->tree.parents[block];
-    }
-    const bool member = block < count && parser->tree.roles[block] == PARSE_ROLE_CLOSE_BLOCK && block + 1 < count &&
-                        parser->tree.parents[block] == block + 1 && parser->tree.roles[block + 1] == PARSE_ROLE_CLOSE_GROUP;
     bool void_value = false;
-    const bool kept = member && check_driver_statement_expression_kept(parser, dropped, terminator, &void_value);
+    const bool kept = classified && check_driver_statement_expression_kept(parser, dropped, terminator, &void_value);
     scratch_end(scratch);
-    return !member ? 0u : kept && void_value ? 1u : kept ? 2u : 3u;
+    return !classified ? 0u : kept && void_value ? 1u : kept ? 2u : 3u;
 }
 
 // Leave out the part of the statement ending at `terminator` that holds `token`: a for clause; a statement expression's
@@ -9513,7 +9505,9 @@ static bool check_driver_edit_statement(CheckDriverEditor* editor, uint32_t term
     // leaves the expression void is left out (`({ undeclared; })`), and the statement around it read on with that value,
     // as clang reads it ("returning 'void'"; check_driver_rejected_trusted takes that statement's new errors); one that
     // makes it invalid leaves out the statement around it (`({ x++; undeclared; })`, `({ undeclared; ; })`).
-    const uint32_t fate = valid && !declares && !clause ? check_driver_statement_expression_fate(parser, editor->input, terminator) : 0;
+    const bool member = block < count && parser->tree.roles[block] == PARSE_ROLE_CLOSE_BLOCK && block + 1 < count &&
+                        parser->tree.parents[block] == block + 1 && parser->tree.roles[block + 1] == PARSE_ROLE_CLOSE_GROUP;
+    const uint32_t fate = valid && !declares && !clause && member ? check_driver_statement_expression_fate(parser, editor->input, terminator) : 0;
     uint32_t expression = block;
     while (fate == 3 && expression < count && parser->tree.roles[expression] != PARSE_ROLE_CLOSE_BLOCK)
     {
@@ -12825,6 +12819,8 @@ static bool check_units_keep_object(CheckUnitsKept* kept, const Object* object);
 static bool check_units_keep(CheckUnitsKept* kept, const Link* link, const CheckProgram* program, const Parser* parser, Preprocessor* pp,
                              const ObjectDebug* debug);
 static uint32_t check_units_group_unkept(const Link* link);
+static bool check_units_kept_keyed(const CheckUnitsKept* kept);
+static bool check_units_keep_required(CheckUnitsKept* kept, const Link* link, Arena* scratch);
 
 // Whether `link`'s symbol `s` is a local `.L` label defined in code, which -c's object leaves out as an assembler's
 // temporary (#1845). The helpers' own functions (`.Lbuster_asm_N`, `.Lbuster_builtin_*`), which clang's code has no
@@ -12928,6 +12924,22 @@ static SymbolId check_driver_atom_symbol(const Link* link, AtomId atom)
     return result;
 }
 
+// A unit's output, -c's object or -S's text, written to `path`, or to standard output where `path` is "-", as clang's
+// `-o -` writes it (#4221): a file named - is spelled ./-. Whether it was all written.
+static bool check_driver_write_output(const char* path, const uint8_t* bytes, uint64_t size)
+{
+    bool result = false;
+    if (strcmp(path, "-") == 0)
+    {
+        result = fwrite(bytes, 1, size, stdout) == size && fflush(stdout) == 0;
+    }
+    else
+    {
+        result = object_write_file(path, bytes, size) == OBJECT_ERROR_NONE;
+    }
+    return result;
+}
+
 // -S's text of a unit's emitted code (#1362): the assembly sink's (assembly_output.c) over what -c's object is made of
 // (check_driver_object_build: the link, checked, its `sections` and its temporaries), pushed on `text`, named after
 // `source_path` and written to `output_path` ("-" for standard output), as -c writes its object. A unit with what the
@@ -12971,14 +12983,7 @@ static bool check_driver_assembly_text(CheckProgramCode* code, ObjectAtomSection
     {
         fprintf(errors, "fatal error: can't print the unit's assembly: %s\n", linked ? "no memory" : "its link isn't valid");
     }
-    if (valid && strcmp(output_path, "-") == 0)
-    {
-        valid = fwrite(printed.bytes, 1, printed.length, stdout) == printed.length && fflush(stdout) == 0;
-    }
-    else if (valid)
-    {
-        valid = object_write_file(output_path, printed.bytes, printed.length) == OBJECT_ERROR_NONE;
-    }
+    valid = valid && check_driver_write_output(output_path, printed.bytes, printed.length);
     if (!valid && printed.error == ASSEMBLY_OK)
     {
         fprintf(errors, "error: could not write assembly file %s\n", output_path);
@@ -13732,8 +13737,9 @@ static bool check_driver_object_finish(CheckDriverCode* state, const CheckProgra
     check_clock_mark(stage_clock, CHECK_STAGE_DEBUG);
     // A section group of the file-scope assembly's (#1848) whose signature is no global symbol it defines, which -c's
     // object has as clang's, has no name the units' selection keys (check_units_group_unkept): refused by name, at the
-    // first file-scope statement, in a link of several C units.
-    if (valid && kept != NULL && !foreign && check_units_group_unkept(&code.link) != 0)
+    // first file-scope statement, in a link of several C units (a foreign objects' link of them for the tape path's
+    // objects' sake refuses it too, as their link without the path does: check_units_kept_keyed).
+    if (valid && kept != NULL && (!foreign || check_units_kept_keyed(kept)) && check_units_group_unkept(&code.link) != 0)
     {
         code.status = CHECK_PROGRAM_UNSUPPORTED;
         code.reason = "file-scope assembly's section groups whose signature isn't a global symbol defined in the group, in a link of several units";
@@ -13747,7 +13753,7 @@ static bool check_driver_object_finish(CheckDriverCode* state, const CheckProgra
         if (foreign)
         {
             const Object object = check_driver_object_build(&code, sections, debug ? &dwarf.object : NULL, source_path, scratch);
-            valid = checked == LINK_ERROR_NONE && check_units_keep_object(kept, &object);
+            valid = checked == LINK_ERROR_NONE && check_units_keep_object(kept, &object) && (!check_units_kept_keyed(kept) || check_units_keep_required(kept, &code.link, scratch));
         }
         else
         {
@@ -13778,7 +13784,7 @@ static bool check_driver_object_finish(CheckDriverCode* state, const CheckProgra
         if (object.error == OBJECT_ERROR_NONE)
         {
             check_clock_mark(stage_clock, CHECK_STAGE_OBJECT_BUILD);
-            valid = valid && object_write_file(output_path, object.bytes, object.size) == OBJECT_ERROR_NONE;
+            valid = valid && check_driver_write_output(output_path, object.bytes, object.size);
             check_clock_mark(stage_clock, CHECK_STAGE_OBJECT_WRITE);
         }
         if (!valid)
@@ -13838,6 +13844,7 @@ typedef enum CheckUnitsRound
     CHECK_UNITS_ROUND_CHECK,
     CHECK_UNITS_ROUND_WRITE,
     CHECK_UNITS_ROUND_FOREIGN,
+    CHECK_UNITS_ROUND_TAPE,
 } CheckUnitsRound;
 struct CheckUnitsFlow
 {
@@ -13873,7 +13880,7 @@ static void check_driver_check_main(void* argument)
 
 // The bound link's link_check: on `wanted` lanes, a round of several units' flow (#905) on those the worker budget gives
 // (link_check_lanes, the same answer), or on the calling thread when there is one.
-static LinkError check_driver_link_check(Link* link, CheckProgramLanes* lanes, uint32_t wanted)
+static LinkError check_driver_link_check(Bind* bind, Link* link, CheckProgramLanes* lanes, uint32_t wanted)
 {
     CheckDriverCheck check = { .link = link, .result = LINK_ERROR_NONE };
     WorkerBudgetLease lease = { .control = -1, .reply = -1, .child = -1 };
@@ -13886,7 +13893,7 @@ static LinkError check_driver_link_check(Link* link, CheckProgramLanes* lanes, u
     }
     else
     {
-        check.result = link_check(link);
+        check.result = bind->checked_count != 0 ? bind_check_link(bind, link) : link_check(link);
     }
     check_units_slots_back(lanes->units_flow, &lease);
     return check.result;
@@ -14284,6 +14291,10 @@ static void check_driver_libraries_failed(const RuntimeLibraries* libraries, Run
         fprintf(stderr, "error: %s isn't a shared library or a linker script the direct path reads (import error %u)\n", libraries->failed,
                 (uint32_t)libraries->import.error);
     }
+    else if (error == RUNTIME_ERROR_STATIC)
+    {
+        fprintf(stderr, "error: static output cannot use %s, which is a shared library; use -pie or -no-pie\n", libraries->failed);
+    }
     else
     {
         arena_report_failure(stderr, "the libraries", UINT64_C(1) << 36);
@@ -14311,7 +14322,7 @@ static bool check_units_system_declared(const CheckUnitsUnit* units, uint32_t co
 // which the merge joins (#779).
 static bool check_driver_executable(const CheckProgram* program, const CheckDataPrepared* data, const Parser* parser,
                                      Preprocessor* pp, TypeTable* types, const char* output_path, bool scalar, bool verify, bool debug,
-                                     bool unwind, const CheckDriverLibraries* libraries, CheckProgramLanes* lanes, Arena* scratch, CheckClock* stage_clock,
+                                     bool unwind, const CheckDriverLibraries* libraries, CheckProgramLanes* lanes, Arena* storage, Arena* scratch, CheckClock* stage_clock,
                                      const CheckUnitsUnit* units, uint32_t unit_count, RuntimeKind runtime_kind)
 {
     (void)scalar;
@@ -14330,17 +14341,23 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         const bool naming = libraries->count != 0 && opened.error == RUNTIME_ERROR_NONE;
         const RuntimeError imported = naming ? runtime_libraries_import_options(&named, &runtime, libraries->names, libraries->count, libraries->directories,
                                                                                 libraries->directory_count, libraries->required) : RUNTIME_ERROR_NONE;
-        Arena output = arena_reserve(UINT64_C(1) << 34);
+        // The frontend's completed tables stay live below its mark. Append the link and its binding when the
+        // tail has room for both original reservations. Several units own their tables on separate lanes.
+        const bool reuse = runtime.snapshot != NULL && runtime_kind_is_static(runtime_kind) && storage != NULL &&
+                           storage->capacity - storage->length >= (UINT64_C(1) << 34) + (UINT64_C(1) << 32);
+        const uint64_t storage_mark = reuse ? storage->length : 0;
+        Arena local_output = reuse ? (Arena){ 0 } : arena_reserve(UINT64_C(1) << 34);
+        Arena* output = reuse ? storage : &local_output;
         Arena bytes = arena_reserve(UINT64_C(1) << 34);
         // The small static bind's scattered table writes occupy a fraction of a huge page (#2546).
         const uint64_t bind_small = runtime_kind_is_static(runtime_kind) ? (512ull << 10) : BUSTER_ARENA_SMALL_BYTES;
-        Arena arena = arena_reserve_small(UINT64_C(1) << 32, bind_small);
+        Arena arena = reuse ? (Arena){ 0 } : arena_reserve_small(UINT64_C(1) << 32, bind_small);
         const uint64_t mark = scratch->length;
         Bind bind = { 0 };
         CheckProgramBinding binding = {
             .runtime = &runtime,
             .bind = &bind,
-            .arena = &arena,
+            .arena = reuse ? output : &arena,
             // One link against the runtime just opened: a snapshot's atoms' bytes are borrowed, and the write below
             // stages the chunks that hold them (#2546).
             .borrow = true,
@@ -14352,7 +14369,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         CheckProgramRows rows = { 0 };
         CheckDebug dwarf = { 0 };
         char name[256] = { 0 };
-        valid = opened.error == RUNTIME_ERROR_NONE && imported == RUNTIME_ERROR_NONE && output.base != 0 && bytes.base != 0 && arena.base != 0;
+        valid = opened.error == RUNTIME_ERROR_NONE && imported == RUNTIME_ERROR_NONE && output->base != 0 && bytes.base != 0 && binding.arena->base != 0;
         if (opened.error != RUNTIME_ERROR_NONE)
         {
             fprintf(stderr, "error: can't import the C runtime%s%s\n", runtime.failed_file[0] != 0 ? ": " : "", runtime.failed_file);
@@ -14371,10 +14388,10 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         WorkerBudgetLease merge_lease = { .control = -1, .reply = -1, .child = -1 };
         const uint32_t merge_lanes = valid && units != NULL && lanes->units_flow != NULL && lanes->lanes > 1 ?
                                          check_units_slots(lanes->budget, lanes->lanes, &merge_lease) : 1;
-        const bool emitted = !valid || (merge_lanes > 1   ? check_units_merge_lanes(&code.link, units, unit_count, &binding, debug ? &dwarf.attach : NULL, &output, &bytes,
+        const bool emitted = !valid || (merge_lanes > 1   ? check_units_merge_lanes(&code.link, units, unit_count, &binding, debug ? &dwarf.attach : NULL, output, &bytes,
                                                                                     scratch, merge_lanes, lanes->units_flow, &merge_lease) :
-                                        units != NULL     ? check_units_merge(&code.link, units, unit_count, &binding, debug ? &dwarf.attach : NULL, &output, &bytes, scratch) :
-                                                            check_program_emit_timed(&code, program, parser, pp->table, data->capacity, BUSTER_SCALAR_PATH(scalar), &output,
+                                        units != NULL     ? check_units_merge(&code.link, units, unit_count, &binding, debug ? &dwarf.attach : NULL, output, &bytes, scratch) :
+                                                            check_program_emit_timed(&code, program, parser, pp->table, data->capacity, BUSTER_SCALAR_PATH(scalar), output,
                                                                                      &bytes, scratch, &binding, false, debug ? &rows : NULL, unwind, verify, lanes, stage_clock));
         check_units_slots_back(lanes->units_flow, &merge_lease);
         if (units != NULL)
@@ -14408,7 +14425,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         // do, and a zero-filled variable in one is data. The units' links had theirs before they were kept
         // (check_driver_object's).
         ObjectAtomSection* sections = 0;
-        if (valid && units == NULL && !check_program_sections(&code, program, &bytes, &output, &sections))
+        if (valid && units == NULL && !check_program_sections(&code, program, &bytes, output, &sections))
         {
             check_driver_emission_failed(parser, pp, &code);
             valid = false;
@@ -14417,7 +14434,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         // The units' DWARF is in the merge's (check_units_merge_debug).
         if (valid && debug && units == NULL)
         {
-            valid = check_program_debug_build(&dwarf, program, &rows, parser, pp, &output, scratch, lanes);
+            valid = check_program_debug_build(&dwarf, program, &rows, parser, pp, output, scratch, lanes);
             if (!valid)
             {
                 fprintf(stderr, "error: can't make the debug information: no memory, or a source name or file name DWARF can't hold\n");
@@ -14494,7 +14511,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         if (valid)
         {
             // Several units' bound link is checked on their lanes (#778).
-            const LinkError checked = check_driver_link_check(&code.link, lanes, units != NULL ? lanes->lanes : 1);
+            const LinkError checked = check_driver_link_check(&bind, &code.link, lanes, units != NULL ? lanes->lanes : 1);
             valid = checked == LINK_ERROR_NONE;
             if (valid && runtime_kind == RUNTIME_KIND_STATIC)
             {
@@ -14587,6 +14604,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
                     .runtime = runtime_kind == RUNTIME_KIND_STATIC || runtime_kind == RUNTIME_KIND_STATIC_PIE ? &static_inputs : NULL,
                     .debug = debug ? &dwarf.attach : NULL,
                     .symbols = selected != NULL ? &symbols : NULL,
+                    .workspace = bind.borrow && runtime_kind_is_static(runtime_kind) ? output : NULL,
                     .borrowed = bind.borrow ? runtime.snapshot : NULL,
                     .borrowed_bytes = bind.borrow ? runtime.snapshot_bytes : 0,
                 },
@@ -14638,7 +14656,11 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         check_program_lanes_release(lanes);
         arena_release(&arena);
         arena_release(&bytes);
-        arena_release(&output);
+        arena_release(&local_output);
+        if (reuse)
+        {
+            arena_pop_to(storage, storage_mark);
+        }
         if (naming)
         {
             runtime_libraries_release(&named);
@@ -14891,6 +14913,7 @@ struct CheckDriverCommand
     uint8_t tier1_schedule;
     // --tier1-passes='s turned passes (#139): BUSTER_CHECK_TIER1_PASS_*.
     uint32_t tier1_passes;
+    // The report its units sum their --tier1 outcomes into, atomically; null unless an option prints it (#4228).
     CheckTier1Report* tier1_report;
     FILE* tier1_refusals;
     FILE* tier1_function_sizes;
@@ -14901,10 +14924,22 @@ struct CheckDriverCommand
     uint32_t helper_forms;
     // --deferred-lowering: a lowering that reads none of the controls' totals (#2536, CheckProgramLanes.deferred_lowering).
     bool deferred_lowering;
+    // The tape path for the units of a command of several inputs or of a link (#3817): each C unit goes to it first, on
+    // its lane, and to the full pipeline where the path leaves it (check_units_tape); with tape_debug, the path with
+    // its debug information (--tape's -g).
+    bool tape_units;
+    bool tape_debug;
+    // A link some of whose units the path compiled is the foreign objects' (check_driver_mixed_link), whose failure
+    // prints nothing: the command then runs again as it did before the path, with units_quiet, its units' diagnostics
+    // having been printed already. And in a link the path's objects made the foreign objects' (tape_keyed), a unit the
+    // full pipeline compiles is refused what a kept link's is (CheckUnitsKept.keyed).
+    bool units_quiet;
+    bool tape_keyed;
 };
 
 typedef struct CheckUnitsKept CheckUnitsKept;
 static int check_driver_units(const CheckDriverCommand* command, char** inputs, uint32_t count, CheckProgramLanes* lanes, CheckClock* stage_clock, bool release);
+static bool check_driver_tape_link(const CheckDriverCommand* command, const char* path, String8 object);
 static void check_units_admit(struct CheckUnitsLane* lane, uint32_t tokens);
 static uint64_t check_units_scratch_floor(const struct CheckUnitsLane* lane);
 static bool check_units_discard_huge(struct CheckUnitsLane* lane);
@@ -17536,7 +17571,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         if (selection && result == 0)
                         {
                             result = check_driver_executable(&selected.program, &selected.data, checking, pp, &types, output != 0 ? output : "a.out", scalar, verify,
-                                                             source_rows, unwind_tables, command->libraries, lanes, scratch, stage_clock, NULL, 0, command->runtime_kind) ? 0 : 1;
+                                                             source_rows, unwind_tables, command->libraries, lanes, output_arena, scratch, stage_clock, NULL, 0, command->runtime_kind) ? 0 : 1;
                         }
                         else if (!selection)
                         {
@@ -17988,9 +18023,9 @@ typedef enum CheckDriverWarm
 // several source files (#152), it compiles each of them (check_driver_units): -c writes each one's object, and the link
 // one executable of them all.
 // Only main's terminal routes pass release false; every reusable caller releases its mappings before returning.
-// Whether a command's semantic warning options are `-w` alone (#3592), which the direct path takes: `-w` suppresses
-// every warning, the direct path then prints none, and a unit with an error leaves it for the full pipeline anyway.
-static bool check_driver_direct_warnings(const PPOptions* options)
+// Whether a command's semantic warning options are `-w` alone (#3592), which the tape path takes: `-w` suppresses
+// every warning, the path then prints none, and a unit with an error leaves it for the full pipeline anyway.
+static bool check_driver_tape_warnings(const PPOptions* options)
 {
     bool quiet = true;
     for (uint32_t i = 0; i < options->semantic_warning_option_count; i += 1)
@@ -18000,35 +18035,69 @@ static bool check_driver_direct_warnings(const PPOptions* options)
     return quiet;
 }
 
-static void check_driver_direct_mark_stage(void* context, uint32_t stage_id)
+static void check_driver_tape_mark_stage(void* context, uint32_t stage_id)
 {
     check_clock_mark((CheckClock*)context, (CheckStage)stage_id);
 }
 
-// The direct path's builtin feature queries (#3577), answered as the full pipeline answers them (pp_builtin_value): the
+// The features of a function whose target attribute's string is `text` (NULL: of one without, the unit's), as code
+// generation's check of target features reads them (check_target_feature_text_map); `read` whether clang takes the
+// string as the function's features (not "default", and not one it ignores with a warning).
+static PredefinesFeatures check_driver_tape_target_map(const PPOptions* options, const uint8_t* text, uint32_t length, bool* read)
+{
+    const PredefinesHost host = predefines_host_of(&options->predefines);
+    PredefinesFeatures map = predefines_apply(&options->predefines, &host, host.cpu, 0, 0);
+    *read = true;
+    if (text != NULL)
+    {
+        int32_t cpu = -1;
+        *read = predefines_target_attribute((const char*)text, length, &cpu) == PREDEFINES_TARGET_ATTRIBUTE_VERSION;
+        map = *read ? predefines_apply(&options->predefines, &host, cpu >= 0 ? cpu : host.cpu, (const char*)text, length) : map;
+    }
+    return map;
+}
+
+// The tape path's check of target features (#3820, CTapeRequest.target_covers): whether the callee's features are
+// all the caller's.
+static bool check_driver_tape_target_covers(void* context, const uint8_t* caller, uint32_t caller_length, const uint8_t* callee, uint32_t callee_length)
+{
+    const PPOptions* options = (const PPOptions*)context;
+    bool caller_read = false;
+    bool callee_read = false;
+    const PredefinesFeatures caller_map = check_driver_tape_target_map(options, caller, caller_length, &caller_read);
+    const PredefinesFeatures callee_map = check_driver_tape_target_map(options, callee, callee_length, &callee_read);
+    bool covers = caller_read && callee_read;
+    for (uint32_t w = 0; w < BUSTER_PREDEFINES_FEATURE_WORDS; w += 1)
+    {
+        covers = covers && (callee_map.words[w] & ~caller_map.words[w]) == 0;
+    }
+    return covers;
+}
+
+// The tape path's builtin feature queries (#3577), answered as the full pipeline answers them (pp_builtin_value): the
 // name as pp_feature_name reads it (an attribute's, feature's or extension's without "__" around it, 200 bytes at
 // most), the options' tables (pp_feature), and in clang's mode the target's builtins.
-static uint32_t check_driver_direct_feature(void* context, uint32_t query, const uint8_t* name, uint32_t length)
+static uint32_t check_driver_tape_feature(void* context, uint32_t query, const uint8_t* name, uint32_t length)
 {
     static const PPBuiltin builtins[] = {
-        [C_DIRECT_QUERY_HAS_ATTRIBUTE] = PP_BUILTIN_HAS_ATTRIBUTE,
-        [C_DIRECT_QUERY_HAS_BUILTIN] = PP_BUILTIN_HAS_BUILTIN,
-        [C_DIRECT_QUERY_HAS_FEATURE] = PP_BUILTIN_HAS_FEATURE,
-        [C_DIRECT_QUERY_HAS_EXTENSION] = PP_BUILTIN_HAS_EXTENSION,
-        [C_DIRECT_QUERY_HAS_C_ATTRIBUTE] = PP_BUILTIN_HAS_C_ATTRIBUTE,
-        [C_DIRECT_QUERY_HAS_DECLSPEC_ATTRIBUTE] = PP_BUILTIN_HAS_DECLSPEC_ATTRIBUTE,
-        [C_DIRECT_QUERY_HAS_CONSTEXPR_BUILTIN] = PP_BUILTIN_HAS_CONSTEXPR_BUILTIN,
-        [C_DIRECT_QUERY_IS_TARGET_ARCH] = PP_BUILTIN_IS_TARGET_ARCH,
-        [C_DIRECT_QUERY_IS_TARGET_VENDOR] = PP_BUILTIN_IS_TARGET_VENDOR,
-        [C_DIRECT_QUERY_IS_TARGET_OS] = PP_BUILTIN_IS_TARGET_OS,
-        [C_DIRECT_QUERY_IS_TARGET_ENVIRONMENT] = PP_BUILTIN_IS_TARGET_ENVIRONMENT,
-        [C_DIRECT_QUERY_IS_TARGET_VARIANT_OS] = PP_BUILTIN_IS_TARGET_VARIANT_OS,
-        [C_DIRECT_QUERY_IS_TARGET_VARIANT_ENVIRONMENT] = PP_BUILTIN_IS_TARGET_VARIANT_ENVIRONMENT,
-        [C_DIRECT_QUERY_BUILDING_MODULE] = PP_BUILTIN_BUILDING_MODULE,
+        [C_TAPE_QUERY_HAS_ATTRIBUTE] = PP_BUILTIN_HAS_ATTRIBUTE,
+        [C_TAPE_QUERY_HAS_BUILTIN] = PP_BUILTIN_HAS_BUILTIN,
+        [C_TAPE_QUERY_HAS_FEATURE] = PP_BUILTIN_HAS_FEATURE,
+        [C_TAPE_QUERY_HAS_EXTENSION] = PP_BUILTIN_HAS_EXTENSION,
+        [C_TAPE_QUERY_HAS_C_ATTRIBUTE] = PP_BUILTIN_HAS_C_ATTRIBUTE,
+        [C_TAPE_QUERY_HAS_DECLSPEC_ATTRIBUTE] = PP_BUILTIN_HAS_DECLSPEC_ATTRIBUTE,
+        [C_TAPE_QUERY_HAS_CONSTEXPR_BUILTIN] = PP_BUILTIN_HAS_CONSTEXPR_BUILTIN,
+        [C_TAPE_QUERY_IS_TARGET_ARCH] = PP_BUILTIN_IS_TARGET_ARCH,
+        [C_TAPE_QUERY_IS_TARGET_VENDOR] = PP_BUILTIN_IS_TARGET_VENDOR,
+        [C_TAPE_QUERY_IS_TARGET_OS] = PP_BUILTIN_IS_TARGET_OS,
+        [C_TAPE_QUERY_IS_TARGET_ENVIRONMENT] = PP_BUILTIN_IS_TARGET_ENVIRONMENT,
+        [C_TAPE_QUERY_IS_TARGET_VARIANT_OS] = PP_BUILTIN_IS_TARGET_VARIANT_OS,
+        [C_TAPE_QUERY_IS_TARGET_VARIANT_ENVIRONMENT] = PP_BUILTIN_IS_TARGET_VARIANT_ENVIRONMENT,
+        [C_TAPE_QUERY_BUILDING_MODULE] = PP_BUILTIN_BUILDING_MODULE,
     };
     const PPOptions* options = (const PPOptions*)context;
     uint32_t result = 0;
-    if (query == C_DIRECT_QUERY_PURE_LIBRARY_FUNCTION)
+    if (query == C_TAPE_QUERY_PURE_LIBRARY_FUNCTION)
     {
         // A library builtin of the unit whose clang attributes say const ('c') or pure ('U').
         const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)name, length);
@@ -18039,7 +18108,7 @@ static uint32_t check_driver_direct_feature(void* context, uint32_t query, const
         }
         result = info != NULL && pure && pp_library_builtin(options, name, length);
     }
-    else if (query == C_DIRECT_QUERY_LIBRARY_FUNCTION_MARKS)
+    else if (query == C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS)
     {
         // The tape path's (#3820): const or pure, and noreturn ('r'), of a library builtin of the unit; and a printf
         // ('p'), vprintf ('P'), scanf ('s') or vscanf ('S') with its format's index (":N:" after the letter).
@@ -18048,8 +18117,8 @@ static uint32_t check_driver_direct_feature(void* context, uint32_t query, const
         for (uint32_t i = 0; info != NULL && i < info->attributes_length; i += 1)
         {
             const char letter = info->attributes[i];
-            marks |= letter == 'c' || letter == 'U' ? BUSTER_C_DIRECT_LIBRARY_PURE : 0u;
-            marks |= letter == 'r' ? BUSTER_C_DIRECT_LIBRARY_NORETURN : 0u;
+            marks |= letter == 'c' || letter == 'U' ? BUSTER_C_TAPE_LIBRARY_PURE : 0u;
+            marks |= letter == 'r' ? BUSTER_C_TAPE_LIBRARY_NORETURN : 0u;
             if ((letter == 'p' || letter == 'P' || letter == 's' || letter == 'S') && i + 2u < info->attributes_length && info->attributes[i + 1u] == ':')
             {
                 uint32_t index = 0;
@@ -18060,11 +18129,47 @@ static uint32_t check_driver_direct_feature(void* context, uint32_t query, const
                     k += 1;
                 }
                 const uint32_t kind = letter == 'p' ? 1u : (letter == 'P' ? 2u : (letter == 's' ? 3u : 4u));
-                marks |= index < 16u ? BUSTER_C_DIRECT_LIBRARY_FORMAT | (kind << 4) | (index << 8) : 0u;
+                marks |= index < 16u ? BUSTER_C_TAPE_LIBRARY_FORMAT | (kind << 4) | (index << 8) : 0u;
                 i = k;
             }
         }
         result = info != NULL && marks != 0 && pp_library_builtin(options, name, length) ? marks : 0u;
+    }
+    else if (query == C_TAPE_QUERY_TARGET_FEATURES)
+    {
+        // The tape path's (#3820): a function's feature map, its target attribute's (predefines_apply over its arch= CPU
+        // or the unit's, as check_target_feature_text_map) or the unit's, in BUSTER_C_TAPE_FEATURE_*'s terms.
+        static const uint8_t features[][2] = {
+            { PREDEFINES_FEATURE_SSE2, 0 },
+            { PREDEFINES_FEATURE_SSSE3, 1 },
+            { PREDEFINES_FEATURE_AVX, 2 },
+            { PREDEFINES_FEATURE_AVX2, 3 },
+            { PREDEFINES_FEATURE_AVX512F, 4 },
+            { PREDEFINES_FEATURE_AVX512BW, 5 },
+            { PREDEFINES_FEATURE_AVX512DQ, 6 },
+            { PREDEFINES_FEATURE_AVX512VL, 7 },
+            { PREDEFINES_FEATURE_AVX512VBMI, 8 },
+            { PREDEFINES_FEATURE_BMI2, 9 },
+            { PREDEFINES_FEATURE_SHA, 10 },
+            { PREDEFINES_FEATURE_XSAVE, 11 },
+        };
+        _Static_assert(BUSTER_C_TAPE_FEATURE_XSAVE == 1u << 11, "a feature's bit is its row's");
+        bool unit_read = false;
+        bool read = false;
+        const PredefinesFeatures unit = check_driver_tape_target_map(options, NULL, 0, &unit_read);
+        const PredefinesFeatures map = check_driver_tape_target_map(options, name, length, &read);
+        bool within = true;
+        bool holds = true;
+        for (uint32_t w = 0; w < BUSTER_PREDEFINES_FEATURE_WORDS; w += 1)
+        {
+            within = within && (map.words[w] & ~unit.words[w]) == 0;
+            holds = holds && (unit.words[w] & ~map.words[w]) == 0;
+        }
+        result = (within ? BUSTER_C_TAPE_FEATURE_WITHIN_UNIT : 0u) | (holds ? BUSTER_C_TAPE_FEATURE_HOLDS_UNIT : 0u) | (read ? BUSTER_C_TAPE_FEATURE_READ : 0u);
+        for (uint32_t f = 0; f < BUSTER_ARRAY_LENGTH(features); f += 1)
+        {
+            result |= predefines_has(map, features[f][0]) ? 1u << features[f][1] : 0u;
+        }
     }
     else if (query < BUSTER_ARRAY_LENGTH(builtins))
     {
@@ -18087,10 +18192,10 @@ static uint32_t check_driver_direct_feature(void* context, uint32_t query, const
     return result;
 }
 
-// A unit's dependency rule from the direct path's records of the files it read (#3592), made as the full pipeline makes
+// A unit's dependency rule from the tape path's records of the files it read (#3592), made as the full pipeline makes
 // its own (pp_dependencies), into `arena`; the driver publishes it once the object is written.
-typedef struct CheckDriverDirectDependencies CheckDriverDirectDependencies;
-struct CheckDriverDirectDependencies
+typedef struct CheckDriverTapeDependencies CheckDriverTapeDependencies;
+struct CheckDriverTapeDependencies
 {
     const DependencyOptions* options;
     const char* source;
@@ -18099,11 +18204,11 @@ struct CheckDriverDirectDependencies
     DependencyOutput output;
 };
 
-// CDirectRequest.dependencies: false (without a word) when the rule can't be made, and the full pipeline then compiles the
+// CTapeRequest.dependencies: false (without a word) when the rule can't be made, and the full pipeline then compiles the
 // unit and reports why.
-static bool check_driver_direct_dependencies(void* context, const CDirectDependency* files, uint32_t count)
+static bool check_driver_tape_dependencies(void* context, const CTapeDependency* files, uint32_t count)
 {
-    CheckDriverDirectDependencies* const state = (CheckDriverDirectDependencies*)context;
+    CheckDriverTapeDependencies* const state = (CheckDriverTapeDependencies*)context;
     DependencyFile* const records = arena_push(state->arena, (uint64_t)count * sizeof(DependencyFile) + 1, _Alignof(DependencyFile));
     bool result = records != NULL;
     for (uint32_t i = 0; result && i < count; i += 1)
@@ -18115,6 +18220,130 @@ static bool check_driver_direct_dependencies(void* context, const CDirectDepende
         };
     }
     return result && dependency_prepare(&state->output, state->options, records, count, state->source, state->primary, state->arena, NULL);
+}
+
+// A test's (test-tape-stream, #4191): where it is set, a unit the tape path takes is compiled by the path's stream
+// variant (c_tape_stream.c), which hands its functions' typed streams here in place of writing an object, for the
+// test's reader.
+static CTapeStreamUnit* check_driver_tape_streams;
+static const CTapeStreamReader* check_driver_tape_stream_reader;
+
+// -S on the tape path (#3817's step 2): the path's object, handed over in place of its file, printed as assembly
+// (c_tape_assembly.c) to `output` (standard output for "-"), or the source's base name with .s, as the full pipeline
+// names it (check_driver_object_name). The text goes on `text`, the object's copy and the writer's tables on `scratch`.
+typedef struct CheckDriverTapeAssembly CheckDriverTapeAssembly;
+struct CheckDriverTapeAssembly
+{
+    const char* source;
+    const char* output;
+    Arena* text;
+    Arena* scratch;
+};
+
+// CTapeRequest.object_sink: 0 written, 1 what the writer doesn't print (the unit goes to the full pipeline), -1 a file
+// that can't be written, of which it says nothing: the full pipeline then compiles the unit and reports its own failure.
+static int check_driver_tape_assembly(void* context, const CTapePiece* pieces, uint32_t count, uint64_t size, const char** reason)
+{
+    const CheckDriverTapeAssembly* const state = (const CheckDriverTapeAssembly*)context;
+    uint8_t* const object = size != 0 && size <= UINT32_MAX ? arena_push(state->scratch, size, 64) : NULL;
+    uint64_t at = 0;
+    for (uint32_t i = 0; object != NULL && i < count && pieces[i].size <= size - at; i += 1)
+    {
+        memcpy(object + at, pieces[i].bytes, pieces[i].size);
+        at += pieces[i].size;
+    }
+    const AssemblyResult printed = object != NULL && at == size ? tape_assembly_print(object, size, state->text, state->scratch) : (AssemblyResult){ .error = ASSEMBLY_FULL };
+    int status = 1;
+    *reason = printed.error == ASSEMBLY_OK ? NULL : printed.reason != NULL ? printed.reason : "the -S writer's memory";
+    if (printed.error == ASSEMBLY_OK)
+    {
+        const char* path = state->output != NULL ? state->output : check_driver_object_name(state->scratch, state->source, ".s");
+        bool written = path != NULL;
+        if (written && strcmp(path, "-") == 0)
+        {
+            written = fwrite(printed.bytes, 1, printed.length, stdout) == printed.length && fflush(stdout) == 0;
+        }
+        else if (written)
+        {
+            written = object_write_file(path, printed.bytes, printed.length) == OBJECT_ERROR_NONE;
+        }
+        status = written ? 0 : -1;
+    }
+    return status;
+}
+
+// CTapeRequest.object_memory for a link's unit (#3817): the object's bytes on `arena`, which the link reads there.
+typedef struct CheckDriverTapeObject CheckDriverTapeObject;
+struct CheckDriverTapeObject
+{
+    Arena* arena;
+    String8 object;
+};
+
+static uint8_t* check_driver_tape_object(void* context, uint64_t bytes)
+{
+    CheckDriverTapeObject* const state = (CheckDriverTapeObject*)context;
+    char* const memory = arena_push(state->arena, bytes, 16);
+    state->object = (String8){ .pointer = memory, .length = memory != NULL ? bytes : 0 };
+    return (uint8_t*)memory;
+}
+
+// A unit the tape path didn't compile (`status`, c_tape_try_compile's, not 0) is the full pipeline's: one the path left
+// (1), and one whose object it couldn't write (-1), which the path says nothing of and the full pipeline reports as it
+// fails to write its own. Why, where a test asks: a line of the reason and the input in the file
+// BUSTER_TEST_TAPE_BAILS names, read on this fallback alone. Returns 1, the status of a unit the path left.
+static int check_driver_tape_left(int status, const char* reason, const char* path)
+{
+    const char* log = getenv("BUSTER_TEST_TAPE_BAILS");
+    if (log != NULL && log[0] != 0)
+    {
+        FILE* file = fopen(log, "a");
+        if (file != NULL)
+        {
+            fprintf(file, "%s\t%s\n", status < 0 ? "an object the path could not write" : reason, path);
+            fclose(file);
+        }
+    }
+    return 1;
+}
+
+// The tape path's request for a unit of a command (#3743): what the command's options, its include search and its
+// predefines' text give it, the same for each of its units. Its caller adds the unit's files, the callbacks' own
+// state and the compile's switches.
+static CTapeRequest check_driver_tape_request(const PPOptions* options, const PPSearchDirectories* search, const char* predefines, uint32_t predefines_length,
+                                              uint32_t flt_eval_method, bool unwind_tables, bool quiet)
+{
+    const uint32_t raw_strings = pp_raw_strings(options);
+    const CTapeRequest request = {
+        .predefines_text = predefines,
+        .predefines_length = predefines_length,
+        .flt_eval_method = flt_eval_method,
+        .popcnt = (options->target.features & BUSTER_X86_FEATURE(POPCNT)) != 0,
+        .predefines_path = options->predefines_path,
+        .directories = (const char* const*)search->directories,
+        .directory_system = search->directory_system,
+        .directory_count = search->directory_count,
+        .angled_first = search->angled_first,
+        .macros = options->macros,
+        .macro_count = options->macro_count,
+        .includes = options->includes,
+        .include_count = options->include_count,
+        .pic = options->predefines.pic != BUSTER_PREDEFINES_PIC_OFF,
+        .unwind_tables = unwind_tables,
+        .unsigned_char = options->predefines.char_unsigned,
+        .c23 = options->language.standard >= 2023,
+        .strict_iso = !options->language.gnu,
+        .no_gnu_keywords = !c_language_gnu_keywords(options->language),
+        .trigraphs = options->trigraphs,
+        .raw_strings = (uint8_t)(((raw_strings & C_TOKENIZER_RAW_STRINGS) != 0 ? 1u : 0u) + ((raw_strings & C_TOKENIZER_UTF_RAW_STRINGS) != 0 ? 1u : 0u)),
+        .quiet = quiet || options->suppress_warnings,
+        .avoid_huge_pages = arena_pages_busy,
+        .feature_query = check_driver_tape_feature,
+        // (The callbacks read the options: check_driver_tape_feature, check_driver_tape_target_covers.)
+        .feature_context = (void*)(uintptr_t)options,
+        .target_covers = check_driver_tape_target_covers,
+    };
+    return request;
 }
 
 static int check_driver_command(int count, char** arguments, bool executable, bool release, bool* announced)
@@ -18180,7 +18409,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     clock_storage.warm_arenas = (arena.warm != 0 ? 1 : 0) + (scratch.warm != 0 ? 1 : 0) + (output_arena.warm != 0 ? 1 : 0);
     // The command fails at once if one of them can't be reserved, though a command of several units uses only the first.
     const bool reserved = arena.base != NULL && scratch.base != NULL && (lean_arenas || output_arena.base != NULL);
-    char** filtered = arena_push_array(&arena, (uint64_t)count + 1, sizeof(char*), _Alignof(char*));
+    // (Room for one more argument than the command's: the language the assembly exemption gives, below.)
+    char** filtered = arena_push_array(&arena, (uint64_t)count + 2, sizeof(char*), _Alignof(char*));
     uint32_t filtered_count = 0;
     // The source files: every argument that is neither an option nor an option's value (#152). pp_parse_options reads the
     // first, as it reads -E's one file, and the others are each a unit too.
@@ -18206,9 +18436,13 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // --node-bodies (#2850): the function bodies the node machine's producer takes before the reader's walk are written
     // from its tapes, where the unit is compiled to an object on one lane without -g.
     bool node_bodies = false;
-    bool no_direct = false;
-    // The tape path before the direct one (#3743): --tape, or BUSTER_TAPE set to anything but 0.
-    bool tape_path = getenv("BUSTER_TAPE") != NULL && strcmp(getenv("BUSTER_TAPE"), "0") != 0;
+    // A plain -c goes to the tape path first (#3820): --no-tape (or BUSTER_NO_TAPE) sends it to the full pipeline alone,
+    // the control, and --tape sends a -g compile to it too (#3817's step 2).
+    bool no_tape = false;
+    // The tape path with its front on a thread of its own (c_tape_pipe.c, #3743): --tape-pipe, or BUSTER_TAPE_PIPE set
+    // to anything but 0. Either asks as --tape does too.
+    bool tape_pipe = getenv("BUSTER_TAPE_PIPE") != NULL && strcmp(getenv("BUSTER_TAPE_PIPE"), "0") != 0;
+    bool tape_asked = tape_pipe;
     bool dump = false;
     bool dump_static = false;
     bool emit_object = false;
@@ -18530,13 +18764,18 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         {
             node_bodies = true;
         }
-        else if (c_option_is(arguments[i], "--no-direct"))
+        else if (c_option_is(arguments[i], "--no-tape"))
         {
-            no_direct = true;
+            no_tape = true;
         }
         else if (c_option_is(arguments[i], "--tape"))
         {
-            tape_path = true;
+            tape_asked = true;
+        }
+        else if (c_option_is(arguments[i], "--tape-pipe"))
+        {
+            tape_asked = true;
+            tape_pipe = true;
         }
         else if (match.exact == C_OPTION_CHECK_TRANSITIONS)
         {
@@ -18815,6 +19054,25 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             }
         }
     }
+    // A command whose sources are all assembly takes the options clang ignores for it, as -E's does (pp_settle_families:
+    // -fzvector, #4227). pp_parse_options reads the first input's language from a -x before it, and the loop above keeps
+    // every -x from it (positional, each unit's own): assembler-with-cpp's, first, gives the exemption. Each assembly
+    // unit is preprocessed as assembly whatever the command's options say (asm_preprocess_unit).
+    bool assembly_sources = input_count != 0 && filtered != NULL;
+    bool any_assembly = false;
+    for (uint32_t u = 0; assembly_sources && u < input_count; u += 1)
+    {
+        const CheckDriverInputKind kind = input_kinds[u].kind;
+        assembly_sources = kind == CHECK_DRIVER_INPUT_ASSEMBLY || kind == CHECK_DRIVER_INPUT_ASSEMBLY_CPP || kind == CHECK_DRIVER_INPUT_LINK;
+        any_assembly |= kind == CHECK_DRIVER_INPUT_ASSEMBLY || kind == CHECK_DRIVER_INPUT_ASSEMBLY_CPP;
+    }
+    const bool assembly_exempt = assembly_sources && any_assembly;
+    if (assembly_exempt)
+    {
+        memmove(filtered + 1, filtered, (uint64_t)filtered_count * sizeof(*filtered));
+        filtered[0] = (char*)"-xassembler-with-cpp";
+        filtered_count += 1;
+    }
     // Syntax-only takes precedence over -S, and -S over -c, whichever came first, as clang's phases do: the earliest stops.
     emit_assembly = emit_assembly && !syntax_only;
     emit_object = (emit_object || emit_assembly) && !syntax_only;
@@ -18832,9 +19090,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         {
             const uint32_t input = linker_inputs[i] - 1;
             input_kinds[input].argument = libraries.argument_count;
+            // Under -static every input comes under -Bstatic, as GNU ld and lld take it: a shared library named by its
+            // path is refused, and a script's -lNAME finds libNAME.a alone.
             libraries.arguments[libraries.argument_count++] = (ForeignArgument){
                 .name = foreign_string(argument),
-                .flags = as_needed ? BUSTER_FOREIGN_INPUT_AS_NEEDED : 0,
+                .flags = (as_needed ? BUSTER_FOREIGN_INPUT_AS_NEEDED : 0) | (runtime_kind_is_static(runtime_kind) ? BUSTER_FOREIGN_INPUT_STATIC : 0),
             };
         }
         else if (linker_options_parse(&libraries.linker, linker_count, linker_arguments, &i, &arena))
@@ -18927,6 +19187,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     invalid_lanes |= pinned_cpus_seen && (!lanes->every_lane || pinned_cpu_count != lanes->lanes);
     bool parsed = reserved && arguments_ready && linker_valid && !runtime_path_refused && !pie_conflict && codegen.error == CHECK_REQUEST_ACCEPTED && !missing_value &&
                   !invalid_lanes && !invalid_id_order && !invalid_units_memory && !invalid_attested && !invalid_root_image && !invalid_helper_forms && !invalid_tier1_schedule && !invalid_tier1_passes && pp_parse_options((int)filtered_count, filtered, &options, &arena, &path, &output, &markers);
+    // The language placed for the exemption decides nothing else: the command's options stay a C compile's, as without
+    // it, and each unit's own (check_driver_assembly) are assembly's.
+    options.assembly = assembly_exempt ? false : options.assembly;
+    options.explicit_language = assembly_exempt ? false : options.explicit_language;
     if (parsed && (stdin_count > 1 || invalid_stdin))
     {
         fprintf(stderr, "error: standard input may appear once and requires -x c, assembler or assembler-with-cpp when compiling\n");
@@ -18945,6 +19209,19 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             parsed = false;
         }
     }
+    // A linker input that a command without a link leaves unused must still exist, as clang's driver checks every input
+    // (#4226): a missing one is an error, said here, not a warning, so a typo or a missing generated object fails the
+    // build. A link's inputs are the linker's to find.
+    bool inputs_missing = false;
+    for (uint32_t i = 0; parsed && !link && i < input_count; i += 1)
+    {
+        struct stat status;
+        if (input_kinds[i].kind == CHECK_DRIVER_INPUT_LINK && stat(inputs[i], &status) != 0)
+        {
+            fprintf(stderr, "error: no such file or directory: '%s'\n", inputs[i]);
+            inputs_missing = true;
+        }
+    }
     parsed = parsed && dependency_check_destinations(&options.dependencies, inputs, input_count, output, emit_object, link, &arena);
     // Resolve the remaining request refusals before the archive probe or any source stream is opened: PIC/PIE,
     // instrumentation, ABI layouts and the language/target. The Tier 1 combination check has no source dependency.
@@ -18953,12 +19230,17 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                                                tier1_gvn || lanes->tier1_no_lifetimes || lanes->tier1_no_inline || lanes->tier1_no_hold || tier1_schedule_seen || tier1_passes_seen);
     const bool libraries_ready = !parsed || refusal.error != CHECK_REQUEST_ACCEPTED || !link || mixed_inputs || libraries.count == 0 ||
                                  worker_budget.dry_run || invalid_tier1 || check_driver_named_archives(&libraries, runtime_kind, &arena, &mixed_inputs);
-    if (parsed && libraries_ready && stdin_count != 0)
+    // The sources are read, standard input's to its end, only for a request accepted so far (#4223): a refusal known
+    // already (the request's, Tier 1's options without --tier1, -S's mixed inputs, a missing input) is said below without
+    // waiting for input that a caller may keep open.
+    const bool sources_wanted = parsed && libraries_ready && !inputs_missing && refusal.error == CHECK_REQUEST_ACCEPTED && !invalid_tier1 &&
+                                !(emit_assembly && mixed_inputs);
+    if (sources_wanted && stdin_count != 0)
     {
         parsed = driver_read_stdin(&arena, &options.stdin_source);
         options.stdin_ready = parsed;
     }
-    if (parsed && libraries_ready)
+    if (sources_wanted && parsed)
     {
         parsed = driver_cache_streams(&arena, inputs, input_kinds, input_count, &options);
     }
@@ -19044,7 +19326,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     uint64_t default_path_counts[CHECK_DEFAULT_PATH_COUNTS] = { 0 };
     const char* default_path_log = getenv("BUSTER_TEST_DEFAULT_PATH_LOG");
     const bool default_path_checked = default_path_log != NULL && default_path_log[0] != 0;
-    const CheckDriverCommand command = {
+    // (Its tape_units and tape_debug are set below, by the tape path's gate.)
+    CheckDriverCommand command = {
         .options = options,
         .default_path_counts = default_path_checked ? default_path_counts : NULL,
         .scalar = scalar,
@@ -19099,7 +19382,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         .parse_tile_tokens = parse_tile_tokens,
         .tier1_schedule = lanes->tier1_schedule,
         .tier1_passes = lanes->tier1_passes,
-        .tier1_report = &lanes->tier1_report,
+        // Only --tier1-report and --tier1-function-sizes print the sum, so only they pay its atomic adds (#4228).
+        .tier1_report = tier1_report ? &lanes->tier1_report : NULL,
         .tier1_refusals = lanes->tier1_refusals,
         .tier1_function_sizes = lanes->tier1_function_sizes,
         .helper_report = helper_report ? &lanes->helper_report : NULL,
@@ -19144,6 +19428,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                         "[--worker-budget N] [--time-stages] [--id-order N] [--tier1 [--tier1-strict] [--tier1-report] [--tier1-refusals] [--tier1-function-sizes] [--tier1-no-rematerialize] [--tier1-gvn] [--tier1-no-lifetimes] [--tier1-schedule=none|post|pre] [--tier1-passes=LIST]] [--helper-report] [--helper-forms=LIST] [-fsyntax-only | -c | -S] [-o file] [-lNAME] [-LDIR] [preprocessor options] file.c...\n");
         fprintf(stderr, "note: -O flags set preprocessor optimization macros but do not select Tier 1; Tier 0 is the default, and --tier1 opts into Tier 1 (with per-function Tier 0 fallback)\n");
     }
+    else if (inputs_missing)
+    {
+        // Said where the inputs were checked (#4226).
+    }
     // The rest of the request's refusals (check_request_refusal), before any source, worker session or output is
     // opened: the instrumentation's, decided from the resolved predefines rather than from an enabling option, which a
     // later -fno-sanitize= or -fno-openmp may have cancelled, then position-independent code (but in a link's
@@ -19187,26 +19475,27 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 fprintf(stderr, "warning: %s: unrecognized suffix; treating as linker input\n", inputs[i]);
             }
         }
-        // Fused AVX-512 direct-to-ELF64 fast path (#2850) for clean single-TU -c object builds.
-        // Bails out cleanly (writing nothing) on any diagnostic, warning-sensitive construct, or unsupported flag/extension.
-        int direct_status = 1;
-        bool direct_tried = false;
-        CheckDriverDirectDependencies direct_dependencies = { 0 };
-        const bool direct_eligible =
-            emit_object && !link && !emit_assembly && !no_direct &&
-            getenv("BUSTER_NO_DIRECT") == NULL && getenv("SOURCE_DATE_EPOCH") == NULL &&
-            input_count == 1 && !mixed_inputs && input_kinds[0].kind == CHECK_DRIVER_INPUT_C &&
-            !input_kinds[0].preprocessed && !options.stdin_ready &&
-            (output == NULL || strcmp(output, "-") != 0) &&
-            !scalar && !verify && !check_transitions && !dump && !dump_static && (!source_rows || tape_path) &&
+        // The tape path (#3743), a plain -c's first (#3820), for a single C file's object, and -S's text of it
+        // (c_tape_assembly.c, #3817's step 2): it leaves a unit, writing nothing, wherever the full pipeline would print
+        // anything or it doesn't compile (or print) what the unit asks, and the options here leave a unit to the full
+        // pipeline before the path reads it.
+        int tape_status = 1;
+        CheckDriverTapeDependencies tape_dependencies = { 0 };
+        // The command's own part of it: what its options ask, whatever its inputs.
+        const bool tape_command =
+            (emit_object || link) && !(emit_assembly && assembly_intel) && !no_tape &&
+            getenv("BUSTER_NO_TAPE") == NULL && getenv("SOURCE_DATE_EPOCH") == NULL &&
+            !options.stdin_ready &&
+            (output == NULL || strcmp(output, "-") != 0 || emit_assembly) &&
+            !scalar && !verify && !check_transitions && !dump && !dump_static && (!source_rows || tape_asked) &&
             !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !node_bodies &&
             !node_window && !node_window_constants && !node_window_assignments && !default_path_checked &&
             attested_memo == NULL && command_attested != CHECK_ATTESTED_MODE_VERIFY &&
             !options.dependencies.only && !options.show_includes && !options.no_builtin &&
             options.no_builtin_function_count == 0 && !options.no_external_files && !options.assembly &&
-            !options.system_header_warnings && check_driver_direct_warnings(&options) &&
+            !options.system_header_warnings && check_driver_tape_warnings(&options) &&
             !command.warning_errors && command.return_error == 0 && !id_ordered &&
-            (!lanes->every_lane || lanes->lanes <= 1) && !worker_budget_seen && !worker_budget.dry_run &&
+            !worker_budget_seen && !worker_budget.dry_run &&
             units_memory == 0 && !poison_arenas && !lower_all && !pinned_cpus_seen &&
             !emit_window_seen && !parse_tile_seen && !lanes->deferred_lowering &&
             !lanes->tier0_no_inline && !lanes->tier0_no_hold && !lanes->tier0_inline_shapes &&
@@ -19223,119 +19512,125 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             request.function_sections == NULL && request.data_sections == NULL &&
             request.short_enums == NULL && request.packed_bare == NULL && request.packed_value == NULL &&
             options.language.standard >= 1999 && !predefines_gnu_inline(&options.predefines, options.language);
-        if (direct_eligible)
+        // (--lanes N asks for one unit's compile on N lanes, the full pipeline's; of several units it is how many compile
+        // at once, by either path.)
+        const bool tape_single = tape_command && input_count == 1 && !mixed_inputs && input_kinds[0].kind == CHECK_DRIVER_INPUT_C &&
+                                 !input_kinds[0].preprocessed && (!lanes->every_lane || lanes->lanes <= 1);
+        // A link (#3817) takes the path's objects by the foreign objects' link (check_driver_mixed_link), which has the
+        // objects' own debug information: with -g it stays the full pipeline's.
+        const bool tape_link = tape_command && link && !source_rows && libraries.arguments != NULL;
+        const bool tape_eligible = tape_single && (link ? tape_link : emit_object);
+        // A command of several inputs (#3817): its C units each go to the path on their lane (check_units_tape), for their
+        // objects (-S of several is the full pipeline's).
+        command.tape_units = tape_command && (link ? tape_link : emit_object && !emit_assembly) && (input_count > 1 || mixed_inputs);
+        command.tape_debug = source_rows;
+        if (tape_eligible)
         {
-            PPSearchDirectories direct_search = { 0 };
+            PPSearchDirectories tape_search = { 0 };
             const uint64_t arena_mark = arena.length;
             const uint64_t scratch_mark = scratch.length;
-            bool direct_ready = pp_prepare_search(&direct_search, &scratch, &options);
+            bool tape_ready = pp_prepare_search(&tape_search, &scratch, &options);
             char* predef_buf = NULL;
             uint32_t predef_len = 0;
             uint32_t flt_eval_method = 0;
-            const char* direct_bail = "the driver's setup";
-            if (direct_ready && options.predefines_path == NULL)
+            const char* tape_bail = "the driver's setup";
+            if (tape_ready && options.predefines_path == NULL)
             {
-                direct_ready = pp_build_predefines(&options, &scratch, &predef_buf, &predef_len, &flt_eval_method);
+                tape_ready = pp_build_predefines(&options, &scratch, &predef_buf, &predef_len, &flt_eval_method);
             }
             else
             {
                 // --predefines: the builtin __FLT_EVAL_METHOD__ the file doesn't define (#3577).
                 flt_eval_method = pp_predefines_eval_method(&options);
             }
-            direct_dependencies = (CheckDriverDirectDependencies){
+            tape_dependencies = (CheckDriverTapeDependencies){
                 .options = &options.dependencies,
                 .source = path,
                 .primary = output,
                 .arena = &arena,
             };
-            if (direct_ready)
+            CheckDriverTapeAssembly tape_assembly = {
+                .source = path,
+                .output = output,
+                .text = &arena,
+                .scratch = &scratch,
+            };
+            // A link's unit (#3817): its object into the command's memory, for the link.
+            CheckDriverTapeObject tape_object = { .arena = &arena };
+            if (tape_ready)
             {
-                const bool direct_pic = options.predefines.pic != BUSTER_PREDEFINES_PIC_OFF;
-                uint32_t direct_tokens = 0;
-                const CDirectRequest direct_req = {
-                    .input_path = path,
-                    .output_path = output,
-                    .predefines_text = predef_buf,
-                    .predefines_length = predef_len,
-                    .flt_eval_method = flt_eval_method,
-                    .popcnt = (options.target.features & BUSTER_X86_FEATURE(POPCNT)) != 0,
-                    .predefines_path = options.predefines_path,
-                    .directories = (const char* const*)direct_search.directories,
-                    .directory_system = direct_search.directory_system,
-                    .directory_count = direct_search.directory_count,
-                    .angled_first = direct_search.angled_first,
-                    .macros = options.macros,
-                    .macro_count = options.macro_count,
-                    .includes = options.includes,
-                    .include_count = options.include_count,
-                    .pic = direct_pic,
-                    .unwind_tables = unwind_tables,
-                    .unsigned_char = options.predefines.char_unsigned,
-                    .c23 = options.language.standard >= 2023,
-                    .strict_iso = !options.language.gnu,
-                    .no_gnu_keywords = !c_language_gnu_keywords(options.language),
-                    .trigraphs = options.trigraphs,
-                    .raw_strings = (uint8_t)(((pp_raw_strings(&options) & C_TOKENIZER_RAW_STRINGS) != 0 ? 1u : 0u) +
-                                             ((pp_raw_strings(&options) & C_TOKENIZER_UTF_RAW_STRINGS) != 0 ? 1u : 0u)),
-                    .quiet = quiet || options.suppress_warnings,
-                    .release = release,
-                    .avoid_huge_pages = arena_pages_busy,
-                    .huge_way = !release ? (arena_pages_unadvised ? 2u : 1u) : 0u,
-                    .mark_stage = stage_clock != NULL ? check_driver_direct_mark_stage : NULL,
-                    .clock_context = stage_clock,
-                    .stage_setup = CHECK_STAGE_SETUP,
-                    .stage_preprocess = CHECK_STAGE_PREPROCESS,
-                    .stage_codegen = CHECK_STAGE_TIER0,
-                    .stage_object_write = CHECK_STAGE_OBJECT_WRITE,
-                    .out_token_count = &direct_tokens,
-                    .out_bail_reason = &direct_bail,
-                    .feature_query = check_driver_direct_feature,
-                    .feature_context = &options,
-                    .dependencies = options.dependencies.enabled ? check_driver_direct_dependencies : NULL,
-                    .dependency_context = &direct_dependencies,
-                };
-                // Where asked, the tape path first (#3743). A unit it read and left goes to the full pipeline: the
-                // direct path takes few of those (4 of the 164 of musl's units the tape path leaves) and its attempt
-                // costs each of them a third of a millisecond. One it never tried, a dependency rule's records being
-                // wanted, is the direct path's, which states its own reason where it leaves too.
-                if (tape_path)
+                uint32_t tape_tokens = 0;
+                // The windows the generator took through the pipe (c_tape_pipe.c's four ways) and the threads it
+                // started, all 0 where the compile ran on one thread: the affinity held it to one CPU, or the pipe's
+                // memory or thread couldn't be had.
+                uint32_t tape_pipe_windows[BUSTER_C_TAPE_PIPE_COUNTS] = { 0 };
+                // A test's piped compile, which says whether it piped (BUSTER_TEST_TAPE_PIPED, below), starts the
+                // front's thread before the unit's first window, so that a unit of one window, which starts none
+                // otherwise, runs through it too: the checks that ask are checks of the pipe's thread.
+                const char* const tape_piped = tape_pipe ? getenv("BUSTER_TEST_TAPE_PIPED") : NULL;
+                CTapeRequest tape_request = check_driver_tape_request(&options, &tape_search, predef_buf, predef_len, flt_eval_method, unwind_tables, quiet);
+                tape_request.input_path = path;
+                tape_request.output_path = output;
+                tape_request.release = release;
+                tape_request.huge_way = !release ? (arena_pages_unadvised ? 2u : 1u) : 0u;
+                tape_request.tape_pipe = tape_pipe;
+                tape_request.tape_pipe_thread = tape_piped != NULL && tape_piped[0] != 0;
+                tape_request.mark_stage = stage_clock != NULL ? check_driver_tape_mark_stage : NULL;
+                tape_request.clock_context = stage_clock;
+                tape_request.stage_setup = CHECK_STAGE_SETUP;
+                tape_request.stage_preprocess = CHECK_STAGE_PREPROCESS;
+                tape_request.stage_codegen = CHECK_STAGE_TIER0;
+                tape_request.stage_object_write = CHECK_STAGE_OBJECT_WRITE;
+                tape_request.out_token_count = &tape_tokens;
+                tape_request.out_bail_reason = &tape_bail;
+                tape_request.out_pipe_windows = tape_pipe ? tape_pipe_windows : NULL;
+                tape_request.dependencies = options.dependencies.enabled ? check_driver_tape_dependencies : NULL;
+                tape_request.dependency_context = &tape_dependencies;
+                tape_request.object_sink = emit_assembly ? check_driver_tape_assembly : NULL;
+                tape_request.object_sink_context = &tape_assembly;
+                tape_request.object_memory = link ? check_driver_tape_object : NULL;
+                tape_request.linked = link;
+                tape_request.object_context = &tape_object;
+                // Before the link, its tables go back: the link's memory is its own.
+                tape_request.release = release || link;
+                // With -g, the path compiled with its debug information (c_tape_g.c).
+                tape_status = __builtin_expect(check_driver_tape_streams != NULL, 0) ? c_tape_stream_compile(&tape_request, check_driver_tape_stream_reader, check_driver_tape_streams) :
+                              source_rows ? c_tape_try_compile_g(&tape_request) : c_tape_try_compile(&tape_request);
+                if (tape_status != 0)
                 {
-                    // With -g, the path compiled with its debug information (c_tape_g.c), and nothing else of this
-                    // block: the direct path writes none, so a unit the tape path leaves goes to the full pipeline.
-                    direct_status = source_rows ? c_tape_try_compile_g(&direct_req) : c_tape_try_compile(&direct_req);
-                    // Why the tape path left the unit, where a test asks: a line of the reason and the input in the
-                    // file BUSTER_TEST_TAPE_BAILS names. Read on this fallback alone.
-                    const char* tape_bails = direct_status == 1 ? getenv("BUSTER_TEST_TAPE_BAILS") : NULL;
-                    if (tape_bails != NULL && tape_bails[0] != 0)
+                    tape_status = check_driver_tape_left(tape_status, tape_bail, path);
+                }
+                // Whether a compile that asked for the pipe piped, where a test asks (#3743): a line in the file
+                // BUSTER_TEST_TAPE_PIPED names, the generator's windows taken in place, behind kept tokens, as copies
+                // and grown past their buffers, then the input. A compile held to one CPU pipes nothing, and a check
+                // that ran there proved nothing of the pipe: the harnesses say which it was.
+                if (tape_piped != NULL && tape_piped[0] != 0)
+                {
+                    FILE* file = fopen(tape_piped, "a");
+                    if (file != NULL)
                     {
-                        FILE* file = fopen(tape_bails, "a");
-                        if (file != NULL)
-                        {
-                            fprintf(file, "%s\t%s\n", direct_bail, path);
-                            fclose(file);
-                        }
+                        fprintf(file, "%u\t%u\t%u\t%u\t%s\n", tape_pipe_windows[0], tape_pipe_windows[1], tape_pipe_windows[2], tape_pipe_windows[3], path);
+                        fclose(file);
                     }
                 }
-                if (direct_status == 1 && !source_rows && (!tape_path || direct_req.dependencies != NULL))
+                if (tape_status == 0 && stage_clock != NULL)
                 {
-                    direct_status = c_direct_try_compile(&direct_req);
-                    direct_tried = true;
+                    stage_clock->tokens = tape_tokens;
                 }
-                if (direct_status == 0 && stage_clock != NULL)
+                // The executable of the unit's object, by the foreign objects' link on this thread alone. A link that
+                // fails says nothing: the command then runs as it did before the path, whose link reports its own
+                // (an uncalled static function's undefined reference is the path's object's alone).
+                if (tape_status == 0 && link && !check_driver_tape_link(&command, path, tape_object.object))
                 {
-                    stage_clock->tokens = direct_tokens;
+                    tape_status = check_driver_tape_left(1, "a link of the path's object that failed", path);
                 }
             }
-            if (direct_status == 0)
+            if (tape_status == 0)
             {
                 check_clock_lanes(stage_clock, 1, 1);
                 // The unit's dependency rule, published after its object as the full pipeline publishes its own
                 // (check_driver_one_unit); without -MD and its kin there is none.
-                result = dependency_publish(&direct_dependencies.output, stderr) ? 0 : 1;
-            }
-            else if (direct_status < 0)
-            {
-                result = 1;
+                result = dependency_publish(&tape_dependencies.output, stderr) ? 0 : 1;
             }
             else
             {
@@ -19347,22 +19642,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                     stage_clock->pages_busy = arena_pages_busy;
                     stage_clock->pages_medium = arena_pages_medium;
                 }
-                // Why the direct path refused, where a test asks (#3577): a line of the rule and the input in the file
-                // BUSTER_TEST_DIRECT_BAILS names. Read on this fallback alone, so a direct compile never reads it, and
-                // only where the direct path was the one that left (the tape path's reason has its own file).
-                const char* direct_bails = direct_tried ? getenv("BUSTER_TEST_DIRECT_BAILS") : NULL;
-                if (direct_bails != NULL && direct_bails[0] != 0)
-                {
-                    FILE* file = fopen(direct_bails, "a");
-                    if (file != NULL)
-                    {
-                        fprintf(file, "%s\t%s\n", direct_bail, path);
-                        fclose(file);
-                    }
-                }
             }
         }
-        if (direct_status == 1)
+        if (tape_status == 1)
         {
             Arena full_arena = { 0 };
             Arena full_scratch = { 0 };

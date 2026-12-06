@@ -522,11 +522,19 @@ take()
             decision='redraw: the CPU does not qualify'
         else
             # The collector decides once enough candidates qualified, or all decided.
+            # Most first-draw assignments appear during the first two normal polling intervals.
+            # Add one listing in each interval. Keep the regular backoff state for any failed listing.
+            local -a early=()
+            local delay short=$((poll / 3))
+            if (( attempt == 1 && level == 1 && short > 0 )); then
+                early=("$short" "$((poll - short))" "$short" "$((poll - short))")
+            fi
             found=''
             while [ -z "$found" ] && [ $((SECONDS - start)) -lt "$take_limit" ]; do
                 if names=$(artifact_names); then
                     next_pause 0
                 else
+                    early=()
                     names=''
                     next_pause 1
                 fi
@@ -534,7 +542,12 @@ take()
                     found=${found:-none}
                 else
                     found=''
-                    sleep "$pause"
+                    delay=$pause
+                    if (( ${#early[@]} )); then
+                        delay=${early[0]}
+                        early=("${early[@]:1}")
+                    fi
+                    sleep "$delay"
                 fi
             done
             item=$(awk -v candidate="$candidate" '$2 == candidate { print $1 }' <<< "$found")
@@ -694,6 +707,39 @@ served()
     done
 }
 
+# Item 2's native checker is optional. The owner has already built its original optimized checker IR
+# and other link inputs. After the head start, keep looking while Ninja builds the ordinary local object.
+checker_product()
+(
+    local prefix="sanitizer-checker-${BUSTER_SANITIZER:?}-O$optimization-$attempt-" start=$SECONDS names found fallback=
+    local tree=${1:?configured owner build tree}
+    # Ninja handles SIGTERM by stopping and reaping its compiler processes and removing unfinished outputs.
+    trap 'if [ -n "$fallback" ]; then kill -TERM "$fallback" 2>/dev/null || true; wait "$fallback" || true; fi' EXIT
+    while true; do
+        if [ -n "$fallback" ] && ! kill -0 "$fallback" 2>/dev/null; then
+            wait "$fallback" || die "local checker code generation failed"
+            fallback=
+            summary "the owner finished its native checker locally"
+            return 0
+        fi
+        if names=$(artifact_names); then
+            found=$(grep -E "^${prefix}[0-9a-f]{64}\$" <<< "$names" || true)
+            if [ -n "$found" ]; then
+                [ "$(wc -l <<< "$found")" -eq 1 ] || die "multiple checker objects for this attempt"
+                if [ "$("$VECTOR_ARTIFACT_NODE" "$VECTOR_ARTIFACT_HELPER" find "$found")" = "$found" ]; then
+                    printf 'name=%s\ndigest=%s\n' "$found" "${found#"$prefix"}" >> "${GITHUB_OUTPUT:?}"
+                    return
+                fi
+            fi
+        fi
+        if [ -z "$fallback" ] && [ $((SECONDS - start)) -ge "${VECTOR_DRAW_CHECKER_LIMIT:-30}" ]; then
+            ninja -C "$tree" -f build-Release.ninja -j "$(nproc)" Release/codegen/main_unit_checker/native.o &
+            fallback=$!
+        fi
+        sleep "$served_poll"
+    done
+)
+
 product()
 {
     local configuration=$1 builder start=$SECONDS polls=0 names latest holder level job jobs run_attempt=1 status=unknown conclusion=unknown name found
@@ -778,7 +824,7 @@ product()
             die "No candidate holds item $builder, which builds $configuration's product: its last draw assigned it to none. No test failed: re-run all jobs to draw again."
         fi
         [ $((SECONDS - start)) -lt "$product_limit" ] || die "no product of $configuration in $product_limit s (its builder: item $builder, ${holder:-not yet assigned})"
-        sleep "$((pause > product_poll ? pause : product_poll))"
+        sleep "$product_poll"
     done
 }
 
@@ -1013,6 +1059,7 @@ case "${1:-}" in
         [ $# -eq 5 ] || { echo 'usage: vector-draw.sh take LEVEL CANDIDATE VERDICT RECORD' >&2; exit 2; }
         take "$2" "$3" "$4" "$5"
         ;;
+    checker-product) checker_product "$2" ;;
     product)
         [ $# -eq 2 ] || { echo 'usage: vector-draw.sh product CONFIGURATION' >&2; exit 2; }
         product "$2"

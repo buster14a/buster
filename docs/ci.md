@@ -340,6 +340,34 @@ Benchpress.
 
 ## Shared row products
 
+On a merge group's first attempt, item 2 of each address and memory row can build the checker's
+native object while item 1 compiles the other link inputs and its own fully
+optimized, instrumented checker IR. The owner compares the repository, run,
+attempt, commit, hosted toolchain, configuration, native commands, start order
+and IR. The artifact name binds its manifest and both input and output hashes.
+Ninja verifies the local IR and native object before linking. If the helper is
+still pending after 30 seconds, the owner starts local code generation and takes
+the first available result. A mismatched identity also uses local code generation. The
+ordinary compiler build handles whole-unit configurations and reruns.
+
+On the first attempt, a vector sanitizer owner and the address and memory checker helpers can reuse compiler
+objects from the nearest passing commit within eight first-parent links. Preparation checks each SHA in order
+for a completed successful merge-group run in this repository's queue workflow. Each builder starts at its own
+checkout and verifies the Git object hash of every intervening commit before following its first parent.
+It then verifies the artifact's run, SHA, row, attempt and GitHub archive digest. If there is no passing source
+in range, its records are unavailable, or verification fails, the compiler runs locally.
+ccache 4.14.4 uses an empty local store and a read-only parent store. It hashes the current preprocessed input
+and compiler options, or the bitcode for a native part, with the compiler contents, hosted toolchain digest,
+runner image, package versions and build rules. The owner exports only self-contained result records whose
+decoded objects match the current build's CMake unit or native-part outputs. When an address or memory owner
+links a verified helper's checker, it can also include that joined object compressed with zstd. The owner
+compares its bytes with the link input and the instrumented IR with the manifest, and requires the helper's
+image and package identity to match its own. On a later candidate, item 2 produces the current optimized
+IR before it looks for an exact match of the IR, toolchain, build rules, native commands, configuration,
+start order and environment. It verifies the decompressed bytes against the original SHA-256 or generates
+native code locally. The current owner independently checks the same-attempt helper as usual. Each row
+keeps its artifact for one day. The current commit's link, post-link verification and sanitizer tests run on every candidate.
+
 A vector configuration builds its compiler once for its items (#2032, #2033):
 its item 1's holder, on a CPU its probe qualified. The x86-64 rows' `compiler`
 job, which built a portable row's compiler once for its shards, is gone with the
@@ -617,7 +645,9 @@ draw, whose candidates would have waited 30 minutes for nothing) starts with
 its draw and polls the run's artifacts every 15 s through the same-run Results
 service used by `upload-artifact` and `download-artifact`. These lookups use the
 job's artifact runtime token and consume no repository REST requests (#2309).
-A failed listing doubles the pause, up to 60 s. A small local Node action,
+On the first attempt, a qualified first-draw candidate also checks for its assignment five seconds into
+each of the first two 15-second intervals. A failed listing ends those extra checks and doubles the
+normal pause, up to 60 s. A small local Node action,
 `.github/actions/vector-runtime`, runs the existing shell with the runtime
 credentials that GitHub supplies to JavaScript actions. It installs no npm
 packages, writes no token to files or workflow outputs, and has no REST
@@ -732,7 +762,10 @@ AVX-512 job (`drawn.yml`) has none either: at most 10, the fuzz campaigns'
 bound 14. So a pull request that runs the build regressions, the self-host
 bootstrap and Tier 1's problem interchange beside its vector row adds at most
 30, and a merge-queue candidate that calls all three and runs the campaigns
-beside its two rows makes at most 98 (34 + 10 + 14 + 30) in its first attempt. Job lists larger than their allowance remain unknown; they do not
+beside its two rows uses at most 88 requests for the draws (34 + 10 + 14 + 30).
+The optional first-parent object handoff adds at most nine on the first attempt, bringing the candidate total
+to 97. Preparation looks up one completed queue run and up to three named row artifacts. Each of the five
+eligible builders downloads one archive at most. A miss takes the cold build path without polling. Job lists larger than their allowance remain unknown; they do not
 extend the budget or permit a partial list to establish that a job is absent.
 
 Failed-job and full reruns need additional job identity reads: the jobs API
@@ -787,7 +820,7 @@ and execution into different jobs would lose the CPU qualification. The
 runtime artifact rendezvous retains the current assignment and product
 contract while removing REST polling.
 
-The trade-off is latency against one tested binary. A waiting item's runner
+The trade-off is latency against one tested binary. Outside the address and memory checker handoff, a waiting item's runner
 is idle while item 1 builds, as long as it would have taken to build its own;
 it then spends the pack, the upload, a poll and the install (about 20 s in the
 portable rows: 8 s of ownership check, 3 s of pack, 2 s of upload, 2 s of
@@ -1950,6 +1983,7 @@ multiple commands is not accepted.
 | --- | --- |
 | `/bench` | Existing `tools/ci/changes.c` selection for the pinned PR change. Documentation-only changes can select nothing; that is reported as unmeasured and schedules no native job. |
 | `/bench lexer` | The named benchmark or group from the existing selector vocabulary. Unknown names get the allowlist. Other examples include `parser`, `checker`, `ir`, and `tier1_programs`. |
+| `/bench compile_time` | The existing compile-time group plus the paired one-core SQLite shell and cold-runtime cases from the [compiler portfolio](commands/ci.md#end-to-end-compiler-portfolio), within the same request bound. |
 | `/bench compare` | The selected recipes on pinned base/head/base-control binaries, with matched warmups and repeated Williams ordering through the existing `time-runs` tool. |
 | `/bench full` | The comprehensive existing native measurement inventory, including conditioned and external-harness recipes. It does not rerun every hosted sanitizer just to collect optional numbers. |
 
@@ -2048,7 +2082,11 @@ source/corpus directory; a source edit must not change the lexer's workload
 between sides. A candidate's benchmark/profiling implementation changes make
 a generic comparison incompatible rather than a claimed compiler speedup.
 The protected-main base supplies the matching `time-runs` collector, so the
-candidate does not supply its own sample-accounting executable.
+candidate does not supply its own sample-accounting executable. The collector
+runs with `--uncounted` and opens no hardware counters: the report takes wall
+time alone, and counters inherited by every process of a recipe left too few
+of the 9700X's five free ones to steps that count processes of their own,
+which failed `measure-tier1-rows`' lexer rows in a full request (#1432).
 
 Default/named/compare requests use one warmup and three measured rounds per
 recipe group. A comparison adds the repeated base control in Williams order.
@@ -2064,8 +2102,11 @@ limited to 18 minutes for selected/named/compare work and 23 minutes for full
 work, including preparation, with cleanup afterward. Existing per-step bounds
 are retained; otherwise a recipe step is bounded to six minutes. The shared
 build supervisor forwards cancellation and reaps descendants before worktrees
-are removed. Interrupted or failed blocks remain incomplete; they do not
-contribute a passing comparison.
+are removed. As in native bundle qualification, both revisions run with
+`BUSTER_EXIT_HELPER=0`, which keeps address-space teardown in the process being
+measured and prevents it from overlapping the next sample. The block receipt
+records this setting. Interrupted or failed blocks remain incomplete and
+contribute no passing comparison.
 
 The result comment includes exact source/tree identities, selection/recipe
 identity, base/PR medians, units, signed deltas, sample counts, observed ranges,
@@ -2114,13 +2155,14 @@ lost lock-time eligibility or exhausted block budget produces no passing
 performance result. The existing manual full dispatch and nightly paths remain
 available.
 
-The implementation keeps preparation under the host lock until #2035's
-immutable prepared bundles are qualified. It yields between complete jobs but
-does not claim #2036's resumable transport, block-cost qualification or hardware
-fairness evidence. Those packages remain separate work; no second artifact
-service or scheduling controller is introduced here. Production acceptance of
-#1432 still requires real selective/named/comparison/full requests, their
-returned evidence, and observation of the shared runner and nightly obligations.
+With `BUSTER_ZEN5_BUNDLES=on`, eligible requests prepare one immutable head/base
+pair on hosted runners, then verify and install it during a bounded Benchpress
+job. Every block verifies that installation and releases the shared lock when
+it ends. The hosted report checks that the blocks used the same runtime
+digest. See [the bundle rollout gate](ci-builds.md#nightly-and-requested-benchmark-consumers).
+Production acceptance of #1432 still requires real selective, named, comparison
+and full requests, their returned evidence, and observation of the shared
+runner and nightly obligations.
 
 Run the network-free request/selection, workflow-boundary, evidence-replay and
 recipe fixtures locally or in the existing hosted CI glue job:

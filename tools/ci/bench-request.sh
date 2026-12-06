@@ -564,6 +564,23 @@ admit()
         summary "$work/unmeasured.md"
     else
         output admitted true
+        local head base checker=false bundle=false
+        head=$(kv "$request" head)
+        base=$(kv "$request" base)
+        if [ "$(kv "$request" mode)" = compare ] && grep -q $'\tchecker$' "$work/plan/blocks.tsv"; then checker=true; fi
+        if [ "${BUSTER_ZEN5_BUNDLES:-}" = on ]; then
+            # Keep older reviewed revisions measurable using their supported build contract.
+            fetch_commit "$head"
+            fetch_commit "$base"
+            if git -C "$root" show "$head:build.sh" | grep BUSTER_SYSROOT > /dev/null &&
+               git -C "$root" show "$base:build.sh" | grep BUSTER_SYSROOT > /dev/null; then
+                bundle=true
+            fi
+        fi
+        output head "$head"
+        output base "$base"
+        output checker "$checker"
+        output bundle "$bundle"
     fi
 }
 
@@ -673,6 +690,7 @@ valid_result()
         .head == $head and .head_tree == $head_tree and .base == $base and .base_tree == $base_tree and
         .controller == $controller and (.control_tree | hex(40)) and .recipe == $recipe and
         .corpus == $corpus and .selection == $selection and .mode == $mode and
+        ((has("bundle_runtime_sha256") | not) or (.bundle_runtime_sha256 | . == "" or hex(64))) and
         (.status == "complete" or .status == "invalid_incomplete") and
         (.exit_status | type == "number") and .exit_status >= 0 and .exit_status <= 255 and .exit_status == (.exit_status | floor) and
         (.metrics | type == "array") and (.metrics | length) <= 64 and
@@ -716,16 +734,15 @@ replay_result()
         jq -e --slurpfile replay "$work/replayed-values.json" '. == $replay[0]' "$work/claimed-values.json" > /dev/null || return 1
     done < <(jq -r '.metrics[] | select(.status == "complete") | .group' "$record")
 }
-# Read only bounded, explicitly named regular evidence members. The capture
-# manifest and reader verify their content identities before reporting.
-replay_program_quality()
+# Read only bounded evidence members below the expected artifact directory.
+# Extract by member name to a new regular file, never using archive metadata.
+replay_extract()
 {
-    local request=$1 destination=$2 member relative size total=0 count=0 controller
-    controller=$(kv "$request" controller)
+    local prefix=$1 destination=$2 member relative size total=0 count=0
     unzip -Z1 "$work/result.zip" > "$destination.entries" || return 1
     while IFS= read -r member; do
-        case "$member" in program-quality/|program-quality/*/) continue ;; program-quality/*) ;; *) continue ;; esac
-        relative=${member#program-quality/}
+        case "$member" in "$prefix/"|"$prefix/"*/) continue ;; "$prefix/"*) ;; *) continue ;; esac
+        relative=${member#"$prefix/"}
         [[ "$relative" =~ ^[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+){0,2}$ && "/$relative/" != */../* && "/$relative/" != */./* ]] || return 1
         [ ! -e "$destination/input/$relative" ] || return 1
         count=$((count + 1))
@@ -736,6 +753,14 @@ replay_program_quality()
         total=$((total + size))
         [ "$size" -le 8388608 ] && [ "$total" -le 67108864 ] || return 1
     done < "$destination.entries"
+    [ "$count" -gt 0 ]
+}
+
+replay_program_quality()
+{
+    local request=$1 destination=$2 controller
+    controller=$(kv "$request" controller)
+    replay_extract program-quality "$destination" || return 1
     mkdir -p "$destination/controller" || return 1
     git -C "$root" archive "$controller" tools/ci/program-quality.sh tools/performance \
         src/buster/compiler/profile_order.h docs/performance/buster-manifest-v1.schema.json |
@@ -752,6 +777,23 @@ replay_program_quality()
             (.verdict == "pass" or .verdict == "regression" or .verdict == "inconclusive" or .verdict == "invalid_incomplete" or .verdict == "not_measured")) |
         "Generated-program portfolio `generated-programs-v1` (targeted): **\(.verdict)**, \(.completed_cases)/5 cases complete."
     ' "$destination/program-quality-verdict.json"
+}
+
+replay_compiler_portfolio()
+{
+    local request=$1 destination=$2 controller
+    controller=$(kv "$request" controller)
+    replay_extract compiler-portfolio "$destination" || return 1
+    mkdir -p "$destination/controller" || return 1
+    git -C "$root" archive "$controller" tools/ci/compiler-portfolio-{run,profile}.sh tools/performance \
+        src/buster/compiler/profile_order.h docs/performance/buster-manifest-v1.schema.json |
+        tar -x -C "$destination/controller" || return 1
+    cc -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror "$destination/controller/tools/performance/paired.c" -lm \
+        -o "$destination/paired" || return 1
+    bash "$destination/controller/tools/ci/compiler-portfolio-profile.sh" replay targeted 1 \
+        "$(kv "$request" base)" "$(kv "$request" head)" "$destination/input" "$destination/paired" \
+        > "$destination/verdicts.jsonl" || return 1
+    bash "$destination/controller/tools/ci/compiler-portfolio-profile.sh" summary "$destination/verdicts.jsonl"
 }
 
 report()
@@ -796,10 +838,18 @@ report()
     api "repos/$repository/actions/runs/$run/artifacts?per_page=100" > "$work/artifacts.json"
     jq -e '.total_count <= 100' "$work/artifacts.json" > /dev/null || fail 'incomplete result artifact listing'
     : > "$work/rows.md"
-    local group name id metric expected actual quality_block= quality_summary=
+    local group name id quality_block= quality_summary= portfolio_block= portfolio_summary=
+    local runtime= block_runtime seen_runtime=false
     if [ -f "$work/plan/program-quality-block.txt" ]; then
         quality_block=$(cat "$work/plan/program-quality-block.txt")
         quality_summary='Generated-program portfolio `generated-programs-v1` (targeted): **invalid_incomplete**, 0/5 cases verified.'
+    fi
+    local mode
+    mode=$(kv "$request" mode)
+    if { [ "$mode" = compare ] || { [ "$mode" = named ] && [ "$(kv "$request" selector)" = compile_time ]; }; } &&
+        git -C "$root" cat-file -e "$(kv "$request" controller):tools/ci/compiler-portfolio-profile.sh" 2> /dev/null; then
+        portfolio_block=$(awk -F '\t' '$2 == "compile_time" {print $1}' "$work/plan/blocks.tsv")
+        if [ -n "$portfolio_block" ]; then portfolio_summary='Targeted compiler portfolio v1 was incomplete or unavailable.'; fi
     fi
     while IFS= read -r group; do
         [[ "$group" =~ ^[a-z0-9_-]{1,64}$ ]] || fail 'invalid planned group'
@@ -821,6 +871,14 @@ report()
         fi
         [ "$(jq -er '.control_tree' "$record")" = "$(git -C "$root" rev-parse "$(kv "$request" controller)^{tree}")" ] ||
             { invalid=$((invalid + 1)); printf '| %s | invalid | — | — | — | Controller tree mismatch |\n' "$group" >> "$work/rows.md"; continue; }
+        block_runtime=$(jq -r '.bundle_runtime_sha256 // ""' "$record")
+        if [ "$seen_runtime" = true ] && [ "$runtime" != "$block_runtime" ]; then
+            printf '| %s | invalid | — | — | — | Installed runtime differs between blocks |\n' "$group" >> "$work/rows.md"
+            invalid=$((invalid + 1))
+            continue
+        fi
+        runtime=$block_runtime
+        seen_runtime=true
         # Every metric must belong to this exact block, once. A failed block
         # may retain a prefix; a complete one must cover its entire declaration.
         awk -F '\t' -v block="$group" '$1 == block {print $2}' "$work/plan/blocks.tsv" | LC_ALL=C sort > "$work/expected-groups"
@@ -843,6 +901,12 @@ report()
         else
             invalid=$((invalid + 1))
             printf '| %s | incomplete | — | — | — | Build, smoke, capture or cleanup failed; partial rows are diagnostic |\n' "$group" >> "$work/rows.md"
+        fi
+        if [ "$group" = "$portfolio_block" ] && [ "$(jq -r '.status' "$record")" = complete ]; then
+            local verified_portfolio
+            if verified_portfolio=$(replay_compiler_portfolio "$request" "$work/compiler-portfolio"); then
+                portfolio_summary=$verified_portfolio
+            fi
         fi
         jq -r --arg mode "$(kv "$request" mode)" '
             .metrics[] |
@@ -873,6 +937,7 @@ report()
         printf 'Head: %s (tree %s). Base: %s (tree %s).\n\n' \
             "$(kv "$request" head)" "$(kv "$request" head_tree)" "$(kv "$request" base)" "$(kv "$request" base_tree)"
         printf 'Candidate: PR head only. Controller: %s. Request: %s.\n\n' "$(kv "$request" controller)" "$(kv "$request" key)"
+        if [ -n "$runtime" ]; then printf 'Verified installed runtime SHA-256 `%s`.\n\n' "$runtime"; fi
         if [ "$stale" = true ]; then printf '**Stale:** the PR or request changed, was closed/removed, or could not be revalidated. These observations remain attached to the revisions above.\n\n'; fi
         printf 'Outcome: **%s**; %s complete blocks, %s incomplete/invalid, %s unavailable. Completion is not a regression-budget verdict.\n\n' \
             "$state" "$complete" "$invalid" "$missing"
@@ -882,6 +947,7 @@ report()
         printf '| --- | ---: | ---: | ---: | ---: | --- |\n'
         cat "$work/rows.md"
         if [ -n "$quality_summary" ]; then printf '\n%s\n' "$quality_summary"; fi
+        if [ -n "$portfolio_summary" ]; then printf '\n#### Targeted compiler portfolio v1\n\n%s\n' "$portfolio_summary"; fi
         printf '\nRanges are observed minima/maxima, not confidence intervals. Repeated process samples share one build layout. Startup, internal validation/repetitions, and external reference tools are included. Kernel-level numeric output is retained in the raw logs.\n\n'
         printf '[Run and raw evidence artifacts](https://github.com/%s/actions/runs/%s) · [Request](https://github.com/%s/actions/runs/%s). Artifacts retain 90 days; preserve long-lived measurements in buster-performance.\n' "$repository" "$run" "$repository" "$dispatcher"
         footer "$request"

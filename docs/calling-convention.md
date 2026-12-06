@@ -2117,21 +2117,175 @@ rows and validate the shape before emitting unwind information.
 
 The producer compiles synchronous Swift prototypes with integer values up to
 64 bits, pointers, `float`, `double` and `void` results
-(`check_lower_swift_scalar_signature`). These values use the ordinary System V
+(`check_lower_swift_signature`). These values use the ordinary System V
 locations on x86-64, including a `swift_indirect_result` pointer. Definitions,
 direct calls and calls through pointers share that location plan. The producer
 places `swift_context` in r13 and `swift_async_context` in r14 independently
 of the ordinary argument sequence. A later parameter with the same context
 attribute takes an ordinary location. The same `swift_async_context`
 placement applies to ordinary System V calls. Caller frames preserve the
-context registers across the argument setup. Tier 0 passes the pointer
+context registers across the argument setup. Both native tiers pass the pointer
 stored through a `swift_error_result` parameter in r12. The callee exposes
 the incoming value through its own local slot, and its epilogue loads the
 updated value into r12. The caller copies that value back through the
-original pointer before restoring live registers. An explicitly over-aligned
+original pointer before restoring live registers. Strict Tier 1 represents the
+error pointer explicitly in IR and checks the register transfers in its emitted
+code certificate. An explicitly over-aligned
 error parameter still needs its own parameter object layout.
 
-The interpreter's native bridge places Swift context arguments in their
+For both Swift conventions, a flat struct up to 16 bytes can pass directly
+when each occupied eightbyte supplies a single component at its start.
+Integer fields within an eightbyte coalesce. A single aligned float or double
+uses an SSE register. Fixed-size arrays of those scalar fields follow the
+same rule. The components take general registers, SSE registers, or individual
+eight-byte stack slots in declaration order. A two-component argument may
+straddle the register and stack boundary. A pair of adjacent four-byte
+scalar fields with at least one float, including a two-float array, also
+passes in two independent locations. Its fields are four bytes apart in
+memory and eight bytes apart when both spill to the stack.
+
+Records of aligned integer and floating fields, fixed arrays and nested
+records can use up to four independent components. Each floating component
+takes the next SSE register and each integer component takes the next general
+register. Either class can spill while the other still has registers free.
+The result uses xmm0 through xmm3 for floating components, and rax, rdx, rcx
+and r8 for integer components. Overlapping union fields with different
+representations use integer storage. Complex float and double fields contribute
+their real and imaginary parts, and four- or eight-byte GNU vectors with multiple
+elements contribute their scalar lanes. The layout records field offsets independently of trailing padding.
+The first sixteen bytes and a second sixteen-byte region beginning at a
+power-of-two offset can each contain integer or floating components. This covers
+both the first 32 bytes of an ordinary record and gaps from explicit member alignment. Integer bit-field storage coalesces with nearby integer fields.
+
+A naturally aligned wrapper around one 128-bit GNU vector, `__float128`,
+`__int128`, or `long double` uses that value's existing ABI on x86-64.
+The integer needs two general registers or a single aligned stack slot.
+The vector and quad-precision float use one SSE register or the stack.
+Records containing these 128-bit components and scalars occupying separate
+eightbytes can return up to four components directly. When the fourth SSE
+component is a half, pinned Clang returns the record through a pointer in rax
+while its arguments retain their register and stack assignments. A spilled 128-bit component
+starts at a sixteen-byte boundary, including after an eight-byte scalar spill.
+Swift splits 32-byte and wider vectors of ordinary integer or floating lanes
+into 16-byte SSE components, independently of the caller's AVX setting.
+A 32-byte vector of 128-bit integers instead contributes two integer pairs.
+A record requiring more than four components uses private argument and result
+storage. When LLVM demotes an otherwise direct result, the hidden pointer
+can address a smaller coercion object. For example, a double, a 32-byte
+vector and a half occupy C offsets 0, 32 and 64. The hidden return stores
+the double at 0, the two vector parts at 16 and 32, and the half at 48.
+Buster packs the fields on return and restores their C offsets at the call.
+[Vector chunk fixture](../tests/calling-convention/swift-vector-chunks.c)
+
+An aligned 128-bit integer inside a record consumes two consecutive general
+registers together. With a single register left it spills to a sixteen-byte
+stack boundary, leaving the register available for a later scalar. Its result
+occupies two successive general result registers.
+
+Each extended-precision field occupies a sixteen-byte-aligned stack slot
+independently of the integer and SSE argument registers. Up to two such
+fields return in st0 and st1, alongside any general and SSE result registers.
+The first field occupies st0. A third extended-precision result component
+uses a hidden pointer in rax, while the arguments still use the same stack
+slots. The native interpreter bridge copies each x87 result's ten value bytes
+to its field offset and pops both registers when the result contains two.
+A naturally aligned wrapper around a single binary16 or bfloat16 value uses
+one SSE register or an eight-byte stack slot. Adjacent half fields in a
+record up to sixteen bytes keep independent SSE registers or stack slots.
+Such a record can include aligned floats, doubles and an isolated integer per
+eightbyte. Argument and result copies access each half at its
+two-byte offset. In a larger or sparsely aligned record, a half can occupy its
+own four-byte lane alongside the other scalar components. A fourth half in the SSE result sequence uses the hidden
+result pointer described above.
+
+When narrow fields and sixteen-byte fields cross the lane windows, their
+natural alignments can give each component's exact offset instead. This
+covers adjacent halves next to two extended-precision fields, byte integers
+separated by half fields, and a pair of floats between extended values.
+The callee stores each narrow field at its own width, including after a spill.
+A rounded integer component can also cover a neighboring half field. The
+integer and SSE registers both carry the overlapping bytes in source field
+order. The same offsets and widths apply to the interpreter's native bridge.
+
+For unions, bit-fields and packed or sparse records, overlapping value bytes
+determine which typed components survive. A union of a long double and a
+double passes the ten extended-precision value bytes in an eight-byte and a
+two-byte integer. A conflicting member can split a vector, leaving unaffected
+floating lanes in SSE registers. Empty records consume no argument or result
+registers. When the register representation has different offsets or extends
+past the C object, the caller and callee copy the value bytes into their
+respective layouts. This preserves holes and avoids reading past a packed
+object to fill its final register.
+[Storage fixture](../tests/calling-convention/swift-storage.c)
+
+On x86-64, GNU and extended vectors of `long double` store each lane’s ten
+value bytes consecutively. A scalar array of `long double` has a sixteen-byte
+stride. For a Swift record containing two vector lanes, the first lane passes
+as an x87 value on the stack. The remaining bytes pass in integer components
+starting at offsets eight and sixteen. The result uses st0, rax and edx.
+Buster uses the same ten-byte lane offsets in C initializers, subscripts,
+conversions and shuffles. Assignment to a three-lane vector writes its thirty
+value bytes. This preserves the following element in a Clang array.
+[Extended vector fixture](../tests/calling-convention/swift-x87-vectors.c)
+
+Arrays of three-lane extended vectors of `long double` use a 32-byte stride.
+Six-lane vectors use a 64-byte stride. Their C `sizeof` values are 64 and
+128 bytes, respectively. Fixed and variable-length array rows use the compact
+stride, including arrays inside a Swift record. Subsequent record fields keep
+their C offsets. Buster uses the physical stride for address constants, indexed
+`offsetof` and pointer differences. For a three-lane vector, pinned Clang
+23.1.4 emits a 64-byte addend for a constant pointer to the second element.
+Its dynamic pointer addresses that element at 32 bytes and subtracting the two
+successive typed pointers can yield zero at both `-O0` and `-O2`.
+[Array stride fixture](../tests/calling-convention/swift-x87-arrays.c)
+
+Dense packed records up to sixteen bytes with integer or unaligned floating-point fields
+use integer argument and result registers. Each integer eightbyte can spill independently.
+In mixed records, a float or double at a naturally aligned offset keeps its SSE
+component even when the record has byte alignment. An unaligned floating-point
+field shares integer storage with adjacent integer fields.
+
+Pinned Clang 23.1.4 misadjusts the caller’s stack for an x86-64
+`swiftasynccall` taking two records of two 128-bit integers followed by a
+`long`. Its callee pops the stack argument area with `ret $24`, while its
+caller at `-O0` subtracts 40 bytes after the call. The Clang-only executable
+faults at both `-O0` and `-O2`. Buster uses the 24-byte argument area
+consistently and returns all four high and low words correctly.
+[Async integer-pair fixture](../tests/calling-convention/swift-async-integer-pair.c)
+
+The x86-64 Linux `swiftcall` regression passes two three-byte records, each
+containing the signed bytes `{3, 4, 5}`, with one general argument register
+left. Adding the corresponding fields and the offsets 1, 2 and 3 returns
+`{7, 10, 13}` in every pairing of Buster’s scalar and vector paths in both
+native tiers. Clang 23.1.4 compiles both translation units without diagnostics.
+When it compiles and links its own caller and callee, the same source returns
+`{4, 10, 13}` at `-O0` and `{0, 0, 0}` at `-O2`.
+The Clang-only control also loses fields for packed five-, nine- and thirteen-byte
+arguments in the second fixture. With two 21-byte packed arguments, its callee
+stores the second argument's final eight bytes across the first one's initial
+byte. A Buster caller and Clang callee produced 11 where the two input bytes
+7 and 11 should sum to 18. Buster tests these field values across both native tiers.
+[Three-byte fixture](../tests/calling-convention/swift-three-byte.c) and
+[packed fixture](../tests/calling-convention/swift-packed-odd.c)
+
+A struct or union passes indirectly when its occupied scalar storage proves
+that more than four components are needed. Unaligned fields and whole bytes
+of bit-field storage contribute to the integer byte count. The lower bound accounts for
+nested records, repeated array elements, and overlapping union members.
+Five half-precision fields need an indirect result even when the record is only
+ten bytes. A naturally aligned 128-bit vector, extended-precision or quad-precision
+value contributes one component to this count, and a 128-bit integer contributes two.
+The caller copies each by-value argument to a separate object. A pointer to that copy occupies an ordinary argument location.
+For an indirect result, the caller supplies the destination in rax, leaving
+rdi available for the first ordinary argument. Both native tiers and the
+interpreter's native bridge use this register assignment. A `musttail` call
+requiring a private argument copy is diagnosed because the copy belongs to
+the departing frame. A tail call with an indirect result forwards the original
+destination in rax after staging its ordinary arguments and checking its stack guard.
+
+The interpreter's native bridge transports all sixteen bytes of an argument or
+result in a single xmm register, including the upper lanes of a Swift vector wrapper.
+It places Swift context arguments in their
 recorded registers and restores the host registers and stack after scalar
 Swift asynchronous calls.
 
@@ -2148,7 +2302,7 @@ The emitted unwind rows describe the return address and CFA throughout both
 growth and shrinkage. A synchronous Swift tail call can forward an unchanged
 context. A changed preserved context and a Swift error-result cleanup both
 receive diagnostics. `check_lower_convention`
-refuses Swift aggregates, `ms_abi`, `vectorcall`, `regcall` and `preserve_none`.
+refuses other Swift aggregate layouts, `ms_abi`, `vectorcall`, `regcall` and `preserve_none`.
 
 `intel_ocl_bicc` uses clang's System V type classifier on x86-64 Linux.
 LLVM's `CC_Intel_OCL_BI` gives i32 and i64 the first free register of rdi,

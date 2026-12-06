@@ -1167,7 +1167,7 @@ static const char check_test_program_harness[] =
     "#include <fenv.h>\n"
     "#include <errno.h>\n"
     "#include <xmmintrin.h>\n"
-    "#include <signal.h>\n#include <sys/resource.h>\n#include <sys/wait.h>\n#include <unistd.h>\n#include <stdarg.h>\n"
+    "#include <signal.h>\n#include <sys/prctl.h>\n#include <sys/resource.h>\n#include <sys/wait.h>\n#include <unistd.h>\n#include <stdarg.h>\n"
     "int tested(int); int oracle_tested(int);\n"
     "void terminal_probe(void) __attribute__((weak));\n"
     "int external_data=17; int external_helper(int n){return n*3;}\n"
@@ -1456,7 +1456,10 @@ static const char check_test_program_harness[] =
     "\n#endif\n\n"
     "int main(void) { for (int repeat=0;repeat<3;repeat++) for (int n=-3;n<=19;n++) {\n"
     "int a=tested(n), b=oracle_tested(n); if(a!=b) { fprintf(stderr,\"n=%d repeat=%d ours=%d oracle=%d\\n\",n,repeat,a,b); return 1; } }\n"
-    "if(terminal_probe){int p=fork();if(p<0)return 2;if(!p){struct rlimit r={0,0};setrlimit(RLIMIT_CORE,&r);terminal_probe();_exit(91);}\n"
+    // A piped kernel core handler can delay reaping the intentional SIGILL even with RLIMIT_CORE set to zero.
+    "if(terminal_probe){int p=fork();if(p<0)return 2;if(!p){struct rlimit r={0,0};\n"
+    "if(setrlimit(RLIMIT_CORE,&r)||prctl(PR_SET_DUMPABLE,0L,0L,0L,0L)){perror(\"configure terminal probe\");_exit(92);}\n"
+    "terminal_probe();_exit(91);}\n"
     "int s=0;if(waitpid(p,&s,0)!=p||!WIFSIGNALED(s)||WTERMSIG(s)!=SIGILL)return 3;}return 0;}\n";
 
 // What every program's build shares (#465): the harness, the same for every program, compiled once per run for each
@@ -4269,7 +4272,9 @@ static void check_test_program_builtin_scratch(CheckTest* test, const char* clan
 // #978: arrays of 16 bytes or more aligned to 16, as the x86-64 psABI and clang align them, a char before each so that
 // an alignment of 1 would misalign them: global, initialized, two-dimensional, static, record arrays, a thread-local and a
 // static local one, and in the frame a local array, a two-dimensional one, an array of records and a VLA; an attribute's
-// 4 alone; and __alignof__ of such an array still its element's (clang's getDeclAlign for alignof).
+// 4 alone; and __alignof__ of such an array still its element's (clang's getDeclAlign for alignof); and #4134's __alignof__
+// of a declaration: a variable's attribute alone, a member's by its offset, record and packing; and #4162's: a function's
+// attribute, and the attributes earlier declarations pass on.
 static void check_test_program_array_alignment(CheckTest* test, const char* clang)
 {
     check_test_program_suite(test, "checker/programs/program-array-alignment", clang);

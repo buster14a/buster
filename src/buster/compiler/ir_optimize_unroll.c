@@ -44,8 +44,8 @@
 //
 // Data-parallel parts: the opcode classes (one byte permute of a 128-entry table per 64 instructions), each loop block's
 // class union (64-byte masked loads, or-reduced) and the operand remap of every copied range (16 instructions at a time:
-// the operand tables' masks and masked gathers from the old-to-new map; a function past INT32_MAX instructions, whose
-// indices a signed gather can't take, remaps one at a time). The per-loop recognition and the CFG and phi construction
+// the operand tables' masks and masked gathers from the old-to-new map, indexed from its middle, so that a signed gather
+// takes any instruction count, #3682). The per-loop recognition and the CFG and phi construction
 // are the small ordered part: a loop's blocks, its header's phis and its liveness walk, bounded by
 // BUSTER_IR_UNROLL_LOOP_LIMIT instructions.
 //

@@ -45,13 +45,13 @@ int main(void)
 }
 C
 $p --out build/mix-before paths --runs 9 --run build/mix.c
-$p asm build/mix-before/direct.o mix
+$p asm build/mix-before/tape.o mix
 ```
 
 | Row in `paths.tsv` | What Buster compiles |
 | --- | --- |
-| `direct` | Single-TU `-c` through the fused C-to-ELF64 compiler. Admission requires the `buster direct` producer string in the object's `.comment`. A bailout writes `direct.skipped` and excludes that row. An explicit `--only direct` fails on bailout. |
-| `tier0` | `--no-direct -c` forces the full Tier 0 pipeline on the same source. |
+| `tape` | A plain single-TU `-c`, which the tape path compiles (#3820). Admission requires the `buster tape` producer string in the object's `.comment`. A unit the path leaves for the full pipeline writes `tape.skipped` and excludes that row. An explicit `--only tape` fails on such a unit. |
+| `tier0` | `--no-tape -c` forces the full Tier 0 pipeline on the same source. |
 | `tier1` | `--tier1 -c` uses the normal Tier 1 policy. The separate diagnostic compile records `compiled` and `fallbacks` in `tier1.stages`. For an exclusively Tier 1 workload, use `paths --only tier1 file.c -- --tier1-strict`. |
 
 `compile.txt` contains the interleaved `time-runs` samples after warmup, wall
@@ -67,7 +67,7 @@ work in `main` to exceed process startup time. Pass each workload argument with
 `--arg`. For an object without `main`, omit `--run`.
 
 ```sh
-$p paths --only direct --cpu 2 --runs 11 \
+$p paths --only tape --cpu 2 --runs 11 \
     --events cycles:u,instructions:u,branches:u,branch-misses:u,cache-misses:u \
     --record build/mix.c -- -std=c17
 ```
@@ -83,7 +83,7 @@ revision, worktree status and machine. `inputs.sha256` identifies the compiler a
 ```sh
 $p build --config Develop --jobs 4
 $p build --trace --report --config Develop --jobs 4
-$p build --trace --report --config Develop --target buster_c_direct
+$p build --trace --report --config Develop --target buster_c_tape
 ```
 
 Keep configuration, job count and timing options fixed between edits. The first
@@ -105,9 +105,9 @@ per-step receipt was unavailable. The build log and phase timings still apply.
 ### Function disassembly and instruction costs
 
 ```sh
-$p asm build/compiler c_direct_try_compile
+$p asm build/compiler c_tape_try_compile
 $p asm build/mix-before/tier1.o mix --mca znver4 --mca znver5
-$p asm build/mix-before/direct.o mix --uops "$HOME/.cache/buster/uops/instructions.xml"
+$p asm build/mix-before/tape.o mix --uops "$HOME/.cache/buster/uops/instructions.xml"
 ```
 
 Plain disassembly needs Python 3 and GNU binutils. It prints Intel syntax, raw
@@ -140,7 +140,7 @@ mkdir -p "$uops_dir"
 )
 curl -fL https://uops.info/instructions.xml -o "$uops_dir/instructions.xml"
 export PYTHONPATH="$uops_dir/XED-to-XML${PYTHONPATH:+:$PYTHONPATH}"
-$p asm build/mix-before/direct.o mix --uops "$uops_dir/instructions.xml"
+$p asm build/mix-before/tape.o mix --uops "$uops_dir/instructions.xml"
 ```
 
 The lookup matches each instruction's bytes, XED form and XML attributes.
@@ -161,7 +161,7 @@ relative to the remote home. Input paths refer to that checkout. This example us
 checkout=buster-fast-bench/hand/buster
 $p --9700x "$checkout" build --jobs 8
 $p --9700x "$checkout" --out build/mix-9700x paths --runs 9 --run build/mix.c
-$p asm build/mix-9700x/direct.o mix --mca znver5
+$p asm build/mix-9700x/tape.o mix --mca znver5
 ```
 
 Each remote build or measurement takes the existing benchpress lock. The
@@ -294,16 +294,20 @@ must be exactly the expected one:
   runs in the design's first two rows, the copies' names, and
   nothing left after the run, nor after a copy that fails; and the builds'
   comparison on values worked out by hand, with placements and copies,
-  without either, and with more placements than the reference's.
+  without either, and with more placements than the reference's; and two
+  builds compared with `--uncounted`, whose cycles and instructions print
+  and stay 0, with no note of cycles left uncounted.
 
 The commands are `ab [--rounds N] [--cpu N] [--lock PATH] TREE... --
 ARGUMENT... [-- ARGUMENT...]...`, `time-runs [--runs N] [--warmups N]
-[--after-scalar MS] [--copies N] [--directory PATH] [--executable PATH |
---build NAME PATH]... --list ARGUMENT... [--list ARGUMENT...]...` (whole
-processes of this executable, or of each build's placements, from fresh
-copies with `--copies`, in a Williams design's order, with their wall time, rusage, peak
-resident set, page faults and user cycles and instructions, and the builds
-compared over their placements and copies; under `ab`), `hot-loops FUNCTION DISASSEMBLY SAMPLES
+[--after-scalar MS] [--copies N] [--directory PATH] [--uncounted]
+[--executable PATH | --build NAME PATH]... --list ARGUMENT... [--list
+ARGUMENT...]...` (whole processes of this executable, or of each build's
+placements, from fresh copies with `--copies`, in a Williams design's order,
+with their wall time, rusage, peak resident set, page faults and user cycles
+and instructions, and the builds compared over their placements and copies;
+under `ab`; `--uncounted` opens no counters, so that a command that counts
+its own processes keeps the 9700X's five free ones), `hot-loops FUNCTION DISASSEMBLY SAMPLES
 [--loops N]`, `label-spills FUNCTION TAG INPUT.s OUTPUT.s`, `spill-report
 FUNCTION LABELED.s DISASSEMBLY SAMPLES [--slots N]`, `branch-misses BRSTACK [--bias
 ADDRESS] [--disassembly FILE] [--branches N]`, `start-trace OUTPUT

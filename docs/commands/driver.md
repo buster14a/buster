@@ -19,11 +19,11 @@ requirements. [Command index](README.md).
   (found through `-LDIR`, as needed: `runtime_libraries_import`), `--verify`
   checking every function's records with `x86_validate`, and `--tier1`'s IR after promotion and before the optimizer, which a release compile takes unchecked (#1379, [the boundaries](ir-optimization.md#verification-work-and-retained-analyses-1379)), `--node-window` consuming the first [reader-time native rows](lowering.md#compiling-with-the-window-2850),
   `--node-window-constants` folding [integer arithmetic inside an ordinary expression](lowering.md#integer-arithmetic-inside-an-ordinary-expression),
-  `--node-bodies` taking [the function bodies the node machine's producer takes before the reader's walk](lowering.md#compiling-with-the-bodies-taken-2850), `--no-direct` (and `BUSTER_NO_DIRECT=1`) bypassing the fused direct-to-ELF64 fast path (`c_direct.c`, tested by `./build/compiler test-direct`, #2850), `--tape` (and `BUSTER_TAPE` set to anything but `0`) sending a plain `-c` first to [the tape path](tape.md) (`c_tape.c`, tested by `./build/compiler test-tape`, #3743), which hands a unit it leaves to the direct path (with `-g` the path's second unit, `c_tape_g.c`, writes [its debug information](../tape-path.md#debug-information-3743), and a unit it leaves goes to the full pipeline), `--check-transitions`
+  `--node-bodies` taking [the function bodies the node machine's producer takes before the reader's walk](lowering.md#compiling-with-the-bodies-taken-2850), `--no-tape` (and `BUSTER_NO_TAPE`) bypassing [the tape path](tape.md), a plain `-c`'s first since #3820 (`c_tape.c`, tested by `./build/compiler test-tape`, #3743; [a plain -c's paths](#a-plain--cs-paths-3820)), `--tape` sending a `-g` compile there too (its second unit, `c_tape_g.c`, writes [its debug information](../tape-path.md#debug-information-3743)), `--tape-pipe` (and `BUSTER_TAPE_PIPE` set to anything but `0`) being `--tape` with [the path's front on a thread of its own](../tape-path.md#the-front-on-a-thread-of-its-own-3743) where the compile may run on two CPUs, to the same object, `--check-transitions`
   checking the expressions by #1050's memoized transitions (opt-in, each hit's
   action run too with `--verify`), `--lower-all`
-  lowering every definition, referenced or not (#129's test option; `-c` and
-  the direct path lower only what the unit's roots reach,
+  lowering every definition, referenced or not (#129's test option; `-c`
+  lowers only what the unit's roots reach,
   `check_program_select`), `--selection-census` reporting on stderr, beside
   the unit's exact references, the candidates a selection before #2536's
   windows could take, by a walk from every root, a scan of the value nodes and
@@ -246,409 +246,116 @@ requirements. [Command index](README.md).
   A new test of the checker's goes inside them; a test whose own code is its
   time (a fuzzer's loop, an interpreter) doesn't.
 
-## The direct path's diagnostics (#3577)
+## A plain -c's paths (#3820)
 
-A plain `-c` of one C file goes first to the fused direct compiler
-(`c_direct.c`, #2850), which leaves the unit to the full pipeline, writing
-nothing, wherever its result could differ: a construct it doesn't compile, and
-anything the full pipeline diagnoses. Each default warning and error has a
-check that refuses the unit (but one, below), so a compile's standard error and
-exit status are the full pipeline's alone, and the direct path only writes the
-object sooner.
+A plain `-c` of one C file goes first to [the tape path](tape.md) (`c_tape.c`,
+#3743), which leaves the unit to the full pipeline, writing nothing, wherever
+its result could differ: a construct it doesn't compile, and anything the full
+pipeline would print. A compile's standard error and exit status are therefore
+the full pipeline's alone; the tape path only writes the object sooner. Any
+`-W` option but `-w` sends the unit to the full pipeline before the path reads
+it, as do the options the driver lists beside the path's call
+(`c_checker_driver.c`). `--no-tape` (and `BUSTER_NO_TAPE`) sends the unit to the
+full pipeline alone, the control the tape path is compared with. `-g` goes to
+the full pipeline unless `--tape` asks for the tape path (#3817's step 2), whose
+second unit, `c_tape_g.c`, writes [its debug information](../tape-path.md#debug-information-3743).
+Its third, `c_tape_stream.c`, writes typed streams and no object ([tape-stream](tape-stream.md), #4191): no
+command compiles by it yet, and `test-tape-stream` compares its streams with the lowering's.
+`BUSTER_TEST_TAPE_BAILS=FILE` appends the reason the path leaves a unit, and
+`BUSTER_TEST_TAPE_PIPED=FILE` the windows a compile by `--tape-pipe` took
+through the pipe, whose thread such a compile starts before the unit's first
+window ([the tape guide](tape.md)).
+An object the tape path can't write (its directory missing, its device full)
+goes to the full pipeline, which fails to write its own and ends the compile
+with status 1 and `error: could not write object file PATH` (#4217);
+`test-checker-driver`'s
+`check_test_driver_unwritable_object` compiles both cases with the path and with
+`--no-tape` and holds each to that line.
+`-S` of one C file goes to the path too (#3817's step 2), with `-o -` and
+without `-masm=intel`, and prints the object the path made
+([-S on the tape path](#-s-on-the-tape-path-3817)).
 
-The macro argument collector keeps tokens without their individual source
-lines. If a call crosses lines and an argument's prescan reaches `__LINE__`,
-including through another macro, the direct path leaves the unit to the full
-pipeline (#3718). A macro body's `__LINE__` still uses the closing parenthesis's
-line. Unexpanded arguments, stringization and a same-line prescan remain direct.
-The unused-argument shortcut checks fixed and variadic arity, including an empty
-parameter list (#3601). `tests/direct/macro-arguments/` records both refusals and
-the cases that stay direct; `test-direct` runs them across block placements and
-with both window and file-tail collection.
+A `-c` of several inputs (#3817's step 2) sends each of its C source files to
+the tape path too, on the lane that takes the unit (`check_units_tape`,
+`c_checker_units.c`): the path writes the unit's object, its plain `-c`'s byte
+for byte, and makes its dependency rule there, with none of the lane's own
+setup. A unit the path leaves is compiled by the full pipeline on that lane,
+alone, as it was before; preprocessed, assembly and object inputs are the full
+pipeline's as before. The command's standard error (the units' diagnostics, in
+the command line's order) and its exit status are therefore still the full
+pipeline's. The options that send a plain `-c` to the full pipeline send these
+commands there whole, but `--lanes N`: of one unit it asks for the full
+pipeline's lanes, of several it is how many units compile at once, by either
+path. `--tape-pipe` is a plain `-c`'s alone. `-S` of several files and
+`-fsyntax-only` are the full pipeline's. `test-check-units`' tape section
+([the guide](translation-units.md)) holds these commands to today's output and
+to each unit's own object.
 
-The remaining parser-strictness cases from #3601 are runtime fixtures under
-`tests/direct/strict-types/` and `tests/direct/strict-semantics/`. They cover
-constant type names and declarators, `main` parameter types, aliases, address
-expressions, pointer casts and bit-field conversions. Member access preserves
-the record's `const` and `volatile` qualifiers, including nested members and
-array decay. `test-direct` requires malformed or diagnosed cases to leave before
-publishing an object, retains positive controls, and executes a program that
-reads qualified members and writes through their stored pointers.
+A command that links (#3817's step 2) compiles its C source files by the tape
+path too, and links the path's objects by [the foreign objects'
+link](foreign-driver.md), which reads them where the path leaves them in memory
+(`CTapeRequest.object_memory`): no object file is written.
 
-`BUSTER_TEST_DIRECT_BAILS=FILE` appends a line of the refusing rule and the
-input to FILE each time it refuses one (read on that fallback alone). The
-checks are written for [the compile's count](ci.md#the-compiles-count-before-the-merge):
-comparisons combined bitwise with one rarely taken branch, cold functions for
-the rare cases, macros where a helper's entry would count at every use.
+- **One C file** is compiled before the command's session starts, and its
+  object linked on the calling thread alone (`check_driver_tape_link`), so the
+  command pays for no lanes.
+- **Several C files** go to the path in a round of the lanes of their own
+  (`check_units_tape_lane`). If the path takes none, the command runs as it
+  did before. Otherwise the full pipeline compiles the units the path left to
+  objects, as a link with an assembly file compiles its C units, and the
+  foreign objects' link takes them all in the command line's order.
+- A command whose link was the foreign objects' already (an assembly, object or
+  archive input, `-shared`) tries the path for each C unit on the lane that
+  takes it, as a `-c` of several inputs does.
 
-`-Wunsequenced` keeps no log as an expression compiles. Only the variables its
-`++`, `--` and assignments modify are counted, by name. At the expression's end,
-none, or one whose modification is its last operator (an assignment's operands
-are evaluated before it stores), is quiet; so is each modified variable's name
-appearing once among the expression's tokens (a warning needs a second use or
-modification of the same variable). Any other expression, about 140 of
-sqlite3.c's 47,000, is compiled again from its first token without code, with
-the log of every use and sequence point, whose check is the full pipeline's
-(`fast_cc_sequenced_again`). The body is compiled twice, without the log and
-with it (`fast_cc_expr_compile`), so the common one carries none of it; that
-one level of recursion is `call_graph.c`'s allowed cycle.
+The command's result stays the link's it had. The units' diagnostics are the
+full pipeline's, in the command line's order. The link of the path's objects
+prints nothing: where it fails, the command links again the way it did
+before the path, with `--no-tape`'s units and without printing the units'
+diagnostics a second time, so the link's errors and the exit status are that
+link's (`check_driver_units`; `BUSTER_TEST_TAPE_BAILS` gets the line `a link of
+the path's object that failed`, or `objects`, for it). Three rules keep a link of the path's
+objects from passing where the kept links' fails:
 
-An expression compiles without code (`eval_only`) in three places: an
-unevaluated operand (`sizeof`'s, `_Alignof`'s, `_Generic`'s controlling
-expression), the dead arm of a constant condition (#3592's dead branches) and
-the compile again for `-Wunsequenced`'s log. The checks are the same in all
-three but for what C's unevaluated operands alone change, which
-`FastExprCtx.unevaluated` counts: a side effect there is
-`-Wunevaluated-expression`, its names are not in the `-Wunsequenced` log, a
-discarded comma operand is quiet, a comparison's `-Wtautological-compare` and
-`-Wstring-compare` are quiet, and its names are no use. A value made without
-code keeps the kind, marks and constants the checks read (an object's address,
-a member's bit-field, a call's effect); a use in a dead branch counts for the
-unit's end (`-Wundefined-internal`) but readies no body. Probes of each
-diagnostic live, in `if (0)`, the else of `if (1)`, a constant `?:`'s arm, a
-decided `&&` or `||` and `sizeof`, against `--no-direct`, cover this.
+- A unit the kept links refuse (file-scope assembly's section group that no
+  global symbol keys) is refused in this link too (`CheckUnitsKept.keyed`).
+- A kept link needs every function and object its unit's code names, also
+  where the emission folds the code away (`if (&f)`, `!!f`), while the unit's
+  object names only its relocations' targets. A unit the path left gives
+  those names to the link as `-u`'s (`check_units_keep_required`).
+- The full pipeline's object refers to a symbol whose address the unit takes
+  and discards (`(void)f;`); the path writes nothing for it. In a link's unit
+  (`CTapeRequest.linked`) the path leaves the unit unless its object defines
+  or refers to the symbol (`tape_cc_keep_symbol`). Code that isn't kept
+  is no such use (`sizeof`'s operand, a constant condition's other arm, a
+  constant initializer, whose reader keeps the address): neither path's
+  object refers to the symbol there. A hint's operand (#4207) is: the path
+  writes nothing for it and the full pipeline evaluates it, so a symbol an
+  address, a read or a pure call there names is kept the same way. The
+  symbols wait for the unit's end in
+  one vector of 16; a unit with more that its object neither defines nor
+  refers to, all at once, leaves.
 
-A comparison whose operands are two lvalues at one place reads its tokens
-(`fast_cc_same_paths`, from the operator's position in `FastExprOp.lbl2`):
-one access path on both sides, parentheses aside, is the full pipeline's
-self-comparison. So does a relational pointer sum (`fast_cc_sum_bounds`). A
-string literal keeps `BUSTER_FVAL_LASTING_STRING` through parentheses and casts
-for `-Wstring-compare`. The tokens don't say whether a macro made an operand,
-which takes the full pipeline's warning away: such a unit leaves the direct
-path.
+The path's object may refer to more than the full pipeline's (dead code, an
+uncalled static function's body): such a link fails and is linked again, as
+above. The executable names the kept links' program interpreter
+(`BUSTER_DYNAMIC_INTERPRETER`), not the one libc.so's script names, which a
+command of mixed inputs has as before. A link with `-g` is the full pipeline's, `--tape` or not, and so is one
+C file with `--lanes N` above 1, which asks for the full pipeline's lanes.
+`test-check-units`' tape links ([the guide](translation-units.md)) hold these
+commands to today's.
 
-An inline function's body is checked where it is defined, in the scope it has
-there (a later declaration isn't visible to it), its code dropped. One with
-internal linkage is compiled again at the unit's end only where something
-references it, so unused helpers emit nothing; C99's and GNU's inline
-definitions with external linkage are emitted as the unit's end decides from
-all the function's declarations (#3595). Such a definition that names a static
-function or object (`-Wstatic-in-inline`), or that the unit's end decides and
-declares a modifiable static local (`-Wstatic-local-in-inline`), is the full
-pipeline's. A long double, which the direct path doesn't compile, is taken in a
-checked body whose code is dropped (`fast_cc_checked_long_double`, its type the
-16-byte scalar with `BUSTER_FTYPE_SCALAR_LONG`, unlike `_Float128`'s and
-`_Complex`'s): as a parameter, a local, the return type, a copy to its own type,
-a void cast, a comparison of two (checked as two doubles') and a long double
-parameter's argument, whose rules are a double's. Anything else leaves, and so
-does such a body where it is emitted. musl's `<math.h>` defines `__islessl` and
-its kin this way, and its `libm.h` `fp_barrierl` and `fp_force_evall`: 53 of
-musl's units, which main's direct path compiled, take it again.
+`test-tape --differential` (#3818, [the guide](tape.md)) compiles every C file
+under some directories both ways and holds the two to the same exit and bytes;
+`tests/direct/` keeps the cases #3577 to #3718 wrote for the path the tape path
+replaced, compiled by that comparison over `tests/`.
 
-`tests/` alone doesn't show that: many families of warnings appear there only
-in files that leave the direct path for another reason first (the flags each
-file prints with `--no-direct`, against its bail log's reason, show which).
-Each family of the full pipeline's default warnings was probed with variants
-against `--no-direct`, which found main's direct path quiet on fifteen more
-(among them `-Wreturn-stack-address`, `-Warray-bounds`,
-`-Waddress-of-packed-member`, `-Wsizeof-pointer-memaccess`, `-Wfortify-source`
-and the pointer-to-int casts); the variants that touch types ran or asserted
-their sizes as well, and found three of its layouts and values wrong (an
-enumerator past `INT64_MAX`, a `(*p)[N]` parameter, packed records with
-alignments). Running each case against the full pipeline's object found more:
-an array of unknown size took its count from its initializer's commas in a
-block (`int a[] = { [5] = 1 }` was one int, `struct P a[] = { 1, 2, 3, 4 }` four
-records), and every completion wrote the count into the array's type, so a
-typedef's `int[]` or `char[]` took its first object's size. A block's count is
-now exact or leaves (`fast_cc_incomplete_array_count`: a designator, or an
-aggregate element's elided braces, need the initializer's walk), and each
-completion is a copy (`fast_cc_completed_array`); a compound literal of unknown
-size takes its elements' count the same way (musl's `(long[]){s, ns}`, which
-the direct path had refused). `-Wfortify-source` (a memcpy, memset, strcpy or strncpy family
-call's constant amount past the object its destination points into) walks the
-destination's tokens as the full pipeline's `check_common_call_object` walks
-its expression, and reads where it points from the value: a local's or a
-global's array or address, or a register's sum of one with a constant, which
-keeps that place (`BUSTER_FVAL_LASTING_ADDRESS`) through a spill. A sweep of
-the flags no probe had reached found four more, main's too: a bit-field wider
-than its type and an `inline` main (errors), a string longer than its array
-(`-Wexcess-initializers`), and a condition that is a parenthesized `==` with a
-modifiable left operand (`-Wparentheses-equality`), which a macro's grouping
-quiets: a `(` from a macro's body has data 1 (the `#define`'s loop marks it), so
-`if (IS1(x))` and sqlite's `ALWAYS(X)` stay direct, while one from a macro's
-argument (`ID((x == 1))`) leaves although the full pipeline is quiet. The
-window's emitter writes no punctuator's data, so a punctuator in the slot of a
-macro name whose expansion was empty kept the name's id: `if (EMPTY (x == y))`
-read as a macro's grouping and `s EMPTY .a == s.a` as two paths, both quiet
-where the full pipeline warns. The slot is cleared before the expansion, and
-an identity wrapper's `(` (`ALWAYS(X)`, whose name goes and whose `(` is the
-file's) is marked as its body's. `-Wsizeof-pointer-memaccess` compares the
-destination with `sizeof`'s operand without any of their parentheses, as the
-full pipeline does: `memset(s->buf, 0, sizeof((s)->buf))`, and a macro's
-grouping (`sizeof(FIELD(s))` of `((p)->buf)`), are one expression.
-#3596's reader of `#define NAME digits` lines (`fast_pp_decimal_defines`)
-binds a macro without the directive reader, so it leaves to that reader a name
-defined before (whose redefinition is compared), a builtin's, and in the
-predefines a `__STDC` macro or `__FLT_EVAL_METHOD__` (the full pipeline's own,
-which no `#undef` removes quietly), and keeps the text after the name that a
-later redefinition compares. A predefines file (`--predefines`) doesn't define
-`__FLT_EVAL_METHOD__` (clang's `-dM` leaves the builtin out), so the direct path
-defines it after either predefines, from the value the full pipeline takes
-(`pp_predefines_eval_method`); without it `#ifdef __FLT_EVAL_METHOD__` took the
-other branch and its `#undef` was quiet.
-`returns_twice` (a function's), `format_arg(N)` (a prototyped function's whose
-parameter N and value point to a character type) and `may_alias` (anything's)
-are taken as the full pipeline takes them, where musl's `<setjmp.h>`,
-`<libintl.h>` and its word types put them.
-printf, fprintf, sprintf and snprintf, whose formats the full pipeline checks
-by their names, no longer leave at every call: `fast_cc_format_quiet` reads a
-literal format as `check_common_format` does (flags, a width and a precision
-that may take an int's argument, a length, the conversion, the next argument
-of the class they name, none left over or missing), in a dead branch's or
-sizeof's call too, and leaves at anything past that (positions, `%n`, the wide
-and binary forms, `%Lf`); a non-literal format is quiet with arguments and
-`-Wformat-security`'s without. A function with a `format` attribute of its own
-still leaves at a call. A pointer to `long` and one to `long long` (or their
-unsigned kinds, at any depth) are incompatible, the full pipeline's
-`-Wincompatible-pointer-types` error, which main's direct path compiled
-quietly in an initializer, an assignment, an argument or a return: the implicit
-conversion's check compares the pointees' `BUSTER_FTYPE_SCALAR_LONG` too. A
-`mode` attribute after a declarator, glibc's `typedef int register_t
-__attribute__ ((__mode__ (__word__)))` among them, was ignored (register_t an
-int, 4 bytes), and one among the specifiers gave DI and word a long long and
-an SF on an int a float: either now gives its type as the full pipeline does
-(`fast_cc_mode_type`), an 8-byte mode long, as clang gives it. A mode whose
-size this path doesn't model (`BUSTER_FMODE_UNMODELED`, kept at the base
-type's before) in a pair the full pipeline takes quietly (TI on an integer;
-TF, XF, KF and HF on a floating type; TC on a `_Complex`) leaves on an object,
-a member or a parameter, and where a typedef with it is used: some glibc
-versions declare `__cfloat128` with `mode(TC)` for clang (the corpus's headers
-do, which CI's count compiles sqlite3.c with), and never use it. Any other (a
-class that isn't the type's, an unknown or vector mode, a `_Bool`'s, an
-enum's, a record's, one on a pointer's, an array's or a function's declarator)
-is the full pipeline's error or warning, or a type it doesn't model, and leaves
-where it is declared. An attribute after a bit-field's width (`int a : 3
-__attribute__((packed))`) was taken for another member's start, an int; it
-leaves. So does an `__int128` bit-field (#3587). Its 16-byte unit was read
-through 4 bytes, and from the unit's start for a member past its first 64 bits.
-A static initializer merged it through a `uint64_t`, overflowing the stack.
-
-Three of Lua 5.4.8's constructs kept 13 of its 34 units off the direct path
-(#3592); with them, 31 compile on it with its Makefile's flags but `-Wall
--Wextra` and the host's glibc headers:
-- **Noreturn functions.** A function is noreturn where any declaration so far
-  says so: GNU's attribute, from the specifiers (every declarator's) or its own
-  declarator, or `_Noreturn` (`FastSym.is_noreturn`, as the full pipeline's
-  binder carries it to later declarations). A call of one by name, or of
-  `__builtin_unreachable`, that is its expression's whole (`f(args);`, the name
-  the expression's first token and a `;` after its `)`) ends the path
-  (`fast_cc_noreturn_statement` clears `cc->live`). The full pipeline's
-  warning CFG stops at any evaluated call that never returns, so this is its
-  narrower part: a cast's, `sizeof`'s, a conditional's or `&&`'s call, a
-  function pointer's, a shadowing parameter's and a typedef's noreturn keep the
-  path live. A noreturn definition's (Lua's `l_noret`, musl's `_Exit` and its
-  kin) `return`, reached or not, and an end that may be reached are
-  `-Winvalid-noreturn`, and leave; so does a definition without the attribute
-  after a declaration with it, which main's direct path compiled quietly where
-  the full pipeline warns. A non-void function's end past such a call is no
-  longer `-Wreturn-type`'s.
-- **A function pointer against `void *`** for `==` and `!=` (Lua's `f !=
-  NULL`): clang questions the pair only with `-pedantic`. A relational
-  comparison is `-Wcompare-distinct-pointer-types`, and a conditional's arms
-  `-Wpointer-type-mismatch` (`fast_cc_pointer_pair_valid`'s `FTOK_QUESTION`);
-  both leave.
-- **`__extension__` in a type name.** It is GNU's unary operator there, so
-  `(__extension__ (lua_CFunction)(p))`, Lua's `cast_func`, is a parenthesized
-  expression. `(__extension__ long) x`, `sizeof (__extension__ int)` and
-  `(__extension__ T) 1` are the full pipeline's "expected expression", which
-  main's direct path compiled as casts (`BUSTER_FTOK_TYPE_NAME_KEYWORDS`).
-  Before a block's declaration or a `for`'s first clause it is quiet
-  (`fast_cc_is_declaration_start`).
-
-Two more of Lua's units, `lbaselib.c` and `lstrlib.c`, compile on it since
-glibc's `tolower` and `toupper` do (#3592), so 33 of its 34 units do:
-- **glibc's `__tobody`.** Under `__OPTIMIZE__`, `<ctype.h>` makes `tolower`,
-  `toupper`, `tolower_l` and `toupper_l` a statement expression. A definition of
-  `__tobody` that is glibc's, token for token, takes as its body the
-  conditional expression it computes, made of its own tokens
-  (`fast_pp_tobody_body`): `((int) (sizeof (c) > 1 ? (__builtin_constant_p (c)
-  ? ((int) (c) < -128 || (int) (c) > 255 ? (int) (c) : (a)[(int) (c)]) : f args)
-  : (a)[(int) (c)]))`. Both conditions are constants, so the arm they select is
-  compiled and the others are checked as dead arms. `c` is evaluated once, by
-  that arm. A redefinition is still checked against the definition's text, and
-  any other body keeps its tokens, so a use of it leaves at its `({`.
-  `tolower(*p++)` still leaves: the increment is in `sizeof`'s operand.
-- **`__builtin_constant_p`'s operand** with a side effect is compiled without
-  code and gives 0, as the full pipeline and clang give
-  (`fast_cc_constant_p_effects`). A side effect means an increment, a decrement,
-  an assignment, a brace, or a call (a `(` after a name, a `]` or a `)` that
-  doesn't close a cast's type name). Main's direct path compiled the operand as
-  a call's argument, so `__builtin_constant_p(g())` called `g`. Any other
-  operand compiles as before.
-
-What keeps `lvm.c` off: its computed `goto` (`&&L_OP_MOVE` in its dispatch
-table), and a conditional of two enumerators passed to an enum parameter (a
-conditional's arms carry no enum).
-`if (x);` and `switch (x);` leave on any line. A loop's empty body (`for (...);`)
-is `-Wempty-body` only where the `;` is on the `)`'s line, the loop is a block's
-own statement and the next statement is a block or starts past the keyword's
-column, in bytes (#3667). The tokens keep no lines or columns, so a `for` or
-`while` the preprocessor reads from a file's text has its place as its data
-(`BUSTER_FTOK_PLACED`: its offset in the main file, or its address's low bits
-in another; the window's emitter records it in the branch its macro names
-already take, the keywords added to that stop set, and so does
-`fast_pp_single_token`). At a loop whose `)` a `;` follows (asked there, not at
-each empty statement: `sqlite3.c`'s asserts make 7,508; 20 of its loops ask),
-`fast_cc_empty_statement` finds the text (another file's in the mappings the
-compile kept) and reads it again from the keyword to the next statement's first
-token: the header 64 bytes a step (`fast_cc_raw_header`: its parentheses' and
-`;`s' bits in order, its literals masked, its newlines counted, its names; a
-comment or a longer header a token at a time), the `;` right after the `)`, and
-past an `#endif`, an `#else`'s groups and the directives that give no token.
-The header's names are the stream's, or every macro they reach is balanced with
-no `;`, so the text's `)` is the stream's. A keyword an expansion gives, a text
-it can't read, a conditional it can't judge and a statement an empty macro may
-start leave; a system header's loop and `-w` stay quiet. On the 9700X it adds
-42 K instructions to `sqlite3.c`'s 212 M, all in those 20 reads.
-
-A skipped group is a walk along the list of directive lines that the front's
-first pass leaves ([#3703](https://github.com/buster14a/buster/issues/3703)'s
-step 3; `fast_pp_skip_group`, `FastScan`): the scan reads the text 64 bytes a
-block and settles where comments and literals are and which `#` are the first
-of their lines, and the walk reads nothing of the group but each directive's
-name. A line splice joins its lines as the full pipeline's reading does: a `#`
-after a splice starts a directive only where its line held nothing but blanks
-(or comments) before it, so `int x \` then `#else` is no directive and a lone
-`\` then `#else` is one, with `\r\n` and blanks between the backslash and its
-newline too (the list takes a backslash right before the newline; the walk
-checks the line before a `#` for the splices with blanks). A literal that a
-splice carries on hides its next line (a comment's start there is none). A
-splice inside or right after a skipped conditional's name, or between its `#`
-and its name, leaves where the name it makes is another conditional (`#el\`
-then `se`, `#\` then `endif`), and so do a UCN's backslash outside comments
-and literals, a raw string literal and a block comment between a `#` and a
-conditional's name (`#/**/else`). A directive whose name starts with another
-letter than `i` or `e` is no conditional and is passed by that letter. C23: an
-apostrophe after a name's or a number's character that may be a digit
-separator leaves only where the rest of its line holds what one of the two
-readings hides in a literal (a comment's start, a UCN, a raw string's quote).
-
-Two fronts run in one process on random texts (#3703's step 3) found the
-front before #3715's misreading five texts (#3716); the two-pass front reads
-them as the full pipeline does, or leaves at a `//` comment that a backslash,
-blanks and a newline splice. `test-direct` holds each of them at 140 offsets
-of the blocks. Two that it still read otherwise leave the direct path: a line
-splice in a literal right after an escaped backslash (`\\` and a newline,
-pass A's byte machine), where C's translation phases splice first and the
-escape takes the byte after the splice; and a C23 `u8` string, whose type is
-`char8_t`'s array. `__LINE__` in an argument of a call that spans lines is
-#3718's.
-
-A `#if` or `#elif` condition's `__LINE__` is its directive's line, as clang's
-and the full pipeline's (#3734): the reader expands the condition before it
-counts the newline that ends it. It keeps no line for each token, so a
-condition over several physical lines (a splice, a comment with a newline)
-leaves where it expands a `__LINE__`, and stays where it expands none.
-
-A list's separators and closers are the full pipeline's (#3601). A sweep that
-deleted or duplicated one token at a time in the 515 C files under `tests/`
-and c-testsuite's that the direct path compiles (up to 400 mutants a file,
-[record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/direct-mutants-3601-2026-11-28))
-found the direct path compiling mutants the full pipeline refuses, and one it
-never finished: a member list whose last declarator a `}` follows looped
-without reading a token. Each list now ends where C's does. A member's, a
-declaration's, a `for` clause's and a parameter list's declarators end at a
-`,` or the list's end, and a declarator follows each `,`; enumerators do the
-same. An initializer's element follows the list's `{`, a `,` or a
-designator's `=`, and a braced scalar's `}` closes it. An attribute's name
-follows `((` or a `,`, a `for`'s step ends at its `)`, a function pointer
-parameter's group closes after its name, and a type name's declarator names
-nothing. A specifier list's named types (a typedef's name, a tag, `__int128`,
-`__builtin_va_list`) are counted as its keywords are, and a pointer's
-qualifier given twice is `-Wduplicate-decl-specifier`. An initializer that
-reaches a flexible array member leaves: it is an error in a block, and a
-static object it lengthens lost its elements on main's direct path (a 4-byte
-object where the full pipeline writes 12). Run again on this change, the
-sweep found 47 of its 68,122 mutants (8,509 compiled directly) still taken;
-#3601 lists them.
-
-A line's first `#` among a function-like macro call's arguments starts a
-directive there (#3717). C leaves it undefined; the full pipeline acts on it
-before the call ends, or refuses it (`#include`, `#pragma`, `#embed`), so the
-unit leaves. The parentheses' skipper of a body that names no parameter
-(`testcase`, `assert` under `NDEBUG`) gives up at any `#`, and the expansion
-engine's reader of the arguments refuses one that starts a line. A window ends
-at such a `#`, so the window's bulk arguments never hold one, and the identity
-wrapper (`ALWAYS(x)`, whose `(x)` the window gives) is taken only where the
-window holds its `)`. Before, an unused or stringified argument read the
-directive as tokens and a wrapper's acted on it mid-call, each a different
-object from the full pipeline's (#3703's spine census found it; no corpus unit
-has such a call).
-
-`./build/compiler test-direct --differential [--jobs N] [--direct-floor N]
-DIRECTORY...` compiles every C file under the directories with this
-executable twice (standard input `/dev/null`, without `BUSTER_NO_DIRECT` or
-`SOURCE_DATE_EPOCH`, which turn the direct path off): by default and with
-`--no-direct`. `--jobs N` workers, forked once, run the runs in their own
-processes one after another (`main_source_command_pooled`, whose runs share
-their arenas, #2658), each with its own capture, bail log and 120 s of CPU;
-a run that ends its worker (exit, a signal, a sanitizer's report) takes the
-worker's status, and another worker takes the runs left. Each run had been a
-child that executed the compiler: under TSan a process's start cost more
-than a small file's compile, and the 4,951 files took 114.7 s and 435 CPU-s
-on a 4-CPU Xeon VM, against 16.6 s and 63 CPU-s in workers. The two must exit alike and print the
-same bytes, standard output and errors together; the first 20 differences
-print each run's first line that differs. A file is the direct path's where
-its default run exited 0 without a line in its bail log, and fewer such files
-than `--direct-floor` fail the run, as the comparison would leave the direct
-path out. CI runs it on `tests/` with a floor of 260 (286 of 4,578 files on
-2026-11-25, 9.2 s on 4 CPUs in a Release build), in the sanitizer rows too,
-where a sanitizer's report in one run is a difference.
-
-## The direct path's sink, image and join (#3703, step 5)
-
-The direct path's generator doesn't write its object as it goes. Whoever
-compiles, a function's body or the file scope between two bodies, writes a
-**sink** (`FastObj`, `c_direct_x86.c`): code into its text, data into its
-sections, relocations against symbols of its own. What a sink took between two
-cuts is a **fragment**, and the **join** (`fast_join`) places a unit's
-fragments in the unit's order into the **image** (`FastImage`), the object as
-written. What only that order decides is the join's:
-
-- `.text` is parts of the sinks' texts, each at a 16-byte boundary after its
-  nops, gathered when the object is written. No byte of code is copied.
-- `.rodata`, `.data`, `.data.rel.ro` and `.bss` are a fragment's allocations
-  placed again one by one, each at its alignment from where its section stands
-  then. A place in one is named by a symbol of its allocation (an anchor),
-  never by its section's symbol and an offset, which the join would not know
-  how to move.
-- A file-scope symbol's place in `.symtab` is its first mention in the unit's
-  order, a static local's number is its turn among the unit's, and a constant
-  the unit keeps one copy of (a sign mask, 2^63) is the unit's first.
-
-A sink is **attached** to the image or **its own**. One sink that takes a unit
-in order is attached: its sections, relocations and unwind records are the
-image's own buffers, each byte written where it stays, and its one fragment,
-the whole file, joins at the unit's end. A sink of its own has buffers the
-join copies from, as each lane's will where a unit's bodies compile on several
-(step 5c); it is what the tests below build.
-
-`test-direct` checks the join three ways:
-
-- Three sinks of their own whose fragments alternate as lanes' would, two of
-  one sink joined out of order: every place the join computes (allocations,
-  the one copy of a constant two sinks made, strings, the text's parts and
-  nops, unwind records, each symbol and relocation) is stated by hand, and the
-  object is written from the parts.
-- A fragment of 300 functions after another sink's one: the loops that move
-  unwind records eight at a time, and relocations, on counts past a vector's
-  and a byte's.
-- A unit with every kind of thing the join places, compiled by the attached
-  sink and by a sink of its own joined body by body, with PIC and without:
-  the two objects are the same bytes.
-
-Each was tried on mutated copies of the join (23 mutants, all caught).
-The corpus's objects (12,824 compiles with PIC and 6,407 with `-fno-pic`,
-buster-performance's `direct-bodies-3703-2026-11-28` scripts) are main's with
-the attached sink and with a sink of its own (`c_direct_test_own_sink`
-initialized true in a throwaway build).
-
-What it costs one lane, on the 9700X's `sqlite3.c`: the generator's stage
-+0.73 M cycles of 46.9 M (+1.6%) and +0.96 M instructions of 119.4 M, of which
-the join at the unit's end is 0.97 M instructions in 3 calls and the symbols'
-names, which main makes too, 0.39 M of those. Joined after every body it was
-+1.49 M cycles: 807 instructions a body, most of them what a call costs
-however little its fragment holds.
+The fused direct compiler (`c_direct*.c`, #2850), a plain `-c`'s first path from
+#2850 to #3820, was deleted when the tape path took its place: no unit of
+tests/, c-testsuite, Lua, musl or SQLite was left to it alone (#3820's survey),
+and [the tape path's measurements](../tape-path.md) record the two paths
+against each other. Its design history (#3577's diagnostics, #3703's sink, image and join) is in git before
+#3820's merge.
 
 ## Build-system integration (#1113)
 
@@ -860,6 +567,12 @@ The `-E`, `-M` and `-MM` driver uses the same positional language classification
 `.S` and `-x assembler-with-cpp` enable assembly tokenization and
 `__ASSEMBLER__` for that input alone; `.s` and `-x assembler` have no
 preprocessing action. `-x c` overrides either suffix and `-x none` restores it.
+A linker input has no preprocessing action either: as clang does, an existing
+object, archive or unknown suffix is left unread with a `linker input unused`
+warning, a missing one fails, and a known unsupported language (C++ and the
+rest above) is refused before any output is written (#4220). `-l`, `-L` and
+their operands, joined or separate, are accepted and unused (#4224); `-oFILE`
+names the output as `-o FILE` does, here and in the compile driver (#4225).
 Preprocessing stdin defaults to C. Option operands never select a language, and
 after `--` every argument is an input filename. The shared option parser collects
 per-input language records once, then each unit initializes its own preprocessor
@@ -890,7 +603,10 @@ link keep their named-search identity and as-needed state. `-no-pie`'s
 mixed links use its runtime's startup files (`crt1.o`, `crtbegin.o`,
 `crtend.o`) and write the same position-dependent executable through the
 foreign resolver. Exact `-l:FILE`
-DSO-only links retain the direct importer's existing refusal. No new runtime or
+DSO-only links stay direct, where the importer takes the file itself (#4197);
+a static link refuses a shared library, as GNU ld does, and takes a script or a
+relocatable object through the mixed path, as `-l:FILE` takes an object in any
+link. No new runtime or
 writer mode is introduced. `-c` and syntax checking do not resolve libraries.
 Selected nonempty `.a` files also use the mixed path when they are GNU ld scripts
 that name archives, as glibc's `libm.a` does; `-static` and `-static-pie` select
@@ -908,7 +624,12 @@ units and the final link succeed. The foreign link reuses the command's worker
 session and leases its active lanes from the same worker budget.
 
 `-c` writes each C/assembly source's object and warns about unused linker inputs.
-An explicit `-o` requires at most one source, not at most one input. Assembly
+A linker input that doesn't exist fails `-c` and `-fsyntax-only` as it fails
+clang, before any source or standard input is read (#4226).
+An explicit `-o` requires at most one source, not at most one input; `-o -`
+writes that source's object to standard output (#4221). `-mzvector` and
+`-fzvector` are accepted, unused, when every source is assembly, as clang and
+`-E` accept them (#4227); beside a C source they remain refused. Assembly
 syntax checking does not write an object. The explicit `assemble` command keeps
 its standalone options; preprocessing-only commands retain their own driver.
 Existing unsupported C code-generation and linker options remain refusals.
@@ -928,6 +649,65 @@ unloaded for that reference alone. Both reader paths at one and three lanes
 check execution and defined dynamic symbols: an ordinary reference
 still extracts, and a source definition or a member loaded for another name
 still exports the unversioned definition that the library uses at runtime.
+The named-library regressions (`c_driver_named_libraries_test.c`) link and run
+libraries of one soname (#4194) as GNU ld does: a provider shadowed in the
+round that needs it, a provider before a needed library of its name or
+eclipsed in the round its referrer is followed (refused where the needed one
+lacks the name), a version need checked against the needed library of its
+name, a library shadowed in the round that needs it, whose versioned
+provider stays unneeded, and a library's reference before an eclipsed library
+of a name, unversioned and versioned, which needs it (refused after it); a
+name another library's `DT_NEEDED` list names, as GNU ld's `on_needed_list`
+takes it: the library's reference refused where only an eclipsed library
+has it, a reference going to the needed library of the name, a regular
+reference after a library's, one after a library's where a library
+without `--as-needed`, or one needed in the same round, lists the name,
+and a versioned reference, each needing no earlier library of the name; a reference refused where the
+library loaded for the name lacks it; a library needed only for a later
+library's reference listing nothing; a library's first reference needing
+the first library of a name nothing lists, whose later namesake's
+references load nothing; an archive member left out past an eclipsed library that a
+later round needs, and past one for a later library that exports the name,
+loaded past one GNU ld had dropped for a library's reference and a regular
+one, and left out where its archive comes before the reference;
+and a shadowed library without `--as-needed` keeping its name needed; the
+providers of a versioned reference placed by a library a regular reference
+before it roots, and by one placed two archive hops later, a library kept for
+a reference an archive member after it defines, and a member settled past an
+eclipsed library keeping the library that the reference retained meanwhile
+out, and a provider for a versioned reference that the program, an archive
+member before it, a library needed before it, or a member read two rounds
+after it was placed defines listing no names, a later reference that such
+a provider's list kept out decided again, and a provider after an unneeded
+library that exports the name at another version still listing its names,
+one an unversioned reference places staying placed though a definition
+before it satisfies its versioned one, and a provider of a shared name
+needed for a reference that an archive member after it defines, past a
+lister nothing needs; a provider's list read in link order: one placed by an
+unversioned reference in the rounds, for a later round's reference, and in
+the unversioned providers' pass, one retained in the round a later reference
+was followed, a reference that chose a library the list names by then
+followed again, and one of a version that isn't its name's default listing
+its names though the program defines the name; a namesake the list names
+passed over for a later exporter, eclipsed or not, in the rounds and in the
+unversioned providers' pass, and a choice the list makes stale twice
+followed again each time, but not one the round needs for the program's
+reference; seven references followed again four times each, a later one's
+choice still followed again; and a reference keeping a listed namesake no
+later library passes for, which a later round needs once a placed provider
+that listed its name no longer is; a reference left to the
+loader where the needed library of its name lists a library off the line,
+where only a shadowed library has it, where the referrer's closure reaches
+one, and in a `-shared` output, but refused where only another library
+lists one off the line; a `DT_NEEDED` name taken for the file on the line by
+that name, as given or as a `-l` search finds it, before a library whose
+soname it is, refused or reaching one off the line; a
+static link's `-l:` script naming a shared
+library, refused needed or not, as GNU ld and lld refuse it, a script given
+by path under `-static` and `-static-pie` taking its `-l` input's archive,
+and an unneeded shared library given by path under `-static`, refused as
+both refuse it; and script siblings by a `-L` directory with or
+without a final `/` (#4195), `-l:FILE` (#4197) and repeated names (#4198).
 
 The last command runs the focused original argv-level fixtures, also included
 in `test-checker-driver`: own/Clang objects, object-only links, lazy archives,
@@ -1021,6 +801,75 @@ compile.
 ./build/compiler --tier1 -S main.c -o - | less
 ./build/compiler test-assembly-output --c-testsuite build/c-testsuite --subset tests/c-testsuite/subset.txt
 ./build/compiler test-assembly-output --option -march=native --compare tools/ci/costs.c
+```
+
+### -S on the tape path (#3817)
+
+`-S` of one C file goes to [the tape path](tape.md) as a plain `-c` does
+([A plain -c's paths](#a-plain--cs-paths-3820)), the same options sending it to
+the full pipeline, `-masm=intel` too; `-o -` is taken. Where the path takes the
+unit, the text is the object the path made of it, printed back
+(`c_tape_assembly.c`): the path hands the finished ELF file to the driver
+(`CTapeRequest.object_sink`, `check_driver_tape_assembly`) in place of writing
+it, and the writer reads it through the disassembler and prints it with the
+sink's spellings. The tape path keeps no records or symbolic view to print
+from; the object is what it makes, so the text is held to that object: clang
+assembles it into the path's own `-c` object (its sections' bytes,
+relocations and symbols, below). Section by section, in the file's order:
+
+- each section's directive with its flags and type, its `.p2align`, and its
+  section symbol as a local label (`.Lbuster.s` and its number), which
+  relocations against the section name;
+- each symbol at its offset with `.globl` or `.weak`, its visibility, `.type`
+  and `.size`;
+- code by the disassembler (`x86_64_disassembler.c`), each record the
+  encoder gives back its bytes for in the sink's AT&T syntax
+  (`assembly_instruction`): a relocated field as its symbol and addend
+  (`name@PLT`, `name(%rip)`, `name@GOTPCREL(%rip)`, the TLS forms), a branch
+  the path resolved itself to the label of the record it reaches
+  (`.Lbuster.` section `.` record, `{disp32}` keeping its rel32), with the
+  name of a function there after it as a comment, int3's padding as
+  `.p2align 4, 0xcc`, and a switch's table, which the path puts in `.text`
+  after its dispatch, as `.long` of each case's label less the table's;
+- a record an assembler encodes otherwise whatever it is written as is its
+  bytes, `.byte`, after a comment: the sink's escaped forms
+  (`assembly_escaped`), and two that clang encodes otherwise where GNU as
+  doesn't, a move between registers in the load direction (spelled with
+  `{load}` in the comment: clang doesn't take the pseudo-prefix) and `xchg`
+  between two registers (clang puts its AT&T first operand in ModRM.rm);
+- data as the sink prints it: rows of `.byte`, `.string`, `.zero`, and
+  relocated fields as `.quad`, `.long` (`-.` for a PC-relative one) or
+  `.reloc` and the field's bytes; `.eh_frame` as its bytes and relocations,
+  not `.cfi_*` directives, and with `-g --tape` the debug sections the same
+  way;
+- `.comment` as `.ident`, and the symbols the unit names without defining them
+  (`.globl`, `.weak`, their visibility and TLS type).
+
+What the writer can't print leaves the unit, with nothing written, to the full
+pipeline, which prints its own `-S`; `BUSTER_TEST_TAPE_BAILS` names the
+reason. Of `tests/`'s units one leaves: an inline definition beside an
+external reference of its own name, which the path's object holds as a local
+and an undefined symbol of one name, and an assembler can't. `-S` costs a
+plain `-c` one test of the request's sink.
+
+`test-tape --assembly` ([the guide](tape.md#the-gates-3818)) compiles every C
+file under some directories with `-c` and `-S`, both by default, and holds
+clang's object of each `-S` text the path wrote to the `-c` object
+(`c_tape_assembly_test.c`): each section of either in the other with its
+type, flags, size, alignment and bytes, each section's relocations by offset,
+type, target and addend (a local target as its section and offset, since an
+assembler names it by its section's symbol, and a PC-relative one of the
+path's to its own section applied to the bytes first, as an assembler
+resolves it), and each named symbol with its binding, type, visibility,
+section, value and size. `--assembler PATH` names another assembler. GNU as
+takes the text too: run without `SOURCE_DATE_EPOCH` (which the tape path's gate
+refuses, and CI sets), `test-assembly-output --c-testsuite` hands its
+programs' Tier 0 `-S` and `-c` to the tape path where it takes them, and all
+440 compiles' GNU as objects are their `-c` objects.
+
+```sh
+./build/compiler -S file.c -o file.s && clang -c file.s -o file.s.o
+./build/compiler test-tape --assembly --tape-ceiling 0 --tape-floor 511 --leave-ceiling 1 tests
 ```
 
 ## The assembly sink (#1362)

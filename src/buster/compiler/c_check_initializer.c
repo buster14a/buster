@@ -183,6 +183,7 @@ struct CheckInitFrame
     uint32_t counted_first;
     bool braced;
     bool wrapper;
+    bool complex_components;
     // Whether the frame is a brace elision's, whose list ends at the last value it takes.
     bool counted_elided;
     // A rejected conversion, or a designator that names no member (#1842), suppresses this list's excess tail, while a
@@ -666,14 +667,15 @@ static bool check_init_semantic_publish(CheckInitWalker* walker)
         const bool selected = event->kind == CHECK_WARNING_EVENT_MESSAGE && event->id == CHECK_WARNING_ID_UNDEFINED_INTERNAL && event->payload.first_type != 0;
         const uint64_t key = (uint64_t)(selected ? CHECK_WARNING_EVENT_KIND_COUNT : event->kind) << 32 | ((uint64_t)event->token + 1);
         const bool excess = event->kind == CHECK_WARNING_EVENT_MESSAGE && event->id == CHECK_WARNING_ID_EXCESS_INITIALIZERS;
+        const bool complex = event->kind == CHECK_WARNING_EVENT_COMPLEX_COMPONENT_INIT;
         const bool repeated_excess = excess && (event->payload.data & CHECK_INIT_EXCESS_STRING) == 0;
-        const bool once = selected || excess || event->kind == CHECK_WARNING_EVENT_MANY_SCALAR_BRACES || event->kind == CHECK_WARNING_EVENT_NON_LITERAL_NULL ||
+        const bool once = selected || excess || complex || event->kind == CHECK_WARNING_EVENT_MANY_SCALAR_BRACES || event->kind == CHECK_WARNING_EVENT_NON_LITERAL_NULL ||
                           event->kind == CHECK_WARNING_EVENT_INITIALIZER_POINTER ||
                           event->kind == CHECK_WARNING_EVENT_NODEREF_CONVERSION;
-        // GNU ranges diagnose each noderef removal and excess list tail, but a repeated overlong string once. Keep
-        // those list repeats from this walk, but drop diagnostics already published by the graph or an earlier walk.
+        // GNU ranges diagnose each noderef removal, excess list tail and complex component list, but a repeated
+        // overlong string once. Keep repeats from this walk and drop diagnostics already published by an earlier walk.
         // `keys` is a private copy on its first insertion; the sink's prefix stays frozen until publication below.
-        const CheckWarningSet* seen = event->kind == CHECK_WARNING_EVENT_NODEREF_CONVERSION || repeated_excess ? sink->event_keys : &keys;
+        const CheckWarningSet* seen = event->kind == CHECK_WARNING_EVENT_NODEREF_CONVERSION || repeated_excess || complex ? sink->event_keys : &keys;
         if (!once || sink->event_keys == NULL || !check_warning_set_contains(seen, key))
         {
             const CheckWarningNote* notes = event->note_count != 0 ? walker->warning_events.notes + event->note_first : NULL;
@@ -871,7 +873,7 @@ static void check_init_clear(CheckInitWalker* walker, TypeId type, uint64_t offs
             .node = BUSTER_CHECK_NONE,
             .token = token,
             .bit_offset = offset,
-            .byte_count = type_size(walker->types, type),
+            .byte_count = type_storage_stride(walker->types, type),
         };
         check_init_append(walker, &part);
     }
@@ -919,7 +921,7 @@ static bool check_init_select(CheckInitWalker* walker, CheckInitFrame* frame, Ch
     const TypeTable* types = walker->types;
     const TypeId base = type_strip_aligned(types, frame->type);
     const uint8_t kind = type_kind(types, base);
-    const bool direct = frame->wrapper || !check_init_aggregate(types, base);
+    const bool direct = frame->wrapper || (!frame->complex_components && !check_init_aggregate(types, base));
     bool valid = false;
     *selected = (CheckInitSelection){
         .type = frame->type,
@@ -932,15 +934,17 @@ static bool check_init_select(CheckInitWalker* walker, CheckInitFrame* frame, Ch
     {
         valid = frame->next == 0;
     }
-    else if (kind == BUSTER_TYPE_KIND_ARRAY || kind == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY ||
+    else if (frame->complex_components || kind == BUSTER_TYPE_KIND_ARRAY || kind == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY ||
              kind == BUSTER_TYPE_KIND_VECTOR || kind == BUSTER_TYPE_KIND_EXT_VECTOR)
     {
         selected->type = type_element(types, base);
         selected->noderef = frame->noderef != NULL ? frame->noderef->base : NULL;
         const bool packed = kind == BUSTER_TYPE_KIND_EXT_VECTOR && type_unqualified(selected->type) == BUSTER_TYPE_BOOL;
-        const uint64_t size = type_size(types, selected->type);
+        const bool vector = kind == BUSTER_TYPE_KIND_VECTOR || kind == BUSTER_TYPE_KIND_EXT_VECTOR;
+        const uint64_t size = vector ? type_store_bytes(types, selected->type) : type_storage_stride(types, selected->type);
         const uint64_t bits = packed ? 1 : size * 8;
-        valid = (kind == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY || frame->next < types->types.extent[type_index(base)]) &&
+        const uint64_t count = frame->complex_components ? 2 : types->types.extent[type_index(base)];
+        valid = (kind == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY || frame->next < count) &&
                 size != 0 && size <= UINT64_MAX / 8 && frame->next <= (UINT64_MAX - frame->offset) / bits;
         if (valid)
         {
@@ -1196,6 +1200,16 @@ static uint32_t check_init_expression_end(const Parser* parser, uint32_t begin, 
         }
     }
     return token;
+}
+
+// A comma inside an expression or a trailing comma leaves a one-value scalar initializer.
+static bool check_init_complex_list(const Parser* parser, uint32_t open, uint32_t end)
+{
+    const uint32_t close = parser->tree.parents[open];
+    const uint32_t first = open + 1;
+    return first < close && close < end && parser->tokens.kinds[close] == PARSE_KIND_R_BRACE &&
+           parser->tokens.kinds[first] != PARSE_KIND_PERIOD && parser->tokens.kinds[first] != PARSE_KIND_L_SQUARE &&
+           !check_init_old_style_designator(parser, first, close) && check_init_expression_end(parser, first, close) + 1 < close;
 }
 
 // Clang ignores the entire remaining braced list after an ordinary excess element. Nested lists end
@@ -3044,7 +3058,7 @@ static void check_init_vector_value(CheckInitWalker* walker, const CheckInitSele
         else
         {
             const bool packed = !bitcast && element == BUSTER_TYPE_BOOL;
-            const uint64_t bits = packed ? 1 : type_size(walker->types, element) * 8;
+            const uint64_t bits = packed ? 1 : (bitcast ? type_size(walker->types, element) : type_store_bytes(walker->types, element)) * 8;
             const uint32_t count = bitcast ? 1 : check_vector_count(walker->types, splat_type);
             for (uint32_t i = 0; walker->result->status == CHECK_INIT_OK && i < count; i += 1)
             {
@@ -3207,7 +3221,7 @@ static bool check_init_const_copy(CheckInitWalker* walker, const CheckInitSelect
                 {
                     copied.byte_count = (high - low) / 8;
                 }
-                else if (high - low != type_size(walker->types, part->type) * 8)
+                else if (high - low != type_store_bytes(walker->types, part->type) * 8)
                 {
                     valid = high - low <= UINT32_MAX;
                     copied.bit_width = valid ? (uint32_t)(high - low) : 0;
@@ -3677,13 +3691,14 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
                 check_init_used(walker, frame, token, true);
                 if (walker->parser->tokens.kinds[token] == PARSE_KIND_L_BRACE)
                 {
-                    const bool scalar_fill = frame->braced && frame->history == selected.history && !check_init_aggregate(walker->types, frame->type);
+                    const bool scalar_braces = frame->braced && !frame->complex_components && !check_init_aggregate(walker->types, frame->type);
+                    const bool scalar_fill = scalar_braces && frame->history == selected.history;
                     CheckInitHistoryPending* pending = !scalar_fill ? check_init_history_save(walker, selected.history, token) : NULL;
                     if (!scalar_fill)
                     {
                         check_init_history_replace(walker, selected.history, token, CHECK_INIT_HISTORY_LIST, false, false);
                     }
-                    if (frame->braced && !frame->wrapper && !check_init_aggregate(walker->types, frame->type))
+                    if (scalar_braces)
                     {
                         const CheckWarningEvent warning = {
                             .id = CHECK_WARNING_ID_MANY_SCALAR_BRACES,
@@ -3721,7 +3736,27 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
                     }
                     if (check_init_push(walker, &selected, true, token))
                     {
-                        walker->frames[walker->depth - 1].pending = pending;
+                        CheckInitFrame* opened = walker->frames + walker->depth - 1;
+                        opened->pending = pending;
+                        // Redundant braces around a scalar's single initializer retain scalar semantics.
+                        if (!scalar_braces && type_kind(walker->types, type_strip_aligned(walker->types, selected.type)) == BUSTER_TYPE_KIND_COMPLEX &&
+                            check_init_complex_list(walker->parser, token, end))
+                        {
+                            opened->complex_components = true;
+                            const CheckWarningEvent warning = {
+                                .id = CHECK_WARNING_ID_COMPLEX_COMPONENT_INIT,
+                                .kind = CHECK_WARNING_EVENT_COMPLEX_COMPONENT_INIT,
+                                .token = token,
+                                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                                .flags = BUSTER_CHECK_WARNING_DEFAULT_IGNORED,
+                                .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+                                .completion = walker->warning_completion,
+                                .range_begin = token,
+                                .range_end = walker->parser->tree.parents[token] + 1,
+                                .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+                            };
+                            check_init_semantic_warning(walker, &warning, NULL, 0);
+                        }
                         if (__builtin_expect(walker->counted != NULL, 0))
                         {
                             check_init_counted_pushed(walker, CHECK_INIT_COUNTED_BRACED, token);
@@ -4156,7 +4191,7 @@ static CheckInitStatus check_initializer_part_bits(const TypeTable* types, const
     }
     else
     {
-        const uint64_t bytes = part->kind == CHECK_INIT_VALUE ? type_size(types, part->type) : part->byte_count;
+        const uint64_t bytes = part->kind == CHECK_INIT_VALUE ? type_store_bytes(types, part->type) : part->byte_count;
         if (part->bit_width != 0)
         {
             *bits = part->bit_width;

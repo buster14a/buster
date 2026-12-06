@@ -774,7 +774,7 @@ static void node_facts_row(const NodeMachine* machine, uint32_t index, NodeFacts
         const uint8_t element_kind = (uint8_t)(element_word >> 16);
         const bool byte = element_kind == BUSTER_TYPE_KIND_VOID || element_kind == BUSTER_TYPE_KIND_FUNCTION;
         const bool sized = (element_word & BUSTER_NODE_MACHINE_WORD_VALID) != 0 && (byte || (type_is_complete(types, element) && !check_action_runtime_size(types, element)));
-        const uint64_t size = sized ? (byte ? 1 : type_size(types, element)) : UINT64_MAX;
+        const uint64_t size = sized ? (byte ? 1 : type_storage_stride(types, element)) : UINT64_MAX;
         row->stride = size <= UINT32_MAX ? (uint32_t)size : 0;
         row->flags |= size <= UINT32_MAX ? BUSTER_NODE_FACTS_STRIDE : 0;
         const bool complete = row->element_complete_at != UINT32_MAX;

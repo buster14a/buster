@@ -21,6 +21,11 @@ static const char *const paired_metrics[] = {
     "user_ms",
     "system_ms"
 };
+static const char *const paired_process_metrics[] = {
+    "settled_ms",
+    "tree_cpu_ms",
+    "driver_peak_kib"
+};
 static const char *const paired_roles[] = {
     "main",
     "head",
@@ -57,6 +62,7 @@ struct PairPlan
     size_t inner;
     size_t primary_count;
     bool layout_unit;
+    bool process_tree;
     bool included[PAIRED_METRICS];
     bool primary[PAIRED_METRICS];
     double budget[PAIRED_METRICS];
@@ -132,6 +138,9 @@ static bool paired_plan(const char *path, PairPlan *plan)
     PerfJson *json = &plan->json;
     bool valid = paired_load_json(path, json, plan->digest);
     uint32_t unit = perf_json_find(json, 0, "unit");
+    const uint32_t observation = perf_json_find(json, 0, "observation");
+    plan->process_tree = perf_json_is(json, observation, "procbench-paired-v1");
+    const char *const *names = plan->process_tree ? paired_process_metrics : paired_metrics;
     plan->layout_unit = perf_json_is(json, unit, "relative-layout");
     uint32_t layouts = perf_json_find(json, 0, "layouts");
     plan->layouts = perf_json_count(json, layouts);
@@ -151,6 +160,8 @@ static bool paired_plan(const char *path, PairPlan *plan)
         }
     }
     valid = valid && (plan->layout_unit ? plan->block_rounds == 1 : plan->layouts == 1 && plan->rounds % plan->block_rounds == 0);
+    valid = valid && (observation == UINT32_MAX || (plan->process_tree && !plan->layout_unit &&
+        plan->copies == 1 && plan->sessions == 1 && plan->block_rounds % 6 == 0));
     if (valid)
     {
         plan->units = plan->layout_unit ? plan->layouts : plan->sessions * plan->rounds / plan->block_rounds;
@@ -162,7 +173,7 @@ static bool paired_plan(const char *path, PairPlan *plan)
     for (uint32_t m = perf_json_first(json, metrics); valid && m != UINT32_MAX; m = perf_json_after(json, metrics, m))
     {
         size_t k = 0;
-        while (k < PAIRED_METRICS && !perf_json_is(json, perf_json_find(json, m, "name"), paired_metrics[k]))
+        while (k < PAIRED_METRICS && !perf_json_is(json, perf_json_find(json, m, "name"), names[k]))
         {
             ++k;
         }
@@ -392,6 +403,62 @@ static bool paired_rows(const PairPlan *p, PerfBytes bytes, bool require_warmups
     return valid;
 }
 
+// Raw procbench fields retain direct and late CPU separately. The producer
+// appends a digest of the products it checked in the common working directory.
+static bool paired_process_rows(const PairPlan *plan, PerfBytes bytes, const PerfJson *json, uint32_t identity, PairSamples *samples, size_t *counts)
+{
+    PerfBytes outputs[PAIRED_ROLES];
+    bool valid = true;
+    for (size_t side = 0; side < PAIRED_ROLES; ++side)
+    {
+        outputs[side] = paired_field(json, perf_json_find(json, identity, paired_roles[side]), "output_sha256");
+        valid = valid && paired_hex(outputs[side], 64);
+    }
+    valid = valid && perf_bytes_equal(outputs[0], outputs[2]) &&
+        paired_take(&bytes, "round\tline\tlabel\trun\twarmup\tstatus\twall_ns\tspan_ns\tsettle_ns\tuser_us\tsys_us\tminflt\tmajflt\tnvcsw\tnivcsw\tmaxrss_kb\tlate_user_us\tlate_sys_us\tlate_minflt\tlate_count\toutput_sha256\n");
+    for (size_t round = 0; valid && round < plan->warmups + plan->rounds; ++round)
+    {
+        const bool warmup = round < plan->warmups;
+        const size_t index = warmup ? round : round - plan->warmups;
+        for (size_t position = 0; valid && position < PAIRED_ROLES; ++position)
+        {
+            const size_t role = profile_ab_tree(index, position, PAIRED_ROLES);
+            char prefix[96];
+            snprintf(prefix, sizeof(prefix), "%zu\t0\t%s%s\t0\t0\t0\t", index + 1, warmup ? "warm-" : "", paired_roles[role]);
+            uint64_t value[14] = {0};
+            valid = paired_take(&bytes, prefix);
+            for (size_t field = 0; valid && field < sizeof(value) / sizeof(*value); ++field)
+            {
+                const unsigned char *end = memchr(bytes.data, '\t', bytes.size);
+                valid = end != NULL && perf_uint64((PerfBytes){bytes.data, (size_t)(end - bytes.data)}, &value[field]);
+                if (valid)
+                {
+                    bytes.size -= (size_t)(end - bytes.data) + 1;
+                    bytes.data = end + 1;
+                }
+            }
+            valid = valid && bytes.size > 64 && bytes.data[64] == '\n' &&
+                perf_bytes_equal((PerfBytes){bytes.data, 64}, outputs[role]) &&
+                value[0] > 0 && value[0] <= value[1] && value[1] <= value[2] && value[2] <= UINT64_C(180000000000);
+            if (valid)
+            {
+                bytes.data += 65;
+                bytes.size -= 65;
+                if (!warmup)
+                {
+                    const size_t cell = (index / plan->block_rounds) * PAIRED_ROLES + role;
+                    samples[cell * plan->inner + counts[cell]++] = (PairSamples){.value = {
+                        (double)value[2] / 1e6,
+                        ((double)value[3] + (double)value[4] + (double)value[10] + (double)value[11]) / 1e3,
+                        (double)value[9]
+                    }};
+                }
+            }
+        }
+    }
+    return valid && bytes.size == 0;
+}
+
 static int paired_number_order(const void *a, const void *b)
 {
     double x = *(const double *)a;
@@ -570,7 +637,8 @@ static void paired_statistics(FILE *out, const PairPlan *p, PairReport *r, const
         {
             continue;
         }
-        fprintf(out, "%s{\"name\":\"%s\",\"primary\":%s,\"budget_pct\":%.7g,\"units\":[", comma ? "," : "", paired_metrics[m], p->primary[m] ? "true" : "false", 100 * p->budget[m]);
+        const char *name = p->process_tree ? paired_process_metrics[m] : paired_metrics[m];
+        fprintf(out, "%s{\"name\":\"%s\",\"primary\":%s,\"budget_pct\":%.7g,\"units\":[", comma ? "," : "", name, p->primary[m] ? "true" : "false", 100 * p->budget[m]);
         comma = true;
         PairInterval effects[2] = {0};
         bool positive = true;
@@ -676,6 +744,7 @@ static void paired_report(FILE *out, const PairPlan *p, const char *manifest, Pa
     uint32_t format = raw ? perf_json_find(json, raw->definition, "format") : UINT32_MAX;
     bool v2 = perf_json_is(json, format, "time-runs-v2");
     bool legacy = perf_json_is(json, format, "time-runs-v1");
+    bool process_tree = perf_json_is(json, format, "procbench-paired-v1");
     bool measured = perf_json_is(json, kind, "measured");
     bool imported = perf_json_is(json, kind, "imported");
     if (loaded && identified && raw == NULL && perf_json_is(json, status, "planned"))
@@ -683,12 +752,21 @@ static void paired_report(FILE *out, const PairPlan *p, const char *manifest, Pa
         r->status = PAIR_NONE;
         r->reason = "no observations";
     }
-    else if (loaded && identified && (v2 || legacy))
+    else if (loaded && identified && (p->process_tree ? process_tree : (v2 || legacy)))
     {
         PairSamples *samples = calloc(p->units * p->inner * PAIRED_ROLES, sizeof(*samples));
         size_t *counts = calloc(p->units * PAIRED_ROLES, sizeof(*counts));
         double *scratch = calloc(p->inner, sizeof(*scratch));
-        bool valid = samples && counts && scratch && paired_rows(p, perf_buffer_bytes(&raw->bytes), v2, samples, counts, &r->warmups_verified);
+        bool valid = samples && counts && scratch;
+        if (valid && process_tree)
+        {
+            valid = paired_process_rows(p, perf_buffer_bytes(&raw->bytes), json, r->identity, samples, counts);
+            r->warmups_verified = valid;
+        }
+        else if (valid)
+        {
+            valid = paired_rows(p, perf_buffer_bytes(&raw->bytes), v2, samples, counts, &r->warmups_verified);
+        }
         for (size_t u = 0; counts && u < p->units; ++u)
         {
             size_t *cell = &counts[u * PAIRED_ROLES];
@@ -784,7 +862,7 @@ int BUSTER_PAIRED_ENTRY(int argc, char **argv)
 {
     PairPlan plan = {0};
     bool canary = argc >= 2 && strcmp(argv[1], "canary") == 0;
-    bool valid = !canary && argc >= 4 && paired_plan(argv[2], &plan);
+    bool valid = !canary && argc >= 3 && paired_plan(argv[2], &plan);
     if (argc == 2 && strcmp(argv[1], "--self-test") == 0)
     {
         valid = paired_self_test() && canary_self_test();
@@ -792,6 +870,20 @@ int BUSTER_PAIRED_ENTRY(int argc, char **argv)
     else if (canary && (argc == 4 || (argc == 6 && strcmp(argv[4], "--evidence-root") == 0)))
     {
         valid = canary_report(stdout, argv[2], argv[3], argc == 6 ? argv[5] : NULL);
+    }
+    else if (valid && argc == 3 && strcmp(argv[1], "order") == 0 && plan.process_tree)
+    {
+        for (size_t round = 0; round < plan.warmups + plan.rounds; ++round)
+        {
+            const bool warmup = round < plan.warmups;
+            const size_t index = warmup ? round : round - plan.warmups;
+            for (size_t position = 0; position < PAIRED_ROLES; ++position)
+            {
+                const size_t role = profile_ab_tree(index, position, PAIRED_ROLES);
+                printf("%zu\t%s%s\t%zu\n", index + 1, warmup ? "warm-" : "", paired_roles[role], role);
+            }
+        }
+        valid = !ferror(stdout);
     }
     else if (valid && (argc == 4 || (argc == 6 && strcmp(argv[4], "--evidence-root") == 0)) && strcmp(argv[1], "report") == 0)
     {
@@ -812,7 +904,7 @@ int BUSTER_PAIRED_ENTRY(int argc, char **argv)
     }
     else
     {
-        fputs("usage: paired --self-test | paired report PLAN MANIFEST [--evidence-root DIR] | paired canary EXPERIMENT CAMPAIGN [--evidence-root DIR] | paired overlap PLAN OLD_MANIFEST NEW_MANIFEST | paired record PLAN DIRECTORY CANDIDATE_SOURCE LATEST_MANIFEST ANCHOR_MANIFEST\n", stderr);
+        fputs("usage: paired --self-test | paired report PLAN MANIFEST [--evidence-root DIR] | paired order PROCESS_TREE_PLAN | paired canary EXPERIMENT CAMPAIGN [--evidence-root DIR] | paired overlap PLAN OLD_MANIFEST NEW_MANIFEST | paired record PLAN DIRECTORY CANDIDATE_SOURCE LATEST_MANIFEST ANCHOR_MANIFEST\n", stderr);
         valid = false;
     }
     perf_json_free(&plan.json);

@@ -2,8 +2,9 @@
 
 Tier 0 (#136) is the backend's first tier. It turns a function's typed stream into `X86Instruction` records by
 expanding a template per entry. A value's register is its depth on a value stack, and the locals live in registers or
-frame slots. There is no IR and no liveness analysis. `src/buster/compiler/tier0.c` holds it; `tier0_generate.c`,
-`tier0_test.c` and `tier0_benchmark.c` hold the generator, the tests and the benchmark.
+frame slots. There is no IR and no liveness analysis. `src/buster/compiler/tier0.c` holds it; `typed_stream.h` and
+`typed_stream.c` hold the stream's contract and its validator (#3817), and `tier0_generate.c`, `tier0_test.c` and
+`tier0_benchmark.c` the generator, the tests and the benchmark.
 
 ## Status
 
@@ -88,8 +89,8 @@ Generated programs (below) stand in for #142's random programs.
 
 ## The typed stream (#133 → #136)
 
-**A function** is three columns over its `count` entries, in evaluation order (`Tier0Function` in `tier0.c` has the
-exact rules):
+**A function** is three columns over its `count` entries, in evaluation order (`Tier0Function` in `typed_stream.h` has
+the exact rules):
 
 - `kinds`: `BUSTER_TYPED_*`, below 64;
 - `classes`: `BUSTER_TYPED_CLASS_*`, the machine class;
@@ -477,8 +478,9 @@ stack) and returns in st0; a struct of one returns in st0, and a struct of a `_C
   flag at each of those uses (#423's measurements, below). A struct result in x87 registers, which goes to its object,
   takes no slot: any function's calls handle one.
 - **The kinds:** `CONST`, `DUP`, `NEG` (`fchs`), `LOAD`, `STORE`, `SET`, `ADD`, `SUB`, `MUL` and `DIV` (`faddp` and the
-  others on st(1) and st(0)), the compares (`fucomip`, the operands swapped for `<` and `<=`, with clang's results for
-  unordered operands: true for `!=` alone), `CONVERT` to and from every class, `CALL`, `DISCARD`, `JUMP_VALUE` and
+  others on st(1) and st(0)), the compares (`fucomip` for `==` and `!=`, signaling `fcomip` for the relational operators
+  so a quiet NaN raises invalid too; the operands swapped for `<` and `<=`, with clang's results for unordered operands:
+  true for `!=` alone), `CONVERT` to and from every class, `CALL`, `DISCARD`, `JUMP_VALUE` and
   `RETURN`.
 - **Conversions:** from an integer by `fild` of it widened to 64 bits, an unsigned 64-bit one past 2^63 corrected by
   adding 2^64; to an integer by `fistp` with the rounding control set to truncation and restored (`fnstcw`, `fldcw`), an

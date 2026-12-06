@@ -243,12 +243,10 @@ The verdict:
   2), and neither are a build that fails, an executable that writes no
   profile, and a statement file with no well-formed line. The CI glue
   fixtures check every statement file in the tree is well formed.
-- **The tape path's count** (#3818, #3817's step 0) is taken and judged the
-  same way apart: each executable also compiles the unit three times with
-  `--tape`, and a change that moves that count states it in a file of its own
-  in `tools/ci/compile-count/tape/`. A statement in one folder excuses no move
-  of the other count; either count's failure fails the step, under its own
-  annotation ("The tape path's count").
+- The compile counted is the default `-c`, the tape path's since #3820. The
+  tape path's count was taken and judged apart from #3818 to #3820 (`--tape`,
+  statements in `tools/ci/compile-count/tape/`, which the fixtures still read);
+  with the switch the two were one compile, and the direct path's count went.
 - The step is skipped where the change touches none of the compiler's
   sources, its build, the count's own files, the toolchain's pin, the
   corpus's fetch or the row's workflow.
@@ -459,9 +457,9 @@ there at a time, so everything takes one lock:
   sqlite3.c's compile to its instructions' baseline" runs `measure-compile
   --runs 3 --instructions-baseline tools/ci/compile-instructions.txt` on the
   frozen `sqlite3.c`, and fails where the default compile's median user
-  instructions are more than 0.5% from the file's count, above or below; and
-  the same for `--tape` against `tools/ci/compile-instructions-tape.txt`, the
-  tape path's count (#3818). The
+  instructions are more than 0.5% from the file's count, above or below: the
+  tape path's since #3820, whose count `tools/ci/compile-instructions-tape.txt`
+  held apart until then (#3818). The
   count repeats to a thousandth on the 9700X, and a day of main's merges once
   moved it 15% unseen (11% of it one merge's regression). No pull request's or
   candidate's run reaches the 9700X, so the step tells after the merge, in the
@@ -1075,12 +1073,39 @@ SQLite debug objects matched the one-core reference within each block.
 The one-core references from different block directories have different
 digests. The archival evidence establishes equivalence within each block.
 
-Use the portfolio guide to run a specific case and CPU set on Benchpress
-through the existing host lock. On changes to the consumer workflow or its
-check, the hosted policy job regenerates the fixtures and verifies the pilot
-receipts at the exact pinned commit. Automated portfolio coverage still needs
-a bounded producer for nightly and `/bench` requests, with a calibrated
-paired plan that measures settled process-tree latency and CPU time.
+The paired producer uses the same recipes and independent output checks for
+both builds. Every observation must reproduce its build's one-core reference
+from the same working directory. Before each observation it removes the
+expected output files. The cold-runtime row also resets its private runtime
+cache. The profile keeps that row separate from warm compilation.
+
+The [fixed plan](../../tools/performance/plans/compiler-portfolio-v1.json)
+uses one discarded warmup per role and four six-round Williams blocks for
+each case and core count. Each round runs the base, candidate and the base
+binary again as a control. The existing paired reader evaluates the 3% settled
+latency budget with the same-base control and reports per-case intervals,
+total tree CPU time, driver peak RSS and useful work per second. It reports
+an inconclusive verdict when the same-base interval crosses the budget.
+The population is the selected host, CPU placement and executable pair.
+Instructions and cgroup peak memory remain separate diagnostic acquisitions
+through [the original portfolio harness](https://github.com/buster14a/buster-performance/blob/83cdd8b8c57a6988ca360dd1608cdfa196319325/docs/measurements/compiler-portfolio-2038/v1/README.md).
+
+The nightly snapshot runs 25 case/core pairs in four serial lock acquisitions,
+one per core count. The profile reuses the saved native campaign's compiler
+pair and corpus, and starts after its required coverage completes. Each job
+has a four-minute outer limit and a 150-second profile limit, with the
+existing five-minute cleanup allowance at nightly admission. The first-parent
+ledger records the required campaign. The portfolio has its own hosted report
+and acquires Benchpress after required measurement coverage completes.
+
+Use the portfolio guide for a specific case and CPU set under the existing
+host lock. `/bench compile_time` runs the two targeted one-core cases on the
+reviewed head and its pinned base. `/bench compare` includes them when it
+selects `compile_time`. A full manual dispatch with a reviewed `paired_base`
+and `compiler_portfolio=true` requests the nightly matrix. The hosted report
+replays the sealed observations and keeps missing or invalid coverage visible.
+On changes to the consumer workflow or harness, the hosted policy job also
+regenerates the fixtures and verifies the historical pilot at its exact pin.
 
 ## Requested and nightly paired checker reports
 
@@ -1128,10 +1153,12 @@ capacity evidence remain outstanding.
 on hosted runners without executing target code. `9700x.yml`'s optional
 `measurement_bundle=qualify` dispatch waits for that preparation before
 requesting the measurement runner, then captures compatibility under the
-existing lock and compares it in a hosted job. Ordinary requests, merge
-qualification, nightly inventories and production measurements retain their
-current path. Missing/corrupt/mismatched bundles and incomplete captures fail;
-there is no fallback build that silently passes qualification.
+existing lock and compares it in a hosted job. Merge qualification and nightly
+correctness retain their existing admission and coverage rules.
+`measurement_bundle=bundle` exercises the measurement consumer.
+`BUSTER_ZEN5_BUNDLES=on` enables it for eligible nightly and requested campaigns
+after the runner-hook review. Missing, corrupt or mismatched bundles and
+incomplete captures fail the selected path.
 
 The capture runs inside `benchmark-prepare`, against the campaign's saved
 source and host-built binaries. Resuming that preparation still captures the

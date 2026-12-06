@@ -205,7 +205,7 @@ static void check_test_driver_default_visibility(CheckTest* test, const char* cl
         "__attribute__((cpu_specific(generic))) int dispatched(void) { return 15; }\n"
         "__attribute__((cpu_specific(haswell))) int dispatched(void) { return 16; }\n"
         "__attribute__((cpu_dispatch(generic, haswell))) int dispatched(void);\nint dispatch(void) { return dispatched(); }\n";
-    // A plain unit, which the fused direct path (#2850, c_direct.c) compiles where the default visibility is the default.
+    // A plain unit, which the tape path (#3743, c_tape.c) compiles where the default visibility is the default.
     static const char plain[] = "int counter = 1;\nint tentative_plain;\nint bump(int x)\n{\n    counter += x;\n    return counter + tentative_plain;\n}\n";
     static const char* const options[] = {
         "-fvisibility=hidden",

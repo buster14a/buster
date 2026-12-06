@@ -76,7 +76,7 @@ struct ForeignLink
     ExecutableDynamic dynamic;
     // A static executable's and a static PIE's (foreign_link_static_finish).
     ExecutableRuntime runtime;
-    // The selected objects' debug sections, built whole, and their references to the link's symbols (foreign_debug.c).
+    // The selected objects' debug sections, as parts of the inputs' bytes with their relocations (foreign_debug.c).
     ExecutableDebugSections debug;
     // Original library version index -> output version index, one table per ForeignLibrary; null for dropped DSOs.
     uint16_t** library_versions;
@@ -186,19 +186,16 @@ static bool foreign_link_capacity(const Foreign* foreign, uint64_t bound_groups,
                 .priorities = input->elf.section_count,
             };
             result = foreign_link_add_capacity(capacity, part);
-            for (uint32_t r = 0; result && r < input->relocation_count; r += 1)
+            // Its relocation sections' entries, from their sizes' sum, which the header pass kept.
+            const uint64_t count = input->relocation_bytes / sizeof(Elf64_Rela);
+            result = result && count < UINT32_MAX;
+            if (result)
             {
-                const Elf64_Shdr header = import_section_header(&input->elf, input->relocations[r]);
-                const uint64_t count = header.sh_size / sizeof(Elf64_Rela);
-                result = count < UINT32_MAX;
-                if (result)
-                {
-                    const LinkCapacity relocations = {
-                        .fixups = (uint32_t)count,
-                        .wide_addends = (uint32_t)count,
-                    };
-                    result = foreign_link_add_capacity(capacity, relocations);
-                }
+                const LinkCapacity relocations = {
+                    .fixups = (uint32_t)count,
+                    .wide_addends = (uint32_t)count,
+                };
+                result = foreign_link_add_capacity(capacity, relocations);
             }
         }
     }
@@ -240,50 +237,9 @@ static uint32_t* foreign_link_order(const Foreign* foreign, Arena* arena)
     return from;
 }
 
-// Compact this object's atoms only, before anything refers to them. The section map supplies the kept old-to-new
-// ids; priorities are rewritten while their section is visited. Objects without discarded COMDAT sections avoid it.
-static void foreign_link_keep_sections(Link* link, const ForeignObject* input, ImportObject* output, uint32_t first_atom, uint32_t first_priority)
-{
-    if (input->discarded != 0)
-    {
-        LinkAtoms* atoms = &link->atoms;
-        uint32_t next = first_atom;
-        uint32_t priority = first_priority;
-        uint32_t next_priority = first_priority;
-        for (uint32_t section = 1; section < output->section_count; section += 1)
-        {
-            const AtomId old = output->section_atoms[section];
-            const bool prioritized = priority < link->priorities.count && link->priorities.atom[priority] == old;
-            if (old != 0 && input->discarded[section] == 0)
-            {
-                atoms->class[next] = atoms->class[old];
-                atoms->alignment_log2[next] = atoms->alignment_log2[old];
-                atoms->unit[next] = atoms->unit[old];
-                atoms->size[next] = atoms->size[old];
-                atoms->bytes[next] = atoms->bytes[old];
-                atoms->fixup_begin[next] = 0;
-                atoms->fixup_count[next] = 0;
-                atoms->address[next] = 0;
-                output->section_atoms[section] = next;
-                if (prioritized)
-                {
-                    link->priorities.atom[next_priority] = next;
-                    link->priorities.priority[next_priority] = link->priorities.priority[priority];
-                    next_priority += 1;
-                }
-                next += 1;
-            }
-            else
-            {
-                output->section_atoms[section] = 0;
-            }
-            priority += prioritized ? 1 : 0;
-        }
-        atoms->count = next;
-        link->priorities.count = next_priority;
-    }
-}
-
+// An object's sections: an atom for each one with a class that the resolution kept. A section it discarded, a COMDAT
+// group's copy that lost, is checked as the others are and makes no atom, name or priority, so the atoms are dense in
+// section order with nothing to compact; a C++ link discards nearly every copy of an inline function's section.
 static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObject* input, uint32_t id, ForeignPath path, Arena* arena)
 {
     ImportObject* object = &output->objects[id];
@@ -292,8 +248,12 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
     object->section_count = input->elf.section_count;
     object->symbol_count = input->symbols.count;
     object->executable_stack_section = 0;
-    object->section_atoms = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, object->section_count);
-    object->symbols = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, object->symbol_count);
+    // The maps, unless the lanes' pass placed them already (foreign_link_objects_lanes).
+    if (object->section_atoms == 0 || object->symbols == 0)
+    {
+        object->section_atoms = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, object->section_count);
+        object->symbols = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, object->symbol_count);
+    }
     if (object->section_atoms == 0 || object->symbols == 0)
     {
         result.error = IMPORT_ERROR_MEMORY;
@@ -312,7 +272,7 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
             found.symbol_tables = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
             found.extended = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
             found.relocations = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
-            vector = found.symbol_tables != 0 && found.extended != 0 && found.relocations != 0 && import_vector_sections(link, &input->elf, id, object, &found);
+            vector = found.symbol_tables != 0 && found.extended != 0 && found.relocations != 0 && import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, object, &found);
             scratch_end(scratch);
             if (!vector)
             {
@@ -324,11 +284,7 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
         }
         if (!vector)
         {
-            result = import_sections(link, &input->elf, id, object);
-        }
-        if (result.error == IMPORT_ERROR_NONE)
-        {
-            foreign_link_keep_sections(link, input, object, first_atom, first_priority);
+            result = import_sections(link, &input->elf, id, input->discarded, object);
         }
     }
     return result;
@@ -346,7 +302,7 @@ static ImportResult foreign_link_locals(ForeignLink* output, const ForeignObject
     {
         const ImportMark mark = import_mark(link, arena);
         Scratch scratch = scratch_begin(arena);
-        vector = import_vector_symbols(link, &input->elf, &symbols, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, object, scratch.arena);
+        vector = import_vector_symbols(link, &input->elf, &symbols, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, true, object, scratch.arena);
         scratch_end(scratch);
         if (!vector)
         {
@@ -359,6 +315,35 @@ static ImportResult foreign_link_locals(ForeignLink* output, const ForeignObject
         result = import_object_symbols(link, &input->elf, &symbols, id, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, object);
     }
     return result;
+}
+
+// An object's sections and locals by the vector passes alone, for a lane (foreign_link_objects_lanes): into `output`,
+// the lane's view of the link, whose tables' counts and capacities are the lane's room, and the object's maps, which
+// lane 0 placed. False where foreign_link_sections and foreign_link_locals would take the exact path or refuse the
+// object (an executable stack's request among them): the exact path pushes names from the link's one arena, which
+// lanes can't share, so the calling thread then takes every object in order, as it does without lanes.
+static __attribute__((unused)) bool foreign_link_object_vector(ForeignLink* output, const ForeignObject* input, uint32_t id)
+{
+    ImportObject* object = &output->objects[id];
+    Link* link = &output->link;
+    ImportSymbols symbols = input->symbols;
+    symbols.count = input->first_global;
+    object->section_count = input->elf.section_count;
+    object->symbol_count = input->symbols.count;
+    object->executable_stack_section = 0;
+    memset(object->section_atoms, 0, (uint64_t)object->section_count * sizeof(AtomId));
+    memset(object->symbols, 0, (uint64_t)object->symbol_count * sizeof(SymbolId));
+    Scratch scratch = scratch_begin(0);
+    ImportVectorSections found = { 0 };
+    found.symbol_tables = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
+    found.extended = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
+    found.relocations = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
+    bool result = found.symbol_tables != 0 && found.extended != 0 && found.relocations != 0;
+    result = result && import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, object, &found);
+    result = result && object->executable_stack_section == 0;
+    result = result && import_vector_symbols(link, &input->elf, &symbols, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, true, object, scratch.arena);
+    scratch_end(scratch);
+    return result && link->error == LINK_ERROR_NONE;
 }
 
 #include "buster/compiler/foreign_unwind_link.c"
@@ -722,21 +707,10 @@ static ImportResult foreign_link_relocations(ForeignLink* output, const Foreign*
 
 // Preserve the resolver's needed-library choices, including an unversioned as-needed DSO. Original ELF version
 // indices are local to each library; the writer needs one global index space and version rows grouped by library. A
-// needed library's DT_NEEDED name is foreign_library_name's (foreign.c).
-
-// The earlier needed library of the same DT_NEEDED name as needed library `l` (given twice, as g++'s driver gives -lgcc_s),
-// plus 1, or 0: GNU ld, lld and mold take a library once, by its soname, and so does the output.
-static uint32_t foreign_link_duplicate(const Foreign* foreign, uint32_t l)
-{
-    const String8 name = foreign_library_name(foreign, &foreign->libraries[l]);
-    uint32_t result = 0;
-    for (uint32_t e = 0; result == 0 && e < l; e += 1)
-    {
-        const String8 earlier = foreign->libraries[e].needed ? foreign_library_name(foreign, &foreign->libraries[e]) : (String8){ 0 };
-        result = earlier.length == name.length && memcmp(earlier.pointer, name.pointer, name.length) == 0 ? e + 1 : 0;
-    }
-    return result;
-}
+// needed library's DT_NEEDED name is foreign_library_name's (foreign.c), and the resolver needs at most one library of a
+// name (a library given twice, as g++'s driver gives -lgcc_s, or another file by its soname, is one library to it, as
+// to GNU ld, lld and mold: "Libraries' names" in foreign.c), so each needed library is listed once, with no search for
+// an earlier one of its name (#4211).
 
 static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreign* foreign, Arena* arena, String8 interpreter)
 {
@@ -745,7 +719,7 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
     for (uint32_t l = 0; l < foreign->library_count; l += 1)
     {
         const ForeignLibrary* library = &foreign->libraries[l];
-        const bool listed = library->needed && foreign_link_duplicate(foreign, l) == 0;
+        const bool listed = library->needed;
         library_count += listed ? 1 : 0;
         for (uint32_t v = 0; listed && v < library->library.version_count; v += 1)
         {
@@ -765,10 +739,8 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
     for (uint32_t l = 0; result == FOREIGN_LINK_ERROR_NONE && l < foreign->library_count; l += 1)
     {
         const ForeignLibrary* library = &foreign->libraries[l];
-        const uint32_t duplicate = library->needed ? foreign_link_duplicate(foreign, l) : 0;
-        // A library given again binds at the first one's versions.
-        output->library_versions[l] = duplicate != 0 ? output->library_versions[duplicate - 1] : 0;
-        if (library->needed && duplicate == 0)
+        output->library_versions[l] = 0;
+        if (library->needed)
         {
             const String8 name = foreign_library_name(foreign, library);
             libraries[next_library] = (ExecutableLibrary){
@@ -1373,7 +1345,7 @@ static ForeignLinkError foreign_link_bounds_plan(const Foreign* foreign, const u
             {
                 const Elf64_Shdr header = import_section_header(&input->elf, section);
                 String8 name = { 0 };
-                if ((header.sh_flags & SHF_ALLOC) == 0 || (input->discarded != NULL && input->discarded[section] != 0) || !import_section_name(&input->elf, &header, &name))
+                if ((header.sh_flags & (SHF_ALLOC | SHF_EXCLUDE)) != SHF_ALLOC || (input->discarded != NULL && input->discarded[section] != 0) || !import_section_name(&input->elf, &header, &name))
                 {
                     continue;
                 }
@@ -1824,9 +1796,8 @@ struct ForeignLinkBuild
     uint64_t ends[FOREIGN_LINK_PHASES];
 };
 
-// The steps up to the global names: the libraries, the order, the __start_ and __stop_ plan, the link, every object's
-// sections and locals, the COMDAT unwind plans and the names the link requires.
-static void foreign_link_build_begin(ForeignLinkBuild* build)
+// The first steps: the libraries, the order, the __start_ and __stop_ plan and the link's tables.
+static void foreign_link_build_start(ForeignLinkBuild* build)
 {
     ForeignLink* output = build->output;
     const Foreign* foreign = build->foreign;
@@ -1874,6 +1845,17 @@ static void foreign_link_build_begin(ForeignLinkBuild* build)
             memset(output->objects, 0, (uint64_t)foreign->object_count * sizeof(ImportObject));
         }
     }
+    build->result = result;
+}
+
+// Every object's sections and locals, in the link's order, on the calling thread.
+static void foreign_link_build_objects(ForeignLinkBuild* build)
+{
+    ForeignLink* output = build->output;
+    const Foreign* foreign = build->foreign;
+    Arena* arena = build->arena;
+    const uint32_t* order = build->order;
+    ForeignLinkResult result = build->result;
     for (uint32_t at = 0; result.error == FOREIGN_LINK_ERROR_NONE && at < foreign->object_count; at += 1)
     {
         const uint32_t id = order[at];
@@ -1900,16 +1882,31 @@ static void foreign_link_build_begin(ForeignLinkBuild* build)
             result.object = result.error != FOREIGN_LINK_ERROR_NONE ? id : 0;
         }
     }
-    if (result.error == FOREIGN_LINK_ERROR_NONE)
-    {
-        result = foreign_link_prepare_unwind(output, foreign, arena);
-    }
-    if (result.error == FOREIGN_LINK_ERROR_NONE)
-    {
-        build->required = foreign_link_undefined(output, foreign, kind, build->scratch.arena);
-        result.error = build->required != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
-    }
     build->result = result;
+}
+
+// The names the link requires, once the objects' sections, locals and unwind plans are in.
+static void foreign_link_build_required(ForeignLinkBuild* build)
+{
+    if (build->result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        build->required = foreign_link_undefined(build->output, build->foreign, build->kind, build->scratch.arena);
+        build->result.error = build->required != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+    }
+}
+
+// The steps up to the global names, on the calling thread: the first ones, every object's sections and locals, the
+// COMDAT unwind plans and the names the link requires. The conversion on lanes takes the objects' two steps on every
+// lane (foreign_link_lanes.c).
+static void foreign_link_build_begin(ForeignLinkBuild* build)
+{
+    foreign_link_build_start(build);
+    foreign_link_build_objects(build);
+    if (build->result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        build->result = foreign_link_prepare_unwind(build->output, build->foreign, build->arena);
+    }
+    foreign_link_build_required(build);
 }
 
 // Global symbol ordinals follow object id and then input symbol order. Keeping the least typed reference lets the

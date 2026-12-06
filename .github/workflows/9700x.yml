@@ -23,15 +23,19 @@ on:
         description: 'Optional for full dispatch on a trusted PR branch. Compare this revision with the supplied full base SHA.'
         type: string
         default: ''
+      compiler_portfolio:
+        description: 'Also run the paired compiler portfolio on a full dispatch with paired_base'
+        type: boolean
+        default: false
       campaign_request:
         description: 'Immutable request ID for resuming a campaign (empty starts this run)'
         type: string
         default: ''
       measurement_bundle:
-        description: 'host: existing preparation. qualify: prepare an immutable hosted Zen 5 bundle and compare behavior; production measurements still use host-built binaries.'
+        description: 'auto: follow the reviewed rollout setting. host: build on Benchpress. bundle: measure hosted products. qualify: compare both preparations.'
         type: choice
-        options: [host, qualify]
-        default: host
+        options: [auto, host, bundle, qualify]
+        default: auto
       hardware:
         description: 'backlog/snapshot: admit (measure in the window) or defer (hosted qualification alone)'
         type: choice
@@ -166,15 +170,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cc -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/changes" tools/ci/changes.c
+          # These five single-file tools read the same checkout independently. Start the three largest
+          # compiles beside the selector and qualification, then require each before running its fixtures.
+          awk -F ': ' '/^model name[[:space:]]*:/ { print "Selector CPU: " $2; exit }' /proc/cpuinfo
+          flags=(-std=c17 -O2 -Wall -Wextra -Werror)
+          compiles=()
+          for tool in nightly costs rerun; do
+              cc "${flags[@]}" -fno-strict-aliasing "tools/ci/$tool.c" -o "$RUNNER_TEMP/$tool" &
+              compiles+=("$!")
+          done
+          cc "${flags[@]}" -o "$RUNNER_TEMP/changes" tools/ci/changes.c
+          cc "${flags[@]}" -fno-strict-aliasing tools/ci/qualification.c -o "$RUNNER_TEMP/qualification"
+          for pid in "${compiles[@]}"; do wait "$pid"; done
           "$RUNNER_TEMP/changes" --self-test
-          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/costs.c -o "$RUNNER_TEMP/costs"
           "$RUNNER_TEMP/costs" --self-test --root .
-          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/qualification.c -o "$RUNNER_TEMP/qualification"
           "$RUNNER_TEMP/qualification" --self-test
-          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly.c -o "$RUNNER_TEMP/nightly"
           "$RUNNER_TEMP/nightly" --self-test
-          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/rerun.c -o "$RUNNER_TEMP/rerun"
           "$RUNNER_TEMP/rerun" --self-test --root .
 
       - id: files
@@ -239,6 +250,7 @@ jobs:
       actions: read
     outputs:
       paired_base: ${{ steps.paired_base.outputs.sha }}
+      bundle: ${{ steps.bundle.outputs.mode }}
       scope: ${{ steps.decide.outputs.scope }}
       hosted: ${{ steps.decide.outputs.hosted }}
       hosted_source: ${{ steps.decide.outputs.hosted_source }}
@@ -281,14 +293,29 @@ jobs:
           [[ "$base" =~ ^[0-9a-f]{40}$ ]]
           printf 'sha=%s\n' "$base" >> "$GITHUB_OUTPUT"
 
-      - name: Validate the measurement preparation mode before admission
+      - name: Resolve the measurement preparation mode before admission
+        id: bundle
         env:
           MEASUREMENT_BUNDLE: ${{ inputs.measurement_bundle }}
+          ROLLOUT: ${{ vars.BUSTER_ZEN5_BUNDLES }}
+          PURPOSE: ${{ inputs.purpose }}
+          BASE: ${{ steps.paired_base.outputs.sha }}
         run: |
+          set -euo pipefail
           case "$MEASUREMENT_BUNDLE" in
-            ''|host|qualify) ;;
-            *) echo '::error::measurement_bundle must be host or qualify'; exit 1 ;;
+            ''|host) mode=host ;;
+            bundle|qualify) mode=$MEASUREMENT_BUNDLE ;;
+            auto)
+              mode=host
+              if [[ "$ROLLOUT" == on && ( "$PURPOSE" == backlog || "$PURPOSE" == snapshot ) ]] &&
+                 git show HEAD:build.sh | grep BUSTER_SYSROOT > /dev/null &&
+                 git show "$BASE:build.sh" | grep BUSTER_SYSROOT > /dev/null; then
+                  mode=bundle
+              fi
+              ;;
+            *) echo '::error::Invalid measurement preparation mode'; exit 1 ;;
           esac
+          printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
 
       - name: Decide reuse and hardware admission
         id: decide
@@ -339,10 +366,13 @@ jobs:
           # Requested measurements are optional; these fixtures never touch the native runner.
           bash tests/ci/bench-request.sh
           bash tests/ci/bench-run.sh
+          cc -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror tools/performance/paired.c -lm -o "$RUNNER_TEMP/paired-fixtures"
+          "$RUNNER_TEMP/paired-fixtures" --self-test
           bash tests/ci/vector-draw.sh
           # The products' packing and refusals (tools/ci/hosted-product.sh), which the x86-64 rows' build job ran
           # before #2924; a fake checkout, toolchain and build, no network.
           bash tests/ci/hosted-product.sh
+          bash tests/ci/parent-objects.sh
           node tests/ci/vector-runtime.cjs
           bash tests/ci/rerun.sh
           bash tests/ci/feedback.sh
@@ -428,11 +458,15 @@ jobs:
     # Prepare the pinned inputs while policy runs. The tests and fuzz jobs each wait for both.
     needs: [changes, evidence]
     if: ${{ !cancelled() && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/prepare-hosted-tools.yml
     with:
       # A pull request's or a candidate's every hosted job waited for these fixtures' 22 s (#2658): the glue job, beside
       # the rows, runs them instead, and the required aggregate requires it to have passed.
       fixtures: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
+      parent-objects: ${{ github.event_name == 'merge_group' }}
 
   test:
     name: Tests on Ubuntu 26.04 (${{ matrix.host_arch }}, ${{ matrix.sanitizer }}, O${{ matrix.optimization }})
@@ -517,16 +551,16 @@ jobs:
       row: fuzz
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
 
-  # Opt-in qualification only. Preparation finishes on hosted resources before this run can request the host.
-  # Ordinary PRs, merge candidates and nightly states retain their existing contract and never take this path.
+  # Produce the immutable bundle on hosted resources before the native job can request Benchpress.
+  # Explicit pilots and eligible nightly dispatches use the bundle mode selected by evidence.
   prepare-zen5:
     needs: [changes, evidence, prepare-hosted-tools]
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.measurement_bundle == 'qualify' && needs.evidence.result == 'success' && (needs.prepare-hosted-tools.result == 'success' || needs.prepare-hosted-tools.result == 'skipped') && needs.evidence.outputs.hardware == 'admit' }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.evidence.outputs.bundle != 'host' && needs.evidence.result == 'success' && (needs.prepare-hosted-tools.result == 'success' || needs.prepare-hosted-tools.result == 'skipped') && needs.evidence.outputs.hardware == 'admit' }}
     uses: ./.github/workflows/prepare-zen5-bundle.yml
     with:
-      base: ${{ (inputs.purpose != 'backlog' || needs.changes.outputs.checker != 'false') && needs.evidence.outputs.paired_base || 'none' }}
+      base: ${{ (inputs.purpose != 'backlog' || needs.changes.outputs.checker != 'false' || needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') && needs.evidence.outputs.paired_base || 'none' }}
       checker: ${{ (inputs.purpose != 'backlog' || needs.changes.outputs.checker != 'false') && needs.evidence.outputs.paired_base != '' }}
-      tier1: false
+      tier1: ${{ (needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') && needs.evidence.outputs.paired_base != '' }}
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name || '' }}
 
   benchmark-prepare:
@@ -544,7 +578,7 @@ jobs:
     # requests are inert until requested measurements (#1432) decide how they
     # run. A nightly run's plain rows (the `plain` scope, without fuzzing) gate
     # it, either run here or, by evidence, by its commit's earlier run.
-    if: ${{ !cancelled() && github.repository_id == '1421805693' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && (inputs.measurement_bundle != 'qualify' || needs.prepare-zen5.result == 'success') && ((needs.test.result == 'success' && (needs.fuzz.result == 'success' || ((github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.scope == 'plain')) && needs.fuzz.result == 'skipped'))) || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.hosted == 'reused' && needs.test.result == 'skipped' && needs.fuzz.result == 'skipped')) }}
+    if: ${{ !cancelled() && github.repository_id == '1421805693' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && (needs.evidence.outputs.bundle == 'host' || needs.prepare-zen5.result == 'success') && ((needs.test.result == 'success' && (needs.fuzz.result == 'success' || ((github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.scope == 'plain')) && needs.fuzz.result == 'skipped'))) || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.hosted == 'reused' && needs.test.result == 'skipped' && needs.fuzz.result == 'skipped')) }}
     runs-on:
       group: buster-9700x-service-dispatch
       labels: [self-hosted, Linux, X64, buster-zen5, ryzen-9700x]
@@ -569,6 +603,7 @@ jobs:
       BUSTER_CAMPAIGN_SNAPSHOT: ${{ inputs.snapshot }}
       BUSTER_CAMPAIGN_SELECTOR: ${{ toJSON(needs.changes.outputs) }}
       BUSTER_CAMPAIGN_NATIVE_MODE: ${{ needs.evidence.outputs.native == 'run' && 'full' || needs.evidence.outputs.native }}
+      BUSTER_CAMPAIGN_BUNDLE: ${{ needs.evidence.outputs.bundle == 'bundle' && 'yes' || '' }}
       BUSTER_HOST_ARCH: znver5
       PAIRED_BASE: ${{ (inputs.purpose != 'backlog' || needs.changes.outputs.checker != 'false') && needs.evidence.outputs.paired_base || '' }}
       PROGRAM_QUALITY_BASE: ${{ (needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') && needs.evidence.outputs.paired_base || '' }}
@@ -757,8 +792,8 @@ jobs:
         shell: bash tools/ci/campaign-step.sh {0}
         run: bash tools/ci/setup-benchpress.sh
 
-      - name: Download the successfully prepared qualification bundle
-        if: inputs.measurement_bundle == 'qualify'
+      - name: Download the successfully prepared measurement bundle
+        if: needs.evidence.outputs.bundle == 'qualify' || (env.BUSTER_CAMPAIGN_BUNDLE == 'yes' && steps.campaign_tree.outputs.prepare != 'false')
         timeout-minutes: 4
         env:
           GH_TOKEN: ${{ github.token }}
@@ -766,14 +801,23 @@ jobs:
         run: bash tools/ci/zen5-bundle.sh download "$ARTIFACT" "$RUNNER_TEMP/zen5-download"
 
       - name: Verify the bundle before executing any of its programs
-        if: inputs.measurement_bundle == 'qualify'
+        if: needs.evidence.outputs.bundle == 'qualify' || (env.BUSTER_CAMPAIGN_BUNDLE == 'yes' && steps.campaign_tree.outputs.prepare != 'false')
         id: zen5_install
         env:
           DIGEST: ${{ needs.prepare-zen5.outputs.digest }}
           IDENTITY_DIGEST: ${{ needs.prepare-zen5.outputs.identity_digest }}
           BUSTER_BUNDLE_ATTEMPT: ${{ needs.prepare-zen5.outputs.producer_attempt }}
-          BUSTER_BUNDLE_BASE: ${{ env.PAIRED_BASE || 'none' }}
-        run: bash tools/ci/zen5-bundle.sh install "$RUNNER_TEMP/zen5-download" "$DIGEST" "$IDENTITY_DIGEST" "$RUNNER_TEMP/zen5-installed"
+          BUSTER_BUNDLE_BASE: ${{ env.PAIRED_BASE || env.PROGRAM_QUALITY_BASE || 'none' }}
+          BUSTER_BUNDLE_CHECKER: ${{ env.PAIRED_BASE != '' }}
+        run: |
+          set -euo pipefail
+          arguments=("$RUNNER_TEMP/zen5-download" "$DIGEST" "$IDENTITY_DIGEST" "$RUNNER_TEMP/zen5-installed")
+          if [ "$BUSTER_CAMPAIGN_BUNDLE" = yes ]; then
+              bash tools/ci/zen5-bundle.sh install-runtime "${arguments[@]}" "$BUSTER_CAMPAIGN_TREE" "$BUSTER_CAMPAIGN_DIRECTORY/bundle-runtime"
+              rm -rf -- "$RUNNER_TEMP/zen5-download" "$RUNNER_TEMP/zen5-installed" "$RUNNER_TEMP/zen5-installed.verification.tsv"
+          else
+              bash tools/ci/zen5-bundle.sh install "${arguments[@]}"
+          fi
 
       - name: Require the complete native vector feature set
         shell: bash tools/ci/campaign-step.sh {0}
@@ -786,7 +830,7 @@ jobs:
           printf 'Host target: %s\n' "$BUSTER_HOST_ARCH"
 
       - name: Build the external Clang pragma oracle and the Zen 5 executable
-        if: steps.campaign_tree.outputs.prepare != 'false'
+        if: steps.campaign_tree.outputs.prepare != 'false' && env.BUSTER_CAMPAIGN_BUNDLE != 'yes'
         id: compiler_builds
         # The required PR-base compiler and checker placements are prepared here too (#1662). One physical-core
         # budget covers both revisions and the oracle; every process finishes before measurements. See docs/ci-builds.md.
@@ -798,7 +842,7 @@ jobs:
         run: bash tools/ci/build-benchmarks.sh
 
       - name: Fetch and verify frozen corpus inputs for native correctness
-        if: steps.campaign_tree.outputs.prepare != 'false'
+        if: steps.campaign_tree.outputs.prepare != 'false' && env.BUSTER_CAMPAIGN_BUNDLE != 'yes'
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
           corpus="$RUNNER_TEMP/preprocessor-391e729af658"
@@ -806,7 +850,7 @@ jobs:
           printf 'BUSTER_CORPUS=%s\n' "$corpus" >> "$GITHUB_ENV"
 
       - name: Fetch c-testsuite at its pinned commit
-        if: steps.campaign_tree.outputs.prepare != 'false'
+        if: steps.campaign_tree.outputs.prepare != 'false' && env.BUSTER_CAMPAIGN_BUNDLE != 'yes'
         # #145's programs, at the commit tests/c-testsuite/subset.txt was declared for: a shallow fetch of that one commit,
         # whose hash fixes the files, without git's sample hooks. The test list below compiles and runs them. The 9700X
         # fetches it from a mirror in its private cache, which Git's pack protocol checks again (fetch-c-testsuite.sh).
@@ -814,7 +858,7 @@ jobs:
         run: bash tools/ci/fetch-c-testsuite.sh build/c-testsuite
 
       - name: Fetch SQLite's sources at their pinned commit
-        if: steps.campaign_tree.outputs.prepare != 'false'
+        if: steps.campaign_tree.outputs.prepare != 'false' && env.BUSTER_CAMPAIGN_BUNDLE != 'yes'
         # #146: SQLite 3.53.2's tree, whose amalgamation and shell are the frozen corpus's, for its tests (test-sqlite in
         # the test list): a shallow fetch of that one commit, whose hash fixes the files, as c-testsuite's above; the 9700X
         # fetches it from a mirror in its private cache (fetch-sqlite.sh).
@@ -822,7 +866,7 @@ jobs:
         run: bash tools/ci/fetch-sqlite.sh build/sqlite
 
       - name: Fetch the RAD Debugger's sources at their pinned commit
-        if: steps.campaign_tree.outputs.prepare != 'false'
+        if: steps.campaign_tree.outputs.prepare != 'false' && env.BUSTER_CAMPAIGN_BUNDLE != 'yes'
         # #3880: the correctness inventory builds this tree with clang, both tiers and the tape path. Fetch the pinned
         # commit from the mirror in the 9700X's private cache (fetch-raddebugger.sh).
         shell: bash tools/ci/campaign-step.sh {0}
@@ -834,7 +878,7 @@ jobs:
         run: '"$BUSTER_COMPILER" parse -fsyntax-only -march="$BUSTER_HOST_ARCH" -Isrc -fwrapv -funsigned-char --predefines build/predefines.h -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c'
 
       - name: Capture hosted and host-built compiler behavior under the existing lock
-        if: inputs.measurement_bundle == 'qualify'
+        if: needs.evidence.outputs.bundle == 'qualify'
         id: zen5_capture
         env:
           BUNDLE: ${{ steps.zen5_install.outputs.installed }}
@@ -846,7 +890,7 @@ jobs:
         run: bash tools/ci/zen5-qualify.sh capture "$BUNDLE" "$CAPTURE"
 
       - name: Preserve complete or interrupted bundle qualification evidence
-        if: ${{ always() && inputs.measurement_bundle == 'qualify' }}
+        if: ${{ always() && needs.evidence.outputs.bundle == 'qualify' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: zen5-qualification-${{ github.run_attempt }}
@@ -867,6 +911,9 @@ jobs:
           printf 'native=started\n' >> "$GITHUB_OUTPUT"
           suite=tools/ci/correctness.tests
           if [ "$NATIVE_MODE" = smoke ]; then suite=tools/ci/znver5-smoke.tests; fi
+          if [ -n "${BUSTER_BUNDLE_RUNTIME_DIGEST:-}" ]; then
+              export BUSTER_PRODUCT="$BUSTER_BENCHMARK_BUILDS"
+          fi
           printf 'Native correctness inventory: %s\n' "$suite"
           taskset -c 0-7 "$BUSTER_COMPILER" parallel --github --jobs 8 --timeout 600 < "$suite"
           printf 'native=passed\n' >> "$GITHUB_OUTPUT"
@@ -893,7 +940,7 @@ jobs:
           retention-days: 90
 
       - name: Remove this job's installed measurement bundle
-        if: ${{ always() && inputs.measurement_bundle == 'qualify' }}
+        if: ${{ always() && needs.evidence.outputs.bundle != 'host' }}
         run: rm -rf -- "$RUNNER_TEMP/zen5-installed" "$RUNNER_TEMP/zen5-download"
 
   benchmark-blocks:
@@ -1431,9 +1478,10 @@ jobs:
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          taskset -c "$cpu" ./build/compiler test-ir-source --dominators-cfg build/dominators-fixture.cfg tests/ir-source/dominators.c
+          cfg="$RUNNER_TEMP/dominators-fixture.cfg"
+          taskset -c "$cpu" ./build/compiler test-ir-source --dominators-cfg "$cfg" tests/ir-source/dominators.c
           taskset -c "$cpu" ./build/compiler benchmark-dominators
-          taskset -c "$cpu" ./build/compiler benchmark-dominators --cfg build/dominators-fixture.cfg
+          taskset -c "$cpu" ./build/compiler benchmark-dominators --cfg "$cfg"
 
       - name: Benchmark the preprocessor fuzz harness
         id: c017
@@ -1544,18 +1592,18 @@ jobs:
         # every CPU. Its linkers' side, most of the step, times GNU ld, lld, mold and wild, which no pull request
         # changes, and link-foreign on the same command lines: it runs where `changes` doesn't rule it out (its
         # baselines).
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (needs.changes.outputs.baselines != 'false') }}
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (needs.changes.outputs.baselines != 'false') }}
         env:
           BUSTER_CAMPAIGN_CASE: c027
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          ./build/compiler benchmark-link --cpus "$cpu"
+          ./build/compiler benchmark-link --cpus "$cpu" --no-linker-fork
 
       - name: Benchmark the whole link by the direct path
         id: c028
         # Every other pull request's: the direct path's times, and its programs must still run as their models predict.
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (needs.changes.outputs.baselines == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',link,'))) }}
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (needs.changes.outputs.baselines == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',link,'))) }}
         env:
           BUSTER_CAMPAIGN_CASE: c028
         shell: bash tools/ci/campaign-step.sh {0}
@@ -1623,7 +1671,7 @@ jobs:
         run: |
           unset CPATH C_INCLUDE_PATH
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
           sqlite=(--predefines "$corpus/provenance/gnu17-pinned-predefines.txt" --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include" "$corpus/sqlite/sqlite3.c")
           taskset -c "$cpu" ./build/compiler benchmark-preprocessor --spelling-cost -target x86_64-pc-linux-gnu -march=native -Isrc -fwrapv -funsigned-char -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
           taskset -c "$cpu" ./build/compiler benchmark-preprocessor --markers --spelling-cost -target x86_64-pc-linux-gnu -march=native -Isrc -fwrapv -funsigned-char -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
@@ -1661,7 +1709,7 @@ jobs:
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
-          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
           musl="$corpus/libc/musl"
           ./build/compiler benchmark-files -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 -I "$musl/arch/x86_64" -I "$musl/arch/generic" \
             -I "$corpus/musl-generated/obj/src/internal" -I "$musl/src/include" -I "$musl/src/internal" -I "$corpus/musl-generated/obj/include" -I "$musl/include" \
@@ -1711,7 +1759,7 @@ jobs:
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-parser-bindings -march=native -Isrc -fwrapv -funsigned-char --predefines build/predefines.h -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
-          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
           system=(-march=znver5 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include")
           taskset -c "$cpu" ./build/compiler benchmark-parser-bindings "${system[@]}" "$corpus/sqlite/sqlite3.c"
 
@@ -1724,7 +1772,7 @@ jobs:
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
           system=(-march=znver5 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include")
           # Isolate both paths and the vector work after a lighter phase; do not infer a speedup from mixed passes.
           taskset -c "$cpu" ./build/compiler benchmark-parser-bindings --only scalar "${system[@]}" "$corpus/sqlite/sqlite3.c"
@@ -1798,7 +1846,7 @@ jobs:
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
-          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
           source=(--predefines "$corpus/provenance/gnu17-pinned-predefines.txt" --clang-features --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include" "$corpus/sqlite/sqlite3.c")
           taskset -c 2 ./build/compiler benchmark-checker-source "${source[@]}"
 
@@ -1824,7 +1872,7 @@ jobs:
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
-          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
           source=(--predefines "$corpus/provenance/gnu17-pinned-predefines.txt" --clang-features --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include" "$corpus/sqlite/sqlite3.c")
           taskset -c 2 ./build/compiler benchmark-checker-source --only scalar "${source[@]}"
           taskset -c 2 ./build/compiler benchmark-checker-source --only vector "${source[@]}"
@@ -1885,7 +1933,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$AB_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          sqlite=/var/lib/buster-9700x/corpora/preprocessor-391e729af658/sqlite
+          sqlite="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}/sqlite"
           printf '%s  %s\n' 0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d "$sqlite/sqlite3.c" | sha256sum --check
           options=(-c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE "-I$sqlite" "$sqlite/sqlite3.c")
           ab="${BUSTER_BENCHMARK_BUILDS:?}"
@@ -1902,7 +1950,8 @@ jobs:
                   ;;
               *) echo "::error::missing checker placement manifest"; exit 1 ;;
           esac
-          "$ab/main/compiler-0" "${options[@]}" -o "$ab/main.o"
+          # The base asks for the tape path, a plain -c's since #3820 (as the hosted comparison's base does).
+          "$ab/main/compiler-0" --tape "${options[@]}" -o "$ab/main.o"
           "$ab/head/compiler-0" "${options[@]}" -o "$ab/head.o"
           bash tools/ci/compare-sqlite-objects.sh "$ab/main.o" "$ab/head.o" "$SQLITE_EXPECT_STABLE"
           builds=()
@@ -2004,7 +2053,7 @@ jobs:
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
-          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
           allowed="$(awk '/^Cpus_allowed_list:/ { print $2 }' /proc/self/status)"
           others="$(lscpu -p=CPU,CORE,SOCKET,ONLINE | awk -F, -v allowed="$allowed" '
               BEGIN {
@@ -2035,7 +2084,7 @@ jobs:
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
-          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
           allowed="$(awk '/^Cpus_allowed_list:/ { print $2 }' /proc/self/status)"
           others="$(lscpu -p=CPU,CORE,SOCKET,ONLINE | awk -F, -v allowed="$allowed" '
               BEGIN {
@@ -2065,7 +2114,7 @@ jobs:
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
-          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
           options=(--predefines "$corpus/provenance/gnu17-pinned-predefines.txt" --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include")
           ./build/compiler benchmark-check-units --lanes 1,2,4,8 --runs 5 -- "${options[@]}"
 
@@ -2081,7 +2130,7 @@ jobs:
           BUSTER_CAMPAIGN_CASE: c057
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
-          sqlite=/var/lib/buster-9700x/corpora/preprocessor-391e729af658/sqlite
+          sqlite="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}/sqlite"
           printf '%s  %s\n' 0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d "$sqlite/sqlite3.c" | sha256sum --check
           options=(-c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE "-I$sqlite" "$sqlite/sqlite3.c")
           # tcc is the comparison's reference: the step fails without it, or with another build of it. An upgrade
@@ -2133,7 +2182,7 @@ jobs:
           BUSTER_CAMPAIGN_CASE: c058
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
-          sqlite=/var/lib/buster-9700x/corpora/preprocessor-391e729af658/sqlite
+          sqlite="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}/sqlite"
           printf '%s  %s\n' 0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d "$sqlite/sqlite3.c" | sha256sum --check
           out="$RUNNER_TEMP/all-core"
           rm -rf "$out"
@@ -2165,7 +2214,7 @@ jobs:
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
-          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
           system=(--predefines "$corpus/provenance/gnu17-pinned-predefines.txt" --clang-features --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include")
           taskset -c 2 ./build/compiler benchmark-checker-bindings "${system[@]}" --input small
           taskset -c 2 ./build/compiler benchmark-checker-bindings "${system[@]}" --input headers
@@ -2185,7 +2234,7 @@ jobs:
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
-          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
           system=(--predefines "$corpus/provenance/gnu17-pinned-predefines.txt" --clang-features --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include")
           modes=(direct)
           if [ "$MODES" = true ]; then
@@ -2217,7 +2266,7 @@ jobs:
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
-          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
           system=(--predefines "$corpus/provenance/gnu17-pinned-predefines.txt" --clang-features --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include")
           modes=(direct)
           if [ "$MODES" = true ]; then
@@ -2288,7 +2337,7 @@ jobs:
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
-          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
           source=(--predefines "$corpus/provenance/gnu17-pinned-predefines.txt" --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include" "$corpus/sqlite/sqlite3.c")
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-backend-source "${source[@]}"
@@ -2338,7 +2387,7 @@ jobs:
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
-          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
           source=(--predefines "$corpus/provenance/gnu17-pinned-predefines.txt" --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include" "$corpus/sqlite/sqlite3.c")
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-ir-source "${source[@]}"
@@ -2353,7 +2402,7 @@ jobs:
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
-          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
           source=(--predefines "$corpus/provenance/gnu17-pinned-predefines.txt" --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include" "$corpus/sqlite/sqlite3.c")
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-ir-source --only lower "${source[@]}"
@@ -2371,7 +2420,7 @@ jobs:
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
-          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
           source=(--predefines "$corpus/provenance/gnu17-pinned-predefines.txt" --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include" "$corpus/sqlite/sqlite3.c")
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-tier1-certificate "${source[@]}"
@@ -2389,7 +2438,7 @@ jobs:
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
-          corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
           source=(--predefines "$corpus/provenance/gnu17-pinned-predefines.txt" --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include" "$corpus/sqlite/sqlite3.c")
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-tier1-code-certificate "${source[@]}"
@@ -2402,7 +2451,17 @@ jobs:
         env:
           BUSTER_CAMPAIGN_CASE: c072
         shell: bash tools/ci/campaign-step.sh {0}
-        run: bash tools/ci/fetch-performance.sh 818cfbbc0be238da287c16d8e2a91fd7275cf228 docs/measurements/tier1-reciprocal-141-2026-11-01/9700x/lua build/tier1-programs-evidence
+        run: |
+          pin=818cfbbc0be238da287c16d8e2a91fd7275cf228
+          directory=docs/measurements/tier1-reciprocal-141-2026-11-01/9700x/lua
+          if [ -n "${BUSTER_BUNDLE_RUNTIME_DIGEST:-}" ]; then
+              harness="$BUSTER_BENCHMARK_BUILDS/harness/tier1"
+              test "$(cat "$harness/REVISION")" = "$pin"
+              mkdir -p "build/tier1-programs-evidence/$directory"
+              cp -a -- "$harness/." "build/tier1-programs-evidence/$directory/"
+          else
+              bash tools/ci/fetch-performance.sh "$pin" "$directory" build/tier1-programs-evidence
+          fi
 
       - name: Time speedtest1 and Lua's scripts by both tiers, clang -O0 and -O2 and tcc
         id: c073
@@ -2414,7 +2473,8 @@ jobs:
         # dispatched runs. #1116 also gates all 34 Lua sources' Tier 1 function bytes against matching clang -O0 bytes,
         # with luac.c included, and #2646 sqlite3.c's, using paired objects rather than linked-executable sizes. The
         # dispatched runs (the nightly's) also time the same builds' compiles in 3 rounds (#138's compile time, about 40 s
-        # more); a pull request's run leaves them out, to keep its job short.
+        # more); a pull request's run leaves them out, to keep its job short. --tape (#3817) adds the tape path's build,
+        # one command that compiles and links each program: it fails where the path leaves a unit or its objects' link.
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'programs' && (needs.changes.outputs.tier1_programs != 'false') }}
         timeout-minutes: 5
         env:
@@ -2422,7 +2482,7 @@ jobs:
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
-          sqlite=/var/lib/buster-9700x/corpora/preprocessor-391e729af658/sqlite
+          sqlite="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}/sqlite"
           printf '%s  %s\n' 0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d "$sqlite/sqlite3.c" | sha256sum --check
           # SQLite 3.53.2's test/speedtest1.c (#136's) and Lua 5.4.8's release, by their hashes.
           inputs="$RUNNER_TEMP/tier1-programs"
@@ -2443,7 +2503,7 @@ jobs:
               compiles=(--compiles 3)
           fi
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          taskset -c "$cpu" ./build/compiler measure-tier1-programs --check-code-size --runs 11 "${compiles[@]}" --clang clang --tcc "$tcc" --sqlite "$sqlite" --speedtest "$inputs" --lua "$inputs/lua-5.4.8/src" --scripts "$scripts" --directory /tmp
+          taskset -c "$cpu" ./build/compiler measure-tier1-programs --check-code-size --tape --runs 11 "${compiles[@]}" --clang clang --tcc "$tcc" --sqlite "$sqlite" --speedtest "$inputs" --lua "$inputs/lua-5.4.8/src" --scripts "$scripts" --directory /tmp
 
       - name: Capture the generated-program quality portfolio
         id: c078
@@ -2502,7 +2562,7 @@ jobs:
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
-          sqlite=/var/lib/buster-9700x/corpora/preprocessor-391e729af658/sqlite
+          sqlite="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}/sqlite"
           printf '%s  %s\n' 0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d "$sqlite/sqlite3.c" | sha256sum --check
           # SQLite 3.53.2's test/speedtest1.c (#136's), by its hash, from the private cache as measure-tier1-programs'
           # step takes it (#2629).
@@ -2528,9 +2588,9 @@ jobs:
       - name: Hold sqlite3.c's compile to its instructions' baseline
         id: c077
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (true) }}
-        # #2850: the user instructions of `-c` of the frozen corpus's sqlite3.c, the median of three compiles, against
-        # the count tools/ci/compile-instructions.txt states, and --tape's against tools/ci/compile-instructions-tape.txt
-        # (#3818): the step fails where they are more than half a percent away from it, above or below
+        # #2850: the user instructions of `-c` of the frozen corpus's sqlite3.c (the tape path's since #3820), the median
+        # of three compiles, against the count tools/ci/compile-instructions.txt states: the step fails where they are
+        # more than half a percent away from it, above or below
         # (measure-compile --instructions-baseline). They repeat to a thousandth on this host. No
         # pull request's or candidate's run reaches the 9700X (#2055, #1430), so this is what tells of a merge that moved
         # the compile: the daily, dispatched and backlog runs' check. A change that means to move the count writes the new
@@ -2539,13 +2599,10 @@ jobs:
           BUSTER_CAMPAIGN_CASE: c077
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
-          sqlite=/var/lib/buster-9700x/corpora/preprocessor-391e729af658/sqlite
+          sqlite="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}/sqlite"
           printf '%s  %s\n' 0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d "$sqlite/sqlite3.c" | sha256sum --check
           taskset -c 2 ./build/compiler measure-compile --runs 3 --instructions-baseline tools/ci/compile-instructions.txt -- \
             -c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE "-I$sqlite" "$sqlite/sqlite3.c"
-          # The tape path's (#3818): --tape's compile of the same unit, held to its own count the same way.
-          taskset -c 2 ./build/compiler measure-compile --runs 3 --instructions-baseline tools/ci/compile-instructions-tape.txt -- \
-            --tape -c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE "-I$sqlite" "$sqlite/sqlite3.c"
 
       - name: Seal the block or retain its incomplete outcome
         id: campaign_finish
@@ -2649,6 +2706,117 @@ jobs:
           if-no-files-found: error
 
 
+  compiler-portfolio-blocks:
+    name: Compiler portfolio (${{ matrix.cores }} cores)
+    needs: [evidence, benchmark-prepare, benchmarks]
+    if: ${{ !cancelled() && needs.benchmarks.result == 'success' && needs.evidence.outputs.paired_base != '' && github.event_name == 'workflow_dispatch' && (inputs.purpose == 'snapshot' || (inputs.purpose == 'full' && inputs.compiler_portfolio)) }}
+    runs-on:
+      group: buster-9700x-service-dispatch
+      labels: [self-hosted, Linux, X64, buster-zen5, ryzen-9700x]
+    timeout-minutes: 4
+    continue-on-error: true
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        cores: [1, 2, 4, 8]
+    env:
+      PORTFOLIO_CORES: ${{ matrix.cores }}
+      BUSTER_CAMPAIGN_DIRECTORY: ${{ needs.benchmark-prepare.outputs.directory }}
+      BUSTER_CAMPAIGN_ID: ${{ needs.benchmark-prepare.outputs.campaign }}
+      PAIRED_BASE: ${{ needs.evidence.outputs.paired_base }}
+      BUSTER_HOST_ARCH: znver5
+      BUSTER_DEBUG_INFO: '0'
+    steps:
+      - name: Admit this optional block under the shared lock
+        env:
+          PURPOSE: ${{ inputs.purpose }}
+          WINDOW_START: ${{ needs.evidence.outputs.window_start }}
+          WINDOW_DEADLINE: ${{ needs.evidence.outputs.window_deadline }}
+          WINDOW_OVERRIDE: ${{ needs.evidence.outputs.window_override }}
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Linux
+          test "$(uname -m)" = x86_64
+          grep -Eq '^model name[[:space:]]*:[[:space:]]*AMD Ryzen 7 9700X([[:space:]]|$)' /proc/cpuinfo
+          if [[ "$PURPOSE" == snapshot && "$WINDOW_OVERRIDE" != true ]]; then
+              now=$(date +%s)
+              [[ "$WINDOW_START" =~ ^[0-9]+$ && "$WINDOW_DEADLINE" =~ ^[0-9]+$ ]]
+              if (( now < WINDOW_START || now + 9 * 60 > WINDOW_DEADLINE )); then
+                  printf '%s\n' '::notice::Compiler portfolio deferred at the nightly deadline.'
+                  exit 1
+              fi
+          fi
+      - name: Check out the exact native campaign controller
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the already qualified compiler pair and toolchain
+        run: |
+          bash tools/ci/campaign.sh portfolio-environment
+          bash tools/ci/setup-benchpress.sh
+      - name: Measure all nightly cases for this core count
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/portfolio.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          cc -std=c17 -O2 -Wall -Wextra -Werror tools/ci/build-budget.c -o "$scratch/supervisor"
+          timeout --kill-after=12s 150s "$scratch/supervisor" build bash tools/ci/compiler-portfolio-profile.sh \
+              run nightly "$PORTFOLIO_CORES" "$BUSTER_PORTFOLIO_BASE_TREE" "$BUSTER_CAMPAIGN_TREE" "$BUSTER_CORPUS" "$scratch" "$RUNNER_TEMP/portfolio"
+      - name: Retain the complete or interrupted portfolio block
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: compiler-portfolio-${{ matrix.cores }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/portfolio/
+          if-no-files-found: warn
+          retention-days: 90
+
+  compiler-portfolio-report:
+    needs: [evidence, benchmarks, compiler-portfolio-blocks]
+    if: ${{ !cancelled() && needs.benchmarks.result == 'success' && needs.evidence.outputs.paired_base != '' && github.event_name == 'workflow_dispatch' && (inputs.purpose == 'snapshot' || (inputs.purpose == 'full' && inputs.compiler_portfolio)) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the pinned replay controller
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download this attempt's portfolio blocks
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: compiler-portfolio-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/portfolio-evidence
+      - name: Replay every expected block off the measurement host
+        env:
+          BASE: ${{ needs.evidence.outputs.paired_base }}
+        run: |
+          set -euo pipefail
+          cc -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror tools/performance/paired.c -lm -o "$RUNNER_TEMP/paired"
+          mkdir "$RUNNER_TEMP/portfolio-reports"
+          printf '### Compiler portfolio v1\n\n' >> "$GITHUB_STEP_SUMMARY"
+          for cores in 1 2 4 8; do
+              report="$RUNNER_TEMP/portfolio-reports/$cores.jsonl"
+              input="$RUNNER_TEMP/portfolio-evidence/compiler-portfolio-$cores-$GITHUB_RUN_ATTEMPT"
+              if bash tools/ci/compiler-portfolio-profile.sh replay nightly "$cores" "$BASE" "$GITHUB_SHA" "$input" "$RUNNER_TEMP/paired" > "$report"; then
+                  bash tools/ci/compiler-portfolio-profile.sh summary "$report" >> "$GITHUB_STEP_SUMMARY"
+              else
+                  printf '{"cores":%s,"verdict":"invalid_incomplete"}\n' "$cores" >> "$report"
+                  printf -- '- %s cores: **incomplete or unavailable**.\n' "$cores" >> "$GITHUB_STEP_SUMMARY"
+              fi
+          done
+      - name: Retain per-case verdicts, estimates and intervals
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: portfolio-reports-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/portfolio-reports/
+          if-no-files-found: warn
+
   zen5-bundle-report:
     needs: [benchmark-prepare, prepare-zen5]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.measurement_bundle == 'qualify' }}
@@ -2725,7 +2893,7 @@ jobs:
           COMPILER_PORTFOLIO_PIN: 83cdd8b8c57a6988ca360dd1608cdfa196319325
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if git diff --quiet "$BASE" HEAD -- .github/workflows/9700x.yml tools/ci/compiler-portfolio.sh; then
+          if git diff --quiet "$BASE" HEAD -- .github/workflows/9700x.yml 'tools/ci/compiler-portfolio*.sh' tools/performance/plans/compiler-portfolio-v1.json; then
             exit 0
           fi
           bash tools/ci/compiler-portfolio.sh "$COMPILER_PORTFOLIO_PIN"

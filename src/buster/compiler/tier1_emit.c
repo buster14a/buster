@@ -204,6 +204,7 @@ struct Tier1EmitPrepared
     uint32_t asm_callee;
     // Callee-saved registers overwritten by this function's Swift context argument moves.
     uint32_t context_call_registers;
+    uint32_t swift_error_parameter;
     bool asynchronous_calls;
     // An opaque assembled byte span whose record positions post-allocation scheduling must retain (#2351).
     bool asm_opaque;
@@ -246,7 +247,7 @@ struct Tier1EmitPrepared
     uint32_t x87_count;
     // The function the CFG consumer prepared, whose long double phis its edges copy (tier1_emit_cfg_x87_phis).
     const IrFunction* function;
-    // Allowed register forms for converting an unsigned qword to float or double.
+    // Allowed native unsigned conversions: qword to float/double, and float/double to qword or dword.
     uint8_t unsigned_i64_float_forms;
 };
 
@@ -1432,6 +1433,7 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
     uint32_t vector_destinations[BUSTER_ABI_VECTOR_ARGUMENTS];
     uint32_t general = 0;
     uint32_t vectors = 0;
+    bool swift_error = false;
     // A call with ABI records (#789) takes each argument where its record says. A by-value aggregate's parts in registers
     // wait in staging slots (tier1_emit_argument_staging), one after another in the arguments' order, where the CFG
     // consumer copied them from its address before the moves read and write the argument registers it may be in
@@ -1452,7 +1454,7 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
         const Tier1SelectPlace place = tier1_select_argument_place(function, call, argument, &places);
         const uint32_t location = argument_registers[argument];
         const IrPassed* record = place.kind == BUSTER_TIER1_PLACE_AGGREGATE ? tier1_select_argument_record(function, call, argument) : 0;
-        Tier1SelectPart parts[2];
+        Tier1SelectPart parts[BUSTER_ABI_SWIFT_MAX_PARTS];
         const bool whole = record != 0 && tier1_select_location_whole(record->location);
         const uint32_t count = record != 0 && !whole ? tier1_select_location_parts(record->location, record->size, parts) : 0;
         uint32_t registered = 0;
@@ -1480,6 +1482,7 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
         {
             error = location < BUSTER_TIER1_EMIT_GENERAL_REGISTERS ? error : TIER1_EMIT_ALLOCATION;
             sources[general] = location;
+            swift_error |= place.index == BUSTER_TIER1_SELECT_ERROR_INDEX;
             destinations[general] = tier1_select_parameter_registers[place.index];
             general += 1;
         }
@@ -1500,7 +1503,7 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
     if (pointer)
     {
         sources[general] = argument_registers[call->argument_count + indirect];
-        destinations[general] = X86_REGISTER_RDI;
+        destinations[general] = abi_hidden_register(abi->call.result);
         error = sources[general] < BUSTER_TIER1_EMIT_GENERAL_REGISTERS ? error : TIER1_EMIT_ALLOCATION;
         general += 1;
     }
@@ -1583,7 +1586,7 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
     error = error != TIER1_EMIT_OK || (!hidden && !parts_returned) || (hidden && pointer) || (into != 0 && into->valid) ? error : TIER1_EMIT_ALLOCATION;
     if (error == TIER1_EMIT_OK && hidden && !pointer)
     {
-        const X86Instruction address = { .displacement = into->displacement, .reg = X86_REGISTER_RDI, .rm = into->base, .mode = BUSTER_X86_MEMORY_BASE, .form = X86_FORM_LEA_R64_M };
+        const X86Instruction address = { .displacement = into->displacement, .reg = abi_hidden_register(abi->call.result), .rm = into->base, .mode = BUSTER_X86_MEMORY_BASE, .form = X86_FORM_LEA_R64_M };
         error = tier1_emit_append(buffer, address) ? error : TIER1_EMIT_MEMORY;
     }
     tier1_emit_mark(buffer, tier1_origin(TIER1_ORIGIN_OTHER, node), BUSTER_IR_NONE);
@@ -1601,6 +1604,15 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
     if (error == TIER1_EMIT_OK && result->zero_upper && !tier1_select_call_wide(function, call))
     {
         error = tier1_emit_append(buffer, (X86Instruction){ .form = X86_FORM_VZEROUPPER }) ? error : TIER1_EMIT_MEMORY;
+    }
+    // The argument moves are finished. Reuse the first staging slot to keep the C pointer across the call.
+    Tier1EmitInto error_home = { 0 };
+    if (error == TIER1_EMIT_OK && swift_error)
+    {
+        error_home = tier1_emit_argument_staging(result, 0, 8);
+        const X86Instruction save = { .form = X86_FORM_MOV_RM64_R64, .reg = X86_REGISTER_R12, .rm = error_home.base, .mode = BUSTER_X86_MEMORY_BASE, .displacement = error_home.displacement };
+        const X86Instruction load = { .form = X86_FORM_MOV_R64_RM64, .reg = X86_REGISTER_R12, .rm = X86_REGISTER_R12, .mode = BUSTER_X86_MEMORY_BASE };
+        error = !error_home.valid ? TIER1_EMIT_FRAME : tier1_emit_append(buffer, save) && tier1_emit_append(buffer, load) ? error : TIER1_EMIT_MEMORY;
     }
     if (error == TIER1_EMIT_OK && indirect)
     {
@@ -1631,6 +1643,12 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
         const uint32_t form = tier0_immediate_form(X86_FORM_SUB_RM64_IMM8, X86_FORM_SUB_RM64_IMM32, popped);
         error = tier1_emit_append(buffer, (X86Instruction){ .form = (uint16_t)form, .rm = X86_REGISTER_RSP, .immediate = (int32_t)popped }) ? error : TIER1_EMIT_MEMORY;
     }
+    if (error == TIER1_EMIT_OK && swift_error)
+    {
+        const X86Instruction load = { .form = X86_FORM_MOV_R64_RM64, .reg = BUSTER_TIER1_SELECT_SCRATCH, .rm = error_home.base, .mode = BUSTER_X86_MEMORY_BASE, .displacement = error_home.displacement };
+        const X86Instruction store = { .form = X86_FORM_MOV_RM64_R64, .reg = X86_REGISTER_R12, .rm = BUSTER_TIER1_SELECT_SCRATCH, .mode = BUSTER_X86_MEMORY_BASE };
+        error = tier1_emit_append(buffer, load) && tier1_emit_append(buffer, store) ? error : TIER1_EMIT_MEMORY;
+    }
     tier1_emit_mark(buffer, tier1_origin(TIER1_ORIGIN_NODE, node), BUSTER_IR_NONE);
     // An aggregate result in registers (#789): each part's bytes into the result object at its offset, exactly (the object
     // may be no larger than the aggregate), a general register's by tier1_emit_store_part and an xmm one's by movss or movsd,
@@ -1643,7 +1661,7 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
     error = error == TIER1_EMIT_OK && parts_returned && returned_count == 0 && x87_parts == 0 ? TIER1_EMIT_ALLOCATION : error;
     for (uint32_t k = 0; error == TIER1_EMIT_OK && k < x87_parts; k += 1)
     {
-        const X86Instruction store = { .form = X86_FORM_FSTP_M80, .rm = into->base, .mode = BUSTER_X86_MEMORY_BASE, .displacement = into->displacement + (int32_t)(16 * k) };
+        const X86Instruction store = { .form = X86_FORM_FSTP_M80, .rm = into->base, .mode = BUSTER_X86_MEMORY_BASE, .displacement = into->displacement + abi_x87_result_offset(abi->call.result, k) };
         error = tier1_emit_append(buffer, store) ? error : TIER1_EMIT_MEMORY;
     }
     for (uint32_t k = 0; error == TIER1_EMIT_OK && k < returned_count; k += 1)

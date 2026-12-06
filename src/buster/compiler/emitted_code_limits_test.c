@@ -214,8 +214,10 @@ static void emitted_test_large_driver(EmittedTest* test)
         String8 first = { 0 };
         for (uint32_t mode = 0; written && mode < 8; mode += 1)
         {
-            char* arguments[12] = { "/proc/self/exe", "--lanes", "1", "-c", "-o", object, source };
-            uint32_t used = 7;
+            // (The full pipeline's frame: a plain -c is the tape path's since #3820, whose frame pointer's CFA needs
+            // no wide offset.)
+            char* arguments[12] = { "/proc/self/exe", "--lanes", "1", "--no-tape", "-c", "-o", object, source };
+            uint32_t used = 8;
             if ((mode & 1) != 0)
             {
                 arguments[used++] = "--verify";

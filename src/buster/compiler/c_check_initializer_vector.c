@@ -224,7 +224,7 @@ static CheckValue check_init_vector_lane(const TypeTable* types, TypeId vector, 
     }
     else
     {
-        value = check_init_bytes_scalar(types, element, bytes + (uint64_t)lane * type_size(types, element));
+        value = check_init_bytes_scalar(types, element, bytes + (uint64_t)lane * type_store_bytes(types, element));
     }
     return value;
 }
@@ -242,7 +242,7 @@ static bool check_init_vector_store(const TypeTable* types, TypeId vector, uint8
     }
     else if (valid)
     {
-        const uint64_t size = type_size(types, element);
+        const uint64_t size = type_store_bytes(types, element);
         memcpy(bytes + size * lane, scalar, size);
     }
     return valid;
@@ -372,21 +372,12 @@ static bool check_init_vector_literal(CheckInitWalker* walker, uint32_t node, ui
     return valid;
 }
 
-// A scalar compound literal's value in a static object's initializer (#1447): clang folds `(int){ 1 }`, at file scope
-// and in a function, as GNU C does. Its body's one value (in braces of its own or not, `{}` a zero), converted to the
-// literal's type as its initializer converts it, where that value is constant: a number, or an address constant of a
-// static object's.
-static bool check_init_scalar_literal(CheckInitWalker* walker, uint32_t node, uint32_t opener, CheckValue* scalar)
+// Fold a scalar literal's initializer element, with redundant braces or an empty list permitted.
+static bool check_init_scalar_element(CheckInitWalker* walker, uint32_t node, TypeId type, uint32_t first, uint32_t last, CheckValue* scalar)
 {
     const Parser* parser = walker->parser;
-    const TypeId type = check_stream_type(walker->stream, node);
-    const uint32_t end = parser->tree.parents[opener];
-    bool valid = opener < end && end < parser->tokens.count && parser->tokens.kinds[end] == PARSE_KIND_R_BRACE;
-    uint32_t first = opener + 1;
-    uint32_t last = valid ? check_init_expression_end(parser, first, end) : first;
-    const bool excess = valid && last < end && !(parser->tokens.kinds[last] == PARSE_KIND_COMMA && last + 1 == end);
-    valid = valid && (!excess || walker->ignore_excess) &&
-            (first == end || (parser->tokens.kinds[first] != PARSE_KIND_PERIOD && parser->tokens.kinds[first] != PARSE_KIND_L_SQUARE));
+    bool valid = first == last || (parser->tokens.kinds[first] != PARSE_KIND_PERIOD && parser->tokens.kinds[first] != PARSE_KIND_L_SQUARE &&
+                                   !check_init_old_style_designator(parser, first, last));
     while (valid && first < last && parser->tokens.kinds[first] == PARSE_KIND_L_BRACE)
     {
         const uint32_t close = check_init_excess_end(parser, first + 1, last);
@@ -413,6 +404,7 @@ static bool check_init_scalar_literal(CheckInitWalker* walker, uint32_t node, ui
         check_action_scalar(walker->types, &action, &converted);
         valid = converted.diagnostic == CHECK_DIAG_NONE && converted.value.fault == CHECK_FAULT_NONE && (converted.value.flags & BUSTER_CHECK_SIDE_EFFECT) == 0 &&
                 (check_init_constant_known(&converted.value) ||
+                 (converted.value.constant_kind == CHECK_CONSTANT_COMPLEX && check_value_evaluated_constant(&converted.value)) ||
                  (converted.value.constant_kind == CHECK_CONSTANT_ADDRESS &&
                   (converted.value.object == 0 || (converted.value.flags & BUSTER_CHECK_STATIC_OBJECT) != 0)));
         if (converted.diagnostic == CHECK_DIAG_RESOURCE)
@@ -421,6 +413,40 @@ static bool check_init_scalar_literal(CheckInitWalker* walker, uint32_t node, ui
         }
         *scalar = converted.value;
         scalar->category = CHECK_RVALUE;
+    }
+    return valid;
+}
+
+// For a static initializer, GNU C folds a scalar compound literal's converted value, including a complex pair.
+static bool check_init_scalar_literal(CheckInitWalker* walker, uint32_t node, uint32_t opener, CheckValue* scalar)
+{
+    const Parser* parser = walker->parser;
+    const uint32_t end = parser->tree.parents[opener];
+    const uint32_t first = opener + 1;
+    bool valid = first <= end && end < parser->tokens.count && parser->tokens.kinds[end] == PARSE_KIND_R_BRACE;
+    if (valid)
+    {
+        const TypeId type = check_stream_type(walker->stream, node);
+        const uint32_t split = check_init_expression_end(parser, first, end);
+        const bool components = check_action_kind(walker->types, type) == BUSTER_TYPE_KIND_COMPLEX && split + 1 < end;
+        const uint32_t last = components ? check_init_expression_end(parser, split + 1, end) : split;
+        valid = last + 1 >= end || walker->ignore_excess;
+        if (valid && components)
+        {
+            const TypeId element = type_element(walker->types, type_strip_aligned(walker->types, type));
+            CheckValue imaginary = { 0 };
+            valid = check_init_scalar_element(walker, node, element, first, split, scalar) &&
+                    check_init_scalar_element(walker, node, element, split + 1, last, &imaginary);
+            if (valid)
+            {
+                check_complex_pack(walker->types, scalar, &imaginary, type, node);
+                valid = scalar->constant_kind == CHECK_CONSTANT_COMPLEX;
+            }
+        }
+        else if (valid)
+        {
+            valid = check_init_scalar_element(walker, node, type, first, split, scalar);
+        }
     }
     return valid;
 }
@@ -512,7 +538,7 @@ static bool check_init_vector_fold(CheckInitWalker* walker, uint32_t node, uint8
                                a.constant_kind == CHECK_CONSTANT_FLOATING;
         if (raw_unary)
         {
-            const uint64_t unit = type_size(walker->types, a.type);
+            const uint64_t unit = type_store_bytes(walker->types, a.type);
             memcpy(bytes + lane * unit, left + lane * unit, unit);
             if (op == CHECK_OP_NEGATIVE)
             {
@@ -618,7 +644,7 @@ static bool check_init_vector_select(CheckInitWalker* walker, uint32_t node, uin
         {
             // The special half selections may name a padded lane of a three-element vector. Its bytes were
             // initialized to zero, so no host or arena padding can leak into the selected representation.
-            const uint64_t unit = type_size(walker->types, check_vector_element(walker->types, base_type));
+            const uint64_t unit = type_store_bytes(walker->types, check_vector_element(walker->types, base_type));
             valid = check_vector_element(walker->types, base_type) == BUSTER_TYPE_BOOL ? source < check_vector_count(walker->types, base_type) :
                     unit != 0 && source < type_size(walker->types, base_type) / unit;
         }
@@ -627,7 +653,7 @@ static bool check_init_vector_select(CheckInitWalker* walker, uint32_t node, uin
             const CheckValue value = check_init_vector_lane(walker->types, base_type, base, source);
             if (vector)
             {
-                const uint64_t unit = type_size(walker->types, value.type);
+                const uint64_t unit = type_store_bytes(walker->types, value.type);
                 memcpy(bytes + lane * unit, base + source * unit, unit);
             }
             else
@@ -685,7 +711,8 @@ static void check_init_constants(CheckInitWalker* walker, uint32_t begin, uint32
         const bool leaf = vector && op == CHECK_OP_VALUE && entry->opener != BUSTER_CHECK_NONE;
         // A scalar compound literal's value (check_init_scalar_literal), folded as an operation's.
         const bool scalar_leaf = !vector && op == CHECK_OP_VALUE && entry->opener != BUSTER_CHECK_NONE && check_action_is_scalar(walker->types, checked.type);
-        const bool unary = op >= CHECK_OP_POSITIVE && op <= CHECK_OP_BIT_NOT;
+        const bool complex_part = op == CHECK_OP_REAL || op == CHECK_OP_IMAGINARY;
+        const bool unary = (op >= CHECK_OP_POSITIVE && op <= CHECK_OP_BIT_NOT) || complex_part;
         // A scalar conditional folds as an operation (#1447): `(int){ 1 } ? a : b`.
         const bool binary = (op >= CHECK_OP_ADD && op <= CHECK_OP_LOGICAL_OR) || (!vector && op == CHECK_OP_CONDITIONAL);
         const bool convert = op == CHECK_OP_CAST || op == CHECK_OP_CONVERT || op == CHECK_OP_INITIALIZE || op == CHECK_OP_SELECT;
@@ -694,7 +721,11 @@ static void check_init_constants(CheckInitWalker* walker, uint32_t begin, uint32
         // operations. Prove their value from the actual constant lanes instead of erasing graph flags or
         // rejecting that marker wholesale. Calls, updates and runtime scalar operands cannot fill this cache.
         const bool clean = walker->stream->diagnostics[node] == CHECK_DIAG_NONE && checked.fault == CHECK_FAULT_NONE;
-        if (clean && (vector || leaf || scalar_leaf || ((unary || binary || convert || select) && checked.constant_kind == CHECK_CONSTANT_NONE)))
+        // A complex component or a parenthesized literal began as an lvalue. A folded operand now supplies its value.
+        const CheckInitConstant* folded_operand = checked.category == CHECK_LVALUE && (complex_part || op == CHECK_OP_SELECT) ?
+                                                  check_init_constant(walker, graph->operand0[node]) : NULL;
+        const bool replay = checked.constant_kind == CHECK_CONSTANT_NONE || (folded_operand != NULL && folded_operand->scalar != NULL);
+        if (clean && (vector || leaf || scalar_leaf || ((unary || binary || convert || select) && replay)))
         {
             const uint64_t allocation = walker->scratch->length;
             const uint64_t size = vector || leaf ? type_size(walker->types, checked.type) : 0;
@@ -804,7 +835,9 @@ static void check_init_constants(CheckInitWalker* walker, uint32_t begin, uint32
                 {
                     valid = false;
                 }
-                valid = valid && (scalar == NULL || scalar_leaf || scalar->constant_kind == CHECK_CONSTANT_LABEL_DIFFERENCE || check_init_constant_known(scalar));
+                valid = valid && (scalar == NULL || scalar_leaf || scalar->constant_kind == CHECK_CONSTANT_LABEL_DIFFERENCE ||
+                                  check_init_constant_known(scalar) ||
+                                  (scalar->constant_kind == CHECK_CONSTANT_COMPLEX && check_value_evaluated_constant(scalar)));
             }
             arena_pop_to(walker->scratch, temporary);
             if (valid)
@@ -831,9 +864,10 @@ static void check_init_vector_parts(CheckInitWalker* walker, const CheckInitSele
     {
         check_init_fail(walker, CHECK_INIT_INVALID, token);
     }
-    for (uint64_t offset = 0; walker->result->status == CHECK_INIT_OK && offset < size;)
+    const uint64_t stored = type_storage_stride(walker->types, selected->type);
+    for (uint64_t offset = 0; walker->result->status == CHECK_INIT_OK && offset < stored;)
     {
-        const uint64_t remaining = size - offset;
+        const uint64_t remaining = stored - offset;
         const uint32_t unit = remaining >= 16 ? 16 : remaining >= 8 ? 8 : remaining >= 4 ? 4 : remaining >= 2 ? 2 : 1;
         const TypeId type = unit == 16 ? BUSTER_TYPE_UINT128 : unit == 8 ? BUSTER_TYPE_ULLONG : unit == 4 ? BUSTER_TYPE_UINT :
                             unit == 2 ? BUSTER_TYPE_USHORT : BUSTER_TYPE_UCHAR;

@@ -286,6 +286,19 @@ take()
 setting() { sed -n "s/^$1=//p" "$GITHUB_ENV"; }
 artifacts "$p-1-assign-1-n1x3-n2x5-n3x9-n4x12"
 jobs 1
+mkdir -p "$work/take-clock"
+printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "$SLEEPS"\n' > "$work/take-clock/sleep"
+chmod +x "$work/take-clock/sleep"
+for failures in 0 1; do
+    : > "$work/take-clock/sleeps"
+    SLEEPS="$work/take-clock/sleeps" PATH="$work/take-clock:$PATH" VECTOR_DRAW_POLL=15 VECTOR_DRAW_TAKE_LIMIT=60 \
+        FIXTURE_ARTIFACT_FAILURES="$failures" FIXTURE_LATE_LISTINGS=5 FIXTURE_LATE="$p-1-assign-1-n1x3-n2x5-n3x9-n4x12" take 1 9 qualified
+    expected='5 10 5 10 15 '
+    if [ "$failures" -eq 1 ]; then expected='30 15 15 15 15 '; fi
+    [ "$(tr '\n' ' ' < "$work/take-clock/sleeps")" = "$expected" ] && [ "$(rest_calls)" -eq 0 ] && \
+        [ "$(setting BUSTER_VECTOR_ITEM)" = n3 ] || fail 'early assignment polling or service-error backoff'
+done
+pass
 take 1 9 qualified || fail 'a candidate that takes its item'
 [ "$(rest_calls)" -eq 0 ] && [ "$(charged take)" -eq 0 ] || fail 'a first-attempt candidate uses REST'
 [ "$(setting BUSTER_VECTOR_ITEM)" = n3 ] && [ "$(setting BUSTER_SHARD)" = 3 ] && [ "$(setting BUSTER_SANITIZER)" = none ] || fail 'the item a candidate takes'
@@ -346,6 +359,65 @@ pass
 FIXTURE_FIND_MISSES=2 product thread || { cat "$work/log"; fail 'a listed product the lookup serves late'; }
 [ "$(find_calls)" -eq 3 ] && [ "$(output name)" = "$products-1-thread-$sha" ] || fail "a late-served product: $(find_calls) lookups, $(output name)"
 grep -q 'lookup served thread.s product after' "$work/log" || fail 'a late-served product without its wait'
+checker_tree="$work/checker-build"
+mkdir -p "$checker_tree"
+cat > "$checker_tree/build-Release.ninja" <<'NINJA'
+rule local_checker
+  command = sh -c 'sleep "$${FIXTURE_CHECKER_SECONDS:-0}" && exit "$${FIXTURE_CHECKER_STATUS:-0}"'
+build Release/codegen/main_unit_checker/native.o: local_checker
+NINJA
+# The helper must belong to this exact attempt and optimization. An ambiguous listing fails closed.
+checker_product()
+{
+    : > "$GITHUB_OUTPUT"
+    reset_calls
+    BUSTER_SANITIZER=memory VECTOR_DRAW_CHECKER_LIMIT=0 bash "$draw_script" checker-product "$checker_tree" > "$work/log" 2>&1
+}
+artifacts "sanitizer-checker-memory-O3-1-$sha" "sanitizer-checker-memory-O3-2-$other" "sanitizer-checker-memory-O2-1-$other"
+checker_product && [ "$(output digest)" = "$sha" ] && [ ! -s "$FIXTURE/rest-calls" ] || fail 'same-attempt MSan checker selection'
+artifacts "sanitizer-checker-memory-O3-2-$other" "sanitizer-checker-address-O3-1-$sha"
+checker_product && [ -z "$(output name)" ] || fail 'a checker from another attempt or sanitizer must use local codegen'
+artifacts "sanitizer-checker-memory-O3-1-$sha" "sanitizer-checker-memory-O3-1-$other"
+if checker_product; then fail 'an ambiguous MSan checker'; fi
+[ -z "$(output name)" ] || fail 'an ambiguous MSan checker produced an artifact name'
+artifacts "sanitizer-checker-memory-O3-1-$sha"
+FIXTURE_CHECKER_SECONDS=60 FIXTURE_LATE_LISTINGS=2 FIXTURE_LATE="sanitizer-checker-memory-O3-1-$sha" checker_product &&
+    [ "$(output digest)" = "$sha" ] || fail 'a helper that arrives during local code generation'
+artifacts
+if FIXTURE_CHECKER_STATUS=1 checker_product; then fail 'a failed local checker without a helper'; fi
+pass
+# CMake's link input requires both the owner's optimized IR and the exact native object from that manifest.
+package="$work/msan-checker"
+mkdir "$package"
+printf 'instrumented IR' > "$package/ir"
+printf 'native code' > "$package/native.o"
+ir_hash=$(sha256sum "$package/ir")
+native_hash=$(sha256sum "$package/native.o")
+printf '%s  checker.bc\n%s  native.o\n' "${ir_hash%% *}" "${native_hash%% *}" > "$package/hashes"
+verify_checker()
+{
+    bash "$root/tools/ci/verified-checker.sh" "$package/ir" "$package" "$package/linked/native.o" > "$work/log" 2>&1
+}
+verify_checker && cmp "$package/native.o" "$package/linked/native.o" || fail 'a verified checker object'
+printf 'changed' >> "$package/native.o"
+if verify_checker; then fail 'a corrupt checker object'; fi
+cp "$package/linked/native.o" "$package/native.o"
+printf 'changed' >> "$package/ir"
+if verify_checker; then fail 'checker IR built with different inputs'; fi
+pass
+# Restore the normal product fixture for the lookup checks below.
+artifacts "$p-1-assign-1-m1x2-t2x3" "$p-1-assign-2-t1x4" "$products-1-thread-$sha" "$products-1-memory-$other"
+# Two failed listings back off on the service-error schedule. Once listings succeed, the wait for
+# publication uses its own interval, even when the draw's normal poll is longer.
+(
+    sleep() { printf '%s\n' "$1" >> "$FIXTURE/product-pauses"; }
+    export -f sleep
+    VECTOR_DRAW_POLL=15 VECTOR_DRAW_PRODUCT_POLL=10 FIXTURE_ARTIFACT_FAILURES=2 \
+        FIXTURE_LATE_LISTINGS=4 FIXTURE_LATE="$products-1-thread-$sha" product thread || exit 1
+    printf '30\n60\n10\n' | cmp - "$FIXTURE/product-pauses" || exit 1
+    [ "$(output digest)" = "$sha" ]
+) || { cat "$work/log"; fail 'product lookup backoff and recovery'; }
+pass
 # The lookup never serves it, or always fails: it fails closed, naming no product for the download.
 for variant in misses fail; do
     if [ "$variant" = misses ]; then

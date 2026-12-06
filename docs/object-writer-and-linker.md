@@ -799,8 +799,9 @@ without it, made private (mode 0700) when it is missing. Each holds its
 kind, which the loader checks: the other kind's file at its name is stale.
 
 - **The file** keeps the runtime's record widths and global ids, with each
-  directory region at a multiple of 64 bytes and each piece's packet and
-  columns at a multiple of 8 bytes (format 9, #2546), in two parts:
+  directory region at a multiple of 64 bytes. Format 10 starts each packet
+  on an eight-byte boundary and orders its columns by width for natural
+  alignment (#2546). The main regions are
   - **the directory,** what every link reads: a header (the counts, the paths
     and each region's place), then from the second page the probes,
     `libc.so.6`'s versions, the members, the strings, the pieces (the crt
@@ -811,11 +812,14 @@ kind, which the loader checks: the other kind's file at its name is stale.
     holds the piece's 24 binding columns (including the symbols' global
     names), followed by its name bytes and atom bytes. The crt objects'
     packets come first and together, preserving #490's compact prefix for
-    dynamic links; archive members follow in their existing order. The
-    first packet owns every table's record 0. After the packets are the
+    dynamic links. Static snapshots place startup members together, followed
+    by the remaining members. Logical member IDs preserve archive order.
+    The first packet owns every table's record 0. After the packets are the
     columns nothing reads of a loaded runtime (the atoms' addresses, the
     symbols' GOT slots, dynamic indices, versions and references, and the
-    bindings), whole. `runtime_piece_view` constructs a checked piece's
+    bindings), whole. Static snapshots also carry the prepared startup groups,
+    whose packets refer back to the original names and atom bytes.
+    `runtime_piece_view` constructs a checked piece's
     columns once per join, biased so that the runtime's unchanged global
     ids index them. A join keeps its symbol remap in scratch space for
     that piece alone, through its fixups, instead of a sparse array over
@@ -838,8 +842,8 @@ kind, which the loader checks: the other kind's file at its name is stale.
   `runtime_member_name`), so loading writes none of those columns' pages.
 - **It is trusted a piece at a time:**
   - the directory, whole, when it loads: its magic, version and size must be
-    right, its 128-bit hash (the build ID's chunk hash, over the file up to
-    the pieces' records with the hash's field as zeros) must be its bytes',
+    right, its 128-bit packet hash must match everything from the header's
+    file-size field to the end of the directory,
     the executable that wrote it must be this one, its kind the one asked for,
     and every probe as it was. The authenticated directory's packet bounds
     must be aligned, monotone and within the data region; their contiguous
@@ -1561,11 +1565,23 @@ atoms are all in the file, or none, interleaves their pieces' records with
 permutes, two to a vector. A block with a bucket's change, or an atom of the
 classes that keep id order or are entries, goes one atom at a time, which
 also finds any atom the layout refuses.
-Then each symbol's reference, 16 at a time: a block whose symbols are all in
-atoms that aren't thread-local gathers their atoms' classes and addresses.
+Then each symbol's reference, 16 at a time: a block's symbols in atoms that
+aren't thread-local gather their atoms' classes and addresses
+(`executable_resolve_plain`), and its others (undefined, thread-local, an
+IFUNC) go one at a time after them, out of line (`executable_resolve_others`,
+`executable_reference`). Until #3454 a block with one such symbol went one at a
+time whole: a static `sqlite3` shell sent 928 of its 10,873 symbols that way,
+in 58 of its 680 blocks, and now sends 123. That took the symbols' phase of
+`benchmark-executable`'s static executables of 1 to 2,000 workers from 4.2, 4.2
+and 6.0 us to 3.5, 3.6 and 5.0 on the 9700X, and that of 180,000 workers with a
+TLS probe each from 1.14 ms to 1.09; no link's rose
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/executable-references-3454-2026-12-06)).
+The others' loop is out of line because its calls, in the blocks' loop, cost
+that loop the registers of its vector constants: 1.2 to 1.5% of the phase for a
+shared library of 180,000 workers.
 On `benchmark-executable`'s 180,000 workers (185,457 atoms and 182,728
 symbols), linked as a dynamic PIE by `benchmark-link --functions 180000` on
-one lane, this took the count from 1.51 to 1.34 ms, the layout from 0.39 to
+one lane, the blocks took the count from 1.51 to 1.34 ms, the layout from 0.39 to
 0.30 and the symbols from 0.54 to 0.31.
 
 Everything except `.text`, `.eh_frame`, `.eh_frame_hdr` and the symbol table
@@ -2715,15 +2731,26 @@ A program that calls a library besides the C runtime's (libm's `sin`, #145's c-t
 names it to GCC's driver: `-lNAME`, with `-LDIR` for directories to search first. `runtime_libraries_import`
 (`runtime.c`) finds each as GNU ld does, `libNAME.so` or else `libNAME.a` in the first directory that has one, the
 `-L` ones, then the runtime's selected GCC installation and the native prefix's `lib64`, then glibc's library
-directories; a static executable considers only `libNAME.a`. It imports what it finds with the same readers the runtime's
+directories; a static executable considers only `libNAME.a`. `-l:FILE`, on the line or in a script, is the file
+itself in the same directories (#4197); on the line an archive is told by its bytes whatever its name, so an empty one
+adds nothing, and in a script by its `.a` name, as a script's other inputs are. A static executable refuses a shared
+library, as GNU ld refuses a static link of a dynamic object (`RUNTIME_ERROR_STATIC`); the driver's probe gives a
+script there, and a relocatable object anywhere, to the mixed route, which refuses a shared library a script names
+under `-static`, needed or not, as GNU ld and lld do (`FOREIGN_ERROR_STATIC`: "attempted static link of dynamic object"). It imports what it finds with the same readers the runtime's
 libraries take: a shared library by `import_library`, its exports indexed, and a linker script (glibc's `libm.so`,
 `GROUP ( libm.so.6 AS_NEEDED ( libmvec.so.1 ) )`) by `import_script`, standing for the libraries it names, by
 absolute path, relative path or `-l` name. A relative input is searched in the script's directory, the current
 directory, then the library search; only the selected `libgcc.a` is reused, by device/inode, and other archives and
 nested scripts are refused. Each library's version indices move past the runtime's (libc.so.6's, then the loader's) and the
 libraries' before it, as `runtime_move_loader_versions` moves the loader's, so that an index names one library's
-version in the link's symbols. A library named twice (its soname) is linked once. Each library's `DT_NEEDED`
-entries are read too, for the rule below.
+version in the link's symbols. A library that gives the `DT_NEEDED` name of one before it (its soname, or without one
+its file's name or path, below) is that library, linked once at its first place as GNU ld links it, and takes none of
+the 32 places, whatever the count (#4198); it passes on only its retention (`--no-as-needed`). A name the line repeats
+isn't searched again unless it retains what its first place didn't, and a shared library already read from the same
+place isn't read again (`runtime_names_first`, `runtime_libraries_again`, #4210); a script found again is read again
+for its inputs' retention, but its libraries aren't. The driver's archive probe, which picks the route, gives a name
+the line repeats under the same `-Bstatic` its first place's outcome. Each library's `DT_NEEDED` entries are read too,
+for the rule below.
 
 Binding (`bind.c`, `Bind.libraries`, which the caller sets between `bind_begin` and `bind_end`) takes a name that
 nothing in the link defines from the libraries before `libc.so.6`, where GCC's driver puts `-l` libraries on the
@@ -2777,8 +2804,15 @@ needs is left to nothing (`bind_keep_libraries`, as `bind_keep_loader` leaves th
 a needed library defines or refers to (`bind_library_exports`), as GNU ld and lld export a definition a shared
 library on the line defines or refers to. `dynamic_inputs` lists the libraries before `libc.so.6` in `DT_NEEDED`,
 each required exactly when needed, and their versions in `.gnu.version_r`. A library's `DT_NEEDED` name is its
-soname, or without one, as GNU ld and lld name it, its file's name where the `-l` search found it, its basename where
-a script names it relatively, and its path where a script names it absolutely (`runtime_libraries_name`).
+soname, or without one, as GNU ld, lld and the foreign route name it, its file's name where the `-l` search found it,
+and otherwise the path a script's input was found at: as the script names it absolutely, beside the script (its
+directory without the `/`s that end it, as GNU ld's `ldirname` gives it, then `/` and the name: `-L pkg/` finds
+`pkg//libscript.so` and its input at `pkg/bar.so`; a script in the root has its inputs at `/bar.so`, as lld finds
+them, where GNU ld's `ldirname` gives `.` and spells them `./bar.so`, which finds them only from the root, and one
+after exactly two slashes, `//libscript.so`, lld's network root, has them in the current directory as both find them), as the
+name alone in the current directory (where GNU ld spells it `./bar.so`), or in a library directory
+(`runtime_libraries_name`, #4195). A relative name beside the script, the issue's shape, then loads where the
+script's directory is absolute, as it does with GNU ld and lld.
 
 Which export a versioned reference binds to is the first named library's at its version, whatever library its need
 names, as GNU ld and lld bind it and the loader looks it up. The loader also checks each loaded library's version needs
@@ -4101,7 +4135,10 @@ encoded and its tables are resolved):
 
 The linker takes another compiler's `SHF_LINK_ORDER` sections as it takes any
 other allocated section of an unknown name: clang's objects' patchable
-entries link and run, and `__start_`/`__stop_` bound them. Its garbage
+entries link and run, and `__start_`/`__stop_` bound them. It doesn't yet order
+their pieces by their `sh_link` sections' addresses, as the gABI asks: they keep
+their input order, so a table whose code the layout reorders isn't sorted
+([#4305](https://github.com/buster14a/buster/issues/4305)). Its garbage
 collection (`link-foreign --gc-sections`) doesn't yet make such a section
 depend on its `sh_link` section, as lld does: GNU ld's result where
 `__start_` or `__stop_` refers to them (their references keep their
@@ -4586,7 +4623,108 @@ are the later parts.
     global data, read from the member's symbol table without loading it. And
     a library under `--as-needed` becomes needed when a strong reference with
     default visibility finds a name it exports still undefined before it, as
-    GNU ld decides it left to right (`foreign_needed_library`). Lane 0 marks
+    GNU ld decides it left to right (`foreign_needed_library`). Libraries
+    that give one `DT_NEEDED` name (#4194) are one library to the loader,
+    so only one of them may be needed: a later namesake of a needed one is
+    shadowed and exports nothing, an earlier one eclipsed. As GNU ld's
+    `on_needed_list` (`elflink.c`) has it, a library's reference needs no
+    library of a name that the `DT_NEEDED` list of a library before it
+    already names, whether or not that library is the referrer, where GNU
+    ld had the listing library when it came: under `--no-as-needed`, a root,
+    needed for the reference of a library before it that GNU ld had too
+    (`ForeignLibrary.placed`), or itself listed; not one needed only for a
+    later library's reference, lld's rule (`foreign_list_names`,
+    `ForeignLibrary.listed`). The first round reads the list as the
+    libraries without `--as-needed` give it, and each round reads it again.
+    The reference goes to the needed library of the name, and an eclipsed
+    one is no provider for it; where no library the program loads exports
+    it (GNU ld's `DT_NEEDED` search loads the needed library of the name,
+    else the first), the version check refuses it (`foreign_loaded_exports`).
+    A library's reference that comes first needs the first library of such a
+    name after it only where no library before that one lists the name
+    (`foreign_library_mentioned`), as one needed in the same round may list
+    it; otherwise a regular reference after the
+    library's needs no namesake before it, and as the entry keeps only the
+    earliest reference's position, a cold scan of the partition's records
+    finds the regular one (`foreign_regular_reference`). An eclipsed library
+    that nothing before a name's reference needed, which GNU ld had dropped
+    when it came, keeps no archive member after the reference from loading
+    for it, as GNU ld loads the member when it reaches the archive. But a
+    later round can bring an earlier reference that needs the library, and
+    a loaded member stays, so the decision defers it
+    (`foreign_member_eclipsed`, `ForeignLane.deferred`): once the rounds and
+    the providers have settled, every lane reads its partitions' entries
+    again and needs the members only such libraries still keep out
+    (`foreign_settle`), which join the empty next round, and the rounds
+    resume. No round can then bring a reference before those libraries but
+    the members' own, which come after them. A member before the reference
+    still loads for neither GNU ld nor lld, which keeps the first library of
+    a soname. A shadowed library under `--no-as-needed` keeps its
+    name needed when the keep pass rebuilds the needs from their roots, as
+    GNU ld appends a skipped library's name. The list is read in link order
+    (`foreign_list_names`), and in the same pass the followed strong
+    references, versioned or not, of a root or placed library place their
+    needed providers after it that it doesn't list, as GNU ld has the list
+    when a library comes, but not for a reference that a definition before
+    the provider satisfies, an object's or a member's or the default export
+    of a library GNU ld has by then, which GNU ld binds there, never having
+    the provider (`foreign_defined_before`; the provider stays needed, as a
+    versioned reference needs its version), and only where the provider's
+    export at the reference's version is its name's default (`f@@V1`): GNU
+    ld binds a reference to an export of the version that isn't (`f@V1`)
+    whatever comes before it. Where two libraries share a name, the fresh
+    providers a pass of the follows or the unversioned providers' pass wants
+    are decided after it, in link order, each with the list as the
+    libraries before it leave it (`foreign_decide_providers`,
+    `foreign_decide_unversioned`): a library followed later may place one
+    before them. A library after the referrer whose name another one has
+    too and that the list names is passed over for a later exporter, eclipsed
+    or not, as GNU ld's `on_needed_list` leaves it, and taken only where no
+    later library exports the name (`foreign_library_export_at`); one
+    needed, or made needed in the round for an object's reference, is not.
+    A choice of a library that the list came to name since the referrer was
+    followed is stale where it would now move: the list keeps an epoch, a
+    library the epoch it came to the list at and a followed library the
+    epoch it was followed at, so only such a choice is read again. The
+    libraries whose choice moves are followed again, at most the square of
+    the libraries' count a call, the rest at the next round's check or
+    after the unversioned providers' pass, where the rounds resume
+    (`foreign_refollow_lapsed`). A member a later round reads can bring such
+    a definition after the provider was placed: once every reference that
+    places it has one, or none places it while every placing library
+    before it is followed (a reference that placed it went to a library
+    the round needs), it is no longer placed, and the next round decides
+    the names again (`Foreign.redecide`), as the list it changed may have
+    kept out a library GNU ld needs; a placement for an unversioned
+    reference (`ForeignLibrary.pinned`) stays. The rounds have room for two
+    such empty rounds a library past the objects (`Foreign.round_capacity`);
+    a link that would need more fails as unsupported rather than write past
+    them. A library that becomes a root
+    or placed after its references were followed
+    still places them, as does a library needed for a library's reference
+    where a regular reference before it would need it too, which makes it a
+    root (`foreign_needed_library`). When the keep pass rebuilds the needs,
+    a placed provider stays for a reference that a definition after it
+    satisfies (`foreign_library_unsatisfied`), and the unversioned
+    providers' pass (`foreign_retain_unversioned`) needs a provider of a
+    shared name for such a reference of a root or placed library before it,
+    as GNU ld has the reference undefined when the provider comes. The version check refuses a
+    reference whose provider the program doesn't load, or that only a
+    shadowed or eclipsed library exports, for an executable only
+    (`ForeignCommand.output_shared`), as GNU ld leaves a shared library's to
+    the loader; and not where the `DT_NEEDED` closure of the referrer, or of
+    the library the program loads by the name of one that exports it,
+    through the files GNU ld's `DT_NEEDED` search takes for the names (the
+    first on the line whose file, as the command line gives it or as a `-l`
+    search finds it, or whose soname has the name, `foreign_library_searched`,
+    which the loader opens beside the program), reaches a library off the
+    line (`foreign_exported_offline`), which may export the name, as GNU
+    ld's `DT_NEEDED` search would find it. buster has no such search,
+    so a name off the line that another library lists, a system library,
+    doesn't spare the reference: GNU ld refuses it unless that library
+    happens to export it; and one that the closure reaches spares it even
+    where that library lacks the name or is missing, where GNU ld refuses
+    and the program fails when it calls the name. Lane 0 marks
     the needs, and the members not loaded before and the newly needed
     libraries' objects of references are the next round's objects, in
     position order. A needed library's versioned reference does not establish
@@ -4745,13 +4883,35 @@ it. It writes every kind the direct path writes: static executables (with
 (#394, after the dynamic PIEs of #86).
 
 - **The conversion.** The selected objects' sections become atoms in input
-  order (a COMDAT group's loser's dropped first), each object's locals its
-  symbols, each global name one symbol (its winner's, a common symbol's new
-  atom, a library's import at its version, the linker's, or a weak reference
-  to nothing), and each relocation a fixup, by `import.c`'s readers and their
-  vector paths. The unwind records of discarded sections go
-  ("Foreign COMDAT unwind pruning"); section GC, CIE pooling and string merging
-  are opt-in.
+  order. A section the resolution discarded, a COMDAT group's copy that lost,
+  is checked as the others are and makes no atom, name or priority
+  (`import_vector_sections`' and `import_sections`' `discarded`), so an
+  object's atoms are dense in section order and nothing is compacted after.
+  An atom keeps its section's name only where a link can observe one
+  (`import_section_name_is_kept`): an identifier, which `__start_` and
+  `__stop_` can bound, or a `.note` name, which makes a read-only atom a
+  note; no other name is read past the 16 bytes that class it, where a C++
+  object has a section a function, each under its mangled name. Those 16
+  bytes are read once in a link: the names lie all over an object's string
+  table and miss the caches at every section, so the resolution's vector
+  header pass, which reads them for the LTO sections' names, asks for them
+  32 sections ahead and keeps what each matches of the importer's patterns
+  (`ImportNameMatches`, `ForeignObject.name_matches`), and the section pass
+  reads those. On #4273's 129 C++ objects (357,000 sections, 3,449 atoms)
+  the conversion's `sections` step went from 15.8 to 12.1 ms and the
+  resolution's `headers` from 5.5 to 4.9 ms on one lane of the 9700X, and
+  the link from 58.7 to 54.7 ms on one lane and from 35.0 to 30.7 ms on its
+  lanes ([the
+  record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-foreign-sections-4273-2026-12-06)).
+  Each object's locals become its symbols, each global name one symbol (its
+  winner's, a common symbol's new atom, a library's import at its version,
+  the linker's, or a weak reference to nothing), and each relocation a fixup,
+  by `import.c`'s readers and their vector paths. On lanes each lane imports
+  its objects' sections and locals into its room of the link's tables and
+  prunes their unwind frames ([linker scaling](linker-scaling.md), "The
+  conversion's objects on lanes"). The unwind records of
+  discarded sections go ("Foreign COMDAT unwind pruning"); section GC, CIE
+  pooling and string merging are opt-in.
 - **What GNU ld and lld do that the output needs:** each needed library once
   by its soname; the definitions a library refers to or interposes exported;
   a library's own references left to the loader, which make no `--as-needed`
@@ -4845,18 +5005,21 @@ it. It writes every kind the direct path writes: static executables (with
   (one the loader can't bind as a dynamic symbol), which would need an
   `IRELATIVE` relocation that the writer's shared mode doesn't write.
 - **DWARF (#395).** The selected objects' debug sections, which the importer
-  leaves out of the link, are built whole beside it (`foreign_debug.c`):
+  leaves out of the link, are described beside it (`foreign_debug.c`):
   concatenated by name in input order, as GNU ld and lld concatenate them, but
-  without merging `.debug_str`'s strings, which lld does; each reference into a
-  debug section resolved in the conversion, each one to code or data left to
-  the writer, which patches the definitions' addresses after the layout
-  (`ExecutableOptions.debug_sections`), and lld's tombstones for discarded code.
+  without merging `.debug_str`'s strings, which lld does. Each contribution is
+  a part that the writer reads in its input's mapping (#4273): as a lane
+  stages a chunk of the output it applies the part's relocations whose fields
+  are in the chunk (`ExecutableOptions.debug_sections`), a reference into a
+  debug section, a definition's address or lld's tombstone for discarded code,
+  so that no copy of a section is built before the write.
   zlib-compressed sections, which GNU as writes for `-g` by default, are
-  decompressed by `inflate.c`. Decompressing is most of the work: a DEFLATE
-  stream is a chain of dependent codes, so the lanes take whole streams, the
-  costliest first, while each relocation section's relocations go 8 at a time
-  with the exact pass as their twin. `-S` and `-s` skip it. SQLite's shell
-  compiled at `-g` links in 9.20 ms on one lane, 6.84 of them the DWARF's build,
+  decompressed by `inflate.c`. Decompressing is most of the conversion's work: a
+  DEFLATE stream is a chain of dependent codes, so the lanes take whole streams, the
+  costliest first, while each relocation section's relocations are checked 8 at a
+  time. `-S` and `-s` skip it. Before #4273, with the sections built in the
+  link's arena and their relocations applied there, SQLite's shell
+  compiled at `-g` linked in 9.20 ms on one lane, 6.84 of them the DWARF's build,
   against lld's 29.3 ms on one thread and 15.0 on eight and mold's 25.8 and
   16.4 ([the record](https://github.com/buster14a/buster-performance/tree/cabd9313cbdf76b566c0d63ed990c15925d466cf/docs/measurements/foreign-dwarf-395-2026-10-25)).
 - **Staged chunks.** The atoms' bytes are the inputs' private mappings, so the

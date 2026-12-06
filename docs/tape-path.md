@@ -46,6 +46,12 @@ night read 63.2 to 64.6 M user cycles and 12.4 to 12.6 ms, on a machine whose me
 share was between 5.3 and 8.9 M, with huge pages not to be had), so the table stays as it is and the change is
 judged by its sweep of eight placements: 1.26 M cycles less, 2.0%.
 
+With `--tape-pipe`, [the front on a thread of its own](#the-front-on-a-thread-of-its-own-3743), the tape path's
+compile at `3807becb` (12.90 ms on one thread) takes 11.06 ms on one core's two hardware threads, 0.86 GB/s, and
+9.02 ms on two cores, 1.05 GB/s, to the same object. A unit that ends in its first window starts no thread, so
+piped, 500 empty units, Lua's 33 and musl's 1,355 take what one thread takes on the same CPUs ([units too small to
+gain from it](#units-too-small-to-gain-from-it-3743)).
+
 On units a hundredth of that size the table says little: [Small units](#small-units-lua-and-musl-3743) has Lua's
 33 (41.3 to 41.8 ms for tcc's 61.7 to 62.9 and the direct path's 57.4 to 59.9) and musl's 1,355, of which the path
 takes 1,242: all of musl in 0.82 s for tcc's 0.92.
@@ -282,9 +288,10 @@ The path is opt-in because of these, each a place to extend it:
 - **Evaluation order.** Where C leaves it open, the path's choice can differ from clang's: in `g - f()` with an `f`
   that writes `g`, it reads `g` after the call and clang reads it before. Parity with clang's objects' behaviour
   needs clang's order.
-- **Output.** No `-MD` (the direct path takes those units), `-O0`-style code only. A unit compiled with any `-W`
-  option but `-w` goes to the paths behind it without trying this one (the direct path's gate,
-  `check_driver_direct_warnings`, which this path shares). `-g` it takes: [Debug information](#debug-information-3743).
+- **Output.** `-O0`-style code only; `-MD` and its kin it takes since #3820, writing the full pipeline's rule. A unit
+  compiled with any `-W` option but `-w` goes to the full pipeline without trying this one
+  (`check_driver_tape_warnings`). `-g` it takes with `--tape`: [Debug information](#debug-information-3743). `-S`
+  of one C file it takes since #3817's step 2, printing its object: [-S](#-s-3817s-step-2).
 - **Spellings.** `__PRETTY_FUNCTION__` is the function's name, as GCC spells it in C; clang's has the function's
   type too (`long f(int)`), which an assertion's message shows.
 - **Tests in CI.** `test-tape` runs in the correctness inventory, and the tape path is a build of
@@ -1175,6 +1182,23 @@ planted in the tokens' reading each fail test-tape: `defined`'s operand expanded
 white space, a comment ended at its first `*`, and `%` read as `/`; a fifth, `<<=` read as `<<`, changes nothing,
 since what follows makes no line front_evaluate takes either way.
 
+### `#if`'s integers as `intmax_t` and `uintmax_t` (#4204)
+
+In `#if`, signed and unsigned integer types act as `intmax_t` and `uintmax_t` (C17 6.10.1). `front_evaluate` took a
+constant's signedness from its type outside `#if`, so an unsuffixed hexadecimal or octal constant past `INT_MAX` that
+fits `unsigned int` (`0xffffffff`, `037777777777`) was unsigned there: `~0xffffffff < 0` was false, where clang and the
+full path make it true. `front_evaluate_unsigned` makes a constant unsigned only with a `u` or `U` suffix or a value
+past `INTMAX_MAX` (and a `char16_t`'s or `char32_t`'s character constant). The lexer's type tells them apart but for
+an `unsigned int` past `INT_MAX`, `0x80000000` or `0x80000000u`, whose spelling is read for its `u`; no other number
+reads anything more. The simple reading needed no change: it takes no operator that a sign changes, and no integer past
+`INT64_MAX`.
+
+test-tape's unit "conditions' integers as intmax_t and uintmax_t" has each base at 2^31, 2^32 and 2^63, `u`, `l` and
+`ll` suffixes, `~`, unary `-`, shifts, `/`, `%`, comparisons and `?:`, signed and unsigned operands together, macros of
+one such number, the simple reading's lines and an `#elif` chain, with clang's result; before the change the path left
+it. A matrix of 61 such conditions, each as an `#if`, an `#elif`, a macro's body and inside parentheses, gave clang's
+branch in all 244 after the change and differed in 72 before. The compile's count (G2) moved +0.0003%.
+
 ### Plans whose expansion holds a `#`, a `__LINE__` or a `__FILE__` (#3743)
 
 A plan's trial stopped at any builtin, since a builtin's value is its use's, and took a `#` of a marker only where the
@@ -1572,6 +1596,76 @@ are the unit's children; clang's are the function's); a typedef's name on what `
 declares; split DWARF, type units and compressed sections. A unit the path leaves with `-g` is the full
 pipeline's (the direct path writes no debug information), so it is compiled twice.
 
+## -S (#3817's step 2)
+
+`-S` of one C file goes to the path as `-c` does, and its text is the object the path made, printed back
+(`c_tape_assembly.c`). The path writes bytes and relocations as it goes and keeps nothing a printer could start from:
+no records, no symbolic view, which the full pipeline's sink (`assembly_output.c`) prints from. So the driver takes
+the finished ELF file in place of writing it (`CTapeRequest.object_sink`, its pieces the image's iovecs), and the
+writer reads it back: the sections, the symbols sorted by section and offset, each section's relocations, and the
+code through the disassembler, each record encoded again (`x86_encode`) and spelled by the sink's own printer
+(`assembly_instruction`) where it gives back its bytes. Whatever an assembler would encode otherwise is printed as
+its bytes under a comment that spells it, so the text holds its own check: clang's object of it is the `-c` object,
+which `test-tape --assembly` checks for every unit the path writes in `tests/`, c-testsuite, musl, SQLite and Lua
+([the driver's guide](commands/driver.md#-s-on-the-tape-path-3817) has the form).
+
+Three things in the path's code are not what a disassembler expects:
+
+- **Switch tables in `.text`.** A dense switch's dispatch (`lea rcx, [rip + 9]; movsxd rax, [rcx + rax * 4]; add rax,
+  rcx; jmp rax`) is followed by its table of offsets from itself, so the decoder read the table as instructions and
+  came out of step with the code after it: in `sqlite3.c` 709 branches then reached no record's start and were
+  printed as bytes. The writer finds the dispatch's sixteen bytes (four byte compares of 64 places a step, then
+  `memcmp`), decodes up to each, takes the table's length from the `cmp rax, range` before its `ja`, and prints the
+  table as `.long` of each case's label less the table's: 36 tables in `sqlite3.c`, and every branch spelled.
+- **Moves between registers in the load direction** (`8B /r`), which the path writes and an assembler doesn't
+  choose: GNU as takes `{load}` for them, clang doesn't. They are bytes, under `# {load} mov %rax, %rcx`: 2,487 of
+  `sqlite3.c`'s records (2,387 `mov`, 71 `movq`, 29 `movaps`).
+- **`81 /r` with an immediate that fits a byte**, which the path writes where GNU as would write `83 /r` (each
+  function's `sub $N, %rsp`, its frame's size patched in later): the sink's escaped forms, bytes under `# sub (GNU as
+  would encode it otherwise)`, 3,512 records in `sqlite3.c` (2,440 of them `sub`).
+
+Of `sqlite3.c`'s 216,031 records 210,032 are spelled and 5,999 (2.8%) are bytes under their comment; its text is
+6.4 MB.
+
+`xchg` between two registers is bytes too: clang puts its AT&T first operand in ModRM.rm where GNU as puts it in
+ModRM.reg, so one spelling assembles two ways. A unit whose object has a local and an undefined symbol of one name
+(an inline definition beside an external reference of its own name, C99's inline rules) can't be printed, since an
+assembler names a symbol by its name alone; that unit leaves to the full pipeline.
+
+**Cost on the 9700X** (2026-12-06, branch 18ac24c9 against main 3866c56d, Release, CPU 2 under the lock;
+buster-performance's
+[tape-s-3817-2026-12-05](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-s-3817-2026-12-05)).
+`-S` by default against `--no-tape -S`, the same compiles in turn, medians of 11 rounds (musl 5), outputs on tmpfs:
+
+| unit | tape path's `-S` | full pipeline's `-S` | |
+|---|---|---|---|
+| the empty unit | 180 us | 323 us | -44.2% |
+| `sqlite3.c` | 53.9 ms | 158.5 ms | -66.0% |
+| Lua 5.4.8's 33 units | 55.4 ms | 141.7 ms | -60.9% |
+| musl's 1,355 units | 1,190 ms | 1,776 ms | -33.0% |
+
+No unit of the first three left; 291 of musl's left at `-c`'s own rules (236 of them for an operator's precedence
+clang questions) and paid the path's attempt and the full pipeline's `-S`, none at the writer's. On the host's btrfs the
+outputs' file system came into the times. Where both paths wrote the same names, each tape text, shorter than the full
+pipeline's for 31 of Lua's 33 units and for `sqlite3.c`, shortened the file the other had just written
+(`object_write_file`'s `ftruncate`), and Lua's `-S` took 150.8 ms a round against 55.4 ms on tmpfs (likely btrfs
+writing a shortened file's tail back first); with names of their own, Lua's rounds of both paths still fell in two
+modes. The record has all three runs.
+
+`-S` against `-c`, both the path's: the empty unit 172 us against 165 us, `sqlite3.c` 53.4 ms against 14.0 ms, Lua's
+units 54.8 ms against 37.3 ms. So the text is most of a large unit's `-S`: a profile of twenty `-S` compiles of
+`sqlite3.c` puts about 70% of the samples in printing, and 2.8% in the decoder (`x86_disassemble`). The printing is
+the sink's (`assembly_instruction` 18.8%, `assembly_append` 10.3%, the walk itself 7.4%), and 14% is libc's string
+functions (`strcmp` 7.9%, `strlen` 4.9%) on spellings that depend on a record's form alone: the AT&T mnemonic's
+table of renamed names, the indirect jmp and call, `bnd`, `mov`. It stays per record, as the sink is, since each line
+is variable-length text whose spelling depends on the record's form, operands and relocation; finding the switches'
+dispatches is AVX-512, and the decoding and the encoder's check run over a section at a time. The spellings that
+depend on the form alone could be read from a table built per form, which would serve both paths' `-S`.
+
+A plain `-c` doesn't change: 165,555,759 user instructions at the base and 165,555,791 at the branch for `sqlite3.c`
+(medians of five rounds of `measure-compile --runs 3`, each round's spread about 100), 68.5 M cycles at both;
+`compile-count.sh`'s instrumented count 23,792,663 and 23,792,662.
+
 ## Where the cycles go
 
 The fused compile at the PR's `32a59149`, 31 compiles in a process: **76.6 M cycles, 203.5 M instructions, 852 K
@@ -1675,7 +1769,10 @@ after it say otherwise: 9% fewer instructions (151.6 M), 0.95 M **more** fills (
 and the same cycles (66.1 to 66.2 M for 65.6 to 65.7 M). The instructions it saved paid for the fills, at about two
 cycles a fill: the fills are 3 M cycles of the generator's 33 M, not the bulk of them. What the generator is bound
 by is the count of its instructions and of its mispredictions, and [its own round](#the-generators-round-3749) measured
-what each is worth.
+what each is worth. [A later study](tape-supply.md) measured the supply itself and puts the fills lower still: with
+the path's hot code laid out by a trace of a compile, a third of the fills and of the taken branches and a tenth of
+the op-cache misses go, and no cycle goes with them. A fill behind a predicted branch costs nothing that a compile
+shows.
 
 ### The generator's round (#3749)
 
@@ -1974,7 +2071,9 @@ path compiles, and does not keep, before it knows that.
   integers in the first eightbyte alone is memory's; one that is the `long double` and nothing else is passed in
   memory and returned in `st(0)`. The path classes the first two as the ABI does and leaves a unit that returns the
   third, or that passes a record whose classes depend on its members' order (a floating member beside the `long
-  double`: X87 merged with SSE is memory's, unless an integer came first).
+  double`: X87 merged with SSE is memory's, unless an integer came first). A record of 16 bytes with a `__float128`
+  in it (SSE, SSEUP: vector registers) stayed memory's until #4096; the path now leaves a unit that passes or
+  returns one.
 - **A packed record** was memory's too wherever a member was wider than a byte. The rule is narrower: it is
   memory's where a member isn't at a multiple of its type's alignment, and a `struct { int a; int b; }` that is
   packed is one register's. Against code compiled by clang both were wrong, in either direction (a caller by one
@@ -2224,6 +2323,307 @@ the generator's start interns some 200 builtin and attribute names and takes 22 
 is read twice (`lane.c`'s policy and `tape_huge_way`), and the input's size is taken twice (`c_tape_compile`'s
 `stat` and the front's `fstat`).
 
+### A small unit's memory (#3820)
+
+At the switch (#3820, #3817's step 1) the empty unit was the one input of G1's four that the tape path compiled slower
+than the direct path it replaced: 500 compiles took 80.87 ms against 74.97, 12 K more of the user's cycles and 53 K
+more of the kernel's a compile ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-switch-g1-3820-2026-12-05)).
+The 9700X gives every mapping huge pages: the front's heap took one at its state's first write, which the kernel
+clears whole, where the direct path's arenas were of base pages and an empty unit wrote some 80 of them.
+
+A unit is **small** (`front_small_unit`) when its main file is under 64 KB, it has no `-include`, and its bytes hold
+no "incl", "impo" or "embe" (one scan, 64 bytes a step, that stops at the first): it reads its main file and the
+predefined macros alone. A small unit's heap is of base pages, its identifier table starts at 2,048 slots and its
+tables at `front_small_sizes`, which grow as any unit's do, and one `MADV_POPULATE_WRITE` brings the pages of its
+slots, its tables and the texts the setup copies in after them, whose first bytes an empty unit writes. A populated
+page costs the kernel about 1.6 K cycles and a fault 2.1 K, so the call pays while more than three of four of its
+pages are written: a small unit's window is 512 tokens and its segment 128, which size the tables no small unit
+grows (the tape, the raw sink, the lexer's word lists), the paste sink is made at its first use, and the call ends
+at the page the texts end in. An empty unit populates 52 pages of the front's heap and writes 47. For every unit:
+one `fstat` fewer, the ELF writer's tables in one span, the front's directory arrays and the generator's fixed
+tables at their states' ends (a unit that uses none of them writes none of their pages), `tape_intern` looks a name
+up in place, without its 4 KB padded copy, and the system's huge-page mode is read where a span first asks for huge
+pages (`BUSTER_TAPE_HUGE_UNREAD`), which an empty unit's spans never do.
+
+On the 9700X, 500 empty compiles and the direct path's in the same rounds (the record's `small3-probe`, 16 rounds):
+71.68 ms against 72.71, with 93.3 M user cycles against 98.4 M and the kernel's the same (293.6 M against 293.5 M).
+Lua's units, which aren't small, were as before. At the switch's last commit, G1's four inputs against c84011a1's
+direct path (the record's `final`, each a Release build of its own tree):
+
+| Corpus (rounds) | Direct path | Tape path | Change | User cycles | Kernel cycles |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `sqlite3.c` (11) | 17.49 ms | 14.28 ms | **-18.4%** | 84.0 M to 69.5 M | 11.7 M to 8.4 M |
+| Lua's 33 units (11) | 54.77 ms | 37.43 ms | **-31.7%** | 212.2 M to 144.2 M | 88.4 M to 61.1 M |
+| musl's 1,355 units (5) | 1,063.7 ms | 919.0 ms | **-13.6%** | 3,478 M to 2,837 M | 2,375 M to 2,213 M |
+| 500 empty units (11) | 76.25 ms | 73.82 ms | **-3.2%** | 99.9 M to 92.5 M | 310.4 M to 304.5 M |
+
+Looked at and left (the record has each probe):
+
+- **Fewer page tables.** The tables every unit writes in the reservation's first 768 MB, aligned to a gigabyte, so
+  that an empty unit's pages need fewer of the kernel's tables of 2 MB entries: the empty unit moved by nothing
+  (72.65 ms against 72.51) and Lua's units by less than their rounds spread.
+- **No populate.** A small unit's pages faulted one at a time cost 4.2 ms more of the 500 compiles.
+- **The start's code order.** An empty unit's `-c` ran 265 functions, 227 of them in `.text` outside the start's
+  order, in 17 windows of 64 KB: the include search's setup, the options the tape path's driver reads, the path's
+  own unit. `cmake/BusterStartOrder.txt` was traced before the switch; tracing it again with the tape path's `-c` is
+  the next step for the executable's faults (4 more than the direct path's on the 9700X, its binaries on tmpfs).
+
+### Homes: locals in callee-saved registers (#3820)
+
+#3817's G1 also asks that the code of a plain `-c` be no slower than the direct path's build (c84011a1). At the
+switch three programs of seven were slower: Lua's `calls` by 18.9%, its `arithmetic` by 4.8%, the musl workload by
+5.3%. The tape path kept every local and parameter in the frame, so a loop's counter was loaded and stored at each
+use; `luaV_execute`'s `pc`, `base` and `k` were memory operands of most of its instructions.
+
+- **The census** (`tape_cc_census`), before a body's code: its tokens 59 a step, classed by one `vpermi2b` of their
+  kinds, the body's end found where the braces' running sum comes back to the depth (a prefix sum of the step's
+  lanes, done only in a step with as many `}` as the depth). The names it counts are compressed out of each step;
+  a name's count is a gather, a conflict count and a scatter into a table by identifier, stamped by the function's
+  serial so that no function clears it. Marks keep a name out: an address taken (`&x`, and `&((x))` through a run
+  of parentheses where a `)` follows the name; not `&p->m`, `&a[i]`, Lua's `&((base + i)->val)` or its `&(ra)->val`,
+  where a member or an element follows that `)`), a record's
+  object (`s.m`, `struct s x`), an array, an object of a type no register holds (`double x`, a typedef's name before
+  it whose type isn't of `BUSTER_TAPE_CLASSES_HOME`), a label, a parameter of such a type, and a name a file-scope
+  binding has now (a local would hide it only from its declaration on). It stops on `asm`, a call of setjmp's family
+  (clang's list, interned at a unit's first census), a run of parentheses after an `&` that leaves the window where
+  the next step can't see the `&`, or a body of more than 262,144 tokens. Of the names counted three times or more,
+  the five greatest counts are chosen.
+- **Runs of parentheses.** The run's first parenthesis, added to the step's mask of parentheses, carries through the
+  run to the token after it: one addition finds every run's name. A step reads a name past its own tokens (to three
+  past) only where the next step can't see its `&` (a run through the step's last two lanes), and marks it whatever
+  follows, as it can't see what follows a name in the window's last lane. The marks of all steps are kept, so a step
+  that marked a name it couldn't see past would win over the next one, which sees it all: Lua's `&(ra)->val` kept ra
+  from a home that way. An address the census misses still leaves the path: `tape_cc_address` refuses the address of
+  a home.
+- **A home** is one of rbx, r12, r13, r14, r15. A declaration of a chosen name whose type a register holds (not
+  volatile, aligned no further than its size, no asm label) takes the next one the first time and the same one after;
+  the register is held from the declaration until its scope closes (`home_held`, cleared by `tape_cc_scope_close`),
+  so a block's declaration of a name an outer scope's home holds takes a slot of the frame. A parameter is moved from
+  its register (or its stack slot) into its home. A home keeps one byte of the frame, its place among the scope's
+  slots, which `tape_cc_local_again`'s redefinition check reads.
+- **Frames.** The prologue pushes the chosen registers after `rbp`; each return restores them from their slots and
+  `leave; ret`. At the function's end, the saves of registers no declaration took are cut (the pushes' tail a nop,
+  each return's restores int3s after its `ret`), for up to 64 returns. The FDE says where each is saved, and DWARF
+  writes a home's location as `DW_OP_reg3` or `reg12` to `reg15`.
+- **Operands.** A home is a LOCAL whose register is its object: `tape_x_rb_any` writes mod 11 for it, and an
+  operand through a pointer (IND) never has a home as its base. `-DBUSTER_TAPE_HOME_CHECK` builds a generator that
+  traps where a home's register would be used as a memory base.
+
+`luaV_execute` (43,370 tokens) had no homes at first: the census stopped at 32,768 tokens and at every `&((`, which
+Lua's `s2v` and `gco2*` macros write dozens of times. With both lifted it saves all five registers and its frame
+operands fall from 3,097 to 1,707. Its `ra`, named 240 times (after `i` and `pc`), was still marked by
+`&(ra)->val`; read as a member's, it takes a home in all 80 of its declarations, with `base`, `ci`, `pc` and `i`, and
+the frame operands fall to 1,635.
+
+What checks it: `test-tape` (its `-g` probe captures the callee-saved registers at the marked line and follows each
+frame's prologue pushes, so the programs' marked lines read their homes; the census's unit puts `&` and its name at
+every lane of a step, and removing the run's marks, any of the three lanes read past the step, the last lane's `)` or
+the halt each fails it, as does a member two tokens after the name taken for one after its `)`); the check build
+over Lua's units, `sqlite3.c` and musl's (the verdicts main gives, no trap, and a planted misuse traps); and random
+units against clang (functions of often-named locals in nested scopes that declare names again, loops with returns,
+calls between them, more than six parameters, addresses taken through one to five parentheses, elements read through
+`&(p)[i]`, a checksum of every function's results): 2,632 ran with no difference.
+
+The compile's count (G2) first rose by 1.32% on `sqlite3.c`: the instrumented build counts each call of a function
+and each `?:` arm, and an operand's home test, a local's load and the home's choice ran for most operands and
+declarations. As macros, and with selects of masks, it is +0.12%.
+
+Measured on the 9700X ([tape-homes-3820-2026-12-05](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-homes-3820-2026-12-05)),
+task-clock medians of 21 runs against the direct path's build (c84011a1), main's tape path before them in brackets:
+Lua's `calls` -11.6% (+20.6%), `arithmetic` -11.7% (+8.2%), `closures` -16.6% (-0.3%), `strings` -21.2% (-7.2%),
+`tables` -23.7% (-1.4%), the musl workload -1.0% (+5.3%) and `speedtest1` -19.4% (-10.2%), every output the same.
+G1's compile stays faster than the direct path's: `sqlite3.c` 14.96 ms (17.57), Lua's 33 units 38.97 ms (55.87),
+musl's 1,355 units 920 ms (1,063), an empty unit 500 times 71.5 ms (74.4). Against main's tape path the homes cost
+`sqlite3.c` 4.1% (7.6 M instructions: the census reads every body's tokens first) and the other corpora under 1%.
+
+## The front on a thread of its own (#3743)
+
+The owner's answer on 2026-12-05 to what "one core" holds: both of its hardware threads, each way reported. So the
+path has a second way to run, asked for with `--tape-pipe` (or `BUSTER_TAPE_PIPE`): the front on a thread of its
+own, a few windows ahead of the generator (`c_tape_pipe.c`). The object is the one thread's byte for byte, with
+`-g` too, and a unit is left for the same reason; a compile whose affinity holds it to one CPU stays on one thread,
+a unit that ends in its first window never starts the thread ([units too small to gain from
+it](#units-too-small-to-gain-from-it-3743)), and without the option nothing runs differently.
+
+Whole processes on the 9700X at `3807becb` and this change, 30 runs a reading, two or three readings in turn; one
+thread is CPU 3, one core is CPUs 3 and 11 (its two threads), two cores are CPUs 3 and 4; milliseconds and, for the
+head's, GB/s of the unit's distinct input bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-pipe-3743-2026-12-05)):
+
+| | bytes | one thread before | one thread | piped, one core's two threads | piped, two cores |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `sqlite3.c` | 9,507,037 | 12.96 | 12.90, 0.74 | 11.06, 0.86 | 9.02, 1.05 |
+| RAD metagen | 8,368,654 | 8.62 to 8.88 | 8.85, 0.95 | 8.07, 1.04 | 6.71, 1.25 |
+| RAD server | 8,906,448 | 10.07 | 10.02, 0.89 | 9.22, 0.97 | 7.62, 1.17 |
+| RAD radbin | 10,258,136 | 15.89 | 15.86, 0.65 | 13.82, 0.74 | 11.01, 0.93 |
+| RAD radlink | 11,155,298 | 19.50 to 19.84 | 19.05 to 19.38, 0.58 | 16.53, 0.67 | 13.05, 0.85 |
+| RAD GUI | 35,509,826 | 55.00 | 55.03, 0.65 | 48.11, 0.74 | 37.28, 0.95 |
+
+On one core that is 1.17 times one thread's throughput for `sqlite3.c` and 1.14 for RAD's five (108.9 ms to
+95.8); on two cores 1.43 and 1.44. The one-thread path reads 0.1% more instructions than before (159.06 M for
+158.89 M on `sqlite3.c`: the generator reaches the identifier table through a pointer, `Tape.names`) and the same
+cycles within the readings (64.8 M for 65.1 M). A piped compile on one core is 17.0 ms of CPU time for one
+thread's 12.7 and 8.6 M of the kernel's cycles for 4.9 M; where both threads share one CPU's queue it would only
+lose, which is why it has to be asked for. With the choice of CPUs left to the kernel (ten of them allowed),
+`sqlite3.c` read 9.2 to 9.6 ms.
+
+**How.** The front's thread fills windows as it does on one thread, each from its first token, into a ring of four
+buffers, and publishes each with the places of the tables its tokens index. The generator reads through a tape of
+its own, the pipe's view: where the one-thread path calls `tape_refill`, `tape_pipe_refill` makes the next
+published window the view's and gives the one before back. A window the generator keeps no token before is read
+where the front wrote it; a few kept tokens are copied into the 2,048 tokens of room each buffer has before its
+window; more go with the window into arrays of the pipe's own. On `sqlite3.c` 42 of the 43 windows are read in
+place and one behind one kept token. Everything the generator reads was settled before its window was published:
+the front's heap frees nothing, so a table that grows leaves its old place good for the windows published with it,
+and a name's text is asked through a table by id that no growth moves (`TapeIdents.name_of`), the generator's own
+late names (the vector builtins' and setjmp's family's) interned before the front's thread starts. The generator joins the front's thread when it takes the unit's last
+window, so deferred bodies, debug information and the object run with the front at rest. A thread that waits reads
+the other's word 128 times and then sleeps on a futex. `mwaitx` before the sleep, as `lane.c`'s waits have, lost:
+11.41 ms with a millisecond of it, 11.25 with 20 us, 11.19 with none (and 20.4, 17.7 and 17.1 ms of CPU time): a
+thread asleep in the kernel leaves its sibling more of the core than one waiting in user mode. Rings of 2, 8 and 16
+windows and windows of 1,024 to 8,192 tokens were each no better than four windows of 16,384 (a wait costs some
+7 K cycles, so small windows pay for their number; a longer ring only lets the front run further ahead of a
+generator that is behind anyway).
+
+**Why 1.17 and not 2.** Two measurements bound it. Two compiles of `sqlite3.c` at once on one core's two threads
+take 18.74 ms each for one's 12.77 alone: a core gives two busy threads 1.36 times what it gives one. And the two
+stages aren't busy together for long: the unit begins front-bound and ends generator-bound. The first window of
+`sqlite3.c` is published 1.07 ms into the compile (the front has read 74 files and defined 1,855 macros for 16,384
+tokens, and the generator has waited 0.9 ms); the next seven take the front 150 to 530 us each for the generator's
+200; from the ninth on the front fills a window in 105 to 135 us and then waits, 45% of its time, on a generator
+that needs 195 to 205. With the front's work f and the generator's g in milliseconds alone, and each thread at
+0.63 of its speed while the other runs, a stretch where the generator never waits takes g + 0.59 f: what the
+second thread saves is 0.41 of the work moved onto it. A split with both threads always busy would take
+(f + g) / 1.26: about 10.3 ms for this file, 0.9 GB/s, against the 11.06 measured. That is this shape's ceiling on
+one core, whatever the split: function bodies compiled on both threads, behind a front that shares one of them,
+would reach it, and would go on to more cores as this pipe cannot (its third core has nothing to do).
+[That design has been measured in emulation](tape-bodies.md) and is not built: free of its own costs it would
+come within 1% of that ceiling (10.69 ms where the pipe measured 11.41 and one thread 13.38 that day), but
+recording the bodies, compiling them apart and merging them costs more than is left to gain, and on more cores it
+gains on the third and stops, behind a front that is one thread.
+
+**What it leaves.** The kernel's work moved into the waits (the generator's first 0.9 ms, the front's 45% late in
+the unit) is worth at most its share of the cycles times that 0.41: under 3%. The front's early stretch is the
+headers' and the macros' (a quarter of its samples there are the kernel's: pages cleared for what it reads and
+defines), the generator's late one is the dispatch this page already describes. Neither changes with a second
+thread; both get every later gain of their stage in full, where on one thread each stage's gain is diluted by the
+other.
+
+[`test-tape`](commands/tape.md#test-tape) compiles every one of its programs and refusals both ways, at every
+window size, with `-g` and without; 6,747 units of `tests/`, musl 1.2.5 and SQLite compiled both ways gave the same
+status, messages, reason for leaving and object (1,941 of them the tape path's), as did RAD's five with `-g` and
+without. CI holds that in standing checks, each of which says whether its compiles piped and fails on a planted
+fault ([the tape guide](commands/tape.md)): `test-tape` under ThreadSanitizer as well, the paths' differential's
+third compile of every file in `tests/` and c-testsuite's programs, and the SQLite, testfixture and RAD builds' piped
+compile of each unit the tape path wrote. `c_tape.c` poisons the names of the tape's own identifier table and the
+front's state for the generator, so that it reads `Tape.names` alone.
+
+### Units too small to gain from it (#3743)
+
+The thread above started with the compile: before the generator had a window to read, the front's thread was filling the
+first. A unit that ends in that window (an empty one, 21 of Lua's 33, all but two of musl's 1,355) then paid for a
+thread that only took over work its caller would have done, and for the tables the pipe made for it. Now the generator
+fills the first window itself, by `tape_refill` as on one thread, and starts the front's thread right after it, where
+the unit goes on and the compile may run on two CPUs: the front fills the second window while the generator reads the
+first. Until then the pipe has made nothing: the table of names by id (`TapeIdents.name_of`, from the ids interned so
+far), the generator's late names, the ring's buffers, the scratch arrays and the question of the CPUs it may use are all
+`tape_pipe_start`'s. A unit of one window compiled piped is one thread's compile through the pipe's view of the tape: an
+empty unit's whole process read 296,418 user instructions and 84 page faults where `-c --tape` read 295,911 and 83
+(`perf stat -r 200`); plain `-c` read 293,753, the 2,158 between them the driver's parsing of one more option. The
+standing checks above are checks of the thread, so their piped compiles start it before the unit's first window
+(`CTapeRequest.tape_pipe_thread`, which `BUSTER_TEST_TAPE_PIPED` asks for), as `test-tape` does beside the path's own
+start: c-testsuite's programs, nearly all of one window, still run through it.
+
+Whole lists by `runlist` on the 9700X (a compile after another, each a process of its own), at `f2820d7c` (main) and
+this change; milliseconds for the list, the median of 11 rounds (the empty units, Lua's), 7 (`sqlite3.c` ten times), 9
+(RAD's five) or 5 (musl's), the configurations in turn within each round, each on the CPUs its row names, one thread on
+the same CPUs as the pipe; "any" is every CPU the host has online (0 to 9 and 11 to 15), the kernel's choice
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-pipe-small-3743-2026-12-06)):
+
+| | CPUs | one thread | piped, main | piped |
+| --- | --- | ---: | ---: | ---: |
+| 500 empty units | 3 | 89.98 | | |
+| | 3, 11 | 103.29 | 126.90 | 103.17 |
+| | 3, 4 | 85.20 | 100.40 | 86.43 |
+| | any | 86.54 | 100.90 | 88.53 |
+| Lua's 33 | 3 | 38.97 | | |
+| | 3, 11 | 43.07 | 44.43 | 42.85 |
+| | 3, 4 | 41.13 | 40.05 | 41.12 |
+| | any | 46.97 | 45.93 | 44.95 |
+| musl's 1,355 | 3 | 1,037.3 | | |
+| | 3, 11 | 1,123.9 | 1,256.9 | 1,121.4 |
+| | 3, 4 | 1,086.6 | 1,121.5 | 1,074.1 |
+| | any | 1,221.0 | 1,265.9 | 1,213.7 |
+| `sqlite3.c`, 10 times | 3 | 133.26 | | |
+| | 3, 11 | 138.79 | 114.97 | 114.61 |
+| | 3, 4 | 139.15 | 94.43 | 95.02 |
+| | any | 141.60 | 98.07 | 100.62 |
+| RAD's five | 3 | 116.03 | | |
+| | 3, 11 | 118.80 | 100.85 | 100.63 |
+| | 3, 4 | 117.26 | 80.55 | 79.57 |
+| | any | 118.79 | 81.95 | 82.27 |
+
+**One thread on the same CPUs.** A compile allowed CPUs 3 and 11 took 103.3 ms for the 500 empty units where one
+held to CPU 3 took 90.0, with no pipe opened: the kernel's cycles grow from 286 M to 425 M. So the first comparison,
+one thread on CPU 3 against the pipe on CPUs 3 and 11 (90.7 ms to 126.2 for the empty units, 38.7 to 43.4 for Lua's,
+1,039 to 1,252 for musl's), charged the pipe for the second CPU as well as for its thread. On the same CPUs main's
+pipe cost the empty units 47 us a compile on one core's two threads and 30 us on two cores, and musl's 12% and 3%.
+
+**What it costs now.** Where units end in their first window the pipe takes what one thread takes, within the readings'
+spread: the empty units 103.2 ms for 103.3 on one core, 86.4 for 85.2 and 88.5 for 86.5 on two cores and any CPU (2 to 4
+us a compile: of the 9.6 K user cycles an empty unit's piped compile spent over `-c`, 7.4 K were the option's parsing,
+which `--tape` costs too); musl's 1,121 for 1,124, 1,074 for 1,087 and 1,214 for 1,221. Every object and every reason
+for leaving was main's one-thread compile's, for all five sets.
+
+**What it gives up.** Where most units outlast their first window, main's start is still a little better on two cores:
+it set the generator up (`tape_cc_init`) while the front filled the first window, where now the generator fills that
+window itself first. `sqlite3.c`'s first window is 1.07 ms of headers and macros: 95.0 ms for main's 94.4 on two cores
+(0.6%; this change's first two versions read 95.1 and 95.4 for 92.8 in an earlier set of rounds), 100.6 for 98.1 on any
+CPU, 114.6 for 115.0 on one core. Lua's, 12 of whose 33 units go on past the first window: 41.1 for 40.1 on two cores,
+but 42.9 for 44.4 on one core and 45.0 for 45.9 on any CPU. RAD's five, whose windows are many: 79.6 for 80.6, 100.6 for
+100.8, 82.3 for 82.0.
+
+**Why after one window.** The generator filling 2, 4 or 8 windows before it starts the thread
+(`BUSTER_TAPE_PIPE_ALONE_WINDOWS`) changed nothing on the units of one window and cost the rest: `sqlite3.c` took
+99.7, 104.2 and 107.5 ms on two cores for 95.0 with one, and 116.1, 118.7 and 121.8 on one core for 114.6.
+
+**Why not a size.** A pipe only where the main file has 32 KB (or 256 KB), its thread from the start as main's, read
+as well as this change on the empty units, Lua's, musl's and `sqlite3.c` (94.6 and 93.9 ms on two cores). But RAD's
+units are main files of 2.6 KB to 44 KB that include the whole program: at 32 KB metagen's, the server's and radbin's
+get no pipe, and the five take 92.6 ms for 79.6 on two cores, 107.4 for 100.6 on one core and 93.4 for 82.3 on any
+CPU. A main file's size doesn't say what a unit holds; its first window does.
+
+**A whole build.** `runjobs` keeping 15 compiles running (every CPU the host has online) or 8, any CPU, 20 rounds for
+musl's units and 15 for the rest; one thread and piped by main's binary and this change's, milliseconds for the whole
+build and, after the slash, CPU time summed over its processes:
+
+| | jobs | one thread | piped, main | piped |
+| --- | ---: | ---: | ---: | ---: |
+| musl's 1,355 | 15 | 197.6 / 2,004 | 200.5 / 2,156 | 198.0 / 2,016 |
+| | 8 | 212.3 / 1,637 | 225.8 / 1,739 | 213.9 / 1,644 |
+| `sqlite3.c`, 30 times | 15 | 55.5 / 726 | 56.5 / 728 | 55.7 / 723 |
+| | 8 | 73.3 / 533 | 59.5 / 640 | 59.7 / 638 |
+| RAD's five, 6 times | 15 | 129.3 / 1,217 | 114.5 / 1,326 | 114.4 / 1,325 |
+| | 8 | 155.3 / 939 | 127.9 / 1,182 | 127.2 / 1,174 |
+
+(One thread by this change's binary read within 1.5 ms of main's.) In musl's build, where all but two units are one
+window, main's pipe cost 6.4% at 8 jobs and 7.6% more CPU time at 15; this change's reads 213.9 ms for 212.3 and 2,016
+ms of CPU time for 2,004, within the rounds' spread. Where units are large the pipe gives the build the CPUs its
+compiles leave idle: `sqlite3.c` 30 times at 8 jobs takes 18% less time for 20% more CPU time, and RAD's units, whose
+compiles take 8.8 to 55 ms, 18% less at 8 jobs for 25% more and 11% less at 15, where the build's tail leaves CPUs idle;
+with every CPU busy (`sqlite3.c` at 15 jobs) it gives and costs nothing.
+
+**As a default.** Piping every tape compile that may run on two CPUs, as `--tape-pipe` asks now, would give a unit that
+outlasts its first window the overlap of its two stages: on any CPU (an unpinned compile) `sqlite3.c` ten times took
+100.6 ms for one thread's 141.6, RAD's five 82.3 for 118.8, 1.41 and 1.44 times one thread's throughput; a build of such
+units gains where its compiles leave CPUs idle and loses nothing where they don't. It would cost a unit of one window
+some 500 instructions and a page, which no list or build above can tell from one thread; a long unit more CPU time where
+both threads share a core (176.4 ms for 138.6 of `sqlite3.c` ten times on CPUs 3 and 11) and a little elsewhere (145.9
+for 142.2 on any CPU, 722.6 for 718.8 at 15 jobs); and each piped compile the ring's four buffers of the front's heap
+(0.7 MB, 1.5 MB with `-g`) and a second thread. Not measured: hosts with fewer CPUs, other loads beside the build, and
+builds that already run more jobs than CPUs. Whether `-c` pipes without being asked is the owner's decision; the option
+stays as it is.
+
 ## What is left to take out
 
 In the order of what the measurements above say each is worth; cycles of a compile on the 9700X at the generator's
@@ -2271,3 +2671,17 @@ from its place costs what the order saves. Two of its readings correct this page
 statements changes, a misprediction of the generator is worth 46 to 52 cycles, not 18, which makes its
 mispredictions some 20 M of its 32 M cycles; and the 0.27 to 0.30 mispredictions a token above are source order's
 floor (the same dispatch over the same statements sorted has 0.107).
+
+[The supply of the path's own code has been measured too](tape-supply.md), as the premise of three more candidates
+(the code laid out by a trace of a compile; statements in sorted order, set aside by a vector pass; a body in two
+passes with a tape of operations between them), and it is worth nothing. Layouts that take out a third of the
+instruction fills and of the taken branches leave a compile within +0.0 to +2.4% on one thread, which is within what
+a placement moves it; two compiles on one core's two threads read 1 to 2% ahead, in one build at one placement.
+What that study leaves is a price, in two parts. A mispredicted branch that is the last of its work to finish costs
+the cycles it waits from its dispatch to its completion, plus 14: 20 at the least, 32.5 in `sqlite3.c`. Where older
+work that the next step waits for outlasts the branch, the restart hides behind it, down to nothing. The
+processor's samples put the compile's between 14.0 and 32.5 cycles each, 11 to 26 M of its 71 M user cycles (the
+fits above, 30 to 52, are at that range's top or over it). They also say where the lateness is. The waits above
+the least are 6 to 10 M over the whole compile, and 1.2 to 1.4 M of that is two jumps, the statement loop's on a
+statement's first token and the expression loop's on an expression's first pair, each found out 24 cycles after its
+dispatch with nothing to hide behind. The count, about one a token, is still what bounds this shape.
