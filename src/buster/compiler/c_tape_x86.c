@@ -640,6 +640,12 @@ struct TapeCC
     uint32_t live_gp;          // and the registers free there
     uint32_t live_xmm;
     uint32_t constant;         // nesting of constant expressions: a GOT object's name stays its symbol
+    // What code that isn't kept did that its bytes don't show (#4122): a volatile object's read it skipped, a comma's
+    // left operand that isn't a constant. __builtin_constant_p's argument starts it at 0 (tape_cc_constant_p).
+    uint32_t unseen;
+    // 1 while the innermost constant expression is __builtin_constant_p's argument: its commas are the answer's
+    // (TapeCC.unseen), not a constant initializer's (tape_expr_comma).
+    uint32_t constant_p;
     // What the full pipeline's checks ask of an operation's place (#3820): code no path reaches is quiet where a
     // statement after a return or a jump, or a branch a constant condition never takes, is (clang's
     // DiagRuntimeBehavior); a condition's constant, for the statements' reachability (BUSTER_TAPE_CONDITION_*).

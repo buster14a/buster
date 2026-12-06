@@ -351,9 +351,12 @@ static bool tape_cc_constant(TapeCC* cc, TapeValue* out)
 {
     tape_cc_dead_enter(cc);
     cc->constant += 1;
+    const uint32_t constant_p = cc->constant_p;
+    cc->constant_p = 0;
     tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
     TapeValue* const v = cc->vtop;
     (void)tape_cc_decay(cc, v);
+    cc->constant_p = constant_p;
     cc->constant -= 1;
     const TapeValue value = *v;
     tape_cc_discard(cc, v);
