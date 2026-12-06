@@ -1453,6 +1453,12 @@ clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "${sanitizer_flags
 mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)
 clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "${sanitizer_flags[@]}" tests/driver/tier1_float_exceptions.c -o build/test-driver-tier1-float-exceptions
 ./build/test-driver-tier1-float-exceptions "$BUSTER_COMPILER" "$(command -v clang)"
+== Test unsigned floating truncations' results and exception flags in both tiers
+# #4271: float/double to unsigned 32/64 bits, register and load operands, all rounding modes and both range edges;
+# x86-64-v4 and AVX-512F without AVX512VL, Tier 0 and strict verified Tier 1, against Clang under FENV_ACCESS.
+mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "${sanitizer_flags[@]}" tests/driver/float_unsigned_truncation.c -o build/test-driver-float-unsigned-truncation
+./build/test-driver-float-unsigned-truncation "$BUSTER_COMPILER" "$(command -v clang)"
 == Test Tier 1's truth values across blocks, stored constants, identities and computed-goto dispatch against native and shape oracles
 # #2554: the subject compiles at Tier 1 with no fallback, by both host paths, and runs against Clang's oracle; objdump
 # checks that the truth values became branches, constants are stores' immediates, no shift by zero is left, each

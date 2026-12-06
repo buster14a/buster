@@ -2967,8 +2967,14 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                     }
                     else if (top.token == TAPE_COLON)
                     {
-                        // values: the condition, the arm it chooses when true, the other.
-                        TapeConst chosen = values[vcount - 3u].value != 0 ? values[vcount - 2u] : values[vcount - 1u];
+                        // values: the condition, the arm it chooses when true, the other. The chosen arm takes the
+                        // type both arms make, the other unevaluated (#4206: `(1 ? -1 : 0u) < 0` is 0).
+                        const TapeConst x = values[vcount - 2u];
+                        const TapeConst y = values[vcount - 1u];
+                        TapeConst chosen = values[vcount - 3u].value != 0 ? x : y;
+                        chosen.is_wide = (uint8_t)(x.is_wide | y.is_wide);
+                        chosen.is_unsigned = (uint8_t)((x.is_unsigned && (x.is_wide || !y.is_wide)) || (y.is_unsigned && (y.is_wide || !x.is_wide)));
+                        chosen = tape_const_normalize(chosen);
                         chosen.questioned |= values[vcount - 3u].questioned;
                         chosen.made = 0;
                         vcount -= 2;

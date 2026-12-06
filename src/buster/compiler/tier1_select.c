@@ -473,7 +473,8 @@ typedef enum Tier1SelectRule
 // - FROM_UNSIGNED, uitofp of an integer narrower than 64 bits: its zero extension's, which the 32-bit form converts
 //   exactly below 2^16 and the 64-bit form of the scratch register's copy for an I32;
 // - TO_SIGNED and TO_UNSIGNED, fptosi to 8 to 64 bits and fptoui to 8 to 32: cvttss2si or cvttsd2si, a narrow result
-//   zero-extended into its canonical storage, and an unsigned 32-bit one converted to 64 bits, whose low 32 are its;
+//   zero-extended into its canonical storage. An unsigned I32 uses the target's vcvtts*2usi where admitted (#4271),
+//   raising invalid outside its range; other targets convert to signed 64 bits and keep the low 32;
 // - RESIZE, fext and ftrunc: cvtss2sd and cvtsd2ss;
 // - FROM_BITS and TO_BITS, a bitcast between an F32 and an I32 or an F64 and an I64: movd or movq.
 // Each conversion to a floating value zeroes its destination first (xorps), but a resize: cvtsi2s* writes its low
@@ -860,8 +861,8 @@ struct Tier1SelectHoles
     bool sse;
     // The target has AVX2 (Tier1EmitPrepared.avx2): without it, a VEX target's 32-byte vectors take AVX's forms alone.
     bool avx2;
-    // The target's unsigned qword register conversions (tier1_select_unsigned_qword_forms): bits 0 and 1 allow the one
-    // to float and to double, bits 2 and 3 the truncation from float and from double (#4235).
+    // The target's unsigned conversions (tier1_select_unsigned_qword_forms): bits 0 and 1 allow a qword to float and
+    // to double, bits 2 and 3 the truncation from float and from double to a qword (#4235), bits 4 and 5 to a dword (#4271).
     uint8_t unsigned_i64_float_forms;
     // The opmask register a floating select's blend may write (TIER1_RULE_FLOAT_BLEND, #2842), k1, or 0 for none: the CFG
     // consumer's where the target has AVX512VL and the function has no mask values, so that no opmask register holds a
@@ -3687,9 +3688,12 @@ static Tier1SelectRecords tier1_select_expand(const Tier1SelectHoles* holes)
         case BUSTER_TIER1_FLOAT_TO_SIGNED:
         case BUSTER_TIER1_FLOAT_TO_UNSIGNED:
         {
-            // An unsigned 32-bit result is the low half of the 64-bit conversion, whose range holds it.
+            // The unsigned dword form raises invalid at its own range's limits (#4271). Without it, preserve the
+            // signed qword conversion whose low half holds every in-range unsigned dword.
+            const bool native_unsigned = holes->scale == BUSTER_TIER1_FLOAT_TO_UNSIGNED && width == 4 && (holes->unsigned_i64_float_forms & (source_width == 4 ? 16u : 32u)) != 0;
             const bool wide = width == 8 || (holes->scale == BUSTER_TIER1_FLOAT_TO_UNSIGNED && width == 4);
-            tier1_select_append(&result, tier1_select_register_record(tier1_select_float_forms(source_width)->to_integer[wide], destination, tier1_select_vector_register(holes->left)));
+            const uint16_t form = native_unsigned ? (source_width == 4 ? X86_FORM_VCVTTSS2USI_R32_XM32 : X86_FORM_VCVTTSD2USI_R32_XM64) : tier1_select_float_forms(source_width)->to_integer[wide];
+            tier1_select_append(&result, tier1_select_register_record(form, destination, tier1_select_vector_register(holes->left)));
             if (width < 4)
             {
                 tier1_select_append(&result, tier1_select_register_record(width == 1 ? X86_FORM_MOVZX_R32_RM8 : X86_FORM_MOVZX_R32_RM16, destination, destination));
@@ -3766,6 +3770,12 @@ static Tier1SelectRecords tier1_select_expand(const Tier1SelectHoles* holes)
             // An unsigned I64 (#4235), which a plan folds only for a target with the EVEX form, as #3767's from a qword:
             // vcvttss2usi or vcvttsd2usi of the loaded value. A consumer whose target lacks it refuses the record.
             record.form = holes->source_width == 4 ? X86_FORM_VCVTTSS2USI_R64_XM32 : X86_FORM_VCVTTSD2USI_R64_XM64;
+        }
+        else if (holes->condition == BUSTER_TIER1_FLOAT_TO_UNSIGNED && width == 4 && (holes->unsigned_i64_float_forms & (holes->source_width == 4 ? 16u : 32u)) != 0)
+        {
+            // The same single-use load proof applies at every target. Its native unsigned dword form also preserves
+            // the conversion's invalid flag at the dword limits, as the register form does (#4271).
+            record.form = holes->source_width == 4 ? X86_FORM_VCVTTSS2USI_R32_XM32 : X86_FORM_VCVTTSD2USI_R32_XM64;
         }
         else
         {
@@ -4274,7 +4284,8 @@ struct Tier1SelectForest
     // bits 2 and 3 (tier1_select_unsigned_qword_forms): an unsigned I64's single-use load folds into the precision's
     // (#3767), and a floating value's single-use load into its truncation to an unsigned I64 (#4235). Their register
     // path's software sequences, any other target's, read their source several times, so the plan decides the fold and
-    // not the expansion. 0 folds none.
+    // not the expansion. Bits 4 and 5 also name the truncation to an unsigned dword (#4271), whose load folds with
+    // or without the native form. 0 folds no unsigned I64 conversion.
     uint8_t unsigned_qword_forms;
 };
 
@@ -9428,7 +9439,7 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
         .function = function,
         .symbol_access = symbol_access,
         .symbol_count = symbol_access != 0 ? symbol_count : 0,
-        .unsigned_qword_forms = unsigned_qword_forms & 15u,
+        .unsigned_qword_forms = unsigned_qword_forms & 63u,
     };
     if (!arguments)
     {
@@ -9865,7 +9876,7 @@ static Tier1SelectError tier1_select_plan_verified(const IrFunction* function, c
 }
 
 // Whether a target allows vcvtusi2ss (bit 0) and vcvtusi2sd (bit 1) from a qword, and vcvttss2usi (bit 2) and
-// vcvttsd2usi (bit 3) to one (AVX512F's): an unsigned I64's conversion's single record, from a register
+// vcvttsd2usi (bit 3) to one, and their dword truncations (bits 4 and 5, #4271). These AVX512F forms convert from a register
 // (Tier1SelectHoles.unsigned_i64_float_forms) or, folded by a plan for the target, from its load
 // (Tier1SelectForest.unsigned_qword_forms, #3767 and #4235).
 static uint8_t tier1_select_unsigned_qword_forms(const uint8_t* allowed_forms)
@@ -9873,7 +9884,9 @@ static uint8_t tier1_select_unsigned_qword_forms(const uint8_t* allowed_forms)
     return (uint8_t)(x86_target_form_allowed(allowed_forms, X86_FORM_VCVTUSI2SS_X_X_RM64) |
                      (x86_target_form_allowed(allowed_forms, X86_FORM_VCVTUSI2SD_X_X_RM64) << 1) |
                      (x86_target_form_allowed(allowed_forms, X86_FORM_VCVTTSS2USI_R64_XM32) << 2) |
-                     (x86_target_form_allowed(allowed_forms, X86_FORM_VCVTTSD2USI_R64_XM64) << 3));
+                     (x86_target_form_allowed(allowed_forms, X86_FORM_VCVTTSD2USI_R64_XM64) << 3) |
+                     (x86_target_form_allowed(allowed_forms, X86_FORM_VCVTTSS2USI_R32_XM32) << 4) |
+                     (x86_target_form_allowed(allowed_forms, X86_FORM_VCVTTSD2USI_R32_XM64) << 5));
 }
 
 static X86Instruction tier1_select_memory_holes(const Tier1SelectPattern* pattern, const uint8_t* registers, uint32_t first)
