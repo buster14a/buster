@@ -2443,6 +2443,172 @@ static void check_test_driver_tier1_schedule(CheckTest* test, const char* clang,
     unlink(reference);
 }
 
+// #4231's fixture: values a vector instruction keeps in the IR's extra array past its direct operands, which the
+// preallocation scheduler and the operand sink move. A vpermi2b's table (#4231's perm.c: a ^ b, which the pre scheduler
+// places after the index's sums) and a scatter's stored row and its mask (placed after the product), and a loop of each
+// (sink.c: the pointer's increment sinks past the load of the table, or of the row with the mask computed between them).
+// Both passes renamed a, b, c, phis' incomings and calls' arguments alone, so that such a value kept its old number: the
+// pre scheduler's shuffle read another vector, and the sink's loop failed the optimizer's verification (an operand of
+// another type).
+static const char check_test_tier1_shuffles_source[] =
+    "#include <stdio.h>\n"
+    "typedef char V __attribute__((vector_size(16)));\n"
+    "typedef int I4 __attribute__((vector_size(16)));\n"
+    "typedef unsigned U4 __attribute__((vector_size(16)));\n"
+    "__attribute__((noinline)) void shuffle(V* out, const V* src)\n"
+    "{\n"
+    "    V a = src[0], b = src[1], c = src[2];\n"
+    "    V table = a ^ b;\n"
+    "    V idx = (b + c) ^ (a + c);\n"
+    "    *out = __builtin_ia32_vpermi2varqi128(a, idx, table);\n"
+    "}\n"
+    "__attribute__((noinline)) void shuffle_loop(V* out, const V* src, unsigned n, V a, V idx)\n"
+    "{\n"
+    "    while (n--)\n"
+    "    {\n"
+    "        const V* old = src;\n"
+    "        src = src + 1;\n"
+    "        V table = *old;\n"
+    "        *out++ = __builtin_ia32_vpermi2varqi128(a, idx, table);\n"
+    "    }\n"
+    "}\n"
+    "__attribute__((noinline)) void scatter_mixed(int* base, const I4* src, I4 idx)\n"
+    "{\n"
+    "    U4 a = (U4)src[0], b = (U4)src[1], c = (U4)src[2];\n"
+    "    I4 row = (I4)(a ^ b);\n"
+    "    I4 product = (I4)((b + c) * (a + c));\n"
+    "    unsigned char mask = (unsigned char)__builtin_ia32_cmpd128_mask(product, (I4)a, 1, 0xff);\n"
+    "    __builtin_ia32_scattersiv4si(base, mask, idx, row, 4);\n"
+    "}\n"
+    "__attribute__((noinline)) void scatter_loop(int* base, const I4* src, unsigned n, I4 idx, I4 limit)\n"
+    "{\n"
+    "    U4 sum = { 0, 0, 0, 0 };\n"
+    "    while (n--)\n"
+    "    {\n"
+    "        const I4* old = src;\n"
+    "        src = src + 1;\n"
+    "        unsigned char mask = (unsigned char)__builtin_ia32_cmpd128_mask((I4)sum, limit, 1, 0xff);\n"
+    "        I4 row = *old;\n"
+    "        __builtin_ia32_scattersiv4si(base, mask, idx, row, 4);\n"
+    "        sum += (U4)row;\n"
+    "    }\n"
+    "}\n"
+    "static unsigned long long digest(const void* bytes, unsigned length)\n"
+    "{\n"
+    "    const unsigned char* p = bytes;\n"
+    "    unsigned long long h = 14695981039346656037ull;\n"
+    "    for (unsigned i = 0; i < length; i++)\n"
+    "    {\n"
+    "        h = (h ^ p[i]) * 1099511628211ull;\n"
+    "    }\n"
+    "    return h;\n"
+    "}\n"
+    "int main(void)\n"
+    "{\n"
+    "    V input[8];\n"
+    "    V output[8];\n"
+    "    V a;\n"
+    "    V idx;\n"
+    "    for (unsigned j = 0; j < 8; j++)\n"
+    "    {\n"
+    "        for (unsigned k = 0; k < 16; k++)\n"
+    "        {\n"
+    "            input[j][k] = (char)(j * 9 + k * 3);\n"
+    "        }\n"
+    "    }\n"
+    "    for (unsigned k = 0; k < 16; k++)\n"
+    "    {\n"
+    "        a[k] = (char)(k * 5 + 1);\n"
+    "        idx[k] = (char)((k * 7 + 5) & 31);\n"
+    "    }\n"
+    "    shuffle(&output[0], input);\n"
+    "    printf(\"shuffle \");\n"
+    "    for (unsigned k = 0; k < 16; k++)\n"
+    "    {\n"
+    "        printf(\"%02x\", (unsigned char)output[0][k]);\n"
+    "    }\n"
+    "    printf(\"\\n\");\n"
+    "    shuffle_loop(output, input, 8, a, idx);\n"
+    "    printf(\"loop %016llx\\n\", digest(output, sizeof(output)));\n"
+    "    I4 rows[8];\n"
+    "    for (unsigned j = 0; j < 8; j++)\n"
+    "    {\n"
+    "        for (unsigned k = 0; k < 4; k++)\n"
+    "        {\n"
+    "            rows[j][k] = (int)(j * 0x01234567u + k * 0x10fedcbau);\n"
+    "        }\n"
+    "    }\n"
+    "    I4 lanes = { 2, 0, 3, 1 };\n"
+    "    int cells[4] = { 0 };\n"
+    "    scatter_mixed(cells, rows, lanes);\n"
+    "    printf(\"scatter %016llx\\n\", digest(cells, sizeof(cells)));\n"
+    "    I4 limit = { 0x40000000, 0, -0x40000000, 0x7fffffff };\n"
+    "    int sums[4] = { 0 };\n"
+    "    scatter_loop(sums, rows, 8, lanes, limit);\n"
+    "    printf(\"scatter loop %016llx\\n\", digest(sums, sizeof(sums)));\n"
+    "    return 0;\n"
+    "}\n";
+
+// The shuffles' fixture compiled for x86-64-v4 with VBMI by each scheduling variant under --verify, by the default path
+// (the passes are the IR's, after the checker's paths agree): each executable must print clang's build's, with no
+// internal failure and no function left to Tier 0; without the pre scheduler the sink must move the loops' increments,
+// and the pre scheduler must move instructions.
+static void check_test_driver_tier1_schedule_shuffles(CheckTest* test, const char* clang, const char* executable, const char* directory)
+{
+    char source[512];
+    char reference[512];
+    snprintf(source, sizeof(source), "%s/tier1-shuffles.c", directory);
+    snprintf(reference, sizeof(reference), "%s/tier1-shuffles-clang", directory);
+    const bool written = parse_test_write(source, check_test_tier1_shuffles_source, sizeof(check_test_tier1_shuffles_source) - 1);
+    char* clang_arguments[] = { (char*)clang, "-O0", "-march=x86-64-v4", "-mavx512vbmi", "-o", reference, source, NULL };
+    char* clang_text = NULL;
+    const bool referenced = written && check_test_driver_spawn(clang_arguments, &clang_text) == 0;
+    free(clang_text);
+    char expected[256] = { 0 };
+    const bool ran = referenced && check_test_driver_capture(reference, expected, sizeof(expected)) && expected[0] != 0;
+    check_test_expect(test, ran, "clang's build of the shuffles' fixture runs");
+    static const char* const variants[3] = { NULL, "--tier1-schedule=post", "--tier1-schedule=pre" };
+    uint64_t moved[3] = { 0 };
+    uint64_t sunk[3] = { 0 };
+    for (uint32_t v = 0; ran && v < 3; v += 1)
+    {
+        char output[512];
+        snprintf(output, sizeof(output), "%s/tier1-shuffles-%u", directory, v);
+        char* arguments[12] = { (char*)executable, "--tier1", "--tier1-report", "--verify", "-march=x86-64-v4", "-mavx512vbmi" };
+        uint32_t count = 6;
+        if (variants[v] != NULL)
+        {
+            arguments[count++] = (char*)variants[v];
+        }
+        arguments[count++] = "-o";
+        arguments[count++] = output;
+        arguments[count++] = source;
+        arguments[count] = NULL;
+        char* text = NULL;
+        const int status = check_test_driver_spawn(arguments, &text);
+        const bool reported = check_test_tier1_field(text, "schedule_moved", &moved[v]) && check_test_tier1_field(text, "sunk", &sunk[v]);
+        uint64_t internal = 1;
+        uint64_t fallbacks = 1;
+        const bool clean = check_test_tier1_field(text, "internal_failures", &internal) && internal == 0 && check_test_tier1_field(text, "fallbacks", &fallbacks) && fallbacks == 0;
+        if (status != 0 && text != NULL)
+        {
+            fprintf(stderr, "%s", text);
+        }
+        free(text);
+        check_test_expect(test, status == 0 && reported && clean, "each scheduling variant compiles the shuffles by Tier 1, every block passing its reference");
+        char actual[256] = { 0 };
+        check_test_expect(test, status == 0 && check_test_driver_capture(output, actual, sizeof(actual)) && strcmp(actual, expected) == 0,
+                          "each scheduling variant's shuffles print clang's build's output");
+        unlink(output);
+    }
+    // Both loops (the permute's and the scatter's) sink their increment past an instruction keeping values in extra.
+    check_test_expect(test, !ran || (sunk[0] >= 2 && moved[2] != 0), "the sink moves both loops' increments, and the pre scheduler moves instructions");
+    printf("  Tier 1's scheduling of the shuffles: %" PRIu64 " expressions sunk, %" PRIu64 " moved after allocation, %" PRIu64 " IR instructions moved before\n", sunk[0], moved[1],
+           moved[2]);
+    unlink(source);
+    unlink(reference);
+}
+
 // --tier1-gvn (#866): the rematerialization fixture compiled with #866's congruence solver before promotion, by each
 // path, against the same fixture compiled without it. Its function is still Tier 1's and its executable still prints
 // clang's build's output, so the solver's merged values reach Tier 1's code without changing what the program does; and
