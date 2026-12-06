@@ -4647,16 +4647,38 @@ are the later parts.
     a soname. A shadowed library under `--no-as-needed` keeps its
     name needed when the keep pass rebuilds the needs from their roots, as
     GNU ld appends a skipped library's name. The list is read in link order
-    (`foreign_list_names`), and in the same pass the followed versioned
-    references of a root or placed library place their providers after it
-    that it doesn't list, as GNU ld has the list when a library comes, but
-    not for a reference that a definition before the provider satisfies, an
-    object's or a member's or the default export of a library GNU ld has by
-    then, which GNU ld binds there, never having the provider
-    (`foreign_defined_before`; the provider stays needed, as a versioned
-    reference needs its version). A member a later round reads can bring such
+    (`foreign_list_names`), and in the same pass the followed strong
+    references, versioned or not, of a root or placed library place their
+    needed providers after it that it doesn't list, as GNU ld has the list
+    when a library comes, but not for a reference that a definition before
+    the provider satisfies, an object's or a member's or the default export
+    of a library GNU ld has by then, which GNU ld binds there, never having
+    the provider (`foreign_defined_before`; the provider stays needed, as a
+    versioned reference needs its version), and only where the provider's
+    export at the reference's version is its name's default (`f@@V1`): GNU
+    ld binds a reference to an export of the version that isn't (`f@V1`)
+    whatever comes before it. Where two libraries share a name, the fresh
+    providers a pass of the follows or the unversioned providers' pass wants
+    are decided after it, in link order, each with the list as the
+    libraries before it leave it (`foreign_decide_providers`,
+    `foreign_decide_unversioned`): a library followed later may place one
+    before them. A library after the referrer whose name another one has
+    too and that the list names is passed over for a later exporter, eclipsed
+    or not, as GNU ld's `on_needed_list` leaves it, and taken only where no
+    later library exports the name (`foreign_library_export_at`); one
+    needed, or made needed in the round for an object's reference, is not.
+    A choice of a library that the list came to name since the referrer was
+    followed is stale where it would now move: the list keeps an epoch, a
+    library the epoch it came to the list at and a followed library the
+    epoch it was followed at, so only such a choice is read again. The
+    libraries whose choice moves are followed again, at most the square of
+    the libraries' count a call, the rest at the next round's check or
+    after the unversioned providers' pass, where the rounds resume
+    (`foreign_refollow_lapsed`). A member a later round reads can bring such
     a definition after the provider was placed: once every reference that
-    places it has one, it is no longer placed, and the next round decides
+    places it has one, or none places it while every placing library
+    before it is followed (a reference that placed it went to a library
+    the round needs), it is no longer placed, and the next round decides
     the names again (`Foreign.redecide`), as the list it changed may have
     kept out a library GNU ld needs; a placement for an unversioned
     reference (`ForeignLibrary.pinned`) stays. The rounds have room for two
@@ -4675,13 +4697,19 @@ are the later parts.
     reference whose provider the program doesn't load, or that only a
     shadowed or eclipsed library exports, for an executable only
     (`ForeignCommand.output_shared`), as GNU ld leaves a shared library's to
-    the loader; and not where the library the program loads by the name of
-    one that exports it lists a library off the line
-    (`foreign_exported_offline`), whose file may have moved the name there,
-    as GNU ld's `DT_NEEDED` search would find it. buster has no such search,
+    the loader; and not where the `DT_NEEDED` closure of the referrer, or of
+    the library the program loads by the name of one that exports it,
+    through the files GNU ld's `DT_NEEDED` search takes for the names (the
+    first on the line whose file, as the command line gives it or as a `-l`
+    search finds it, or whose soname has the name, `foreign_library_searched`,
+    which the loader opens beside the program), reaches a library off the
+    line (`foreign_exported_offline`), which may export the name, as GNU
+    ld's `DT_NEEDED` search would find it. buster has no such search,
     so a name off the line that another library lists, a system library,
     doesn't spare the reference: GNU ld refuses it unless that library
-    happens to export it. Lane 0 marks
+    happens to export it; and one that the closure reaches spares it even
+    where that library lacks the name or is missing, where GNU ld refuses
+    and the program fails when it calls the name. Lane 0 marks
     the needs, and the members not loaded before and the newly needed
     libraries' objects of references are the next round's objects, in
     position order. A needed library's versioned reference does not establish
