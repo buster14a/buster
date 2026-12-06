@@ -367,10 +367,10 @@ typedef enum TapeValueKind
 // 128-bit integer in a register or a constant alone, and no arm's, so no conversion check reads it; a load clears it.
 #define BUSTER_TAPE_VALUE_TEMPORARY 0x02u
 
-// A value in memory that is the object an assignment, a compound assignment, ++ or -- wrote, left as its value (#4196):
-// a use reads it, as C allows, but a discarded one isn't read, as clang's isn't (a volatile object's write is one
-// access). The bit is BUSTER_TAPE_VALUE_WIDE_POOL's, which a constant alone has, and an arm's, which a register's does;
-// a load clears it.
+// An assignment's memory result was already written (#4196), so discarding it must not introduce a volatile load.
+// Actual volatile destinations keep their converted result separately (#4280); a nonvolatile destination can still
+// carry this mark when its pointed-to type is volatile. The bit is BUSTER_TAPE_VALUE_WIDE_POOL's, which a constant
+// alone has, and an arm's, which a register's does; a load clears it.
 #define BUSTER_TAPE_VALUE_WRITTEN 0x04u
 // The mark for a place of the type `type` once written: a type volatile at any level's alone (a register's arms keep
 // their bit), without a branch.

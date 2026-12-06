@@ -3814,8 +3814,10 @@ struct TapeRecordFrame
     uint8_t memory;            // it can't be passed in registers whatever its size
     uint8_t qualified;         // its const fields so far (BUSTER_TAPE_RECORD_CONST_*)
     uint8_t has_bitfield;      // a trailing packed attribute needs a different bit-field layout
+    uint8_t bitfield_active;   // a run ends at an ordinary member, a zero-width field or the record's end
     TapeSpec outer;            // the specifiers the definition interrupted
-    uint32_t unit_need;        // the size a packed bit-field's unit needs the record to have (tape_cc_packed_bitfield)
+    uint32_t bitfield_first;   // the run's first staged member (unnamed fields still contribute to its bounds)
+    uint64_t bitfield_start;   // the run's first bit
 };
 
 // A member's const fields, for its record's mark (BUSTER_TAPE_RECORD_CONST_*, #3820): the member itself (a bit-field
@@ -3881,23 +3883,50 @@ static inline bool tape_cc_argument_refused(const TapeCC* cc, uint32_t type, uin
     return cls == TAPE_CLASS_RECORD && ((record->flags & BUSTER_TAPE_TYPE_UNCLASSED) != 0 || (record->align > 16u && record->kind != TAPE_TYPE_VECTOR));
 }
 
-// A packed record shorter than the unit of a bit-field near its start (#3820): each such field keeps the bytes of its
-// unit that are in the record (TapeType.count, 3 or 5 to 7), read and written in two overlapping halves
-// (tape_cc_bitfield_span_load), in an 8-byte unit's code.
-static __attribute__((noinline, cold)) void tape_cc_bitfield_spans(TapeCC* cc, const TapeMember* members, uint32_t count, uint32_t size)
+// A bit-field's access unit belongs to its run, not to the integer type it was declared with (#4279). A run starts
+// after the previous ordinary member or zero-width separator, includes unnamed nonzero fields, and ends before the
+// next one. Its rounded storage may use padding, but never another member's bytes. Runs of at most eight bytes use
+// one unit; longer runs keep each field's existing unit, clipped to the run. The layout and ABI are already fixed:
+// moving the access's byte offset and its bit offset together leaves the field's absolute position unchanged.
+static __attribute__((noinline, cold)) void tape_cc_bitfield_units(TapeCC* cc, uint32_t record, TapeMember* members, uint32_t count, uint64_t first_bit, uint64_t last_bit, uint64_t limit)
 {
+    const uint64_t first = first_bit / 8u;
+    const uint64_t bytes = (last_bit + 7u) / 8u - first;
+    const uint64_t rounded = bytes <= 1u ? 1u : (bytes <= 2u ? 2u : (bytes <= 4u ? 4u : 8u));
+    const uint64_t common = rounded < limit - first ? rounded : limit - first;
     for (uint32_t m = 0; m < count; m += 1)
     {
         if (tape_cc_class(cc, members[m].type) == TAPE_CLASS_BITFIELD)
         {
             TapeType* const field = cc->types + (members[m].type >> BUSTER_TAPE_TYPE_SHIFT);
-            if (members[m].offset + field->size > size)
+            const uint64_t absolute = (uint64_t)members[m].offset * 8u + field->bit_offset;
+            const uint64_t at = bytes <= 8u ? first : (members[m].offset > first ? members[m].offset : first);
+            const uint64_t end = (uint64_t)members[m].offset + field->size;
+            const uint64_t span = bytes <= 8u ? common : (end < limit ? end : limit) - at;
+            if (span == 0 || span > 8u || absolute < at * 8u || absolute + field->bit_width > (at + span) * 8u)
             {
-                field->count = size - members[m].offset;
-                field->size = 8;
+                tape_cc_bail(cc, "a bit-field whose access unit doesn't fit its storage run");
+            }
+            else
+            {
+                field->bit_offset = (uint8_t)(absolute - at * 8u);
+                field->count = (span & (span - 1u)) != 0 ? (uint32_t)span : 0u;
+                field->size = field->count != 0 ? 8u : (uint32_t)span;
+                members[m].offset = (uint32_t)at;
+                TapeMemberSlot* const slot = (TapeMemberSlot*)tape_cc_member_find(cc, record, members[m].name);
+                if (slot != NULL)
+                {
+                    slot->offset = (uint32_t)at;
+                }
             }
         }
     }
+}
+
+static __attribute__((noinline, cold)) void tape_cc_bitfield_run_end(TapeCC* cc, TapeRecordFrame* frame, TapeMember* stage, uint32_t staged, uint64_t end, uint64_t limit)
+{
+    tape_cc_bitfield_units(cc, frame->type >> BUSTER_TAPE_TYPE_SHIFT, stage + frame->bitfield_first, staged - frame->bitfield_first, frame->bitfield_start, end, limit);
+    frame->bitfield_active = 0;
 }
 
 // A bit-field of a packed record (#pragma pack(1), the packed attribute): at the record's next bit, whatever its type's
@@ -3925,10 +3954,6 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_packed_bitfield(TapeCC* 
         else
         {
             const uint64_t at = end >= unit ? end - unit : 0u;
-            if (at + unit > end && at + unit > f->unit_need)
-            {
-                f->unit_need = (uint32_t)(at + unit);
-            }
             offset = (uint32_t)at;
             if (named)
             {
@@ -4727,6 +4752,28 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 // The record is complete: its members leave the stage for the table.
                 TapeType* const record = cc->types + (f->type >> BUSTER_TAPE_TYPE_SHIFT);
                 const uint32_t count = staged - f->stage_base;
+                const uint64_t bytes = f->is_union ? f->size : (f->bits + 7u) / 8u;
+                const uint64_t size = (bytes + f->align - 1u) & ~(uint64_t)(f->align - 1u);
+                if (size > 0x7fffffffu)
+                {
+                    tape_cc_bail(cc, "a record too large for the path");
+                }
+                else if (f->bitfield_active)
+                {
+                    tape_cc_bitfield_run_end(cc, f, stage, staged, f->bits, size);
+                }
+                else if (f->is_union && f->has_bitfield)
+                {
+                    // A union's alternatives overlap intentionally; each bit-field has its own storage unit.
+                    for (uint32_t m = f->stage_base; m < staged; m += 1)
+                    {
+                        if (tape_cc_class(cc, stage[m].type) == TAPE_CLASS_BITFIELD)
+                        {
+                            const TapeType* const field = cc->types + (stage[m].type >> BUSTER_TAPE_TYPE_SHIFT);
+                            tape_cc_bitfield_units(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, stage + m, 1, 0, field->bit_width, size);
+                        }
+                    }
+                }
                 if (cc->member_count + count > cc->member_capacity)
                 {
                     tape_cc_bail(cc, "the member table is full");
@@ -4740,16 +4787,6 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                     record->first = cc->member_count;
                     record->count = count;
                     cc->member_count += count;
-                }
-                const uint64_t bytes = f->is_union ? f->size : (f->bits + 7u) / 8u;
-                const uint64_t size = (bytes + f->align - 1u) & ~(uint64_t)(f->align - 1u);
-                if (size > 0x7fffffffu)
-                {
-                    tape_cc_bail(cc, "a record too large for the path");
-                }
-                else if (f->unit_need > size)
-                {
-                    tape_cc_bitfield_spans(cc, stage + f->stage_base, count, (uint32_t)size);
                 }
                 record->size = (uint32_t)size;
                 record->align = f->align;
@@ -4875,7 +4912,12 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                         }
                         else if (f->packed)
                         {
+                            const uint64_t end = f->bits;
                             offset = tape_cc_packed_bitfield(cc, f, &type, (uint32_t)width, cls, declarator.name != 0);
+                            if (width == 0 && f->bitfield_active)
+                            {
+                                tape_cc_bitfield_run_end(cc, f, stage, staged, end, f->bits / 8u);
+                            }
                         }
                         else if (f->is_union)
                         {
@@ -4894,7 +4936,12 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                             const uint64_t unit_bits = (uint64_t)unit * 8u;
                             if (width == 0)
                             {
+                                const uint64_t end = f->bits;
                                 f->bits = (f->bits + unit_bits - 1u) / unit_bits * unit_bits;
+                                if (f->bitfield_active)
+                                {
+                                    tape_cc_bitfield_run_end(cc, f, stage, staged, end, f->bits / 8u);
+                                }
                             }
                             else
                             {
@@ -4911,8 +4958,17 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                                 f->bits += (uint64_t)width;
                             }
                         }
+                        if (width > 0 && !f->is_union && !f->bitfield_active && cc->bail == NULL)
+                        {
+                            f->bitfield_active = 1;
+                            f->bitfield_first = staged;
+                            f->bitfield_start = f->bits - (uint64_t)width;
+                        }
                         if (width != 0 && declarator.name != 0 && cc->bail == NULL)
                         {
+                            // The storage view keeps the declared field's qualifiers too: a volatile field of an
+                            // ordinary record has the same access and assignment-result rules as a volatile record's.
+                            type |= cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner & BUSTER_TAPE_TYPE_BASE_QUALIFIERS;
                             if (align > f->align)
                             {
                                 f->align = align;
@@ -4942,6 +4998,10 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                         {
                             const uint64_t bytes = (f->bits + 7u) / 8u;
                             offset = (uint32_t)((bytes + align - 1u) & ~(uint64_t)(align - 1u));
+                            if (f->bitfield_active)
+                            {
+                                tape_cc_bitfield_run_end(cc, f, stage, staged, f->bits, offset);
+                            }
                             f->bits = ((uint64_t)offset + size) * 8u;
                         }
                         if (align > f->align)

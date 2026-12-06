@@ -4940,18 +4940,21 @@ it. It writes every kind the direct path writes: static executables (with
   (one the loader can't bind as a dynamic symbol), which would need an
   `IRELATIVE` relocation that the writer's shared mode doesn't write.
 - **DWARF (#395).** The selected objects' debug sections, which the importer
-  leaves out of the link, are built whole beside it (`foreign_debug.c`):
+  leaves out of the link, are described beside it (`foreign_debug.c`):
   concatenated by name in input order, as GNU ld and lld concatenate them, but
-  without merging `.debug_str`'s strings, which lld does; each reference into a
-  debug section resolved in the conversion, each one to code or data left to
-  the writer, which patches the definitions' addresses after the layout
-  (`ExecutableOptions.debug_sections`), and lld's tombstones for discarded code.
+  without merging `.debug_str`'s strings, which lld does. Each contribution is
+  a part that the writer reads in its input's mapping (#4273): as a lane
+  stages a chunk of the output it applies the part's relocations whose fields
+  are in the chunk (`ExecutableOptions.debug_sections`), a reference into a
+  debug section, a definition's address or lld's tombstone for discarded code,
+  so that no copy of a section is built before the write.
   zlib-compressed sections, which GNU as writes for `-g` by default, are
-  decompressed by `inflate.c`. Decompressing is most of the work: a DEFLATE
-  stream is a chain of dependent codes, so the lanes take whole streams, the
-  costliest first, while each relocation section's relocations go 8 at a time
-  with the exact pass as their twin. `-S` and `-s` skip it. SQLite's shell
-  compiled at `-g` links in 9.20 ms on one lane, 6.84 of them the DWARF's build,
+  decompressed by `inflate.c`. Decompressing is most of the conversion's work: a
+  DEFLATE stream is a chain of dependent codes, so the lanes take whole streams, the
+  costliest first, while each relocation section's relocations are checked 8 at a
+  time. `-S` and `-s` skip it. Before #4273, with the sections built in the
+  link's arena and their relocations applied there, SQLite's shell
+  compiled at `-g` linked in 9.20 ms on one lane, 6.84 of them the DWARF's build,
   against lld's 29.3 ms on one thread and 15.0 on eight and mold's 25.8 and
   16.4 ([the record](https://github.com/buster14a/buster-performance/tree/cabd9313cbdf76b566c0d63ed990c15925d466cf/docs/measurements/foreign-dwarf-395-2026-10-25)).
 - **Staged chunks.** The atoms' bytes are the inputs' private mappings, so the

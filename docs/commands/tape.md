@@ -184,7 +184,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 169 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 171 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -310,6 +310,14 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   assignment, an operand's own address in a register the routine evicts). A
   value moved out of one of the registers must not land in one evicted a
   moment before.
+  One is integers converted to `float` with one rounding, as `cvtsi2ss` and
+  `cvtusi2ss` make it (#4208): signed and unsigned 64-bit constants just
+  above, at and below the midpoints between two floats, past a `double`'s 53
+  bits, folded in code and in static initializers and converted at run time.
+  One is the NaN builtins' payload strings, read as clang's `getAsInteger`
+  reads them (#4209): decimal, octal (`0o` or a leading 0), binary and
+  hexadecimal, masked below the quiet bit, of a `float`, a `double` and a
+  `long double`.
   One keeps a condition's flags across an earlier address's spill (#4237):
   `?:`, `&&` and `||` after global, member and parameter addresses with
   positive, negative or zero displacements, their short-circuit side effects,
@@ -378,7 +386,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   ([why](../tape-path.md#a-bodys-tokens-copied-as-runs-3743)): empty
   arguments at either end and in the middle, parameters with and without
   white space around them, and `##` operands.
-- **Volatile accesses** (#4196, `tape_test_volatiles`). 29 programs are each
+- **Volatile accesses** (#4196, #4279, #4280, `tape_test_volatiles`). Programs are each
   given a volatile object's address, and each access the C program makes must
   be one instruction's at the object's own width: a value discarded (`(void)*p`,
   an expression statement, a comma's left operand, a statement expression's,
@@ -386,8 +394,14 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   or a return, tested (`if`, `!`, `==`, `&&`, `||`, `do`-`while`, `switch`), a
   record's member and a volatile member, two bit-fields of one 32-bit unit,
   `float`, `double`, `long double`, a pointer and `__int128` (two 8-byte
-  halves), and two discarded assignments and a compound one, which are not
-  read back. A result can't tell a narrower read, so the test counts: the
+  halves), and discarded and used assignments, compound assignments and
+  increments. A used assignment keeps its converted result without rereading
+  the destination: a register or immediate for ordinary scalars, an
+  unqualified temporary for bit-fields, long doubles and 128-bit values.
+  The assignment regressions under `tests/tape/volatile-assignments/` cover
+  narrowing, signedness, boolean and floating conversions, a volatile pointer,
+  prefix and postfix results, and explicitly volatile bit-fields in ordinary,
+  packed and union records. Their discarded reads are checked too. A result can't tell a narrower read, so the test counts: the
   object lies at or across a page kept `PROT_NONE`, each fault there is
   counted as a read or a write (the fault's error code), the page is opened
   for that one instruction (the trap flag stops the program after it) and
@@ -398,8 +412,10 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   object stay as they were. The counts and results are clang 23.1's at `-O2`,
   and `--cross-check` checks clang's object and the full pipeline's
   (`--no-tape`) against them too. Against the path before #4196 21 of them
-  fail. A bit-field narrower than its declared type, whose unit's bytes the
-  path reads and writes whole where clang takes fewer, is not among them.
+  fail. The bit-field regressions under `tests/tape/volatile-bitfields/`
+  also place runs beside ordinary members: byte, short and int units, signed
+  fields, unnamed fields, zero-width separators, union alternatives, and
+  3-, 5-, 6- and 7-byte runs. Reads and writes must stay within the run.
 - **Search directories.** Five directories of real files, searched in
   turn ([what their lists are for](../tape-path.md#the-units-files-3743)).
   Two names that are nowhere have every directory listed or given up on,
@@ -578,7 +594,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   is past its caller's and one that isn't, and a target string clang ignores
   with and without `-w`. A unit the features allow is the path's object; one
   they don't names its reason in the path's log and isn't.
-- **Refusals.** 488 units the path must leave (a syntax error, an
+- **Refusals.** 501 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -601,7 +617,13 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   `__builtin_isnan`'s: of an integer and of two arguments (clang's errors),
   and `__builtin_isnanf`, a name clang doesn't have. One is a volatile
   record's value discarded (#4196), which clang reads by copying it, as the
-  path doesn't. Thirteen
+  path doesn't. Eight are the NaN
+  builtins' payloads clang doesn't fold, whose call of `nan` the paths behind
+  make (#4209): a pointer that isn't a string literal (a parameter, a literal
+  plus an offset), a null pointer constant, and strings `getAsInteger` refuses
+  (`"0x"`, `"08"`, `"0O17"`, one with a NUL, `"1.5"` in a static initializer).
+  One is an `__int128` converted to `float`, which the full pipeline rounds
+  once (#4208). Thirteen
   are `long double`'s: a constant past the type's largest value and one that
   rounds to zero (clang's warnings); a record that is a `long double` and
   nothing else as a function's result, defined or called (the ABI returns it
@@ -820,7 +842,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 513 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 551 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -831,7 +853,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 513 (515 until #3820 moved two of its programs into `test-tape`) and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
+  files") holds `tests/` at 0 and 551 and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
   pipeline prints, and one it can't tell yet leaves to the full pipeline. A change that makes the path leave
@@ -853,7 +875,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 512 and 1 (an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 550 and 1 (an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
   and 198 (with `-g --tape` too), musl's `src/` at 0 and 1,116 with its build's options, and SQLite's
   two files at 0 and 1 (`shell.c` leaves the path) with the differential's. Lua 5.4.8's 34 files hold too (with `-g --tape` as well), out of the inventory: the
@@ -870,6 +892,14 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   compile's user instructions, the tape path's, to `tools/ci/compile-instructions.txt`.
 
 ## Strictness (#3820)
+
+A comma operator in an evaluated constant initializer leaves the tape path
+(#4282). Keeping only its right operand could accept a discarded object read,
+such as `int z = (x, 1)`, as a constant. The full checker distinguishes those
+errors from GNU constant-comma extensions; `-w` cannot suppress this handoff.
+Unevaluated operands such as `sizeof` retain their existing handling. The
+refusals under `tests/tape/constant-initializers/` cover ordinary and volatile
+object reads, static locals, and nested aggregate initializers.
 
 #3817's step 1 makes the path leave every unit the full pipeline would print something for, so that a unit it writes
 is one the full pipeline would write silently. A check is the full pipeline's rule where the path holds what the rule
@@ -1183,10 +1213,16 @@ is one test where the code is hot, without a branch inside, and a cold function 
   compared, in sizeof's operand or cast to another aligned pointer. Under `-w` there are no views: the warning is off,
   and the incompatible pointer they make would be an error `-w` keeps (the RAD Debugger's PE headers take such
   addresses).
-- **Packed bit-fields at a record's end**: a packed bit-field whose unit (4 or 8 bytes, placed from the record's
-  start) would pass its record's end keeps the unit's bytes that are in the record (TapeType.count: 3, or 5 to 7) and
-  is read and written in an 8-byte unit's code as two overlapping loads and stores of 2 or 4 bytes
-  (`tape_cc_bitfield_spans`, `tape_cc_bitfield_span_load`); a static initializer writes those bytes alone.
+- **Bit-field access units** (#4279): an ordinary member, a zero-width separator or the record's end closes a
+  contiguous run. `tape_cc_bitfield_units` gives runs of up to eight bytes one rounded storage unit, bounded by the
+  next member or the record's end; longer runs keep each field's existing unit clipped to those bounds. A union's
+  bit-fields each have their own unit. The access's byte and bit offsets change together, preserving the field's
+  absolute position and the record's layout and ABI. Unnamed nonzero fields contribute to the bounds.
+  An explicitly qualified bit-field keeps the declared qualifiers on its storage view.
+  A unit of 3 or 5 to 7 bytes uses `TapeType.count` and disjoint 1-, 2- and 4-byte loads and stores
+  (`tape_cc_bitfield_span_load`), so no byte is accessed twice and no neighboring ordinary member is accessed;
+  a static initializer writes those same bytes. This fixes neighboring-member accesses; matching every Clang
+  access choice within a longer bit-field run is outside this change.
 - **Names declared twice in one scope** (clang's redefinition): an automatic object declared where its name is a local
   already (one test of the binding's kind, which is rarely a local's) is one of the same scope where its slot came after
   the innermost control's start, or where that control is the function's, whose body's outermost block holds the
