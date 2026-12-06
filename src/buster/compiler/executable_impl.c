@@ -879,38 +879,115 @@ static uint8_t executable_class_section(uint8_t class, bool crt)
     return crt ? executable_crt_class_sections[class] : executable_class_sections[class];
 }
 
-// Whether a class's atoms keep their id order without padding between them, as fragments of one piece: .init's and
-// .fini's (with the C runtime), which run into each other, and .eh_frame's, whose records follow one another. Each must
-// start at a multiple of its own alignment where the ones before it end, but .eh_frame's at a multiple of 4: its
-// records' lengths are, and lld writes the records one after another whatever their sections' alignment.
+// What the layout reads of a class, each a table of 16 bytes: the atoms' pass looks 16 atoms' classes up in one at once
+// (executable_atom_block), and the helpers below index the same tables. A class's flags, without the C runtime and
+// with it (`crt`): whether it has a section (executable_class_section); whether its atoms are entries of an array
+// (.init_array's and .fini_array's); whether they keep their id order without padding between them, as fragments of one
+// piece (.init's and .fini's with the C runtime, which run into each other, and .eh_frame's, whose records follow one
+// another: each must start at a multiple of its own alignment where the ones before it end, but .eh_frame's at a
+// multiple of 4, as its records' lengths are and lld writes them whatever their sections' alignment); whether they
+// have no bytes (link_class_is_zero_fill); and whether a block of them alone is summed and scanned as one run
+// (ExecutableAtomBlock.uniform): the classes whose alignment is their atoms' own, or for TEXT a function's at least.
+#define BUSTER_EXECUTABLE_CLASS_SECTIONED 0x01
+#define BUSTER_EXECUTABLE_CLASS_ARRAY 0x02
+#define BUSTER_EXECUTABLE_CLASS_ORDERED 0x04
+#define BUSTER_EXECUTABLE_CLASS_ZERO_FILL 0x08
+#define BUSTER_EXECUTABLE_CLASS_RUN 0x10
+#define BUSTER_EXECUTABLE_CLASS_PLAIN (BUSTER_EXECUTABLE_CLASS_SECTIONED | BUSTER_EXECUTABLE_CLASS_RUN)
+#define BUSTER_EXECUTABLE_CLASS_ENTRIES (BUSTER_EXECUTABLE_CLASS_SECTIONED | BUSTER_EXECUTABLE_CLASS_ARRAY)
+#define BUSTER_EXECUTABLE_CLASS_FRAGMENTS (BUSTER_EXECUTABLE_CLASS_SECTIONED | BUSTER_EXECUTABLE_CLASS_ORDERED)
+
+_Static_assert(BUSTER_LINK_CLASS_COUNT <= 16, "a class indexes a table of 16 bytes");
+
+static const uint8_t executable_class_flags[2][16] = {
+    {
+        [BUSTER_LINK_CLASS_RODATA] = BUSTER_EXECUTABLE_CLASS_PLAIN,
+        [BUSTER_LINK_CLASS_STRINGS] = BUSTER_EXECUTABLE_CLASS_PLAIN,
+        [BUSTER_LINK_CLASS_EH_FRAME] = BUSTER_EXECUTABLE_CLASS_FRAGMENTS,
+        [BUSTER_LINK_CLASS_TEXT] = BUSTER_EXECUTABLE_CLASS_PLAIN,
+        [BUSTER_LINK_CLASS_TDATA] = BUSTER_EXECUTABLE_CLASS_PLAIN,
+        [BUSTER_LINK_CLASS_TBSS] = BUSTER_EXECUTABLE_CLASS_PLAIN | BUSTER_EXECUTABLE_CLASS_ZERO_FILL,
+        [BUSTER_LINK_CLASS_INIT_ARRAY] = BUSTER_EXECUTABLE_CLASS_ENTRIES,
+        [BUSTER_LINK_CLASS_FINI_ARRAY] = BUSTER_EXECUTABLE_CLASS_ENTRIES,
+        [BUSTER_LINK_CLASS_DATA_RELRO] = BUSTER_EXECUTABLE_CLASS_PLAIN,
+        [BUSTER_LINK_CLASS_DATA] = BUSTER_EXECUTABLE_CLASS_PLAIN,
+        [BUSTER_LINK_CLASS_BSS] = BUSTER_EXECUTABLE_CLASS_PLAIN | BUSTER_EXECUTABLE_CLASS_ZERO_FILL,
+    },
+    {
+        [BUSTER_LINK_CLASS_RODATA] = BUSTER_EXECUTABLE_CLASS_PLAIN,
+        [BUSTER_LINK_CLASS_STRINGS] = BUSTER_EXECUTABLE_CLASS_PLAIN,
+        [BUSTER_LINK_CLASS_EH_FRAME] = BUSTER_EXECUTABLE_CLASS_FRAGMENTS,
+        [BUSTER_LINK_CLASS_TEXT] = BUSTER_EXECUTABLE_CLASS_PLAIN,
+        [BUSTER_LINK_CLASS_INIT] = BUSTER_EXECUTABLE_CLASS_FRAGMENTS,
+        [BUSTER_LINK_CLASS_FINI] = BUSTER_EXECUTABLE_CLASS_FRAGMENTS,
+        [BUSTER_LINK_CLASS_TDATA] = BUSTER_EXECUTABLE_CLASS_PLAIN,
+        [BUSTER_LINK_CLASS_TBSS] = BUSTER_EXECUTABLE_CLASS_PLAIN | BUSTER_EXECUTABLE_CLASS_ZERO_FILL,
+        [BUSTER_LINK_CLASS_INIT_ARRAY] = BUSTER_EXECUTABLE_CLASS_ENTRIES,
+        [BUSTER_LINK_CLASS_FINI_ARRAY] = BUSTER_EXECUTABLE_CLASS_ENTRIES,
+        [BUSTER_LINK_CLASS_DATA_RELRO] = BUSTER_EXECUTABLE_CLASS_PLAIN,
+        [BUSTER_LINK_CLASS_DATA] = BUSTER_EXECUTABLE_CLASS_PLAIN,
+        [BUSTER_LINK_CLASS_BSS] = BUSTER_EXECUTABLE_CLASS_PLAIN | BUSTER_EXECUTABLE_CLASS_ZERO_FILL,
+    },
+};
+
+// The least and the most alignment an atom of a class has as its bucket has it: a function's at least for TEXT, an
+// entry's and no other for the arrays, a byte's for the classes that keep id order (their atoms all go in one bucket),
+// and its own up to a page's for every other.
+static const uint8_t executable_class_least_log2[16] = {
+    [BUSTER_LINK_CLASS_TEXT] = BUSTER_EXECUTABLE_FUNCTION_ALIGNMENT_LOG2,
+    [BUSTER_LINK_CLASS_INIT_ARRAY] = BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2,
+    [BUSTER_LINK_CLASS_FINI_ARRAY] = BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2,
+};
+
+static const uint8_t executable_class_most_log2[16] = {
+    [BUSTER_LINK_CLASS_RODATA] = BUSTER_EXECUTABLE_PAGE_LOG2,
+    [BUSTER_LINK_CLASS_STRINGS] = BUSTER_EXECUTABLE_PAGE_LOG2,
+    [BUSTER_LINK_CLASS_TEXT] = BUSTER_EXECUTABLE_PAGE_LOG2,
+    [BUSTER_LINK_CLASS_TDATA] = BUSTER_EXECUTABLE_PAGE_LOG2,
+    [BUSTER_LINK_CLASS_TBSS] = BUSTER_EXECUTABLE_PAGE_LOG2,
+    [BUSTER_LINK_CLASS_INIT_ARRAY] = BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2,
+    [BUSTER_LINK_CLASS_FINI_ARRAY] = BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2,
+    [BUSTER_LINK_CLASS_DATA_RELRO] = BUSTER_EXECUTABLE_PAGE_LOG2,
+    [BUSTER_LINK_CLASS_DATA] = BUSTER_EXECUTABLE_PAGE_LOG2,
+    [BUSTER_LINK_CLASS_BSS] = BUSTER_EXECUTABLE_PAGE_LOG2,
+};
+
+// A class's bucket of a byte's alignment, its last: executable_bucket's is this less the alignment.
+#define BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(class) (((class) - 1) * BUSTER_EXECUTABLE_ALIGNMENTS + BUSTER_EXECUTABLE_PAGE_LOG2)
+
+static const uint8_t executable_class_last_bucket[16] = {
+    [BUSTER_LINK_CLASS_RODATA] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_RODATA),
+    [BUSTER_LINK_CLASS_STRINGS] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_STRINGS),
+    [BUSTER_LINK_CLASS_EH_FRAME] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_EH_FRAME),
+    [BUSTER_LINK_CLASS_TEXT] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_TEXT),
+    [BUSTER_LINK_CLASS_INIT] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_INIT),
+    [BUSTER_LINK_CLASS_FINI] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_FINI),
+    [BUSTER_LINK_CLASS_TDATA] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_TDATA),
+    [BUSTER_LINK_CLASS_TBSS] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_TBSS),
+    [BUSTER_LINK_CLASS_INIT_ARRAY] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_INIT_ARRAY),
+    [BUSTER_LINK_CLASS_FINI_ARRAY] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_FINI_ARRAY),
+    [BUSTER_LINK_CLASS_DATA_RELRO] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_DATA_RELRO),
+    [BUSTER_LINK_CLASS_DATA] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_DATA),
+    [BUSTER_LINK_CLASS_BSS] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_BSS),
+};
+
+// Whether a class's atoms keep their id order (BUSTER_EXECUTABLE_CLASS_ORDERED).
 static bool executable_class_is_ordered(uint8_t class, bool crt)
 {
-    return class == BUSTER_LINK_CLASS_EH_FRAME || (crt && (class == BUSTER_LINK_CLASS_INIT || class == BUSTER_LINK_CLASS_FINI));
+    return (executable_class_flags[crt][class] & BUSTER_EXECUTABLE_CLASS_ORDERED) != 0;
 }
 
 // An atom's alignment as its bucket has it, from its class, alignment and size, or BUSTER_EXECUTABLE_ALIGNMENTS if it
-// isn't one the layout takes. An ordered class's atoms all go in its bucket of a byte.
+// isn't one the layout takes: its class has no section, it is aligned past a page, or it is an array's and not
+// entries (aligned to at most an entry, a multiple of 8 bytes).
 static uint32_t executable_alignment_log2(uint8_t class, uint8_t alignment_log2, uint64_t size, bool crt)
 {
-    uint32_t result = alignment_log2;
-    if (class == BUSTER_LINK_CLASS_TEXT)
-    {
-        result = result < BUSTER_EXECUTABLE_FUNCTION_ALIGNMENT_LOG2 ? BUSTER_EXECUTABLE_FUNCTION_ALIGNMENT_LOG2 : result;
-    }
-    else if (class == BUSTER_LINK_CLASS_INIT_ARRAY || class == BUSTER_LINK_CLASS_FINI_ARRAY)
-    {
-        const bool entries = result <= BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2 && size % 8 == 0;
-        result = entries ? BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2 : BUSTER_EXECUTABLE_ALIGNMENTS;
-    }
-    else if (executable_class_is_ordered(class, crt))
-    {
-        result = result <= BUSTER_EXECUTABLE_PAGE_LOG2 ? 0 : BUSTER_EXECUTABLE_ALIGNMENTS;
-    }
-    else if (executable_class_section(class, crt) == EXECUTABLE_SECTION_COUNT)
-    {
-        result = BUSTER_EXECUTABLE_ALIGNMENTS;
-    }
-    return result > BUSTER_EXECUTABLE_PAGE_LOG2 ? BUSTER_EXECUTABLE_ALIGNMENTS : result;
+    const uint8_t flags = executable_class_flags[crt][class];
+    const bool entries = alignment_log2 <= BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2 && size % 8 == 0;
+    const bool taken = (flags & BUSTER_EXECUTABLE_CLASS_SECTIONED) != 0 && ((flags & BUSTER_EXECUTABLE_CLASS_ARRAY) != 0 ? entries : alignment_log2 <= BUSTER_EXECUTABLE_PAGE_LOG2);
+    const uint32_t raised = alignment_log2 < executable_class_least_log2[class] ? executable_class_least_log2[class] : alignment_log2;
+    const uint32_t result = raised > executable_class_most_log2[class] ? executable_class_most_log2[class] : raised;
+    return taken ? result : BUSTER_EXECUTABLE_ALIGNMENTS;
 }
 
 static uint32_t executable_bucket(uint8_t class, uint32_t alignment_log2)
@@ -931,12 +1008,6 @@ static uint32_t executable_note_section(uint32_t alignment_log2)
 }
 
 _Static_assert(EXECUTABLE_SECTION_DYNSYM - EXECUTABLE_SECTION_NOTE == BUSTER_EXECUTABLE_ALIGNMENTS, "a note section per note bucket");
-
-// Whether a bucket is a note one, whose atoms go in its note section rather than their class's section.
-static bool executable_bucket_is_note(uint32_t bucket)
-{
-    return bucket >= BUSTER_EXECUTABLE_NOTE_BUCKETS && bucket < BUSTER_EXECUTABLE_BUCKETS;
-}
 
 // Whether a .bss atom is large enough to place after the ordinary .bss buckets: one that by itself can carry the image
 // past the 32-bit references' reach. Smaller atoms stay with the data, where the runtime's atoms keep their reach.
@@ -1022,77 +1093,154 @@ static uint32_t executable_first_priority(const LinkPriorities* priorities, Atom
     return low > priorities->count ? priorities->count : low;
 }
 
-// The classes whose atoms the layout's vector passes take (executable_atom_block), the same in either kind of
-// executable: those whose alignment is their atoms' own, or for TEXT a function's at least. EH_FRAME's and the C
-// runtime's INIT and FINI keep id order, INIT_ARRAY's and FINI_ARRAY's atoms are entries, and a static executable has
-// no section for INIT and FINI: their atoms go through the scalar loops.
-#define BUSTER_EXECUTABLE_BLOCK_CLASSES                                                                                                                         \
-    ((1u << BUSTER_LINK_CLASS_RODATA) | (1u << BUSTER_LINK_CLASS_STRINGS) | (1u << BUSTER_LINK_CLASS_TEXT) | (1u << BUSTER_LINK_CLASS_TDATA) |                  \
-     (1u << BUSTER_LINK_CLASS_TBSS) | (1u << BUSTER_LINK_CLASS_DATA_RELRO) | (1u << BUSTER_LINK_CLASS_DATA) | (1u << BUSTER_LINK_CLASS_BSS))
+// The atoms' columns as the layout's blocks read them, in locals of the pass: the stores of a pass can't alias those,
+// so each is loaded once. `flags` is the classes' flags for the kind of executable (executable_class_flags).
+typedef struct ExecutableAtomColumns ExecutableAtomColumns;
+struct ExecutableAtomColumns
+{
+    const uint8_t* class;
+    const uint8_t* alignment_log2;
+    const uint64_t* size;
+    const uint8_t* bound;
+    const uint32_t* bound_pad;
+    const uint32_t* bound_tail;
+    __m128i flags;
+};
 
-// Up to 16 atoms from `first` (the `lanes` of a block), as executable_count and executable_place take them: taken if
-// every one is of a class of BUSTER_EXECUTABLE_BLOCK_CLASSES, aligned to at most a page (as executable_alignment_log2
-// raises a function's), no larger than BUSTER_EXECUTABLE_MAX_ATOM_BYTES, and in the same bucket, as a run of
-// consecutive atoms mostly is. Then `bucket` is theirs, `sizes` their sizes and `padded` those padded to their
-// alignment (lanes 0 to 7 and 8 to 15, a masked-off lane's 0), and `in_file` the lanes whose bytes are in the file
-// (executable_in_file). A block that isn't taken goes through the scalar loop, atom by atom, which also finds any atom
-// the layout refuses.
+// Up to 16 atoms from `first` (the `lanes` of a block), as executable_count and executable_place take them, every lane
+// classified at once from the classes' tables: `classes`, `flags` (their classes' of the tables), `alignments` and
+// `sizes` (lanes 0 to 7 and 8 to 15) are the atoms' own, a masked-off lane's 0. `buckets` is each lane's bucket, a byte a
+// lane, and `padded` its size padded to its alignment, as executable_alignment_log2 has that: those of an atom the
+// layout takes, unless it is an oversized .bss atom or a bound one (`big` is the lanes of those that may be the first,
+// or past executable_atom_limit; `marked` those of the second), which executable_atom_lanes tells apart. `in_file` is
+// the lanes whose bytes are in the file (executable_in_file).
+//
+// `uniform` is whether the block is one run: every atom in the same bucket, `bucket`, of a class of
+// BUSTER_EXECUTABLE_CLASS_RUN, aligned to a page at most, none `big` or bound: so the layout takes every one, each is
+// at most BUSTER_EXECUTABLE_MAX_ATOM_BYTES and their sum can't wrap. The count and the placement take such a block's
+// sum and prefix sums in vectors. In any other, each lane's bucket is its own load and store, since a gather and a
+// scatter of 16 lanes cost more than those (docs/coding-style.md), from what executable_atom_lanes adds.
 typedef struct ExecutableAtomBlock ExecutableAtomBlock;
 struct ExecutableAtomBlock
 {
     __m512i sizes[2];
     __m512i padded[2];
+    __m128i classes;
+    __m128i flags;
+    __m128i alignments;
+    __m128i buckets;
     uint32_t bucket;
     __mmask16 in_file;
-    bool taken;
+    __mmask16 big;
+    __mmask16 marked;
+    bool uniform;
 };
 
-static ExecutableAtomBlock executable_atom_block(const LinkAtoms* atoms, const uint8_t* bound, AtomId first, __mmask16 lanes)
+_Static_assert(BUSTER_EXECUTABLE_MAX_ADDRESS - BUSTER_EXECUTABLE_BASE < BUSTER_EXECUTABLE_MAX_ATOM_BYTES, "an atom past a size's limit is one of ExecutableAtomBlock.big");
+
+static inline __attribute__((always_inline)) ExecutableAtomBlock executable_atom_block(const ExecutableAtomColumns* columns, AtomId first, __mmask16 lanes)
 {
-    const __m512i zero = _mm512_setzero_si512();
-    const __m512i classes = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(lanes, atoms->class + first));
-    const __m512i alignments = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(lanes, atoms->alignment_log2 + first));
+    const __m128i classes = _mm_maskz_loadu_epi8(lanes, columns->class + first);
+    const __m128i alignments = _mm_maskz_loadu_epi8(lanes, columns->alignment_log2 + first);
     const __m512i sizes[2] = {
-        _mm512_maskz_loadu_epi64((__mmask8)lanes, atoms->size + first),
-        _mm512_maskz_loadu_epi64((__mmask8)(lanes >> 8), atoms->size + first + 8),
+        _mm512_maskz_loadu_epi64((__mmask8)lanes, columns->size + first),
+        _mm512_maskz_loadu_epi64((__mmask8)(lanes >> 8), columns->size + first + 8),
     };
-    // A class's bit of BUSTER_EXECUTABLE_BLOCK_CLASSES, shifted down to bit 0.
-    const __m512i class_bits = _mm512_srlv_epi32(_mm512_set1_epi32((int)BUSTER_EXECUTABLE_BLOCK_CLASSES), classes);
-    const __mmask16 eligible = _mm512_mask_test_epi32_mask(lanes, class_bits, _mm512_set1_epi32(1));
-    const __mmask16 text = _mm512_mask_cmpeq_epi32_mask(lanes, classes, _mm512_set1_epi32(BUSTER_LINK_CLASS_TEXT));
-    const __m512i log2 = _mm512_mask_max_epu32(alignments, text, alignments, _mm512_set1_epi32(BUSTER_EXECUTABLE_FUNCTION_ALIGNMENT_LOG2));
-    const __mmask16 aligned = _mm512_mask_cmple_epu32_mask(lanes, log2, _mm512_set1_epi32(BUSTER_EXECUTABLE_PAGE_LOG2));
-    const __m512i largest = _mm512_set1_epi64((long long)BUSTER_EXECUTABLE_MAX_ATOM_BYTES);
+    // Each lane's class's bytes of the tables. A masked-off lane's class is 0, which has no section and is no run's.
+    const __m128i flags = _mm_shuffle_epi8(columns->flags, classes);
+    const __m128i least = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)executable_class_least_log2), classes);
+    const __m128i most = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)executable_class_most_log2), classes);
+    const __m128i last = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)executable_class_last_bucket), classes);
+    // executable_alignment_log2's alignment, at most a page's in every lane, and executable_bucket's bucket.
+    const __m128i log2 = _mm_min_epu8(_mm_max_epu8(alignments, least), most);
+    const __m128i buckets = _mm_sub_epi8(last, log2);
+    const uint32_t bucket = (uint32_t)_mm_cvtsi128_si32(buckets) & 0xff;
+    const __mmask16 same = _mm_cmpeq_epi8_mask(buckets, _mm_set1_epi8((char)bucket));
+    const __mmask16 run = _mm_test_epi8_mask(flags, _mm_set1_epi8(BUSTER_EXECUTABLE_CLASS_RUN));
+    const __mmask16 zero_fill = _mm_test_epi8_mask(flags, _mm_set1_epi8(BUSTER_EXECUTABLE_CLASS_ZERO_FILL));
+    const __mmask16 paged = _mm_cmple_epu8_mask(alignments, _mm_set1_epi8(BUSTER_EXECUTABLE_PAGE_LOG2));
+    // The sizes' tests, a mask of 16 from the two halves'.
     const __m512i bss_largest = _mm512_set1_epi64((long long)(BUSTER_EXECUTABLE_MAX_ADDRESS - BUSTER_EXECUTABLE_BASE));
-    const __mmask16 bss = _mm512_mask_cmpeq_epi32_mask(lanes, classes, _mm512_set1_epi32(BUSTER_LINK_CLASS_BSS));
-    const __mmask16 oversized_bss = bss & (__mmask16)(_mm512_mask_cmpgt_epu64_mask((__mmask8)lanes, sizes[0], bss_largest) |
-                                                      (uint32_t)_mm512_mask_cmpgt_epu64_mask((__mmask8)(lanes >> 8), sizes[1], bss_largest) << 8);
-    const __mmask16 small = ((__mmask16)(_mm512_mask_cmple_epu64_mask((__mmask8)lanes, sizes[0], largest) |
-                                         (uint32_t)_mm512_mask_cmple_epu64_mask((__mmask8)(lanes >> 8), sizes[1], largest) << 8)) &
-                             (__mmask16)~oversized_bss;
-    // executable_bucket's, and whether every lane's is lane 0's.
-    const __m512i buckets = _mm512_add_epi32(_mm512_mullo_epi32(_mm512_sub_epi32(classes, _mm512_set1_epi32(1)), _mm512_set1_epi32(BUSTER_EXECUTABLE_ALIGNMENTS)),
-                                             _mm512_sub_epi32(_mm512_set1_epi32(BUSTER_EXECUTABLE_PAGE_LOG2), log2));
-    const uint32_t bucket = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(buckets));
-    const __mmask16 same = _mm512_mask_cmpeq_epi32_mask(lanes, buckets, _mm512_set1_epi32((int)bucket));
-    const __mmask16 nonzero = (__mmask16)(_mm512_mask_cmpneq_epu64_mask((__mmask8)lanes, sizes[0], zero) |
-                                          (uint32_t)_mm512_mask_cmpneq_epu64_mask((__mmask8)(lanes >> 8), sizes[1], zero) << 8);
-    const __mmask16 zero_fill = _mm512_mask_cmpeq_epi32_mask(lanes, classes, _mm512_set1_epi32(BUSTER_LINK_CLASS_TBSS)) |
-                                _mm512_mask_cmpeq_epi32_mask(lanes, classes, _mm512_set1_epi32(BUSTER_LINK_CLASS_BSS));
-    // A bound atom's place in its section's run is the scalar loop's: it pre-aligns there rather than pad its size.
-    const __mmask16 marked = bound != 0 ? _mm_cmpneq_epi8_mask(_mm_maskz_loadu_epi8(lanes, bound + first), _mm_setzero_si128()) : (__mmask16)0;
+    const __mmask16 nonzero = (__mmask16)(_mm512_test_epi64_mask(sizes[0], sizes[0]) | (uint32_t)_mm512_test_epi64_mask(sizes[1], sizes[1]) << 8);
+    const __mmask16 big = (__mmask16)(_mm512_cmpgt_epu64_mask(sizes[0], bss_largest) | (uint32_t)_mm512_cmpgt_epu64_mask(sizes[1], bss_largest) << 8);
+    const __mmask16 marked = columns->bound != 0 ? _mm_test_epi8_mask(_mm_maskz_loadu_epi8(lanes, columns->bound + first), _mm_set1_epi8(-1)) : (__mmask16)0;
     ExecutableAtomBlock result = {
         .sizes = { sizes[0], sizes[1] },
+        .classes = classes,
+        .flags = flags,
+        .alignments = alignments,
+        .buckets = buckets,
         .bucket = bucket,
         .in_file = nonzero & (__mmask16)~zero_fill,
-        .taken = (eligible & aligned & small & same) == lanes && marked == 0,
+        .big = big,
+        .marked = marked,
+        .uniform = (run & paged & same) == lanes && (big | marked) == 0,
     };
     // executable_align's: the size plus the alignment less one, without the alignment's low bits.
     for (uint32_t half = 0; half < 2; half += 1)
     {
-        const __m512i half_log2 = _mm512_cvtepu32_epi64(half == 0 ? _mm512_castsi512_si256(log2) : _mm512_extracti64x4_epi64(log2, 1));
-        const __m512i low_bits = _mm512_sub_epi64(_mm512_sllv_epi64(_mm512_set1_epi64(1), half_log2), _mm512_set1_epi64(1));
-        result.padded[half] = _mm512_andnot_si512(low_bits, _mm512_add_epi64(sizes[half], low_bits));
+        const __m512i half_log2 = _mm512_cvtepu8_epi64(half == 0 ? log2 : _mm_bsrli_si128(log2, 8));
+        const __m512i low = _mm512_sub_epi64(_mm512_sllv_epi64(_mm512_set1_epi64(1), half_log2), _mm512_set1_epi64(1));
+        result.padded[half] = _mm512_andnot_si512(low, _mm512_add_epi64(sizes[half], low));
+    }
+    return result;
+}
+
+// What a block that isn't one run needs of its lanes besides: `refused`, the lanes of the atoms the layout doesn't take
+// (executable_alignment_log2's, or larger than executable_atom_limit), whose other fields mean nothing; `buckets`, each
+// lane's bucket with an oversized .bss atom's (executable_bucket_for) and a bound atom's, which its mark names;
+// `padded`, what each lane adds to its bucket's addresses, the block's padded size or a bound atom's size alone;
+// `ordered`, the lanes of the classes that keep id order, and `eh_frame`, .eh_frame's among them.
+typedef struct ExecutableAtomLanes ExecutableAtomLanes;
+struct ExecutableAtomLanes
+{
+    __m512i padded[2];
+    __m128i buckets;
+    __mmask16 refused;
+    __mmask16 ordered;
+    __mmask16 eh_frame;
+};
+
+_Static_assert(BUSTER_EXECUTABLE_MAX_TLS_BYTES == BUSTER_EXECUTABLE_MAX_ATOM_BYTES, "executable_atom_lanes bounds a .tbss atom as every one that isn't .bss's");
+
+static inline __attribute__((always_inline)) ExecutableAtomLanes executable_atom_lanes(const ExecutableAtomColumns* columns, const ExecutableAtomBlock* block, AtomId first, __mmask16 lanes)
+{
+    const __mmask16 sectioned = _mm_test_epi8_mask(block->flags, _mm_set1_epi8(BUSTER_EXECUTABLE_CLASS_SECTIONED));
+    const __mmask16 array = _mm_test_epi8_mask(block->flags, _mm_set1_epi8(BUSTER_EXECUTABLE_CLASS_ARRAY));
+    const __mmask16 ordered = _mm_test_epi8_mask(block->flags, _mm_set1_epi8(BUSTER_EXECUTABLE_CLASS_ORDERED));
+    // executable_alignment_log2's refusals: an array's atom that isn't entries, another aligned past a page.
+    const __m512i low_bits = _mm512_set1_epi64(7);
+    const __mmask16 ragged = (__mmask16)(_mm512_test_epi64_mask(block->sizes[0], low_bits) | (uint32_t)_mm512_test_epi64_mask(block->sizes[1], low_bits) << 8);
+    const __mmask16 entries = _mm_cmple_epu8_mask(block->alignments, _mm_set1_epi8(BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2)) & (__mmask16)~ragged;
+    const __mmask16 paged = _mm_cmple_epu8_mask(block->alignments, _mm_set1_epi8(BUSTER_EXECUTABLE_PAGE_LOG2));
+    ExecutableAtomLanes result = {
+        .padded = { block->padded[0], block->padded[1] },
+        .buckets = block->buckets,
+        .refused = lanes & (__mmask16)~(sectioned & ((array & entries) | ((__mmask16)~array & paged))),
+        .ordered = ordered,
+        .eh_frame = _mm_cmpeq_epi8_mask(block->classes, _mm_set1_epi8(BUSTER_LINK_CLASS_EH_FRAME)),
+    };
+    if (block->big != 0)
+    {
+        // executable_atom_limit's: .bss's limit is the zero-fill one, and its atoms past the references' reach go in
+        // the oversized buckets.
+        const __m512i largest = _mm512_set1_epi64((long long)BUSTER_EXECUTABLE_MAX_ATOM_BYTES);
+        const __m512i zero_fill_largest = _mm512_set1_epi64((long long)BUSTER_EXECUTABLE_MAX_ZERO_FILL_BYTES);
+        const __mmask16 large = (__mmask16)(_mm512_cmpgt_epu64_mask(block->sizes[0], largest) | (uint32_t)_mm512_cmpgt_epu64_mask(block->sizes[1], largest) << 8);
+        const __mmask16 huge = (__mmask16)(_mm512_cmpgt_epu64_mask(block->sizes[0], zero_fill_largest) | (uint32_t)_mm512_cmpgt_epu64_mask(block->sizes[1], zero_fill_largest) << 8);
+        const __mmask16 bss = _mm_cmpeq_epi8_mask(block->classes, _mm_set1_epi8(BUSTER_LINK_CLASS_BSS));
+        result.refused |= huge | (large & (__mmask16)~bss);
+        result.buckets = _mm_mask_add_epi8(result.buckets, block->big & bss, result.buckets,
+                                           _mm_set1_epi8((char)(BUSTER_EXECUTABLE_OVERSIZED_BUCKETS - BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_BSS) + BUSTER_EXECUTABLE_PAGE_LOG2)));
+    }
+    if (block->marked != 0)
+    {
+        // A bound atom's bucket is its mark's, and its place in it its own alignment's (ExecutableShared.bound_pad):
+        // it adds its size alone.
+        const __m128i marks = _mm_maskz_loadu_epi8(lanes, columns->bound + first);
+        result.buckets = _mm_mask_sub_epi8(result.buckets, block->marked, marks, _mm_set1_epi8(1));
+        result.padded[0] = _mm512_mask_mov_epi64(result.padded[0], (__mmask8)block->marked, block->sizes[0]);
+        result.padded[1] = _mm512_mask_mov_epi64(result.padded[1], (__mmask8)(block->marked >> 8), block->sizes[1]);
     }
     return result;
 }
@@ -1248,6 +1396,8 @@ struct ExecutableLayout
     // Each bucket's first image offset and first piece, summed over every lane: the bucket's start.
     uint64_t bucket_address[BUSTER_EXECUTABLE_BUCKETS];
     uint64_t bucket_piece[BUSTER_EXECUTABLE_BUCKETS];
+    // What a file offset in the bucket's section is past its address there.
+    uint64_t bucket_delta[BUSTER_EXECUTABLE_BUCKETS];
     const ExecutableSectionGroups* bound_sections;
     // The note sections' names, by section from EXECUTABLE_SECTION_NOTE (ExecutableShared.note_names).
     String8 note_names[BUSTER_EXECUTABLE_ALIGNMENTS];
@@ -1534,6 +1684,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
                 const uint32_t bucket = BUSTER_EXECUTABLE_NOTE_BUCKETS + (linker - EXECUTABLE_SECTION_NOTE);
                 layout->bucket_address[bucket] = layout->sections[linker].address;
                 layout->bucket_piece[bucket] = piece;
+                layout->bucket_delta[bucket] = layout->sections[linker].offset - layout->sections[linker].address;
                 piece += pieces[bucket];
             }
             const bool here = executable_linker_before[linker] == class && layout->sections[linker].size != 0;
@@ -1543,6 +1694,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         }
         const uint8_t section = executable_class_section(class, crt);
         uint64_t cursor = section != EXECUTABLE_SECTION_COUNT ? layout->sections[section].address + (class == BUSTER_LINK_CLASS_STRINGS ? strings_start : 0) : 0;
+        const uint64_t delta = section != EXECUTABLE_SECTION_COUNT ? layout->sections[section].offset - layout->sections[section].address : 0;
         if (class == BUSTER_LINK_CLASS_INIT_ARRAY || class == BUSTER_LINK_CLASS_FINI_ARRAY)
         {
             const uint32_t array = executable_array_index(class);
@@ -1557,6 +1709,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
             cursor = bytes[bucket] != 0 ? executable_align(cursor, executable_class_is_ordered(class, crt) ? 1ull << ordered_log2[class] : 1ull << log2) : cursor;
             layout->bucket_address[bucket] = cursor;
             layout->bucket_piece[bucket] = piece;
+            layout->bucket_delta[bucket] = delta;
             cursor += bytes[bucket];
             piece += pieces[bucket];
         }
@@ -1566,6 +1719,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
             cursor = bytes[bucket] != 0 ? executable_align(cursor, 1ull << log2) : cursor;
             layout->bucket_address[bucket] = cursor;
             layout->bucket_piece[bucket] = piece;
+            layout->bucket_delta[bucket] = delta;
             cursor += bytes[bucket];
             piece += pieces[bucket];
         }
@@ -2449,24 +2603,12 @@ struct ExecutableSymbolCounts
     uint64_t padding[6];
 };
 
-// A single lane counting a static link already has each atom's offset within its bucket.
-// A file piece uses that bucket's piece ordinal plus one. Zero denotes a memory-only atom.
-typedef struct ExecutablePosition
-{
-    uint64_t offset;
-    uint32_t piece;
-    uint8_t bucket;
-    uint8_t section;
-    uint16_t alignment_mask;
-} ExecutablePosition;
-
-_Static_assert(BUSTER_EXECUTABLE_BUCKETS <= UINT8_MAX && BUSTER_EXECUTABLE_PAGE_LOG2 <= 16,
-               "a saved atom position fits its bucket and ordered alignment mask");
-
 struct ExecutableShared
 {
     ExecutableCounts* counts;
-    ExecutablePosition* positions;
+    // A cache line a lane, where the placement stores the piece's record of an atom with no bytes in the file: its
+    // lane loop stores every atom's, and only the place differs (executable_place).
+    ExecutablePiece* unfiled;
     // Whether the executable links the C runtime (a PIE, or a static executable with it: ExecutableLayout.crt); whether it links the static runtime (a static
     // executable with the C runtime, or a static PIE: ExecutableLayout.runtime); and which symbols are dynamic, its
     // scope (BUSTER_EXECUTABLE_SCOPE_*: none, a dynamic PIE's or a shared library's). Every executable's bitset of the
@@ -3820,6 +3962,151 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared, 
     shared->counts[lane].fdes = fdes;
 }
 
+// A pass's columns of the atoms (ExecutableAtomColumns), for an executable with the C runtime's sections (`crt`) or without.
+static ExecutableAtomColumns executable_atom_columns(const LinkAtoms* atoms, const ExecutableShared* shared, bool crt)
+{
+    return (ExecutableAtomColumns){
+        .class = atoms->class,
+        .alignment_log2 = atoms->alignment_log2,
+        .size = atoms->size,
+        .bound = shared->bound,
+        .bound_pad = shared->bound_pad,
+        .bound_tail = shared->bound_tail,
+        .flags = _mm_loadu_si128((const __m128i*)executable_class_flags[crt]),
+    };
+}
+
+// The lanes of a block of the count's that aren't a plain atom's add (`block` is its first atom): the atoms the layout
+// refuses, whose cause this finds; the prioritized ones, whose entries count by array (executable_place_prioritized
+// places them); an atom at which its bucket's bytes wrapped; and .init's and .fini's atoms, whose largest alignment
+// their section takes. Out of line: few blocks have any, and the calls here would cost the blocks' loop its registers.
+static __attribute__((noinline, cold)) void executable_count_others(const LinkAtoms* atoms, ExecutableCounts* counts, bool crt, AtomId block, uint32_t refused, uint32_t prioritized, uint32_t wrapped,
+                                                              uint32_t ordered, ExecutableLaneError* error)
+{
+    for (uint32_t left = refused | prioritized | wrapped | ordered; left != 0; left &= left - 1)
+    {
+        const uint32_t lane = left & (0 - left);
+        const AtomId atom = block + (uint32_t)__builtin_ctz(left);
+        const uint8_t class = atoms->class[atom];
+        const uint64_t size = atoms->size[atom];
+        if ((refused & lane) != 0)
+        {
+            uint64_t value = 0;
+            uint64_t limit = 0;
+            const ExecutableCause cause = executable_atom_layout_cause(atoms, atom, crt, &value, &limit);
+            executable_lane_fail_detail(error, EXECUTABLE_ERROR_LAYOUT, cause, value, limit, atom, 0, 0);
+        }
+        else if ((prioritized & lane) != 0)
+        {
+            // Entries, which executable_alignment_log2 took: no padding.
+            counts->prioritized_bytes[executable_array_index(class)] += size;
+            counts->prioritized_pieces[executable_array_index(class)] += executable_in_file(class, size) ? 1 : 0;
+        }
+        else if ((wrapped & lane) != 0)
+        {
+            executable_lane_fail_detail(error, EXECUTABLE_ERROR_LAYOUT, EXECUTABLE_CAUSE_ATOM_TOTAL_TOO_LARGE, UINT64_MAX, BUSTER_EXECUTABLE_MAX_ZERO_FILL_BYTES, atom, 0, 0);
+        }
+        else if (atoms->alignment_log2[atom] > counts->ordered_log2[class])
+        {
+            counts->ordered_log2[class] = atoms->alignment_log2[atom];
+        }
+    }
+}
+
+// Counts this lane's atoms per bucket, and each ordered class's largest alignment, into `counts`, which are zero.
+// Failures go to `error`. Out of line: executable_count's pass over the fixups keeps its registers.
+static __attribute__((noinline)) void executable_count_atoms(const Link* link, const ExecutableShared* shared, ExecutableCounts* counts, ExecutableLaneError* error)
+{
+    const LinkAtoms* atoms = &link->atoms;
+    // 16 atoms a block (executable_atom_block). One that is a run of one bucket, as a link's atoms sorted by bucket
+    // are, adds its padded sizes and pieces at once to the run's, which are in registers: in the counts, each block's
+    // add would wait for the last one's store. In any other, each lane adds its own to its bucket's counts, whose
+    // lanes are of several buckets (4 to 13 in a block of a link with libc), so few adds wait for one another.
+    const bool crt = shared->crt;
+    const ExecutableAtomColumns columns = executable_atom_columns(atoms, shared, crt);
+    uint32_t run = 0;
+    uint64_t run_bytes = 0;
+    uint64_t run_pieces = 0;
+    __m128i eh_frame_log2 = _mm_setzero_si128();
+    const Range64 atom_range = lane_range(atoms->count - 1);
+    const AtomId atom_end = (AtomId)atom_range.end + 1;
+    // The range's prioritized atoms, in atom order: entries of an array, which no run has.
+    const LinkPriorities* priorities = &link->priorities;
+    uint32_t priority = executable_first_priority(priorities, (AtomId)atom_range.begin + 1);
+    for (AtomId block = (AtomId)atom_range.begin + 1; block < atom_end; block += 16)
+    {
+        const AtomId block_end = atom_end - block > 16 ? block + 16 : atom_end;
+        const __mmask16 lanes = executable_block_lanes(block, atom_end);
+        const ExecutableAtomBlock taken = executable_atom_block(&columns, block, lanes);
+        if (taken.uniform)
+        {
+            if (taken.bucket != run)
+            {
+                executable_count_run(counts, error, run, run_bytes, run_pieces);
+                run = taken.bucket;
+                run_bytes = 0;
+                run_pieces = 0;
+            }
+            run_bytes += (uint64_t)_mm512_reduce_add_epi64(_mm512_add_epi64(taken.padded[0], taken.padded[1]));
+            run_pieces += (uint64_t)__builtin_popcount(taken.in_file);
+        }
+        else
+        {
+            if ((run_bytes | run_pieces) != 0)
+            {
+                executable_count_run(counts, error, run, run_bytes, run_pieces);
+                run_bytes = 0;
+                run_pieces = 0;
+            }
+            const ExecutableAtomLanes mixed = executable_atom_lanes(&columns, &taken, block, lanes);
+            uint32_t prioritized = 0;
+            for (; priority < priorities->count && priorities->atom[priority] < block_end; priority += 1)
+            {
+                prioritized |= 1u << (priorities->atom[priority] - block);
+            }
+            // A bound section's atom starts where its own alignment puts it inside the run — the gaps before and,
+            // for the bucket's last one, after it are executable_bound_sections' — and they count with its size.
+            __m512i added[2] = { mixed.padded[0], mixed.padded[1] };
+            if (taken.marked != 0)
+            {
+                for (uint32_t half = 0; half < 2; half += 1)
+                {
+                    const __mmask8 marked = (__mmask8)(taken.marked >> (8 * half));
+                    const __m512i before = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(marked, columns.bound_pad + block + 8 * half));
+                    const __m512i after = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(marked, columns.bound_tail + block + 8 * half));
+                    added[half] = _mm512_add_epi64(added[half], _mm512_add_epi64(before, after));
+                }
+            }
+            uint8_t lane_bucket[16];
+            uint64_t lane_added[16];
+            _mm_storeu_si128((__m128i*)lane_bucket, mixed.buckets);
+            _mm512_storeu_si512(lane_added, added[0]);
+            _mm512_storeu_si512(lane_added + 8, added[1]);
+            const uint32_t counted = lanes & ~(mixed.refused | prioritized);
+            // An atom is bounded before its padding is added, so only a bucket's total can wrap.
+            uint32_t wrapped = 0;
+            for (uint32_t left = counted; left != 0; left &= left - 1)
+            {
+                const uint32_t index = (uint32_t)__builtin_ctz(left);
+                const uint32_t bucket = lane_bucket[index];
+                const uint64_t before = counts->bytes[bucket];
+                const uint64_t total = before + lane_added[index];
+                wrapped |= (uint32_t)(total < before) << index;
+                counts->bytes[bucket] = total;
+                counts->pieces[bucket] += (taken.in_file >> index) & 1;
+            }
+            eh_frame_log2 = _mm_mask_max_epu8(eh_frame_log2, (__mmask16)(mixed.eh_frame & counted), eh_frame_log2, taken.alignments);
+            const uint32_t ordered = (uint32_t)(mixed.ordered & ~mixed.eh_frame) & counted;
+            if ((mixed.refused | prioritized | wrapped | ordered) != 0)
+            {
+                executable_count_others(atoms, counts, crt, block, mixed.refused, prioritized, wrapped, ordered, error);
+            }
+        }
+    }
+    executable_count_run(counts, error, run, run_bytes, run_pieces);
+    counts->ordered_log2[BUSTER_LINK_CLASS_EH_FRAME] = _mm_reduce_max_epu8(eh_frame_log2);
+}
+
 // Counts this lane's atoms per bucket (and each ordered class's largest alignment), and marks in its bitset the targets
 // of the GOT kinds among its fixups, whose largest addend magnitude it records, but those of the loads and calls that
 // may relax (executable_relax_got), which are candidates in a row of their own (relax_marks). For a PIE, after
@@ -3832,107 +4119,9 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared, 
 static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane, bool dynamic, bool ifuncs, const ExecutableFilter* filter,
                              const ExecutableFilter* ifunc_filter, ExecutableLaneError* error)
 {
-    const LinkAtoms* atoms = &link->atoms;
     ExecutableCounts* counts = &shared->counts[lane];
     memset(counts, 0, sizeof(*counts));
-    // The columns in locals, which the stores to the counts can't alias. A run of atoms of one bucket, as consecutive
-    // atoms mostly are, is summed in registers: in the counts, each atom's add would wait for the last one's store. A
-    // block of 16 that executable_atom_block takes adds its padded sizes and pieces at once; another goes one atom at a
-    // time.
-    const uint8_t* class_of = atoms->class;
-    const uint8_t* alignment_of = atoms->alignment_log2;
-    const uint64_t* size_of = atoms->size;
-    const uint8_t* bound_of = shared->bound;
-    uint32_t run = 0;
-    uint64_t run_bytes = 0;
-    uint64_t run_pieces = 0;
-    const Range64 atom_range = lane_range(atoms->count - 1);
-    const AtomId atom_end = (AtomId)atom_range.end + 1;
-    // The range's prioritized atoms, which the atom-at-a-time loop meets one after another: every init and fini array
-    // atom goes through it, since no block takes their classes.
-    const LinkPriorities* priorities = &link->priorities;
-    uint32_t priority = executable_first_priority(priorities, (AtomId)atom_range.begin + 1);
-    for (AtomId block = (AtomId)atom_range.begin + 1; block < atom_end; block += 16)
-    {
-        const AtomId block_end = atom_end - block > 16 ? block + 16 : atom_end;
-        const ExecutableAtomBlock taken = shared->positions == NULL ? executable_atom_block(atoms, shared->bound, block, executable_block_lanes(block, atom_end)) : (ExecutableAtomBlock){ 0 };
-        if (taken.taken)
-        {
-            if (taken.bucket != run)
-            {
-                executable_count_run(counts, error, run, run_bytes, run_pieces);
-                run = taken.bucket;
-                run_bytes = 0;
-                run_pieces = 0;
-            }
-            run_bytes += (uint64_t)_mm512_reduce_add_epi64(_mm512_add_epi64(taken.padded[0], taken.padded[1]));
-            run_pieces += (uint64_t)__builtin_popcount(taken.in_file);
-        }
-        for (AtomId atom = taken.taken ? block_end : block; atom < block_end; atom += 1)
-        {
-            const uint8_t class = class_of[atom];
-            const uint64_t size = size_of[atom];
-            const uint32_t log2 = executable_alignment_log2(class, alignment_of[atom], size, shared->crt);
-            const bool prioritized = priority < priorities->count && priorities->atom[priority] == atom;
-            priority += prioritized ? 1 : 0;
-            // Bounded before its padding is added, which could wrap: up to 2^32 atoms of 2 GB each sum to at most 2^63.
-            const uint64_t atom_limit = executable_atom_limit(class);
-            if (log2 == BUSTER_EXECUTABLE_ALIGNMENTS || size > atom_limit)
-            {
-                uint64_t value = 0;
-                uint64_t limit = 0;
-                const ExecutableCause cause = executable_atom_layout_cause(atoms, atom, shared->crt, &value, &limit);
-                executable_lane_fail_detail(error, EXECUTABLE_ERROR_LAYOUT, cause, value, limit, atom, 0, 0);
-            }
-            else if (prioritized)
-            {
-                if (shared->positions != NULL)
-                {
-                    shared->positions[atom].bucket = UINT8_MAX;
-                }
-                // Entries, which executable_alignment_log2 took: no padding.
-                counts->prioritized_bytes[executable_array_index(class)] += size;
-                counts->prioritized_pieces[executable_array_index(class)] += executable_in_file(class, size) ? 1 : 0;
-            }
-            else
-            {
-                const uint32_t mark = bound_of != 0 ? bound_of[atom] : 0;
-                const uint32_t bucket = mark != 0 ? mark - 1 : executable_bucket_for(class, log2, size);
-                if (bucket != run)
-                {
-                    executable_count_run(counts, error, run, run_bytes, run_pieces);
-                    run = bucket;
-                    run_bytes = 0;
-                    run_pieces = 0;
-                }
-                if (shared->positions != NULL)
-                {
-                    const uint32_t required = class == BUSTER_LINK_CLASS_EH_FRAME && alignment_of[atom] > 2 ? 2 : alignment_of[atom];
-                    shared->positions[atom] = (ExecutablePosition){
-                        .offset = counts->bytes[bucket] + run_bytes,
-                        .piece = executable_in_file(class, size) ? (uint32_t)(counts->pieces[bucket] + run_pieces + 1) : 0,
-                        .bucket = (uint8_t)bucket,
-                        .section = executable_class_section(class, shared->crt),
-                        .alignment_mask = executable_class_is_ordered(class, shared->crt) ? (uint16_t)((1u << required) - 1) : 0,
-                    };
-                }
-                // A bound section's atom starts where its own alignment puts it inside the run — the gaps before and,
-                // for the bucket's last one, after it are executable_bound_sections' — and only its size counts
-                // toward the bounds; another atom's, where the run's padded sizes put it.
-                const uint64_t added = mark != 0 ? (uint64_t)shared->bound_pad[atom] + shared->bound_tail[atom] + size : executable_align(size, 1ull << log2);
-                if (__builtin_add_overflow(run_bytes, added, &run_bytes))
-                {
-                    executable_lane_fail_detail(error, EXECUTABLE_ERROR_LAYOUT, EXECUTABLE_CAUSE_ATOM_TOTAL_TOO_LARGE, UINT64_MAX, BUSTER_EXECUTABLE_MAX_ZERO_FILL_BYTES, atom, 0, 0);
-                }
-                run_pieces += executable_in_file(class, size) ? 1 : 0;
-                if (executable_class_is_ordered(class, shared->crt) && alignment_of[atom] > counts->ordered_log2[class])
-                {
-                    counts->ordered_log2[class] = alignment_of[atom];
-                }
-            }
-        }
-    }
-    executable_count_run(counts, error, run, run_bytes, run_pieces);
+    executable_count_atoms(link, shared, counts, error);
 
     const LinkFixups* fixups = &link->fixups;
     uint64_t* marks = shared->got_marks + lane * shared->words_per_lane;
@@ -4925,6 +5114,29 @@ static void executable_number_versions(ExecutableShared* shared, const Executabl
     }
 }
 
+// Why the placement refuses a block of its atoms, `lanes` of those from `block`, each already at its address: the
+// first in id order that an ordered class's atom doesn't start at a multiple of its alignment (.eh_frame's records
+// need only 4 bytes whatever their atoms' alignment, as lld writes them one after another), or that has bytes in the
+// file past the reach of a 32-bit address. Out of line, as executable_count_others is.
+static __attribute__((noinline, cold)) void executable_place_refused(const LinkAtoms* atoms, bool crt, AtomId block, uint32_t lanes, ExecutableLaneError* error)
+{
+    for (uint32_t left = lanes; left != 0; left &= left - 1)
+    {
+        const AtomId atom = block + (uint32_t)__builtin_ctz(left);
+        const uint8_t class = atoms->class[atom];
+        const uint64_t address = atoms->address[atom];
+        const uint32_t required = class == BUSTER_LINK_CLASS_EH_FRAME && atoms->alignment_log2[atom] > 2 ? 2 : atoms->alignment_log2[atom];
+        if (executable_class_is_ordered(class, crt) && (address & ((1ull << required) - 1)) != 0)
+        {
+            executable_lane_fail_detail(error, EXECUTABLE_ERROR_LAYOUT, EXECUTABLE_CAUSE_ATOM_ORDER, address, 1ull << required, atom, 0, 0);
+        }
+        if (executable_in_file(class, atoms->size[atom]) && address > UINT32_MAX)
+        {
+            executable_lane_fail_detail(error, EXECUTABLE_ERROR_LAYOUT, EXECUTABLE_CAUSE_ATOM_FAR, address, UINT32_MAX, atom, 0, 0);
+        }
+    }
+}
+
 // Fills this lane's atoms' addresses and pieces, and its range of the symbols' GOT slots and, in a dynamic PIE or with
 // the static runtime, the references of the symbols that have stubs (their stubs' addresses), from where the layout puts
 // its buckets, its slots and its stubs: after the lanes' before it, the IFUNCs' stubs first and the others' (a dynamic
@@ -4933,8 +5145,11 @@ static void executable_number_versions(ExecutableShared* shared, const Executabl
 // `error`.
 static void executable_place(Link* link, ExecutableShared* shared, const ExecutableLayout* layout, uint32_t lane, ExecutableLaneError* error)
 {
+    const bool crt = layout->crt;
+    // Each bucket's next address and piece; layout->bucket_delta has what its section's file offsets are past them.
     uint64_t addresses[BUSTER_EXECUTABLE_BUCKETS];
     uint64_t pieces[BUSTER_EXECUTABLE_BUCKETS];
+    const uint64_t* deltas = layout->bucket_delta;
     for (uint32_t bucket = 0; bucket < BUSTER_EXECUTABLE_BUCKETS; bucket += 1)
     {
         addresses[bucket] = layout->bucket_address[bucket];
@@ -4945,12 +5160,13 @@ static void executable_place(Link* link, ExecutableShared* shared, const Executa
             pieces[bucket] += shared->counts[other].pieces[bucket];
         }
     }
-    // As executable_count goes: the columns in locals, and a run of atoms of one bucket placed from registers.
+    // As executable_count goes, 16 atoms a block. A run of one bucket whose atoms' bytes are either all in the file or
+    // none is placed in vectors, from the run's address and piece in registers: each atom's address is the run's plus
+    // the padded sizes before it (prefix sums), and its piece's file offset that address's place in the block's
+    // section. In any other block each lane takes its bucket's address and piece and leaves the next atom's.
     LinkAtoms* atoms = &link->atoms;
-    const uint8_t* class_of = atoms->class;
-    const uint8_t* alignment_of = atoms->alignment_log2;
+    const ExecutableAtomColumns columns = executable_atom_columns(atoms, shared, crt);
     const uint64_t* size_of = atoms->size;
-    const uint8_t* bound_of = shared->bound;
     uint8_t* const* bytes_of = atoms->bytes;
     uint64_t* address_of = atoms->address;
     ExecutablePiece* placed = shared->pieces;
@@ -4962,44 +5178,14 @@ static void executable_place(Link* link, ExecutableShared* shared, const Executa
     // The range's prioritized atoms, as executable_count meets them, which executable_place_prioritized places.
     const LinkPriorities* priorities = &link->priorities;
     uint32_t priority = executable_first_priority(priorities, (AtomId)atom_range.begin + 1);
-    // A block of 16 that executable_atom_block takes, whose atoms' bytes are either all in the file or none, is placed
-    // in vectors: each atom's address is the run's plus the padded sizes before it (prefix sums), and its piece's file
-    // offset that address's place in the block's section. Another block goes one atom at a time.
     const __m512i lane_ids = _mm512_setr_epi64(0, 1, 2, 3, 4, 5, 6, 7);
-    if (shared->positions != NULL)
-    {
-        for (AtomId atom = 1; atom < atom_end; atom += 1)
-        {
-            const ExecutablePosition position = shared->positions[atom];
-            if (position.bucket == UINT8_MAX)
-            {
-                continue;
-            }
-            const uint64_t address = layout->bucket_address[position.bucket] + position.offset;
-            address_of[atom] = address;
-            if ((address & position.alignment_mask) != 0)
-            {
-                executable_lane_fail_detail(error, EXECUTABLE_ERROR_LAYOUT, EXECUTABLE_CAUSE_ATOM_ORDER, address, (uint32_t)position.alignment_mask + 1, atom, 0, 0);
-            }
-            if (position.piece != 0)
-            {
-                if (address > UINT32_MAX)
-                {
-                    executable_lane_fail_detail(error, EXECUTABLE_ERROR_LAYOUT, EXECUTABLE_CAUSE_ATOM_FAR, address, UINT32_MAX, atom, 0, 0);
-                }
-                placed[layout->bucket_piece[position.bucket] + position.piece - 1] = (ExecutablePiece){
-                    .offset = executable_file_offset(layout, position.section, address), .size = size_of[atom], .bytes = bytes_of[atom], .atom = atom,
-                };
-            }
-        }
-    }
-    for (AtomId block = shared->positions == NULL ? (AtomId)atom_range.begin + 1 : atom_end; block < atom_end; block += 16)
+    ExecutablePiece* const unfiled = (ExecutablePiece*)((uint8_t*)shared->unfiled + (uint64_t)lane * BUSTER_LANE_CACHE_LINE_BYTES);
+    for (AtomId block = (AtomId)atom_range.begin + 1; block < atom_end; block += 16)
     {
         const AtomId block_end = atom_end - block > 16 ? block + 16 : atom_end;
         const __mmask16 lanes = executable_block_lanes(block, atom_end);
-        ExecutableAtomBlock taken = executable_atom_block(atoms, bound_of, block, lanes);
-        taken.taken = taken.taken && (taken.in_file == lanes || taken.in_file == 0);
-        if (taken.taken)
+        const ExecutableAtomBlock taken = executable_atom_block(&columns, block, lanes);
+        if (taken.uniform && (taken.in_file == lanes || taken.in_file == 0))
         {
             if (taken.bucket != run)
             {
@@ -5009,8 +5195,7 @@ static void executable_place(Link* link, ExecutableShared* shared, const Executa
                 run_address = addresses[run];
                 run_piece = pieces[run];
             }
-            const uint8_t section = executable_class_section((uint8_t)(taken.bucket / BUSTER_EXECUTABLE_ALIGNMENTS + 1), layout->crt);
-            const uint64_t delta = layout->sections[section].offset - layout->sections[section].address;
+            const uint64_t delta = deltas[run];
             const uint32_t count = block_end - block;
             for (uint32_t half = 0; half < 2 && 8 * half < count; half += 1)
             {
@@ -5029,58 +5214,64 @@ static void executable_place(Link* link, ExecutableShared* shared, const Executa
                 run_address += executable_last64(inclusive);
             }
         }
-        for (AtomId atom = taken.taken ? block_end : block; atom < block_end; atom += 1)
+        else
         {
-            const uint8_t class = class_of[atom];
-            const uint64_t size = size_of[atom];
-            const uint32_t log2 = executable_alignment_log2(class, alignment_of[atom], size, layout->crt);
-            const uint32_t mark = bound_of != 0 ? bound_of[atom] : 0;
-            const uint32_t bucket = mark != 0 ? mark - 1 : executable_bucket_for(class, log2, size);
-            const bool prioritized = priority < priorities->count && priorities->atom[priority] == atom;
-            priority += prioritized ? 1 : 0;
-            if (bucket != run && !prioritized)
+            const ExecutableAtomLanes mixed = executable_atom_lanes(&columns, &taken, block, lanes);
+            addresses[run] = run_address;
+            pieces[run] = run_piece;
+            uint32_t prioritized = 0;
+            for (; priority < priorities->count && priorities->atom[priority] < block_end; priority += 1)
             {
-                addresses[run] = run_address;
-                pieces[run] = run_piece;
-                run = bucket;
-                run_address = addresses[bucket];
-                run_piece = pieces[bucket];
+                prioritized |= 1u << (priorities->atom[priority] - block);
             }
-            // A bound section's atom starts its run's gap after the one before it, which its own alignment made
-            // (executable_bound_sections, the count's): another atom's address is the run's padded sizes' end.
-            if (mark != 0 && !prioritized)
+            // What each lane's address must have no bit of: an ordered class's atoms follow one another without
+            // padding, so each must land on a multiple of its alignment (.eh_frame's records' is 4 bytes at most);
+            // and an atom with bytes in the file is in the reach of a 32-bit address. A bound section's atom starts
+            // its run's gap after the one before it (executable_bound_sections).
+            const __m128i required = _mm_mask_min_epu8(taken.alignments, mixed.eh_frame, taken.alignments, _mm_set1_epi8(2));
+            uint8_t lane_bucket[16];
+            uint64_t lane_before[16];
+            uint64_t lane_padded[16];
+            uint64_t lane_refused[16];
+            _mm_storeu_si128((__m128i*)lane_bucket, mixed.buckets);
+            for (uint32_t half = 0; half < 2; half += 1)
             {
-                run_address += shared->bound_pad[atom];
+                const __m512i half_required = _mm512_cvtepu8_epi64(half == 0 ? required : _mm_bsrli_si128(required, 8));
+                const __m512i misplaced = _mm512_maskz_sub_epi64((__mmask8)(mixed.ordered >> (8 * half)), _mm512_sllv_epi64(_mm512_set1_epi64(1), half_required), _mm512_set1_epi64(1));
+                const __m512i far = _mm512_maskz_set1_epi64((__mmask8)(taken.in_file >> (8 * half)), (long long)~(uint64_t)UINT32_MAX);
+                const __m512i before = taken.marked != 0 ? _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32((__mmask8)(taken.marked >> (8 * half)), columns.bound_pad + block + 8 * half))
+                                                         : _mm512_setzero_si512();
+                _mm512_storeu_si512(lane_before + 8 * half, before);
+                _mm512_storeu_si512(lane_padded + 8 * half, mixed.padded[half]);
+                _mm512_storeu_si512(lane_refused + 8 * half, _mm512_or_si512(misplaced, far));
             }
-            // An ordered class's atoms follow one another without padding, so each must land on a multiple of its
-            // alignment (the others' buckets keep theirs); .eh_frame's records need only 4 bytes whatever their atoms'
-            // alignment, as lld writes them one after another.
-            const uint32_t required = class == BUSTER_LINK_CLASS_EH_FRAME && alignment_of[atom] > 2 ? 2 : alignment_of[atom];
-            if (executable_class_is_ordered(class, layout->crt) && (run_address & ((1ull << required) - 1)) != 0)
+            uint64_t refused = 0;
+            for (uint32_t left = lanes & ~(mixed.refused | prioritized); left != 0; left &= left - 1)
             {
-                executable_lane_fail_detail(error, EXECUTABLE_ERROR_LAYOUT, EXECUTABLE_CAUSE_ATOM_ORDER, run_address, 1ull << required, atom, 0, 0);
-            }
-            if (!prioritized && executable_in_file(class, size) && run_address > UINT32_MAX)
-            {
-                executable_lane_fail_detail(error, EXECUTABLE_ERROR_LAYOUT, EXECUTABLE_CAUSE_ATOM_FAR, run_address, UINT32_MAX, atom, 0, 0);
-            }
-            if (!prioritized)
-            {
-                address_of[atom] = run_address;
-            }
-            if (!prioritized && executable_in_file(class, size))
-            {
-                const uint8_t section = executable_bucket_is_note(bucket) ? (uint8_t)(EXECUTABLE_SECTION_NOTE + (bucket - BUSTER_EXECUTABLE_NOTE_BUCKETS))
-                                                                          : executable_class_section(class, layout->crt);
-                placed[run_piece] = (ExecutablePiece){
-                    .offset = executable_file_offset(layout, section, run_address),
-                    .size = size,
+                const uint32_t index = (uint32_t)__builtin_ctz(left);
+                const AtomId atom = block + index;
+                const uint32_t bucket = lane_bucket[index];
+                const uint64_t address = addresses[bucket] + lane_before[index];
+                const uint64_t piece = pieces[bucket];
+                const uint64_t filed = (taken.in_file >> index) & 1;
+                ExecutablePiece* record = filed != 0 ? placed + piece : unfiled;
+                refused |= address & lane_refused[index];
+                address_of[atom] = address;
+                *record = (ExecutablePiece){
+                    .offset = address + deltas[bucket],
+                    .size = size_of[atom],
                     .bytes = bytes_of[atom],
                     .atom = atom,
                 };
-                run_piece += 1;
+                pieces[bucket] = piece + filed;
+                addresses[bucket] = address + lane_padded[index];
             }
-            run_address += prioritized ? 0 : mark != 0 ? size : executable_align(size, 1ull << log2);
+            run_address = addresses[run];
+            run_piece = pieces[run];
+            if (refused != 0)
+            {
+                executable_place_refused(atoms, crt, block, lanes & ~(mixed.refused | prioritized), error);
+            }
         }
     }
 
@@ -6107,6 +6298,7 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         *shared = (ExecutableShared){ 0 };
         shared->words_per_lane = link->symbols.count / 64 + 1;
         shared->counts = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableCounts, lanes);
+        shared->unfiled = arena_push_array(arena, lanes, BUSTER_LANE_CACHE_LINE_BYTES, BUSTER_LANE_CACHE_LINE_BYTES);
         shared->errors = arena_push_array(arena, (uint64_t)lanes * EXECUTABLE_PHASES, sizeof(ExecutableLaneError), BUSTER_LANE_CACHE_LINE_BYTES);
         shared->got_marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, lanes * shared->words_per_lane);
         shared->relax_marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, lanes * shared->words_per_lane);
@@ -6138,7 +6330,7 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         // The filters: a PIE's of the symbols outside the image, then the IFUNCs'.
         shared->ifunc_filter = dynamic != 0 ? BUSTER_EXECUTABLE_FILTER_WORDS : 0;
         shared->filter_words = shared->ifunc_filter + (shared->ifuncs ? 2 * BUSTER_EXECUTABLE_FILTER_WORDS : 0);
-        fits = shared->counts != 0 && shared->errors != 0 && shared->got_marks != 0 && shared->relax_marks != 0 && shared->relaxable_bits != 0 && shared->got_counts != 0 &&
+        fits = shared->counts != 0 && shared->unfiled != 0 && shared->errors != 0 && shared->got_marks != 0 && shared->relax_marks != 0 && shared->relaxable_bits != 0 && shared->got_counts != 0 &&
                shared->addend_magnitudes != 0 && shared->absolute_bounds != 0 && shared->pieces != 0 &&
                (!debug_relocated || shared->debug_addresses != 0);
     }
@@ -6213,10 +6405,6 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
     if (fits)
     {
         memset(shared->errors, 0, (uint64_t)lanes * EXECUTABLE_PHASES * sizeof(ExecutableLaneError));
-    }
-    if (fits && arena == options->workspace && lanes == 1 && shared->runtime && dynamic == NULL && !link->has_section_names)
-    {
-        shared->positions = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutablePosition, link->atoms.count);
     }
     return fits ? shared : 0;
 }

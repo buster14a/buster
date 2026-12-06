@@ -1557,14 +1557,32 @@ Exact layout is a recurrence (x′ = align_up(x, a) + s), not a prefix sum of
   recurrence. An over-aligned function, past 16, goes first in `.text`.
 
 The count and the placement go through the atoms 16 at a time
-(`executable_atom_block`): a block of one bucket, as consecutive atoms mostly
-are, of the classes whose alignment is their own (a function's raised to 16),
-takes vectors. The count adds its sizes, padded to their alignment, and its
-pieces; the placement scans them into its atoms' addresses, and when its
-atoms are all in the file, or none, interleaves their pieces' records with
-permutes, two to a vector. A block with a bucket's change, or an atom of the
-classes that keep id order or are entries, goes one atom at a time, which
-also finds any atom the layout refuses.
+(`executable_atom_block`). Each lane's class looks up its flags, its least and
+most alignment and its last bucket in tables in a register
+(`executable_class_flags`), so a block's buckets, padded sizes and pieces are
+vectors whatever its classes are. A block of one bucket, of the classes whose
+alignment is their own (a function's raised to 16), is a run: the count adds
+its padded sizes and its pieces to the run's, in registers; the placement
+scans them into its atoms' addresses, and when its atoms are all in the file,
+or none, interleaves their pieces' records with permutes, two to a vector.
+Any other block takes the rest of its lanes' answers the same way
+(`executable_atom_lanes`: the lanes the layout refuses, the classes that keep
+id order, an oversized `.bss` atom's bucket, a bound section's), and then
+each lane adds to its own bucket's count, or takes its bucket's address and
+piece, with a load and a store of its own: a gather and a scatter of 16 lanes
+are 64 and 88 uops on Zen 5 and a block's lanes share buckets. Only a refused
+lane, an `.init_array` priority's and a total that wraps leave the block's
+loop (`executable_count_others`, `executable_place_refused`). Until #3454
+such a block went one atom at a time, and with libc that was every block:
+none of a static `sqlite3` shell's 215 blocks was a run, each of 4 to 12
+classes and alignments. `benchmark-executable`'s static executables of 1,
+64 and 2,000 workers went from 18.4, 18.6 and 30.1 us of count to 14.1, 14.2
+and 25.5, and from 10.6, 10.7 and 12.3 us of layout to 6.0, 6.1 and 7.4, on
+one lane of the 9700X; the links whose blocks are runs keep their vectors
+(180,000 workers as a dynamic PIE: 1,496.6 to 1,475.6 and 321.5 to 301.6).
+The count no longer saves each atom's bucket and padding for a one-lane
+static link's placement to read back: classifying the block again costs
+less than storing and loading them did.
 Then each symbol's reference, 16 at a time: a block's symbols in atoms that
 aren't thread-local gather their atoms' classes and addresses
 (`executable_resolve_plain`), and its others (undefined, thread-local, an
