@@ -1422,6 +1422,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         const uint32_t found = ident < cc->ident_capacity ? cc->attribute_actions[ident] : 0u;
                         action = found != 0 ? found - 1u : UINT32_MAX;
                     }
+                    BUSTER_TAPE_STREAM_ATTRIBUTE(cc);
                     cc->pos += 1;
                     if (action == UINT32_MAX)
                     {

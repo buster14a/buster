@@ -836,6 +836,11 @@ struct ForeignDriverRun
     uint32_t session_lanes;
     // The link's flow of rounds (#905): the resolution's, the conversion's and the write's (ForeignFlowRound).
     LaneFlow flow;
+    // A command whose process exits once the link is done (link-foreign's, #4273): the link leaves its inputs' mappings
+    // and its arenas to the process's exit, which tears the address space down once (a kworker, or the exit helper of
+    // a process without lanes, #1444) rather than unmap them first while the caller waits. Never in a sanitizer build,
+    // whose leak check reads what the link kept.
+    bool terminal;
     int result;
 };
 
@@ -1036,7 +1041,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         uint64_t debug_bytes = 0;
         for (uint32_t kind = 0; debug && kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
         {
-            debug_bytes += converted.debug.sections[kind].length;
+            debug_bytes += converted.debug.sizes[kind];
         }
         debug = debug && debug_bytes != 0;
         ForeignDriverWrite write = {
@@ -1087,10 +1092,13 @@ static int foreign_driver_link(ForeignDriverRun* run)
     // The resolution's lane states, which foreign_release frees, give their phases' times first.
     uint64_t resolve[FOREIGN_PHASES];
     foreign_driver_resolve_phases(&foreign, resolve);
-    foreign_release(&foreign);
-    runtime_release(&runtime);
-    arena_release(&names);
-    arena_release(&arena);
+    if (!run->terminal || BUSTER_SANITIZER_RESOURCES)
+    {
+        foreign_release(&foreign);
+        runtime_release(&runtime);
+        arena_release(&names);
+        arena_release(&arena);
+    }
     ends[FOREIGN_DRIVER_STAGE_RELEASE] = foreign_driver_now();
     if (time)
     {
@@ -1144,7 +1152,7 @@ static void foreign_driver_flow(void* argument)
 // threads can't start runs the link on one lane, --lanes or not; --time reports the lanes it ran on.
 static int run_foreign_link(int argc, char** argv)
 {
-    ForeignDriverRun run = { .begin = foreign_driver_now(), .result = 1 };
+    ForeignDriverRun run = { .begin = foreign_driver_now(), .terminal = true, .result = 1 };
     run.arena = arena_reserve(1ull << 36);
     run.names = arena_reserve(1ull << 34);
     run.succeeded = run.arena.base != 0 && run.names.base != 0 && foreign_driver_arguments(&run.driver, argc, argv, &run.arena);

@@ -734,16 +734,36 @@ static ForeignLinkResult foreign_gc_link_external(ForeignLink* output, const For
         output->runtime = input->runtime;
         output->runtime.tls_get_addr = state->symbols[input->runtime.tls_get_addr];
         output->library_versions = input->library_versions;
-        // The debug sections' bytes and their references' other columns are shared; their targets move to the live
-        // symbols, and one to a symbol that went gets the writer's tombstone (target 0).
+        // The debug sections' parts' bytes and relocations are shared; their objects' symbols' meanings
+        // (ExecutableDebugPart.meanings) move to the live symbols, and one that meant a symbol that went then means
+        // symbol 0, which gets the writer's tombstone. An object's parts share its table.
         output->debug = input->debug;
-        SymbolId* targets = input->debug.relocation_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, input->debug.relocation_count) : 0;
-        result.error = input->debug.relocation_count != 0 && targets == 0 ? FOREIGN_LINK_ERROR_MEMORY : result.error;
-        for (uint64_t r = 0; targets != 0 && r < input->debug.relocation_count; r += 1)
+        const uint32_t part_count = input->debug.part_begin[BUSTER_EXECUTABLE_DEBUG_KINDS];
+        ExecutableDebugPart* parts = part_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableDebugPart, part_count) : 0;
+        uint64_t** moved = part_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t*, foreign->object_count) : 0;
+        result.error = part_count != 0 && (parts == 0 || moved == 0) ? FOREIGN_LINK_ERROR_MEMORY : result.error;
+        if (parts != 0 && moved != 0)
         {
-            targets[r] = state->symbols[input->debug.targets[r]];
+            memset(moved, 0, (uint64_t)foreign->object_count * sizeof(*moved));
         }
-        output->debug.targets = targets;
+        for (uint32_t p = 0; parts != 0 && moved != 0 && result.error == FOREIGN_LINK_ERROR_NONE && p < part_count; p += 1)
+        {
+            parts[p] = input->debug.parts[p];
+            const uint32_t owner = parts[p].owner;
+            if (parts[p].meanings != 0 && owner < foreign->object_count && moved[owner] == 0)
+            {
+                moved[owner] = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, (uint64_t)parts[p].meaning_count + 1);
+                result.error = moved[owner] == 0 ? FOREIGN_LINK_ERROR_MEMORY : result.error;
+                for (uint32_t index = 0; moved[owner] != 0 && index < parts[p].meaning_count; index += 1)
+                {
+                    const uint64_t meaning = parts[p].meanings[index];
+                    const bool linked = meaning >> BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT == EXECUTABLE_DEBUG_SYMBOL;
+                    moved[owner][index] = linked ? EXECUTABLE_DEBUG_SYMBOL << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT | state->symbols[meaning & BUSTER_EXECUTABLE_DEBUG_VALUE_MASK] : meaning;
+                }
+            }
+            parts[p].meanings = parts[p].meanings != 0 && owner < foreign->object_count ? moved[owner] : parts[p].meanings;
+        }
+        output->debug.parts = parts;
     }
     for (uint32_t id = 0; result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
     {

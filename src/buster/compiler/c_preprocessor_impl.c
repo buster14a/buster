@@ -2558,6 +2558,13 @@ BUSTER_INLINE bool pp_space_read(const PPMacro* macro, const PPFileData* data, u
     return t != macro->body_begin && pp_file_space(data, t) && (data->kinds[t - 1] & 0x7F) != C_TOKEN_HASHHASH;
 }
 
+// An optional item's following span, including its length item when present. Its first content item follows that
+// metadata; all consumers skip it explicitly, so its span is never read as a defining-file token index.
+BUSTER_INLINE uint32_t pp_va_opt_count(const PPItem* item)
+{
+    return (item->flags & BUSTER_PP_ITEM_VA_OPT_LARGE) != 0 ? item[1].token : item->parameter;
+}
+
 // Compiles a macro's replacement list into items (PPItem): its parameters by index, # with its parameter, ## and
 // __VA_OPT__ with its content. Returns false (with a diagnostic) if the list is invalid. A function-like macro without
 // parameters has only tokens and ##, as in clang (TokenLexer::Init substitutes nothing then): its definition's checks
@@ -2684,7 +2691,19 @@ static bool pp_compile_macro(Preprocessor* pp, PPMacroId id)
                     skipped |= pp_space_read(macro, data, k);
                 }
                 pp->items[va_opt_item].flags |= (uint8_t)((pp_space_read(macro, data, t) ? BUSTER_PP_ITEM_CLOSE_SPACE : 0) | (skipped ? BUSTER_PP_ITEM_SKIP_SPACE : 0));
-                pp->items[va_opt_item].parameter = (uint16_t)(pp->item_count - va_opt_item - 1);
+                const uint32_t content_count = pp->item_count - va_opt_item - 1;
+                if (content_count > UINT16_MAX)
+                {
+                    // The initial source-token budget includes the two omitted parentheses, so this extra item
+                    // fits without growing the recipe's reservation. Only a large optional body moves once here;
+                    // ordinary recipes retain their layout, and every PPItem remains eight bytes.
+                    PPItem* content = pp->items + va_opt_item + 1;
+                    memmove(content + 1, content, (uint64_t)content_count * sizeof(PPItem));
+                    content[0] = (PPItem){ .kind = PP_ITEM_VA_OPT_LENGTH, .token = content_count + 1 };
+                    pp->item_count += 1;
+                    pp->items[va_opt_item].flags |= BUSTER_PP_ITEM_VA_OPT_LARGE;
+                }
+                pp->items[va_opt_item].parameter = (uint16_t)(content_count > UINT16_MAX ? UINT16_MAX : content_count);
                 va_opt_item = BUSTER_PP_NONE;
                 continue;
             }
@@ -2753,8 +2772,9 @@ static bool pp_compile_macro(Preprocessor* pp, PPMacroId id)
             // __VA_OPT__ tests whether the expanded variadic argument has tokens (a macro that isn't variadic has none).
             const uint32_t variadic_index = parameter_count - 1U;
             macro->expanded_parameters |= variadic ? 1ull << (variadic_index < 63 ? variadic_index : 63) : 0;
-            content_end = i + 1 + items[i].parameter;
+            content_end = i + 1 + pp_va_opt_count(&items[i]);
             in_order = false;
+            i += (items[i].flags & BUSTER_PP_ITEM_VA_OPT_LARGE) != 0;
         }
     }
     scratch_end(scratch);
@@ -4455,7 +4475,9 @@ static void pp_substitute(Preprocessor* pp, const PPInvocation* invocation, uint
             case PP_ITEM_VA_OPT:
             case PP_ITEM_STRINGIZE_VA_OPT:
             {
-                const uint32_t content_end = i + 1 + item->parameter;
+                const uint32_t content_count = pp_va_opt_count(item);
+                const uint32_t content_first = i + 1 + ((item->flags & BUSTER_PP_ITEM_VA_OPT_LARGE) != 0);
+                const uint32_t content_end = i + 1 + content_count;
                 const bool content_pasted_after = content_end < count && items[content_end].kind == PP_ITEM_PASTE;
                 // # __VA_OPT__'s string takes the space pending at the #, which stays pending; its __VA_OPT__ is read next.
                 const bool string_space = next_space;
@@ -4463,14 +4485,15 @@ static void pp_substitute(Preprocessor* pp, const PPInvocation* invocation, uint
                 if (variadic_present)
                 {
                     va_opt_end = content_end;
-                    va_opt_first = i + 1;
+                    va_opt_first = content_first;
                     va_opt_begin = out->count;
                     va_opt_flags = item->flags;
                     va_opt_pasted_after = content_pasted_after;
                     va_opt_mark = item->kind == PP_ITEM_STRINGIZE_VA_OPT ? out->count : BUSTER_PP_NONE;
                     va_opt_string_space = string_space;
                     va_opt_string_location = pp->history_anchor;
-                    if (va_opt_pseudo_paste && va_opt_pseudo_lead > i + 1)
+                    i = content_first - 1;
+                    if (va_opt_pseudo_paste && va_opt_pseudo_lead > content_first)
                     {
                         // GNU's comma past empty arguments: clang drops them with their ##, and the variadic argument
                         // keeps its first token's own space, as at the content's start, which it is read as.
@@ -4498,7 +4521,7 @@ static void pp_substitute(Preprocessor* pp, const PPInvocation* invocation, uint
                         placemarkers = true;
                     }
                     va_opt_paste_left = false;
-                    i += item->parameter;
+                    i += content_count;
                 }
                 break;
             }
@@ -4635,8 +4658,9 @@ static void pp_substitute(Preprocessor* pp, const PPInvocation* invocation, uint
                     // argument follows it unpasted. So is one after empty arguments pasted onto what follows them
                     // (`d ## __VA_ARGS__`), which clang drops with their ## (TokenLexer::ExpandFunctionArguments), so
                     // that the variadic argument is the ##'s operand.
-                    const uint32_t content_end = operand + 1 + next->parameter;
-                    uint32_t lead = operand + 1;
+                    const uint32_t content_end = operand + 1 + pp_va_opt_count(next);
+                    const uint32_t content_first = operand + 1 + ((next->flags & BUSTER_PP_ITEM_VA_OPT_LARGE) != 0);
+                    uint32_t lead = content_first;
                     bool skipping = true;
                     while (skipping && lead + 2 < content_end && items[lead].kind == PP_ITEM_PARAMETER && items[lead].parameter != variadic_index &&
                            items[lead + 1].kind == PP_ITEM_PASTE)
@@ -4650,7 +4674,7 @@ static void pp_substitute(Preprocessor* pp, const PPInvocation* invocation, uint
                     }
                     va_opt_pseudo_paste = variadic_present && next->kind == PP_ITEM_VA_OPT && left.kind == C_TOKEN_COMMA && lead < content_end &&
                                           items[lead].kind == PP_ITEM_PARAMETER && items[lead].parameter == variadic_index &&
-                                          (lead > operand + 1 || (lead + 1 < content_end && items[lead + 1].kind == PP_ITEM_PASTE));
+                                          (lead > content_first || (lead + 1 < content_end && items[lead + 1].kind == PP_ITEM_PASTE));
                     va_opt_pseudo_lead = va_opt_pseudo_paste ? lead : BUSTER_PP_NONE;
                     va_opt_paste_left = !va_opt_pseudo_paste;
                     va_opt_paste_location = pp->history_anchor;
@@ -4863,17 +4887,18 @@ static void pp_continue_invocation(Preprocessor* pp)
             const uint32_t i = invocation->next;
             const PPItem* item = &items[i];
             const bool va_opt = item->kind == PP_ITEM_VA_OPT || item->kind == PP_ITEM_STRINGIZE_VA_OPT;
+            const uint32_t content_count = va_opt ? pp_va_opt_count(item) : 0;
             const bool pasted = (i > 0 && items[i - 1].kind == PP_ITEM_PASTE) || (i + 1 < count && i + 1 != invocation->content_end && items[i + 1].kind == PP_ITEM_PASTE);
             // An empty __VA_OPT__() expands nothing (clang looks at the variadic argument for its content's first token).
-            const bool tests = va_opt && variadic && item->parameter != 0;
+            const bool tests = va_opt && variadic && content_count != 0;
             const uint32_t parameter = item->kind == PP_ITEM_PARAMETER && !pasted ? item->parameter : tests ? variadic_index : BUSTER_PP_NONE;
             const PPArgument* argument = parameter != BUSTER_PP_NONE ? &pp->argument_records[invocation->arguments + parameter] : 0;
             waiting = argument != 0 && !argument->expanded && pp_expand_argument(pp, parameter);
             if (!waiting)
             {
                 const bool present = tests && argument->expanded_begin != argument->expanded_end;
-                invocation->content_end = present ? i + 1 + item->parameter : invocation->content_end;
-                invocation->next = va_opt && !present ? i + 1 + item->parameter : i + 1;
+                invocation->content_end = present ? i + 1 + content_count : invocation->content_end;
+                invocation->next = va_opt && !present ? i + 1 + content_count : i + 1 + (va_opt && (item->flags & BUSTER_PP_ITEM_VA_OPT_LARGE) != 0);
                 invocation->content_end = invocation->next >= invocation->content_end ? BUSTER_PP_NONE : invocation->content_end;
             }
         }

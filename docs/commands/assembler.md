@@ -45,3 +45,12 @@ section names, `SHT_GROUP` signatures and relocation membership, malformed
 metadata and section-index growth. With `--cross-check` they compare against
 GNU as and link two COMDAT definitions in both input orders to check whole-group
 code/data/relocation selection.
+
+The signed division fixtures under `tests/assembler/` pair each expression with
+its recorded 64-bit result (#4310), checked on every `test-assembler` run and
+against GNU as with `--cross-check`. They cover high-bit numerator and divisor
+spellings, prior arithmetic, and signed-minimum / minus-one without host
+overflow. Clang 23.1.4 and GNU as agree on the ordinary fixture; GNU as supplies
+the signed-minimum fixture because Clang 23.1.4 faults on that quotient.
+Generated zero-divisor cases also preserve division-by-zero and earlier
+expression-overflow diagnostics.

@@ -4841,13 +4841,32 @@ it. It writes every kind the direct path writes: static executables (with
 (#394, after the dynamic PIEs of #86).
 
 - **The conversion.** The selected objects' sections become atoms in input
-  order (a COMDAT group's loser's dropped first), each object's locals its
-  symbols, each global name one symbol (its winner's, a common symbol's new
-  atom, a library's import at its version, the linker's, or a weak reference
-  to nothing), and each relocation a fixup, by `import.c`'s readers and their
-  vector paths. The unwind records of discarded sections go
-  ("Foreign COMDAT unwind pruning"); section GC, CIE pooling and string merging
-  are opt-in.
+  order. A section the resolution discarded, a COMDAT group's copy that lost,
+  is checked as the others are and makes no atom, name or priority
+  (`import_vector_sections`' and `import_sections`' `discarded`), so an
+  object's atoms are dense in section order and nothing is compacted after.
+  An atom keeps its section's name only where a link can observe one
+  (`import_section_name_is_kept`): an identifier, which `__start_` and
+  `__stop_` can bound, or a `.note` name, which makes a read-only atom a
+  note; no other name is read past the 16 bytes that class it, where a C++
+  object has a section a function, each under its mangled name. Those 16
+  bytes are read once in a link: the names lie all over an object's string
+  table and miss the caches at every section, so the resolution's vector
+  header pass, which reads them for the LTO sections' names, asks for them
+  32 sections ahead and keeps what each matches of the importer's patterns
+  (`ImportNameMatches`, `ForeignObject.name_matches`), and the section pass
+  reads those. On #4273's 129 C++ objects (357,000 sections, 3,449 atoms)
+  the conversion's `sections` step went from 15.8 to 12.1 ms and the
+  resolution's `headers` from 5.5 to 4.9 ms on one lane of the 9700X, and
+  the link from 58.7 to 54.7 ms on one lane and from 35.0 to 30.7 ms on its
+  lanes ([the
+  record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-foreign-sections-4273-2026-12-06)).
+  Each object's locals become its symbols, each global name one symbol (its
+  winner's, a common symbol's new atom, a library's import at its version,
+  the linker's, or a weak reference to nothing), and each relocation a fixup,
+  by `import.c`'s readers and their vector paths. The unwind records of
+  discarded sections go ("Foreign COMDAT unwind pruning"); section GC, CIE
+  pooling and string merging are opt-in.
 - **What GNU ld and lld do that the output needs:** each needed library once
   by its soname; the definitions a library refers to or interposes exported;
   a library's own references left to the loader, which make no `--as-needed`
@@ -4941,18 +4960,21 @@ it. It writes every kind the direct path writes: static executables (with
   (one the loader can't bind as a dynamic symbol), which would need an
   `IRELATIVE` relocation that the writer's shared mode doesn't write.
 - **DWARF (#395).** The selected objects' debug sections, which the importer
-  leaves out of the link, are built whole beside it (`foreign_debug.c`):
+  leaves out of the link, are described beside it (`foreign_debug.c`):
   concatenated by name in input order, as GNU ld and lld concatenate them, but
-  without merging `.debug_str`'s strings, which lld does; each reference into a
-  debug section resolved in the conversion, each one to code or data left to
-  the writer, which patches the definitions' addresses after the layout
-  (`ExecutableOptions.debug_sections`), and lld's tombstones for discarded code.
+  without merging `.debug_str`'s strings, which lld does. Each contribution is
+  a part that the writer reads in its input's mapping (#4273): as a lane
+  stages a chunk of the output it applies the part's relocations whose fields
+  are in the chunk (`ExecutableOptions.debug_sections`), a reference into a
+  debug section, a definition's address or lld's tombstone for discarded code,
+  so that no copy of a section is built before the write.
   zlib-compressed sections, which GNU as writes for `-g` by default, are
-  decompressed by `inflate.c`. Decompressing is most of the work: a DEFLATE
-  stream is a chain of dependent codes, so the lanes take whole streams, the
-  costliest first, while each relocation section's relocations go 8 at a time
-  with the exact pass as their twin. `-S` and `-s` skip it. SQLite's shell
-  compiled at `-g` links in 9.20 ms on one lane, 6.84 of them the DWARF's build,
+  decompressed by `inflate.c`. Decompressing is most of the conversion's work: a
+  DEFLATE stream is a chain of dependent codes, so the lanes take whole streams, the
+  costliest first, while each relocation section's relocations are checked 8 at a
+  time. `-S` and `-s` skip it. Before #4273, with the sections built in the
+  link's arena and their relocations applied there, SQLite's shell
+  compiled at `-g` linked in 9.20 ms on one lane, 6.84 of them the DWARF's build,
   against lld's 29.3 ms on one thread and 15.0 on eight and mold's 25.8 and
   16.4 ([the record](https://github.com/buster14a/buster-performance/tree/cabd9313cbdf76b566c0d63ed990c15925d466cf/docs/measurements/foreign-dwarf-395-2026-10-25)).
 - **Staged chunks.** The atoms' bytes are the inputs' private mappings, so the

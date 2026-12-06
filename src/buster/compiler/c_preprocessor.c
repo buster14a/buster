@@ -1183,8 +1183,9 @@ typedef enum PPItemKind
     PP_ITEM_PARAMETER, // A parameter, substituted (expanded, or raw next to ##).
     PP_ITEM_STRINGIZE, // # and a parameter: its raw argument as a string literal.
     PP_ITEM_PASTE, // ## between the items before and after it.
-    PP_ITEM_VA_OPT, // __VA_OPT__( ... ): `parameter` is the item count of its content, which follows.
+    PP_ITEM_VA_OPT, // __VA_OPT__( ... ): `parameter` is its following span, extended by PP_ITEM_VA_OPT_LENGTH when large.
     PP_ITEM_STRINGIZE_VA_OPT, // # __VA_OPT__( ... ), the same way.
+    PP_ITEM_VA_OPT_LENGTH, // Large optional span's metadata: `token` counts this item and the following content.
 } PPItemKind;
 
 // An item's flags, for clang's NextTokGetsSpace (pp_substitute): a leading space on its token, but on the replacement
@@ -1193,6 +1194,7 @@ typedef enum PPItemKind
 #define BUSTER_PP_ITEM_VA_OPT_SPACE 0x10 // # __VA_OPT__'s __VA_OPT__'s.
 #define BUSTER_PP_ITEM_CLOSE_SPACE 0x20 // A __VA_OPT__'s closing ')''s.
 #define BUSTER_PP_ITEM_SKIP_SPACE 0x40 // Any of a __VA_OPT__'s content's tokens' and its ')''s, which a skipped one reads.
+#define BUSTER_PP_ITEM_VA_OPT_LARGE 0x80 // An optional span exceeding UINT16_MAX has a length item before its content.
 _Static_assert(BUSTER_PP_ITEM_SPACE == BUSTER_PP_SPACE, "an item's space is its token's");
 
 typedef struct PPItem PPItem;
@@ -1201,8 +1203,9 @@ struct PPItem
     uint8_t kind;
     uint8_t flags; // BUSTER_PP_ITEM_SPACE and the others.
     uint16_t parameter;
-    uint32_t token; // The body token, in the defining file.
+    uint32_t token; // The body token, in the defining file; PP_ITEM_VA_OPT_LENGTH's span instead.
 };
+_Static_assert(sizeof(PPItem) == 8, "macro recipes keep eight-byte items");
 
 // The most tokens of a template's replacement list (PPTemplate), and of an expansion pp_emit_template writes and of each
 // argument it uses; and the most templates a translation unit has.

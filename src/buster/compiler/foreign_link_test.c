@@ -71,6 +71,8 @@ static const ForeignLinkTestSource foreign_link_test_sources[] = {
             ".text\n.globl winner\n.type winner,@function\nwinner:\n.cfi_startproc\nmov $11,%eax\nret\n.cfi_endproc\n.size winner,.-winner\n"
             ".section .text.chosen,\"axG\",@progbits,chosen,comdat\n.weak chosen\n.type chosen,@function\n"
             "chosen:\n.cfi_startproc\nmov $23,%eax\nret\n.cfi_endproc\n.size chosen,.-chosen\n"
+            // The group's own array with a priority: the kept copy's is the link's only priority.
+            ".section .init_array.7,\"awG\",@init_array,chosen,comdat\n.quad chosen\n"
             ".comm shared_common,8,64\n.globl magic_value\n.set magic_value,5\n"
             ".data\n.globl replaced_common\n.type replaced_common,@object\nreplaced_common:\n.long 9\n.size replaced_common,4\n"
             ".balign 8\n.irp N," BUSTER_FOREIGN_LINK_TEST_BATCH_IDS "\n"
@@ -82,11 +84,19 @@ static const ForeignLinkTestSource foreign_link_test_sources[] = {
         .text =
             ".section .text.chosen,\"axG\",@progbits,chosen,comdat\n.weak chosen\n.type chosen,@function\n"
             "chosen:\n.cfi_startproc\ncall discarded_only_missing\nmov $99,%eax\nret\n.cfi_endproc\n.size chosen,.-chosen\n"
+            // The discarded copy's array, and right after it one the link keeps: the first has no priority in the
+            // link, and the second its own alone.
+            ".section .init_array.9,\"awG\",@init_array,chosen,comdat\n.quad 0\n"
+            ".section .init_array.5,\"aw\",@init_array\n.quad 0\n"
             ".text\n.globl loser_live\n.type loser_live,@function\nloser_live:\n.cfi_startproc\nmov $31,%eax\nret\n.cfi_endproc\n.size loser_live,.-loser_live\n"
             ".section .rodata\n.type local_value,@object\nlocal_value:\n.long 200\n.size local_value,4\n"
             ".data\n.balign 8\n.globl loser_pointer\n.type loser_pointer,@object\nloser_pointer:\n.quad chosen\n.size loser_pointer,8\n"
             ".globl loser_local_pointer\n.type loser_local_pointer,@object\nloser_local_pointer:\n.quad local_value\n.size loser_local_pointer,8\n"
             ".weak absent_weak\n.type absent_weak,@function\n.quad absent_weak\n"
+            // After the discarded group: a note in a PROGBITS section, whose atom is a note by its section's name, and
+            // a section named as an identifier, which a __start_ reference could bound.
+            ".section .note.audit,\"a\",@progbits\n.balign 4\n.long 6,4,1\n.asciz \"audit\"\n.balign 4\n.long 0x1234\n"
+            ".section audit_named,\"a\",@progbits\n.long 77\n"
             ".section .note.GNU-stack,\"\",@progbits\n",
     },
     {
@@ -106,6 +116,13 @@ static const ForeignLinkTestSource foreign_link_test_sources[] = {
         .name = "fl_undefined",
         .text =
             ".text\n.globl need_missing\n.type need_missing,@function\nneed_missing:\ncall no_such_foreign\nret\n.size need_missing,.-need_missing\n"
+            ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    {
+        // A copy of the group that loses, with a member no class takes: executable and without contents.
+        .name = "fl_bad_loser",
+        .text =
+            ".section .chosen_text,\"axG\",@nobits,chosen,comdat\n.weak chosen\n.type chosen,@function\nchosen:\n.skip 4\n.size chosen,.-chosen\n"
             ".section .note.GNU-stack,\"\",@progbits\n",
     },
     {
@@ -158,6 +175,22 @@ static bool foreign_link_test_compile(const char* directory, ForeignTestTally* t
     return result;
 }
 
+// The index of the object's section named `wanted`, or 0.
+static uint32_t foreign_link_test_section(const ForeignObject* object, const char* wanted)
+{
+    uint32_t result = 0;
+    for (uint32_t section = 1; result == 0 && section < object->elf.section_count; section += 1)
+    {
+        const Elf64_Shdr header = import_section_header(&object->elf, section);
+        String8 name = { 0 };
+        if (import_section_name(&object->elf, &header, &name) && import_equal(name, wanted))
+        {
+            result = section;
+        }
+    }
+    return result;
+}
+
 static SymbolId foreign_link_test_symbol(const Foreign* foreign, const ForeignLink* converted, const char* text)
 {
     const uint32_t name = foreign_test_name(foreign, text);
@@ -206,6 +239,11 @@ static void foreign_link_test_structure(ForeignTestTally* tally, const Foreign* 
     uint32_t discarded = 0;
     uint32_t frames = 0;
     uint32_t pruned = 0;
+    uint32_t notes_after_discarded = 0;
+    uint32_t identifiers_after_discarded = 0;
+    uint32_t matched = 0;
+    uint32_t prioritized = 0;
+    bool priorities_agree = true;
     for (uint32_t id = 1; id < foreign->object_count; id += 1)
     {
         const ForeignObject* object = &foreign->objects[id];
@@ -221,14 +259,48 @@ static void foreign_link_test_structure(ForeignTestTally* tally, const Foreign* 
             const bool canonical = name < foreign->names.count && input_symbol < imported->symbol_count && imported->symbols[input_symbol] == converted->names[name];
             foreign_test_expect(tally, canonical, "every global maps to its canonical winner", 0);
         }
+        bool discarded_before = false;
         for (uint32_t section = 1; section < object->elf.section_count; section += 1)
         {
             if (object->discarded != 0 && object->discarded[section] != 0)
             {
                 discarded += 1;
+                discarded_before = true;
                 foreign_test_expect(tally, section < imported->section_count && imported->section_atoms[section] == 0, "discarded COMDAT has no output atom", 0);
             }
             const AtomId atom = imported->section_atoms[section];
+            if (atom != 0)
+            {
+                // An atom keeps its own section's name where a link can observe one, an identifier or a .note name,
+                // and none otherwise; one after a discarded section of its object too, which had the next atom's.
+                const Elf64_Shdr header = import_section_header(&object->elf, section);
+                String8 name = { 0 };
+                const bool named = import_section_name(&object->elf, &header, &name);
+                const bool note = named && name.length >= 5 && memcmp(name.pointer, ".note", 5) == 0;
+                const bool identifier = named && name.length != 0 && name.pointer[0] != '.';
+                const String8 kept = link->atoms.section[atom];
+                const bool same = kept.length == name.length && (name.length == 0 || memcmp(kept.pointer, name.pointer, name.length) == 0);
+                foreign_test_expect(tally, named && (note || identifier ? same : kept.length == 0), "an atom keeps its section's name only where a link observes it", name.pointer);
+                // What the vector header pass kept of the name is what its first 16 bytes match, pattern by pattern.
+                char first[BUSTER_IMPORT_PATTERN_BYTES] = { 0 };
+                memcpy(first, name.pointer, name.length < sizeof(first) ? name.length : sizeof(first));
+                ImportNameMatches expected = 0;
+                for (uint32_t p = 0; p < IMPORT_PATTERNS; p += 1)
+                {
+                    expected |= (ImportNameMatches)((memcmp(first, import_section_patterns[p], import_section_pattern_bytes[p]) == 0 ? 1u : 0u) << p);
+                }
+                if (name.length > 12 && memcmp(name.pointer, ".init_array.", 12) == 0)
+                {
+                    // The link's priorities are in the atoms' order, after record 0.
+                    prioritized += 1;
+                    priorities_agree = priorities_agree && prioritized < link->priorities.count && link->priorities.atom[prioritized] == atom &&
+                                       link->priorities.priority[prioritized] == (uint32_t)strtoul(name.pointer + 12, 0, 10);
+                }
+                matched += object->name_matches != 0 ? 1 : 0;
+                foreign_test_expect(tally, named && (object->name_matches == 0 || object->name_matches[section] == expected), "the header pass keeps what a section's name matches", name.pointer);
+                notes_after_discarded += note && discarded_before && same ? 1 : 0;
+                identifiers_after_discarded += identifier && discarded_before && same ? 1 : 0;
+            }
             if (atom != 0 && link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
             {
                 frames += executable_eh_frame_walk(link, atom, 0, 0, 0);
@@ -244,6 +316,10 @@ static void foreign_link_test_structure(ForeignTestTally* tally, const Foreign* 
         }
     }
     foreign_test_expect(tally, discarded != 0, "fixture contains a discarded COMDAT section", 0);
+    foreign_test_expect(tally, notes_after_discarded == 1 && identifiers_after_discarded == 1, "a note and an identifier section after a discarded COMDAT keep their names", 0);
+    foreign_test_expect(tally, (matched != 0) == (foreign->path == FOREIGN_PATH_VECTOR), "the vector header pass alone keeps the names' matches", 0);
+    // The priorities' record 0 is none.
+    foreign_test_expect(tally, prioritized == 2 && link->priorities.count == 3 && priorities_agree, "the kept arrays have the link's priorities, and the discarded copy's none", 0);
     foreign_test_expect(tally, pruned == 1 && frames == 3, "discarded COMDAT loses only its matching FDE", 0);
 }
 
@@ -390,13 +466,19 @@ static void foreign_link_test_failures(ForeignTestTally* tally, const char* dire
     char* tiny[] = {
         foreign_test_path(directory, "fl_tiny.o", arena),
     };
+    // A discarded section is checked as the others are: the second object's copy of the group loses, and its member
+    // that no class takes still refuses the link, on both paths.
+    char* bad_loser[] = {
+        foreign_test_path(directory, "fl_first.o", arena),
+        foreign_test_path(directory, "fl_bad_loser.o", arena),
+    };
     for (uint32_t path = 0; path < 2; path += 1)
     {
-        for (uint32_t fixture = 0; fixture < 3; fixture += 1)
+        for (uint32_t fixture = 0; fixture < 4; fixture += 1)
         {
             const uint64_t iteration = arena->length;
-            char** arguments = fixture == 0 ? duplicate : fixture == 1 ? undefined : tiny;
-            const uint32_t count = fixture == 0 ? 2 : 1;
+            char** arguments = fixture == 0 ? duplicate : fixture == 1 ? undefined : fixture == 2 ? tiny : bad_loser;
+            const uint32_t count = fixture == 0 || fixture == 3 ? 2 : 1;
             ForeignCommand command = { 0 };
             bool ready = true;
             for (uint32_t i = 0; i < count; i += 1)
@@ -412,9 +494,20 @@ static void foreign_link_test_failures(ForeignTestTally* tally, const char* dire
                 Arena names = arena_reserve(1ull << 24);
                 ForeignLink converted = { 0 };
                 const ForeignLinkResult built = foreign_link_build(&converted, &foreign, arena, &names);
-                const ForeignLinkError expected = fixture == 0 ? FOREIGN_LINK_ERROR_DUPLICATE : fixture == 1 ? FOREIGN_LINK_ERROR_UNDEFINED : FOREIGN_LINK_ERROR_NONE;
+                const ForeignLinkError expected = fixture == 0 ? FOREIGN_LINK_ERROR_DUPLICATE :
+                                                  fixture == 1 ? FOREIGN_LINK_ERROR_UNDEFINED :
+                                                  fixture == 2 ? FOREIGN_LINK_ERROR_NONE :
+                                                                 FOREIGN_LINK_ERROR_IMPORT;
                 foreign_test_expect(tally, foreign.failure.error == FOREIGN_ERROR_NONE && built.error == expected, "conversion diagnostic agrees with fixture", 0);
-                if (fixture < 2)
+                if (fixture == 3)
+                {
+                    const ForeignObject* loser = foreign.object_count == 3 ? &foreign.objects[2] : 0;
+                    const uint32_t section = loser != 0 ? foreign_link_test_section(loser, ".chosen_text") : 0;
+                    foreign_test_expect(tally, section != 0 && loser->discarded != 0 && loser->discarded[section] != 0, "the refused section is one the resolution discarded", 0);
+                    foreign_test_expect(tally, built.object == 2 && built.import.error == IMPORT_ERROR_UNSUPPORTED && built.import.section == section && built.import.type == SHT_NOBITS,
+                                        "a discarded section no class takes refuses the link, naming it", 0);
+                }
+                else if (fixture < 2)
                 {
                     const uint32_t name = foreign_test_name(&foreign, fixture == 0 ? "winner" : "no_such_foreign");
                     foreign_test_expect(tally, name != 0 && built.name == name, "conversion diagnostic names the failed symbol", 0);

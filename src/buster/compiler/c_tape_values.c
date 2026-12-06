@@ -4329,6 +4329,7 @@ static void tape_cc_address(TapeCC* cc, TapeValue* v)
 // x.name (arrow false) or p->name.
 static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool arrow)
 {
+    BUSTER_TAPE_STREAM_REFUSE(cc, "a member");
     if (arrow)
     {
         tape_cc_deref(cc, v, false);
