@@ -1320,6 +1320,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     TapeOp* const op = cc->otop;
     cc->otop = op - 1;
     TapeValue* const callee = cc->values + op->a;
+    cc->calls += 1;
     // What the call is to the full pipeline's checks (#3820): an effect, but for a const or pure function's; and a
     // noreturn or warn_unused_result function's mark. A builtin's call counts as an effect.
     uint32_t calls = callee->kind == TAPE_VALUE_GLOBAL ? cc->compiled->sym_calls[callee->sym] : BUSTER_TAPE_CALL_ASKED;
