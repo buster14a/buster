@@ -566,6 +566,29 @@ static bool check_tier1_inline_aggregates(const IrFunction* function, uint32_t n
     return aggregates;
 }
 
+// This lane's marks of `inlining`'s bodies (CheckTier1Lane.inline_marks, #4234), for check_tier1_inline_expand: a byte
+// each, cleared at the table's first use on the lane and 0 between callers, as each caller clears those it set before it
+// returns; null where they can't be reserved. Each lane has its own: lanes expand their callers at once.
+static uint8_t* check_tier1_inline_lane_marks(CheckTier1Lane* lane, const CheckTier1Inline* inlining)
+{
+    if (lane->inline_generation != inlining->generation || lane->inline_marks == NULL)
+    {
+        Arena* arena = &lane->inline_arena;
+        if (arena->base == 0)
+        {
+            *arena = arena_reserve(UINT64_C(1) << 32);
+        }
+        arena_pop_to(arena, 0);
+        lane->inline_marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)inlining->body_count + 1);
+        lane->inline_generation = lane->inline_marks != NULL ? inlining->generation : 0;
+        if (lane->inline_marks != NULL)
+        {
+            memset(lane->inline_marks, 0, (uint64_t)inlining->body_count + 1);
+        }
+    }
+    return lane->inline_marks;
+}
+
 // Body `caller`'s lowered IR `lowered` with its calls of candidates whose summaries are ready expanded (`*inlined` of
 // them) and its aggregates' slots split, into *result in steps[4] and steps[5]; or false, and `lowered` stays the body's.
 // *verified is whether *result is verified: the lowering, or what SROA verified; an expansion SROA didn't take isn't.
@@ -586,15 +609,18 @@ static bool check_tier1_inline_expand(CheckTier1Lane* lane, const CheckTier1Inli
     bool changed = false;
     Arena* scratch = &lane->scratch;
     const uint64_t mark = scratch->length;
-    // Allocate the unit's keys and marks at the first direct candidate. External and indirect calls need neither.
+    // Allocate the unit's keys and take the lane's marks at the first direct candidate. External and indirect calls need
+    // neither. The marks are the lane's, of the table's every body (check_tier1_inline_lane_marks), all 0 here: a
+    // caller's own, cleared at its start, made W one-call wrappers of one function clear W × (W + 1) bytes (#4234).
     uint64_t* keys = NULL;
     uint64_t* sorting = NULL;
     uint8_t* taken = NULL;
     bool fits = lowered->call_count != 0;
     // A callee is taken (1) where it is offered and every call of it matches its signature, which the inliner checks at
     // each call and refuses the whole unit for (ir_inline_signature): a call that doesn't match leaves it out (2), and its
-    // calls stay calls.
-    uint32_t taken_count = 0;
+    // calls stay calls. Each callee's key is kept at its first call, taken or not (`seen` of them, at most a key a call),
+    // and the keys' compaction below clears the mark of each, so that the lane's next caller finds every mark 0 again.
+    uint32_t seen = 0;
     for (uint32_t first = 0; fits && first < lowered->instruction_count;)
     {
         const uint32_t left = lowered->instruction_count - first;
@@ -618,34 +644,35 @@ static bool check_tier1_inline_expand(CheckTier1Lane* lane, const CheckTier1Inli
                 const uint64_t room = (uint64_t)lowered->call_count + 1;
                 keys = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, room);
                 sorting = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, room);
-                taken = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, inlining->body_count);
-                fits = keys != NULL && sorting != NULL && taken != NULL;
+                // Nothing is marked before the keys that clear the marks fit.
+                taken = keys != NULL && sorting != NULL ? check_tier1_inline_lane_marks(lane, inlining) : NULL;
+                fits = taken != NULL;
                 if (!fits)
                 {
                     break;
                 }
-                memset(taken, 0, inlining->body_count);
             }
             if (taken[b] != 2)
             {
                 const bool first = taken[b] == 0;
                 const bool offered = !first || (inlining->cyclic[b] == 0 && check_tier1_inline_offered(inlining, b, target));
                 const bool matches = offered && ir_inline_signature(lowered, node, check_tier1_inline_function(inlining, b), check_tier1_inline_flags(inlining, b));
-                keys[taken_count] = (uint64_t)program->object_symbols[program->bodies[b].object] << 32 | b;
-                taken_count += first && matches ? 1 : 0;
+                keys[seen] = (uint64_t)program->object_symbols[program->bodies[b].object] << 32 | b;
+                seen += first ? 1 : 0;
                 taken[b] = matches ? 1 : 2;
             }
         }
         first += length;
     }
     const SymbolId own = program->bodies[caller].object <= program->input->token_count ? program->object_symbols[program->bodies[caller].object] : 0;
-    // Compute the varying symbol bits while compacting the accepted keys. The caller is also
-    // a member, so the bits differing from its symbol cover every radix digit the sort needs.
+    // Compute the varying symbol bits while compacting the accepted keys, in the order of their first calls, and clear
+    // every seen callee's mark (#4234). The caller is also a member, so the bits differing from its symbol cover every
+    // radix digit the sort needs.
     uint32_t count = 0;
     uint32_t varying = 0;
     uint32_t previous = 0;
     bool ordered = true;
-    for (uint32_t k = 0; k < taken_count; k += 1)
+    for (uint32_t k = 0; k < seen; k += 1)
     {
         const uint64_t key = keys[k];
         if (taken[(uint32_t)key] == 1)
@@ -656,6 +683,7 @@ static bool check_tier1_inline_expand(CheckTier1Lane* lane, const CheckTier1Inli
             ordered = ordered && previous <= symbol;
             previous = symbol;
         }
+        taken[(uint32_t)key] = 0;
     }
     IrFunction current = *lowered;
     bool aggregates = false;

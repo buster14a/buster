@@ -556,7 +556,12 @@ mask widths, and its byte-compress chain, keep their masks in opmask registers
 without a round trip through a general register. A mask shared by two consumers
 and an integer return retains the one move needed for the return. Independent
 byte-level expectations cover every mask bit, unaligned buffers, integer XOR
-and narrowing followed by zero extension. #3479's `int`-indexed clamp, which
+and narrowing followed by zero extension. #4232's conversions of integer
+constants to `float` and `double`, signed and unsigned, from 32 and 64 bits, run
+under all four rounding modes against C's own conversion under `FENV_ACCESS`,
+value and MXCSR's flags both: an inexact one must keep its `cvtsi2s*` or
+`cvtusi2s*`, whose rounding and inexact flag are the run's, and an exact one
+must fold to its constant, with no conversion left. #3479's `int`-indexed clamp, which
 vectorizes at znver5, runs at lengths around its 16 lanes and negative ones;
 its scalar loop, the one holding its `cmov`s, must have no sign extension and
 no stack access, and no shift in it may take its count in `cl`:
@@ -568,6 +573,47 @@ clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/driver/tier1
 
 The program measurements (speedtest1 and Lua's five scripts against
 #138's record) are in buster-performance, as #2554 asks.
+
+## Floating comparisons' exceptions (#4233)
+
+C's `<`, `<=`, `>` and `>=` are IEC 60559's signaling comparisons: they raise
+invalid for a quiet NaN operand too. `==` and `!=` are its quiet ones, which
+raise it for a signaling NaN alone (C23 F.3). Tier 1 compares float and double
+operands into the flags with `comiss` or `comisd` (`vcomiss`, `vcomisd`) for
+the relational operators and `ucomiss` or `ucomisd` for the equalities,
+`tier1_select_float_compare_form`. That covers values, fused branches and
+selects (`UGT` to `ULT` after swaps and negations), and the comparison's folded
+load. Long double's are `fcomip` and `fucomip` (`tier1_emit_cfg.c`). The IR
+doesn't record `FENV_ACCESS`, so every relational comparison is the signaling
+one; both instructions set ZF, PF and CF alike. The wide
+unsigned conversion's comparison with 2^63 stays quiet: it is no comparison of
+the program's, and its truncation raises invalid for a NaN already. The quiet
+comparison macros `isgreater` to `islessequal` reach the relational comparison
+only for ordered operands, behind quiet self-comparisons
+(`check_lower_floating_compare`), a long double's too: the lowering used to
+leave a long double's to the x87's quiet `fucomip`.
+`test-tier1-select` runs each floating select with all MXCSR exceptions masked
+and its flags clear, and checks the invalid flag against the operands' kinds.
+`test-tier1-emit`'s folded comparisons check it against `comis`'s or
+`ucomis`'s own.
+
+`tests/driver/tier1_float_exceptions.c` is the end-to-end regression, run by
+`tools/ci/correctness.tests` as the truth one is. Its subject and Clang's oracle
+are the same functions under `#pragma STDC FENV_ACCESS ON`. For each type, of
+the six operators and the six comparison macros (`isgreater` to `isunordered`),
+they are a value, a branch and a negated one, a select of integers and
+a negated one, a load on either side as a value, branch and select, and a
+select of floating values. Clang's main runs every function on 13 operands of
+each type: NaNs, infinities and zeros of both signs, and finite and subnormal
+values. Each result and `fetestexcept(FE_ALL_EXCEPT)` must match Clang's, and the
+invalid flag must follow from the operands' kinds. The supervisor compiles the
+subject at x86-64 and at x86-64-v4 by `--tier1 --tier1-strict --verify`.
+`objdump` must find no quiet comparison in a relational operator's functions and
+no signaling one in an equality's (a macro's code has both):
+
+```sh
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/driver/tier1_float_exceptions.c -o build/test-driver-tier1-float-exceptions && ./build/test-driver-tier1-float-exceptions build/compiler "$(command -v clang)"
+```
 
 ## Address-arithmetic selection regressions
 

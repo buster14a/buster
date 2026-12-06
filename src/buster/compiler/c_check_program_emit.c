@@ -672,6 +672,12 @@ struct CheckTier1Lane
     // and their analyses'.
     const struct CheckTier1Inline* inlining;
     Arena* summaries;
+    // The inliner's marks of a caller's callees (#4234, c_check_tier1_inline.c's check_tier1_inline_lane_marks): a byte
+    // per body of the inline table of generation `inline_generation`, in `inline_arena`, cleared once a table on this
+    // lane rather than once a caller, as each caller clears those it set.
+    Arena inline_arena;
+    uint8_t* inline_marks;
+    uint64_t inline_generation;
     // --tier1-schedule's variant (BUSTER_CHECK_TIER1_SCHEDULE_*, #172), which the emission sets for each body.
     uint8_t schedule;
     // --tier1-passes='s turned passes (BUSTER_CHECK_TIER1_PASS_*, #139), which the emission sets for each body: its own
