@@ -143,22 +143,27 @@ static inline void tape_cc_expect(TapeCC* cc, uint32_t kind, const char* reason)
     }
 }
 
-// A look ahead that may cross windows: the tokens from the current one on are held until tape_cc_hold_end puts the
-// current token back where it was. `outer` carries what an enclosing hold needs restored.
-static inline uint32_t tape_cc_hold_begin(TapeCC* cc, uint32_t* outer)
-{
-    const uint32_t before = cc->hold;
-    const uint32_t held = before < cc->pos ? before : cc->pos;
-    cc->hold = held;
-    *outer = before == UINT32_MAX ? UINT32_MAX : before - held;
-    return cc->pos - held;
-}
+// A look ahead that may cross windows: the tokens from the current one on are held until BUSTER_TAPE_HOLD_END puts the
+// current token back where it was (`start`, its place in the held tokens). `outer` carries what an enclosing hold needs
+// restored. Macros without a branch: the homes' census holds once a function, and the compile's count (G2) counts a
+// call and a ?:'s arm.
+#define BUSTER_TAPE_HOLD_BEGIN(cc, start, outer) \
+    do \
+    { \
+        const uint32_t before_ = (cc)->hold; \
+        const uint32_t pos_ = (cc)->pos; \
+        const uint32_t held_ = pos_ ^ ((before_ ^ pos_) & (0u - (uint32_t)(before_ < pos_))); \
+        (cc)->hold = held_; \
+        (outer) = (before_ - held_) | (0u - (uint32_t)(before_ == UINT32_MAX)); \
+        (start) = pos_ - held_; \
+    } while (0)
 
-static inline void tape_cc_hold_end(TapeCC* cc, uint32_t start, uint32_t outer)
-{
-    cc->pos = cc->hold + start;
-    cc->hold = outer == UINT32_MAX ? UINT32_MAX : cc->hold + outer;
-}
+#define BUSTER_TAPE_HOLD_END(cc, start, outer) \
+    do \
+    { \
+        (cc)->pos = (cc)->hold + (start); \
+        (cc)->hold = ((cc)->hold + (outer)) | (0u - (uint32_t)((outer) == UINT32_MAX)); \
+    } while (0)
 
 // A string literal clang reads unevaluated (#3820: a _Static_assert's message, an attribute's string argument): a
 // numeric escape in it is clang's error, an encoding prefix its -Winvalid-unevaluated-string.
@@ -289,6 +294,10 @@ static inline uint32_t tape_cc_qualifier_shift(uint32_t type)
 {
     return 3u + 2u * (type & BUSTER_TAPE_TYPE_DEPTH);
 }
+
+// A type's own qualifiers (its outermost level's), as tape_cc_own_qualifiers gives them: a macro for the paths every
+// declaration takes, where the compile's count (G2) would count a call.
+#define BUSTER_TAPE_OWN_QUALIFIERS(type) ((((type) & BUSTER_TAPE_TYPE_QUALIFIERS) >> (3u + 2u * ((type) & BUSTER_TAPE_TYPE_DEPTH))) & 3u)
 
 static inline uint32_t tape_cc_own_qualifiers(uint32_t type)
 {
@@ -756,6 +765,10 @@ static void tape_cc_scope_close(TapeCC* cc, uint32_t mark)
         }
         else
         {
+            // A home's declaration leaves scope: its register is free for the next (#3820, BUSTER_TAPE_HOME_TAKE). A
+            // local of the frame clears RBP's bit, which no home has.
+            const TapeValue* const gone = cc->bindings + undo->ident;
+            cc->home_held &= ~((uint32_t)(gone->kind == TAPE_VALUE_LOCAL) << (gone->reg & 31u));
             cc->bindings[undo->ident] = undo->value;
         }
     }

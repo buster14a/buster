@@ -767,8 +767,6 @@ static const Tier1SinkIrTestFixture tier1_sink_ir_test_fixtures[] = {
     },
 };
 
-#undef BUSTER_TIER1_SINK_TEST_C
-
 static void tier1_sink_ir_test_fixture(IrOptimizeTest* test, const Tier1SinkIrTestFixture* fixture, Arena* input, Arena* copies, Arena* scratch)
 {
     const uint64_t im = input->length;
@@ -895,7 +893,227 @@ static void tier1_sink_ir_test_scans(IrOptimizeTest* test)
     }
     ir_optimize_test_expect(test, classified, "the operand sink's classification, against its definition");
     ir_optimize_test_expect(test, readers, "the operand sink's readers' scan, against its definition");
+    // The readers' scan reads a, b and c alone because every operation with values in extra is a barrier (#4231).
+    bool barred = true;
+    for (uint32_t op = 0; op < IR_OP_COUNT; op += 1)
+    {
+        barred &= ir_operand_more[op] == 0 || tier1_schedule_ir_barriers[op] != 0;
+    }
+    ir_optimize_test_expect(test, barred, "the operand sink: every operation with values in extra is a barrier");
 }
+
+// #4231's fixtures: a value an instruction keeps in extra past its direct operands, a ternary intrinsic's third operand
+// or a scatter's stored vector and mask, defined in the span a pass permutes. tier1_schedule_ir_permute, which the sink
+// and the pre scheduler share, renamed only a, b, c, phis' incomings and calls' arguments, so that such a value kept its
+// old number: another vector of the same type (the pre scheduler's vpermi2b, a wrong result) or a value of another type
+// (the sink's, a verifier error). Each fixture runs through its pass, which must move `moved` instructions; the order
+// must pass tier1_schedule_ir_verify, which reads every operand, the result be complete SSA and the shared interpreter
+// (its vectors the lane model's) give the same value before and after on fixed parameters. They are vector programs,
+// which the sink fixtures' scalar executor doesn't run, and they stay out of the sink's digest, which pins #2924's twins'
+// results; their counts and the reference pin them instead. The pre scheduler's fixtures (tier1_schedule_ir_test.c, which
+// ir_optimize_test.c includes after this file) use the same fixture type and runner.
+typedef struct Tier1ScheduleIrExtraFixture Tier1ScheduleIrExtraFixture;
+struct Tier1ScheduleIrExtraFixture
+{
+    const char* name;
+    const char* text;
+    // The operand sink's (its expressions' instructions), or else the pre scheduler's (the instructions that moved).
+    bool sink;
+    uint32_t moved;
+};
+
+static void tier1_schedule_ir_test_extra(IrOptimizeTest* test, const Tier1ScheduleIrExtraFixture* fixture, Arena* input, Arena* copies, Arena* scratch)
+{
+    static const uint64_t parameters[] = { 0, 1, 0x5a, 0xff, UINT64_C(0x0123456789abcdef), UINT64_C(1) << 63, UINT64_MAX };
+    const uint64_t im = input->length;
+    const uint64_t cm = copies->length;
+    const uint64_t tm = scratch->length;
+    char message[192] = { 0 };
+    IrFunction f = { 0 };
+    const String8 text = {
+        .pointer = (char*)fixture->text,
+        .length = strlen(fixture->text),
+    };
+    const bool parsed = ir_parse(text, input, scratch, &f).error == IR_PARSE_OK;
+    snprintf(message, sizeof(message), "extra operands %s: the fixture parses as complete SSA", fixture->name);
+    const bool valid = parsed && ir_verify_complete(&f, scratch).error == IR_OK;
+    ir_optimize_test_expect(test, valid, message);
+    Tier1ScheduleIrOriginal original = { 0 };
+    const uint32_t n = f.instruction_count;
+    uint32_t* order = valid ? BUSTER_ARENA_PUSH_ARRAY(copies, uint32_t, (uint64_t)n + 1) : 0;
+    uint32_t* place = valid ? BUSTER_ARENA_PUSH_ARRAY(copies, uint32_t, (uint64_t)n + 1) : 0;
+    const bool copied = valid && order != 0 && place != 0 && tier1_schedule_ir_copy(&f, copies, &original);
+    snprintf(message, sizeof(message), "extra operands %s: the original's copy", fixture->name);
+    ir_optimize_test_expect(test, !valid || copied, message);
+    if (copied)
+    {
+        IrError error = IR_OK;
+        uint32_t moved = 0;
+        if (fixture->sink)
+        {
+            Tier1SinkIrStats stats = { 0 };
+            error = tier1_schedule_ir_sink(&f, scratch, order, &stats);
+            moved = stats.trees != 0 ? stats.moved : 0;
+        }
+        else
+        {
+            Tier1ScheduleIrStats stats = { 0 };
+            error = tier1_schedule_ir_function(&f, scratch, order, &stats);
+            moved = stats.moved;
+        }
+        snprintf(message, sizeof(message), "extra operands %s: the pass moves %u instructions", fixture->name, fixture->moved);
+        ir_optimize_test_expect(test, error == IR_OK && moved == fixture->moved && scratch->length == tm, message);
+        snprintf(message, sizeof(message), "extra operands %s: every operand, extra ones included, renamed to its value's new place", fixture->name);
+        ir_optimize_test_expect(test, moved != 0 && tier1_schedule_ir_verify(&original, &f, order, place), message);
+        snprintf(message, sizeof(message), "extra operands %s: the result is complete SSA", fixture->name);
+        ir_optimize_test_expect(test, ir_verify_complete(&f, scratch).error == IR_OK, message);
+        bool same = true;
+        for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(parameters); k += 1)
+        {
+            const InterpreterValue argument = { .low = parameters[k] };
+            const InterpreterResult before = ir_optimize_test_simd_run(&original.function, &argument, 1, scratch);
+            const InterpreterResult after = ir_optimize_test_simd_run(&f, &argument, 1, scratch);
+            same &= before.status == INTERPRETER_OK && after.status == INTERPRETER_OK && before.value.low == after.value.low && before.value.high == after.value.high;
+        }
+        snprintf(message, sizeof(message), "extra operands %s: interpreted results preserved", fixture->name);
+        ir_optimize_test_expect(test, same, message);
+    }
+    arena_pop_to(scratch, tm);
+    arena_pop_to(copies, cm);
+    arena_pop_to(input, im);
+}
+
+// The sink's #4231 fixtures: a loop's pointer increment moves past the load of its row, which a barrier right after it
+// reads in extra, sink.c's `*out++ = __builtin_ia32_vpermi2varqi128(a, idx, *src++)` and a scatter of the row.
+static const Tier1ScheduleIrExtraFixture tier1_sink_ir_test_extra_fixtures[] = {
+    {
+        // The vpermi2b's table (third operand) is the load the increment moves past.
+        .name = "sink permute2",
+        .text = "function (i64) -> i64 {\n"
+                "  slot $0 size=80 align=16 type=void flags=0x01\n"
+                "  slot $1 size=16 align=16 type=void flags=0x01\n"
+                "b0:\n"
+                "  %0 = param.i64 0\n"
+                "  %1 = stack_addr.ptr $0\n"
+                "  %2 = intrinsic.v4i32 %0 splat\n"
+                "  %3 = vconst.v4i32 0x2d2a2724211e1b1815120f0c09060300\n"
+                "  %4 = add.v16i8 %2, %3\n"
+                "  %5 = store.void %1, %4 align=1\n"
+                "  %6 = vconst.v4i32 0x3633302d2a2724211e1b1815120f0c09\n"
+                "  %7 = add.v16i8 %2, %6\n"
+                "  %8 = address.ptr %1 offset=16\n"
+                "  %9 = store.void %8, %7 align=1\n"
+                "  %10 = vconst.v4i32 0x3f3c393633302d2a2724211e1b181512\n"
+                "  %11 = add.v16i8 %2, %10\n"
+                "  %12 = address.ptr %1 offset=32\n"
+                "  %13 = store.void %12, %11 align=1\n"
+                "  %14 = vconst.v4i32 0x4845423f3c393633302d2a2724211e1b\n"
+                "  %15 = add.v16i8 %2, %14\n"
+                "  %16 = address.ptr %1 offset=48\n"
+                "  %17 = store.void %16, %15 align=1\n"
+                "  %18 = vconst.v4i32 0x0e070019120b041d160f08011a130c05\n"
+                "  %19 = address.ptr %1 offset=64\n"
+                "  %20 = ptrtoint.i64 %19\n"
+                "  %21 = vconst.v4i32 0x00000000000000000000000000000000\n"
+                "  %22 = br.void b1\n"
+                "b1:\n"
+                "  %23 = phi.ptr [%1, b0], [%28, b2]\n"
+                "  %24 = phi.v4i32 [%21, b0], [%31, b2]\n"
+                "  %25 = ptrtoint.i64 %23\n"
+                "  %26 = icmp.i1 %25, %20 ult\n"
+                "  %27 = cbr.void %26, b2, b3\n"
+                "b2:\n"
+                "  %28 = address.ptr %23 offset=16\n"
+                "  %29 = load.v4i32 %23 align=1\n"
+                "  %30 = intrinsic.v4i32 %2, %18, %29 permute2 0\n"
+                "  %31 = xor.v4i32 %24, %30\n"
+                "  %32 = br.void b1\n"
+                "b3:\n"
+                "  %33 = stack_addr.ptr $1\n"
+                "  %34 = store.void %33, %24 align=16\n"
+                "  %35 = load.i64 %33 align=8\n"
+                "  %36 = address.ptr %33 offset=8\n"
+                "  %37 = load.i64 %36 align=8\n"
+                "  %38 = const.i64 " BUSTER_TIER1_SINK_TEST_C("03") "\n"
+                "  %39 = mul.i64 %37, %38\n"
+                "  %40 = xor.i64 %35, %39\n"
+                "  %41 = ret.void %40\n"
+                "}\n",
+        .sink = true,
+        .moved = 1,
+    },
+    {
+        // The scatter's stored vector is that load and its mask a comparison between the increment and the load: both of
+        // its extra values move down a place.
+        .name = "sink scatter",
+        .text = "function (i64) -> i64 {\n"
+                "  slot $0 size=80 align=16 type=void flags=0x01\n"
+                "  slot $1 size=16 align=16 type=void flags=0x01\n"
+                "  slot $2 size=16 align=16 type=void flags=0x01\n"
+                "b0:\n"
+                "  %0 = param.i64 0\n"
+                "  %1 = stack_addr.ptr $0\n"
+                "  %2 = intrinsic.v4i32 %0 splat\n"
+                "  %3 = vconst.v4i32 0xc2b2ae3585ebca6b7f4a7c159e3779b9\n"
+                "  %4 = xor.v4i32 %2, %3\n"
+                "  %5 = store.void %1, %4 align=1\n"
+                "  %6 = vconst.v4i32 0xfd7046c5d3a2646c165667b127d4eb2f\n"
+                "  %7 = add.v4i32 %4, %6\n"
+                "  %8 = address.ptr %1 offset=16\n"
+                "  %9 = store.void %8, %7 align=1\n"
+                "  %10 = mul.v4i32 %7, %7\n"
+                "  %11 = address.ptr %1 offset=32\n"
+                "  %12 = store.void %11, %10 align=1\n"
+                "  %13 = sub.v4i32 %10, %4\n"
+                "  %14 = address.ptr %1 offset=48\n"
+                "  %15 = store.void %14, %13 align=1\n"
+                "  %16 = stack_addr.ptr $1\n"
+                "  %17 = vconst.v4i32 0x00000000000000000000000000000000\n"
+                "  %18 = store.void %16, %17 align=16\n"
+                "  %19 = vconst.v4i32 0x00000001000000030000000000000002\n"
+                "  %20 = vconst.v4i32 0x20000000c00000008000000040000000\n"
+                "  %21 = address.ptr %1 offset=64\n"
+                "  %22 = ptrtoint.i64 %21\n"
+                "  %23 = br.void b1\n"
+                "b1:\n"
+                "  %24 = phi.ptr [%1, b0], [%29, b2]\n"
+                "  %25 = phi.v4i32 [%3, b0], [%33, b2]\n"
+                "  %26 = ptrtoint.i64 %24\n"
+                "  %27 = icmp.i1 %26, %22 ult\n"
+                "  %28 = cbr.void %27, b2, b3\n"
+                "b2:\n"
+                "  %29 = address.ptr %24 offset=16\n"
+                "  %30 = vcmp.m8 %25, %20 ult lanes=i32\n"
+                "  %31 = load.v4i32 %24 align=1\n"
+                "  %32 = scatter.void %16, %19, %31, %30 scale=4 lanes=i32\n"
+                "  %33 = add.v4i32 %25, %31\n"
+                "  %34 = br.void b1\n"
+                "b3:\n"
+                "  %35 = stack_addr.ptr $2\n"
+                "  %36 = store.void %35, %25 align=16\n"
+                "  %37 = load.i64 %16 align=8\n"
+                "  %38 = address.ptr %16 offset=8\n"
+                "  %39 = load.i64 %38 align=8\n"
+                "  %40 = load.i64 %35 align=8\n"
+                "  %41 = address.ptr %35 offset=8\n"
+                "  %42 = load.i64 %41 align=8\n"
+                "  %43 = const.i64 " BUSTER_TIER1_SINK_TEST_C("03") "\n"
+                "  %44 = mul.i64 %39, %43\n"
+                "  %45 = const.i64 " BUSTER_TIER1_SINK_TEST_C("05") "\n"
+                "  %46 = mul.i64 %40, %45\n"
+                "  %47 = const.i64 " BUSTER_TIER1_SINK_TEST_C("07") "\n"
+                "  %48 = mul.i64 %42, %47\n"
+                "  %49 = xor.i64 %37, %44\n"
+                "  %50 = xor.i64 %49, %46\n"
+                "  %51 = xor.i64 %50, %48\n"
+                "  %52 = ret.void %51\n"
+                "}\n",
+        .sink = true,
+        .moved = 1,
+    },
+};
+
+#undef BUSTER_TIER1_SINK_TEST_C
 
 static void tier1_sink_ir_tests(IrOptimizeTest* test)
 {
@@ -908,6 +1126,10 @@ static void tier1_sink_ir_tests(IrOptimizeTest* test)
     for (uint32_t k = 0; ready && k < sizeof(tier1_sink_ir_test_fixtures) / sizeof(tier1_sink_ir_test_fixtures[0]); k += 1)
     {
         tier1_sink_ir_test_fixture(test, &tier1_sink_ir_test_fixtures[k], &input, &copies, &scratch);
+    }
+    for (uint32_t k = 0; ready && k < BUSTER_ARRAY_LENGTH(tier1_sink_ir_test_extra_fixtures); k += 1)
+    {
+        tier1_schedule_ir_test_extra(test, &tier1_sink_ir_test_extra_fixtures[k], &input, &copies, &scratch);
     }
     arena_release(&scratch);
     arena_release(&copies);

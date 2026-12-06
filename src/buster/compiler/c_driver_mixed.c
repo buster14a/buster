@@ -5,8 +5,9 @@
 // (ForeignCommand.library_versions, #1590). C-only links without selected named archives retain their direct link path
 // and runtime snapshot.
 
+// `index` is the command's matcher for its target (CheckUnitsRun.assembly_index, #4229), null where it couldn't be made.
 static int check_driver_assembly(const CheckDriverCommand* command, const PPOptions* preprocessing, CheckUnitsUnit* unit,
-                                 CheckUnitsLane* lane, FILE* errors)
+                                 CheckUnitsLane* lane, const X86MatchIndex* index, FILE* errors)
 {
     PPOptions options = *preprocessing;
     // The C lane's file cache was configured for C tokenization, not assembly punctuation. The preprocessor owns
@@ -33,7 +34,6 @@ static int check_driver_assembly(const CheckDriverCommand* command, const PPOpti
     {
         ready = asm_read_file(unit->path, &lane->arena, &source);
     }
-    X86MatchIndex* index = ready ? BUSTER_ARENA_PUSH_ARRAY(&lane->arena, X86MatchIndex, 1) : NULL;
     int result = 1;
     if (!ready || index == NULL)
     {
@@ -41,7 +41,6 @@ static int check_driver_assembly(const CheckDriverCommand* command, const PPOpti
     }
     else
     {
-        x86_match_initialize(index, &options.target);
         const AsmOptions assembly = { .intel = command->assembly_intel };
         AsmResult assembled = asm_assemble(source, index, assembly, &lane->arena);
         if (assembled.error != NULL)
@@ -57,7 +56,7 @@ static int check_driver_assembly(const CheckDriverCommand* command, const PPOpti
             const Object object = asm_object(&assembled, foreign_string(unit->path), &lane->arena);
             const bool written = object.error == OBJECT_ERROR_NONE &&
                 (command->link ? check_units_keep_object(&unit->kept, &object) :
-                 output != NULL && object_write_file(output, object.bytes, object.size) == OBJECT_ERROR_NONE);
+                 output != NULL && check_driver_write_output(output, object.bytes, object.size));
             result = written ? 0 : 1;
             if (!written)
             {
@@ -68,7 +67,11 @@ static int check_driver_assembly(const CheckDriverCommand* command, const PPOpti
     return result;
 }
 
-static bool check_driver_mixed_link(const CheckDriverCommand* command, const CheckUnitsUnit* units, uint32_t count, CheckProgramLanes* lanes)
+// The foreign objects' link of the command's units' objects, the link inputs and the C runtime's files. On the
+// command's flow's lanes, or without `lanes` (a link of one unit the tape path compiled, before the command's session,
+// #3817) on the calling thread alone. With `quiet` a link that fails prints nothing, for a caller that then links
+// another way.
+static bool check_driver_mixed_link(const CheckDriverCommand* command, const CheckUnitsUnit* units, uint32_t count, CheckProgramLanes* lanes, bool quiet)
 {
     const CheckDriverLibraries* libraries = command->libraries;
     Runtime runtime = { 0 };
@@ -84,13 +87,20 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
     const int native_length = runtime.gcc_directory.length != 0 ? snprintf(native_lib64, sizeof(native_lib64), "%.*s/../../../../lib64",
                                                                          (int)runtime.gcc_directory.length, runtime.gcc_directory.pointer) : 0;
     const bool native_directory = runtime.gcc_directory.length != 0 && native_length > 0 && (uint64_t)native_length < sizeof(native_lib64);
-    String8* undefined = BUSTER_ARENA_PUSH_ARRAY(&run.arena, String8, 1);
+    // The entry, and the names the units' kept links would need defined that their objects don't name (#3817,
+    // CheckUnitsKept.required): undefined names of the command's, as -u's are.
+    uint64_t required = 0;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        required += units[i].kept.required_count;
+    }
+    String8* undefined = BUSTER_ARENA_PUSH_ARRAY(&run.arena, String8, required + 1);
     run.succeeded = discovered == RUNTIME_ERROR_NONE && arguments != NULL && directories != NULL && undefined != NULL && run.names.base != NULL;
-    if (discovered != RUNTIME_ERROR_NONE)
+    if (discovered != RUNTIME_ERROR_NONE && !quiet)
     {
         fprintf(stderr, "error: can't find the C runtime inputs%s%s\n", runtime.failed_file[0] != 0 ? ": " : "", runtime.failed_file);
     }
-    else if (!run.succeeded)
+    else if (!run.succeeded && !quiet)
     {
         fprintf(stderr, "fatal error: can't reserve mixed-input linker memory\n");
     }
@@ -148,7 +158,21 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
         // -soname's DT_SONAME.
         const bool shared = command->runtime_kind == RUNTIME_KIND_SHARED;
         const bool entry = libraries->linker.entry.pointer != NULL || !shared;
-        undefined[0] = libraries->linker.entry.pointer != NULL ? libraries->linker.entry : shared ? (String8){ 0 } : foreign_string("_start");
+        const String8 entry_name = libraries->linker.entry.pointer != NULL ? libraries->linker.entry : shared ? (String8){ 0 } : foreign_string("_start");
+        uint32_t undefined_count = entry ? 1 : 0;
+        undefined[0] = entry_name;
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            for (uint32_t r = 0; r < units[i].kept.required_count; r += 1)
+            {
+                undefined[undefined_count] = units[i].kept.required[r];
+                undefined_count += 1;
+            }
+        }
+        // A command whose link was the kept units' before the tape path (#3817) keeps that link's interpreter, GCC's
+        // driver's name for it; a command of mixed inputs the one libc.so's script names, as before.
+        const bool direct = !command->mixed_inputs || command->tape_keyed;
+        const bool named = direct && runtime_kind_is_dynamic_executable(command->runtime_kind);
         run.driver = (ForeignDriver){
             .command = {
                 .arguments = arguments,
@@ -156,21 +180,39 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
                 .directories = directories,
                 .directory_count = system_begin + defaults,
                 .undefined = undefined,
-                .undefined_count = entry ? 1 : 0,
+                .undefined_count = undefined_count,
                 // The libraries' versions checked as the direct path checks them (#1590).
                 .library_versions = true,
+                // A shared library under the user's -static refused, needed or not, as GNU ld refuses it.
+                .static_refuses_libraries = true,
+                .output_shared = shared,
             },
             .output = foreign_string(command->output != NULL ? command->output : "a.out"),
-            .entry = undefined[0],
+            .entry = entry_name,
             .entry_given = libraries->linker.entry.pointer != NULL,
             .soname = shared ? libraries->soname : (String8){ 0 },
+            .interpreter = named ? foreign_string(BUSTER_DYNAMIC_INTERPRETER) : (String8){ 0 },
             .linker = libraries->linker,
             .kind = command->runtime_kind,
             .path = command->scalar ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR,
+            .quiet = quiet,
         };
     }
     bool result = false;
-    if (run.succeeded)
+    if (run.succeeded && lanes == NULL)
+    {
+        run.most = 1;
+        run.session_lanes = 1;
+        run.arguments_end = foreign_driver_now();
+        run.lanes_end = run.arguments_end;
+        const Lane group = lane_alone();
+        lane_flow_begin(&run.flow);
+        run.result = foreign_driver_link(&run);
+        lane_flow_end(&run.flow);
+        lane_restore(group);
+        result = run.result == 0;
+    }
+    else if (run.succeeded)
     {
         WorkerBudgetLease lease = { .control = -1, .reply = -1, .child = -1 };
         run.most = check_units_slots(lanes->budget, lanes->lanes, &lease);

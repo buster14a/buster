@@ -7,7 +7,9 @@
 //   == and !=), both precisions and both select widths, with the comparison's operands in two registers or one, and the
 //   destination in a register of its own, the chosen value's, the other value's, or one register for both values,
 //   against C's comparisons of the operands' values: NaNs of either sign, a signaling one, zeros of both signs,
-//   infinities, a subnormal and the largest finite value among them.
+//   infinities, a subnormal and the largest finite value among them. Each run's invalid flag must be IEC 60559's
+//   (#4233): raised by any NaN for the relational conditions, whose comparison is comis, and by a signaling one alone
+//   for == and !=, whose comparison is ucomis, as the operands' bits say.
 // - The plans of a comparison by each predicate whose select reads it directly, through its I1 copy right after it
 //   (if-conversion's truth simplification's), through a copy past another node, or through one or two of C's truth
 //   values' links must fold exactly the shapes the grammar takes: every one of an ordered predicate but the distant
@@ -62,6 +64,28 @@ static bool tier1_select_test_float_holds(uint32_t condition, uint32_t width, ui
         break;
     }
     return holds;
+}
+
+// Whether comparing `left` and `right`, the operands' bits at `width` bytes (a float's in the low half), for `condition`
+// raises invalid (#4233): a relational one (UGT, UGE, ULE and ULT, C's <, <=, > and >= and their negations) is IEC
+// 60559's signaling comparison, which raises it for any NaN operand; == and != are its quiet one, which raises it for a
+// signaling NaN alone. Read from the bits, not from the host's comparisons, which its compiler may make quiet.
+static bool tier1_select_test_float_invalid(uint32_t condition, uint32_t width, uint64_t left, uint64_t right)
+{
+    const uint64_t exponent = width == 4 ? UINT64_C(0x7f800000) : UINT64_C(0x7ff0000000000000);
+    const uint64_t fraction = width == 4 ? UINT64_C(0x007fffff) : UINT64_C(0x000fffffffffffff);
+    const uint64_t quiet = width == 4 ? UINT64_C(0x00400000) : UINT64_C(0x0008000000000000);
+    const uint64_t operands[2] = { left, right };
+    bool any = false;
+    bool signaling = false;
+    for (uint32_t k = 0; k < 2; k += 1)
+    {
+        const bool nan = (operands[k] & exponent) == exponent && (operands[k] & fraction) != 0;
+        any |= nan;
+        signaling |= nan && (operands[k] & quiet) == 0;
+    }
+    const bool equality = condition == IR_EQ || condition == IR_NE;
+    return equality ? signaling : any;
 }
 
 static void tier1_select_test_float_select_holes(Tier1SelectTest* test)
@@ -153,8 +177,12 @@ static void tier1_select_test_float_select_holes(Tier1SelectTest* test)
                             const uint32_t operation = x86_effects(selected.records[r].form)->operation;
                             others += operation != X86_OPERATION_MOV && operation != X86_OPERATION_CMOVCC;
                         }
-                        tier1_select_test_expect(test, selected.count != 0 && selected.records[0].form == tier1_select_float_forms(source_width)->compare && others == 0,
-                                                 "a floating select's ucomis comes first and only moves and cmovs, which write no flags, follow it");
+                        // C's relational comparisons signal and its equalities don't (#4233): comis and ucomis.
+                        const uint16_t quiet = source_width == 4 ? X86_FORM_UCOMISS_X_XM32 : X86_FORM_UCOMISD_X_XM64;
+                        const uint16_t signaling = source_width == 4 ? X86_FORM_COMISS_X_XM32 : X86_FORM_COMISD_X_XM64;
+                        const uint16_t comparison = equality ? quiet : signaling;
+                        tier1_select_test_expect(test, selected.count != 0 && selected.records[0].form == comparison && others == 0,
+                                                 "a floating select's comis (ucomis for == and !=) comes first and only moves and cmovs, which write no flags, follow it");
                         // The values first, rcx's where the comparison holds and r8's where it doesn't, then the operands'
                         // bits from rdi and rsi.
                         const bool shared = registers[v][0] == registers[v][1];
@@ -179,16 +207,28 @@ static void tier1_select_test_float_select_holes(Tier1SelectTest* test)
                         records[count++] = (X86Instruction){ .form = X86_FORM_RET };
                         if (tier1_select_test_load_records(test, records, count, prefix, prefix + selected.count, false))
                         {
+                            // Every exception masked and no flag set before each call, the rest of MXCSR as it is.
+                            const uint32_t saved = _mm_getcsr();
+                            const uint32_t controls = (saved | _MM_MASK_MASK) & ~(uint32_t)_MM_EXCEPT_MASK;
+                            const uint64_t operand_mask = source_width == 4 ? UINT32_MAX : UINT64_MAX;
                             for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(doubles); i += 1)
                             {
                                 for (uint32_t j = 0; j < BUSTER_ARRAY_LENGTH(doubles); j += 1)
                                 {
                                     const uint64_t a = source_width == 4 ? upper | floats[i] : doubles[i];
                                     const uint64_t b = source_width == 4 ? upper | floats[j] : doubles[j];
-                                    const bool holds = tier1_select_test_float_holds(condition, source_width, a, same ? a : b);
+                                    const uint64_t right = same ? a : b;
+                                    const bool holds = tier1_select_test_float_holds(condition, source_width, a, right);
                                     const uint64_t mask = width == 4 ? UINT32_MAX : UINT64_MAX;
                                     const uint64_t expected = (holds || shared ? chosen : other) & mask;
-                                    tier1_select_test_expect(test, tier1_select_test_call(test, a, b, 0) == expected, "a floating select chooses as C's comparison, unordered operands included");
+                                    const bool invalid = tier1_select_test_float_invalid(condition, source_width, a & operand_mask, right & operand_mask);
+                                    _mm_setcsr(controls);
+                                    const uint64_t result = tier1_select_test_call(test, a, b, 0);
+                                    const bool raised = (_mm_getcsr() & _MM_EXCEPT_INVALID) != 0;
+                                    _mm_setcsr(saved);
+                                    tier1_select_test_expect(test, result == expected, "a floating select chooses as C's comparison, unordered operands included");
+                                    tier1_select_test_expect(test, raised == invalid,
+                                                             "a floating select's comparison raises invalid as C's does: for any NaN by <, <=, > and >=, a signaling one by == and !=");
                                 }
                             }
                         }

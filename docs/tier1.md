@@ -677,7 +677,12 @@ the objects are the same by any lane count.
 Each stack frame remembers the next call to examine. After a callee's summary
 is ready, the lane resumes its caller at the following call, visiting each edge
 once. A body with only external or indirect calls needs no callee list or
-per-body marks. Vectorization and instruction selection both use the current
+per-body marks. The marks of the callees a caller's calls reach, taken or left
+out, are its lane's (`CheckTier1Lane.inline_marks`), a byte per body of the
+unit cleared once a table on the lane, and each caller clears the marks it set,
+from its callees' keys, before it goes on: a caller's own cleared at its start
+made W one-call wrappers of one function clear W × (W + 1) bytes (#4234).
+Vectorization and instruction selection both use the current
 function's target, including when a lane builds a baseline callee's summary
 for an AVX-512 caller.
 
@@ -770,7 +775,11 @@ intrinsics, a struct helper, helpers with control flow (two returns, a loop, a
 switch, a vector by value chosen by a branch, a local array, nested calls), the
 small class's (two returns, a loop that calls one, a recursive pair, which stays
 calls) and a noinline function by each path, with and without inlining, against
-clang -O0's, and compares its objects by one and eight lanes by each path. A
+clang -O0's, and compares its objects by one and eight lanes by each path. Its
+marks fixture (#4234) has a baseline caller leave out an avx2 callee that an
+avx2 caller then expands, and one-call wrappers each expand one function: by one
+lane and by eight, every call but the baseline caller's is expanded, so that no
+caller's marks reach the next caller on its lane. A
 fixture that measures a frame across a call (a backtrace's depth, a value kept
 in a callee-saved register across it) marks its callee noinline.
 

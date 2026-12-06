@@ -3106,7 +3106,9 @@ static bool tape_test_search(const TapeTestPaths* paths, const char* directory)
         tape_test_directories = search;
         tape_test_directory_count = 5;
         uint64_t size = 0;
+        tape_front_listing_counted = true;
         uint8_t* const object = tape_test_write(paths->source, source, sizeof(source) - 1u) ? tape_test_objects(paths, "the search directories", &size) : NULL;
+        tape_front_listing_counted = false;
         const uint32_t skips = tape_front_listing_skips;
         ok = object != NULL && tape_test_call(object, size, "the search directories", 5, 1111111246);
         if (ok && skips != answered)
@@ -3971,6 +3973,54 @@ static uint64_t tape_test_generate(char* text, uint64_t capacity, int64_t argume
     return length;
 }
 
+// Homes' census (#3820): a unit whose functions take a local's address through a run of one to five parentheses
+// (`&(((v)))`, `(&(u))[0]`, which keep v and u from homes) or read an element or a member through one
+// (`&((base + 2))[0]`, which leaves base its home, as Lua's `&((base + i)->val)` does, and `&(n)->second`, `&(m)[2]`, as
+// its `&(ra)->val`), each after 0 to 63 empty statements: the & and its name fall at every lane of the census's steps
+// of 59 tokens and across their edges. A name the census misses would be a home whose address is taken, which leaves
+// the path. Returns the text's length and gives the result `run(argument)` must have.
+#define BUSTER_TAPE_TEST_CENSUS_PLACES 64u
+#define BUSTER_TAPE_TEST_CENSUS_FUNCTIONS (BUSTER_TAPE_TEST_CENSUS_PLACES * 7u)
+static uint64_t tape_test_census_unit(char* text, uint64_t capacity, int64_t argument, int64_t* expected)
+{
+    static const int64_t table[4] = { 3, 5, 7, 11 };
+    char semis[BUSTER_TAPE_TEST_CENSUS_PLACES];
+    memset(semis, ';', sizeof(semis));
+    uint64_t length = (uint64_t)snprintf(text, capacity, "long table[4] = { 3, 5, 7, 11 };\nstruct pair\n{\n    long first;\n    long second;\n};\nstruct pair pairs[2] = { { 13, 17 }, { 19, 23 } };\n");
+    uint64_t folded = 0;
+    for (uint32_t place = 0; place < BUSTER_TAPE_TEST_CENSUS_PLACES && length + 1024u < capacity; place += 1)
+    {
+        const int64_t x = argument + place;
+        for (uint32_t parens = 1; parens <= 5; parens += 1)
+        {
+            length += (uint64_t)snprintf(text + length, capacity - length, "static long a%u_%u(long x)\n{\n    long v = x;\n    %.*s\n    long* p = &%.*sv%.*s;\n    *p += %u;\n    v += 2;\n    return v * 3 + v;\n}\n",
+                                         place, parens, (int)place, semis, (int)parens, "(((((", (int)parens, ")))))", place);
+            folded = folded * 1099511628211u + (uint64_t)(4 * (x + place + 2));
+        }
+        length += (uint64_t)snprintf(text + length, capacity - length,
+                                     "static long b%u(long x)\n{\n    long* base = table;\n    %.*s\n    long* q = &((base + (x & 1)))[0];\n    long w = *&((((base + 2))))[0];\n    return *q + w + base[3] + base[0];\n}\n", place,
+                                     (int)place, semis);
+        folded = folded * 1099511628211u + (uint64_t)(table[x & 1] + 7 + 11 + 3);
+        length += (uint64_t)snprintf(text + length, capacity - length,
+                                     "static long c%u(long x)\n{\n    struct pair* n = pairs + (x & 1);\n    long* m = table;\n    long u = x;\n    %.*s\n    long* f = &(n)->second;\n    long* g = &(m)[2 + (x & 1)];\n    long y = (&(u))[0] + u;\n    return *f + *g + n->first + m[0] + y + u;\n}\n",
+                                     place, (int)place, semis);
+        folded = folded * 1099511628211u + (uint64_t)(((x & 1) != 0 ? 23 + 11 + 19 + 3 : 17 + 7 + 13 + 3) + 3 * x);
+    }
+    length += (uint64_t)snprintf(text + length, capacity - length, "long run(long x)\n{\n    unsigned long r = 0;\n");
+    for (uint32_t place = 0; place < BUSTER_TAPE_TEST_CENSUS_PLACES && length + 512u < capacity; place += 1)
+    {
+        for (uint32_t parens = 1; parens <= 5; parens += 1)
+        {
+            length += (uint64_t)snprintf(text + length, capacity - length, "    r = r * 1099511628211ul + (unsigned long)a%u_%u(x + %u);\n", place, parens, place);
+        }
+        length += (uint64_t)snprintf(text + length, capacity - length, "    r = r * 1099511628211ul + (unsigned long)b%u(x + %u);\n", place, place);
+        length += (uint64_t)snprintf(text + length, capacity - length, "    r = r * 1099511628211ul + (unsigned long)c%u(x + %u);\n", place, place);
+    }
+    length += (uint64_t)snprintf(text + length, capacity - length, "    return (long)r;\n}\n");
+    *expected = (int64_t)folded;
+    return length;
+}
+
 // The driver's entry (main.c), where this unit is the compiler's: a harness that builds the unit alone has none, and
 // the driver's check below is not run there.
 int main_source_command_pooled(int argc, char** argv) __attribute__((weak));
@@ -4773,6 +4823,25 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         }
         free(text);
     }
+    bool censused = false;
+    if (ok)
+    {
+        const uint64_t capacity = (uint64_t)BUSTER_TAPE_TEST_CENSUS_FUNCTIONS * 320u + 4096u;
+        char* const text = (char*)malloc((size_t)capacity);
+        int64_t expected = 0;
+        const uint64_t length = text != NULL ? tape_test_census_unit(text, capacity, -77, &expected) : 0;
+        const char* bail = NULL;
+        uint64_t size = 0;
+        uint8_t* const object = text != NULL && tape_test_write(paths.source, text, length) && tape_test_compile(&paths, 0, 0, &bail) == 0 ? tape_test_read(paths.object, &size) : NULL;
+        if (object == NULL)
+        {
+            fprintf(stderr, "test-tape: the census's unit: %s\n", text == NULL ? "no memory" : (bail != NULL ? bail : "it did not compile"));
+        }
+        censused = object != NULL && tape_test_call(object, size, "the census's unit", -77, expected);
+        free(object);
+        free(text);
+        ok = ok && censused;
+    }
     // The tables that grow, in units of small main files: their spans are of base pages, and a grown table of a huge
     // page or more takes huge pages the way the compile does (#3743). The identifier table grows three times, from its
     // block in the front's heap to 65,536 slots in one span, 131,072 in the other and 262,144 in the first again, for
@@ -5053,8 +5122,8 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     (void)unlink(paths.object);
     if (ok)
     {
-        printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran, %u units grew their tables%s\n",
-               ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS, grew,
+        printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran, and the census's of %u, %u units grew their tables%s\n",
+               ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS, BUSTER_TAPE_TEST_CENSUS_FUNCTIONS, grew,
                driver ? ", the driver checked fallback routing, target-specific popcount and target features" : "");
         if (piped)
         {

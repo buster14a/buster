@@ -21,6 +21,7 @@
 #: revision 8058fce753b9d2cc7fb4dc5812767da9439a7f58 4
 #: revision 833d928974bccd3682bfd212a67249323f60a3e7 4
 #: cpu 12 0.82 AMD EPYC 9V45 96-Core Processor
+#: unmeasured Test Tier 1 floating comparisons' exception flags against Clang under FENV_ACCESS
 #: peak 51 Test the early driver feedback corpus
 #: peak 262 Test deterministic work and growth contracts [1 CPU]
 #: peak 80 Test runtime fixture roots and catalog contracts [1 CPU]
@@ -358,6 +359,7 @@
 0.2 Test scoped name-resolution kernels
 7.6 Test the partial Zen 5 model and instruction harness
 0.6 Test Tier 1 integer truth round trips against native and instruction-shape oracles
+21.6 Test Tier 1 floating comparisons' exception flags against Clang under FENV_ACCESS
 6.1 Test Tier 1's truth values across blocks, stored constants, identities and computed-goto dispatch against native and shape oracles
 0.9 Test Tier 1's rip-relative symbols against a linked native oracle and their instruction shapes
 3.1 Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects
