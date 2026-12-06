@@ -56,7 +56,17 @@ handled. Generated multi-block functions with phis must give the first use
 error, or none, that an independent dominance oracle gives (four per count,
 #786). The default random count is 64; `--count 1024` expands the seeded
 mutation cases. A default run folds every verdict and every use list into two
-digests, which must equal the frozen ones (#2924).
+digests, which must equal the frozen ones (#2924). Outside the digests (#3449),
+a 97-row function with each rule the 16-row batch leaves to the exact check
+(parameters past 64, casts, stack pointers, lifetimes, fences, atomic and
+segment accesses, calls with 20 arguments and with ABI records, hinted and
+indirect branches) must verify, and 46 broken variants must each give the exact
+check's error at the broken row. The operand types' and `ir_gather32`'s gathers
+are checked at indices on both sides of 2^31 over sparse 4 GiB and 16 GiB
+mappings. A seven-block function with a phi, calls and an unreachable block must
+verify with a dominator tree at interval scales 1 and 65,536 (packed and
+unpacked intervals), and five planted cross-block uses in its extra array must
+each be the dominance error with the tree and none without.
 
 The floating vector fixtures (#2806) check same-width signed and unsigned
 32- and 64-bit conversions, invalid lanes' transactional failure and FMA's
