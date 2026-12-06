@@ -18222,6 +18222,12 @@ static bool check_driver_tape_dependencies(void* context, const CTapeDependency*
     return result && dependency_prepare(&state->output, state->options, records, count, state->source, state->primary, state->arena, NULL);
 }
 
+// A test's (test-tape-stream, #4191): where it is set, a unit the tape path takes is compiled by the path's stream
+// variant (c_tape_stream.c), which hands its functions' typed streams here in place of writing an object, for the
+// test's reader.
+static CTapeStreamUnit* check_driver_tape_streams;
+static const CTapeStreamReader* check_driver_tape_stream_reader;
+
 // -S on the tape path (#3817's step 2): the path's object, handed over in place of its file, printed as assembly
 // (c_tape_assembly.c) to `output` (standard output for "-"), or the source's base name with .s, as the full pipeline
 // names it (check_driver_object_name). The text goes on `text`, the object's copy and the writer's tables on `scratch`.
@@ -19563,7 +19569,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 // Before the link, its tables go back: the link's memory is its own.
                 tape_request.release = release || link;
                 // With -g, the path compiled with its debug information (c_tape_g.c).
-                tape_status = source_rows ? c_tape_try_compile_g(&tape_request) : c_tape_try_compile(&tape_request);
+                tape_status = __builtin_expect(check_driver_tape_streams != NULL, 0) ? c_tape_stream_compile(&tape_request, check_driver_tape_stream_reader, check_driver_tape_streams) :
+                              source_rows ? c_tape_try_compile_g(&tape_request) : c_tape_try_compile(&tape_request);
                 if (tape_status != 0)
                 {
                     tape_status = check_driver_tape_left(tape_status, tape_bail, path);

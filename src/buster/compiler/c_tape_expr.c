@@ -341,6 +341,7 @@ static inline void tape_cc_push_op(TapeCC* cc, TapeOp op)
     {
         *top = op;
         cc->otop = top;
+        BUSTER_TAPE_STREAM_OPERATOR(cc, top);
     }
 }
 
@@ -707,6 +708,7 @@ static __attribute__((noinline, cold)) void tape_cc_incdec_other(TapeCC* cc, uin
 // and a modification for -Wunsequenced's count (c_tape_sequence.c).
 static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
 {
+    BUSTER_TAPE_STREAM_REFUSE(cc, "an increment or a decrement");
     tape_cc_effect_check(cc);
     tape_cc_const_place_check(cc, cc->vtop);
     cc->seq_mods += 1;
@@ -835,6 +837,60 @@ static uint32_t tape_cc_format_basic(const TapeCC* cc, uint32_t type)
     // (An enum is its integer type here.)
     const uint32_t bare = tape_cc_unqualified(tape_cc_unenum(cc, type));
     return (bare & BUSTER_TAPE_TYPE_DEPTH) == 0 && (bare >> BUSTER_TAPE_TYPE_SHIFT) < TAPE_BASIC_COUNT ? bare >> BUSTER_TAPE_TYPE_SHIFT : TAPE_BASIC_COUNT;
+}
+
+// Whether a value is a string literal, not yet decayed: an array of char in the strings' section, as an expression
+// that is the literal leaves it (the format of a printf, a NaN's payload).
+static bool tape_cc_string_literal(const TapeCC* cc, const TapeValue* v)
+{
+    return v->kind == TAPE_VALUE_GLOBAL && v->sym == cc->compiled->section_syms[TAPE_SECTION_STRINGS] && (v->type & BUSTER_TAPE_TYPE_DEPTH) == 0 &&
+           tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY && tape_cc_format_basic(cc, cc->types[v->type >> BUSTER_TAPE_TYPE_SHIFT].inner) == TAPE_BASIC_CHAR;
+}
+
+// A NaN's payload string as clang's getAsInteger reads it (TryEvaluateBuiltinNaN; c_check_builtin_float.c's
+// check_builtin_float_payload for the full pipeline): empty for 0, or decimal, or hexadecimal (0x, 0X), binary (0b, 0B)
+// or octal (0o, or a 0 before a digit) after its prefix, every byte a digit of its base. The payload is reduced modulo
+// 2^64, which keeps every format's bits below its quiet bit whole. (A few bytes once a constant: scalar.)
+static bool tape_nan_payload(const uint8_t* text, uint32_t length, uint64_t* payload)
+{
+    uint32_t base = 10;
+    uint32_t first = 0;
+    bool valid = true;
+    *payload = 0;
+    if (length >= 2u && text[0] == '0')
+    {
+        const uint8_t prefix = text[1];
+        if (prefix == 'x' || prefix == 'X')
+        {
+            base = 16;
+            first = 2;
+        }
+        else if (prefix == 'b' || prefix == 'B')
+        {
+            base = 2;
+            first = 2;
+        }
+        else if (prefix == 'o')
+        {
+            base = 8;
+            first = 2;
+        }
+        else if (prefix >= '0' && prefix <= '9')
+        {
+            base = 8;
+            first = 1;
+        }
+        valid = first < length;
+    }
+    for (uint32_t i = first; valid && i < length; i += 1)
+    {
+        const uint8_t byte = text[i];
+        const uint8_t lower = byte | 0x20u;
+        const uint32_t digit = byte >= '0' && byte <= '9' ? byte - (uint32_t)'0' : (lower >= 'a' && lower <= 'z' ? lower - (uint32_t)'a' + 10u : UINT32_MAX);
+        valid = digit < base;
+        *payload = *payload * base + (valid ? digit : 0u);
+    }
+    return valid;
 }
 
 // Whether a data argument has a type a conversion of `want` takes, as clang's -Wformat asks (#3820). `want`: 'i' an
@@ -968,9 +1024,7 @@ static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uin
     {
         const TapeValue* const format = args + index;
         TapeCompiled* const compiled = cc->compiled;
-        const bool literal = format->kind == TAPE_VALUE_GLOBAL && format->sym == compiled->section_syms[TAPE_SECTION_STRINGS] &&
-                             (format->type & BUSTER_TAPE_TYPE_DEPTH) == 0 && tape_cc_class(cc, format->type) == TAPE_CLASS_ARRAY &&
-                             tape_cc_format_basic(cc, cc->types[format->type >> BUSTER_TAPE_TYPE_SHIFT].inner) == TAPE_BASIC_CHAR;
+        const bool literal = tape_cc_string_literal(cc, format);
         if (!literal)
         {
             reason = listed && argc == first ? "a format that isn't a string literal, without data arguments (-Wformat-security)" : NULL;
@@ -1347,6 +1401,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         tape_cc_target_call(cc, callee->sym, args, argc, old_style ? NULL : params, old_style ? 0u : param_count, result_type);
     }
 
+    BUSTER_TAPE_STREAM_CALL(cc, callee, function_type, through_pointer);
     // The values under the call leave the registers it clobbers.
     if (callee > cc->values)
     {
@@ -2690,26 +2745,52 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
         case TAPE_BUILTIN_NAN:
         case TAPE_BUILTIN_NANL:
         {
+            // Folded where clang folds it: its argument a string literal whose bytes are a payload (#4209). Another
+            // pointer is a call of nan, nanf or nanl at run time, which the paths behind this one make.
+            const bool literal = argc == 1u && tape_cc_string_literal(cc, args);
+            const uint8_t* const text = literal ? cc->compiled->sections[TAPE_SECTION_STRINGS].bytes + args[0].disp : NULL;
+            const uint32_t length = literal ? cc->types[args[0].type >> BUSTER_TAPE_TYPE_SHIFT].count - 1u : 0u;
+            uint64_t payload = 0;
+            const bool parsed = literal && tape_nan_payload(text, length, &payload);
             const uint32_t cls = argc == 1u ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
-            if (cls == TAPE_CLASS_PTR)
-            {
-                const uint32_t parameter = tape_cc_pointer_to(cc, BUSTER_TAPE_T_CHAR | BUSTER_TAPE_TYPE_CONST);
-                if (BUSTER_TAPE_POINTERS_DIFFER(args[0].type, parameter, cls))
-                {
-                    tape_cc_qualifier_check(cc, args, parameter);
-                }
-            }
-            else if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || args[0].kind != TAPE_VALUE_IMM || args[0].imm != 0)
+            if (cls != TAPE_CLASS_PTR)
             {
                 tape_cc_bail(cc, "a NaN builtin without a valid payload argument");
             }
+            else if (!literal)
+            {
+                tape_cc_bail(cc, "a NaN builtin whose payload isn't a string literal: a call at run time");
+            }
+            else if (!parsed)
+            {
+                tape_cc_bail(cc, "a NaN builtin whose payload string clang doesn't read: a call at run time");
+            }
             if (builtin == TAPE_BUILTIN_NANL)
             {
-                result = (TapeValue){ .type = BUSTER_TAPE_T_LDOUBLE, .kind = TAPE_VALUE_IMM, .imm = tape_cc_f80_constant(cc, __builtin_nanl("")) };
+                // The x87 significand: its integer bit, the quiet bit below it, the payload below that.
+                const uint64_t significand = UINT64_C(0xc000000000000000) | (payload & ((UINT64_C(1) << 62) - 1u));
+                const uint16_t exponent = 0x7fff;
+                uint8_t bytes[sizeof(long double)] = { 0 };
+                memcpy(bytes, &significand, sizeof(significand));
+                memcpy(bytes + sizeof(significand), &exponent, sizeof(exponent));
+                long double value = 0;
+                memcpy(&value, bytes, sizeof(value));
+                result = (TapeValue){ .type = BUSTER_TAPE_T_LDOUBLE, .kind = TAPE_VALUE_IMM, .imm = tape_cc_f80_constant(cc, value) };
+            }
+            else if (builtin == TAPE_BUILTIN_NANF)
+            {
+                // (A float's NaN widened to a double keeps its payload, and narrowed again gives these bits back.)
+                const uint32_t bits = UINT32_C(0x7fc00000) | (uint32_t)(payload & ((UINT64_C(1) << 22) - 1u));
+                float value = 0;
+                memcpy(&value, &bits, sizeof(value));
+                result = (TapeValue){ .type = BUSTER_TAPE_T_FLOAT, .kind = TAPE_VALUE_IMM, .imm = tape_double_imm((double)value) };
             }
             else
             {
-                result = (TapeValue){ .type = builtin == TAPE_BUILTIN_NANF ? BUSTER_TAPE_T_FLOAT : BUSTER_TAPE_T_DOUBLE, .kind = TAPE_VALUE_IMM, .imm = tape_double_imm(__builtin_nan("")) };
+                const uint64_t bits = UINT64_C(0x7ff8000000000000) | (payload & ((UINT64_C(1) << 51) - 1u));
+                double value = 0;
+                memcpy(&value, &bits, sizeof(value));
+                result = (TapeValue){ .type = BUSTER_TAPE_T_DOUBLE, .kind = TAPE_VALUE_IMM, .imm = tape_double_imm(value) };
             }
             break;
         }
@@ -3374,6 +3455,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
     // conditional take their operands'.
     const uint32_t before = cc->last;
     cc->last = 0;
+    BUSTER_TAPE_STREAM_REDUCE(cc, &op);
     switch (op.kind)
     {
         case TAPE_OP_BINARY:
@@ -3847,6 +3929,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             tape_cc_bail(cc, "an expression that ends inside parentheses, brackets or a call");
             break;
     }
+    BUSTER_TAPE_STREAM_REDUCED(cc);
 }
 
 typedef enum TapeExprState
@@ -3967,6 +4050,7 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
     }
     else
     {
+        BUSTER_TAPE_STREAM_REFUSE(cc, "a comma operator");
         tape_cc_dead_check(cc);
         if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_PACKED) != 0, 0))
         {
@@ -4910,6 +4994,7 @@ static uint32_t tape_cc_generic_select(TapeCC* cc, uint32_t control_type)
 // The state after it.
 static __attribute__((noinline)) TapeExprState tape_cc_special(TapeCC* cc, bool closing)
 {
+    BUSTER_TAPE_STREAM_REFUSE(cc, "a compound literal, a statement expression, _Generic, va_arg or their kin");
     TapeOp* const op = cc->otop;
     TapeExprState state = TAPE_EXPR_OPERATOR;
     if (op->token == TAPE_KW_IF || op->token == TAPE_KW_DO || op->token == TAPE_KW_TYPEOF)

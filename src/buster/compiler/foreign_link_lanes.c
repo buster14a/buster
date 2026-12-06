@@ -17,7 +17,7 @@
 //     entry of a section in the wide addends too, so each object's range of them is its entries' count: the side
 //     table has gaps, which nothing reads (a wide fixup holds its addend's index), where the exact path's is dense.
 //   - link_check_lanes, link.c's.
-//   - The debug sections' bytes and relocations (foreign_debug.c), after lane 0's plan, each lane taking items.
+//   - The debug sections' streams and their relocations' check (foreign_debug.c), after lane 0's plan, each lane taking items.
 // A view's counts must end where they were placed to end; one that doesn't fails the conversion (which no input the
 // exact path takes can make) rather than leave a gap among the fixups. Each lane's first failure is the smallest name or
 // object of its range, and the lanes' smallest is the one reported, as the exact path reports its first.
@@ -395,17 +395,17 @@ static void foreign_link_lane(void* argument)
     }
     if (foreign_link_lanes_proceed(state) && state->debug)
     {
-        foreign_debug_contribute_lanes(&state->debug_plan, build->foreign);
+        foreign_debug_inflate_lanes(&state->debug_plan, build->foreign);
     }
     // Every lane's items done before lane 0 reads their results.
     lane_sync();
     if (lane == 0 && state->debug && build->result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        build->result = foreign_debug_first_failure(state->debug_plan.contribution_results, state->debug_plan.contribution_count);
+        build->result = foreign_debug_first_failure(state->debug_plan.stream_results, state->debug_plan.stream_count);
     }
     if (foreign_link_lanes_proceed(state) && state->debug)
     {
-        foreign_debug_relocate_lanes(&state->debug_plan, build->output, build->foreign);
+        foreign_debug_check_lanes(&state->debug_plan, build->foreign);
     }
     lane_sync();
     if (lane == 0)
@@ -416,7 +416,7 @@ static void foreign_link_lane(void* argument)
         }
         if (state->debug && build->result.error == FOREIGN_LINK_ERROR_NONE)
         {
-            foreign_debug_finish(&state->debug_plan, build->output);
+            build->result.error = foreign_debug_finish(&state->debug_plan, build->foreign, build->output, build->arena);
         }
         scratch_end(build->scratch);
         build->ends[FOREIGN_LINK_PHASE_DEBUG] = foreign_now();

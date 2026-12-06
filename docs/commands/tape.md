@@ -45,6 +45,12 @@ built either.
   writer, and every hook that calls it is under that macro, so the unit a
   compile without `-g` runs has none of it
   ([Debug information](../tape-path.md#debug-information-3743)).
+- `c_tape_stream.c` is the unit compiled a third time, with
+  `BUSTER_TAPE_STREAM` set: the generator's second sink, which writes the
+  typed stream Tier 1 reads (#4191, #3817's step 3). `c_tape_stream.h` has its
+  hooks, each `((void)0)` in the other two units, and `c_tape_stream_sink.c`
+  what they write; [its guide](tape-stream.md) has the rest and
+  `test-tape-stream`.
 - `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`;
   `c_tape_debug_test.c` and `c_tape_debug_test_cases.inc` are its `-g` half.
 
@@ -184,7 +190,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 168 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 170 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -310,6 +316,14 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   assignment, an operand's own address in a register the routine evicts). A
   value moved out of one of the registers must not land in one evicted a
   moment before.
+  One is integers converted to `float` with one rounding, as `cvtsi2ss` and
+  `cvtusi2ss` make it (#4208): signed and unsigned 64-bit constants just
+  above, at and below the midpoints between two floats, past a `double`'s 53
+  bits, folded in code and in static initializers and converted at run time.
+  One is the NaN builtins' payload strings, read as clang's `getAsInteger`
+  reads them (#4209): decimal, octal (`0o` or a leading 0), binary and
+  hexadecimal, masked below the quiet bit, of a `float`, a `double` and a
+  `long double`.
   One keeps a condition's flags across an earlier address's spill (#4237):
   `?:`, `&&` and `||` after global, member and parameter addresses with
   positive, negative or zero displacements, their short-circuit side effects,
@@ -586,7 +600,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   is past its caller's and one that isn't, and a target string clang ignores
   with and without `-w`. A unit the features allow is the path's object; one
   they don't names its reason in the path's log and isn't.
-- **Refusals.** 479 units the path must leave (a syntax error, an
+- **Refusals.** 488 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -609,7 +623,13 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   `__builtin_isnan`'s: of an integer and of two arguments (clang's errors),
   and `__builtin_isnanf`, a name clang doesn't have. One is a volatile
   record's value discarded (#4196), which clang reads by copying it, as the
-  path doesn't. Thirteen
+  path doesn't. Eight are the NaN
+  builtins' payloads clang doesn't fold, whose call of `nan` the paths behind
+  make (#4209): a pointer that isn't a string literal (a parameter, a literal
+  plus an offset), a null pointer constant, and strings `getAsInteger` refuses
+  (`"0x"`, `"08"`, `"0O17"`, one with a NUL, `"1.5"` in a static initializer).
+  One is an `__int128` converted to `float`, which the full pipeline rounds
+  once (#4208). Thirteen
   are `long double`'s: a constant past the type's largest value and one that
   rounds to zero (clang's warnings); a record that is a `long double` and
   nothing else as a function's result, defined or called (the ABI returns it

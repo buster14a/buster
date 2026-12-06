@@ -54,7 +54,7 @@
 #define BUSTER_TAPE_PIPE_SCRATCH_TOKENS (UINT32_C(1) << 24)
 // A test's: the tokens the scratch arrays hold, or 0 for the bound above. (The unit with debug information has no
 // tests of its own to set it, as tape_huge_way_forced.)
-#if BUSTER_TAPE_DWARF
+#if BUSTER_TAPE_VARIANT
 static const uint32_t tape_pipe_scratch_forced = 0;
 #else
 static uint32_t tape_pipe_scratch_forced;

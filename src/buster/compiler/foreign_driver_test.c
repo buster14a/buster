@@ -2341,6 +2341,75 @@ static String8 foreign_driver_test_diagnostic(ForeignTestTally* tally, const cha
     return foreign_test_read(arena, errors);
 }
 
+// The command's exit (#4273): link-foreign's process leaves its inputs' mappings and its arenas to its exit, which a
+// process without lanes hands to the exit helper (#1444) and one with lanes to the kernel, and takes its arenas' huge
+// pages advised or not as its host says. Whichever way, the link is the same: on one lane and on 3, with the helper
+// forced (BUSTER_EXIT_HELPER=1, wherever PID 1 would reap it or not) and refused (=0), and with its arenas' huge pages
+// advised (BUSTER_TEST_HUGE_ADVICE=1) and unadvised (=0), the same status and bytes, and --time's report written
+// whole before the descriptors close. Each program must still run.
+static void foreign_driver_test_exit(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    static const char* const lanes[2] = { "--lanes=1", "--lanes=3" };
+    static const char* const settings[4] = { "BUSTER_EXIT_HELPER=0", "BUSTER_EXIT_HELPER=1", "BUSTER_TEST_HUGE_ADVICE=1", "BUSTER_TEST_HUGE_ADVICE=0" };
+    String8 first = { 0 };
+    for (uint32_t way = 0; way < 8; way += 1)
+    {
+        const uint64_t saved = arena->length;
+        ForeignTestPath executable;
+        ForeignTestPath output;
+        ForeignTestPath errors;
+        snprintf(executable, sizeof(executable), "%s/fdriver_exit_%u", directory, way);
+        snprintf(output, sizeof(output), "%s/fdriver_exit_%u.out", directory, way);
+        snprintf(errors, sizeof(errors), "%s/fdriver_exit_%u.err", directory, way);
+        char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)lanes[way / 4], (char*)"--time", (char*)"-o", executable,
+                              files->objects[FOREIGN_DRIVER_TEST_START], 0 };
+        // The environment without the two settings, then with this way's.
+        uint64_t inherited = 0;
+        for (char** entry = environ; entry != 0 && *entry != 0; entry += 1)
+        {
+            inherited += 1;
+        }
+        char** environment = BUSTER_ARENA_PUSH_ARRAY(arena, char*, inherited + 2);
+        uint64_t used = 0;
+        for (uint64_t i = 0; environment != 0 && i < inherited; i += 1)
+        {
+            if (strncmp(environ[i], "BUSTER_EXIT_HELPER=", strlen("BUSTER_EXIT_HELPER=")) != 0 &&
+                strncmp(environ[i], "BUSTER_TEST_HUGE_ADVICE=", strlen("BUSTER_TEST_HUGE_ADVICE=")) != 0)
+            {
+                environment[used] = environ[i];
+                used += 1;
+            }
+        }
+        int status = -1;
+        if (environment != 0)
+        {
+            environment[used] = (char*)settings[way % 4];
+            environment[used + 1] = 0;
+            status = object_test_run_environment(arguments, output, errors, environment);
+        }
+        const String8 report = foreign_test_read(arena, errors);
+        char detail[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
+        snprintf(detail, sizeof(detail), "%s: %s %s", executable, lanes[way / 4], settings[way % 4]);
+        foreign_test_expect(tally, status == 0 && foreign_driver_test_contains(report, "link-foreign: ") && foreign_driver_test_contains(report, "  release "),
+                            "link-foreign links and reports its stages whole, however its process exits", detail);
+        foreign_test_expect(tally, status == 0 && foreign_driver_test_run(directory, executable, output, errors, arena) == 42, "a link by a process that leaves its memory to its exit runs",
+                            detail);
+        arena_pop_to(arena, saved);
+        // Read after the pop: the first link's bytes stay below the next way's pushes.
+        if (way == 0)
+        {
+            first = foreign_test_read(arena, executable);
+        }
+        else
+        {
+            const uint64_t mark = arena->length;
+            foreign_test_expect(tally, foreign_driver_test_same(first, foreign_test_read(arena, executable)),
+                                "the same bytes with and without the exit helper, with advised and unadvised huge pages, on one lane and on three", detail);
+            arena_pop_to(arena, mark);
+        }
+    }
+}
+
 // GCC's collect2 and LLVM's drivers pass LTO plugin options to the linker. They are taken and ignored when no input
 // needs the plugin; an object or loaded archive member that does is refused by input, member and section.
 static void foreign_driver_test_plugin(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -2772,6 +2841,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_time(&tally, directory, &files, arena);
         foreign_driver_test_unstarted(&tally, directory, &files, arena, large);
         foreign_driver_test_threads(&tally, directory, &files, arena, runtime.loader_path, large);
+        foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
         foreign_driver_test_plugin(&tally, directory, &files, arena);
