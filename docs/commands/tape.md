@@ -1142,9 +1142,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   at TARGET's place (the alias attribute's writer). What clang decides otherwise leaves: a name nothing declares
   (its warning, nothing under `-w`), a pragma after the name's definition or use (clang passes over it, the symbol's
   linkage fixed where it was first emitted), a static name's, one inside a function, an alias named twice, an alias
-  declared with a type other than its target's or defined, a target the unit doesn't define, and a use of a
-  function's alias after its clone (an overload set to clang: the alias's binding is taken away, so the use leaves as
-  an undeclared name's).
+  declared with a type other than its target's or defined, a target the unit doesn't define or names by an asm
+  label (the full pipeline looks it up by its C name), and an alias's use or declaration after a clone made beside
+  its own declaration, or a function's alias declared after its clone (an overload set to clang, a use ambiguous and a
+  declaration in conflict: the alias's binding is taken away, so the use leaves as an undeclared name's).
 - **Pragmas clang passes over** (#4248, `front_pragma_unknown`): a name neither the preprocessor's pragma handlers nor
   the checker's know, without a namespace or in GCC's or clang's, is taken and changes nothing, as clang's
   `-Wunknown-pragmas` (off without a `-W` option) and the full pipeline have it. An unknown `STDC` pragma is clang's
