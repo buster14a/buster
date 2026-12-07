@@ -5426,6 +5426,11 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_find_raw_func(const Tape
 // Strictly leaf with respect to tape_cc_expr/tape_cc_specifiers/tape_cc_declarator (zero call-graph cycles).
 static __attribute__((noinline, cold)) void tape_cc_materialize_raw_func(TapeCC* cc, uint32_t name_id, uint32_t rf_idx)
 {
+    if (cc->fp_used)
+    {
+        // (Its definition's floating-point state isn't kept, #4248.)
+        tape_cc_bail(cc, "an intrinsic header's function used in a unit with a floating-point pragma");
+    }
     tape_cc_defer_ensure(cc);
     uint32_t tok_count = 0;
     bool ok = cc->bail == NULL && cc->raw_func_kinds != NULL &&
@@ -5539,7 +5544,8 @@ static __attribute__((noinline, cold)) void tape_cc_materialize_raw_func(TapeCC*
                                                       ((attr_flags & BUSTER_TAPE_ATTR_MUST_USE) != 0 ? BUSTER_TAPE_CALL_MUST_USE : 0u));
             cc->bindings[name_id] = (TapeValue){ .type = fn_type, .kind = TAPE_VALUE_GLOBAL, .sym = sym };
             TapeDeferred* const deferred = cc->deferred + cc->deferred_count;
-            *deferred = (TapeDeferred){ .sym = sym, .type = fn_type, .name = name_id, .first = cc->deferred_used, .count = body_len, .names_first = cc->deferred_names_used, .name_count = pcount };
+            *deferred = (TapeDeferred){ .sym = sym, .type = fn_type, .name = name_id, .first = cc->deferred_used, .count = body_len, .names_first = cc->deferred_names_used, .name_count = pcount,
+                                        .fp = (uint32_t)cc->bindings[BUSTER_TAPE_FP_SLOT].imm };
             if (pcount != 0)
             {
                 memcpy(cc->deferred_names + cc->deferred_names_used, pnames, (size_t)pcount * 4u);
@@ -5570,7 +5576,8 @@ static __attribute__((noinline, cold)) void tape_cc_defer(TapeCC* cc, uint32_t s
     else
     {
         TapeDeferred* const deferred = cc->deferred + cc->deferred_count;
-        *deferred = (TapeDeferred){ .sym = sym, .type = type, .name = name, .first = cc->deferred_used, .names_first = cc->deferred_names_used, .name_count = cc->param_name_count };
+        *deferred = (TapeDeferred){ .sym = sym, .type = type, .name = name, .first = cc->deferred_used, .names_first = cc->deferred_names_used, .name_count = cc->param_name_count,
+                                    .fp = (uint32_t)cc->bindings[BUSTER_TAPE_FP_SLOT].imm };
         memcpy(cc->deferred_names + cc->deferred_names_used, cc->param_names, (size_t)cc->param_name_count * 4u);
         cc->deferred_names_used += cc->param_name_count;
         cc->deferred_count += 1;
@@ -6223,6 +6230,52 @@ static __attribute__((noinline, cold)) void tape_cc_fallthrough_check(TapeCC* cc
     {
         tape_cc_bail(cc, "a fallthrough attribute outside a switch, or not before a case's label");
     }
+}
+
+// A floating-point pragma (TAPE_PRAGMA_FP, the front's front_pragma_fp; #4248). Its place: file scope, or a block's
+// start, before the block's declarations and statements but after pragmas clang reads there too (pack's, the floating
+// ones: cc->fp_start); anywhere else it is clang's error. float_control's push and pop are file scope's alone, and a pop
+// with nothing pushed is clang's warning, which drops it. Its settings bind the state's slot (BUSTER_TAPE_FP_SLOT) as a
+// declaration binds a name, so that a block's end restores the state its start had.
+static __attribute__((noinline, cold)) void tape_cc_pragma_fp(TapeCC* cc, bool file_scope)
+{
+    const uint32_t data = cc->data[cc->pos];
+    const uint32_t old = (uint32_t)cc->bindings[BUSTER_TAPE_FP_SLOT].imm;
+    uint32_t state = old;
+    if (!(file_scope || (cc->pos == cc->fp_start && (data & (BUSTER_TAPE_FP_PUSH | BUSTER_TAPE_FP_POP)) == 0)))
+    {
+        tape_cc_bail(cc, "a floating-point #pragma that isn't at file scope or a block's start, or a float_control push or pop in a block");
+    }
+    else if ((data & BUSTER_TAPE_FP_PUSH) != 0 && cc->fp_depth >= sizeof(cc->fp_stack))
+    {
+        tape_cc_bail(cc, "float_control pushes deeper than the path keeps");
+    }
+    else if ((data & BUSTER_TAPE_FP_POP) != 0 && cc->fp_depth == 0)
+    {
+        tape_cc_bail_warning(cc, "a float_control(pop) with nothing pushed (-Wignored-pragmas)");
+    }
+    else
+    {
+        if ((data & BUSTER_TAPE_FP_PUSH) != 0)
+        {
+            cc->fp_stack[cc->fp_depth] = (uint8_t)state;
+            cc->fp_depth += 1;
+        }
+        if ((data & BUSTER_TAPE_FP_POP) != 0)
+        {
+            cc->fp_depth -= 1;
+            state = cc->fp_stack[cc->fp_depth];
+        }
+        state = (data & BUSTER_TAPE_FP_SET_ENV) != 0 ? (state & ~BUSTER_TAPE_FP_ENV) | (data & BUSTER_TAPE_FP_ENV) : state;
+        state = (data & BUSTER_TAPE_FP_SET_STRICT) != 0 ? (state & ~BUSTER_TAPE_FP_STRICT) | (data & BUSTER_TAPE_FP_STRICT) : state;
+        if (state != old)
+        {
+            tape_cc_bind(cc, BUSTER_TAPE_FP_SLOT, (TapeValue){ .kind = TAPE_VALUE_NONE, .imm = state });
+            cc->fp_used = true;
+        }
+    }
+    cc->pos += 1;
+    cc->fp_start = cc->pos;
 }
 
 // #pragma clang loop's tokens before a statement (#3820): their hints joined (tape_loop_hints_combine), and the statement
@@ -8243,6 +8296,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     (void)body;
     tape_cc_parameters(cc, function);
     cc->unreachable = 0;
+    cc->fp_start = cc->pos;
 
     bool final_return = false;
     bool running = true;
@@ -8290,6 +8344,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 (void)tape_cc_control_push(cc, TAPE_CONTROL_BLOCK);
                 cc->scope_depth += 1;
                 cc->pos += 1;
+                cc->fp_start = cc->pos;
                 break;
             case TAPE_RBRACE:
             {
@@ -8706,13 +8761,18 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 ended = true;
                 break;
             case TAPE_PRAGMA_PACK:
-                // #pragma pack inside a function, for the records it defines: no statement.
+                // #pragma pack inside a function, for the records it defines: no statement. (At a block's start, the
+                // floating-point pragmas may follow it, tape_cc_pragma_fp.)
                 cc->pack = cc->data[cc->pos];
                 cc->declared_alignment = 1;
+                cc->fp_start += cc->pos == cc->fp_start;
                 cc->pos += 1;
                 break;
             case TAPE_PRAGMA_LOOP:
                 tape_cc_pragma_loop(cc);
+                break;
+            case TAPE_PRAGMA_FP:
+                tape_cc_pragma_fp(cc, false);
                 break;
             case TAPE_PRAGMA_WEAK:
                 // (Clang looks the name up among the block's own: the path takes the file scope's alone, #4248.)
@@ -8860,7 +8920,11 @@ static void tape_cc_deferred_compile(TapeCC* cc, const TapeDeferred* deferred)
     cc->param_name_count = deferred->name_count;
     cc->pending_name = deferred->name;
     cc->pending_sym = deferred->sym;
+    // The floating-point pragmas' state is the definition's, not the unit's end's (#4248).
+    const TapeValue fp = cc->bindings[BUSTER_TAPE_FP_SLOT];
+    cc->bindings[BUSTER_TAPE_FP_SLOT].imm = deferred->fp;
     tape_cc_function(cc, deferred->sym, deferred->type, deferred->name);
+    cc->bindings[BUSTER_TAPE_FP_SLOT] = fp;
     if (cc->bail == NULL && cc->kinds[cc->pos] != TAPE_EOF)
     {
         tape_cc_bail(cc, "an inline function's body the path didn't read to its end");
@@ -8983,6 +9047,10 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* re
                 else if (kind == TAPE_PRAGMA_WEAK)
                 {
                     tape_cc_pragma_weak(cc);
+                }
+                else if (kind == TAPE_PRAGMA_FP)
+                {
+                    tape_cc_pragma_fp(cc, true);
                 }
                 else
                 {

@@ -173,6 +173,8 @@ typedef enum TapeKind
     TAPE_PRAGMA_LOOP,      // #pragma clang loop: data its hints (tape_loop_hints_combine); a loop must follow (#3820)
     TAPE_PRAGMA_WEAK,      // #pragma weak: data the name's identifier, or the alias's where TAPE_PRAGMA_WEAK_ALIAS follows (#4248)
     TAPE_PRAGMA_WEAK_ALIAS, // after TAPE_PRAGMA_WEAK, for #pragma weak ALIAS = TARGET: data the target's identifier
+    TAPE_PRAGMA_FP,        // a floating-point pragma (STDC's, clang fp, float_control): data what it sets, BUSTER_TAPE_FP_*
+                           // (front_pragma_fp, tape_cc_pragma_fp; #4248)
     TAPE_RAW_BYTES,        // data: index into Tape.raw_bytes; comma-terminated 0x00..0xff byte-array run (#3743)
     TAPE_RAW_FUNC,         // data: index into Tape.raw_funcs; deferred system-header static inline nodebug fn (#3743)
 
@@ -201,6 +203,17 @@ static inline uint32_t tape_loop_hints_combine(uint32_t a, uint32_t b, bool* ref
     return joined;
 }
 _Static_assert(TAPE_STAR_ASSIGN - TAPE_STAR == TAPE_PIPE_ASSIGN - TAPE_PIPE, "the compound assignments follow the binary operators' order");
+
+// A TAPE_PRAGMA_FP token's data (#4248): what the pragma sets. The environment's access (FENV_ACCESS) and the exceptions'
+// strictness (clang fp exceptions, float_control except) each with a bit that says it is set and one with its value;
+// float_control's push and pop. A pragma of none of these (contraction, the complex range, precise on) is a token for
+// its place alone. The generator's state (tape_cc_fp_runtime) keeps the two values' bits.
+#define BUSTER_TAPE_FP_SET_ENV 0x01u
+#define BUSTER_TAPE_FP_ENV 0x02u
+#define BUSTER_TAPE_FP_SET_STRICT 0x04u
+#define BUSTER_TAPE_FP_STRICT 0x08u
+#define BUSTER_TAPE_FP_PUSH 0x10u
+#define BUSTER_TAPE_FP_POP 0x20u
 
 // A kind's spelling, for dumps and tests (a keyword's first spelling; a class's name in angle brackets).
 static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
@@ -318,6 +331,7 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_PRAGMA_LOOP] = "#pragma clang loop",
     [TAPE_PRAGMA_WEAK] = "#pragma weak",
     [TAPE_PRAGMA_WEAK_ALIAS] = "#pragma weak's target",
+    [TAPE_PRAGMA_FP] = "#pragma STDC FENV_ACCESS",
     [TAPE_RAW_BYTES] = "<raw-bytes>",
     [TAPE_RAW_FUNC] = "<raw-func>",
 };

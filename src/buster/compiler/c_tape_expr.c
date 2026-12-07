@@ -5237,6 +5237,11 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             }
             else
             {
+                if (tape_cc_fp_runtime(cc))
+                {
+                    // Clang answers a floating operand's by the program's environment there (#4248): 0 for 1.0 / 3.0.
+                    tape_cc_bail(cc, "__builtin_constant_p under FENV_ACCESS or strict exceptions");
+                }
                 tape_cc_dead_enter(cc);
                 cc->constant += 1;
                 *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_BUILTIN, .index = (uint8_t)(cc->unseen | cc->constant_p << 1), .disp = TAPE_BUILTIN_CONSTANT_P, .sym = (uint32_t)(cc->cp - cc->compiled->scratch) };

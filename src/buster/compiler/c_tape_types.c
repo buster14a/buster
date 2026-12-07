@@ -76,6 +76,8 @@ static __attribute__((noinline)) void tape_cc_refill(TapeCC* cc)
     }
     tape_cc_window(cc);
     cc->pos -= keep;
+    // (A block's start before the window's first token kept wraps to no token's place.)
+    cc->fp_start -= keep;
     if (cc->hold != UINT32_MAX)
     {
         cc->hold -= keep;

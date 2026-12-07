@@ -282,6 +282,11 @@ struct TapeStmtExpr
 #define BUSTER_TAPE_STMT_EXPR_OPEN 16u
 
 // A static nodebug function's body, waiting for a use (TapeCC.deferred).
+// The floating-point pragmas' state (#4248, tape_cc_pragma_fp): the immediate of the binding no identifier has, which a
+// block's pragma binds as a declaration binds a name, so that the block's end restores what its start had. Its bits are
+// BUSTER_TAPE_FP_ENV's and BUSTER_TAPE_FP_STRICT's.
+#define BUSTER_TAPE_FP_SLOT 0u
+
 typedef struct TapeDeferred TapeDeferred;
 struct TapeDeferred
 {
@@ -293,6 +298,7 @@ struct TapeDeferred
     uint32_t names_first;      // its parameters' names (TapeCC.deferred_names)
     uint32_t name_count;
     uint32_t compiled;
+    uint32_t fp;               // the floating-point pragmas' state at its definition (BUSTER_TAPE_FP_SLOT's)
 };
 
 typedef struct TapeType TapeType;
@@ -983,6 +989,12 @@ struct TapeCC
     uint32_t weak_alias_count;
     uint32_t weak_names[16];
     TapeWeakAlias weak_aliases[16];
+    // The floating-point pragmas (#4248, tape_cc_pragma_fp): the window's token after the latest block's `{`, where its
+    // pragmas may stand (each one taken moves it past itself), and the states float_control(push) kept.
+    uint32_t fp_start;
+    uint32_t fp_depth;
+    uint8_t fp_stack[16];
+    bool fp_used;              // a pragma changed the state: an intrinsic header's function (TAPE_RAW_FUNC) leaves
     // Static nodebug functions' bodies, set aside as tokens at their definitions and compiled at the unit's end
     // where something used them (tape_cc_defer, tape_cc_deferred_run): clang's intrinsic headers define thousands.
     TapeDeferred* deferred;

@@ -1080,7 +1080,7 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Declarations and attributes**: `target("default")`, `diagnose_if`, `fallthrough` on a declaration, `f(...)`, a
   member after a flexible array member or of a name already taken, a qualifier in an array's brackets that isn't a
   parameter's outermost, `[*]` in a definition, a tag of another kind, an enum defined again or not yet, `restrict`
-  on anything but a pointer to an object, `main`'s parameters, `#pragma STDC FP_CONTRACT`, an attribute on a
+  on anything but a pointer to an object, `main`'s parameters, an attribute on a
   declaration after its symbol's definition (wider: even one the definition had), `weak` on a typedef, `stdcall`
   (x86-64 ignores it), a function declared without a prototype and with parameters, arguments passed to one
   without a prototype (`-Wdeprecated-non-prototype`: the call's old-style branch, the redeclaration's), a const
@@ -1165,6 +1165,27 @@ is one test where the code is hot, without a branch inside, and a cold function 
   label (the full pipeline looks it up by its C name), and an alias's use or declaration after a clone made beside
   its own declaration, or a function's alias declared after its clone (an overload set to clang, a use ambiguous and a
   declaration in conflict: the alias's binding is taken away, so the use leaves as an undeclared name's).
+- **Floating-point pragmas** (#4248, `front_pragma_fp`, `tape_cc_pragma_fp`): `STDC FENV_ACCESS`, `STDC FP_CONTRACT`
+  and `STDC CX_LIMITED_RANGE` (ON, OFF or DEFAULT, read unexpanded), `clang fp` (contract; exceptions ignore or strict;
+  reassociate and reciprocal off) and `float_control` (push, pop, except, precise on, each of the last two with push)
+  are a `TAPE_PRAGMA_FP` token, as the full pipeline reads them (`c_check_fp_input.c`). At file scope or a block's start
+  (after other such pragmas or a `#pragma pack`: `TapeCC.fp_start`), as clang has them, a pragma sets the state that
+  the binding with no identifier holds (`BUSTER_TAPE_FP_SLOT`), which the block's end restores as it does a name's;
+  float_control's push and pop are file scope's. Where FENV_ACCESS is on or exceptions are strict, outside constant
+  expressions (`tape_cc_fp_runtime`: static initializers, case labels and types' constants still fold at translation
+  time), the path folds no floating operation or conversion, which then raise their flags and read the rounding mode
+  at run time, as clang's constrained operations at -O0 and the full pipeline's `BUSTER_CHECK_FP_ENVIRONMENT` do, and it
+  compares `<`, `<=`, `>` and `>=` with the signaling `comisd` and `fcomip` (`==` and `!=` stay quiet). A static
+  function deferred to the unit's end is compiled in its definition's state (`TapeDeferred.fp`). Contraction, the
+  complex range and precise on change nothing the path writes: it never contracts (#4451), and its complex arithmetic
+  keeps the full range. What leaves: such a pragma anywhere else, tokens after STDC's switch, an option named twice
+  (clang's errors); an evaluation method, maytrap, reassociation, reciprocals, precise off, a macro's name among
+  clang fp's or float_control's words; a pop with nothing pushed (`-Wignored-pragmas`) and a STDC pragma without its
+  switch (clang's warning; under `-w` it is dropped), both taken under `-w`; a floating constant's truth and
+  `__builtin_constant_p` in that state (clang answers them by the constant evaluator's rules for the run-time
+  environment); and an intrinsic header's function in a unit where a pragma changed the state. `test-tape`'s program
+  (`tape_test_fp_pragmas`) reads the flags each operation raised and the rounding it found through a function of the
+  test's own, against clang's value.
 - **Pragmas clang passes over** (#4248, `front_pragma_unknown`): a name neither the preprocessor's pragma handlers nor
   the checker's know, without a namespace or in GCC's or clang's, is taken and changes nothing, as clang's
   `-Wunknown-pragmas` (off without a `-W` option) and the full pipeline have it. An unknown `STDC` pragma is clang's

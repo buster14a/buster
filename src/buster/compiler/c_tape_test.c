@@ -1110,6 +1110,78 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "#pragma STDC UNKNOWN_STATE ON\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "#pragma",
     },
+    // The floating-point pragmas' forms the path leaves (#4248): one after a statement or a float_control push inside a
+    // function (clang's errors), what the path doesn't make (an evaluation method, maytrap, reassociation, precise off),
+    // a word after STDC's switch and an option named twice (clang's errors), a pop with nothing pushed and a STDC pragma
+    // without its switch (clang's warnings, nothing under -w), and what clang answers by the environment at run time: a
+    // floating constant's truth and __builtin_constant_p.
+    {
+        .name = "a STDC FENV_ACCESS after a statement (clang's error)",
+        .source = "long run(long x)\n{\n    x += 1;\n#pragma STDC FENV_ACCESS ON\n    return x;\n}\n",
+        .reason = "isn't at file scope or a block's start",
+    },
+    {
+        .name = "a float_control(push) inside a function (clang's error)",
+        .source = "long run(long x)\n{\n#pragma float_control(push)\n    return x;\n}\n",
+        .reason = "isn't at file scope or a block's start",
+    },
+    {
+        .name = "a clang fp pragma after a label (clang's error)",
+        .source = "long run(long x)\n{\nagain:\n#pragma clang fp exceptions(strict)\n    if (x > 0)\n    {\n        x -= 1;\n        goto again;\n    }\n    return x;\n}\n",
+        .reason = "isn't at file scope or a block's start",
+    },
+    {
+        .name = "a clang fp evaluation method",
+        .source = "#pragma clang fp eval_method(double)\nlong run(long x)\n{\n    float f = (float)x;\n    return (long)(f * 3.0f);\n}\n",
+        .reason = "floating-point #pragma the path doesn't take",
+    },
+    {
+        .name = "clang fp's maytrap exceptions",
+        .source = "#pragma clang fp exceptions(maytrap)\nlong run(long x)\n{\n    return (long)(x / 3.0);\n}\n",
+        .reason = "floating-point #pragma the path doesn't take",
+    },
+    {
+        .name = "clang fp's reassociation",
+        .source = "#pragma clang fp reassociate(on)\nlong run(long x)\n{\n    return (long)(x + 1.0 + 2.0);\n}\n",
+        .reason = "floating-point #pragma the path doesn't take",
+    },
+    {
+        .name = "a float_control(precise, off)",
+        .source = "#pragma float_control(precise, off)\nlong run(long x)\n{\n    return (long)(x / 3.0);\n}\n",
+        .reason = "floating-point #pragma the path doesn't take",
+    },
+    {
+        .name = "a word after STDC FENV_ACCESS's switch (clang's error)",
+        .source = "#pragma STDC FENV_ACCESS ON OFF\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "floating-point #pragma the path doesn't take",
+    },
+    {
+        .name = "a clang fp option named twice (clang's error)",
+        .source = "#pragma clang fp exceptions(strict) exceptions(ignore)\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "floating-point #pragma the path doesn't take",
+    },
+    {
+        .name = "a float_control(pop) with nothing pushed (-Wignored-pragmas)",
+        .source = "#pragma float_control(pop)\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "-Wignored-pragmas",
+        .loud = true,
+    },
+    {
+        .name = "a STDC FENV_ACCESS without its switch (clang's warning)",
+        .source = "#pragma STDC FENV_ACCESS\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "without ON, OFF or DEFAULT",
+        .loud = true,
+    },
+    {
+        .name = "a floating constant's truth under FENV_ACCESS",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return 0.5 ? x : -x;\n}\n",
+        .reason = "truth under FENV_ACCESS",
+    },
+    {
+        .name = "__builtin_constant_p under strict exceptions",
+        .source = "#pragma clang fp exceptions(strict)\nlong run(long x)\n{\n    return x + __builtin_constant_p(1.0 / 3.0);\n}\n",
+        .reason = "__builtin_constant_p under FENV_ACCESS",
+    },
     {
         .name = "a logical operator's constant operand other than 0 or 1 (-Wconstant-logical-operand)",
         .source = "long run(long x)\n{\n    return x && 4;\n}\n",
@@ -4032,6 +4104,138 @@ static bool tape_test_narrow_call(const TapeTestPaths* paths)
     return ok;
 }
 
+// The floating-point environment for the pragmas' program (#4248): 0 clears the exception flags and rounds to nearest, 1
+// gives the flags (MXCSR's low six bits and the x87 status word's), 2 rounds upward and 3 downward, both units alike.
+static long tape_test_fp_environment(long operation)
+{
+    uint32_t mxcsr = __builtin_ia32_stmxcsr();
+    uint16_t status = 0;
+    uint16_t control = 0;
+    __asm__ volatile("fnstsw %0" : "=m"(status));
+    __asm__ volatile("fnstcw %0" : "=m"(control));
+    long result = 0;
+    if (operation == 1)
+    {
+        result = (long)((mxcsr | status) & 0x3fu);
+    }
+    else
+    {
+        const uint32_t mode = operation == 2 ? 2u : (operation == 3 ? 1u : 0u);
+        if (operation == 0)
+        {
+            __asm__ volatile("fnclex");
+            mxcsr &= ~0x3fu;
+        }
+        mxcsr = (mxcsr & ~0x6000u) | (mode << 13);
+        control = (uint16_t)((control & ~0x0c00u) | (mode << 10));
+        __builtin_ia32_ldmxcsr(mxcsr);
+        __asm__ volatile("fldcw %0" : : "m"(control));
+    }
+    return result;
+}
+
+// The floating-point pragmas (#4248): where FENV_ACCESS is on, or exceptions are strict (clang fp, float_control), each
+// operation is the program's at run time, with the flags it raises and the rounding mode it finds, and a relational
+// comparison is a signaling one (comisd, fcomip) where == stays quiet; a block's pragma ends with the block, after which
+// __builtin_constant_p folds 1.0 / 3.0 again; a static function deferred to the unit's end keeps its definition's state.
+// Each group of six bits is the flags one operation raised (32 inexact, 1 invalid); the run's value is clang's at -O0, at
+// -O2 -fwrapv and under UBSan, with the same environment. With every pragma off, each group reads otherwise.
+static bool tape_test_fp_pragmas(const TapeTestPaths* paths)
+{
+    static const char name[] = "the floating-point pragmas";
+    static const char source[] =
+        "typedef long (*Environment)(long);\n"
+        "\n"
+        "#pragma STDC FENV_ACCESS ON\n"
+        "static double third(void)\n"
+        "{\n"
+        "    return 1.0 / 3.0;\n"
+        "}\n"
+        "#pragma STDC FENV_ACCESS OFF\n"
+        "\n"
+        "#pragma float_control(except, on, push)\n"
+        "static long strict_compare(Environment environment, double value)\n"
+        "{\n"
+        "    environment(0);\n"
+        "    volatile int greater = value > 0.0;\n"
+        "    (void)greater;\n"
+        "    return environment(1);\n"
+        "}\n"
+        "#pragma float_control(pop)\n"
+        "\n"
+        "#pragma clang fp exceptions(strict) contract(off)\n"
+        "static long strict_divide(Environment environment, long long value)\n"
+        "{\n"
+        "    environment(0);\n"
+        "    volatile double quotient = 2.0 / 3.0;\n"
+        "    volatile float narrowed = (float)value;\n"
+        "    (void)quotient;\n"
+        "    (void)narrowed;\n"
+        "    return environment(1);\n"
+        "}\n"
+        "#pragma clang fp exceptions(ignore)\n"
+        "\n"
+        "long run(long address)\n"
+        "{\n"
+        "    Environment environment = (Environment)address;\n"
+        "    long result = 0;\n"
+        "    volatile double nan = __builtin_nan(\"\");\n"
+        "    volatile long double long_nan = __builtin_nanl(\"\");\n"
+        "    {\n"
+        "#pragma STDC FP_CONTRACT OFF\n"
+        "#pragma STDC FENV_ACCESS ON\n"
+        "        volatile double one = 1.0;\n"
+        "        environment(0);\n"
+        "        volatile double quotient = 1.0 / 3.0;\n"
+        "        result = result * 64 + environment(1);\n"
+        "        environment(0);\n"
+        "        volatile int truncated = (int)2.5;\n"
+        "        result = result * 64 + environment(1);\n"
+        "        environment(0);\n"
+        "        volatile float narrowed = (float)0.1;\n"
+        "        result = result * 64 + environment(1);\n"
+        "        environment(0);\n"
+        "        volatile int less = nan < one;\n"
+        "        result = result * 64 + environment(1);\n"
+        "        environment(0);\n"
+        "        volatile int equal = nan == one;\n"
+        "        result = result * 64 + environment(1);\n"
+        "        environment(0);\n"
+        "        volatile int long_less = long_nan < 1.0L;\n"
+        "        result = result * 64 + environment(1);\n"
+        "        environment(0);\n"
+        "        volatile long double long_quotient = 1.0L / 3.0L;\n"
+        "        result = result * 64 + environment(1);\n"
+        "        environment(2);\n"
+        "        volatile double up = 1.0 / 3.0;\n"
+        "        environment(3);\n"
+        "        volatile double down = 1.0 / 3.0;\n"
+        "        environment(0);\n"
+        "        result = result * 4 + (up > down) * 2 + (quotient == down || quotient == up);\n"
+        "        (void)truncated;\n"
+        "        (void)narrowed;\n"
+        "        (void)less;\n"
+        "        (void)equal;\n"
+        "        (void)long_less;\n"
+        "        (void)long_quotient;\n"
+        "    }\n"
+        "    result = result * 2 + __builtin_constant_p(1.0 / 3.0);\n"
+        "    environment(0);\n"
+        "    volatile double deferred = third();\n"
+        "    (void)deferred;\n"
+        "    result = result * 64 + environment(1);\n"
+        "    result = result * 64 + strict_compare(environment, nan);\n"
+        "    result = result * 64 + strict_divide(environment, 0x7fffffffffffffffLL);\n"
+        "    environment(0);\n"
+        "    return result;\n"
+        "}\n";
+    uint64_t size = 0;
+    uint8_t* const object = tape_test_write(paths->source, source, sizeof(source) - 1u) ? tape_test_objects(paths, name, &size) : NULL;
+    const bool ok = object != NULL && tape_test_call(object, size, name, (int64_t)(uintptr_t)tape_test_fp_environment, 4684870062331265120);
+    free(object);
+    return ok;
+}
+
 #define BUSTER_TAPE_TEST_FUNCTIONS 1500u
 
 // The search directories' lists (#3743, front_directory_list): five directories searched in turn, every one of them
@@ -6794,6 +6998,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     if (started)
     {
         ok = tape_test_narrow_call(&paths);
+        ok = tape_test_fp_pragmas(&paths) && ok;
         ok = tape_test_volatile(&paths, cross_check) && ok;
     }
     for (uint32_t i = 0; i < sizeof(tape_test_cases) / sizeof(tape_test_cases[0]) && started; i += 1)

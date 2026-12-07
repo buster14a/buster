@@ -352,8 +352,9 @@ static __attribute__((noinline)) void tape_cc_convert_f80(TapeCC* cc, TapeValue*
     {
         tape_cc_bail(cc, "a conversion of a long double to a type that isn't arithmetic");
     }
-    else if (v->kind == TAPE_VALUE_IMM)
+    else if (v->kind == TAPE_VALUE_IMM && !tape_cc_fp_runtime(cc))
     {
+        // (In the program's environment the conversion is its code, below; to a long double it is exact.)
         const long double value = tape_cc_f80_value(cc, v);
         if (tape_class_in(to, BUSTER_TAPE_CLASSES_FLOAT))
         {
@@ -383,6 +384,10 @@ static __attribute__((noinline)) void tape_cc_convert_f80(TapeCC* cc, TapeValue*
     }
     else if (to == TAPE_CLASS_BOOL)
     {
+        if (v->kind == TAPE_VALUE_IMM)
+        {
+            tape_cc_f80_to_memory(cc, v);
+        }
         tape_cc_f80_to_flags(cc, v, TAPE_CLASS_F80);
     }
     else
@@ -457,7 +462,7 @@ static __attribute__((noinline)) void tape_cc_binary_f80(TapeCC* cc, uint32_t to
     {
         tape_cc_bail(cc, "an operator that floating operands don't have");
     }
-    else if (a->kind == TAPE_VALUE_IMM && b->kind == TAPE_VALUE_IMM)
+    else if (a->kind == TAPE_VALUE_IMM && b->kind == TAPE_VALUE_IMM && !tape_cc_fp_runtime(cc))
     {
         const long double x = tape_cc_imm_long_double(cc, a, ca);
         const long double y = tape_cc_imm_long_double(cc, b, cb);
@@ -501,11 +506,13 @@ static __attribute__((noinline)) void tape_cc_binary_f80(TapeCC* cc, uint32_t to
     {
         // fucomip compares the stack's top with the value under it and sets the flags as an unsigned comparison
         // does, all of ZF, PF and CF where unordered: `a > b` and `a >= b` read them with a on top; `<` and `<=`
-        // are those with the operands exchanged; == and != also test PF.
+        // are those with the operands exchanged; == and != also test PF. An ordered comparison in the program's
+        // environment (tape_cc_fp_runtime) is fcomip, which a quiet NaN makes raise invalid too.
         const bool exchanged = token == TAPE_LT || token == TAPE_LE;
+        const bool signaling = token != TAPE_EQ && token != TAPE_NE && tape_cc_fp_runtime(cc);
         tape_cc_f80_push(cc, exchanged ? a : b, exchanged ? ca : cb);
         tape_cc_f80_push(cc, exchanged ? b : a, exchanged ? cb : ca);
-        tape_x_x87(cc, 0xdf, 0xe9);
+        tape_x_x87(cc, 0xdf, signaling ? 0xf1u : 0xe9u);
         tape_x_x87(cc, 0xdd, 0xd8);
         a->kind = TAPE_VALUE_FLAGS;
         a->type = BUSTER_TAPE_T_INT;

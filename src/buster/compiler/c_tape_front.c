@@ -8941,6 +8941,94 @@ static __attribute__((noinline, cold)) void front_pragma_unroll(TapeFront* F, co
     }
 }
 
+// The floating-point pragmas (#4248), as the full pipeline reads them (c_check_fp_input.c): `STDC FENV_ACCESS`,
+// `STDC FP_CONTRACT` and `STDC CX_LIMITED_RANGE` with ON, OFF or DEFAULT; `clang fp` with any of contract(on|off|fast),
+// exceptions(ignore|strict), reassociate(off) and reciprocal(off), each once; `float_control` with push, pop, or except
+// (on or off) or precise (on), each of those two with `, push` after it. Each is a TAPE_PRAGMA_FP token whose data says
+// what it sets (BUSTER_TAPE_FP_*); the generator checks its place and applies it (tape_cc_pragma_fp). Contraction, the
+// complex range and precise's own settings change nothing the path writes (it doesn't contract, #4451, and its complex
+// arithmetic would keep the full range, as the full pipeline's does): their token is for the place's check alone.
+// STDC's operand is read unexpanded (clang's LexOnOffSwitch), and a word other than the three, or none, drops the pragma
+// with a warning clang gives by default ("expected 'ON' or 'OFF' or 'DEFAULT'"): no token under -w, else the unit
+// leaves. clang fp's and float_control's words are read
+// expanded, so a name a macro has leaves. So does every other form: an evaluation method (whose promotions the path
+// doesn't make), maytrap exceptions, reassociation, reciprocals, precise off, tokens after STDC's word, and what clang
+// refuses.
+static __attribute__((noinline, cold)) void front_pragma_fp(TapeFront* F, const FrontSink* sink, const char* first, const char* second)
+{
+    const TapeIdents* const idents = &F->tape->idents;
+    const uint32_t n = sink->count;
+    uint32_t data = 0;
+    bool ok = true;
+    bool dropped = false;
+    if (strcmp(first, "STDC") == 0)
+    {
+        const char* const word = n == 3 && front_kind_is_name(sink->kinds[2]) ? tape_ident_text(idents, sink->data[2]) : "";
+        const bool on = strcmp(word, "ON") == 0;
+        const bool off = strcmp(word, "OFF") == 0 || strcmp(word, "DEFAULT") == 0;
+        ok = n <= 3;
+        dropped = !on && !off;
+        data = strcmp(second, "FENV_ACCESS") == 0 ? BUSTER_TAPE_FP_SET_ENV | (on ? BUSTER_TAPE_FP_ENV : 0u) : 0u;
+    }
+    else if (strcmp(first, "clang") == 0)
+    {
+        // OPTION ( VALUE ) after `clang fp`, each option once.
+        uint32_t seen = 0;
+        ok = n >= 6 && (n - 2u) % 4u == 0;
+        for (uint32_t i = 2; ok && i < n; i += 4)
+        {
+            const bool shaped = front_kind_is_name(sink->kinds[i]) && sink->kinds[i + 1u] == TAPE_LPAREN && front_kind_is_name(sink->kinds[i + 2u]) &&
+                                sink->kinds[i + 3u] == TAPE_RPAREN && front_macro_of(F, sink->data[i]) == 0 && front_macro_of(F, sink->data[i + 2u]) == 0;
+            const char* const option = shaped ? tape_ident_text(idents, sink->data[i]) : "";
+            const char* const value = shaped ? tape_ident_text(idents, sink->data[i + 2u]) : "";
+            const bool contract = strcmp(option, "contract") == 0;
+            const bool exceptions = strcmp(option, "exceptions") == 0;
+            const bool relaxation = strcmp(option, "reassociate") == 0 || strcmp(option, "reciprocal") == 0;
+            const uint32_t bit = contract ? 1u : (exceptions ? 2u : (strcmp(option, "reassociate") == 0 ? 4u : 8u));
+            const bool strict = strcmp(value, "strict") == 0;
+            ok = (contract && (strcmp(value, "on") == 0 || strcmp(value, "off") == 0 || strcmp(value, "fast") == 0)) ||
+                 (exceptions && (strict || strcmp(value, "ignore") == 0)) || (relaxation && strcmp(value, "off") == 0);
+            ok = ok && (seen & bit) == 0;
+            seen |= bit;
+            data |= exceptions ? BUSTER_TAPE_FP_SET_STRICT | (strict ? BUSTER_TAPE_FP_STRICT : 0u) : 0u;
+        }
+    }
+    else
+    {
+        // float_control ( WORD [, WORD [, WORD]] ).
+        const bool shaped = (n == 4 || n == 6 || n == 8) && sink->kinds[1] == TAPE_LPAREN && sink->kinds[n - 1u] == TAPE_RPAREN;
+        const char* words[3] = { "", "", "" };
+        for (uint32_t i = 0; shaped && 2u + 2u * i < n - 1u; i += 1)
+        {
+            const uint32_t at = 2u + 2u * i;
+            const bool named = front_kind_is_name(sink->kinds[at]) && front_macro_of(F, sink->data[at]) == 0 && (i == 0 || sink->kinds[at - 1u] == TAPE_COMMA);
+            words[i] = named ? tape_ident_text(idents, sink->data[at]) : "?";
+        }
+        const bool push = strcmp(words[0], "push") == 0;
+        const bool pop = strcmp(words[0], "pop") == 0;
+        const bool except = strcmp(words[0], "except") == 0;
+        const bool precise = strcmp(words[0], "precise") == 0;
+        const bool on = n == 4 || strcmp(words[1], "on") == 0 || (n == 6 && strcmp(words[1], "push") == 0);
+        const bool off = strcmp(words[1], "off") == 0;
+        const bool pushing = (n == 6 && strcmp(words[1], "push") == 0) || (n == 8 && strcmp(words[2], "push") == 0);
+        ok = shaped && (((push || pop) && n == 4) || ((except || (precise && !off)) && (on || off) && (n != 8 || pushing)));
+        data = (except ? BUSTER_TAPE_FP_SET_STRICT | (on ? BUSTER_TAPE_FP_STRICT : 0u) : 0u) | (push || pushing ? BUSTER_TAPE_FP_PUSH : 0u) | (pop ? BUSTER_TAPE_FP_POP : 0u);
+    }
+    if (!ok)
+    {
+        front_bail(F, "a floating-point #pragma the path doesn't take (an evaluation method, maytrap, reassociation, reciprocals, precise off, a macro's name, or an error)");
+    }
+    else if (dropped && !F->request->quiet)
+    {
+        front_bail(F, "a STDC #pragma without ON, OFF or DEFAULT, which clang drops with a warning");
+    }
+    else if (!dropped)
+    {
+        const FrontTok tok = { .kind = TAPE_PRAGMA_FP, .data = data };
+        front_emit(F, &tok);
+    }
+}
+
 // Whether a pragma is one clang and the full pipeline pass over in silence (#4248): a name no pragma handler of the
 // preprocessor's (pp_pragma_kind) or the checker's (check_input_pragma_disposition) knows, without a namespace or in GCC's
 // or clang's. -Wunknown-pragmas, which would speak of it, is off without a -W option, and a unit with one doesn't reach
@@ -9096,6 +9184,11 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
         {
             front_macro_pop(F, id);
         }
+    }
+    else if ((strcmp(first, "STDC") == 0 && (strcmp(second, "FENV_ACCESS") == 0 || strcmp(second, "FP_CONTRACT") == 0 || strcmp(second, "CX_LIMITED_RANGE") == 0)) ||
+             (strcmp(first, "clang") == 0 && strcmp(second, "fp") == 0) || strcmp(first, "float_control") == 0)
+    {
+        front_pragma_fp(F, sink, first, second);
     }
     else if (strcmp(first, "pack") == 0)
     {

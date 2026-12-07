@@ -246,6 +246,16 @@ static inline int64_t tape_imm_normalize(uint32_t cls, int64_t value)
     return result;
 }
 
+// Whether the floating-point operations being compiled run in the environment the program sees (#4248): under
+// FENV_ACCESS ON or strict exceptions (tape_cc_pragma_fp's state), outside a constant expression, whose operations are
+// translation time's (nearest rounding, no exceptions). There the path folds no floating operation or conversion, as
+// the full pipeline doesn't fold its environment-sensitive values (check_action_fp_environment), and an ordered
+// comparison is a signaling one (comis, fcomi), as clang's strict comparison is; a floating constant's truth leaves.
+static inline bool tape_cc_fp_runtime(const TapeCC* cc)
+{
+    return __builtin_expect(cc->bindings[BUSTER_TAPE_FP_SLOT].imm != 0, 0) && cc->constant == 0;
+}
+
 static inline double tape_imm_double(int64_t bits)
 {
     double value;
@@ -836,16 +846,21 @@ static void tape_cc_f80_to_flags(TapeCC* cc, TapeValue* v, uint32_t cls);
 static void tape_cc_f80_negate(TapeCC* cc, TapeValue* v);
 
 // Whether a floating constant is true: it isn't zero. A double's by its value; a long double's by its bits, a zero's
-// being all zero but the sign.
-static __attribute__((noinline, cold)) bool tape_cc_imm_truth_floating(const TapeCC* cc, const TapeValue* v, uint32_t cls)
+// being all zero but the sign. (Where the program's environment is the one, tape_cc_fp_runtime, the path leaves: the
+// test is the program's, which a subnormal under DAZ fails.)
+static __attribute__((noinline, cold)) bool tape_cc_imm_truth_floating(TapeCC* cc, const TapeValue* v, uint32_t cls)
 {
+    if (tape_cc_fp_runtime(cc))
+    {
+        tape_cc_bail(cc, "a floating constant's truth under FENV_ACCESS or strict exceptions");
+    }
     const TapeF80* const wide = cc->f80_values + ((uint64_t)v->imm < cc->f80_count ? (uint64_t)v->imm : 0u);
     return cls == TAPE_CLASS_F80 ? (wide->significand | (wide->exponent & 0x7fffu)) != 0 : tape_imm_double(v->imm) != 0.0;
 }
 
 // Whether the constant `v` of the arithmetic or pointer class `cls` is true. (The floating ones out of line: this is
 // inlined into the expression loop, whose registers a rare case's code would cost.)
-static inline bool tape_cc_imm_truth(const TapeCC* cc, const TapeValue* v, uint32_t cls)
+static inline bool tape_cc_imm_truth(TapeCC* cc, const TapeValue* v, uint32_t cls)
 {
     return __builtin_expect(tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)), 0) ? tape_cc_imm_truth_floating(cc, v, cls) : v->imm != 0;
 }
@@ -1966,7 +1981,9 @@ static __attribute__((noinline)) void tape_cc_convert_float(TapeCC* cc, TapeValu
 {
     const bool from_float = tape_class_in(from, BUSTER_TAPE_CLASSES_FLOAT);
     const bool to_float = tape_class_in(to, BUSTER_TAPE_CLASSES_FLOAT);
-    if (v->kind == TAPE_VALUE_IMM)
+    // (A constant converted in the program's environment is converted by its code, tape_cc_fp_runtime.)
+    const bool runtime = tape_cc_fp_runtime(cc);
+    if (v->kind == TAPE_VALUE_IMM && !runtime)
     {
         if (from_float && to_float)
         {
@@ -2052,6 +2069,10 @@ static __attribute__((noinline)) void tape_cc_convert_float(TapeCC* cc, TapeValu
     }
     else if (to == TAPE_CLASS_BOOL)
     {
+        if (v->kind == TAPE_VALUE_IMM)
+        {
+            tape_cc_to_xmm(cc, v, from);
+        }
         tape_cc_to_flags(cc, v, from);
     }
     else
@@ -2611,7 +2632,8 @@ static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t 
     {
         tape_cc_convert(cc, b, cb, type);
     }
-    if (a->kind == TAPE_VALUE_IMM && b->kind == TAPE_VALUE_IMM)
+    const bool runtime = tape_cc_fp_runtime(cc);
+    if (a->kind == TAPE_VALUE_IMM && b->kind == TAPE_VALUE_IMM && !runtime)
     {
         const double x = tape_imm_double(a->imm);
         const double y = tape_imm_double(b->imm);
@@ -2655,12 +2677,14 @@ static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t 
     {
         // ucomis sets the flags as an unsigned comparison does, and all of ZF, PF, CF where unordered: `a > b` and
         // `a >= b` read them directly; `<` and `<=` are those with the operands exchanged; == and != also test PF.
+        // An ordered comparison in the program's environment is comis, which a quiet NaN makes raise invalid too.
         const bool exchanged = token == TAPE_LT || token == TAPE_LE;
         TapeValue* const first = exchanged ? b : a;
         TapeValue* const second = exchanged ? a : b;
         tape_cc_to_xmm(cc, first, cls);
         tape_cc_ready(cc, second);
-        const uint32_t op = 0x2e | BUSTER_TAPE_X_0F | (cls == TAPE_CLASS_F64 ? BUSTER_TAPE_X_66 : 0u);
+        const uint32_t signaling = runtime && token != TAPE_EQ && token != TAPE_NE;
+        const uint32_t op = (0x2e + signaling) | BUSTER_TAPE_X_0F | (cls == TAPE_CLASS_F64 ? BUSTER_TAPE_X_66 : 0u);
         if (((BUSTER_TAPE_KINDS_MEMORY >> second->kind) & 1u) != 0)
         {
             tape_x_rm(cc, op, first->reg, second, 0);
