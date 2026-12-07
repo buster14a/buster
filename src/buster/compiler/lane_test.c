@@ -61,7 +61,8 @@
 //     from program headers, the pages it counts of a scan's regions by 2 MB range, the placed code past a probe's range,
 //     the processes that look whatever their probe says, and the look on a mapped file of the test's, whose hot range
 //     the kernel collapses or refuses, with the probe's read and query of a page no read touched
-//     (lane_test_exit_executable).
+//     (lane_test_exit_executable); and a look within a refusal's hold (#4388), which asks for nothing, the refusals'
+//     file's name and the note and hold of a refusal (lane_test_exit_refusals).
 //   - Thread counts, which the teams and sessions checks compare: a thread is counted from /proc/self/task unless its
 //     stat's flags say it has begun to exit, as a thread just joined may still be listed (lane_test_task_exiting). The
 //     flags read from stat texts of a command with spaces and parentheses, and none from texts that stop short of them;
@@ -3691,6 +3692,13 @@ static void* lane_test_nothing(void* argument)
     return argument;
 }
 
+// The seconds of `path`'s last change, or -1 where it can't be read.
+static int64_t lane_test_changed(const char* path)
+{
+    struct stat status;
+    return lstat(path, &status) == 0 ? (int64_t)status.st_mtim.tv_sec : -1;
+}
+
 // The exit helper's look at the executable's pages (#2873, lane_exit_look) and the probe that decides it
 // (lane_exit_probe): the segments it takes from program headers (read-only ones as far from their place in the file as
 // a multiple of 2 MB, by their whole 2 MB ranges; none that is writable, apart by another distance, or shorter than a
@@ -3911,6 +3919,45 @@ static uint64_t lane_test_exit_executable(void)
             .probe = segment.begin,
             .placed_end = segment.end,
         };
+        // A whole look at the file as placed code past a probe in its first range, within a refusal's hold (#4388,
+        // lane_exit_look_at): it asks for nothing, so two scans around it find the same. Its now is the note's own
+        // second: a file's time can be finer than time()'s, and a second ahead of it.
+        char refusals[PATH_MAX];
+        snprintf(refusals, sizeof(refusals), "%s.refusals", path);
+        lane_exit_refusal_note(refusals);
+        uint16_t held_pages[2][BUSTER_LANE_EXIT_RANGES] = { 0 };
+        uint64_t held_huge[2] = { 0, 0 };
+        long held_scanned[2] = { -1, -1 };
+        for (uint32_t pass = 0; pass < 2; pass += 1)
+        {
+            LaneExitScan scan = {
+                .size = sizeof(scan),
+                .start = segment.begin,
+                .end = segment.end,
+                .vector = (uint64_t)(uintptr_t)found_regions,
+                .vector_length = BUSTER_LANE_EXIT_REGIONS,
+                .category_mask = BUSTER_LANE_EXIT_PAGE_PRESENT,
+                .return_mask = BUSTER_LANE_EXIT_PAGE_PRESENT | BUSTER_LANE_EXIT_PAGE_HUGE,
+            };
+            held_scanned[pass] = syscall(SYS_ioctl, pagemap, BUSTER_LANE_EXIT_PAGEMAP_SCAN, &scan);
+            if (held_scanned[pass] >= 0)
+            {
+                lane_exit_count(found_regions, (uint64_t)held_scanned[pass], segment, held_pages[pass], &held_huge[pass]);
+            }
+            if (pass == 0)
+            {
+                lane_exit_look_at(&placing, refusals, lane_test_changed(refusals));
+            }
+        }
+        unlink(refusals);
+        const bool untouched_by_held = held_scanned[0] < 0 || held_scanned[1] < 0 ||
+                                       (held_huge[0] == held_huge[1] && held_pages[0][0] == held_pages[1][0] && held_pages[0][1] == held_pages[1][1]);
+        if (!untouched_by_held)
+        {
+            failures += 1;
+            printf("  exit helper: a look within a refusal's hold changed the file's mapping: %u and %u pages of 4 KB, then %u and %u (by huge pages: %llx, then %llx)\n",
+                   held_pages[0][0], held_pages[0][1], held_pages[1][0], held_pages[1][1], (unsigned long long)held_huge[0], (unsigned long long)held_huge[1]);
+        }
         for (uint32_t pass = 0; pass < 3; pass += 1)
         {
             LaneExitScan scan = {
@@ -4003,6 +4050,69 @@ static uint64_t lane_test_exit_executable(void)
     {
         unlink(path);
     }
+    return failures;
+}
+
+// The exit helper's memory of a refusal for want of memory (#4388): the refusals' file's name for the least, a middle
+// and the greatest user number (lane_exit_refusal_path); a file that doesn't exist, which holds no look off; one noted
+// (lane_exit_refusal_note), which holds the looks off from its change to BUSTER_LANE_EXIT_REFUSAL_SECONDS later and
+// not after, nor before it (a clock set back); a note of a file changed long ago, which it changes to now; and a note
+// through a link, which changes nothing (lane_exit_refusal_recent).
+static uint64_t lane_test_exit_refusals(void)
+{
+    uint64_t failures = 0;
+    char named[3][BUSTER_LANE_EXIT_REFUSALS_BYTES];
+    lane_exit_refusal_path(named[0], 0);
+    lane_exit_refusal_path(named[1], 1000);
+    lane_exit_refusal_path(named[2], UINT32_MAX);
+    if (strcmp(named[0], BUSTER_LANE_EXIT_REFUSALS "0") != 0 || strcmp(named[1], BUSTER_LANE_EXIT_REFUSALS "1000") != 0 ||
+        strcmp(named[2], BUSTER_LANE_EXIT_REFUSALS "4294967295") != 0)
+    {
+        failures += 1;
+        printf("  exit helper: the refusals' files were named %s, %s and %s\n", named[0], named[1], named[2]);
+    }
+    char path[PATH_MAX];
+    char target[PATH_MAX];
+    char link[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/buster-test-lanes-refusals-%d", oracle_temporary_directory(), (int)getpid());
+    snprintf(target, sizeof(target), "%s.target", path);
+    snprintf(link, sizeof(link), "%s.link", path);
+    unlink(path);
+    unlink(target);
+    unlink(link);
+    const int64_t now = (int64_t)time(0);
+    const bool none = !lane_exit_refusal_recent(path, now) && lane_test_changed(path) == -1;
+    lane_exit_refusal_note(path);
+    const int64_t noted = lane_test_changed(path);
+    const bool held = noted >= now && lane_exit_refusal_recent(path, noted) && lane_exit_refusal_recent(path, noted + BUSTER_LANE_EXIT_REFUSAL_SECONDS - 1);
+    const bool ended = !lane_exit_refusal_recent(path, noted + BUSTER_LANE_EXIT_REFUSAL_SECONDS) && !lane_exit_refusal_recent(path, noted - 1);
+    // A file changed an hour ago holds nothing off, and a note changes it to now.
+    const struct timespec old[2] = {
+        { .tv_sec = now - 3600 },
+        { .tv_sec = now - 3600 },
+    };
+    const bool aged = utimensat(AT_FDCWD, path, old, 0) == 0 && !lane_exit_refusal_recent(path, now);
+    lane_exit_refusal_note(path);
+    const bool renewed = aged && lane_test_changed(path) >= now && lane_exit_refusal_recent(path, lane_test_changed(path));
+    // A link in the file's place: the note neither follows it nor replaces it.
+    const int made = open(target, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+    if (made >= 0)
+    {
+        close(made);
+    }
+    const bool linked = made >= 0 && utimensat(AT_FDCWD, target, old, 0) == 0 && symlink(target, link) == 0;
+    lane_exit_refusal_note(link);
+    struct stat status;
+    const bool unfollowed = linked && lane_test_changed(target) == now - 3600 && lstat(link, &status) == 0 && S_ISLNK(status.st_mode);
+    if (!none || !held || !ended || !renewed || !unfollowed)
+    {
+        failures += 1;
+        printf("  exit helper: a refusal's note in %s held the looks off wrongly (none %d, held %d, ended %d, renewed %d, through a link %d)\n", oracle_temporary_directory(), none,
+               held, ended, renewed, unfollowed);
+    }
+    unlink(path);
+    unlink(target);
+    unlink(link);
     return failures;
 }
 
@@ -5631,6 +5741,7 @@ static int run_lane_tests(int argc, char** argv)
         bool passed = lane_test_watchdog();
         passed = lane_test_arenas() && passed;
         passed = lane_test_exit_executable() == 0 && passed;
+        passed = lane_test_exit_refusals() == 0 && passed;
         passed = lane_test_thread_counts() == 0 && passed;
         passed = lane_test_teams() == 0 && passed;
         passed = lane_test_cpuinfo_controls() == 0 && passed;
