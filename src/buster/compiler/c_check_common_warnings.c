@@ -8152,14 +8152,15 @@ static bool check_common_ternary_condition(const Parser* parser, uint32_t at, ui
     return result;
 }
 
-// Whether the subtraction at `token` is a pointer difference (#4342): its node yields no pointer or array, so it is an
-// integer. `&a - 1` keeps the address, a pointer, and is not one. Only the subtraction's node is looked up, by its token.
-static bool check_common_pointer_difference(const CheckGraph* graph, const CheckStream* stream, const TypeTable* types, uint32_t token)
+// Whether the addition or subtraction at `token` yields an integer (#4342), as clang's checkExprLifetime does not follow
+// it: a pointer difference, or an integer sum of a cast address. `&a - 1` and `&a + 1` keep the address, a pointer, and
+// are not one. Only the arithmetic's node is looked up, by its token.
+static bool check_common_integer_arithmetic(const CheckGraph* graph, const CheckStream* stream, const TypeTable* types, uint32_t token)
 {
     bool result = false;
     for (uint32_t node = 0; !result && node < graph->count; node += 1)
     {
-        if (graph->ops[node] == CHECK_OP_SUBTRACT && graph->tokens[node] == token)
+        if ((graph->ops[node] == CHECK_OP_SUBTRACT || graph->ops[node] == CHECK_OP_ADD) && graph->tokens[node] == token)
         {
             const TypeId type = type_unqualified(type_strip_aligned(types, check_stream_type(stream, node)));
             const uint8_t kind = type != 0 ? type_kind(types, type) : BUSTER_TYPE_KIND_VOID;
@@ -8203,8 +8204,9 @@ static bool check_common_in_return(const CheckGraph* graph, const CheckStream* s
         {
             break;
         }
-        if (parent_role == PARSE_ROLE_ADDITIVE && parent < parser->tokens.count && parser->tokens.kinds[parent] == PARSE_KIND_MINUS &&
-            check_common_pointer_difference(graph, stream, types, parent))
+        if (parent_role == PARSE_ROLE_ADDITIVE && parent < parser->tokens.count &&
+            (parser->tokens.kinds[parent] == PARSE_KIND_MINUS || parser->tokens.kinds[parent] == PARSE_KIND_PLUS) &&
+            check_common_integer_arithmetic(graph, stream, types, parent))
         {
             break;
         }

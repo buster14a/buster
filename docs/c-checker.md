@@ -7916,7 +7916,8 @@ comma's right operand, either arm of `?:` (a constant condition's too) and the
 arm a `_Generic` or `__builtin_choose_expr` selects. A dereference, a
 comparison, a comma's left operand, a `?:` condition (a GNU `?:` included), a
 selection's controlling expression and its other arms consume it or don't
-return it. `-Wempty-body` leaves an `if` that has an
+return it. An integer sum or difference (`&a - &b` or `(long)&a + 1`; #4342)
+consumes it too, while `&a - 1` and `&a + 1` keep it. `-Wempty-body` leaves an `if` that has an
 `else` alone. A statement a recovery view deleted whole keeps its `;` marked
 `BUSTER_PARSE_DROPPED_STATEMENT` (#2406): one that starts at an orphan `)`, a
 stray `else`, a control keyword without its `(`, a declaration before its first

@@ -11,3 +11,4 @@ long sum_of_differences(int a, int b) { return (&a - &b) + (&b - &a); }
 long comparison_beside(int a, int b) { return (&a == &b) + (&a - &b); }
 long difference_in_condition(int a, int b) { return (&a - &b) ? 1 : 2; }
 long difference_beside_address(int a, int b) { return (&a - &b) + (long)&a; }
+long cast_address_plus(int a) { return (long)&a + 1; }
