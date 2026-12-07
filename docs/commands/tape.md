@@ -1231,6 +1231,22 @@ is one test where the code is hot, without a branch inside, and a cold function 
   decoded for its mark), and the message's loop, the section's, visibility's and alias's readers and
   `tape_cc_skip_parens` (every other attribute's arguments) test it with the prefix (`tape_cc_unevaluated_string`):
   a string inside an attribute's expression is evaluated by clang and leaves for nothing.
+- **Attributes' arguments and subjects** (#4351): the reader checks what it can at the attribute
+  (`tape_cc_attribute_indices`, `_sentinel`, `_no_sanitize`, `_format`): `unused`, `noinline`, `hot` and the other
+  attributes without arguments given some, `alloc_size` with no index or more than two, `sentinel`'s negative position,
+  `no_sanitize` without strings (errors); a sanitizer, or a format's archetype, outside clang's (`-Wunknown-sanitizers`,
+  `-Wignored-attributes`) and GCC's `access` and `optimize` (`-Wunknown-attributes`), without `-w`. `const` is `pure`'s
+  to the calls' checks (a discarded call is `-Wunused-value`'s). What the declaration must be rides on its flags
+  (`BUSTER_TAPE_ATTR_SUBJECT`, one test a declarator) to the cold `tape_cc_attribute_subject`: `hot` beside `cold`; a
+  function's attribute (`error`, `warning`, `flatten`, `hot`, `cold`, `alloc_size`, `alloc_align`, `format_arg`) on
+  anything but a function; `unavailable` on anything but a function; `alloc_size`'s and `alloc_align`'s parameters past
+  the function's or not integers, or a result that isn't a pointer; `format_arg`'s parameter or result not a pointer
+  to a character; a format's data arguments for a function that isn't variadic (`-Wgcc-compat`) and `no_sanitize` on a
+  variable, without `-w`. A record's own attributes leave for a mode or any of those; a `mode` the path has no
+  integer for, or on a type that isn't an integer (`int` with `DF`), leaves; and an alias of a function by an object or
+  of an object by a function leaves where the object writer finds its target. Wider: such an attribute on a pointer to
+  a function, a variadic or unprototyped function's indices, an unused unavailable object, and every sanitizer and
+  archetype the lists don't hold leave. Raw system-header functions' attributes are skipped, as before.
 - **Visibility again**: a visibility attribute unlike an earlier declaration's own (`default` after `hidden` too) is
   clang's error; `internal` is `hidden`'s to clang and to the object. The attribute's reader marks every visibility
   (`BUSTER_TAPE_ATTR_VISIBILITY`, `default` too) and `tape_cc_global_symbol` keeps on the symbol that one was given

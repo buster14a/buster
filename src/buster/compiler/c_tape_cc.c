@@ -4697,7 +4697,7 @@ static bool tape_cc_raw_skip_attrs(const TapeCC* cc, const uint8_t* kinds, const
             }
             else
             {
-                uint32_t action = nk == TAPE_KW_CONST ? (uint32_t)TAPE_ATTRIBUTE_IGNORE : UINT32_MAX;
+                uint32_t action = nk == TAPE_KW_CONST ? (uint32_t)TAPE_ATTRIBUTE_PURE : UINT32_MAX;
                 if (nk == TAPE_IDENT)
                 {
                     action = tape_cc_attr_action(cc, data[pos]);
@@ -4769,8 +4769,19 @@ static bool tape_cc_raw_skip_attrs(const TapeCC* cc, const uint8_t* kinds, const
                 {
                     switch (action)
                     {
+                        // (A system header's, which the full pipeline takes: tape_cc_attributes checks the others'.)
                         case TAPE_ATTRIBUTE_IGNORE:
                         case TAPE_ATTRIBUTE_TYPE:
+                        case TAPE_ATTRIBUTE_BARE:
+                        case TAPE_ATTRIBUTE_HOT:
+                        case TAPE_ATTRIBUTE_COLD:
+                        case TAPE_ATTRIBUTE_FUNCTION:
+                        case TAPE_ATTRIBUTE_ALLOC_SIZE:
+                        case TAPE_ATTRIBUTE_ALLOC_ALIGN:
+                        case TAPE_ATTRIBUTE_FORMAT_ARG:
+                        case TAPE_ATTRIBUTE_SENTINEL:
+                        case TAPE_ATTRIBUTE_NO_SANITIZE:
+                        case TAPE_ATTRIBUTE_UNKNOWN:
                             break;
                         case TAPE_ATTRIBUTE_NODEBUG: *attr_flags |= BUSTER_TAPE_ATTR_NODEBUG; break;
                         case TAPE_ATTRIBUTE_TARGET:
@@ -5275,6 +5286,56 @@ static __attribute__((noinline, cold)) void tape_cc_check_main(TapeCC* cc, uint3
     }
 }
 
+// Whether a type is a pointer to a character, as format_arg's parameter and result must be (#4351).
+static bool tape_cc_character_pointer(const TapeCC* cc, uint32_t type)
+{
+    const uint32_t basic = (type & BUSTER_TAPE_TYPE_DEPTH) != 0 ? tape_cc_format_basic(cc, tape_cc_pointee(cc, type)) : TAPE_BASIC_COUNT;
+    return basic == TAPE_BASIC_CHAR || basic == TAPE_BASIC_SCHAR || basic == TAPE_BASIC_UCHAR;
+}
+
+// What a declaration's attributes ask of what it declares (BUSTER_TAPE_ATTR_SUBJECT, #4351), each clang's error or
+// warning where it isn't so: hot beside cold; a function's attribute on anything else (a typedef of a function type
+// too); unavailable on anything but a function, whose use the path doesn't ask (wider: an unused one leaves too);
+// alloc_size's and alloc_align's parameters past the function's or not of an integer type, format_arg's not a pointer
+// to a character or the result not one; a format's data arguments for a function that isn't variadic (-Wgcc-compat,
+// asked only without -w). A variadic or unprototyped function's indices aren't compared: wider, they leave.
+static __attribute__((noinline, cold)) void tape_cc_attribute_subject(TapeCC* cc, const TapeSpec* spec, const TapeAttributes* attributes, uint32_t type)
+{
+    const uint32_t flags = spec->attributes.flags | attributes->flags;
+    const bool function = (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && tape_cc_class(cc, type) == TAPE_CLASS_FUNCTION && spec->storage != TAPE_STORAGE_TYPEDEF;
+    const TapeType* const shape = function ? cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT) : NULL;
+    const bool fixed = function && (shape->flags & (BUSTER_TAPE_TYPE_VARIADIC | BUSTER_TAPE_TYPE_OLD_STYLE)) == 0;
+    const uint32_t integers = spec->attributes.integer_params | attributes->integer_params;
+    const uint32_t strings = spec->attributes.string_params | attributes->string_params;
+    bool valid = (flags & (BUSTER_TAPE_ATTR_HOT | BUSTER_TAPE_ATTR_COLD)) != (BUSTER_TAPE_ATTR_HOT | BUSTER_TAPE_ATTR_COLD) &&
+                 (function || (flags & (BUSTER_TAPE_ATTR_FUNCTION_ONLY | BUSTER_TAPE_ATTR_UNAVAILABLE)) == 0);
+    if (valid && (flags & BUSTER_TAPE_ATTR_PARAMETERS) != 0)
+    {
+        const uint32_t count = fixed ? shape->count : 0u;
+        valid = fixed && count < 32u ? ((integers | strings) >> count) == 0 : fixed;
+        for (uint32_t i = 0; i < count && i < 32u && valid; i += 1)
+        {
+            const uint32_t param = cc->params[shape->first + i];
+            valid = (((integers >> i) & 1u) == 0 || tape_class_in(tape_cc_class(cc, param), BUSTER_TAPE_CLASSES_INTEGER)) &&
+                    (((strings >> i) & 1u) == 0 || tape_cc_character_pointer(cc, param));
+        }
+        // (An allocation's function returns a pointer: another's alloc_size is -Wignored-attributes', wider here.)
+        valid = valid && (strings == 0 || tape_cc_character_pointer(cc, shape->inner)) && (integers == 0 || (shape->inner & BUSTER_TAPE_TYPE_DEPTH) != 0);
+    }
+    if (!valid)
+    {
+        tape_cc_bail(cc, "an attribute its declaration doesn't take: hot with cold, a function's on another, or parameters clang refuses");
+    }
+    else if ((flags & BUSTER_TAPE_ATTR_FORMAT_DATA) != 0 && function && (shape->flags & BUSTER_TAPE_TYPE_VARIADIC) == 0)
+    {
+        tape_cc_bail_warning(cc, "a format attribute's data arguments for a function that isn't variadic (-Wgcc-compat)");
+    }
+    else if ((flags & BUSTER_TAPE_ATTR_NO_SANITIZE) != 0 && !function)
+    {
+        tape_cc_bail_warning(cc, "a no_sanitize attribute on a variable (-Wignored-attributes)");
+    }
+}
+
 static bool tape_cc_declaration(TapeCC* cc)
 {
     TapeSpec spec;
@@ -5373,6 +5434,9 @@ static bool tape_cc_declaration(TapeCC* cc)
                 static const uint8_t signed_basics[9] = { 0, TAPE_BASIC_SCHAR, TAPE_BASIC_SHORT, 0, TAPE_BASIC_INT, 0, 0, 0, TAPE_BASIC_LONG };
                 if (mode > 8u || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || cls == TAPE_CLASS_BOOL)
                 {
+                    // A mode the path has no integer for, or one on a type that isn't an integer: clang refuses the
+                    // mode where its kind isn't the type's (`int` and DF), and the path makes neither (#4351).
+                    tape_cc_bail(cc, "a mode attribute the path doesn't make, or one its type's kind doesn't match");
                     type = BUSTER_TAPE_T_UNSUPPORTED;
                 }
                 else
@@ -5383,6 +5447,10 @@ static bool tape_cc_declaration(TapeCC* cc)
             }
         }
         tape_cc_atomic_annotation(cc, type, wanted_align);
+        if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_SUBJECT) != 0, 0))
+        {
+            tape_cc_attribute_subject(cc, &spec, &declarator.attributes, type);
+        }
         if (name == 0)
         {
             tape_cc_bail(cc, "a declaration without a name");

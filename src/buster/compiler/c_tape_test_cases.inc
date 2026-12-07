@@ -1,4 +1,11 @@
     {
+        .name = "attributes whose arguments and subjects clang takes, warnings enabled (#4351)",
+        .argument = 5,
+        .expected = 46,
+        .source_path = "tests/tape/attributes/valid.c",
+        .loud = true,
+    },
+    {
         .name = "preprocessor addition wraps under -w (#4307)",
         .argument = 5,
         .expected = 47,
