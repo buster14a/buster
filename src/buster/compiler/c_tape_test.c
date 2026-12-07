@@ -333,10 +333,12 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
-        .name = "a global's address as a logical operand, without -w (-Wpointer-bool-conversion, #4351)",
+        // (Main already left for it, under -w too: the address's shape, which tape_cc_to_flags asks.)
+        .name = "a global's address as a logical operand (-Wpointer-bool-conversion, #4351)",
         .source_path = "tests/tape/attributes/address-truth.c",
-        .reason = "-Wpointer-bool-conversion",
+        .reason = "a truth clang knows: an address",
         .loud = true,
+        .quiet_reason = "a truth clang knows: an address",
     },
     {
         .name = "access, which clang doesn't know (-Wunknown-attributes, #4351)",
