@@ -770,6 +770,21 @@ Labels, declarations and expression state retain their source order. For
 mixed fragments, branch promotions remain an ordered pass, sixteen events at a
 time up to each event that changes size; layout timings include it. No claim is made that a stage cannot be vectorized further.
 
+A directive is found by number (#4363, `asm_directive_number`). The statement's
+name is loaded once under a mask; its first eight bytes are compared with every
+directive's, eight keys at a time, and the whole name, 32 bytes with its zeros,
+then decides among the few with that key (the `.cfi_def_cfa`s share one).
+`asm_directive` and `asm_cfi_directive` branch on the number. Before, they
+compared the name with one directive after another, a `strlen` and a `memcmp`
+each: fifty before a `.long` or a `.uleb128` was known, which a debug section
+has a million of. A name in an expression or a label is hashed once
+(`asm_name_hash`) for the two questions asked of it, whether a section has that
+name and which symbol it is; a plain section's hash is its name's own.
+On the 9700X the two took the parse of sqlite3.c by `gcc -O2 -g` from 806 ms
+to 677 ms of a whole `assemble`'s 1,208 ms, and the parse of sqlite3.c and
+`lvm.c` without debug information to 0.87 to 0.91 of main's
+([record](https://github.com/buster14a/buster-performance/tree/27aff5aac/docs/measurements/assembler-names-4363-3452-2026-12-07)).
+
 The register tables use Zen 5's measured
 [`VPERMW`](https://uops.info/html-instr/VPERMW_ZMM_ZMM_ZMM.html) cost:
 one micro-op, four-cycle register latency and 0.50-cycle reciprocal throughput.

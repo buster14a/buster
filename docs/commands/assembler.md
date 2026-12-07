@@ -7,7 +7,9 @@ requirements. [Command index](README.md).
 ## Module overview
 
 - `src/buster/compiler/assembler.c` is the callable GNU assembly frontend, in
-  AVX-512 (its layout's passes take sixteen events at a time, #3429), with shared form
+  AVX-512 (its layout's passes take sixteen events at a time, #3429; a directive is found by one compare of its
+  name with all of them, #4363, which `asm_test_directive_numbers` checks against the table read a name at a time),
+  with shared form
   matching in `x86_match.c`, whose value immediates follow #221's rule
   (`x86_immediate_encodes`). Its syntax is
   the form table's own (#1134, `x86_match_supported`: every 64-bit form whose

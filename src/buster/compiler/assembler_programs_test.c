@@ -344,6 +344,86 @@ static void asm_test_leb_programs(AsmTest* test, const char* directory, bool cro
     test->digesting = digesting;
 }
 
+// The directives' numbers (#4363): every name gives its own, and a name that isn't one gives none, whether it is a
+// directive's with a byte more, a byte fewer or its last byte changed (the names that share their first eight bytes
+// differ only after them), or longer than any. The expected number is the table read a name at a time. Each spelling
+// ends its allocation, so that a read past the token is one past the block.
+static void asm_test_directive_numbers(AsmTest* test)
+{
+    bool exact = true;
+    bool near = true;
+    for (uint32_t number = 1; number < ASM_DOT_COUNT; number += 1)
+    {
+        const uint64_t length = strlen(asm_dot_names[number]);
+        for (uint32_t form = 0; form < 5; form += 1)
+        {
+            char spelling[48] = ".";
+            memcpy(spelling + 1, asm_dot_names[number], length);
+            uint64_t size = length + 1;
+            if (form == 1)
+            {
+                spelling[size++] = 'x';
+            }
+            else if (form == 2)
+            {
+                size -= 1;
+            }
+            else if (form == 3)
+            {
+                spelling[size - 1] = spelling[size - 1] == 'z' ? 'y' : 'z';
+            }
+            else if (form == 4)
+            {
+                memset(spelling + size, 'a', sizeof(spelling) - size);
+                size = 40;
+            }
+            uint32_t expected = ASM_DOT_NONE;
+            for (uint32_t other = 1; other < ASM_DOT_COUNT; other += 1)
+            {
+                expected = strlen(asm_dot_names[other]) == size - 1 && memcmp(asm_dot_names[other], spelling + 1, size - 1) == 0 ? other : expected;
+            }
+            char* text = malloc(size);
+            if (text != 0)
+            {
+                memcpy(text, spelling, size);
+                AsmToken token = {
+                    .end = (uint32_t)size,
+                    .kind = BUSTER_ASM_WORD,
+                };
+                AsmParser parser = {
+                    .source = {
+                        .pointer = text,
+                        .length = size,
+                    },
+                    .tokens = &token,
+                };
+                const uint32_t found = asm_directive_number(&parser, 0);
+                exact &= form != 0 || found == number;
+                near &= found == expected;
+                free(text);
+            }
+        }
+    }
+    asm_test_check(test, exact, "every directive's name gives its number", 0);
+    asm_test_check(test, near, "a name beside a directive's gives the number of the directive it is, or none", 0);
+    static const char* const refused[] = {
+        ".text\n.uleb1289 1\n",
+        ".text\n.lo 1\n",
+        ".text\n.p2alignp2alignp2alignp2alignp2align 4\n",
+        ".text\n.cfi_startproc\n.cfi_def_cfa_offsex 16\n.cfi_endproc\n",
+        ".text\n.cfi_startprocc\n",
+    };
+    // The refused sources stay out of the suite's digest, as the programs before them do.
+    const uint64_t digest = test->digest;
+    const bool digesting = test->digesting;
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(refused); i += 1)
+    {
+        asm_test_pair(test, (String8){ .pointer = (char*)refused[i], .length = strlen(refused[i]) }, 0, X86_ARCH_BASELINE);
+    }
+    test->digest = digest;
+    test->digesting = digesting;
+}
+
 // A jump table as GCC's -O2 PIE code writes one (#1115): label differences whose subtrahend is the table's own label in
 // .rodata and whose minuend is .text's, which GNU as makes PC-relative relocations of the minuend; with an undefined
 // minuend, `.`, an addend, and `.quad`'s PC64.
@@ -529,6 +609,7 @@ static void asm_test_issue_fixtures(AsmTest* test, const char* directory, bool c
     asm_test_groups(test, directory, cross_check);
     asm_test_relax_programs(test, directory, cross_check);
     asm_test_leb_programs(test, directory, cross_check);
+    asm_test_directive_numbers(test);
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(accepted); i += 1)
     {
         if (cross_check)

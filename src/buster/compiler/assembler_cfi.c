@@ -48,7 +48,7 @@ static uint32_t asm_cfi_register(AsmParser* parser, uint32_t end)
     return result;
 }
 
-static void asm_cfi_directive(AsmParser* parser, uint32_t token, uint32_t end)
+static void asm_cfi_directive(AsmParser* parser, uint32_t token, uint32_t kind, uint32_t end)
 {
     const uint32_t location = parser->tokens[token].start;
     if (parser->cfi == 0)
@@ -61,7 +61,7 @@ static void asm_cfi_directive(AsmParser* parser, uint32_t token, uint32_t end)
             asm_fail(parser, location, "arena exhausted allocating CFI events");
         }
     }
-    if (parser->result.error == 0 && asm_is(parser, token, ".cfi_sections"))
+    if (parser->result.error == 0 && kind == ASM_DOT_CFI_SECTIONS)
     {
         // GNU as's sections of CFI, named before the first procedure: .eh_frame, .debug_frame (GCC's and Clang's for
         // -g without unwind tables, #1115) or both, separated by commas; none names neither.
@@ -90,7 +90,7 @@ static void asm_cfi_directive(AsmParser* parser, uint32_t token, uint32_t end)
         parser->cfi_no_eh_frame = !eh_frame;
         parser->cfi_debug_frame = debug_frame;
     }
-    else if (parser->result.error == 0 && asm_is(parser, token, ".cfi_startproc"))
+    else if (parser->result.error == 0 && kind == ASM_DOT_CFI_STARTPROC)
     {
         if (parser->cfi_active || parser->section == 0 || (parser->sections[parser->section].object.flags & SHF_EXECINSTR) == 0 || parser->procedure_count >= parser->instruction_capacity)
         {
@@ -123,17 +123,17 @@ static void asm_cfi_directive(AsmParser* parser, uint32_t token, uint32_t end)
         {
             asm_fail(parser, location, "CFI procedure crosses sections");
         }
-        if (asm_is(parser, token, ".cfi_endproc"))
+        if (kind == ASM_DOT_CFI_ENDPROC)
         {
             procedure->end = asm_fragment(parser, ASM_LABEL, location);
             procedure->count = parser->cfi_count - procedure->first;
             parser->cfi_active = false;
         }
-        else if (asm_is(parser, token, ".cfi_signal_frame"))
+        else if (kind == ASM_DOT_CFI_SIGNAL_FRAME)
         {
             procedure->signal = true;
         }
-        else if (asm_is(parser, token, ".cfi_return_column"))
+        else if (kind == ASM_DOT_CFI_RETURN_COLUMN)
         {
             procedure->return_column = asm_cfi_register(parser, end);
             if (procedure->return_column > UINT8_MAX)
@@ -148,7 +148,7 @@ static void asm_cfi_directive(AsmParser* parser, uint32_t token, uint32_t end)
         else
         {
             AsmCfiEvent event = {.fragment = asm_fragment(parser, ASM_LABEL, location)};
-            if (asm_is(parser, token, ".cfi_def_cfa") || asm_is(parser, token, ".cfi_offset") || asm_is(parser, token, ".cfi_rel_offset") || asm_is(parser, token, ".cfi_val_offset"))
+            if (kind == ASM_DOT_CFI_DEF_CFA || kind == ASM_DOT_CFI_OFFSET || kind == ASM_DOT_CFI_REL_OFFSET || kind == ASM_DOT_CFI_VAL_OFFSET)
             {
                 event.first = asm_cfi_register(parser, end);
                 asm_expect(parser, ',', "expected comma before CFI offset");
@@ -158,8 +158,8 @@ static void asm_cfi_directive(AsmParser* parser, uint32_t token, uint32_t end)
                     asm_fail(parser, location, "CFI offset must fit signed 32 bits");
                 }
                 event.second = offset;
-                event.opcode = asm_is(parser, token, ".cfi_def_cfa") ? 0x0c : asm_is(parser, token, ".cfi_val_offset") ? 0x14 : 0x80;
-                if (asm_is(parser, token, ".cfi_rel_offset"))
+                event.opcode = kind == ASM_DOT_CFI_DEF_CFA ? 0x0c : kind == ASM_DOT_CFI_VAL_OFFSET ? 0x14 : 0x80;
+                if (kind == ASM_DOT_CFI_REL_OFFSET)
                 {
                     event.second -= parser->cfa.offset;
                 }
@@ -176,9 +176,9 @@ static void asm_cfi_directive(AsmParser* parser, uint32_t token, uint32_t end)
                     parser->cfa = (AsmCfiState){.offset = event.second, .reg = event.first};
                 }
             }
-            else if (asm_is(parser, token, ".cfi_def_cfa_offset") || asm_is(parser, token, ".cfi_adjust_cfa_offset"))
+            else if (kind == ASM_DOT_CFI_DEF_CFA_OFFSET || kind == ASM_DOT_CFI_ADJUST_CFA_OFFSET)
             {
-                const __int128 value = asm_absolute(parser, end) + (asm_is(parser, token, ".cfi_adjust_cfa_offset") ? parser->cfa.offset : 0);
+                const __int128 value = asm_absolute(parser, end) + (kind == ASM_DOT_CFI_ADJUST_CFA_OFFSET ? parser->cfa.offset : 0);
                 if (value < INT32_MIN || value > INT32_MAX)
                 {
                     asm_fail(parser, location, "CFI CFA offset must fit signed 32 bits");
@@ -191,10 +191,10 @@ static void asm_cfi_directive(AsmParser* parser, uint32_t token, uint32_t end)
                 }
                 parser->cfa.offset = value;
             }
-            else if (asm_is(parser, token, ".cfi_def_cfa_register") || asm_is(parser, token, ".cfi_restore") || asm_is(parser, token, ".cfi_undefined") || asm_is(parser, token, ".cfi_same_value") || asm_is(parser, token, ".cfi_register"))
+            else if (kind == ASM_DOT_CFI_DEF_CFA_REGISTER || kind == ASM_DOT_CFI_RESTORE || kind == ASM_DOT_CFI_UNDEFINED || kind == ASM_DOT_CFI_SAME_VALUE || kind == ASM_DOT_CFI_REGISTER)
             {
                 event.first = asm_cfi_register(parser, end);
-                event.opcode = asm_is(parser, token, ".cfi_def_cfa_register") ? 0x0d : asm_is(parser, token, ".cfi_restore") ? 0xc0 : asm_is(parser, token, ".cfi_undefined") ? 7 : asm_is(parser, token, ".cfi_same_value") ? 8 : 9;
+                event.opcode = kind == ASM_DOT_CFI_DEF_CFA_REGISTER ? 0x0d : kind == ASM_DOT_CFI_RESTORE ? 0xc0 : kind == ASM_DOT_CFI_UNDEFINED ? 7 : kind == ASM_DOT_CFI_SAME_VALUE ? 8 : 9;
                 if (event.opcode == 9)
                 {
                     asm_expect(parser, ',', "expected second CFI register");
@@ -205,9 +205,9 @@ static void asm_cfi_directive(AsmParser* parser, uint32_t token, uint32_t end)
                     parser->cfa.reg = event.first;
                 }
             }
-            else if (asm_is(parser, token, ".cfi_remember_state") || asm_is(parser, token, ".cfi_restore_state"))
+            else if (kind == ASM_DOT_CFI_REMEMBER_STATE || kind == ASM_DOT_CFI_RESTORE_STATE)
             {
-                const bool remember = asm_is(parser, token, ".cfi_remember_state");
+                const bool remember = kind == ASM_DOT_CFI_REMEMBER_STATE;
                 event.opcode = remember ? 0x0a : 0x0b;
                 if (remember && parser->cfi_depth < parser->instruction_capacity)
                 {
@@ -222,7 +222,7 @@ static void asm_cfi_directive(AsmParser* parser, uint32_t token, uint32_t end)
                     asm_fail(parser, location, "CFI state stack is empty or exhausted");
                 }
             }
-            else if (asm_is(parser, token, ".cfi_escape"))
+            else if (kind == ASM_DOT_CFI_ESCAPE)
             {
                 event.opcode = BUSTER_ASM_CFI_ESCAPE;
                 event.bytes = arena_push(parser->arena, end - parser->at + 1, 1);
