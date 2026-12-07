@@ -102,15 +102,14 @@ on the calling thread, and the collective checks run on groups of 1, 2, 3 and
   a whole look within a refusal's hold (#4388) changes nothing two scans
   around it can see; then the second stays as mapped, and the first is
   mapped by a huge page afterwards where the kernel collapsed it; the second
-  range, asked for as
-  placed code past a probe in the first, likewise; then the probe's two
-  questions of a page no read touched: the kernel's answer says it is mapped
-  where a huge page maps its range and only there, and a read of it takes
-  fewer ticks than a fault can where it is mapped, the least of eight
-  pages' reads, and no fewer where it faults, as the read of the file's
-  last page, past its ranges, always does (the test says what the kernel
-  did and the ticks: one before 6.7, one without huge pages for a file's
-  pages, or a process with them off refuses);
+  range, asked for as placed code past a probe in the first, likewise; then
+  the probe's two questions of a page no read touched: the kernel's answer
+  says it is mapped where a huge page maps its range and only there, and a
+  read of it takes fewer ticks than a fault can where it is mapped, the
+  least of eight pages' reads, and no fewer where it faults, as the read of
+  the file's last page, past its ranges, always does (the test says what
+  the kernel did and the ticks: one before 6.7, one without huge pages for
+  a file's pages, or a process with them off refuses);
 - the exit helper's memory of a refusal for want of memory (#4388,
   `lane_exit_refusal_recent`, `lane_exit_refusal_note`): the refusals'
   file's name for the least, a middle and the greatest user number; a file
