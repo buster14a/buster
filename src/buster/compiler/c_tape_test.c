@@ -169,6 +169,30 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
+        .name = "a pointer's typedef aligned below its alignment, which the path has no view of (#4329)",
+        .source_path = "tests/tape/aligned-typedef/pointer.c",
+        .reason = "a typedef that lowers the alignment of a pointer, an enum or a type the path keeps no view of",
+        .loud_too = true,
+    },
+    {
+        .name = "an enum's typedef aligned below its alignment (#4329)",
+        .source_path = "tests/tape/aligned-typedef/enum.c",
+        .reason = "a typedef that lowers the alignment of a pointer, an enum or a type the path keeps no view of",
+        .loud_too = true,
+    },
+    {
+        .name = "a bit-field of an aligned typedef's type (#4329)",
+        .source_path = "tests/tape/aligned-typedef/bitfield.c",
+        .reason = "one of an aligned typedef's type",
+        .loud_too = true,
+    },
+    {
+        .name = "a typedef named again with another alignment (#4329)",
+        .source_path = "tests/tape/aligned-typedef/again.c",
+        .reason = "a typedef named again with another type",
+        .loud_too = true,
+    },
+    {
         .name = "an atomic load from a packed array member (#4304)",
         .source_path = "tests/tape/atomic-alignment/load-array.c",
         .reason = "an atomic object's alignment after a layout annotation",
@@ -241,6 +265,156 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a nonconstant nested comma in an aggregate initializer",
         .source_path = "tests/tape/constant-initializers/comma-aggregate.c",
         .reason = "a comma operator in a constant initializer",
+    },
+    {
+        .name = "a static member (#4343)",
+        .source_path = "tests/tape/specifiers/member-static.c",
+        .reason = "a member with a storage class or a function specifier",
+        .loud_too = true,
+    },
+    {
+        .name = "an extern member (#4343)",
+        .source_path = "tests/tape/specifiers/member-extern.c",
+        .reason = "a member with a storage class or a function specifier",
+        .loud_too = true,
+    },
+    {
+        .name = "a register member (#4343)",
+        .source_path = "tests/tape/specifiers/member-register.c",
+        .reason = "a member with a storage class or a function specifier",
+        .loud_too = true,
+    },
+    {
+        .name = "a typedef among a record's members (#4343)",
+        .source_path = "tests/tape/specifiers/member-typedef.c",
+        .reason = "a member with a storage class or a function specifier",
+        .loud_too = true,
+    },
+    {
+        .name = "a _Thread_local member (#4343)",
+        .source_path = "tests/tape/specifiers/member-thread.c",
+        .reason = "a member with a storage class or a function specifier",
+        .loud_too = true,
+    },
+    {
+        .name = "an inline member (#4343)",
+        .source_path = "tests/tape/specifiers/member-inline.c",
+        .reason = "a member with a storage class or a function specifier",
+        .loud_too = true,
+    },
+    {
+        .name = "a _Noreturn member (#4343)",
+        .source_path = "tests/tape/specifiers/member-noreturn.c",
+        .reason = "a member with a storage class or a function specifier",
+        .loud_too = true,
+    },
+    {
+        .name = "an auto _Thread_local object (#4343)",
+        .source_path = "tests/tape/specifiers/thread-auto.c",
+        .reason = "a thread-local declaration the path doesn't make",
+        .loud_too = true,
+    },
+    {
+        .name = "a register _Thread_local object (#4343)",
+        .source_path = "tests/tape/specifiers/thread-register.c",
+        .reason = "a thread-local declaration the path doesn't make",
+        .loud_too = true,
+    },
+    {
+        .name = "a _Thread_local parameter (#4343)",
+        .source_path = "tests/tape/specifiers/parameter-thread.c",
+        .reason = "a parameter with a storage class other than register, _Thread_local or inline",
+        .loud_too = true,
+    },
+    {
+        .name = "an inline parameter (#4343)",
+        .source_path = "tests/tape/specifiers/parameter-inline.c",
+        .reason = "a parameter with a storage class other than register, _Thread_local or inline",
+        .loud_too = true,
+    },
+    {
+        .name = "an _Alignas of an incomplete record (#4343)",
+        .source_path = "tests/tape/specifiers/alignas-incomplete.c",
+        .reason = "an _Alignas of an incomplete type",
+        .loud_too = true,
+    },
+    {
+        .name = "an _Alignas of void (#4343)",
+        .source_path = "tests/tape/specifiers/alignas-void.c",
+        .reason = "an _Alignas of an incomplete type",
+        .loud_too = true,
+    },
+    {
+        .name = "an _Atomic(void) (#4343)",
+        .source_path = "tests/tape/specifiers/atomic-void.c",
+        .reason = "an _Atomic of a type it doesn't apply to",
+        .loud_too = true,
+    },
+    {
+        .name = "an _Atomic void (#4343)",
+        .source_path = "tests/tape/specifiers/atomic-void-qualifier.c",
+        .reason = "an _Atomic of a type it doesn't apply to",
+        .loud_too = true,
+    },
+    {
+        .name = "an _Atomic of a const type (#4343)",
+        .source_path = "tests/tape/specifiers/atomic-const.c",
+        .reason = "an _Atomic of a type it doesn't apply to",
+        .loud_too = true,
+    },
+    {
+        .name = "an _Atomic of a volatile type (#4343)",
+        .source_path = "tests/tape/specifiers/atomic-volatile.c",
+        .reason = "an _Atomic of a type it doesn't apply to",
+        .loud_too = true,
+    },
+    {
+        .name = "an _Atomic of a function type (#4343)",
+        .source_path = "tests/tape/specifiers/atomic-function.c",
+        .reason = "an _Atomic of a type it doesn't apply to",
+        .loud_too = true,
+    },
+    {
+        .name = "an _Atomic of an incomplete record (#4343)",
+        .source_path = "tests/tape/specifiers/atomic-incomplete.c",
+        .reason = "an _Atomic of a type it doesn't apply to",
+        .loud_too = true,
+    },
+    {
+        .name = "an _Atomic of an array type (#4343)",
+        .source_path = "tests/tape/specifiers/atomic-array.c",
+        .reason = "an _Atomic of a type it doesn't apply to",
+        .loud_too = true,
+    },
+    {
+        .name = "a subscript of a pointer to a function (#4343)",
+        .source_path = "tests/tape/specifiers/subscript-function.c",
+        .reason = "a subscript of a pointer to an incomplete type or a function",
+        .loud_too = true,
+    },
+    {
+        .name = "a function with a char parameter for a pointer to one without a prototype (#4343)",
+        .source_path = "tests/tape/specifiers/unprototyped-promotion.c",
+        .reason = "a pointer's conversion between types that aren't compatible",
+        .loud_too = true,
+    },
+    {
+        .name = "a format attribute's string index past the parameters (#4343)",
+        .source_path = "tests/tape/specifiers/format-bounds.c",
+        .reason = "a format attribute whose arguments the function's parameters don't have",
+        .loud_too = true,
+    },
+    {
+        .name = "a format attribute's string index at a parameter that isn't a string (#4343)",
+        .source_path = "tests/tape/specifiers/format-string.c",
+        .reason = "a format attribute whose arguments the function's parameters don't have",
+        .loud_too = true,
+    },
+    {
+        .name = "a packed attribute with an argument (#4343)",
+        .source_path = "tests/tape/specifiers/packed-arguments.c",
+        .reason = "a packed attribute with arguments",
+        .loud_too = true,
     },
     {
         .name = "a syntax error",
@@ -904,6 +1078,61 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "#pragma clang loop hints that don't combine (unroll(enable) and unroll_count(4))",
         .source = "long run(long x)\n{\n    long s = 0;\n#pragma clang loop unroll(enable) unroll_count(4)\n    for (long i = 0; i < x; i++) s += i;\n    return s;\n}\n",
+    },
+    // #pragma weak's forms the path leaves (#4248): clang's warning of a name nothing declares (nothing under -w), a
+    // pragma after the name's definition or use (which clang passes over), an alias declared with another type than
+    // its target's (clang's overload set), an alias named twice, and a use of a function's alias after its clone.
+    {
+        .name = "a #pragma weak of a name nothing declares",
+        .source = "#pragma weak missing\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "nothing declares",
+        .loud = true,
+    },
+    {
+        .name = "a #pragma weak after its name's definition",
+        .source = "long twice(long v)\n{\n    return v * 2;\n}\n#pragma weak twice\nlong run(long x)\n{\n    return twice(x);\n}\n",
+        .reason = "defined or used before it",
+    },
+    {
+        .name = "a #pragma weak after its name's use",
+        .source = "extern long counter;\nlong run(long x)\n{\n    return x + counter;\n}\n#pragma weak counter\n",
+        .reason = "defined or used before it",
+    },
+    {
+        .name = "a #pragma weak alias declared with another type than its target's",
+        .source = "long alias(int v);\nint target(double v)\n{\n    return v != 0;\n}\n#pragma weak alias = target\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "declared otherwise than its target",
+    },
+    {
+        .name = "a #pragma weak alias named twice",
+        .source = "long first(long v)\n{\n    return v;\n}\nlong second(long v)\n{\n    return v + 1;\n}\n#pragma weak alias = first\n#pragma weak alias = second\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "named twice",
+    },
+    {
+        .name = "a use of a function's #pragma weak alias after its clone",
+        .source = "long target(long v)\n{\n    return v + 1;\n}\nlong alias(long v);\n#pragma weak alias = target\nlong run(long x)\n{\n    return alias(x);\n}\n",
+        .reason = "isn't declared",
+    },
+    {
+        .name = "a #pragma unroll without a loop after it",
+        .source = "long run(long x)\n{\n#pragma unroll 4\n    x += 1;\n    return x;\n}\n",
+        .reason = "without a loop after it",
+    },
+    {
+        .name = "#pragma nounroll beside #pragma unroll's count (clang's incompatible directives)",
+        .source = "long run(long x)\n{\n    long s = 0;\n#pragma nounroll\n#pragma unroll 4\n    for (long i = 0; i < x; i++) s += i;\n    return s;\n}\n",
+        .reason = "don't combine",
+    },
+    {
+        .name = "a #pragma nounroll with tokens after it (clang drops it with a warning)",
+        .source = "long run(long x)\n{\n#pragma nounroll 4\n    return x;\n}\n",
+        .reason = "drops with a warning",
+        .loud = true,
+    },
+    {
+        .name = "an unknown STDC pragma (clang's warning)",
+        .source = "#pragma STDC UNKNOWN_STATE ON\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "#pragma",
     },
     {
         .name = "a logical operator's constant operand other than 0 or 1 (-Wconstant-logical-operand)",
@@ -2427,6 +2656,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "two increments of one pointer in a dereferenced assignment (-Wunsequenced)",
+        .source = "long run(long x) { int a[2] = { 0, 0 }; int* p = a; *p++ = *p++; return x + a[0]; }\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
+        .name = "a dereferenced assignment whose value reads a pointer its increment modifies, twice (-Wunsequenced)",
+        .source = "long run(long x) { int a = 1; int b = 2; int* p = &a; int* q = &b; *p = *q++ + *q; return x + a; }\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
         .name = "a compound assignment whose value post-increments its own object (-Wunsequenced)",
         .source = "long run(long x) { x += x++; return x; }\n",
         .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
@@ -3632,6 +3873,9 @@ static uint64_t tape_test_pipe_compiles;
 static const char* const* tape_test_directories;
 static uint32_t tape_test_directory_count;
 static const uint8_t* tape_test_directory_system;
+// The -include files the compiles name (none, but for the forced include's own test).
+static const char* const* tape_test_forced_includes;
+static uint32_t tape_test_forced_count;
 
 // One compile of the source file by the path: no predefined macros, no search directories but a test's, no PIC but a
 // refusal's that asks.
@@ -3640,6 +3884,8 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
     const CTapeRequest request = {
         .input_path = paths->source,
         .output_path = paths->object,
+        .includes = tape_test_forced_includes,
+        .include_count = tape_test_forced_count,
         .directories = tape_test_directories,
         .directory_count = tape_test_directory_count,
         .directory_system = tape_test_directory_system,
@@ -5557,6 +5803,64 @@ static bool tape_test_file_name(const TapeTestPaths* paths)
     return ok;
 }
 
+// __FILE__ in a -include file named relative (#4368): clang names it "./" and the name, whatever directory the main file
+// has, so a file "inc/h.h" reads "./inc/h.h". The unit runs in its directory, compiled as "a.c" with "inc/h.h" forced.
+static bool tape_test_forced_file_name(const TapeTestPaths* paths)
+{
+    static const char header[] = "const char* forced_file_name(void) { return __FILE__; }\n";
+    static const char source[] = "const char* forced_file_name(void);\n"
+                                 "static const char want[] = \"./inc/h.h\";\n"
+                                 "long run(long x)\n"
+                                 "{\n"
+                                 "    const char* name = forced_file_name();\n"
+                                 "    long i = 0;\n"
+                                 "    while (name[i] != 0 && name[i] == want[i])\n"
+                                 "    {\n"
+                                 "        i += 1;\n"
+                                 "    }\n"
+                                 "    return name[i] == 0 && want[i] == 0 ? x : -1;\n"
+                                 "}\n";
+    static const char* const forced[] = { "inc/h.h" };
+    char directory[sizeof(paths->source) + 16];
+    char inc[sizeof(paths->source) + 32];
+    char header_path[sizeof(paths->source) + 48];
+    char source_path[sizeof(paths->source) + 48];
+    char cwd[4096];
+    snprintf(directory, sizeof(directory), "%s.forced", paths->source);
+    snprintf(inc, sizeof(inc), "%s/inc", directory);
+    snprintf(header_path, sizeof(header_path), "%s/h.h", inc);
+    snprintf(source_path, sizeof(source_path), "%s/a.c", directory);
+    bool ok = getcwd(cwd, sizeof(cwd)) != NULL;
+    ok = ok && (mkdir(directory, 0700) == 0 || errno == EEXIST);
+    ok = ok && (mkdir(inc, 0700) == 0 || errno == EEXIST);
+    ok = ok && tape_test_write(header_path, header, sizeof(header) - 1u) && tape_test_write(source_path, source, sizeof(source) - 1u);
+    ok = ok && chdir(directory) == 0;
+    if (ok)
+    {
+        TapeTestPaths bare = *paths;
+        uint64_t size = 0;
+        (void)snprintf(bare.source, sizeof(bare.source), "a.c");
+        tape_test_forced_includes = forced;
+        tape_test_forced_count = 1;
+        uint8_t* const object = tape_test_objects(&bare, "a -include file's __FILE__", &size);
+        const bool passed = object != NULL && tape_test_call(object, size, "a -include file's __FILE__", 7, 7);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: __FILE__ of a relative -include file is not ./inc/h.h\n");
+        }
+        tape_test_forced_includes = NULL;
+        tape_test_forced_count = 0;
+        free(object);
+        ok = passed;
+    }
+    ok = chdir(cwd) == 0 && ok;
+    (void)unlink(header_path);
+    (void)unlink(source_path);
+    (void)rmdir(inc);
+    (void)rmdir(directory);
+    return ok;
+}
+
 // The command-line target selects POPCNT. A function with an overriding declaration stays baseline-safe.
 static bool tape_test_popcount_target(TapeTestPaths* paths, const char* tape_log)
 {
@@ -6691,6 +6995,59 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         free(object);
         ok = ok && passed;
     }
+    // #pragma weak (#4248): a name made weak before its declaration and after one, an object's tentative definition,
+    // aliases of a function declared after their pragma and by their pragma alone, an object's alias declared again
+    // after its clone, and pragmas clang and the full pipeline pass over. The run's 86 is clang's at -O0, at -O2 and
+    // under its undefined-behaviour sanitizer; the alias is called before its clone is made, where it is one function.
+    if (started)
+    {
+        static const char source[] =
+            "#pragma weak early = later_target\n"
+            "#pragma weak flagged\n"
+            "#pragma tool_marker hint(3)\n"
+            "#pragma GCC unknown_option on\n"
+            "_Pragma(\"tool_region begin\")\n"
+            "long early(long v);\n"
+            "long call_early(long v) { return early(v); }\n"
+            "long later_target(long v) { return v + 1; }\n"
+            "long flagged(long v) { return v + 2; }\n"
+            "long declared(long v);\n"
+            "#pragma weak declared\n"
+            "long declared(long v) { return v + 3; }\n"
+            "long target(long v) { return v + 4; }\n"
+            "#pragma weak implicit = target\n"
+            "long value = 40;\n"
+            "#pragma weak value_alias = value\n"
+            "extern long value_alias;\n"
+            "long tentative;\n"
+            "#pragma weak tentative\n"
+            "long run(long x)\n"
+            "{\n"
+            "    tentative = x;\n"
+            "    return call_early(x) + flagged(x) + declared(x) + value_alias + tentative;\n"
+            "}\n";
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "#pragma weak", &size) : NULL;
+        Elf64_Sym early;
+        Elf64_Sym later_target;
+        Elf64_Sym flagged;
+        Elf64_Sym declared;
+        Elf64_Sym target;
+        Elf64_Sym implicit;
+        const bool found = object != NULL && tape_test_function_symbol(object, size, "early", &early) && tape_test_function_symbol(object, size, "later_target", &later_target) &&
+                           tape_test_function_symbol(object, size, "flagged", &flagged) && tape_test_function_symbol(object, size, "declared", &declared) &&
+                           tape_test_function_symbol(object, size, "target", &target) && tape_test_function_symbol(object, size, "implicit", &implicit);
+        const bool passed = found && ELF64_ST_BIND(early.st_info) == STB_WEAK && early.st_value == later_target.st_value && early.st_size == later_target.st_size &&
+                            ELF64_ST_BIND(later_target.st_info) == STB_GLOBAL && ELF64_ST_BIND(flagged.st_info) == STB_WEAK && ELF64_ST_BIND(declared.st_info) == STB_WEAK &&
+                            ELF64_ST_BIND(target.st_info) == STB_GLOBAL && ELF64_ST_BIND(implicit.st_info) == STB_WEAK && implicit.st_value == target.st_value &&
+                            implicit.st_shndx == target.st_shndx && tape_test_call(object, size, "#pragma weak", 10, 86);
+        if (object != NULL && !passed)
+        {
+            fprintf(stderr, "test-tape: #pragma weak: %s\n", found ? "a symbol's binding or place is not what its pragma says" : "a function has no symbol");
+        }
+        free(object);
+        ok = ok && passed;
+    }
     // The local name and the initial NUL fill one string-table page exactly. The global starts on the next page.
     if (started)
     {
@@ -6719,6 +7076,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         ok = tape_test_search(&paths, directory) && ok;
         ok = tape_test_lazy(&paths, directory) && ok;
         ok = tape_test_file_name(&paths) && ok;
+        ok = tape_test_forced_file_name(&paths) && ok;
     }
     if (started && ok)
     {
@@ -6904,6 +7262,67 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         free(object);
         (void)unlink(link);
         (void)unlink(header);
+        ok = ok && passed;
+    }
+    // #4381: forty headers with #pragma once (past the first table's half-full point, so it grows), and a symbolic link
+    // to the seventh included last: the same file by its device and inode, among them, and not read again (its static
+    // function twice would be the unit's error). run sums the forty functions.
+    if (started && ok)
+    {
+        const int source_length = (int)strlen(paths.source) - 2;
+        char header[600];
+        char link[600];
+        char text[16384];
+        uint64_t length = 0;
+        bool passed = source_length > 0;
+        const uint32_t count = 40u;
+        for (uint32_t k = 0; passed && k < count; k += 1)
+        {
+            char body[160];
+            const int header_length = snprintf(header, sizeof(header), "%.*s_many_%u.h", source_length, paths.source, k);
+            const int body_length = snprintf(body, sizeof(body), "#pragma once\nstatic long once_many_%u(long x)\n{\n    return x + %u;\n}\n", k, k);
+            passed = header_length > 0 && (size_t)header_length < sizeof(header) && body_length > 0 && tape_test_write(header, body, (uint64_t)body_length);
+            const char* const slash = strrchr(header, '/');
+            const int line = snprintf(text + length, sizeof(text) - length, "#include \"%s\"\n", slash != NULL ? slash + 1 : header);
+            passed = passed && line > 0 && (size_t)line < sizeof(text) - length;
+            length += passed ? (uint64_t)line : 0u;
+        }
+        const int link_length = snprintf(link, sizeof(link), "%.*s_many_link.h", source_length, paths.source);
+        const int seventh_length = snprintf(header, sizeof(header), "%.*s_many_7.h", source_length, paths.source);
+        (void)unlink(link);
+        passed = passed && link_length > 0 && (size_t)link_length < sizeof(link) && seventh_length > 0 && symlink(header, link) == 0;
+        const char* const link_slash = strrchr(link, '/');
+        const int include_length = passed ? snprintf(text + length, sizeof(text) - length, "#include \"%s\"\n", link_slash != NULL ? link_slash + 1 : link) : 0;
+        passed = passed && include_length > 0 && (size_t)include_length < sizeof(text) - length;
+        length += passed ? (uint64_t)include_length : 0u;
+        const int body_length = passed ? snprintf(text + length, sizeof(text) - length, "long run(long x)\n{\n    long total = 0;\n") : 0;
+        passed = passed && body_length > 0 && (size_t)body_length < sizeof(text) - length;
+        length += passed ? (uint64_t)body_length : 0u;
+        for (uint32_t k = 0; passed && k < count; k += 1)
+        {
+            const int line = snprintf(text + length, sizeof(text) - length, "    total += once_many_%u(x);\n", k);
+            passed = line > 0 && (size_t)line < sizeof(text) - length;
+            length += passed ? (uint64_t)line : 0u;
+        }
+        const int tail_length = passed ? snprintf(text + length, sizeof(text) - length, "    return total;\n}\n") : 0;
+        passed = passed && tail_length > 0 && (size_t)tail_length < sizeof(text) - length;
+        length += passed ? (uint64_t)tail_length : 0u;
+        passed = passed && tape_test_write(paths.source, text, length);
+        uint64_t size = 0;
+        uint8_t* const object = passed ? tape_test_objects(&paths, "forty headers with #pragma once and a link", &size) : NULL;
+        // run(3): the sum of x + k over k below forty, 780 + 120.
+        passed = object != NULL && tape_test_call(object, size, "forty headers with #pragma once and a link", 3, 900);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: forty headers with #pragma once, and a symbolic link to one of them included last: the path failed\n");
+        }
+        free(object);
+        (void)unlink(link);
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            (void)snprintf(header, sizeof(header), "%.*s_many_%u.h", source_length, paths.source, k);
+            (void)unlink(header);
+        }
         ok = ok && passed;
     }
     // A line comment the general loop opens (a block comment before it in its block is the general loop's) and the

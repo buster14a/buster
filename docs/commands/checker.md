@@ -771,6 +771,9 @@ unused-warning fixtures also check exact scope-completion tokens.
   A brace initializer's or a compound literal's element gets `-Warray-bounds` only from an operator above its subscript
   (`-a[5]`, `f(a[5])`, a comma's right operand): clang's CheckArrayAccess of the full expression sees the initializer
   list and doesn't look into it (`check_common_brace_element`, #2252).
+  An argument of a builtin clang type-checks itself (`__builtin_constant_p(a[5])`, `__builtin_isnan`, `__builtin_add_overflow`,
+  `__atomic_load_n(&a[5], 0)`) gets none, as clang's CheckArrayAccess never reaches it (`check_common_self_typed_builtin`,
+  #4346); a comma under such a builtin still does.
   A statement expression's statements are roots of their own, ahead of its enclosing expression's in node order: the
   arithmetic scan takes each one's whole visit (`check_common_inner_roots`, a `ROOT` frame) where it enters the statement
   expression, so they warn between what the enclosing expression built before it and after it, as clang builds them, a

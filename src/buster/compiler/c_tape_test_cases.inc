@@ -5,6 +5,20 @@
         .source_path = "tests/tape/stringify-backward/names.c",
     },
     {
+        .name = "aligned typedefs below their types' alignment: sizes, alignments and offsets (#4329)",
+        .argument = 3,
+        .expected = INT64_C(7347426076305725444),
+        .source_path = "tests/tape/aligned-typedef/layout.c",
+        .loud = true,
+    },
+    {
+        .name = "loads and stores through aligned typedefs below their types' alignment (#4329)",
+        .argument = 3,
+        .expected = INT64_C(7505393852796898889),
+        .source_path = "tests/tape/aligned-typedef/access.c",
+        .loud = true,
+    },
+    {
         .name = "packed records with unions of unnamed bit-fields keep their layout (#4349)",
         .argument = 5,
         .expected = INT64_C(5630668941954179),
@@ -64,6 +78,12 @@
         .expected = 47,
         .source_path = "tests/tape/preprocessor-overflow/quiet-controls.c",
         .loud = true,
+    },
+    {
+        .name = "a string-literal macro expanded in an argument that another macro stringizes, and the string predefines (#4347)",
+        .argument = 5,
+        .expected = 15,
+        .source_path = "tests/tape/string-macro/stringize-through-macro.c",
     },
     {
         .name = "address spills preserve a pending condition: branches, SETcc, positive, negative and zero displacements",
@@ -2750,6 +2770,57 @@
           "}\n",
     },
     {
+        // A ## with a placemarker operand (#4350): `u(6,)x` and `u(,6)x` keep the white space of their left operand, and a
+        // placemarker on the right takes none, where tape gave the next token a space; `[x ## y]` and `[x ##y]` with x
+        // empty are `[y]`, `[ x ##y]` is `[ y]`, and the right operand's own white space is not the result's. The C
+        // standard's t(x, y, z) example (C23 6.10.5.4) gives { 123, 45, 67, 89, 10, 11, 12, } and t(,,) an empty string.
+        // clang 23.1 gives 800466749 at -O0 and at -O2 with -fwrapv, and under its undefined-behaviour sanitizer.
+        .name = "white space around ## operands with placemarkers (#4350)",
+        .argument = 5,
+        .expected = INT64_C(800466749),
+        .source =
+          "#define STR(x) #x\n"
+          "#define XSTR(x) STR(x)\n"
+          "#define u(a, b) a ## b\n"
+          "#define w(x) [x ## y]\n"
+          "#define v(x, z) [x ## z]\n"
+          "#define w2(x) [x## y]\n"
+          "#define w3(x) [x ##y]\n"
+          "#define w4(x) [ x ##y]\n"
+          "#define t(x, y, z) x ## y ## z\n"
+          "static const char* const strings[] = {\n"
+          "    XSTR(u(6,)x),\n"
+          "    XSTR(u(,6)x),\n"
+          "    XSTR(a u(,6)x),\n"
+          "    XSTR(w()),\n"
+          "    XSTR(v(, b)),\n"
+          "    XSTR(w2()),\n"
+          "    XSTR(w3()),\n"
+          "    XSTR(w4()),\n"
+          "    XSTR(t(1,2,3)),\n"
+          "    XSTR(t(,4,5)),\n"
+          "    XSTR(t(6,,7)),\n"
+          "    XSTR(t(8,9,)),\n"
+          "    XSTR(t(10,,)),\n"
+          "    XSTR(t(,11,)),\n"
+          "    XSTR(t(,,12)),\n"
+          "    XSTR(t(,,)),\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    unsigned long h = (unsigned long)x;\n"
+          "    for (unsigned i = 0; i < sizeof(strings) / sizeof(strings[0]); i += 1)\n"
+          "    {\n"
+          "        for (const char* p = strings[i]; *p != 0; p += 1)\n"
+          "        {\n"
+          "            h = h * 131u + (unsigned char)*p;\n"
+          "        }\n"
+          "        h = h * 7u + i;\n"
+          "    }\n"
+          "    return (long)(h % 1000000007u);\n"
+          "}\n"
+    },
+    {
         // X-macro lists the engine reads (#3743, front_engine_plan and front_plan_use_list): entries of names and
         // numbers, an argument in parentheses, more than 16 tokens, a variadic X; an argument that is a macro's name
         // (the engine's); names of 62, 63 and 64 bytes pasted (front_paste_names takes those of 63 or fewer); pastes
@@ -3689,6 +3760,39 @@
           "    long page = sys6(9, 0, 4096, 3, 0x22, -1, 0);    /* mmap: a page of its own */\n"
           "    r = (r * 31 + page % 4096 + (page > 0) * 2 + (sys3(11, page, 4096, 0) == 0) * 4 + (get_tp() != 0) + (get_tp() == get_tp())) % 1000000007;\n"
           "    return r;\n"
+          "}\n",
+    },
+    {
+        // #4248: clang's loop hints but #pragma clang loop, each before its loop, and two it drops (tokens after
+        // them), which need none.
+        .name = "#pragma unroll, nounroll, unroll_and_jam, nounroll_and_jam and GCC unroll",
+        .argument = 10,
+        .expected = 192,
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long s = 0;\n"
+          "#pragma unroll\n"
+          "    for (long i = 0; i < x; i++) s += i;\n"
+          "#pragma unroll 4\n"
+          "    for (long i = 0; i < x; i++) s += 2 * i;\n"
+          "#pragma unroll(8)\n"
+          "    while (x > 100) x -= 1;\n"
+          "#pragma nounroll\n"
+          "    for (long i = 0; i < 3; i++) s += x;\n"
+          "#pragma unroll_and_jam 2\n"
+          "    for (long i = 0; i < 2; i++) s += 1;\n"
+          "#pragma nounroll_and_jam\n"
+          "    for (long i = 0; i < 2; i++) s += 1;\n"
+          "#pragma GCC unroll 4\n"
+          "    do { s += 5; } while (0);\n"
+          "#pragma unroll 0\n"
+          "    for (long i = 0; i < 2; i++) s += 1;\n"
+          "#pragma nounroll 4\n"
+          "    s += 7;\n"
+          "#pragma unroll (4) dropped\n"
+          "    s += 9;\n"
+          "    return s;\n"
           "}\n",
     },
     {
@@ -6346,5 +6450,31 @@
           "    long r = __atomic_load_n(&v, 5) + __atomic_load_n(c, 5) + __atomic_fetch_add(&v, 3, 5);\n"
           "    r += (p != 0) + (p == (long*)0) * 2 + (0 == p) * 4 + (p == c) * 8;\n"
           "    return r * 100 + (long)__builtin_offsetof(struct T, d[1].c[1]) + (long)__builtin_offsetof(struct T, b[2]);\n"
+          "}\n",
+    },
+    {
+        .name = "a tag redeclared in nested and sibling blocks: each new definition is its block's, and a closed block's binding is restored (#4378)",
+        .argument = 3,
+        .expected = INT64_C(641814),
+        .source =
+          "struct T { int a; };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = (long)sizeof(struct T);\n"
+          "    {\n"
+          "        struct T { char c; };\n"
+          "        r += (long)sizeof(struct T) * 10;\n"
+          "        {\n"
+          "            struct T { long d; };\n"
+          "            r += (long)sizeof(struct T) * 100;\n"
+          "        }\n"
+          "        r += (long)sizeof(struct T) * 1000;\n"
+          "    }\n"
+          "    r += (long)sizeof(struct T) * 10000;\n"
+          "    {\n"
+          "        struct T { short s, t, u; };\n"
+          "        r += (long)sizeof(struct T) * 100000;\n"
+          "    }\n"
+          "    return r + x * 0;\n"
           "}\n",
     },

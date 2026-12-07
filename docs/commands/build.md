@@ -392,8 +392,10 @@ built (`bake-tables`, `baked.c`, #590): the state that `x86_encoder_initialize`,
 `check_lower_runtime_names_initialize` (the lowering's runtime functions' names'
 lengths and hashes, #442), `check_asm_index_initialize` (the asm matcher's
 index of every form, #2532), `builtin_intrinsic_table_initialize` (the
-intrinsic catalogue's exact table, #2654) and `x86_disassembler_initialize` (the
-disassembler's decoder and formatter tables, #3451) write is in a section of its own (`buster_baked`:
+intrinsic catalogue's exact table, #2654), `x86_disassembler_initialize` (the
+disassembler's decoder and formatter tables, #3451) and
+`assembly_forms_initialize` (what each form prints as assembly, #4277) write is
+in a section of its own (`buster_baked`:
 `BUSTER_BAKED` for state main.c's units share, `BUSTER_BAKED_UNIT` for a
 module's statics, baked in the checker's unit, the C driver's), so a compile
 starts with them built; the file's build ID is recomputed over the baked
