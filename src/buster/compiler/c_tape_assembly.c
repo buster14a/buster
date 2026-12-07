@@ -205,13 +205,12 @@ static bool tape_assembly_read(TapeAssembly* assembly, Arena* scratch)
     link->names.length = link->names.bytes != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count) : NULL;
     link->symbols.name = link->names.length != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, NameId, count) : NULL;
     assembly->names.own = link->symbols.name != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count) : NULL;
-    assembly->names.widths = assembly->names.own != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, X86_FORM_COUNT) : NULL;
     uint32_t slots = 16;
     while (slots < 2u * (uint64_t)count && slots < (UINT32_C(1) << 31))
     {
         slots *= 2;
     }
-    uint32_t* table = assembly->names.widths != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots) : NULL;
+    uint32_t* table = assembly->names.own != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots) : NULL;
     if (ok && table == NULL)
     {
         ok = false;
@@ -219,7 +218,6 @@ static bool tape_assembly_read(TapeAssembly* assembly, Arena* scratch)
     }
     if (ok)
     {
-        memset(assembly->names.widths, 0, X86_FORM_COUNT);
         memset(table, 0, (uint64_t)slots * sizeof(uint32_t));
         link->symbols.count = count;
         link->names.count = count;
@@ -353,34 +351,35 @@ static void tape_assembly_label(AssemblyText* text, const TapeAssembly* assembly
     static const char* const visibilities[4] = { NULL, "\t.internal ", "\t.hidden ", "\t.protected " };
     if (bind != STB_LOCAL)
     {
-        assembly_append(text, bind == STB_WEAK ? "\t.weak " : "\t.globl ");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, bind == STB_WEAK, "\t.weak ");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, bind != STB_WEAK, "\t.globl ");
         assembly_name(text, &assembly->link, &assembly->names, s);
-        assembly_append(text, "\n");
+        BUSTER_ASSEMBLY_LITERAL(text, "\n");
     }
     if (visibility != STV_DEFAULT)
     {
         assembly_append(text, visibilities[visibility]);
         assembly_name(text, &assembly->link, &assembly->names, s);
-        assembly_append(text, "\n");
+        BUSTER_ASSEMBLY_LITERAL(text, "\n");
     }
     const char* kind = type == STT_FUNC ? ", @function\n" : type == STT_OBJECT ? ", @object\n" : type == STT_TLS ? ", @tls_object\n" :
                        type == STT_GNU_IFUNC ? ", @gnu_indirect_function\n" : NULL;
     if (kind != NULL)
     {
-        assembly_append(text, "\t.type ");
+        BUSTER_ASSEMBLY_LITERAL(text, "\t.type ");
         assembly_name(text, &assembly->link, &assembly->names, s);
         assembly_append(text, kind);
     }
     if (symbol->st_size != 0)
     {
-        assembly_append(text, "\t.size ");
+        BUSTER_ASSEMBLY_LITERAL(text, "\t.size ");
         assembly_name(text, &assembly->link, &assembly->names, s);
-        assembly_append(text, ", ");
+        BUSTER_ASSEMBLY_LITERAL(text, ", ");
         assembly_unsigned(text, symbol->st_size);
-        assembly_append(text, "\n");
+        BUSTER_ASSEMBLY_LITERAL(text, "\n");
     }
     assembly_name(text, &assembly->link, &assembly->names, s);
-    assembly_append(text, ":\n");
+    BUSTER_ASSEMBLY_LITERAL(text, ":\n");
 }
 
 // A relocated field: `.quad` or `.long` of its symbol and addend (`-.` after a PC-relative one) where the field is zero
@@ -398,20 +397,22 @@ static void tape_assembly_field(AssemblyText* text, const TapeAssembly* assembly
                                     type == R_X86_64_DTPOFF64 || type == R_X86_64_DTPOFF32);
     if (directive)
     {
-        assembly_append(text, width == 8 ? "\t.quad " : "\t.long ");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, width == 8, "\t.quad ");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, width != 8, "\t.long ");
         assembly_name(text, &assembly->link, &assembly->names, relocation->symbol);
-        assembly_append(text, type == R_X86_64_DTPOFF64 || type == R_X86_64_DTPOFF32 ? "@DTPOFF" : "");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, type == R_X86_64_DTPOFF64 || type == R_X86_64_DTPOFF32, "@DTPOFF");
         assembly_addend(text, relocation->addend);
-        assembly_append(text, type == R_X86_64_PC32 || type == R_X86_64_PC64 ? "-.\n" : "\n");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, type == R_X86_64_PC32 || type == R_X86_64_PC64, "-.");
+        BUSTER_ASSEMBLY_LITERAL(text, "\n");
     }
     else
     {
-        assembly_append(text, "\t.reloc ., ");
+        BUSTER_ASSEMBLY_LITERAL(text, "\t.reloc ., ");
         assembly_append(text, tape_assembly_types[type].name);
-        assembly_append(text, ", ");
+        BUSTER_ASSEMBLY_LITERAL(text, ", ");
         assembly_name(text, &assembly->link, &assembly->names, relocation->symbol);
         assembly_addend(text, relocation->addend);
-        assembly_append(text, "\n");
+        BUSTER_ASSEMBLY_LITERAL(text, "\n");
         assembly_plain_bytes(text, field, width);
     }
 }
@@ -427,9 +428,9 @@ static void tape_assembly_bytes(AssemblyText* text, const TapeAssembly* assembly
         const uint64_t stop = field ? relocations[*cursor].offset : end;
         if (stop > at && zero_fill)
         {
-            assembly_append(text, "\t.zero ");
+            BUSTER_ASSEMBLY_LITERAL(text, "\t.zero ");
             assembly_unsigned(text, stop - at);
-            assembly_append(text, "\n");
+            BUSTER_ASSEMBLY_LITERAL(text, "\n");
         }
         else if (stop > at && strings)
         {
@@ -703,8 +704,9 @@ static bool tape_assembly_decode(TapeAssembly* assembly, uint32_t section, const
             instruction->mode = same ? longer.mode : instruction->mode;
         }
         const X86FormDescription* form = x86_form_description(instruction->form);
-        const bool spelled = same && assembly_operands(form->syntax) != NULL;
-        const bool otherwise = assembly_direction(instruction, form) != NULL || tape_assembly_assemblers_differ(instruction, form);
+        const AssemblyForm* facts = assembly_form(form);
+        const bool spelled = same && (facts->flags & BUSTER_ASSEMBLY_FORM_SPELLED) != 0;
+        const bool otherwise = assembly_direction(instruction, form, facts) != ASSEMBLY_DIRECTION_NONE || tape_assembly_assemblers_differ(instruction, form);
         code->state[r] = spelled ? (otherwise ? BUSTER_TAPE_ASSEMBLY_COMMENTED : BUSTER_TAPE_ASSEMBLY_SPELLED) : 0;
     }
     // The relocations on records' fields: a record with one off them, or across records, is its bytes.
@@ -868,11 +870,11 @@ static uint32_t tape_assembly_symbol_at(const TapeAssembly* assembly, uint32_t s
 // A branch target's label, `.Lbuster.` section `.` record, as assembly_instruction names it.
 static void tape_assembly_target_label(AssemblyText* text, uint32_t section, uint32_t record)
 {
-    assembly_append(text, BUSTER_ASSEMBLY_PREFIX);
+    BUSTER_ASSEMBLY_LITERAL(text, BUSTER_ASSEMBLY_PREFIX);
     assembly_unsigned(text, section);
-    assembly_append(text, ".");
+    BUSTER_ASSEMBLY_LITERAL(text, ".");
     assembly_unsigned(text, record);
-    assembly_append(text, ":\n");
+    BUSTER_ASSEMBLY_LITERAL(text, ":\n");
 }
 
 // An executable section: its records, its symbols' labels at their offsets, and its bytes where a record isn't spelled.
@@ -911,24 +913,24 @@ static bool tape_assembly_code(AssemblyText* text, TapeAssembly* assembly, uint3
         if (t < code.table_count && code.tables[t] == at && code.table_entries[t] != 0)
         {
             // A switch table: each entry its case's label less the table's own.
-            assembly_append(text, BUSTER_ASSEMBLY_PREFIX);
+            BUSTER_ASSEMBLY_LITERAL(text, BUSTER_ASSEMBLY_PREFIX);
             assembly_unsigned(text, section);
-            assembly_append(text, ".j");
+            BUSTER_ASSEMBLY_LITERAL(text, ".j");
             assembly_unsigned(text, t);
-            assembly_append(text, ":\n");
+            BUSTER_ASSEMBLY_LITERAL(text, ":\n");
             for (uint32_t entry = 0; entry < code.table_entries[t]; entry += 1)
             {
                 int32_t distance;
                 memcpy(&distance, bytes + at + (uint64_t)entry * 4, 4);
-                assembly_append(text, "\t.long " BUSTER_ASSEMBLY_PREFIX);
+                BUSTER_ASSEMBLY_LITERAL(text, "\t.long " BUSTER_ASSEMBLY_PREFIX);
                 assembly_unsigned(text, section);
-                assembly_append(text, ".");
+                BUSTER_ASSEMBLY_LITERAL(text, ".");
                 assembly_unsigned(text, tape_assembly_record_at(&code, (uint64_t)((int64_t)at + distance)));
-                assembly_append(text, "-" BUSTER_ASSEMBLY_PREFIX);
+                BUSTER_ASSEMBLY_LITERAL(text, "-" BUSTER_ASSEMBLY_PREFIX);
                 assembly_unsigned(text, section);
-                assembly_append(text, ".j");
+                BUSTER_ASSEMBLY_LITERAL(text, ".j");
                 assembly_unsigned(text, t);
-                assembly_append(text, "\n");
+                BUSTER_ASSEMBLY_LITERAL(text, "\n");
             }
             at += (uint64_t)code.table_entries[t] * 4;
             continue;
@@ -955,7 +957,7 @@ static bool tape_assembly_code(AssemblyText* text, TapeAssembly* assembly, uint3
         }
         if (padding != 0)
         {
-            assembly_append(text, "\t.p2align 4, 0xcc\n");
+            BUSTER_ASSEMBLY_LITERAL(text, "\t.p2align 4, 0xcc\n");
             at += padding;
         }
         else if (spelled)
@@ -967,8 +969,8 @@ static bool tape_assembly_code(AssemblyText* text, TapeAssembly* assembly, uint3
             const bool referenced = displacement.present || immediate.present;
             const uint64_t mark = text->arena->length;
             const char* reason = NULL;
-            bool printed = !(referenced && assembly_escaped(&record->instruction, form, immediate.present)) &&
-                           assembly_instruction(text, &assembly->link, &assembly->names, assembly->names.widths, &record->instruction, bytes + at, record->length, false,
+            bool printed = !(referenced && assembly_escaped(&record->instruction, form, assembly_form(form), immediate.present)) &&
+                           assembly_instruction(text, &assembly->link, &assembly->names, &record->instruction, bytes + at, record->length, false,
                                                 &displacement, &immediate, section, code.target[r], &reason);
             const uint32_t named = printed && code.target[r] != UINT32_MAX ? tape_assembly_symbol_at(assembly, section, code.records[code.target[r]].offset) : UINT32_MAX;
             if (named != UINT32_MAX && !text->full)
@@ -976,17 +978,17 @@ static bool tape_assembly_code(AssemblyText* text, TapeAssembly* assembly, uint3
                 // A branch to a symbol's place (a call of a function the unit defines, resolved in place): its name after
                 // the line.
                 text->arena->length -= 1;
-                assembly_append(text, "\t# ");
+                BUSTER_ASSEMBLY_LITERAL(text, "\t# ");
                 assembly_name(text, &assembly->link, &assembly->names, assembly->defined[named]);
-                assembly_append(text, "\n");
+                BUSTER_ASSEMBLY_LITERAL(text, "\n");
             }
             if (!printed && !text->full)
             {
                 // A reference the record's operand doesn't spell: its bytes and fields.
                 arena_pop_to(text->arena, mark);
-                assembly_append(text, "\t# ");
+                BUSTER_ASSEMBLY_LITERAL(text, "\t# ");
                 assembly_append(text, form->mnemonic);
-                assembly_append(text, "\n");
+                BUSTER_ASSEMBLY_LITERAL(text, "\n");
                 tape_assembly_bytes(text, assembly, bytes, at, at + record->length, false, false, relocations, relocation_count, &cursor);
             }
             while (cursor < relocation_count && relocations[cursor].offset < at + record->length)
@@ -1032,8 +1034,8 @@ static bool tape_assembly_code(AssemblyText* text, TapeAssembly* assembly, uint3
                     // The sink's line, "\t" and the spelling, after "\t# ".
                     const AssemblyReference none = { 0 };
                     const char* reason = NULL;
-                    assembly_append(text, "\t#");
-                    commented = assembly_instruction(text, &assembly->link, &assembly->names, assembly->names.widths, &record->instruction, bytes + at, record->length,
+                    BUSTER_ASSEMBLY_LITERAL(text, "\t#");
+                    commented = assembly_instruction(text, &assembly->link, &assembly->names, &record->instruction, bytes + at, record->length,
                                                      false, &none, &none, section, UINT32_MAX, &reason) &&
                                 !text->full;
                     if (commented)
@@ -1048,9 +1050,9 @@ static bool tape_assembly_code(AssemblyText* text, TapeAssembly* assembly, uint3
                 }
                 if (!commented)
                 {
-                    assembly_append(text, "\t# ");
+                    BUSTER_ASSEMBLY_LITERAL(text, "\t# ");
                     assembly_append(text, form->mnemonic);
-                    assembly_append(text, "\n");
+                    BUSTER_ASSEMBLY_LITERAL(text, "\n");
                 }
             }
             tape_assembly_bytes(text, assembly, bytes, at, stop, false, false, relocations, relocation_count, &cursor);
@@ -1107,7 +1109,7 @@ static bool tape_assembly_ident(AssemblyText* text, const Elf64_Shdr* header, co
     for (uint64_t at = 1; strings && at < header->sh_size;)
     {
         const uint64_t length = strlen((const char*)bytes + at);
-        assembly_append(text, "\t.ident \"");
+        BUSTER_ASSEMBLY_LITERAL(text, "\t.ident \"");
         for (uint64_t i = at; i < at + length; i += 1)
         {
             const uint8_t c = bytes[i];
@@ -1121,7 +1123,7 @@ static bool tape_assembly_ident(AssemblyText* text, const Elf64_Shdr* header, co
                 assembly_bytes(text, &c, 1);
             }
         }
-        assembly_append(text, "\"\n");
+        BUSTER_ASSEMBLY_LITERAL(text, "\"\n");
         at += length + 1;
     }
     return strings;
@@ -1180,9 +1182,9 @@ static __attribute__((unused)) AssemblyResult tape_assembly_print(const uint8_t*
         {
             if (header->sh_addralign > 1)
             {
-                assembly_append(&text, "\t.p2align ");
+                BUSTER_ASSEMBLY_LITERAL(&text, "\t.p2align ");
                 assembly_unsigned(&text, (uint64_t)__builtin_ctzll(header->sh_addralign));
-                assembly_append(&text, "\n");
+                BUSTER_ASSEMBLY_LITERAL(&text, "\n");
             }
             // The section's symbols, which relocations against the section name.
             for (uint32_t k = 1; k < assembly.symbol_count; k += 1)
@@ -1191,7 +1193,7 @@ static __attribute__((unused)) AssemblyResult tape_assembly_print(const uint8_t*
                 if (ELF64_ST_TYPE(symbol->st_info) == STT_SECTION && symbol->st_shndx == s)
                 {
                     assembly_name(&text, &assembly.link, &assembly.names, k);
-                    assembly_append(&text, ":\n");
+                    BUSTER_ASSEMBLY_LITERAL(&text, ":\n");
                 }
             }
             if ((header->sh_flags & SHF_EXECINSTR) != 0 && type == SHT_PROGBITS)
@@ -1217,20 +1219,21 @@ static __attribute__((unused)) AssemblyResult tape_assembly_print(const uint8_t*
             const uint8_t visibility = ELF64_ST_VISIBILITY(symbol->st_other);
             ok = bind != STB_LOCAL;
             assembly.reason = ok ? NULL : "an undefined local symbol";
-            assembly_append(&text, bind == STB_WEAK ? "\t.weak " : "\t.globl ");
+            BUSTER_ASSEMBLY_LITERAL_IF(&text, bind == STB_WEAK, "\t.weak ");
+            BUSTER_ASSEMBLY_LITERAL_IF(&text, bind != STB_WEAK, "\t.globl ");
             assembly_name(&text, &assembly.link, &assembly.names, s);
-            assembly_append(&text, "\n");
+            BUSTER_ASSEMBLY_LITERAL(&text, "\n");
             if (visibility != STV_DEFAULT)
             {
                 assembly_append(&text, visibility == STV_HIDDEN ? "\t.hidden " : visibility == STV_PROTECTED ? "\t.protected " : "\t.internal ");
                 assembly_name(&text, &assembly.link, &assembly.names, s);
-                assembly_append(&text, "\n");
+                BUSTER_ASSEMBLY_LITERAL(&text, "\n");
             }
             if (ELF64_ST_TYPE(symbol->st_info) == STT_TLS)
             {
-                assembly_append(&text, "\t.type ");
+                BUSTER_ASSEMBLY_LITERAL(&text, "\t.type ");
                 assembly_name(&text, &assembly.link, &assembly.names, s);
-                assembly_append(&text, ", @tls_object\n");
+                BUSTER_ASSEMBLY_LITERAL(&text, ", @tls_object\n");
             }
         }
     }
