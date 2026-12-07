@@ -5309,6 +5309,29 @@ static bool check_common_bounds_flexible(const Parser* parser, const Preprocesso
     return single || (last && literal);
 }
 
+// Whether a builtin call is one clang type-checks itself (#4346): its arguments are converted to no parameter's type, so
+// CheckArrayAccess, which clang runs on the converted arguments of a call, never reaches them. Those are the builtins
+// without a prototype that Sema checks by hand (__builtin_constant_p, the classification and comparison builtins, the
+// overflow builtins, the generic bit counts, addressof, bit_cast and assume_aligned) and every __atomic_, __sync_ and
+// __c11_atomic_ operation (the ids from CBUILTIN_ATOMIC_LOAD to CBUILTIN_SYNC_FETCH_AND_UMAX). A prototyped builtin
+// (__builtin_expect, __builtin_object_size, __builtin_popcount, __builtin_memcpy) checks its arguments like any call.
+static bool check_common_self_typed_builtin(const CheckGraph* graph, uint32_t node)
+{
+    const CheckOp op = graph->ops[node];
+    const uint32_t id = graph->members != NULL ? graph->members[node] : 0;
+    bool result = (op == CHECK_OP_BUILTIN_QUERY || op == CHECK_OP_BUILTIN_MISC || op == CHECK_OP_BUILTIN_UNARY ||
+                   op == CHECK_OP_BUILTIN_FLOAT || op == CHECK_OP_BUILTIN_OVERFLOW || op == CHECK_OP_BUILTIN_ATOMIC ||
+                   op == CHECK_OP_BUILTIN_BIT_CAST) &&
+                  ((id >= CBUILTIN_ATOMIC_LOAD && id <= CBUILTIN_SYNC_FETCH_AND_UMAX) ||
+                   id == CBUILTIN_CONSTANT_P || id == CBUILTIN_CLASSIFY_TYPE || id == CBUILTIN_ADDRESSOF || id == CBUILTIN_BIT_CAST ||
+                   id == CBUILTIN_ASSUME_ALIGNED || id == CBUILTIN_ADD_OVERFLOW || id == CBUILTIN_SUB_OVERFLOW || id == CBUILTIN_MUL_OVERFLOW ||
+                   id == CBUILTIN_POPCOUNTG || id == CBUILTIN_CLZG || id == CBUILTIN_CTZG || id == CBUILTIN_ISNAN || id == CBUILTIN_ISINF ||
+                   id == CBUILTIN_ISINF_SIGN || id == CBUILTIN_ISFINITE || id == CBUILTIN_ISNORMAL || id == CBUILTIN_SIGNBIT ||
+                   id == CBUILTIN_FPCLASSIFY || id == CBUILTIN_ISGREATER || id == CBUILTIN_ISGREATEREQUAL || id == CBUILTIN_ISLESS ||
+                   id == CBUILTIN_ISLESSEQUAL || id == CBUILTIN_ISLESSGREATER || id == CBUILTIN_ISUNORDERED);
+    return result;
+}
+
 // A runtime warning at a node's own root: a constant subscript past its bound.
 // A conditional has no warning of its own — its arms report at its slot instead.
 static void check_common_own(CheckCommonEmission* emission, uint32_t node)
@@ -5354,6 +5377,7 @@ static void check_common_own(CheckCommonEmission* emission, uint32_t node)
                     {
                         uint32_t at = node;
                         uint32_t parent = emission->parents[at];
+                        bool comma = false;
                         for (uint32_t steps = 0; parent < graph->count && steps < graph->count; steps += 1)
                         {
                             const CheckOp parent_op = graph->ops[parent];
@@ -5367,6 +5391,8 @@ static void check_common_own(CheckCommonEmission* emission, uint32_t node)
                             const bool value_path = (parent_op == CHECK_OP_COMMA && graph->operand1[parent] == at) ||
                                                     (parent_op == CHECK_OP_CONDITIONAL && (graph->operand1[parent] == at || graph->operand2[parent] == at)) ||
                                                     parent_op == CHECK_OP_CONVERT || statement_cast;
+                            // A comma's operand is checked whichever side it is on (#4346): a builtin above it doesn't exempt it.
+                            comma |= parent_op == CHECK_OP_COMMA;
                             if (parent_op == CHECK_OP_CONDITIONAL && graph->operand0[parent] == at)
                             {
                                 checked = false;
@@ -5383,6 +5409,28 @@ static void check_common_own(CheckCommonEmission* emission, uint32_t node)
                             }
                             at = parent;
                             parent = emission->parents[at];
+                        }
+                        // Clang never checks an argument of a builtin it type-checks itself (#4346). The loop stops at an
+                        // address-of, so climb through its operators, conversions and a conditional's arms to the builtin:
+                        // a comma or any other operator on the way stops the climb and leaves the subscript checked.
+                        uint32_t above = parent;
+                        uint32_t below = at;
+                        for (uint32_t steps = 0; above < graph->count && steps < graph->count; steps += 1)
+                        {
+                            const CheckOp above_op = graph->ops[above];
+                            const bool arm = above_op == CHECK_OP_CONDITIONAL && graph->operand0[above] != below;
+                            const bool transparent = above_op == CHECK_OP_ADDRESS || above_op == CHECK_OP_DEREFERENCE ||
+                                                     above_op == CHECK_OP_CONVERT || above_op == CHECK_OP_CAST;
+                            if (!arm && !transparent)
+                            {
+                                break;
+                            }
+                            below = above;
+                            above = emission->parents[above];
+                        }
+                        if (checked && !comma && above < graph->count && check_common_self_typed_builtin(graph, above))
+                        {
+                            checked = false;
                         }
                         if (checked && parent < graph->count && graph->ops[parent] == CHECK_OP_ADDRESS)
                         {
