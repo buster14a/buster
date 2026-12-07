@@ -75,6 +75,8 @@ requirements. [Command index](README.md).
   `--tier1-strict` fails qualification on an unsupported body rather than
   falling back, while resource and internal failures fail either mode;
   `--tier1-report` and `--tier1-refusals` say which step refused the others
+  (`--tier1-work` and `--tier1-function-work` add the pipeline's instructions
+  by part, [tier1-work](tier1-work.md))
   (and with `--verify`, how many functions' code its certificate proved,
   `code_certified`, or left for a shape it doesn't decode, `code_uncertified`),
   and `--tier1-no-rematerialize` compiles them without rematerialization,
