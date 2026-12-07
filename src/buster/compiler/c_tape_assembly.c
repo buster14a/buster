@@ -468,45 +468,31 @@ struct TapeAssemblyCode
     X86Decoded* records;
     // Each record's state: TAPE_ASSEMBLY_*.
     uint8_t* state;
-    // A branch's target record (UINT32_MAX: none), and each record's displacement's and immediate's relocation
-    // (UINT32_MAX: none).
+    // The record each branch reaches, at its own record's index, then the one each switch table entry reaches, at
+    // count plus the entry's index among the tables' entries (UINT32_MAX: none); each record's displacement's and
+    // immediate's relocation (UINT32_MAX: none); and the first symbol the section defines at each record's start (an
+    // index of the assembly's `defined`, UINT32_MAX: none), a branch's name for its target.
     uint32_t* target;
     uint32_t* displacement;
     uint32_t* immediate;
+    uint32_t* named;
     uint32_t count;
-    // The switch tables inside the code (tape_assembly_dispatches): each one's offset and its entries' count (0: one
-    // printed as its bytes).
+    // The switch tables inside the code (tape_assembly_dispatches): each one's offset, its entries' count (0: one
+    // printed as its bytes) and its first entry's index among the tables' entries.
     uint32_t* tables;
     uint32_t* table_entries;
+    uint32_t* table_first;
     uint32_t table_count;
 };
 
-// A record printed as an instruction (else as its bytes); one a branch reaches, whose label goes before it; and one
+// A record printed as an instruction (else as its bytes); one a branch reaches, whose label goes before it; one
 // printed as its bytes under its spelling as a comment, which an assembler encodes otherwise ({load}'s direction,
-// which clang doesn't take, and xchg's operands).
+// which clang doesn't take, and xchg's operands); and a spelled branch relative to its end without a relocation on its
+// displacement, whose target tape_assembly_targets finds.
 #define BUSTER_TAPE_ASSEMBLY_SPELLED 1u
 #define BUSTER_TAPE_ASSEMBLY_TARGETED 2u
 #define BUSTER_TAPE_ASSEMBLY_COMMENTED 4u
-
-// The record whose offset is `offset`, or UINT32_MAX.
-static uint32_t tape_assembly_record_at(const TapeAssemblyCode* code, uint64_t offset)
-{
-    uint32_t low = 0;
-    uint32_t high = code->count;
-    while (low < high)
-    {
-        const uint32_t middle = low + (high - low) / 2;
-        if (code->records[middle].offset < offset)
-        {
-            low = middle + 1;
-        }
-        else
-        {
-            high = middle;
-        }
-    }
-    return low < code->count && code->records[low].offset == offset ? low : UINT32_MAX;
-}
+#define BUSTER_TAPE_ASSEMBLY_RELATIVE 8u
 
 // Whether GNU as and clang encode the record's spelling differently: xchg between two registers, whose AT&T first
 // operand GNU as puts in ModRM.reg and clang in ModRM.rm.
@@ -568,6 +554,207 @@ static bool tape_assembly_dispatch_bound(const X86Decoded* records, uint32_t cou
         *range = bound ? (uint64_t)compare->immediate : 0;
     }
     return bound;
+}
+
+// The cursors of tape_assembly_merge, each over its part of the sorted targets, so that their chains of loads, compares
+// and counts overlap.
+#define BUSTER_TAPE_ASSEMBLY_CURSORS 4u
+
+// Sorts the targets' keys by their high halves, the targets' places: an LSD radix pass for each byte of the places that
+// varies (an OR of each key's difference from the first, eight at a time), as tape_cc_sort_keys and c_bindings_sort
+// do: a counting loop, the buckets' starts by an in-register prefix sum of the 256 counts, then each key stored at its
+// bucket's cursor. The counting and the stores stay a key at a time for the reason c_bindings_sort gives (#2924).
+// Returns the buffer holding the sorted keys; both have count entries.
+static uint64_t* tape_assembly_sort(uint64_t* keys, uint64_t* spare, uint32_t count)
+{
+    __m512i difference = _mm512_setzero_si512();
+    const __m512i head = _mm512_set1_epi64(count != 0 ? (int64_t)keys[0] : 0);
+    for (uint32_t i = 0; i < count; i += 8u)
+    {
+        const __mmask8 live = (__mmask8)_bzhi_u32(0xffu, count - i < 8u ? count - i : 8u);
+        difference = _mm512_or_si512(difference, _mm512_maskz_xor_epi64(live, head, _mm512_maskz_loadu_epi64(live, keys + i)));
+    }
+    const uint64_t varying = (uint64_t)_mm512_reduce_or_epi64(difference) >> 32;
+    uint64_t* input = keys;
+    uint64_t* output = spare;
+    for (uint32_t shift = 0; shift < 32u; shift += 8u)
+    {
+        if (((varying >> shift) & 255u) != 0)
+        {
+            const uint32_t digit = 32u + shift;
+            _Alignas(64) uint32_t histogram[256];
+            const __m512i zero = _mm512_setzero_si512();
+            for (uint32_t bucket = 0; bucket < 256u; bucket += 16u)
+            {
+                _mm512_store_si512(histogram + bucket, zero);
+            }
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                histogram[(uint32_t)(input[i] >> digit) & 255u] += 1;
+            }
+            __m512i carry = zero;
+            for (uint32_t bucket = 0; bucket < 256u; bucket += 16u)
+            {
+                const __m512i frequency = _mm512_load_si512(histogram + bucket);
+                __m512i sum = _mm512_add_epi32(frequency, _mm512_alignr_epi32(frequency, zero, 15));
+                sum = _mm512_add_epi32(sum, _mm512_alignr_epi32(sum, zero, 14));
+                sum = _mm512_add_epi32(sum, _mm512_alignr_epi32(sum, zero, 12));
+                sum = _mm512_add_epi32(sum, _mm512_alignr_epi32(sum, zero, 8));
+                _mm512_store_si512(histogram + bucket, _mm512_add_epi32(carry, _mm512_sub_epi32(sum, frequency)));
+                carry = _mm512_add_epi32(carry, _mm512_permutexvar_epi32(_mm512_set1_epi32(15), sum));
+            }
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                output[histogram[(uint32_t)(input[i] >> digit) & 255u]++] = input[i];
+            }
+            uint64_t* const swap = input;
+            input = output;
+            output = swap;
+        }
+    }
+    return input;
+}
+
+// One sorted key's record, by a merge cursor (*at) through the records' offsets (ascending, with 16 UINT32_MAX past the
+// last), which a later key's place never moves back: past each 16 offsets from it that are all below the place, then
+// past those of the next 16 that are, a prefix of them. The key's source takes the record whose offset is the place
+// (UINT32_MAX: none) as its target; a branch that reaches none is printed as its bytes, and the record a branch reaches
+// is marked (a table's entries mark theirs once the table is known to be labels). Slot `count` of the states takes the
+// writes of a table entry and of a branch that reaches nothing, and no record reads it.
+static inline void tape_assembly_reach(uint8_t* state, uint32_t* target, uint32_t count, const uint32_t* offsets, uint32_t* at, uint64_t key)
+{
+    const uint32_t place = (uint32_t)(key >> 32);
+    const uint32_t source = (uint32_t)key;
+    const __m512i wanted = _mm512_set1_epi32((int32_t)place);
+    uint32_t cursor = *at;
+    __mmask16 below = _mm512_cmplt_epu32_mask(_mm512_loadu_si512(offsets + cursor), wanted);
+    while (below == 0xffffu)
+    {
+        cursor += 16u;
+        below = _mm512_cmplt_epu32_mask(_mm512_loadu_si512(offsets + cursor), wanted);
+    }
+    cursor += (uint32_t)_tzcnt_u32(~(uint32_t)below);
+    *at = cursor;
+    const uint32_t found = offsets[cursor] == place ? cursor : UINT32_MAX;
+    const bool branch = source < count;
+    target[source] = found;
+    state[branch ? source : count] &= found != UINT32_MAX ? 0xffu : BUSTER_TAPE_ASSEMBLY_TARGETED;
+    state[branch && found != UINT32_MAX ? found : count] |= BUSTER_TAPE_ASSEMBLY_TARGETED;
+}
+
+// The sorted keys merged with the records' offsets (`offsets`, as tape_assembly_reach reads them), by
+// BUSTER_TAPE_ASSEMBLY_CURSORS cursors, each over its part of the keys and starting at the first record at or past its
+// part's first place (a binary search a part), a key of each in turn; the last part's cursor takes the keys left over.
+static void tape_assembly_merge(TapeAssemblyCode* code, const uint32_t* offsets, const uint64_t* keys, uint32_t key_count)
+{
+    const uint32_t count = code->count;
+    uint8_t* const state = code->state;
+    uint32_t* const target = code->target;
+    const uint32_t part = key_count / BUSTER_TAPE_ASSEMBLY_CURSORS;
+    uint32_t at[BUSTER_TAPE_ASSEMBLY_CURSORS];
+    for (uint32_t c = 0; c < BUSTER_TAPE_ASSEMBLY_CURSORS; c += 1)
+    {
+        const uint32_t first = c * part;
+        const uint32_t place = first < key_count ? (uint32_t)(keys[first] >> 32) : 0;
+        uint32_t low = 0;
+        uint32_t high = count;
+        while (low < high)
+        {
+            const uint32_t middle = low + (high - low) / 2;
+            if (offsets[middle] < place)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle;
+            }
+        }
+        at[c] = low;
+    }
+    state[count] = 0;
+    for (uint32_t i = 0; i < part; i += 1)
+    {
+        for (uint32_t c = 0; c < BUSTER_TAPE_ASSEMBLY_CURSORS; c += 1)
+        {
+            tape_assembly_reach(state, target, count, offsets, at + c, keys[c * part + i]);
+        }
+    }
+    for (uint32_t i = BUSTER_TAPE_ASSEMBLY_CURSORS * part; i < key_count; i += 1)
+    {
+        tape_assembly_reach(state, target, count, offsets, at + BUSTER_TAPE_ASSEMBLY_CURSORS - 1, keys[i]);
+    }
+    state[count] = 0;
+}
+
+// The records the section's branches and switch tables reach, found for the whole section at once rather than a
+// search a branch: a key for each record marked BUSTER_TAPE_ASSEMBLY_RELATIVE (masks over 64 records' states at a time)
+// and for each table entry (eight at a time), its target's place above its source (the branch's record, or count plus
+// the entry's index among the tables' entries); the keys sorted by place (tape_assembly_sort), then merged with the
+// records' offsets (`offsets`, ascending, with 16 UINT32_MAX past the last: tape_assembly_merge). A branch whose target
+// is outside the section takes no key and is printed as its bytes; an entry's takes none and reaches nothing. False
+// where the scratch has no room for the keys, which it holds only meanwhile.
+static bool tape_assembly_targets(TapeAssemblyCode* code, const uint8_t* bytes, uint64_t size, const uint32_t* offsets, Arena* scratch)
+{
+    const uint64_t mark = scratch->length;
+    const uint32_t count = code->count;
+    const uint32_t table_count = code->table_count;
+    const uint32_t entries = code->table_first[table_count];
+    const X86Decoded* const records = code->records;
+    uint8_t* const state = code->state;
+    // The places a key holds: below the section's end and below UINT32_MAX, the offsets' sentinel.
+    const int64_t limit = size < UINT32_MAX ? (int64_t)size : (int64_t)UINT32_MAX;
+    uint64_t* const keys = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)count + entries + 1);
+    uint32_t key_count = 0;
+    if (keys != NULL)
+    {
+        const __m512i relative = _mm512_set1_epi8((char)BUSTER_TAPE_ASSEMBLY_RELATIVE);
+        for (uint32_t k = 0; k < count; k += 64u)
+        {
+            const uint32_t left = count - k;
+            const __mmask64 live = left >= 64u ? ~UINT64_C(0) : _bzhi_u64(~UINT64_C(0), left);
+            uint64_t branches = _mm512_mask_test_epi8_mask(live, _mm512_maskz_loadu_epi8(live, state + k), relative);
+            while (branches != 0)
+            {
+                const uint32_t r = k + (uint32_t)__builtin_ctzll(branches);
+                const X86Decoded* record = records + r;
+                const int64_t place = (int64_t)record->offset + record->length + record->instruction.displacement;
+                const bool inside = place >= 0 && place < limit;
+                keys[key_count] = (uint64_t)place << 32 | r;
+                key_count += inside ? 1u : 0u;
+                state[r] = inside ? state[r] : 0;
+                branches &= branches - 1;
+            }
+        }
+        // A table's entries are offsets from the table's start.
+        const __m512i lanes = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
+        const __m512i end = _mm512_set1_epi64(limit);
+        for (uint32_t t = 0; t < table_count; t += 1)
+        {
+            const uint32_t start = code->tables[t];
+            const uint32_t entry_count = code->table_entries[t];
+            const __m512i table = _mm512_set1_epi64((int64_t)start);
+            for (uint32_t e = 0; e < entry_count; e += 8u)
+            {
+                const __mmask8 live = (__mmask8)_bzhi_u32(0xffu, entry_count - e < 8u ? entry_count - e : 8u);
+                const __m512i distance = _mm512_cvtepi32_epi64(_mm256_maskz_loadu_epi32(live, bytes + start + (uint64_t)e * 4));
+                const __m512i place = _mm512_add_epi64(table, distance);
+                const __mmask8 inside = _mm512_mask_cmplt_epu64_mask(live, place, end);
+                const __m512i source = _mm512_add_epi64(_mm512_set1_epi64((int64_t)count + code->table_first[t] + e), lanes);
+                const __m512i key = _mm512_or_si512(_mm512_slli_epi64(place, 32), source);
+                const uint32_t kept = (uint32_t)__builtin_popcount(inside);
+                _mm512_mask_storeu_epi64(keys + key_count, (__mmask8)_bzhi_u32(0xffu, kept), _mm512_maskz_compress_epi64(inside, key));
+                key_count += kept;
+            }
+        }
+    }
+    uint64_t* const spare = keys != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)key_count + 1) : NULL;
+    if (spare != NULL)
+    {
+        tape_assembly_merge(code, offsets, tape_assembly_sort(keys, spare, key_count), key_count);
+    }
+    arena_pop_to(scratch, mark);
+    return spare != NULL;
 }
 
 // Decodes an executable section's bytes into records, from each place the decoder stops at again past the next symbol
@@ -660,19 +847,31 @@ static bool tape_assembly_decode(TapeAssembly* assembly, uint32_t section, const
     }
     code->records = records;
     code->count = count;
-    code->state = ok ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)count + 1) : NULL;
-    code->target = code->state != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : NULL;
+    // Each table's first entry's index among the tables' entries, and their count after the last.
+    code->table_first = ok ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)code->table_count + 1) : NULL;
+    uint32_t entries = 0;
+    for (uint32_t t = 0; code->table_first != NULL && t <= code->table_count; t += 1)
+    {
+        code->table_first[t] = entries;
+        entries += t < code->table_count ? code->table_entries[t] : 0;
+    }
+    code->state = code->table_first != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)count + 1) : NULL;
+    code->target = code->state != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + entries + 1) : NULL;
     code->displacement = code->target != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : NULL;
     code->immediate = code->displacement != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : NULL;
-    X86Instruction* instructions = code->immediate != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, X86Instruction, (uint64_t)count + 1) : NULL;
-    uint32_t* offsets = instructions != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : NULL;
-    uint8_t* encoded = offsets != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, BUSTER_X86_ENCODER_CAPACITY(count + 1)) : NULL;
+    // Each record's offset in the encoder's bytes, which the check below turns into its offset in the section as it goes
+    // past the record: then the records' offsets in order for tape_assembly_targets, with 16 UINT32_MAX past the last.
+    uint32_t* offsets = code->immediate != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 16) : NULL;
+    // What only the check reads, after the offsets.
+    const uint64_t checked = scratch->length;
+    X86Instruction* instructions = offsets != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, X86Instruction, (uint64_t)count + 1) : NULL;
+    uint8_t* encoded = instructions != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, BUSTER_X86_ENCODER_CAPACITY(count + 1)) : NULL;
     ok = ok && encoded != NULL;
     assembly->reason = ok ? NULL : "no memory for the code's records";
     if (ok)
     {
         memset(code->state, BUSTER_TAPE_ASSEMBLY_SPELLED, count);
-        memset(code->target, 0xff, (uint64_t)count * sizeof(uint32_t));
+        memset(code->target, 0xff, ((uint64_t)count + entries) * sizeof(uint32_t));
         memset(code->displacement, 0xff, (uint64_t)count * sizeof(uint32_t));
         memset(code->immediate, 0xff, (uint64_t)count * sizeof(uint32_t));
         for (uint32_t r = 0; r < count; r += 1)
@@ -692,6 +891,8 @@ static bool tape_assembly_decode(TapeAssembly* assembly, uint32_t section, const
         X86Instruction* instruction = &record->instruction;
         const uint8_t* own = bytes + record->offset;
         bool same = record->address32 == 0 && offsets[r + 1] - offsets[r] == record->length && memcmp(encoded + offsets[r], own, record->length) == 0;
+        // The next record reads only its own and the one after: this one's is its offset in the section from here on.
+        offsets[r] = record->offset;
         const uint32_t mode = instruction->mode;
         if (!same && record->address32 == 0 && (mode & BUSTER_X86_MODE_MEMORY) && (mode & BUSTER_X86_MODE_BASE) && !(mode & BUSTER_X86_MODE_DISP32))
         {
@@ -705,7 +906,21 @@ static bool tape_assembly_decode(TapeAssembly* assembly, uint32_t section, const
         const X86FormDescription* form = x86_form_description(instruction->form);
         const bool spelled = same && assembly_operands(form->syntax) != NULL;
         const bool otherwise = assembly_direction(instruction, form) != NULL || tape_assembly_assemblers_differ(instruction, form);
-        code->state[r] = spelled ? (otherwise ? BUSTER_TAPE_ASSEMBLY_COMMENTED : BUSTER_TAPE_ASSEMBLY_SPELLED) : 0;
+        const uint8_t plain = form->syntax == X86_SYNTAX_REL ? BUSTER_TAPE_ASSEMBLY_SPELLED | BUSTER_TAPE_ASSEMBLY_RELATIVE : BUSTER_TAPE_ASSEMBLY_SPELLED;
+        code->state[r] = spelled ? (otherwise ? BUSTER_TAPE_ASSEMBLY_COMMENTED : plain) : 0;
+    }
+    if (ok)
+    {
+        _mm512_storeu_si512(offsets + count, _mm512_set1_epi32(-1));
+    }
+    // The check's records and bytes are done with; the first symbol at each record's start in their room.
+    arena_pop_to(scratch, checked);
+    code->named = ok ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : NULL;
+    ok = ok && code->named != NULL;
+    assembly->reason = ok ? assembly->reason : assembly->reason != NULL ? assembly->reason : "no memory for the code's records";
+    if (ok)
+    {
+        memset(code->named, 0xff, ((uint64_t)count + 1) * sizeof(uint32_t));
     }
     // The relocations on records' fields: a record with one off them, or across records, is its bytes.
     uint32_t r = 0;
@@ -729,7 +944,9 @@ static bool tape_assembly_decode(TapeAssembly* assembly, uint32_t section, const
             const uint32_t displacement_bytes = form->relative_bytes != 0 ? form->relative_bytes : 4;
             if (addressed && to_end == x86_fixup_distance(instruction->form, X86_FIXUP_DISPLACEMENT) && width == displacement_bytes && code->displacement[r] == UINT32_MAX)
             {
+                // A branch's relocated displacement names its target itself.
                 code->displacement[r] = f;
+                code->state[r] &= (uint8_t)~BUSTER_TAPE_ASSEMBLY_RELATIVE;
                 placed = true;
             }
             else if (to_end == x86_fixup_distance(instruction->form, X86_FIXUP_IMMEDIATE) && width == form->immediate_bytes && code->immediate[r] == UINT32_MAX)
@@ -744,7 +961,8 @@ static bool tape_assembly_decode(TapeAssembly* assembly, uint32_t section, const
             code->state[k] = 0;
         }
     }
-    // A symbol inside a record: the record is its bytes, so that the label is at its offset.
+    // A symbol inside a record: the record is its bytes, so that the label is at its offset. A symbol at a record's
+    // start: the first one there is the name a branch to the record prints.
     for (uint32_t d = assembly->defined_begin[section]; ok && d < assembly->defined_begin[section + 1]; d += 1)
     {
         const uint64_t value = assembly->symbols[assembly->defined[d]].st_value;
@@ -766,29 +984,16 @@ static bool tape_assembly_decode(TapeAssembly* assembly, uint32_t section, const
         {
             code->state[low] = 0;
         }
+        else if (low < count && records[low].offset == value && code->named[low] == UINT32_MAX)
+        {
+            code->named[low] = d;
+        }
     }
     // Branches without a relocation: to their target record's label where the target is a record's start (spelled or
     // not: the walk prints the label of each record a branch reaches), else their bytes (a relative displacement
-    // assembles to itself wherever the bytes around it keep their places).
-    for (uint32_t k = 0; ok && k < count; k += 1)
-    {
-        const X86Instruction* instruction = &records[k].instruction;
-        const X86FormDescription* form = x86_form_description(instruction->form);
-        if (form->syntax == X86_SYNTAX_REL && code->displacement[k] == UINT32_MAX && (code->state[k] & BUSTER_TAPE_ASSEMBLY_SPELLED))
-        {
-            const int64_t destination = (int64_t)records[k].offset + records[k].length + instruction->displacement;
-            const uint32_t target = destination >= 0 ? tape_assembly_record_at(code, (uint64_t)destination) : UINT32_MAX;
-            code->target[k] = target;
-            code->state[k] = target != UINT32_MAX ? BUSTER_TAPE_ASSEMBLY_SPELLED : 0;
-        }
-    }
-    for (uint32_t k = 0; ok && k < count; k += 1)
-    {
-        if (code->target[k] != UINT32_MAX)
-        {
-            code->state[code->target[k]] |= BUSTER_TAPE_ASSEMBLY_TARGETED;
-        }
-    }
+    // assembles to itself wherever the bytes around it keep their places); and the tables' entries' records.
+    ok = ok && tape_assembly_targets(code, bytes, size, offsets, scratch);
+    assembly->reason = ok ? assembly->reason : assembly->reason != NULL ? assembly->reason : "no memory for the code's branch targets";
     // A table is its entries' labels where each reaches a record's start and no relocation or symbol is inside it, else
     // its bytes.
     uint32_t field = 0;
@@ -806,20 +1011,19 @@ static bool tape_assembly_decode(TapeAssembly* assembly, uint32_t section, const
             symbol += 1;
         }
         bool labeled = (field == relocation_count || relocations[field].offset >= stop) && (symbol == end || assembly->symbols[assembly->defined[symbol]].st_value >= stop);
-        for (uint64_t entry = start; labeled && entry < stop; entry += 4)
+        // The entries' records, tape_assembly_targets': none missing, 16 at a time.
+        const uint32_t entry_count = code->table_entries[t];
+        const uint32_t* reached = code->target + count + code->table_first[t];
+        for (uint32_t entry = 0; labeled && entry < entry_count; entry += 16u)
         {
-            int32_t distance;
-            memcpy(&distance, bytes + entry, 4);
-            const int64_t destination = (int64_t)start + distance;
-            labeled = destination >= 0 && tape_assembly_record_at(code, (uint64_t)destination) != UINT32_MAX;
+            const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, entry_count - entry < 16u ? entry_count - entry : 16u);
+            labeled = _mm512_mask_cmpeq_epi32_mask(live, _mm512_maskz_loadu_epi32(live, reached + entry), _mm512_set1_epi32(-1)) == 0;
         }
-        for (uint64_t entry = start; labeled && entry < stop; entry += 4)
+        for (uint32_t entry = 0; labeled && entry < entry_count; entry += 1)
         {
-            int32_t distance;
-            memcpy(&distance, bytes + entry, 4);
-            code->state[tape_assembly_record_at(code, (uint64_t)((int64_t)start + distance))] |= BUSTER_TAPE_ASSEMBLY_TARGETED;
+            code->state[reached[entry]] |= BUSTER_TAPE_ASSEMBLY_TARGETED;
         }
-        code->table_entries[t] = labeled ? code->table_entries[t] : 0;
+        code->table_entries[t] = labeled ? entry_count : 0;
     }
     return ok;
 }
@@ -842,27 +1046,6 @@ static AssemblyReference tape_assembly_reference(const TapeAssemblyReloc* reloca
         };
     }
     return reference;
-}
-
-// The first symbol the section defines at `offset` (an index of `defined`), or UINT32_MAX.
-static uint32_t tape_assembly_symbol_at(const TapeAssembly* assembly, uint32_t section, uint64_t offset)
-{
-    uint32_t low = assembly->defined_begin[section];
-    uint32_t high = assembly->defined_begin[section + 1];
-    const uint32_t end = high;
-    while (low < high)
-    {
-        const uint32_t middle = low + (high - low) / 2;
-        if (assembly->symbols[assembly->defined[middle]].st_value < offset)
-        {
-            low = middle + 1;
-        }
-        else
-        {
-            high = middle;
-        }
-    }
-    return low < end && assembly->symbols[assembly->defined[low]].st_value == offset ? low : UINT32_MAX;
 }
 
 // A branch target's label, `.Lbuster.` section `.` record, as assembly_instruction names it.
@@ -916,14 +1099,13 @@ static bool tape_assembly_code(AssemblyText* text, TapeAssembly* assembly, uint3
             assembly_append(text, ".j");
             assembly_unsigned(text, t);
             assembly_append(text, ":\n");
+            const uint32_t* reached = code.target + code.count + code.table_first[t];
             for (uint32_t entry = 0; entry < code.table_entries[t]; entry += 1)
             {
-                int32_t distance;
-                memcpy(&distance, bytes + at + (uint64_t)entry * 4, 4);
                 assembly_append(text, "\t.long " BUSTER_ASSEMBLY_PREFIX);
                 assembly_unsigned(text, section);
                 assembly_append(text, ".");
-                assembly_unsigned(text, tape_assembly_record_at(&code, (uint64_t)((int64_t)at + distance)));
+                assembly_unsigned(text, reached[entry]);
                 assembly_append(text, "-" BUSTER_ASSEMBLY_PREFIX);
                 assembly_unsigned(text, section);
                 assembly_append(text, ".j");
@@ -970,7 +1152,7 @@ static bool tape_assembly_code(AssemblyText* text, TapeAssembly* assembly, uint3
             bool printed = !(referenced && assembly_escaped(&record->instruction, form, immediate.present)) &&
                            assembly_instruction(text, &assembly->link, &assembly->names, assembly->names.widths, &record->instruction, bytes + at, record->length, false,
                                                 &displacement, &immediate, section, code.target[r], &reason);
-            const uint32_t named = printed && code.target[r] != UINT32_MAX ? tape_assembly_symbol_at(assembly, section, code.records[code.target[r]].offset) : UINT32_MAX;
+            const uint32_t named = printed && code.target[r] != UINT32_MAX ? code.named[code.target[r]] : UINT32_MAX;
             if (named != UINT32_MAX && !text->full)
             {
                 // A branch to a symbol's place (a call of a function the unit defines, resolved in place): its name after
