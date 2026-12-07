@@ -502,8 +502,8 @@ load_states()
         return 1
     fi
     : > "$states"
-    # Historical workers execute their own policy. Read its literal hour declarations as data, cached once per source
-    # blob, never by compiling or running historical code. Rebuilt at each job: no handoff can lose this constraint.
+    # Historical workers execute their own policy. Read its literal hour and probe declarations as data, cached once per
+    # source blob, never by compiling or running historical code. Rebuilt at each job: no handoff can lose this constraint.
     local workers="$work/worker-windows"
     mkdir -p "$workers"
     local commit parent committed blob started=false

@@ -24,8 +24,10 @@ tool_checks()
     "$binary" --self-test
     "$binary" worker-window < tools/ci/nightly.c > "$binary-worker-current.tsv"
     expect_line "$binary-worker-current.tsv" $'worker-window\t2\t8' 'the source reader recognizes the actual current worker'
+    expect_line "$binary-worker-current.tsv" $'worker-probes\t1' 'and that it measures probes (#4428)'
     printf 'unknown historical source\n' | "$binary" worker-window > "$binary-worker-unknown.tsv"
     expect_line "$binary-worker-unknown.tsv" $'worker-window\t-\t-' 'unrecognized historical source stays unknown'
+    expect_line "$binary-worker-unknown.tsv" $'worker-probes\t0' 'and measures no probes'
 }
 # The build with ASan and UBSan and its checks take 8 s of one CPU. They run beside the tests of the glue below, on
 # another of a hosted runner's four (#3873); the suite shows their output and requires them to have passed before it
@@ -231,9 +233,9 @@ git -C "$history" add -A
 commit_at 1793700500 commit -q -m docs
 docs=$(git -C "$history" rev-parse HEAD)
 echo code > "$history/src/c.c"
-# The later state has the widened window; old commits keep their own worker declarations. Its workflow takes a paired
-# base (#4428), which the earlier states' lack.
-printf '#define BUSTER_NIGHTLY_WINDOW_START_HOUR 2\n#define BUSTER_NIGHTLY_WINDOW_END_HOUR 8\n' > "$history/tools/ci/nightly.c"
+# The later state has the widened window and measures probes; old commits keep their own worker declarations. Its
+# workflow takes a paired base (#4428), which the earlier states' lack.
+printf '#define BUSTER_NIGHTLY_WINDOW_START_HOUR 2\n#define BUSTER_NIGHTLY_WINDOW_END_HOUR 8\n#define BUSTER_NIGHTLY_WORKER_PROBES 1\n' > "$history/tools/ci/nightly.c"
 mkdir -p "$history/.github/workflows"
 printf 'on:\n  workflow_dispatch:\n    inputs:\n      paired_base:\n        type: string\n' > "$history/.github/workflows/9700x.yml"
 git -C "$history" add -A
@@ -1041,6 +1043,8 @@ GITHUB_RUN_ID=9100 NIGHTLY_NOW=$(madrid '2026-11-03 22:10') run_coordinator "$wo
 expect_line "$work/dry/states.tsv" "state	$epoch	$(git -C "$history" rev-parse "$epoch^1")	1793700100" 'the epoch is the first state'
 expect_line "$work/dry/states.tsv" $'worker-window\t4\t7' 'historical workers retain their 04:00-07:00 declaration'
 expect_line "$work/dry/states.tsv" $'worker-window\t2\t8' 'later workers declare the expanded window'
+expect_line "$work/dry/states.tsv" $'worker-probes\t0' 'historical workers measure no probes'
+expect_line "$work/dry/states.tsv" $'worker-probes\t1' 'later workers declare that they measure probes'
 test "$(find "$work/dry/worker-windows" -name '*.tsv' | wc -l)" -eq 2 || fail 'worker metadata is cached once per source blob'
 expect_no_match "$work/dry/states.tsv" "$inside" 'a merged branch'"'"'s own commits are not states'
 expect_match "$work/dry/report.md" '\| not-required \| 1 \|' 'the documentation change needs nothing'

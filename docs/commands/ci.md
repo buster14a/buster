@@ -488,6 +488,10 @@ there at a time, so everything takes one lock:
     A paired run's move is therefore the pair's alone: it prints no
     `instructions` move, and the file's verdict stays in the log. Otherwise a
     stale file would make every later pair move, and no span would be covered.
+    A probe, a backlog run the coordinator dispatches with a base to bisect a
+    moved pair, counts against that base the same way; the report's `Moves`
+    section names the state each move came from ([the nightly
+    coordinator](../ci.md#the-coordinator-githubworkflowsnightly-backfillyml)).
 - On checker pull requests and applicable merge-queue candidates, plain hosted
   vector shard 2 builds the first parent of the tested merge while shard 1
   builds the merge revision. Shard 2 compiles the same frozen `sqlite3.c` with
@@ -1143,8 +1147,9 @@ manual dispatch interface remains available.
 A trusted author can request a SQLite checker comparison by dispatching
 `9700x.yml` on the PR branch with purpose `full` and `paired_base` set to a
 full commit SHA from protected main. The dispatch measures its resolved head
-SHA. The existing nightly snapshot and checker-selected backlog runs use their
-first parent. The build barrier prepares both revisions and their four checker
+SHA. The nightly snapshot uses the base the coordinator pairs it with, a probe
+its moved span's base (#4428), and a checker-selected backlog run its first
+parent. The build barrier prepares both revisions and their four checker
 placements in the shared CPU budget. The existing host lock covers the native
 capture. The hosted coverage job evaluates the sealed observations.
 
