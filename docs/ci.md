@@ -1574,9 +1574,10 @@ and `nightly/reports/CYCLE.md`) when the `nightly-ledger` environment holds
 `BUSTER_PERFORMANCE_LEDGER_TOKEN`. That token needs contents write access to
 that repository alone, and the environment should allow main only. Each run's
 own record is the source the ledger is rebuilt from, so a lost ledger costs
-only the re-harvest. Its version 2 (#4428) adds each run row's moves as a 17th
-column; a version 1 ledger is read as moving nothing and carried forward as
-version 2 (`nightly ledger`).
+only the re-harvest. Its version 2 (#4428) adds each run row's moves and
+paired base as its 17th and 18th columns; a version 1 ledger is read as moving
+nothing against no recorded base and carried forward as version 2
+(`nightly ledger`).
 
 Publication is best effort. A refused token, a network error or a branch that
 moved on meanwhile gives a warning with git's reason. It changes nothing else:
