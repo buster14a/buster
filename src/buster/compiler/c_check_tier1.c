@@ -196,6 +196,7 @@ static void check_tier1_lane_release(CheckTier1Lane* lane)
 }
 
 _Static_assert(BUSTER_CHECK_TIER1_VECTORIZE_COUNTS == 7 + IR_VECTORIZE_REFUSALS, "the report keeps every vectorizer count");
+_Static_assert(TIER1_SWEEP_REFUSALS < BUSTER_CHECK_TIER1_SWEEP_OUTCOMES, "the report keeps every sweep outcome and the sweeps' errors");
 _Static_assert(BUSTER_CHECK_TIER1_STORE_MOTION_COUNTS == IR_STORE_MOTION_OUTCOME_COUNT + IR_STORE_MOTION_KEY_COUNT + 3 + IR_STORE_MOTION_SINK_COUNT + 1, "the report keeps every store motion count");
 _Static_assert(BUSTER_CHECK_TIER1_PASS_SCCP == BUSTER_IR_OPTIMIZE_SCCP && BUSTER_CHECK_TIER1_PASS_DCE == BUSTER_IR_OPTIMIZE_DCE &&
                    BUSTER_CHECK_TIER1_PASS_CFG == BUSTER_IR_OPTIMIZE_CFG && BUSTER_CHECK_TIER1_PASS_MERGE == BUSTER_IR_OPTIMIZE_MERGE,
@@ -1259,6 +1260,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
         stage = outcome.stage;
     }
     Tier1EmitResult emitted = { 0 };
+    uint32_t sweep = 0;
     check_tier1_work_enter(&lane->working, CHECK_TIER1_WORK_EMIT);
     if (stage == CHECK_TIER1_COMPILED)
     {
@@ -1282,7 +1284,28 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
             .sources = sources,
         };
         uint32_t node = BUSTER_IR_NONE;
-        Tier1EmitError error = tier1_emit_function_cfg(&plan, &analysis.cfg, &options, lane->allowed, &lane->steps[1], scratch, &emitted, &node);
+        // --tier1-sweeps=back (#4410): the sweeps first, and the CFG consumer for a function they refuse or fail on,
+        // from the same plan and arenas, which the sweeps leave as they found them.
+        Tier1SweepOutcome swept = { 0 };
+        Tier1EmitError error = lane->sweeps == BUSTER_CHECK_TIER1_SWEEPS_BACK ? tier1_sweep_function(&plan, &analysis.cfg, &options, lane->allowed, &lane->steps[1], scratch, &emitted, &node, &swept) :
+                                                                              TIER1_EMIT_UNSUPPORTED;
+        sweep = lane->sweeps != BUSTER_CHECK_TIER1_SWEEPS_BACK ? 0 : error == TIER1_EMIT_OK ? 1 : error == TIER1_EMIT_UNSUPPORTED && swept.refusal != TIER1_SWEEP_TAKEN ? 1 + (uint32_t)swept.refusal : BUSTER_CHECK_TIER1_SWEEP_OUTCOMES;
+        // A prototype's aid (#4410): the sweeps' own failures, each with the line of tier1_sweep.c that found it, and with
+        // BUSTER_TIER1_SWEEP_TRACE=2 the function.
+        const char* trace = sweep == BUSTER_CHECK_TIER1_SWEEP_OUTCOMES ? getenv("BUSTER_TIER1_SWEEP_TRACE") : NULL;
+        if (trace != NULL)
+        {
+            fprintf(stderr, "tier1-sweep-failed\tbody=%u\terror=%u\tline=%u\tnode=%u\top=%s\n", lane->emitting_body, (uint32_t)error, swept.line, node, node < ir->instruction_count ? ir_op_names[ir->op[node]] : "none");
+            if (trace[0] == '2')
+            {
+                ir_print(ir, scratch, stderr);
+            }
+        }
+        if (error != TIER1_EMIT_OK)
+        {
+            node = BUSTER_IR_NONE;
+            error = tier1_emit_function_cfg(&plan, &analysis.cfg, &options, lane->allowed, &lane->steps[1], scratch, &emitted, &node);
+        }
         bool forced_nested = false;
         if (error == TIER1_EMIT_OK && fault != NULL && fault->stage == CHECK_TIER1_EMISSION && fault->cause != CHECK_TIER1_CAUSE_EMISSION)
         {
@@ -1410,6 +1433,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
             .unroll_copies = passes.unroll_copies,
             .unroll_reductions = passes.unroll_reductions,
             .unroll_added = passes.unroll_added,
+            .sweep = sweep,
         };
         memcpy(counts->unroll_outcomes, passes.unroll_outcomes, sizeof(counts->unroll_outcomes));
         memcpy(counts->vectorize, passes.vectorize, sizeof(counts->vectorize));
@@ -1552,8 +1576,9 @@ static void check_tier1_print_refusal(FILE* stream, const uint8_t* name, uint32_
 }
 
 // --tier1-function-work's line (#4400): a body's tier, typed entries, optimized instructions, records and its pipeline's
-// user instructions by part, with the two halves #4336 replaces; its name last, as its symbol has it.
-static void check_tier1_print_work(FILE* stream, const uint8_t* name, uint32_t length, const char* tier, uint32_t entries, uint32_t records, const CheckTier1Work* work)
+// user instructions by part, with the two halves #4336 replaces; with --tier1-sweeps what the sweeps made of it
+// (CheckTier1Counts.sweep, #4410); its name last, as its symbol has it.
+static void check_tier1_print_work(FILE* stream, const uint8_t* name, uint32_t length, const char* tier, uint32_t entries, uint32_t records, uint32_t sweep, const CheckTier1Work* work)
 {
     uint64_t front = 0;
     uint64_t back = 0;
@@ -1565,6 +1590,10 @@ static void check_tier1_print_work(FILE* stream, const uint8_t* name, uint32_t l
         front += ((BUSTER_CHECK_TIER1_WORK_FRONT >> k) & 1) != 0 ? part : 0;
         back += ((BUSTER_CHECK_TIER1_WORK_BACK >> k) & 1) != 0 ? part : 0;
         fprintf(stream, "\t%s=%" PRIu64, check_tier1_work_names[k], part);
+    }
+    if (sweep != 0)
+    {
+        fprintf(stream, "\tsweeps=%s", sweep == BUSTER_CHECK_TIER1_SWEEP_OUTCOMES ? "failed" : sweep - 1 < TIER1_SWEEP_REFUSALS ? tier1_sweep_refusal_names[sweep - 1] : "unknown");
     }
     fprintf(stream, "\tfront=%" PRIu64 "\tback=%" PRIu64 "\tname=%.*s\n", front, back, (int)length, name != NULL ? (const char*)name : "");
 }
@@ -1679,6 +1708,22 @@ static void check_tier1_print_report(FILE* stream, const CheckTier1Report* repor
             fprintf(stream, "\tsink.%s=%" PRIu64, ir_store_motion_sink_names[k], report->store_motion[tail + 3 + k]);
         }
         fprintf(stream, "\twrite-backs=%" PRIu64 "\n", report->store_motion[tail + 3 + IR_STORE_MOTION_SINK_COUNT]);
+    }
+    // --tier1-sweeps' (#4410), where the sweeps were given a body: those they compiled, those they refused by reason and
+    // those they failed on, which the CFG consumer compiled.
+    uint64_t swept = 0;
+    for (uint32_t k = 0; k < BUSTER_CHECK_TIER1_SWEEP_OUTCOMES; k += 1)
+    {
+        swept += report->sweeps[k];
+    }
+    if (swept != 0)
+    {
+        fprintf(stream, "tier1-sweeps\tfunctions=%" PRIu64 "\ttaken=%" PRIu64, swept, report->sweeps[TIER1_SWEEP_TAKEN]);
+        for (uint32_t k = 1; k < TIER1_SWEEP_REFUSALS; k += 1)
+        {
+            fprintf(stream, "\trefused.%s=%" PRIu64, tier1_sweep_refusal_names[k], report->sweeps[k]);
+        }
+        fprintf(stream, "\tfailed=%" PRIu64 "\n", report->sweeps[BUSTER_CHECK_TIER1_SWEEP_OUTCOMES - 1]);
     }
     // --tier1-work's (#4400): the pipeline's user instructions by part over the bodies it was given, and the two halves
     // #4336 replaces. `uncounted` bodies' counter could not be opened or read (perf_event_open refused): their parts are 0.

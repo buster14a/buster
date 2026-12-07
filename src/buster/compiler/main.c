@@ -1001,6 +1001,8 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #include "buster/compiler/tier1_liveness_test.c"
 #endif
 #include "buster/compiler/tier1_emit.c"
+// #4410: --tier1-sweeps=back's back end, over the same plan.
+#include "buster/compiler/tier1_sweep.c"
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
 #include "buster/compiler/tier1_emit_test.c"
 #include "buster/compiler/tier1_pipeline_test.c"

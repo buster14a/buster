@@ -8701,6 +8701,180 @@ static bool check_test_tier1_work_field(const char* from, const char* prefix, co
     return found;
 }
 
+// --tier1-sweeps=back's fixture (#4410): integer and floating arithmetic, the fixed-register rules (division, shifts
+// by a register), calls with arguments on the stack and through a pointer, loops whose values rotate through their
+// phis, more live values than registers around a call in a loop, a jump table, computed gotos and conversions; each
+// function kept out of line, and each result printed.
+static const char check_test_tier1_sweeps_source[] =
+        "#include <stdio.h>\n"
+        "#include <stdlib.h>\n"
+        "#include <string.h>\n"
+        "#include <stdarg.h>\n"
+        "\n"
+        "__attribute__((noinline)) static long add3(long a, long b, long c) { return a + b * 3 - c; }\n"
+        "__attribute__((noinline)) static long many(long a, long b, long c, long d, long e, long f, long g, long h, long i, long j) { return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j; }\n"
+        "__attribute__((noinline)) static double fmany(double a, double b, double c, double d, double e, double f, double g, double h, double i, double j) { return a - b + c - d + e - f + g - h + i - j; }\n"
+        "__attribute__((noinline)) static int sum(const int* p, int n) { int s = 0; for (int i = 0; i < n; i++) { s += p[i]; } return s; }\n"
+        "__attribute__((noinline)) static unsigned long divs(unsigned long a, unsigned long b, int c) { return a / b + a % b + (a << (c & 31)) + (a >> (c & 7)) + a / 10 + a % 7; }\n"
+        "__attribute__((noinline)) static long signed_divs(long a, long b) { return a / b - a % b + a / 8 + a % 16 + a / -5; }\n"
+        "__attribute__((noinline)) static int sw(int x) { switch (x) { case 0: return 11; case 1: return 22; case 2: return 33; case 3: return 44; case 4: return 55; case 5: return 66; case 6: return 77; case 7: return 88; default: return -1; } }\n"
+        "__attribute__((noinline)) static int collatz(unsigned long n) { int steps = 0; while (n != 1) { n = (n & 1) ? 3 * n + 1 : n / 2; steps++; } return steps; }\n"
+        "__attribute__((noinline)) static double poly(double x, int n) { double r = 0; double p = 1; for (int i = 0; i < n; i++) { r += p * (i + 0.5); p *= x; } return r; }\n"
+        "__attribute__((noinline)) static int vsum(int n, ...) { va_list ap; va_start(ap, n); int s = 0; for (int i = 0; i < n; i++) { s += va_arg(ap, int); } va_end(ap); return s; }\n"
+        "__attribute__((noinline)) static long fib(int n) { long a = 0, b = 1; for (int i = 0; i < n; i++) { long t = a + b; a = b; b = t; } return a; }\n"
+        "__attribute__((noinline)) static void swap_loop(long* out, int n) { long a = 1, b = 2, c = 3; for (int i = 0; i < n; i++) { long t = a; a = b; b = c; c = t; } out[0] = a; out[1] = b; out[2] = c; }\n"
+        "__attribute__((noinline)) static long pressure(long* v, int n)\n"
+        "{\n"
+        "    long a = v[0], b = v[1], c = v[2], d = v[3], e = v[4], f = v[5], g = v[6], h = v[7], i = v[8], j = v[9], k = v[10], l = v[11], m = v[12], o = v[13], p = v[14], q = v[15], r = v[16], s = v[17];\n"
+        "    long acc = 0;\n"
+        "    for (int t = 0; t < n; t++)\n"
+        "    {\n"
+        "        acc += a * b + c * d + e * f + g * h + i * j + k * l + m * o + p * q + r * s;\n"
+        "        a += add3(b, c, d); e ^= f + t; g += h; i -= j; k += l * 2; m ^= o; p += q; r -= s; b++; d--; f += 3; h ^= 5; j++; l--; o += 2; q ^= 9; s++; c += acc & 3;\n"
+        "    }\n"
+        "    return acc + a + b + c + d + e + f + g + h + i + j + k + l + m + o + p + q + r + s;\n"
+        "}\n"
+        "__attribute__((noinline)) static int strcount(const char* s, char c) { int n = 0; for (; *s; s++) { if (*s == c) { n++; } else if (*s == '\\\\') { if (s[1]) { s++; } } } return n; }\n"
+        "typedef int (*Fn)(int);\n"
+        "__attribute__((noinline)) static int apply(Fn f, int x) { return f(x) + f(x + 1); }\n"
+        "__attribute__((noinline)) static int interp(const unsigned char* code, int n)\n"
+        "{\n"
+        "    static void* labels[] = { &&op_add, &&op_sub, &&op_mul, &&op_halt };\n"
+        "    int acc = 1; int pc = 0;\n"
+        "    goto *labels[code[pc]];\n"
+        "op_add: acc += code[pc + 1]; pc += 2; if (pc >= n) { return acc; } goto *labels[code[pc]];\n"
+        "op_sub: acc -= code[pc + 1]; pc += 2; if (pc >= n) { return acc; } goto *labels[code[pc]];\n"
+        "op_mul: acc *= code[pc + 1]; pc += 2; if (pc >= n) { return acc; } goto *labels[code[pc]];\n"
+        "op_halt: return acc;\n"
+        "}\n"
+        "__attribute__((noinline)) static float fmix(float a, float b, int k, unsigned u, long l) { return a * b + (float)k - (float)u + (float)l / 3.0f; }\n"
+        "__attribute__((noinline)) static long conv(double d, float f) { return (long)d + (int)f + (unsigned)(d * d * 2) + (long)(unsigned long)(f * 4); }\n"
+        "__attribute__((noinline)) static int cmpchain(long a, long b, double x, double y) { return (a < b) + 2 * (a == b) + 4 * (x < y) + 8 * (x == y) + 16 * (x != y) + 32 * (a > b ? x > y : x <= y); }\n"
+        "\n"
+        "int main(void)\n"
+        "{\n"
+        "    int fails = 0;\n"
+        "    int arr[64]; for (int i = 0; i < 64; i++) { arr[i] = i * i - 7; }\n"
+        "#define CHECK(e, v) do { long got = (long)(e); printf(\"%s = %ld\\n\", #e, got); } while (0)\n"
+        "    CHECK(add3(5, 7, 9), 17);\n"
+        "    CHECK(many(1, 2, 3, 4, 5, 6, 7, 8, 9, 10), 385);\n"
+        "    CHECK(fmany(1, 2, 3, 4, 5, 6, 7, 8, 9, 10.5) * 2, -11);\n"
+        "    CHECK(sum(arr, 64), 85344 - 448);\n"
+        "    CHECK(divs(1000003, 17, 5), 1000003UL / 17 + 1000003UL % 17 + (1000003UL << 5) + (1000003UL >> 5) + 1000003UL / 10 + 1000003UL % 7);\n"
+        "    CHECK(signed_divs(-1000003, 17), -1000003L / 17 - -1000003L % 17 + -1000003L / 8 + -1000003L % 16 + -1000003L / -5);\n"
+        "    CHECK(sw(0) + sw(3) + sw(7) + sw(9), 11 + 44 + 88 - 1);\n"
+        "    CHECK(collatz(27), 111);\n"
+        "    CHECK(poly(1.5, 10) * 1000, 388444);\n"
+        "    CHECK(vsum(5, 1, 2, 3, 4, 5), 15);\n"
+        "    CHECK(fib(50), 12586269025L);\n"
+        "    long out[3]; swap_loop(out, 4); CHECK(out[0] * 100 + out[1] * 10 + out[2], 231);\n"
+        "    long v[18]; for (int i = 0; i < 18; i++) { v[i] = i * 3 + 1; }\n"
+        "    long expect = 0;\n"
+        "    {\n"
+        "        long a = v[0], b = v[1], c = v[2], d = v[3], e = v[4], f = v[5], g = v[6], h = v[7], i = v[8], j = v[9], k = v[10], l = v[11], m = v[12], o = v[13], p = v[14], q = v[15], r = v[16], s = v[17];\n"
+        "        long acc = 0;\n"
+        "        for (volatile int t = 0; t < 9; t++)\n"
+        "        {\n"
+        "            acc += a * b + c * d + e * f + g * h + i * j + k * l + m * o + p * q + r * s;\n"
+        "            a += b + c * 3 - d; e ^= f + t; g += h; i -= j; k += l * 2; m ^= o; p += q; r -= s; b++; d--; f += 3; h ^= 5; j++; l--; o += 2; q ^= 9; s++; c += acc & 3;\n"
+        "        }\n"
+        "        expect = acc + a + b + c + d + e + f + g + h + i + j + k + l + m + o + p + q + r + s;\n"
+        "    }\n"
+        "    CHECK(pressure(v, 9), expect);\n"
+        "    CHECK(strcount(\"a,b\\\\,c,,d\", ','), 3);\n"
+        "    CHECK(apply(sw, 1), 22 + 33);\n"
+        "    static const unsigned char code[] = { 0, 5, 2, 3, 1, 4, 0, 10, 3, 0 };\n"
+        "    CHECK(interp(code, 10), ((1 + 5) * 3 - 4) + 10);\n"
+        "    CHECK(fmix(1.5f, 2.0f, 7, 3u, 9) * 10, 100);\n"
+        "    CHECK(conv(-3.7, 2.9f), -3 + 2 + (unsigned)(-7.4) + 11);\n"
+        "    CHECK(cmpchain(1, 2, 1.0, 2.0), 1 + 4 + 16 + 32);\n"
+        "    CHECK(cmpchain(3, 3, 2.0, 2.0), 2 + 8 + 32);\n"
+        "    char buf[64]; snprintf(buf, sizeof buf, \"%d-%s-%.2f\", 42, \"x\", 2.5); CHECK(strcmp(buf, \"42-x-2.50\"), 0);\n"
+        "    printf(fails ? \"FAILED %d\\n\" : \"ok\\n\", fails);\n"
+        "    return fails != 0;\n"
+        "}\n";
+
+// --tier1-sweeps (#4410): it needs --tier1 and takes none or back; `none` leaves the object's bytes; with `back` the
+// fixture's program and the labels fixture's print what clang -O0's builds print, the report's tier1-sweeps line says
+// that the sweeps took every function but the variadic definition, which it counts as refused, and that they failed on
+// none; and a function's line of --tier1-function-work says what they made of it.
+static void check_test_driver_tier1_sweeps(CheckTest* test, const char* clang, const char* executable, const char* directory)
+{
+    char source[512];
+    char labels[512];
+    char plain[512];
+    char none[512];
+    snprintf(source, sizeof(source), "%s/tier1-sweeps.c", directory);
+    snprintf(labels, sizeof(labels), "%s/tier1-sweeps-labels.c", directory);
+    snprintf(plain, sizeof(plain), "%s/tier1-sweeps-plain.o", directory);
+    snprintf(none, sizeof(none), "%s/tier1-sweeps-none.o", directory);
+    const bool written = parse_test_write(source, check_test_tier1_sweeps_source, sizeof(check_test_tier1_sweeps_source) - 1) &&
+                         parse_test_write(labels, check_test_tier1_labels_source, sizeof(check_test_tier1_labels_source) - 1);
+    char* text = NULL;
+    char* without[] = { (char*)executable, "--tier1-sweeps=back", "-c", "-o", none, source, NULL };
+    const bool refused = written && check_test_driver_child(without, &text, false, true) == 1 && text != NULL && strstr(text, "error: --tier1-sweeps= needs --tier1") != NULL;
+    free(text);
+    text = NULL;
+    char* unknown[] = { (char*)executable, "--tier1", "--tier1-sweeps=front", "-c", "-o", none, source, NULL };
+    const bool invalid = written && check_test_driver_child(unknown, &text, false, true) == 1 && text != NULL && strstr(text, "error: --tier1-sweeps= takes none or back") != NULL;
+    free(text);
+    text = NULL;
+    check_test_expect(test, refused && invalid, "--tier1-sweeps needs --tier1 and takes none or back");
+    char* plain_arguments[] = { (char*)executable, "--tier1", "-w", "-c", "-o", plain, source, NULL };
+    char* none_arguments[] = { (char*)executable, "--tier1", "--tier1-sweeps=none", "-w", "-c", "-o", none, source, NULL };
+    const bool compiled = written && check_test_driver_child(plain_arguments, &text, false, true) == 0;
+    free(text);
+    text = NULL;
+    const bool compiled_none = compiled && check_test_driver_child(none_arguments, &text, false, true) == 0;
+    free(text);
+    text = NULL;
+    check_test_expect(test, compiled_none && check_test_driver_files_equal(plain, none), "--tier1-sweeps=none leaves the object's bytes as they are");
+    static const char* const names[2] = { "tier1-sweeps", "tier1-sweeps-labels" };
+    const char* const sources[2] = { source, labels };
+    for (uint32_t f = 0; f < 2; f += 1)
+    {
+        char reference[512];
+        char swept[512];
+        snprintf(reference, sizeof(reference), "%s/%s-clang", directory, names[f]);
+        snprintf(swept, sizeof(swept), "%s/%s-back", directory, names[f]);
+        char* clang_arguments[] = { (char*)clang, "-O0", "-w", "-o", reference, (char*)sources[f], "-lm", NULL };
+        char* swept_arguments[] = { (char*)executable, "--tier1", "--tier1-sweeps=back", "--tier1-report", "-w", "-o", swept, (char*)sources[f], "-lm", NULL };
+        const bool referenced = written && check_test_driver_spawn(clang_arguments, &text) == 0;
+        free(text);
+        text = NULL;
+        char expected[2048] = { 0 };
+        char actual[2048] = { 0 };
+        const bool ran = referenced && check_test_driver_capture(reference, expected, sizeof(expected)) && expected[0] != 0;
+        check_test_expect(test, ran, "clang's build of the sweeps' fixture runs");
+        const bool built = ran && check_test_driver_child(swept_arguments, &text, false, true) == 0 && text != NULL;
+        check_test_expect(test, built && check_test_driver_capture(swept, actual, sizeof(actual)) && strcmp(actual, expected) == 0,
+                          "the sweeps' build of the fixture prints clang's build's output");
+        uint64_t functions = 0;
+        uint64_t taken = 0;
+        uint64_t variadic = 0;
+        uint64_t failed = 0;
+        const bool reported = built && check_test_tier1_work_field(text, "tier1-sweeps\t", "functions", &functions) && check_test_tier1_work_field(text, "tier1-sweeps\t", "taken", &taken) &&
+                              check_test_tier1_work_field(text, "tier1-sweeps\t", "refused.variadic-definition", &variadic) && check_test_tier1_work_field(text, "tier1-sweeps\t", "failed", &failed);
+        check_test_expect(test, reported && functions != 0 && failed == 0, "the sweeps fail on none of the fixture's functions");
+        if (f == 0)
+        {
+            check_test_expect(test, reported && variadic == 1 && taken + variadic == functions, "the sweeps take every function of their fixture but the variadic definition");
+        }
+        else
+        {
+            check_test_expect(test, reported && taken != 0, "the sweeps take the labels fixture's functions");
+        }
+        free(text);
+        text = NULL;
+    }
+    char* work_arguments[] = { (char*)executable, "--tier1", "--tier1-sweeps=back", "--tier1-function-work", "-w", "-c", "-o", none, source, NULL };
+    const bool worked = written && check_test_driver_child(work_arguments, &text, false, true) == 0 && text != NULL;
+    const char* swept_line = worked ? strstr(text, "\tsweeps=taken\t") : NULL;
+    const char* refused_line = worked ? strstr(text, "\tsweeps=variadic-definition\t") : NULL;
+    check_test_expect(test, swept_line != NULL && refused_line != NULL, "--tier1-function-work says what the sweeps made of each function");
+    free(text);
+}
+
 // --tier1-work and --tier1-function-work (#4400): they need --tier1; the object is the same bytes with and without
 // them; the report has a tier1-work line and a line for each of the unit's functions in source order, each with its
 // parts; and where the host lets a thread count its instructions (`uncounted` 0), the functions' parts sum to the
