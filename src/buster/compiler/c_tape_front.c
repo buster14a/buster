@@ -503,6 +503,7 @@ struct TapeFront
     bool trial;                // an expansion is being tried on its own: a failure is the trial's, not the unit's
     bool trial_failed;
     bool pragma_operator;      // the pragma being taken is a _Pragma's
+    bool nonnull_open;         // a #pragma clang assume_nonnull region is open (front_pragma_nonnull)
     bool planning;             // the trial is of an invocation whose arguments are its parameters' markers
     bool plan_nested;          // and it read an invocation's arguments
     uint32_t substituting;     // the macro whose body front_substitute read last
@@ -8909,7 +8910,8 @@ static __attribute__((noinline, cold)) void front_pragma_weak(TapeFront* F, cons
 // it, alone or in parentheses, or none (a state, enable); `#pragma nounroll` and `#pragma nounroll_and_jam` (disable).
 // A count is an int's integer literal, 0 among them, and unroll's 0 and 1 are its disable. A nounroll with tokens
 // after it, and a count in parentheses with tokens after them, are dropped as clang drops them: no hint, and clang's
-// warning (-Wignored-pragmas, on by default), so that such a unit leaves but under -w. The hints are
+// warning (-Wignored-pragmas, on by default), so that such a unit leaves but under -w. A count with a `)` after it and
+// no `(` is the count's hint and that warning (#4248). The hints are
 // a TAPE_PRAGMA_LOOP token, as #pragma clang loop's, which the generator joins with the loop's others and checks for
 // a loop after them; any other form leaves.
 static __attribute__((noinline, cold)) void front_pragma_unroll(TapeFront* F, const FrontSink* sink, uint32_t start, bool counted, bool jam, bool disable)
@@ -8918,8 +8920,10 @@ static __attribute__((noinline, cold)) void front_pragma_unroll(TapeFront* F, co
     const uint32_t rest = n - start;
     const uint32_t shift = jam ? 9u : 6u;
     const bool parenthesized = counted && rest >= 3 && sink->kinds[start] == TAPE_LPAREN && sink->kinds[start + 1u] == TAPE_INT && sink->kinds[start + 2u] == TAPE_RPAREN;
-    const bool plain = counted && rest == 1 && sink->kinds[start] == TAPE_INT;
+    const bool stray = counted && rest == 2 && sink->kinds[start] == TAPE_INT && sink->kinds[start + 1u] == TAPE_RPAREN;
+    const bool plain = counted && (rest == 1 || stray) && sink->kinds[start] == TAPE_INT;
     const bool dropped = (!counted && rest != 0) || (parenthesized && rest > 3);
+    const bool warned = dropped || stray;
     const uint32_t value = plain ? sink->data[start] : parenthesized ? sink->data[start + 1u] : 0u;
     uint32_t bits = 0;
     if (rest == 0)
@@ -8930,13 +8934,38 @@ static __attribute__((noinline, cold)) void front_pragma_unroll(TapeFront* F, co
     {
         bits = (!jam && value <= 1u ? 5u : 2u) << shift;
     }
-    if ((bits == 0 && !dropped) || (dropped && !F->request->quiet))
+    if ((bits == 0 && !dropped) || (warned && !F->request->quiet))
     {
         front_bail(F, "a loop hint pragma the path doesn't read, or one clang drops with a warning");
     }
     else if (bits != 0)
     {
         const FrontTok tok = { .kind = TAPE_PRAGMA_LOOP, .data = bits };
+        front_emit(F, &tok);
+    }
+}
+
+// #pragma clang assume_nonnull begin and end (#4248): a region in which clang takes a simple pointer of a declaration
+// at file scope (an object's, a parameter's, a function's result, a member's) as _Nonnull. The full pipeline keeps
+// the region's history alone (c_check_pragma_input.c), and clang's only default warnings that read the nullability
+// are -Wnonnull's, of a null pointer constant passed as a parameter or returned as a result: the generator leaves the
+// unit at a function's type or a typedef inside a region (TapeCC.nonnull). The region is the main file's, where
+// clang checks no completeness: a region opened in another file, nested, ended where none is open, open at an
+// #include or at the file's end (clang's errors), or a form other than these two leaves. The tokens are a
+// TAPE_PRAGMA_NONNULL, its data 1 for begin.
+static __attribute__((noinline, cold)) void front_pragma_nonnull(TapeFront* F, const FrontSink* sink)
+{
+    const char* const word = sink->count == 3 && front_kind_is_name(sink->kinds[2]) ? tape_ident_text(&F->tape->idents, sink->data[2]) : "";
+    const bool begin = strcmp(word, "begin") == 0;
+    const bool end = strcmp(word, "end") == 0;
+    if (!((begin && !F->nonnull_open && F->file_depth == 1u) || (end && F->nonnull_open)))
+    {
+        front_bail(F, "a #pragma clang assume_nonnull the path doesn't take (another form, nested, unmatched, or outside the main file)");
+    }
+    else
+    {
+        F->nonnull_open = begin;
+        const FrontTok tok = { .kind = TAPE_PRAGMA_NONNULL, .data = begin ? 1u : 0u };
         front_emit(F, &tok);
     }
 }
@@ -9104,22 +9133,25 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
             front_bail(F, "a #pragma the front doesn't take");
         }
     }
-    else if (strcmp(first, "clang") == 0 && strcmp(second, "loop") == 0 && n > 2 && (n - 2u) % 4u == 0)
+    else if (strcmp(first, "clang") == 0 && strcmp(second, "loop") == 0 && n > 2)
     {
         // Loop hints change no meaning, but clang checks them (#3820): NAME(ARGUMENT) each, a state word its category
         // takes or a positive integer literal for a count (a name there is a constant the full pipeline doesn't read),
         // no category's state or count twice, no incompatible pair; and a loop follows, which the generator checks of
-        // the TAPE_PRAGMA_LOOP token carrying the hints (one pragma's joined with the next's).
+        // the TAPE_PRAGMA_LOOP token carrying the hints (one pragma's joined with the next's). vectorize_width's count
+        // may have `, fixed` or `, scalable` after it, or be one of those words alone, a count without its number;
+        // licm takes disable (#4248), as the full pipeline's table (c_check_loop_input.c) has them.
         static const char* const hints[] = { "vectorize", "interleave", "unroll", "unroll_count", "vectorize_width", "interleave_count", "distribute", "vectorize_predicate",
-                                             "unroll_and_jam", "unroll_and_jam_count", "pipeline", "pipeline_initiation_interval" };
-        static const uint8_t categories[] = { 0, 1, 2, 2, 0, 1, 4, 5, 3, 3, 6, 6 };
-        static const uint8_t counted[] = { 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0, 1 };
+                                             "unroll_and_jam", "unroll_and_jam_count", "pipeline", "pipeline_initiation_interval", "licm" };
+        static const uint8_t categories[] = { 0, 1, 2, 2, 0, 1, 4, 5, 3, 3, 6, 6, 7 };
+        static const uint8_t counted[] = { 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0, 1, 0 };
         // The state words each state hint takes: enable 1, disable 2, assume_safety 4, full 8.
-        static const uint8_t words[] = { 7, 7, 11, 0, 0, 0, 3, 3, 11, 0, 2, 0 };
+        static const uint8_t words[] = { 7, 7, 11, 0, 0, 0, 3, 7, 11, 0, 2, 0, 2 };
         bool ok = true;
         bool refused = false;
         uint32_t mask = 0;
-        for (uint32_t i = 2; ok && i < n; i += 4)
+        uint32_t i = 2;
+        while (ok && i < n)
         {
             const char* const hint = front_kind_is_name(sink->kinds[i]) ? tape_ident_text(idents, sink->data[i]) : "";
             uint32_t found = UINT32_MAX;
@@ -9127,21 +9159,31 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
             {
                 found = strcmp(hint, hints[h]) == 0 ? h : found;
             }
-            ok = found != UINT32_MAX && sink->kinds[i + 1u] == TAPE_LPAREN && (front_kind_is_name(sink->kinds[i + 2u]) || sink->kinds[i + 2u] == TAPE_INT) && sink->kinds[i + 3u] == TAPE_RPAREN;
+            const bool width = found == 4u;
+            const bool opened = found != UINT32_MAX && i + 3u < n && sink->kinds[i + 1u] == TAPE_LPAREN;
+            const bool named = opened && front_kind_is_name(sink->kinds[i + 2u]);
+            // vectorize_width's `fixed` or `scalable`, alone or after the count: a name no macro has.
+            const uint32_t at = i + 2u + (uint32_t)(opened && sink->kinds[i + 2u] == TAPE_INT && sink->kinds[i + 3u] == TAPE_COMMA) * 2u;
+            const char* const kind_word = width && at + 1u < n && front_kind_is_name(sink->kinds[at]) && front_macro_of(F, sink->data[at]) == 0 ? tape_ident_text(idents, sink->data[at]) : "";
+            const bool scalable = strcmp(kind_word, "fixed") == 0 || strcmp(kind_word, "scalable") == 0;
+            const bool paired = scalable && at != i + 2u && sink->kinds[at + 1u] == TAPE_RPAREN;
+            const uint32_t length = paired ? 6u : 4u;
+            ok = opened && (paired || ((named || sink->kinds[i + 2u] == TAPE_INT) && sink->kinds[i + 3u] == TAPE_RPAREN));
             if (ok)
             {
                 uint32_t word = 0;
-                if (front_kind_is_name(sink->kinds[i + 2u]))
+                if (named)
                 {
                     const char* const argument = tape_ident_text(idents, sink->data[i + 2u]);
                     word = strcmp(argument, "enable") == 0 ? 1u : (strcmp(argument, "disable") == 0 ? 2u : (strcmp(argument, "assume_safety") == 0 ? 4u : (strcmp(argument, "full") == 0 ? 8u : 0u)));
                 }
                 const uint32_t c = categories[found];
                 const bool count = counted[found] != 0;
-                ok = count ? sink->kinds[i + 2u] == TAPE_INT && sink->data[i + 2u] != 0 : (word & words[found]) != 0;
+                ok = count ? (sink->kinds[i + 2u] == TAPE_INT && sink->data[i + 2u] != 0) || (named && scalable) : (word & words[found]) != 0;
                 const uint32_t bits = count ? 2u << (3u * c) : ((1u | (word == 2u ? 4u : 0u)) << (3u * c));
                 mask = tape_loop_hints_combine(mask, bits, &refused);
             }
+            i += length;
         }
         if (!ok || refused)
         {
@@ -9189,6 +9231,10 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
              (strcmp(first, "clang") == 0 && strcmp(second, "fp") == 0) || strcmp(first, "float_control") == 0)
     {
         front_pragma_fp(F, sink, first, second);
+    }
+    else if (strcmp(first, "clang") == 0 && strcmp(second, "assume_nonnull") == 0)
+    {
+        front_pragma_nonnull(F, sink);
     }
     else if (strcmp(first, "pack") == 0)
     {
@@ -10611,6 +10657,11 @@ static void front_include(TapeFront* F, FrontFile* file, const uint8_t* at, bool
     {
         front_bail(F, "an #include the front doesn't take");
     }
+    else if (F->nonnull_open)
+    {
+        // clang's error: no file is included inside a #pragma clang assume_nonnull region (front_pragma_nonnull).
+        front_bail(F, "an #include inside a #pragma clang assume_nonnull region");
+    }
     else
     {
         int fd = -1;
@@ -10695,6 +10746,11 @@ static void front_file_end(TapeFront* F)
     {
         // clang says a #pragma pack(push) left open at the unit's end (-Wpragma-pack, #3820).
         front_bail(F, "a #pragma pack(push) without its pop at the unit's end");
+    }
+    else if (F->nonnull_open)
+    {
+        // clang's error: a #pragma clang assume_nonnull region not ended in its file (front_pragma_nonnull).
+        front_bail(F, "a #pragma clang assume_nonnull region open at its file's end");
     }
     else
     {

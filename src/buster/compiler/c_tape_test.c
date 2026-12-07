@@ -1201,6 +1201,50 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return 0.5 ? x : -x;\n}\n",
         .reason = "truth under FENV_ACCESS",
     },
+    // #4248: a count with a `)` after it is clang's warning (taken under -w); a #pragma clang assume_nonnull region
+    // around a function's type or a typedef (-Wnonnull reads the nullability clang gives them), one inside a function,
+    // nested, ended where none is open, open at its file's end, or around an #include (clang's errors).
+    {
+        .name = "a #pragma unroll count with a stray parenthesis (clang's warning)",
+        .source = "long run(long x)\n{\n    long s = 0;\n#pragma unroll 4)\n    for (long i = 0; i < x; i++) s += i;\n    return s;\n}\n",
+        .reason = "with a warning",
+        .loud = true,
+    },
+    {
+        .name = "a function's declaration inside a #pragma clang assume_nonnull region",
+        .source = "#pragma clang assume_nonnull begin\nlong twice(long* p);\n#pragma clang assume_nonnull end\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a function's type inside a #pragma clang assume_nonnull",
+    },
+    {
+        .name = "a typedef inside a #pragma clang assume_nonnull region",
+        .source = "#pragma clang assume_nonnull begin\ntypedef long* Slot;\n#pragma clang assume_nonnull end\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a typedef inside a #pragma clang assume_nonnull",
+    },
+    {
+        .name = "a #pragma clang assume_nonnull region inside a function",
+        .source = "long run(long x)\n{\n#pragma clang assume_nonnull begin\n    long* p = &x;\n#pragma clang assume_nonnull end\n    return *p;\n}\n",
+        .reason = "assume_nonnull inside a function",
+    },
+    {
+        .name = "a nested #pragma clang assume_nonnull region (clang's error)",
+        .source = "#pragma clang assume_nonnull begin\n#pragma clang assume_nonnull begin\nlong* p;\n#pragma clang assume_nonnull end\n#pragma clang assume_nonnull end\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "assume_nonnull the path doesn't take",
+    },
+    {
+        .name = "a #pragma clang assume_nonnull end without its begin (clang's error)",
+        .source = "#pragma clang assume_nonnull end\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "assume_nonnull the path doesn't take",
+    },
+    {
+        .name = "a #pragma clang assume_nonnull region open at the file's end (clang's error)",
+        .source = "long run(long x)\n{\n    return x;\n}\n#pragma clang assume_nonnull begin\n",
+        .reason = "open at its file's end",
+    },
+    {
+        .name = "an #include inside a #pragma clang assume_nonnull region (clang's error)",
+        .source = "#pragma clang assume_nonnull begin\n#include <stddef.h>\n#pragma clang assume_nonnull end\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "an #include inside a #pragma clang assume_nonnull",
+    },
     {
         .name = "__builtin_constant_p under strict exceptions",
         .source = "#pragma clang fp exceptions(strict)\nlong run(long x)\n{\n    return x + __builtin_constant_p(1.0 / 3.0);\n}\n",

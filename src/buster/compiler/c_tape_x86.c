@@ -998,6 +998,7 @@ struct TapeCC
     uint32_t fp_depth;
     uint8_t fp_stack[16];
     bool fp_used;              // a pragma changed the state: an intrinsic header's function (TAPE_RAW_FUNC) leaves
+    bool nonnull;              // inside a #pragma clang assume_nonnull region: a function's type or a typedef leaves
     // Static nodebug functions' bodies, set aside as tokens at their definitions and compiled at the unit's end
     // where something used them (tape_cc_defer, tape_cc_deferred_run): clang's intrinsic headers define thousands.
     TapeDeferred* deferred;

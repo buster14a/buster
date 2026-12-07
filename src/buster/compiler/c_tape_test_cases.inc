@@ -3790,6 +3790,72 @@
           "}\n",
     },
     {
+        // #4248: #pragma clang loop's licm, vectorize_predicate's assume_safety and vectorize_width's fixed and scalable,
+        // alone and after the count, and a count in hexadecimal, as the full pipeline's table has them; clang is silent.
+        .name = "#pragma clang loop's licm, assume_safety predicates and scalable widths",
+        .argument = 10,
+        .expected = 185,
+        .loud = true,
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long s = 0;\n"
+          "#pragma clang loop licm(disable) vectorize_predicate(assume_safety)\n"
+          "    for (long i = 0; i < x; i++) s += i;\n"
+          "#pragma clang loop vectorize_width(4, scalable) interleave_count(2)\n"
+          "    for (long i = 0; i < x; i++) s += 3 * i;\n"
+          "#pragma clang loop vectorize_width(fixed) unroll_count(0x10)\n"
+          "    while (x > 5) x -= 1;\n"
+          "#pragma clang loop vectorize_width(scalable)\n"
+          "#pragma clang loop vectorize_predicate(disable) licm(disable)\n"
+          "    do { s += x; } while (0);\n"
+          "    return s;\n"
+          "}\n",
+    },
+    {
+        // #4248: a count with a `)` after it and no `(`: clang keeps the count's hint (a loop must follow) and warns.
+        .name = "#pragma unroll's count with a stray parenthesis after it",
+        .argument = 10,
+        .expected = 48,
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long s = 0;\n"
+          "#pragma unroll 4)\n"
+          "    for (long i = 0; i < x; i++) s += i;\n"
+          "#pragma unroll 1)\n"
+          "    while (x > 3) x -= 1;\n"
+          "    return s + x;\n"
+          "}\n",
+    },
+    {
+        // #4248: a #pragma clang assume_nonnull region of objects, a record's member and an array: clang's _Nonnull
+        // pointers change nothing it makes.
+        .name = "#pragma clang assume_nonnull around objects and a record",
+        .argument = 10,
+        .expected = 70,
+        .loud = true,
+        .source =
+          "#pragma clang assume_nonnull begin\n"
+          "long *slot;\n"
+          "struct Pair\n"
+          "{\n"
+          "    long *first;\n"
+          "    long second;\n"
+          "};\n"
+          "static long table[3];\n"
+          "#pragma clang assume_nonnull end\n"
+          "static long local;\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Pair pair = { &local, x };\n"
+          "    slot = pair.first;\n"
+          "    *slot = x * 3;\n"
+          "    table[1] = *slot;\n"
+          "    return local + pair.second + table[1];\n"
+          "}\n",
+    },
+    {
         .name = "typeof of names, aliases and a protected function",
         .argument = 5,
         .expected = 172,

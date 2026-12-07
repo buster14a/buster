@@ -335,6 +335,11 @@ static inline uint32_t tape_cc_qualify(TapeCC* cc, uint32_t type, uint32_t quali
 static uint32_t tape_cc_type_new(TapeCC* cc, TapeType record, uint32_t cls)
 {
     uint32_t type = BUSTER_TAPE_T_UNSUPPORTED;
+    if (__builtin_expect(cls == TAPE_CLASS_FUNCTION && cc->nonnull, 0))
+    {
+        // clang takes its simple pointers as _Nonnull: -Wnonnull's warnings read them (front_pragma_nonnull, #4248).
+        tape_cc_bail(cc, "a function's type inside a #pragma clang assume_nonnull region");
+    }
     // (Below the enums' entries, BUSTER_TAPE_ENUM_FIRST up: one compare with a constant, as the table's size was.)
     if (cc->type_count < BUSTER_TAPE_ENUM_FIRST)
     {
@@ -2280,7 +2285,16 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
             cc->pos += 1;
             break;
         case TAPE_KW_THREAD_LOCAL: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_THREAD) != 0); spec->flags |= BUSTER_TAPE_SPEC_THREAD; cc->pos += 1; break;
-        case TAPE_KW_TYPEDEF: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_TYPEDEF; cc->pos += 1; break;
+        case TAPE_KW_TYPEDEF:
+            BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0);
+            spec->storage = TAPE_STORAGE_TYPEDEF;
+            if (__builtin_expect(cc->nonnull, 0))
+            {
+                // (A typedef's simple pointer: clang's rules for the uses of its name are not the path's, #4248.)
+                tape_cc_bail(cc, "a typedef inside a #pragma clang assume_nonnull region");
+            }
+            cc->pos += 1;
+            break;
         case TAPE_KW_EXTERN: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_EXTERN; cc->pos += 1; break;
         case TAPE_KW_STATIC: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_STATIC; cc->pos += 1; break;
         case TAPE_KW_AUTO: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_AUTO; cc->pos += 1; break;

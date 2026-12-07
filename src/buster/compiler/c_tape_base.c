@@ -175,6 +175,7 @@ typedef enum TapeKind
     TAPE_PRAGMA_WEAK_ALIAS, // after TAPE_PRAGMA_WEAK, for #pragma weak ALIAS = TARGET: data the target's identifier
     TAPE_PRAGMA_FP,        // a floating-point pragma (STDC's, clang fp, float_control): data what it sets, BUSTER_TAPE_FP_*
                            // (front_pragma_fp, tape_cc_pragma_fp; #4248)
+    TAPE_PRAGMA_NONNULL,   // #pragma clang assume_nonnull: data 1 for begin, 0 for end (front_pragma_nonnull; #4248)
     TAPE_RAW_BYTES,        // data: index into Tape.raw_bytes; comma-terminated 0x00..0xff byte-array run (#3743)
     TAPE_RAW_FUNC,         // data: index into Tape.raw_funcs; deferred system-header static inline nodebug fn (#3743)
 
@@ -185,12 +186,12 @@ typedef enum TapeKind
 
 _Static_assert(TAPE_KIND_COUNT <= TAPE_FRONT_FIRST, "the public kinds fit below the front's own");
 
-// #pragma clang loop's hints, three bits for each of its seven categories (vectorize, interleave, unroll,
-// unroll_and_jam, distribute, vectorize_predicate, pipeline): bit 3c a state given (enable, disable, ...), 3c + 1 a
+// #pragma clang loop's hints, three bits for each of its eight categories (vectorize, interleave, unroll,
+// unroll_and_jam, distribute, vectorize_predicate, pipeline, licm): bit 3c a state given (enable, disable, ...), 3c + 1 a
 // count, 3c + 2 the state disable. Two sets of one loop's hints joined: clang's error where a category's state or count
 // comes twice (duplicate directives), or a state and a count together where the category is unroll's or
 // unroll_and_jam's or the state is disable (incompatible directives). `refused` says so (#3820).
-#define BUSTER_TAPE_LOOP_STATES 0x49249u
+#define BUSTER_TAPE_LOOP_STATES 0x249249u
 static inline uint32_t tape_loop_hints_combine(uint32_t a, uint32_t b, bool* refused)
 {
     const uint32_t joined = a | b;
@@ -332,6 +333,7 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_PRAGMA_WEAK] = "#pragma weak",
     [TAPE_PRAGMA_WEAK_ALIAS] = "#pragma weak's target",
     [TAPE_PRAGMA_FP] = "#pragma STDC FENV_ACCESS",
+    [TAPE_PRAGMA_NONNULL] = "#pragma clang assume_nonnull",
     [TAPE_RAW_BYTES] = "<raw-bytes>",
     [TAPE_RAW_FUNC] = "<raw-func>",
 };

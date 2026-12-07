@@ -8785,6 +8785,11 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
             case TAPE_PRAGMA_FP:
                 tape_cc_pragma_fp(cc, false);
                 break;
+            case TAPE_PRAGMA_NONNULL:
+                // (A region that starts or ends inside a function: its declarations aren't clang's to take as nonnull,
+                // but a function's parameters declared there are; not the path's, #4248.)
+                tape_cc_bail(cc, "a #pragma clang assume_nonnull inside a function");
+                break;
             case TAPE_PRAGMA_WEAK:
                 // (Clang looks the name up among the block's own: the path takes the file scope's alone, #4248.)
                 tape_cc_bail(cc, "a #pragma weak inside a function");
@@ -9062,6 +9067,11 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* re
                 else if (kind == TAPE_PRAGMA_FP)
                 {
                     tape_cc_pragma_fp(cc, true);
+                }
+                else if (kind == TAPE_PRAGMA_NONNULL)
+                {
+                    cc->nonnull = cc->data[cc->pos] != 0;
+                    cc->pos += 1;
                 }
                 else
                 {
