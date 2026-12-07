@@ -1144,8 +1144,10 @@ decision in the [paired reader guide](../performance/readers.md#input-identity-a
 The [disabled integration-canary study](../performance/integration-canary.md)
 (#2042) adds an offline `paired canary` evaluator for frozen whole-suite
 calibration trials. Its result is informational only; it requests no hardware
-and changes no required check or nightly obligation. Native detection and
-capacity evidence remain outstanding.
+and changes no required check or nightly obligation. The native study of
+December 2026 ran 251 three-sentinel trials on the 9700X, about 37 s of lock
+each: no false alert and every 3% runtime slowdown detected, but an hour
+without huge pages on the shared host left its statistical targets unmet.
 
 ## Hosted measurement bundle qualification
 

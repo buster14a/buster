@@ -2,19 +2,24 @@
 
 ## Decision and evidence boundary
 
-**Informational only; the experiment remains disabled.** This reader prepares a
-reproducible review of a bounded canary. It does not establish native acceptance,
-enable a required check, request a host, dispatch CI or promote a baseline.
-[#2042](https://github.com/buster14a/buster/issues/2042) remains open for native
-calibration and capacity evidence. The [hosted merge-queue contract](../commands/ci.md#the-merge-queue),
-nightly inventory and per-main-state coverage remain unchanged.
+**Informational only; the experiment remains disabled.** The
+[native study](#the-native-study-december-2026) of 7 December 2026 ran the
+frozen three-sentinel suite on Benchpress, one whole suite per `exclusive.sh`
+acquisition, and replayed this reader on its [record][native]. In 251 trials
+the suite raised no false alert, detected every 3% runtime slowdown and found
+the candidate acceptable, but it did not meet its statistical targets: four
+inconclusive A/A trials and five missed compile slowdowns, all in one hour when
+the shared host ran out of huge pages, leave the reader's verdict inconclusive.
+Nothing requests a host, enables a required check, dispatches CI or promotes a
+baseline: merge admission remains the [hosted merge-queue contract](../commands/ci.md#the-merge-queue),
+independent of the 9700X, and the nightly inventory, long campaigns and
+per-main-state coverage remain unchanged.
 
-The 90–180 second measurement budget is an experimental target for **one whole
-sentinel suite**, not an observed cost, a bound on the full calibration study or
-a demonstrated 1% detection floor. The implementation and its constructed
-fixtures were evaluated without accessing or queueing Benchpress.
+The 90–180 second measurement budget bounds **one whole sentinel suite**; the
+native suite measured for about 35 seconds a trial and held the lock for about
+37. It is not a bound on a calibration study, which ran 251 such trials.
 
-### Evidence audited on 30 November 2026
+### Evidence before the native study (30 November 2026)
 
 | Evidence | What it establishes | What remains unknown |
 | --- | --- | --- |
@@ -246,39 +251,163 @@ Unknown values never become measured zero; interpret totals with their counts.
 These durations do not replace the [existing queue/capacity accounting](../commands/ci.md#queue-and-execution-timing)
 or the nightly ledger's backlog and interference evidence.
 
-## Completing the native study later
+## The native study (December 2026)
 
-The delivery prerequisites remain [#2035](https://github.com/buster14a/buster/issues/2035)
-(immutable off-host artifacts), [#2036](https://github.com/buster14a/buster/issues/2036)
-(bounded lock acquisitions), [#2038](https://github.com/buster14a/buster/issues/2038)
-(compiler portfolio) and [#2039](https://github.com/buster14a/buster/issues/2039)
-(generated-program portfolio). The paired reader from closed #2037 and hosted
-capacity evidence from closed #2034 are inputs, not substitutes for these gaps.
+The [native record][native] holds the frozen experiment, every attempt's raw
+observations and receipts, the scripts that prepared, ran and replayed it, four
+pilots and three noise probes. `scripts/replay.sh` rebuilds the campaign registry
+and this reader's report from it.
 
-For a separately authorized native collection:
+### Suite
 
-1. Select the sentinel cases from the qualified portfolios. Document the useful
-   work, supported mode, independent output oracle, layout population, warm/cold
-   conditions and excluded workloads. Predeclare practical budgets, injected
-   effects, trial counts and failure/retest policy before observing outcomes.
-2. Freeze the exact base/integration candidate and degraded variants. Prepare
-   their immutable bundles off-host through #2035, pinning toolchain, linker,
-   target flags, inputs and harness; verify equivalent outputs and resources.
-3. Execute one complete suite per acquisition through #2036 and the existing
-   exclusive lock. Include contemporaneous controls, fixed paired ordering,
-   warmups and verified outputs. On cancellation, terminate/reap descendants
-   before release. Never release a nested lock while the runner hook owns it.
-4. Preserve every fixed slot, raw observation and receipt, including failures,
-   lost trials and costs. Record lock wait/hold and sentinel spans at capture,
-   and collect existing nightly/request and hosted-preparation demand alongside.
-5. Replay this reader off-host, review its assumptions against the native
-   receipts, and report detection/false-alert bounds, inconclusive frequency,
-   actual cost and queue/backlog effects. Keep long/deep campaigns and current
-   nightly coverage separate. Changed identities require a new experiment.
-6. Publish the evidence and an explicit maintainer decision. An informational
-   result or an explicitly requested hold enables no mandatory policy; any
-   narrow required check needs a separate authorized policy change.
+Each trial runs three sentinels in one `exclusive.sh` acquisition on Benchpress,
+on CPU 2 with its SMT sibling offline, each in its own `time-runs` capture over
+eight relative layouts with `main`, head and `main-again` roles:
+
+| Sentinel | Category | Work | Layouts, copies, rounds | Capture |
+| --- | --- | --- | --- | --- |
+| `sqlite-object` | compile throughput | `--lanes 1 -c sqlite3.c` from the pinned corpus (14 ms) | 8 checker placements, 2, 11 | about 9 s |
+| `lua-unit-object` | compile latency | `--tier1 --lanes 1 -c lparser.c` from Lua 5.4.8 (13.7 ms) | 8 checker placements, 2, 15 | about 11 s |
+| `lua-arithmetic` | generated runtime | Lua 5.4.8 built by the compiler under test, running an integer and floating-point script (29 ms) | 8 link orders, 4, 3 | about 11 s |
+
+The practical budget is **1.5% of wall time**. At 1%, the pilots' A/A controls
+alone crossed the budget in three of nine compiler comparisons, while every 3%
+slowdown's lower bound stayed at 2.17% or more. Each sentinel's distinct
+executables are output-checked against digests fixed off-host before its
+capture. The deliberate slowdown spins at exit for 3% of the process's own time:
+in the compiler's `main` for the compile sentinels, and in an object that every
+side's Lua program links last, with a data-only scale, for the runtime
+sentinel. The candidate is `main` at #4362, against base `main` at #4360.
+
+### Results
+
+All 251 slots ran once, in schedule order, from 10:28 to 15:12 UTC, and the
+reader accepted every trial's evidence: none was contaminated or over budget,
+and calibration is complete. The targets are those of the frozen experiment,
+the illustrative design above.
+
+| Claim | Valid trials | Outcome | Bound (one-sided, 1.25% tail) | Target met |
+| --- | --- | --- | --- | --- |
+| No suite false alert (A/A) | 100 | 96 pass, 0 regressions, 4 inconclusive | ≤ 4.29% | no: an inconclusive A/A trial fails it |
+| 3% `sqlite-object` slowdown detected | 50 | 47 regressions, 3 inconclusive | ≥ 81.79% | no (≥ 90%) |
+| 3% `lua-unit-object` slowdown detected | 50 | 48 regressions, 2 inconclusive | ≥ 84.72% | no (≥ 90%) |
+| 3% `lua-arithmetic` slowdown detected | 50 | 50 regressions | ≥ 91.61% | yes |
+| Candidate, #4362 against #4360 | 1 | acceptable on all three sentinels | | |
+
+The report's `verdict` is therefore `inconclusive`, its `candidate_verdict`
+`acceptable`. Each sentinel's effects and uncertainty, on the ratio scale the
+reader judges (half-widths in log-ratio percent); "flagged" and "passes" shift
+its 200 comparisons of `main` with itself (A/A trials and the other sentinels'
+slowdowns) by a hypothetical proportional effect:
+
+| Sentinel | A/A effect median, half-width median (max) | 3% slowdowns, median [min, max] | Flagged in 90% / all from | Passes in 90% below | Candidate |
+| --- | --- | --- | --- | --- | --- |
+| `sqlite-object` | −0.04%, 0.44% (1.57) | +3.06% [+2.67, +3.37] | 2.25% / 2.78% | 0.78% | −0.03% [−0.55, +0.48] |
+| `lua-unit-object` | +0.12%, 0.77% (1.27) | +2.94% [+2.46, +3.19] | 2.42% / 2.87% | 0.25% | −0.20% [−0.76, +0.37] |
+| `lua-arithmetic` | −0.03%, 0.44% (1.07) | +2.92% [+2.69, +3.19] | 2.21% / 2.98% | 0.83% | +0.04% [−0.18, +0.25] |
+
+Every inconclusive A/A trial and every missed slowdown fell in trials 159–219
+(13:26–14:26 UTC). Other sessions' files then held about 15 GB of `/dev/shm`,
+swap was full, and the host had almost no free 2 MB blocks: about 70% of each
+trial's transparent-huge-page faults fell back to small pages, `sqlite-object`'s
+capture slowed from a median 9.01 s to 9.34 s, and the compile sentinels'
+intervals and controls widened. In the other 190 trials all 76 A/A trials
+passed and all 113 slowdowns were detected. That split was made afterwards and
+is not part of the frozen experiment; even those trials alone would bound false
+alerts at ≤ 5.60% and detection at ≥ 88.23%. The trial rejects captures that
+share the CPUs, not ones whose processes ran without huge pages.
+
+### Cost and queue impact
+
+| Per trial | Median | p90 | Max | Total over 251 |
+| --- | --- | --- | --- | --- |
+| Exclusive hold (lease) | 37.2 s | 37.8 s | 45.4 s | 2 h 36 min |
+| Measurement, first capture to last | 35.2 s | 35.5 s | 35.7 s | 2 h 27 min |
+| Wait for the lock | 0.0 s | 24.6 s | 124.2 s | 44 min |
+
+The captures took 9.0, 11.5 and 11.3 seconds (medians), each after a one-second
+quiet check; no capture met 0.25 busy CPUs elsewhere. The campaign spanned 4 h
+44 min, 20 s between trials, and held the lock for 55% of it. Sessions queued
+behind it: 116 of the 251 holds had someone waiting at release, 125 waiting
+commands in all, each delayed about 32 s (67 minutes together). No CI job of
+buster or buster-performance ran on the 9700X during the campaign, and no runner
+process was among the lock's waiters. At the hosted burst's 24 candidates an
+hour above, a canary per candidate would hold the host for about 25% of every
+hour before any retry, recalibration or nightly work.
+
+### What a short canary cannot protect
+
+An acceptable canary says only that these three workloads, on one CPU of one
+host, did not slow by 1.5% or more. It does not protect:
+
+- **Smaller effects.** At the measured noise a 1% regression's head passes in
+  about two trials of three on `sqlite-object` and `lua-arithmetic` (one in five
+  on `lua-unit-object`) and otherwise reads inconclusive; 90% of trials flag an
+  effect only from about 2.2% (2.4%). Only the declared 3% was calibrated.
+- **Other work.** Multicore and lane scaling (every capture is one CPU with
+  `--lanes 1`), many-unit builds, linking, debug information, unwind tables, the
+  preprocessor on large header sets, other optimization tiers and other
+  generated programs (Lua's runtime is one interpreter loop of integer and
+  floating-point arithmetic). These stay with the nightly portfolios and
+  long campaigns, which this study leaves unchanged.
+- **The exit helper.** Trials run with `BUSTER_EXIT_HELPER=0`.
+- **Distributed regressions.** The controlled slowdowns are proportional exit
+  spins. A real change also moves code: relinking Lua's objects alone moved the
+  pilot's runtime by about −2.4% to +1.9% across link orders, and such layout luck
+  widens a real effect's interval.
+- **Other identities.** The calibration binds this base, candidate, toolchain,
+  host and harness. A new kernel, microcode, toolchain or suite needs a new
+  experiment. The bounds assume independent, identically distributed trials,
+  which the huge-page hour shows a shared host does not give.
+
+### Decision
+
+**Informational only.** The canary stays disabled and on request: a maintainer
+may run the frozen scripts against an integration candidate as evidence, and
+nothing gates on it. Merge admission stays the hosted merge-queue contract,
+independent of the 9700X, and the nightly inventory, long campaigns and
+per-main-state coverage are unchanged.
+
+Three findings decide it. The suite missed its own targets, and on this host a
+verdict depends on memory that other sessions hold: a mandatory check would
+block or pass merges on conditions no author caused. Its reach is narrow: a
+1.5% guard that flags effects of about 2.2–2.4% in 90% of trials, on three
+single-CPU workloads, while the nightly portfolios and long campaigns cover
+smaller and broader effects. And it is not free: about 37 s of the shared host
+per candidate, half a minute's delay for whoever queues behind it, and a new
+251-trial calibration, most of an afternoon, for every kernel, toolchain or
+harness change. A narrow mandatory check would need a separately authorized
+policy, a measurement host that agent sessions do not share, and memory the
+trial controls: huge pages reserved for it, or a validity rule on each trial's
+huge-page fallback frozen before the first trial.
+
+### Repeating it
+
+A later study keeps the record's order: prepare and check bundles off-host,
+bake and check them in one hold, pilot the recipe outside the experiment,
+freeze, then run one whole suite per hold with no retest of an attempted slot.
+The pilots found four conditions that the frozen trial now controls:
+
+- The compiler's exit helper (#2873) collapses the executable's pages into huge
+  pages and stalls short compiles in direct compaction on Benchpress: a 5 ms
+  compile's p90 was 3.6 times its median. Trials set `BUSTER_EXIT_HELPER=0`,
+  so the canary does not cover the helper's cost or benefit.
+- Objects record their source path as given, and `--lane-cpus` takes the driver
+  off its tape path to another object. Compile relative names from the input's
+  directory and pin by affinity, or the off-host digests will not match.
+- Where each executable copy lands in memory moved its median by up to 2.7%
+  (compiler) and 2.5% (Lua). Two copies of the 89 MB compiler per role already
+  occupy 4.3 GB of `/dev/shm`; the Lua programs use four.
+- The previous holder's btrfs compression and dm-crypt writeback can reach the
+  first capture after it releases the lock. Trials `sync`, wait up to 15 s for a
+  quiet second, and mark a capture contaminated at 0.25 busy CPUs elsewhere.
+
+The campaign found a fifth that it did not control: other tenants can leave the
+host without huge pages for an hour. Each trial's `/proc/vmstat` receipts give
+its `thp_fault_fallback` (`scripts/thp.sh`); a later experiment should reserve
+the memory or freeze a rule on that count before its first trial.
 
 [replay]: https://github.com/buster14a/buster-performance/blob/e88d0fb8762465660c9564bd886a5d4473c1e382/docs/measurements/paired-verdicts-2037-2026-11-24/README.md
 [holds]: https://github.com/buster14a/buster-performance/blob/99fafe600aef55173f54158bfc11c652c9903887/docs/measurements/branch-free-sites-892-2026-11-13/results/abtr-p1/holds.txt
 [capacity]: https://github.com/buster14a/buster-performance/blob/e31d9385af33229e3825948e61dd20654717896c/docs/measurements/2026-11-17-ci-accounting-2034/hosted-capacity-2026-11-30.md
+[native]: https://github.com/buster14a/buster-performance/blob/e4ee96bcd55092e551bef1873236004ace430f77/docs/measurements/integration-canary-2042-2026-12-07/README.md
