@@ -5975,9 +5975,10 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
                     // The item's tokens in one copy; then its first one's white space.
                     FrontTok* const out = F->xbuf + F->xbuf_count;
                     memmove(out, items + from, (size_t)(item_count - from) * sizeof(FrontTok));
-                    if (from == 0 && kind == TAPE_FRONT_PARAMETER)
+                    if (from == 0 && kind == TAPE_FRONT_PARAMETER && !comma)
                     {
-                        // An argument's first token has the white space its parameter had in the body.
+                        // An argument's first token has the white space its parameter had in the body. GNU's comma
+                        // keeps the argument's own (clang's, gcc's and --no-tape's): the body's space before it goes.
                         out[0].flags = (uint8_t)((out[0].flags & ~BUSTER_FRONT_TOK_SPACE) | (flags & BUSTER_FRONT_TOK_SPACE));
                     }
                     out[0].flags = (uint8_t)(out[0].flags | (carry_space ? BUSTER_FRONT_TOK_SPACE : 0u));

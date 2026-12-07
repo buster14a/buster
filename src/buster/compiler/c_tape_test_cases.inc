@@ -6324,3 +6324,9 @@
           "    return r * 100 + (long)__builtin_offsetof(struct T, d[1].c[1]) + (long)__builtin_offsetof(struct T, b[2]);\n"
           "}\n",
     },
+    {
+        .name = "GNU comma paste with a non-empty argument takes the argument's white space, not the body's (#4352)",
+        .argument = 5,
+        .expected = 5,
+        .source_path = "tests/tape/comma-paste/gnu-comma-argument.c",
+    },
