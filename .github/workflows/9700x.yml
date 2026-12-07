@@ -2595,14 +2595,29 @@ jobs:
         # pull request's or candidate's run reaches the 9700X (#2055, #1430), so this is what tells of a merge that moved
         # the compile: the daily, dispatched and backlog runs' check. A change that means to move the count writes the new
         # one in the file. The last of the measurements, so that a count out of its band costs the run none of them.
+        # On the nightly coordinator's dispatches (a snapshot or a backlog run), a count past its band is a move that the
+        # coverage record names (#4428), `BUSTER_MOVE c077 instructions PERCENT`, not a failed case: the run completes as
+        # a measurement, and the coordinator reads what moved. Only the band's verdict is a move; any other failure
+        # still fails the case.
         env:
           BUSTER_CAMPAIGN_CASE: c077
+          MOVE_RECORDED: ${{ github.event_name == 'workflow_dispatch' && (inputs.purpose == 'snapshot' || inputs.purpose == 'backlog') }}
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
           sqlite="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}/sqlite"
           printf '%s  %s\n' 0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d "$sqlite/sqlite3.c" | sha256sum --check
+          status=0
           taskset -c 2 ./build/compiler measure-compile --runs 3 --instructions-baseline tools/ci/compile-instructions.txt -- \
-            -c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE "-I$sqlite" "$sqlite/sqlite3.c"
+            -c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE "-I$sqlite" "$sqlite/sqlite3.c" |
+            tee "$RUNNER_TEMP/c077.txt" || status=$?
+          move=$(sed -n 's/^instructions: the default compile.s median is [0-9]* user instructions, \([+-][0-9]*\.[0-9]*%\) of .*/\1/p' "$RUNNER_TEMP/c077.txt")
+          if [ "$status" -ne 0 ] && [ "$MOVE_RECORDED" = true ] && [[ "$move" =~ ^[+-][0-9]+\.[0-9]+%$ ]] &&
+            [ "$(grep -c FAILED "$RUNNER_TEMP/c077.txt")" -eq 1 ] &&
+            grep -q '^instructions: FAILED (the default compile takes [a-z]* user instructions than the baseline.s band holds' "$RUNNER_TEMP/c077.txt"; then
+            printf 'BUSTER_MOVE c077 instructions %s\n' "$move"
+            status=0
+          fi
+          exit "$status"
 
       - name: Seal the block or retain its incomplete outcome
         id: campaign_finish
@@ -2646,6 +2661,7 @@ jobs:
       native: ${{ needs.benchmark-prepare.outputs.native }}
       host: ${{ needs.benchmark-prepare.outputs.host }}
       paired_artifact: ${{ steps.paired_upload.outputs.artifact-id }}
+      moves: ${{ steps.moves.outputs.moves }}
     env:
       BUSTER_CAMPAIGN_ID: ${{ needs.benchmark-prepare.outputs.campaign }}
       BUSTER_CAMPAIGN_PREPARE_RESULT: ${{ needs.benchmark-prepare.result }}
@@ -2686,6 +2702,21 @@ jobs:
           name: program-quality-verdict-${{ github.run_attempt }}
           path: ${{ runner.temp }}/program-quality-verdict.json
           if-no-files-found: warn
+
+      - name: Name the measures that moved past their band
+        # #4428: the campaign's moves (its cases' and the paired SQLite checker's), and the generated-program quality
+        # verdict's regression, for the coverage record.
+        id: moves
+        if: always()
+        env:
+          COLLECTED: ${{ steps.campaign_collect.outputs.moves }}
+        run: |
+          moves=$COLLECTED
+          verdict="$RUNNER_TEMP/program-quality-verdict.json"
+          if [ -n "${PROGRAM_QUALITY_BASE:-}" ] && [ -s "$verdict" ] && [ "$(jq -r .verdict "$verdict")" = regression ]; then
+            moves=${moves:+$moves,}c078:program-quality:regression
+          fi
+          printf 'moves=%s\n' "$moves" | tee -a "$GITHUB_OUTPUT"
 
       - name: Retain the campaign coverage and overhead report
         if: always()
@@ -3286,6 +3317,8 @@ jobs:
           RECORD_HOST: ${{ needs.benchmarks.outputs.host }}
           RECORD_QUALIFICATION_RESULT: ${{ needs.qualification.result }}
           RECORD_OVERRIDE: ${{ inputs.override }}
+          # The measures that moved past their band (#4428), or none.
+          RECORD_MOVES: ${{ needs.benchmarks.outputs.moves }}
         run: bash tools/ci/nightly.sh record "$RUNNER_TEMP/coverage-record"
 
       - name: Keep the coverage record

@@ -233,6 +233,7 @@ test "$PWD" = "$BUSTER_CAMPAIGN_TREE"
 test "$RUNNER_TEMP" = "$BUSTER_CAMPAIGN_TEMP"
 test "$BUSTER_EXIT_HELPER" = 0
 printf 'complete script body\n'
+printf 'BUSTER_MOVE c001 fixture +0.700%%\n'
 SCRIPT
         BUSTER_EXIT_HELPER=1 bash "$root/tools/ci/campaign-step.sh" "$temporary/generated-script"
         cmp "$temporary/generated-script" "$BUSTER_CAMPAIGN_TEMP/c001.command.sh"
@@ -263,6 +264,8 @@ run_collect()
 run_collect complete > "$temporary/complete.log"
 jq -e '.complete and .completed_blocks==2 and .required_blocks==2' "$RUNNER_TEMP/campaign-report/report.json" > /dev/null
 grep -qx paired=false "$GITHUB_OUTPUT"
+# A case's move past its band is the record's (#4428).
+grep -qx 'moves=c001:fixture:+0.700%' "$GITHUB_OUTPUT"
 
 mv "$temporary/artifacts/campaign-prepare-1" "$temporary/missing-preparation"
 if BUSTER_CAMPAIGN_PREPARE_RESULT=failure run_collect missing-preparation-result > "$temporary/missing-preparation.log"; then
@@ -315,4 +318,4 @@ export BUSTER_CAMPAIGN_BLOCKS_RESULT=success
 other=$(printf other-contract | hash)
 export BUSTER_CAMPAIGN_ID=$other
 if run_collect identity > "$temporary/identity.log" 2>&1; then echo 'wrong requested campaign passed' >&2; exit 1; fi
-printf '%s\n' 'Campaign transport: native mode, source closure, preparation restart/reuse, protected accepted evidence, calendar identity and complete/partial/tampered artifact fixtures passed.'
+printf '%s\n' 'Campaign transport: native mode, source closure, preparation restart/reuse, protected accepted evidence, calendar identity, moves and complete/partial/tampered artifact fixtures passed.'

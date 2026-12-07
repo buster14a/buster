@@ -1351,7 +1351,14 @@ qualified by reuse whose measurements weren't reusable), `blocked-hosted`,
 records additionally name `hardware_protocol=campaign`: completion requires
 the preparation, all ten block jobs and the hosted collector to succeed.
 Historical version 1 records retain their single hardware job rule (or, in
-records from before #1272, a push's evidenced reuse).
+records from before #1272, a push's evidenced reuse). Version 3 records (#4428)
+add `moves`: the measures past their band, `CASE:MEASURE:VERDICT` separated by
+commas, or `-`. They are c077's instruction count on the coordinator's
+dispatches (`c077:instructions:+1.253%`), the paired SQLite checker's
+`regression` (`c050:sqlite-checker:regression`) and the generated-program
+quality's (`c078:program-quality:regression`). A move doesn't stop a run's
+completion; the ledger keeps it and the snapshot's report line names it.
+Version 2 records moved nothing.
 
 ### The coordinator (`.github/workflows/nightly-backfill.yml`)
 
@@ -1566,7 +1573,9 @@ and `nightly/reports/CYCLE.md`) when the `nightly-ledger` environment holds
 `BUSTER_PERFORMANCE_LEDGER_TOKEN`. That token needs contents write access to
 that repository alone, and the environment should allow main only. Each run's
 own record is the source the ledger is rebuilt from, so a lost ledger costs
-only the re-harvest.
+only the re-harvest. Its version 2 (#4428) adds each run row's moves as a 17th
+column; a version 1 ledger is read as moving nothing and carried forward as
+version 2 (`nightly ledger`).
 
 Publication is best effort. A refused token, a network error or a branch that
 moved on meanwhile gives a warning with git's reason. It changes nothing else:

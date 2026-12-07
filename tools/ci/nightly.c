@@ -56,11 +56,13 @@
 #include <unistd.h>
 
 #define BUSTER_NIGHTLY_LINE 2048
-#define BUSTER_NIGHTLY_FIELDS 16
+#define BUSTER_NIGHTLY_FIELDS 17
 #define BUSTER_NIGHTLY_VALUE 1536
 #define BUSTER_NIGHTLY_NAME 256
 #define BUSTER_NIGHTLY_TOKEN 64
 #define BUSTER_NIGHTLY_HOST 128
+// A record's or ledger row's moves (#4428), with its terminator: a few measures, each about 30 bytes.
+#define BUSTER_NIGHTLY_MOVES 512
 #define BUSTER_NIGHTLY_REASON 160
 #define BUSTER_NIGHTLY_RUNS 8192
 #define BUSTER_NIGHTLY_JOBS 65536
@@ -83,9 +85,13 @@
 #define BUSTER_NIGHTLY_AGGREGATE_JOB "Integration qualification"
 // Its name until #1430 renamed it, which earlier runs' jobs carry (and an alias job's, during the move).
 #define BUSTER_NIGHTLY_AGGREGATE_JOB_BEFORE "Build and execute on Ryzen 7 9700X"
-#define BUSTER_NIGHTLY_RECORD_FORMAT "buster-coverage-record-2"
+#define BUSTER_NIGHTLY_RECORD_FORMAT "buster-coverage-record-3"
+// Version 2 ended before `moves` (#4428), version 1 before `hardware_protocol`.
+#define BUSTER_NIGHTLY_RECORD_FORMAT_PROTOCOL "buster-coverage-record-2"
 #define BUSTER_NIGHTLY_RECORD_FORMAT_BEFORE "buster-coverage-record-1"
-#define BUSTER_NIGHTLY_LEDGER_FORMAT "# buster-nightly-ledger 1"
+#define BUSTER_NIGHTLY_LEDGER_FORMAT "# buster-nightly-ledger 2"
+// Version 1's run rows end before their moves (#4428); a reader takes them as moving nothing, and the next write is version 2.
+#define BUSTER_NIGHTLY_LEDGER_FORMAT_BEFORE "# buster-nightly-ledger 1"
 // The window, in Europe/Madrid local time: hardware work starts at or after 02:00 and ends by 08:00 (the owner's choice
 // on 2026-11-05, widened from 04:00-07:00). Spain changes its clocks at 02:00 local time, so the window opens at the
 // first instant the local time reaches 02:00 (nightly_madrid_first): 03:00 CEST when the clocks go forward, the first
@@ -1354,6 +1360,7 @@ enum NightlyKind
     NIGHTLY_KIND_GATES,
     NIGHTLY_KIND_HOST,
     NIGHTLY_KIND_TEXT,
+    NIGHTLY_KIND_MOVES,
 };
 
 typedef struct NightlyKey NightlyKey;
@@ -1413,6 +1420,7 @@ enum NightlyField
     NIGHTLY_FIELD_OUTCOME,
     // Appended in version 2. Version 1 is the original single hardware job, never a partial campaign.
     NIGHTLY_FIELD_HARDWARE_PROTOCOL,
+    NIGHTLY_FIELD_MOVES,
     NIGHTLY_FIELD_COUNT
 };
 
@@ -1464,6 +1472,7 @@ static const NightlyKey nightly_record_keys[NIGHTLY_FIELD_COUNT] = {
     { "coverage", NIGHTLY_KIND_ENUM, "targeted plain full none" },
     { "outcome", NIGHTLY_KIND_ENUM, "complete not-required deferred pending blocked-hosted blocked-native failed interrupted rejected" },
     { "hardware_protocol", NIGHTLY_KIND_ENUM, "single campaign" },
+    { "moves", NIGHTLY_KIND_MOVES, NULL },
 };
 
 typedef struct NightlyRecord NightlyRecord;
@@ -1545,6 +1554,41 @@ static bool nightly_host_value(const char* value)
     return valid;
 }
 
+// `-`, or the measures past their band, separated by `,`: CASE:MEASURE:VERDICT (#4428). The case is `c` and three
+// digits (tools/ci/campaign-inventory.tsv's), the measure lowercase letters, digits and '-', and the verdict lowercase
+// letters, digits and . + - % (a band's signed percent, or a paired reader's `regression`); shorter than
+// BUSTER_NIGHTLY_MOVES in all.
+static bool nightly_moves_value(const char* value)
+{
+    const size_t total = strlen(value);
+    bool valid = strcmp(value, "-") == 0;
+    if (!valid && total != 0 && total < BUSTER_NIGHTLY_MOVES)
+    {
+        valid = true;
+        uint32_t part = 0;
+        size_t length = 0;
+        for (size_t i = 0; valid && value[i] != 0; i += 1)
+        {
+            const char c = value[i];
+            const bool lower = c >= 'a' && c <= 'z';
+            const bool digit = c >= '0' && c <= '9';
+            if (c == ':' || c == ',')
+            {
+                valid = (c == ':' ? part < 2 : part == 2) && (part == 0 ? length == 4 : length != 0);
+                part = c == ':' ? part + 1 : 0;
+                length = 0;
+            }
+            else
+            {
+                valid = part == 0 ? (length == 0 ? c == 'c' : digit && length < 4) : part == 1 ? lower || digit || c == '-' : lower || digit || c == '.' || c == '+' || c == '-' || c == '%';
+                length += 1;
+            }
+        }
+        valid = valid && part == 2 && length != 0;
+    }
+    return valid;
+}
+
 static bool nightly_text_value(const char* value)
 {
     char sanitized[BUSTER_NIGHTLY_REASON];
@@ -1560,7 +1604,7 @@ static bool nightly_valid_value(const NightlyKey* key, const char* value)
     switch (key->kind)
     {
     case NIGHTLY_KIND_FORMAT:
-        valid = strcmp(value, BUSTER_NIGHTLY_RECORD_FORMAT) == 0 || strcmp(value, BUSTER_NIGHTLY_RECORD_FORMAT_BEFORE) == 0;
+        valid = strcmp(value, BUSTER_NIGHTLY_RECORD_FORMAT) == 0 || strcmp(value, BUSTER_NIGHTLY_RECORD_FORMAT_PROTOCOL) == 0 || strcmp(value, BUSTER_NIGHTLY_RECORD_FORMAT_BEFORE) == 0;
         break;
     case NIGHTLY_KIND_REPOSITORY:
         valid = nightly_number(value, UINT64_MAX, &number) && number == BUSTER_NIGHTLY_REPOSITORY;
@@ -1595,8 +1639,31 @@ static bool nightly_valid_value(const NightlyKey* key, const char* value)
     case NIGHTLY_KIND_TEXT:
         valid = dash || nightly_text_value(value);
         break;
+    case NIGHTLY_KIND_MOVES:
+        valid = nightly_moves_value(value);
+        break;
     }
     return valid && strlen(value) < BUSTER_NIGHTLY_VALUE;
+}
+
+// How many of the keys, in order, a record of its format has: version 1 ended before `hardware_protocol` and version 2
+// before `moves`. Zero for any other format.
+static uint32_t nightly_record_fields(const NightlyRecord* record)
+{
+    uint32_t count = 0;
+    if (nightly_is(record, NIGHTLY_FIELD_FORMAT, BUSTER_NIGHTLY_RECORD_FORMAT))
+    {
+        count = NIGHTLY_FIELD_COUNT;
+    }
+    else if (nightly_is(record, NIGHTLY_FIELD_FORMAT, BUSTER_NIGHTLY_RECORD_FORMAT_PROTOCOL))
+    {
+        count = NIGHTLY_FIELD_MOVES;
+    }
+    else if (nightly_is(record, NIGHTLY_FIELD_FORMAT, BUSTER_NIGHTLY_RECORD_FORMAT_BEFORE))
+    {
+        count = NIGHTLY_FIELD_HARDWARE_PROTOCOL;
+    }
+    return count;
 }
 
 // The record's lines, every key once in order, each value valid. False and an untouched meaning otherwise.
@@ -1619,17 +1686,22 @@ static bool nightly_record_parse(NightlyText text, NightlyRecord* record)
             field += 1;
         }
     }
-    const bool legacy = valid && field == NIGHTLY_FIELD_HARDWARE_PROTOCOL && nightly_is(record, NIGHTLY_FIELD_FORMAT, BUSTER_NIGHTLY_RECORD_FORMAT_BEFORE);
-    if (legacy)
+    const bool complete = valid && field > NIGHTLY_FIELD_FORMAT && field == nightly_record_fields(record);
+    // A historical record's keys that its format lacks: version 1's single hardware job, and no moves before version 3.
+    if (complete && field <= NIGHTLY_FIELD_HARDWARE_PROTOCOL)
     {
         nightly_copy(record->values[NIGHTLY_FIELD_HARDWARE_PROTOCOL], BUSTER_NIGHTLY_VALUE, "single");
     }
-    return valid && (legacy || (field == NIGHTLY_FIELD_COUNT && nightly_is(record, NIGHTLY_FIELD_FORMAT, BUSTER_NIGHTLY_RECORD_FORMAT)));
+    if (complete && field <= NIGHTLY_FIELD_MOVES)
+    {
+        nightly_copy(record->values[NIGHTLY_FIELD_MOVES], BUSTER_NIGHTLY_VALUE, "-");
+    }
+    return complete;
 }
 
 static void nightly_record_write(FILE* output, const NightlyRecord* record)
 {
-    const uint32_t count = nightly_is(record, NIGHTLY_FIELD_FORMAT, BUSTER_NIGHTLY_RECORD_FORMAT_BEFORE) ? NIGHTLY_FIELD_HARDWARE_PROTOCOL : NIGHTLY_FIELD_COUNT;
+    const uint32_t count = nightly_record_fields(record);
     for (uint32_t i = 0; i < count; i += 1)
     {
         fprintf(output, "%s\t%s\n", nightly_record_keys[i].name, record->values[i]);
@@ -1782,6 +1854,7 @@ struct NightlyRow
     uint64_t source;
     char host[BUSTER_NIGHTLY_HOST];
     char protocol[41];
+    char moves[BUSTER_NIGHTLY_MOVES];
 };
 
 typedef struct NightlyCycle NightlyCycle;
@@ -1839,7 +1912,7 @@ static void nightly_row_write(FILE* output, const NightlyRow* row)
     {
         fputs("-", output);
     }
-    fprintf(output, "\t%s\t%s\n", row->host[0] != 0 ? row->host : "-", row->protocol[0] != 0 ? row->protocol : "-");
+    fprintf(output, "\t%s\t%s\t%s\n", row->host[0] != 0 ? row->host : "-", row->protocol[0] != 0 ? row->protocol : "-", row->moves[0] != 0 ? row->moves : "-");
 }
 
 static bool nightly_has_row(const NightlyLedger* ledger, uint64_t run, uint32_t attempt)
@@ -1854,6 +1927,7 @@ static bool nightly_has_row(const NightlyLedger* ledger, uint64_t run, uint32_t 
 
 // The ledger's header and rows. An empty ledger is a new one. False on any invalid line or a repeated run attempt or
 // cycle date: the ledger is the record of what was measured, and a reader that skipped a bad line would lose coverage.
+// A version 1 ledger's run rows have no moves: each moved nothing.
 static bool nightly_ledger_parse(NightlyLedger* ledger, NightlyText text)
 {
     size_t offset = 0;
@@ -1861,13 +1935,16 @@ static bool nightly_ledger_parse(NightlyLedger* ledger, NightlyText text)
     bool line_valid = true;
     bool valid = true;
     bool header = text.length == 0;
+    size_t run_fields = BUSTER_NIGHTLY_FIELDS;
     uint32_t number = 0;
     while (valid && nightly_next_line(text, &offset, line, &line_valid))
     {
         number += 1;
         if (number == 1)
         {
-            header = line_valid && strcmp(line, BUSTER_NIGHTLY_LEDGER_FORMAT) == 0;
+            const bool before = line_valid && strcmp(line, BUSTER_NIGHTLY_LEDGER_FORMAT_BEFORE) == 0;
+            header = before || (line_valid && strcmp(line, BUSTER_NIGHTLY_LEDGER_FORMAT) == 0);
+            run_fields = before ? BUSTER_NIGHTLY_FIELDS - 1 : BUSTER_NIGHTLY_FIELDS;
             valid = header;
             continue;
         }
@@ -1879,7 +1956,7 @@ static bool nightly_ledger_parse(NightlyLedger* ledger, NightlyText text)
             NightlyRow row = { 0 };
             uint64_t attempt = 0;
             size_t found[6] = { 0 };
-            valid = count == 16 && ledger->row_count < BUSTER_NIGHTLY_ROWS && nightly_id(fields[1], &row.run) && nightly_number(fields[2], 1000, &attempt) && attempt != 0 && nightly_sha(fields[3]);
+            valid = count == run_fields && ledger->row_count < BUSTER_NIGHTLY_ROWS && nightly_id(fields[1], &row.run) && nightly_number(fields[2], 1000, &attempt) && attempt != 0 && nightly_sha(fields[3]);
             if (valid)
             {
                 found[0] = nightly_find(fields[4], nightly_event_names, NIGHTLY_EVENT_OTHER);
@@ -1892,6 +1969,7 @@ static bool nightly_ledger_parse(NightlyLedger* ledger, NightlyText text)
             valid = valid && found[0] < NIGHTLY_EVENT_OTHER && found[1] < NIGHTLY_PURPOSE_COUNT && found[2] < NIGHTLY_PLAIN_COUNT && found[3] < NIGHTLY_HARDWARE_COUNT && found[4] < NIGHTLY_COVERAGE_COUNT && found[5] < NIGHTLY_OUTCOME_COUNT;
             valid = valid && (strcmp(fields[6], "-") == 0 || nightly_token(fields[6], sizeof(row.request))) && nightly_epoch(fields[7], &row.created) && nightly_epoch(fields[8], &row.completed);
             valid = valid && (strcmp(fields[13], "-") == 0 || nightly_id(fields[13], &row.source)) && nightly_host_value(fields[14]) && (strcmp(fields[15], "-") == 0 || nightly_sha(fields[15]));
+            valid = valid && (count == 16 || nightly_moves_value(fields[16]));
             valid = valid && !nightly_has_row(ledger, row.run, (uint32_t)attempt);
             if (valid)
             {
@@ -1906,6 +1984,7 @@ static bool nightly_ledger_parse(NightlyLedger* ledger, NightlyText text)
                 row.outcome = (NightlyOutcome)found[5];
                 nightly_copy(row.host, sizeof(row.host), strcmp(fields[14], "-") == 0 ? "" : fields[14]);
                 nightly_copy(row.protocol, sizeof(row.protocol), strcmp(fields[15], "-") == 0 ? "" : fields[15]);
+                nightly_copy(row.moves, sizeof(row.moves), count == 16 || strcmp(fields[16], "-") == 0 ? "" : fields[16]);
                 ledger->rows[ledger->row_count] = row;
                 ledger->row_count += 1;
             }
@@ -1936,6 +2015,37 @@ static bool nightly_ledger_parse(NightlyLedger* ledger, NightlyText text)
         }
     }
     return valid && header;
+}
+
+// A valid ledger written again in the current format, its lines in their order: a version 1 ledger's run rows get
+// their moves, none (#4428). False, writing nothing, for an invalid ledger.
+static bool nightly_ledger_upgrade(NightlyText text, FILE* output)
+{
+    NightlyLedger ledger = nightly_ledger_new();
+    const bool valid = nightly_ledger_parse(&ledger, text);
+    nightly_ledger_free(&ledger);
+    size_t offset = 0;
+    char line[BUSTER_NIGHTLY_LINE];
+    bool line_valid = true;
+    bool before = false;
+    uint32_t number = 0;
+    if (valid)
+    {
+        fprintf(output, "%s\n", BUSTER_NIGHTLY_LEDGER_FORMAT);
+    }
+    while (valid && nightly_next_line(text, &offset, line, &line_valid))
+    {
+        number += 1;
+        if (number == 1)
+        {
+            before = strcmp(line, BUSTER_NIGHTLY_LEDGER_FORMAT_BEFORE) == 0;
+        }
+        else
+        {
+            fprintf(output, "%s%s\n", line, before && strncmp(line, "run\t", 4) == 0 ? "\t-" : "");
+        }
+    }
+    return valid;
 }
 
 // The row of a completed run from its facts and, where its record is valid and agrees with them, its record. Without
@@ -1995,6 +2105,8 @@ static NightlyRow nightly_harvest_row(const NightlyFacts* facts, const NightlyRu
         row.source = agrees && (NightlyOutcome)outcome == NIGHTLY_OUTCOME_COMPLETE && reused ? source : 0;
         nightly_copy(row.host, sizeof(row.host), agrees && !nightly_is(record, NIGHTLY_FIELD_HOST, "-") ? nightly_value(record, NIGHTLY_FIELD_HOST) : "");
         nightly_copy(row.protocol, sizeof(row.protocol), nightly_value(record, NIGHTLY_FIELD_WORKFLOW));
+        // The measures that moved past their band, as the record names them (#4428); a record that disagrees moved nothing.
+        nightly_copy(row.moves, sizeof(row.moves), agrees && !nightly_is(record, NIGHTLY_FIELD_MOVES, "-") ? nightly_value(record, NIGHTLY_FIELD_MOVES) : "");
     }
     else
     {
@@ -2730,6 +2842,11 @@ static void nightly_report_snapshot(const NightlyPlanInput* input, const Nightly
     if (record != NULL)
     {
         fprintf(report, " Recorded coverage: `%s`; hardware: `%s`.", nightly_coverage_names[record->coverage], nightly_hardware_names[record->hardware]);
+        // Measures past their band (#4428): the run completes, and names them.
+        if (record->moves[0] != 0)
+        {
+            fprintf(report, " Moved past their band: `%s`.", record->moves);
+        }
     }
     else
     {
@@ -3723,6 +3840,7 @@ static void nightly_test_record(NightlyRecord* record, uint64_t run, const char*
         [NIGHTLY_FIELD_COVERAGE] = "targeted",
         [NIGHTLY_FIELD_OUTCOME] = "complete",
         [NIGHTLY_FIELD_HARDWARE_PROTOCOL] = "single",
+        [NIGHTLY_FIELD_MOVES] = "-",
     };
     for (uint32_t i = 0; i < NIGHTLY_FIELD_COUNT; i += 1)
     {
@@ -3759,8 +3877,38 @@ static void nightly_test_records(NightlyTest* test)
     nightly_test_record(record, 5, "pull_request", "pr", a, b, c, a);
     nightly_expect(test, nightly_test_reparse(record, parsed) && memcmp(record, parsed, sizeof(*record)) == 0, "a record round-trips");
     nightly_copy(record->values[NIGHTLY_FIELD_FORMAT], BUSTER_NIGHTLY_VALUE, BUSTER_NIGHTLY_RECORD_FORMAT_BEFORE);
-    nightly_expect(test, nightly_test_reparse(record, parsed) && nightly_is(parsed, NIGHTLY_FIELD_HARDWARE_PROTOCOL, "single"), "historical v1 records remain single-job evidence");
+    nightly_expect(test, nightly_test_reparse(record, parsed) && nightly_is(parsed, NIGHTLY_FIELD_HARDWARE_PROTOCOL, "single") && nightly_is(parsed, NIGHTLY_FIELD_MOVES, "-"), "historical v1 records remain single-job evidence");
+    // Version 2 records end at the protocol, which they keep, and moved nothing (#4428).
+    nightly_copy(record->values[NIGHTLY_FIELD_FORMAT], BUSTER_NIGHTLY_VALUE, BUSTER_NIGHTLY_RECORD_FORMAT_PROTOCOL);
+    nightly_copy(record->values[NIGHTLY_FIELD_HARDWARE_PROTOCOL], BUSTER_NIGHTLY_VALUE, "campaign");
+    nightly_copy(record->values[NIGHTLY_FIELD_MOVES], BUSTER_NIGHTLY_VALUE, "c077:instructions:-5.92%");
+    bool legacy = nightly_test_reparse(record, parsed) && nightly_is(parsed, NIGHTLY_FIELD_HARDWARE_PROTOCOL, "campaign") && nightly_is(parsed, NIGHTLY_FIELD_MOVES, "-");
     nightly_copy(record->values[NIGHTLY_FIELD_FORMAT], BUSTER_NIGHTLY_VALUE, BUSTER_NIGHTLY_RECORD_FORMAT);
+    legacy = legacy && nightly_test_reparse(record, parsed) && memcmp(record, parsed, sizeof(*record)) == 0;
+    nightly_expect(test, legacy, "historical v2 records moved nothing; v3 records keep their moves");
+    // A record's moves: CASE:MEASURE:VERDICT, separated by commas.
+    static const char* const moves[] = { "c077:instructions:+0.61%", "c077:instructions:-5.92%,c050:sqlite-checker:regression", "c078:program-quality:regression" };
+    static const char* const not_moves[] = { "", "c77:instructions:+1%", "c0777:instructions:+1%", "C077:instructions:+1%", "c077:instructions", "c077::+1%", "c077:instructions:", ":instructions:+1%", "c077:instructions:+1%:x", "c077:Instructions:+1%", "c077:instructions:+1%,", ",c077:instructions:+1%", "c077:instructions:+1 %", "c07a:instructions:+1%" };
+    bool moves_valid = true;
+    for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(moves); i += 1)
+    {
+        moves_valid = moves_valid && nightly_moves_value(moves[i]);
+    }
+    for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(not_moves); i += 1)
+    {
+        moves_valid = moves_valid && !nightly_moves_value(not_moves[i]);
+    }
+    char long_moves[BUSTER_NIGHTLY_MOVES + 32] = { 0 };
+    while (strlen(long_moves) + 25 < BUSTER_NIGHTLY_MOVES)
+    {
+        strcat(long_moves, long_moves[0] != 0 ? ",c077:instructions:+0.61%" : "c077:instructions:+0.61%");
+    }
+    moves_valid = moves_valid && nightly_moves_value(long_moves);
+    strcat(long_moves, ",c077:instructions:+0.61%");
+    moves_valid = moves_valid && !nightly_moves_value(long_moves);
+    nightly_expect(test, moves_valid, "moves are case:measure:verdict lists within their bound");
+    nightly_copy(record->values[NIGHTLY_FIELD_HARDWARE_PROTOCOL], BUSTER_NIGHTLY_VALUE, "single");
+    nightly_copy(record->values[NIGHTLY_FIELD_MOVES], BUSTER_NIGHTLY_VALUE, "-");
     // Each key with a value of another kind is refused.
     static const char* const bad[] = { "x", "0", "-", "zz", "all,", ",,", "a b", "\x01" };
     uint32_t refused = 0;
@@ -3926,7 +4074,11 @@ static void nightly_test_records(NightlyTest* test)
     nightly_expect(test, nightly_is(record, NIGHTLY_FIELD_OUTCOME, "failed"), "a measurement failing after native correctness fails");
     setenv("RECORD_BENCHMARK_RESULT", "success", 1);
     nightly_record_from_environment(record);
-    nightly_expect(test, nightly_is(record, NIGHTLY_FIELD_OUTCOME, "complete"), "a successful 9700X job completes");
+    nightly_expect(test, nightly_is(record, NIGHTLY_FIELD_OUTCOME, "complete") && nightly_is(record, NIGHTLY_FIELD_MOVES, "-"), "a successful 9700X job completes");
+    setenv("RECORD_MOVES", "c077:instructions:+6.324%,c078:program-quality:regression", 1);
+    nightly_record_from_environment(record);
+    nightly_expect(test, nightly_is(record, NIGHTLY_FIELD_OUTCOME, "complete") && nightly_is(record, NIGHTLY_FIELD_MOVES, "c077:instructions:+6.324%,c078:program-quality:regression") && nightly_test_reparse(record, parsed), "a run that moved past a band completes, naming the moves");
+    unsetenv("RECORD_MOVES");
     setenv("RECORD_EVENT", "push", 1);
     setenv("RECORD_MODE", "off", 1);
     nightly_record_from_environment(record);
@@ -3952,25 +4104,81 @@ static void nightly_test_ledger(NightlyTest* test)
     nightly_test_sha(2, b);
     NightlyBuffer* buffer = nightly_allocate(1, sizeof(NightlyBuffer));
     nightly_append(buffer, "%s\n", BUSTER_NIGHTLY_LEDGER_FORMAT);
-    nightly_append(buffer, "run\t7\t1\t%s\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\tAMD/1\t%s\n", a, b);
+    nightly_append(buffer, "run\t7\t1\t%s\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\tAMD/1\t%s\t-\n", a, b);
+    nightly_append(buffer, "run\t8\t1\t%s\tworkflow_dispatch\tsnapshot\tsnapshot-2026-11-04-admit\t1\t2\tok\tadmit\tfull\tcomplete\t-\tAMD/1\t%s\tc077:instructions:-5.92%%\n", a, b);
     nightly_append(buffer, "cycle\t2026-11-04\t%s\t9\t3\n", a);
     NightlyLedger ledger = nightly_ledger_new();
-    nightly_expect(test, nightly_ledger_parse(&ledger, nightly_buffer_text(buffer)) && ledger.row_count == 1 && ledger.cycle_count == 1, "a ledger parses");
+    nightly_expect(test, nightly_ledger_parse(&ledger, nightly_buffer_text(buffer)) && ledger.row_count == 2 && ledger.cycle_count == 1, "a ledger parses");
+    nightly_expect(test, ledger.row_count == 2 && ledger.rows[0].moves[0] == 0 && strcmp(ledger.rows[1].moves, "c077:instructions:-5.92%") == 0, "a ledger row keeps its moves");
     char* data = NULL;
     size_t size = 0;
     FILE* stream = open_memstream(&data, &size);
-    nightly_row_write(stream, &ledger.rows[0]);
+    for (uint32_t i = 0; i < ledger.row_count; i += 1)
+    {
+        nightly_row_write(stream, &ledger.rows[i]);
+    }
     fclose(stream);
     nightly_expect(test, strstr(buffer->data, data) != NULL, "a row is written as it was read");
     free(data);
     nightly_ledger_free(&ledger);
+    // A version 1 ledger's rows end before their moves, and moved nothing; it is written again as version 2.
+    buffer->length = 0;
+    nightly_append(buffer, "%s\n", BUSTER_NIGHTLY_LEDGER_FORMAT_BEFORE);
+    nightly_append(buffer, "run\t7\t1\t%s\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\tAMD/1\t%s\n", a, b);
+    ledger = nightly_ledger_new();
+    bool before = nightly_ledger_parse(&ledger, nightly_buffer_text(buffer)) && ledger.row_count == 1 && ledger.rows[0].moves[0] == 0;
+    data = NULL;
+    stream = open_memstream(&data, &size);
+    if (before)
+    {
+        nightly_row_write(stream, &ledger.rows[0]);
+    }
+    fclose(stream);
+    before = before && size > 3 && strcmp(data + size - 3, "\t-\n") == 0;
+    free(data);
+    nightly_ledger_free(&ledger);
+    nightly_append(buffer, "cycle\t2026-11-04\t%s\t9\t3\n", a);
+    nightly_append(buffer, "run\t8\t2\t%s\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\tAMD/1\t%s\n", a, b);
+    data = NULL;
+    stream = open_memstream(&data, &size);
+    before = before && nightly_ledger_upgrade(nightly_buffer_text(buffer), stream);
+    fclose(stream);
+    NightlyBuffer* upgraded = nightly_allocate(1, sizeof(NightlyBuffer));
+    nightly_append(upgraded, "%s\n", BUSTER_NIGHTLY_LEDGER_FORMAT);
+    nightly_append(upgraded, "run\t7\t1\t%s\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\tAMD/1\t%s\t-\n", a, b);
+    nightly_append(upgraded, "cycle\t2026-11-04\t%s\t9\t3\n", a);
+    nightly_append(upgraded, "run\t8\t2\t%s\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\tAMD/1\t%s\t-\n", a, b);
+    before = before && strcmp(data, upgraded->data) == 0;
+    free(data);
+    data = NULL;
+    stream = open_memstream(&data, &size);
+    before = before && nightly_ledger_upgrade(nightly_buffer_text(upgraded), stream);
+    fclose(stream);
+    before = before && strcmp(data, upgraded->data) == 0;
+    free(data);
+    free(upgraded);
+    data = NULL;
+    stream = open_memstream(&data, &size);
+    before = before && !nightly_ledger_upgrade(nightly_test_text("run\t1\n"), stream);
+    fclose(stream);
+    before = before && size == 0;
+    free(data);
+    buffer->length = 0;
+    nightly_append(buffer, "%s\n", BUSTER_NIGHTLY_LEDGER_FORMAT_BEFORE);
+    nightly_append(buffer, "run\t7\t1\t%s\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\tAMD/1\t%s\t-\n", a, b);
+    ledger = nightly_ledger_new();
+    before = before && !nightly_ledger_parse(&ledger, nightly_buffer_text(buffer));
+    nightly_ledger_free(&ledger);
+    nightly_expect(test, before, "a version 1 ledger's rows have no moves, and are written with them; a ledger is upgraded in order");
     static const char* const invalid[] = {
-        "run\t7\t1\tAAAA\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\t-\t-\n",
-        "run\t7\t1\t0000000000000000000000000000000000000000\tpush\tpush\t-\t1\t2\tmaybe\tadmit\tplain\tcomplete\t-\t-\t-\n",
-        "run\t7\t1\t0000000000000000000000000000000000000000\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\t-\t-\nrun\t7\t1\t0000000000000000000000000000000000000000\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\t-\t-\n",
+        "run\t7\t1\tAAAA\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\t-\t-\t-\n",
+        "run\t7\t1\t0000000000000000000000000000000000000000\tpush\tpush\t-\t1\t2\tmaybe\tadmit\tplain\tcomplete\t-\t-\t-\t-\n",
+        "run\t7\t1\t0000000000000000000000000000000000000000\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\t-\t-\t-\nrun\t7\t1\t0000000000000000000000000000000000000000\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\t-\t-\t-\n",
         "cycle\t2026-13-04\t0000000000000000000000000000000000000000\t9\t3\n",
         "cycle\t2026-11-04\t0000000000000000000000000000000000000000\t9\t3\ncycle\t2026-11-04\t0000000000000000000000000000000000000000\t9\t3\n",
-        "run\t7\t1\t0000000000000000000000000000000000000000\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\t-\n",
+        "run\t7\t1\t0000000000000000000000000000000000000000\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\t-\t-\n",
+        "run\t7\t1\t0000000000000000000000000000000000000000\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\t-\t-\tc77:instructions:+1%\n",
+        "run\t7\t1\t0000000000000000000000000000000000000000\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\t-\t-\t-\t-\n",
     };
     for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(invalid); i += 1)
     {
@@ -4005,10 +4213,13 @@ static void nightly_test_ledger(NightlyTest* test)
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_INVALID, "a record of another commit is invalid");
     nightly_test_record(record, 31, "push", "push", b, tree, tree, "-");
     row = nightly_harvest_row(&facts, &facts.runs[1], record);
-    nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_COMPLETE && row.coverage == NIGHTLY_COVERAGE_TARGETED && row.plain == NIGHTLY_PLAIN_OK, "an agreeing record is the row");
+    nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_COMPLETE && row.coverage == NIGHTLY_COVERAGE_TARGETED && row.plain == NIGHTLY_PLAIN_OK && row.moves[0] == 0, "an agreeing record is the row");
+    nightly_copy(record->values[NIGHTLY_FIELD_MOVES], BUSTER_NIGHTLY_VALUE, "c077:instructions:+0.61%");
+    row = nightly_harvest_row(&facts, &facts.runs[1], record);
+    nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_COMPLETE && strcmp(row.moves, "c077:instructions:+0.61%") == 0, "an agreeing record's moves are the row's, and it completes");
     nightly_copy(record->values[NIGHTLY_FIELD_EVENT], BUSTER_NIGHTLY_VALUE, "workflow_dispatch");
     row = nightly_harvest_row(&facts, &facts.runs[1], record);
-    nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_INVALID, "a record of another event is invalid");
+    nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_INVALID && row.moves[0] == 0, "a record of another event is invalid, and moved nothing");
     row = nightly_harvest_row(&facts, &facts.runs[1], NULL);
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_COMPLETE && row.coverage == NIGHTLY_COVERAGE_PLAIN, "an older push without a record measured every plain run");
     row = nightly_harvest_row(&facts, &facts.runs[0], NULL);
@@ -5862,6 +6073,12 @@ int main(int argc, char** argv)
         nightly_ledger_free(&ledger);
         status = 0;
     }
+    else if (strcmp(command, "ledger") == 0)
+    {
+        NightlyText text = nightly_read(nightly_required(argc, argv, "--ledger"));
+        status = nightly_ledger_upgrade(text, stdout) ? 0 : 1;
+        free(text.data);
+    }
     else if (strcmp(command, "plan") == 0)
     {
         status = nightly_command_plan(argc, argv);
@@ -5872,7 +6089,7 @@ int main(int argc, char** argv)
     }
     else
     {
-        fputs("usage: nightly --self-test [--root DIR] | window | window-times | worker-window | hosted | coverage | record | harvest | plan | observe (see tools/ci/nightly.c)\n", stderr);
+        fputs("usage: nightly --self-test [--root DIR] | window | window-times | worker-window | hosted | coverage | record | harvest | ledger | plan | observe (see tools/ci/nightly.c)\n", stderr);
     }
     return status;
 }

@@ -1504,6 +1504,10 @@ GITHUB_RUN_ID=9800 NIGHTLY_NOW=$(madrid '2026-11-04 07:10') NIGHTLY_PENDING=$non
 expect_match "$fixtures/calls.log" "^workflow run .*--ref nightly/$head -f purpose=backlog -f hardware=admit" 'a later worker can use the added late hour'
 expect_no_match "$fixtures/calls.log" "--ref nightly/($epoch|$merge) .*hardware=admit" 'the old workers are never admitted after their cutoff'
 expect_match "$work/worker-late/ledger.tsv" "^run.*$epoch.*targeted.deferred" 'skipping a closed worker does not mark its coverage complete'
+# The artifact's version 1 ledger is carried forward as version 2: every run row gains its moves, none (#4428).
+expect_line "$work/worker-late/ledger.tsv" '# buster-nightly-ledger 2' 'a version 1 ledger is carried forward as version 2'
+awk -F '\t' '$1 == "run" && (NF != 17 || $17 != "-") { bad = 1 } END { exit bad }' "$work/worker-late/ledger.tsv" ||
+    { cat "$work/worker-late/ledger.tsv" >&2; fail 'a version 1 ledger'"'"'s run rows gain their moves'; }
 : > "$fixtures/calls.log"
 GITHUB_RUN_ID=9800 NIGHTLY_NOW=$(madrid '2026-11-04 07:36') NIGHTLY_PENDING=$none_pending run_coordinator "$work/worker-cutoff" window run
 expect_no_match "$fixtures/calls.log" '^workflow run .*hardware=admit' 'no new worker bypasses the global bound and 08:00 cutoff'

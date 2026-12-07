@@ -520,6 +520,35 @@ collect)
             fi
         fi
     fi
+    # The measures past their band (#4428), which the coverage record names: each complete block's cases' verified logs'
+    # `BUSTER_MOVE CASE MEASURE VERDICT` lines, CASE the log's own, and the paired SQLite checker's regression. A move
+    # that can't be read leaves the campaign incomplete: a state can't be passed by a measure no one could read.
+    moves=()
+    while IFS=$'\t' read -r block attempt; do
+        for log in "$report/state/blocks/$block/attempts/$attempt"/c[0-9][0-9][0-9].log; do
+            case_id=$(basename "$log" .log)
+            while read -r tag id measure verdict extra; do
+                if [ "$tag" = BUSTER_MOVE ] && [ "$id" = "$case_id" ] && [ -z "$extra" ] &&
+                    [[ "$measure" =~ ^[a-z0-9-]+$ && "$verdict" =~ ^[a-z0-9.+%-]+$ ]]; then
+                    moves+=("$id:$measure:$verdict")
+                else
+                    printf 'Block %s case %s has a move that is not CASE MEASURE VERDICT of its own case.\n' "$block" "$case_id" |
+                        tee -a "$report/errors.txt" >&2
+                    complete=false
+                fi
+            done < <(grep '^BUSTER_MOVE ' "$log" || true)
+        done
+    done < <(jq -r '.blocks[] | select(.status == "complete") | [.id, .attempt] | @tsv' "$report/report.json")
+    if [ -f "$report/paired.json" ] && [ "$(jq -r .verdict "$report/paired.json")" = regression ]; then
+        moves+=(c050:sqlite-checker:regression)
+    fi
+    joined=$(IFS=,; printf '%s' "${moves[*]}")
+    if [ "${#joined}" -ge 512 ]; then
+        printf 'The moves are longer than a coverage record holds: %s\n' "$joined" | tee -a "$report/errors.txt" >&2
+        complete=false
+        joined=
+    fi
+    output moves "$joined"
     test "$complete" = true
     ;;
 *)
