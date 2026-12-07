@@ -4458,6 +4458,16 @@ static __attribute__((unused)) long lane_exit_syscall(long number, long first, l
 // outright (EINVAL: one it makes no huge page of) is passed over, and the code's ranges, the probe's last, are still
 // asked for: otherwise every process would look. A process with transparent huge pages off or on a kernel before 6.7
 // (arena_executable_huge_pages) neither probes nor looks, nor does one started with BUSTER_EXECUTABLE_HUGE_PAGES=0.
+//
+// - A refusal for want of memory holds the looks after it off (#4388): MADV_COLLAPSE takes its huge page as a fault
+//   in a region that asked for one does (GFP_TRANSHUGE: direct reclaim and compaction, whatever the host's defrag
+//   setting says), and where memory is in pieces the kernel does that work and still has no huge page to give
+//   (ENOMEM). Then every process's look paid a compaction that made nothing, on the caller's CPU (the helper has its
+//   affinity), beside the next process. So such a refusal is noted in a file of the user's on /dev/shm, a boot's alone
+//   (lane_exit_refusal_note), and a look within BUSTER_LANE_EXIT_REFUSAL_SECONDS of the file's last change asks for
+//   nothing (lane_exit_refusal_recent); the first look after that asks again. A refusal of another kind (a file just
+//   written, which the kernel collapses once written back; a page another process held) is the executable's or the
+//   moment's, cheap, and noted nowhere.
 
 // MADV_COLLAPSE and PAGEMAP_SCAN, which the C library's headers may not name: the ioctl of /proc/PID/pagemap, its
 // argument (struct pm_scan_arg) and its answer's regions (struct page_region), and the categories asked of it: a page
@@ -4509,6 +4519,12 @@ struct LaneExitSegment
 #define BUSTER_LANE_EXIT_REGIONS 64
 #define BUSTER_LANE_EXIT_HOT_PAGES 64
 #define BUSTER_LANE_EXIT_SAMPLE_BITS 6
+// The file whose last change says when the kernel last refused a look of this user's for want of memory (on a tmpfs,
+// so a boot's alone; the user's number follows), the bytes of its name at most, and how long a refusal holds the looks
+// after it off.
+#define BUSTER_LANE_EXIT_REFUSALS "/dev/shm/buster-huge-pages-refused."
+#define BUSTER_LANE_EXIT_REFUSALS_BYTES 64
+#define BUSTER_LANE_EXIT_REFUSAL_SECONDS 60
 // A window of the kernel's fault-around (fault_around_bytes, 64 KB), the most a fault on a file's page maps: the size of
 // each of the probe's two, which cmake/BusterStartOrder.cmake leaves empty.
 #define BUSTER_LANE_EXIT_WINDOW_BYTES UINT64_C(0x10000)
@@ -4760,16 +4776,69 @@ static __attribute__((unused)) long lane_exit_collapse_segment(long file, LaneEx
     return result;
 }
 
-// The helper's look at the executable (lane_exit_executable), raw system calls alone: the placed code first, where the
-// caller's probe asked for it (lane_exit_collapse_placed), then each segment in the file's order
-// (lane_exit_collapse_segment), which has the code's last and the probe's range last of it. A refusal ends it, but one
-// outright (EINVAL) of a segment the probe isn't in, which is passed over. Out of line: a helper that doesn't look runs
-// none of it, on the stack it had before.
-static __attribute__((noinline, unused)) void lane_exit_look(void)
+// The refusals' file of user `user` (BUSTER_LANE_EXIT_REFUSALS and the user's number), written to `path`, which holds
+// BUSTER_LANE_EXIT_REFUSALS_BYTES.
+static __attribute__((unused)) void lane_exit_refusal_path(char* path, uint32_t user)
+{
+    static const char prefix[] = BUSTER_LANE_EXIT_REFUSALS;
+    _Static_assert(sizeof(prefix) + 10 <= BUSTER_LANE_EXIT_REFUSALS_BYTES, "the refusals' file's name fits with any user's number");
+    // The number's digits, last first.
+    char digits[10];
+    uint32_t count = 0;
+    for (uint32_t value = user; count == 0 || value != 0; value /= 10)
+    {
+        digits[count] = (char)('0' + value % 10);
+        count += 1;
+    }
+    for (uint32_t i = 0; i < sizeof(prefix) - 1; i += 1)
+    {
+        path[i] = prefix[i];
+    }
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        path[sizeof(prefix) - 1 + i] = digits[count - 1 - i];
+    }
+    path[sizeof(prefix) - 1 + count] = 0;
+}
+
+// Whether the kernel refused a look for want of memory less than BUSTER_LANE_EXIT_REFUSAL_SECONDS before `now`
+// (CLOCK_REALTIME's seconds): by when `path`, the refusals' file, last changed. A change after `now` (a clock set back)
+// counts as none.
+static __attribute__((unused)) bool lane_exit_refusal_recent(const char* path, int64_t now)
+{
+    // Zeroed, so that a sanitizer, which doesn't see the kernel fill it, takes what is read of it for written.
+    struct stat status = { 0 };
+    const long found = lane_exit_syscall(SYS_newfstatat, AT_FDCWD, (long)path, (long)&status, AT_SYMLINK_NOFOLLOW);
+    const int64_t changed = (int64_t)status.st_mtim.tv_sec;
+    return found == 0 && changed <= now && now - changed < BUSTER_LANE_EXIT_REFUSAL_SECONDS;
+}
+
+// Notes a refusal for want of memory: `path`, the refusals' file, made where there is none (the user's alone, and
+// never through a link), and its times set to the kernel's now.
+static __attribute__((unused)) void lane_exit_refusal_note(const char* path)
+{
+    const long file = lane_exit_syscall(SYS_open, (long)path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600, 0);
+    if (file >= 0)
+    {
+        // utimensat of the descriptor itself (no path) and no times: both now, as futimens(file, 0).
+        lane_exit_syscall(SYS_utimensat, file, 0, 0, 0);
+        lane_exit_syscall(SYS_close, file, 0, 0, 0);
+    }
+}
+
+// A look at `executable` (lane_exit_look's), raw system calls alone, with `refusals` the refusals' file and `now`
+// CLOCK_REALTIME's seconds: nothing where the kernel refused one for want of memory lately (lane_exit_refusal_recent).
+// Otherwise the placed code first, where the caller's probe asked for it (lane_exit_collapse_placed), then each segment
+// in the file's order (lane_exit_collapse_segment), which has the code's last and the probe's range last of it. A
+// refusal ends it, but one outright (EINVAL) of a segment the probe isn't in, which is passed over; one for want of
+// memory (ENOMEM) is noted (lane_exit_refusal_note).
+static __attribute__((unused)) void lane_exit_look_at(const LaneExitExecutable* executable, const char* refusals, int64_t now)
 {
     static const char path[] = "/proc/self/pagemap";
-    const LaneExitExecutable* executable = &lane_exit_executable;
-    const long file = lane_exit_collapse_placed(executable) == 0 ? lane_exit_syscall(SYS_open, (long)path, O_RDONLY | O_CLOEXEC, 0, 0) : -1;
+    const bool held = lane_exit_refusal_recent(refusals, now);
+    const long placed = held ? 0 : lane_exit_collapse_placed(executable);
+    const long file = !held && placed == 0 ? lane_exit_syscall(SYS_open, (long)path, O_RDONLY | O_CLOEXEC, 0, 0) : -1;
+    long last = placed;
     bool asking = file >= 0;
     for (uint32_t s = 0; asking && s < executable->count; s += 1)
     {
@@ -4777,11 +4846,27 @@ static __attribute__((noinline, unused)) void lane_exit_look(void)
         const bool coded = executable->probe >= segment.begin && executable->probe < segment.end;
         const long refused = lane_exit_collapse_segment(file, segment, executable->probe);
         asking = refused == 0 || (refused == -EINVAL && !coded);
+        last = refused != 0 ? refused : last;
     }
     if (file >= 0)
     {
         lane_exit_syscall(SYS_close, file, 0, 0, 0);
     }
+    if (last == -ENOMEM)
+    {
+        lane_exit_refusal_note(refusals);
+    }
+}
+
+// The helper's look at the executable (lane_exit_executable, lane_exit_look_at), with this user's refusals' file. Out of
+// line: a helper that doesn't look runs none of it, on the stack it had before.
+static __attribute__((noinline, unused)) void lane_exit_look(void)
+{
+    char refusals[BUSTER_LANE_EXIT_REFUSALS_BYTES];
+    lane_exit_refusal_path(refusals, (uint32_t)lane_exit_syscall(SYS_getuid, 0, 0, 0, 0));
+    struct timespec now = { 0 };
+    lane_exit_syscall(SYS_clock_gettime, CLOCK_REALTIME, (long)&now, 0, 0);
+    lane_exit_look_at(&lane_exit_executable, refusals, (int64_t)now.tv_sec);
 }
 
 // The helper: every signal blocked, it ends with its caller, by the SIGKILL PR_SET_PDEATHSIG sends as the caller exits,

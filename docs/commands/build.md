@@ -1782,6 +1782,22 @@ once, and the instruction TLB holds it in one entry (#2873).
   pages have been written back: until then the kernel refuses, and each run
   asks again (a copy written on the 9700X was in huge pages after its third
   run). A copy by reflink has no page to write.
+- **Memory in pieces** (#4388): the kernel takes a collapse's huge page as a
+  fault that asked for one does, with direct reclaim and compaction whatever
+  `defrag` says, and where memory is in pieces it can do that work and still
+  refuse (`ENOMEM`). Each process of a copy not yet in huge pages then paid a
+  compaction that made nothing, in a helper on its own CPU (the helper has the
+  caller's affinity), beside the next process: 159 refusals in one traced
+  capture of 384 runs on the 9700X, 0.38 ms each at the median and 347 ms at
+  most under `strace`. So the helper notes such a refusal in a file of the
+  user's on `/dev/shm` (`buster-huge-pages-refused.UID`, a boot's alone), and
+  a look within 60 seconds of its last change asks for nothing
+  (`lane_exit_refusal_recent`); the first look after that asks again. Other
+  refusals (a file just written, a page held) are noted nowhere. In the
+  #2042 pilot's captures on the 9700X, each starting outside a hold, the
+  fix's walls had the tails of `BUSTER_EXIT_HELPER=0` and lower medians: it
+  still made almost every huge page base made before its first refusal
+  ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/exit-helper-refusals-4388-2026-12-07)).
 - **Where not:** a process on a kernel before 6.7, or with huge pages off (a
   virtual machine, `BUSTER_HUGE_PAGES=0`: `arena_executable_huge_pages`),
   neither probes nor looks, nor does one without an exit helper (a

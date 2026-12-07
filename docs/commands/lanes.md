@@ -99,16 +99,24 @@ on the calling thread, and the collective checks run on groups of 1, 2, 3 and
   processes that look whatever their probe says (about one in 64 of IDs in
   a row, of every other and of every fourth), and the look on a mapped file
   of the test's, 80 pages read in its first range and one in its second:
-  the second stays as mapped, and the first is mapped by a huge page
-  afterwards where the kernel collapsed it; the second range, asked for as
-  placed code past a probe in the first, likewise; then the probe's two
-  questions of a page no read touched: the kernel's answer says it is mapped
-  where a huge page maps its range and only there, and a read of it takes
-  fewer ticks than a fault can where it is mapped, the least of eight
-  pages' reads, and no fewer where it faults, as the read of the file's
-  last page, past its ranges, always does (the test says what the kernel
-  did and the ticks: one before 6.7, one without huge pages for a file's
-  pages, or a process with them off refuses);
+  a whole look within a refusal's hold (#4388) changes nothing two scans
+  around it can see; then the second stays as mapped, and the first is
+  mapped by a huge page afterwards where the kernel collapsed it; the second
+  range, asked for as placed code past a probe in the first, likewise; then
+  the probe's two questions of a page no read touched: the kernel's answer
+  says it is mapped where a huge page maps its range and only there, and a
+  read of it takes fewer ticks than a fault can where it is mapped, the
+  least of eight pages' reads, and no fewer where it faults, as the read of
+  the file's last page, past its ranges, always does (the test says what
+  the kernel did and the ticks: one before 6.7, one without huge pages for
+  a file's pages, or a process with them off refuses);
+- the exit helper's memory of a refusal for want of memory (#4388,
+  `lane_exit_refusal_recent`, `lane_exit_refusal_note`): the refusals'
+  file's name for the least, a middle and the greatest user number; a file
+  that doesn't exist holds no look off; a noted one holds the looks off from
+  its change to 60 seconds later and not after, nor before it (a clock set
+  back); a note of a file changed an hour ago changes it to now; and a note
+  through a link changes neither the link nor its target;
 - the executable's compact writable startup state (#2886), where the static
   lld link places it: the small arena and exit-helper globals share one 4 KB
   page, each object begins on a cache line, the page stays within the linker's
