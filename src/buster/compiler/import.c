@@ -51,12 +51,13 @@
 // (name@VERSION), which only a reference that requires that version binds to. An IFUNC is exported as a function, as
 // linkers show it in a program's .dynsym.
 //
-// Objects and archives each have two paths (docs/object-writer-and-linker.md, "Step 5's phases, data-parallel"): a
-// vector path (import_object_vector, import_archive_vector), which reads eight records at a time in 64-bit lanes and
-// gives up on anything out of the ordinary, and an exact path (import_object_scalar, import_archive_scalar), a record
-// at a time, which reports what is wrong and where. The reader runs the vector path, and the exact one when the vector
-// path gives up; the tests compare the two on every input they have. A shared library has one reader, eight entries at
-// a time, which reads every form and reports what is wrong and where itself (#3453).
+// An object has two paths (docs/object-writer-and-linker.md, "Step 5's phases, data-parallel"): a vector path
+// (import_object_vector), which reads eight records at a time in 64-bit lanes and gives up on anything out of the
+// ordinary, and an exact path (import_object_scalar), a record at a time, which reports what is wrong and where. The
+// reader runs the vector path, and the exact one when the vector path gives up; the tests compare the two on every
+// input they have. A shared library has one reader, eight entries at a time, and an archive one, its index eight
+// entries at a time and each header's size in a vector: each reads every form and reports what is wrong and where
+// itself (#3453).
 //
 // Linker scripts (import_script): OUTPUT_FORMAT, GROUP and INPUT, whose inputs are paths or -l names, each of which
 // AS_NEEDED can mark, and comments. A name in double quotes is one word, spaces and all, without its quotes and with no
@@ -71,7 +72,8 @@
 //   - Objects: import_section_class, import_fixup_kind, import_object_capacity and import_object_scalar.
 //   - Objects, the vector path: ImportMark, the vector helpers (import_load_records3, import_name_rows,
 //     import_kind_table), the section, symbol and relocation passes, import_object_vector and import_object.
-//   - Archives: import_archive_scalar, then import_archive_size, import_archive_vector and import_archive.
+//   - Archives: import_archive_size and import_vector_member, the index (import_archive_specials,
+//     import_archive_index_ordered, import_archive_index_sorted, import_archive_lazy) and import_archive.
 //   - Shared libraries: the versions, the names' index (import_exclusive_scan, import_index_build,
 //     import_index_bucket), import_library_find, the sections, the soname, the names' pass (import_library_names) and
 //     import_library.
@@ -314,14 +316,9 @@ static __attribute__((unused)) ImportResult import_object_scalar(Link* link, Str
 // written past the tables' counts and pushed from the arenas, which import_object takes back before the exact path.
 static __attribute__((unused)) bool import_object_vector(Link* link, String8 bytes, uint32_t unit, uint8_t source, Arena* arena, ImportObject* object);
 // Reads an archive's members and symbol index; the arrays are pushed from `arena`, the names and bytes are slices of
-// the archive's. The vector path (import_archive_vector) reads them, or when the index doesn't account for every
-// member, import_archive_scalar does.
+// the archive's. One reader, which reads every form and reports what is wrong and where; on a failure the archive has
+// no members and no symbols, and the arena may hold what was pushed.
 static __attribute__((unused)) ImportResult import_archive(ImportArchive* archive, String8 bytes, Arena* arena);
-// The exact path, which walks every member's header: the vector path's oracle in the tests.
-static __attribute__((unused)) ImportResult import_archive_scalar(ImportArchive* archive, String8 bytes, Arena* arena);
-// The vector path: true if it read the archive exactly as import_archive_scalar would have. Otherwise it may have
-// pushed from the arena, which import_archive takes back before the exact path.
-static __attribute__((unused)) bool import_archive_vector(ImportArchive* archive, String8 bytes, Arena* arena);
 // Reads an archive's symbol index alone (ImportArchiveIndex), without its members' headers: an archive without an index
 // has no symbols and no members in it. The indexed members are numbered in archive order, whatever the index's order.
 static __attribute__((unused)) ImportResult import_archive_lazy(ImportArchiveIndex* index, String8 bytes, Arena* arena);
@@ -2384,26 +2381,6 @@ BUSTER_LINKER_ENTRY ImportResult import_object(Link* link, String8 bytes, uint32
 #define BUSTER_IMPORT_THIN_ARCHIVE_MAGIC "!<thin>\n"
 #define BUSTER_IMPORT_ARCHIVE_HEADER_BYTES 60
 
-// A decimal field of an archive header, its digits followed by spaces: false if it has none, or anything else.
-static bool import_archive_number(const char* field, uint32_t width, uint64_t* value)
-{
-    uint64_t result = 0;
-    uint32_t digits = 0;
-    bool spaces = false;
-    bool valid = true;
-    for (uint32_t i = 0; i < width; i += 1)
-    {
-        const char c = field[i];
-        const bool digit = c >= '0' && c <= '9';
-        valid = valid && (digit ? !spaces : c == ' ');
-        spaces = spaces || c == ' ';
-        result = digit && valid ? result * 10 + (uint64_t)(c - '0') : result;
-        digits += digit ? 1 : 0;
-    }
-    *value = result;
-    return valid && digits != 0;
-}
-
 // A member's name, from its header's field: up to the '/' that ends it (GNU), or from the long names' table for "/N".
 // In a thin archive, "/N:M" names a member of another archive (GNU ar's when a regular archive is added to a thin one):
 // the long name is that archive's path, and M is the member's header's offset in it, which *nested gets plus 1 (0 for
@@ -2491,168 +2468,10 @@ static uint64_t import_big_endian(const char* bytes, uint32_t width)
     return result;
 }
 
-// Reads the symbol index (GNU's "/" with 32-bit offsets, or "/SYM64/" with 64-bit ones): a count, the members' header
-// offsets, then the names, each ending with a NUL.
-static ImportResult import_archive_index(ImportArchive* archive, String8 index, uint32_t width, uint64_t index_offset, Arena* arena)
-{
-    ImportResult result = { 0 };
-    const uint64_t count = index.length >= width ? import_big_endian(index.pointer, width) : 0;
-    const bool fits = index.length >= width && count <= (index.length - width) / width && count <= UINT32_MAX;
-    if (!fits)
-    {
-        result = import_fail(IMPORT_ERROR_BOUNDS, index_offset);
-    }
-    else
-    {
-        archive->symbols = BUSTER_ARENA_PUSH_ARRAY(arena, ImportArchiveSymbol, count);
-        result = archive->symbols == 0 && count != 0 ? import_fail(IMPORT_ERROR_MEMORY, index_offset) : result;
-        const String8 names = {
-            .pointer = index.pointer + width + count * width,
-            .length = index.length - width - count * width,
-        };
-        uint64_t name_offset = 0;
-        for (uint64_t i = 0; result.error == IMPORT_ERROR_NONE && i < count; i += 1)
-        {
-            const uint64_t member_offset = import_big_endian(index.pointer + width + i * width, width);
-            String8 name = { 0 };
-            const uint32_t member = import_archive_member_at(archive, member_offset);
-            if (!import_string(names, name_offset, &name) || member == archive->member_count)
-            {
-                result = import_fail(IMPORT_ERROR_BOUNDS, index_offset);
-                result.symbol = (uint32_t)i;
-            }
-            else
-            {
-                archive->symbols[i] = (ImportArchiveSymbol){
-                    .name = name,
-                    .member = member,
-                };
-                name_offset += name.length + 1;
-            }
-        }
-        archive->symbol_count = result.error == IMPORT_ERROR_NONE ? (uint32_t)count : 0;
-    }
-    return result;
-}
-
-static ImportResult import_archive_scalar(ImportArchive* archive, String8 bytes, Arena* arena)
-{
-    ImportResult result = { 0 };
-    *archive = (ImportArchive){ 0 };
-    const uint64_t magic = sizeof(BUSTER_IMPORT_ARCHIVE_MAGIC) - 1;
-    const bool thin = bytes.length >= magic && memcmp(bytes.pointer, BUSTER_IMPORT_THIN_ARCHIVE_MAGIC, magic) == 0;
-    if (!thin && (bytes.length < magic || memcmp(bytes.pointer, BUSTER_IMPORT_ARCHIVE_MAGIC, magic) != 0))
-    {
-        result = import_fail(IMPORT_ERROR_FORMAT, 0);
-    }
-    archive->thin = thin;
-    // Two passes over the headers: count the members, then fill them; the index refers to them by offset. A thin
-    // archive's special members have their bytes after their headers, and its regular members only their headers.
-    String8 long_names = { 0 };
-    String8 index = { 0 };
-    uint32_t index_width = 0;
-    uint64_t index_offset = 0;
-    uint64_t members = 0;
-    for (uint32_t pass = 0; result.error == IMPORT_ERROR_NONE && pass < 2; pass += 1)
-    {
-        if (pass == 1)
-        {
-            archive->members = BUSTER_ARENA_PUSH_ARRAY(arena, ImportMember, members);
-            result = archive->members == 0 && members != 0 ? import_fail(IMPORT_ERROR_MEMORY, 0) : result;
-        }
-        uint64_t offset = magic;
-        uint32_t member = 0;
-        while (result.error == IMPORT_ERROR_NONE && offset < bytes.length)
-        {
-            const char* header = bytes.pointer + offset;
-            uint64_t size = 0;
-            const bool header_fits = import_within(bytes.length, offset, BUSTER_IMPORT_ARCHIVE_HEADER_BYTES);
-            const String8 field = {
-                .pointer = (char*)header,
-                .length = header_fits ? 16 : 0,
-            };
-            const bool symbol_index = import_starts_with(field, "/ ");
-            const bool symbol_index64 = import_starts_with(field, "/SYM64/ ");
-            const bool long_name_table = import_starts_with(field, "// ");
-            const bool inline_bytes = !thin || symbol_index || symbol_index64 || long_name_table;
-            const bool valid = header_fits && header[58] == '`' && header[59] == '\n' && import_archive_number(header + 48, 10, &size) &&
-                               (!inline_bytes || import_within(bytes.length, offset + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES, size));
-            if (!valid)
-            {
-                result = import_fail(IMPORT_ERROR_BOUNDS, offset);
-            }
-            else
-            {
-                const String8 data = {
-                    .pointer = (char*)header + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES,
-                    .length = inline_bytes ? size : 0,
-                };
-                if (import_starts_with(field, "#1/"))
-                {
-                    result = import_fail(IMPORT_ERROR_UNSUPPORTED, offset);
-                }
-                else if (symbol_index || symbol_index64)
-                {
-                    index = data;
-                    index_width = symbol_index ? 4 : 8;
-                    index_offset = offset;
-                }
-                else if (long_name_table)
-                {
-                    long_names = data;
-                }
-                else if (pass == 0)
-                {
-                    members += 1;
-                }
-                else
-                {
-                    String8 name = { 0 };
-                    uint64_t nested = 0;
-                    if (!import_archive_name(header, long_names, thin, &name, &nested))
-                    {
-                        result = import_fail(IMPORT_ERROR_BOUNDS, offset);
-                    }
-                    archive->members[member] = (ImportMember){
-                        .name = name,
-                        .bytes = data,
-                        .offset = offset,
-                        .nested = nested,
-                    };
-                    member += 1;
-                }
-                // Members start at even offsets: one padding byte after an odd size.
-                offset += BUSTER_IMPORT_ARCHIVE_HEADER_BYTES + data.length + (data.length & 1);
-            }
-        }
-        if (pass == 1)
-        {
-            archive->member_count = member;
-        }
-        if (members > UINT32_MAX)
-        {
-            result = import_fail(IMPORT_ERROR_BOUNDS, 0);
-        }
-    }
-    if (result.error == IMPORT_ERROR_NONE && index_width != 0)
-    {
-        result = import_archive_index(archive, index, index_width, index_offset, arena);
-    }
-    return result;
-}
-
-// The vector path. The symbol index lists the header offset of each member that defines a global symbol, in archive
-// order: those members' headers are read on their own, from the index, rather than by walking the chain of headers
-// from the start, and from each one only the members up to the next indexed one are walked, the members without a
-// global symbol (122 of glibc 2.39's libc.a's 2,211, none of libc_nonshared.a's). The offsets are byte-swapped eight at
-// a time (vpshufb), checked in order, and ranked (an expand of the lanes where the offset changes, then a prefix
-// maximum); each header's size is parsed in a vector (import_archive_size); and the names after the offsets are split
-// at their NULs, found 64 bytes at a time. An archive without an index, with a special member past the first ones, or
-// with anything else out of the ordinary is the exact path's.
-
-// A size field of an archive header, ten bytes of digits followed by spaces, in one 16-byte load: the digits' mask must
-// be a run from the first byte and the rest spaces, as import_archive_number has it; the digits, right-aligned by a
-// shuffle, become the number by multiply-adds of pairs, fours and eights (the 10, 100 and 10,000 steps).
+// A size field of an archive header, ten bytes of digits followed by spaces, in one 16-byte load: false if it has no
+// digit, or anything else. The digits' mask must be a run from the first byte and the rest spaces; the digits,
+// right-aligned by a shuffle, become the number by multiply-adds of pairs, fours and eights (the 10, 100 and 10,000
+// steps).
 static bool import_archive_size(const char* field, uint64_t* value)
 {
     const __mmask16 within = 0x3ff;
@@ -2716,7 +2535,7 @@ struct ImportArchiveSpecials
 
 // Reads an archive's magic and its special members, at most three of them, into `specials` and `archive_index` (thin,
 // the long names, whether it has an index and members); a special member's header that doesn't read fails at its
-// offset. Never inlined, as import_archive_index_ordered isn't: inlined into import_archive_vector, this parse cost the
+// offset. Never inlined, as import_archive_index_ordered isn't: inlined into the whole archive's reader, this parse cost the
 // walk of the members after it 7 instructions a member (libc.a: 138.1 instructions an index entry against 135.5, and
 // 32.3 to 32.5 cycles against 32.0 to 32.1 on the 9700X), and every reader then runs the code the gate measured.
 static __attribute__((noinline)) ImportResult import_archive_specials(ImportArchiveIndex* archive_index, String8 bytes, ImportArchiveSpecials* specials)
@@ -2782,7 +2601,7 @@ static __attribute__((noinline)) ImportResult import_archive_specials(ImportArch
 }
 
 // An index of a symbol or more in archive order, as ar writes it: the symbols, each with its member's rank among the
-// indexed members. Anything else is import_archive_index_sorted's, or of a whole archive the exact path's.
+// indexed members. Anything else is import_archive_index_sorted's.
 static __attribute__((noinline)) bool import_archive_index_ordered(ImportArchiveIndex* archive_index, const ImportArchiveSpecials* specials, Arena* arena)
 {
     const String8 index = specials->table;
@@ -2876,84 +2695,14 @@ static __attribute__((noinline)) bool import_archive_index_ordered(ImportArchive
     return result;
 }
 
-static bool import_archive_vector(ImportArchive* archive, String8 bytes, Arena* arena)
-{
-    *archive = (ImportArchive){ 0 };
-    ImportArchiveIndex index;
-    ImportArchiveSpecials specials;
-    bool result = import_archive_specials(&index, bytes, &specials).error == IMPORT_ERROR_NONE && import_archive_index_ordered(&index, &specials, arena);
-    const uint64_t first_member = specials.first_member;
-    const bool thin = index.thin;
-    const String8 long_names = index.long_names;
-    const uint32_t indexed = index.member_count;
-    const uint64_t* member_offsets = index.member_offsets;
-    archive->thin = thin;
-    // Each indexed member's header on its own, and the members before the next indexed one walked: none, unless a
-    // member has no global symbol. Into scratch memory first, as many as there is room for, then the exact count into
-    // the arena; places[j] is the member that indexed offset j is.
-    Scratch scratch = scratch_begin(arena);
-    const uint64_t most = result ? (bytes.length - first_member) / BUSTER_IMPORT_ARCHIVE_HEADER_BYTES + 1 : 0;
-    ImportMember* members = result ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ImportMember, most) : 0;
-    uint32_t* places = result ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, indexed) : 0;
-    result = result && members != 0 && places != 0;
-    uint64_t member_count = 0;
-    uint64_t cursor = first_member;
-    for (uint32_t j = 0; result && j <= indexed; j += 1)
-    {
-        const uint64_t next = j < indexed ? member_offsets[j] : bytes.length;
-        while (result && cursor < next)
-        {
-            result = member_count < most && import_vector_member(bytes, long_names, cursor, thin, &members[member_count], &cursor);
-            member_count += 1;
-        }
-        result = result && (j == indexed || cursor == next);
-        if (result && j < indexed)
-        {
-            places[j] = (uint32_t)member_count;
-            result = member_count < most && import_vector_member(bytes, long_names, next, thin, &members[member_count], &cursor);
-            member_count += 1;
-        }
-    }
-    result = result && member_count <= UINT32_MAX;
-    archive->members = result ? BUSTER_ARENA_PUSH_ARRAY(arena, ImportMember, member_count) : 0;
-    result = result && archive->members != 0;
-    if (result)
-    {
-        memcpy(archive->members, members, member_count * sizeof(ImportMember));
-        archive->member_count = (uint32_t)member_count;
-        // Each symbol's member, from its rank among the indexed members.
-        archive->symbols = index.symbols;
-        for (uint32_t i = 0; i < index.symbol_count; i += 1)
-        {
-            archive->symbols[i].member = places[index.symbols[i].member];
-        }
-        archive->symbol_count = index.symbol_count;
-    }
-    archive->member_count = result ? archive->member_count : 0;
-    scratch_end(scratch);
-    return result;
-}
-
-static ImportResult import_archive(ImportArchive* archive, String8 bytes, Arena* arena)
-{
-    const uint64_t length = arena->length;
-    ImportResult result = { 0 };
-    if (!import_archive_vector(archive, bytes, arena))
-    {
-        arena_pop_to(arena, length);
-        result = import_archive_scalar(archive, bytes, arena);
-    }
-    return result;
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Archives' indices alone
 //
 // A link that loads only the members it needs reads an archive's symbol index and nothing else up front: reading every
 // member's header, as import_archive does, touches a page of the file per member (2,231 of glibc's libc.a's), where the
 // index is a few pages at the start. An index of a symbol or more in archive order, as ar writes it, is read by
-// import_archive_vector's index part (import_archive_index_ordered: the offsets byte-swapped eight at a time and ranked by
-// an expand of their changes and a prefix maximum, the names split at their NULs 64 bytes at a time). Any other archive
+// import_archive_index_ordered (the offsets byte-swapped eight at a time, vpshufb, and ranked by an expand of their
+// changes and a prefix maximum, the names split at their NULs 64 bytes at a time). Any other archive
 // is import_archive_index_sorted's: one without an index or with an empty one (glibc's libdl.a and libpthread.a are an
 // archive's magic and nothing else), an index out of archive order, which it sorts, and a damaged one. A member's
 // header is read when it is loaded.
@@ -3220,6 +2969,416 @@ static ImportResult import_archive_member(ImportMember* member, String8 bytes, c
     if (!import_vector_member(bytes, index->long_names, at, index->thin, member, &end))
     {
         result = import_fail(IMPORT_ERROR_BOUNDS, at);
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Whole archives
+//
+// Every member, for --whole-archive and the runtime's archives. The symbol index lists the header offset of each member
+// that defines a global symbol: those members' headers are read on their own, from the index's offsets in ascending
+// order (import_archive_index_ordered's, or import_archive_index_sorted's of an index out of archive order), rather
+// than by walking the chain of headers from the start, and from each one only the members up to the next indexed one
+// are walked, the members without a global symbol (122 of glibc 2.39's libc.a's 2,211, none of libc_nonshared.a's). An
+// archive without an index is walked from its first member. Each header's size is parsed in a vector
+// (import_archive_size). import_vector_member reads a regular member's header, and what it leaves is
+// import_archive_other's: a special member past the first ones (the archive's index is the file's last, and a member's
+// long name is in the last table before it, or in the file's last when none is before it), a name that starts as a
+// special member's does, a name the long names' table doesn't hold and a header that doesn't read. A header that
+// doesn't read, anywhere in the file, is reported before a name that doesn't, and that before the index: its first
+// entry without a name or whose offset is not a member's header.
+
+// What a walk of an archive's headers has met besides its regular members, and what it hands the readers out of line.
+// Nothing of it is made before the first of them needs it (`begun`; the index's result is the reader's own): an
+// archive as ar writes it never does.
+typedef struct ImportArchiveWalk ImportArchiveWalk;
+struct ImportArchiveWalk
+{
+    bool begun;
+    // The index's own result: a header or a name that doesn't read is reported before it.
+    ImportResult index_result;
+    // The long names' table in force, and whether there is one yet.
+    String8 long_names;
+    bool named;
+    // When the first table is past members: how many, whose long names are in the file's last table.
+    uint64_t unnamed;
+    bool renamed;
+    // The symbol index, the file's last: its bytes, its numbers' width (0 without one) and its header's offset; and
+    // whether it is past the first special members.
+    String8 table;
+    uint32_t width;
+    uint64_t table_offset;
+    bool reindexed;
+    // The first member whose name doesn't read, before there is a table and with one: its header's offset, or
+    // UINT64_MAX.
+    uint64_t unnamed_failure;
+    uint64_t named_failure;
+    // The header that doesn't read.
+    ImportResult failure;
+    // The loop's own, copied here for a call and back after it, so that they stay in registers in the loop: where
+    // import_archive_other reads and how many members there are; and for import_archive_settle whether the walk
+    // reached the file's end, each indexed member's place, how many indexed offsets are no member's, and the arena's
+    // length before the index.
+    uint64_t cursor;
+    uint64_t member_count;
+    bool walking;
+    uint32_t* places;
+    uint32_t strays;
+    uint64_t start;
+};
+
+static void import_archive_walk_begin(ImportArchiveWalk* walk, const ImportArchiveIndex* index, const ImportArchiveSpecials* specials)
+{
+    if (!walk->begun)
+    {
+        walk->begun = true;
+        walk->long_names = index->long_names;
+        walk->named = index->long_names.pointer != 0;
+        walk->unnamed = 0;
+        walk->renamed = false;
+        walk->table = specials->table;
+        walk->width = specials->width;
+        walk->table_offset = specials->table_offset;
+        walk->reindexed = false;
+        walk->unnamed_failure = UINT64_MAX;
+        walk->named_failure = UINT64_MAX;
+        walk->failure = (ImportResult){ 0 };
+    }
+}
+
+// The header at walk->cursor, which import_vector_member left: a special member past the first ones, which the walk
+// takes in; a member, added to `members`, whose name starts as a special member's does or doesn't read (recorded: a
+// header that doesn't read later in the file is reported first); or a header that doesn't read, the walk's failure.
+// Whether the walk goes on, at walk->cursor.
+static __attribute__((noinline)) bool import_archive_other(ImportArchiveWalk* walk, const ImportArchiveIndex* index, const ImportArchiveSpecials* specials, String8 bytes, ImportMember* members)
+{
+    import_archive_walk_begin(walk, index, specials);
+    const bool thin = index->thin;
+    const uint64_t at = walk->cursor;
+    const char* header = bytes.pointer + at;
+    const bool header_fits = import_within(bytes.length, at, BUSTER_IMPORT_ARCHIVE_HEADER_BYTES);
+    const String8 field = {
+        .pointer = (char*)header,
+        .length = header_fits ? 16 : 0,
+    };
+    const bool index32 = import_starts_with(field, "/ ");
+    const bool index64 = import_starts_with(field, "/SYM64/ ");
+    const bool names = import_starts_with(field, "// ");
+    // A thin archive's special members have their bytes after their headers, and its regular members only their headers.
+    const bool inline_bytes = !thin || index32 || index64 || names;
+    uint64_t size = 0;
+    bool result = header_fits && header[58] == '`' && header[59] == '\n' && import_archive_size(header + 48, &size) &&
+                  (!inline_bytes || import_within(bytes.length, at + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES, size));
+    if (!result)
+    {
+        walk->failure = import_fail(IMPORT_ERROR_BOUNDS, at);
+    }
+    else if (import_starts_with(field, "#1/"))
+    {
+        walk->failure = import_fail(IMPORT_ERROR_UNSUPPORTED, at);
+        result = false;
+    }
+    else
+    {
+        const String8 data = {
+            .pointer = (char*)header + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES,
+            .length = inline_bytes ? size : 0,
+        };
+        if (index32 || index64)
+        {
+            walk->table = data;
+            walk->width = index32 ? 4 : 8;
+            walk->table_offset = at;
+            walk->reindexed = true;
+        }
+        else if (names)
+        {
+            walk->unnamed = walk->named ? walk->unnamed : walk->member_count;
+            walk->renamed = walk->renamed || !walk->named;
+            walk->long_names = data;
+            walk->named = true;
+        }
+        else
+        {
+            String8 name = { 0 };
+            uint64_t nested = 0;
+            if (!import_archive_name(header, walk->long_names, thin, &name, &nested))
+            {
+                uint64_t* failure = walk->named ? &walk->named_failure : &walk->unnamed_failure;
+                *failure = *failure == UINT64_MAX ? at : *failure;
+            }
+            members[walk->member_count] = (ImportMember){
+                .name = name,
+                .bytes = data,
+                .offset = at,
+                .nested = nested,
+            };
+            walk->member_count += 1;
+        }
+        // Members start at even offsets: one padding byte after an odd size.
+        walk->cursor = at + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES + data.length + (data.length & 1);
+    }
+    return result;
+}
+
+// An archive whose index is past its first special members: the index again, from the file's last, and each of its
+// members' place among the walked ones (UINT32_MAX and a stray for an offset that is none's header).
+static ImportResult import_archive_reindex(ImportArchiveIndex* index, ImportArchiveWalk* walk, const ImportArchive* walked, Arena* arena, Arena* scratch)
+{
+    const ImportArchiveSpecials last = {
+        .table = walk->table,
+        .width = walk->width,
+        .table_offset = walk->table_offset,
+    };
+    arena_pop_to(arena, walk->start);
+    ImportResult result = { 0 };
+    if (!import_archive_index_ordered(index, &last, arena))
+    {
+        arena_pop_to(arena, walk->start);
+        result = import_archive_index_sorted(index, &last, arena);
+    }
+    uint32_t* found = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)index->member_count + 1);
+    uint32_t missing = 0;
+    if (found == 0)
+    {
+        result = import_fail(IMPORT_ERROR_MEMORY, 0);
+    }
+    for (uint32_t rank = 0; found != 0 && rank < index->member_count; rank += 1)
+    {
+        const uint32_t member = import_archive_member_at(walked, index->member_offsets[rank]);
+        found[rank] = member != walked->member_count ? member : UINT32_MAX;
+        missing += member != walked->member_count ? 0 : 1;
+    }
+    walk->places = found;
+    walk->strays = missing;
+    return result;
+}
+
+// The first of an index's first `limit` entries whose offset is not a member's header, or `limit` when each is one's:
+// the entry an index that doesn't account for itself is reported at.
+static uint32_t import_archive_first_stray(const ImportArchive* archive, String8 table, uint32_t width, uint32_t limit)
+{
+    uint32_t result = 0;
+    while (result < limit && import_archive_member_at(archive, import_big_endian(table.pointer + width + (uint64_t)result * width, width)) != archive->member_count)
+    {
+        result += 1;
+    }
+    return result;
+}
+
+// What a walk leaves to settle before its members are the archive's, when it met a header import_archive_other read,
+// or its index doesn't account for itself: the header that doesn't read; the file's last index, when it is past the
+// first special members; the names of the members before the first long names' table, from the file's last; then the
+// first name that doesn't read (the members before a table are before the others) and the index's own error, at its
+// first entry without a name or, before it, the first whose offset is not a member's header.
+static __attribute__((noinline)) ImportResult import_archive_settle(ImportArchiveWalk* walk, ImportArchiveIndex* index, const ImportArchiveSpecials* specials, String8 bytes, ImportMember* members, Arena* arena, Arena* scratch)
+{
+    import_archive_walk_begin(walk, index, specials);
+    ImportResult result = { 0 };
+    if (!walk->walking)
+    {
+        result = walk->failure;
+    }
+    else if (walk->member_count > UINT32_MAX)
+    {
+        result = import_fail(IMPORT_ERROR_BOUNDS, 0);
+    }
+    else
+    {
+        const ImportArchive walked = {
+            .members = members,
+            .member_count = (uint32_t)walk->member_count,
+        };
+        if (walk->reindexed)
+        {
+            walk->index_result = import_archive_reindex(index, walk, &walked, arena, scratch);
+        }
+        if (walk->renamed)
+        {
+            walk->unnamed_failure = UINT64_MAX;
+            for (uint64_t m = 0; m < walk->unnamed; m += 1)
+            {
+                ImportMember* member = &members[m];
+                const bool named = import_archive_name(bytes.pointer + member->offset, walk->long_names, index->thin, &member->name, &member->nested);
+                walk->unnamed_failure = named || walk->unnamed_failure != UINT64_MAX ? walk->unnamed_failure : member->offset;
+            }
+        }
+        const uint64_t unnamed = walk->unnamed_failure < walk->named_failure ? walk->unnamed_failure : walk->named_failure;
+        const ImportResult index_result = walk->index_result;
+        if (unnamed != UINT64_MAX)
+        {
+            result = import_fail(IMPORT_ERROR_BOUNDS, unnamed);
+        }
+        else if (index_result.error == IMPORT_ERROR_MEMORY)
+        {
+            result = index_result;
+        }
+        else if (index_result.error != IMPORT_ERROR_NONE || walk->strays != 0)
+        {
+            const uint32_t limit = index_result.error != IMPORT_ERROR_NONE ? index_result.symbol : index->symbol_count;
+            result = import_fail(IMPORT_ERROR_BOUNDS, walk->table_offset);
+            result.symbol = import_archive_first_stray(&walked, walk->table, walk->width, limit);
+        }
+    }
+    return result;
+}
+
+// An archive of more than its magic.
+static ImportResult import_archive_members(ImportArchive* archive, String8 bytes, Arena* arena)
+{
+    *archive = (ImportArchive){ 0 };
+    ImportArchiveIndex index;
+    ImportArchiveSpecials specials;
+    ImportArchiveWalk walk;
+    walk.begun = false;
+    walk.index_result = (ImportResult){ 0 };
+    walk.start = arena->length;
+    ImportResult result = import_archive_specials(&index, bytes, &specials);
+    // An archive without an index has no symbols and no indexed members, as import_archive_specials leaves them.
+    if (result.error == IMPORT_ERROR_NONE && specials.width != 0 && !import_archive_index_ordered(&index, &specials, arena))
+    {
+        arena_pop_to(arena, walk.start);
+        walk.index_result = import_archive_index_sorted(&index, &specials, arena);
+    }
+    const bool thin = index.thin;
+    archive->thin = thin;
+    // Into scratch memory first, as many members as there is room for after the special ones, each a header's bytes at
+    // least, then the exact count into the arena; places[j] is the member that indexed offset j is.
+    Scratch scratch = scratch_begin(arena);
+    const uint64_t first_member = specials.first_member;
+    const uint64_t most = (first_member < bytes.length ? (bytes.length - first_member) / BUSTER_IMPORT_ARCHIVE_HEADER_BYTES : 0) + 1;
+    ImportMember* members = result.error == IMPORT_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ImportMember, most) : 0;
+    uint32_t* places = members != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, (uint64_t)index.member_count + 1) : 0;
+    if (result.error == IMPORT_ERROR_NONE && places == 0)
+    {
+        result = import_fail(IMPORT_ERROR_MEMORY, 0);
+    }
+    else if (result.error == IMPORT_ERROR_NONE)
+    {
+        const uint64_t* member_offsets = index.member_offsets;
+        // The indexed offsets are ascending: the ones past the file, which are no member's, are the last.
+        uint32_t indexed = index.member_count;
+        uint32_t strays = 0;
+        while (indexed != 0 && member_offsets[indexed - 1] >= bytes.length)
+        {
+            indexed -= 1;
+            places[indexed] = UINT32_MAX;
+            strays += 1;
+        }
+        String8 long_names = index.long_names;
+        uint64_t member_count = 0;
+        uint64_t cursor = first_member;
+        bool walking = true;
+        // Each indexed member's header on its own, and the members before the next indexed one walked: none, unless a
+        // member has no global symbol.
+        for (uint32_t j = 0; walking && j <= indexed; j += 1)
+        {
+            const uint64_t next = j < indexed ? member_offsets[j] : bytes.length;
+            while (walking && cursor < next)
+            {
+                if (import_vector_member(bytes, long_names, cursor, thin, &members[member_count], &cursor))
+                {
+                    member_count += 1;
+                }
+                else
+                {
+                    walk.cursor = cursor;
+                    walk.member_count = member_count;
+                    walking = import_archive_other(&walk, &index, &specials, bytes, members);
+                    cursor = walk.cursor;
+                    member_count = walk.member_count;
+                    long_names = walk.long_names;
+                }
+            }
+            if (walking && j < indexed)
+            {
+                places[j] = (uint32_t)member_count;
+                if (cursor == next && import_vector_member(bytes, long_names, next, thin, &members[member_count], &cursor))
+                {
+                    member_count += 1;
+                }
+                else
+                {
+                    // An offset the chain of headers passes, or a header import_archive_other reads: no member's, unless
+                    // it adds one.
+                    const uint64_t before = member_count;
+                    if (cursor == next)
+                    {
+                        walk.cursor = cursor;
+                        walk.member_count = member_count;
+                        walking = import_archive_other(&walk, &index, &specials, bytes, members);
+                        cursor = walk.cursor;
+                        member_count = walk.member_count;
+                        long_names = walk.long_names;
+                    }
+                    if (member_count == before)
+                    {
+                        places[j] = UINT32_MAX;
+                        strays += 1;
+                    }
+                }
+            }
+        }
+        if (walk.begun || walk.index_result.error != IMPORT_ERROR_NONE || strays != 0 || member_count > UINT32_MAX)
+        {
+            walk.walking = walking;
+            walk.member_count = member_count;
+            walk.places = places;
+            walk.strays = strays;
+            result = import_archive_settle(&walk, &index, &specials, bytes, members, arena, scratch.arena);
+            places = walk.places;
+        }
+        ImportMember* copied = result.error == IMPORT_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(arena, ImportMember, member_count) : 0;
+        if (result.error == IMPORT_ERROR_NONE && copied == 0 && member_count != 0)
+        {
+            result = import_fail(IMPORT_ERROR_MEMORY, 0);
+        }
+        else if (result.error == IMPORT_ERROR_NONE)
+        {
+            if (member_count != 0)
+            {
+                memcpy(copied, members, member_count * sizeof(ImportMember));
+            }
+            archive->members = copied;
+            archive->member_count = (uint32_t)member_count;
+            // Each symbol's member, from its rank among the indexed members.
+            ImportArchiveSymbol* symbols = index.symbols;
+            const uint32_t symbol_count = index.symbol_count;
+            for (uint32_t i = 0; i < symbol_count; i += 1)
+            {
+                symbols[i].member = places[symbols[i].member];
+            }
+            archive->symbols = symbols;
+            archive->symbol_count = symbol_count;
+        }
+    }
+    if (result.error != IMPORT_ERROR_NONE)
+    {
+        *archive = (ImportArchive){
+            .thin = thin,
+        };
+    }
+    scratch_end(scratch);
+    return result;
+}
+
+static ImportResult import_archive(ImportArchive* archive, String8 bytes, Arena* arena)
+{
+    // An archive that is its magic and nothing else has no members and no symbols: glibc's libdl.a, libpthread.a,
+    // librt.a, libutil.a and libanl.a, which a static link that names them reads.
+    const uint64_t magic = sizeof(BUSTER_IMPORT_ARCHIVE_MAGIC) - 1;
+    const bool thin = bytes.length == magic && memcmp(bytes.pointer, BUSTER_IMPORT_THIN_ARCHIVE_MAGIC, magic) == 0;
+    ImportResult result = { 0 };
+    if (thin || (bytes.length == magic && memcmp(bytes.pointer, BUSTER_IMPORT_ARCHIVE_MAGIC, magic) == 0))
+    {
+        *archive = (ImportArchive){
+            .thin = thin,
+        };
+    }
+    else
+    {
+        result = import_archive_members(archive, bytes, arena);
     }
     return result;
 }

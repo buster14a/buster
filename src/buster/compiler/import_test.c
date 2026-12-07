@@ -26,7 +26,10 @@
 //     .eh_frame as SHT_PROGBITS and with tables' sh_entsize 0. One without a symbol table, as crtn.o is. Then each check
 //     a well-formed object never trips, one change at a time, with the error and the place it reports.
 //   - Archives made by hand: a 32-bit symbol index, a 64-bit one and none, long names, an odd member's padding and a
-//     member of no bytes; then malformed ones.
+//     member of no bytes; then malformed ones; then ones no archiver writes (import_test_archive_orders): special
+//     members past the first ones, members before the first table of names and index entries that are no member's,
+//     each with what it reads to or reports; then 20,000 archives drawn at random, special members anywhere among
+//     them, with up to two changes each (import_test_archive_mutations).
 //   - Shared libraries made by hand: version definitions, a name at a default version and at a hidden one, IFUNC,
 //     GNU_UNIQUE, COMMON, TLS and absolute symbols, weak and protected ones, hidden and local ones and one at
 //     VER_NDX_LOCAL, which aren't exported, references, and a name exported twice; the same without .gnu.version; then
@@ -71,13 +74,14 @@
 //     references, and the relocations of the crt objects and the archives' members, both static runtimes' among them,
 //     against `readelf -W -r`: each one a fixup of its kind at its offset, against the symbol (or the section) readelf
 //     names, with its addend, and no other fixups.
-// Throughout, each object and archive is also read by its reader's vector path, its exact path and the reader itself,
-// each into a link (or a read) of its own (import_test_paths and its archive twin): the reader's result and records
-// must be the exact path's, and the vector path may take an input only when the exact path reads it without an error,
-// and must then make the same records, column by column. Each well-formed input must take the vector path, and each
-// check reports how many inputs each path took. A shared library has one reader (#3453): each read's index must find
-// what a linear scan finds (import_test_library_reads), and seed 1's libraries changed at random must read to a frozen
-// digest.
+// Throughout, each object is also read by its reader's vector path, its exact path and the reader itself, each into a
+// link of its own (import_test_paths): the reader's result and records must be the exact path's, and the vector path
+// may take an input only when the exact path reads it without an error, and must then make the same records, column
+// by column. Each well-formed input must take the vector path, and each check reports how many inputs each path took.
+// A shared library has one reader (#3453): each read's index must find what a linear scan finds
+// (import_test_library_reads), and seed 1's libraries changed at random must read to a frozen digest. An archive has
+// one too: what each read holds must account for its file (import_test_archive_reads), and seed 1's archives drawn
+// and changed at random must read to a frozen digest.
 // The exit status is 1 if the arguments are invalid or a check fails.
 //
 // Layout, in this order: the tally, the paths' comparisons, the round trips, files made by hand, objects, archives,
@@ -359,60 +363,56 @@ static bool import_test_library_reads(String8 bytes, Arena* arena)
     return result;
 }
 
-// Whether two reads of an archive are the same: its members and its index, field by field.
-static bool import_test_same_archive(const ImportArchive* a, const ImportArchive* b)
-{
-    bool result = a->member_count == b->member_count && a->symbol_count == b->symbol_count && a->thin == b->thin;
-    for (uint32_t m = 0; result && m < a->member_count; m += 1)
-    {
-        const ImportMember* x = &a->members[m];
-        const ImportMember* y = &b->members[m];
-        result = x->name.pointer == y->name.pointer && x->name.length == y->name.length && x->bytes.pointer == y->bytes.pointer && x->bytes.length == y->bytes.length &&
-                 x->offset == y->offset;
-    }
-    for (uint32_t i = 0; result && i < a->symbol_count; i += 1)
-    {
-        const ImportArchiveSymbol* x = &a->symbols[i];
-        const ImportArchiveSymbol* y = &b->symbols[i];
-        result = x->name.pointer == y->name.pointer && x->name.length == y->name.length && x->member == y->member;
-    }
-    return result;
-}
-
-// The archive reader's paths against each other, as import_test_paths_agree does for objects. *taken says whether the
-// vector path took the archive.
-static bool import_test_archive_paths_agree(String8 bytes, bool* taken, Arena* arena)
+// One read of an archive by import_archive, which has no second reader to be compared with (#3453): whether, where it
+// reads, what it holds accounts for the file. Each member's header is at its offset, with its terminator and the size
+// the member has (none, in a thin archive), its bytes are after it, and the members are in the file's order and apart;
+// each symbol's name is a string of the file and its member one of the archive's; and when the reader of indices alone
+// reads the same index, each symbol's member is at the offset that reader has for it. What the read holds is checked
+// against the archive made by hand (import_test_archive_check, import_test_pieces_check), each refusal's place
+// (import_test_case) and a frozen digest of the reads of archives drawn and changed at random
+// (import_test_archive_mutations).
+static bool import_test_archive_reads(String8 bytes, Arena* arena)
 {
     const uint64_t length = arena->length;
-    ImportArchive vector;
-    ImportArchive exact;
-    ImportArchive combined;
-    *taken = import_archive_vector(&vector, bytes, arena);
-    const ImportResult exact_result = import_archive_scalar(&exact, bytes, arena);
-    const ImportResult combined_result = import_archive(&combined, bytes, arena);
-    bool result = import_test_same_result(exact_result, combined_result) && (exact_result.error != IMPORT_ERROR_NONE || import_test_same_archive(&exact, &combined));
-    if (*taken)
+    ImportArchive archive;
+    const ImportResult read = import_archive(&archive, bytes, arena);
+    bool result = read.error != IMPORT_ERROR_NONE || archive.thin == (memcmp(bytes.pointer, BUSTER_IMPORT_THIN_ARCHIVE_MAGIC, sizeof(BUSTER_IMPORT_ARCHIVE_MAGIC) - 1) == 0);
+    if (read.error == IMPORT_ERROR_NONE)
     {
-        result = result && exact_result.error == IMPORT_ERROR_NONE && import_test_same_archive(&vector, &exact);
+        uint64_t end = sizeof(BUSTER_IMPORT_ARCHIVE_MAGIC) - 1;
+        for (uint32_t m = 0; result && m < archive.member_count; m += 1)
+        {
+            const ImportMember* member = &archive.members[m];
+            const char* header = bytes.pointer + member->offset;
+            result = member->offset >= end && member->offset <= bytes.length && bytes.length - member->offset >= BUSTER_IMPORT_ARCHIVE_HEADER_BYTES;
+            if (result)
+            {
+                char size_text[11] = { 0 };
+                memcpy(size_text, header + 48, 10);
+                const uint64_t size = strtoull(size_text, 0, 10);
+                result = header[58] == '`' && header[59] == '\n' && member->bytes.pointer == header + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES && member->bytes.length == (archive.thin ? 0 : size) &&
+                         member->bytes.length <= bytes.length - member->offset - BUSTER_IMPORT_ARCHIVE_HEADER_BYTES;
+                end = member->offset + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES + member->bytes.length;
+            }
+        }
+        for (uint32_t i = 0; result && i < archive.symbol_count; i += 1)
+        {
+            const String8 name = archive.symbols[i].name;
+            result = archive.symbols[i].member < archive.member_count && name.pointer >= bytes.pointer && name.length < bytes.length &&
+                     (uint64_t)(name.pointer - bytes.pointer) < bytes.length - name.length && name.pointer[name.length] == 0 && memchr(name.pointer, 0, name.length) == 0;
+        }
+        ImportArchiveIndex index;
+        const ImportResult alone = import_archive_lazy(&index, bytes, arena);
+        const bool same_index = alone.error == IMPORT_ERROR_NONE && archive.symbol_count != 0 && index.symbol_count == archive.symbol_count &&
+                                index.symbols[0].name.pointer == archive.symbols[0].name.pointer;
+        for (uint32_t i = 0; result && same_index && i < archive.symbol_count; i += 1)
+        {
+            result = index.symbols[i].name.length == archive.symbols[i].name.length && index.symbols[i].member < index.member_count &&
+                     index.member_offsets[index.symbols[i].member] == archive.members[archive.symbols[i].member].offset;
+        }
     }
     arena_pop_to(arena, length);
     return result;
-}
-
-// import_test_archive_paths_agree as a check, with the path the archive must take, counted in the tally.
-static void import_test_archive_paths(ImportTestTally* tally, String8 bytes, ImportTestPath expected, const char* what, Arena* arena)
-{
-    bool vector = false;
-    const bool agree = import_test_archive_paths_agree(bytes, &vector, arena);
-    const bool path = expected == IMPORT_TEST_EITHER || vector == (expected == IMPORT_TEST_VECTOR);
-    if ((!agree || !path) && tally->failures < BUSTER_IMPORT_TEST_REPORTED)
-    {
-        printf("  %s: %s: the paths %s, and the vector path %s it\n", tally->check, what, agree ? "agree" : "disagree", vector ? "took" : "left");
-    }
-    tally->checked += 1;
-    tally->failures += agree && path ? 0 : 1;
-    tally->vector += vector ? 1 : 0;
-    tally->exact += vector ? 0 : 1;
 }
 
 // A link for an import, with room for what import_object_capacity says, from `arena`.
@@ -1020,7 +1020,7 @@ static void import_test_case(ImportTestTally* tally, ImportTestReader reader, co
     }
     if (reader == IMPORT_TEST_READ_ARCHIVE && changed.bytes != 0)
     {
-        import_test_archive_paths(tally, import_test_bytes(&changed), IMPORT_TEST_EITHER, what, arena);
+        import_test_expect(tally, import_test_archive_reads(import_test_bytes(&changed), arena), what, 0);
     }
     arena_pop_to(arena, length);
 }
@@ -2024,6 +2024,13 @@ static bool import_test_stack(Arena* arena)
 // ---------------------------------------------------------------------------------------------------------------------
 // Archives
 
+// One more value into a digest of a read.
+static uint64_t import_test_mix(uint64_t digest, uint64_t value)
+{
+    const uint64_t mixed = (digest ^ value) * 0x9e3779b97f4a7c15ull;
+    return mixed ^ (mixed >> 32);
+}
+
 #define BUSTER_IMPORT_TEST_MAX_MEMBERS 8
 // Enough for an index of several batches of the vector path's.
 #define BUSTER_IMPORT_TEST_ARCHIVE_SYMBOLS 64
@@ -2172,14 +2179,7 @@ static void import_test_archive_check(ImportTestTally* tally, const ImportTestAr
         same = import_equal(read.symbols[s].name, archive->symbols[s]) && read.symbols[s].member == archive->symbol_members[s];
     }
     import_test_expect(tally, same, what, result.error);
-    // The vector path takes an archive with an index of a symbol or more in member order, walking the members without
-    // one; the exact path, one without.
-    bool indexed = symbols != 0;
-    for (uint32_t s = 1; indexed && s < symbols; s += 1)
-    {
-        indexed = archive->symbol_members[s - 1] <= archive->symbol_members[s];
-    }
-    import_test_archive_paths(tally, import_test_bytes(file), indexed ? IMPORT_TEST_VECTOR : IMPORT_TEST_EXACT, what, arena);
+    import_test_expect(tally, import_test_archive_reads(import_test_bytes(file), arena), what, 0);
     arena_pop_to(arena, length);
 }
 
@@ -2490,7 +2490,563 @@ static void import_test_archive_indices(ImportTestTally* tally, Arena* arena)
     arena_pop_to(arena, position);
 }
 
-static bool import_test_archives(Arena* arena)
+#define BUSTER_IMPORT_TEST_PIECES 12
+#define BUSTER_IMPORT_TEST_PIECE_SYMBOLS 40
+
+// An archive as its headers in the file's order, a special member's anywhere among them: each one's name field, the
+// size its header gives, whether its bytes follow (a thin archive's regular members' don't) and, of an index, its
+// symbols. import_test_pieces lays them out and writes the magic and the headers; the bytes after each are the
+// caller's.
+typedef struct ImportTestPieces ImportTestPieces;
+struct ImportTestPieces
+{
+    char names[BUSTER_IMPORT_TEST_PIECES][17];
+    uint64_t sizes[BUSTER_IMPORT_TEST_PIECES];
+    bool bare[BUSTER_IMPORT_TEST_PIECES];
+    uint32_t symbols[BUSTER_IMPORT_TEST_PIECES];
+    uint32_t count;
+    bool thin;
+    // Each header's offset, and the file.
+    uint64_t headers[BUSTER_IMPORT_TEST_PIECES];
+    uint8_t* bytes;
+    uint64_t size;
+};
+
+// The width of the numbers of a piece that is an index, or 0.
+static uint32_t import_test_piece_width(const ImportTestPieces* pieces, uint32_t piece)
+{
+    return strcmp(pieces->names[piece], "/") == 0 ? 4 : strcmp(pieces->names[piece], "/SYM64/") == 0 ? 8 : 0;
+}
+
+static bool import_test_piece_special(const ImportTestPieces* pieces, uint32_t piece)
+{
+    return import_test_piece_width(pieces, piece) != 0 || strcmp(pieces->names[piece], "//") == 0;
+}
+
+static void import_test_piece(ImportTestPieces* pieces, const char* name, uint64_t size)
+{
+    assert(pieces->count < BUSTER_IMPORT_TEST_PIECES && strlen(name) <= 16);
+    const uint32_t piece = pieces->count;
+    memset(pieces->names[piece], 0, sizeof(pieces->names[piece]));
+    memcpy(pieces->names[piece], name, strlen(name));
+    pieces->sizes[piece] = size;
+    pieces->count += 1;
+    pieces->bare[piece] = pieces->thin && !import_test_piece_special(pieces, piece);
+}
+
+static bool import_test_pieces(ImportTestPieces* pieces, Arena* arena)
+{
+    const uint64_t magic = sizeof(BUSTER_IMPORT_ARCHIVE_MAGIC) - 1;
+    uint64_t offset = magic;
+    for (uint32_t i = 0; i < pieces->count; i += 1)
+    {
+        const uint64_t contents = pieces->bare[i] ? 0 : pieces->sizes[i];
+        pieces->headers[i] = offset;
+        offset += BUSTER_IMPORT_ARCHIVE_HEADER_BYTES + contents + (contents & 1);
+    }
+    pieces->size = offset;
+    pieces->bytes = arena_push(arena, offset, 64);
+    if (pieces->bytes != 0)
+    {
+        memset(pieces->bytes, '\n', offset);
+        memcpy(pieces->bytes, pieces->thin ? BUSTER_IMPORT_THIN_ARCHIVE_MAGIC : BUSTER_IMPORT_ARCHIVE_MAGIC, magic);
+        for (uint32_t i = 0; i < pieces->count; i += 1)
+        {
+            import_test_archive_header(pieces->bytes + pieces->headers[i], pieces->names[i], pieces->sizes[i]);
+        }
+    }
+    return pieces->bytes != 0;
+}
+
+static uint8_t* import_test_piece_bytes(const ImportTestPieces* pieces, uint32_t piece)
+{
+    return pieces->bytes + pieces->headers[piece] + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES;
+}
+
+// The bytes of an index of `count` symbols named s0, s1, ...
+static uint64_t import_test_index_size(uint32_t count, uint32_t width)
+{
+    uint64_t result = width + (uint64_t)count * width;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        result += (uint64_t)snprintf(0, 0, "s%u", i) + 1;
+    }
+    return result;
+}
+
+// Writes that index's first `size` bytes: its count, each symbol's offset, and the names.
+static void import_test_index_write(uint8_t* at, uint64_t size, const uint64_t* offsets, uint32_t count, uint32_t width)
+{
+    uint8_t whole[8 + BUSTER_IMPORT_TEST_PIECE_SYMBOLS * 8 + BUSTER_IMPORT_TEST_PIECE_SYMBOLS * 4];
+    assert(count <= BUSTER_IMPORT_TEST_PIECE_SYMBOLS);
+    import_test_big_endian(whole, count, width);
+    uint64_t name = width + (uint64_t)count * width;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        import_test_big_endian(whole + width + (uint64_t)i * width, offsets[i], width);
+        name += (uint64_t)snprintf((char*)whole + name, sizeof(whole) - name, "s%u", i) + 1;
+    }
+    memcpy(at, whole, size < name ? size : name);
+}
+
+// What a read of pieces must give: its result and, where it reads, each member's piece and name and each symbol's
+// member.
+typedef struct ImportTestPiecesRead ImportTestPiecesRead;
+struct ImportTestPiecesRead
+{
+    ImportResult result;
+    uint32_t members[BUSTER_IMPORT_TEST_PIECES];
+    const char* names[BUSTER_IMPORT_TEST_PIECES];
+    uint32_t member_count;
+    uint32_t symbol_members[8];
+    uint32_t symbol_count;
+};
+
+static void import_test_pieces_check(ImportTestTally* tally, const ImportTestPieces* pieces, const ImportTestPiecesRead* expected, const char* what, Arena* arena)
+{
+    const uint64_t length = arena->length;
+    const String8 bytes = {
+        .pointer = (char*)pieces->bytes,
+        .length = pieces->size,
+    };
+    ImportArchive archive;
+    const ImportResult result = import_archive(&archive, bytes, arena);
+    bool same = import_test_same_result(result, expected->result) && archive.thin == pieces->thin;
+    same = same && archive.member_count == expected->member_count && archive.symbol_count == expected->symbol_count;
+    for (uint32_t m = 0; same && m < archive.member_count; m += 1)
+    {
+        const ImportMember* member = &archive.members[m];
+        const uint32_t piece = expected->members[m];
+        same = member->offset == pieces->headers[piece] && import_equal(member->name, expected->names[m]) && member->bytes.pointer == (char*)import_test_piece_bytes(pieces, piece) &&
+               member->bytes.length == (pieces->bare[piece] ? 0 : pieces->sizes[piece]) && member->nested == 0;
+    }
+    for (uint32_t s = 0; same && s < archive.symbol_count; s += 1)
+    {
+        char text[16];
+        snprintf(text, sizeof(text), "s%u", s);
+        same = import_equal(archive.symbols[s].name, text) && archive.symbols[s].member == expected->symbol_members[s];
+    }
+    if (!same && tally->failures < BUSTER_IMPORT_TEST_REPORTED)
+    {
+        printf("  %s: %s: ", tally->check, what);
+        import_test_print_result(result);
+        printf(", %u members and %u symbols, expected ", archive.member_count, archive.symbol_count);
+        import_test_print_result(expected->result);
+        printf(", %u members and %u symbols\n", expected->member_count, expected->symbol_count);
+    }
+    tally->checked += 1;
+    tally->failures += same ? 0 : 1;
+    import_test_expect(tally, import_test_archive_reads(bytes, arena), what, 1);
+    arena_pop_to(arena, length);
+}
+
+#define BUSTER_IMPORT_TEST_FIRST_NAMES "a_name_of_the_first_table.o/\n"
+#define BUSTER_IMPORT_TEST_LAST_NAME "a_name_of_the_last_table.o/\n"
+#define BUSTER_IMPORT_TEST_LAST_NAMES BUSTER_IMPORT_TEST_LAST_NAME "another_name_of_the_last.o/\n"
+
+// Archives no archiver writes, which the reader takes all the same: special members past the first ones, where the
+// archive's index is the file's last and a member's long name is in the last table before it, or in the file's last
+// when none is before it; a member whose name starts as a special member's does; and what is reported of a name that
+// doesn't read and of an index entry that is no member's.
+static void import_test_archive_orders(ImportTestTally* tally, Arena* arena)
+{
+    const uint64_t position = arena->length;
+    const uint64_t first_names = sizeof(BUSTER_IMPORT_TEST_FIRST_NAMES) - 1;
+    const uint64_t last_names = sizeof(BUSTER_IMPORT_TEST_LAST_NAMES) - 1;
+    char second_name[17];
+    snprintf(second_name, sizeof(second_name), "/%u", (uint32_t)(sizeof(BUSTER_IMPORT_TEST_LAST_NAME) - 1));
+    for (uint32_t thin = 0; thin <= 1; thin += 1)
+    {
+        // An index and a table of names first, as ar writes them, then another table and another index among the
+        // members: the second index's symbols, out of archive order, and each long name from the table before it.
+        ImportTestPieces pieces = {
+            .thin = thin != 0,
+        };
+        import_test_piece(&pieces, "/", import_test_index_size(1, 4));
+        import_test_piece(&pieces, "//", first_names);
+        import_test_piece(&pieces, "m0.o/", 3);
+        import_test_piece(&pieces, "/0", 2);
+        import_test_piece(&pieces, "//", last_names);
+        import_test_piece(&pieces, second_name, 5);
+        import_test_piece(&pieces, "/SYM64/", import_test_index_size(3, 8));
+        import_test_piece(&pieces, "#last.o/", 0);
+        const bool built = import_test_pieces(&pieces, arena);
+        import_test_expect(tally, built, "the archive of pieces", thin);
+        if (built)
+        {
+            const uint64_t first_index[] = { pieces.headers[2] };
+            const uint64_t last_index[] = { pieces.headers[5], pieces.headers[2], pieces.headers[3] };
+            import_test_index_write(import_test_piece_bytes(&pieces, 0), pieces.sizes[0], first_index, 1, 4);
+            memcpy(import_test_piece_bytes(&pieces, 1), BUSTER_IMPORT_TEST_FIRST_NAMES, first_names);
+            memcpy(import_test_piece_bytes(&pieces, 4), BUSTER_IMPORT_TEST_LAST_NAMES, last_names);
+            import_test_index_write(import_test_piece_bytes(&pieces, 6), pieces.sizes[6], last_index, 3, 8);
+            const ImportTestPiecesRead read = {
+                .members = { 2, 3, 5, 7 },
+                .names = {
+                    "m0.o",
+                    "a_name_of_the_first_table.o",
+                    "another_name_of_the_last.o",
+                    "#last.o",
+                },
+                .member_count = 4,
+                .symbol_members = { 2, 0, 1 },
+                .symbol_count = 3,
+            };
+            import_test_pieces_check(tally, &pieces, &read, "special members past the first ones", arena);
+            // The second index names its own header: no member's.
+            import_test_big_endian(import_test_piece_bytes(&pieces, 6) + 8 + 8, pieces.headers[6], 8);
+            const ImportTestPiecesRead stray = {
+                .result = import_test_result(IMPORT_ERROR_BOUNDS, pieces.headers[6], 0, 1, 0, 0),
+            };
+            import_test_pieces_check(tally, &pieces, &stray, "a later index's entry at a special member", arena);
+        }
+        arena_pop_to(arena, position);
+        // Members before the first table of names: theirs are in the file's last. Then that name without its '/', which
+        // is reported at its member, and after a header that doesn't read later in the file.
+        pieces = (ImportTestPieces){
+            .thin = thin != 0,
+        };
+        import_test_piece(&pieces, "/0", 1);
+        import_test_piece(&pieces, "plain.o/", 0);
+        import_test_piece(&pieces, "//", first_names);
+        import_test_piece(&pieces, "/0", 1);
+        import_test_piece(&pieces, "//", last_names);
+        const bool unnamed = import_test_pieces(&pieces, arena);
+        import_test_expect(tally, unnamed, "the archive of pieces", 2 + thin);
+        if (unnamed)
+        {
+            memcpy(import_test_piece_bytes(&pieces, 2), BUSTER_IMPORT_TEST_FIRST_NAMES, first_names);
+            memcpy(import_test_piece_bytes(&pieces, 4), BUSTER_IMPORT_TEST_LAST_NAMES, last_names);
+            const ImportTestPiecesRead read = {
+                .members = { 0, 1, 3 },
+                .names = {
+                    "a_name_of_the_last_table.o",
+                    "plain.o",
+                    "a_name_of_the_first_table.o",
+                },
+                .member_count = 3,
+            };
+            import_test_pieces_check(tally, &pieces, &read, "members before the first table of names", arena);
+            import_test_piece_bytes(&pieces, 4)[sizeof(BUSTER_IMPORT_TEST_LAST_NAME) - 3] = 'x';
+            const ImportTestPiecesRead name = {
+                .result = import_test_result(IMPORT_ERROR_BOUNDS, pieces.headers[0], 0, 0, 0, 0),
+            };
+            import_test_pieces_check(tally, &pieces, &name, "a name the file's last table doesn't hold", arena);
+            pieces.bytes[pieces.headers[3] + 58] = 'x';
+            const ImportTestPiecesRead header = {
+                .result = import_test_result(IMPORT_ERROR_BOUNDS, pieces.headers[3], 0, 0, 0, 0),
+            };
+            import_test_pieces_check(tally, &pieces, &header, "a header that doesn't read after a name that doesn't", arena);
+        }
+        arena_pop_to(arena, position);
+    }
+    // An index's entries that are no member's: a special member's header, a place between headers and one past the
+    // file, in an index in archive order and in one out of it; and the first of them or, before it, the first symbol
+    // without a name.
+    static const struct
+    {
+        // Each entry's piece, or past the pieces: 100 for two bytes into piece 2, 101 for past the file.
+        uint32_t entries[3];
+        uint32_t cut;
+        uint32_t symbol;
+        const char* what;
+    } strays[] = {
+        { { 2, 1, 3 }, 0, 1, "an index entry at a special member" },
+        { { 2, 100, 3 }, 0, 1, "an index entry between headers" },
+        { { 3, 2, 101 }, 0, 2, "an index entry past the file, in an index out of order" },
+        { { 2, 3, 101 }, 0, 2, "an index entry past the file" },
+        { { 0, 3, 3 }, 0, 0, "an index entry at the index" },
+        { { 2, 3, 3 }, 1, 2, "an index's last name without its NUL" },
+        { { 100, 3, 3 }, 1, 0, "an entry that is no member's before a name without its NUL" },
+        { { 3, 2, 100 }, 4, 1, "a name without its NUL before an entry that is no member's" },
+    };
+    for (uint32_t width = 4; width <= 8; width += 4)
+    {
+        for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(strays); c += 1)
+        {
+            ImportTestPieces pieces = { 0 };
+            import_test_piece(&pieces, width == 4 ? "/" : "/SYM64/", import_test_index_size(3, width) - strays[c].cut);
+            import_test_piece(&pieces, "//", first_names);
+            import_test_piece(&pieces, "a.o/", 4);
+            import_test_piece(&pieces, "b.o/", 0);
+            const bool built = import_test_pieces(&pieces, arena);
+            import_test_expect(tally, built, "the archive of pieces", 4 + c);
+            if (built)
+            {
+                uint64_t offsets[3];
+                for (uint32_t e = 0; e < 3; e += 1)
+                {
+                    const uint32_t entry = strays[c].entries[e];
+                    offsets[e] = entry == 100 ? pieces.headers[2] + 2 : entry == 101 ? pieces.size + 1 : pieces.headers[entry];
+                }
+                import_test_index_write(import_test_piece_bytes(&pieces, 0), pieces.sizes[0], offsets, 3, width);
+                memcpy(import_test_piece_bytes(&pieces, 1), BUSTER_IMPORT_TEST_FIRST_NAMES, first_names);
+                const ImportTestPiecesRead read = {
+                    .result = import_test_result(IMPORT_ERROR_BOUNDS, pieces.headers[0], 0, strays[c].symbol, 0, 0),
+                };
+                import_test_pieces_check(tally, &pieces, &read, strays[c].what, arena);
+            }
+            arena_pop_to(arena, position);
+        }
+    }
+}
+
+// The copies of archives drawn and changed at random.
+#define BUSTER_IMPORT_TEST_ARCHIVE_MUTATIONS 20000
+// The digest of seed 1's reads: what the exact reader, a header at a time, gave for each before it went (#3453).
+#define BUSTER_IMPORT_TEST_ARCHIVE_MUTATIONS_DIGEST 0xb364f583ccda5298ull
+
+#define BUSTER_IMPORT_TEST_DRAWN_NAMES "a_long_member_name_0.o/\nlong_member_name_1.o/\nthe_third_long_member.o/\n"
+
+// A digest of an archive's read: the result, and of an archive that read, whether it is thin, every member and every
+// symbol, each name and each member's bytes as their offsets in the file.
+static uint64_t import_test_archive_digest(ImportResult result, const ImportArchive* archive, String8 bytes)
+{
+    uint64_t digest = import_test_mix(0, result.error);
+    digest = import_test_mix(digest, result.section);
+    digest = import_test_mix(digest, result.symbol);
+    digest = import_test_mix(digest, result.relocation);
+    digest = import_test_mix(digest, result.type);
+    digest = import_test_mix(digest, result.offset);
+    if (result.error == IMPORT_ERROR_NONE)
+    {
+        digest = import_test_mix(digest, archive->thin ? 1 : 0);
+        digest = import_test_mix(digest, archive->member_count);
+        for (uint32_t m = 0; m < archive->member_count; m += 1)
+        {
+            const ImportMember* member = &archive->members[m];
+            digest = import_test_mix(digest, (uint64_t)(member->name.pointer - bytes.pointer));
+            digest = import_test_mix(digest, member->name.length);
+            digest = import_test_mix(digest, (uint64_t)(member->bytes.pointer - bytes.pointer));
+            digest = import_test_mix(digest, member->bytes.length);
+            digest = import_test_mix(digest, member->offset);
+            digest = import_test_mix(digest, member->nested);
+        }
+        digest = import_test_mix(digest, archive->symbol_count);
+        for (uint32_t s = 0; s < archive->symbol_count; s += 1)
+        {
+            digest = import_test_mix(digest, (uint64_t)(archive->symbols[s].name.pointer - bytes.pointer));
+            digest = import_test_mix(digest, archive->symbols[s].name.length);
+            digest = import_test_mix(digest, archive->symbols[s].member);
+        }
+    }
+    return digest;
+}
+
+// An archive of up to twelve pieces drawn from `state`, thin one time in four. Half of them are in ar's order but for
+// a piece in sixteen: the index, the long names, then members; in the others any piece is an index or a table of names
+// one time in eight each. An index is of either width and of 0 to 40 symbols, sometimes cut short, its entries members'
+// headers in archive order, in any order, or with places that are no member's among them. A member's name is short, a
+// place in the long names (a member of another archive, in a thin one, sometimes), or one that starts as a special
+// member's does, a BSD one or one without its '/'.
+static bool import_test_archive_draw(ImportTestPieces* pieces, uint64_t* state, Arena* arena)
+{
+    static const uint32_t symbol_counts[] = { 0, 1, 2, 3, 7, 8, 9, 17, BUSTER_IMPORT_TEST_PIECE_SYMBOLS };
+    static const char* const odd_names[] = { "#x.o/", "/Sx/", "#1/x", "noslash", "", "/SYM64/x", "//x", "/x", "/:1", "/0:", "/0 1" };
+    const uint64_t names_length = sizeof(BUSTER_IMPORT_TEST_DRAWN_NAMES) - 1;
+    *pieces = (ImportTestPieces){ 0 };
+    pieces->thin = link_test_below(state, 4) == 0;
+    const bool usual = link_test_below(state, 2) == 0;
+    const uint32_t count = link_test_below(state, BUSTER_IMPORT_TEST_PIECES + 1);
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        const uint32_t any = link_test_below(state, 8);
+        const uint32_t free_kind = any < 2 ? any : 2;
+        const uint32_t usual_kind = i < 2 ? i : 2;
+        const uint32_t kind = usual && link_test_below(state, 16) != 0 ? usual_kind : free_kind;
+        char name[32];
+        uint64_t size = 0;
+        if (kind == 0)
+        {
+            const uint32_t width = link_test_below(state, 2) != 0 ? 4 : 8;
+            pieces->symbols[i] = symbol_counts[link_test_below(state, BUSTER_ARRAY_LENGTH(symbol_counts))];
+            const uint64_t whole = import_test_index_size(pieces->symbols[i], width);
+            const uint32_t cut = link_test_below(state, 8) == 0 ? 1 + link_test_below(state, 6) : 0;
+            size = cut < whole ? whole - cut : whole;
+            snprintf(name, sizeof(name), "%s", width == 4 ? "/" : "/SYM64/");
+        }
+        else if (kind == 1)
+        {
+            size = link_test_below(state, 8) == 0 ? link_test_below(state, (uint32_t)names_length + 1) : names_length;
+            snprintf(name, sizeof(name), "//");
+        }
+        else
+        {
+            const uint32_t form = link_test_below(state, 16);
+            size = link_test_below(state, 24);
+            if (form < 8)
+            {
+                snprintf(name, sizeof(name), "m%u.o/", i);
+            }
+            else if (form < 13)
+            {
+                // The start of one of the table's three names, or any place in it or just past it.
+                const char* table = BUSTER_IMPORT_TEST_DRAWN_NAMES;
+                const uint32_t which = link_test_below(state, 3);
+                const char* start = table;
+                for (uint32_t n = 0; n < which; n += 1)
+                {
+                    start = strchr(start, '\n') + 1;
+                }
+                const uint32_t offset = form == 12 ? link_test_below(state, (uint32_t)names_length + 8) : (uint32_t)(start - table);
+                if (pieces->thin && link_test_below(state, 3) == 0)
+                {
+                    snprintf(name, sizeof(name), "/%u:%u", offset, link_test_below(state, 1000));
+                }
+                else
+                {
+                    snprintf(name, sizeof(name), "/%u", offset);
+                }
+            }
+            else
+            {
+                snprintf(name, sizeof(name), "%s", odd_names[link_test_below(state, BUSTER_ARRAY_LENGTH(odd_names))]);
+            }
+        }
+        import_test_piece(pieces, name, size);
+    }
+    const bool result = import_test_pieces(pieces, arena);
+    uint32_t regular[BUSTER_IMPORT_TEST_PIECES];
+    uint32_t regular_count = 0;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        regular[regular_count] = i;
+        regular_count += import_test_piece_special(pieces, i) ? 0 : 1;
+    }
+    for (uint32_t i = 0; result && i < count; i += 1)
+    {
+        uint8_t* at = import_test_piece_bytes(pieces, i);
+        const uint32_t width = import_test_piece_width(pieces, i);
+        if (width != 0)
+        {
+            uint64_t offsets[BUSTER_IMPORT_TEST_PIECE_SYMBOLS];
+            const uint32_t order = link_test_below(state, 4);
+            for (uint32_t s = 0; s < pieces->symbols[i]; s += 1)
+            {
+                const bool stray = regular_count == 0 || (order == 3 && link_test_below(state, 4) == 0);
+                if (stray)
+                {
+                    const uint32_t which = link_test_below(state, 4);
+                    const uint64_t header = pieces->headers[link_test_below(state, count)];
+                    offsets[s] = which == 0 ? header : which == 1 ? header + 1 + link_test_below(state, 59) : which == 2 ? pieces->size + link_test_below(state, 4) : link_test_below(state, (uint32_t)pieces->size + 1);
+                }
+                else
+                {
+                    offsets[s] = pieces->headers[regular[link_test_below(state, regular_count)]];
+                }
+            }
+            // Ascending, half the time.
+            for (uint32_t s = 1; order < 2 && s < pieces->symbols[i]; s += 1)
+            {
+                const uint64_t offset = offsets[s];
+                uint32_t place = s;
+                for (; place > 0 && offsets[place - 1] > offset; place -= 1)
+                {
+                    offsets[place] = offsets[place - 1];
+                }
+                offsets[place] = offset;
+            }
+            import_test_index_write(at, pieces->sizes[i], offsets, pieces->symbols[i], width);
+        }
+        else if (import_test_piece_special(pieces, i))
+        {
+            memcpy(at, BUSTER_IMPORT_TEST_DRAWN_NAMES, pieces->sizes[i]);
+        }
+        else if (!pieces->bare[i])
+        {
+            for (uint64_t b = 0; b < pieces->sizes[i]; b += 1)
+            {
+                at[b] = (uint8_t)link_test_random(state);
+            }
+        }
+    }
+    return result;
+}
+
+// One change to a drawn archive of `length` bytes, which returns its length after it: a byte of a header's name, size
+// or terminator; a byte of an index's count or entries, or of its names; a byte of a table of long names; the file cut
+// short by up to 70 bytes; or any byte.
+static uint64_t import_test_archive_change(const ImportTestPieces* pieces, uint64_t length, uint64_t* state)
+{
+    static const char header_values[] = "0123456789 /#`\nSx:";
+    static const uint8_t header_places[] = { 0, 1, 2, 3, 7, 8, 15, 47, 48, 49, 50, 57, 58, 59 };
+    uint64_t result = length;
+    const uint32_t kind = link_test_below(state, 6);
+    const uint32_t piece = pieces->count != 0 ? link_test_below(state, pieces->count) : 0;
+    const uint32_t width = pieces->count != 0 ? import_test_piece_width(pieces, piece) : 0;
+    const uint64_t size = pieces->count != 0 ? pieces->sizes[piece] : 0;
+    const uint64_t entries = (uint64_t)width * (1 + (uint64_t)(pieces->count != 0 ? pieces->symbols[piece] : 0));
+    uint8_t* at = pieces->count != 0 ? import_test_piece_bytes(pieces, piece) : pieces->bytes;
+    if (kind == 0 && pieces->count != 0)
+    {
+        pieces->bytes[pieces->headers[piece] + header_places[link_test_below(state, BUSTER_ARRAY_LENGTH(header_places))]] = (uint8_t)header_values[link_test_below(state, (uint32_t)sizeof(header_values))];
+    }
+    else if (kind == 1 && width != 0 && size != 0)
+    {
+        const uint64_t span = size < entries ? size : entries;
+        at[link_test_below(state, (uint32_t)span)] = (uint8_t)(link_test_below(state, 2) != 0 ? link_test_below(state, 4) : link_test_random(state));
+    }
+    else if (kind == 2 && width != 0 && size > entries)
+    {
+        at[entries + link_test_below(state, (uint32_t)(size - entries))] = link_test_below(state, 2) != 0 ? 'x' : 0;
+    }
+    else if (kind == 3 && pieces->count != 0 && width == 0 && import_test_piece_special(pieces, piece) && size != 0)
+    {
+        at[link_test_below(state, (uint32_t)size)] = (uint8_t)"/\nx"[link_test_below(state, 3)];
+    }
+    else if (kind == 4)
+    {
+        const uint64_t cut = 1 + link_test_below(state, 70);
+        result = cut < length ? length - cut : 0;
+    }
+    else if (length != 0)
+    {
+        pieces->bytes[link_test_below(state, (uint32_t)length)] = (uint8_t)link_test_random(state);
+    }
+    return result;
+}
+
+// Reads `count` archives drawn from `seed` (import_test_archive_draw), each with up to two changes
+// (import_test_archive_change). What each read holds accounts for its file, and the reads' digests are folded into
+// one, which is returned: import_test_archives holds seed 1's to the digest of the reads the exact, header-at-a-time
+// reader gave before it went (#3453).
+static uint64_t import_test_archive_mutations(ImportTestTally* tally, uint64_t seed, uint32_t count, Arena* arena)
+{
+    // Mixed, so that one seed's draws are not the next one's a draw later.
+    uint64_t state = import_test_mix(seed, 0xa0761d6478bd642full);
+    uint64_t digest = 0;
+    uint32_t read = 0;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        const uint64_t position = arena->length;
+        ImportTestPieces pieces;
+        const bool drawn = import_test_archive_draw(&pieces, &state, arena);
+        import_test_expect(tally, drawn, "an archive drawn at random", i);
+        if (drawn)
+        {
+            uint64_t length = pieces.size;
+            const uint32_t changes = link_test_below(&state, 3);
+            for (uint32_t c = 0; c < changes; c += 1)
+            {
+                length = import_test_archive_change(&pieces, length, &state);
+            }
+            const String8 bytes = {
+                .pointer = (char*)pieces.bytes,
+                .length = length,
+            };
+            ImportArchive archive;
+            const ImportResult result = import_archive(&archive, bytes, arena);
+            digest = import_test_mix(digest, import_test_archive_digest(result, &archive, bytes));
+            read += result.error == IMPORT_ERROR_NONE ? 1 : 0;
+            import_test_expect(tally, import_test_archive_reads(bytes, arena), "an archive drawn and changed at random", i);
+        }
+        arena_pop_to(arena, position);
+    }
+    printf("  archives: %u drawn and changed at random, %u of them read, digest 0x%016llx\n", count, read, (unsigned long long)digest);
+    return digest;
+}
+
+static bool import_test_archives(uint64_t seed, Arena* arena)
 {
     ImportTestTally tally = {
         .check = "archives",
@@ -2643,6 +3199,9 @@ static bool import_test_archives(Arena* arena)
     }
     import_test_patterns(&tally);
     import_test_archive_indices(&tally, arena);
+    import_test_archive_orders(&tally, arena);
+    const uint64_t digest = import_test_archive_mutations(&tally, seed, BUSTER_IMPORT_TEST_ARCHIVE_MUTATIONS, arena);
+    import_test_expect(&tally, seed != 1 || digest == BUSTER_IMPORT_TEST_ARCHIVE_MUTATIONS_DIGEST, "the digest of seed 1's archives drawn and changed at random", digest);
     archive.width = 0;
     built = import_test_archive(&file, &archive, arena);
     import_test_expect(&tally, built, "the archive made by hand", 2);
@@ -2665,6 +3224,14 @@ static bool import_test_archives(Arena* arena)
     if (built)
     {
         import_test_archive_check(&tally, &archive, &file, "no members", arena);
+    }
+    // And a thin one's magic alone.
+    archive.thin = true;
+    built = import_test_archive(&file, &archive, arena);
+    import_test_expect(&tally, built, "the archive made by hand", 5);
+    if (built)
+    {
+        import_test_archive_check(&tally, &archive, &file, "no members, thin", arena);
     }
     arena_pop_to(arena, position);
     return import_test_report(&tally);
@@ -2923,12 +3490,6 @@ static void import_test_library_check(ImportTestTally* tally, const ImportTestLi
     import_test_expect(tally, same, what, exports);
     import_test_expect(tally, import_test_library_reads(bytes, arena), what, exports);
     arena_pop_to(arena, length);
-}
-
-static uint64_t import_test_mix(uint64_t digest, uint64_t value)
-{
-    const uint64_t mixed = (digest ^ value) * 0x9e3779b97f4a7c15ull;
-    return mixed ^ (mixed >> 32);
 }
 
 // A digest of a library's read: the result, and of a library that read, the soname, the versions, every column of
@@ -3462,11 +4023,12 @@ static bool import_test_edge(const uint8_t* end, uint64_t length, Arena* arena)
         const ImportResult read = import_test_read((ImportTestReader)reader, bytes, arena);
         result = result && read.offset <= length;
     }
-    // And the object and archive readers' paths agree, and a library's index finds what a scan finds.
+    // And the object reader's paths agree, a library's index finds what a scan finds, and what an archive's read
+    // holds accounts for the file.
     bool taken = false;
     result = result && import_test_paths_agree(bytes, 0, &taken, arena);
     result = result && import_test_library_reads(bytes, arena);
-    result = result && import_test_archive_paths_agree(bytes, &taken, arena);
+    result = result && import_test_archive_reads(bytes, arena);
     return result;
 }
 
@@ -4029,8 +4591,8 @@ static bool import_test_runtime(bool cross_check, Arena* arena)
             found += runtime.probes[p].found ? 1 : 0;
         }
         import_test_expect(&tally, found >= RUNTIME_OBJECTS + 4, "the files found among the probes", found);
-        // The libraries' indexes find what a scan finds; the vector paths read each crt object and each member, as the
-        // exact paths do.
+        // The libraries' indexes find what a scan finds; what the archives' reads hold accounts for their files; and
+        // the vector path reads each crt object and each member, as the exact path does.
         import_test_expect(&tally, import_test_library_reads(runtime.libc_bytes, arena), "libc.so.6's index", 0);
         import_test_expect(&tally, import_test_library_reads(runtime.loader_bytes, arena), "the loader's index", 0);
         if (gcc_s)
@@ -4039,7 +4601,7 @@ static bool import_test_runtime(bool cross_check, Arena* arena)
         }
         for (uint32_t a = 0; a < runtime.archive_count; a += 1)
         {
-            import_test_archive_paths(&tally, runtime.archives[a].bytes, IMPORT_TEST_VECTOR, a == 0 ? "libgcc.a" : "libc_nonshared.a", arena);
+            import_test_expect(&tally, import_test_archive_reads(runtime.archives[a].bytes, arena), a == 0 ? "libgcc.a" : "libc_nonshared.a", a);
         }
         for (uint32_t i = 0; i < RUNTIME_OBJECTS; i += 1)
         {
@@ -4146,6 +4708,11 @@ static bool import_test_static_runtime(RuntimeKind kind, bool cross_check, Arena
                (int)runtime.gcc_directory.length, runtime.gcc_directory.pointer, runtime.archive_count, runtime.member_count, link->atoms.count - 1, link->symbols.count - 1,
                link->fixups.count - 1, link->priorities.count - 1, runtime.global_names.count, runtime.reference_begin[piece_count], runtime.group_begin[piece_count],
                runtime.group_signatures, runtime.probe_count);
+        // What each archive's read holds accounts for its file.
+        for (uint32_t a = 0; a < runtime.archive_count; a += 1)
+        {
+            import_test_expect(&tally, import_test_archive_reads(runtime.archives[a].bytes, arena), "an archive of the static runtime", a);
+        }
         // What each crt object is for.
         const SymbolId start = import_test_runtime_symbol(&runtime, "_start", true);
         const SymbolId init = import_test_runtime_symbol(&runtime, "_init", true);
@@ -5002,7 +5569,7 @@ static int run_import_tests(int argc, char** argv)
         passed = import_test_objects(&arena) && passed;
         passed = import_test_excluded(&arena) && passed;
         passed = import_test_stack(&arena) && passed;
-        passed = import_test_archives(&arena) && passed;
+        passed = import_test_archives(seed, &arena) && passed;
         passed = import_test_libraries(seed, &arena) && passed;
         passed = import_test_scripts(&arena) && passed;
         passed = import_test_edges(seed, &arena) && passed;

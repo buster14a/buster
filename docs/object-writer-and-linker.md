@@ -1318,7 +1318,8 @@ and hashes are finished 64 bytes a round, out of line.
   9700X the vector path takes every object above, and every crt object and
   archive member of GCC's and glibc's, a static executable's among them, on
   the 9700X and on Ubuntu 24.04.
-- **Archives** (`import_archive_vector`). The symbol index lists the header
+- **Archives** (`import_archive`) have one reader (#3453). The symbol index
+  lists the header
   offset of each member that defines a global symbol, in archive order. Those
   members' headers are read on their own, from the index, rather than by
   walking the chain of headers from the start. From each one, only the
@@ -1326,11 +1327,32 @@ and hashes are finished 64 bytes a round, out of line.
   symbol, 122 of glibc 2.39's 2,211 in Ubuntu's `libc.a`, none of
   `libc_nonshared.a`'s. The index's offsets are byte-swapped by `vpshufb`,
   checked in order, and ranked: an expand of the lanes where the offset
-  changes, then a prefix maximum by shifts of 1, 2 and 4 lanes. Each header's
+  changes, then a prefix maximum by shifts of 1, 2 and 4 lanes; an index out
+  of archive order is ranked by the sort below. Each header's
   size is parsed in a vector: the digits right-aligned by a shuffle, then
   multiply-adds of pairs, fours and eights. The index's names are split at
-  their NULs, found 64 bytes at a time. An archive without an index, or with a
-  special member past the first ones, is the exact path's.
+  their NULs, found 64 bytes at a time. An archive without an index is the
+  same walk with one gap, the whole file (56 cycles a member on the 9700X,
+  where a reader of a member at a time took 100), and one that is its magic
+  and nothing else returns at once. What the walk can't read as a
+  member goes out of line (`import_archive_other`): a special member past
+  the first ones, which replaces the index or the names' table in force, as
+  GNU ar's readers have it, or the header's error. What such a walk leaves
+  is settled out of line too (`import_archive_settle`): the members before a
+  names' table that comes after them are named again from the file's last
+  one, and an index past the first one is read again, its members found by a
+  binary search of the walk's; no archive of the 9700X's 269 has either. An
+  index entry that names no member's header is the index's error, with the
+  first such entry's place. The state these two keep is made when the first
+  of them is called, so an archive as ar writes it runs the loop, one test
+  and the members' copy. A reader of a member at a time read these forms
+  before, and was this one's check: this reader is at or below it on every
+  archive of the 9700X's and of the gate's but the gate's own of one and two
+  members with their index after them (464 cycles against 392, and 608
+  against 587), and at main's vector path or below it but for what the
+  code's placement moves, 3% at most
+  ([the archive reader](commands/import.md#the-archive-reader),
+  [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/archive-reader-3453-2026-12-07)).
 - **An archive's index alone** (`import_archive_lazy`, what a link reads of
   an archive it doesn't take whole) is one reader (#3453). It shares the
   special members' parse (`import_archive_specials`) and the ranking above
@@ -1420,9 +1442,9 @@ and hashes are finished 64 bytes a round, out of line.
   groups 18 µs (medians of 21 runs of each phase, one CPU). Each import
   starts from new arenas, whose first touches are in these figures.
 
-An object's and an archive's vector path is tested against its exact path on
+An object's vector path is tested against its exact path on
 every input the tests have: every unit's object of test-link's programs, the
-objects and archives made by hand, every malformed one, every page-edge
+objects made by hand, every malformed one, every page-edge
 input (each prefix and each changed byte, ending at a `PROT_NONE` page), and
 this system's runtime. The vector path may take an input only when the exact
 path reads it without an error, and must then make the same records, column
@@ -1431,7 +1453,12 @@ records either way. The tests also check that each well-formed input takes
 the vector path. A library has one reader, tested by what it must find (each
 hand-made library's exports, references and errors by name and place, an
 index that agrees with a scan, and readelf's symbols of this system's
-libraries) and by the frozen digest of 20,000 changed copies' reads.
+libraries) and by the frozen digest of 20,000 changed copies' reads. An
+archive has one reader too, tested by what it must find (each hand-made
+archive's members, symbols and errors by name and place, each read checked
+against its file's headers, and special members in every order) and by the
+frozen digest of 20,000 archives made at random, which the member-at-a-time
+reader gave before it went.
 
 Binding, the second part (`bind.c`), joins the runtime to the program's link
 and binds every name before any layout:

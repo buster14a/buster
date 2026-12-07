@@ -1448,7 +1448,7 @@ static void foreign_open(Foreign* foreign, ForeignLane* lane)
 //
 // Each archive's symbol index is read alone (import_archive_lazy, on both paths):
 // none of its members, whose headers a later round reads when it loads them, as GNU ld seeks to the members its scan
-// loads. An archive under --whole-archive is read whole (import_archive, or import_archive_scalar). Each index entry's
+// loads. An archive under --whole-archive is read whole (import_archive, on both paths too). Each index entry's
 // name gets its link_hash (link_hash_names eight at a time, or one link_hash at a time), and the entries an
 // ImportNameIndex by hash, in which a name's owner is found. Each library's exports (import_library, the one reader on
 // both paths) come indexed. The lanes split the archives and libraries by bytes.
@@ -1518,7 +1518,7 @@ static void foreign_read_archive(Foreign* foreign, uint32_t a, ForeignLane* lane
     if (archive->whole)
     {
         ImportArchive whole;
-        read = vector ? import_archive(&whole, input->bytes, &lane->arena) : import_archive_scalar(&whole, input->bytes, &lane->arena);
+        read = import_archive(&whole, input->bytes, &lane->arena);
         archive->thin = whole.thin;
         archive->members = whole.members;
         archive->member_count = read.error == IMPORT_ERROR_NONE ? whole.member_count : 0;
@@ -2090,7 +2090,7 @@ static String8 foreign_thin_member(const ForeignInput* input, const ImportMember
         uint64_t size = 0;
         const bool valid = mapping->length >= magic && memcmp(mapping->pointer, BUSTER_IMPORT_ARCHIVE_MAGIC, magic) == 0 && at >= magic &&
                            import_within(mapping->length, at, BUSTER_IMPORT_ARCHIVE_HEADER_BYTES) && header[58] == '`' && header[59] == '\n' &&
-                           import_archive_number(header + 48, 10, &size) && import_within(mapping->length, at + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES, size);
+                           import_archive_size(header + 48, &size) && import_within(mapping->length, at + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES, size);
         result.pointer = valid ? (char*)header + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES : 0;
         result.length = valid ? size : 0;
         *error = valid ? 0 : EINVAL;
