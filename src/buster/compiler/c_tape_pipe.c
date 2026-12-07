@@ -104,9 +104,17 @@ struct TapePipeWindow
     uint32_t headroom;     // tokens' room before the arrays' starts: the buffer's, or none
     bool grown;            // the window outgrew its buffer: its arrays are a block of the front's heap
     TapeNumber* numbers;
+    uint32_t number_count;
     TapeString* strings;
     uint8_t* string_bytes;
     uint32_t string_count;
+    TapeRawBytes* raw_bytes;
+    uint32_t raw_bytes_count;
+    uint8_t* raw_byte_buf;
+    uint32_t raw_byte_buf_used;
+    TapeRawFunc* raw_funcs;
+    TapeRawFuncSlot* raw_func_table;
+    const uint8_t* front_text;
     bool last;             // the unit's last window: the front's thread ends after it
     const char* bail;      // Tape.bail, as the front left it
 };
@@ -156,6 +164,21 @@ struct TapePipe
     bool done;             // the last window is taken and the front's thread joined, where one started
     bool started;
     pthread_t thread;
+    // Synchronous on-demand raw-function lex RPC: generator requests while front thread owns TapeFront (#3743).
+    _Alignas(128) uint32_t raw_req_seq; // generator increments by 2 per request (bit 0 always 0)
+    uint32_t raw_req_idx;
+    uint8_t* raw_req_kinds;
+    uint32_t* raw_req_data;
+    uint32_t raw_req_max;
+    uint32_t raw_req_count;
+    bool raw_req_ok;
+    uint32_t raw_req_served;
+    TapeNumber* raw_req_numbers;
+    uint32_t raw_req_number_count;
+    TapeString* raw_req_strings;
+    uint8_t* raw_req_string_bytes;
+    uint32_t raw_req_string_count;
+    _Alignas(128) uint32_t raw_ack_seq; // front publishes raw_req_seq on completion, or UINT32_MAX - 1u on exit; bit 0 = sleeper
 };
 
 // Waits while *word, but for its bit 0, is `value`, and returns its new value without bit 0.
@@ -197,6 +220,91 @@ static void tape_pipe_publish(uint32_t* word, uint32_t value)
     }
 }
 
+// Serves one pending raw-function lex request on the front's thread, snapshotting any grown tables for the generator.
+static void tape_pipe_serve_raw(TapePipe* pipe, uint32_t* ack_io)
+{
+    const uint32_t req = __atomic_load_n(&pipe->raw_req_seq, __ATOMIC_ACQUIRE);
+    if (req != *ack_io)
+    {
+        Tape* const tape = pipe->tape;
+        pipe->raw_req_ok = tape_front_lex_raw_func(tape, pipe->raw_req_idx, pipe->raw_req_kinds, pipe->raw_req_data, pipe->raw_req_max, &pipe->raw_req_count);
+        pipe->raw_req_numbers = tape->numbers;
+        pipe->raw_req_number_count = tape->number_count;
+        pipe->raw_req_strings = tape->strings;
+        pipe->raw_req_string_bytes = tape->string_bytes;
+        pipe->raw_req_string_count = tape->string_count;
+        pipe->raw_req_served = req;
+        *ack_io = req;
+        tape_pipe_publish(&pipe->raw_ack_seq, req);
+    }
+}
+
+// Front-thread wait on pipe->limit that also serves generator raw-function lex requests without lost wakeups.
+static uint32_t tape_pipe_front_wait_limit(TapePipe* pipe, uint32_t value, uint32_t* ack_io)
+{
+    uint32_t current = __atomic_load_n(&pipe->limit, __ATOMIC_ACQUIRE);
+    for (uint32_t spin = 0; (current & ~1u) == value && spin < BUSTER_TAPE_PIPE_SPINS; spin += 1)
+    {
+        tape_pipe_serve_raw(pipe, ack_io);
+        _mm_pause();
+        current = __atomic_load_n(&pipe->limit, __ATOMIC_ACQUIRE);
+    }
+    while ((current & ~1u) == value)
+    {
+        tape_pipe_serve_raw(pipe, ack_io);
+        if ((current & 1u) == 0)
+        {
+            if (__atomic_compare_exchange_n(&pipe->limit, &current, current | 1u, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+            {
+                current |= 1u;
+            }
+        }
+        else if (__atomic_load_n(&pipe->raw_req_seq, __ATOMIC_SEQ_CST) == *ack_io)
+        {
+            (void)syscall(SYS_futex, &pipe->limit, FUTEX_WAIT_PRIVATE, current, 0, 0, 0);
+            current = __atomic_load_n(&pipe->limit, __ATOMIC_ACQUIRE);
+        }
+    }
+    return current & ~1u;
+}
+
+// Monotonically upgrades view's table pointers so a buffered window never regresses tables grown by raw-func lexing.
+static void tape_pipe_sync_tables(Tape* view, TapeNumber* numbers, uint32_t number_count, TapeString* strings, uint8_t* string_bytes, uint32_t string_count,
+                                  TapeRawBytes* raw_bytes, uint32_t raw_bytes_count, uint8_t* raw_byte_buf, uint32_t raw_byte_buf_used,
+                                  TapeRawFunc* raw_funcs, TapeRawFuncSlot* raw_func_table, const uint8_t* front_text)
+{
+    if (number_count >= view->number_count)
+    {
+        view->numbers = numbers;
+        view->number_count = number_count;
+    }
+    if (string_count >= view->string_count)
+    {
+        view->strings = strings;
+        view->string_bytes = string_bytes;
+        view->string_count = string_count;
+    }
+    if (raw_bytes_count >= view->raw_bytes_count)
+    {
+        view->raw_bytes = raw_bytes;
+        view->raw_bytes_count = raw_bytes_count;
+    }
+    if (raw_byte_buf_used >= view->raw_byte_buf_used)
+    {
+        view->raw_byte_buf = raw_byte_buf;
+        view->raw_byte_buf_used = raw_byte_buf_used;
+    }
+    if (raw_funcs != NULL)
+    {
+        view->raw_funcs = raw_funcs;
+        view->raw_func_table = raw_func_table;
+    }
+    if (front_text != NULL)
+    {
+        view->front_text = front_text;
+    }
+}
+
 // The front's thread: a window into each buffer the generator has given back, from the pipe's first, until the
 // unit's last or the generator says stop.
 static void* tape_pipe_front(void* argument)
@@ -206,13 +314,15 @@ static void* tape_pipe_front(void* argument)
     TapeFront* const F = tape_front_of(tape);
     uint32_t window = pipe->first;
     uint32_t limit = 0;
+    uint32_t raw_ack = 0;
     bool running = true;
     while (running)
     {
         while (limit <= window * 2u)
         {
-            limit = tape_pipe_wait(&pipe->limit, limit);
+            limit = tape_pipe_front_wait_limit(pipe, limit, &raw_ack);
         }
+        tape_pipe_serve_raw(pipe, &raw_ack);
         running = __atomic_load_n(&pipe->stop, __ATOMIC_ACQUIRE) == 0;
         if (running)
         {
@@ -239,18 +349,104 @@ static void* tape_pipe_front(void* argument)
                 .headroom = grown ? 0u : BUSTER_TAPE_PIPE_HEADROOM,
                 .grown = grown,
                 .numbers = tape->numbers,
+                .number_count = tape->number_count,
                 .strings = tape->strings,
                 .string_bytes = tape->string_bytes,
                 .string_count = tape->string_count,
+                .raw_bytes = tape->raw_bytes,
+                .raw_bytes_count = tape->raw_bytes_count,
+                .raw_byte_buf = tape->raw_byte_buf,
+                .raw_byte_buf_used = tape->raw_byte_buf_used,
+                .raw_funcs = tape->raw_funcs,
+                .raw_func_table = tape->raw_func_table,
+                .front_text = tape->front_text,
                 .last = last,
                 .bail = tape->bail,
             };
             running = !last;
             window += 1;
             tape_pipe_publish(&pipe->published, window * 2u);
+            tape_pipe_serve_raw(pipe, &raw_ack);
         }
     }
+    tape_pipe_serve_raw(pipe, &raw_ack);
+    tape_pipe_publish(&pipe->raw_ack_seq, UINT32_MAX - 1u);
     return NULL;
+}
+
+// Generator-side raw-function lex entry for a piped tape: RPC to the front thread while alive, local once idle/joined.
+static __attribute__((noinline, cold)) bool tape_pipe_lex_raw_func(Tape* view, uint32_t rf_idx, uint8_t* out_kinds, uint32_t* out_data, uint32_t max_tokens, uint32_t* out_count)
+{
+    TapePipe* const pipe = view->pipe;
+    bool ok = false;
+    *out_count = 0;
+    if (!pipe->started)
+    {
+        Tape* const tape = pipe->tape;
+        ok = tape_front_lex_raw_func(tape, rf_idx, out_kinds, out_data, max_tokens, out_count);
+        tape_pipe_sync_tables(view, tape->numbers, tape->number_count, tape->strings, tape->string_bytes, tape->string_count,
+                              tape->raw_bytes, tape->raw_bytes_count, tape->raw_byte_buf, tape->raw_byte_buf_used,
+                              tape->raw_funcs, tape->raw_func_table, tape->front_text);
+    }
+    else
+    {
+        const uint32_t seq = pipe->raw_req_seq + 2u;
+        pipe->raw_req_idx = rf_idx;
+        pipe->raw_req_kinds = out_kinds;
+        pipe->raw_req_data = out_data;
+        pipe->raw_req_max = max_tokens;
+        pipe->raw_req_count = 0;
+        pipe->raw_req_ok = false;
+        __atomic_store_n(&pipe->raw_req_seq, seq, __ATOMIC_SEQ_CST);
+        // A front asleep on the limit is woken by clearing its bit 0: the word changes, so a front between its check of
+        // the request and its futex wait finds another value there and doesn't sleep. Only the front sets the bit.
+        uint32_t limit = __atomic_load_n(&pipe->limit, __ATOMIC_SEQ_CST);
+        bool sleeper = (limit & 1u) != 0;
+        while (sleeper)
+        {
+            if (__atomic_compare_exchange_n(&pipe->limit, &limit, limit & ~1u, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+            {
+                (void)syscall(SYS_futex, &pipe->limit, FUTEX_WAKE_PRIVATE, INT_MAX, 0, 0, 0);
+                sleeper = false;
+            }
+            else
+            {
+                sleeper = (limit & 1u) != 0;
+            }
+        }
+        uint32_t ack = __atomic_load_n(&pipe->raw_ack_seq, __ATOMIC_ACQUIRE) & ~1u;
+        while (ack < seq)
+        {
+            ack = tape_pipe_wait(&pipe->raw_ack_seq, ack);
+        }
+        if (ack == UINT32_MAX - 1u)
+        {
+            (void)pthread_join(pipe->thread, NULL);
+            pipe->started = false;
+            Tape* const tape = pipe->tape;
+            if (pipe->raw_req_served == seq)
+            {
+                *out_count = pipe->raw_req_count;
+                ok = pipe->raw_req_ok;
+            }
+            else
+            {
+                ok = tape_front_lex_raw_func(tape, rf_idx, out_kinds, out_data, max_tokens, out_count);
+            }
+            tape_pipe_sync_tables(view, tape->numbers, tape->number_count, tape->strings, tape->string_bytes, tape->string_count,
+                                  tape->raw_bytes, tape->raw_bytes_count, tape->raw_byte_buf, tape->raw_byte_buf_used,
+                                  tape->raw_funcs, tape->raw_func_table, tape->front_text);
+        }
+        else
+        {
+            *out_count = pipe->raw_req_count;
+            ok = pipe->raw_req_ok;
+            tape_pipe_sync_tables(view, pipe->raw_req_numbers, pipe->raw_req_number_count, pipe->raw_req_strings, pipe->raw_req_string_bytes,
+                                  pipe->raw_req_string_count, view->raw_bytes, view->raw_bytes_count, view->raw_byte_buf, view->raw_byte_buf_used,
+                                  view->raw_funcs, view->raw_func_table, view->front_text);
+        }
+    }
+    return ok;
 }
 
 // Whether the calling thread may run on two CPUs or more: a compile held to one stays on one thread.
@@ -471,10 +667,9 @@ static void tape_pipe_take(Tape* view, uint32_t keep)
         if (taken)
         {
             view->count = kept + window->count;
-            view->numbers = window->numbers;
-            view->strings = window->strings;
-            view->string_bytes = window->string_bytes;
-            view->string_count = window->string_count;
+            tape_pipe_sync_tables(view, window->numbers, window->number_count, window->strings, window->string_bytes, window->string_count,
+                                  window->raw_bytes, window->raw_bytes_count, window->raw_byte_buf, window->raw_byte_buf_used,
+                                  window->raw_funcs, window->raw_func_table, window->front_text);
             if (view->bail == NULL)
             {
                 view->bail = window->bail;
@@ -486,11 +681,15 @@ static void tape_pipe_take(Tape* view, uint32_t keep)
                 // The front's thread has nothing after its last window: joined, its tables are the generator's.
                 tape_pipe_join(pipe);
                 pipe->done = true;
+                Tape* const tape = pipe->tape;
+                tape_pipe_sync_tables(view, tape->numbers, tape->number_count, tape->strings, tape->string_bytes, tape->string_count,
+                                      tape->raw_bytes, tape->raw_bytes_count, tape->raw_byte_buf, tape->raw_byte_buf_used,
+                                      tape->raw_funcs, tape->raw_func_table, tape->front_text);
 #if BUSTER_TAPE_DWARF
-                view->files = pipe->tape->files;
-                view->file_count = pipe->tape->file_count;
-                view->file_names = pipe->tape->file_names;
-                view->file_names_used = pipe->tape->file_names_used;
+                view->files = tape->files;
+                view->file_count = tape->file_count;
+                view->file_names = tape->file_names;
+                view->file_names_used = tape->file_names_used;
 #endif
             }
             else if (pipe->started)
@@ -540,10 +739,9 @@ static void tape_pipe_alone(Tape* view, uint32_t keep)
     view->file_names_used = tape->file_names_used;
 #endif
     view->count = tape->count;
-    view->numbers = tape->numbers;
-    view->strings = tape->strings;
-    view->string_bytes = tape->string_bytes;
-    view->string_count = tape->string_count;
+    tape_pipe_sync_tables(view, tape->numbers, tape->number_count, tape->strings, tape->string_bytes, tape->string_count,
+                          tape->raw_bytes, tape->raw_bytes_count, tape->raw_byte_buf, tape->raw_byte_buf_used,
+                          tape->raw_funcs, tape->raw_func_table, tape->front_text);
     if (view->bail == NULL)
     {
         view->bail = tape->bail;

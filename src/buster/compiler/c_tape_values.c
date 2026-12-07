@@ -125,11 +125,29 @@ static uint32_t tape_cc_vector_make(TapeCC* cc, uint32_t element, uint32_t bytes
 static bool tape_cc_record_holds_vector_walk(const TapeCC* cc, uint32_t type);
 static void tape_cc_target_call(TapeCC* cc, uint32_t sym, const TapeValue* args, uint32_t argc, const uint32_t* params, uint32_t param_count, uint32_t result_type);
 
-// Whether a record holds a vector (tape_cc_record_holds_vector_walk), at once false in a unit that has made no vector
-// type.
+// Whether a record holds a vector (tape_cc_record_holds_vector_walk), cached on TapeType.vector_state once complete
+// so repeated by-value String8/struct calls never re-walk the member tree (#3743).
 static inline bool tape_cc_record_holds_vector(const TapeCC* cc, uint32_t type)
 {
-    return __builtin_expect(cc->vectors_made != 0, 0) && tape_cc_record_holds_vector_walk(cc, type);
+    bool holds = false;
+    if (__builtin_expect(cc->vectors_made != 0, 0))
+    {
+        TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+        const uint8_t state = record->vector_state;
+        if (__builtin_expect(state != 0, 1))
+        {
+            holds = state == 2u;
+        }
+        else
+        {
+            holds = tape_cc_record_holds_vector_walk(cc, type);
+            if ((record->flags & BUSTER_TAPE_TYPE_COMPLETE) != 0)
+            {
+                record->vector_state = holds ? 2u : 1u;
+            }
+        }
+    }
+    return holds;
 }
 
 #define BUSTER_TAPE_VALUE_DIRTY 0x01u
@@ -1319,9 +1337,16 @@ static void tape_cc_load_into(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t 
                 tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, reg, TAPE_RBP, (int32_t)v->sym);
                 tape_x_rb(cc, tape_x_extend_op(from, to), reg, reg, v->disp);
                 break;
+            case TAPE_VALUE_IND:
+                if (__builtin_expect(v->index == 0 && v->reg != TAPE_RSP, 1))
+                {
+                    tape_x_rb_any(cc, tape_x_extend_ops[wide][from], reg, v->reg, v->disp, 0u);
+                    cc->gp_free |= (1u << v->reg) & BUSTER_TAPE_GP_TEMPS;
+                    break;
+                }
+                __attribute__((fallthrough));
             case TAPE_VALUE_LOCAL:
             case TAPE_VALUE_GLOBAL:
-            case TAPE_VALUE_IND:
                 tape_x_rm(cc, tape_x_extend_op(from, to), reg, v, 0);
                 tape_cc_release(cc, v);
                 break;
@@ -4370,7 +4395,7 @@ static __attribute__((noinline, cold)) void tape_cc_member_packed(TapeCC* cc, co
 }
 
 // x.name (arrow false) or p->name.
-static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool arrow)
+static inline __attribute__((always_inline)) void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool arrow)
 {
     BUSTER_TAPE_STREAM_MEMBER(cc, v, name, arrow);
     // (In a unit with a packed record: whether the record's value is such a member, tape_cc_member_packed.)
@@ -4380,8 +4405,8 @@ static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool 
         tape_cc_deref(cc, v, false);
     }
     const uint32_t type = v->type;
-    const TapeMemberSlot* const member = (type & BUSTER_TAPE_TYPE_DEPTH) == 0 ? tape_cc_member_find(cc, type >> BUSTER_TAPE_TYPE_SHIFT, name) : NULL;
-    if (__builtin_expect(member == NULL, 0))
+    const uint64_t member = (type & BUSTER_TAPE_TYPE_DEPTH) == 0 ? tape_cc_member_find(cc, type >> BUSTER_TAPE_TYPE_SHIFT, name) : 0u;
+    if (__builtin_expect(member == 0, 0))
     {
         tape_cc_bail(cc, "a member the value's type doesn't have");
     }
@@ -4389,21 +4414,23 @@ static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool 
     {
         // A member's own qualifiers include those of the record through which it was reached; a pointer member of a
         // const record is marked as a place too (BUSTER_TAPE_VALUE_OWN_CONST, which the assignment's check reads, #3820).
-        v->disp += (int32_t)member->offset;
-        v->type = member->type;
+        const uint32_t member_type = (uint32_t)member;
+        const uint32_t member_offset = (uint32_t)(member >> 32);
+        v->disp += (int32_t)member_offset;
+        v->type = member_type;
         // The alignment the access is known to have, as clang's: the record's, lowered by the offset's lowest bit.
         // Below the member type's own (a packed or #pragma pack record), an atomic builtin reaching it leaves (#4304).
         // Alignments are powers of two, so the offset lowers it exactly where it has a bit below the member's own; a
         // pointer's own is 8 (tape_cc_align), made without a branch on this path every member takes.
         const uint32_t record_align = cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].align;
-        const uint32_t base_align = cc->types[member->type >> BUSTER_TAPE_TYPE_SHIFT].align;
-        const uint32_t pointer = (uint32_t)((member->type & BUSTER_TAPE_TYPE_DEPTH) != 0u);
+        const uint32_t base_align = cc->types[member_type >> BUSTER_TAPE_TYPE_SHIFT].align;
+        const uint32_t pointer = (uint32_t)((member_type & BUSTER_TAPE_TYPE_DEPTH) != 0u);
         const uint32_t natural = base_align + pointer * (8u - base_align);
-        cc->underaligned_members += (uint32_t)(record_align < natural) | (uint32_t)((member->offset & (natural - 1u)) != 0u);
+        cc->underaligned_members += (uint32_t)(record_align < natural) | (uint32_t)((member_offset & (natural - 1u)) != 0u);
         if (__builtin_expect((type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS) != 0, 0))
         {
-            v->type = tape_cc_qualify(cc, member->type, tape_cc_own_qualifiers(type));
-            v->flags |= (uint8_t)(tape_cc_is_pointer(member->type) && (type & BUSTER_TAPE_TYPE_CONST) != 0 ? BUSTER_TAPE_VALUE_OWN_CONST : 0u);
+            v->type = tape_cc_qualify(cc, member_type, tape_cc_own_qualifiers(type));
+            v->flags |= (uint8_t)(tape_cc_is_pointer(member_type) && (type & BUSTER_TAPE_TYPE_CONST) != 0 ? BUSTER_TAPE_VALUE_OWN_CONST : 0u);
         }
         // (A member of a record that is no object is none either: the mark stays, and an array member's decay drops
         // it, as its elements are objects all the same.)

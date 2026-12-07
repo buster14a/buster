@@ -18384,13 +18384,31 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     const char* warm_base_pages = getenv("BUSTER_TEST_ARENA_BASE_PAGES");
     const uint32_t warm_flags = (warm_fill != NULL && strcmp(warm_fill, "1") == 0 ? BUSTER_ARENA_WARM_FILL : 0) |
                                 (warm_base_pages != NULL && strcmp(warm_base_pages, "1") == 0 ? BUSTER_ARENA_WARM_BASE_PAGES : 0);
-    const bool warm_begun = arena_warm_begin(warm_directory != NULL && warm_directory[0] != 0 ? warm_directory : NULL, warm_flags);
-    Arena arena = arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_ARENA);
-    Arena scratch = arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_SCRATCH);
-    Arena output_arena = arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_OUTPUT);
+    // For single-TU --tape compiles, back driver option parsing and predefines with borrowed stack arenas and defer
+    // the three 64 GB reservations (and 16 TB pool setup) until the full pipeline is actually entered (#3743).
+    bool tape_hint = getenv("BUSTER_TAPE") != NULL && strcmp(getenv("BUSTER_TAPE"), "0") != 0;
+    uint64_t arg_bytes = 0;
+    for (int i = 0; i < count; i += 1)
+    {
+        if (!tape_hint && c_option_is(arguments[i], "--tape"))
+        {
+            tape_hint = true;
+        }
+        arg_bytes += strlen(arguments[i]) + 1u;
+    }
+    const bool lean_arenas = tape_hint && !BUSTER_SANITIZER_RESOURCES && (warm_directory == NULL || warm_directory[0] == 0) &&
+                             warm_flags == 0 && count <= 128 && arg_bytes <= 8192u && getenv("BUSTER_NO_DIRECT") == NULL;
+    _Alignas(64) uint8_t lean_arena_buf[65536];
+    _Alignas(64) uint8_t lean_scratch_buf[131072];
+    const bool warm_begun = !lean_arenas && arena_warm_begin(warm_directory != NULL && warm_directory[0] != 0 ? warm_directory : NULL, warm_flags);
+    Arena arena = lean_arenas ? (Arena){ .base = lean_arena_buf, .capacity = sizeof(lean_arena_buf), .committed = sizeof(lean_arena_buf) }
+                              : arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_ARENA);
+    Arena scratch = lean_arenas ? (Arena){ .base = lean_scratch_buf, .capacity = sizeof(lean_scratch_buf), .committed = sizeof(lean_scratch_buf) }
+                                : arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_SCRATCH);
+    Arena output_arena = lean_arenas ? (Arena){ 0 } : arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_OUTPUT);
     clock_storage.warm_arenas = (arena.warm != 0 ? 1 : 0) + (scratch.warm != 0 ? 1 : 0) + (output_arena.warm != 0 ? 1 : 0);
     // The command fails at once if one of them can't be reserved, though a command of several units uses only the first.
-    const bool reserved = arena.base != NULL && scratch.base != NULL && output_arena.base != NULL;
+    const bool reserved = arena.base != NULL && scratch.base != NULL && (lean_arenas || output_arena.base != NULL);
     // (Room for one more argument than the command's: the language the assembly exemption gives, below.)
     char** filtered = arena_push_array(&arena, (uint64_t)count + 2, sizeof(char*), _Alignof(char*));
     uint32_t filtered_count = 0;
@@ -19554,6 +19572,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 tape_request.input_path = path;
                 tape_request.output_path = output;
                 tape_request.release = release;
+                tape_request.huge_way = !release ? (arena_pages_unadvised ? 2u : 1u) : 0u;
                 tape_request.tape_pipe = tape_pipe;
                 tape_request.tape_pipe_thread = tape_piped != NULL && tape_piped[0] != 0;
                 tape_request.mark_stage = stage_clock != NULL ? check_driver_tape_mark_stage : NULL;
@@ -19627,40 +19646,66 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         }
         if (tape_status == 1)
         {
-            // --tier1's tables, before any lane may compile a unit (x86_zen5_initialize's contract).
-            if (lanes->tier1 && !check_tier1_ready)
+            Arena full_arena = { 0 };
+            Arena full_scratch = { 0 };
+            Arena full_output = { 0 };
+            bool full_ready = true;
+            if (lean_arenas)
             {
-                check_tier1_ready = x86_zen5_initialize() && tier1_select_initialize();
+                full_arena = arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_ARENA);
+                full_scratch = arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_SCRATCH);
+                full_output = arena_reserve_warm(reservation_bytes, CHECK_DRIVER_WARM_OUTPUT);
+                full_ready = full_arena.base != NULL && full_scratch.base != NULL && full_output.base != NULL;
+                if (!full_ready)
+                {
+                    char limit[96];
+                    arena_limit_text(limit, sizeof(limit));
+                    fprintf(stderr, "fatal error: can't reserve checker memory (%" PRIu64 " bytes requested per arena)%s\n", reservation_bytes, limit);
+                }
             }
-            // The command runs on its session's lanes (#905), which start here, after its options and before any source is
-            // read (check_driver_run).
-            CheckDriverRun run = {
-                .command = &command,
-                .inputs = inputs,
-                .input_count = input_count,
-                .path = path,
-                .lanes = lanes,
-                .pinned_cpus = pinned_cpus_seen ? pinned_cpus : NULL,
-                .stage_clock = stage_clock,
-                .pp_ticks = pp_ticks,
-                .arena = &arena,
-                .scratch = &scratch,
-                .output_arena = &output_arena,
-                .release = release,
-                .result = 1,
-            };
-            result = check_driver_run(&run, announced);
-            if (tier1_report)
+            if (full_ready)
             {
-                check_tier1_print_report(stderr, &lanes->tier1_report);
+                // --tier1's tables, before any lane may compile a unit (x86_zen5_initialize's contract).
+                if (lanes->tier1 && !check_tier1_ready)
+                {
+                    check_tier1_ready = x86_zen5_initialize() && tier1_select_initialize();
+                }
+                // The command runs on its session's lanes (#905), which start here, after its options and before any source is
+                // read (check_driver_run).
+                CheckDriverRun run = {
+                    .command = &command,
+                    .inputs = inputs,
+                    .input_count = input_count,
+                    .path = path,
+                    .lanes = lanes,
+                    .pinned_cpus = pinned_cpus_seen ? pinned_cpus : NULL,
+                    .stage_clock = stage_clock,
+                    .pp_ticks = pp_ticks,
+                    .arena = lean_arenas ? &full_arena : &arena,
+                    .scratch = lean_arenas ? &full_scratch : &scratch,
+                    .output_arena = lean_arenas ? &full_output : &output_arena,
+                    .release = release,
+                    .result = 1,
+                };
+                result = check_driver_run(&run, announced);
+                if (tier1_report)
+                {
+                    check_tier1_print_report(stderr, &lanes->tier1_report);
+                }
+                if (helper_report)
+                {
+                    check_helper_print_report(stderr, &lanes->helper_report);
+                }
             }
-            if (helper_report)
+            if (lean_arenas && release)
             {
-                check_helper_print_report(stderr, &lanes->helper_report);
+                arena_release(&full_output);
+                arena_release(&full_scratch);
+                arena_release(&full_arena);
             }
         }
     }
-    if (release)
+    if (release && !lean_arenas)
     {
         arena_release(&output_arena);
         arena_release(&scratch);

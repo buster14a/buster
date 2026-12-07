@@ -217,13 +217,19 @@ struct TapeCompiled
 // .text's span, so that its offsets from .text's start still fit 32 bits.
 #define BUSTER_TAPE_SCRATCH_MAX (UINT64_C(1) << 24)
 
-static bool tape_object_init(TapeCompiled* compiled, TapeArena* arena, const TapeIdents* identifiers, bool unwind_tables)
+static bool tape_object_init(TapeCompiled* compiled, TapeArena* arena, const TapeIdents* identifiers, bool unwind_tables, uint32_t compact_tokens)
 {
     memset(compiled, 0, sizeof(*compiled));
     compiled->arena = arena;
     compiled->identifiers = identifiers;
     compiled->unwind_tables = unwind_tables;
     bool ok = true;
+    const bool compact = compact_tokens != 0 && arena->small_base != NULL;
+    const uint32_t sym_cap = compact ? compact_tokens + 64u : BUSTER_TAPE_SYMS_MAX;
+    const uint32_t reloc_cap = compact ? compact_tokens * 2u + 64u : BUSTER_TAPE_RELOCS_MAX;
+    const uint32_t func_cap = compact ? compact_tokens / 2u + 64u : BUSTER_TAPE_FUNCTIONS_MAX;
+    const uint32_t names_cap = compact ? 16384u : BUSTER_TAPE_NAMES_MAX;
+    const uint32_t alias_cap = compact ? 128u : BUSTER_TAPE_ALIASES_MAX;
     for (uint32_t s = TAPE_SECTION_TEXT; s < TAPE_SECTION_COUNT && ok; s += 1)
     {
         const uint64_t capacity = s == TAPE_SECTION_TEXT ? BUSTER_TAPE_TEXT_MAX : BUSTER_TAPE_DATA_MAX;
@@ -238,24 +244,32 @@ static bool tape_object_init(TapeCompiled* compiled, TapeArena* arena, const Tap
                 compiled->scratch = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_SCRATCH_MAX);
                 ok = compiled->scratch != NULL;
             }
-            compiled->relocs[s] = (TapeReloc*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_RELOCS_MAX * sizeof(TapeReloc));
+            compiled->relocs[s] = compact && s != TAPE_SECTION_TDATA
+                ? (TapeReloc*)tape_arena_bump(arena, (uint64_t)reloc_cap * sizeof(TapeReloc), 64u)
+                : (TapeReloc*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_RELOCS_MAX * sizeof(TapeReloc));
             ok = ok && compiled->sections[s].bytes != NULL && compiled->relocs[s] != NULL;
         }
     }
-    compiled->reloc_capacity = BUSTER_TAPE_RELOCS_MAX;
-    compiled->syms = (TapeObjSym*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_SYMS_MAX * sizeof(TapeObjSym));
-    compiled->sym_calls = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_SYMS_MAX);
-    compiled->sym_capacity = BUSTER_TAPE_SYMS_MAX;
+    compiled->reloc_capacity = reloc_cap;
+    compiled->syms = compact ? (TapeObjSym*)tape_arena_bump(arena, (uint64_t)sym_cap * sizeof(TapeObjSym), 64u)
+                             : (TapeObjSym*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_SYMS_MAX * sizeof(TapeObjSym));
+    compiled->sym_calls = compact ? (uint8_t*)tape_arena_bump(arena, sym_cap, 64u)
+                                  : (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_SYMS_MAX);
+    compiled->sym_capacity = sym_cap;
     compiled->sym_count = 1;
-    compiled->fixups = (TapeReloc*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_RELOCS_MAX * sizeof(TapeReloc));
-    compiled->fixup_capacity = BUSTER_TAPE_RELOCS_MAX;
-    compiled->functions = (TapeFunctionRange*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_FUNCTIONS_MAX * sizeof(TapeFunctionRange));
-    compiled->function_capacity = BUSTER_TAPE_FUNCTIONS_MAX;
-    compiled->names = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_NAMES_MAX);
-    compiled->names_capacity = BUSTER_TAPE_NAMES_MAX;
+    compiled->fixups = compact ? (TapeReloc*)tape_arena_bump(arena, (uint64_t)reloc_cap * sizeof(TapeReloc), 64u)
+                               : (TapeReloc*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_RELOCS_MAX * sizeof(TapeReloc));
+    compiled->fixup_capacity = reloc_cap;
+    compiled->functions = compact ? (TapeFunctionRange*)tape_arena_bump(arena, (uint64_t)func_cap * sizeof(TapeFunctionRange), 64u)
+                                  : (TapeFunctionRange*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_FUNCTIONS_MAX * sizeof(TapeFunctionRange));
+    compiled->function_capacity = func_cap;
+    compiled->names = compact ? (uint8_t*)tape_arena_bump(arena, names_cap, 64u)
+                              : (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_NAMES_MAX);
+    compiled->names_capacity = names_cap;
     compiled->names_used = 1;
-    compiled->aliases = (TapeReloc*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_ALIASES_MAX * sizeof(TapeReloc));
-    compiled->alias_capacity = BUSTER_TAPE_ALIASES_MAX;
+    compiled->aliases = compact ? (TapeReloc*)tape_arena_bump(arena, (uint64_t)alias_cap * sizeof(TapeReloc), 64u)
+                                : (TapeReloc*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_ALIASES_MAX * sizeof(TapeReloc));
+    compiled->alias_capacity = alias_cap;
     ok = ok && compiled->syms != NULL && compiled->sym_calls != NULL && compiled->fixups != NULL && compiled->functions != NULL && compiled->names != NULL && compiled->aliases != NULL;
     if (ok)
     {
@@ -617,7 +631,8 @@ static bool tape_object_finish(TapeCompiled* compiled)
     // The symbol table: the null symbol, the local ones (the sections' first), then the others; only what the unit
     // defines or uses. `number` is each symbol's place in the file. The file's image, `number`, the symbol table and
     // the string table share one span, the string table last, to the span's end: an empty unit's object writes one
-    // page of them, where a span each took four (#3820).
+    // page of them, where a span each took four (#3820). On small units with a lent huge-page tail, pack them in the
+    // already-faulted tail for zero extra minor faults and migrate only strtab if it overflows (#3743).
 #if BUSTER_TAPE_DWARF
     // (Three more: the symbols of the debug sections a relocation names.)
     const uint64_t elf_sym_bytes = ((uint64_t)sym_count + 4u) * sizeof(Elf64_Sym);
@@ -628,14 +643,16 @@ static bool tape_object_finish(TapeCompiled* compiled)
     const uint64_t image_bytes = (sizeof(TapeElfImage) + 63u) & ~UINT64_C(63);
     const uint64_t number_bytes = ((uint64_t)sym_count * 4u + 63u) & ~UINT64_C(63);
     const uint64_t strtab_start = image_bytes + number_bytes + ((elf_sym_bytes + 63u) & ~UINT64_C(63));
-    const uint64_t span_bytes = (strtab_start + 64u + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
-    uint8_t* const tables = (uint8_t*)tape_arena_span(arena, span_bytes);
+    const uint64_t small_need = strtab_start + 16384u;
+    bool strtab_in_small = arena->small_base != NULL && arena->small_size - arena->small_used >= small_need + 4096u;
+    const uint64_t span_bytes = strtab_in_small ? small_need : ((strtab_start + 64u + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u));
+    uint8_t* const tables = strtab_in_small ? (uint8_t*)tape_arena_bump(arena, span_bytes, 64u) : (uint8_t*)tape_arena_span(arena, span_bytes);
     uint32_t* const number = tables != NULL ? (uint32_t*)(tables + image_bytes) : NULL;
     Elf64_Sym* const elf_syms = tables != NULL ? (Elf64_Sym*)(tables + image_bytes + number_bytes) : NULL;
     // The string table is the last arena allocation until both symbol passes finish. Extend it by whole pages
     // as emitted names fill it, including across the local/global boundary.
     uint64_t strtab_capacity = span_bytes - strtab_start;
-    char* const strtab = tables != NULL ? (char*)(tables + strtab_start) : NULL;
+    char* strtab = tables != NULL ? (char*)(tables + strtab_start) : NULL;
     uint32_t elf_sym_count = 1;
     uint32_t strtab_used = 1;
     uint32_t first_global = 1;
@@ -681,14 +698,31 @@ static bool tape_object_finish(TapeCompiled* compiled)
                         const uint64_t end = (uint64_t)strtab_used + length + 1u;
                         if (__builtin_expect(end > strtab_capacity, 0))
                         {
-                            // (The table ends at a page's boundary: the pages after it extend it.)
-                            const uint64_t extra = (end - strtab_capacity + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
-                            if (end > UINT32_MAX || tape_arena_span(arena, extra) == NULL)
+                            if (strtab_in_small)
                             {
-                                compiled->bail = "the object's tables don't fit";
-                                break;
+                                const uint64_t grown = (end + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
+                                char* const moved = end <= UINT32_MAX ? (char*)tape_arena_span(arena, grown) : NULL;
+                                if (moved == NULL)
+                                {
+                                    compiled->bail = "the object's tables don't fit";
+                                    break;
+                                }
+                                memcpy(moved, strtab, strtab_used);
+                                strtab = moved;
+                                strtab_in_small = false;
+                                strtab_capacity = grown < UINT32_MAX ? grown : UINT32_MAX;
                             }
-                            strtab_capacity = strtab_capacity + extra < UINT32_MAX ? strtab_capacity + extra : UINT32_MAX;
+                            else
+                            {
+                                // (The table ends at a page's boundary: the pages after it extend it.)
+                                const uint64_t extra = (end - strtab_capacity + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
+                                if (end > UINT32_MAX || tape_arena_span(arena, extra) == NULL)
+                                {
+                                    compiled->bail = "the object's tables don't fit";
+                                    break;
+                                }
+                                strtab_capacity = strtab_capacity + extra < UINT32_MAX ? strtab_capacity + extra : UINT32_MAX;
+                            }
                         }
                         out->st_name = strtab_used;
                         memcpy(strtab + strtab_used, name, length + 1u);
@@ -748,7 +782,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
         const uint32_t count = compiled->reloc_counts[s];
         if (count != 0)
         {
-            Elf64_Rela* const out = (Elf64_Rela*)tape_arena_span(arena, (uint64_t)count * sizeof(Elf64_Rela));
+            Elf64_Rela* const out = (Elf64_Rela*)tape_arena_bump(arena, (uint64_t)count * sizeof(Elf64_Rela), 64u);
             if (out == NULL)
             {
                 compiled->bail = "the object's tables don't fit";
@@ -785,8 +819,8 @@ static bool tape_object_finish(TapeCompiled* compiled)
     const uint32_t function_count = compiled->unwind_tables ? compiled->function_count : 0;
     if (function_count != 0 && compiled->bail == NULL)
     {
-        eh_frame = (uint8_t*)tape_arena_span(arena, sizeof(tape_elf_cie) + (uint64_t)function_count * BUSTER_TAPE_FDE_HOMES_BYTES + 32u);
-        eh_relas = (Elf64_Rela*)tape_arena_span(arena, (uint64_t)function_count * sizeof(Elf64_Rela));
+        eh_frame = (uint8_t*)tape_arena_bump(arena, sizeof(tape_elf_cie) + (uint64_t)function_count * BUSTER_TAPE_FDE_HOMES_BYTES + 32u, 64u);
+        eh_relas = (Elf64_Rela*)tape_arena_bump(arena, (uint64_t)function_count * sizeof(Elf64_Rela), 64u);
         if (eh_frame == NULL || eh_relas == NULL)
         {
             compiled->bail = "the object's tables don't fit";

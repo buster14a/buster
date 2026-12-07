@@ -4013,6 +4013,30 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
 {
     static const TapeTestLazyUnit units[] = {
         {
+            // System-header inline functions that read __COUNTER__, __LINE__ or __FILE__ are read where they are
+            // defined, as clang does (#3743: a deferral that read their bodies again where they were used gave 5
+            // and 6 for the first two). clang 23.1 gives 6, 99 and 9.
+            .name = "a __COUNTER__ after a system-header inline function that reads one, unused",
+            .header = "static inline __attribute__((nodebug)) int _lazy_unused(void) { return __COUNTER__; }\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\nlong run(long x) { return x + __COUNTER__; }\n",
+            .expected = 6,
+        },
+        {
+            .name = "a system-header inline function's __LINE__ after a #line",
+            .header = "#line 94 \"mapped.h\"\nstatic inline __attribute__((nodebug)) int _lazy_line(void) { return __LINE__; }\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\nlong run(long x) { return x + _lazy_line(); }\n",
+            .expected = 99,
+        },
+        {
+            .name = "a system-header inline function's __FILE__",
+            .header = "\n\nstatic inline __attribute__((nodebug)) const char* _lazy_file(void) { return __FILE__; }\n",
+            .big_tail = "\n",
+            .source = "#include <lazy.h>\nlong run(long x) { return x + (_lazy_file()[0] == 0) + 4; }\n",
+            .expected = 9,
+        },
+        {
             .name = "a project header's function-like macro read after an identical redefinition",
             .header = "#define ADD(x) ((x) + STEP)\n#define ADD(x) ((x) + STEP)\n#define STEP 7\n",
             .big_tail = "#undef STEP\n#define STEP 1\n#define APPLY(f, x) f(x)\n",

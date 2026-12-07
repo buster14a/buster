@@ -80,7 +80,10 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
     if (ready && tape_arena_init(&arena, BUSTER_TAPE_RESERVATION))
     {
         // (Whether the unit is large, the front decides from the main file it opens.)
-        arena.huge_way = request->avoid_huge_pages ? BUSTER_TAPE_HUGE_NONE : BUSTER_TAPE_HUGE_UNREAD;
+        arena.huge_way = request->avoid_huge_pages ? BUSTER_TAPE_HUGE_NONE :
+                         (tape_huge_way_forced != BUSTER_TAPE_HUGE_NONE ? tape_huge_way_forced :
+                          (request->huge_way != 0 ? request->huge_way : BUSTER_TAPE_HUGE_UNREAD));
+        arena.huge = false;
         Tape tape = { 0 };
         const char* bail = NULL;
         if (tape_front_open(&tape, &arena, request))
@@ -95,10 +98,16 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
             }
             // Where asked, the front on a thread of its own: the generator reads the pipe's view of the tape
             // (c_tape_pipe.c), whose thread starts once the unit outlasts its first window, where the compile may run
-            // on two CPUs (before the first, where a test asks).
+            // on two CPUs (before the first, where a test asks). On single-threaded compiles, prime the first window
+            // before reserving generator/ELF tables so unity builds whose tiny root file #includes megabytes of
+            // headers/code promote arena.huge before .text/.rodata/bindings are allocated (#3743).
             Tape* const view = request->tape_pipe ? tape_pipe_open(&tape, &arena, request->tape_pipe_thread) : NULL;
+            if (view == NULL)
+            {
+                (void)tape_refill(&tape, 0);
+            }
             TapeCompiled compiled;
-            bool compiled_ok = tape_cc_compile(view != NULL ? view : &tape, &arena, request, &compiled);
+            bool compiled_ok = (view != NULL || tape.bail == NULL) && tape_cc_compile(view != NULL ? view : &tape, &arena, request, &compiled);
             if (view != NULL)
             {
                 tape_pipe_close(view, request->out_pipe_windows);

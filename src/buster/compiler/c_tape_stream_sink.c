@@ -2881,7 +2881,9 @@ static void tape_stream_member(TapeCC* cc, const TapeValue* value, uint32_t name
         const uint32_t tc = tape_cc_class(cc, type);
         const bool pointer = tc == TAPE_CLASS_PTR || tc == TAPE_CLASS_ARRAY;
         const uint32_t record = arrow && pointer ? tape_cc_pointee(cc, type) : type;
-        const TapeMemberSlot* const member = (record & BUSTER_TAPE_TYPE_DEPTH) == 0 && arrow == pointer ? tape_cc_member_find(cc, record >> BUSTER_TAPE_TYPE_SHIFT, name) : NULL;
+        const uint64_t member = (record & BUSTER_TAPE_TYPE_DEPTH) == 0 && arrow == pointer ? tape_cc_member_find(cc, record >> BUSTER_TAPE_TYPE_SHIFT, name) : 0u;
+        const uint32_t member_type = (uint32_t)member;
+        const uint32_t member_offset = (uint32_t)(member >> 32);
         TapeStreamSlot* const slot = s->slots + top;
         uint32_t symbol = 0;
         int64_t offset = 0;
@@ -2889,17 +2891,17 @@ static void tape_stream_member(TapeCC* cc, const TapeValue* value, uint32_t name
         {
             tape_stream_refuse(cc, "a member of something that isn't the expression's value");
         }
-        else if (member == NULL)
+        else if (member == 0)
         {
             // (The generator's to refuse.)
         }
-        else if (tape_cc_class(cc, member->type) == TAPE_CLASS_BITFIELD)
+        else if (tape_cc_class(cc, member_type) == TAPE_CLASS_BITFIELD)
         {
             tape_stream_refuse(cc, "a bit-field");
         }
         else if (arrow ? tape_stream_static_pointer(cc, s, top, &symbol, &offset) : tape_stream_static_place(cc, s, top, &symbol, &offset))
         {
-            tape_stream_mark_designator(s, top, symbol, offset, TAPE_STREAM_STEP_MEMBER, (int64_t)member->offset, 0);
+            tape_stream_mark_designator(s, top, symbol, offset, TAPE_STREAM_STEP_MEMBER, (int64_t)member_offset, 0);
         }
         else if (!arrow && slot->state != TAPE_STREAM_MEMORY)
         {
@@ -2907,9 +2909,9 @@ static void tape_stream_member(TapeCC* cc, const TapeValue* value, uint32_t name
         }
         else if (!arrow || tape_stream_operand(cc, s, top, BUSTER_C_TAPE_TYPED_CLASS_U64) != BUSTER_TAPE_STREAM_NO_CLASS)
         {
-            if (member->offset != 0)
+            if (member_offset != 0)
             {
-                tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_CONST, BUSTER_C_TAPE_TYPED_CLASS_U64, (uint64_t)member->offset);
+                tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_CONST, BUSTER_C_TAPE_TYPED_CLASS_U64, (uint64_t)member_offset);
                 tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_PTR_ADD, BUSTER_C_TAPE_TYPED_CLASS_U64, 1);
             }
             tape_stream_mark(s, top, TAPE_STREAM_MEMORY, BUSTER_TAPE_STREAM_NO_CLASS);

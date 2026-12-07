@@ -121,6 +121,7 @@ struct CTapeRequest
     bool quiet;                      // -w (suppress warnings)
     bool release;                    // release arenas before return (false for terminal CLI exit)
     bool avoid_huge_pages;           // busy host (#672/#1561): advise MADV_NOHUGEPAGE to avoid 8-core THP lock contention
+    uint8_t huge_way;                // cached THP mode from arena_page_policy (0: probe, 1: ask, 2: plain fresh mmap)
     bool tape_pipe;                  // the front on a thread of its own (c_tape_pipe.c, #3743), where the compile may run on two CPUs
     bool tape_pipe_thread;           // a test's, with tape_pipe: the front's thread started before the unit's first window, so that
                                      // a unit of one window, which starts none otherwise, runs through it too

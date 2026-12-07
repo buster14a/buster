@@ -305,7 +305,7 @@ struct TapeType
     uint8_t bit_width;
     uint8_t qualified;     // a record's const fields: BUSTER_TAPE_RECORD_CONST_*
     uint8_t marks;         // BUSTER_TAPE_MARK_*
-    uint8_t pad;
+    uint8_t vector_state;  // cached tape_cc_record_holds_vector: 0 unknown, 1 no vector, 2 holds vector (#3743)
     uint32_t size;
     uint32_t align;
     uint32_t inner;        // an array's element, a function's result, a bit-field's declared type, an aligned record's original index
@@ -325,15 +325,16 @@ struct TapeMember
     uint32_t pad;
 };
 
-// A record's member by name: one probe of an open-addressed table keyed by the record and the name.
-typedef struct TapeMemberSlot TapeMemberSlot;
-struct TapeMemberSlot
+// A 64-byte cache-line 4-way bucket of record members keyed by (record | ((uint64_t)name << 32)):
+// packs all 4 keys contiguously for pure 128-bit AVX-512VL vpcmpeqq lookup with zero YMM/ZMM vzerouppers (#3743).
+typedef struct TapeMemberBucket TapeMemberBucket;
+struct TapeMemberBucket
 {
-    uint32_t record;       // the record's base index, 0 for an empty slot
-    uint32_t name;
-    uint32_t type;
-    uint32_t offset;       // from the record's start, an anonymous member's members included
+    uint64_t keys[4];      // record | ((uint64_t)name << 32); 0 for an empty slot
+    uint32_t types[4];
+    uint32_t offsets[4];   // from the record's start, an anonymous member's members included
 };
+_Static_assert(sizeof(TapeMemberBucket) == 64u, "a member bucket is one cache line");
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Values. An operand of an expression is 16 bytes, written and copied whole. It describes where the value is, and
@@ -623,6 +624,19 @@ struct TapeLiteralSlot
     uint32_t size_tag;  // size including NUL in 29 bits, three hash bits above it; zero is unused
 };
 
+// Pre-decoded scalar/bit-field member layout for tape_cc_init_struct_rows (#3743).
+typedef struct TapeRowField TapeRowField;
+struct TapeRowField
+{
+    uint64_t mask;             // bit mask before shift (both bit-fields and plain integer byte-widths!)
+    int64_t lo;
+    int64_t hi;
+    uint32_t target_type;
+    uint16_t offset;
+    uint8_t shift;             // bit offset within storage unit (0 for plain integers)
+    uint8_t flags;             // bit 1: _Bool, bit 2: enum target
+};
+
 // What the pass that makes a window's pairs (tape_cc_scan) leaves for the homes' censuses of the window's functions
 // (#3743), 64 tokens a block: the names a census counts and those it marks, each list in the tokens' order, and where
 // the braces come back to the unit's level (a function's body ends at the first after its brace). A block's masks
@@ -652,7 +666,6 @@ struct TapeScan
     uint32_t depth;            // the braces open before the window
     uint32_t whole;            // nothing follows the tokens: a set-aside body's
 };
-
 typedef struct TapeCC TapeCC;
 struct TapeCC
 {
@@ -792,10 +805,11 @@ struct TapeCC
     TapeMember* members;
     uint32_t member_count;
     uint32_t member_capacity;
-    TapeMemberSlot* member_slots;       // a power of two of them, half full at most: the table doubles into
-    TapeMemberSlot* member_slots_other; // its other span, so that what a unit touches stays as small as its members
-    uint32_t member_slots_other_used;
-    uint32_t member_slot_mask;
+    TapeMemberBucket* member_buckets;       // a power of two of 4-way cache-line buckets, half full at most
+    TapeMemberBucket* member_buckets_other; // its other span, so that what a unit touches stays as small as its members
+    TapeMemberBucket* member_buckets_spare; // full span backing a compact initial member_buckets if it ever grows (#3743)
+    uint32_t member_buckets_other_used;
+    uint32_t member_bucket_mask;
     uint32_t member_slot_count;
 
     uint32_t* params;          // function types' parameter types
@@ -868,6 +882,12 @@ struct TapeCC
     uint32_t transparent_count;
     uint32_t unevaluated;      // sizeof's, _Alignof's or a _Generic's controlling operands open: an assignment, ++ or --
                                // there is -Wunevaluated-expression's (#3820)
+    // 1-entry cached pre-decoded flat-struct layout for tape_cc_init_struct_rows (#3743).
+    uint32_t row_cache_type;
+    uint32_t row_cache_mcount;
+    uint32_t row_cache_stride;
+    bool row_cache_ok;
+    TapeRowField row_cache_fields[64];
     // Hints' operands open (#4207): __builtin_assume's, and __builtin_expect's second argument. Their code isn't kept
     // (cc->dead counts them), but the diagnostics take them as evaluated, as clang's do; an effect there leaves
     // (tape_cc_hint_effect). `hinted` counts both, `expected` the second ones.
@@ -959,6 +979,9 @@ struct TapeCC
     uint8_t* deferred_body_kinds; // the body being compiled, with its end (TAPE_EOF) and the window's padding
     uint32_t* deferred_body_data;
     uint8_t* deferred_body_pairs;
+    uint8_t* raw_func_kinds;   // scratch buffer for on-demand lex+expand of a single TAPE_RAW_FUNC
+    uint32_t* raw_func_data;
+    uint32_t raw_funcs_visible; // lexical visibility watermark in Tape.raw_funcs
     uint32_t vector_types[TAPE_BASIC_COUNT][3]; // the operators' vector types by element and size (c_tape_vector.c)
     uint32_t vectors_made;     // vector types made (tape_cc_vector_make): none, and no record holds a vector
     // Packed records' members whose type wants more alignment than packing gives (#4109): the records made where
