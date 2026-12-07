@@ -495,6 +495,12 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
+        .name = "an automatic object's flexible array member initialized by a string (#4332)",
+        .source_path = "tests/tape/invalid-units/flexible-string.c",
+        .reason = "a flexible array member initialized",
+        .loud_too = true,
+    },
+    {
         .name = "a static array element's flexible array member initialized (#4332)",
         .source_path = "tests/tape/invalid-units/flexible-nested-static.c",
         .reason = "a flexible array member initialized",
@@ -551,25 +557,25 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "#pragma push_macro of an L string (#4332)",
         .source_path = "tests/tape/invalid-units/push-macro-wide.c",
-        .reason = "a #pragma the front doesn't take",
+        .reason = "a push_macro or pop_macro of a prefixed string",
         .loud_too = true,
     },
     {
         .name = "#pragma push_macro of a u8 string (#4332)",
         .source_path = "tests/tape/invalid-units/push-macro-utf8.c",
-        .reason = "a #pragma the front doesn't take",
+        .reason = "a push_macro or pop_macro of a prefixed string",
         .loud_too = true,
     },
     {
         .name = "#pragma push_macro of a u string (#4332)",
         .source_path = "tests/tape/invalid-units/push-macro-utf16.c",
-        .reason = "a #pragma the front doesn't take",
+        .reason = "a push_macro or pop_macro of a prefixed string",
         .loud_too = true,
     },
     {
         .name = "#pragma push_macro of a U string (#4332)",
         .source_path = "tests/tape/invalid-units/push-macro-utf32.c",
-        .reason = "a #pragma the front doesn't take",
+        .reason = "a push_macro or pop_macro of a prefixed string",
         .loud_too = true,
     },
     {

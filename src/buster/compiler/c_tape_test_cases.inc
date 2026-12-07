@@ -6500,3 +6500,10 @@
         .loud = true,
         .source_path = "tests/tape/valid-units/redeclarations.c",
     },
+    {
+        .name = "__builtin_expect's usual forms: likely, unlikely, comparisons and integers (#4332)",
+        .argument = 17,
+        .expected = 46,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/expect-forms.c",
+    },

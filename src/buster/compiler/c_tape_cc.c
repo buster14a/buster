@@ -759,6 +759,12 @@ static uint32_t tape_cc_init_string(TapeCC* cc, TapeInitTarget* target, uint32_t
     {
         tape_cc_bail(cc, "a string longer than the array it initializes");
     }
+    else if (__builtin_expect(flexible && offset != 0 && !target->is_static, 0))
+    {
+        // An automatic object's flexible array member (a sub-object's is at an offset past 0) initialized is clang's
+        // error (#4332), as tape_cc_init_sub_frame says.
+        tape_cc_bail(cc, "a flexible array member initialized in an automatic object or a sub-object");
+    }
     else if (cc->bail == NULL)
     {
         const uint32_t copied = length < count ? length : count;

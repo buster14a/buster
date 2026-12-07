@@ -9075,13 +9075,16 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     {
         // The floating-point environment's access (#3820): clang takes it quietly and makes the same code here.
     }
-    else if ((push || strcmp(first, "pop_macro") == 0) && n == 4 && sink->kinds[1] == TAPE_LPAREN && sink->kinds[2] == TAPE_STRING && sink->kinds[3] == TAPE_RPAREN &&
-             F->tape->strings[sink->data[2]].prefix == 0)
+    else if ((push || strcmp(first, "pop_macro") == 0) && n == 4 && sink->kinds[1] == TAPE_LPAREN && sink->kinds[2] == TAPE_STRING && sink->kinds[3] == TAPE_RPAREN)
     {
-        // (A prefixed string is clang's error, #4332: the pragma leaves below.)
         const TapeString string = F->tape->strings[sink->data[2]];
-        const uint32_t id = front_intern(F, (const char*)(F->tape->string_bytes + string.offset), string.length);
-        if (id == 0)
+        const uint32_t id = string.prefix == 0 ? front_intern(F, (const char*)(F->tape->string_bytes + string.offset), string.length) : 0u;
+        if (string.prefix != 0)
+        {
+            // A prefixed string is clang's error (#4332).
+            front_bail(F, "a push_macro or pop_macro of a prefixed string");
+        }
+        else if (id == 0)
         {
             front_bail(F, "the identifier table is full");
         }

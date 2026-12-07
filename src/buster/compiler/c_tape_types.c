@@ -3884,12 +3884,18 @@ static inline bool tape_cc_plain_declarator(TapeCC* cc, uint32_t base, uint32_t*
 // False where it left.
 static __attribute__((noinline, cold)) bool tape_cc_register_param(TapeCC* cc, const TapeSpec* spec, bool own, uint32_t index)
 {
-    const bool ok = spec->storage == TAPE_STORAGE_REGISTER && (spec->flags & (BUSTER_TAPE_SPEC_THREAD | BUSTER_TAPE_SPEC_INLINE)) == 0;
-    if (!ok)
+    // (_Alignas on a parameter is clang's error, #4332: the one test that finds a storage class finds it too.)
+    const bool aligned = (spec->attributes.flags & BUSTER_TAPE_ATTR_ALIGNAS) != 0;
+    const bool ok = (spec->storage == TAPE_STORAGE_NONE || spec->storage == TAPE_STORAGE_REGISTER) && (spec->flags & (BUSTER_TAPE_SPEC_THREAD | BUSTER_TAPE_SPEC_INLINE)) == 0 && !aligned;
+    if (aligned)
+    {
+        tape_cc_bail(cc, "_Alignas on a function parameter");
+    }
+    else if (!ok)
     {
         tape_cc_bail(cc, "a parameter with a storage class other than register, _Thread_local or inline");
     }
-    else if (own && index < 32u)
+    else if (own && index < 32u && spec->storage == TAPE_STORAGE_REGISTER)
     {
         cc->register_params |= UINT32_C(1) << index;
     }
@@ -4045,13 +4051,9 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                 {
                     tape_cc_bail(cc, "a parameter without a type (an identifier list or a syntax error)");
                 }
-                else if (__builtin_expect((spec.storage | (spec.flags & (BUSTER_TAPE_SPEC_THREAD | BUSTER_TAPE_SPEC_INLINE))) != 0, 0) && !tape_cc_register_param(cc, &spec, f->names_wanted != 0 && depth == 0, staged - f->param_base))
+                else if (__builtin_expect((uint32_t)spec.storage | (spec.flags & (BUSTER_TAPE_SPEC_THREAD | BUSTER_TAPE_SPEC_INLINE)) | (spec.attributes.flags & BUSTER_TAPE_ATTR_ALIGNAS), 0) &&
+                         !tape_cc_register_param(cc, &spec, f->names_wanted != 0 && depth == 0, staged - f->param_base))
                 {
-                }
-                else if (__builtin_expect((spec.attributes.flags & BUSTER_TAPE_ATTR_ALIGNAS) != 0, 0))
-                {
-                    // _Alignas on a parameter is clang's error (#4332).
-                    tape_cc_bail(cc, "_Alignas on a function parameter");
                 }
                 else if (staged < BUSTER_TAPE_DECLARATOR_PARAMS && tape_cc_plain_declarator(cc, spec.type, &staged_types[staged], &staged_names[staged], &own_const))
                 {
