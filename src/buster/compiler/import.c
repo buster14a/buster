@@ -424,6 +424,17 @@ static String8 import_section_bytes(const ImportElf* elf, const Elf64_Shdr* head
     return result;
 }
 
+// The contents of a table whose type its caller checked (a symbol, string, version or dynamic table, none of them
+// NOBITS): the file's bytes at its offset, which import_elf checked.
+static String8 import_table_bytes(const ImportElf* elf, const Elf64_Shdr* header)
+{
+    const String8 result = {
+        .pointer = elf->bytes.pointer + header->sh_offset,
+        .length = header->sh_size,
+    };
+    return result;
+}
+
 // Reads and checks the header of an ELF file of `type` (ET_REL or ET_DYN): 64-bit, little-endian, x86-64, the current
 // version, with a table of Elf64_Shdr entries within the file. Past SHN_LORESERVE sections, the count and the names'
 // index (*names) come from section 0, as the gABI has it. The sections themselves are import_elf's to check.
@@ -1814,9 +1825,9 @@ static bool import_vector_symbol_table(const ImportElf* elf, const ImportVectorS
         {
             const Elf64_Shdr names = import_section_header(elf, header.sh_link);
             symbols->section = index;
-            symbols->entries = import_section_bytes(elf, &header);
+            symbols->entries = import_table_bytes(elf, &header);
             symbols->count = (uint32_t)count;
-            symbols->names = import_section_bytes(elf, &names);
+            symbols->names = import_table_bytes(elf, &names);
         }
         // Each extended index table of the symbol table must fit it, and the last one is the one import_symbols keeps.
         for (uint32_t i = 0; result && i < found->extended_count; i += 1)
@@ -3209,11 +3220,11 @@ static ImportResult import_library_versions(ImportLibrary* library, const Import
 {
     ImportResult result = { 0 };
     const Elf64_Shdr header = import_section_header(elf, index);
-    const String8 section = import_section_bytes(elf, &header);
+    const String8 section = import_table_bytes(elf, &header);
     const uint64_t count = header.sh_info;
     const bool linked = header.sh_link != SHN_UNDEF && header.sh_link < elf->section_count && import_section_header(elf, header.sh_link).sh_type == SHT_STRTAB;
     const Elf64_Shdr strings = linked ? import_section_header(elf, header.sh_link) : header;
-    const String8 names = linked ? import_section_bytes(elf, &strings) : (String8){ 0 };
+    const String8 names = linked ? import_table_bytes(elf, &strings) : (String8){ 0 };
     if (!linked || count > section.length / sizeof(Elf64_Verdef))
     {
         result = import_fail(IMPORT_ERROR_BOUNDS, elf->section_offset + (uint64_t)index * sizeof(Elf64_Shdr));
@@ -3227,8 +3238,8 @@ static ImportResult import_library_versions(ImportLibrary* library, const Import
     uint64_t offset = 0;
     for (uint64_t i = 0; result.error == IMPORT_ERROR_NONE && i < count; i += 1)
     {
-        Elf64_Verdef definition;
-        Elf64_Verdaux auxiliary;
+        Elf64_Verdef definition = { 0 };
+        Elf64_Verdaux auxiliary = { 0 };
         String8 name = { 0 };
         const bool fits = import_within(section.length, offset, sizeof(definition));
         if (fits)
@@ -3444,8 +3455,8 @@ static ImportResult import_library_symbols(const ImportElf* elf, const ImportLib
     else
     {
         const Elf64_Shdr names = import_section_header(elf, header.sh_link);
-        symbols->names = import_section_bytes(elf, &names);
-        symbols->entries = import_section_bytes(elf, &header);
+        symbols->names = import_table_bytes(elf, &names);
+        symbols->entries = import_table_bytes(elf, &header);
     }
     const Elf64_Shdr versions = sections->versym != 0 ? import_section_header(elf, sections->versym) : (Elf64_Shdr){ 0 };
     uint64_t version_count = 0;
@@ -3456,7 +3467,7 @@ static ImportResult import_library_symbols(const ImportElf* elf, const ImportLib
     }
     else if (result.error == IMPORT_ERROR_NONE && sections->versym != 0)
     {
-        symbols->versions = import_section_bytes(elf, &versions);
+        symbols->versions = import_table_bytes(elf, &versions);
     }
     return result;
 }
@@ -3552,7 +3563,7 @@ static ImportResult import_library_soname(ImportLibrary* library, const ImportEl
 {
     ImportResult result = { 0 };
     const Elf64_Shdr header = import_section_header(elf, index);
-    const String8 section = import_section_bytes(elf, &header);
+    const String8 section = import_table_bytes(elf, &header);
     uint64_t count = 0;
     const bool table = import_table(&header, sizeof(Elf64_Dyn), &count);
     const bool linked = header.sh_link != SHN_UNDEF && header.sh_link < elf->section_count && import_section_header(elf, header.sh_link).sh_type == SHT_STRTAB;
@@ -3562,7 +3573,7 @@ static ImportResult import_library_soname(ImportLibrary* library, const ImportEl
         result.section = index;
     }
     const Elf64_Shdr strings = linked ? import_section_header(elf, header.sh_link) : header;
-    const String8 names = linked ? import_section_bytes(elf, &strings) : (String8){ 0 };
+    const String8 names = linked ? import_table_bytes(elf, &strings) : (String8){ 0 };
     const uint32_t lanes = (uint32_t)(count < BUSTER_IMPORT_BATCH ? count : BUSTER_IMPORT_BATCH);
     const uint32_t words = _bzhi_u32(0xffff, 2 * lanes);
     const uint32_t tag_words = words & 0x5555;
