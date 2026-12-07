@@ -1245,6 +1245,33 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "#pragma clang assume_nonnull begin\n#include <stddef.h>\n#pragma clang assume_nonnull end\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "an #include inside a #pragma clang assume_nonnull",
     },
+    // #4248: #pragma GCC visibility's pop with nothing pushed (clang's error), an unknown visibility and tokens after
+    // the pragma (clang's warnings), one inside a function and a declaration in a block of a unit that pushed one.
+    {
+        .name = "a #pragma GCC visibility pop with nothing pushed (clang's error)",
+        .source = "#pragma GCC visibility pop\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "pop with nothing pushed",
+    },
+    {
+        .name = "an unknown #pragma GCC visibility (clang's warning)",
+        .source = "#pragma GCC visibility push(secret)\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "visibility the path doesn't take",
+    },
+    {
+        .name = "tokens after a #pragma GCC visibility (clang's warning)",
+        .source = "#pragma GCC visibility push(hidden) now\nlong run(long x)\n{\n    return x;\n}\n#pragma GCC visibility pop\n",
+        .reason = "visibility the path doesn't take",
+    },
+    {
+        .name = "a #pragma GCC visibility inside a function",
+        .source = "long run(long x)\n{\n#pragma GCC visibility push(hidden)\n    extern long other;\n#pragma GCC visibility pop\n    return x + other;\n}\nlong other = 1;\n",
+        .reason = "visibility inside a function",
+    },
+    {
+        .name = "a block's extern declaration in a unit with #pragma GCC visibility",
+        .source = "#pragma GCC visibility push(hidden)\nlong other = 1;\n#pragma GCC visibility pop\nlong run(long x)\n{\n    extern long other;\n    return x + other;\n}\n",
+        .reason = "a declaration in a block in a unit with #pragma GCC visibility",
+    },
     {
         .name = "__builtin_constant_p under strict exceptions",
         .source = "#pragma clang fp exceptions(strict)\nlong run(long x)\n{\n    return x + __builtin_constant_p(1.0 / 3.0);\n}\n",
@@ -7294,6 +7321,65 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         {
             fprintf(stderr, "test-tape: #pragma weak: %s\n", found ? "a symbol's binding or place is not what its pragma says" : "a function has no symbol");
         }
+        free(object);
+        ok = ok && passed;
+    }
+    // #pragma GCC visibility (#4248): each function takes the visibility pushed where it is declared first (hidden,
+    // protected, default), an attribute's over it, and a later declaration inherits it; a static function stays local.
+    // The symbols' visibilities and the run's 106 are clang's (at -O0, at -O2 and under its undefined-behaviour
+    // sanitizer).
+    if (started)
+    {
+        static const char source[] =
+            "#pragma GCC visibility push(hidden)\n"
+            "long hidden_function(long v) { return v + 1; }\n"
+            "long inherited(long v);\n"
+            "#pragma GCC visibility push(protected)\n"
+            "long protected_function(long v) { return v + 2; }\n"
+            "#pragma GCC visibility push(default)\n"
+            "long default_function(long v) { return v + 3; }\n"
+            "#pragma GCC visibility pop\n"
+            "long explicit_function(long v) __attribute__((visibility(\"default\")));\n"
+            "long explicit_function(long v) { return v + 4; }\n"
+            "#pragma GCC visibility pop\n"
+            "static long local_function(long v) { return v + 5; }\n"
+            "long hidden_value = 6;\n"
+            "#pragma GCC visibility pop\n"
+            "long inherited(long v) { return v + 7; }\n"
+            "long plain_function(long v) { return v + 8; }\n"
+            "long run(long x)\n"
+            "{\n"
+            "    return hidden_function(x) + inherited(x) + protected_function(x) + default_function(x) + explicit_function(x) + local_function(x) + hidden_value + plain_function(x);\n"
+            "}\n";
+        static const struct
+        {
+            const char* name;
+            uint8_t visibility;
+        } expected[] = {
+            { "hidden_function", STV_HIDDEN },
+            { "inherited", STV_HIDDEN },
+            { "protected_function", STV_PROTECTED },
+            { "default_function", STV_DEFAULT },
+            { "explicit_function", STV_DEFAULT },
+            { "plain_function", STV_DEFAULT },
+            { "run", STV_DEFAULT },
+        };
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "#pragma GCC visibility", &size) : NULL;
+        bool passed = object != NULL;
+        for (uint32_t i = 0; i < sizeof(expected) / sizeof(expected[0]) && passed; i += 1)
+        {
+            Elf64_Sym symbol;
+            passed = tape_test_function_symbol(object, size, expected[i].name, &symbol) && ELF64_ST_VISIBILITY(symbol.st_other) == expected[i].visibility &&
+                     ELF64_ST_BIND(symbol.st_info) == STB_GLOBAL;
+            if (!passed)
+            {
+                fprintf(stderr, "test-tape: #pragma GCC visibility: %s's symbol isn't global with its visibility\n", expected[i].name);
+            }
+        }
+        Elf64_Sym local;
+        passed = passed && tape_test_function_symbol(object, size, "local_function", &local) && ELF64_ST_BIND(local.st_info) == STB_LOCAL &&
+                 ELF64_ST_VISIBILITY(local.st_other) == STV_DEFAULT && tape_test_call(object, size, "#pragma GCC visibility", 10, 106);
         free(object);
         ok = ok && passed;
     }

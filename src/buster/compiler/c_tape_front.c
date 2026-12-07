@@ -8945,6 +8945,32 @@ static __attribute__((noinline, cold)) void front_pragma_unroll(TapeFront* F, co
     }
 }
 
+// #pragma GCC visibility push(VISIBILITY) and pop (#4248), read unexpanded as clang reads them: default, hidden,
+// internal (hidden in the object, as clang writes it) or protected, each a TAPE_PRAGMA_VISIBILITY token whose data is
+// the pushed BUSTER_TAPE_VISIBILITY_*, 0 for a pop (tape_cc_pragma_visibility). An unknown visibility and tokens after
+// the pragma (clang's warnings, which drop it) and any other form leave.
+static __attribute__((noinline, cold)) void front_pragma_visibility(TapeFront* F, const FrontSink* sink)
+{
+    const TapeIdents* const idents = &F->tape->idents;
+    const uint32_t n = sink->count;
+    const char* const action = n >= 3 && front_kind_is_name(sink->kinds[2]) ? tape_ident_text(idents, sink->data[2]) : "";
+    const bool shaped = n == 6 && sink->kinds[3] == TAPE_LPAREN && front_kind_is_name(sink->kinds[4]) && sink->kinds[5] == TAPE_RPAREN;
+    const char* const word = shaped ? tape_ident_text(idents, sink->data[4]) : "";
+    const uint32_t hidden = (uint32_t)(strcmp(word, "hidden") == 0 || strcmp(word, "internal") == 0) * BUSTER_TAPE_VISIBILITY_HIDDEN;
+    const uint32_t visibility = strcmp(word, "default") == 0 ? BUSTER_TAPE_VISIBILITY_DEFAULT : (strcmp(word, "protected") == 0 ? BUSTER_TAPE_VISIBILITY_PROTECTED : hidden);
+    const bool push = strcmp(action, "push") == 0 && visibility != 0;
+    const bool pop = strcmp(action, "pop") == 0 && n == 3;
+    if (!(push || pop))
+    {
+        front_bail(F, "a #pragma GCC visibility the path doesn't take (an unknown visibility, tokens after it, another form)");
+    }
+    else
+    {
+        const FrontTok tok = { .kind = TAPE_PRAGMA_VISIBILITY, .data = push ? visibility : 0u };
+        front_emit(F, &tok);
+    }
+}
+
 // #pragma clang assume_nonnull begin and end (#4248): a region in which clang takes a simple pointer of a declaration
 // at file scope (an object's, a parameter's, a function's result, a member's) as _Nonnull. The full pipeline keeps
 // the region's history alone (c_check_pragma_input.c), and clang's only default warnings that read the nullability
@@ -9235,6 +9261,10 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     else if (strcmp(first, "clang") == 0 && strcmp(second, "assume_nonnull") == 0)
     {
         front_pragma_nonnull(F, sink);
+    }
+    else if (strcmp(first, "GCC") == 0 && strcmp(second, "visibility") == 0)
+    {
+        front_pragma_visibility(F, sink);
     }
     else if (strcmp(first, "pack") == 0)
     {

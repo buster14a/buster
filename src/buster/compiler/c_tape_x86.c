@@ -999,6 +999,10 @@ struct TapeCC
     uint8_t fp_stack[16];
     bool fp_used;              // a pragma changed the state: an intrinsic header's function (TAPE_RAW_FUNC) leaves
     bool nonnull;              // inside a #pragma clang assume_nonnull region: a function's type or a typedef leaves
+    uint8_t visibility;        // #pragma GCC visibility's pushed BUSTER_TAPE_VISIBILITY_*, 0 for none (#4248)
+    bool visibility_used;      // a visibility was pushed: tape_cc_pragma_visibility_apply looks at each declaration
+    uint32_t visibility_depth;
+    uint8_t visibility_stack[16];
     // Static nodebug functions' bodies, set aside as tokens at their definitions and compiled at the unit's end
     // where something used them (tape_cc_defer, tape_cc_deferred_run): clang's intrinsic headers define thousands.
     TapeDeferred* deferred;

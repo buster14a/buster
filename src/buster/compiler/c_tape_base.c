@@ -176,6 +176,8 @@ typedef enum TapeKind
     TAPE_PRAGMA_FP,        // a floating-point pragma (STDC's, clang fp, float_control): data what it sets, BUSTER_TAPE_FP_*
                            // (front_pragma_fp, tape_cc_pragma_fp; #4248)
     TAPE_PRAGMA_NONNULL,   // #pragma clang assume_nonnull: data 1 for begin, 0 for end (front_pragma_nonnull; #4248)
+    TAPE_PRAGMA_VISIBILITY, // #pragma GCC visibility: data the pushed BUSTER_TAPE_VISIBILITY_*, or 0 for a pop
+                           // (front_pragma_visibility, tape_cc_pragma_visibility; #4248)
     TAPE_RAW_BYTES,        // data: index into Tape.raw_bytes; comma-terminated 0x00..0xff byte-array run (#3743)
     TAPE_RAW_FUNC,         // data: index into Tape.raw_funcs; deferred system-header static inline nodebug fn (#3743)
 
@@ -209,6 +211,12 @@ _Static_assert(TAPE_STAR_ASSIGN - TAPE_STAR == TAPE_PIPE_ASSIGN - TAPE_PIPE, "th
 // strictness (clang fp exceptions, float_control except) each with a bit that says it is set and one with its value;
 // float_control's push and pop. A pragma of none of these (contraction, the complex range, precise on) is a token for
 // its place alone. The generator's state (tape_cc_fp_runtime) keeps the two values' bits.
+// A TAPE_PRAGMA_VISIBILITY token's data (#4248): the visibility pushed (internal is hidden's in the object, as clang
+// writes it), 0 for a pop.
+#define BUSTER_TAPE_VISIBILITY_DEFAULT 1u
+#define BUSTER_TAPE_VISIBILITY_HIDDEN 2u
+#define BUSTER_TAPE_VISIBILITY_PROTECTED 3u
+
 #define BUSTER_TAPE_FP_SET_ENV 0x01u
 #define BUSTER_TAPE_FP_ENV 0x02u
 #define BUSTER_TAPE_FP_SET_STRICT 0x04u
@@ -334,6 +342,7 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_PRAGMA_WEAK_ALIAS] = "#pragma weak's target",
     [TAPE_PRAGMA_FP] = "#pragma STDC FENV_ACCESS",
     [TAPE_PRAGMA_NONNULL] = "#pragma clang assume_nonnull",
+    [TAPE_PRAGMA_VISIBILITY] = "#pragma GCC visibility",
     [TAPE_RAW_BYTES] = "<raw-bytes>",
     [TAPE_RAW_FUNC] = "<raw-func>",
 };

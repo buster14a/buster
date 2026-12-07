@@ -3462,6 +3462,56 @@ static __attribute__((noinline, cold)) void tape_cc_weak_end(TapeCC* cc)
     }
 }
 
+// #pragma GCC visibility's push and pop at file scope (#4248, front_pragma_visibility): the stack clang keeps, whose
+// top a declaration takes (tape_cc_pragma_visibility_apply). A pop with nothing pushed is clang's error.
+static __attribute__((noinline, cold)) void tape_cc_pragma_visibility(TapeCC* cc)
+{
+    const uint32_t pushed = cc->data[cc->pos];
+    if (pushed != 0 && cc->visibility_depth >= sizeof(cc->visibility_stack))
+    {
+        tape_cc_bail(cc, "#pragma GCC visibility pushes deeper than the path keeps");
+    }
+    else if (pushed == 0 && cc->visibility_depth == 0)
+    {
+        tape_cc_bail(cc, "a #pragma GCC visibility pop with nothing pushed");
+    }
+    else
+    {
+        if (pushed != 0)
+        {
+            cc->visibility_stack[cc->visibility_depth] = (uint8_t)pushed;
+            cc->visibility_depth += 1;
+        }
+        else
+        {
+            cc->visibility_depth -= 1;
+        }
+        cc->visibility = cc->visibility_depth != 0 ? cc->visibility_stack[cc->visibility_depth - 1u] : 0u;
+        cc->visibility_used = true;
+    }
+    cc->pos += 1;
+}
+
+// A declaration under #pragma GCC visibility (#4248): at file scope, of a name with external linkage and without a
+// visibility of its own or of an earlier declaration (an attribute's, or a pragma's), it takes the pushed visibility,
+// as clang's AddPushedVisibilityAttribute gives it an implicit attribute that the later declarations inherit (and that
+// a later attribute must match: the check above). A name already defined keeps its own, as clang's object has it; a
+// tentative definition's takes it. A declaration in a block once a visibility was pushed leaves (a deferred body is
+// compiled after the pragmas end, and clang gives a block's extern declarations the visibility pushed there).
+static __attribute__((noinline, cold)) void tape_cc_pragma_visibility_apply(TapeCC* cc, TapeObjSym* symbol, bool block, uint32_t flags)
+{
+    if (block)
+    {
+        tape_cc_bail(cc, "a declaration in a block in a unit with #pragma GCC visibility");
+    }
+    else if (cc->visibility != 0 && (flags & BUSTER_TAPE_ATTR_VISIBILITY) == 0 &&
+             (symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) == 0 && (symbol->extra_flags & BUSTER_TAPE_SYM_VISIBLE) == 0)
+    {
+        symbol->flags |= (uint8_t)((cc->visibility == BUSTER_TAPE_VISIBILITY_HIDDEN) * BUSTER_TAPE_SYM_HIDDEN);
+        symbol->extra_flags |= (uint8_t)(((cc->visibility == BUSTER_TAPE_VISIBILITY_PROTECTED) * BUSTER_TAPE_SYM_PROTECTED) | BUSTER_TAPE_SYM_VISIBLE);
+    }
+}
+
 static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, const TapeSpec* spec, const TapeAttributes* attributes, bool is_function)
 {
     TapeCompiled* const compiled = cc->compiled;
@@ -3624,6 +3674,10 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
         }
         symbol->flags |= hidden;
         symbol->extra_flags |= (uint8_t)(protected_bit | BUSTER_TAPE_SYM_VISIBLE);
+    }
+    if (__builtin_expect(cc->visibility_used, 0))
+    {
+        tape_cc_pragma_visibility_apply(cc, symbol, block, flags);
     }
     const uint32_t alias = attributes->alias != 0 ? attributes->alias : spec->attributes.alias;
     if (alias != 0)
@@ -8785,6 +8839,10 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
             case TAPE_PRAGMA_FP:
                 tape_cc_pragma_fp(cc, false);
                 break;
+            case TAPE_PRAGMA_VISIBILITY:
+                // (Clang gives a block's extern declarations the pushed visibility too; not the path's, #4248.)
+                tape_cc_bail(cc, "a #pragma GCC visibility inside a function");
+                break;
             case TAPE_PRAGMA_NONNULL:
                 // (A region that starts or ends inside a function: its declarations aren't clang's to take as nonnull,
                 // but a function's parameters declared there are; not the path's, #4248.)
@@ -9067,6 +9125,10 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* re
                 else if (kind == TAPE_PRAGMA_FP)
                 {
                     tape_cc_pragma_fp(cc, true);
+                }
+                else if (kind == TAPE_PRAGMA_VISIBILITY)
+                {
+                    tape_cc_pragma_visibility(cc);
                 }
                 else if (kind == TAPE_PRAGMA_NONNULL)
                 {
