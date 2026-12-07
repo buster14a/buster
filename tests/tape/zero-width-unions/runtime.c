@@ -32,5 +32,9 @@ long run(long x)
     r = (unsigned long)(arr[0].a + arr[0].z * 3 + arr[2].a * 7 + arr[2].z * 11);
     r = r * 1000u + (unsigned long)(b.a & 511) * 10u + (unsigned long)b.z;
     r = r * 1000u + (unsigned long)(s.a + s.z);
+    r = r * 32u + sizeof(struct A);
+    r = r * 32u + __builtin_offsetof(struct A, z);
+    r = r * 32u + sizeof(struct B);
+    r = r * 32u + __builtin_offsetof(struct B, z);
     return (long)r;
 }

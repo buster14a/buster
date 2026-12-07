@@ -13,7 +13,7 @@
     {
         .name = "members beside a union of unnamed zero-width bit-fields keep their values (#4349)",
         .argument = 5,
-        .expected = 130059013,
+        .expected = INT64_C(136376759682178),
         .source_path = "tests/tape/zero-width-unions/runtime.c",
     },
     {
