@@ -13,7 +13,8 @@
 // memory xchg each and no mfence, and its controls with neither. A process with one CPU prints
 // that it skipped the runs. A concurrent counter litmus of the direct read/modify/writes (check_test_driver_counters),
 // built and checked the same four ways. And --helper-report's counts of a unit with every kind of helper call
-// (check_test_driver_helper_report), and Tier 1's order of two volatile reads (check_test_driver_volatile_order). Include
+// (check_test_driver_helper_report), Tier 1's order of two volatile reads (check_test_driver_volatile_order) and a volatile
+// local's initializer's stores (check_test_driver_volatile_initializers, #4283). Include
 // after c_check_tier1_driver_test.c, whose decoder of a function's object and Tier 1 report readers this test takes.
 
 static const char check_test_fence_litmus_source[] =
@@ -490,6 +491,96 @@ static void check_test_driver_volatile_order(CheckTest* test, const char* execut
         check_test_expect(test, built && count != 0 && first_p < first_q && first_q != UINT32_MAX, message);
         unlink(object);
     }
+    unlink(source);
+}
+
+// #4283: a volatile local's braced initializer writes each element once, at its own width (C17 5.1.2.3p6): one the list
+// gives by its value's store alone, one it leaves out by a zero of its own, never under a clear of the whole object
+// first. Each function is compiled by the tape path (BUSTER_NO_TAPE unset, the path's reasons logged: it must write the
+// object) and by the full pipeline (--no-tape), and its stores of an immediate zero are counted by width: a list that
+// gives every element has none, and the zeros of one that doesn't are its left-out elements' (a struct's padding by
+// the widest stores that fit it).
+static void check_test_driver_volatile_initializers(CheckTest* test, const char* executable, const char* directory)
+{
+    static const char program[] = "struct Four { int a; int b; int c; int d; };\n"
+                                  "struct Mixed { char x; short y; long z; };\n"
+                                  "void full_array(int v) { volatile int a[4] = { v, v + 1, v + 2, v + 3 }; }\n"
+                                  "void full_record(int v) { volatile struct Four s = { v, v + 1, v + 2, v + 3 }; }\n"
+                                  "void partial_array(int v) { volatile int a[4] = { v }; }\n"
+                                  "void designated(int v) { volatile int a[4] = { [2] = v, [0] = v + 1 }; }\n"
+                                  "void mixed(int v) { volatile struct Mixed m = { v }; }\n"
+                                  "void chars(int v) { volatile char c[5] = { v, 2 }; }\n";
+    static const struct
+    {
+        const char* name;
+        uint32_t zeros[4];     // stores of an immediate zero of 1, 2, 4 and 8 bytes
+    } functions[] = {
+        { "full_array", { 0, 0, 0, 0 } },
+        { "full_record", { 0, 0, 0, 0 } },
+        { "partial_array", { 0, 0, 3, 0 } },
+        { "designated", { 0, 0, 2, 0 } },
+        // y and z by their own widths, the padding at 1 and from 4 to 8 by a byte and four.
+        { "mixed", { 1, 1, 1, 1 } },
+        { "chars", { 3, 0, 0, 0 } },
+    };
+    char source[512];
+    char object[512];
+    char bails[512];
+    snprintf(source, sizeof(source), "%s/volatile-initializers.c", directory);
+    snprintf(object, sizeof(object), "%s/volatile-initializers.o", directory);
+    snprintf(bails, sizeof(bails), "BUSTER_TEST_TAPE_BAILS=%s/volatile-initializers.bails", directory);
+    const bool written = parse_test_write(source, program, sizeof(program) - 1);
+    check_test_expect(test, written, "volatile initializers: the source is written");
+    for (uint32_t way = 0; written && way < 2; way += 1)
+    {
+        const bool tape = way == 0;
+        unlink(bails + strlen("BUSTER_TEST_TAPE_BAILS="));
+        unlink(object);
+        char* tape_arguments[] = { "env", "-u", "BUSTER_NO_TAPE", bails, (char*)executable, "-c", "-o", object, source, NULL };
+        char* full_arguments[] = { (char*)executable, "--no-tape", "-c", "-o", object, source, NULL };
+        char* text = NULL;
+        const int status = check_test_driver_spawn(tape ? tape_arguments : full_arguments, &text);
+        uint64_t logged = 0;
+        uint8_t* reasons = tape ? check_test_driver_read_aligned(bails + strlen("BUSTER_TEST_TAPE_BAILS="), &logged) : NULL;
+        char message[512];
+        snprintf(message, sizeof(message), "volatile initializers (%s): the compile succeeds%s", tape ? "tape path" : "--no-tape", tape ? " on the tape path" : "");
+        check_test_expect(test, status == 0 && logged == 0, message);
+        if (status != 0 && text != NULL)
+        {
+            fprintf(stderr, "%s", text);
+        }
+        if (logged != 0)
+        {
+            fprintf(stderr, "%.*s", (int)logged, (const char*)reasons);
+        }
+        free(reasons);
+        free(text);
+        for (uint32_t f = 0; status == 0 && f < sizeof(functions) / sizeof(functions[0]); f += 1)
+        {
+            X86Decoded records[256];
+            uint32_t offsets[256];
+            uint32_t types[256];
+            uint32_t relocations = 0;
+            const uint32_t count = check_test_tier1_function(object, functions[f].name, records, 256, offsets, types, &relocations);
+            uint32_t zeros[4] = { 0, 0, 0, 0 };
+            for (uint32_t r = 0; r < count; r += 1)
+            {
+                const X86Instruction* instruction = &records[r].instruction;
+                const uint32_t form = instruction->form & BUSTER_X86_FORM_NUMBER;
+                const bool memory = (instruction->mode & BUSTER_X86_MODE_MEMORY) != 0 && instruction->immediate == 0;
+                zeros[0] += memory && form == X86_FORM_MOV_RM8_IMM8;
+                zeros[1] += memory && form == X86_FORM_MOV_RM16_IMM16;
+                zeros[2] += memory && form == X86_FORM_MOV_RM32_IMM32;
+                zeros[3] += memory && form == X86_FORM_MOV_RM64_IMM32;
+            }
+            snprintf(message, sizeof(message), "volatile initializers (%s): %s's stores of zero by 1, 2, 4 and 8 bytes are %u, %u, %u and %u (expected %u, %u, %u and %u)",
+                     tape ? "tape path" : "--no-tape", functions[f].name, zeros[0], zeros[1], zeros[2], zeros[3], functions[f].zeros[0], functions[f].zeros[1],
+                     functions[f].zeros[2], functions[f].zeros[3]);
+            check_test_expect(test, count != 0 && memcmp(zeros, functions[f].zeros, sizeof(zeros)) == 0, message);
+        }
+    }
+    unlink(object);
+    unlink(bails + strlen("BUSTER_TEST_TAPE_BAILS="));
     unlink(source);
 }
 

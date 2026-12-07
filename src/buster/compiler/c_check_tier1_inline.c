@@ -504,6 +504,15 @@ static bool check_tier1_inline_stage(Arena* scratch, const CheckTier1Inline* inl
     return true;
 }
 
+// The unit stage on `lane`'s scratch, its instructions counted as the unit's where --tier1-work counts (#4400).
+static bool check_tier1_inline_staged(CheckTier1Lane* lane, const CheckTier1Inline* inlining)
+{
+    const CheckTier1WorkPart part = check_tier1_work_enter(&lane->working, CHECK_TIER1_WORK_UNIT);
+    const bool staged = check_tier1_inline_stage(&lane->scratch, inlining);
+    check_tier1_work_enter(&lane->working, part);
+    return staged;
+}
+
 // Candidate body `b`'s summary's function, once its state is ready.
 static const IrFunction* check_tier1_inline_function(const CheckTier1Inline* inlining, uint32_t b)
 {
@@ -830,6 +839,7 @@ static IrCheck check_tier1_lower_body(const CheckTier1Lane* lane, const Tier0Fun
 // indirect branches' targets Tier 0 marks (#3570, check_tier1_compile's): a caller's Tier 1 code would have them unmarked.
 static void check_tier1_inline_build(CheckTier1Lane* lane, const CheckTier1Inline* inlining, uint32_t b, bool scalar, bool certify)
 {
+    const CheckTier1WorkPart part = check_tier1_work_enter(&lane->working, CHECK_TIER1_WORK_SUMMARY);
     const CheckProgram* program = inlining->program;
     const Tier0Function* function = &inlining->lowered->functions[b];
     const uint8_t result_class = check_program_result_class(function, program, b, false);
@@ -940,6 +950,8 @@ static void check_tier1_inline_build(CheckTier1Lane* lane, const CheckTier1Inlin
     arena_pop_to(&lane->steps[11], 0);
     arena_pop_to(scratch, scratch_mark);
     lane_publish(&inlining->states[b], built ? BUSTER_CHECK_TIER1_INLINE_READY : BUSTER_CHECK_TIER1_INLINE_REFUSED);
+    // The summary's instructions are body `b`'s, whichever body this lane is compiling (#4400).
+    check_tier1_work_leave_to(&lane->working, b, part);
 }
 
 // Candidate body `b`'s summary, ready or refused once this returns: built by this lane where no lane has claimed it,
@@ -1032,7 +1044,7 @@ static bool check_tier1_inline(CheckTier1Lane* lane, uint32_t caller, const IrFu
     *verified = true;
     *result = *lowered;
     bool changed = false;
-    *expanding = inlining->stage != 0 && check_tier1_inline_stage(&lane->scratch, inlining);
+    *expanding = inlining->stage != 0 && check_tier1_inline_staged(lane, inlining);
     if (*expanding)
     {
         for (uint32_t c = 0; c < function->call_count; c += 1)
@@ -1055,7 +1067,7 @@ static bool check_tier1_inline_own(CheckTier1Lane* lane, uint32_t b, bool scalar
 {
     const CheckTier1Inline* inlining = lane->inlining;
     const bool candidate = inlining != NULL && inlining->stage != 0 && b < inlining->body_count && inlining->classes[b] != BUSTER_CHECK_TIER1_INLINE_CLASS_NONE &&
-                           inlining->ready[b] != 0 && check_tier1_inline_stage(&lane->scratch, inlining);
+                           inlining->ready[b] != 0 && check_tier1_inline_staged(lane, inlining);
     const bool ready = candidate && check_tier1_inline_summary(lane, inlining, b, scalar, certify);
     *passes = ready ? inlining->summaries[b].passes : (CheckTier1Passes){ 0 };
     *inlined = ready ? inlining->summaries[b].inlined : 0;

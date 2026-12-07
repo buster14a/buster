@@ -2451,6 +2451,102 @@ static __attribute__((noinline)) void tape_cc_init_raw_bytes(TapeCC* cc, TapeIni
     }
 }
 
+// A volatile local's braced list (#4283): every store to the object is an access (C17 5.1.2.3p6), so it is written
+// element by element, each at its own width, and an element no entry wrote is zeroed alone, not under one clear of the
+// whole object first. Whether `type` is such an object's: volatile itself, or an array of volatile elements.
+static inline uint32_t tape_cc_init_volatile(const TapeCC* cc, uint32_t type)
+{
+    uint32_t element = type;
+    while (tape_cc_class(cc, element) == TAPE_CLASS_ARRAY)
+    {
+        element = cc->types[element >> BUSTER_TAPE_TYPE_SHIFT].inner;
+    }
+    return (uint32_t)(((BUSTER_TAPE_OWN_QUALIFIERS(type) | BUSTER_TAPE_OWN_QUALIFIERS(element)) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0);
+}
+
+#define BUSTER_TAPE_INIT_VOLATILE_ZEROS 64u
+
+// A volatile local of `type` from a braced list (tape_cc_init_volatile) leaves unless the path writes it: an array of
+// scalars or a struct of them, none a bit-field, whose elements' places the walk's track gives
+// (tape_cc_init_volatile_zeros). A union, a bit-field (its unit is read before it is written) and a nested aggregate
+// leave.
+static __attribute__((noinline, cold)) void tape_cc_init_volatile_check(TapeCC* cc, uint32_t type)
+{
+    const TapeType* const entry = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    bool flat = false;
+    if (entry->kind == TAPE_TYPE_ARRAY)
+    {
+        flat = (entry->flags & BUSTER_TAPE_TYPE_FLEXIBLE) == 0 && tape_class_in(tape_cc_class(cc, entry->inner), BUSTER_TAPE_CLASSES_SCALAR);
+    }
+    else if (entry->kind == TAPE_TYPE_STRUCT && entry->count != 0)
+    {
+        flat = true;
+        for (uint32_t m = 0; m < entry->count; m += 1)
+        {
+            const TapeMember* const member = cc->members + entry->first + m;
+            flat = flat && member->name != 0 && tape_class_in(tape_cc_class(cc, member->type), BUSTER_TAPE_CLASSES_SCALAR);
+        }
+    }
+    if (!flat)
+    {
+        tape_cc_bail(cc, "a volatile local's initializer of an aggregate that isn't an array or a struct of scalars");
+    }
+}
+
+// The zeros of a volatile local's flat list (tape_cc_init_volatile_check) at the walk's end, `end` the bit its last run
+// ended at: each element no run of the track covers is zeroed by one store of its width, and each byte no element has
+// (a struct's padding) by tape_cc_zero. Where more than BUSTER_TAPE_INIT_VOLATILE_ZEROS elements are zeroed, the unit
+// leaves for the full pipeline, whose stores of them are a loop.
+static __attribute__((noinline, cold)) void tape_cc_init_volatile_zeros(TapeCC* cc, const TapeInitTrack* track, TapeInitTarget* target, uint32_t type, uint64_t end)
+{
+    const uint32_t n = cc->init_span_count - track->base;
+    const uint64_t* const spans = cc->init_spans + (uint64_t)track->base * 2u;
+    const uint8_t* const kinds = cc->init_kinds + track->base;
+    TapeInitFrame frame;
+    tape_cc_init_frame(cc, &frame, type, 0, true);
+    const uint64_t size = tape_cc_size(cc, type);
+    uint64_t covered = 0;
+    uint32_t zeros = 0;
+    for (uint32_t index = 0; index < frame.count && cc->bail == NULL; index += 1)
+    {
+        frame.index = index;
+        uint32_t element;
+        uint64_t offset;
+        tape_cc_init_cursor(cc, &frame, &element, &offset);
+        const uint64_t bit = offset * 8u;
+        uint32_t written = (uint32_t)(bit >= track->run_start) & (uint32_t)(bit < end);
+        for (uint32_t i = 0; i < n; i += 1)
+        {
+            written |= (uint32_t)((kinds[i] & BUSTER_TAPE_INIT_RUN) != 0) & (uint32_t)(bit >= spans[i * 2u]) & (uint32_t)(bit < spans[i * 2u + 1u]);
+        }
+        const uint32_t width = tape_cc_size(cc, element);
+        if (offset > covered)
+        {
+            TapeValue padding = tape_cc_init_place(cc, target, element, covered, NULL);
+            tape_cc_zero(cc, &padding, (uint32_t)(offset - covered));
+            tape_cc_release(cc, &padding);
+        }
+        if (written == 0 && zeros >= BUSTER_TAPE_INIT_VOLATILE_ZEROS)
+        {
+            tape_cc_bail(cc, "a volatile local's initializer that leaves many elements zero");
+        }
+        else if (written == 0)
+        {
+            TapeValue place = tape_cc_init_place(cc, target, element, offset, NULL);
+            tape_x_mov_mi(cc, &place, 0, width);
+            tape_cc_release(cc, &place);
+            zeros += 1;
+        }
+        covered = offset + width > covered ? offset + width : covered;
+    }
+    if (size > covered && cc->bail == NULL)
+    {
+        TapeValue padding = tape_cc_init_place(cc, target, type, covered, NULL);
+        tape_cc_zero(cc, &padding, (uint32_t)(size - covered));
+        tape_cc_release(cc, &padding);
+    }
+}
+
 static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint32_t* count)
 {
     const uint32_t cls = tape_cc_class(cc, type);
@@ -2513,7 +2609,13 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
         TapeInitTrack track = tape_cc_init_track(cc);
         cc->pos += 1;
         tape_cc_init_frame(cc, &frames[0], type, 0, true);
-        if (!target->is_static)
+        // A volatile local's elements are each written once (#4283): those the list leaves out are zeroed at its end.
+        const uint32_t volatile_local = (uint32_t)!target->is_static & tape_cc_init_volatile(cc, type);
+        if (__builtin_expect(volatile_local != 0, 0))
+        {
+            tape_cc_init_volatile_check(cc, type);
+        }
+        else if (!target->is_static)
         {
             // Everything the list leaves out is zero.
             const TapeValue place = tape_cc_init_place(cc, target, type, 0, NULL);
@@ -2853,6 +2955,10 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                     }
                 }
             }
+        }
+        if (__builtin_expect(volatile_local != 0, 0) && cc->bail == NULL)
+        {
+            tape_cc_init_volatile_zeros(cc, &track, target, type, tape_cc_init_bit(cc, &frames[0]));
         }
         if (track.checking != 0 && cc->bail == NULL)
         {

@@ -212,7 +212,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 192 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 195 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -455,6 +455,18 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   also place runs beside ordinary members: byte, short and int units, signed
   fields, unnamed fields, zero-width separators, union alternatives, and
   3-, 5-, 6- and 7-byte runs. Reads and writes must stay within the run.
+- **Volatile local initializers** (#4283, `test-checker-driver`'s
+  `check_test_driver_volatile_initializers`). A volatile local array or struct
+  of scalars, none a bit-field, that a braced list initializes isn't cleared
+  first: each entry's store is its element's only write, and at the walk's end
+  each element no run of its track covers (`TapeInitTrack`'s log and its last
+  run) is zeroed by one store of its own width, a struct's padding by
+  `tape_cc_zero` (`tape_cc_init_volatile_zeros`). Any other volatile
+  aggregate (a union, a bit-field, nested aggregates) and a list that leaves
+  more than 64 elements zero leave for the full pipeline, which zeroes them in
+  the same way ([the checker guide's initializers](../c-checker.md)). A string
+  literal's array and a non-volatile record's volatile members are written as
+  before.
 - **Search directories.** Five directories of real files, searched in
   turn ([what their lists are for](../tape-path.md#the-units-files-3743)).
   Two names that are nowhere have every directory listed or given up on,
