@@ -6393,3 +6393,29 @@
           "    return r * 100 + (long)__builtin_offsetof(struct T, d[1].c[1]) + (long)__builtin_offsetof(struct T, b[2]);\n"
           "}\n",
     },
+    {
+        .name = "a tag redeclared in nested and sibling blocks: each new definition is its block's, and a closed block's binding is restored (#4378)",
+        .argument = 3,
+        .expected = INT64_C(641814),
+        .source =
+          "struct T { int a; };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = (long)sizeof(struct T);\n"
+          "    {\n"
+          "        struct T { char c; };\n"
+          "        r += (long)sizeof(struct T) * 10;\n"
+          "        {\n"
+          "            struct T { long d; };\n"
+          "            r += (long)sizeof(struct T) * 100;\n"
+          "        }\n"
+          "        r += (long)sizeof(struct T) * 1000;\n"
+          "    }\n"
+          "    r += (long)sizeof(struct T) * 10000;\n"
+          "    {\n"
+          "        struct T { short s, t, u; };\n"
+          "        r += (long)sizeof(struct T) * 100000;\n"
+          "    }\n"
+          "    return r + x * 0;\n"
+          "}\n",
+    },

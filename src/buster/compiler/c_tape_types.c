@@ -835,16 +835,19 @@ static inline void tape_cc_bind(TapeCC* cc, uint32_t ident, TapeValue value)
 
 static void tape_cc_bind_tag(TapeCC* cc, uint32_t ident, uint32_t type)
 {
+    // The binding's undo index plus 1 (0 at file scope): a scope holds the binding when this reaches its mark.
+    uint32_t made = 0;
     if (cc->scope_depth != 0)
     {
         if (cc->undo_count < cc->undo_capacity)
         {
-            cc->undo[cc->undo_count] = (TapeUndo){ .ident = ident | 0x80000000u, .tag = cc->tags[ident] };
+            cc->undo[cc->undo_count] = (TapeUndo){ .ident = ident | 0x80000000u, .tag = cc->tags[ident], .tag_mark = cc->tag_marks[ident] };
 #if BUSTER_TAPE_DWARF
             // (The enum the tag named before goes with it: a tag's undo record has no value of its own.)
             cc->undo[cc->undo_count].value.sym = tape_dwarf_tag_enum(cc->dwarf, ident);
 #endif
             cc->undo_count += 1;
+            made = cc->undo_count;
         }
         else
         {
@@ -852,6 +855,7 @@ static void tape_cc_bind_tag(TapeCC* cc, uint32_t ident, uint32_t type)
         }
     }
     cc->tags[ident] = type;
+    cc->tag_marks[ident] = made;
 #if BUSTER_TAPE_DWARF
     tape_dwarf_tag_enum_set(cc->dwarf, ident, 0);
 #endif
@@ -867,6 +871,7 @@ static void tape_cc_scope_close(TapeCC* cc, uint32_t mark)
         if ((undo->ident & 0x80000000u) != 0)
         {
             cc->tags[undo->ident & 0x7fffffffu] = undo->tag;
+            cc->tag_marks[undo->ident & 0x7fffffffu] = undo->tag_mark;
 #if BUSTER_TAPE_DWARF
             tape_dwarf_tag_enum_set(cc->dwarf, undo->ident & 0x7fffffffu, undo->value.sym);
 #endif
@@ -2213,13 +2218,9 @@ static uint32_t tape_cc_record_tag(TapeCC* cc, uint32_t tag, bool is_union, bool
     bool fresh = type == 0;
     if (!fresh && declares && cc->scope_depth != 0)
     {
-        // The tag's binding in this very scope is found among the scope's undo records; an outer one is shadowed.
-        fresh = true;
-        const uint32_t mark = cc->controls[cc->control_count - 1u].undo_mark;
-        for (uint32_t i = mark; i < cc->undo_count && fresh; i += 1)
-        {
-            fresh = cc->undo[i].ident != (tag | 0x80000000u);
-        }
+        // The tag's binding is this scope's when it was made at or after the scope's undo mark; an outer one is shadowed.
+        const uint32_t made = cc->tag_marks[tag];
+        fresh = made == 0u || made - 1u < cc->controls[cc->control_count - 1u].undo_mark;
     }
     if (fresh)
     {
