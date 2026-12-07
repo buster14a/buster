@@ -105,6 +105,16 @@ static const TapeTestOrder tape_test_orders[] = {
 
 static const TapeTestRefusal tape_test_refusals[] = {
     {
+        .name = "a huge positive constant vector index, bounded before the displacement is computed (#4299)",
+        .source_path = "tests/tape/vector-index/huge-positive.c",
+        .reason = "a vector's index too far for the path",
+    },
+    {
+        .name = "a huge negative constant vector index, bounded before the displacement is computed (#4299)",
+        .source_path = "tests/tape/vector-index/huge-negative.c",
+        .reason = "a vector's index too far for the path",
+    },
+    {
         .name = "evaluated preprocessor addition overflow (#4307)",
         .source_path = "tests/tape/preprocessor-overflow/add.c",
         .reason = "a directive's expression the front doesn't take",

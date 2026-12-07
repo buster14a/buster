@@ -525,8 +525,12 @@ static __attribute__((noinline, cold)) bool tape_cc_vector_index(TapeCC* cc, Tap
     else if (i->kind == TAPE_VALUE_IMM)
     {
         tape_cc_ready(cc, a);
-        const int64_t disp = (int64_t)a->disp + i->imm * (int64_t)size;
-        if (disp != (int64_t)(int32_t)disp || a->kind == TAPE_VALUE_IND_SLOT)
+        // Bound the index before the product: a displacement in int32 needs |imm * size| below 2^33 (size >= 1), so any
+        // index outside that bound is too far, and the signed product below cannot overflow (size is a scalar's, <= 2^16).
+        const int64_t reach = (int64_t)1 << 33;
+        const bool near = i->imm >= -reach && i->imm <= reach && size <= 0xffffu;
+        const int64_t disp = near ? (int64_t)a->disp + i->imm * (int64_t)size : 0;
+        if (!near || disp != (int64_t)(int32_t)disp || a->kind == TAPE_VALUE_IND_SLOT)
         {
             tape_cc_bail(cc, "a vector's index too far for the path");
         }
