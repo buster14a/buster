@@ -799,6 +799,7 @@ struct TapeInitFrame
     uint32_t high;             // the highest index initialized, plus one
     bool braced;
     bool is_array;
+    bool automatic;            // an automatic object's: a flexible array member in it isn't initialized (#4332)
 };
 
 static bool tape_cc_is_char_array(const TapeCC* cc, uint32_t type)
@@ -812,7 +813,7 @@ static bool tape_cc_is_char_array(const TapeCC* cc, uint32_t type)
     return result;
 }
 
-static void tape_cc_init_frame(const TapeCC* cc, TapeInitFrame* frame, uint32_t type, uint64_t offset, bool braced)
+static void tape_cc_init_frame(const TapeCC* cc, TapeInitFrame* frame, uint32_t type, uint64_t offset, bool braced, bool automatic)
 {
     const TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
     frame->type = type;
@@ -821,7 +822,21 @@ static void tape_cc_init_frame(const TapeCC* cc, TapeInitFrame* frame, uint32_t 
     frame->high = 0;
     frame->braced = braced;
     frame->is_array = record->kind == TAPE_TYPE_ARRAY;
+    frame->automatic = automatic;
     frame->count = frame->is_array ? ((record->flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0 ? UINT32_MAX : record->count) : (record->kind == TAPE_TYPE_UNION ? (record->count != 0 ? 1u : 0u) : record->count);
+}
+
+// A sub-object's frame at frames[depth], below frames[depth - 1]. A flexible array member initialized, but by an
+// empty list, is clang's error in an automatic object, and in a static one's sub-object (CheckFlexibleArrayInit, #4332).
+static void tape_cc_init_sub_frame(TapeCC* cc, TapeInitFrame* frames, uint32_t depth, uint32_t type, uint64_t offset, bool braced)
+{
+    const bool automatic = frames[depth - 1u].automatic;
+    tape_cc_init_frame(cc, &frames[depth], type, offset, braced, automatic);
+    const bool empty = braced && tape_cc_peek(cc, 0) == TAPE_RBRACE;
+    if (__builtin_expect(frames[depth].count == UINT32_MAX, 0) && (automatic || depth > 1u) && !empty)
+    {
+        tape_cc_bail(cc, "a flexible array member initialized in an automatic object or a sub-object");
+    }
 }
 
 // The sub-object a frame's cursor is at.
@@ -893,7 +908,7 @@ static void tape_cc_init_designate(TapeCC* cc, TapeInitFrame* frames, uint32_t* 
                 tape_cc_init_cursor(cc, f, &sub_type, &sub_offset);
                 f->index += 1;
                 f->high = f->index > f->high ? f->index : f->high;
-                tape_cc_init_frame(cc, &frames[*depth], sub_type, sub_offset, false);
+                tape_cc_init_sub_frame(cc, frames, *depth, sub_type, sub_offset, false);
                 *depth += 1;
             }
         }
@@ -2412,7 +2427,7 @@ static __attribute__((noinline)) void tape_cc_init_raw_bytes(TapeCC* cc, TapeIni
                     }
                     else
                     {
-                        tape_cc_init_frame(cc, &frames[*depth], elem_type, elem_offset, false);
+                        tape_cc_init_sub_frame(cc, frames, *depth, elem_type, elem_offset, false);
                         *depth += 1u;
                         f = frames + *depth - 1u;
                         if (f->count == 0)
@@ -2607,7 +2622,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
         uint32_t depth = 1;
         TapeInitTrack track = tape_cc_init_track(cc);
         cc->pos += 1;
-        tape_cc_init_frame(cc, &frames[0], type, 0, true);
+        tape_cc_init_frame(cc, &frames[0], type, 0, true, !target->is_static);
         // A volatile local's elements are each written once (#4283): those the list leaves out are zeroed at its end.
         const uint32_t volatile_local = (uint32_t)!target->is_static & tape_cc_init_volatile(cc, type);
         if (__builtin_expect(volatile_local != 0, 0))
@@ -2697,7 +2712,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                                     {
                                         f->high = f->index;
                                     }
-                                    tape_cc_init_frame(cc, &frames[depth], sub_type, sub_offset, false);
+                                    tape_cc_init_sub_frame(cc, frames, depth, sub_type, sub_offset, false);
                                     depth += 1;
                                     f = frames + depth - 1u;
                                 }
@@ -2796,7 +2811,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                                         tape_cc_init_braced(cc, &track, sub_type, sub_offset);
                                     }
                                     cc->pos += 1;
-                                    tape_cc_init_frame(cc, &frames[depth], sub_type, sub_offset, true);
+                                    tape_cc_init_sub_frame(cc, frames, depth, sub_type, sub_offset, true);
                                     depth += 1;
                                 }
                             }
@@ -2915,7 +2930,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                             }
                             else
                             {
-                                tape_cc_init_frame(cc, &frames[depth], sub_type, sub_offset, false);
+                                tape_cc_init_sub_frame(cc, frames, depth, sub_type, sub_offset, false);
                                 depth += 1;
                                 f = frames + depth - 1u;
                                 if (f->count == 0)
@@ -4032,7 +4047,7 @@ static TapeExprState tape_cc_compound_elements(TapeCC* cc)
                             {
                                 f->index += 1;
                                 f->high = f->index > f->high ? f->index : f->high;
-                                tape_cc_init_frame(cc, &frames[c->depth], sub_type, sub_offset, false);
+                                tape_cc_init_sub_frame(cc, frames, c->depth, sub_type, sub_offset, false);
                                 c->depth += 1;
                                 f = frames + c->depth - 1u;
                             }
@@ -4113,7 +4128,7 @@ static TapeExprState tape_cc_compound_elements(TapeCC* cc)
                             tape_cc_init_braced(cc, &c->track, sub_type, sub_offset);
                         }
                         cc->pos += 1;
-                        tape_cc_init_frame(cc, &frames[c->depth], sub_type, sub_offset, true);
+                        tape_cc_init_sub_frame(cc, frames, c->depth, sub_type, sub_offset, true);
                         c->depth += 1;
                     }
                     else
@@ -4181,7 +4196,7 @@ static __attribute__((noinline, cold)) void tape_cc_compound_open(TapeCC* cc, ui
         tape_cc_zero(cc, &place, size);
         cc->compounds[cc->compound_count] = (TapeCompound){ .type = object, .base = at, .frame_base = frame_base, .depth = 1, .declaration = (uint8_t)declaration, .track = tape_cc_init_track(cc) };
         cc->compound_count += 1;
-        tape_cc_init_frame(cc, &cc->compound_frames[frame_base], listed, 0, true);
+        tape_cc_init_frame(cc, &cc->compound_frames[frame_base], listed, 0, true, true);
         cc->pos += 1;
         tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_PAREN, .prec = 0, .token = TAPE_LBRACE, .a = cc->compound_count - 1u });
         if (tape_cc_compound_elements(cc) != TAPE_EXPR_OPERAND && cc->bail == NULL)
@@ -4220,7 +4235,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_compound_next(TapeC
         }
         else
         {
-            tape_cc_init_frame(cc, &frames[c->depth], sub_type, sub_offset, false);
+            tape_cc_init_sub_frame(cc, frames, c->depth, sub_type, sub_offset, false);
             c->depth += 1;
             f = frames + c->depth - 1u;
             if (f->count == 0)
@@ -5637,6 +5652,16 @@ static __attribute__((noinline, cold)) void tape_cc_check_main(TapeCC* cc, uint3
     }
 }
 
+// Whether a file-scope declaration changes its name's kind (#4332): an enumerator's name declared again, a typedef's
+// as an object or a function, or an object's or a function's as a typedef, clang's "redefinition as different kind of
+// symbol". (A builtin's name, and one not yet bound, may be declared.)
+static inline bool tape_cc_kind_changes(TapeValueKind bound, bool is_typedef)
+{
+    const bool object = (uint32_t)(bound == TAPE_VALUE_GLOBAL) | (uint32_t)(bound == TAPE_VALUE_GLOBAL_GOT) | (uint32_t)(bound == TAPE_VALUE_TLS);
+    const bool typedef_bound = bound == TAPE_VALUE_TYPEDEF;
+    return (uint32_t)(bound == TAPE_VALUE_IMM) | (uint32_t)(is_typedef ? object : typedef_bound);
+}
+
 static bool tape_cc_declaration(TapeCC* cc)
 {
     TapeSpec spec;
@@ -5687,6 +5712,11 @@ static bool tape_cc_declaration(TapeCC* cc)
         uint32_t cls = tape_cc_class(cc, type);
         const uint32_t wanted_align = declarator.attributes.aligned > spec.attributes.aligned ? declarator.attributes.aligned : spec.attributes.aligned;
         const uint32_t mode = declarator.attributes.mode != 0 ? declarator.attributes.mode : spec.attributes.mode;
+        // _Alignas on a register object is clang's error (#4332).
+        if (__builtin_expect(spec.storage == TAPE_STORAGE_REGISTER && ((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_ALIGNAS) != 0, 0))
+        {
+            tape_cc_bail(cc, "_Alignas on a register object");
+        }
         if (__builtin_expect(mode != 0, 0))
         {
             if ((mode & BUSTER_TAPE_MODE_VECTOR) != 0)
@@ -5770,6 +5800,10 @@ static bool tape_cc_declaration(TapeCC* cc)
         {
             tape_cc_bail(cc, "a local declaration conflicts with a declaration with linkage in the same scope");
         }
+        else if (__builtin_expect(cc->scope_depth == 0 && tape_cc_kind_changes(cc->bindings[name].kind, spec.storage == TAPE_STORAGE_TYPEDEF), 0))
+        {
+            tape_cc_bail(cc, "a file-scope name declared again as another kind of symbol");
+        }
         else if (spec.storage == TAPE_STORAGE_TYPEDEF)
         {
             if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & (BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_ALIGNAS)) != 0, 0))
@@ -5825,9 +5859,10 @@ static bool tape_cc_declaration(TapeCC* cc)
             tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF, .flags = own_const });
 #endif
         }
-        else if (cls == TAPE_CLASS_FUNCTION && block_storage)
+        else if (cls == TAPE_CLASS_FUNCTION && (block_storage || (local && spec.storage == TAPE_STORAGE_STATIC)))
         {
-            tape_cc_bail(cc, "auto or register storage on a function");
+            // (static on a block's function is clang's error too, #4332.)
+            tape_cc_bail(cc, "auto or register storage on a function, or static on a block's");
         }
         else if (cls == TAPE_CLASS_FUNCTION)
         {

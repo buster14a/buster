@@ -9075,8 +9075,10 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     {
         // The floating-point environment's access (#3820): clang takes it quietly and makes the same code here.
     }
-    else if ((push || strcmp(first, "pop_macro") == 0) && n == 4 && sink->kinds[1] == TAPE_LPAREN && sink->kinds[2] == TAPE_STRING && sink->kinds[3] == TAPE_RPAREN)
+    else if ((push || strcmp(first, "pop_macro") == 0) && n == 4 && sink->kinds[1] == TAPE_LPAREN && sink->kinds[2] == TAPE_STRING && sink->kinds[3] == TAPE_RPAREN &&
+             F->tape->strings[sink->data[2]].prefix == 0)
     {
+        // (A prefixed string is clang's error, #4332: the pragma leaves below.)
         const TapeString string = F->tape->strings[sink->data[2]];
         const uint32_t id = front_intern(F, (const char*)(F->tape->string_bytes + string.offset), string.length);
         if (id == 0)
@@ -9292,14 +9294,20 @@ static void front_directive(TapeFront* F, bool inside)
         {
             uint32_t name = 0;
             bool defined = false;
+            // (`defined` is no macro's name: clang's error, #4332.)
             if (!inside && front_line_name_query(F, cursor, false, &name, &defined))
             {
-                if (name != 0)
+                if (__builtin_expect(name == F->id_defined, 0))
+                {
+                    front_bail(F, "an #undef the front doesn't take");
+                }
+                else if (name != 0)
                 {
                     front_undefine(F, name);
                 }
             }
-            else if (inside || front_lex_line(F, &F->line, cursor) != FRONT_STOP_LINE || F->line.count != 1 || !front_kind_is_name(F->line.kinds[0]))
+            else if (inside || front_lex_line(F, &F->line, cursor) != FRONT_STOP_LINE || F->line.count != 1 || !front_kind_is_name(F->line.kinds[0]) ||
+                     F->line.data[0] == F->id_defined)
             {
                 front_bail(F, "an #undef the front doesn't take");
             }

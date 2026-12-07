@@ -6472,3 +6472,31 @@
           "    return r + x * 0;\n"
           "}\n",
     },
+    {
+        .name = "a static object's flexible array member initialized, and an automatic one's by an empty list (#4332)",
+        .argument = 17,
+        .expected = 27,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/flexible-static.c",
+    },
+    {
+        .name = "mode attributes clang knows, of types the path doesn't have too (#4332)",
+        .argument = 17,
+        .expected = 25,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/known-modes.c",
+    },
+    {
+        .name = "asm clobbers clang knows (#4332)",
+        .argument = 17,
+        .expected = 18,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/asm-clobbers.c",
+    },
+    {
+        .name = "file-scope names declared again as their own kind, and shadowed in a block (#4332)",
+        .argument = 17,
+        .expected = 41,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/redeclarations.c",
+    },

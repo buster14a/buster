@@ -299,6 +299,15 @@ static __attribute__((noinline, cold)) void tape_cc_hint_close(TapeCC* cc, TapeV
     {
         tape_cc_bail(cc, "__builtin_assume of a value that isn't scalar");
     }
+    // (__builtin_expect's expected value is a long too, #4332.)
+    if (expect != 0 && argc == 2u)
+    {
+        const uint32_t cls = tape_cc_decay(cc, args + 1);
+        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR) || cls == TAPE_CLASS_PTR)
+        {
+            tape_cc_bail(cc, "__builtin_expect of a value that isn't arithmetic");
+        }
+    }
     for (uint32_t i = expect; i < argc; i += 1)
     {
         tape_cc_discard(cc, args + i);
@@ -2794,9 +2803,10 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
             // object still holds the old (rax takes what it holds where it doesn't). The result is the old or the new.
             const uint32_t cls = argc == 3u && args[2].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, false) : TAPE_CLASS_VOID;
             const uint32_t value_class = cls != TAPE_CLASS_VOID ? tape_cc_decay(cc, args + 1) : TAPE_CLASS_VOID;
-            if (cls == TAPE_CLASS_VOID || !tape_class_in(value_class, BUSTER_TAPE_CLASSES_INTEGER))
+            // (A bitwise operation on a pointer object is clang's error, #4332: the object is an integer.)
+            if (cls == TAPE_CLASS_VOID || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || !tape_class_in(value_class, BUSTER_TAPE_CLASSES_INTEGER))
             {
-                tape_cc_bail(cc, "an atomic builtin the path doesn't make");
+                tape_cc_bail(cc, "an atomic builtin the path doesn't make, or a bitwise one on a pointer");
                 break;
             }
             static const uint8_t alus[6] = { 0x0b, 0x23, 0x33, 0x0b, 0x23, 0x33 }; // or, and, xor r, r/m
@@ -3055,8 +3065,13 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
             }
             else
             {
-                // (Its second argument was dropped where its code isn't kept, tape_cc_hint_close.)
+                // (Its second argument was dropped where its code isn't kept, tape_cc_hint_close.) A pointer, or
+                // anything but an arithmetic value, passed as its long is clang's error (#4332).
                 const uint32_t cls = tape_cc_decay(cc, args);
+                if (__builtin_expect(!tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR) || cls == TAPE_CLASS_PTR, 0))
+                {
+                    tape_cc_bail(cc, "__builtin_expect of a value that isn't arithmetic");
+                }
                 if (args->kind == TAPE_VALUE_FLAGS)
                 {
                     tape_cc_flags_to_reg(cc, args);
