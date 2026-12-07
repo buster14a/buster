@@ -393,6 +393,48 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
+        .name = "memcpy of four bytes into a two-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/memcpy.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "memmove of four bytes into a two-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/memmove.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "memset of four bytes into a two-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/memset.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "strcpy of a four-byte literal into a two-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/strcpy.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "strncpy of four bytes into a two-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/strncpy.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "strcat of a four-byte literal onto a two-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/strcat.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "memcpy of four bytes at an offset into a four-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/offset.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
         .name = "a syntax error",
         .source = "long run(long x)\n{\n    return x +;\n}\n",
     },

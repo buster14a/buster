@@ -1460,6 +1460,96 @@ static __attribute__((noinline)) bool tape_cc_call_record_fast(TapeCC* cc, TapeV
 
 static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue* callee, TapeValue* args, uint32_t argc, const TapeType* function, const uint32_t* params, uint32_t param_count, uint32_t result_type, uint32_t result_class, bool variadic, bool old_style, bool through_pointer, uint32_t made_zeros);
 
+// The memory and string functions whose destinations clang's -Wfortify-source sizes (CHECK_MEMORY's fortified ones in
+// c_check_call_warnings.c), with the kind of check each takes (#4293).
+#define BUSTER_TAPE_FORTIFY_MEMORY  0u
+#define BUSTER_TAPE_FORTIFY_STRING  1u
+#define BUSTER_TAPE_FORTIFY_LIMITED 2u
+
+typedef struct TapeFortify TapeFortify;
+struct TapeFortify
+{
+    const char* name;
+    uint8_t length;
+    uint8_t kind;
+};
+
+static const TapeFortify tape_fortify[] = {
+    { "memcpy", 6, BUSTER_TAPE_FORTIFY_MEMORY },
+    { "memmove", 7, BUSTER_TAPE_FORTIFY_MEMORY },
+    { "mempcpy", 7, BUSTER_TAPE_FORTIFY_MEMORY },
+    { "memset", 6, BUSTER_TAPE_FORTIFY_MEMORY },
+    { "strcpy", 6, BUSTER_TAPE_FORTIFY_STRING },
+    { "stpcpy", 6, BUSTER_TAPE_FORTIFY_STRING },
+    { "strcat", 6, BUSTER_TAPE_FORTIFY_STRING },
+    { "strncpy", 7, BUSTER_TAPE_FORTIFY_LIMITED },
+    { "stpncpy", 8, BUSTER_TAPE_FORTIFY_LIMITED },
+    { "strncat", 7, BUSTER_TAPE_FORTIFY_LIMITED },
+};
+
+#define BUSTER_TAPE_FORTIFY_NONE    0u // a pointer-typed value: its object is not proven, so clang's check is silent
+#define BUSTER_TAPE_FORTIFY_ADDRESS 1u // an address of unknown extent: an offset, or a member through a pointer
+#define BUSTER_TAPE_FORTIFY_OBJECT  2u // an array-typed object, whose size in bytes is returned
+
+// What a value says about the object it names, for a destination or a source. A pointer-typed object is never sized, as
+// clang's isn't (its pointee's type doesn't prove an extent).
+static uint32_t tape_cc_fortify_extent(const TapeCC* cc, const TapeValue* v, uint64_t* size)
+{
+    uint32_t extent = BUSTER_TAPE_FORTIFY_NONE;
+    const bool array = tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY;
+    if (array && (v->kind == TAPE_VALUE_LOCAL || v->kind == TAPE_VALUE_GLOBAL))
+    {
+        extent = BUSTER_TAPE_FORTIFY_OBJECT;
+        *size = tape_cc_size(cc, v->type);
+    }
+    else if (array || v->kind == TAPE_VALUE_ADDR_LOCAL || v->kind == TAPE_VALUE_ADDR_GLOBAL || v->kind == TAPE_VALUE_ADDR_WIDE || v->kind == TAPE_VALUE_REG_DISP)
+    {
+        extent = BUSTER_TAPE_FORTIFY_ADDRESS;
+    }
+    return extent;
+}
+
+// A call of one of those functions leaves the path when clang's check could print for it: the destination's extent is
+// known and its size is less than a constant length (a string literal or an object source leaves for any destination of
+// a known extent, as its length is the source's). A destination of unknown extent, an address, leaves for a constant
+// length. A dynamic length with a pointer destination is silent, as the full pipeline is (#4293).
+static __attribute__((noinline, cold)) void tape_cc_fortify_call(TapeCC* cc, const TapeValue* callee, const TapeValue* args, uint32_t argc)
+{
+    const uint32_t ident = cc->compiled->syms[callee->sym].ident;
+    const TapeFortify* fortify = NULL;
+    if (ident != 0)
+    {
+        const char* const name = tape_ident_text(cc->tape->names, ident);
+        const uint32_t length = tape_ident_length(cc->tape->names, ident);
+        for (uint32_t i = 0; fortify == NULL && i < sizeof(tape_fortify) / sizeof(tape_fortify[0]); i += 1)
+        {
+            if (tape_fortify[i].length == length && memcmp(tape_fortify[i].name, name, length) == 0)
+            {
+                fortify = tape_fortify + i;
+            }
+        }
+    }
+    uint64_t size = 0;
+    const uint32_t extent = fortify != NULL ? tape_cc_fortify_extent(cc, args, &size) : BUSTER_TAPE_FORTIFY_NONE;
+    bool leave = false;
+    if (extent != BUSTER_TAPE_FORTIFY_NONE)
+    {
+        if (fortify->kind == BUSTER_TAPE_FORTIFY_STRING)
+        {
+            uint64_t source = 0;
+            leave = argc >= 2u && tape_cc_fortify_extent(cc, args + 1, &source) != BUSTER_TAPE_FORTIFY_NONE;
+        }
+        else
+        {
+            leave = argc >= 3u && args[2].kind == TAPE_VALUE_IMM && (extent == BUSTER_TAPE_FORTIFY_ADDRESS || (uint64_t)args[2].imm > size);
+        }
+    }
+    if (leave)
+    {
+        tape_cc_bail_warning(cc, "a memory or string function's length past its destination's object (-Wfortify-source)");
+    }
+}
+
 // A call of a function whose transparent union's parameter another declaration made its first member's type
 // (BUSTER_TAPE_CALL_PLAIN): each pointer argument for such a parameter is asked as for a plain pointer's, the other
 // members' types clang's -Wincompatible-pointer-types (#3820).
@@ -1556,6 +1646,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         cc->compiled->syms[callee->sym].ident == cc->id_memset)
     {
         tape_cc_bail_warning(cc, "a memset call with a zero size");
+    }
+    if (callee->kind == TAPE_VALUE_GLOBAL && argc >= 2u)
+    {
+        tape_cc_fortify_call(cc, callee, args, argc);
     }
     if (__builtin_expect((calls & (BUSTER_TAPE_CALL_FORMAT | BUSTER_TAPE_CALL_DEPRECATED | BUSTER_TAPE_CALL_ABS | BUSTER_TAPE_CALL_PLAIN)) != 0, 0))
     {

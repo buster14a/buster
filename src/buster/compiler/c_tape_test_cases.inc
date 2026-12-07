@@ -6458,3 +6458,31 @@
           "    return r + x * 0;\n"
           "}\n",
     },
+    {
+        .name = "a memcpy of exactly its destination's size stays on the path (#4293)",
+        .argument = 5,
+        .expected = 105,
+        .source_path = "tests/tape/fortify/exact-fit.c",
+        .loud = true,
+    },
+    {
+        .name = "a memcpy with a dynamic length stays on the path (#4293)",
+        .argument = 1,
+        .expected = 98,
+        .source_path = "tests/tape/fortify/dynamic-count.c",
+        .loud = true,
+    },
+    {
+        .name = "a memcpy into a pointer variable stays on the path (#4293)",
+        .argument = 5,
+        .expected = 105,
+        .source_path = "tests/tape/fortify/pointer-destination.c",
+        .loud = true,
+    },
+    {
+        .name = "a strncpy of exactly its destination's size stays on the path (#4293)",
+        .argument = 5,
+        .expected = 102,
+        .source_path = "tests/tape/fortify/strncpy-exact.c",
+        .loud = true,
+    },
