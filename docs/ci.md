@@ -1358,7 +1358,8 @@ dispatches (`c077:instructions:+1.253%`), the paired SQLite checker's
 `regression` (`c050:sqlite-checker:regression`) and the generated-program
 quality's (`c078:program-quality:regression`). A move doesn't stop a run's
 completion; the ledger keeps it and the snapshot's report line names it.
-Version 2 records moved nothing.
+They also add `paired_base`, the revision the run's paired comparisons
+measured it against, or `-`. Version 2 records moved nothing and name no base.
 
 ### The coordinator (`.github/workflows/nightly-backfill.yml`)
 

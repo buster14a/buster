@@ -3321,8 +3321,10 @@ jobs:
           RECORD_HOST: ${{ needs.benchmarks.outputs.host }}
           RECORD_QUALIFICATION_RESULT: ${{ needs.qualification.result }}
           RECORD_OVERRIDE: ${{ inputs.override }}
-          # The measures that moved past their band (#4428), or none.
+          # The measures that moved past their band (#4428), or none, and the revision the paired comparisons measured
+          # the run against.
           RECORD_MOVES: ${{ needs.benchmarks.outputs.moves }}
+          RECORD_PAIRED_BASE: ${{ needs.evidence.outputs.paired_base }}
         run: bash tools/ci/nightly.sh record "$RUNNER_TEMP/coverage-record"
 
       - name: Keep the coverage record

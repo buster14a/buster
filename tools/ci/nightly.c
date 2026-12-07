@@ -1421,6 +1421,7 @@ enum NightlyField
     // Appended in version 2. Version 1 is the original single hardware job, never a partial campaign.
     NIGHTLY_FIELD_HARDWARE_PROTOCOL,
     NIGHTLY_FIELD_MOVES,
+    NIGHTLY_FIELD_PAIRED_BASE,
     NIGHTLY_FIELD_COUNT
 };
 
@@ -1473,6 +1474,8 @@ static const NightlyKey nightly_record_keys[NIGHTLY_FIELD_COUNT] = {
     { "outcome", NIGHTLY_KIND_ENUM, "complete not-required deferred pending blocked-hosted blocked-native failed interrupted rejected" },
     { "hardware_protocol", NIGHTLY_KIND_ENUM, "single campaign" },
     { "moves", NIGHTLY_KIND_MOVES, NULL },
+    // The revision the run's paired comparisons measured it against (#4428), or `-` where none was resolved.
+    { "paired_base", NIGHTLY_KIND_SHA_OR_DASH, NULL },
 };
 
 typedef struct NightlyRecord NightlyRecord;
@@ -1687,7 +1690,8 @@ static bool nightly_record_parse(NightlyText text, NightlyRecord* record)
         }
     }
     const bool complete = valid && field > NIGHTLY_FIELD_FORMAT && field == nightly_record_fields(record);
-    // A historical record's keys that its format lacks: version 1's single hardware job, and no moves before version 3.
+    // A historical record's keys that its format lacks: version 1's single hardware job, and before version 3 no moves
+    // and no paired base recorded.
     if (complete && field <= NIGHTLY_FIELD_HARDWARE_PROTOCOL)
     {
         nightly_copy(record->values[NIGHTLY_FIELD_HARDWARE_PROTOCOL], BUSTER_NIGHTLY_VALUE, "single");
@@ -1695,6 +1699,7 @@ static bool nightly_record_parse(NightlyText text, NightlyRecord* record)
     if (complete && field <= NIGHTLY_FIELD_MOVES)
     {
         nightly_copy(record->values[NIGHTLY_FIELD_MOVES], BUSTER_NIGHTLY_VALUE, "-");
+        nightly_copy(record->values[NIGHTLY_FIELD_PAIRED_BASE], BUSTER_NIGHTLY_VALUE, "-");
     }
     return complete;
 }
@@ -3841,6 +3846,7 @@ static void nightly_test_record(NightlyRecord* record, uint64_t run, const char*
         [NIGHTLY_FIELD_OUTCOME] = "complete",
         [NIGHTLY_FIELD_HARDWARE_PROTOCOL] = "single",
         [NIGHTLY_FIELD_MOVES] = "-",
+        [NIGHTLY_FIELD_PAIRED_BASE] = "-",
     };
     for (uint32_t i = 0; i < NIGHTLY_FIELD_COUNT; i += 1)
     {
@@ -3882,7 +3888,8 @@ static void nightly_test_records(NightlyTest* test)
     nightly_copy(record->values[NIGHTLY_FIELD_FORMAT], BUSTER_NIGHTLY_VALUE, BUSTER_NIGHTLY_RECORD_FORMAT_PROTOCOL);
     nightly_copy(record->values[NIGHTLY_FIELD_HARDWARE_PROTOCOL], BUSTER_NIGHTLY_VALUE, "campaign");
     nightly_copy(record->values[NIGHTLY_FIELD_MOVES], BUSTER_NIGHTLY_VALUE, "c077:instructions:-5.92%");
-    bool legacy = nightly_test_reparse(record, parsed) && nightly_is(parsed, NIGHTLY_FIELD_HARDWARE_PROTOCOL, "campaign") && nightly_is(parsed, NIGHTLY_FIELD_MOVES, "-");
+    nightly_copy(record->values[NIGHTLY_FIELD_PAIRED_BASE], BUSTER_NIGHTLY_VALUE, c);
+    bool legacy = nightly_test_reparse(record, parsed) && nightly_is(parsed, NIGHTLY_FIELD_HARDWARE_PROTOCOL, "campaign") && nightly_is(parsed, NIGHTLY_FIELD_MOVES, "-") && nightly_is(parsed, NIGHTLY_FIELD_PAIRED_BASE, "-");
     nightly_copy(record->values[NIGHTLY_FIELD_FORMAT], BUSTER_NIGHTLY_VALUE, BUSTER_NIGHTLY_RECORD_FORMAT);
     legacy = legacy && nightly_test_reparse(record, parsed) && memcmp(record, parsed, sizeof(*record)) == 0;
     nightly_expect(test, legacy, "historical v2 records moved nothing; v3 records keep their moves");
@@ -3909,6 +3916,7 @@ static void nightly_test_records(NightlyTest* test)
     nightly_expect(test, moves_valid, "moves are case:measure:verdict lists within their bound");
     nightly_copy(record->values[NIGHTLY_FIELD_HARDWARE_PROTOCOL], BUSTER_NIGHTLY_VALUE, "single");
     nightly_copy(record->values[NIGHTLY_FIELD_MOVES], BUSTER_NIGHTLY_VALUE, "-");
+    nightly_copy(record->values[NIGHTLY_FIELD_PAIRED_BASE], BUSTER_NIGHTLY_VALUE, "-");
     // Each key with a value of another kind is refused.
     static const char* const bad[] = { "x", "0", "-", "zz", "all,", ",,", "a b", "\x01" };
     uint32_t refused = 0;
@@ -4076,9 +4084,11 @@ static void nightly_test_records(NightlyTest* test)
     nightly_record_from_environment(record);
     nightly_expect(test, nightly_is(record, NIGHTLY_FIELD_OUTCOME, "complete") && nightly_is(record, NIGHTLY_FIELD_MOVES, "-"), "a successful 9700X job completes");
     setenv("RECORD_MOVES", "c077:instructions:+6.324%,c078:program-quality:regression", 1);
+    setenv("RECORD_PAIRED_BASE", a, 1);
     nightly_record_from_environment(record);
-    nightly_expect(test, nightly_is(record, NIGHTLY_FIELD_OUTCOME, "complete") && nightly_is(record, NIGHTLY_FIELD_MOVES, "c077:instructions:+6.324%,c078:program-quality:regression") && nightly_test_reparse(record, parsed), "a run that moved past a band completes, naming the moves");
+    nightly_expect(test, nightly_is(record, NIGHTLY_FIELD_OUTCOME, "complete") && nightly_is(record, NIGHTLY_FIELD_MOVES, "c077:instructions:+6.324%,c078:program-quality:regression") && nightly_is(record, NIGHTLY_FIELD_PAIRED_BASE, a) && nightly_test_reparse(record, parsed), "a run that moved past a band completes, naming the moves and its paired base");
     unsetenv("RECORD_MOVES");
+    unsetenv("RECORD_PAIRED_BASE");
     setenv("RECORD_EVENT", "push", 1);
     setenv("RECORD_MODE", "off", 1);
     nightly_record_from_environment(record);
