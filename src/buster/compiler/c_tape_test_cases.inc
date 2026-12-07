@@ -2726,6 +2726,57 @@
           "}\n",
     },
     {
+        // A ## with a placemarker operand (#4350): `u(6,)x` and `u(,6)x` keep the white space of their left operand, and a
+        // placemarker on the right takes none, where tape gave the next token a space; `[x ## y]` and `[x ##y]` with x
+        // empty are `[y]`, `[ x ##y]` is `[ y]`, and the right operand's own white space is not the result's. The C
+        // standard's t(x, y, z) example (C23 6.10.5.4) gives { 123, 45, 67, 89, 10, 11, 12, } and t(,,) an empty string.
+        // clang 23.1 gives 800466749 at -O0 and at -O2 with -fwrapv, and under its undefined-behaviour sanitizer.
+        .name = "white space around ## operands with placemarkers (#4350)",
+        .argument = 5,
+        .expected = INT64_C(800466749),
+        .source =
+          "#define STR(x) #x\n"
+          "#define XSTR(x) STR(x)\n"
+          "#define u(a, b) a ## b\n"
+          "#define w(x) [x ## y]\n"
+          "#define v(x, z) [x ## z]\n"
+          "#define w2(x) [x## y]\n"
+          "#define w3(x) [x ##y]\n"
+          "#define w4(x) [ x ##y]\n"
+          "#define t(x, y, z) x ## y ## z\n"
+          "static const char* const strings[] = {\n"
+          "    XSTR(u(6,)x),\n"
+          "    XSTR(u(,6)x),\n"
+          "    XSTR(a u(,6)x),\n"
+          "    XSTR(w()),\n"
+          "    XSTR(v(, b)),\n"
+          "    XSTR(w2()),\n"
+          "    XSTR(w3()),\n"
+          "    XSTR(w4()),\n"
+          "    XSTR(t(1,2,3)),\n"
+          "    XSTR(t(,4,5)),\n"
+          "    XSTR(t(6,,7)),\n"
+          "    XSTR(t(8,9,)),\n"
+          "    XSTR(t(10,,)),\n"
+          "    XSTR(t(,11,)),\n"
+          "    XSTR(t(,,12)),\n"
+          "    XSTR(t(,,)),\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    unsigned long h = (unsigned long)x;\n"
+          "    for (unsigned i = 0; i < sizeof(strings) / sizeof(strings[0]); i += 1)\n"
+          "    {\n"
+          "        for (const char* p = strings[i]; *p != 0; p += 1)\n"
+          "        {\n"
+          "            h = h * 131u + (unsigned char)*p;\n"
+          "        }\n"
+          "        h = h * 7u + i;\n"
+          "    }\n"
+          "    return (long)(h % 1000000007u);\n"
+          "}\n"
+    },
+    {
         // X-macro lists the engine reads (#3743, front_engine_plan and front_plan_use_list): entries of names and
         // numbers, an argument in parentheses, more than 16 tokens, a variadic X; an argument that is a macro's name
         // (the engine's); names of 62, 63 and 64 bytes pasted (front_paste_names takes those of 63 or fewer); pastes
