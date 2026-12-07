@@ -1525,6 +1525,15 @@ list replaces its whole sub-object, which the path's entries didn't write: the r
 the earlier entries (`tape_cc_init_zero_stale`), in a static object's bytes, or with stores at the walk's end for a
 local's or a compound literal's (`int a[1][2] = { [0] = {1, 2}, [0] = {3} }` leaves `a[0][1]` zero). A string
 literal replaces its whole array: its static bytes past the string are written zero too (`tape_cc_init_string`).
+A brace-elided entry that reaches a string-initialized array leaves it zeroed, as clang's rebuilt array is
+  (`{ .str = "aaa", .c = 1, 'X' }`, #4366: `88 0 0 0 0 0`, not `88 97 97 0 0 0`; likewise a designator that partly
+  overrode the string first, `.t = "xz", .t[1] = 127, .l = 7, -128`). The walk's hull of its string arrays
+  (`TapeInitTrack.string_low/string_high`, `tape_cc_init_string`) is checked where a cursor descent enters an
+  aggregate (`tape_cc_init_in_string`); when the hull is exactly that array, `tape_cc_init_string_rebuild` zeroes it and
+  the walk goes on into it, and otherwise (several strings, or part of one) the path leaves. A designator's descent
+  isn't checked, so `{ .str = "aaa", .str[0] = 'X', 'Y' }` (clang keeps the other bytes) stays on the path. Runtime
+  cases: `c_tape_test_cases.inc` (the `tests/tape/initializer-overrides/` fixtures, clang's results); the
+  `print-*.c` drivers there are clang's outputs for the same objects.
 
 It leaves, under `-w` as without it, where the path can't take back what it wrote:
 
@@ -1539,7 +1548,7 @@ It leaves, under `-w` as without it, where the path can't take back what it wrot
   Debugger's `arena_alloc(...)` reads its defaults from globals in a compound literal and then takes the caller's;
 - a walk that designated a union's member, where an override drops the other member's bytes (wider: any override in
   that walk);
-- a replacing list that leaves part of a byte of a local's bit-field.
+- a replacing list that leaves part of a byte of a local's bit-field;
 
 `test-tape`'s refusals hold each, with and without `-w` (a refusal's `quiet_reason`); its programs hold the
 overrides the path takes, static and local, nested and partial, loads and constants a later entry overrides in the
