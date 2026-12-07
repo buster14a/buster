@@ -2,9 +2,9 @@
 
 The frontend in [#222](https://github.com/buster14a/buster/issues/222)
 is a callable GNU-syntax assembler in the existing compiler executable. It uses
-AVX-512 throughout, one implementation per step (#2924). Its layout's
-relaxation is scalar: the 16-fragment vector arms lost to it on every input,
-and #3429 asks for a vectorized form that wins. It selects the
+AVX-512 throughout, one implementation per step (#2924). Its layout's passes
+take sixteen events at a time (#3429); the first addresses' running sum stays
+scalar, as measured below. It selects the
 existing 16-byte `X86Instruction` records and emits the existing `Link` tables
 and ELF writer's output. The direct compiler path still emits records itself.
 No production command invokes another assembler or a C parser.
@@ -591,7 +591,9 @@ compiler output; no code of it is here.
   data reads (`.uleb128 .LVU3`, `.byte .LVU3`): 0 at its section's first row,
   after `view -0`, and where the address has moved past the previous row's,
   and otherwise one more than the previous row's. Layout recomputes them
-  between its passes, as a LEB128 reads labels (`asm_line_views`). `view 0`
+  between its passes where an alignment's padding has come or gone between two
+  rows and a LEB128 of a view number could change size by it
+  (`asm_relax_seams`), as a LEB128 reads labels (`asm_line_views`). `view 0`
   asserts 0; a numeric view but 0, or a defined symbol, is refused.
 - After layout, `.debug_line` gets GNU as's header, tables and a sequence per
   code section in the order of its first row (`asm_line_emit`), with the
@@ -755,17 +757,18 @@ Each step is vectorized:
 4. Instruction-only layouts use the existing branch sizer after proving its
    index-based contract (its vector path alone since #2924). Mixed assembly
    partitions fragments by section and sums their sizes in order, recording
-   alignments', branches' and LEB128s' events. This step is scalar: summing 16
-   sizes at a time by a prefix network made layout 0.1% to 3.8% slower on every
-   input (#2924, #3429).
+   alignments', branches' and LEB128s' events as columns. This step is scalar:
+   summing 16 sizes at a time by a prefix network made layout 0.1% to 3.8%
+   slower on every input (#2924). The passes over the events take sixteen at a
+   time (#3429, below).
 5. Encoding batches up to 256 contiguous instructions through the existing
    AVX-512 encoder. The section allocation includes the
    encoder's required capacity and store padding beyond its logical size.
    Data and relocation fields are explicitly written after preceding batches.
 
 Labels, declarations and expression state retain their source order. For
-mixed fragments, branch promotions remain an ordered pass; layout timings
-include it. No claim is made that a stage cannot be vectorized further.
+mixed fragments, branch promotions remain an ordered pass, sixteen events at a
+time up to each event that changes size; layout timings include it. No claim is made that a stage cannot be vectorized further.
 
 The register tables use Zen 5's measured
 [`VPERMW`](https://uops.info/html-instr/VPERMW_ZMM_ZMM_ZMM.html) cost:
@@ -801,18 +804,39 @@ keeps short. On GCC 13's `-O2` output of 1,500 generated branchy functions
 (11 MB), that layout grew branches worth 80 bytes that GNU as keeps short.
 
 The passes are as many as GNU as's (179 on those functions, as growth reaches
-each later function a pass later), so a pass reads little. Only alignments,
-LEB128s and short branches that may grow change size. A pass reads those
-events' 32-byte records alone, as GNU as's frags hold the bytes between two
-variable parts. A label is its anchor event's end plus a fixed distance.
-Fragment offsets are written once, after the passes, by a running sum. On a cloud host, not the 9700X, layout of those
-functions took 0.29 s against the round-based layout's 0.13 s; GNU as took
-1.1 s for the whole file. The `mixed` workload of `benchmark-assembler`, where
-no branch grows, lays out in the same time as before. A version that skipped
-events whose distances a pass doesn't change visited 15 times fewer events but
-took as long there, so it isn't kept. A LEB128 that bounces across an alignment,
-which GNU as pads to break, is refused once the passes exceed one per branch and
-nine per LEB128. Rel8-only branches are range-checked against the final layout.
+each later function a pass later; 96 on sqlite3 by `gcc -O2`), so a pass reads
+little (#3429). Only alignments, LEB128s and short branches that may grow
+change size: the events, a column each (role, end, size, anchor and distance),
+as GNU as's frags hold the bytes between two variable parts. A label is its
+anchor event's end plus a fixed distance. A pass takes sixteen events at a time
+for the stretch they enter with (`asm_relax_pass`): masked loads, one gather
+of the branch targets' anchors, and compares that say which branch grows, which
+alignment pads differently and which LEB128 is due a size. The events before
+the first that changes move by one masked store, and none when the stretch is
+zero; that event alone is a scalar step, as it changes the stretch the rest
+see. A LEB128's value is where the last pass left its labels, so its size is
+known before the pass: `asm_relax_lebs` reads, eight at a time, the ones with a
+label that moved, and a pass changes those whose size is due. A section whose
+last pass changed nothing isn't passed again; one without branches is passed
+from its first due LEB128; one of LEB128s alone that nothing reads a place of,
+a debug section, only takes the due sizes (`asm_relax_loose`). Fragment offsets
+are written once, after the passes, by a running sum.
+
+On the 9700X ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/assembler-layout-3429-2026-12-07)),
+layout of sqlite3 by `gcc -O2` takes 20.7 ms where the pass over 32-byte event
+records took 43.3 ms, and the same file with `-g`, whose debug sections hold
+846,098 LEB128s, 0.17 s where reading every LEB128's expression in every pass
+took 4.16 s (GNU as takes 1.03 s for the whole file, this assembler 1.11 s,
+where it took 5.07 s). The final check validates only the records that changed
+since matching, a branch's and a scan's: `x86_match` validated the others. The
+first addresses and the final offsets stay scalar running sums: each reaches
+its fragments through `fragment_order`, and sixteen at a time by a prefix
+network was 0.1% to 3.8% slower on every input (#2924). An earlier version that
+skipped events whose distances a pass doesn't change visited 15 times fewer
+events but took as long, so it isn't kept. A LEB128 that bounces across an
+alignment, which GNU as pads to break, is refused once the passes exceed one
+per branch and nine per LEB128. Rel8-only branches are range-checked against
+the final layout.
 There is no implicit expansion that changes flags or registers.
 
 ## Tests and measurements
