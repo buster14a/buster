@@ -19888,21 +19888,40 @@ static bool check_lower_init_call(CheckLowerWriter* writer, const CheckInitializ
 // BUSTER_CHECK_LOWER_VOLATILE_LOOP elements of an array by a loop of such stores; what is left (padding, a bit-field's
 // unit, which its part's store reads, a long double's tail, the members that aren't volatile) is zeroed as a clear's
 // bytes are (check_lower_fill). An object past BUSTER_CHECK_LOWER_VOLATILE_BYTES, one whose zeros take more than
-// BUSTER_CHECK_LOWER_VOLATILE_STORES stores and loops, or a plan with a clear over an earlier value (a designator that
-// goes back), is cleared whole first instead.
+// BUSTER_CHECK_LOWER_VOLATILE_STORES stores and loops, one whose type's walk takes more than
+// BUSTER_CHECK_LOWER_VOLATILE_WORK items at once, or a plan with a clear over an earlier value (a designator that goes
+// back), is cleared whole first instead.
 #define BUSTER_CHECK_LOWER_VOLATILE_BYTES 65536u
 #define BUSTER_CHECK_LOWER_VOLATILE_STORES 256u
 #define BUSTER_CHECK_LOWER_VOLATILE_LOOP 8u
+
+#define BUSTER_CHECK_LOWER_VOLATILE_WORK 512u
+#define BUSTER_CHECK_LOWER_ZEROS_MARKED 1u
+#define BUSTER_CHECK_LOWER_ZEROS_CURSOR 2u
+
+// A sub-object still to walk: of `type` at byte `offset`, volatile by an enclosing qualifier where flags has
+// BUSTER_CHECK_LOWER_ZEROS_MARKED; with BUSTER_CHECK_LOWER_ZEROS_CURSOR, the elements of array `type` from `offset` to
+// `end`.
+typedef struct CheckLowerZerosItem CheckLowerZerosItem;
+struct CheckLowerZerosItem
+{
+    TypeId type;
+    uint32_t offset;
+    uint32_t end;
+    uint32_t flags;
+};
 
 typedef struct CheckLowerZeros CheckLowerZeros;
 struct CheckLowerZeros
 {
     // A bit for each byte of the object still to be zeroed.
     uint64_t need[BUSTER_CHECK_LOWER_VOLATILE_BYTES / 64];
+    CheckLowerZerosItem work[BUSTER_CHECK_LOWER_VOLATILE_WORK];
     uint64_t size;
     uint32_t object;
     uint32_t stores;
     bool emit;
+    bool overflow;
 };
 
 // Whether every byte of [from, to) is still to be zeroed (`all`), or any is.
@@ -19981,78 +20000,111 @@ static void check_lower_zeros_store(CheckLowerWriter* writer, CheckLowerZeros* z
     check_lower_zeros_take(zeros, offset, offset + count * width);
 }
 
-// The scalars of the sub-object of `type` at `offset` that are still to be zeroed whole and are volatile (`marked`, its
-// own qualifier or an enclosing one's) or in a volatile part, each zeroed by a store of its width. A sub-object without a
-// volatile part is left to the clear's pieces.
-static void check_lower_zeros_type(CheckLowerWriter* writer, CheckLowerZeros* zeros, TypeId type, uint64_t offset, bool marked)
+// The scalars of the object of `type` that are still to be zeroed whole and are volatile (their own qualifier or an
+// enclosing one's) or in a volatile part, each zeroed by a store of its width. A sub-object without a volatile part is
+// left to the clear's pieces. The sub-objects are walked by a worklist (zeros->work), last in first out, so that they are
+// zeroed in the order of their offsets: an array by a cursor item that zeroes a run of its scalar elements or pushes an
+// element and itself past it. A walk that would outgrow the worklist leaves `overflow`, and the object is cleared whole.
+static void check_lower_zeros_type(CheckLowerWriter* writer, CheckLowerZeros* zeros, TypeId root)
 {
     const TypeTable* types = writer->program->types;
-    const TypeId stripped = type_strip_aligned(types, type);
-    const bool qualified = marked || ((type_qualifiers(type) | type_qualifiers(stripped)) & BUSTER_TYPE_VOLATILE) != 0;
-    const uint8_t kind = type_kind(types, stripped);
-    const uint64_t size = type_size(types, stripped);
-    const uint64_t end = offset + size < zeros->size ? offset + size : zeros->size;
-    const bool volatile_part = qualified || (check_lower_facts(writer, stripped) & BUSTER_CHECK_LOWER_TYPE_VOLATILE_COPY) != 0;
-    if (volatile_part && offset < end && check_lower_zeros_need(zeros, offset, end, false) && writer->output->status == CHECK_PROGRAM_OK)
+    zeros->work[0] = (CheckLowerZerosItem){ .type = root, .offset = 0, .end = 0, .flags = 0 };
+    uint32_t depth = 1;
+    while (depth != 0 && !zeros->overflow && writer->output->status == CHECK_PROGRAM_OK)
     {
-        if (kind == BUSTER_TYPE_KIND_ARRAY)
+        depth -= 1;
+        const CheckLowerZerosItem item = zeros->work[depth];
+        const bool marked = (item.flags & BUSTER_CHECK_LOWER_ZEROS_MARKED) != 0;
+        const TypeId stripped = type_strip_aligned(types, item.type);
+        if ((item.flags & BUSTER_CHECK_LOWER_ZEROS_CURSOR) != 0)
         {
+            // An array's elements from item.offset to item.end, the item's type being the array's.
             const TypeId element = type_element(types, stripped);
             const uint64_t stride = type_size(types, element);
             const uint32_t width = check_lower_zeros_width(writer, element);
             const bool scalar = width != 0 && width == stride;
-            const bool element_marked = qualified || (type_qualifiers(element) & BUSTER_TYPE_VOLATILE) != 0;
-            uint64_t at = offset;
-            while (stride != 0 && at + stride <= end && writer->output->status == CHECK_PROGRAM_OK)
+            const bool element_marked = marked || (type_qualifiers(element) & BUSTER_TYPE_VOLATILE) != 0;
+            const uint64_t at = item.offset;
+            uint64_t run = 0;
+            while (scalar && at + (run + 1) * stride <= item.end && check_lower_zeros_need(zeros, at + run * stride, at + (run + 1) * stride, true))
             {
-                uint64_t run = 0;
-                while (scalar && at + (run + 1) * stride <= end && check_lower_zeros_need(zeros, at + run * stride, at + (run + 1) * stride, true))
-                {
-                    run += 1;
-                }
-                if (run != 0 && element_marked)
-                {
-                    check_lower_zeros_store(writer, zeros, at, width, run, true);
-                    at += run * stride;
-                }
-                else if (run != 0)
-                {
-                    // Scalars that aren't volatile: the clear's pieces.
-                    at += run * stride;
-                }
-                else
-                {
-                    check_lower_zeros_type(writer, zeros, element, at, qualified);
-                    at += stride;
-                }
+                run += 1;
             }
-        }
-        else if (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION)
-        {
-            // A union's first member alone: any other is over the same bytes.
-            const uint32_t tag = types->types.index[type_index(stripped)];
-            const uint32_t begin = types->tags.member_begin[tag];
-            const uint32_t count = kind == BUSTER_TYPE_KIND_UNION && types->tags.member_count[tag] != 0 ? 1 : types->tags.member_count[tag];
-            for (uint32_t m = begin; m < begin + count && writer->output->status == CHECK_PROGRAM_OK; m += 1)
+            if (run != 0 && element_marked)
             {
-                if ((types->members.flags[m] & BUSTER_TYPE_MEMBER_BIT_FIELD) == 0)
-                {
-                    check_lower_zeros_type(writer, zeros, types->members.type[m], offset + types->members.offset[m] / 8, qualified);
-                }
+                check_lower_zeros_store(writer, zeros, at, width, run, true);
             }
-        }
-        else if (kind == BUSTER_TYPE_KIND_COMPLEX)
-        {
-            const TypeId element = type_element(types, stripped);
-            check_lower_zeros_type(writer, zeros, element, offset, qualified);
-            check_lower_zeros_type(writer, zeros, element, offset + type_size(types, element), qualified);
+            // Scalars that aren't volatile are the clear's pieces; an element that isn't a run's is walked before the
+            // elements past it.
+            const uint64_t next = at + (run != 0 ? run : 1) * stride;
+            const bool more = next + stride <= item.end;
+            const uint32_t pushes = (uint32_t)more + (uint32_t)(run == 0);
+            zeros->overflow = depth + pushes > BUSTER_CHECK_LOWER_VOLATILE_WORK;
+            if (!zeros->overflow && more)
+            {
+                zeros->work[depth] = (CheckLowerZerosItem){ .type = item.type, .offset = (uint32_t)next, .end = item.end, .flags = item.flags };
+                depth += 1;
+            }
+            if (!zeros->overflow && run == 0)
+            {
+                zeros->work[depth] = (CheckLowerZerosItem){ .type = element, .offset = item.offset, .end = 0, .flags = marked ? BUSTER_CHECK_LOWER_ZEROS_MARKED : 0 };
+                depth += 1;
+            }
         }
         else
         {
-            const uint32_t width = check_lower_zeros_width(writer, stripped);
-            if (width != 0 && qualified && offset + width <= zeros->size && check_lower_zeros_need(zeros, offset, offset + width, true))
+            const uint64_t offset = item.offset;
+            const bool qualified = marked || ((type_qualifiers(item.type) | type_qualifiers(stripped)) & BUSTER_TYPE_VOLATILE) != 0;
+            const uint32_t flags = qualified ? BUSTER_CHECK_LOWER_ZEROS_MARKED : 0;
+            const uint8_t kind = type_kind(types, stripped);
+            const uint64_t size = type_size(types, stripped);
+            const uint64_t end = offset + size < zeros->size ? offset + size : zeros->size;
+            const bool volatile_part = qualified || (check_lower_facts(writer, stripped) & BUSTER_CHECK_LOWER_TYPE_VOLATILE_COPY) != 0;
+            const bool walk = volatile_part && offset < end && check_lower_zeros_need(zeros, offset, end, false);
+            if (walk && kind == BUSTER_TYPE_KIND_ARRAY)
             {
-                check_lower_zeros_store(writer, zeros, offset, width, 1, true);
+                const uint64_t stride = type_size(types, type_element(types, stripped));
+                if (stride != 0 && offset + stride <= end)
+                {
+                    zeros->work[depth] = (CheckLowerZerosItem){ .type = stripped, .offset = (uint32_t)offset, .end = (uint32_t)end, .flags = flags | BUSTER_CHECK_LOWER_ZEROS_CURSOR };
+                    depth += 1;
+                }
+            }
+            else if (walk && (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION))
+            {
+                // A union's first member alone: any other is over the same bytes. The members are pushed last first.
+                const uint32_t tag = types->types.index[type_index(stripped)];
+                const uint32_t begin = types->tags.member_begin[tag];
+                const uint32_t count = kind == BUSTER_TYPE_KIND_UNION && types->tags.member_count[tag] != 0 ? 1 : types->tags.member_count[tag];
+                zeros->overflow = depth + count > BUSTER_CHECK_LOWER_VOLATILE_WORK;
+                for (uint32_t m = begin + count; !zeros->overflow && m > begin; m -= 1)
+                {
+                    if ((types->members.flags[m - 1] & BUSTER_TYPE_MEMBER_BIT_FIELD) == 0)
+                    {
+                        const uint64_t at = offset + types->members.offset[m - 1] / 8;
+                        zeros->work[depth] = (CheckLowerZerosItem){ .type = types->members.type[m - 1], .offset = (uint32_t)at, .end = 0, .flags = flags };
+                        depth += 1;
+                    }
+                }
+            }
+            else if (walk && kind == BUSTER_TYPE_KIND_COMPLEX)
+            {
+                const TypeId element = type_element(types, stripped);
+                zeros->overflow = depth + 2 > BUSTER_CHECK_LOWER_VOLATILE_WORK;
+                if (!zeros->overflow)
+                {
+                    zeros->work[depth] = (CheckLowerZerosItem){ .type = element, .offset = (uint32_t)(offset + type_size(types, element)), .end = 0, .flags = flags };
+                    zeros->work[depth + 1] = (CheckLowerZerosItem){ .type = element, .offset = (uint32_t)offset, .end = 0, .flags = flags };
+                    depth += 2;
+                }
+            }
+            else if (walk)
+            {
+                const uint32_t width = check_lower_zeros_width(writer, stripped);
+                if (width != 0 && qualified && offset + width <= zeros->size && check_lower_zeros_need(zeros, offset, offset + width, true))
+                {
+                    check_lower_zeros_store(writer, zeros, offset, width, 1, true);
+                }
             }
         }
     }
@@ -20069,6 +20121,7 @@ static bool check_lower_volatile_zeros(CheckLowerWriter* writer, CheckLowerZeros
     zeros->object = object;
     zeros->stores = 0;
     zeros->emit = emit;
+    zeros->overflow = false;
     memset(zeros->need, 0, (size + 63) / 64 * 8);
     for (uint64_t at = 0; at < size; at += 1)
     {
@@ -20086,10 +20139,10 @@ static bool check_lower_volatile_zeros(CheckLowerWriter* writer, CheckLowerZeros
             check_lower_zeros_take(zeros, from, to);
         }
     }
-    check_lower_zeros_type(writer, zeros, type_qualify(types, plan->type, type_qualifiers(destination)), 0, false);
+    check_lower_zeros_type(writer, zeros, type_qualify(types, plan->type, type_qualifiers(destination)));
     // The rest by a clear's pieces, each run of bytes as one.
     uint64_t at = 0;
-    while (at < size && writer->output->status == CHECK_PROGRAM_OK)
+    while (at < size && !zeros->overflow && writer->output->status == CHECK_PROGRAM_OK)
     {
         uint64_t run = 0;
         while (at + run < size && ((zeros->need[(at + run) / 64] >> ((at + run) % 64)) & 1) != 0)
@@ -20107,7 +20160,7 @@ static bool check_lower_volatile_zeros(CheckLowerWriter* writer, CheckLowerZeros
         }
         at += run != 0 ? run : 1;
     }
-    return zeros->stores <= BUSTER_CHECK_LOWER_VOLATILE_STORES;
+    return !zeros->overflow && zeros->stores <= BUSTER_CHECK_LOWER_VOLATILE_STORES;
 }
 
 static __attribute__((noinline, cold)) void check_lower_volatile_zeros_task(CheckLowerWriter* writer, uint32_t plan, uint32_t object, TypeId destination)
