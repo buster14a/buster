@@ -3270,6 +3270,214 @@ static __attribute__((noinline, cold)) void tape_cc_transparent_spelling(TapeCC*
     }
 }
 
+// #pragma weak (#4248), as clang's Sema applies it. NAME, or ALIAS of ALIAS = TARGET, is weak from its declaration at
+// the pragma, or else from its first later one (tape_cc_weak_declared); a name nothing declares by the unit's end is
+// clang's warning. Clang gives a symbol the linkage its declaration had where the symbol was first emitted or used, so
+// a pragma after a definition or a use changes nothing: those leave, as do a static name's (which clang passes over or
+// warns of). ALIAS = TARGET also declares ALIAS as a clone of TARGET's declaration, at the pragma where TARGET is
+// declared, or else at TARGET's first declaration (tape_cc_weak_clone), and the unit's end binds it (tape_cc_weak_end).
+static __attribute__((noinline, cold)) void tape_cc_weak_clone(TapeCC* cc, TapeWeakAlias* alias, bool is_function);
+
+static __attribute__((noinline, cold)) void tape_cc_pragma_weak(TapeCC* cc)
+{
+    const TapeIdents* const names = cc->tape->names;
+    const uint32_t name = cc->data[cc->pos];
+    cc->pos += 1;
+    const bool alias = tape_cc_peek(cc, 0) == TAPE_PRAGMA_WEAK_ALIAS;
+    const uint32_t target = alias ? cc->data[cc->pos] : 0u;
+    cc->pos += (uint32_t)alias;
+    const uint32_t sym = cc->globals[name];
+    const bool declared = tape_cc_linkage_binding(cc->bindings + name, sym);
+    const uint8_t flags = declared ? cc->compiled->syms[sym].flags : 0u;
+    const uint32_t target_sym = cc->globals[target];
+    const bool target_declared = alias && tape_cc_linkage_binding(cc->bindings + target, target_sym);
+    bool repeated = false;
+    for (uint32_t i = 0; i < cc->weak_alias_count; i += 1)
+    {
+        repeated = repeated || cc->weak_aliases[i].name == name;
+    }
+    // (A name no declaration binds may be a builtin's, which a use binds late: tape_cc_builtin_late.)
+    const bool builtin = tape_builtin_late_taken((uint32_t)cbuiltin_resolve(tape_ident_text(names, name), tape_ident_length(names, name)));
+    if ((sym != 0 && !declared) || builtin || (flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_REFERENCED)) != 0 ||
+        (flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_TENTATIVE)) == BUSTER_TAPE_SYM_DEFINED ||
+        (flags & (BUSTER_TAPE_SYM_FUNCTION | BUSTER_TAPE_SYM_TENTATIVE)) == (BUSTER_TAPE_SYM_FUNCTION | BUSTER_TAPE_SYM_TENTATIVE))
+    {
+        tape_cc_bail(cc, "a #pragma weak of a name declared only in a block, a builtin's, static, defined or used before it");
+    }
+    else if (alias && (repeated || target == name || (flags & BUSTER_TAPE_SYM_TENTATIVE) != 0 || (target_sym != 0 && !target_declared) ||
+                       cc->weak_alias_count >= sizeof(cc->weak_aliases) / sizeof(cc->weak_aliases[0])))
+    {
+        // (One alias named twice is clang's choice among the targets, and an alias already tentatively defined isn't made.)
+        tape_cc_bail(cc, "a #pragma weak alias the path doesn't bind (named twice, of itself, of a tentative object or a block's name, or too many)");
+    }
+    else
+    {
+        if (declared)
+        {
+            cc->compiled->syms[sym].flags |= BUSTER_TAPE_SYM_WEAK;
+        }
+        else if (cc->weak_name_count < sizeof(cc->weak_names) / sizeof(cc->weak_names[0]))
+        {
+            cc->weak_names[cc->weak_name_count] = name;
+            cc->weak_name_count += 1;
+        }
+        else
+        {
+            tape_cc_bail(cc, "more #pragma weak names before their declarations than the path keeps");
+        }
+        if (alias)
+        {
+            TapeWeakAlias* const entry = cc->weak_aliases + cc->weak_alias_count;
+            *entry = (TapeWeakAlias){ .name = name, .target = target };
+            cc->weak_alias_count += 1;
+            if (target_declared)
+            {
+                tape_cc_weak_clone(cc, entry, (cc->compiled->syms[target_sym].flags & BUSTER_TAPE_SYM_FUNCTION) != 0);
+            }
+        }
+    }
+}
+
+// ALIAS's clone of TARGET's declaration (#4248). Where ALIAS has a declaration of its own, the two are an overload set
+// to clang, whose every later use is ambiguous or picks by type, and a later declaration of ALIAS conflicts with one of
+// them: ALIAS's binding is taken away, so that a use leaves as an undeclared name's, and a later declaration of ALIAS
+// leaves (tape_cc_weak_again). So does any later declaration of a function's clone.
+static __attribute__((noinline, cold)) void tape_cc_weak_clone(TapeCC* cc, TapeWeakAlias* alias, bool is_function)
+{
+    if (cc->scope_depth != 0)
+    {
+        tape_cc_bail(cc, "a #pragma weak alias whose target is first declared in a block");
+    }
+    else
+    {
+        TapeValue* const binding = cc->bindings + alias->name;
+        const bool declared = tape_cc_linkage_binding(binding, cc->globals[alias->name]);
+        alias->cloned = 1u | (is_function ? 2u : 0u) | (declared ? 4u : 0u);
+        if (declared)
+        {
+            *binding = (TapeValue){ .kind = TAPE_VALUE_NONE };
+        }
+    }
+}
+
+// A name's first declaration made its symbol: weak where a #pragma weak named it before (tape_cc_pragma_weak), and the
+// clone of each alias whose target it is made (tape_cc_weak_clone). Clang warns of a static one's pragma as of a name
+// never declared, and passes over it under -w.
+static __attribute__((noinline, cold)) void tape_cc_weak_declared(TapeCC* cc, uint32_t name, uint32_t sym, const TapeSpec* spec, bool is_function)
+{
+    uint32_t found = UINT32_MAX;
+    for (uint32_t i = 0; i < cc->weak_name_count; i += 1)
+    {
+        found = cc->weak_names[i] == name ? i : found;
+    }
+    const bool internal = spec->storage == TAPE_STORAGE_STATIC;
+    if (found != UINT32_MAX && internal && !cc->request->quiet)
+    {
+        tape_cc_bail(cc, "a #pragma weak before a static declaration (clang's warning)");
+    }
+    else if (found != UINT32_MAX)
+    {
+        cc->compiled->syms[sym].flags |= (uint8_t)(internal ? 0u : BUSTER_TAPE_SYM_WEAK);
+        cc->weak_name_count -= 1;
+        cc->weak_names[found] = cc->weak_names[cc->weak_name_count];
+    }
+    for (uint32_t i = 0; i < cc->weak_alias_count; i += 1)
+    {
+        if (cc->weak_aliases[i].target == name && cc->weak_aliases[i].cloned == 0)
+        {
+            tape_cc_weak_clone(cc, cc->weak_aliases + i, is_function);
+        }
+    }
+}
+
+// A name with linkage declared again (tape_cc_global_symbol): an alias's whose clone is a function's, or was made beside
+// a declaration of its own, is in an overload set with it or conflicts (tape_cc_weak_clone), which the path doesn't make.
+static __attribute__((noinline, cold)) void tape_cc_weak_again(TapeCC* cc, uint32_t name)
+{
+    bool overloaded = false;
+    for (uint32_t i = 0; i < cc->weak_alias_count; i += 1)
+    {
+        overloaded = overloaded || (cc->weak_aliases[i].name == name && (cc->weak_aliases[i].cloned & 6u) != 0);
+    }
+    if (overloaded)
+    {
+        tape_cc_bail(cc, "a #pragma weak alias declared again after its clone (clang's overload set)");
+    }
+}
+
+// The unit's end (#4248): a #pragma weak name nothing declared is clang's warning (and nothing under -w). Each
+// ALIAS = TARGET is a weak symbol ALIAS where the unit defines TARGET (the object's writer places it), ALIAS's own
+// declarations, where it has any, of TARGET's type exactly and none a definition. A TARGET nothing declares (clang's
+// warning) or defines, and an ALIAS of another type (which clang overloads or passes over) or defined, leave.
+// An alias's own declaration of its target's type (#4248): one handle, or functions of one shape, whose records aren't
+// shared (tape_cc_types_compatible). An array's or another object's of another handle leaves, as clang's own type does.
+static bool tape_cc_weak_same_type(const TapeCC* cc, uint32_t alias, uint32_t target)
+{
+    const bool functions = tape_cc_class(cc, alias) == TAPE_CLASS_FUNCTION && tape_cc_class(cc, target) == TAPE_CLASS_FUNCTION;
+    return alias == target || (functions && tape_cc_types_compatible(cc, alias, target));
+}
+
+static __attribute__((noinline, cold)) void tape_cc_weak_end(TapeCC* cc)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    bool undeclared = false;
+    for (uint32_t i = 0; i < cc->weak_name_count; i += 1)
+    {
+        // (An alias's name made by its clone alone is declared below.)
+        bool aliased = false;
+        for (uint32_t k = 0; k < cc->weak_alias_count; k += 1)
+        {
+            aliased = aliased || cc->weak_aliases[k].name == cc->weak_names[i];
+        }
+        undeclared = undeclared || !aliased;
+    }
+    if (undeclared && !cc->request->quiet)
+    {
+        tape_cc_bail(cc, "a #pragma weak of a name nothing declares (clang's warning)");
+    }
+    for (uint32_t k = 0; k < cc->weak_alias_count && cc->bail == NULL; k += 1)
+    {
+        const TapeWeakAlias alias = cc->weak_aliases[k];
+        const uint32_t target_sym = cc->globals[alias.target];
+        const uint8_t target_flags = alias.cloned != 0 ? compiled->syms[target_sym].flags : 0u;
+        const bool defined = (target_flags & BUSTER_TAPE_SYM_DEFINED) != 0 ||
+                             (target_flags & (BUSTER_TAPE_SYM_TENTATIVE | BUSTER_TAPE_SYM_FUNCTION)) == BUSTER_TAPE_SYM_TENTATIVE;
+        uint32_t sym = cc->globals[alias.name];
+        if (!defined || compiled->syms[target_sym].tls != 0 || compiled->syms[target_sym].name != 0)
+        {
+            // (A target with an asm label is looked up by its C name, which the full pipeline finds undefined.)
+            tape_cc_bail(cc, "a #pragma weak alias of a name the unit doesn't declare or define, or of an asm label's");
+        }
+        else if (sym == 0)
+        {
+            sym = tape_object_symbol(compiled, alias.name, compiled->syms[target_sym].type, (uint8_t)(BUSTER_TAPE_SYM_WEAK | (target_flags & BUSTER_TAPE_SYM_FUNCTION)));
+            cc->globals[alias.name] = sym;
+        }
+        else if ((compiled->syms[sym].flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_TENTATIVE | BUSTER_TAPE_SYM_STATIC)) != 0 ||
+                 !tape_cc_weak_same_type(cc, compiled->syms[sym].type, compiled->syms[target_sym].type) || compiled->syms[sym].name != 0)
+        {
+            tape_cc_bail(cc, "a #pragma weak alias declared otherwise than its target, or defined");
+        }
+        if (cc->bail == NULL)
+        {
+            // The target's name as the object spells it (an asm label's where it has one), which the writer finds.
+            const TapeObjSym* const target_symbol = compiled->syms + target_sym;
+            const char* const text = tape_ident_text(compiled->identifiers, alias.target);
+            const uint32_t spelled = target_symbol->name != 0 ? target_symbol->name : tape_object_name(compiled, text, (uint32_t)strlen(text));
+            if (sym == 0 || spelled == 0 || compiled->alias_count >= compiled->alias_capacity)
+            {
+                tape_cc_bail(cc, "more symbols or aliases than the path keeps");
+            }
+            else
+            {
+                compiled->syms[sym].flags |= BUSTER_TAPE_SYM_WEAK;
+                compiled->aliases[compiled->alias_count] = (TapeReloc){ .offset = sym, .addend = (int32_t)spelled };
+                compiled->alias_count += 1;
+            }
+        }
+    }
+}
+
 static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, const TapeSpec* spec, const TapeAttributes* attributes, bool is_function)
 {
     TapeCompiled* const compiled = cc->compiled;
@@ -3294,11 +3502,19 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
             tape_cc_bail(cc, "the symbol table is full");
         }
         cc->globals[name] = sym;
+        if (__builtin_expect((cc->weak_name_count | cc->weak_alias_count) != 0, 0))
+        {
+            tape_cc_weak_declared(cc, name, sym, spec, is_function);
+        }
     }
     else
     {
         // A later declaration: its type where it says more (an array's size, a function's parameters).
         TapeObjSym* const symbol = compiled->syms + sym;
+        if (__builtin_expect(cc->weak_alias_count != 0, 0))
+        {
+            tape_cc_weak_again(cc, name);
+        }
         if (symbol->type != type)
         {
             tape_cc_redeclaration(cc, symbol->type, type);
@@ -8516,6 +8732,10 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
             case TAPE_PRAGMA_LOOP:
                 tape_cc_pragma_loop(cc);
                 break;
+            case TAPE_PRAGMA_WEAK:
+                // (Clang looks the name up among the block's own: the path takes the file scope's alone, #4248.)
+                tape_cc_bail(cc, "a #pragma weak inside a function");
+                break;
             case TAPE_EOF:
                 tape_cc_bail(cc, "the unit ends inside a function");
                 break;
@@ -8732,6 +8952,10 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* re
                 {
                     tape_cc_deferred_run(cc);
                 }
+                if ((cc->weak_name_count | cc->weak_alias_count) != 0)
+                {
+                    tape_cc_weak_end(cc);
+                }
                 if (cc->inline_definitions != 0)
                 {
                     tape_cc_inline_definitions_end(cc);
@@ -8773,6 +8997,10 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* re
                     cc->pack = cc->data[cc->pos];
                     cc->declared_alignment = 1;
                     cc->pos += 1;
+                }
+                else if (kind == TAPE_PRAGMA_WEAK)
+                {
+                    tape_cc_pragma_weak(cc);
                 }
                 else
                 {

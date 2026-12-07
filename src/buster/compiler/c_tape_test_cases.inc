@@ -60,6 +60,12 @@
         .loud = true,
     },
     {
+        .name = "a string-literal macro expanded in an argument that another macro stringizes, and the string predefines (#4347)",
+        .argument = 5,
+        .expected = 15,
+        .source_path = "tests/tape/string-macro/stringize-through-macro.c",
+    },
+    {
         .name = "address spills preserve a pending condition: branches, SETcc, positive, negative and zero displacements",
         .argument = 5,
         .expected = INT64_C(5),
@@ -3734,6 +3740,39 @@
           "    long page = sys6(9, 0, 4096, 3, 0x22, -1, 0);    /* mmap: a page of its own */\n"
           "    r = (r * 31 + page % 4096 + (page > 0) * 2 + (sys3(11, page, 4096, 0) == 0) * 4 + (get_tp() != 0) + (get_tp() == get_tp())) % 1000000007;\n"
           "    return r;\n"
+          "}\n",
+    },
+    {
+        // #4248: clang's loop hints but #pragma clang loop, each before its loop, and two it drops (tokens after
+        // them), which need none.
+        .name = "#pragma unroll, nounroll, unroll_and_jam, nounroll_and_jam and GCC unroll",
+        .argument = 10,
+        .expected = 192,
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long s = 0;\n"
+          "#pragma unroll\n"
+          "    for (long i = 0; i < x; i++) s += i;\n"
+          "#pragma unroll 4\n"
+          "    for (long i = 0; i < x; i++) s += 2 * i;\n"
+          "#pragma unroll(8)\n"
+          "    while (x > 100) x -= 1;\n"
+          "#pragma nounroll\n"
+          "    for (long i = 0; i < 3; i++) s += x;\n"
+          "#pragma unroll_and_jam 2\n"
+          "    for (long i = 0; i < 2; i++) s += 1;\n"
+          "#pragma nounroll_and_jam\n"
+          "    for (long i = 0; i < 2; i++) s += 1;\n"
+          "#pragma GCC unroll 4\n"
+          "    do { s += 5; } while (0);\n"
+          "#pragma unroll 0\n"
+          "    for (long i = 0; i < 2; i++) s += 1;\n"
+          "#pragma nounroll 4\n"
+          "    s += 7;\n"
+          "#pragma unroll (4) dropped\n"
+          "    s += 9;\n"
+          "    return s;\n"
           "}\n",
     },
     {

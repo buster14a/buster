@@ -4,8 +4,10 @@
 // Foreign objects' DWARF (#395): the debug sections of each selected object, which the importer leaves out of the link
 // (they aren't allocated), concatenated by name in input order into the sections the writer writes outside the loaded
 // image (ExecutableDebugSections), each contribution at its alignment after the one before, as GNU ld and lld
-// concatenate them without merging .debug_str's strings. No byte of them is copied here (#4273): each contribution is a
-// part of its output section that the writer reads where the input has it, its file's mapping, with its relocations,
+// concatenate them; but their sections of strings (.debug_str, .debug_line_str), which are merged as those linkers
+// merge them, after the kind's other contributions (foreign_debug_strings.c; a link's one such section of a name is
+// there whole). No other byte of them is copied here (#4273): each contribution is a part of its output section that
+// the writer reads where the input has it, its file's mapping, with its relocations,
 // which the writer applies to each chunk of the output as it stages it (executable_debug_apply), and what each of its
 // object's symbols means to them (foreign_debug_resolve):
 //   - a reference into a debug section (DW_FORM_sec_offset's and DW_FORM_strp's R_X86_64_32, R_X86_64_64 in 64-bit
@@ -23,8 +25,8 @@
 // (SHF_COMPRESSED's ELFCOMPRESS_ZLIB, which GNU as writes for -g by default and GCC's and clang's -gz ask for) is a part
 // whose bytes are decompressed here (inflate.c), at the size and alignment of its compression header, which its
 // relocations' offsets are into; one of another compression (-gz=zstd's) is refused. The writer's bytes are the ones
-// lld writes for the same inputs, but where lld merges .debug_str's and .debug_line_str's strings: their offsets
-// differ, and the sections are larger.
+// lld writes for the same inputs, but for the merged strings' order (here that of their first occurrences), and so
+// the references' values into them.
 //
 // What is done here is the relocations' check, so that the writer, which has opened the output by then, finds none it
 // can't apply but one whose value the layout decides: each relocation section's entries are of the types DWARF uses,
@@ -36,9 +38,10 @@
 // (foreign_debug_sorted). Two fields that overlap are refused (foreign_debug_disjoint): GNU ld and lld write them in
 // the relocations' order, but here the bytes would depend on which of the writer's chunks they fell in.
 //
-// A plan, then two passes: the plan (foreign_debug_plan, on the calling thread or lane 0) places each debug section in
-// its output section in input order, lists the parts by kind, and resolves each object's symbols. The streams pass
-// decompresses the compressed contributions, each into its part's bytes. The relocations pass checks each relocation
+// A plan, then the passes: the plan (foreign_debug_plan, on the calling thread or lane 0) places each debug section in
+// its output section in input order, lists the parts by kind and the sections of strings to merge, and resolves each
+// object's symbols. The streams pass decompresses the compressed contributions, each into its part's bytes. The strings'
+// passes, last, merge each kind's (foreign_debug_strings_merge). The relocations pass checks each relocation
 // section's entries, 8 at a time (foreign_debug_check_vector), a batch with a rare relocation one at a time
 // (foreign_debug_check), which Foreign's exact path takes for all of them. On the lane path the lanes take each pass's
 // items costliest first (a section of a program like SQLite takes milliseconds to decompress, and one object's
@@ -111,13 +114,26 @@ static bool foreign_debug_type(uint32_t type, uint8_t* kind, uint32_t* width)
 // link's symbol; and here, besides, a symbol the check reads itself (foreign_debug_check): one whose section is through
 // SHN_XINDEX without the extended table, or whose place doesn't fit the value's bits. No part's relocation that passes
 // the check names one, so the writer never meets the class.
-#define BUSTER_FOREIGN_DEBUG_LEFT 3ull
+#define BUSTER_FOREIGN_DEBUG_LEFT 4ull
+
+// A section's entry in an object's map of its sections of merged strings, until the plan gives it its index: one that
+// is to be merged; and one that isn't.
+#define BUSTER_FOREIGN_DEBUG_STRINGS_PENDING (UINT32_MAX - 1)
+#define BUSTER_FOREIGN_DEBUG_STRINGS_NONE UINT32_MAX
+
+#include "buster/compiler/foreign_debug_strings.c"
+
+_Static_assert((uint64_t)BUSTER_EXECUTABLE_DEBUG_KINDS * BUSTER_FOREIGN_DEBUG_STRING_SECTIONS <= BUSTER_EXECUTABLE_DEBUG_STRING_OWN >> BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT,
+               "a meaning's bits below BUSTER_EXECUTABLE_DEBUG_STRING_OWN hold any section of merged strings' index");
 
 // Each of `input`'s symbols, as its debug relocations take it, into `meanings`: EXECUTABLE_DEBUG_PLACE with its place
 // in its output section (`bases` of its section, plus its value) for a symbol in a kept debug section;
-// EXECUTABLE_DEBUG_SYMBOL with the link's symbol (`object`'s map) for another; EXECUTABLE_DEBUG_NOTHING for one the link
-// has none of; and LEFT. Symbol 0 is NOTHING, but the relocations of no symbol don't read it.
-static void foreign_debug_resolve(const ForeignObject* input, const ImportObject* object, const uint64_t* bases, uint64_t* meanings)
+// EXECUTABLE_DEBUG_STRING, with its section's index among the link's sections of merged strings (`strings` of its
+// section, or none) and its value, for one in such a section, and BUSTER_EXECUTABLE_DEBUG_STRING_OWN unless it is the
+// section's own symbol (STT_SECTION), whose addends are places in the section; EXECUTABLE_DEBUG_SYMBOL with the link's symbol
+// (`object`'s map) for another; EXECUTABLE_DEBUG_NOTHING for one the link has none of; and LEFT. Symbol 0 is NOTHING,
+// but the relocations of no symbol don't read it.
+static void foreign_debug_resolve(const ForeignObject* input, const ImportObject* object, const uint64_t* bases, const uint32_t* strings, uint64_t* meanings)
 {
     meanings[0] = EXECUTABLE_DEBUG_NOTHING << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT;
     for (uint32_t index = 1; index < input->symbols.count; index += 1)
@@ -126,19 +142,30 @@ static void foreign_debug_resolve(const ForeignObject* input, const ImportObject
         uint32_t section = SHN_UNDEF;
         const bool indexed = import_symbol_section(&input->symbols, index, &symbol, &section);
         const bool sectioned = indexed && section < input->elf.section_count && bases[section] != UINT64_MAX;
-        const uint64_t place = sectioned ? bases[section] + symbol.st_value : 0;
+        const bool stringed = sectioned && strings != 0 && strings[section] != BUSTER_FOREIGN_DEBUG_STRINGS_NONE;
+        const uint64_t place = sectioned && !stringed ? bases[section] + symbol.st_value : 0;
         const SymbolId target = index < object->symbol_count ? object->symbols[index] : 0;
-        const bool wide = sectioned && (place < symbol.st_value || place > BUSTER_EXECUTABLE_DEBUG_VALUE_MASK);
-        const uint64_t class = !indexed || wide ? BUSTER_FOREIGN_DEBUG_LEFT : sectioned ? EXECUTABLE_DEBUG_PLACE : target != 0 ? EXECUTABLE_DEBUG_SYMBOL : EXECUTABLE_DEBUG_NOTHING;
-        const uint64_t value = class == EXECUTABLE_DEBUG_PLACE ? place : class == EXECUTABLE_DEBUG_SYMBOL ? target : 0;
+        // A place past the value's bits, or past a section of strings' reach: the check's own to refuse.
+        const bool wide = sectioned && (stringed ? symbol.st_value > UINT32_MAX : place < symbol.st_value || place > BUSTER_EXECUTABLE_DEBUG_VALUE_MASK);
+        const uint64_t class = !indexed || wide ? BUSTER_FOREIGN_DEBUG_LEFT :
+                               stringed         ? EXECUTABLE_DEBUG_STRING :
+                               sectioned        ? EXECUTABLE_DEBUG_PLACE :
+                               target != 0      ? EXECUTABLE_DEBUG_SYMBOL :
+                                                  EXECUTABLE_DEBUG_NOTHING;
+        const uint64_t own = ELF64_ST_TYPE(symbol.st_info) != STT_SECTION ? BUSTER_EXECUTABLE_DEBUG_STRING_OWN : 0;
+        const uint64_t value = class == EXECUTABLE_DEBUG_PLACE  ? place :
+                               class == EXECUTABLE_DEBUG_STRING ? own | (uint64_t)strings[section] << BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT | symbol.st_value :
+                               class == EXECUTABLE_DEBUG_SYMBOL ? target :
+                                                                  0;
         meanings[index] = class << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT | value;
     }
 }
 
 // A relocation section's relocations as the check takes them: object `id`'s relocation section `relocation_section`,
 // whose target is `size` bytes of a debug section; `bases` holds each of the object's sections' place in its kind's
-// output section (UINT64_MAX for one that isn't a kept debug section), and `meanings` its symbols as
-// foreign_debug_resolve gives them.
+// output section (UINT64_MAX for one that isn't a kept debug section), `strings` each one's index among the link's
+// sections of merged strings (`string_sections`), or none of them, and `meanings` its symbols as foreign_debug_resolve
+// gives them.
 typedef struct ForeignDebugSection ForeignDebugSection;
 struct ForeignDebugSection
 {
@@ -148,6 +175,8 @@ struct ForeignDebugSection
     uint64_t size;
     const uint64_t* bases;
     const uint64_t* meanings;
+    const uint32_t* strings;
+    const ForeignDebugStringSection* string_sections;
 };
 
 // What the check found of a relocation section besides its result: the end of the last field (UINT64_MAX once one
@@ -213,15 +242,23 @@ static ForeignLinkResult foreign_debug_check(const ForeignDebugSection* section,
         {
             const bool module_offset = relocation_kind == EXECUTABLE_DEBUG_DTPOFF32 || relocation_kind == EXECUTABLE_DEBUG_DTPOFF64;
             const bool sectioned = index != 0 && target_section < input->elf.section_count && section->bases[target_section] != UINT64_MAX;
+            // A place in a section of merged strings is in the section or at its end, where a place in another debug
+            // section may be anywhere: the section's own symbol's with the addend, which is a place in it (lld refuses
+            // one past the end), and another symbol's by itself, whose addend the writer adds to where the output has
+            // the symbol, and checks then.
+            const bool stringed = sectioned && section->strings != 0 && section->strings[target_section] != BUSTER_FOREIGN_DEBUG_STRINGS_NONE;
+            const uint64_t string_bytes = stringed ? section->string_sections[section->strings[target_section]].size : 0;
+            const uint64_t string_place = symbol.st_value + (ELF64_ST_TYPE(symbol.st_info) == STT_SECTION ? (uint64_t)relocation.r_addend : 0);
+            const bool outside = stringed && (symbol.st_value > UINT32_MAX || string_place > string_bytes);
             // A place in a debug section: its section's place in its output section, the symbol's and the addend; one
             // that the writer's meanings can't hold (a symbol's value past any section's bytes) is refused.
-            const uint64_t place = sectioned ? section->bases[target_section] + symbol.st_value : 0;
-            const bool wide = sectioned && (place < symbol.st_value || place > BUSTER_EXECUTABLE_DEBUG_VALUE_MASK);
-            const bool valued = index == 0 || sectioned;
+            const uint64_t place = sectioned && !stringed ? section->bases[target_section] + symbol.st_value : 0;
+            const bool wide = sectioned && !stringed && (place < symbol.st_value || place > BUSTER_EXECUTABLE_DEBUG_VALUE_MASK);
+            const bool valued = index == 0 || (sectioned && !stringed);
             const uint64_t value = place + (uint64_t)relocation.r_addend;
             // A 4-byte field's value: R_X86_64_32's unsigned, R_X86_64_DTPOFF32's signed (lld's checkUInt and checkInt).
             const bool fits = !valued || width == 8 || (type == R_X86_64_DTPOFF32 ? value + UINT64_C(0x80000000) <= UINT32_MAX : value <= UINT32_MAX);
-            if (!fits || wide || (sectioned && module_offset))
+            if (!fits || wide || outside || (sectioned && module_offset))
             {
                 result = foreign_debug_failure(section, FOREIGN_LINK_ERROR_UNSUPPORTED, IMPORT_ERROR_UNSUPPORTED, i, type);
             }
@@ -314,6 +351,23 @@ static ForeignLinkResult foreign_debug_check_vector(const ForeignDebugSection* s
         const __m512i values = _mm512_and_si512(meanings, value_mask);
         const __mmask8 module = module64 | module32;
         const __mmask8 sectioned = _mm512_mask_cmpeq_epi64_mask(named, classes, _mm512_set1_epi64((int64_t)EXECUTABLE_DEBUG_PLACE));
+        // A place in a section of merged strings is in it or at its end: the section's own symbol's with the addend,
+        // another symbol's by itself. A relocation section's references are into its own object's sections, so a
+        // batch's are taken against its first such lane's section's size; one into another section of strings leaves
+        // the batch to the check one at a time.
+        const __mmask8 stringed = _mm512_mask_cmpeq_epi64_mask(named, classes, _mm512_set1_epi64((int64_t)EXECUTABLE_DEBUG_STRING));
+        if (pass && stringed != 0)
+        {
+            uint64_t held[8];
+            _mm512_storeu_si512(held, values);
+            const __mmask8 own = _mm512_mask_test_epi64_mask(stringed, values, _mm512_set1_epi64((int64_t)BUSTER_EXECUTABLE_DEBUG_STRING_OWN));
+            const __m512i maps = _mm512_srli_epi64(_mm512_andnot_si512(_mm512_set1_epi64((int64_t)BUSTER_EXECUTABLE_DEBUG_STRING_OWN), values), BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT);
+            const uint64_t map = (held[__builtin_ctz(stringed)] & ~BUSTER_EXECUTABLE_DEBUG_STRING_OWN) >> BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT;
+            const __m512i places = _mm512_mask_add_epi64(_mm512_and_si512(values, _mm512_set1_epi64(0xffffffff)), (__mmask8)~own, _mm512_and_si512(values, _mm512_set1_epi64(0xffffffff)), addends);
+            const __mmask8 same = _mm512_mask_cmpeq_epi64_mask(stringed, maps, _mm512_set1_epi64((int64_t)map));
+            const __mmask8 inside_string = _mm512_mask_cmple_epu64_mask(stringed, places, _mm512_set1_epi64((int64_t)section->string_sections[map].size));
+            pass = same == stringed && inside_string == stringed && (stringed & module) == 0;
+        }
         pass = pass && _mm512_mask_cmpeq_epi64_mask(named, classes, _mm512_set1_epi64((int64_t)BUSTER_FOREIGN_DEBUG_LEFT)) == 0 && (sectioned & module) == 0;
         // The values known here: an addend alone, and a place's with it. A 4-byte field's fits 32 unsigned bits
         // (R_X86_64_32), or 32 signed bits (R_X86_64_DTPOFF32): biased by 2^31.
@@ -459,6 +513,15 @@ struct ForeignDebugPlan
     // Each such object's sections' parts, by section (UINT32_MAX for a section without one: not a kept debug section,
     // or one of no bytes).
     uint32_t** section_parts;
+    // Each such object's sections' indices among the sections of merged strings (BUSTER_FOREIGN_DEBUG_STRINGS_NONE for
+    // another section); those sections by kind, kind k's from string_begin[k] to string_begin[k + 1], in input order;
+    // each kind's pool of them, which the strings' passes merge into a block of the output section at merged_base[k],
+    // after the kind's other contributions; and the sections' maps, as the writer takes them.
+    uint32_t** string_maps;
+    ForeignDebugStringSection* string_sections;
+    uint32_t string_begin[BUSTER_EXECUTABLE_DEBUG_KINDS + 1];
+    ForeignDebugStringPool* pools[BUSTER_EXECUTABLE_DEBUG_KINDS];
+    ExecutableDebugStrings* strings;
     ExecutableDebugPart* parts;
     uint32_t part_begin[BUSTER_EXECUTABLE_DEBUG_KINDS + 1];
     uint64_t sizes[BUSTER_EXECUTABLE_DEBUG_KINDS];
@@ -494,19 +557,37 @@ static void foreign_debug_order(uint32_t* order, ForeignDebugCost* costs, uint32
     }
 }
 
+// Whether a kept debug section of contents is one whose strings are merged with its kind's: strings of one-byte
+// characters to merge (SHF_MERGE | SHF_STRINGS with sh_entsize 1), unaligned, as compilers emit .debug_str and
+// .debug_line_str. Another section of the name is concatenated, as lld takes it.
+static bool foreign_debug_strings_mergeable(const Elf64_Shdr* header, uint64_t alignment)
+{
+    return (header->sh_flags & (SHF_MERGE | SHF_STRINGS)) == (SHF_MERGE | SHF_STRINGS) && header->sh_entsize == 1 && alignment == 1;
+}
+
 // The plan of the selected objects' debug sections (ForeignDebugPlan), in the order of `order` (input order), from
-// `arena`: the sizing pass, then the parts, the streams and the relocation sections. Returns the first failure.
-static ForeignLinkResult foreign_debug_plan(ForeignDebugPlan* plan, const ForeignLink* output, const Foreign* foreign, const uint32_t* order, bool for_lanes, Arena* arena)
+// `arena`: the sizing pass, then the parts, the sections of strings to merge (with `merge`; without it they are parts
+// as the others), the streams and the relocation sections. Returns the first failure.
+static ForeignLinkResult foreign_debug_plan(ForeignDebugPlan* plan, const ForeignLink* output, const Foreign* foreign, const uint32_t* order, bool for_lanes, bool merge, Arena* arena)
 {
     ForeignLinkResult result = { 0 };
     *plan = (ForeignDebugPlan){ 0 };
     uint32_t part_counts[BUSTER_EXECUTABLE_DEBUG_KINDS] = { 0 };
+    uint32_t string_counts[BUSTER_EXECUTABLE_DEBUG_KINDS] = { 0 };
+    // The last such section's bytes, a kind's: those of its one section where it has one, which has no other's strings
+    // to merge with and is the kind's last part as it is (`lone`, at `lone_base`).
+    uint64_t string_bytes[BUSTER_EXECUTABLE_DEBUG_KINDS] = { 0 };
+    bool lone[BUSTER_EXECUTABLE_DEBUG_KINDS] = { false };
+    uint64_t lone_base[BUSTER_EXECUTABLE_DEBUG_KINDS] = { 0 };
+    uint64_t string_words = 0;
     uint32_t stream_capacity = 0;
     uint32_t relocation_capacity = 0;
     plan->bases = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t*, foreign->object_count);
     plan->meanings = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t*, foreign->object_count);
     plan->section_parts = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t*, foreign->object_count);
-    result.error = plan->bases != 0 && plan->meanings != 0 && plan->section_parts != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+    plan->string_maps = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t*, foreign->object_count);
+    const bool held = plan->bases != 0 && plan->meanings != 0 && plan->section_parts != 0 && plan->string_maps != 0;
+    result.error = held ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
     for (uint32_t at = 0; result.error == FOREIGN_LINK_ERROR_NONE && at < foreign->object_count; at += 1)
     {
         const uint32_t id = order[at];
@@ -514,7 +595,12 @@ static ForeignLinkResult foreign_debug_plan(ForeignDebugPlan* plan, const Foreig
         plan->bases[id] = 0;
         plan->meanings[id] = 0;
         plan->section_parts[id] = 0;
-        for (uint32_t section = 1; id != 0 && input->library == 0 && result.error == FOREIGN_LINK_ERROR_NONE && section < input->elf.section_count; section += 1)
+        plan->string_maps[id] = 0;
+        Scratch scratch = scratch_begin(arena);
+        const bool linked = id != 0 && input->library == 0;
+        uint8_t* relocated = 0;
+        const uint32_t prior_relocations = relocation_capacity;
+        for (uint32_t section = 1; linked && result.error == FOREIGN_LINK_ERROR_NONE && section < input->elf.section_count; section += 1)
         {
             uint32_t kind = 0;
             if (foreign_debug_section(input, section, &kind))
@@ -524,13 +610,28 @@ static ForeignLinkResult foreign_debug_plan(ForeignDebugPlan* plan, const Foreig
                 {
                     plan->bases[id] = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, input->elf.section_count);
                     plan->section_parts[id] = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, input->elf.section_count);
-                    const bool held = plan->bases[id] != 0 && plan->section_parts[id] != 0;
-                    result.error = held ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
-                    plan->bases[id] = held ? plan->bases[id] : 0;
-                    for (uint32_t s = 0; held && s < input->elf.section_count; s += 1)
+                    plan->string_maps[id] = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, input->elf.section_count);
+                    // The sections that a relocation section with entries relocates, for an object with debug
+                    // sections: a debug section among them has an item of the relocations pass, and its strings
+                    // aren't merged.
+                    relocated = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, (uint64_t)input->elf.section_count + 1);
+                    const bool pushed = plan->bases[id] != 0 && plan->section_parts[id] != 0 && plan->string_maps[id] != 0 && relocated != 0;
+                    result.error = pushed ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+                    plan->bases[id] = pushed ? plan->bases[id] : 0;
+                    for (uint32_t s = 0; pushed && s < input->elf.section_count; s += 1)
                     {
                         plan->bases[id][s] = UINT64_MAX;
                         plan->section_parts[id][s] = UINT32_MAX;
+                        plan->string_maps[id][s] = BUSTER_FOREIGN_DEBUG_STRINGS_NONE;
+                        relocated[s] = 0;
+                    }
+                    for (uint32_t r = 0; pushed && r < input->relocation_count; r += 1)
+                    {
+                        const Elf64_Shdr relocations = import_section_header(&input->elf, input->relocations[r]);
+                        if (relocations.sh_size >= sizeof(Elf64_Rela) && relocations.sh_info < input->elf.section_count)
+                        {
+                            relocated[relocations.sh_info] = 1;
+                        }
                     }
                 }
                 uint64_t size = 0;
@@ -546,6 +647,19 @@ static ForeignLinkResult foreign_debug_plan(ForeignDebugPlan* plan, const Foreig
                     result.import.section = section;
                     result.import.type = header.sh_type;
                 }
+                else if (result.error == FOREIGN_LINK_ERROR_NONE && merge && size != 0 && size < 0xfffffff0u && relocated[section] == 0 &&
+                         string_counts[kind] < BUSTER_FOREIGN_DEBUG_STRING_SECTIONS && foreign_debug_strings_mergeable(&header, alignment))
+                {
+                    // A section of strings to merge: it has no place of its own, and a reference into it goes through
+                    // its map. An empty one has no string, and keeps a place as another section.
+                    plan->bases[id][section] = 0;
+                    plan->string_maps[id][section] = BUSTER_FOREIGN_DEBUG_STRINGS_PENDING;
+                    plan->alignments[kind] = plan->alignments[kind] != 0 ? plan->alignments[kind] : 1;
+                    string_counts[kind] += 1;
+                    string_bytes[kind] = size;
+                    string_words += (size + BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET - 1) / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET + 1;
+                    stream_capacity += (header.sh_flags & SHF_COMPRESSED) != 0 ? 1 : 0;
+                }
                 else if (result.error == FOREIGN_LINK_ERROR_NONE)
                 {
                     // Past DWARF32's reach, the output section's size check below refuses it.
@@ -555,42 +669,53 @@ static ForeignLinkResult foreign_debug_plan(ForeignDebugPlan* plan, const Foreig
                     plan->alignments[kind] = alignment > plan->alignments[kind] ? alignment : plan->alignments[kind];
                     part_counts[kind] += size != 0 ? 1 : 0;
                     stream_capacity += (header.sh_flags & SHF_COMPRESSED) != 0 ? 1 : 0;
+                    relocation_capacity += relocated[section];
                 }
             }
         }
-        const uint32_t prior_relocations = relocation_capacity;
-        for (uint32_t r = 0; plan->bases[id] != 0 && result.error == FOREIGN_LINK_ERROR_NONE && r < input->relocation_count; r += 1)
-        {
-            const Elf64_Shdr header = import_section_header(&input->elf, input->relocations[r]);
-            const uint64_t entries = header.sh_size / sizeof(Elf64_Rela);
-            const bool relocates = entries != 0 && header.sh_info < input->elf.section_count && plan->bases[id][header.sh_info] != UINT64_MAX;
-            relocation_capacity += relocates ? 1 : 0;
-        }
-        // The table of the object's symbols, which the vector check and the writer read.
+        scratch_end(scratch);
+        // The table of the object's symbols, which the vector check and the writer read; filled once the sections of
+        // strings have their indices.
         if (relocation_capacity != prior_relocations && result.error == FOREIGN_LINK_ERROR_NONE && input->symbols.count != 0)
         {
             plan->meanings[id] = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, input->symbols.count);
             result.error = plan->meanings[id] != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
-            if (plan->meanings[id] != 0)
-            {
-                foreign_debug_resolve(input, &output->objects[id], plan->bases[id], plan->meanings[id]);
-            }
         }
     }
     uint32_t part_capacity = 0;
+    uint32_t string_capacity = 0;
+    uint32_t string_filled[BUSTER_EXECUTABLE_DEBUG_KINDS] = { 0 };
     for (uint32_t kind = 0; kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
     {
+        if (string_counts[kind] == 1)
+        {
+            // A compiler has each of a section's strings once, so one section alone is its strings merged already:
+            // it goes after the kind's other contributions whole, a part as they are, and nothing reads its strings.
+            lone[kind] = true;
+            lone_base[kind] = plan->sizes[kind];
+            plan->sizes[kind] = lone_base[kind] + string_bytes[kind] < 0xfffffff0u ? lone_base[kind] + string_bytes[kind] : 0xfffffff0u;
+            string_counts[kind] = 0;
+        }
         // DWARF32's offsets reach the first 4 GB of a section.
         result.error = result.error == FOREIGN_LINK_ERROR_NONE && plan->sizes[kind] >= 0xfffffff0u ? FOREIGN_LINK_ERROR_CAPACITY : result.error;
         plan->part_begin[kind] = part_capacity;
-        part_capacity += part_counts[kind];
+        // The merged strings, or the one section of them, are the kind's last part.
+        part_capacity += part_counts[kind] + (string_counts[kind] != 0 || lone[kind] ? 1 : 0);
         part_counts[kind] = 0;
+        plan->string_begin[kind] = string_capacity;
+        string_capacity += string_counts[kind];
     }
     plan->part_begin[BUSTER_EXECUTABLE_DEBUG_KINDS] = part_capacity;
+    plan->string_begin[BUSTER_EXECUTABLE_DEBUG_KINDS] = string_capacity;
     const bool planned = result.error == FOREIGN_LINK_ERROR_NONE;
     plan->parts = planned ? BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableDebugPart, (uint64_t)part_capacity + 1) : 0;
     plan->streams = planned ? BUSTER_ARENA_PUSH_ARRAY(arena, ForeignDebugStream, (uint64_t)stream_capacity + 1) : 0;
     plan->relocations = planned ? BUSTER_ARENA_PUSH_ARRAY(arena, ForeignDebugRelocations, (uint64_t)relocation_capacity + 1) : 0;
+    plan->string_sections = planned ? BUSTER_ARENA_PUSH_ARRAY(arena, ForeignDebugStringSection, (uint64_t)string_capacity + 1) : 0;
+    plan->strings = planned ? BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableDebugStrings, (uint64_t)string_capacity + 1) : 0;
+    // The maps' indices, an entry a bucket of a section and one more, which the strings' passes fill.
+    uint32_t* string_index = planned ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, string_words + 1) : 0;
+    uint64_t* string_costs = planned ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, (uint64_t)string_capacity + 1) : 0;
     ForeignDebugCost* costs = 0;
     if (for_lanes && planned)
     {
@@ -601,10 +726,11 @@ static ForeignLinkResult foreign_debug_plan(ForeignDebugPlan* plan, const Foreig
     plan->stream_results = planned ? BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLinkResult, (uint64_t)stream_capacity + 1) : 0;
     plan->relocation_results = planned ? BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLinkResult, (uint64_t)relocation_capacity + 1) : 0;
     const bool ordered = !for_lanes || (plan->stream_order != 0 && plan->relocation_order != 0 && costs != 0);
-    const bool allocated = plan->parts != 0 && plan->streams != 0 && plan->relocations != 0 && plan->stream_results != 0 && plan->relocation_results != 0 && ordered;
+    const bool allocated = plan->parts != 0 && plan->streams != 0 && plan->relocations != 0 && plan->stream_results != 0 && plan->relocation_results != 0 && ordered &&
+                           plan->string_sections != 0 && plan->strings != 0 && string_index != 0 && string_costs != 0;
     result.error = planned && !allocated ? FOREIGN_LINK_ERROR_MEMORY : result.error;
-    // The items, in the objects' order: the parts, the compressed contributions (one of no bytes too, whose stream is
-    // checked all the same), and the relocation sections with relocations.
+    // The items, in the objects' order: the parts, the sections of strings, the compressed contributions (one of no
+    // bytes too, whose stream is checked all the same), and the relocation sections with relocations.
     for (uint32_t at = 0; result.error == FOREIGN_LINK_ERROR_NONE && at < foreign->object_count; at += 1)
     {
         const uint32_t id = order[at];
@@ -616,19 +742,38 @@ static ForeignLinkResult foreign_debug_plan(ForeignDebugPlan* plan, const Foreig
             {
                 const Elf64_Shdr header = import_section_header(&input->elf, section);
                 const bool compressed = (header.sh_flags & SHF_COMPRESSED) != 0;
+                const bool stringed = plan->string_maps[id][section] == BUSTER_FOREIGN_DEBUG_STRINGS_PENDING;
                 uint64_t size = 0;
                 uint64_t alignment = 0;
                 String8 stream = { 0 };
                 foreign_debug_extent(input, &header, &size, &alignment, &stream);
                 uint8_t* inflated = compressed && size != 0 ? arena_push(arena, size, 8) : 0;
                 result.error = compressed && size != 0 && inflated == 0 ? FOREIGN_LINK_ERROR_MEMORY : result.error;
-                if (size != 0)
+                const uint8_t* bytes = compressed ? inflated : (const uint8_t*)import_section_bytes(&input->elf, &header).pointer;
+                if (stringed && lone[kind])
+                {
+                    const uint32_t part = plan->part_begin[kind + 1] - 1;
+                    plan->bases[id][section] = lone_base[kind];
+                    plan->string_maps[id][section] = BUSTER_FOREIGN_DEBUG_STRINGS_NONE;
+                    plan->section_parts[id][section] = part;
+                    plan->parts[part] = (ExecutableDebugPart){ .offset = lone_base[kind], .size = size, .bytes = bytes, .owner = id };
+                }
+                else if (stringed)
+                {
+                    const uint32_t index = plan->string_begin[kind] + string_filled[kind];
+                    plan->string_maps[id][section] = index;
+                    plan->string_sections[index] = (ForeignDebugStringSection){ .object = id, .section = section, .bytes = bytes, .size = size, .index = string_index };
+                    string_costs[index] = (string_filled[kind] != 0 ? string_costs[index - 1] : 0) + size;
+                    string_index += (size + BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET - 1) / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET + 1;
+                    string_filled[kind] += 1;
+                }
+                else if (size != 0)
                 {
                     plan->section_parts[id][section] = plan->part_begin[kind] + part_counts[kind];
                     plan->parts[plan->part_begin[kind] + part_counts[kind]] = (ExecutableDebugPart){
                         .offset = plan->bases[id][section],
                         .size = size,
-                        .bytes = compressed ? inflated : (const uint8_t*)import_section_bytes(&input->elf, &header).pointer,
+                        .bytes = bytes,
                         .meanings = plan->meanings[id],
                         .meaning_count = plan->meanings[id] != 0 ? input->symbols.count : 0,
                         .owner = id,
@@ -677,6 +822,31 @@ static ForeignLinkResult foreign_debug_plan(ForeignDebugPlan* plan, const Foreig
                 plan->relocation_count += 1;
             }
         }
+        if (plan->meanings[id] != 0 && result.error == FOREIGN_LINK_ERROR_NONE)
+        {
+            foreign_debug_resolve(input, &output->objects[id], plan->bases[id], merge ? plan->string_maps[id] : 0, plan->meanings[id]);
+        }
+    }
+    // Each kind's pool: its sections, and its block's place after the kind's other contributions, which are within
+    // DWARF32's reach, as the block must end.
+    for (uint32_t kind = 0; result.error == FOREIGN_LINK_ERROR_NONE && kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
+    {
+        if (string_counts[kind] != 0)
+        {
+            plan->pools[kind] = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignDebugStringPool, 1);
+            result.error = plan->pools[kind] != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+        }
+        if (plan->pools[kind] != 0)
+        {
+            *plan->pools[kind] = (ForeignDebugStringPool){
+                .sections = plan->string_sections + plan->string_begin[kind],
+                .count = string_counts[kind],
+                .costs = string_costs + plan->string_begin[kind],
+                .base = plan->sizes[kind],
+                .limit = 0xffffffefu - plan->sizes[kind],
+                .arena = arena,
+            };
+        }
     }
     if (for_lanes && result.error == FOREIGN_LINK_ERROR_NONE)
     {
@@ -723,6 +893,8 @@ static void foreign_debug_relocation_section(ForeignDebugPlan* plan, const Forei
         .size = relocations->size,
         .bases = plan->bases[relocations->object],
         .meanings = plan->meanings[relocations->object],
+        .strings = plan->string_maps[relocations->object],
+        .string_sections = plan->string_sections,
     };
     const Elf64_Shdr header = import_section_header(&input->elf, relocations->section);
     ForeignDebugChecked checked = { 0 };
@@ -772,8 +944,33 @@ static bool foreign_debug_sorted(ForeignDebugPlan* plan, const Foreign* foreign,
     return result;
 }
 
+// The strings' passes, by every lane of the calling thread's group: each kind's sections of strings merged
+// (foreign_debug_strings_merge), a kind after another.
+static void foreign_debug_strings_lanes(ForeignDebugPlan* plan)
+{
+    for (uint32_t kind = 0; kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
+    {
+        if (plan->pools[kind] != 0)
+        {
+            foreign_debug_strings_merge(plan->pools[kind]);
+        }
+    }
+}
+
+// The strings' passes' first failure, by kind.
+static ForeignLinkResult foreign_debug_strings_result(const ForeignDebugPlan* plan)
+{
+    ForeignLinkResult result = { 0 };
+    for (uint32_t kind = 0; result.error == FOREIGN_LINK_ERROR_NONE && kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
+    {
+        result = plan->pools[kind] != 0 ? plan->pools[kind]->result : result;
+    }
+    return result;
+}
+
 // The build's output: the sections and their parts, with a sorted copy of the relocations of each part whose own the
-// writer doesn't take, from `arena`. Returns FOREIGN_LINK_ERROR_MEMORY if it can't hold them.
+// writer doesn't take, from `arena`, each kind's merged strings as its last part, and the maps of the sections they
+// came from. Returns FOREIGN_LINK_ERROR_MEMORY if the arena can't hold the copies.
 static ForeignLinkError foreign_debug_finish(ForeignDebugPlan* plan, const Foreign* foreign, ForeignLink* output, Arena* arena)
 {
     ForeignLinkError result = FOREIGN_LINK_ERROR_NONE;
@@ -781,8 +978,25 @@ static ForeignLinkError foreign_debug_finish(ForeignDebugPlan* plan, const Forei
     {
         result = plan->relocations[item].sorted && !foreign_debug_sorted(plan, foreign, item, arena) ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_NONE;
     }
+    for (uint32_t kind = 0; result == FOREIGN_LINK_ERROR_NONE && kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
+    {
+        const ForeignDebugStringPool* pool = plan->pools[kind];
+        if (pool != 0)
+        {
+            plan->parts[plan->part_begin[kind + 1] - 1] = (ExecutableDebugPart){ .offset = pool->base, .size = pool->merged_bytes, .bytes = pool->merged };
+            plan->sizes[kind] = pool->base + pool->merged_bytes;
+        }
+    }
+    const uint32_t string_count = plan->string_begin[BUSTER_EXECUTABLE_DEBUG_KINDS];
+    for (uint32_t s = 0; result == FOREIGN_LINK_ERROR_NONE && s < string_count; s += 1)
+    {
+        const ForeignDebugStringSection* section = &plan->string_sections[s];
+        plan->strings[s] = (ExecutableDebugStrings){ .index = section->index, .strings = section->strings, .size = section->size };
+    }
     if (result == FOREIGN_LINK_ERROR_NONE)
     {
+        output->debug.strings = plan->strings;
+        output->debug.string_count = string_count;
         memcpy(output->debug.sizes, plan->sizes, sizeof(plan->sizes));
         memcpy(output->debug.alignments, plan->alignments, sizeof(plan->alignments));
         memcpy(output->debug.part_begin, plan->part_begin, sizeof(plan->part_begin));
@@ -793,11 +1007,11 @@ static ForeignLinkError foreign_debug_finish(ForeignDebugPlan* plan, const Forei
 
 // The selected objects' debug sections into output->debug (see the file's comment), in the order of `order` (input
 // order), from `arena`, on the calling thread. Returns the first failure.
-static ForeignLinkResult foreign_debug_build(ForeignLink* output, const Foreign* foreign, const uint32_t* order, Arena* arena)
+static ForeignLinkResult foreign_debug_build(ForeignLink* output, const Foreign* foreign, const uint32_t* order, bool merge, Arena* arena)
 {
     ForeignDebugPlan plan;
     output->debug = (ExecutableDebugSections){ 0 };
-    ForeignLinkResult result = foreign_debug_plan(&plan, output, foreign, order, false, arena);
+    ForeignLinkResult result = foreign_debug_plan(&plan, output, foreign, order, false, merge, arena);
     for (uint32_t item = 0; result.error == FOREIGN_LINK_ERROR_NONE && item < plan.stream_count; item += 1)
     {
         foreign_debug_inflate(&plan, foreign, item);
@@ -807,6 +1021,12 @@ static ForeignLinkResult foreign_debug_build(ForeignLink* output, const Foreign*
     {
         foreign_debug_relocation_section(&plan, foreign, item);
         result = plan.relocation_results[item];
+    }
+    if (result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        // The calling thread is a group of one lane.
+        foreign_debug_strings_lanes(&plan);
+        result = foreign_debug_strings_result(&plan);
     }
     if (result.error == FOREIGN_LINK_ERROR_NONE)
     {
