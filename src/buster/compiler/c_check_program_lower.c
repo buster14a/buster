@@ -445,6 +445,9 @@ typedef enum CheckLowerTaskKind
     CHECK_LOWER_FILL,
     // Frame object `value` cleared whole, `type` bytes, before an initializer's parts: what they don't write is zero.
     CHECK_LOWER_CLEAR,
+    // A volatile object's zeros before its initializer's parts (check_lower_volatile_zeros, #4283): `node` its plan,
+    // `type` the declared type, `value` the frame object.
+    CHECK_LOWER_VOLATILE_ZEROS,
     CHECK_LOWER_INITIALIZER_COPY,
     // A bit-field's value from the address of its first byte (check_lower_bit_read), `type` its packed place.
     CHECK_LOWER_BIT_READ,
@@ -11017,6 +11020,7 @@ static void check_lower_bit_update(CheckLowerWriter* writer, uint32_t node, bool
 }
 
 static void check_lower_initializer(CheckLowerWriter* writer, CheckControl control);
+static void check_lower_volatile_zeros_task(CheckLowerWriter* writer, uint32_t plan, uint32_t object, TypeId destination);
 static void check_lower_control(CheckLowerWriter* writer, uint32_t index);
 
 // An integer type's descriptor for the builtins' recipes: its width (a 128-bit one's BUSTER_CBUILTIN_LOWER_WIDE; a _BitInt
@@ -19275,6 +19279,10 @@ static inline __attribute__((always_inline)) void check_lower_drain_body(CheckLo
             const CheckInitPart clear = { .kind = CHECK_INIT_CLEAR, .bit_offset = (uint64_t)node * 8, .byte_count = type };
             check_lower_fill(writer, &clear, (uint32_t)(value >> 32), BUSTER_CHECK_NONE, ((flags >> 5) & 1) != 0);
         }
+        else if (kind == CHECK_LOWER_VOLATILE_ZEROS)
+        {
+            check_lower_volatile_zeros_task(writer, node, (uint32_t)(value >> 32), type);
+        }
         else if (kind == CHECK_LOWER_INITIALIZER_COPY)
         {
             check_lower_initializer_copy(writer, node, (uint32_t)(value >> 32), 0);
@@ -19873,6 +19881,259 @@ static bool check_lower_init_call(CheckLowerWriter* writer, const CheckInitializ
     return inplace;
 }
 
+// A volatile object's initializer (#4283): each store to the object is an access (C17 5.1.2.3p6), so its parts write
+// it as its plan gives them, and the bytes no value or bytes part writes whole are zeroed before them, rather than by a
+// clear of the whole object (CHECK_LOWER_CLEAR) that writes its elements again, by stores wider than they are. Each
+// scalar the parts leave out, of a volatile object or member, is zeroed by one store of its own width, a run of at least
+// BUSTER_CHECK_LOWER_VOLATILE_LOOP elements of an array by a loop of such stores; what is left (padding, a bit-field's
+// unit, which its part's store reads, a long double's tail, the members that aren't volatile) is zeroed as a clear's
+// bytes are (check_lower_fill). An object past BUSTER_CHECK_LOWER_VOLATILE_BYTES, one whose zeros take more than
+// BUSTER_CHECK_LOWER_VOLATILE_STORES stores and loops, or a plan with a clear over an earlier value (a designator that
+// goes back), is cleared whole first instead.
+#define BUSTER_CHECK_LOWER_VOLATILE_BYTES 65536u
+#define BUSTER_CHECK_LOWER_VOLATILE_STORES 256u
+#define BUSTER_CHECK_LOWER_VOLATILE_LOOP 8u
+
+typedef struct CheckLowerZeros CheckLowerZeros;
+struct CheckLowerZeros
+{
+    // A bit for each byte of the object still to be zeroed.
+    uint64_t need[BUSTER_CHECK_LOWER_VOLATILE_BYTES / 64];
+    uint64_t size;
+    uint32_t object;
+    uint32_t stores;
+    bool emit;
+};
+
+// Whether every byte of [from, to) is still to be zeroed (`all`), or any is.
+static bool check_lower_zeros_need(const CheckLowerZeros* zeros, uint64_t from, uint64_t to, bool all)
+{
+    bool any = false;
+    bool every = from < to;
+    for (uint64_t at = from; at < to; at += 1)
+    {
+        const bool bit = ((zeros->need[at / 64] >> (at % 64)) & 1) != 0;
+        any = any || bit;
+        every = every && bit;
+    }
+    return all ? every : any;
+}
+
+static void check_lower_zeros_take(CheckLowerZeros* zeros, uint64_t from, uint64_t to)
+{
+    for (uint64_t at = from; at < to; at += 1)
+    {
+        zeros->need[at / 64] &= ~(UINT64_C(1) << (at % 64));
+    }
+}
+
+// The width of the one store that zeroes a scalar of `type`: its bytes where they are 1, 2, 4 or 8 and its class is a
+// register's; else 0 (a long double, a vector, a 128-bit integer), which the clear's pieces zero.
+static uint32_t check_lower_zeros_width(const CheckLowerWriter* writer, TypeId type)
+{
+    const uint8_t class = check_lower_class(writer, type);
+    const uint64_t bytes = type_store_bytes(writer->program->types, type);
+    const bool plain = class != UINT8_MAX && class != BUSTER_TYPED_CLASS_VOID && !check_lower_memory_class(class) && (bytes == 1 || bytes == 2 || bytes == 4 || bytes == 8);
+    return plain ? (uint32_t)bytes : 0;
+}
+
+// `count` scalars of `width` bytes from `offset` zeroed, by stores or a loop of them, each a volatile access where
+// `marked`.
+static void check_lower_zeros_store(CheckLowerWriter* writer, CheckLowerZeros* zeros, uint64_t offset, uint32_t width, uint64_t count, bool marked)
+{
+    const uint8_t class = check_lower_piece_class(width);
+    const uint64_t mark = marked ? BUSTER_TYPED_ACCESS_VOLATILE : 0;
+    zeros->stores += count >= BUSTER_CHECK_LOWER_VOLATILE_LOOP ? 1u : (uint32_t)count;
+    if (zeros->emit && count >= BUSTER_CHECK_LOWER_VOLATILE_LOOP)
+    {
+        writer->volatile_entries = writer->volatile_entries || marked;
+        const uint32_t index = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+        const uint32_t top = check_lower_label(writer);
+        const uint32_t end = check_lower_label(writer);
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, index);
+        check_lower_place(writer, top);
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, index);
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, count);
+        check_lower_emit(writer, BUSTER_TYPED_LT, BUSTER_TYPED_CLASS_I32, 0);
+        check_lower_emit(writer, BUSTER_TYPED_BRANCH_FALSE, BUSTER_TYPED_CLASS_I32, end);
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, zeros->object);
+        check_lower_offset(writer, offset);
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, index);
+        check_lower_emit(writer, BUSTER_TYPED_PTR_ADD, BUSTER_TYPED_CLASS_U64, width);
+        check_lower_emit(writer, BUSTER_TYPED_CONST, class, 0);
+        check_lower_emit(writer, BUSTER_TYPED_SET, class, mark);
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, index);
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 1);
+        check_lower_emit(writer, BUSTER_TYPED_ADD, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, index);
+        check_lower_emit(writer, BUSTER_TYPED_JUMP, BUSTER_TYPED_CLASS_VOID, top);
+        check_lower_place(writer, end);
+    }
+    for (uint64_t i = 0; zeros->emit && count < BUSTER_CHECK_LOWER_VOLATILE_LOOP && i < count && writer->output->status == CHECK_PROGRAM_OK; i += 1)
+    {
+        writer->volatile_entries = writer->volatile_entries || marked;
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL_ADDRESS, BUSTER_TYPED_CLASS_U64, zeros->object);
+        check_lower_offset(writer, offset + i * width);
+        check_lower_emit(writer, BUSTER_TYPED_CONST, class, 0);
+        check_lower_emit(writer, BUSTER_TYPED_SET, class, mark);
+    }
+    check_lower_zeros_take(zeros, offset, offset + count * width);
+}
+
+// The scalars of the sub-object of `type` at `offset` that are still to be zeroed whole and are volatile (`marked`, its
+// own qualifier or an enclosing one's) or in a volatile part, each zeroed by a store of its width. A sub-object without a
+// volatile part is left to the clear's pieces.
+static void check_lower_zeros_type(CheckLowerWriter* writer, CheckLowerZeros* zeros, TypeId type, uint64_t offset, bool marked)
+{
+    const TypeTable* types = writer->program->types;
+    const TypeId stripped = type_strip_aligned(types, type);
+    const bool qualified = marked || ((type_qualifiers(type) | type_qualifiers(stripped)) & BUSTER_TYPE_VOLATILE) != 0;
+    const uint8_t kind = type_kind(types, stripped);
+    const uint64_t size = type_size(types, stripped);
+    const uint64_t end = offset + size < zeros->size ? offset + size : zeros->size;
+    const bool volatile_part = qualified || (check_lower_facts(writer, stripped) & BUSTER_CHECK_LOWER_TYPE_VOLATILE_COPY) != 0;
+    if (volatile_part && offset < end && check_lower_zeros_need(zeros, offset, end, false) && writer->output->status == CHECK_PROGRAM_OK)
+    {
+        if (kind == BUSTER_TYPE_KIND_ARRAY)
+        {
+            const TypeId element = type_element(types, stripped);
+            const uint64_t stride = type_size(types, element);
+            const uint32_t width = check_lower_zeros_width(writer, element);
+            const bool scalar = width != 0 && width == stride;
+            const bool element_marked = qualified || (type_qualifiers(element) & BUSTER_TYPE_VOLATILE) != 0;
+            uint64_t at = offset;
+            while (stride != 0 && at + stride <= end && writer->output->status == CHECK_PROGRAM_OK)
+            {
+                uint64_t run = 0;
+                while (scalar && at + (run + 1) * stride <= end && check_lower_zeros_need(zeros, at + run * stride, at + (run + 1) * stride, true))
+                {
+                    run += 1;
+                }
+                if (run != 0 && element_marked)
+                {
+                    check_lower_zeros_store(writer, zeros, at, width, run, true);
+                    at += run * stride;
+                }
+                else if (run != 0)
+                {
+                    // Scalars that aren't volatile: the clear's pieces.
+                    at += run * stride;
+                }
+                else
+                {
+                    check_lower_zeros_type(writer, zeros, element, at, qualified);
+                    at += stride;
+                }
+            }
+        }
+        else if (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION)
+        {
+            // A union's first member alone: any other is over the same bytes.
+            const uint32_t tag = types->types.index[type_index(stripped)];
+            const uint32_t begin = types->tags.member_begin[tag];
+            const uint32_t count = kind == BUSTER_TYPE_KIND_UNION && types->tags.member_count[tag] != 0 ? 1 : types->tags.member_count[tag];
+            for (uint32_t m = begin; m < begin + count && writer->output->status == CHECK_PROGRAM_OK; m += 1)
+            {
+                if ((types->members.flags[m] & BUSTER_TYPE_MEMBER_BIT_FIELD) == 0)
+                {
+                    check_lower_zeros_type(writer, zeros, types->members.type[m], offset + types->members.offset[m] / 8, qualified);
+                }
+            }
+        }
+        else if (kind == BUSTER_TYPE_KIND_COMPLEX)
+        {
+            const TypeId element = type_element(types, stripped);
+            check_lower_zeros_type(writer, zeros, element, offset, qualified);
+            check_lower_zeros_type(writer, zeros, element, offset + type_size(types, element), qualified);
+        }
+        else
+        {
+            const uint32_t width = check_lower_zeros_width(writer, stripped);
+            if (width != 0 && qualified && offset + width <= zeros->size && check_lower_zeros_need(zeros, offset, offset + width, true))
+            {
+                check_lower_zeros_store(writer, zeros, offset, width, 1, true);
+            }
+        }
+    }
+}
+
+// A volatile object's zeros (#4283), from plan `plan_index` for frame object `object` of declared type `destination`:
+// with `emit` they are written, and otherwise only counted. Whether they fit BUSTER_CHECK_LOWER_VOLATILE_STORES.
+static bool check_lower_volatile_zeros(CheckLowerWriter* writer, CheckLowerZeros* zeros, uint32_t plan_index, uint32_t object, TypeId destination, bool emit)
+{
+    const TypeTable* types = writer->program->types;
+    const CheckInitializer* plan = &writer->program->initializers->plans[plan_index];
+    const uint64_t size = writer->local_sizes[object];
+    zeros->size = size;
+    zeros->object = object;
+    zeros->stores = 0;
+    zeros->emit = emit;
+    memset(zeros->need, 0, (size + 63) / 64 * 8);
+    for (uint64_t at = 0; at < size; at += 1)
+    {
+        zeros->need[at / 64] |= UINT64_C(1) << (at % 64);
+    }
+    // What a value or a bytes part writes whole (a bit-field's bytes stay, as its store reads its unit).
+    for (uint32_t p = 0; p < plan->count; p += 1)
+    {
+        const CheckInitPart* part = &plan->parts[p];
+        const uint64_t bytes = part->kind == CHECK_INIT_VALUE ? type_store_bytes(types, part->type) : part->kind == CHECK_INIT_BYTES ? part->byte_count : 0;
+        const uint64_t from = part->bit_offset / 8;
+        const uint64_t to = from + bytes < size ? from + bytes : size;
+        if (part->bit_width == 0 && part->bit_offset % 8 == 0 && from < to)
+        {
+            check_lower_zeros_take(zeros, from, to);
+        }
+    }
+    check_lower_zeros_type(writer, zeros, type_qualify(types, plan->type, type_qualifiers(destination)), 0, false);
+    // The rest by a clear's pieces, each run of bytes as one.
+    uint64_t at = 0;
+    while (at < size && writer->output->status == CHECK_PROGRAM_OK)
+    {
+        uint64_t run = 0;
+        while (at + run < size && ((zeros->need[(at + run) / 64] >> ((at + run) % 64)) & 1) != 0)
+        {
+            run += 1;
+        }
+        if (run != 0)
+        {
+            zeros->stores += 1;
+            if (emit)
+            {
+                const CheckInitPart clear = { .kind = CHECK_INIT_CLEAR, .bit_offset = at * 8, .byte_count = run };
+                check_lower_fill(writer, &clear, object, BUSTER_CHECK_NONE, false);
+            }
+        }
+        at += run != 0 ? run : 1;
+    }
+    return zeros->stores <= BUSTER_CHECK_LOWER_VOLATILE_STORES;
+}
+
+static __attribute__((noinline, cold)) void check_lower_volatile_zeros_task(CheckLowerWriter* writer, uint32_t plan, uint32_t object, TypeId destination)
+{
+    CheckLowerZeros zeros;
+    (void)check_lower_volatile_zeros(writer, &zeros, plan, object, destination, true);
+}
+
+// Whether a volatile object's initializer takes its zeros by check_lower_volatile_zeros: it fits, and no clear part
+// replaces an earlier part (a designator that goes back), which the zeros before the parts couldn't.
+static __attribute__((noinline, cold)) bool check_lower_volatile_precise(CheckLowerWriter* writer, uint32_t plan_index, uint32_t object, TypeId destination)
+{
+    const CheckInitializer* plan = &writer->program->initializers->plans[plan_index];
+    uint64_t high = 0;
+    bool forward = writer->local_sizes[object] <= BUSTER_CHECK_LOWER_VOLATILE_BYTES;
+    for (uint32_t p = 0; forward && p < plan->count; p += 1)
+    {
+        const CheckInitPart* part = &plan->parts[p];
+        forward = part->kind != CHECK_INIT_CLEAR || part->bit_offset >= high;
+        const uint64_t bits = part->bit_width != 0 ? part->bit_width : part->kind == CHECK_INIT_VALUE ? type_store_bytes(writer->program->types, part->type) * 8 : part->byte_count * 8;
+        high = part->kind != CHECK_INIT_CLEAR && part->bit_offset + bits > high ? part->bit_offset + bits : high;
+    }
+    CheckLowerZeros zeros;
+    return forward && check_lower_volatile_zeros(writer, &zeros, plan_index, object, destination, false);
+}
+
 static void check_lower_initializer(CheckLowerWriter* writer, CheckControl control)
 {
     const CheckProgram* program = writer->program;
@@ -19905,6 +20166,9 @@ static void check_lower_initializer(CheckLowerWriter* writer, CheckControl contr
         const uint8_t class = check_lower_class(writer, plan->type);
         const bool library = object && check_lower_init_library(writer, plan, destination);
         const bool returned = object && pool == BUSTER_CHECK_NONE && check_lower_init_call(writer, plan, declaration, local, destination);
+        // A volatile object's parts write it alone, after the zeros of what they leave out (#4283).
+        const bool precise = object && pool == BUSTER_CHECK_NONE && !returned && check_lower_init_volatile_object(writer, plan, destination) &&
+                             check_lower_volatile_precise(writer, target, local, destination);
         if (local == BUSTER_CHECK_NONE || (!object && class == UINT8_MAX))
         {
             check_lower_unsupported(writer, "initializers of this type");
@@ -19924,7 +20188,11 @@ static void check_lower_initializer(CheckLowerWriter* writer, CheckControl contr
             const CheckInitPart* write = &plan->parts[part];
             writer->token = write->token;
             check_lower_source(writer, write->token);
-            if (object)
+            if (object && precise && write->kind == CHECK_INIT_CLEAR)
+            {
+                // Its bytes are among the zeros.
+            }
+            else if (object)
             {
                 check_lower_object_part(writer, target, part, local, destination);
             }
@@ -19959,7 +20227,11 @@ static void check_lower_initializer(CheckLowerWriter* writer, CheckControl contr
         const uint64_t written = aggregate ? type_size(program->types, first->type) : vector ? check_lower_vector_bytes(program->types, first->type) : 0;
         // An object has bytes (local_sizes' nonzero), so a part that writes none never covers it.
         const bool whole = object && written >= writer->local_sizes[local];
-        if (object && !cleared && !whole && pool == BUSTER_CHECK_NONE)
+        if (precise)
+        {
+            check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_VOLATILE_ZEROS, .node = target, .type = destination, .value = local });
+        }
+        else if (object && !cleared && !whole && pool == BUSTER_CHECK_NONE)
         {
             check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_CLEAR, .type = writer->local_sizes[local], .value = local, .library = library });
         }

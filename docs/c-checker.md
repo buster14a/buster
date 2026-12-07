@@ -2889,8 +2889,18 @@ What the lowering covers past scalars (#145's programs):
   target C library's `memset`, as clang `-O0`'s code clears them (#1376), the
   whole object's and each zero part's. Each such call is counted with the
   unit's runtime calls when its pools are planned (`check_lower_init_pools`).
-  A volatile object, or one with a volatile part, keeps its stores, a loop of
-  8-byte stores past 128 bytes. A compound literal of the object's size that
+  A volatile object, or one with a volatile part, isn't cleared first (#4283):
+  its parts are its only writes of what they give, and the bytes no value or
+  bytes part writes whole are zeroed before them, each volatile scalar by one
+  store of its own width (a run of at least eight array elements by a loop of
+  them), the rest (padding, a bit-field's unit, which its part's store reads,
+  a `long double`'s tail, members that aren't volatile) by a clear's pieces, a
+  loop of 8-byte stores past 128 bytes (`check_lower_volatile_zeros`). An
+  object past 64 KiB, zeros of more than 256 stores and loops, or a plan whose
+  clear part comes over an earlier part (a designator that goes back) is
+  cleared whole first instead. `test-checker-driver`'s
+  `check_test_driver_volatile_initializers` counts the zero stores by width,
+  by both paths. A compound literal of the object's size that
   initializes it whole (`T x = (T){ ... };`, as many literals deep as there
   are) writes its parts into the object itself, as clang's code initializes it
   in place, rather than into its own object, cleared, filled and then copied;
