@@ -10585,6 +10585,15 @@ static void front_source_lines(TapeFront* F, FrontFile* file)
 // directly from source bytes into Tape.raw_byte_buf at 15+ GB/s, emitting one TAPE_RAW_BYTES token instead of 2 tokens
 // per byte. Only triggers after a verified `= {` initializer context (never function calls or compound literals).
 
+// Whether token `i` is an int of an initializer's list as the raw path takes one: a TAPE_INT, or an int the front made
+// a TAPE_NUMBER for its spelling as a bit pattern (BUSTER_TAPE_NUMBER_BIT_PATTERN), as a table's 0x80 to 0xff are.
+static inline bool front_raw_hex_int(const Tape* tape, uint32_t i)
+{
+    const uint8_t kind = tape->kinds[i];
+    return kind == TAPE_INT || (kind == TAPE_NUMBER && tape->numbers[tape->data[i]].text == BUSTER_TAPE_NUMBER_BIT_PATTERN &&
+                                tape->numbers[tape->data[i]].type == TAPE_NUMBER_INT);
+}
+
 static bool front_raw_hex_context(const TapeFront* F, const Tape* tape, bool* need_comma)
 {
     const uint32_t n = tape->count;
@@ -10604,19 +10613,23 @@ static bool front_raw_hex_context(const TapeFront* F, const Tape* tape, bool* ne
     {
         ok = true;
     }
-    else if ((n >= 2u && ((k[n - 1u] == TAPE_COMMA && k[n - 2u] == TAPE_INT) || (k[n - 1u] == TAPE_INT && k[n - 2u] == TAPE_COMMA))) ||
-             (n == 1u && F->in_raw_hex_init && ((F->in_raw_hex_need_comma && k[0] == TAPE_COMMA) || (!F->in_raw_hex_need_comma && k[0] == TAPE_INT))))
+    else if ((n >= 2u && ((k[n - 1u] == TAPE_COMMA && front_raw_hex_int(tape, n - 2u)) || (front_raw_hex_int(tape, n - 1u) && k[n - 2u] == TAPE_COMMA))) ||
+             (n == 1u && F->in_raw_hex_init && ((F->in_raw_hex_need_comma && k[0] == TAPE_COMMA) || (!F->in_raw_hex_need_comma && front_raw_hex_int(tape, 0)))))
     {
-        const bool trailing_int = k[n - 1u] == TAPE_INT;
+        const bool trailing_int = front_raw_hex_int(tape, n - 1u);
         uint32_t j = trailing_int ? n - 1u : n;
         const __m128i pairs = _mm_set1_epi16(TAPE_INT | (TAPE_COMMA << 8));
-        while (j >= 16u && _mm_cmpeq_epi8_mask(_mm_loadu_si128((const __m128i*)(k + j - 16u)), pairs) == 0xffffu)
+        // (Sixteen tokens at a time where they are all TAPE_INT pairs; a pair with a bit pattern's TAPE_NUMBER one at a
+        // time.)
+        bool more = true;
+        while (more)
         {
-            j -= 16u;
-        }
-        while (j >= 2u && k[j - 1u] == TAPE_COMMA && k[j - 2u] == TAPE_INT)
-        {
-            j -= 2u;
+            while (j >= 16u && _mm_cmpeq_epi8_mask(_mm_loadu_si128((const __m128i*)(k + j - 16u)), pairs) == 0xffffu)
+            {
+                j -= 16u;
+            }
+            more = j >= 2u && k[j - 1u] == TAPE_COMMA && front_raw_hex_int(tape, j - 2u);
+            j -= more ? 2u : 0u;
         }
         if (j == 0)
         {
@@ -13136,8 +13149,8 @@ static __attribute__((noinline)) void front_window_fill(TapeFront* F, uint32_t k
         const uint8_t lk = tape->kinds[tape->count - 1u];
         const bool may_hex_ctx = F->in_raw_hex_init || lk == TAPE_RAW_BYTES ||
                                  (tape->count >= 2u && ((lk == TAPE_LBRACE && tape->kinds[tape->count - 2u] == TAPE_ASSIGN) ||
-                                                        (lk == TAPE_COMMA && tape->kinds[tape->count - 2u] == TAPE_INT) ||
-                                                        (lk == TAPE_INT && tape->kinds[tape->count - 2u] == TAPE_COMMA)));
+                                                        (lk == TAPE_COMMA && front_raw_hex_int(tape, tape->count - 2u)) ||
+                                                        (front_raw_hex_int(tape, tape->count - 1u) && tape->kinds[tape->count - 2u] == TAPE_COMMA)));
         if (__builtin_expect(may_hex_ctx, 0))
         {
             bool need_comma = false;
@@ -13162,8 +13175,8 @@ static uint32_t tape_refill(Tape* tape, uint32_t keep)
         const uint8_t lk = tape->kinds[from - 1u];
         const bool may_hex_ctx = F->in_raw_hex_init || lk == TAPE_RAW_BYTES ||
                                  (from >= 2u && ((lk == TAPE_LBRACE && tape->kinds[from - 2u] == TAPE_ASSIGN) ||
-                                                 (lk == TAPE_COMMA && tape->kinds[from - 2u] == TAPE_INT) ||
-                                                 (lk == TAPE_INT && tape->kinds[from - 2u] == TAPE_COMMA)));
+                                                 (lk == TAPE_COMMA && front_raw_hex_int(tape, from - 2u)) ||
+                                                 (front_raw_hex_int(tape, from - 1u) && tape->kinds[from - 2u] == TAPE_COMMA)));
         if (__builtin_expect(may_hex_ctx, 0))
         {
             Tape prefix = *tape;

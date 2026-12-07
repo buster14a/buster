@@ -1392,18 +1392,23 @@ static bool tape_cc_init_label(TapeCC* cc, TapeInitTarget* target, uint32_t type
 
 // Write complete runs of 16 int/comma pairs within one static array row. Leave the first unhandled
 // group at its original token for expressions, narrowing diagnostics, designators and excess entries.
+// An int is a TAPE_INT, or a TAPE_NUMBER the front kept apart as a bit pattern at a narrower type's
+// edge (BUSTER_TAPE_BIT_PATTERN_EDGE: 0x80 or 0xff in a byte table); those lanes' values are gathered.
 static __attribute__((noinline)) bool tape_cc_init_integers(TapeCC* cc, TapeInitTarget* target, TapeInitFrame* frame, uint32_t cls, uint64_t offset)
 {
     const uint32_t capacity = frame->count - frame->index;
     const uint32_t size = tape_class_sizes[cls];
     const __m256i pairs = _mm256_set1_epi16(TAPE_INT | (TAPE_COMMA << 8));
+    const __m256i number_pairs = _mm256_set1_epi16(TAPE_NUMBER | (TAPE_COMMA << 8));
     const __m512i even = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
     const __m512i limit = _mm512_set1_epi32((int)tape_conversion_high[cls]);
     uint32_t count = 0;
     while (capacity - count >= 16u && cc->bail == NULL)
     {
         const uint8_t* const kinds = cc->kinds + cc->pos;
-        const uint32_t different = ~(uint32_t)_mm256_cmpeq_epi8_mask(_mm256_loadu_si256((const __m256i*)kinds), pairs);
+        const __m256i kind_pairs = _mm256_loadu_si256((const __m256i*)kinds);
+        const uint32_t numbered = (uint32_t)_mm256_cmpeq_epi8_mask(kind_pairs, number_pairs) & 0x55555555u;
+        const uint32_t different = ~((uint32_t)_mm256_cmpeq_epi8_mask(kind_pairs, pairs) | numbered);
         if (different != 0)
         {
             // Only a window boundary can split a matching group. The tape pads kinds with TAPE_END.
@@ -1415,8 +1420,17 @@ static __attribute__((noinline)) bool tape_cc_init_integers(TapeCC* cc, TapeInit
         else
         {
             const uint32_t* const data = cc->data + cc->pos;
-            const __m512i values = _mm512_permutex2var_epi32(_mm512_loadu_si512(data), even, _mm512_loadu_si512(data + 16));
-            if (_mm512_cmpgt_epu32_mask(values, limit) != 0)
+            // Read after any refill: the front grows the numbers as it lexes the next window.
+            const int* const numbers = (const int*)cc->tape->numbers;
+            const __m512i words = _mm512_permutex2var_epi32(_mm512_loadu_si512(data), even, _mm512_loadu_si512(data + 16));
+            // A TapeNumber is 16 bytes: its bits' low word at 0, its type at 8, its text at 12.
+            const __mmask16 lanes = (__mmask16)_pext_u32(numbered, 0x55555555u);
+            const __m512i entry = _mm512_slli_epi32(words, 2);
+            const __m512i values = _mm512_mask_i32gather_epi32(words, lanes, entry, numbers, 4);
+            const __m512i types = _mm512_mask_i32gather_epi32(_mm512_set1_epi32(TAPE_NUMBER_INT), lanes, _mm512_add_epi32(entry, _mm512_set1_epi32(2)), numbers, 4);
+            const __m512i texts = _mm512_mask_i32gather_epi32(_mm512_set1_epi32((int)BUSTER_TAPE_NUMBER_BIT_PATTERN), lanes, _mm512_add_epi32(entry, _mm512_set1_epi32(3)), numbers, 4);
+            const __mmask16 plain = _mm512_mask_cmpeq_epi32_mask(_mm512_cmpeq_epi32_mask(types, _mm512_set1_epi32(TAPE_NUMBER_INT)), texts, _mm512_set1_epi32((int)BUSTER_TAPE_NUMBER_BIT_PATTERN));
+            if (plain != 0xffffu || _mm512_cmpgt_epu32_mask(values, limit) != 0)
             {
                 break;
             }
@@ -2749,7 +2763,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                     {
                         tape_cc_init_raw_bytes(cc, target, frames, &depth, sub_type, sub_class, sub_offset);
                     }
-                    else if (token == TAPE_INT && target->is_static && f->is_array && f->count - f->index >= 16u &&
+                    else if ((token == TAPE_INT || token == TAPE_NUMBER) && target->is_static && f->is_array && f->count - f->index >= 16u &&
                              sub_class >= TAPE_CLASS_I8 && sub_class <= TAPE_CLASS_U64 && tape_cc_init_integers(cc, target, f, sub_class, sub_offset))
                     {
                         // The next token starts the next entry, possibly in the enclosing frame.

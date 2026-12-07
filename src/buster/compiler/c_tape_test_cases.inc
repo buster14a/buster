@@ -6348,3 +6348,28 @@
                   "}\n",
         .loud = true,
     },
+    {
+        .name = "static tables of 16 entries or more whose hexadecimal entries sit at a narrower type's edge (0x80, 0xff): the integer run takes them",
+        .argument = 1,
+        .expected = 92111,
+        .source = "static const unsigned char bytes[] = { 0x80, 0x01, 0xff, 0xe2, 0x90, 0x7f, 0x81, 0x02, 0xc0, 0x03, 0xfe, 0x04, 0x05, 0x80, 0x06, 0xff, 0xaa, 0x55, 0x80, 0x07, 0xff, 0x08, 0x09, 0x0a, 0xb0, 0x0b, 0x0c, 0xd0, 0x0d, 0x0e, 0xf0, 0x0f, 0x10 };\n"
+                  "static const unsigned short halves[] = { 0x8000, 0x0080, 0xffff, 0x00ff, 0x1234, 0x8001, 0x00e2, 0x0001, 0xfffe, 0x0002, 0x0090, 0x0003, 0xc000, 0x0004, 0x00c0, 0x0005, 0x7fff };\n"
+                  "static const short signs[] = { 0x80, 0xff, 0x90, 0xe2, 0x81, 0xc0, 0xfe, 0x7f, 0x80, 0xff, 0x90, 0xe2, 0x81, 0xc0, 0xfe, 0x7f, 0x01 };\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    unsigned long sum = (unsigned long)x;\n"
+                  "    for (unsigned long i = 0; i < sizeof bytes; i += 1)\n"
+                  "    {\n"
+                  "        sum = sum * 3 + bytes[i];\n"
+                  "    }\n"
+                  "    for (unsigned long i = 0; i < sizeof halves / sizeof halves[0]; i += 1)\n"
+                  "    {\n"
+                  "        sum = sum * 5 + halves[i];\n"
+                  "    }\n"
+                  "    for (unsigned long i = 0; i < sizeof signs / sizeof signs[0]; i += 1)\n"
+                  "    {\n"
+                  "        sum = sum * 7 + signs[i];\n"
+                  "    }\n"
+                  "    return (long)(sum % 100003);\n"
+                  "}\n",
+    },
