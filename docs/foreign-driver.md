@@ -398,11 +398,14 @@ pass's items go costliest first (a large object's sections are separate
 streams to decompress) with a sync between the passes; the calling thread takes
 them in order. The check takes a section's relocations eight at a time, the
 last ones under a mask: a batch takes one gather of its symbols' meanings and
-compares each value it knows with its field's range. A batch with a rare
-relocation (a type DWARF doesn't use, `R_X86_64_NONE`, a field outside the
-section, a symbol through `SHN_XINDEX` without its table, a value that doesn't
-fit, fields out of order) is checked one relocation at a time from the symbols
-themselves, as `--scalar` checks all of them. A
+compares each value it knows with its field's range. Fields out of order are
+a batch's as any others, noted for the writer (#4353 has our own objects'). A
+batch with a rare relocation (a type DWARF doesn't use, `R_X86_64_NONE`, a
+field outside the section, a symbol through `SHN_XINDEX` without its table, a
+value that doesn't fit) is checked one relocation at a time from the symbols
+themselves, as `--scalar` checks all of them: by masks over the batch's lanes
+it cost 40 ticks on the 9700X against 14 for a batch of one relocation and 27
+for one of two, and no real link has one (#3453). A
 DEFLATE stream is one chain of dependent codes, so its decoding stays serial,
 spread over the lanes stream by stream; its Adler-32 is computed 64 bytes at a
 time. `-S` and `-s` skip the whole build, and `--time` reports the
@@ -598,7 +601,8 @@ bytes but whose stream gives some or isn't one; with an empty stream, it links.
 The relocation passes' vector path is checked
 against its exact twin on each debug relocation section of a `-g` object, which
 ends at a `PROT_NONE` page, as compiled, cut to each length short of a batch,
-and with each rare relocation at each of a batch's places. With
+and with each rare relocation at each of a batch's places, alone and with a
+second one or three relocations later. With
 `--cross-check`, lld links the same objects: `llvm-dwarfdump --verify` finds no
 error in either output, their `--statistics` agree but for the string sections'
 sizes, and gdb, stopped in a function of each, gives the same backtrace,
