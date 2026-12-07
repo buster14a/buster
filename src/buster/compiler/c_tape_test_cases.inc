@@ -1,4 +1,22 @@
     {
+        .name = "packed records with unions of unnamed bit-fields keep their layout (#4349)",
+        .argument = 5,
+        .expected = INT64_C(5630668941954179),
+        .source_path = "tests/tape/zero-width-unions/packed.c",
+    },
+    {
+        .name = "unions of only unnamed zero-width or narrow bit-fields lay out as clang's (#4349)",
+        .argument = 5,
+        .expected = INT64_C(2451372274607333474),
+        .source_path = "tests/tape/zero-width-unions/layout.c",
+    },
+    {
+        .name = "members beside a union of unnamed zero-width bit-fields keep their values (#4349)",
+        .argument = 5,
+        .expected = INT64_C(136376759682178),
+        .source_path = "tests/tape/zero-width-unions/runtime.c",
+    },
+    {
         .name = "preprocessor addition wraps under -w (#4307)",
         .argument = 5,
         .expected = 47,
