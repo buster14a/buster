@@ -336,6 +336,17 @@ struct FrontDependencyId
     uint64_t inode;
 };
 
+// #pragma once (#4381): the files with it, by their device and inode, an open-addressing table with linear probing. The
+// slot's info is the file's index plus one (0: empty); a table is at most half full.
+typedef struct FrontOnceSlot FrontOnceSlot;
+struct FrontOnceSlot
+{
+    uint64_t device;
+    uint64_t inode;
+    uint32_t info;
+    uint32_t pad;
+};
+
 typedef struct FrontDependency FrontDependency;
 struct FrontDependency
 {
@@ -566,6 +577,10 @@ struct TapeFront
     uint32_t* once_infos;      // the files with #pragma once, by their infos' indices
     uint32_t once_count;
     uint32_t once_capacity;
+    uint32_t once_hashed;      // the once_infos entered into once_table (or passed over: their device and inode unknown)
+    uint32_t once_entries;     // the slots of once_table in use
+    uint32_t once_slots;       // once_table's slot count, a power of two (0: none yet)
+    FrontOnceSlot* once_table;
     uint64_t bytes_included;   // cumulative bytes of #include'd files, for dynamic huge-page promotion (#3743)
     bool small_base_pages;     // front_small_unit chose base pages for front_heap (do not lend a 2 MB huge-page tail)
     // -MD and its kin (#3820): the files the unit read, a record each in the order of their first reading, as the full
@@ -10116,8 +10131,68 @@ static bool front_include_exists(TapeFront* F, const uint8_t* name, uint32_t len
     return exists;
 }
 
-// A file with #pragma once is one file whatever path reaches it: its device and inode identify it.
-// Uses the already-open `fd` via fstat() when available to avoid redundant path-walk stat() syscalls (#3743).
+// A file with #pragma once is one file whatever path reaches it: its device and inode identify it (#4381: they are
+// looked up in a table, not in the list of the files with #pragma once, so an include costs one probe however many).
+static inline uint32_t front_once_home(uint64_t device, uint64_t inode, uint32_t mask)
+{
+    uint64_t h = device * UINT64_C(0x9E3779B97F4A7C15) + inode;
+    h = (h ^ (h >> 29)) * UINT64_C(0xBF58476D1CE4E5B9);
+    return (uint32_t)(h >> 32) & mask;
+}
+
+// The slot of a file with this identity, or the first empty one of its probe sequence (then `*found` is false).
+static inline uint32_t front_once_find(const FrontOnceSlot* table, uint32_t mask, uint64_t device, uint64_t inode, bool* found)
+{
+    uint32_t s = front_once_home(device, inode, mask);
+    *found = false;
+    while (table[s].info != 0 && !*found)
+    {
+        *found = table[s].device == device && table[s].inode == inode;
+        s = *found ? s : (s + 1u) & mask;
+    }
+    return s;
+}
+
+// Enters the file `info` (its index plus one) under its identity, growing the table when it is half full. False when
+// the heap is spent (a bail).
+static bool front_once_enter(TapeFront* F, uint64_t device, uint64_t inode, uint32_t info)
+{
+    bool ok = true;
+    if ((uint64_t)(F->once_entries + 1u) * 2u > F->once_slots)
+    {
+        const uint32_t slots = F->once_slots == 0 ? 16u : F->once_slots * 2u;
+        FrontOnceSlot* const table = (FrontOnceSlot*)front_heap(F, (uint64_t)slots * sizeof(FrontOnceSlot), 64);
+        ok = table != NULL;
+        if (ok)
+        {
+            memset(table, 0, (uint64_t)slots * sizeof(FrontOnceSlot));
+            for (uint32_t s = 0; s < F->once_slots; s += 1)
+            {
+                const FrontOnceSlot* const old = F->once_table + s;
+                if (old->info != 0)
+                {
+                    bool found = false;
+                    const uint32_t d = front_once_find(table, slots - 1u, old->device, old->inode, &found);
+                    table[d] = *old;
+                }
+            }
+            F->once_table = table;
+            F->once_slots = slots;
+        }
+    }
+    if (ok)
+    {
+        bool found = false;
+        const uint32_t s = front_once_find(F->once_table, F->once_slots - 1u, device, inode, &found);
+        if (!found)
+        {
+            F->once_table[s] = (FrontOnceSlot){ .device = device, .inode = inode, .info = info, .pad = 0 };
+            F->once_entries += 1;
+        }
+    }
+    return ok;
+}
+
 static bool front_once_seen(TapeFront* F, uint32_t info_index, int fd, struct stat* stat_out, bool* has_stat_out)
 {
     FrontFileInfo* const info = F->infos + info_index;
@@ -10135,14 +10210,15 @@ static bool front_once_seen(TapeFront* F, uint32_t info_index, int fd, struct st
                 *has_stat_out = fd >= 0;
             }
         }
-        // (The files with #pragma once alone: all the unit's files at each #include were a loop of 7% of
-        // front_segment's cycles in raddbg_main.c, #3743.)
-        for (uint32_t j = 0; info->identified != 0 && j < F->once_count && !seen; j += 1)
+        if (info->identified != 0)
         {
-            const uint32_t i = F->once_infos[j];
-            FrontFileInfo* const other = F->infos + i;
-            if (i != info_index)
+            // The files with #pragma once are entered as they are asked about, each one stat'd by its path once (#3743's
+            // list, #4381's table): the ones not entered yet are the ones marked since the last include.
+            bool ok = true;
+            while (ok && F->once_hashed < F->once_count)
             {
+                const uint32_t i = F->once_infos[F->once_hashed];
+                FrontFileInfo* const other = F->infos + i;
                 if (other->identified == 0)
                 {
                     struct stat status;
@@ -10153,7 +10229,17 @@ static bool front_once_seen(TapeFront* F, uint32_t info_index, int fd, struct st
                         other->identified = 1;
                     }
                 }
-                seen = other->identified != 0 && other->device == info->device && other->inode == info->inode;
+                if (other->identified != 0)
+                {
+                    ok = front_once_enter(F, other->device, other->inode, i + 1u);
+                }
+                F->once_hashed += 1;
+            }
+            if (ok && F->once_slots != 0)
+            {
+                bool found = false;
+                (void)front_once_find(F->once_table, F->once_slots - 1u, info->device, info->inode, &found);
+                seen = found;
             }
         }
     }
