@@ -202,6 +202,39 @@ struct AsmInstruction
     bool address32;
 };
 
+// What a mnemonic's spelling says of its instruction (#3452, asm_mnemonic_find): the catalogue's name of it, the
+// width and predicate its spelling carries, and which of the parser's rules it takes. An instruction's first of a
+// spelling works these out by comparing names; the others read them here.
+typedef struct AsmMnemonic AsmMnemonic;
+struct AsmMnemonic
+{
+    // The mnemonic as written, in 31 bytes with its zeros, then the syntax it was read in: the key.
+    uint8_t key[32];
+    String8 name;
+    int32_t predicate;
+    uint8_t width;
+    uint8_t source_width;
+    uint16_t flags;
+} __attribute__((aligned(64)));
+
+_Static_assert(sizeof(AsmMnemonic) == 64, "a mnemonic's facts are one cache line");
+
+#define BUSTER_ASM_MNEMONIC_USED 1u
+// The parser checks each operand's width against the suffix's.
+#define BUSTER_ASM_MNEMONIC_CHECKED 2u
+// An AT&T suffix gave the width, which the matcher checks against each form.
+#define BUSTER_ASM_MNEMONIC_SUFFIXED 4u
+// LEA: its memory operand is an address, and its suffix sizes the destination alone.
+#define BUSTER_ASM_MNEMONIC_ADDRESS 8u
+#define BUSTER_ASM_MNEMONIC_BRANCH 16u
+// A shift or double shift, whose AT&T count may be %cl beside a suffix of another width.
+#define BUSTER_ASM_MNEMONIC_COUNTED 32u
+// A shift or rotate, which shifts one operand by 1.
+#define BUSTER_ASM_MNEMONIC_SHIFT 64u
+#define BUSTER_ASM_MNEMONIC_XCHG 128u
+// An x87 name, whose stack operands asm_x87_operands completes.
+#define BUSTER_ASM_MNEMONIC_X87 256u
+
 typedef struct AsmOptions AsmOptions;
 struct AsmOptions
 {
@@ -411,6 +444,10 @@ struct AsmParser
     // The directives' keys (asm_directive_number), built at the source's first directive.
     uint64_t dot_keys[72] __attribute__((aligned(64)));
     bool dot_ready;
+    // The mnemonics met so far, by spelling and syntax (asm_mnemonic_find): a power of two of slots, at most half used.
+    AsmMnemonic* mnemonics;
+    uint32_t mnemonic_slots;
+    uint32_t mnemonic_count;
     uint32_t token_count;
     uint32_t at;
     uint32_t capacity;
@@ -2763,6 +2800,126 @@ static uint32_t asm_encoding_prefixes(AsmParser* parser, uint32_t end)
     return encoding;
 }
 
+// The rules a catalogue name takes (BUSTER_ASM_MNEMONIC_BRANCH and after).
+static uint32_t asm_mnemonic_rules(String8 name)
+{
+    static const char* const counted[] = { "shl", "shr", "sar", "rol", "ror", "shld", "shrd" };
+    static const char* const shifts[] = { "shl", "shr", "sar", "rol", "ror", "rcl", "rcr" };
+    uint32_t rules = asm_branch_mnemonic(name) ? BUSTER_ASM_MNEMONIC_BRANCH : 0;
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(counted); i += 1)
+    {
+        rules |= x86_match_name(name, counted[i]) ? BUSTER_ASM_MNEMONIC_COUNTED : 0;
+        rules |= x86_match_name(name, shifts[i]) ? BUSTER_ASM_MNEMONIC_SHIFT : 0;
+    }
+    rules |= x86_match_name(name, "xchg") ? BUSTER_ASM_MNEMONIC_XCHG : 0;
+    rules |= name.length != 0 && name.pointer[0] == 'f' ? BUSTER_ASM_MNEMONIC_X87 : 0;
+    return rules;
+}
+
+// A mnemonic whose instruction its spelling alone doesn't say, which the table therefore never holds: a prefix that
+// takes the next word (lock, notrack, bnd, rep and its kin), and a string instruction, whose operands may name its size
+// and its prefixes (asm_string_mnemonic, asm_string_operands: SSE's movsd and cmpsd are spelled as two of them).
+static bool asm_mnemonic_special(String8 text)
+{
+    static const char* const prefixes[] = { "lock", "notrack", "bnd" };
+    static const char* const strings[] = { "movs", "cmps", "stos", "lods", "scas", "ins", "outs" };
+    bool special = text.length >= 3 && memcmp(text.pointer, "rep", 3) == 0;
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(prefixes); i += 1)
+    {
+        special |= x86_match_name(text, prefixes[i]);
+    }
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(strings); i += 1)
+    {
+        const uint64_t length = strlen(strings[i]);
+        special |= (text.length == length || text.length == length + 1) && memcmp(text.pointer, strings[i], length) == 0;
+    }
+    return special;
+}
+
+// The table's key of a mnemonic: its bytes, which a masked load reads alone, and in the last byte the syntax, with
+// whether AT&T's movq has a vector register among its operands, which makes it SSE2's or MMX's and not mov's 64-bit
+// form. False for a name of more than 31 bytes, which no catalogue name is.
+static bool asm_mnemonic_key(const AsmParser* parser, String8 text, uint32_t end, __m256i* key)
+{
+    const bool keyed = text.length - 1 < 31;
+    *key = _mm256_setzero_si256();
+    if (keyed)
+    {
+        const __m256i name = _mm256_maskz_loadu_epi8(_bzhi_u32(UINT32_MAX, (uint32_t)text.length), text.pointer);
+        const bool movq = !parser->options.intel && (uint64_t)_mm256_extract_epi64(name, 0) == UINT64_C(0x71766f6d);
+        const uint8_t syntax = (uint8_t)(1 + (parser->options.intel ? 1 : 0) + (movq && asm_vector_operands(parser, end) ? 2 : 0));
+        *key = _mm256_mask_set1_epi8(name, UINT32_C(1) << 31, (char)syntax);
+    }
+    return keyed;
+}
+
+static uint32_t asm_mnemonic_slot(__m256i key, uint32_t slots)
+{
+    const uint64_t hash = (uint64_t)_mm256_extract_epi64(key, 0) * UINT64_C(0x9e3779b97f4a7c15) ^ (uint64_t)_mm256_extract_epi64(key, 1) * UINT64_C(0xc2b2ae3d27d4eb4f) ^
+                          (uint64_t)_mm256_extract_epi64(key, 3) * UINT64_C(0x165667b19e3779f9);
+    return (uint32_t)(hash >> 40) & (slots - 1);
+}
+
+// The facts of a mnemonic the table holds.
+static bool asm_mnemonic_find(const AsmParser* parser, __m256i key, AsmMnemonic* facts)
+{
+    bool found = false;
+    if (parser->mnemonic_slots != 0)
+    {
+        uint32_t slot = asm_mnemonic_slot(key, parser->mnemonic_slots);
+        while ((parser->mnemonics[slot].flags & BUSTER_ASM_MNEMONIC_USED) && _mm256_cmpneq_epi8_mask(key, _mm256_load_si256((const __m256i*)parser->mnemonics[slot].key)) != 0)
+        {
+            slot = (slot + 1) & (parser->mnemonic_slots - 1);
+        }
+        found = (parser->mnemonics[slot].flags & BUSTER_ASM_MNEMONIC_USED) != 0;
+        if (found)
+        {
+            *facts = parser->mnemonics[slot];
+        }
+    }
+    return found;
+}
+
+// Keep a mnemonic's facts under its key, in a table twice as large when this one would be more than half used. A table
+// the arena can't hold is no error: the next instruction of the spelling works its facts out again.
+static void asm_mnemonic_keep(AsmParser* parser, __m256i key, const AsmMnemonic* facts)
+{
+    if ((parser->mnemonic_count + 1) * 2 > parser->mnemonic_slots)
+    {
+        const uint32_t slots = parser->mnemonic_slots == 0 ? 64 : parser->mnemonic_slots * 2;
+        AsmMnemonic* table = BUSTER_ARENA_PUSH_ARRAY(parser->arena, AsmMnemonic, slots);
+        if (table != 0)
+        {
+            memset(table, 0, (uint64_t)slots * sizeof(AsmMnemonic));
+            for (uint32_t i = 0; i < parser->mnemonic_slots; i += 1)
+            {
+                if (parser->mnemonics[i].flags & BUSTER_ASM_MNEMONIC_USED)
+                {
+                    uint32_t slot = asm_mnemonic_slot(_mm256_load_si256((const __m256i*)parser->mnemonics[i].key), slots);
+                    while (table[slot].flags & BUSTER_ASM_MNEMONIC_USED)
+                    {
+                        slot = (slot + 1) & (slots - 1);
+                    }
+                    table[slot] = parser->mnemonics[i];
+                }
+            }
+            parser->mnemonics = table;
+            parser->mnemonic_slots = slots;
+        }
+    }
+    if ((parser->mnemonic_count + 1) * 2 <= parser->mnemonic_slots)
+    {
+        uint32_t slot = asm_mnemonic_slot(key, parser->mnemonic_slots);
+        while (parser->mnemonics[slot].flags & BUSTER_ASM_MNEMONIC_USED)
+        {
+            slot = (slot + 1) & (parser->mnemonic_slots - 1);
+        }
+        parser->mnemonics[slot] = *facts;
+        _mm256_store_si256((__m256i*)parser->mnemonics[slot].key, key);
+        parser->mnemonic_count += 1;
+    }
+}
+
 static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
 {
     const uint32_t location = parser->tokens[parser->at].start;
@@ -2775,45 +2932,70 @@ static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
         AsmInstruction* instruction = &parser->instructions[parser->instruction_count++];
         *instruction = (AsmInstruction){.location = location};
         instruction->request.encoding = encoding;
-        instruction->request.mnemonic = asm_token_text(parser, parser->at++);
-        String8* name = &instruction->request.mnemonic;
-        asm_lock_mnemonic(parser, name, end);
-        asm_prefixed_mnemonic(parser, name, end);
-        instruction->rep_scan = asm_string_mnemonic(parser, name, end);
-        instruction->written = asm_token_text(parser, parser->at - 1);
+        const String8 text = asm_token_text(parser, parser->at++);
+        instruction->written = text;
+        __m256i key;
+        const bool keyed = asm_mnemonic_key(parser, text, end, &key);
+        AsmMnemonic facts = { 0 };
         uint8_t string_prefixes[2];
-        const uint32_t string_prefix_count = asm_string_operands(parser, name, end, string_prefixes);
-        const int32_t predicate = asm_compare_predicate(name);
-        uint32_t width = 0;
-        uint32_t source_width = 0;
-        // A complete alias keeps its last letter: jnb, jnl and sal end in suffix letters.
-        bool known = asm_alias(name) || (!parser->options.intel && asm_att_extension(name, &width, &source_width));
-        // Whether the parser checks each operand's width against the suffix's: a move's extension (movzbl, both widths),
-        // the x87's memory width and LEA's destination. Any other suffix the matcher checks against each form.
-        bool checked = width != 0;
-        if (!parser->options.intel && !known && name->length > 1)
+        uint32_t string_prefix_count = 0;
+        if (!keyed || !asm_mnemonic_find(parser, key, &facts))
         {
-            // Strip suffixes only when the full mnemonic has no catalogue name, and movq's (mov's 64-bit form) unless an
-            // XMM operand makes it SSE2's. A name whose forms the target refuses is still that instruction's.
-            const uint32_t bucket = x86_match_bucket(parser->index, *name);
-            known = parser->index->name_rows[bucket] != 0 && (!x86_match_name(*name, "movq") || asm_vector_operands(parser, end));
-            if (!known)
+            facts.name = text;
+            String8* spelled = &facts.name;
+            asm_lock_mnemonic(parser, spelled, end);
+            asm_prefixed_mnemonic(parser, spelled, end);
+            instruction->rep_scan = asm_string_mnemonic(parser, spelled, end);
+            instruction->written = asm_token_text(parser, parser->at - 1);
+            string_prefix_count = asm_string_operands(parser, spelled, end, string_prefixes);
+            facts.predicate = asm_compare_predicate(spelled);
+            uint32_t width = 0;
+            uint32_t source_width = 0;
+            // A complete alias keeps its last letter: jnb, jnl and sal end in suffix letters.
+            bool known = asm_alias(spelled) || (!parser->options.intel && asm_att_extension(spelled, &width, &source_width));
+            // Whether the parser checks each operand's width against the suffix's: a move's extension (movzbl, both
+            // widths), the x87's memory width and LEA's destination. Any other suffix the matcher checks against each form.
+            bool checked = width != 0;
+            bool suffixed = false;
+            if (!parser->options.intel && !known && spelled->length > 1)
             {
-                bool x87 = false;
-                width = asm_att_suffix(parser->index, name, &x87);
-                source_width = x87 ? width : 0;
-                checked = x87;
-                instruction->suffixed = width != 0 && !x87;
-                asm_alias(name);
+                // Strip suffixes only when the full mnemonic has no catalogue name, and movq's (mov's 64-bit form) unless
+                // an XMM operand makes it SSE2's. A name whose forms the target refuses is still that instruction's.
+                const uint32_t bucket = x86_match_bucket(parser->index, *spelled);
+                known = parser->index->name_rows[bucket] != 0 && (!x86_match_name(*spelled, "movq") || asm_vector_operands(parser, end));
+                if (!known)
+                {
+                    bool x87 = false;
+                    width = asm_att_suffix(parser->index, spelled, &x87);
+                    source_width = x87 ? width : 0;
+                    checked = x87;
+                    suffixed = width != 0 && !x87;
+                    asm_alias(spelled);
+                }
+            }
+            // LEA's memory operand is an address, not a load: its suffix sizes the destination register alone.
+            const bool lea = x86_match_name(*spelled, "lea");
+            checked |= lea && width != 0;
+            suffixed &= !lea;
+            facts.width = (uint8_t)width;
+            facts.source_width = (uint8_t)source_width;
+            facts.flags = (uint16_t)(BUSTER_ASM_MNEMONIC_USED | (checked ? BUSTER_ASM_MNEMONIC_CHECKED : 0) | (suffixed ? BUSTER_ASM_MNEMONIC_SUFFIXED : 0) |
+                                     (lea ? BUSTER_ASM_MNEMONIC_ADDRESS : 0) | asm_mnemonic_rules(*spelled));
+            if (keyed && !asm_mnemonic_special(text))
+            {
+                asm_mnemonic_keep(parser, key, &facts);
             }
         }
-        // LEA's memory operand is an address, not a load: its suffix sizes the destination register alone.
-        const bool address = x86_match_name(*name, "lea");
-        checked |= address && width != 0;
-        instruction->suffixed &= !address;
+        instruction->request.mnemonic = facts.name;
+        const int32_t predicate = facts.predicate;
+        const uint32_t width = facts.width;
+        const uint32_t source_width = facts.source_width;
+        const bool checked = (facts.flags & BUSTER_ASM_MNEMONIC_CHECKED) != 0;
+        const bool address = (facts.flags & BUSTER_ASM_MNEMONIC_ADDRESS) != 0;
+        instruction->suffixed = (facts.flags & BUSTER_ASM_MNEMONIC_SUFFIXED) != 0;
         // Extension forms describe their source memory width; the destination is fixed by its register class.
         instruction->request.width = address ? 0 : source_width != 0 ? source_width : width;
-        instruction->branch = asm_branch_mnemonic(*name);
+        instruction->branch = (facts.flags & BUSTER_ASM_MNEMONIC_BRANCH) != 0;
         uint32_t begins[4];
         uint32_t ends[4];
         uint32_t first = parser->at;
@@ -2867,8 +3049,8 @@ static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
                     operand->mode |= BUSTER_X86_MODE_DISP32;
                 }
             }
-            const bool shift = x86_match_name(*name, "shl") || x86_match_name(*name, "shr") || x86_match_name(*name, "sar") || x86_match_name(*name, "rol") || x86_match_name(*name, "ror") || x86_match_name(*name, "shld") || x86_match_name(*name, "shrd");
-            const bool count_register = !parser->options.intel && i == 0 && shift && operand->kind == X86_OPERAND_REGISTER && operand->class == BUSTER_X86_CLASS_GPR8 && operand->reg == 1;
+            const bool counted = (facts.flags & BUSTER_ASM_MNEMONIC_COUNTED) != 0;
+            const bool count_register = !parser->options.intel && i == 0 && counted && operand->kind == X86_OPERAND_REGISTER && operand->class == BUSTER_X86_CLASS_GPR8 && operand->reg == 1;
             if (checked && width != 0 && operand->kind != X86_OPERAND_IMMEDIATE && !count_register && !(address && operand->kind == X86_OPERAND_MEMORY))
             {
                 const uint32_t expected_width = i == 0 && source_width != 0 ? source_width : width;
@@ -2885,12 +3067,7 @@ static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
         }
         // A shift or rotate of one operand shifts it by 1, as GNU as reads `shrl %ecx` (clang's x >> 1): the count written
         // out, which takes D1's form.
-        static const char* const shifts[] = { "shl", "shr", "sar", "rol", "ror", "rcl", "rcr" };
-        bool shift = false;
-        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(shifts); i += 1)
-        {
-            shift |= x86_match_name(*name, shifts[i]);
-        }
+        const bool shift = (facts.flags & BUSTER_ASM_MNEMONIC_SHIFT) != 0;
         // A compare-predicate name's predicate is the immediate (asm_compare_predicate): first in AT&T, last in Intel.
         if (parser->result.error == 0 && predicate >= 0)
         {
@@ -2934,11 +3111,14 @@ static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
                 instruction->expressions[j] = expression;
             }
         }
-        asm_x87_operands(parser, &instruction->request);
+        if (facts.flags & BUSTER_ASM_MNEMONIC_X87)
+        {
+            asm_x87_operands(parser, &instruction->request);
+        }
         // An exchange of two general registers is commutative: with the accumulator first (Intel's order), its operands
         // swap, so that the accumulator's one-byte form (90+r) can take it, as GNU as encodes `xchg rax, rcx` (#1134).
         X86Operand* exchanged = instruction->request.operands;
-        if (encoding == 0 && x86_match_name(*name, "xchg") && instruction->request.count == 2 && exchanged[0].kind == X86_OPERAND_REGISTER && exchanged[1].kind == X86_OPERAND_REGISTER &&
+        if (encoding == 0 && (facts.flags & BUSTER_ASM_MNEMONIC_XCHG) && instruction->request.count == 2 && exchanged[0].kind == X86_OPERAND_REGISTER && exchanged[1].kind == X86_OPERAND_REGISTER &&
             exchanged[0].class >= BUSTER_X86_CLASS_GPR16 && exchanged[0].class <= BUSTER_X86_CLASS_GPR64 && exchanged[1].class == exchanged[0].class && exchanged[0].reg == 0 &&
             exchanged[1].reg != 0)
         {

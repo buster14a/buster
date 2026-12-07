@@ -8,7 +8,9 @@ requirements. [Command index](README.md).
 
 - `src/buster/compiler/assembler.c` is the callable GNU assembly frontend, in
   AVX-512 (its layout's passes take sixteen events at a time, #3429; a directive is found by one compare of its
-  name with all of them, #4363, which `asm_test_directive_numbers` checks against the table read a name at a time),
+  name with all of them, #4363, which `asm_test_directive_numbers` checks against the table read a name at a time;
+  a mnemonic's facts are kept from its first instruction, #3452, and `asm_test_mnemonic_table` checks that an
+  instruction's bytes are the same with them),
   with shared form
   matching in `x86_match.c`, whose value immediates follow #221's rule
   (`x86_immediate_encodes`). Its syntax is
