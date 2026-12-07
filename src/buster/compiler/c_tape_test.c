@@ -680,6 +680,26 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    short s = 70000;\n    return x + s;\n}\n",
     },
     {
+        .name = "a decimal constant made a signed char of its width, which clang takes for no bit pattern (-Wconstant-conversion)",
+        .source = "long run(long x)\n{\n    signed char c = 226;\n    return x + c;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a hexadecimal constant an operation made, made a signed char of its width (-Wconstant-conversion)",
+        .source = "long run(long x)\n{\n    signed char c = 0xe2 + 0;\n    return x + c;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a character's 0 made a pointer, a static table's entry of one token (-Wnon-literal-null-conversion)",
+        .source = "static char* table[] = { 0, '\\0' };\nlong run(long x)\n{\n    return x + (table[1] == 0);\n}\n",
+        .reason = "-Wnon-literal-null-conversion",
+    },
+    {
+        .name = "a hexadecimal constant wider than the signed char it is made (-Wconstant-conversion)",
+        .source = "long run(long x)\n{\n    signed char c = 0x1e2;\n    return x + c;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
         .name = "a narrowing value inside a group of signed char initializers",
         .source = "signed char bytes[] = { 0,1,2,3,4,5,6,7,128,9,10,11,12,13,14,15, };\n",
     },

@@ -75,10 +75,11 @@ through `testfixture` (below).
   Tier 0 (`--no-tape`), `--tier1` and the tape path. The tape path's build is
   the one command the others are, with `--tape` (#3817: a command that links
   compiles its units by that path and links their objects from memory). It
-  must be that path's: `BUSTER_TEST_TAPE_BAILS` must not list `sqlite3.c`, nor
-  a link of the path's objects that failed (a unit that path leaves is the
-  full pipeline's, which Tier 0's build already is; `shell.c` may be either's,
-  and the command says which). Each unit the path took is then compiled alone
+  must be that path's: `BUSTER_TEST_TAPE_BAILS` must not list `sqlite3.c` or
+  `shell.c`, nor a link of the path's objects that failed (a unit that path
+  leaves is the full pipeline's, which Tier 0's build already is; `shell.c`
+  was left until the path kept clang's quiet same-width bit patterns,
+  `zCtrlPik[0] = 0xe2`). Each unit is then compiled alone
   by `-c --tape` and by `-c --tape-pipe` (#3743, the front on a thread of its
   own), which must write the same bytes; its line says so and whether it
   piped (`--tape-pipe's sqlite3.c: --tape's object, piped (49 windows)`), and

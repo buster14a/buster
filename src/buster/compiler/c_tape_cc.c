@@ -418,6 +418,7 @@ static inline bool tape_cc_constant_token(TapeCC* cc, TapeValue* out)
     const uint32_t after = tape_cc_peek(cc, 1);
     const uint32_t kind = tape_cc_peek(cc, 0);
     bool taken = false;
+    uint32_t shape = 0;
     if (after == TAPE_COMMA || after == TAPE_RBRACE)
     {
         const uint32_t word = cc->data[cc->pos];
@@ -438,13 +439,15 @@ static inline bool tape_cc_constant_token(TapeCC* cc, TapeValue* out)
         else if (kind == TAPE_NUMBER)
         {
             *out = tape_cc_number_operand(cc, cc->tape->numbers + word);
+            shape = tape_cc_number_shape(cc->tape->numbers + word);
             taken = cc->bail == NULL;
         }
         if (taken)
         {
-            // (As the engine's first step does, tape_cc_push_op: an entry starts with no operation of its own. What
-            // the store asks of the value reads that shape, and the entry before may have left one.)
-            cc->last = 0;
+            // (As the engine's first step does, tape_cc_push_op: an entry starts with no operation of its own, and the
+            // operand's spelling is its shape. What the store asks of the value reads that shape, and the entry before
+            // may have left one.)
+            cc->last = shape;
             cc->pos += 1;
         }
     }
@@ -2324,7 +2327,8 @@ static __attribute__((noinline)) void tape_cc_init_raw_bytes(TapeCC* cc, TapeIni
         if (sub_class == TAPE_CLASS_I8 && rb.max_byte > 127u)
         {
             const TapeValue literal = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = (int64_t)rb.max_byte };
-            tape_cc_conversion_check(cc, &literal, sub_type, 0, BUSTER_TAPE_GATE_NONE);
+            // (A raw run's bytes are written 0xHH: bit patterns, which a signed char takes quietly.)
+            tape_cc_conversion_check(cc, &literal, sub_type, BUSTER_TAPE_LAST_BIT_PATTERN, BUSTER_TAPE_GATE_NONE);
         }
         uint8_t* const bytes = tape_cc_static_bytes(cc, target, sub_offset + n);
         if (cc->bail == NULL)

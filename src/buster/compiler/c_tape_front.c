@@ -1821,14 +1821,19 @@ static __attribute__((noinline)) const uint8_t* front_number(TapeFront* F, const
                 type = longs == 1 ? TAPE_NUMBER_ULONG : TAPE_NUMBER_ULLONG;
             }
         }
-        if (ok && type == TAPE_NUMBER_INT)
+        // A hexadecimal, octal or binary constant is a bit pattern (BUSTER_TAPE_NUMBER_BIT_PATTERN): an int of one at a
+        // narrower type's edge is a TAPE_NUMBER that says so. Only a signed one's mark is read, and an unsigned one keeps
+        // its spelling's offset, which a directive's evaluation reads (front_evaluate_unsigned). (A 0 is none: `p = 0L`
+        // is a null pointer constant, which no mark may make one an operation made.)
+        const bool pattern = base != 10u && value != 0 && (type == TAPE_NUMBER_INT || type == TAPE_NUMBER_LONG || type == TAPE_NUMBER_LLONG);
+        if (ok && type == TAPE_NUMBER_INT && !(pattern && BUSTER_TAPE_BIT_PATTERN_EDGE(value)))
         {
             kind = TAPE_INT;
             data = (uint32_t)value;
         }
         else if (ok)
         {
-            data = front_number_add(F, value, type, (uint32_t)(q - F->text));
+            data = front_number_add(F, value, type, pattern ? BUSTER_TAPE_NUMBER_BIT_PATTERN : (uint32_t)(q - F->text));
         }
     }
     *out_kind = ok ? (uint8_t)kind : TAPE_FRONT_UNTAKEN;
@@ -2086,7 +2091,8 @@ static inline bool front_hex_int(const uint8_t* text, uint32_t length, uint32_t*
 static __attribute__((noinline)) uint8_t front_lex_number(TapeFront* F, const uint8_t* q, uint32_t length, uint32_t* data)
 {
     uint8_t kind = TAPE_INT;
-    if (!(length >= 3u && length <= 10u && q[0] == '0' && (q[1] | 0x20u) == 'x' && front_hex_int(q + 2, length - 2u, data)))
+    // (One at a narrower type's edge is front_number's, which marks it a bit pattern.)
+    if (!(length >= 3u && length <= 10u && q[0] == '0' && (q[1] | 0x20u) == 'x' && front_hex_int(q + 2, length - 2u, data) && !BUSTER_TAPE_BIT_PATTERN_EDGE(*data)))
     {
         if (front_number(F, q, &kind, data) != q + length)
         {
@@ -2151,7 +2157,12 @@ static __attribute__((noinline)) uint8_t front_lex_numbers(TapeFront* F, uint8_t
         hex = _mm512_maddubs_epi16(hex, _mm512_set1_epi16(0x0110));
         hex = _mm512_madd_epi16(hex, _mm512_set1_epi32(0x00010100));
         hex = _mm512_add_epi64(_mm512_slli_epi64(_mm512_and_si512(hex, _mm512_set1_epi64(0xffffffff)), 16), _mm512_srli_epi64(hex, 32));
-        const __mmask8 taken = decimal | hexadecimal;
+        // One at a narrower type's edge, 0x80 to 0xff or 0x8000 to 0xffff, is front_lex_number's, which marks it a bit
+        // pattern (BUSTER_TAPE_BIT_PATTERN_EDGE).
+        const __m512i hex_value = _mm512_and_si512(hex, _mm512_set1_epi64(0xffffffff));
+        const __mmask8 hex_edge = _mm512_cmpeq_epi64_mask(_mm512_srli_epi64(hex_value, 7), _mm512_set1_epi64(1)) |
+                                  _mm512_cmpeq_epi64_mask(_mm512_srli_epi64(hex_value, 15), _mm512_set1_epi64(1));
+        const __mmask8 taken = decimal | (hexadecimal & (__mmask8)~hex_edge);
         uint32_t values[8];
         _mm256_storeu_si256((__m256i*)values, _mm512_cvtepi64_epi32(_mm512_mask_blend_epi64(hexadecimal, value, hex)));
         for (uint32_t j = 0; j < n; j += 1)
@@ -6794,7 +6805,9 @@ static bool front_evaluate_unsigned(const TapeFront* F, TapeNumber number)
 {
     const bool unsigned_type = number.type == TAPE_NUMBER_UINT || number.type == TAPE_NUMBER_ULONG || number.type == TAPE_NUMBER_ULLONG;
     bool result = unsigned_type;
-    if (__builtin_expect(number.type == TAPE_NUMBER_UINT && number.bits > UINT64_C(0x7fffffff) && number.text != BUSTER_TAPE_NUMBER_NULL_CHAR, 0))
+    if (__builtin_expect(number.type == TAPE_NUMBER_UINT && number.bits > UINT64_C(0x7fffffff) && number.text != BUSTER_TAPE_NUMBER_NULL_CHAR &&
+                             number.text != BUSTER_TAPE_NUMBER_BIT_PATTERN,
+                         0))
     {
         const uint8_t* const q = F->text + number.text;
         const uint8_t* const end = front_is_digit(*q) ? front_number_end(F, q) : q;

@@ -6324,3 +6324,27 @@
           "    return r * 100 + (long)__builtin_offsetof(struct T, d[1].c[1]) + (long)__builtin_offsetof(struct T, b[2]);\n"
           "}\n",
     },
+    {
+        .name = "hexadecimal, octal and binary constants made a signed type of their width, which clang keeps quiet as bit patterns (-Wconstant-conversion)",
+        .argument = 1,
+        .expected = -794,
+        .source = "static signed char table[] = { 1, 0xe2, 0x90, 2 };\n"
+                  "static short words[] = { 0x8000, 0xffff };\n"
+                  "static long take(signed char c, short s)\n"
+                  "{\n"
+                  "    return c * 3 + s;\n"
+                  "}\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    signed char c = 0xe2;\n"
+                  "    short s = 0x8000;\n"
+                  "    signed char b = 0b10010000;\n"
+                  "    signed char o = (0342);\n"
+                  "    signed char l = 0xe2L;\n"
+                  "    int i = 0x80000000L;\n"
+                  "    s += 0xffff;\n"
+                  "    signed char k = (take(1, 2), 0x90);\n"
+                  "    return x + c + s + b + o + l + k + (i < 0) + table[1] + table[2] + words[0] + words[1] + take(0x90, 0xfffe);\n"
+                  "}\n",
+        .loud = true,
+    },

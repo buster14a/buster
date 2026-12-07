@@ -94,15 +94,20 @@ _Static_assert(BUSTER_TAPE_LAST_MODIFIED == 1u << BUSTER_TAPE_LAST_MODIFIED_SHIF
 // clang's -Waddress-of-packed-member wherever the address is an operator's operand, but a cast's to an integer or to
 // a pointer to bytes or void, or is converted to a pointer type the member's isn't (which its packed view leaves for).
 #define BUSTER_TAPE_LAST_PACKED 0x400000u
+// An integer constant written in hexadecimal, octal or binary (BUSTER_TAPE_NUMBER_BIT_PATTERN), through parentheses and
+// a comma's right operand but no operator: its conversion to a signed type of as many bits as it needs is quiet, as
+// clang's is (tape_cc_conversion_check).
+#define BUSTER_TAPE_LAST_BIT_PATTERN 0x800000u
 // Whether a statement's condition (an if's, a while's, a do's, a for's) is a plain assignment, or an == in parentheses
 // whose left operand is an object: clang's -Wparentheses and -Wparentheses-equality, which leave the unit (#3820).
 #define BUSTER_TAPE_CONDITION_QUESTIONED(cc) (((cc)->last & (BUSTER_TAPE_LAST_ASSIGN | BUSTER_TAPE_LAST_PAREN_EQ)) != 0)
 #define BUSTER_TAPE_CONDITION_QUESTIONED_REASON "a condition that is an assignment, or an == in parentheses (-Wparentheses, -Wparentheses-equality)"
 
-// What parentheses keep: the effects, a constant's sign bits (unless a comma is the value inside them), the truth.
+// What parentheses keep: the effects, a constant's sign bits (unless a comma is the value inside them), its spelling as
+// a bit pattern (a comma's too: clang's check of a conversion looks at a comma's right operand), the truth.
 #define BUSTER_TAPE_LAST_THROUGH_PARENS (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_NORETURN | BUSTER_TAPE_LAST_MUST_USE | BUSTER_TAPE_LAST_SIGN_BITS | BUSTER_TAPE_LAST_TRUTH | \
                                          BUSTER_TAPE_LAST_CAST | BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH | BUSTER_TAPE_LAST_FROM_FLOAT | \
-                                         BUSTER_TAPE_LAST_FROM_DOUBLE | BUSTER_TAPE_LAST_MODIFIED | BUSTER_TAPE_LAST_PACKED)
+                                         BUSTER_TAPE_LAST_FROM_DOUBLE | BUSTER_TAPE_LAST_MODIFIED | BUSTER_TAPE_LAST_PACKED | BUSTER_TAPE_LAST_BIT_PATTERN)
 
 // Whether a value an expression statement or a comma's left operand discards is the full pipeline's -Wunused-value (an
 // operation without an effect) or -Wunused-result (a warn_unused_result call's) where it is evaluated, which leaves
@@ -287,9 +292,10 @@ static bool tape_cc_address_known(const TapeCC* cc, const TapeValue* v)
 // _Bool from other than 0 or 1) and -Wbitfield-constant-conversion (a constant a bit-field doesn't hold, where unary
 // - or ~ made it, by its significant bits). A conditional's arms are each converted (clang's CheckConditionalOperator):
 // its constant ones ride on its value as a summary, BUSTER_TAPE_VALUE_ARMS. The path leaves such units to the full
-// pipeline, more often than it must: a same-width constant written in hex or octal (`signed char c = 0xff`, which
-// clang keeps quiet as a bit pattern), a floating constant that is no literal (`int i = 2.5 * 2`), a conditional's
-// arm near a width's edge, and an assignment's value (`char c = i = 300`).
+// pipeline, more often than it must: a floating constant that is no literal (`int i = 2.5 * 2`), a conditional's arm
+// near a width's edge (`char c = x ? 0xe2 : 0`), and an assignment's value (`char c = i = 300`). A same-width constant
+// written in hex, octal or binary (`signed char c = 0xff`), which clang keeps quiet as a bit pattern, is quiet here too
+// (BUSTER_TAPE_LAST_BIT_PATTERN).
 
 // A conditional's constant arms, in its value's flags above DIRTY and WIDE_SIGNED. Bits 2-5, a step: up to 10, the most
 // bits a non-negative integer arm needs, by steps at the targets' widths, with its type's signedness where it fills one;
@@ -448,6 +454,8 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
 {
     const uint32_t from = tape_cc_class(cc, v->type);
     uint32_t to = tape_cc_class(cc, to_type);
+    // A bit pattern's same width is quiet but in a bit-field, whose checks are -Wbitfield-constant-conversion's.
+    const bool pattern = (shape & BUSTER_TAPE_LAST_BIT_PATTERN) != 0 && to != TAPE_CLASS_BITFIELD;
     const char* reason = NULL;
     bool gated = false;
     if (to == TAPE_CLASS_BITFIELD)
@@ -492,7 +500,8 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
             const uint32_t bits = tape_imm_bits(cc, from, v, &negative);
             const uint32_t width = tape_class_sizes[to] * 8u;
             const bool src_signed = tape_class_in(from, BUSTER_TAPE_CLASSES_SIGNED) || from == TAPE_CLASS_I128;
-            const bool quiet = negative ? bits <= width : (bits < width || (bits == width && (!tape_class_in(to, BUSTER_TAPE_CLASSES_SIGNED) || !src_signed)));
+            // (A bit pattern as wide as the target, `char c = 0xe2`, is quiet too: BUSTER_TAPE_NUMBER_BIT_PATTERN.)
+            const bool quiet = negative ? bits <= width : (bits < width || (bits == width && (!tape_class_in(to, BUSTER_TAPE_CLASSES_SIGNED) || !src_signed || pattern)));
             reason = quiet ? NULL : "an integer constant an implicit conversion changes (-Wconstant-conversion)";
             gated = true;
         }

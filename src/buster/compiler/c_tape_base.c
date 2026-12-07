@@ -55,7 +55,8 @@ typedef enum TapeKind
     TAPE_END = 0,          // past a window's last token: tape_refill has more, or leaves TAPE_EOF
     TAPE_EOF,              // the unit's end
     TAPE_IDENT,            // data: the identifier's id (TapeIdents)
-    TAPE_INT,              // data: the value of a constant of type int that fits 31 bits (decimal, octal, hex, character)
+    TAPE_INT,              // data: the value of a constant of type int that fits 31 bits (decimal, octal, hex, character;
+                           // not a hexadecimal, octal or binary one at a narrower type's edge, BUSTER_TAPE_NUMBER_BIT_PATTERN)
     TAPE_NUMBER,           // data: index into Tape.numbers, every other arithmetic constant
     TAPE_STRING,           // data: index into Tape.strings, one string literal (adjacent ones are separate tokens)
 
@@ -1129,6 +1130,12 @@ typedef enum TapeNumberType
 
 // An integer zero from a character literal keeps its spelling kind for pointer comparisons.
 #define BUSTER_TAPE_NUMBER_NULL_CHAR UINT32_MAX
+// A nonzero integer constant written in hexadecimal, octal or binary: a bit pattern, whose conversion to a signed type of
+// as many bits as its value needs clang keeps quiet (its isSameWidthConstantConversion; `char c = 0xe2` is quiet,
+// `char c = 226` -Wconstant-conversion). An int of these that a narrower type's width would hold so, 0x80 to 0xff
+// and 0x8000 to 0xffff (BUSTER_TAPE_BIT_PATTERN_EDGE), is a TAPE_NUMBER rather than a TAPE_INT, to carry the mark.
+#define BUSTER_TAPE_NUMBER_BIT_PATTERN (UINT32_MAX - 1u)
+#define BUSTER_TAPE_BIT_PATTERN_EDGE(value) (((value) >> 7) == 1u || ((value) >> 15) == 1u)
 
 typedef struct TapeNumber TapeNumber;
 struct TapeNumber
