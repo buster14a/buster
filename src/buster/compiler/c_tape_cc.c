@@ -3058,8 +3058,10 @@ static __attribute__((noinline, cold)) void tape_cc_format_attribute_check(TapeC
 // count, where compatibility would let them differ. clang's "typedef redefinition with different types".
 static __attribute__((noinline, cold)) void tape_cc_typedef_again(TapeCC* cc, uint32_t before, uint32_t type)
 {
-    // (An enum and its integer type are compatible, but a typedef named again must be the same type: one enum's.)
-    bool same = tape_cc_types_compatible(cc, before, type) && ((before & ~15u) >= BUSTER_TAPE_ENUM_HANDLE) == ((type & ~15u) >= BUSTER_TAPE_ENUM_HANDLE);
+    // (An enum and its integer type are compatible, but a typedef named again must be the same type: one enum's. A
+    // scalar and its aligned view are too, but which alignment the name then has is clang's to say, #4329.)
+    bool same = tape_cc_types_compatible(cc, before, type) && ((before & ~15u) >= BUSTER_TAPE_ENUM_HANDLE) == ((type & ~15u) >= BUSTER_TAPE_ENUM_HANDLE) &&
+                tape_cc_align(cc, before) == tape_cc_align(cc, type);
     for (uint32_t steps = 0; same && steps < 8u && ((before | type) & BUSTER_TAPE_TYPE_DEPTH) == 0; steps += 1)
     {
         const TapeType* const a = cc->types + (before >> BUSTER_TAPE_TYPE_SHIFT);
@@ -3668,10 +3670,11 @@ static bool tape_cc_object_const(const TapeCC* cc, uint32_t type)
     return (element & BUSTER_TAPE_TYPE_DEPTH) == 0 && (element & BUSTER_TAPE_TYPE_CONST) != 0;
 }
 
-// The x86-64 ABI gives a standalone large array 16-byte alignment by default (#978).
+// The x86-64 ABI gives a standalone large array 16-byte alignment by default (#978). An object of an aligned view's
+// type has its original's, as clang gives it (#4329).
 static inline uint32_t tape_cc_object_align(const TapeCC* cc, uint32_t type, uint32_t cls, uint32_t size, uint32_t wanted)
 {
-    const uint32_t natural = tape_cc_align(cc, type);
+    const uint32_t natural = __builtin_expect(tape_cc_is_aligned_view(cc, type), 0) ? tape_cc_view_natural_align(cc, type) : tape_cc_align(cc, type);
     const uint32_t alignment = wanted == 0 && size >= 16u && cls == TAPE_CLASS_ARRAY ? 16u : wanted;
     return alignment > natural ? alignment : natural;
 }
@@ -4940,6 +4943,8 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_vector_typedef(TapeCC* c
     const uint32_t applied = (declared != 0) + (specified != 0);
     cc->vector_pending -= applied < cc->vector_pending ? applied : cc->vector_pending;
     uint32_t result = BUSTER_TAPE_T_UNSUPPORTED;
+    // (A vector of an aligned typedef's scalars is a vector of the scalars, #4329.)
+    type = tape_cc_unview(cc, type);
     const uint32_t cls = tape_cc_class(cc, type);
     const uint32_t element_size = tape_cc_size(cc, type);
     if (spec->storage != TAPE_STORAGE_TYPEDEF)
@@ -5800,6 +5805,10 @@ static bool tape_cc_declaration(TapeCC* cc)
             {
                 tape_cc_bail(cc, "a typedef with an alignment of its own");
             }
+            else if (__builtin_expect(wanted_align != 0 && wanted_align < tape_cc_align(cc, type), 0) && cls != TAPE_CLASS_UNSUPPORTED)
+            {
+                type = tape_cc_aligned_view(cc, type, wanted_align);
+            }
             // A file-scope typedef named again must name the same type (#3820): another handle is looked at.
             if (__builtin_expect(cc->scope_depth == 0 && cc->bindings[name].kind == TAPE_VALUE_TYPEDEF && cc->bindings[name].type != type, 0))
             {
@@ -5815,8 +5824,10 @@ static bool tape_cc_declaration(TapeCC* cc)
                 tape_cc_enum_name(cc, type, name);
             }
 #if BUSTER_TAPE_DWARF
-            // (A type the declaration changed after its declarator, a vector's or an aligned record's, is spelled by its handle.)
-            tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF, .flags = own_const, .sym = tape_dwarf_typedef(cc, name, type == declarator.type ? declarator.dtype : type, declarator.place) });
+            // (A type the declaration changed after its declarator, a vector's or an aligned record's, is spelled by its handle;
+            // a scalar's aligned view, which -g's types don't tell from its scalar, by the declarator's type.)
+            const bool spelled = type == declarator.type || tape_cc_unview(cc, type) != type;
+            tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF, .flags = own_const, .sym = tape_dwarf_typedef(cc, name, spelled ? declarator.dtype : type, declarator.place) });
 #else
             tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF, .flags = own_const });
 #endif

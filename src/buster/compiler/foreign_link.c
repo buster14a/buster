@@ -103,14 +103,16 @@ static __attribute__((unused)) ForeignLinkResult foreign_link_build(ForeignLink*
 static __attribute__((unused)) ForeignLinkResult foreign_link_build_dynamic(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, String8 interpreter);
 // What the caller asks of a conversion: for a static link, the entry's name and the caller's word that the output's own
 // startup applies its IRELATIVE relocations (link-foreign's --startup-applies-irelative), which the conversion asks
-// only when glibc's startup doesn't (foreign_link_startup_applies); and whether the output leaves the inputs' DWARF out
-// (link-foreign's -S and -s), which then isn't built (foreign_debug_build).
+// only when glibc's startup doesn't (foreign_link_startup_applies); whether the output leaves the inputs' DWARF out
+// (link-foreign's -S and -s), which then isn't built (foreign_debug_build); and whether its sections of strings are
+// concatenated, a copy of each string an object, rather than merged (link-foreign's --no-merge-debug-strings).
 typedef struct ForeignLinkOptions ForeignLinkOptions;
 struct ForeignLinkOptions
 {
     String8 entry;
     bool applies_irelative;
     bool strip_debug;
+    bool concatenate_debug_strings;
 };
 
 // `interpreter` is a dynamic PIE's alone. A shared library's soname is its caller's to set in the result's
@@ -2161,7 +2163,7 @@ static void foreign_link_build_debug(ForeignLinkBuild* build)
 {
     if (build->result.error == FOREIGN_LINK_ERROR_NONE && !build->options.strip_debug)
     {
-        build->result = foreign_debug_build(build->output, build->foreign, build->order, build->arena);
+        build->result = foreign_debug_build(build->output, build->foreign, build->order, !build->options.concatenate_debug_strings, build->arena);
     }
     scratch_end(build->scratch);
 }
