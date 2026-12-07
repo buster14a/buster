@@ -518,6 +518,7 @@ struct TapeUndo
 {
     uint32_t ident;            // bit 31: a tag's binding
     uint32_t tag;              // the tag's binding before
+    uint32_t tag_mark;         // the tag's tag_marks entry before
     TapeValue value;           // the name's binding before
 };
 
@@ -726,6 +727,7 @@ struct TapeCC
     // Bindings.
     TapeValue* bindings;       // by identifier
     uint32_t* tags;            // by identifier: a record's or enum's type, 0 for none
+    uint32_t* tag_marks;       // by identifier: the undo index of the tag's binding plus 1, 0 at file scope or none
     uint32_t* globals;         // by identifier: its object symbol at file scope, 0 for none
     uint8_t* type_classes;     // by type base index
     TapeType* types;

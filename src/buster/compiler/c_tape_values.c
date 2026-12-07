@@ -645,6 +645,25 @@ static inline bool tape_cc_record_copy_compatible(const TapeCC* cc, uint32_t a, 
     return compatible;
 }
 
+// Two function types of which one (at least) has no prototype, with compatible results (C11 6.7.6.3p15, #4343): the
+// prototype isn't variadic and each of its parameters' types is its own default promotion (not _Bool, a char, a short
+// or a float), and the one without a prototype has no parameters (a definition's would be compared promoted: wider).
+static __attribute__((noinline, cold)) bool tape_cc_unprototyped_compatible(const TapeCC* cc, const TapeType* ta, const TapeType* tb)
+{
+    const bool a_old = (ta->flags & BUSTER_TAPE_TYPE_OLD_STYLE) != 0;
+    const bool b_old = (tb->flags & BUSTER_TAPE_TYPE_OLD_STYLE) != 0;
+    const TapeType* const unprototyped = a_old ? ta : tb;
+    const TapeType* const prototyped = a_old ? tb : ta;
+    bool compatible = (a_old && b_old) || (unprototyped->count == 0 && (prototyped->flags & BUSTER_TAPE_TYPE_VARIADIC) == 0);
+    const uint32_t unpromoted = BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) |
+                                BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_UNSUPPORTED);
+    for (uint32_t i = 0; i < prototyped->count && compatible && !(a_old && b_old); i += 1)
+    {
+        compatible = (BUSTER_TAPE_CLASS_BIT(tape_cc_class(cc, cc->params[prototyped->first + i])) & unpromoted) == 0;
+    }
+    return compatible;
+}
+
 // Whether two pointers have compatible pointees apart from their immediate qualifiers. Qualifiers farther in are
 // part of the type, and comparing an array discards its elements' qualifiers at the immediate level.
 static bool tape_cc_pointees_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
@@ -702,7 +721,7 @@ static bool tape_cc_pointees_compatible(const TapeCC* cc, uint32_t a, uint32_t b
         const TapeType* const ta = cc->types + (a >> BUSTER_TAPE_TYPE_SHIFT);
         const TapeType* const tb = cc->types + (b >> BUSTER_TAPE_TYPE_SHIFT);
         compatible = ta->kind == TAPE_TYPE_FUNCTION && tb->kind == TAPE_TYPE_FUNCTION && ((ta->flags | tb->flags) & BUSTER_TAPE_TYPE_OLD_STYLE) != 0 &&
-                     tape_cc_types_compatible(cc, tape_cc_unqualified(ta->inner), tape_cc_unqualified(tb->inner));
+                     tape_cc_types_compatible(cc, tape_cc_unqualified(ta->inner), tape_cc_unqualified(tb->inner)) && tape_cc_unprototyped_compatible(cc, ta, tb);
     }
     return compatible;
 }
@@ -4497,9 +4516,10 @@ static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t follo
     {
         const uint32_t element = tape_cc_pointee(cc, a->type);
         const int64_t size = tape_cc_size(cc, element);
-        if (!tape_cc_type_complete(cc, element))
+        // (A pointer to a function has no elements: clang's error, #4343.)
+        if (!tape_cc_type_complete(cc, element) || tape_cc_class(cc, element) == TAPE_CLASS_FUNCTION)
         {
-            tape_cc_bail(cc, "a subscript of a pointer to an incomplete type");
+            tape_cc_bail(cc, "a subscript of a pointer to an incomplete type or a function");
         }
         if (i->kind == TAPE_VALUE_IMM)
         {
