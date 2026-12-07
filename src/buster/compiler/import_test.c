@@ -1563,7 +1563,8 @@ static bool import_test_read_into(String8 bytes, LinkCapacity room, ImportResult
 // reads into a link whose every table has exactly the records it adds; and with one record less of room in a table,
 // the read stops at the record that table has no room for, which is a link error at its place in the file: the last
 // symbol with a name, the last section with an atom, the last symbol with a record, the relocation whose fixup is the
-// last, the last one whose addend is outside 32 bits, and the last init or fini array with a priority.
+// last, the last one whose addend is outside 32 bits, and the last init or fini array with a priority. Each of its
+// names in turn is also the first without room, in the names' table and in the name arena.
 static void import_test_object_rooms(ImportTestTally* tally, const ImportTestObject* test, Arena* arena)
 {
     const uint64_t length = arena->length;
@@ -1639,6 +1640,37 @@ static void import_test_object_rooms(ImportTestTally* tally, const ImportTestObj
         room.names -= 1;
         ImportResult expected = import_test_result(IMPORT_ERROR_LINK, symbols_at + (uint64_t)last_named * sizeof(Elf64_Sym), 0, last_named, 0, 0);
         import_test_expect(tally, last_named != 0 && import_test_read_into(bytes, room, expected, &link, &object, arena), "no room for the last name", last_named);
+        // Every name the names' table can lack room for, and every one the name arena can: the read stops at that
+        // name's symbol, with the names before it taken and their copies pushed, as one name at a time would be.
+        uint64_t copied = 0;
+        for (NameId name = 1; name < whole.names.count; name += 1)
+        {
+            uint32_t named = 0;
+            for (uint32_t i = 1; i < whole_object.symbol_count; i += 1)
+            {
+                const SymbolId symbol = whole_object.symbols[i];
+                named = symbol != 0 && whole.symbols.name[symbol] == name ? i : named;
+            }
+            expected = import_test_result(IMPORT_ERROR_LINK, symbols_at + (uint64_t)named * sizeof(Elf64_Sym), 0, named, 0, 0);
+            room = exact_room;
+            room.names = name - 1;
+            const bool roomless = named != 0 && import_test_read_into(bytes, room, expected, &link, &object, arena) && link.names.count == name;
+            import_test_expect(tally, roomless, "no room for a name", name);
+            // An arena with the bytes of the copies before the name's, and its own but for its NUL.
+            const uint64_t short_bytes = copied + whole.names.length[name];
+            Arena short_arena = {
+                .base = arena_push(arena, short_bytes, 1),
+                .capacity = short_bytes,
+            };
+            Link short_link;
+            ImportObject short_object = { 0 };
+            const bool short_linked = short_arena.base != 0 && link_initialize(&short_link, arena, &short_arena, exact_room);
+            const ImportResult short_result = short_linked ? import_object(&short_link, bytes, BUSTER_IMPORT_TEST_UNIT, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, &short_object)
+                                                           : import_test_result(IMPORT_ERROR_MEMORY, 0, 0, 0, 0, 0);
+            const bool copyless = named != 0 && import_test_same_result(short_result, expected) && short_link.names.count == name && short_arena.length == copied;
+            import_test_expect(tally, copyless, "a name arena without room for a name's copy", name);
+            copied += (uint64_t)whole.names.length[name] + 1;
+        }
         room = exact_room;
         room.atoms -= 1;
         expected = import_test_result(IMPORT_ERROR_LINK, f->headers[last_section], last_section, 0, 0, test->sections[last_section].type);

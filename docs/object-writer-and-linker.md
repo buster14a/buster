@@ -1243,9 +1243,11 @@ dated measurement of the reader of a record at a time each replaced. A phase
 is never taken to be inherently sequential: the
 question is which representation and algorithm vectorize. The tools are prefix
 sums, compression and expansion in registers, permutes as table lookups,
-sorting and segmented scans, and bitsets. Gathers and scatters are left out:
-`vpgatherdd` (zmm) is 64 µops and about 12.6 cycles on Zen 5, `vpscatterdd`
-88 and 17, so the joins are scalar loads, permutes or sorted streams.
+sorting and segmented scans, and bitsets. Gathers and scatters are left out
+where they don't measure faster: `vpgatherdd` (zmm) is 64 µops and about 12.6
+cycles on Zen 5, `vpscatterdd` 88 and 17, so most joins are scalar loads,
+permutes or sorted streams. A relocation batch's targets, eight lanes into a
+`ymm`, are a gather that did.
 
 What is done, in `import.c` and `runtime.c`, with each reader's vector path
 against its exact path on the 9700X (`benchmark-import`, one CPU, medians of
@@ -1293,16 +1295,28 @@ and hashes are finished 64 bytes a round, out of line.
   - *names:* a masked 64-byte load per name gives its length (its first NUL).
     Eight at a time, a second masked load of each gives its hash
     (`link_hash_rows`, the same function as `link_hash`) and its copy, into
-    one push from the name arena per batch. The lengths are a pass of their
-    own because eight scalar stores read back as one vector can't be
-    forwarded and stall the load;
+    one push from the name arena for the object's names, of the bytes the
+    lengths sum to. The lengths are a pass of their own because eight scalar
+    stores read back as one vector can't be forwarded and stall the load;
   - *relocations:* eight entries in three vectors, the same way. Each type's
     kind and field width come from a 64-byte table in a register (`vpermb`).
     The order and overlap checks compare each field with the previous lane's
     end (`valignq`), and the side table's indices are an expand of the wide
     addends' ranks. `R_X86_64_NONE` entries are compressed away: a batch
     without them skips the compression, and one without a wide addend the side
-    table. Each target is then a scalar load per fixup, in a tight pass.
+    table. A batch's targets are one gather of its symbols' records by the
+    indices in its entries (`vpgatherqd` into a `ymm`, eight lanes, which
+    measured the same or faster than a scalar load per fixup here), and a
+    GOT kind's instruction is read from the atom's bytes into a mask of the
+    batch's lanes, which
+    blends `GOTPCREL` into the kinds before their store: neither loads what
+    the batch has just stored. An object's relocation sections are one pass
+    (`import_vector_relocation_sections`, and `foreign_link_relocations` for
+    the foreign linker's objects) that keeps the object's tables, the fixups'
+    columns and their counts in locals from one section to the next
+    (`ImportFixupPass`) and stores a section's fixups straight into the
+    columns; a section out of the ordinary is read again on its own
+    (`import_vector_relocations`).
     A section whose fields aren't in offset order is read again from a copy
     sorted by offset: a key per entry, its offset above its index, built eight
     at a time, then an LSD radix sort of the keys by as many of the offset's

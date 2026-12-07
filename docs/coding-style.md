@@ -231,9 +231,25 @@ fully audited merely because this rule was added.
   L3). Give a load that keeps no lane an address its batch reads anyway, as
   `import_vector_sections` gives the rows past an object's last ([the
   record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-foreign-headers-2924-2026-12-07)).
-- A masked store forwards to a load of what it wrote, in 4.33 ns for a store
-  and a load against 3.25 ns after a whole store (the same record): keep a
-  masked store where it saves a tail's branch.
+- A load that follows a store of the same bytes is forwarded them only in
+  some shapes. In the others it waits until the store is in the cache, which
+  stores reach in order: 3.61 ns a store and its load in a loop of their own
+  on the 9700X, against 2.53 ns forwarded from a 32-byte store and 2.89 ns
+  from a 64-byte one, but a hundred cycles and more behind the other stores
+  of real code (98 of the 275 cycles of a bind join of a one-atom member).
+  Forwarded: a whole vector store, or a masked one with every lane, to a
+  narrower load within it, and to the same load; a scalar store to its own
+  load, in 0.18 ns. Not forwarded: a store with part of its mask, to any
+  load; the part of a 64-byte store in its second cache line, when it
+  crosses one (a 32-byte store's is); a load wider than the store, or over
+  several. So don't load what a batch just stored: keep it in registers, or
+  read the input again, as `import_vector_fixups` reads each fixup's symbol
+  from its entry. Where a load must follow, store whole vectors on a cache
+  line's boundary: `_Alignas(64)` for a struct copied to the stack, whose
+  address the kernel's stack randomization otherwise decides run by run, and
+  an arena push at 64 for a table. Keep a masked store where it saves a
+  tail's branch and nothing loads it at once
+  ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/store-forwarding-3453-2026-12-07)).
 - Spell out assumptions about sentinel bytes, alignment, vector widths,
   overlap, and inactive lanes. Test empty inputs, short inputs, page edges,
   and lengths around every vector/chunk boundary.

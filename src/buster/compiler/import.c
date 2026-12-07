@@ -1299,20 +1299,26 @@ static ImportResult import_object_groups(const ImportElf* elf, const ImportSymbo
 //     atom by its section, with the atom's class and size, a scalar load per symbol and column rather than a gather
 //     (vpgatherdd zmm is 64 µops on Zen 5); then the classification and the columns, as for sections. The names: each
 //     one's length from a masked 64-byte load, their hashes 8 at a time (link_hash_names), and their bytes copied into
-//     one push from the name arena.
+//     one push from the name arena for the object's names.
 //   - Relocations: 8 entries in 3 vectors the same way; each type's kind and field width from a 64-byte table in a
 //     register (vpermb); the order and overlap checks against the previous lane's field end (valignq); wide addends
-//     numbered in the side table by expanding their ranks; then each target, a scalar load per fixup. A section whose
+//     numbered in the side table by expanding their ranks; then the batch's targets, one gather by the indices in its
+//     entries (vpgatherqd into a ymm, eight lanes: against a scalar load per fixup it measured the same or faster,
+//     docs/commands/import.md). A section whose
 //     entries are out of offset order is read again from a copy sorted by an LSD radix sort of keys built 8 at a time,
 //     and one the pass refuses once more in that order, for the first entry that is refused and why.
 
 // The passes' batch: eight records, one per 64-bit lane.
 #define BUSTER_IMPORT_BATCH 8
+// A batch's lanes, when every one has a record.
+#define BUSTER_IMPORT_FULL ((1u << BUSTER_IMPORT_BATCH) - 1)
 // The relocation types import_kind_table covers: every type a kind names is below it.
 #define BUSTER_IMPORT_KIND_TYPES 64
-// import_kind_table's entries: the kind in the low bits, and whether its field is 8 bytes rather than 4.
+// import_kind_table's entries: the kind in the low bits, whether it is a GOT kind (import_got_kind), and in the top
+// bit whether its field is 8 bytes rather than 4.
 #define BUSTER_IMPORT_KIND_BITS 0x1f
-#define BUSTER_IMPORT_KIND_WIDE_SHIFT 5
+#define BUSTER_IMPORT_KIND_GOT 0x40
+#define BUSTER_IMPORT_KIND_WIDE_SHIFT 7
 #define BUSTER_IMPORT_KIND_WIDE_FIELD (1u << BUSTER_IMPORT_KIND_WIDE_SHIFT)
 _Static_assert(BUSTER_LINK_FIXUP_KINDS <= BUSTER_IMPORT_KIND_BITS + 1, "a kind fits in import_kind_table's low bits");
 // The low 32 bits of a 64-bit lane.
@@ -1334,7 +1340,10 @@ struct ImportMark
 };
 
 // What the section pass found besides the atoms: the symbol tables, the extended index tables and the relocation
-// sections, each a list of section indices in section order, and whether a section is a group's or has SHF_GROUP.
+// sections, each a list of section indices in section order, and whether a section is a group's or has SHF_GROUP. A
+// list has room for a batch past the object's sections (BUSTER_IMPORT_SECTION_LIST), as the pass stores a whole batch
+// of indices at a time (import_store32_batch).
+#define BUSTER_IMPORT_SECTION_LIST(section_count) ((uint64_t)(section_count) + BUSTER_IMPORT_BATCH)
 typedef struct ImportVectorSections ImportVectorSections;
 struct ImportVectorSections
 {
@@ -1391,6 +1400,15 @@ static void import_store32(void* destination, __m512i lanes, uint32_t count)
     _mm256_mask_storeu_epi32(destination, (__mmask8)import_lane_mask(count), _mm512_cvtepi64_epi32(lanes));
 }
 
+// The low 32 bits of all eight lanes, where there is room for them past the ones that count: a load of one of them
+// that follows is forwarded a whole store's, as it isn't a store's with part of a mask, for which it waits until the
+// store has retired (some hundred cycles behind a cache miss, on the 9700X: "The object reader" in
+// docs/commands/import.md). The lanes past the ones that count are zeros or are written again.
+static void import_store32_batch(void* destination, __m512i lanes)
+{
+    _mm256_storeu_si256((__m256i*)destination, _mm512_cvtepi64_epi32(lanes));
+}
+
 static void import_store16(void* destination, __m512i lanes, uint32_t count)
 {
     _mm_mask_storeu_epi16(destination, (__mmask8)import_lane_mask(count), _mm512_cvtepi64_epi16(lanes));
@@ -1426,12 +1444,14 @@ static void import_load_records3(const char* records, uint32_t count, __m512i* w
     }
     else
     {
-        const uint32_t loaded = 3 * count;
-        r0 = _mm512_maskz_loadu_epi64((__mmask8)import_lane_mask(loaded), records);
+        // The words that count of the 24, a bit each: the low eight are the first load's, and so on.
+        const uint32_t loaded = _bzhi_u32(0xffffff, 3 * count);
+        r0 = _mm512_maskz_loadu_epi64((__mmask8)loaded, records);
         // A load that keeps no word reads the first one's place again: past the records it would still read the lines
-        // there, which nothing else wants (docs/coding-style.md).
-        r1 = _mm512_maskz_loadu_epi64((__mmask8)import_lane_mask(loaded > 8 ? loaded - 8 : 0), records + (loaded > 8 ? 64 : 0));
-        r2 = _mm512_maskz_loadu_epi64((__mmask8)import_lane_mask(loaded > 16 ? loaded - 16 : 0), records + (loaded > 16 ? 128 : 0));
+        // there, which nothing else wants (docs/coding-style.md). The second load keeps a word from three records, the
+        // third from six.
+        r1 = _mm512_maskz_loadu_epi64((__mmask8)(loaded >> 8), records + ((uint64_t)(count > 2) << 6));
+        r2 = _mm512_maskz_loadu_epi64((__mmask8)(loaded >> 16), records + ((uint64_t)(count > 5) << 7));
     }
     // Word j of record i is word 3i + j of the 24: words 0 to 7 are r0's, 8 to 15 r1's and 16 to 23 r2's. A permute takes
     // each field's words from r0 and r1, and another adds r2's (_mm512_set_epi64 lists the last lane first).
@@ -1543,15 +1563,16 @@ static __m512i import_name_matches(__m512i first, __m512i second)
 }
 
 // The kinds of relocation types for the relocation pass: entry `type` is the kind that names it (object_relocation_types),
-// with BUSTER_IMPORT_KIND_WIDE_FIELD for an 8-byte field, or 0. Every type a kind names is below 64, which
-// test-import checks.
+// with BUSTER_IMPORT_KIND_WIDE_FIELD for an 8-byte field and BUSTER_IMPORT_KIND_GOT for a GOT kind, or 0. Every type a
+// kind names is below 64, which test-import checks.
 static __m512i import_kind_table(void)
 {
     uint8_t table[BUSTER_IMPORT_KIND_TYPES] = { 0 };
     for (uint8_t kind = 1; kind < BUSTER_LINK_FIXUP_KINDS; kind += 1)
     {
         const uint32_t type = object_relocation_types[kind];
-        table[type % BUSTER_IMPORT_KIND_TYPES] = (uint8_t)(kind | (link_fixup_kinds[kind].width == 8 ? BUSTER_IMPORT_KIND_WIDE_FIELD : 0));
+        const bool got = kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT;
+        table[type % BUSTER_IMPORT_KIND_TYPES] = (uint8_t)(kind | (link_fixup_kinds[kind].width == 8 ? BUSTER_IMPORT_KIND_WIDE_FIELD : 0) | (got ? BUSTER_IMPORT_KIND_GOT : 0));
     }
     return _mm512_loadu_si512(table);
 }
@@ -1573,9 +1594,12 @@ static __attribute__((noinline)) ImportResult import_vector_section_refusal(cons
 // class, and the atoms, eight sections at a time, none for a section `discarded` marks; and the lists of the sections
 // the other passes read. With `name_matches`, one per section from a pass that read the names already, it reads no
 // name but the few an atom keeps. It stops at the first section it refuses, with the atoms of the ones before it added,
-// and says of it what import_sections would (import_vector_section_refusal).
-static ImportResult import_vector_sections(Link* link, const ImportElf* elf, uint32_t unit, const uint8_t* discarded, const ImportNameMatches* name_matches, ImportObject* object,
-                                           ImportVectorSections* found)
+// and says of it in `refusal` what import_sections would (import_vector_section_refusal). Like the other passes, it
+// returns whether it took them all and writes `refusal` only when it didn't: a result returned by value is copied
+// through the stack by loads that the stores before them don't forward to, a wait of some hundred cycles a call on
+// the 9700X ("The object reader" in docs/commands/import.md).
+static bool import_vector_sections(Link* link, const ImportElf* elf, uint32_t unit, const uint8_t* discarded, const ImportNameMatches* name_matches, ImportObject* object,
+                                   ImportVectorSections* found, ImportResult* refusal)
 {
     LinkAtoms* atoms = &link->atoms;
     const char* table = elf->bytes.pointer + elf->section_offset;
@@ -1589,8 +1613,8 @@ static ImportResult import_vector_sections(Link* link, const ImportElf* elf, uin
     // An offset starts a name of the table when a NUL follows it: any offset within a table that ends with one, as a
     // linker's and an assembler's do, and otherwise the ones up to the table's last NUL.
     const uint64_t names_end = names.length != 0 && names.pointer[names.length - 1] == 0 ? names.length : import_strings_end(names);
-    ImportResult result = { 0 };
-    for (uint32_t first = 0; result.error == IMPORT_ERROR_NONE && first < count; first += BUSTER_IMPORT_BATCH)
+    bool result = true;
+    for (uint32_t first = 0; result && first < count; first += BUSTER_IMPORT_BATCH)
     {
         const uint32_t n = count - first < BUSTER_IMPORT_BATCH ? count - first : BUSTER_IMPORT_BATCH;
         // Section 0 is the null section.
@@ -1755,7 +1779,8 @@ static ImportResult import_vector_sections(Link* link, const ImportElf* elf, uin
         }
         if (stop != BUSTER_IMPORT_BATCH)
         {
-            result = import_vector_section_refusal(elf, first + stop, (malformed >> stop & 1) != 0, (classless >> stop & 1) != 0);
+            *refusal = import_vector_section_refusal(elf, first + stop, (malformed >> stop & 1) != 0, (classless >> stop & 1) != 0);
+            result = false;
         }
         found->grouped = found->grouped || (active & (group | import_lanes_have(flags, SHF_GROUP))) != 0;
         const uint32_t executable_stack = active & matches[IMPORT_PATTERN_GNU_STACK] & import_lanes_have(flags, SHF_EXECINSTR);
@@ -1770,9 +1795,9 @@ static ImportResult import_vector_sections(Link* link, const ImportElf* elf, uin
         const uint32_t symbol_table_count = (uint32_t)__builtin_popcount(symbol_tables);
         const uint32_t extended_count = (uint32_t)__builtin_popcount(extended);
         const uint32_t relocation_count = (uint32_t)__builtin_popcount(relocations);
-        import_store32(found->symbol_tables + found->symbol_table_count, _mm512_maskz_compress_epi64((__mmask8)symbol_tables, index), symbol_table_count);
-        import_store32(found->extended + found->extended_count, _mm512_maskz_compress_epi64((__mmask8)extended, index), extended_count);
-        import_store32(found->relocations + found->relocation_count, _mm512_maskz_compress_epi64((__mmask8)relocations, index), relocation_count);
+        import_store32_batch(found->symbol_tables + found->symbol_table_count, _mm512_maskz_compress_epi64((__mmask8)symbol_tables, index));
+        import_store32_batch(found->extended + found->extended_count, _mm512_maskz_compress_epi64((__mmask8)extended, index));
+        import_store32_batch(found->relocations + found->relocation_count, _mm512_maskz_compress_epi64((__mmask8)relocations, index));
         found->symbol_table_count += symbol_table_count;
         found->extended_count += extended_count;
         found->relocation_count += relocation_count;
@@ -1985,25 +2010,31 @@ static __attribute__((noinline)) uint32_t import_vector_symbol_commons(Link* lin
     return result;
 }
 
-// The lane of the first name of a batch that the names' table has no room for (`room` more names), or, with the table
-// `roomy`, the arena: there the names it still takes are pushed one at a time, as link_add_name pushes them, up to the
-// one it doesn't.
-static __attribute__((noinline)) uint32_t import_vector_name_stop(Arena* name_arena, const uint32_t* lengths, uint32_t nonempty, uint32_t room, bool roomy)
+// How many of `named` names, of `lengths` bytes each (0 for a symbol without one), come before the first one the link's
+// tables don't take, as link_add_name takes them one at a time: the names' table has `room` more names, and the name
+// arena takes a copy of each (none with `borrow_names`), of which the first is at `copies`. A stop pushes the copies of
+// the names before it one at a time, which puts them where a push of them all would have.
+static __attribute__((noinline)) uint32_t import_vector_name_stop(Arena* name_arena, const uint32_t* lengths, uint32_t named, uint32_t room, bool borrow_names, uint8_t** copies)
 {
-    uint32_t result = (uint32_t)__builtin_ctz(nonempty);
-    if (!roomy)
+    uint32_t result = 0;
+    uint32_t taken = 0;
+    bool stopped = false;
+    uint8_t* first_copy = 0;
+    while (!stopped && result < named)
     {
-        result = (uint32_t)__builtin_ctz(nonempty & ~_pdep_u32(_bzhi_u32(0xff, room), nonempty));
-    }
-    else
-    {
-        for (uint32_t rest = nonempty; rest != 0; rest &= rest - 1)
+        const uint32_t length = lengths[result];
+        uint8_t* copy = 0;
+        stopped = length != 0 && taken == room;
+        if (!stopped && length != 0 && !borrow_names)
         {
-            const uint32_t lane = (uint32_t)__builtin_ctz(rest);
-            result = lane;
-            rest = arena_push(name_arena, (uint64_t)lengths[lane] + 1, 1) != 0 ? rest : 1u << lane;
+            copy = arena_push(name_arena, (uint64_t)length + 1, 1);
+            stopped = copy == 0;
+            first_copy = first_copy == 0 ? copy : first_copy;
         }
+        taken += !stopped && length != 0 ? 1 : 0;
+        result += stopped ? 0 : 1;
     }
+    *copies = first_copy;
     return result;
 }
 
@@ -2013,9 +2044,10 @@ static __attribute__((noinline)) uint32_t import_vector_name_stop(Arena* name_ar
 // are copied into the link's name arena. It stops at the first symbol it refuses, in the table's order, with the
 // records of the ones before it added, and says of it what import_object_symbols would (import_vector_symbol_refusal):
 // one out of bounds, found before any record is made; one that is unsupported, or whose record or common symbol's atom
-// the link's tables don't take; or one whose name they don't.
-static ImportResult import_vector_symbols(Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint32_t unit, uint8_t source, bool borrow_names, ImportObject* object,
-                                          Arena* scratch)
+// the link's tables don't take; or one whose name they don't. Returns whether it took them all; `refusal` is written
+// only when it didn't.
+static bool import_vector_symbols(Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint32_t unit, uint8_t source, bool borrow_names, ImportObject* object,
+                                  Arena* scratch, ImportResult* refusal)
 {
     LinkSymbols* table = &link->symbols;
     LinkNames* link_names = &link->names;
@@ -2025,10 +2057,11 @@ static ImportResult import_vector_symbols(Link* link, const ImportElf* elf, cons
     const __m512i lane_index = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
     const __m512i low32 = _mm512_set1_epi64(BUSTER_IMPORT_LOW32);
     // Per symbol, its atom (first its section index), the atom's class and size, and its name's offset if it gets one.
-    AtomId* atoms = BUSTER_ARENA_PUSH_ARRAY(scratch, AtomId, count);
+    // The sections and the names' offsets are stored a whole batch at a time (import_store32_batch).
+    AtomId* atoms = BUSTER_ARENA_PUSH_ARRAY(scratch, AtomId, (uint64_t)count + BUSTER_IMPORT_BATCH);
     uint8_t* classes = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count);
     uint64_t* sizes = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, count);
-    uint32_t* name_offsets = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count);
+    uint32_t* name_offsets = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + BUSTER_IMPORT_BATCH);
     const bool pushed = atoms != 0 && classes != 0 && sizes != 0 && name_offsets != 0;
     // An offset starts a name of the table when a NUL follows it (import_vector_sections).
     const uint64_t names_end = names.length == 0 || names.pointer[names.length - 1] == 0 ? names.length : import_strings_end(names);
@@ -2069,7 +2102,7 @@ static ImportResult import_vector_symbols(Link* link, const ImportElf* elf, cons
         const uint32_t outside = ordinary & _mm512_cmpge_epu64_mask(section, section_count);
         const uint32_t unnamed = _mm512_test_epi64_mask(name, name) & _mm512_cmpge_epu64_mask(name, names_limit);
         malformed = active & ((indirect & unindexed) | outside | unnamed);
-        import_store32(atoms + first, _mm512_maskz_mov_epi64((__mmask8)(active & ordinary & ~outside), section), n);
+        import_store32_batch(atoms + first, _mm512_maskz_mov_epi64((__mmask8)(active & ordinary & ~outside), section));
         checked += BUSTER_IMPORT_BATCH;
     }
     if (malformed != 0)
@@ -2202,7 +2235,7 @@ static ImportResult import_vector_symbols(Link* link, const ImportElf* elf, cons
         import_store32(record_dynamic_indices + at, zero, record_count);
         import_store16(record_versions + at, zero, record_count);
         import_store32(record_references + at, zero, record_count);
-        import_store32(name_offsets + added, _mm512_maskz_compress_epi64(kept, _mm512_maskz_mov_epi64((__mmask8)regular, name)), record_count);
+        import_store32_batch(name_offsets + added, _mm512_maskz_compress_epi64(kept, _mm512_maskz_mov_epi64((__mmask8)regular, name)));
         if (__builtin_expect(commons != 0, 0))
         {
             // One whose atom the table doesn't take ends the pass at its record.
@@ -2221,33 +2254,58 @@ static ImportResult import_vector_symbols(Link* link, const ImportElf* elf, cons
     // The names, in their symbols' order: each one's length first, a masked 64-byte load per name; then eight at a
     // time, the ids of the ones that aren't empty, their hashes (link_hash_rows) from a second masked load of each
     // (rather than the lengths' vector loaded back from the eight scalar stores that wrote them, which can't forward),
-    // and their copies, into a push from the name arena per batch, which is where link_add_name's pushes would put
-    // them. A name past 63 bytes takes memchr, link_hash and memcpy. The first record whose name the tables don't take
-    // (`nameless`) ends them.
+    // and their copies, in one push from the name arena for the object's names, which is where link_add_name's pushes
+    // would put them. A name past 63 bytes takes memchr, link_hash and memcpy. The first record whose name the tables
+    // don't take (`nameless`) ends them: the loops carry what would refuse one, and which one is told between them, so
+    // that a name pays no test of its own.
     uint32_t* name_lengths_scratch = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, added);
     uint32_t named = name_lengths_scratch != 0 ? added : 0;
     uint32_t nameless = UINT32_MAX;
     error = name_lengths_scratch != 0 ? error : IMPORT_ERROR_MEMORY;
-    uint64_t measured = 0;
     uint64_t oversized = 0;
-    while (oversized == 0 && measured < named)
+    for (uint32_t i = 0; i < named; i += 1)
     {
-        const uint32_t offset = name_offsets[measured];
+        const uint32_t offset = name_offsets[i];
         const uint64_t length = offset != 0 ? import_name_length(names, offset) : 0;
-        name_lengths_scratch[measured] = (uint32_t)length;
-        oversized = length >> 32;
-        measured += 1;
+        name_lengths_scratch[i] = (uint32_t)length;
+        oversized |= length >> 32;
     }
-    if (oversized != 0)
+    if (__builtin_expect(oversized != 0, 0))
     {
-        nameless = (uint32_t)(measured - 1);
+        // The first name of 4 GiB or more: no table has one.
+        uint32_t i = 0;
+        while (name_offsets[i] == 0 || import_name_length(names, name_offsets[i]) >> 32 == 0)
+        {
+            i += 1;
+        }
+        nameless = i;
+        named = i;
+    }
+    // The names that aren't empty and their copies' bytes, a NUL after each.
+    __m512i name_counts = zero;
+    __m512i copy_bytes = zero;
+    for (uint32_t first = 0; first < named; first += BUSTER_IMPORT_BATCH)
+    {
+        const uint32_t n = named - first < BUSTER_IMPORT_BATCH ? named - first : BUSTER_IMPORT_BATCH;
+        const __m512i length = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32((__mmask8)import_lane_mask(n), name_lengths_scratch + first));
+        const __mmask8 nonempty = _mm512_test_epi64_mask(length, length);
+        name_counts = _mm512_mask_add_epi64(name_counts, nonempty, name_counts, _mm512_set1_epi64(1));
+        copy_bytes = _mm512_add_epi64(copy_bytes, length);
+    }
+    const uint64_t name_total = (uint64_t)_mm512_reduce_add_epi64(name_counts);
+    Arena* name_arena = link->name_arena;
+    const NameId name_base = link_names->count;
+    const uint32_t name_room = link_names->capacity - name_base;
+    uint8_t* copies = name_total <= name_room && !borrow_names ? arena_push(name_arena, (uint64_t)_mm512_reduce_add_epi64(copy_bytes) + name_total, 1) : 0;
+    if (__builtin_expect(name_total > name_room || (!borrow_names && copies == 0 && name_total != 0), 0))
+    {
+        nameless = import_vector_name_stop(name_arena, name_lengths_scratch, named, name_room, borrow_names, &copies);
         named = nameless;
     }
     const uint8_t** name_bytes = link_names->bytes;
     uint32_t* name_lengths = link_names->length;
     uint64_t* name_hashes = link_names->hash;
-    Arena* name_arena = link->name_arena;
-    const uint32_t name_capacity = link_names->capacity;
+    NameId at = name_base;
     for (uint32_t first = 0; first < named; first += BUSTER_IMPORT_BATCH)
     {
         const uint32_t n = named - first < BUSTER_IMPORT_BATCH ? named - first : BUSTER_IMPORT_BATCH;
@@ -2258,58 +2316,44 @@ static ImportResult import_vector_symbols(Link* link, const ImportElf* elf, cons
         const uint32_t long_names = import_name_rows(names.pointer, offsets, lengths, n, rows);
         const __m512i length = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32((__mmask8)import_lane_mask(n), lengths));
         const __mmask8 nonempty = _mm512_test_epi64_mask(length, length);
-        const uint32_t name_count = (uint32_t)__builtin_popcount(nonempty);
-        const uint64_t batch_bytes = (uint64_t)_mm512_reduce_add_epi64(_mm512_maskz_add_epi64(nonempty, length, _mm512_set1_epi64(1)));
-        const NameId at = link_names->count;
-        const uint32_t room = name_capacity - at;
-        const bool roomy = name_count <= room;
-        // The batch's copies: where a batch without a name gets none, it needs none.
-        uint8_t* copies = roomy && !borrow_names ? arena_push(name_arena, batch_bytes, 1) : 0;
-        if (__builtin_expect(!roomy || (!borrow_names && copies == 0 && nonempty != 0), 0))
+        _mm512_storeu_si512(hashes, link_hash_rows(rows, length));
+        import_store32(record_names + base + first, _mm512_maskz_expand_epi64(nonempty, _mm512_add_epi64(lane_index, _mm512_set1_epi64(at))), n);
+        uint32_t rank = 0;
+        for (uint32_t lane = 0; lane < n; lane += 1)
         {
-            nameless = first + import_vector_name_stop(name_arena, lengths, nonempty, room, roomy);
-            named = 0;
-        }
-        else
-        {
-            _mm512_storeu_si512(hashes, link_hash_rows(rows, length));
-            import_store32(record_names + base + first, _mm512_maskz_expand_epi64(nonempty, _mm512_add_epi64(lane_index, _mm512_set1_epi64(at))), n);
-            uint32_t rank = 0;
-            for (uint32_t lane = 0; lane < n; lane += 1)
+            const uint32_t name_length = lengths[lane];
+            const char* name_source = names.pointer + offsets[lane];
+            const bool long_name = (long_names >> lane & 1) != 0;
+            const uint8_t* kept = (const uint8_t*)name_source;
+            if (name_length != 0 && long_name)
             {
-                const uint32_t name_length = lengths[lane];
-                const char* name_source = names.pointer + offsets[lane];
-                const bool long_name = (long_names >> lane & 1) != 0;
-                const uint8_t* kept = (const uint8_t*)name_source;
-                if (name_length != 0 && long_name)
-                {
-                    hashes[lane] = link_hash((const uint8_t*)name_source, name_length);
-                }
-                if (name_length != 0 && !borrow_names)
-                {
-                    if (long_name)
-                    {
-                        memcpy(copies, name_source, (uint64_t)name_length + 1);
-                    }
-                    else
-                    {
-                        // The row's bytes past the length are zero: its NUL among them.
-                        _mm512_mask_storeu_epi8(copies, _bzhi_u64(~0ull, name_length + 1), rows[lane]);
-                    }
-                    kept = copies;
-                    copies += (uint64_t)name_length + 1;
-                }
-                if (name_length != 0)
-                {
-                    name_bytes[at + rank] = kept;
-                    name_lengths[at + rank] = name_length;
-                    name_hashes[at + rank] = hashes[lane];
-                    rank += 1;
-                }
+                hashes[lane] = link_hash((const uint8_t*)name_source, name_length);
             }
-            link_names->count += name_count;
+            if (name_length != 0 && !borrow_names)
+            {
+                if (long_name)
+                {
+                    memcpy(copies, name_source, (uint64_t)name_length + 1);
+                }
+                else
+                {
+                    // The row's bytes past the length are zero: its NUL among them.
+                    _mm512_mask_storeu_epi8(copies, _bzhi_u64(~0ull, name_length + 1), rows[lane]);
+                }
+                kept = copies;
+                copies += (uint64_t)name_length + 1;
+            }
+            if (name_length != 0)
+            {
+                name_bytes[at + rank] = kept;
+                name_lengths[at + rank] = name_length;
+                name_hashes[at + rank] = hashes[lane];
+                rank += 1;
+            }
         }
+        at += rank;
     }
+    link_names->count = at;
     if (nameless != UINT32_MAX && error != IMPORT_ERROR_MEMORY)
     {
         // The symbol of that record: before any the records' loop refused, whose names come after it.
@@ -2317,16 +2361,15 @@ static ImportResult import_vector_symbols(Link* link, const ImportElf* elf, cons
         refused = found < count ? found : 0;
         error = IMPORT_ERROR_LINK;
     }
-    ImportResult result = { 0 };
     if (error == IMPORT_ERROR_MEMORY)
     {
-        result = import_fail(IMPORT_ERROR_MEMORY, 0);
+        *refusal = import_fail(IMPORT_ERROR_MEMORY, 0);
     }
     else if (error != IMPORT_ERROR_NONE)
     {
-        result = import_vector_symbol_refusal(elf, symbols, refused, error);
+        *refusal = import_vector_symbol_refusal(elf, symbols, refused, error);
     }
-    return result;
+    return error == IMPORT_ERROR_NONE;
 }
 
 // Where a pass of import_vector_fixups stores: the fixups' columns from the first free record, the link's or a
@@ -2341,13 +2384,11 @@ struct ImportFixupColumns
     uint8_t* kind;
     int64_t* wide_addends;
     uint32_t wide_base;
-    // Each of the object's symbols' record, which a fixup's target is.
-    const SymbolId* imported;
 };
 
 // What a pass of import_vector_fixups stored: `added` fixups and `wide` wide addends, and the lanes of the entries that
-// can't be fixups (`failed`), of the fields that start before the end of the one before them (`unordered`) and of the
-// fixups whose symbol has no record (`missing`), each nonzero if any batch had one.
+// can't be fixups (`failed`) and of the fields that start before the end of the one before them (`unordered`), each
+// nonzero if a batch had one, which ends the pass; and whether a fixup's symbol has no record (`missing`).
 typedef struct ImportVectorFixups ImportVectorFixups;
 struct ImportVectorFixups
 {
@@ -2358,19 +2399,22 @@ struct ImportVectorFixups
     uint32_t missing;
 };
 
-// The batches of import_vector_relocations over `count` entries at `records`, the section's or their sorted copy: each
-// entry but R_X86_64_NONE's stored as a fixup in `columns`, with its symbol's record as its target, a gather of eight
-// from the object's (a symbol index outside the table loads nothing), until a batch has an entry that can't be one or
+// The batches of the relocation pass over `count` entries at `records`, the section's or their sorted copy: each entry
+// but R_X86_64_NONE's stored as a fixup in `columns`, with its symbol's record in `imported` as its target and a GOT
+// kind's instruction checked in the atom's bytes (`atom_bytes`, or 0), until a batch has an entry that can't be one or
 // a field out of order: the first field starts at or after `fields_end`, where the atom's earlier fixups end. Nothing
-// is committed: the caller decides.
-static ImportVectorFixups import_vector_fixups(const ImportFixupColumns* columns, const char* records, uint64_t count, uint64_t atom_size, uint32_t symbol_count, uint64_t fields_end,
-                                               __m512i kinds)
+// is committed: the caller decides. Inlined into each of its callers, a section's own pass and the pass of one out of
+// the ordinary, so that each has it with its own constants.
+static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fixups(const ImportFixupColumns* columns, const char* records, uint64_t count, uint64_t atom_size,
+                                                                                     const uint8_t* atom_bytes, const SymbolId* imported, uint32_t symbol_count, uint64_t fields_end,
+                                                                                     __m512i kinds)
 {
     const __m512i lane_index = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
     const __m512i size = _mm512_set1_epi64((long long)atom_size);
-    const __m512i symbols = _mm512_set1_epi64(symbol_count);
+    // A symbol index names a record's symbol when it is neither 0 nor past the table: one less is below this.
+    const __m512i symbol_bound = _mm512_set1_epi64(symbol_count != 0 ? symbol_count - 1 : 0);
     ImportVectorFixups result = { 0 };
-    // The end of the last fixup's field, in every lane.
+    // The end of the last fixup's field, in the last lane.
     __m512i last_end = _mm512_set1_epi64((long long)fields_end);
     // The columns, in locals, which the stores can't change.
     uint32_t* offsets = columns->offset;
@@ -2378,48 +2422,75 @@ static ImportVectorFixups import_vector_fixups(const ImportFixupColumns* columns
     int32_t* addend_column = columns->addend;
     uint8_t* kinds_column = columns->kind;
     int64_t* wide_addends = columns->wide_addends;
-    const SymbolId* imported = columns->imported;
     const __m512i wide_base = _mm512_set1_epi64(columns->wide_base);
-    for (uint64_t first = 0; result.failed == 0 && result.unordered == 0 && first < count; first += BUSTER_IMPORT_BATCH)
+    for (uint64_t first = 0; (result.failed | result.unordered) == 0 && first < count; first += BUSTER_IMPORT_BATCH)
     {
         const uint32_t n = (uint32_t)(count - first < BUSTER_IMPORT_BATCH ? count - first : BUSTER_IMPORT_BATCH);
+        const char* batch = records + first * sizeof(Elf64_Rela);
         __m512i words[3];
-        import_load_records3(records + first * sizeof(Elf64_Rela), n, words);
+        import_load_records3(batch, n, words);
         // Elf64_Rela's words: r_offset; r_info, the type in the low 32 bits and the symbol in the high 32; r_addend.
         const __m512i offset = words[0];
         const __m512i type = _mm512_and_si512(words[1], _mm512_set1_epi64(BUSTER_IMPORT_LOW32));
         const __m512i symbol = _mm512_srli_epi64(words[1], 32);
-        // R_X86_64_NONE entries are skipped.
-        const uint32_t present = _mm512_test_epi64_mask(type, type) & import_lane_mask(n);
-        const __mmask8 kept = (__mmask8)present;
+        // R_X86_64_NONE entries are skipped, and the lanes past the entries, which were loaded as zeros, are that.
+        const __mmask8 kept = _mm512_test_epi64_mask(type, type);
+        const uint32_t present = kept;
         const __m512i entry = _mm512_maskz_and_epi64(_mm512_cmplt_epu64_mask(type, _mm512_set1_epi64(BUSTER_IMPORT_KIND_TYPES)), _mm512_permutexvar_epi8(type, kinds),
                                                      _mm512_set1_epi64(0xff));
         const __m512i kind = _mm512_and_si512(entry, _mm512_set1_epi64(BUSTER_IMPORT_KIND_BITS));
         const __m512i width = _mm512_sllv_epi64(_mm512_set1_epi64(4), _mm512_srli_epi64(entry, BUSTER_IMPORT_KIND_WIDE_SHIFT));
         const __m512i end = _mm512_add_epi64(offset, width);
-        result.failed |= present & (_mm512_testn_epi64_mask(kind, kind) | _mm512_testn_epi64_mask(symbol, symbol) | _mm512_cmpge_epu64_mask(symbol, symbols) |
-                                    _mm512_cmpgt_epu64_mask(offset, _mm512_set1_epi64(UINT32_MAX)) | _mm512_cmpgt_epu64_mask(end, size));
+        // The entries that are fixups: of a kind, of a symbol of the table, their fields within the atom and 32 bits.
+        const __mmask8 named = _mm512_mask_cmplt_epu64_mask(kept, _mm512_sub_epi64(symbol, _mm512_set1_epi64(1)), symbol_bound);
+        const __mmask8 valid = _mm512_mask_cmple_epu64_mask(_mm512_mask_cmple_epu64_mask(_mm512_mask_test_epi64_mask(named, kind, kind), offset, _mm512_set1_epi64(UINT32_MAX)), end, size);
+        result.failed = present & ~(uint32_t)valid;
         const uint32_t fixup_count = (uint32_t)__builtin_popcount(present);
+        // Each target, its symbol's record: one gather a batch, by the index in its entry.
+        const __m256i target = _mm512_mask_i64gather_epi32(_mm256_setzero_si256(), named, symbol, imported, sizeof(SymbolId));
+        result.missing |= _mm256_mask_testn_epi32_mask(named, target, target);
+        // A GOT kind's fixup is one only where its instruction is one a linker may rewrite (import_got_kind), which the
+        // atom's bytes before its field say: a load or two a fixup, at the offset in its entry. The others read the
+        // slot as GOTPCREL does.
+        const uint32_t got = _mm512_mask_test_epi64_mask(kept, entry, _mm512_set1_epi64(BUSTER_IMPORT_KIND_GOT));
+        uint32_t plain = 0;
+        if (result.failed == 0)
+        {
+            for (uint32_t lanes = got; lanes != 0; lanes &= lanes - 1)
+            {
+                const uint32_t lane = (uint32_t)__builtin_ctz(lanes);
+                Elf64_Rela relocation;
+                memcpy(&relocation, batch + lane * sizeof(Elf64_Rela), sizeof(relocation));
+                const uint8_t named_kind = ELF64_R_TYPE(relocation.r_info) == object_relocation_types[BUSTER_LINK_FIXUP_CALL_GOT] ? BUSTER_LINK_FIXUP_CALL_GOT : BUSTER_LINK_FIXUP_LOAD_GOT;
+                plain |= (uint32_t)(import_got_kind(named_kind, atom_bytes, relocation.r_offset, relocation.r_addend) == BUSTER_LINK_FIXUP_GOTPCREL) << lane;
+            }
+        }
+        const __m512i fixup_kind = _mm512_mask_blend_epi64((__mmask8)plain, kind, _mm512_set1_epi64(BUSTER_LINK_FIXUP_GOTPCREL));
         // Most batches have neither R_X86_64_NONE entries, which the compression drops, nor wide addends.
         __m512i fields = offset;
         __m512i ends = end;
         __m512i addends = words[2];
-        __m512i kept_kinds = kind;
-        __m512i kept_symbols = symbol;
-        if (present != import_lane_mask(n))
+        __m512i kept_kinds = fixup_kind;
+        __m256i kept_targets = target;
+        __m512i batch_end = end;
+        if (fixup_count != n)
         {
             fields = _mm512_maskz_compress_epi64(kept, offset);
             ends = _mm512_maskz_compress_epi64(kept, end);
             addends = _mm512_maskz_compress_epi64(kept, words[2]);
-            kept_kinds = _mm512_maskz_compress_epi64(kept, kind);
-            kept_symbols = _mm512_maskz_compress_epi64(kept, symbol);
+            kept_kinds = _mm512_maskz_compress_epi64(kept, fixup_kind);
+            kept_targets = _mm256_maskz_compress_epi32(kept, target);
+            // The last fixup's end, in the last lane: the last batch's still, of a batch without a fixup.
+            batch_end = _mm512_mask_permutexvar_epi64(last_end, fixup_count != 0 ? 0xff : 0, _mm512_set1_epi64((long long)fixup_count - 1), ends);
         }
-        // Each field starts at or after the end of the one before it: the previous lane's, or the last batch's.
+        const __mmask8 stored = (__mmask8)import_lane_mask(fixup_count);
+        // Each field starts at or after the end of the one before it: the previous lane's, or the last batch's. A
+        // section's last batch has its last fixup's end in a lane before the last, and no batch after it.
         const __m512i previous = _mm512_alignr_epi64(ends, last_end, 7);
-        result.unordered |= _mm512_cmplt_epu64_mask(fields, previous) & import_lane_mask(fixup_count);
-        last_end = _mm512_mask_permutexvar_epi64(last_end, fixup_count != 0 ? 0xff : 0, _mm512_set1_epi64((long long)fixup_count - 1), ends);
+        result.unordered = _mm512_mask_cmplt_epu64_mask(stored, fields, previous);
+        last_end = batch_end;
         // An addend outside int32 goes to the side table, and the fixup gets its index there.
-        const uint32_t wides = ~_mm512_cmpeq_epi64_mask(addends, _mm512_cvtepi32_epi64(_mm512_cvtepi64_epi32(addends))) & import_lane_mask(fixup_count);
+        const uint32_t wides = _mm512_mask_cmpgt_epu64_mask(stored, _mm512_add_epi64(addends, _mm512_set1_epi64(1ll << 31)), _mm512_set1_epi64(UINT32_MAX));
         __m512i field_addends = addends;
         __m512i kind_bytes = kept_kinds;
         if (wides != 0)
@@ -2431,14 +2502,10 @@ static ImportVectorFixups import_vector_fixups(const ImportFixupColumns* columns
             import_store64(wide_addends + result.wide, _mm512_maskz_compress_epi64((__mmask8)wides, addends), wide_count);
             result.wide += wide_count;
         }
-        import_store32(offsets + result.added, fields, fixup_count);
-        const __mmask8 stored = (__mmask8)import_lane_mask(fixup_count);
-        const __mmask8 indexed = _mm512_mask_cmplt_epu64_mask(stored, kept_symbols, symbols);
-        const __m256i records_of = _mm512_mask_i64gather_epi32(_mm256_setzero_si256(), indexed, kept_symbols, imported, sizeof(SymbolId));
-        result.missing |= _mm256_mask_testn_epi32_mask(stored, records_of, records_of);
-        _mm256_mask_storeu_epi32(targets + result.added, stored, records_of);
-        import_store32(addend_column + result.added, field_addends, fixup_count);
-        import_store8(kinds_column + result.added, kind_bytes, fixup_count);
+        _mm256_mask_storeu_epi32(offsets + result.added, stored, _mm512_cvtepi64_epi32(fields));
+        _mm256_mask_storeu_epi32(targets + result.added, stored, kept_targets);
+        _mm256_mask_storeu_epi32(addend_column + result.added, stored, _mm512_cvtepi64_epi32(field_addends));
+        _mm_mask_storeu_epi8(kinds_column + result.added, stored, _mm512_cvtepi64_epi8(kind_bytes));
         result.added += fixup_count;
     }
     return result;
@@ -2629,18 +2696,21 @@ static __attribute__((noinline)) ImportResult import_vector_relocations_refusal(
 // must not overlap. An atom that has fixups takes more after them when they are the table's last, as a second
 // relocation section of its section brings them. The fixups are written past the table's count and counted when
 // every entry is one; without room for a fixup of every entry, R_X86_64_NONE's among them, they are written to a
-// scratch copy of the columns first. Entries it refuses add nothing, and it says of them what
-// import_relocation_entries would (import_vector_relocations_refusal).
-static ImportResult import_vector_relocation_entries(Link* link, const ImportSymbols* symbols, const ImportObject* object, AtomId atom, String8 entries, uint64_t file_offset,
-                                                     __m512i kinds, Arena* scratch)
+// scratch copy of the columns first. With `unordered`, a pass over the entries as the section has them has found a
+// field out of order already (import_vector_relocation_sections), and the first is the sorted copy's. Entries it
+// refuses add nothing, and it says of them in `refusal`, which it writes only then, what import_relocation_entries
+// would (import_vector_relocations_refusal). Returns whether it took them all.
+static bool import_vector_relocation_entries(Link* link, const ImportSymbols* symbols, const ImportObject* object, AtomId atom, String8 entries, uint64_t file_offset, bool unordered,
+                                             __m512i kinds, Arena* scratch, ImportResult* refusal)
 {
     LinkFixups* fixups = &link->fixups;
     LinkAtoms* atoms = &link->atoms;
     const uint64_t count = entries.length / sizeof(Elf64_Rela);
-    ImportResult result = { 0 };
+    bool result = true;
     if (entries.length % sizeof(Elf64_Rela) != 0 || count > UINT32_MAX || (count != 0 && entries.pointer == 0))
     {
-        result = import_fail(IMPORT_ERROR_BOUNDS, file_offset);
+        *refusal = import_fail(IMPORT_ERROR_BOUNDS, file_offset);
+        result = false;
     }
     else if (atom != 0 && count != 0)
     {
@@ -2666,7 +2736,6 @@ static ImportResult import_vector_relocation_entries(Link* link, const ImportSym
             .kind = fixups->kind + begin,
             .wide_addends = fixups->wide_addends + fixups->wide_count,
             .wide_base = fixups->wide_count,
-            .imported = object->symbols,
         };
         bool pushed = true;
         if (tight)
@@ -2683,43 +2752,30 @@ static ImportResult import_vector_relocation_entries(Link* link, const ImportSym
         const char* records = entries.pointer;
         uint64_t record_count = count;
         bool taken = pushed;
+        bool sort = unordered;
         bool sorted = false;
         bool again = pushed;
         while (again)
         {
-            pass = import_vector_fixups(&columns, records, record_count, atoms->size[atom], symbols->count, fields_end, kinds);
-            again = !sorted && pass.failed == 0 && pass.unordered != 0;
-            if (again)
+            if (sort)
             {
                 const ImportSortedRelocations order = import_vector_sort_fixups(entries.pointer, count, scratch);
                 records = order.entries;
                 record_count = order.count;
                 sorted = true;
                 taken = order.entries != 0 && order.far == UINT64_MAX;
-                again = taken;
             }
+            if (taken)
+            {
+                pass = import_vector_fixups(&columns, records, record_count, atoms->size[atom], atoms->bytes[atom], object->symbols, symbols->count, fields_end, kinds);
+            }
+            sort = taken && !sorted && pass.failed == 0 && pass.unordered != 0;
+            again = sort;
         }
         // An atom takes fixups when it has bytes for them to patch, and more of them after its own.
         const bool unusable = pass.added != 0 && (atoms->bytes[atom] == 0 || apart);
         taken = taken && pass.failed == 0 && pass.unordered == 0 && pass.missing == 0 && !unusable && (!tight || (pass.added <= room && pass.wide <= wide_room));
         const uint32_t added = taken ? pass.added : 0;
-        // The GOT kinds' instructions (import_got_kind): compares of 64 kinds at a time find them, a few in a hundred
-        // fixups, and each is checked by its bytes. Every field is within the atom once nothing failed.
-        for (uint32_t group = 0; taken && group < added; group += 64)
-        {
-            const uint64_t left = added - group;
-            const __mmask64 valid = left >= 64 ? ~0ull : (1ull << left) - 1;
-            const __m512i loaded = _mm512_and_si512(_mm512_maskz_loadu_epi8(valid, columns.kind + group), _mm512_set1_epi8(BUSTER_LINK_FIXUP_KIND));
-            const uint64_t got = _mm512_mask_cmpeq_epi8_mask(valid, loaded, _mm512_set1_epi8(BUSTER_LINK_FIXUP_CALL_GOT)) |
-                                 _mm512_mask_cmpeq_epi8_mask(valid, loaded, _mm512_set1_epi8(BUSTER_LINK_FIXUP_LOAD_GOT));
-            for (uint64_t found = got; found != 0; found &= found - 1)
-            {
-                const uint32_t f = group + (uint32_t)__builtin_ctzll(found);
-                const uint8_t wide = columns.kind[f] & BUSTER_LINK_FIXUP_WIDE;
-                const int64_t addend = wide != 0 ? columns.wide_addends[(uint32_t)columns.addend[f] - columns.wide_base] : columns.addend[f];
-                columns.kind[f] = (uint8_t)(import_got_kind(columns.kind[f] & BUSTER_LINK_FIXUP_KIND, atoms->bytes[atom], columns.offset[f], addend) | wide);
-            }
-        }
         if (taken && tight)
         {
             // The fixups fit after all: into the table's columns.
@@ -2741,40 +2797,227 @@ static ImportResult import_vector_relocation_entries(Link* link, const ImportSym
         }
         else
         {
-            result = pushed ? import_vector_relocations_refusal(link, symbols, object, atom, entries, file_offset, atoms->bytes[atom] == 0 || apart, fields_end, kinds, scratch) :
-                              import_fail(IMPORT_ERROR_MEMORY, file_offset);
+            *refusal = pushed ? import_vector_relocations_refusal(link, symbols, object, atom, entries, file_offset, atoms->bytes[atom] == 0 || apart, fields_end, kinds, scratch) :
+                                import_fail(IMPORT_ERROR_MEMORY, file_offset);
+            result = false;
         }
         arena_pop_to(scratch, length);
     }
     return result;
 }
 
-// One .rela section's entries as its atom's fixups (import_vector_relocation_entries), worded as import_relocations
-// words what it refuses.
-static ImportResult import_vector_relocations(Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint32_t index, const ImportObject* object, __m512i kinds, Arena* scratch)
+// One .rela section's entries as its atom's fixups (import_vector_relocation_entries, which `unordered` is for), with
+// what it refuses worded in `refusal` as import_relocations words it. Returns whether it took them all. Out of line:
+// import_vector_relocation_sections calls it for the sections out of the ordinary alone.
+static __attribute__((noinline)) bool import_vector_relocations(Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint32_t index, const ImportObject* object, bool unordered,
+                                                                __m512i kinds, Arena* scratch, ImportResult* refusal)
 {
     const Elf64_Shdr header = import_section_header(elf, index);
     const uint64_t header_offset = elf->section_offset + (uint64_t)index * sizeof(Elf64_Shdr);
     uint64_t count = 0;
     const bool table = import_table(&header, sizeof(Elf64_Rela), &count) && count <= UINT32_MAX;
-    ImportResult result = { 0 };
+    bool result = true;
     if (!table || symbols->section == 0 || header.sh_link != symbols->section || header.sh_info == SHN_UNDEF || header.sh_info >= elf->section_count)
     {
-        result = import_fail(IMPORT_ERROR_BOUNDS, header_offset);
+        *refusal = import_fail(IMPORT_ERROR_BOUNDS, header_offset);
+        result = false;
     }
     else
     {
-        result = import_vector_relocation_entries(link, symbols, object, object->section_atoms[header.sh_info], import_section_bytes(elf, &header), header.sh_offset, kinds, scratch);
+        result = import_vector_relocation_entries(link, symbols, object, object->section_atoms[header.sh_info], import_section_bytes(elf, &header), header.sh_offset, unordered, kinds,
+                                                  scratch, refusal);
     }
-    if (result.error == IMPORT_ERROR_MEMORY)
+    if (!result && refusal->error == IMPORT_ERROR_MEMORY)
     {
         // An allocation failure is reported at the section's header.
-        result.offset = header_offset;
+        refusal->offset = header_offset;
     }
-    else if (result.error != IMPORT_ERROR_NONE)
+    else if (!result)
     {
-        result.section = index;
+        refusal->section = index;
     }
+    return result;
+}
+
+// What the relocation pass keeps of an object from one of its sections to the next, in its caller's locals: the
+// object's section headers and maps, the fixups' columns and their room, the tables a fixup is checked against, and
+// the fixups' counts, which the link's table has again after import_fixup_pass_end. No store between two sections makes
+// the pass load any of them again.
+typedef struct ImportFixupPass ImportFixupPass;
+struct ImportFixupPass
+{
+    LinkFixups* fixups;
+    const char* file;
+    const char* headers;
+    const AtomId* section_atoms;
+    const SymbolId* imported;
+    uint32_t* offsets;
+    SymbolId* targets;
+    int32_t* addends;
+    uint8_t* kinds;
+    int64_t* wide_addends;
+    const uint64_t* atom_sizes;
+    uint8_t* const* atom_bytes;
+    FixupId* fixup_begins;
+    uint32_t* fixup_counts;
+    uint32_t capacity;
+    uint32_t wide_capacity;
+    uint32_t section_count;
+    uint32_t symbol_section;
+    uint32_t symbol_count;
+    FixupId next;
+    uint32_t wide_next;
+};
+
+// The relocation pass of `object`'s sections, the file `elf`'s, whose symbol table is `symbols`, into the link's tables.
+static inline __attribute__((always_inline)) ImportFixupPass import_fixup_pass_begin(Link* link, const ImportElf* elf, const ImportSymbols* symbols, const ImportObject* object)
+{
+    LinkFixups* fixups = &link->fixups;
+    const ImportFixupPass result = {
+        .fixups = fixups,
+        .file = elf->bytes.pointer,
+        .headers = elf->bytes.pointer + elf->section_offset,
+        .section_atoms = object->section_atoms,
+        .imported = object->symbols,
+        .offsets = fixups->offset,
+        .targets = fixups->target,
+        .addends = fixups->addend,
+        .kinds = fixups->kind,
+        .wide_addends = fixups->wide_addends,
+        .atom_sizes = link->atoms.size,
+        .atom_bytes = link->atoms.bytes,
+        .fixup_begins = link->atoms.fixup_begin,
+        .fixup_counts = link->atoms.fixup_count,
+        .capacity = fixups->capacity,
+        .wide_capacity = fixups->wide_capacity,
+        .section_count = elf->section_count,
+        .symbol_section = symbols->section,
+        .symbol_count = symbols->count,
+        .next = fixups->count,
+        .wide_next = fixups->wide_count,
+    };
+    return result;
+}
+
+// Gives the link's table the pass's counts: before anything else reads them, and when the pass is over.
+static inline __attribute__((always_inline)) void import_fixup_pass_end(const ImportFixupPass* pass)
+{
+    pass->fixups->count = pass->next;
+    pass->fixups->wide_count = pass->wide_next;
+}
+
+// Takes the table's counts again, after something else added to them.
+static inline __attribute__((always_inline)) void import_fixup_pass_resume(ImportFixupPass* pass)
+{
+    pass->next = pass->fixups->count;
+    pass->wide_next = pass->fixups->wide_count;
+}
+
+// A section's `count` entries at `entries`, of a table the caller checked, as the fixups of its atom, straight into the
+// table's columns past the pass's count (import_vector_fixups), when the section is as a compiler writes it: its atom
+// has bytes and no fixups yet, the tables have room for a fixup and a wide addend of every entry, every entry is a
+// fixup or R_X86_64_NONE, and the fields are in offset order. Returns whether it took them; of a section it didn't,
+// which adds nothing, `unordered` says whether the fields being out of order is all that kept it.
+static inline __attribute__((always_inline)) bool import_fixup_pass_section(ImportFixupPass* pass, AtomId atom, const char* entries, uint64_t count, __m512i kinds, bool* unordered)
+{
+    bool taken = false;
+    *unordered = false;
+    if (count <= pass->capacity - pass->next && count <= pass->wide_capacity - pass->wide_next && pass->fixup_counts[atom] == 0 && pass->atom_bytes[atom] != 0)
+    {
+        const ImportFixupColumns columns = {
+            .offset = pass->offsets + pass->next,
+            .target = pass->targets + pass->next,
+            .addend = pass->addends + pass->next,
+            .kind = pass->kinds + pass->next,
+            .wide_addends = pass->wide_addends + pass->wide_next,
+            .wide_base = pass->wide_next,
+        };
+        const ImportVectorFixups stored = import_vector_fixups(&columns, entries, count, pass->atom_sizes[atom], pass->atom_bytes[atom], pass->imported, pass->symbol_count, 0, kinds);
+        taken = (stored.failed | stored.unordered | stored.missing) == 0;
+        *unordered = stored.failed == 0 && stored.unordered != 0;
+        if (taken && stored.added != 0)
+        {
+            pass->fixup_begins[atom] = pass->next;
+            pass->fixup_counts[atom] = stored.added;
+        }
+        pass->next += taken ? stored.added : 0;
+        pass->wide_next += taken ? stored.wide : 0;
+    }
+    return taken;
+}
+
+// One SHT_RELA section of the pass's object, `index`, as its atom's fixups: by import_fixup_pass_section when the section
+// is a table of Elf64_Rela entries of the object's symbol table and as a compiler writes it. Any other section, and one
+// whose pass has an entry it can't take or a field out of order, is import_vector_relocations', which reads it again
+// and says in `refusal` what it refuses. Returns whether the section was taken.
+static inline __attribute__((always_inline)) bool import_fixup_pass_relocations(ImportFixupPass* pass, Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint32_t index,
+                                                                                const ImportObject* object, __m512i kinds, Arena* scratch, ImportResult* refusal)
+{
+    const char* header = pass->headers + (uint64_t)index * sizeof(Elf64_Shdr);
+    uint64_t entries_offset;
+    uint64_t entries_size;
+    uint64_t entry_size;
+    uint32_t linked;
+    uint32_t applied;
+    memcpy(&entries_offset, header + offsetof(Elf64_Shdr, sh_offset), sizeof(entries_offset));
+    memcpy(&entries_size, header + offsetof(Elf64_Shdr, sh_size), sizeof(entries_size));
+    memcpy(&entry_size, header + offsetof(Elf64_Shdr, sh_entsize), sizeof(entry_size));
+    memcpy(&linked, header + offsetof(Elf64_Shdr, sh_link), sizeof(linked));
+    memcpy(&applied, header + offsetof(Elf64_Shdr, sh_info), sizeof(applied));
+    const uint64_t count = entries_size / sizeof(Elf64_Rela);
+    // A table of the object's symbol table's, for one of its sections. The file holds its entries, as the object's
+    // checks found (import_elf): it is an SHT_RELA section, the only ones a caller lists.
+    const bool table = (entry_size == sizeof(Elf64_Rela) || entry_size == 0) && count * sizeof(Elf64_Rela) == entries_size && pass->symbol_section != 0 &&
+                       linked == pass->symbol_section && applied != SHN_UNDEF && applied < pass->section_count;
+    const AtomId atom = table ? pass->section_atoms[applied] : 0;
+    // A section without an atom, or without entries, has no fixups.
+    const bool empty = table && (atom == 0 || count == 0);
+    bool unordered = false;
+    bool result = empty || (table && import_fixup_pass_section(pass, atom, pass->file + entries_offset, count, kinds, &unordered));
+    if (!result)
+    {
+        import_fixup_pass_end(pass);
+        result = import_vector_relocations(link, elf, symbols, index, object, unordered, kinds, scratch, refusal);
+        import_fixup_pass_resume(pass);
+    }
+    return result;
+}
+
+// A relocation section's `entries`, which needn't be the file's, as the fixups of `atom`: by import_fixup_pass_section
+// when they are whole Elf64_Rela entries as a compiler writes them, and otherwise by
+// import_vector_relocation_entries, which reads them again and says in `refusal` what it refuses. Returns whether
+// they were taken.
+static inline __attribute__((always_inline)) bool import_fixup_pass_entries(ImportFixupPass* pass, Link* link, const ImportSymbols* symbols, const ImportObject* object, AtomId atom,
+                                                                            String8 entries, __m512i kinds, Arena* scratch, ImportResult* refusal)
+{
+    const uint64_t count = entries.length / sizeof(Elf64_Rela);
+    const bool table = count * sizeof(Elf64_Rela) == entries.length && entries.pointer != 0;
+    const bool empty = table && (atom == 0 || count == 0);
+    bool unordered = false;
+    bool result = empty || (table && import_fixup_pass_section(pass, atom, entries.pointer, count, kinds, &unordered));
+    if (!result)
+    {
+        import_fixup_pass_end(pass);
+        result = import_vector_relocation_entries(link, symbols, object, atom, entries, 0, unordered, kinds, scratch, refusal);
+        import_fixup_pass_resume(pass);
+    }
+    return result;
+}
+
+// The relocation pass: each of the object's .rela sections, `sections`, in section order
+// (import_fixup_pass_relocations), until one is refused, which `refusal` then says. Out of line: the passes before it
+// don't share its registers.
+static __attribute__((noinline)) bool import_vector_relocation_sections(Link* link, const ImportElf* elf, const ImportSymbols* symbols, const uint32_t* sections, uint32_t section_count,
+                                                                        const ImportObject* object, Arena* scratch, ImportResult* refusal)
+{
+    const __m512i kinds = import_kind_table();
+    ImportFixupPass pass = import_fixup_pass_begin(link, elf, symbols, object);
+    bool result = true;
+    for (uint32_t i = 0; result && i < section_count; i += 1)
+    {
+        result = import_fixup_pass_relocations(&pass, link, elf, symbols, sections[i], object, kinds, scratch, refusal);
+    }
+    import_fixup_pass_end(&pass);
     return result;
 }
 
@@ -2813,8 +3056,8 @@ static __attribute__((noinline)) ImportResult import_object_sections_refusal(con
         const uint32_t extended = active & import_lanes_equal(type, SHT_SYMTAB_SHNDX);
         const uint32_t symbol_table_count = (uint32_t)__builtin_popcount(symbol_tables);
         const uint32_t extended_count = (uint32_t)__builtin_popcount(extended);
-        import_store32(found->symbol_tables + found->symbol_table_count, _mm512_maskz_compress_epi64((__mmask8)symbol_tables, index), symbol_table_count);
-        import_store32(found->extended + found->extended_count, _mm512_maskz_compress_epi64((__mmask8)extended, index), extended_count);
+        import_store32_batch(found->symbol_tables + found->symbol_table_count, _mm512_maskz_compress_epi64((__mmask8)symbol_tables, index));
+        import_store32_batch(found->extended + found->extended_count, _mm512_maskz_compress_epi64((__mmask8)extended, index));
         found->symbol_table_count += symbol_table_count;
         found->extended_count += extended_count;
         outside = beyond != 0 ? first + (uint32_t)__builtin_ctz(beyond) : 0;
@@ -2855,9 +3098,9 @@ BUSTER_LINKER_ENTRY ImportResult import_object(Link* link, String8 bytes, uint32
     if (result.error == IMPORT_ERROR_NONE)
     {
         object->section_atoms = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, elf.section_count);
-        found.symbol_tables = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, elf.section_count);
-        found.extended = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, elf.section_count);
-        found.relocations = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, elf.section_count);
+        found.symbol_tables = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, BUSTER_IMPORT_SECTION_LIST(elf.section_count));
+        found.extended = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, BUSTER_IMPORT_SECTION_LIST(elf.section_count));
+        found.relocations = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, BUSTER_IMPORT_SECTION_LIST(elf.section_count));
         if (object->section_atoms == 0 || found.symbol_tables == 0 || found.extended == 0 || found.relocations == 0)
         {
             result = import_fail(IMPORT_ERROR_MEMORY, 0);
@@ -2868,12 +3111,13 @@ BUSTER_LINKER_ENTRY ImportResult import_object(Link* link, String8 bytes, uint32
         memset(object->section_atoms, 0, (uint64_t)elf.section_count * sizeof(AtomId));
         object->section_count = elf.section_count;
         const bool named = import_elf_names(&elf, names);
-        result = named ? import_vector_sections(link, &elf, unit, 0, 0, object, &found) : result;
-        if (!named || result.error != IMPORT_ERROR_NONE)
+        if (!named || !import_vector_sections(link, &elf, unit, 0, 0, object, &found, &result))
         {
             result = import_object_sections_refusal(&elf, named, &found, result);
         }
     }
+    // Whether each pass took what it read: the passes' refusals are in `result`.
+    bool taken = false;
     if (result.error == IMPORT_ERROR_NONE && import_vector_symbol_table(&elf, &found, &symbols, &result))
     {
         object->symbols = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, symbols.count);
@@ -2881,20 +3125,16 @@ BUSTER_LINKER_ENTRY ImportResult import_object(Link* link, String8 bytes, uint32
         {
             result = import_fail(IMPORT_ERROR_MEMORY, 0);
         }
+        else
+        {
+            memset(object->symbols, 0, (uint64_t)symbols.count * sizeof(SymbolId));
+            object->symbol_count = symbols.count;
+            taken = import_vector_symbols(link, &elf, &symbols, unit, source, false, object, scratch.arena, &result);
+        }
     }
-    if (result.error == IMPORT_ERROR_NONE)
-    {
-        memset(object->symbols, 0, (uint64_t)symbols.count * sizeof(SymbolId));
-        object->symbol_count = symbols.count;
-        result = import_vector_symbols(link, &elf, &symbols, unit, source, false, object, scratch.arena);
-    }
-    const __m512i kinds = import_kind_table();
-    for (uint32_t i = 0; result.error == IMPORT_ERROR_NONE && i < found.relocation_count; i += 1)
-    {
-        result = import_vector_relocations(link, &elf, &symbols, found.relocations[i], object, kinds, scratch.arena);
-    }
+    taken = taken && import_vector_relocation_sections(link, &elf, &symbols, found.relocations, found.relocation_count, object, scratch.arena, &result);
     // The groups, which few objects have, a section at a time.
-    if (result.error == IMPORT_ERROR_NONE && found.grouped)
+    if (taken && found.grouped)
     {
         result = import_object_groups(&elf, &symbols, object, arena);
     }

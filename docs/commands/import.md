@@ -74,6 +74,38 @@ symbol, which neither path read. The reader now:
   symbols counts its own records, and a relocation section's fixups go to a
   scratch copy of the columns first, since its `R_X86_64_NONE` entries take
   no room;
+- reads an object's relocation sections in one pass
+  (`import_vector_relocation_sections`) that keeps the object's tables, the
+  fixups' columns and their counts in locals from one section to the next
+  (`ImportFixupPass`). A section as a compiler writes it stores its fixups
+  straight into the columns (`import_fixup_pass_section`), eight entries a
+  batch (`import_vector_fixups`). A batch's targets are one gather of its
+  symbols' records by the indices in its entries (`vpgatherqd` into a
+  `ymm`; a scalar load per fixup measured the same on a program's objects
+  and 1 to 5% slower on objects of many sections), and a GOT kind's
+  instruction is read from the atom's bytes at the offset in its entry,
+  into a mask of the batch's lanes that blends `GOTPCREL` into the kinds
+  before their store: neither loads what the batch has just stored
+  (["SIMD and Zen 5"](../coding-style.md#simd-and-zen-5)). A section out of
+  the ordinary (a second one for its section, an atom without bytes, tables
+  without room for a fixup of every entry, an entry the reader refuses,
+  fields out of offset order) is read again on its own
+  (`import_vector_relocations`), which is told when the fields were out of
+  order and reads their sorted copy first. The foreign linker's conversion
+  reads its objects' relocation sections by the same pass
+  (`foreign_link_relocations`). Before, every section set the pass up again
+  and a pass over the stored kinds, 64 at a time, found the GOT kinds:
+  about 500 instructions a section of a `-ffunction-sections` object, so
+  that one import of an object of 400 functions (410 relocation sections,
+  5,257 relocations) was 425,908 instructions and is 336,264
+  ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/object-reader-relocation-pass-3453-2026-12-07));
+- copies an object's names into one push from the name arena, of the bytes
+  their lengths sum to, where a push a batch was a call in the names' loop
+  with the batch's vectors saved around it; and the loops carry what would
+  refuse a name (one of 4 GiB, a table or an arena without room) and find
+  which one between them (`import_vector_name_stop`), so that a name pays
+  no test of its own: 138 instructions a symbol of a program's object,
+  where the pass was 151;
 - stops at the first section or symbol it refuses, in the file's order, and
   at a section's first relocation in offset order, and says of it what the
   reader of a record at a time said: the error, the index, the type and the

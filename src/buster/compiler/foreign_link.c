@@ -267,15 +267,17 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
         const uint32_t first_atom = link->atoms.count;
         const uint32_t first_priority = link->priorities.count;
         bool vector = false;
+        // What the vector pass says of what it refuses, which the exact path says again.
+        ImportResult refusal = { 0 };
         if (path == FOREIGN_PATH_VECTOR)
         {
             Scratch scratch = scratch_begin(arena);
             ImportVectorSections found = { 0 };
-            found.symbol_tables = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
-            found.extended = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
-            found.relocations = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
+            found.symbol_tables = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, BUSTER_IMPORT_SECTION_LIST(object->section_count));
+            found.extended = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, BUSTER_IMPORT_SECTION_LIST(object->section_count));
+            found.relocations = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, BUSTER_IMPORT_SECTION_LIST(object->section_count));
             vector = found.symbol_tables != 0 && found.extended != 0 && found.relocations != 0 &&
-                     import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, object, &found).error == IMPORT_ERROR_NONE;
+                     import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, object, &found, &refusal);
             scratch_end(scratch);
             if (!vector)
             {
@@ -320,9 +322,11 @@ static ImportResult foreign_link_locals(ForeignLink* output, const ForeignObject
     bool vector = false;
     if (path == FOREIGN_PATH_VECTOR)
     {
+        // What the vector pass says of what it refuses, which the exact path says again.
+        ImportResult refusal = { 0 };
         const ImportMark mark = import_mark(link, arena);
         Scratch scratch = scratch_begin(arena);
-        vector = import_vector_symbols(link, &input->elf, &symbols, id, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, true, object, scratch.arena).error == IMPORT_ERROR_NONE;
+        vector = import_vector_symbols(link, &input->elf, &symbols, id, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, true, object, scratch.arena, &refusal);
         scratch_end(scratch);
         if (!vector)
         {
@@ -355,13 +359,15 @@ static __attribute__((unused)) bool foreign_link_object_vector(ForeignLink* outp
     memset(object->symbols, 0, (uint64_t)object->symbol_count * sizeof(SymbolId));
     Scratch scratch = scratch_begin(0);
     ImportVectorSections found = { 0 };
-    found.symbol_tables = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
-    found.extended = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
-    found.relocations = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
+    // What a pass says of what it refuses: the calling thread's read says it again.
+    ImportResult refusal = { 0 };
+    found.symbol_tables = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, BUSTER_IMPORT_SECTION_LIST(object->section_count));
+    found.extended = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, BUSTER_IMPORT_SECTION_LIST(object->section_count));
+    found.relocations = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, BUSTER_IMPORT_SECTION_LIST(object->section_count));
     bool result = found.symbol_tables != 0 && found.extended != 0 && found.relocations != 0;
-    result = result && import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, object, &found).error == IMPORT_ERROR_NONE;
+    result = result && import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, object, &found, &refusal);
     result = result && object->executable_stack_section == 0;
-    result = result && import_vector_symbols(link, &input->elf, &symbols, id, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, true, object, scratch.arena).error == IMPORT_ERROR_NONE;
+    result = result && import_vector_symbols(link, &input->elf, &symbols, id, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, true, object, scratch.arena, &refusal);
     scratch_end(scratch);
     return result && link->error == LINK_ERROR_NONE;
 }
@@ -694,7 +700,11 @@ static ImportResult foreign_link_relocations(ForeignLink* output, const Foreign*
     Link* link = &output->link;
     ImportObject* object = &output->objects[id];
     ImportResult result = { 0 };
+    // What the vector pass says of what it refuses, which the exact path says again.
+    ImportResult refusal = { 0 };
     const __m512i kinds = import_kind_table();
+    // The vector pass's state, from one section to the next.
+    ImportFixupPass pass = import_fixup_pass_begin(link, &input->elf, &input->symbols, object);
     for (uint32_t i = 0; result.error == IMPORT_ERROR_NONE && i < input->relocation_count; i += 1)
     {
         const uint32_t section = input->relocations[i];
@@ -708,18 +718,30 @@ static ImportResult foreign_link_relocations(ForeignLink* output, const Foreign*
         const String8 entries = foreign_link_relocation_bytes(output, input, id, &header);
         result = atom != 0 ? foreign_link_unwind_references(output, foreign, id, section, entries) : (ImportResult){ 0 };
         Scratch scratch = scratch_begin(arena);
-        if (result.error == IMPORT_ERROR_NONE && foreign_link_unwind(output, id, header.sh_info) != 0)
+        // An unwind section's entries are the copy the unwind pass rewrote; any other section's are the file's.
+        const bool unwind = result.error == IMPORT_ERROR_NONE && foreign_link_unwind(output, id, header.sh_info) != 0;
+        const bool plain = result.error == IMPORT_ERROR_NONE && !unwind;
+        bool taken = false;
+        if (unwind && path != FOREIGN_PATH_EXACT)
         {
-            if (path == FOREIGN_PATH_EXACT || import_vector_relocation_entries(link, &input->symbols, object, atom, entries, 0, kinds, scratch.arena).error != IMPORT_ERROR_NONE)
-            {
-                result = import_relocation_entries(link, &input->symbols, object, atom, entries, 0, scratch.arena);
-                result.section = result.error != IMPORT_ERROR_NONE ? section : 0;
-            }
+            taken = import_fixup_pass_entries(&pass, link, &input->symbols, object, atom, entries, kinds, scratch.arena, &refusal);
         }
-        else if (result.error == IMPORT_ERROR_NONE && (path == FOREIGN_PATH_EXACT || import_vector_relocations(link, &input->elf, &input->symbols, section, object, kinds, scratch.arena).error != IMPORT_ERROR_NONE))
+        else if (plain && path != FOREIGN_PATH_EXACT)
+        {
+            taken = import_fixup_pass_relocations(&pass, link, &input->elf, &input->symbols, section, object, kinds, scratch.arena, &refusal);
+        }
+        // The link's table has the pass's counts before the exact path adds to them, and the pass has the table's after.
+        import_fixup_pass_end(&pass);
+        if (unwind && !taken)
+        {
+            result = import_relocation_entries(link, &input->symbols, object, atom, entries, 0, scratch.arena);
+            result.section = result.error != IMPORT_ERROR_NONE ? section : 0;
+        }
+        else if (plain && !taken)
         {
             result = import_relocations(link, &input->elf, &input->symbols, section, object, scratch.arena);
         }
+        import_fixup_pass_resume(&pass);
         scratch_end(scratch);
     }
     return result;
