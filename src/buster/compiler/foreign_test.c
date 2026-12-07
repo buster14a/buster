@@ -2861,7 +2861,7 @@ static bool foreign_test_refusals(const char* directory, Arena* arena)
     {
         String8 bytes = foreign_test_read(arena, archive);
         ImportArchiveIndex index;
-        const bool indexed = bytes.pointer != 0 && import_archive_lazy_scalar(&index, bytes, arena).error == IMPORT_ERROR_NONE && index.member_count == 1;
+        const bool indexed = bytes.pointer != 0 && import_archive_lazy(&index, bytes, arena).error == IMPORT_ERROR_NONE && index.member_count == 1;
         foreign_test_expect(&tally, indexed, "the archive to break", 0);
         if (indexed)
         {
@@ -2900,7 +2900,7 @@ static bool foreign_test_refusals(const char* directory, Arena* arena)
     {
         String8 outer = foreign_test_read(arena, inner);
         ImportArchiveIndex index;
-        if (outer.pointer != 0 && import_archive_lazy_scalar(&index, outer, arena).error == IMPORT_ERROR_NONE && index.member_count == 1)
+        if (outer.pointer != 0 && import_archive_lazy(&index, outer, arena).error == IMPORT_ERROR_NONE && index.member_count == 1)
         {
             // The member's bytes made an archive's magic.
             memcpy(outer.pointer + index.member_offsets[0] + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES, BUSTER_IMPORT_ARCHIVE_MAGIC, 8);

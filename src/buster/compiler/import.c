@@ -321,13 +321,8 @@ static __attribute__((unused)) ImportResult import_archive_scalar(ImportArchive*
 // pushed from the arena, which import_archive takes back before the exact path.
 static __attribute__((unused)) bool import_archive_vector(ImportArchive* archive, String8 bytes, Arena* arena);
 // Reads an archive's symbol index alone (ImportArchiveIndex), without its members' headers: an archive without an index
-// has no symbols and no members in it. The vector path (import_archive_lazy_vector) reads it, or when anything is out
-// of the ordinary, import_archive_lazy_scalar does.
+// has no symbols and no members in it. The indexed members are numbered in archive order, whatever the index's order.
 static __attribute__((unused)) ImportResult import_archive_lazy(ImportArchiveIndex* index, String8 bytes, Arena* arena);
-// The exact path, the vector path's twin: it also takes an index out of archive order, which it sorts.
-static __attribute__((unused)) ImportResult import_archive_lazy_scalar(ImportArchiveIndex* index, String8 bytes, Arena* arena);
-// The vector path: true if it read the index exactly as import_archive_lazy_scalar would have.
-static __attribute__((unused)) bool import_archive_lazy_vector(ImportArchiveIndex* index, String8 bytes, Arena* arena);
 // The header of the indexed member of rank `rank`: its name, its bytes (empty for a thin archive's member) and offset.
 // A header that doesn't read, or a special member's, fails at its offset.
 static __attribute__((unused)) ImportResult import_archive_member(ImportMember* member, String8 bytes, const ImportArchiveIndex* index, uint32_t rank);
@@ -2652,22 +2647,42 @@ static bool import_vector_member(String8 bytes, String8 long_names, uint64_t at,
     return result;
 }
 
-// The index part of the vector path (import_archive_lazy_vector), from the special members GNU ar writes first (the
-// symbol index, then the long names' table; their bytes are after their headers in a thin archive too) to the
-// symbols, each with its member's rank among the indexed members; *first_member is where the members start.
-static bool import_archive_index_parse(ImportArchiveIndex* archive_index, String8 bytes, Arena* arena, uint64_t* first_member)
+// The special members GNU ar writes first: the symbol index, then the long names' table (their bytes are after their
+// headers in a thin archive too).
+typedef struct ImportArchiveSpecials ImportArchiveSpecials;
+struct ImportArchiveSpecials
 {
+    // The symbol index's bytes, the width of its numbers (4 or 8; 0 without an index) and its header's offset.
+    String8 table;
+    uint32_t width;
+    uint64_t table_offset;
+    // Where the members start.
+    uint64_t first_member;
+};
+
+// Reads an archive's magic and its special members, at most three of them, into `specials` and `archive_index` (thin,
+// the long names, whether it has an index and members); a special member's header that doesn't read fails at its
+// offset. Never inlined, as import_archive_index_ordered isn't: inlined into import_archive_vector, this parse cost the
+// walk of the members after it 7 instructions a member (libc.a: 138.1 instructions an index entry against 135.5, and
+// 32.3 to 32.5 cycles against 32.0 to 32.1 on the 9700X), and every reader then runs the code the gate measured.
+static __attribute__((noinline)) ImportResult import_archive_specials(ImportArchiveIndex* archive_index, String8 bytes, ImportArchiveSpecials* specials)
+{
+    ImportResult result = { 0 };
     const uint64_t magic = sizeof(BUSTER_IMPORT_ARCHIVE_MAGIC) - 1;
     *archive_index = (ImportArchiveIndex){ 0 };
     const bool thin = bytes.length >= magic && memcmp(bytes.pointer, BUSTER_IMPORT_THIN_ARCHIVE_MAGIC, magic) == 0;
-    bool result = thin || (bytes.length >= magic && memcmp(bytes.pointer, BUSTER_IMPORT_ARCHIVE_MAGIC, magic) == 0);
+    if (!thin && (bytes.length < magic || memcmp(bytes.pointer, BUSTER_IMPORT_ARCHIVE_MAGIC, magic) != 0))
+    {
+        result = import_fail(IMPORT_ERROR_FORMAT, 0);
+    }
     archive_index->thin = thin;
-    String8 index = { 0 };
+    String8 table = { 0 };
     String8 long_names = { 0 };
     uint32_t width = 0;
+    uint64_t table_offset = 0;
     uint64_t offset = magic;
     bool special = true;
-    for (uint32_t step = 0; result && special && step < 3 && offset < bytes.length; step += 1)
+    for (uint32_t step = 0; result.error == IMPORT_ERROR_NONE && special && step < 3 && offset < bytes.length; step += 1)
     {
         // The first header without a special member's name ends the special ones; a regular member's header is checked
         // when the member is read.
@@ -2681,24 +2696,46 @@ static bool import_archive_index_parse(ImportArchiveIndex* archive_index, String
         const bool names = import_starts_with(field, "// ");
         special = index32 || index64 || names;
         uint64_t size = 0;
-        result = !special || (import_within(bytes.length, offset, BUSTER_IMPORT_ARCHIVE_HEADER_BYTES) && header[58] == '`' && header[59] == '\n' &&
-                              import_archive_size(header + 48, &size) && import_within(bytes.length, offset + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES, size));
+        const bool valid = !special || (import_within(bytes.length, offset, BUSTER_IMPORT_ARCHIVE_HEADER_BYTES) && header[58] == '`' && header[59] == '\n' &&
+                                        import_archive_size(header + 48, &size) && import_within(bytes.length, offset + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES, size));
         const String8 data = {
             .pointer = (char*)header + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES,
             .length = size,
         };
-        index = result && (index32 || index64) ? data : index;
-        width = result && index32 ? 4 : result && index64 ? 8 : width;
-        long_names = result && names ? data : long_names;
-        offset += result && special ? BUSTER_IMPORT_ARCHIVE_HEADER_BYTES + size + (size & 1) : 0;
+        if (!valid)
+        {
+            result = import_fail(IMPORT_ERROR_BOUNDS, offset);
+        }
+        else if (special)
+        {
+            table = index32 || index64 ? data : table;
+            table_offset = index32 || index64 ? offset : table_offset;
+            width = index32 ? 4 : index64 ? 8 : width;
+            long_names = names ? data : long_names;
+            offset += BUSTER_IMPORT_ARCHIVE_HEADER_BYTES + size + (size & 1);
+        }
     }
-    *first_member = offset;
     archive_index->long_names = long_names;
     archive_index->indexed = width != 0;
     archive_index->members = offset < bytes.length;
+    *specials = (ImportArchiveSpecials){
+        .table = table,
+        .width = width,
+        .table_offset = table_offset,
+        .first_member = offset,
+    };
+    return result;
+}
+
+// An index of a symbol or more in archive order, as ar writes it: the symbols, each with its member's rank among the
+// indexed members. Anything else is import_archive_index_sorted's, or of a whole archive the exact path's.
+static __attribute__((noinline)) bool import_archive_index_ordered(ImportArchiveIndex* archive_index, const ImportArchiveSpecials* specials, Arena* arena)
+{
+    const String8 index = specials->table;
+    const uint32_t width = specials->width;
     const uint64_t count = width != 0 && index.length >= width ? import_big_endian(index.pointer, width) : 0;
-    // An index of at least one symbol: the exact path reads an archive without one.
-    result = result && width != 0 && count != 0 && count <= (index.length - width) / width && count <= UINT32_MAX;
+    // An index of at least one symbol.
+    bool result = width != 0 && count != 0 && count <= (index.length - width) / width && count <= UINT32_MAX;
     Scratch scratch = scratch_begin(arena);
     uint32_t* ranks = result ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, count) : 0;
     archive_index->member_offsets = result ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count) : 0;
@@ -2789,8 +2826,9 @@ static bool import_archive_vector(ImportArchive* archive, String8 bytes, Arena* 
 {
     *archive = (ImportArchive){ 0 };
     ImportArchiveIndex index;
-    uint64_t first_member = 0;
-    bool result = import_archive_index_parse(&index, bytes, arena, &first_member);
+    ImportArchiveSpecials specials;
+    bool result = import_archive_specials(&index, bytes, &specials).error == IMPORT_ERROR_NONE && import_archive_index_ordered(&index, &specials, arena);
+    const uint64_t first_member = specials.first_member;
     const bool thin = index.thin;
     const String8 long_names = index.long_names;
     const uint32_t indexed = index.member_count;
@@ -2859,171 +2897,262 @@ static ImportResult import_archive(ImportArchive* archive, String8 bytes, Arena*
 //
 // A link that loads only the members it needs reads an archive's symbol index and nothing else up front: reading every
 // member's header, as import_archive does, touches a page of the file per member (2,231 of glibc's libc.a's), where the
-// index is a few pages at the start. The vector path is import_archive_vector's index part (import_archive_index_parse:
-// the offsets byte-swapped eight at a time and ranked by an expand of their changes and a prefix maximum, the names
-// split at their NULs 64 bytes at a time), which gives up on an index out of archive order; the exact path reads an
-// entry at a time and sorts such an index. A member's header is read when it is loaded, the same way on both paths.
+// index is a few pages at the start. An index of a symbol or more in archive order, as ar writes it, is read by
+// import_archive_vector's index part (import_archive_index_ordered: the offsets byte-swapped eight at a time and ranked by
+// an expand of their changes and a prefix maximum, the names split at their NULs 64 bytes at a time). Any other archive
+// is import_archive_index_sorted's: one without an index or with an empty one (glibc's libdl.a and libpthread.a are an
+// archive's magic and nothing else), an index out of archive order, which it sorts, and a damaged one. A member's
+// header is read when it is loaded.
 
-static bool import_archive_lazy_vector(ImportArchiveIndex* index, String8 bytes, Arena* arena)
+// One layer of a sorting network over 8 pairs of a key and a payload: each lane against its partner (`partners`), the
+// lanes of `lower` taking the pair of the smaller key of the two and the others the larger's. The keys go by a minimum
+// and a maximum, which the next layer waits for; the payloads follow by the keys' compare. Equal keys keep their own
+// payloads.
+static void import_sort_layer(__m512i* keys, __m512i* payloads, __m512i partners, __mmask8 lower)
 {
-    uint64_t first_member = 0;
-    return import_archive_index_parse(index, bytes, arena, &first_member);
+    const __m512i other_keys = _mm512_permutexvar_epi64(partners, *keys);
+    const __m512i other_payloads = _mm512_permutexvar_epi64(partners, *payloads);
+    const __mmask8 take = (__mmask8)(_mm512_mask_cmplt_epu64_mask(lower, other_keys, *keys) | _mm512_mask_cmpgt_epu64_mask((__mmask8)~lower, other_keys, *keys));
+    *keys = _mm512_mask_min_epu64(_mm512_max_epu64(*keys, other_keys), lower, *keys, other_keys);
+    *payloads = _mm512_mask_mov_epi64(*payloads, take, other_payloads);
 }
 
-// Sorts `count` offsets in place, bottom-up (no recursion), through `spare`.
-static void import_sort_offsets(uint64_t* values, uint64_t* spare, uint64_t count)
+// The last layers of a bitonic network of 8: lanes 4, 2 and 1 apart. They sort 8 pairs that rise and then fall, or fall
+// and then rise.
+static void import_sort_halves(__m512i* keys, __m512i* payloads)
 {
-    uint64_t* from = values;
-    uint64_t* to = spare;
-    for (uint64_t width = 1; width < count; width *= 2)
+    import_sort_layer(keys, payloads, _mm512_setr_epi64(4, 5, 6, 7, 0, 1, 2, 3), 0x0f);
+    import_sort_layer(keys, payloads, _mm512_setr_epi64(2, 3, 0, 1, 6, 7, 4, 5), 0x33);
+    import_sort_layer(keys, payloads, _mm512_setr_epi64(1, 0, 3, 2, 5, 4, 7, 6), 0x55);
+}
+
+// Sorts 8 pairs: a bitonic network's six layers.
+static void import_sort_block(__m512i* keys, __m512i* payloads)
+{
+    import_sort_layer(keys, payloads, _mm512_setr_epi64(1, 0, 3, 2, 5, 4, 7, 6), 0x55);
+    import_sort_layer(keys, payloads, _mm512_setr_epi64(3, 2, 1, 0, 7, 6, 5, 4), 0x33);
+    import_sort_layer(keys, payloads, _mm512_setr_epi64(1, 0, 3, 2, 5, 4, 7, 6), 0x55);
+    import_sort_layer(keys, payloads, _mm512_setr_epi64(7, 6, 5, 4, 3, 2, 1, 0), 0x0f);
+    import_sort_layer(keys, payloads, _mm512_setr_epi64(2, 3, 0, 1, 6, 7, 4, 5), 0x33);
+    import_sort_layer(keys, payloads, _mm512_setr_epi64(1, 0, 3, 2, 5, 4, 7, 6), 0x55);
+}
+
+// Two sorted blocks of 8 pairs into the 8 smallest of the 16, sorted, and the 8 largest, sorted: each lane of one
+// against the other block reversed, then each half's last layers.
+static void import_sort_merge(__m512i* low_keys, __m512i* low_payloads, __m512i* high_keys, __m512i* high_payloads)
+{
+    const __m512i reverse = _mm512_setr_epi64(7, 6, 5, 4, 3, 2, 1, 0);
+    const __m512i other_keys = _mm512_permutexvar_epi64(reverse, *high_keys);
+    const __m512i other_payloads = _mm512_permutexvar_epi64(reverse, *high_payloads);
+    const __mmask8 less = _mm512_cmplt_epu64_mask(other_keys, *low_keys);
+    *high_keys = _mm512_max_epu64(*low_keys, other_keys);
+    *high_payloads = _mm512_mask_mov_epi64(other_payloads, less, *low_payloads);
+    *low_keys = _mm512_min_epu64(*low_keys, other_keys);
+    *low_payloads = _mm512_mask_mov_epi64(*low_payloads, less, other_payloads);
+    import_sort_halves(low_keys, low_payloads);
+    import_sort_halves(high_keys, high_payloads);
+}
+
+// Sorts by key `blocks` blocks of 8 pairs, each block already sorted (import_sort_block): runs of blocks are merged,
+// twice as long each pass, 8 pairs a step: the two runs' next blocks are merged in registers, the lower half goes out,
+// and the block that takes its place is the next one of the run whose next key is smaller. Each pass goes from one pair
+// of buffers to the other; whether the sorted pairs are in the spare ones.
+static bool import_sort_pairs(uint64_t* keys, uint64_t* payloads, uint64_t* spare_keys, uint64_t* spare_payloads, uint64_t blocks)
+{
+    uint64_t* from_keys = keys;
+    uint64_t* from_payloads = payloads;
+    uint64_t* to_keys = spare_keys;
+    uint64_t* to_payloads = spare_payloads;
+    for (uint64_t width = 1; width < blocks; width *= 2)
     {
-        for (uint64_t start = 0; start < count; start += 2 * width)
+        for (uint64_t start = 0; start < blocks; start += 2 * width)
         {
-            const uint64_t middle = start + width < count ? start + width : count;
-            const uint64_t end = start + 2 * width < count ? start + 2 * width : count;
-            uint64_t left = start;
-            uint64_t right = middle;
-            for (uint64_t out = start; out < end; out += 1)
+            const uint64_t middle = start + width < blocks ? start + width : blocks;
+            const uint64_t end = start + 2 * width < blocks ? start + 2 * width : blocks;
+            if (middle == end)
             {
-                const bool take_left = left < middle && (right >= end || from[left] <= from[right]);
-                to[out] = take_left ? from[left] : from[right];
-                left += take_left ? 1 : 0;
-                right += take_left ? 0 : 1;
+                // A run without another to merge with.
+                memcpy(to_keys + start * 8, from_keys + start * 8, (end - start) * 8 * sizeof(uint64_t));
+                memcpy(to_payloads + start * 8, from_payloads + start * 8, (end - start) * 8 * sizeof(uint64_t));
+            }
+            else
+            {
+                uint64_t left = start + 1;
+                uint64_t right = middle + 1;
+                __m512i low_keys = _mm512_loadu_si512(from_keys + start * 8);
+                __m512i low_payloads = _mm512_loadu_si512(from_payloads + start * 8);
+                __m512i high_keys = _mm512_loadu_si512(from_keys + middle * 8);
+                __m512i high_payloads = _mm512_loadu_si512(from_payloads + middle * 8);
+                for (uint64_t out = start; out + 1 < end; out += 1)
+                {
+                    import_sort_merge(&low_keys, &low_payloads, &high_keys, &high_payloads);
+                    _mm512_storeu_si512(to_keys + out * 8, low_keys);
+                    _mm512_storeu_si512(to_payloads + out * 8, low_payloads);
+                    if (out + 2 < end)
+                    {
+                        const bool take_left = right == end || (left != middle && from_keys[left * 8] <= from_keys[right * 8]);
+                        const uint64_t next = take_left ? left : right;
+                        left += take_left ? 1 : 0;
+                        right += take_left ? 0 : 1;
+                        low_keys = _mm512_loadu_si512(from_keys + next * 8);
+                        low_payloads = _mm512_loadu_si512(from_payloads + next * 8);
+                    }
+                }
+                _mm512_storeu_si512(to_keys + (end - 1) * 8, high_keys);
+                _mm512_storeu_si512(to_payloads + (end - 1) * 8, high_payloads);
             }
         }
-        uint64_t* swap = from;
-        from = to;
-        to = swap;
+        uint64_t* swap_keys = from_keys;
+        from_keys = to_keys;
+        to_keys = swap_keys;
+        uint64_t* swap_payloads = from_payloads;
+        from_payloads = to_payloads;
+        to_payloads = swap_payloads;
     }
-    if (from != values)
-    {
-        memcpy(values, from, count * sizeof(uint64_t));
-    }
+    return from_keys != keys;
 }
 
-static ImportResult import_archive_lazy_scalar(ImportArchiveIndex* index, String8 bytes, Arena* arena)
+// An archive's index whatever it is, where import_archive_index_ordered reads only an index of a symbol or more in
+// archive order: no index or an empty one (no symbols, no members), an index out of archive order, and a damaged
+// one, which fails at what is wrong. The offsets are byte-swapped 8 at a time and sorted with their symbols' places
+// (import_sort_block, import_sort_pairs); the indexed members are the sorted offsets where they change, compressed, and a symbol's member
+// is its offset's rank among them, the count of changes up to it; the names are split at their NULs 64 bytes at a
+// time.
+static ImportResult import_archive_index_sorted(ImportArchiveIndex* index, const ImportArchiveSpecials* specials, Arena* arena)
 {
     ImportResult result = { 0 };
-    *index = (ImportArchiveIndex){ 0 };
-    const uint64_t magic = sizeof(BUSTER_IMPORT_ARCHIVE_MAGIC) - 1;
-    const bool thin = bytes.length >= magic && memcmp(bytes.pointer, BUSTER_IMPORT_THIN_ARCHIVE_MAGIC, magic) == 0;
-    if (!thin && (bytes.length < magic || memcmp(bytes.pointer, BUSTER_IMPORT_ARCHIVE_MAGIC, magic) != 0))
-    {
-        result = import_fail(IMPORT_ERROR_FORMAT, 0);
-    }
-    index->thin = thin;
-    // The special members at the start: the symbol index and the long names' table, at most three of them, as the
-    // vector path reads them.
-    String8 table = { 0 };
-    uint32_t width = 0;
-    uint64_t table_offset = 0;
-    uint64_t offset = magic;
-    bool special = true;
-    for (uint32_t step = 0; result.error == IMPORT_ERROR_NONE && special && step < 3 && offset < bytes.length; step += 1)
-    {
-        // The first header without a special member's name ends the special ones; a regular member's header is checked
-        // when the member is read.
-        const char* header = bytes.pointer + offset;
-        const String8 field = {
-            .pointer = (char*)header,
-            .length = import_within(bytes.length, offset, 16) ? 16 : 0,
-        };
-        const bool index32 = import_starts_with(field, "/ ");
-        const bool index64 = import_starts_with(field, "/SYM64/ ");
-        const bool names = import_starts_with(field, "// ");
-        special = index32 || index64 || names;
-        uint64_t size = 0;
-        const bool valid = !special || (import_within(bytes.length, offset, BUSTER_IMPORT_ARCHIVE_HEADER_BYTES) && header[58] == '`' && header[59] == '\n' &&
-                                        import_archive_number(header + 48, 10, &size) && import_within(bytes.length, offset + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES, size));
-        const String8 data = {
-            .pointer = (char*)header + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES,
-            .length = size,
-        };
-        if (!valid)
-        {
-            result = import_fail(IMPORT_ERROR_BOUNDS, offset);
-        }
-        else if (special)
-        {
-            table = index32 || index64 ? data : table;
-            table_offset = index32 || index64 ? offset : table_offset;
-            width = index32 ? 4 : index64 ? 8 : width;
-            index->long_names = names ? data : index->long_names;
-            offset += BUSTER_IMPORT_ARCHIVE_HEADER_BYTES + size + (size & 1);
-        }
-    }
-    index->indexed = width != 0;
-    index->members = offset < bytes.length;
-    const uint64_t count = result.error == IMPORT_ERROR_NONE && width != 0 && table.length >= width ? import_big_endian(table.pointer, width) : 0;
-    if (result.error == IMPORT_ERROR_NONE && width != 0 && (table.length < width || count > (table.length - width) / width || count > UINT32_MAX))
+    const String8 table = specials->table;
+    const uint32_t width = specials->width;
+    const uint64_t table_offset = specials->table_offset;
+    index->symbols = 0;
+    index->symbol_count = 0;
+    index->member_offsets = 0;
+    index->member_count = 0;
+    const uint64_t count = width != 0 && table.length >= width ? import_big_endian(table.pointer, width) : 0;
+    if (width != 0 && (table.length < width || count > (table.length - width) / width || count > UINT32_MAX))
     {
         result = import_fail(IMPORT_ERROR_BOUNDS, table_offset);
     }
-    Scratch scratch = scratch_begin(arena);
-    uint64_t* offsets = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, count + 1);
-    uint64_t* spare = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, count + 1);
-    index->symbols = BUSTER_ARENA_PUSH_ARRAY(arena, ImportArchiveSymbol, count + 1);
-    index->member_offsets = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count + 1);
-    if (result.error == IMPORT_ERROR_NONE && (offsets == 0 || spare == 0 || index->symbols == 0 || index->member_offsets == 0))
+    if (result.error == IMPORT_ERROR_NONE && count != 0)
     {
-        result = import_fail(IMPORT_ERROR_MEMORY, 0);
-    }
-    const String8 names = {
-        .pointer = table.pointer + width + count * width,
-        .length = result.error == IMPORT_ERROR_NONE && width != 0 ? table.length - width - count * width : 0,
-    };
-    uint64_t name_offset = 0;
-    for (uint64_t i = 0; result.error == IMPORT_ERROR_NONE && i < count; i += 1)
-    {
-        offsets[i] = import_big_endian(table.pointer + width + i * width, width);
-        if (!import_string(names, name_offset, &index->symbols[i].name))
+        Scratch scratch = scratch_begin(arena);
+        // The offsets, their symbols' places and a spare of each, and the symbols' ranks, in whole blocks of 8.
+        const uint64_t blocks = (count + 7) / 8;
+        uint64_t* keys = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, blocks * 8 * 5);
+        uint64_t* places = keys != 0 ? keys + blocks * 8 : 0;
+        uint64_t* spare_keys = keys != 0 ? keys + blocks * 8 * 2 : 0;
+        uint64_t* spare_places = keys != 0 ? keys + blocks * 8 * 3 : 0;
+        uint32_t* ranks = keys != 0 ? (uint32_t*)(keys + blocks * 8 * 4) : 0;
+        index->symbols = BUSTER_ARENA_PUSH_ARRAY(arena, ImportArchiveSymbol, count);
+        index->member_offsets = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count);
+        if (keys == 0 || index->symbols == 0 || index->member_offsets == 0)
         {
+            result = import_fail(IMPORT_ERROR_MEMORY, 0);
+        }
+        const __m256i reverse32 = _mm256_broadcastsi128_si256(_mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12));
+        const __m512i reverse64 = _mm512_broadcast_i32x4(_mm_setr_epi8(7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8));
+        const __m512i lane_index = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
+        const __m512i none = _mm512_set1_epi64(-1);
+        const char* entries = table.pointer + width;
+        // Each block's offsets with their symbols' places, sorted in the register. The last block's lanes past the count
+        // repeat its first offset, which adds no member, at places past the symbols'.
+        for (uint64_t first = 0; result.error == IMPORT_ERROR_NONE && first < count; first += BUSTER_IMPORT_BATCH)
+        {
+            const uint32_t n = (uint32_t)(count - first < BUSTER_IMPORT_BATCH ? count - first : BUSTER_IMPORT_BATCH);
+            const __mmask8 loaded = (__mmask8)import_lane_mask(n);
+            __m512i lanes;
+            if (width == 4)
+            {
+                const __m256i words = _mm256_maskz_loadu_epi32(loaded, entries + first * 4);
+                lanes = _mm512_cvtepu32_epi64(_mm256_shuffle_epi8(words, reverse32));
+            }
+            else
+            {
+                lanes = _mm512_shuffle_epi8(_mm512_maskz_loadu_epi64(loaded, entries + first * 8), reverse64);
+            }
+            __m512i block_keys = _mm512_mask_mov_epi64(_mm512_broadcastq_epi64(_mm512_castsi512_si128(lanes)), loaded, lanes);
+            __m512i block_places = _mm512_add_epi64(lane_index, _mm512_set1_epi64((int64_t)first));
+            import_sort_block(&block_keys, &block_places);
+            _mm512_storeu_si512(keys + first, block_keys);
+            _mm512_storeu_si512(places + first, block_places);
+        }
+        const bool spare = result.error == IMPORT_ERROR_NONE && import_sort_pairs(keys, places, spare_keys, spare_places, blocks);
+        const uint64_t* sorted_keys = spare ? spare_keys : keys;
+        const uint64_t* sorted_places = spare ? spare_places : places;
+        // The indexed members: each sorted offset where it changes; a symbol's member is the count of changes up to its
+        // offset, less one: the changes' mask in each lane, cut to the lanes up to it and counted. Whole blocks: the
+        // lanes past the count are among their offset's others.
+        const __m512i lanes_up_to = _mm512_setr_epi64(1, 3, 7, 15, 31, 63, 127, 255);
+        __m512i previous = none;
+        uint32_t members = 0;
+        for (uint64_t first = 0; result.error == IMPORT_ERROR_NONE && first < count; first += BUSTER_IMPORT_BATCH)
+        {
+            const __m512i lanes = _mm512_loadu_si512(sorted_keys + first);
+            const __m512i before = _mm512_alignr_epi64(lanes, previous, 7);
+            const uint32_t changes = (_mm512_cmpneq_epi64_mask(lanes, before) & (first == 0 ? 0xfe : 0xff)) | (first == 0 ? 1u : 0u);
+            const uint32_t new_members = (uint32_t)__builtin_popcount(changes);
+            const __m512i rank = _mm512_add_epi64(_mm512_popcnt_epi64(_mm512_and_si512(_mm512_set1_epi64(changes), lanes_up_to)), _mm512_set1_epi64((int64_t)members - 1));
+            import_store64(index->member_offsets + members, _mm512_maskz_compress_epi64((__mmask8)changes, lanes), new_members);
+            // Each lane's rank to its symbol's place: a store a lane, which a scatter of 8 would not beat.
+            uint64_t lane_ranks[8];
+            _mm512_storeu_si512(lane_ranks, rank);
+            for (uint32_t lane = 0; lane < 8; lane += 1)
+            {
+                ranks[sorted_places[first + lane]] = (uint32_t)lane_ranks[lane];
+            }
+            members += new_members;
+            previous = _mm512_permutexvar_epi64(_mm512_set1_epi64(7), lanes);
+        }
+        // The names after the offsets, split at their NULs, 64 bytes at a time.
+        const String8 names = {
+            .pointer = table.pointer + width + count * width,
+            .length = result.error == IMPORT_ERROR_NONE ? table.length - width - count * width : 0,
+        };
+        uint64_t name_start = 0;
+        uint32_t named = 0;
+        for (uint64_t first = 0; named < count && first < names.length; first += 64)
+        {
+            const uint64_t remaining = names.length - first;
+            const __mmask64 loaded = _bzhi_u64(~0ull, (uint32_t)(remaining < 64 ? remaining : 64));
+            const __m512i block = _mm512_maskz_loadu_epi8(loaded, names.pointer + first);
+            uint64_t nuls = _mm512_mask_testn_epi8_mask(loaded, block, block);
+            while (nuls != 0 && named < count)
+            {
+                const uint64_t end = first + _tzcnt_u64(nuls);
+                index->symbols[named] = (ImportArchiveSymbol){
+                    .name = {
+                        .pointer = names.pointer + name_start,
+                        .length = end - name_start,
+                    },
+                    .member = ranks[named],
+                };
+                name_start = end + 1;
+                named += 1;
+                nuls &= nuls - 1;
+            }
+        }
+        if (result.error == IMPORT_ERROR_NONE && named != count)
+        {
+            // The first symbol whose name the table doesn't hold.
             result = import_fail(IMPORT_ERROR_BOUNDS, table_offset);
-            result.symbol = (uint32_t)i;
+            result.symbol = named;
         }
-        name_offset += index->symbols[i].name.length + 1;
+        index->member_count = result.error == IMPORT_ERROR_NONE ? members : 0;
+        index->symbol_count = result.error == IMPORT_ERROR_NONE ? (uint32_t)count : 0;
+        scratch_end(scratch);
     }
-    // The indexed members: the distinct offsets in order, each symbol's member its offset's rank among them.
-    uint32_t members = 0;
-    if (result.error == IMPORT_ERROR_NONE)
-    {
-        memcpy(spare, offsets, count * sizeof(uint64_t));
-        import_sort_offsets(spare, index->member_offsets, count);
-        for (uint64_t i = 0; i < count; i += 1)
-        {
-            if (members == 0 || spare[i] != index->member_offsets[members - 1])
-            {
-                index->member_offsets[members] = spare[i];
-                members += 1;
-            }
-        }
-        for (uint64_t i = 0; i < count; i += 1)
-        {
-            uint32_t low = 0;
-            uint32_t high = members;
-            while (low < high)
-            {
-                const uint32_t middle = low + (high - low) / 2;
-                low = index->member_offsets[middle] < offsets[i] ? middle + 1 : low;
-                high = index->member_offsets[middle] < offsets[i] ? high : middle;
-            }
-            index->symbols[i].member = low;
-        }
-    }
-    index->member_count = result.error == IMPORT_ERROR_NONE ? members : 0;
-    index->symbol_count = result.error == IMPORT_ERROR_NONE ? (uint32_t)count : 0;
-    scratch_end(scratch);
     return result;
 }
 
 static ImportResult import_archive_lazy(ImportArchiveIndex* index, String8 bytes, Arena* arena)
 {
     const uint64_t length = arena->length;
-    ImportResult result = { 0 };
-    if (!import_archive_lazy_vector(index, bytes, arena))
+    ImportArchiveSpecials specials;
+    ImportResult result = import_archive_specials(index, bytes, &specials);
+    if (result.error == IMPORT_ERROR_NONE && !import_archive_index_ordered(index, &specials, arena))
     {
         arena_pop_to(arena, length);
-        result = import_archive_lazy_scalar(index, bytes, arena);
+        result = import_archive_index_sorted(index, &specials, arena);
     }
     return result;
 }

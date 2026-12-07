@@ -1326,6 +1326,31 @@ the scalar hash.
   multiply-adds of pairs, fours and eights. The index's names are split at
   their NULs, found 64 bytes at a time. An archive without an index, or with a
   special member past the first ones, is the exact path's.
+- **An archive's index alone** (`import_archive_lazy`, what a link reads of
+  an archive it doesn't take whole) is one reader (#3453). It shares the
+  special members' parse (`import_archive_specials`) and the ranking above
+  (`import_archive_index_ordered`), which stops at the first offset below the
+  one before it. Such an index is ranked by a sort instead
+  (`import_archive_index_sorted`): the byte-swapped offsets, each with its
+  place, are sorted eight at a time by a network of six layers, then merged
+  bottom-up, two blocks a step by a bitonic merge. The keys go by minimum and
+  maximum, which is the merge's loop-carried chain; the places follow the
+  comparison off it. A block's padding repeats the block's first offset, so
+  it needs no tie-break. A member's rank is the count of sorted offsets that
+  differ from the one before them, a prefix count within the block, and the
+  changed offsets are compressed into the members' table. An archive that is
+  its magic and nothing else (glibc 2.39's `libdl.a`, `libpthread.a`,
+  `librt.a` and `libutil.a`) has no symbols and no members. On the 9700X
+  (Release, CPU 2, ticks a call, the reader before → this one): an index in
+  archive order of 1, 16 and 4,096 symbols 102 → 79, 161 → 133 and 21,531 →
+  20,919; in descending order of 2 and 4,096 symbols 223 → 153 and 436,973 →
+  142,245 (the reader before sorted one offset at a time); the magic alone
+  54 → 20. Every cell of the gate is below the reader before
+  ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/archive-index-3453-2026-12-07)).
+  The special members' parse and the ranking are never inlined: inlined into
+  the whole-archive reader, the parse cost its walk of the members 7
+  instructions a member, and whole archives then read as before (`libc.a`
+  32.0 cycles an index entry before and after).
 - **Shared libraries** (`import_library_vector`). `.dynsym` is read eight
   entries at a time, as `.symtab` is. Each export's version is looked up in a
   512-bit set of the defined versions' indices in a register: its word by
