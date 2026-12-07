@@ -6393,3 +6393,10 @@
           "    return r * 100 + (long)__builtin_offsetof(struct T, d[1].c[1]) + (long)__builtin_offsetof(struct T, b[2]);\n"
           "}\n",
     },
+    {
+        .name = "attributes where clang takes them silently stay on the path (#4344)",
+        .argument = 5,
+        .expected = 10,
+        .source_path = "tests/tape/ignored-attributes/accepted.c",
+        .loud = true,
+    },

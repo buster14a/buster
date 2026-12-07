@@ -3005,6 +3005,25 @@ static __attribute__((noinline, cold)) void tape_cc_call_record(TapeCC* cc, uint
     {
         tape_cc_bail(cc, "a nonnull attribute's index past the function's parameters");
     }
+    // nonnull on a function without a prototype, on a parameter that isn't a pointer, or (without indices) on a
+    // function none of whose parameters is one but a variadic function's: clang ignores it (-Wignored-attributes,
+    // #4344).
+    if (nonnull != 0)
+    {
+        const bool prototyped = (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && function->kind == TAPE_TYPE_FUNCTION && (function->flags & BUSTER_TAPE_TYPE_OLD_STYLE) == 0;
+        uint32_t pointers = 0;
+        for (uint32_t p = 0; prototyped && p < function->count && p < 32u; p += 1)
+        {
+            pointers |= (uint32_t)(tape_cc_class(cc, cc->params[function->first + p]) == TAPE_CLASS_PTR) << p;
+        }
+        const uint32_t named = prototyped && function->count < 32u ? (UINT32_C(1) << function->count) - 1u : UINT32_MAX;
+        const bool variadic = prototyped && (function->flags & BUSTER_TAPE_TYPE_VARIADIC) != 0;
+        const bool ignored = !prototyped || (nonnull == UINT32_MAX ? pointers == 0 && !variadic : (nonnull & named & ~pointers) != 0);
+        if (ignored)
+        {
+            tape_cc_bail_warning(cc, "a nonnull attribute on a function without a prototype, or on parameters that aren't pointers (-Wignored-attributes)");
+        }
+    }
     uint32_t at = (sym * 2654435761u) >> 22;
     _Static_assert(BUSTER_TAPE_CALL_TABLE == 1024u, "the hash's ten bits index the table");
     while (cc->format_syms[at] != sym && cc->format_syms[at] != 0 && cc->format_count < BUSTER_TAPE_CALL_TABLE - 1u)
@@ -3023,6 +3042,33 @@ static __attribute__((noinline, cold)) void tape_cc_call_record(TapeCC* cc, uint
     else
     {
         tape_cc_bail(cc, "more formatted functions than the path keeps");
+    }
+}
+
+// A function's definition, `sym` its symbol, `type` its type, whose declarations so far gave a pointer parameter
+// nonnull (#4344): clang says where the body compares that parameter with null or takes it as a truth that it is
+// known not to be null (-Wtautological-pointer-compare, -Wpointer-bool-conversion). The path doesn't follow the
+// parameter through the body, so the unit leaves (wider: a body that doesn't test it too). glibc's extern inline
+// definitions of its nonnull functions leave already, for gnu_inline.
+static __attribute__((noinline, cold)) void tape_cc_nonnull_definition(TapeCC* cc, uint32_t sym, uint32_t type)
+{
+    uint32_t at = (sym * 2654435761u) >> 22;
+    uint32_t probes = 0;
+    while (cc->format_syms[at] != sym && cc->format_syms[at] != 0 && probes < BUSTER_TAPE_CALL_TABLE)
+    {
+        at = (at + 1u) & (BUSTER_TAPE_CALL_TABLE - 1u);
+        probes += 1;
+    }
+    const uint32_t nonnull = cc->format_syms[at] == sym ? cc->format_nonnull[at] : 0u;
+    const TapeType* const function = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    uint32_t pointers = 0;
+    for (uint32_t p = 0; nonnull != 0 && p < function->count && p < 32u; p += 1)
+    {
+        pointers |= (uint32_t)(tape_cc_class(cc, cc->params[function->first + p]) == TAPE_CLASS_PTR) << p;
+    }
+    if ((nonnull & pointers) != 0)
+    {
+        tape_cc_bail_warning(cc, "a definition of a function with a nonnull parameter (-Wtautological-pointer-compare, -Wpointer-bool-conversion)");
     }
 }
 
@@ -4876,6 +4922,11 @@ static bool tape_cc_raw_skip_attrs(const TapeCC* cc, const uint8_t* kinds, const
                     switch (action)
                     {
                         case TAPE_ATTRIBUTE_IGNORE:
+                        case TAPE_ATTRIBUTE_FUNCTION:
+                        case TAPE_ATTRIBUTE_NOTHROW:
+                        case TAPE_ATTRIBUTE_MALLOC:
+                        case TAPE_ATTRIBUTE_ARTIFICIAL:
+                        case TAPE_ATTRIBUTE_NONSTRING:
                         case TAPE_ATTRIBUTE_TYPE:
                             break;
                         case TAPE_ATTRIBUTE_NODEBUG: *attr_flags |= BUSTER_TAPE_ATTR_NODEBUG; break;
@@ -5414,6 +5465,12 @@ static bool tape_cc_declaration(TapeCC* cc)
         // qualifier on one is ignored. Both are clang's -Wmissing-declarations (#3820).
         tape_cc_bail(cc, "a declaration that declares nothing, or a tag's with a storage class or a qualifier");
     }
+    else if (__builtin_expect(!more, 0) && (spec.attributes.flags | spec.attributes.aligned | spec.attributes.mode | spec.attributes.format | spec.attributes.nonnull) != 0)
+    {
+        // An attribute or _Alignas before a tag's keyword in a declaration of the tag alone: clang ignores it, "place
+        // it after struct" (-Wignored-attributes, #4344).
+        tape_cc_bail_warning(cc, "an attribute or _Alignas before a tag's keyword in a declaration without declarators (-Wignored-attributes)");
+    }
     bool was_function = false;
     cc->register_params = 0;
     cc->array_params = 0;
@@ -5489,6 +5546,18 @@ static bool tape_cc_declaration(TapeCC* cc)
             }
         }
         tape_cc_atomic_annotation(cc, type, wanted_align);
+        // An attribute clang takes on another kind of declaration alone, or a deprecated declaration that isn't a
+        // function's (#4344): one test of the declarator's attributes, a function's asking less.
+        const uint32_t declared_flags = spec.attributes.flags | declarator.attributes.flags;
+        const bool declares_function = cls == TAPE_CLASS_FUNCTION && spec.storage != TAPE_STORAGE_TYPEDEF;
+        if (__builtin_expect((declared_flags & (declares_function ? BUSTER_TAPE_ATTR_FUNCTION_ASKED : BUSTER_TAPE_ATTR_SUBJECT)) != 0, 0))
+        {
+            const TapeSubject subject = declares_function ? TAPE_SUBJECT_FUNCTION :
+                                        spec.storage == TAPE_STORAGE_TYPEDEF ? TAPE_SUBJECT_TYPEDEF :
+                                        spec.storage == TAPE_STORAGE_EXTERN ? TAPE_SUBJECT_EXTERN :
+                                        local && spec.storage != TAPE_STORAGE_STATIC ? TAPE_SUBJECT_AUTOMATIC : TAPE_SUBJECT_OBJECT;
+            tape_cc_attribute_subject(cc, declared_flags, type, subject, (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0);
+        }
         if (name == 0)
         {
             tape_cc_bail(cc, "a declaration without a name");
@@ -5579,6 +5648,10 @@ static bool tape_cc_declaration(TapeCC* cc)
                 tape_cc_bind(cc, name, tape_cc_global_binding(cc, sym));
                 if (tape_cc_peek(cc, 0) == TAPE_LBRACE)
                 {
+                    if (__builtin_expect((cc->compiled->sym_calls[sym] & BUSTER_TAPE_CALL_FORMAT) != 0, 0))
+                    {
+                        tape_cc_nonnull_definition(cc, sym, type);
+                    }
                     if (local || !declarator.function_params)
                     {
                         tape_cc_bail(cc, "a function defined inside a function, or through a typedef");
@@ -5586,6 +5659,10 @@ static bool tape_cc_declaration(TapeCC* cc)
                     else if (cc->star_arrays != star_arrays)
                     {
                         tape_cc_bail(cc, "a function definition with a [*] parameter");
+                    }
+                    else if (cc->bail != NULL)
+                    {
+                        // A nonnull parameter left the unit (tape_cc_nonnull_definition): the body isn't compiled.
                     }
                     else if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_NODEBUG) != 0, 0) && spec.storage == TAPE_STORAGE_STATIC)
                     {

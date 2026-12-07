@@ -1093,6 +1093,22 @@ is one test where the code is hot, without a branch inside, and a cold function 
   alike (`tape_cc_params_named_twice`: AVX-512 CD's conflict detection over the list's names, 16 at once, after the
   `)`). `__func__`, `__FUNCTION__` and `__PRETTY_FUNCTION__` are keywords, as clang's are (`TAPE_KW_FUNC_NAME`), so no
   declaration, member, label or parameter takes one as its name.
+- **Attributes' subjects and deprecation** (#4344, `tape_cc_attribute_subject`, cold): an attribute clang takes on
+  some declarations alone and ignores elsewhere (`-Wignored-attributes`). noinline, cold, hot, leaf, returns_twice,
+  no_instrument_function, const, pure, always_inline, malloc, artificial and nonnull are a function's alone (a
+  pointer to one, a typedef of its type, a member or a parameter is not); malloc wants a pointer result, artificial
+  an inline function, and nonnull a prototype, a pointer at each index it names and (without indices, unless
+  variadic) a pointer parameter. nothrow, format and noreturn are a function's or a pointer to one's, nonstring a
+  character array's or a pointer to a character's, and used a function's or a defined object's with static storage.
+  A format archetype clang doesn't know (`format(nope, ...)`) and an attribute or `_Alignas` before a tag's keyword in
+  a declaration of the tag alone leave too. One test of the declarator's flags (a function's asks for malloc,
+  artificial and nonstring alone) guards the check, folded into packed's for members. A deprecated or unavailable
+  function's designator leaves where its address is taken (its decay, `&`) as its call does
+  (`-Wdeprecated-declarations`); a deprecated object, typedef, tag, member or parameter leaves where it is declared,
+  and a definition of a function with a nonnull pointer parameter leaves for the null comparisons and truths clang
+  finds in the body (`-Wtautological-pointer-compare`, `-Wpointer-bool-conversion`), both wider than clang, which
+  speaks at a use the path doesn't follow. Wider too: nonnull on a pointer to a function, and noreturn on a deeper
+  pointer to one. glibc's extern inline definitions of its nonnull functions leave already, for `gnu_inline`.
 - **Addresses and strings**: an array's or a function's designator, or `&x`, as a truth or compared with null (not a
   string literal's, not a weak symbol's), and a string literal compared or added to.
 - **Precedence** (`TapeCC.last`'s shapes): `-Wparentheses`' bitwise and comparison mix and its assignment as a
