@@ -441,6 +441,12 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
+        .name = "a _Bool typedef's bit-field wider than one bit (#4332, #4343)",
+        .source_path = "tests/tape/invalid-units/bool-width-typedef.c",
+        .reason = "a bit-field the path doesn't lay out",
+        .loud_too = true,
+    },
+    {
         .name = "an enum without an enumerator (#4332)",
         .source_path = "tests/tape/invalid-units/empty-enum.c",
         .reason = "an enum without an enumerator",
