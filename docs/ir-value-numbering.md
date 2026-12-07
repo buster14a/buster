@@ -25,8 +25,8 @@ dependences are numbered once each in dependency order ("Acyclic numbering"
 below). The values that reach a cycle start from opcode, type, flags and
 metadata classes and are repeatedly partitioned by the classes of their
 operands. An old class is part of the next key, so refinement only splits.
-Refinement ends when no class splits. After `sweep_limit` rounds (64 by default), comparison sorting completes the same fixed point; a limit never authorizes an unfinished
-optimistic substitution. `IrGvnOptions.complete` refines every instruction in
+Refinement ends when no class splits, however many rounds that takes: no limit
+authorizes an unfinished optimistic substitution. `IrGvnOptions.complete` refines every instruction in
 those rounds instead, as the pass did before the acyclic numbering: it is that
 numbering's exact oracle.
 
@@ -118,7 +118,14 @@ would be needed, it abandons the partial grouping and runs the original stable
 comparison sort on the same keys. The sort initializes its own index order and
 overwrites every tentative class. This bounds hostile collisions by a linear
 probe prefix plus the original `O(n log n)` key-comparison bound. The budget is
-a worst-case work guard, not a measured performance crossover. After the sweep limit, the solver hashes the keys in SIMD batches and groups by sorting.
+a worst-case work guard, not a measured performance crossover, and it is the
+sort's one caller. Until #3449 a round past the 64th (`sweep_limit`) was
+grouped by the sort too, whatever its keys. No function of sqlite3.c, Lua or
+musl reaches such a round. On fixtures that do, refinement by the table alone
+takes 0.22 to 0.58 of the time it took with the limit, and 0.21 to 0.95 of
+refinement by the sort alone at every size from 2 to 2,049 rounds, on the 9700X
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/gvn-sweep-limit-3449-2026-12-07)),
+so every round takes the table.
 
 Neither grouping path changes the old class column before the new partition
 is complete. Numbering classes in first-occurrence order instead of sorted-key
@@ -133,9 +140,8 @@ Complete refinement checks the class count and partition.
 `rounds` the refinement rounds of the rest, their static round included (zero
 when nothing reaches a cycle). `partition_probes` counts the bounded lookup
 comparisons of both. `partition_sort_fallbacks` counts collision-budget
-completions, separately from the existing sweep-limit `fallback` flag. A forced
-sorted round is not a collision fallback. These counters describe work, not
-elapsed time or generated program performance.
+completions. These counters describe work, not elapsed time or generated
+program performance.
 
 The partition solver visits blocks in dominator preorder. Each dense class stores
 its representative and the preorder position at which that representative's
