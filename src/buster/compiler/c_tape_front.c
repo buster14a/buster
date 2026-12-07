@@ -829,12 +829,21 @@ static bool front_sink_reserve(TapeFront* F, FrontSink* sink, uint32_t wanted)
         ok = kinds != NULL && data != NULL && records != NULL && (sink->hits == NULL || hits != NULL);
         if (ok)
         {
-            memcpy(kinds, sink->kinds, sink->count);
-            memcpy(data, sink->data, (uint64_t)sink->count * 4u);
-            memcpy(records, sink->records, (uint64_t)sink->record_count * sizeof(FrontRecord));
-            if (hits != NULL)
+            if (sink->kinds != NULL && sink->count != 0)
             {
-                memcpy(hits, sink->hits, (uint64_t)sink->hit_count * 4u);
+                memcpy(kinds, sink->kinds, sink->count);
+                memcpy(data, sink->data, (uint64_t)sink->count * 4u);
+            }
+            if (sink->records != NULL && sink->record_count != 0)
+            {
+                memcpy(records, sink->records, (uint64_t)sink->record_count * sizeof(FrontRecord));
+            }
+            if (hits != NULL && sink->hits != NULL)
+            {
+                if (sink->hit_count != 0)
+                {
+                    memcpy(hits, sink->hits, (uint64_t)sink->hit_count * 4u);
+                }
                 sink->hits = hits;
             }
             sink->kinds = kinds;
@@ -10645,14 +10654,16 @@ static __attribute__((noinline)) bool front_try_raw_hex_bytes(TapeFront* F, Fron
         // Quick probe: require `0xHH,` at start before allocating or entering the AVX-512 loop.
         if (ready && p + 64 <= end && p[0] == '0' && (p[1] | 0x20u) == 'x')
         {
-            if (tape->raw_bytes == NULL)
-            {
-                tape->raw_bytes = (TapeRawBytes*)tape_arena_span(tape->arena, (uint64_t)BUSTER_TAPE_RAW_BYTES_MAX * sizeof(TapeRawBytes));
-                tape->raw_bytes_capacity = tape->raw_bytes != NULL ? BUSTER_TAPE_RAW_BYTES_MAX : 0u;
-                tape->raw_byte_buf = (uint8_t*)tape_arena_span_huge(tape->arena, BUSTER_TAPE_RAW_BYTE_BUF_MAX);
-                tape->raw_byte_buf_capacity = tape->raw_byte_buf != NULL ? BUSTER_TAPE_RAW_BYTE_BUF_MAX : 0u;
-            }
-            if (tape->raw_bytes != NULL && tape->raw_byte_buf != NULL && tape->raw_bytes_count < tape->raw_bytes_capacity)
+            const uint64_t avail_src = (uint64_t)(end - p);
+            const uint64_t raw_chunk = avail_src / 5u + 32u < (UINT64_C(1) << 16) ? avail_src / 5u + 32u : (UINT64_C(1) << 16);
+            const uint64_t buf_left = tape->raw_byte_buf_used < BUSTER_TAPE_RAW_BYTE_BUF_MAX ? BUSTER_TAPE_RAW_BYTE_BUF_MAX - tape->raw_byte_buf_used : 0u;
+            const uint64_t add_bytes = raw_chunk < buf_left ? raw_chunk : buf_left;
+            const uint64_t want_entries = tape->raw_bytes_count < 64u ? 64u : (uint64_t)tape->raw_bytes_count + 1u;
+            const uint64_t want_buf = (uint64_t)tape->raw_byte_buf_used + add_bytes;
+            const bool have_room = tape->raw_bytes_count < BUSTER_TAPE_RAW_BYTES_MAX && add_bytes >= 32u &&
+                                   front_reserve(F, &tape->raw_bytes, &tape->raw_bytes_capacity, tape->raw_bytes_count, want_entries, sizeof(TapeRawBytes), 0u) &&
+                                   front_reserve(F, &tape->raw_byte_buf, &tape->raw_byte_buf_capacity, tape->raw_byte_buf_used, want_buf < 4096u ? 4096u : want_buf, 1u, 16u);
+            if (have_room && tape->raw_bytes != NULL && tape->raw_byte_buf != NULL && tape->raw_bytes_count < tape->raw_bytes_capacity)
             {
                 static const uint8_t hex_low_bytes[64] = {
                     0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
@@ -11374,8 +11385,8 @@ static __attribute__((noinline)) bool front_try_raw_static_fns(TapeFront* F, Fro
                 {
                     if (tape->raw_funcs == NULL)
                     {
-                        tape->raw_funcs = (TapeRawFunc*)tape_arena_span(tape->arena, (uint64_t)BUSTER_TAPE_RAW_FUNCS_MAX * sizeof(TapeRawFunc));
-                        tape->raw_func_table = (TapeRawFuncSlot*)tape_arena_span(tape->arena, (uint64_t)BUSTER_TAPE_RAW_FUNC_SLOTS * sizeof(TapeRawFuncSlot));
+                        tape->raw_funcs = (TapeRawFunc*)front_heap(F, (uint64_t)BUSTER_TAPE_RAW_FUNCS_MAX * sizeof(TapeRawFunc), 64u);
+                        tape->raw_func_table = (TapeRawFuncSlot*)front_heap(F, (uint64_t)BUSTER_TAPE_RAW_FUNC_SLOTS * sizeof(TapeRawFuncSlot), 64u);
                         tape->raw_funcs_capacity = (tape->raw_funcs != NULL && tape->raw_func_table != NULL) ? BUSTER_TAPE_RAW_FUNCS_MAX : 0u;
                     }
                     if (!F->macro_bloom_keywords_done || F->macro_bloom_synced < F->macro_log_count)
@@ -11434,7 +11445,8 @@ static __attribute__((noinline)) bool front_try_raw_static_fns(TapeFront* F, Fro
                             .macro_log_pos = F->macro_log_count,
                         };
                         tape->raw_funcs_count = rf_idx + 1u;
-                        tape->raw_func_table[slot] = (TapeRawFuncSlot){ .hash = name_hash, .index = rf_idx + 1u };
+                        tape->raw_func_table[slot].hash = name_hash;
+                        __atomic_store_n(&tape->raw_func_table[slot].index, rf_idx + 1u, __ATOMIC_RELEASE);
                         if (first_fn_start == NULL)
                         {
                             first_fn_start = fn_start;
@@ -11563,7 +11575,7 @@ static bool front_segment(TapeFront* F, bool inside)
             const bool may_hex = !inside && before == 0 &&
                                  (F->in_raw_hex_init || (tc != 0 && (F->tape->kinds[tc - 1u] == TAPE_RAW_BYTES ||
                                                                      (tc >= 2u && F->tape->kinds[tc - 1u] == TAPE_LBRACE && F->tape->kinds[tc - 2u] == TAPE_ASSIGN))));
-            const bool may_raw_fn = !inside && before == 0 && file->system != 0 && (F->request == NULL || !F->request->tape_pipe);
+            const bool may_raw_fn = !inside && before == 0 && file->system != 0;
             bool raw_handled = false;
             if (__builtin_expect(may_raw_fn || may_hex, 0))
             {

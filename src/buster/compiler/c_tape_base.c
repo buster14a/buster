@@ -1284,5 +1284,7 @@ static void tape_pipe_refill(Tape* view, uint32_t keep);
 
 // On-demand lex+expand of one deferred raw system-header function at its original macro state (#3743).
 static bool tape_front_lex_raw_func(Tape* tape, uint32_t rf_idx, uint8_t* out_kinds, uint32_t* out_data, uint32_t max_tokens, uint32_t* out_count);
+// The same for the generator's view of a piped tape (Tape.pipe), served on the front's thread when running.
+static bool tape_pipe_lex_raw_func(Tape* view, uint32_t rf_idx, uint8_t* out_kinds, uint32_t* out_data, uint32_t max_tokens, uint32_t* out_count);
 
 #endif

@@ -5037,7 +5037,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_find_raw_func(const Tape
         bool probing = true;
         while (probing)
         {
-            const uint32_t entry_idx = tbl[slot].index;
+            const uint32_t entry_idx = __atomic_load_n(&tbl[slot].index, __ATOMIC_ACQUIRE);
             if (entry_idx == 0)
             {
                 probing = false;
@@ -5072,7 +5072,9 @@ static __attribute__((noinline, cold)) void tape_cc_materialize_raw_func(TapeCC*
     tape_cc_defer_ensure(cc);
     uint32_t tok_count = 0;
     bool ok = cc->bail == NULL && cc->raw_func_kinds != NULL &&
-              tape_front_lex_raw_func(cc->tape, rf_idx, cc->raw_func_kinds, cc->raw_func_data, BUSTER_TAPE_RAW_FUNC_TOKENS, &tok_count);
+              (cc->tape->pipe != NULL
+                   ? tape_pipe_lex_raw_func(cc->tape, rf_idx, cc->raw_func_kinds, cc->raw_func_data, BUSTER_TAPE_RAW_FUNC_TOKENS, &tok_count)
+                   : tape_front_lex_raw_func(cc->tape, rf_idx, cc->raw_func_kinds, cc->raw_func_data, BUSTER_TAPE_RAW_FUNC_TOKENS, &tok_count));
     const uint8_t* const kinds = cc->raw_func_kinds;
     const uint32_t* const data = cc->raw_func_data;
     uint32_t pos = 0;
