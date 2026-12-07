@@ -3737,6 +3737,39 @@
           "}\n",
     },
     {
+        // #4248: clang's loop hints but #pragma clang loop, each before its loop, and two it drops (tokens after
+        // them), which need none.
+        .name = "#pragma unroll, nounroll, unroll_and_jam, nounroll_and_jam and GCC unroll",
+        .argument = 10,
+        .expected = 192,
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long s = 0;\n"
+          "#pragma unroll\n"
+          "    for (long i = 0; i < x; i++) s += i;\n"
+          "#pragma unroll 4\n"
+          "    for (long i = 0; i < x; i++) s += 2 * i;\n"
+          "#pragma unroll(8)\n"
+          "    while (x > 100) x -= 1;\n"
+          "#pragma nounroll\n"
+          "    for (long i = 0; i < 3; i++) s += x;\n"
+          "#pragma unroll_and_jam 2\n"
+          "    for (long i = 0; i < 2; i++) s += 1;\n"
+          "#pragma nounroll_and_jam\n"
+          "    for (long i = 0; i < 2; i++) s += 1;\n"
+          "#pragma GCC unroll 4\n"
+          "    do { s += 5; } while (0);\n"
+          "#pragma unroll 0\n"
+          "    for (long i = 0; i < 2; i++) s += 1;\n"
+          "#pragma nounroll 4\n"
+          "    s += 7;\n"
+          "#pragma unroll (4) dropped\n"
+          "    s += 9;\n"
+          "    return s;\n"
+          "}\n",
+    },
+    {
         .name = "typeof of names, aliases and a protected function",
         .argument = 5,
         .expected = 172,
