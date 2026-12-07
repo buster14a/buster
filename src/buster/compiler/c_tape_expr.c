@@ -2592,6 +2592,143 @@ static uint32_t tape_cc_atomic_size(uint32_t cls, uint32_t op)
     return size == 8u ? (op | BUSTER_TAPE_X_W) : (size == 2u ? (op | BUSTER_TAPE_X_66) : (size == 1u ? ((op - 1u) | BUSTER_TAPE_X_BYTE) : op));
 }
 
+// __builtin_prefetch's operands that are integer constant expressions (#4290), by the C rule. The name's scan finds them
+// in its tokens, from the `(` to the matching `)`, where the name is read: an operand the path folds to a constant, `(int)
+// (0.5 + 0.5)` or `(g(), 1)`, is no integer constant expression, and the value alone can't say which it was. The bits
+// are the callee's flags, one for the address and one for the locality operands, with a bit that says the scan made them
+// (a name read another way leaves the flags unset: no bits). An identifier leaves the scan too, though an enumerator is
+// an integer constant expression: the path keeps no name's binding for it, so the unit leaves.
+#define BUSTER_TAPE_PREFETCH_SCANNED 0x08u
+#define BUSTER_TAPE_PREFETCH_ADDRESS_ICE 0x10u
+#define BUSTER_TAPE_PREFETCH_OPERANDS_ICE 0x20u
+
+// A token an integer constant expression can be made of, after `previous`: an integer literal, parentheses, operators on
+// integers, the conditional and the type names of a cast. A `*` is a multiplication after an integer, or a pointer's
+// declarator after a type name or another `*`; an `&` is a bitwise operator after an integer only. Elsewhere they may be
+// a dereference or an address. A floating or other type name, a string, an identifier, a call's `(` or a comma isn't here.
+static __attribute__((noinline, cold)) bool tape_cc_prefetch_token(uint32_t kind, uint32_t previous)
+{
+    bool ok = false;
+    switch (kind)
+    {
+        case TAPE_INT:
+        case TAPE_LPAREN:
+        case TAPE_RPAREN:
+        case TAPE_TILDE:
+        case TAPE_BANG:
+        case TAPE_QUESTION:
+        case TAPE_COLON:
+        case TAPE_SLASH:
+        case TAPE_PERCENT:
+        case TAPE_PLUS:
+        case TAPE_MINUS:
+        case TAPE_SHL:
+        case TAPE_SHR:
+        case TAPE_CARET:
+        case TAPE_PIPE:
+        case TAPE_LT:
+        case TAPE_GT:
+        case TAPE_LE:
+        case TAPE_GE:
+        case TAPE_EQ:
+        case TAPE_NE:
+        case TAPE_AMPAMP:
+        case TAPE_PIPEPIPE:
+        case TAPE_KW_VOID:
+        case TAPE_KW_CHAR:
+        case TAPE_KW_SHORT:
+        case TAPE_KW_INT:
+        case TAPE_KW_LONG:
+        case TAPE_KW_SIGNED:
+        case TAPE_KW_UNSIGNED:
+        case TAPE_KW_BOOL:
+            ok = true;
+            break;
+        case TAPE_STAR:
+            ok = previous == TAPE_INT || previous == TAPE_STAR || (previous >= TAPE_KW_VOID && previous <= TAPE_KW_BOOL);
+            break;
+        case TAPE_AMP:
+            ok = previous == TAPE_INT;
+            break;
+        default:
+            break;
+    }
+    return ok;
+}
+
+// The scan of __builtin_prefetch's tokens from `open`, its name's `(`: the callee's bits lose one for each operand token
+// the list above doesn't have. The window's end leaves the unit (no bits): the path reads no further than the window.
+static __attribute__((noinline, cold)) void tape_cc_prefetch_scan(TapeCC* cc, TapeValue* callee, uint32_t open)
+{
+    const uint8_t* const kinds = cc->kinds;
+    uint32_t bits = BUSTER_TAPE_PREFETCH_ADDRESS_ICE | BUSTER_TAPE_PREFETCH_OPERANDS_ICE;
+    uint32_t group = BUSTER_TAPE_PREFETCH_ADDRESS_ICE;
+    uint32_t depth = 0;
+    uint32_t previous = TAPE_LPAREN;
+    for (uint32_t at = open;; at += 1u)
+    {
+        const uint32_t kind = kinds[at];
+        if (kind == TAPE_END || kind == TAPE_EOF)
+        {
+            bits = 0;
+            break;
+        }
+        if (kind == TAPE_RPAREN && depth == 1u)
+        {
+            break;
+        }
+        if (kind == TAPE_COMMA && depth == 1u)
+        {
+            group = BUSTER_TAPE_PREFETCH_OPERANDS_ICE;
+        }
+        else if (!tape_cc_prefetch_token(kind, previous))
+        {
+            bits &= ~group;
+        }
+        depth += (uint32_t)(kind == TAPE_LPAREN) - (uint32_t)(kind == TAPE_RPAREN);
+        previous = kind;
+    }
+    callee->flags = (uint8_t)((callee->flags & ~(BUSTER_TAPE_PREFETCH_ADDRESS_ICE | BUSTER_TAPE_PREFETCH_OPERANDS_ICE)) | BUSTER_TAPE_PREFETCH_SCANNED | bits);
+}
+
+// __builtin_prefetch (#4123, #4290): an address (a pointer, or a null pointer constant) and up to two locality operands
+// that are integer constants in range. An operand the path folds to a constant must be an integer constant expression
+// by the scan (tape_cc_prefetch_scan), the address's included. A volatile object's address warns
+// (-Wincompatible-pointer-types-discards-qualifiers, as `const void *` discards it), so under -w the unit stays.
+static __attribute__((noinline, cold)) void tape_cc_prefetch(TapeCC* cc, const TapeValue* callee, TapeValue* args, uint32_t argc)
+{
+    const uint32_t bits = (callee->flags & BUSTER_TAPE_PREFETCH_SCANNED) != 0 ? callee->flags : 0u;
+    const uint32_t cls = argc == 0 ? TAPE_CLASS_VOID : tape_cc_decay(cc, args);
+    const bool null = tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) && args[0].kind == TAPE_VALUE_IMM && args[0].imm == 0;
+    if (argc < 1u || argc > 3u || (cls != TAPE_CLASS_PTR && !null))
+    {
+        tape_cc_bail(cc, "__builtin_prefetch without an address or with the wrong number of arguments");
+    }
+    else
+    {
+        if (args[0].kind == TAPE_VALUE_IMM && (bits & BUSTER_TAPE_PREFETCH_ADDRESS_ICE) == 0)
+        {
+            tape_cc_bail(cc, "__builtin_prefetch's address that is a constant but not an integer constant expression");
+        }
+        for (uint32_t i = 1u; i < argc; i += 1u)
+        {
+            if (args[i].kind != TAPE_VALUE_IMM || !tape_class_in(tape_cc_class(cc, args[i].type), BUSTER_TAPE_CLASSES_INTEGER) ||
+                (uint64_t)args[i].imm > (i == 1u ? 1u : 3u))
+            {
+                tape_cc_bail(cc, "__builtin_prefetch's arguments that aren't integer constants in range");
+            }
+            else if ((bits & BUSTER_TAPE_PREFETCH_OPERANDS_ICE) == 0)
+            {
+                tape_cc_bail(cc, "__builtin_prefetch's arguments that aren't integer constant expressions");
+            }
+        }
+        if (cls == TAPE_CLASS_PTR && !null && (tape_cc_array_qualifiers(cc, tape_cc_pointee(cc, args[0].type)) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0)
+        {
+            tape_cc_bail_warning(cc, "__builtin_prefetch's address to a volatile object (-Wincompatible-pointer-types-discards-qualifiers)");
+        }
+    }
+}
+
 // The builtins of RAD Debugger's base layer and others (#3743): bit counts, rotates, hints, and the read-modify-write
 // atomics. Each consumes `args` and gives its result.
 static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc, uint32_t builtin, TapeValue* args, uint32_t argc)
@@ -2700,28 +2837,6 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
                 result.type = wide ? BUSTER_TAPE_T_ULLONG : BUSTER_TAPE_T_UINT;
                 result.flags = 0;
                 args[0].kind = TAPE_VALUE_VOID;
-            }
-            break;
-        }
-        case TAPE_BUILTIN_PREFETCH:
-        {
-            // The hint emits no instruction, but still takes an address and up to two integer constants (#4123).
-            const uint32_t cls = argc == 0 ? TAPE_CLASS_VOID : tape_cc_decay(cc, args);
-            const bool null = tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) && args[0].kind == TAPE_VALUE_IMM && args[0].imm == 0;
-            if (argc < 1u || argc > 3u || (cls != TAPE_CLASS_PTR && !null))
-            {
-                tape_cc_bail(cc, "__builtin_prefetch without an address or with the wrong number of arguments");
-            }
-            else
-            {
-                for (uint32_t i = 1u; i < argc; i += 1u)
-                {
-                    if (args[i].kind != TAPE_VALUE_IMM || !tape_class_in(tape_cc_class(cc, args[i].type), BUSTER_TAPE_CLASSES_INTEGER) ||
-                        (uint64_t)args[i].imm > (i == 1u ? 1u : 3u))
-                    {
-                        tape_cc_bail(cc, "__builtin_prefetch's arguments that aren't integer constants in range");
-                    }
-                }
             }
             break;
         }
@@ -3241,13 +3356,16 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
             }
             break;
         }
+        case TAPE_BUILTIN_PREFETCH:
+            // The hint emits no instruction, but still takes an address and up to two integer constants (#4123, #4290).
+            tape_cc_prefetch(cc, callee, args, argc);
+            break;
         case TAPE_BUILTIN_POPCOUNT:
         case TAPE_BUILTIN_POPCOUNTLL:
         case TAPE_BUILTIN_ROTL32:
         case TAPE_BUILTIN_ROTL64:
         case TAPE_BUILTIN_ROTR32:
         case TAPE_BUILTIN_ROTR64:
-        case TAPE_BUILTIN_PREFETCH:
         case TAPE_BUILTIN_ATOMIC_ADD_FETCH:
         case TAPE_BUILTIN_ATOMIC_SUB_FETCH:
         case TAPE_BUILTIN_ATOMIC_FETCH_ADD:
@@ -6053,6 +6171,10 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 {
                     const void* const next = operand_labels[operand_nexts[pairs[pos + 2u]]];
                     tape_expr_push_ident(cc, data[pos], true);
+                    if (__builtin_expect(cc->vtop->kind == TAPE_VALUE_BUILTIN && cc->vtop->imm == TAPE_BUILTIN_PREFETCH, 0))
+                    {
+                        tape_cc_prefetch_scan(cc, cc->vtop, pos + 1u);
+                    }
 #if BUSTER_TAPE_DWARF
                     // (A call's frame keeps where its callee was named: the call's row, tape_cc_call.)
                     tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_CALL, .prec = 0, .a = (uint32_t)(cc->vtop - cc->values), .b = cc->lines[pos], .c = cc->line_files[pos] });

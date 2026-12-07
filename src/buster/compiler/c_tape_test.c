@@ -1448,6 +1448,41 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "__builtin_prefetch's arguments that aren't integer constants",
     },
     {
+        .name = "__builtin_prefetch's access folded from a floating sum (#4290)",
+        .source_path = "tests/tape/prefetch-operands/access-float.c",
+        .reason = "__builtin_prefetch's arguments that aren't integer constant expressions",
+    },
+    {
+        .name = "__builtin_prefetch's locality folded from a floating sum (#4290)",
+        .source_path = "tests/tape/prefetch-operands/locality-float.c",
+        .reason = "__builtin_prefetch's arguments that aren't integer constant expressions",
+    },
+    {
+        .name = "__builtin_prefetch's locality with a call's comma (#4290)",
+        .source_path = "tests/tape/prefetch-operands/locality-call-comma.c",
+        .reason = "__builtin_prefetch's arguments that aren't integer constant expressions",
+    },
+    {
+        .name = "__builtin_prefetch's access with an assignment (#4290)",
+        .source_path = "tests/tape/prefetch-operands/access-assign.c",
+        .reason = "__builtin_prefetch's arguments that aren't integer constant expressions",
+    },
+    {
+        .name = "__builtin_prefetch's null address with a call's comma (#4290)",
+        .source_path = "tests/tape/prefetch-operands/address-call-comma-null.c",
+        .reason = "__builtin_prefetch's address that is a constant but not an integer constant expression",
+    },
+    {
+        .name = "__builtin_prefetch's address of a volatile object (#4290)",
+        .source_path = "tests/tape/prefetch-operands/address-volatile.c",
+        .reason = "__builtin_prefetch's address to a volatile object",
+        .loud = true,
+    },
+    {
+        .name = "__builtin_prefetch's integer constant expressions stay on the path (#4290)",
+        .source_path = "tests/tape/prefetch-operands/valid-controls.c",
+    },
+    {
         .name = "__builtin_nan's integer payload argument",
         .source = "double f(void) { return __builtin_nan(1); }\n",
         .reason = "a NaN builtin without a valid payload argument",
