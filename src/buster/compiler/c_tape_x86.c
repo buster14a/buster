@@ -683,7 +683,7 @@ struct TapeWeakAlias
 {
     uint32_t name;
     uint32_t target;
-    uint32_t cloned;
+    uint32_t cloned;           // 1 once cloned, 2 a function's, 4 beside a declaration of its own; the clone's order above
 };
 
 typedef struct TapeCC TapeCC;
@@ -992,6 +992,7 @@ struct TapeCC
     uint32_t weak_alias_count;
     uint32_t weak_names[16];
     TapeWeakAlias weak_aliases[16];
+    uint32_t weak_clones;      // the clones made so far: each alias's order among them (tape_cc_weak_clone)
     // The floating-point pragmas (#4248, tape_cc_pragma_fp): the window's token after the latest block's `{`, where its
     // pragmas may stand (each one taken moves it past itself), and the states float_control(push) kept.
     uint32_t fp_start;

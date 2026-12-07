@@ -1173,11 +1173,15 @@ is one test where the code is hot, without a branch inside, and a cold function 
   TARGET's declaration (at the pragma, or at TARGET's first declaration) and the unit's end makes ALIAS a weak symbol
   at TARGET's place (the alias attribute's writer). What clang decides otherwise leaves: a name nothing declares
   (its warning, nothing under `-w`), a pragma after the name's definition or use (clang passes over it, the symbol's
-  linkage fixed where it was first emitted), a static name's, one inside a function, an alias named twice, an alias
+  linkage fixed where it was first emitted), a static name's, one inside a function, an alias named twice by functions'
+  clones (clang's overload set) or declared after two clones (clang's error), an alias
   declared with a type other than its target's or defined, a target the unit doesn't define or names by an asm
   label (the full pipeline looks it up by its C name), and an alias's use or declaration after a clone made beside
   its own declaration, or a function's alias declared after its clone (an overload set to clang, a use ambiguous and a
   declaration in conflict: the alias's binding is taken away, so the use leaves as an undeclared name's).
+  An alias named twice by objects' clones is the one clang emits, the clone made first (at the pragma where its
+  target was declared, or else at the target's declaration: `TapeWeakAlias.cloned` keeps the order), and the other is
+  passed over whatever its target (`CodeGenModule::EmitAliasDefinition` passes over a name already defined).
 - **Floating-point pragmas** (#4248, `front_pragma_fp`, `tape_cc_pragma_fp`): `STDC FENV_ACCESS`, `STDC FP_CONTRACT`
   and `STDC CX_LIMITED_RANGE` (ON, OFF or DEFAULT, read unexpanded), `clang fp` (contract; exceptions ignore or strict;
   reassociate and reciprocal off) and `float_control` (push, pop, except, precise on, each of the last two with push)

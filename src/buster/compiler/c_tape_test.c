@@ -1081,7 +1081,8 @@ static const TapeTestRefusal tape_test_refusals[] = {
     },
     // #pragma weak's forms the path leaves (#4248): clang's warning of a name nothing declares (nothing under -w), a
     // pragma after the name's definition or use (which clang passes over), an alias declared with another type than
-    // its target's (clang's overload set), an alias named twice, and a use of a function's alias after its clone.
+    // its target's (clang's overload set), an alias named twice by functions' clones or declared after two clones, and
+    // a use of a function's alias after its clone.
     {
         .name = "a #pragma weak of a name nothing declares",
         .source = "#pragma weak missing\nlong run(long x)\n{\n    return x;\n}\n",
@@ -1104,9 +1105,14 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "declared otherwise than its target",
     },
     {
-        .name = "a #pragma weak alias named twice",
+        .name = "a #pragma weak alias named twice by functions' clones (clang's overload set)",
         .source = "long first(long v)\n{\n    return v;\n}\nlong second(long v)\n{\n    return v + 1;\n}\n#pragma weak alias = first\n#pragma weak alias = second\nlong run(long x)\n{\n    return x;\n}\n",
-        .reason = "named twice",
+        .reason = "named twice whose clones are a function's",
+    },
+    {
+        .name = "a #pragma weak alias declared after two of its clones (clang's error)",
+        .source = "long early = 7;\nlong late = 9;\n#pragma weak alias = early\n#pragma weak alias = late\nextern long alias;\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "declared after two of its clones",
     },
     {
         .name = "a use of a function's #pragma weak alias after its clone",
@@ -3991,8 +3997,8 @@ static void tape_test_unload(TapeTestProgram* program)
     memset(program, 0, sizeof(*program));
 }
 
-// The function `name`'s entry in the object's symbol table: false where it has none.
-static bool tape_test_function_symbol(const uint8_t* object, uint64_t size, const char* name, Elf64_Sym* found)
+// The entry of `name`, a symbol of `type`, in the object's symbol table: false where it has none.
+static bool tape_test_typed_symbol(const uint8_t* object, uint64_t size, const char* name, uint32_t type, Elf64_Sym* found)
 {
     bool result = false;
     Elf64_Ehdr header;
@@ -4015,7 +4021,7 @@ static bool tape_test_function_symbol(const uint8_t* object, uint64_t size, cons
                     Elf64_Sym symbol;
                     memcpy(&symbol, object + symbols.sh_offset + k * sizeof(Elf64_Sym), sizeof(symbol));
                     const bool fits = symbol.st_name < strings.sh_size && strings.sh_size - symbol.st_name >= name_bytes;
-                    if (ELF64_ST_TYPE(symbol.st_info) == STT_FUNC && fits && memcmp(object + strings.sh_offset + symbol.st_name, name, (size_t)name_bytes) == 0)
+                    if (ELF64_ST_TYPE(symbol.st_info) == type && fits && memcmp(object + strings.sh_offset + symbol.st_name, name, (size_t)name_bytes) == 0)
                     {
                         *found = symbol;
                         result = true;
@@ -4025,6 +4031,12 @@ static bool tape_test_function_symbol(const uint8_t* object, uint64_t size, cons
         }
     }
     return result;
+}
+
+// The function `name`'s entry in the object's symbol table: false where it has none.
+static bool tape_test_function_symbol(const uint8_t* object, uint64_t size, const char* name, Elf64_Sym* found)
+{
+    return tape_test_typed_symbol(object, size, name, STT_FUNC, found);
 }
 
 // The size the object's symbol table gives the function `name`, or 0 where it has none.
@@ -7373,6 +7385,43 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         if (object != NULL && !passed)
         {
             fprintf(stderr, "test-tape: #pragma weak: %s\n", found ? "a symbol's binding or place is not what its pragma says" : "a function has no symbol");
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    // #pragma weak aliases named twice by objects' clones (#4248): clang emits the alias of the clone it made first (at
+    // the pragma where the target was declared, or else at the target's declaration) and passes over the other, whose
+    // target need not be defined. The symbols' places and the run's 46 are clang's (at -O0, at -O2 and under its
+    // undefined-behaviour sanitizer).
+    if (started)
+    {
+        static const char source[] =
+            "long early = 7;\n"
+            "#pragma weak alias = late\n"
+            "#pragma weak alias = early\n"
+            "long late = 9;\n"
+            "long target = 20;\n"
+            "extern long missing;\n"
+            "#pragma weak second = target\n"
+            "#pragma weak second = missing\n"
+            "long run(long x)\n"
+            "{\n"
+            "    return x + early + late + target;\n"
+            "}\n";
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "#pragma weak aliases named twice", &size) : NULL;
+        Elf64_Sym early;
+        Elf64_Sym alias;
+        Elf64_Sym target;
+        Elf64_Sym second;
+        const bool found = object != NULL && tape_test_typed_symbol(object, size, "early", STT_OBJECT, &early) && tape_test_typed_symbol(object, size, "alias", STT_OBJECT, &alias) &&
+                           tape_test_typed_symbol(object, size, "target", STT_OBJECT, &target) && tape_test_typed_symbol(object, size, "second", STT_OBJECT, &second);
+        const bool passed = found && ELF64_ST_BIND(alias.st_info) == STB_WEAK && alias.st_value == early.st_value && alias.st_shndx == early.st_shndx &&
+                            ELF64_ST_BIND(second.st_info) == STB_WEAK && second.st_value == target.st_value && second.st_shndx == target.st_shndx &&
+                            tape_test_call(object, size, "#pragma weak aliases named twice", 10, 46);
+        if (object != NULL && !passed)
+        {
+            fprintf(stderr, "test-tape: #pragma weak aliases named twice: %s\n", found ? "an alias isn't at the target clang chose" : "an object has no symbol");
         }
         free(object);
         ok = ok && passed;
