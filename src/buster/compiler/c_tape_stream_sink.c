@@ -14,6 +14,15 @@
 //     mark: the generator may move a target's address to the frame before the store).
 //   - CALLEE: a call's function, whose row was numbered where the call opened (the lowering numbers them so).
 //   - TRUTH: the result of `!`, `&&` or `||`, not written yet as a value or as a branch (below).
+//   - DESIGNATOR: an object of a named global at a constant offset (`g.a`, `arr[2]`, `*&g`), nothing written yet. The
+//     lowering folds every step but the last into the symbol's address and writes the last one where the object is
+//     read (TapeStreamStep); its address (`&g.a`) is folded whole.
+//   - ADDRESS: an address constant used as a value (a global's address and an offset), written as GLOBAL_ADDRESS and a
+//     PTR_ADD where it is used.
+//   - MEMORY: an object whose address is written (`*p`, `p->a`, `a[i]`): a read of it writes its LOAD.
+//   - PLACE_MEMORY: an assignment's target through memory, whose address is written; the STORE comes after the value.
+//   - UPDATE: a compound assignment's or a prefix `++`'s target after its old value is read (DUP and LOAD through
+//     memory), waiting for the operation and its store.
 // Before an operation's own entries, every lazy value under its operands is written, lowest first: the stream is in
 // evaluation order, left operand first. A conversion of a value whose entries are no longer the stream's last (the left
 // operand of `a + f(b)`, converted once the right one's class is known) is kept in a list and put in its place at the
@@ -40,20 +49,35 @@
 // the conversion further in, which the sink refuses.
 //
 // Switches. The lowering dispatches a switch by a jump table or by compares (tape_stream_switch_table has its rule);
-// the sink writes the second and refuses the first. The value is set in a local the lowering numbers after the
-// function's declared ones, the body follows, and at the switch's end the compares (each case in the source's order,
+// the sink writes the second and refuses the first. The value is set in a hidden local (the lowering numbers them
+// after the function's declared ones, by their owners' starts, the outer owner first), the body follows, and at the switch's end the compares (each case in the source's order,
 // then a JUMP to the default or past the body) are inserted before the body.
 //
 // Late entries (TapeStreamInsert) are put in at the function's end, in the order of their places, and every jump's
 // target moves by the entries put in before it (tape_stream_moved): an insert that is part of what the target starts
 // (a switch's compares, a second arm's conversion) is `inside`, one that belongs to the code before it is not.
 //
+// Places. An array decays where it is used, as in the generator: an array global's name is an address constant until
+// it is indexed or read. Pointer `+` and `-` write PTR_ADD with the element's size (a NEG first for `-`), a pointer
+// difference SUB.U64, CONVERT.I64 and a shift or a division by the element's size, or nothing for bytes. A compound
+// assignment through memory is DUP, LOAD, the operation, STORE; a postfix `++` or `--` through memory keeps the address
+// and the old value in two hidden locals (below), as the lowering does. `&local` writes LOCAL_ADDRESS and marks the
+// local address-taken.
+//
+// Commas. A comma's left operand is discarded where the comma arrives; its value is finished where its frame closes or
+// at the frame's next comma or `:` (tape_stream_commas). A `&&` or `||` there is carried to its join as a value, and no
+// conversion goes into its arms. A constant right operand is the lowering's to fold unless the left one has an effect.
+//
 // What follows a jump. After a return, a goto, a break or a continue the lowering writes nothing until a label or a
 // case (`jumped`). The sink drops a jump statement there, which has no entries of its own to hold back, and refuses
 // any other statement, whose reductions the generator still makes.
 //
 // The sink writes functions of integer and pointer scalars: locals and globals read and assigned, arithmetic,
-// comparisons, casts, direct calls, and the control flow above. Anything else refuses the function
+// comparisons, casts, direct calls, the control flow above, and the places: members, loads and stores through
+// pointers, indexing, `&`, compound assignment, `++`, `--` and the comma. Of places it refuses record or array locals
+// and parameters, volatile objects, bit-fields, `_Bool` and floating members, record values, strings, thread-locals,
+// a function's name as a value, and what the lowering folds and the generator doesn't (address constants compared,
+// subtracted, tested or converted to integers). Anything else refuses the function
 // (tape_stream_refuse): its columns are dropped, its record says why, and the lowering keeps it. A value the sink has
 // no mark for and can't read as a leaf is refused too, so an operation without a hook can't write a wrong stream
 // silently. In the generator's dead spans (a sizeof's operand, a case's constant) the hooks do nothing: the generator
@@ -90,10 +114,12 @@ _Static_assert((BUSTER_TAPE_LOCAL_REGISTER | BUSTER_TAPE_LOCAL_ARRAY_PARAM | BUS
 #define BUSTER_TAPE_STREAM_PENDING 256u
 #define BUSTER_TAPE_STREAM_RUN 256u
 
-// A function's switches. A switch's value waits in a local the lowering numbers after every declared one: until the
-// function's end it is written as its number among the switches with this bit.
-#define BUSTER_TAPE_STREAM_SWITCHES 256u
-#define BUSTER_TAPE_STREAM_SWITCH_LOCAL (UINT64_C(1) << 32)
+// A function's hidden locals, which the lowering numbers after every declared one: a switch's value, and the two of a
+// postfix `++` or `--` through an address (the address, then the old value). Each has an owner, the switch or the
+// operator; until the function's end a hidden local is written as its owner's number doubled, plus one for an owner's
+// second, with this bit.
+#define BUSTER_TAPE_STREAM_OWNERS 512u
+#define BUSTER_TAPE_STREAM_HIDDEN_LOCAL (UINT64_C(1) << 32)
 
 #define BUSTER_TAPE_STREAM_NO_CLASS 0xffu
 
@@ -104,8 +130,22 @@ typedef enum TapeStreamState
     TAPE_STREAM_PLACE_LOCAL,
     TAPE_STREAM_PLACE_GLOBAL,
     TAPE_STREAM_CALLEE,
-    TAPE_STREAM_TRUTH
+    TAPE_STREAM_TRUTH,
+    TAPE_STREAM_DESIGNATOR,
+    TAPE_STREAM_ADDRESS,
+    TAPE_STREAM_MEMORY,
+    TAPE_STREAM_PLACE_MEMORY,
+    TAPE_STREAM_UPDATE
 } TapeStreamState;
+
+// A designator's last step, the one the lowering writes out where the object is read (what comes before it is folded
+// into the address).
+typedef enum TapeStreamStep
+{
+    TAPE_STREAM_STEP_DEREF,        // `*` of an address constant: nothing more
+    TAPE_STREAM_STEP_MEMBER,       // a member: CONST.U64 of its offset; PTR_ADD 1 (none at offset 0)
+    TAPE_STREAM_STEP_INDEX         // a constant subscript: CONST.I64 of the index; PTR_ADD of the element's size
+} TapeStreamStep;
 
 // What a written value's last entries are, for a conversion that the lowering puts inside them (tape_stream_convert).
 typedef enum TapeStreamJoin
@@ -132,14 +172,20 @@ typedef enum TapeStreamLogic
 typedef struct TapeStreamSlot TapeStreamSlot;
 struct TapeStreamSlot
 {
-    uint32_t start;        // EMITTED, TRUTH: its first entry
-    uint32_t row;          // CALLEE: its call's row; PLACE_LOCAL: the local; PLACE_GLOBAL: the symbol
-    uint32_t jump;         // EMITTED, a join: its JUMP_VALUE
+    uint32_t start;        // EMITTED, TRUTH, MEMORY, PLACE_MEMORY, UPDATE: its first entry
+    uint32_t row;          // CALLEE: its call's row; PLACE_LOCAL: the local; PLACE_GLOBAL, DESIGNATOR, ADDRESS: the symbol;
+                           // UPDATE: its target's local or symbol
+    uint32_t jump;         // EMITTED, a join: its JUMP_VALUE; UPDATE: the entry after its old value's read
     uint8_t state;         // TapeStreamState
     uint8_t cls;           // EMITTED: the class its entries leave (VOID: nothing, a void call's or a cast to void's);
-                           // a PLACE's: the target's class; TRUTH: the class of the value its operators test
+                           // a PLACE's and an UPDATE's: the target's class; TRUTH: the class of the value its operators test
     uint8_t join;          // EMITTED: TapeStreamJoin
     uint8_t arms;          // EMITTED, a conditional's join: BUSTER_TAPE_STREAM_ARM_*
+    uint8_t step;          // DESIGNATOR: TapeStreamStep
+    uint8_t target;        // UPDATE: what its target is (PLACE_LOCAL, PLACE_GLOBAL, PLACE_MEMORY)
+    uint32_t stride;       // DESIGNATOR, an index step: the element's size
+    int64_t offset;        // DESIGNATOR: the bytes from the symbol to where its last step starts; ADDRESS: to the address
+    int64_t amount;        // DESIGNATOR: its last step's bytes (a member's offset) or its index
 };
 
 typedef struct TapeStreamInsert TapeStreamInsert;
@@ -150,6 +196,18 @@ struct TapeStreamInsert
     uint8_t kind;
     uint8_t cls;
     bool inside;           // a jump to `at` goes past it: it ends a join's last arm, or is a switch's dispatch
+};
+
+// A comma operator whose value isn't finished: the frame it is in (the operator stack's place and the frame's number
+// there), and the value's place.
+typedef struct TapeStreamComma TapeStreamComma;
+struct TapeStreamComma
+{
+    uint32_t depth;
+    uint32_t frame;
+    uint32_t slot;
+    uint32_t first;        // its left operand's first entry: the value's entries, once finished, start there
+    bool effect;           // its left operand has an effect: a call or a store
 };
 
 // One operator of a truth (TAPE_STREAM_TRUTH), innermost first: a `!`, or a `&&` or `||` whose first operand has
@@ -193,7 +251,7 @@ struct TapeStreamControl
     uint32_t exits;        // an if's condition's branches, then its else's jump over; a loop's condition's and breaks';
                            // a switch's breaks
     uint32_t continues;    // a do's and a for's continues
-    uint32_t local;        // a switch's value's local
+    uint32_t local;        // a switch's value's local, its hidden number's low bits
     uint32_t fallback;     // a switch's default label's entry plus one, 0 before one
     uint8_t cls;           // a switch's value's class
     bool always;           // a while whose condition is a nonzero constant, a for without a condition
@@ -227,6 +285,7 @@ struct TapeStream
     // The function being compiled.
     const char* refusal;
     bool twice_declared;       // the unit has declared a returns_twice function (tape_stream_attribute)
+    bool bracket_volatile;     // a volatile in an array's brackets since the last function's end (tape_stream_bracket)
     bool live;                 // inside a function the sink still takes
     bool inside;               // inside a function
     bool jumped;               // the last statement leaves no path on: one that follows is a statement the lowering
@@ -252,9 +311,13 @@ struct TapeStream
     uint32_t* label_chains;    // and the jumps to it until then
     uint32_t* case_entries;    // by the generator's case (cc->cases): its entry
     uint32_t test;             // tape_stream_branch's last test's CONST
-    uint32_t switch_count;     // the function's switches: where each sets its value's local, and the local's class
-    uint32_t switch_sets[BUSTER_TAPE_STREAM_SWITCHES];
-    uint8_t switch_classes[BUSTER_TAPE_STREAM_SWITCHES];
+    uint32_t owner_count;      // the function's owners of hidden locals: where each one's entries start, and its
+    uint32_t owner_starts[BUSTER_TAPE_STREAM_OWNERS];      // locals' classes (VOID: no second local)
+    uint8_t owner_classes[BUSTER_TAPE_STREAM_OWNERS][2];
+    uint32_t frame_serial;     // the operator stack's frames, numbered as they are pushed, by their place there
+    uint32_t comma_count;      // the comma operators whose value isn't finished, the deepest frame's last
+    uint32_t frame_ids[BUSTER_TAPE_OP_STACK];
+    TapeStreamComma commas[BUSTER_TAPE_OP_STACK];
     uint32_t insert_count;
     TapeStreamInsert inserts[BUSTER_TAPE_STREAM_INSERTS];
     TapeStreamSlot slots[BUSTER_TAPE_VALUE_STACK];
@@ -354,10 +417,20 @@ static inline uint64_t tape_stream_constant(uint32_t cls, int64_t value)
 // writes or marks anything: the generator leaves a constant where the span's value was, which the sink reads as one, as
 // the lowering folds it. (The operators a constant decides are refused where they arrive, before their dead operand.)
 // A unit that left the path has no stream.
+// (Every hook starts here, so a comma operator's value is finished before the first hook after its frame closed:
+// tape_stream_commas.)
+static void tape_stream_commas(TapeCC* cc, TapeStream* s, bool current);
+
 static inline TapeStream* tape_stream_live(TapeCC* cc)
 {
-    TapeStream* const s = cc->compiled->stream;
-    return s != NULL && s->live && cc->bail == NULL && cc->dead == 0 ? s : NULL;
+    TapeStream* s = cc->compiled->stream;
+    s = s != NULL && s->live && cc->bail == NULL && cc->dead == 0 ? s : NULL;
+    if (s != NULL && __builtin_expect(s->comma_count != 0, 0))
+    {
+        tape_stream_commas(cc, s, false);
+        s = s->live ? s : NULL;
+    }
+    return s;
 }
 
 static void tape_stream_refuse(TapeCC* cc, const char* reason)
@@ -464,13 +537,148 @@ static inline uint32_t tape_stream_global(const TapeCC* cc, const TapeValue* v)
     return object && v->disp == 0 && cc->compiled->syms[v->sym].tls == 0 ? v->sym : 0u;
 }
 
+// The symbol of a value that is a whole object the unit names at file scope: tape_stream_global's, with a name (a string
+// literal's symbol and a section's have none) and no function. 0 for anything else.
+static inline uint32_t tape_stream_object(const TapeCC* cc, const TapeValue* v)
+{
+    const uint32_t sym = tape_stream_global(cc, v);
+    return sym != 0 && cc->compiled->syms[sym].ident != 0 && tape_cc_class(cc, v->type) != TAPE_CLASS_FUNCTION ? sym : 0u;
+}
+
+// A type's class as a value's: an array's is its address's.
+static inline uint32_t tape_stream_value_class(const TapeCC* cc, uint32_t type)
+{
+    const uint32_t tc = tape_cc_class(cc, type);
+    return tc == TAPE_CLASS_ARRAY ? (uint32_t)BUSTER_C_TAPE_TYPED_CLASS_U64 : (uint32_t)tape_stream_classes[tc];
+}
+
+// Whether a mark's value has entries in the stream.
+static inline bool tape_stream_written(uint32_t state)
+{
+    return state == TAPE_STREAM_EMITTED || state == TAPE_STREAM_TRUTH || state == TAPE_STREAM_MEMORY || state == TAPE_STREAM_PLACE_MEMORY || state == TAPE_STREAM_UPDATE;
+}
+
+// The class of the value at place `index` before any conversion: a written one's as it was written (a truth's is an
+// int), any other's by its type.
+static inline uint32_t tape_stream_own(const TapeCC* cc, const TapeStream* s, uint32_t index)
+{
+    const TapeStreamSlot* const slot = s->slots + index;
+    return slot->state == TAPE_STREAM_EMITTED ? (uint32_t)slot->cls
+                                              : (slot->state == TAPE_STREAM_TRUTH ? (uint32_t)BUSTER_C_TAPE_TYPED_CLASS_I32 : tape_stream_value_class(cc, cc->values[index].type));
+}
+
+// A designator's whole offset from its symbol.
+static inline int64_t tape_stream_total(const TapeStreamSlot* slot)
+{
+    const int64_t step = slot->step == TAPE_STREAM_STEP_INDEX ? slot->amount * (int64_t)slot->stride : (slot->step == TAPE_STREAM_STEP_MEMBER ? slot->amount : 0);
+    return slot->offset + step;
+}
+
+static inline void tape_stream_mark_designator(TapeStream* s, uint32_t index, uint32_t symbol, int64_t offset, uint32_t step, int64_t amount, uint32_t stride)
+{
+    TapeStreamSlot* const slot = s->slots + index;
+    tape_stream_mark(s, index, TAPE_STREAM_DESIGNATOR, BUSTER_TAPE_STREAM_NO_CLASS);
+    slot->row = symbol;
+    slot->offset = offset;
+    slot->step = (uint8_t)step;
+    slot->amount = amount;
+    slot->stride = stride;
+}
+
+static inline void tape_stream_mark_address(TapeStream* s, uint32_t index, uint32_t symbol, int64_t offset)
+{
+    TapeStreamSlot* const slot = s->slots + index;
+    tape_stream_mark(s, index, TAPE_STREAM_ADDRESS, BUSTER_C_TAPE_TYPED_CLASS_U64);
+    slot->row = symbol;
+    slot->offset = offset;
+}
+
+// Whether the place at `index` is an object at a constant offset of a named global, of which nothing is written: the
+// global named directly (lazy), or a designator. Its symbol and its offset.
+static bool tape_stream_static_place(const TapeCC* cc, const TapeStream* s, uint32_t index, uint32_t* symbol, int64_t* offset)
+{
+    const TapeStreamSlot* const slot = s->slots + index;
+    bool found = false;
+    if (slot->state == TAPE_STREAM_DESIGNATOR)
+    {
+        *symbol = slot->row;
+        *offset = tape_stream_total(slot);
+        found = true;
+    }
+    else if (slot->state == TAPE_STREAM_LAZY)
+    {
+        *symbol = tape_stream_object(cc, cc->values + index);
+        *offset = 0;
+        found = *symbol != 0;
+    }
+    return found;
+}
+
+// Whether the value at `index` is an address constant, of which nothing is written: an ADDRESS, or an array that is
+// such a place (its decay). Its symbol and its offset.
+static bool tape_stream_static_pointer(const TapeCC* cc, const TapeStream* s, uint32_t index, uint32_t* symbol, int64_t* offset)
+{
+    const TapeStreamSlot* const slot = s->slots + index;
+    bool found = false;
+    if (slot->state == TAPE_STREAM_ADDRESS)
+    {
+        *symbol = slot->row;
+        *offset = slot->offset;
+        found = true;
+    }
+    else if (tape_cc_class(cc, cc->values[index].type) == TAPE_CLASS_ARRAY)
+    {
+        found = tape_stream_static_place(cc, s, index, symbol, offset);
+    }
+    return found;
+}
+
+// An address constant's entries, the lowering's folded form: the symbol's address, and the offset added where it has
+// one.
+static void tape_stream_address_entries(TapeCC* cc, TapeStream* s, uint32_t symbol, int64_t offset)
+{
+    tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_GLOBAL_ADDRESS, BUSTER_C_TAPE_TYPED_CLASS_U64, symbol);
+    if (offset != 0)
+    {
+        tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_CONST, BUSTER_C_TAPE_TYPED_CLASS_I64, (uint64_t)offset);
+        tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_PTR_ADD, BUSTER_C_TAPE_TYPED_CLASS_U64, 1);
+    }
+}
+
+// The size of what a pointer's or an array's type steps over (GNU C: one byte for void); 0 for a type without one,
+// where the sink writes no arithmetic.
+static inline uint32_t tape_stream_stride(const TapeCC* cc, uint32_t type)
+{
+    const uint32_t pointee = tape_cc_pointee(cc, type);
+    const uint32_t pc = tape_cc_class(cc, pointee);
+    return pc == TAPE_CLASS_FUNCTION ? 0u : (tape_cc_type_complete(cc, pointee) ? tape_cc_size(cc, pointee) : (uint32_t)(pc == TAPE_CLASS_VOID));
+}
+
 // A lazy value's entry, as `to` (NO_CLASS: its own class): a constant's CONST at that class, or a local's or a global's
-// read and its conversion. The class it leaves, or NO_CLASS where the sink doesn't follow the value (and has refused).
+// read and its conversion; a global array named directly is its address. The class it leaves, or NO_CLASS where the
+// sink doesn't follow the value (and has refused).
 static uint32_t tape_stream_leaf(TapeCC* cc, TapeStream* s, const TapeValue* v, uint32_t to)
 {
     const uint32_t cls = tape_stream_class(cc, v->type);
     uint32_t result = BUSTER_TAPE_STREAM_NO_CLASS;
-    if (!tape_stream_class_scalar(cls))
+    if (tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY)
+    {
+        const uint32_t symbol = tape_stream_object(cc, v);
+        if (symbol == 0)
+        {
+            tape_stream_refuse(cc, "a value the sink doesn't follow");
+        }
+        else if (to != BUSTER_TAPE_STREAM_NO_CLASS && to != BUSTER_C_TAPE_TYPED_CLASS_U64)
+        {
+            tape_stream_refuse(cc, "an address constant converted to an integer");
+        }
+        else
+        {
+            tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_GLOBAL_ADDRESS, BUSTER_C_TAPE_TYPED_CLASS_U64, symbol);
+            result = BUSTER_C_TAPE_TYPED_CLASS_U64;
+        }
+    }
+    else if (!tape_stream_class_scalar(cls))
     {
         tape_stream_refuse(cc, "a value of a class the sink doesn't write");
     }
@@ -601,7 +809,84 @@ static uint32_t tape_stream_truth_value(TapeCC* cc, TapeStream* s, uint32_t inde
     return s->live ? cls : (uint32_t)BUSTER_TAPE_STREAM_NO_CLASS;
 }
 
-// Every lazy value under place `top` is written, lowest first, at its own class; a truth as its value.
+// The place or the address constant at `index` becomes a written value, its entries the stream's last. An address
+// constant's are the folded form. A designator's object is read as the lowering reads one: the symbol's address with
+// the offset before the last step folded, the step, a LOAD; an array's is its address, folded whole. An object whose
+// address is written takes a LOAD (an array none: its address is its value). The class it leaves; NO_CLASS where the
+// function was refused.
+static uint32_t tape_stream_read(TapeCC* cc, TapeStream* s, uint32_t index)
+{
+    TapeStreamSlot* const slot = s->slots + index;
+    const uint32_t type = cc->values[index].type;
+    const bool array = tape_cc_class(cc, type) == TAPE_CLASS_ARRAY;
+    const uint32_t cls = tape_stream_value_class(cc, type);
+    const uint32_t start = slot->state == TAPE_STREAM_MEMORY ? slot->start : s->count;
+    uint32_t result = BUSTER_TAPE_STREAM_NO_CLASS;
+    if (slot->state == TAPE_STREAM_ADDRESS)
+    {
+        tape_stream_address_entries(cc, s, slot->row, slot->offset);
+        result = BUSTER_C_TAPE_TYPED_CLASS_U64;
+    }
+    else if (!tape_stream_class_scalar(cls))
+    {
+        tape_stream_refuse(cc, "a value of a class the sink doesn't write");
+    }
+    else if (!array && (tape_cc_own_qualifiers(type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0)
+    {
+        tape_stream_refuse(cc, "a volatile object");
+    }
+    else if (slot->state == TAPE_STREAM_DESIGNATOR && array)
+    {
+        tape_stream_address_entries(cc, s, slot->row, tape_stream_total(slot));
+        result = cls;
+    }
+    else if (slot->state == TAPE_STREAM_DESIGNATOR)
+    {
+        tape_stream_address_entries(cc, s, slot->row, slot->offset);
+        if (slot->step == TAPE_STREAM_STEP_MEMBER && slot->amount != 0)
+        {
+            tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_CONST, BUSTER_C_TAPE_TYPED_CLASS_U64, (uint64_t)slot->amount);
+            tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_PTR_ADD, BUSTER_C_TAPE_TYPED_CLASS_U64, 1);
+        }
+        else if (slot->step == TAPE_STREAM_STEP_INDEX)
+        {
+            tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_CONST, BUSTER_C_TAPE_TYPED_CLASS_I64, (uint64_t)slot->amount);
+            tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_PTR_ADD, BUSTER_C_TAPE_TYPED_CLASS_U64, slot->stride);
+        }
+        tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_LOAD, cls, 0);
+        result = cls;
+    }
+    else
+    {
+        if (!array)
+        {
+            tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_LOAD, cls, 0);
+        }
+        result = cls;
+    }
+    if (result != BUSTER_TAPE_STREAM_NO_CLASS)
+    {
+        tape_stream_mark(s, index, TAPE_STREAM_EMITTED, result);
+        slot->start = start;
+    }
+    return s->live ? result : (uint32_t)BUSTER_TAPE_STREAM_NO_CLASS;
+}
+
+static inline bool tape_stream_unread(uint32_t state)
+{
+    return state == TAPE_STREAM_DESIGNATOR || state == TAPE_STREAM_ADDRESS || state == TAPE_STREAM_MEMORY;
+}
+
+// Where the value at place `index` starts in the stream: its first entry if any is written (an object through memory:
+// its address's), else the stream's end, where its entries will be.
+static inline uint32_t tape_stream_first(const TapeStream* s, uint32_t index)
+{
+    const uint32_t state = s->slots[index].state;
+    return state == TAPE_STREAM_LAZY || state == TAPE_STREAM_DESIGNATOR || state == TAPE_STREAM_ADDRESS ? s->count : s->slots[index].start;
+}
+
+// Every value under place `top` that isn't written yet is, lowest first, at its own class: a lazy one, a truth as its
+// value, a place's object read, an address constant.
 static void tape_stream_flush_below(TapeCC* cc, TapeStream* s, uint32_t top)
 {
     for (uint32_t i = 1; i < top && s->live; i += 1)
@@ -616,6 +901,10 @@ static void tape_stream_flush_below(TapeCC* cc, TapeStream* s, uint32_t top)
         else if (slot->state == TAPE_STREAM_TRUTH)
         {
             (void)tape_stream_truth_value(cc, s, i, BUSTER_TAPE_STREAM_NO_CLASS);
+        }
+        else if (tape_stream_unread(slot->state))
+        {
+            (void)tape_stream_read(cc, s, i);
         }
     }
 }
@@ -684,13 +973,17 @@ static void tape_stream_convert(TapeCC* cc, TapeStream* s, const TapeStreamSlot*
     }
 }
 
-// The value at place `index` as an operand of class `to` (NO_CLASS: of its own): written if it wasn't, and converted.
-// The class it leaves; NO_CLASS where the function was refused.
-static uint32_t tape_stream_operand(TapeCC* cc, TapeStream* s, uint32_t index, uint32_t to)
+// The value at place `index` at class `to` (NO_CLASS: its own): written if it wasn't, and converted. The class it
+// leaves; NO_CLASS where the function was refused. (What lies under it is written already, or is the caller's to
+// order: tape_stream_operand's is the usual way in.)
+static uint32_t tape_stream_value(TapeCC* cc, TapeStream* s, uint32_t index, uint32_t to)
 {
-    tape_stream_flush_below(cc, s, index);
     TapeStreamSlot* const slot = s->slots + index;
     uint32_t result = BUSTER_TAPE_STREAM_NO_CLASS;
+    if (s->live && tape_stream_unread(slot->state))
+    {
+        (void)tape_stream_read(cc, s, index);
+    }
     if (!s->live)
     {
     }
@@ -719,7 +1012,7 @@ static uint32_t tape_stream_operand(TapeCC* cc, TapeStream* s, uint32_t index, u
         uint32_t end = s->count;
         for (uint32_t i = top; i > index; i -= 1)
         {
-            if (s->slots[i].state == TAPE_STREAM_EMITTED || s->slots[i].state == TAPE_STREAM_TRUTH)
+            if (tape_stream_written(s->slots[i].state))
             {
                 end = s->slots[i].start;
             }
@@ -738,6 +1031,74 @@ static uint32_t tape_stream_operand(TapeCC* cc, TapeStream* s, uint32_t index, u
         result = s->live ? to : (uint32_t)BUSTER_TAPE_STREAM_NO_CLASS;
     }
     return result;
+}
+
+// The value at place `index` as an operand of class `to` (NO_CLASS: of its own), after everything under it.
+static uint32_t tape_stream_operand(TapeCC* cc, TapeStream* s, uint32_t index, uint32_t to)
+{
+    tape_stream_flush_below(cc, s, index);
+    return tape_stream_value(cc, s, index, to);
+}
+
+// The comma operators whose frame has closed, and with `current` the top frame's own (its value ends before the frame
+// does at the next comma and at a conditional's colon): each one's value is finished. The lowering's comma is a value
+// like any other: a logical operator there is carried to its join, not branched on, and no conversion goes into its
+// arms or into a conditional's. A constant there is the lowering's to fold: after an operand without an effect (no call
+// and no store among its entries) the whole comma is the constant, left operand and all, which the sink has already
+// written, so the function is refused. After one with an effect the constant is written where the comma ends, a value
+// nothing folds with, as the lowering writes it; only a logical operator or a conditional deciding on it is still
+// folded there, and those refuse the generator's constant whatever the sink wrote.
+static void tape_stream_commas(TapeCC* cc, TapeStream* s, bool current)
+{
+    tape_stream_settle(cc, s);
+    const uint32_t depth = (uint32_t)(cc->otop - cc->ops);
+    const uint32_t top = (uint32_t)(cc->vtop - cc->values);
+    bool running = true;
+    while (running && s->comma_count != 0 && s->live)
+    {
+        const TapeStreamComma comma = s->commas[s->comma_count - 1u];
+        const bool open = comma.depth <= depth && s->frame_ids[comma.depth] == comma.frame;
+        running = !open || (current && comma.depth == depth);
+        if (running)
+        {
+            s->comma_count -= 1u;
+            if (comma.slot != 0 && comma.slot <= top)
+            {
+                TapeStreamSlot* const slot = s->slots + comma.slot;
+                const TapeValue* const v = cc->values + comma.slot;
+                const uint32_t tc = tape_cc_class(cc, v->type);
+                const bool address = tc == TAPE_CLASS_ARRAY || tc == TAPE_CLASS_FUNCTION;
+                const bool constant = (slot->state == TAPE_STREAM_LAZY && (v->kind == TAPE_VALUE_IMM || address)) || slot->state == TAPE_STREAM_ADDRESS || (slot->state == TAPE_STREAM_DESIGNATOR && address);
+                if (constant && comma.effect)
+                {
+                    (void)tape_stream_operand(cc, s, comma.slot, BUSTER_TAPE_STREAM_NO_CLASS);
+                }
+                else if (constant)
+                {
+                    tape_stream_refuse(cc, "a comma whose value is a constant after an operand without an effect");
+                }
+                else if (slot->state == TAPE_STREAM_TRUTH)
+                {
+                    (void)tape_stream_operand(cc, s, comma.slot, BUSTER_TAPE_STREAM_NO_CLASS);
+                    slot->join = TAPE_STREAM_JOIN_NONE;
+                }
+                else if ((slot->state == TAPE_STREAM_LAZY || slot->state == TAPE_STREAM_DESIGNATOR || slot->state == TAPE_STREAM_MEMORY) && tape_stream_class_scalar(tape_stream_value_class(cc, v->type)))
+                {
+                    // Written where the comma ends, as the lowering writes it: a conversion of what lies under the comma
+                    // goes before its left operand's entries (tape_stream_value finds them by the value's start).
+                    (void)tape_stream_operand(cc, s, comma.slot, BUSTER_TAPE_STREAM_NO_CLASS);
+                }
+                else if (slot->state == TAPE_STREAM_EMITTED)
+                {
+                    slot->join = TAPE_STREAM_JOIN_NONE;
+                }
+                if (s->live && tape_stream_written(slot->state) && slot->start > comma.first)
+                {
+                    slot->start = comma.first;
+                }
+            }
+        }
+    }
 }
 
 // The value at place `index` as a condition: its entries, a test against zero, and a branch taken where its truth is
@@ -798,8 +1159,15 @@ static uint32_t tape_stream_branch(TapeCC* cc, TapeStream* s, uint32_t index, bo
     }
     else
     {
-        const uint32_t own = slot->state == TAPE_STREAM_LAZY ? tape_stream_class(cc, cc->values[index].type) : (uint32_t)slot->cls;
-        if (!tape_stream_class_scalar(own))
+        const uint32_t own = tape_stream_own(cc, s, index);
+        uint32_t symbol = 0;
+        int64_t offset = 0;
+        if (tape_stream_static_pointer(cc, s, index, &symbol, &offset))
+        {
+            // (The lowering folds it: an object's address isn't null.)
+            tape_stream_refuse(cc, "an address constant as a truth");
+        }
+        else if (!tape_stream_class_scalar(own))
         {
             tape_stream_refuse(cc, "a condition that isn't an integer or a pointer");
         }
@@ -910,7 +1278,8 @@ static void tape_stream_function_begin(TapeCC* cc, uint32_t sym, uint32_t type, 
         s->pending_exits = 0;
         s->pending_count = 0;
         s->run_count = 0;
-        s->switch_count = 0;
+        s->owner_count = 0;
+        s->comma_count = 0;
         memset(s->label_entries, 0, (size_t)s->label_count * 4u);
         memset(s->label_chains, 0, (size_t)s->label_count * 4u);
         s->label_count = 0;
@@ -946,6 +1315,18 @@ static void tape_stream_function_begin(TapeCC* cc, uint32_t sym, uint32_t type, 
         {
             tape_stream_refuse(cc, "more functions than the sink records");
         }
+    }
+}
+
+// A qualifier or `static` in an array's brackets, about to be passed. The generator keeps a const alone
+// (TapeDeclaratorFrame.bracket_const): `int x[volatile 5]` is a parameter it doesn't know as volatile, whose every read
+// the lowering writes as a load through its address. Until a function ends, an array parameter after one is refused
+// (tape_stream_parameter): the function's own, or that of a prototype before it.
+static void tape_stream_bracket(TapeCC* cc, uint32_t qualifier)
+{
+    if (qualifier == TAPE_KW_VOLATILE && (cc->compiled->stream != NULL || tape_stream_open(cc)))
+    {
+        cc->compiled->stream->bracket_volatile = true;
     }
 }
 
@@ -987,6 +1368,10 @@ static void tape_stream_parameter(TapeCC* cc, uint32_t index, TapeValue* binding
         if (index != s->local_count - s->local_base)
         {
             tape_stream_refuse(cc, "a parameter out of its order");
+        }
+        else if (s->bracket_volatile && (index >= 32u || ((cc->array_params >> index) & 1u) != 0))
+        {
+            tape_stream_refuse(cc, "an array parameter after a volatile in an array's brackets");
         }
         else if (tape_stream_bind(cc, s, binding))
         {
@@ -1193,6 +1578,27 @@ static void tape_stream_statement(TapeCC* cc, uint32_t kind)
     }
 }
 
+// A new owner of hidden locals, whose entries start at `start`: its first local as an entry's value (its second's is
+// that plus one; `second` VOID: it has one). tape_stream_function_end gives them their numbers.
+static uint64_t tape_stream_owner(TapeCC* cc, TapeStream* s, uint32_t start, uint32_t first, uint32_t second)
+{
+    const uint32_t owner = s->owner_count;
+    uint64_t value = BUSTER_TAPE_STREAM_HIDDEN_LOCAL;
+    if (owner >= BUSTER_TAPE_STREAM_OWNERS)
+    {
+        tape_stream_refuse(cc, "more switches and postfix operators through addresses than the sink keeps");
+    }
+    else
+    {
+        s->owner_starts[owner] = start;
+        s->owner_classes[owner][0] = (uint8_t)first;
+        s->owner_classes[owner][1] = (uint8_t)second;
+        s->owner_count = owner + 1u;
+        value |= (uint64_t)owner << 1;
+    }
+    return value;
+}
+
 // A switch's start, its value on top: the value at its promoted class, set to a local of the switch's own (which the
 // lowering numbers after the function's declared locals: tape_stream_function_end gives it its number). The dispatch
 // that reads the local goes here, once the body's cases are known (tape_stream_switch_end); the body is reached at its
@@ -1202,10 +1608,9 @@ static void tape_stream_switch(TapeCC* cc, TapeStream* s, TapeStreamControl* row
     tape_stream_settle(cc, s);
     const uint32_t top = (uint32_t)(cc->vtop - cc->values);
     const TapeStreamSlot* const slot = s->slots + top;
-    const uint32_t own = top == 0 ? (uint32_t)BUSTER_TAPE_STREAM_NO_CLASS
-                                  : (slot->state == TAPE_STREAM_LAZY ? tape_stream_class(cc, cc->vtop->type) : (slot->state == TAPE_STREAM_TRUTH ? (uint32_t)BUSTER_C_TAPE_TYPED_CLASS_I32 : (uint32_t)slot->cls));
-    const uint32_t local = s->switch_count;
-    if (top != 1u || !tape_stream_class_scalar(own) || tape_cc_class(cc, cc->vtop->type) == TAPE_CLASS_PTR)
+    const uint32_t own = top == 0 ? (uint32_t)BUSTER_TAPE_STREAM_NO_CLASS : tape_stream_own(cc, s, top);
+    const uint32_t tc = tape_cc_class(cc, cc->vtop->type);
+    if (top != 1u || !tape_stream_class_scalar(own) || tc == TAPE_CLASS_PTR || tc == TAPE_CLASS_ARRAY)
     {
         tape_stream_refuse(cc, "a switch on something that isn't its statement's one integer");
     }
@@ -1214,21 +1619,15 @@ static void tape_stream_switch(TapeCC* cc, TapeStream* s, TapeStreamControl* row
         // The lowering folds it: the entries of the case the constant selects alone.
         tape_stream_refuse(cc, "a switch on a constant");
     }
-    else if (local >= BUSTER_TAPE_STREAM_SWITCHES)
-    {
-        tape_stream_refuse(cc, "more switches than the sink keeps");
-    }
     else
     {
         const uint32_t cls = tape_stream_promote(own);
         if (tape_stream_operand(cc, s, top, cls) != BUSTER_TAPE_STREAM_NO_CLASS)
         {
-            s->switch_sets[local] = s->count;
-            s->switch_classes[local] = (uint8_t)cls;
-            s->switch_count = local + 1u;
-            tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_SET_LOCAL, cls, BUSTER_TAPE_STREAM_SWITCH_LOCAL | local);
+            const uint64_t local = tape_stream_owner(cc, s, slot->start, cls, BUSTER_C_TAPE_TYPED_CLASS_VOID);
+            tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_SET_LOCAL, cls, local);
             row->top = s->count;
-            row->local = local;
+            row->local = (uint32_t)local;
             row->cls = (uint8_t)cls;
             s->jumped = true;
         }
@@ -1298,7 +1697,7 @@ static void tape_stream_switch_end(TapeCC* cc, TapeStream* s, const TapeControl*
         {
             for (uint32_t i = 0; i < count; i += 1)
             {
-                tape_stream_insert(cc, s, row->top, BUSTER_C_TAPE_TYPED_LOCAL, cls, BUSTER_TAPE_STREAM_SWITCH_LOCAL | row->local, true);
+                tape_stream_insert(cc, s, row->top, BUSTER_C_TAPE_TYPED_LOCAL, cls, BUSTER_TAPE_STREAM_HIDDEN_LOCAL | row->local, true);
                 tape_stream_insert(cc, s, row->top, BUSTER_C_TAPE_TYPED_CONST, cls, tape_stream_constant(cls, cases[i].value), true);
                 tape_stream_insert(cc, s, row->top, BUSTER_C_TAPE_TYPED_EQ, BUSTER_C_TAPE_TYPED_CLASS_I32, 0, true);
                 tape_stream_insert(cc, s, row->top, BUSTER_C_TAPE_TYPED_BRANCH_TRUE, BUSTER_C_TAPE_TYPED_CLASS_I32, s->case_entries[first + i] - s->entry_base, true);
@@ -1490,11 +1889,130 @@ static void tape_stream_close(TapeCC* cc)
     }
 }
 
+// What the object on top is as the target of an assignment, `++` or `--`, whose class is `cls`: a scalar local or
+// global named directly (PLACE_LOCAL, PLACE_GLOBAL; `*row` its number or its symbol), or an object reached through an
+// address (PLACE_MEMORY), which is written here where it is an address constant's, folded. LAZY where the sink doesn't
+// follow the object (and has refused).
+static uint32_t tape_stream_target_place(TapeCC* cc, TapeStream* s, uint32_t top, uint32_t cls, uint32_t* row)
+{
+    TapeStreamSlot* const slot = s->slots + top;
+    const TapeValue* const place = cc->values + top;
+    const uint32_t local = slot->state == TAPE_STREAM_LAZY && place->kind == TAPE_VALUE_LOCAL ? place->sym >> BUSTER_TAPE_STREAM_LOCAL_SHIFT : 0u;
+    const uint32_t global = slot->state == TAPE_STREAM_LAZY && local == 0 ? tape_stream_global(cc, place) : 0u;
+    uint32_t target = TAPE_STREAM_LAZY;
+    if (local != 0)
+    {
+        if (local - 1u >= s->local_count - s->local_base || s->local_classes[s->local_base + local - 1u] != cls)
+        {
+            tape_stream_refuse(cc, "a local read as another class than its own");
+        }
+        else
+        {
+            target = TAPE_STREAM_PLACE_LOCAL;
+            *row = local - 1u;
+        }
+    }
+    else if (global != 0)
+    {
+        target = TAPE_STREAM_PLACE_GLOBAL;
+        *row = global;
+    }
+    else if (slot->state == TAPE_STREAM_MEMORY)
+    {
+        target = TAPE_STREAM_PLACE_MEMORY;
+    }
+    else if (slot->state == TAPE_STREAM_DESIGNATOR)
+    {
+        const uint32_t symbol = slot->row;
+        const int64_t offset = tape_stream_total(slot);
+        tape_stream_flush_below(cc, s, top);
+        slot->start = s->count;
+        tape_stream_address_entries(cc, s, symbol, offset);
+        tape_stream_mark(s, top, TAPE_STREAM_MEMORY, BUSTER_TAPE_STREAM_NO_CLASS);
+        target = TAPE_STREAM_PLACE_MEMORY;
+    }
+    else
+    {
+        tape_stream_refuse(cc, "an assignment to, or an increment of, something the sink doesn't follow");
+    }
+    return target;
+}
+
+// A target's store: one that leaves the value (an assignment's, a prefix operator's), or one that leaves nothing (a
+// postfix operator's, whose value is the old one).
+static void tape_stream_store(TapeCC* cc, TapeStream* s, uint32_t target, uint32_t cls, uint32_t row, bool leaves)
+{
+    if (target == TAPE_STREAM_PLACE_LOCAL)
+    {
+        tape_stream_entry(cc, s, leaves ? BUSTER_C_TAPE_TYPED_STORE_LOCAL : BUSTER_C_TAPE_TYPED_SET_LOCAL, cls, row);
+    }
+    else if (target == TAPE_STREAM_PLACE_GLOBAL)
+    {
+        tape_stream_entry(cc, s, leaves ? BUSTER_C_TAPE_TYPED_STORE_GLOBAL : BUSTER_C_TAPE_TYPED_SET_GLOBAL, cls, row);
+    }
+    else
+    {
+        tape_stream_entry(cc, s, leaves ? BUSTER_C_TAPE_TYPED_STORE : BUSTER_C_TAPE_TYPED_SET, cls, 0);
+    }
+}
+
+// An assignment's operator arrives, its target on top: marked, so that no entry reads it as a value. For `=` a target
+// named directly is the store's own operand, and any other's address is written now, before the value's entries. A
+// compound assignment also reads the old value now, as the lowering does before the right operand: a LOCAL or a GLOBAL,
+// or DUP and LOAD after the address.
+static void tape_stream_assign_open(TapeCC* cc, TapeStream* s, uint32_t token, uint32_t top)
+{
+    TapeStreamSlot* const slot = s->slots + top;
+    const uint32_t type = cc->vtop->type;
+    const uint32_t tc = tape_cc_class(cc, type);
+    const uint32_t cls = tape_stream_classes[tc];
+    const bool compound = token != TAPE_ASSIGN;
+    const uint32_t binary = compound ? token - TAPE_STAR_ASSIGN + TAPE_STAR : (uint32_t)TAPE_PLUS;
+    if (top == 0 || !tape_stream_class_scalar(cls) || (tape_cc_own_qualifiers(type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0)
+    {
+        tape_stream_refuse(cc, "an assignment to an object of a class the sink doesn't write");
+    }
+    else if (compound && (binary >= TAPE_KIND_COUNT || tape_stream_binary_kinds[binary] == 0 || (tc == TAPE_CLASS_PTR && binary != TAPE_PLUS && binary != TAPE_MINUS)))
+    {
+        tape_stream_refuse(cc, "a compound assignment the sink doesn't write");
+    }
+    else
+    {
+        uint32_t row = 0;
+        const uint32_t target = tape_stream_target_place(cc, s, top, cls, &row);
+        if (target == TAPE_STREAM_PLACE_MEMORY && compound)
+        {
+            tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_DUP, BUSTER_C_TAPE_TYPED_CLASS_U64, 0);
+            tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_LOAD, cls, 0);
+        }
+        else if (target != TAPE_STREAM_LAZY && compound)
+        {
+            tape_stream_flush_below(cc, s, top);
+            slot->start = s->count;
+            tape_stream_entry(cc, s, target == TAPE_STREAM_PLACE_LOCAL ? BUSTER_C_TAPE_TYPED_LOCAL : BUSTER_C_TAPE_TYPED_GLOBAL, cls, row);
+        }
+        if (target != TAPE_STREAM_LAZY)
+        {
+            tape_stream_mark(s, top, compound ? (uint32_t)TAPE_STREAM_UPDATE : target, cls);
+            slot->row = row;
+            slot->target = (uint8_t)target;
+            slot->jump = s->count;
+        }
+    }
+}
+
 // An operator pushed. An assignment's target and a call's function are the generator's top value then: marked, so that
 // no entry reads them as values. A call's row is numbered here, where the call opens. An operator this slice doesn't
 // write refuses the function.
 static void tape_stream_operator(TapeCC* cc, const TapeOp* op)
 {
+    // (The frame's number first: a comma's frame that this one replaced has closed.)
+    TapeStream* const open = cc->compiled->stream;
+    if (open != NULL)
+    {
+        open->frame_serial += 1u;
+        open->frame_ids[op - cc->ops] = open->frame_serial;
+    }
     TapeStream* const s = tape_stream_live(cc);
     if (s != NULL)
     {
@@ -1508,8 +2026,9 @@ static void tape_stream_operator(TapeCC* cc, const TapeOp* op)
             case TAPE_OP_ANDAND:
             case TAPE_OP_OROR:
             case TAPE_OP_TERNARY:
+            case TAPE_OP_INDEX:
                 // (A logical operator's and a conditional's first operand was read where it arrived:
-                // tape_stream_logical, tape_stream_question.)
+                // tape_stream_logical, tape_stream_question. A subscript is written where it closes: tape_stream_index.)
                 break;
             case TAPE_OP_BINARY:
                 if (tape_stream_binary_kinds[op->token] == 0)
@@ -1518,34 +2037,15 @@ static void tape_stream_operator(TapeCC* cc, const TapeOp* op)
                 }
                 break;
             case TAPE_OP_UNARY:
-                if (op->token != TAPE_MINUS && op->token != TAPE_TILDE && op->token != TAPE_BANG && op->token != TAPE_PLUS)
+                if (op->token != TAPE_MINUS && op->token != TAPE_TILDE && op->token != TAPE_BANG && op->token != TAPE_PLUS && op->token != TAPE_STAR && op->token != TAPE_AMP &&
+                    op->token != TAPE_INC && op->token != TAPE_DEC)
                 {
                     tape_stream_refuse(cc, "an operator the sink doesn't write");
                 }
                 break;
             case TAPE_OP_ASSIGN:
-            {
-                const TapeValue* const place = cc->vtop;
-                const uint32_t cls = tape_stream_class(cc, place->type);
-                const uint32_t local = place->kind == TAPE_VALUE_LOCAL ? place->sym >> BUSTER_TAPE_STREAM_LOCAL_SHIFT : 0u;
-                const uint32_t global = local == 0 ? tape_stream_global(cc, place) : 0u;
-                if (op->token != TAPE_ASSIGN)
-                {
-                    tape_stream_refuse(cc, "a compound assignment");
-                }
-                else if (top == 0 || s->slots[top].state != TAPE_STREAM_LAZY || (local == 0 && global == 0) || !tape_stream_class_scalar(cls) ||
-                         (tape_cc_own_qualifiers(place->type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0 ||
-                         (local != 0 && (local - 1u >= s->local_count - s->local_base || s->local_classes[s->local_base + local - 1u] != cls)))
-                {
-                    tape_stream_refuse(cc, "an assignment to something that isn't a scalar local or global");
-                }
-                else
-                {
-                    tape_stream_mark(s, top, local != 0 ? TAPE_STREAM_PLACE_LOCAL : TAPE_STREAM_PLACE_GLOBAL, cls);
-                    s->slots[top].row = local != 0 ? local - 1u : global;
-                }
+                tape_stream_assign_open(cc, s, op->token, top);
                 break;
-            }
             case TAPE_OP_CALL:
             {
                 const uint32_t index = op->a;
@@ -1624,9 +2124,115 @@ static void tape_stream_divide(TapeCC* cc, TapeStream* s, uint32_t token, uint32
     }
 }
 
+// A pointer moved by an integer, the lowering's form and order: the pointer's value, the integer as a long (negated
+// for a subtraction), and PTR_ADD with the size of what the pointer steps over. The pointer is at place `pointer`, the
+// integer at `integer`, one of them the other's neighbour above. An integer written before its pointer (`i + p`, `i[p]`)
+// is read after it where nothing of it is written yet, a variable or a constant; any other is the lowering's. The
+// entries' start, or UINT32_MAX where the function was refused.
+static uint32_t tape_stream_pointer_sum(TapeCC* cc, TapeStream* s, uint32_t pointer, uint32_t integer, uint32_t stride, bool negate)
+{
+    const uint32_t ti = tape_cc_class(cc, cc->values[integer].type);
+    uint32_t start = UINT32_MAX;
+    if (stride == 0)
+    {
+        tape_stream_refuse(cc, "arithmetic on a pointer to something without a size");
+    }
+    else if (!tape_class_in(ti, BUSTER_TAPE_CLASSES_INTEGER) || ti == TAPE_CLASS_BOOL)
+    {
+        tape_stream_refuse(cc, "a pointer moved by something that isn't an integer");
+    }
+    else if (pointer > integer && s->slots[integer].state != TAPE_STREAM_LAZY)
+    {
+        tape_stream_refuse(cc, "an integer before its pointer that isn't a variable or a constant");
+    }
+    else
+    {
+        tape_stream_flush_below(cc, s, pointer < integer ? pointer : integer);
+        if (tape_stream_value(cc, s, pointer, BUSTER_C_TAPE_TYPED_CLASS_U64) != BUSTER_TAPE_STREAM_NO_CLASS)
+        {
+            const uint32_t first = s->slots[pointer].start;
+            const uint32_t moved = pointer > integer ? tape_stream_leaf(cc, s, cc->values + integer, BUSTER_C_TAPE_TYPED_CLASS_I64)
+                                                     : tape_stream_operand(cc, s, integer, BUSTER_C_TAPE_TYPED_CLASS_I64);
+            if (moved != BUSTER_TAPE_STREAM_NO_CLASS)
+            {
+                if (negate)
+                {
+                    tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_NEG, BUSTER_C_TAPE_TYPED_CLASS_I64, 0);
+                }
+                tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_PTR_ADD, BUSTER_C_TAPE_TYPED_CLASS_U64, stride);
+                start = s->live ? first : UINT32_MAX;
+            }
+        }
+    }
+    return start;
+}
+
+// `p + i`, `i + p` and `p - i`: an address constant moved by a constant is one still, of which nothing is written
+// (the lowering folds it); any other is the sum's entries, a pointer's value.
+static void tape_stream_pointer_move(TapeCC* cc, TapeStream* s, uint32_t token, uint32_t top, bool left_pointer)
+{
+    const uint32_t left = top - 1u;
+    const uint32_t pointer = left_pointer ? left : top;
+    const uint32_t integer = left_pointer ? top : left;
+    const TapeValue* const k = cc->values + integer;
+    const uint32_t stride = tape_stream_stride(cc, cc->values[pointer].type);
+    const bool constant = s->slots[integer].state == TAPE_STREAM_LAZY && k->kind == TAPE_VALUE_IMM && tape_class_in(tape_cc_class(cc, k->type), BUSTER_TAPE_CLASSES_INTEGER);
+    uint32_t symbol = 0;
+    int64_t offset = 0;
+    if (constant && stride != 0 && tape_stream_static_pointer(cc, s, pointer, &symbol, &offset))
+    {
+        const int64_t moved = k->imm * (int64_t)stride;
+        tape_stream_mark_address(s, left, symbol, token == TAPE_MINUS ? offset - moved : offset + moved);
+    }
+    else
+    {
+        const uint32_t start = tape_stream_pointer_sum(cc, s, pointer, integer, stride, token == TAPE_MINUS);
+        if (start != UINT32_MAX)
+        {
+            tape_stream_mark(s, left, TAPE_STREAM_EMITTED, BUSTER_C_TAPE_TYPED_CLASS_U64);
+            s->slots[left].start = start;
+        }
+    }
+}
+
+// `p - q`: the two addresses' difference as a long, divided by the size of what they point to: a shift for a power of
+// two, nothing for one byte. Two address constants' is the lowering's to fold.
+static void tape_stream_pointer_difference(TapeCC* cc, TapeStream* s, uint32_t top)
+{
+    const uint32_t left = top - 1u;
+    const uint32_t stride = tape_stream_stride(cc, cc->values[left].type);
+    uint32_t symbol = 0;
+    int64_t offset = 0;
+    if (stride == 0)
+    {
+        tape_stream_refuse(cc, "arithmetic on a pointer to something without a size");
+    }
+    else if (tape_stream_static_pointer(cc, s, left, &symbol, &offset) && tape_stream_static_pointer(cc, s, top, &symbol, &offset))
+    {
+        tape_stream_refuse(cc, "two address constants subtracted or compared");
+    }
+    else if (tape_stream_operand(cc, s, left, BUSTER_C_TAPE_TYPED_CLASS_U64) != BUSTER_TAPE_STREAM_NO_CLASS && tape_stream_operand(cc, s, top, BUSTER_C_TAPE_TYPED_CLASS_U64) != BUSTER_TAPE_STREAM_NO_CLASS)
+    {
+        tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_SUB, BUSTER_C_TAPE_TYPED_CLASS_U64, 0);
+        tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_CONVERT, BUSTER_C_TAPE_TYPED_CLASS_I64, 0);
+        if (stride > 1u && (stride & (stride - 1u)) == 0)
+        {
+            tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_CONST, BUSTER_C_TAPE_TYPED_CLASS_I64, (uint32_t)__builtin_ctz(stride));
+            tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_SHR, BUSTER_C_TAPE_TYPED_CLASS_I64, 0);
+        }
+        else if (stride > 1u)
+        {
+            tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_CONST, BUSTER_C_TAPE_TYPED_CLASS_I64, stride);
+            tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_DIV, BUSTER_C_TAPE_TYPED_CLASS_I64, 0);
+        }
+        tape_stream_mark(s, left, TAPE_STREAM_EMITTED, BUSTER_C_TAPE_TYPED_CLASS_I64);
+    }
+}
+
 // A binary operator's reduction: both operands at the usual conversions' class (a shift's left one promoted and its
 // count promoted alone; a comparison's result an int), then the operator's entry. Two constants are the generator's to
-// fold: the folded one stays lazy.
+// fold: the folded one stays lazy. A pointer's arithmetic has its own forms (tape_stream_pointer_move,
+// tape_stream_pointer_difference).
 static void tape_stream_binary(TapeCC* cc, TapeStream* s, uint32_t token, uint32_t top)
 {
     const uint32_t left = top - 1u;
@@ -1639,12 +2245,30 @@ static void tape_stream_binary(TapeCC* cc, TapeStream* s, uint32_t token, uint32
     const bool compare = token >= TAPE_LT && token <= TAPE_NE;
     const bool shift = token == TAPE_SHL || token == TAPE_SHR;
     const bool integers = tape_class_in(ta, BUSTER_TAPE_CLASSES_INTEGER) && tape_class_in(tb, BUSTER_TAPE_CLASSES_INTEGER) && ta != TAPE_CLASS_BOOL && tb != TAPE_CLASS_BOOL;
+    // (An array is its address here: the generator decays it in its own reduction, which follows.)
+    const bool ap = ta == TAPE_CLASS_PTR || ta == TAPE_CLASS_ARRAY;
+    const bool bp = tb == TAPE_CLASS_PTR || tb == TAPE_CLASS_ARRAY;
     // Two pointers compared, or one with a null pointer constant: U64s.
-    const bool pointers = compare && (ta == TAPE_CLASS_PTR || tb == TAPE_CLASS_PTR) && (ta == TAPE_CLASS_PTR || (a_constant && a->imm == 0 && tape_class_in(ta, BUSTER_TAPE_CLASSES_INTEGER))) &&
-                          (tb == TAPE_CLASS_PTR || (b_constant && b->imm == 0 && tape_class_in(tb, BUSTER_TAPE_CLASSES_INTEGER)));
+    const bool pointers = compare && (ap || bp) && (ap || (a_constant && a->imm == 0 && tape_class_in(ta, BUSTER_TAPE_CLASSES_INTEGER))) &&
+                          (bp || (b_constant && b->imm == 0 && tape_class_in(tb, BUSTER_TAPE_CLASSES_INTEGER)));
+    uint32_t symbol = 0;
+    int64_t offset = 0;
     if (a_constant && b_constant && integers)
     {
         // (Nothing to write: the generator leaves their value a constant.)
+    }
+    else if ((token == TAPE_PLUS && ap != bp) || (token == TAPE_MINUS && ap && !bp))
+    {
+        tape_stream_pointer_move(cc, s, token, top, ap);
+    }
+    else if (token == TAPE_MINUS && ap && bp)
+    {
+        tape_stream_pointer_difference(cc, s, top);
+    }
+    else if (pointers && tape_stream_static_pointer(cc, s, left, &symbol, &offset) && tape_stream_static_pointer(cc, s, top, &symbol, &offset))
+    {
+        // (The lowering may fold it.)
+        tape_stream_refuse(cc, "two address constants subtracted or compared");
     }
     else if (!integers && !pointers)
     {
@@ -1700,8 +2324,14 @@ static bool tape_stream_truth_begin(TapeCC* cc, TapeStream* s, uint32_t top)
     bool begun = slot->state == TAPE_STREAM_TRUTH;
     if (!begun)
     {
-        const uint32_t own = slot->state == TAPE_STREAM_LAZY ? tape_stream_class(cc, cc->values[top].type) : (uint32_t)slot->cls;
-        if (!tape_stream_class_scalar(own))
+        const uint32_t own = tape_stream_own(cc, s, top);
+        uint32_t symbol = 0;
+        int64_t offset = 0;
+        if (tape_stream_static_pointer(cc, s, top, &symbol, &offset))
+        {
+            tape_stream_refuse(cc, "an address constant as a truth");
+        }
+        else if (!tape_stream_class_scalar(own))
         {
             tape_stream_refuse(cc, "a logical operator on a value that isn't an integer or a pointer");
         }
@@ -1753,14 +2383,81 @@ static void tape_stream_unary(TapeCC* cc, TapeStream* s, uint32_t token, uint32_
     }
 }
 
+// `*p`: the object a pointer points to. An address constant's is a designator, of which nothing is written; any other
+// pointer's value is written, and is the object's address.
+static void tape_stream_deref(TapeCC* cc, TapeStream* s, uint32_t top)
+{
+    const uint32_t tc = tape_cc_class(cc, cc->values[top].type);
+    uint32_t symbol = 0;
+    int64_t offset = 0;
+    if (tape_stream_static_pointer(cc, s, top, &symbol, &offset))
+    {
+        tape_stream_mark_designator(s, top, symbol, offset, TAPE_STREAM_STEP_DEREF, 0, 0);
+    }
+    else if (tc != TAPE_CLASS_PTR && tc != TAPE_CLASS_ARRAY)
+    {
+        tape_stream_refuse(cc, "* of a value that isn't a pointer");
+    }
+    else if (tape_stream_operand(cc, s, top, BUSTER_C_TAPE_TYPED_CLASS_U64) != BUSTER_TAPE_STREAM_NO_CLASS)
+    {
+        tape_stream_mark(s, top, TAPE_STREAM_MEMORY, BUSTER_TAPE_STREAM_NO_CLASS);
+    }
+}
+
+// `&x`. A local's address is a LOCAL_ADDRESS, which marks the local: it lives in the frame. A global object's, at any
+// constant offset, is an address constant, of which nothing is written. An object's whose address is written is that
+// address.
+static void tape_stream_address(TapeCC* cc, TapeStream* s, uint32_t top)
+{
+    TapeStreamSlot* const slot = s->slots + top;
+    const TapeValue* const v = cc->values + top;
+    const uint32_t local = slot->state == TAPE_STREAM_LAZY && v->kind == TAPE_VALUE_LOCAL ? v->sym >> BUSTER_TAPE_STREAM_LOCAL_SHIFT : 0u;
+    uint32_t symbol = 0;
+    int64_t offset = 0;
+    if (slot->state == TAPE_STREAM_MEMORY)
+    {
+        tape_stream_mark(s, top, TAPE_STREAM_EMITTED, BUSTER_C_TAPE_TYPED_CLASS_U64);
+    }
+    else if (tape_stream_static_place(cc, s, top, &symbol, &offset))
+    {
+        tape_stream_mark_address(s, top, symbol, offset);
+    }
+    else if (local != 0 && local - 1u < s->local_count - s->local_base)
+    {
+        tape_stream_flush_below(cc, s, top);
+        slot->start = s->count;
+        tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_LOCAL_ADDRESS, BUSTER_C_TAPE_TYPED_CLASS_U64, local - 1u);
+        s->local_flags[s->local_base + local - 1u] |= BUSTER_C_TAPE_TYPED_LOCAL_ADDRESS_TAKEN;
+        tape_stream_mark(s, top, TAPE_STREAM_EMITTED, BUSTER_C_TAPE_TYPED_CLASS_U64);
+    }
+    else
+    {
+        tape_stream_refuse(cc, "the address of something the sink doesn't follow");
+    }
+}
+
 // A cast's reduction: a CONVERT where the classes differ; a cast to void discards the value. A constant is the
-// generator's to convert.
+// generator's to convert. An address constant cast to a pointer type is one still; to an integer type it is the
+// lowering's, which goes on folding what is added to it.
 static void tape_stream_cast(TapeCC* cc, TapeStream* s, uint32_t type, uint32_t top)
 {
     const TapeValue* const v = cc->values + top;
     const uint32_t to = tape_stream_class(cc, type);
     const TapeStreamSlot* const slot = s->slots + top;
-    if (to == BUSTER_C_TAPE_TYPED_CLASS_VOID)
+    uint32_t symbol = 0;
+    int64_t offset = 0;
+    if (to != BUSTER_C_TAPE_TYPED_CLASS_VOID && tape_stream_static_pointer(cc, s, top, &symbol, &offset))
+    {
+        if (tape_cc_class(cc, type) == TAPE_CLASS_PTR)
+        {
+            tape_stream_mark_address(s, top, symbol, offset);
+        }
+        else
+        {
+            tape_stream_refuse(cc, "an address constant converted to an integer");
+        }
+    }
+    else if (to == BUSTER_C_TAPE_TYPED_CLASS_VOID)
     {
         if (slot->state != TAPE_STREAM_EMITTED || slot->cls != BUSTER_C_TAPE_TYPED_CLASS_VOID)
         {
@@ -1809,7 +2506,7 @@ static void tape_stream_logical(TapeCC* cc, bool is_and)
         {
             tape_stream_refuse(cc, "more logical operators and conditionals open than the sink keeps");
         }
-        else if (s->slots[top].state == TAPE_STREAM_LAZY && cc->vtop->kind == TAPE_VALUE_IMM)
+        else if (cc->vtop->kind == TAPE_VALUE_IMM)
         {
             tape_stream_refuse(cc, "a constant operand of a logical operator");
         }
@@ -1817,7 +2514,7 @@ static void tape_stream_logical(TapeCC* cc, bool is_and)
         {
             tape_stream_flush_below(cc, s, top);
             TapeStreamPending* const pending = s->pending + s->pending_count;
-            *pending = (TapeStreamPending){ .kind = (uint8_t)(is_and ? TAPE_STREAM_AND : TAPE_STREAM_OR), .start = s->slots[top].state == TAPE_STREAM_LAZY ? s->count : s->slots[top].start };
+            *pending = (TapeStreamPending){ .kind = (uint8_t)(is_and ? TAPE_STREAM_AND : TAPE_STREAM_OR), .start = tape_stream_first(s, top) };
             pending->nots = (uint8_t)tape_stream_branch(cc, s, top, !is_and, &pending->chain, false);
             pending->test = s->test;
             s->pending_count += 1u;
@@ -1858,7 +2555,7 @@ static void tape_stream_question(TapeCC* cc)
         {
             tape_stream_refuse(cc, "more logical operators and conditionals open than the sink keeps");
         }
-        else if (s->slots[top].state == TAPE_STREAM_LAZY && cc->vtop->kind == TAPE_VALUE_IMM)
+        else if (cc->vtop->kind == TAPE_VALUE_IMM)
         {
             tape_stream_refuse(cc, "a conditional's constant condition");
         }
@@ -1866,7 +2563,7 @@ static void tape_stream_question(TapeCC* cc)
         {
             tape_stream_flush_below(cc, s, top);
             TapeStreamPending* const pending = s->pending + s->pending_count;
-            *pending = (TapeStreamPending){ .kind = TAPE_STREAM_CONDITIONAL, .start = s->slots[top].state == TAPE_STREAM_LAZY ? s->count : s->slots[top].start };
+            *pending = (TapeStreamPending){ .kind = TAPE_STREAM_CONDITIONAL, .start = tape_stream_first(s, top) };
             (void)tape_stream_branch(cc, s, top, false, &pending->chain, true);
             s->pending_count += 1u;
             tape_stream_pop(s, top);
@@ -1878,7 +2575,13 @@ static void tape_stream_question(TapeCC* cc)
 // (a plain JUMP after a void arm). The jump's class, and the arm's conversion to it, wait for the second arm's class.
 static void tape_stream_colon(TapeCC* cc)
 {
-    TapeStream* const s = tape_stream_live(cc);
+    TapeStream* s = tape_stream_live(cc);
+    if (s != NULL)
+    {
+        // (A comma in the first arm: its value ends here, in the conditional's own frame.)
+        tape_stream_commas(cc, s, true);
+        s = s->live ? s : NULL;
+    }
     if (s != NULL)
     {
         tape_stream_settle(cc, s);
@@ -1900,7 +2603,8 @@ static void tape_stream_colon(TapeCC* cc)
             {
                 const uint32_t start = slot->start;
                 const bool constant = cls != BUSTER_C_TAPE_TYPED_CLASS_VOID && s->count - start == 1u && s->kinds[start] == BUSTER_C_TAPE_TYPED_CONST;
-                pending->arms = (uint8_t)((constant ? BUSTER_TAPE_STREAM_ARM_FIRST_CONSTANT : 0u) | (tape_cc_class(cc, cc->vtop->type) == TAPE_CLASS_PTR ? BUSTER_TAPE_STREAM_ARM_POINTER : 0u) |
+                const uint32_t tc = tape_cc_class(cc, cc->vtop->type);
+                pending->arms = (uint8_t)((constant ? BUSTER_TAPE_STREAM_ARM_FIRST_CONSTANT : 0u) | (tc == TAPE_CLASS_PTR || tc == TAPE_CLASS_ARRAY ? BUSTER_TAPE_STREAM_ARM_POINTER : 0u) |
                                           (slot->join != TAPE_STREAM_JOIN_NONE ? BUSTER_TAPE_STREAM_ARM_JOIN : 0u));
                 pending->arm_class = (uint8_t)cls;
                 pending->arm_join = slot->join;
@@ -1935,8 +2639,8 @@ static void tape_stream_conditional(TapeCC* cc, TapeStream* s, uint32_t top)
         TapeStreamSlot* const first = s->slots + top - 1u;
         TapeStreamSlot* const second = s->slots + top;
         const bool second_void = second->state == TAPE_STREAM_EMITTED && second->cls == BUSTER_C_TAPE_TYPED_CLASS_VOID;
-        const uint32_t own = second->state == TAPE_STREAM_LAZY ? tape_stream_class(cc, cc->values[top].type)
-                                                                 : (second->state == TAPE_STREAM_TRUTH ? (uint32_t)BUSTER_C_TAPE_TYPED_CLASS_I32 : (uint32_t)second->cls);
+        const uint32_t own = tape_stream_own(cc, s, top);
+        const uint32_t tc = tape_cc_class(cc, cc->values[top].type);
         if (pending.arm_class == BUSTER_C_TAPE_TYPED_CLASS_VOID || second_void)
         {
             if (pending.arm_class != BUSTER_C_TAPE_TYPED_CLASS_VOID || !second_void)
@@ -1959,7 +2663,7 @@ static void tape_stream_conditional(TapeCC* cc, TapeStream* s, uint32_t top)
             const uint32_t pa = tape_stream_promote(pending.arm_class);
             const uint32_t pb = tape_stream_promote(own);
             const uint32_t joined = pa > pb ? pa : pb;
-            uint32_t arms = pending.arms | (tape_cc_class(cc, cc->values[top].type) == TAPE_CLASS_PTR ? BUSTER_TAPE_STREAM_ARM_POINTER : 0u) |
+            uint32_t arms = pending.arms | (tc == TAPE_CLASS_PTR || tc == TAPE_CLASS_ARRAY ? BUSTER_TAPE_STREAM_ARM_POINTER : 0u) |
                             (second->state == TAPE_STREAM_TRUTH || (second->state == TAPE_STREAM_EMITTED && second->join != TAPE_STREAM_JOIN_NONE) ? BUSTER_TAPE_STREAM_ARM_JOIN : 0u);
             if (pending.arm_class != joined)
             {
@@ -1982,19 +2686,102 @@ static void tape_stream_conditional(TapeCC* cc, TapeStream* s, uint32_t top)
     tape_stream_pop(s, top);
 }
 
-// An assignment's reduction: the value converted to the target's class and stored; the store leaves the value.
-static void tape_stream_assign(TapeCC* cc, TapeStream* s, uint32_t top)
+// A compound assignment's reduction, operator `token`. The target's old value was read where the operator arrived
+// (tape_stream_assign_open). It is converted to the class the operation is done at, the usual conversions' of the
+// target's and the right operand's (a shift's: the target's promoted, its count promoted alone); the conversion goes
+// right after the read, late where the right operand's entries are written already. Then the right operand, the
+// operator (a division or a remainder by a power of two in its normal form), the conversion back and the store. A
+// pointer target takes the integer as a long and a PTR_ADD.
+static void tape_stream_update(TapeCC* cc, TapeStream* s, uint32_t token, uint32_t top)
 {
     const uint32_t target = top - 1u;
     const TapeStreamSlot place = s->slots[target];
-    if (top < 2u || (place.state != TAPE_STREAM_PLACE_LOCAL && place.state != TAPE_STREAM_PLACE_GLOBAL))
+    const uint32_t stored = place.cls;
+    const uint32_t type = cc->values[target].type;
+    const TapeValue* const b = cc->values + top;
+    const uint32_t tb = tape_cc_class(cc, b->type);
+    const bool b_constant = s->slots[top].state == TAPE_STREAM_LAZY && b->kind == TAPE_VALUE_IMM;
+    bool computed = false;
+    if (!tape_class_in(tb, BUSTER_TAPE_CLASSES_INTEGER) || tb == TAPE_CLASS_BOOL)
+    {
+        tape_stream_refuse(cc, "a compound assignment of something that isn't an integer");
+    }
+    else if (tape_cc_class(cc, type) == TAPE_CLASS_PTR)
+    {
+        const uint32_t stride = tape_stream_stride(cc, type);
+        if (stride == 0)
+        {
+            tape_stream_refuse(cc, "arithmetic on a pointer to something without a size");
+        }
+        else if (tape_stream_operand(cc, s, top, BUSTER_C_TAPE_TYPED_CLASS_I64) != BUSTER_TAPE_STREAM_NO_CLASS)
+        {
+            if (token == TAPE_MINUS)
+            {
+                tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_NEG, BUSTER_C_TAPE_TYPED_CLASS_I64, 0);
+            }
+            tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_PTR_ADD, BUSTER_C_TAPE_TYPED_CLASS_U64, stride);
+            computed = true;
+        }
+    }
+    else
+    {
+        const bool shift = token == TAPE_SHL || token == TAPE_SHR;
+        const uint32_t pa = tape_stream_promote(stored);
+        const uint32_t pb = tape_class_promote(tb);
+        const uint32_t cls = shift ? pa : (pa > pb ? pa : pb);
+        const uint32_t right = shift ? pb : cls;
+        const uint64_t divisor = b_constant ? tape_stream_constant(cls, b->imm) : 0u;
+        const bool positive = tape_stream_class_signed(cls) ? (int64_t)divisor > 0 : divisor != 0;
+        if (stored != cls && place.jump == s->count)
+        {
+            tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_CONVERT, cls, 0);
+        }
+        else if (stored != cls)
+        {
+            tape_stream_insert(cc, s, place.jump, BUSTER_C_TAPE_TYPED_CONVERT, cls, 0, false);
+        }
+        if ((token == TAPE_SLASH || token == TAPE_PERCENT) && b_constant && positive && (divisor & (divisor - 1u)) == 0)
+        {
+            tape_stream_divide(cc, s, token, cls, divisor);
+            computed = true;
+        }
+        else if (tape_stream_operand(cc, s, top, right) != BUSTER_TAPE_STREAM_NO_CLASS)
+        {
+            tape_stream_entry(cc, s, tape_stream_binary_kinds[token], cls, 0);
+            computed = true;
+        }
+        if (computed && stored != cls)
+        {
+            tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_CONVERT, stored, 0);
+        }
+    }
+    if (computed)
+    {
+        tape_stream_store(cc, s, place.target, stored, place.row, true);
+        tape_stream_mark(s, target, TAPE_STREAM_EMITTED, stored);
+    }
+}
+
+// An assignment's reduction: the value converted to the target's class and stored; the store leaves the value. A
+// compound one is tape_stream_update's.
+static void tape_stream_assign(TapeCC* cc, TapeStream* s, uint32_t token, uint32_t top)
+{
+    const uint32_t target = top - 1u;
+    const TapeStreamSlot place = s->slots[target];
+    const bool plain = place.state == TAPE_STREAM_PLACE_LOCAL || place.state == TAPE_STREAM_PLACE_GLOBAL || place.state == TAPE_STREAM_PLACE_MEMORY;
+    if (top < 2u || (token == TAPE_ASSIGN ? !plain : place.state != TAPE_STREAM_UPDATE))
     {
         tape_stream_refuse(cc, "an assignment the sink didn't see open");
     }
+    else if (!plain)
+    {
+        tape_stream_update(cc, s, token - TAPE_STAR_ASSIGN + TAPE_STAR, top);
+    }
     else if (tape_stream_operand(cc, s, top, place.cls) != BUSTER_TAPE_STREAM_NO_CLASS)
     {
-        tape_stream_entry(cc, s, place.state == TAPE_STREAM_PLACE_LOCAL ? BUSTER_C_TAPE_TYPED_STORE_LOCAL : BUSTER_C_TAPE_TYPED_STORE_GLOBAL, place.cls, place.row);
-        s->slots[target].start = s->slots[top].start;
+        tape_stream_store(cc, s, place.state, place.cls, place.row, true);
+        // (A store by name starts at its value; one through an address at the address.)
+        s->slots[target].start = place.state == TAPE_STREAM_PLACE_MEMORY ? place.start : s->slots[top].start;
         tape_stream_mark(s, target, TAPE_STREAM_EMITTED, place.cls);
     }
     tape_stream_pop(s, top);
@@ -2027,13 +2814,25 @@ static void tape_stream_reduce(TapeCC* cc, const TapeOp* op)
                     }
                     break;
                 case TAPE_OP_UNARY:
-                    tape_stream_unary(cc, s, op->token, top);
+                    if (op->token == TAPE_STAR)
+                    {
+                        tape_stream_deref(cc, s, top);
+                    }
+                    else if (op->token == TAPE_AMP)
+                    {
+                        tape_stream_address(cc, s, top);
+                    }
+                    else if (op->token != TAPE_INC && op->token != TAPE_DEC)
+                    {
+                        // (`++` and `--` are written where the generator applies them: tape_stream_incdec.)
+                        tape_stream_unary(cc, s, op->token, top);
+                    }
                     break;
                 case TAPE_OP_CAST:
                     tape_stream_cast(cc, s, op->a, top);
                     break;
                 case TAPE_OP_ASSIGN:
-                    tape_stream_assign(cc, s, top);
+                    tape_stream_assign(cc, s, op->token, top);
                     break;
                 case TAPE_OP_ANDAND:
                 case TAPE_OP_OROR:
@@ -2063,6 +2862,197 @@ static void tape_stream_reduced(TapeCC* cc)
         if (top != 0 && (slot->state == TAPE_STREAM_EMITTED || slot->state == TAPE_STREAM_TRUTH) && cls != tape_stream_class(cc, cc->vtop->type))
         {
             tape_stream_refuse(cc, "an operator whose class the sink and the generator give differently");
+        }
+    }
+}
+
+// A member taken, before the generator moves its value: `x.m` is x's place moved by the member's offset, `p->m` the
+// object p points to moved the same. Of a designator, or through an address constant, it is a designator whose last
+// step the member is. After an address that is written it is CONST.U64 of the offset and PTR_ADD 1 (nothing at offset
+// 0), which leave the member's address.
+static void tape_stream_member(TapeCC* cc, const TapeValue* value, uint32_t name, bool arrow)
+{
+    TapeStream* const s = tape_stream_live(cc);
+    if (s != NULL)
+    {
+        tape_stream_settle(cc, s);
+        const uint32_t top = (uint32_t)(cc->vtop - cc->values);
+        const uint32_t type = value->type;
+        const uint32_t tc = tape_cc_class(cc, type);
+        const bool pointer = tc == TAPE_CLASS_PTR || tc == TAPE_CLASS_ARRAY;
+        const uint32_t record = arrow && pointer ? tape_cc_pointee(cc, type) : type;
+        const uint64_t member = (record & BUSTER_TAPE_TYPE_DEPTH) == 0 && arrow == pointer ? tape_cc_member_find(cc, record >> BUSTER_TAPE_TYPE_SHIFT, name) : 0u;
+        const uint32_t member_type = (uint32_t)member;
+        const uint32_t member_offset = (uint32_t)(member >> 32);
+        TapeStreamSlot* const slot = s->slots + top;
+        uint32_t symbol = 0;
+        int64_t offset = 0;
+        if (value != cc->vtop || top == 0)
+        {
+            tape_stream_refuse(cc, "a member of something that isn't the expression's value");
+        }
+        else if (member == 0)
+        {
+            // (The generator's to refuse.)
+        }
+        else if (tape_cc_class(cc, member_type) == TAPE_CLASS_BITFIELD)
+        {
+            tape_stream_refuse(cc, "a bit-field");
+        }
+        else if (arrow ? tape_stream_static_pointer(cc, s, top, &symbol, &offset) : tape_stream_static_place(cc, s, top, &symbol, &offset))
+        {
+            tape_stream_mark_designator(s, top, symbol, offset, TAPE_STREAM_STEP_MEMBER, (int64_t)member_offset, 0);
+        }
+        else if (!arrow && slot->state != TAPE_STREAM_MEMORY)
+        {
+            tape_stream_refuse(cc, "a member of a record the sink doesn't follow");
+        }
+        else if (!arrow || tape_stream_operand(cc, s, top, BUSTER_C_TAPE_TYPED_CLASS_U64) != BUSTER_TAPE_STREAM_NO_CLASS)
+        {
+            if (member_offset != 0)
+            {
+                tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_CONST, BUSTER_C_TAPE_TYPED_CLASS_U64, (uint64_t)member_offset);
+                tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_PTR_ADD, BUSTER_C_TAPE_TYPED_CLASS_U64, 1);
+            }
+            tape_stream_mark(s, top, TAPE_STREAM_MEMORY, BUSTER_TAPE_STREAM_NO_CLASS);
+        }
+    }
+}
+
+// `a[i]` closes, before the generator's own reduction: the element. A constant subscript of an address constant is a
+// designator whose last step it is; any other is the pointer moved (tape_stream_pointer_sum), which leaves the
+// element's address.
+static void tape_stream_index(TapeCC* cc)
+{
+    TapeStream* const s = tape_stream_live(cc);
+    if (s != NULL)
+    {
+        tape_stream_settle(cc, s);
+        const uint32_t top = (uint32_t)(cc->vtop - cc->values);
+        if (top < 2u)
+        {
+            tape_stream_refuse(cc, "a subscript without its operands");
+        }
+        else
+        {
+            const uint32_t left = top - 1u;
+            const uint32_t tl = tape_cc_class(cc, cc->values[left].type);
+            const uint32_t tr = tape_cc_class(cc, cc->values[top].type);
+            const bool left_pointer = tl == TAPE_CLASS_PTR || tl == TAPE_CLASS_ARRAY;
+            const bool right_pointer = tr == TAPE_CLASS_PTR || tr == TAPE_CLASS_ARRAY;
+            const uint32_t pointer = left_pointer ? left : top;
+            const uint32_t integer = left_pointer ? top : left;
+            const TapeValue* const k = cc->values + integer;
+            const uint32_t stride = left_pointer != right_pointer ? tape_stream_stride(cc, cc->values[pointer].type) : 0u;
+            const bool constant = s->slots[integer].state == TAPE_STREAM_LAZY && k->kind == TAPE_VALUE_IMM && tape_class_in(tape_cc_class(cc, k->type), BUSTER_TAPE_CLASSES_INTEGER);
+            uint32_t symbol = 0;
+            int64_t offset = 0;
+            if (left_pointer == right_pointer)
+            {
+                tape_stream_refuse(cc, "a subscript whose operands aren't a pointer and an integer");
+            }
+            else if (constant && stride != 0 && tape_stream_static_pointer(cc, s, pointer, &symbol, &offset))
+            {
+                tape_stream_mark_designator(s, left, symbol, offset, TAPE_STREAM_STEP_INDEX, k->imm, stride);
+            }
+            else
+            {
+                const uint32_t start = tape_stream_pointer_sum(cc, s, pointer, integer, stride, false);
+                if (start != UINT32_MAX)
+                {
+                    tape_stream_mark(s, left, TAPE_STREAM_MEMORY, BUSTER_TAPE_STREAM_NO_CLASS);
+                    s->slots[left].start = start;
+                }
+            }
+            tape_stream_pop(s, top);
+        }
+    }
+}
+
+// `++` or `--` of the object on top, before the generator applies it. The lowering's forms, the operation done at the
+// object's promoted class (a pointer's a PTR_ADD of one element, down by a NEG):
+//   - a local or a global named directly: its read; DUP for a postfix operator; the operation; a store that leaves the
+//     new value (prefix) or a set that leaves the old one under it (postfix);
+//   - through an address, prefix: DUP of the address; LOAD; the operation; STORE;
+//   - through an address, postfix: the address set in a hidden local and the old value in another, which stays as the
+//     result; then the address, the old value, the operation and SET.
+static void tape_stream_incdec(TapeCC* cc, uint32_t token, bool postfix)
+{
+    TapeStream* const s = tape_stream_live(cc);
+    if (s != NULL)
+    {
+        tape_stream_settle(cc, s);
+        const uint32_t top = (uint32_t)(cc->vtop - cc->values);
+        TapeStreamSlot* const slot = s->slots + top;
+        const uint32_t type = cc->vtop->type;
+        const uint32_t tc = tape_cc_class(cc, type);
+        const uint32_t cls = tape_stream_classes[tc];
+        const bool pointer = tc == TAPE_CLASS_PTR;
+        const uint32_t stride = pointer ? tape_stream_stride(cc, type) : 1u;
+        const bool down = token == TAPE_DEC;
+        uint32_t row = 0;
+        uint32_t target = TAPE_STREAM_LAZY;
+        if (top == 0 || !tape_stream_class_scalar(cls) || (tape_cc_own_qualifiers(type) & BUSTER_TAPE_QUALIFIER_VOLATILE) != 0 || stride == 0)
+        {
+            tape_stream_refuse(cc, "an increment or a decrement of an object of a class the sink doesn't write");
+        }
+        else
+        {
+            target = tape_stream_target_place(cc, s, top, cls, &row);
+        }
+        if (target != TAPE_STREAM_LAZY)
+        {
+            const uint32_t promoted = tape_stream_promote(cls);
+            if (target != TAPE_STREAM_PLACE_MEMORY)
+            {
+                tape_stream_flush_below(cc, s, top);
+                slot->start = s->count;
+                tape_stream_entry(cc, s, target == TAPE_STREAM_PLACE_LOCAL ? BUSTER_C_TAPE_TYPED_LOCAL : BUSTER_C_TAPE_TYPED_GLOBAL, cls, row);
+                if (postfix)
+                {
+                    tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_DUP, cls, 0);
+                }
+            }
+            else if (!postfix)
+            {
+                tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_DUP, BUSTER_C_TAPE_TYPED_CLASS_U64, 0);
+                tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_LOAD, cls, 0);
+            }
+            else
+            {
+                const uint64_t address = tape_stream_owner(cc, s, slot->start, BUSTER_C_TAPE_TYPED_CLASS_U64, cls);
+                const uint64_t old = address | 1u;
+                tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_SET_LOCAL, BUSTER_C_TAPE_TYPED_CLASS_U64, address);
+                tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_LOCAL, BUSTER_C_TAPE_TYPED_CLASS_U64, address);
+                tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_LOAD, cls, 0);
+                tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_STORE_LOCAL, cls, old);
+                tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_LOCAL, BUSTER_C_TAPE_TYPED_CLASS_U64, address);
+                tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_LOCAL, cls, old);
+            }
+            if (pointer)
+            {
+                tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_CONST, BUSTER_C_TAPE_TYPED_CLASS_I64, 1);
+                if (down)
+                {
+                    tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_NEG, BUSTER_C_TAPE_TYPED_CLASS_I64, 0);
+                }
+                tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_PTR_ADD, BUSTER_C_TAPE_TYPED_CLASS_U64, stride);
+            }
+            else
+            {
+                if (promoted != cls)
+                {
+                    tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_CONVERT, promoted, 0);
+                }
+                tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_CONST, promoted, 1);
+                tape_stream_entry(cc, s, down ? BUSTER_C_TAPE_TYPED_SUB : BUSTER_C_TAPE_TYPED_ADD, promoted, 0);
+                if (promoted != cls)
+                {
+                    tape_stream_entry(cc, s, BUSTER_C_TAPE_TYPED_CONVERT, cls, 0);
+                }
+            }
+            tape_stream_store(cc, s, target, cls, row, !postfix);
+            tape_stream_mark(s, top, TAPE_STREAM_EMITTED, cls);
         }
     }
 }
@@ -2109,7 +3099,7 @@ static void tape_stream_call(TapeCC* cc, const TapeValue* callee, uint32_t funct
             const uint32_t first = s->scratch_count;
             for (uint32_t i = 0; i < argc && s->live; i += 1)
             {
-                const uint32_t own = tape_stream_class(cc, cc->values[index + 1u + i].type);
+                const uint32_t own = tape_stream_value_class(cc, cc->values[index + 1u + i].type);
                 const uint32_t to = i < function->count ? tape_stream_class(cc, params[i]) : (tape_stream_class_scalar(own) ? tape_stream_promote(own) : (uint32_t)BUSTER_TAPE_STREAM_NO_CLASS);
                 if (!tape_stream_class_scalar(to))
                 {
@@ -2190,6 +3180,43 @@ static void tape_stream_discard(TapeCC* cc, const TapeValue* value)
                 }
             }
             tape_stream_pop(s, top);
+        }
+    }
+}
+
+// The comma operator, its left operand on top: a value discarded. The right operand's value, which takes its place, is
+// finished where the comma's frame closes or its next comma arrives (tape_stream_commas).
+static void tape_stream_comma(TapeCC* cc)
+{
+    TapeStream* s = tape_stream_live(cc);
+    if (s != NULL)
+    {
+        tape_stream_commas(cc, s, true);
+        s = s->live ? s : NULL;
+    }
+    if (s != NULL)
+    {
+        const uint32_t depth = (uint32_t)(cc->otop - cc->ops);
+        const uint32_t top = (uint32_t)(cc->vtop - cc->values);
+        // A left operand's effect is a call or a store among its own entries: without one the lowering folds a constant
+        // right operand with the whole comma.
+        const TapeStreamSlot left = s->slots[top];
+        const bool owned = left.state == TAPE_STREAM_EMITTED || left.state == TAPE_STREAM_TRUTH || left.state == TAPE_STREAM_MEMORY || left.state == TAPE_STREAM_PLACE_MEMORY || left.state == TAPE_STREAM_UPDATE;
+        const uint32_t first = owned ? left.start : s->count;
+        tape_stream_discard(cc, cc->vtop);
+        bool effect = false;
+        for (uint32_t i = first; i < s->count; i += 1)
+        {
+            effect |= s->kinds[i] >= BUSTER_C_TAPE_TYPED_STORE && s->kinds[i] <= BUSTER_C_TAPE_TYPED_CALL;
+        }
+        if (s->live && s->comma_count >= BUSTER_TAPE_OP_STACK)
+        {
+            tape_stream_refuse(cc, "more comma operators than the sink follows");
+        }
+        else if (s->live)
+        {
+            s->commas[s->comma_count] = (TapeStreamComma){ .depth = depth, .frame = s->frame_ids[depth], .slot = top, .first = first, .effect = effect };
+            s->comma_count += 1u;
         }
     }
 }
@@ -2295,24 +3322,59 @@ static void tape_stream_function_end(TapeCC* cc, uint32_t sym, uint32_t type, ui
             {
                 tape_stream_refuse(cc, "the unit's stream is full");
             }
-            // The switches' locals, after the declared ones, in the switches' order.
+            // The hidden locals, after the declared ones, their owners in the order the lowering reaches them: by where
+            // each one's entries start, and of two that start at one entry the outer, which the sink met last, first.
             const uint32_t declared = s->local_count - s->local_base;
-            if (s->live && (s->switch_count > BUSTER_TAPE_STREAM_LOCALS - s->local_count || declared + s->switch_count > BUSTER_TAPE_STREAM_FUNCTION_LOCALS))
+            uint32_t numbers[BUSTER_TAPE_STREAM_OWNERS];
+            uint16_t order[BUSTER_TAPE_STREAM_OWNERS];
+            for (uint32_t i = 0; i < s->owner_count; i += 1)
+            {
+                uint32_t at = i;
+                while (at != 0 && s->owner_starts[order[at - 1u]] >= s->owner_starts[i])
+                {
+                    order[at] = order[at - 1u];
+                    at -= 1u;
+                }
+                order[at] = (uint16_t)i;
+            }
+            uint32_t hidden = 0;
+            for (uint32_t i = 0; i < s->owner_count; i += 1)
+            {
+                numbers[order[i]] = declared + hidden;
+                hidden += 1u + (uint32_t)(s->owner_classes[order[i]][1] != BUSTER_C_TAPE_TYPED_CLASS_VOID);
+            }
+            if (s->live && (hidden > BUSTER_TAPE_STREAM_LOCALS - s->local_count || declared + hidden > BUSTER_TAPE_STREAM_FUNCTION_LOCALS))
             {
                 tape_stream_refuse(cc, "a local the sink can't number");
             }
-            for (uint32_t i = 0; i < s->switch_count && s->live; i += 1)
+            for (uint32_t i = 0; i < s->owner_count && s->live; i += 1)
             {
-                s->values[s->switch_sets[i]] = declared + i;
-                s->local_classes[s->local_count] = s->switch_classes[i];
-                s->local_flags[s->local_count] = 0;
-                s->local_count += 1u;
+                const uint8_t* const classes = s->owner_classes[order[i]];
+                for (uint32_t k = 0; k < 2u; k += 1)
+                {
+                    if (k == 0 || classes[k] != BUSTER_C_TAPE_TYPED_CLASS_VOID)
+                    {
+                        s->local_classes[s->local_count] = classes[k];
+                        s->local_flags[s->local_count] = 0;
+                        s->local_count += 1u;
+                    }
+                }
+            }
+            for (uint32_t i = s->entry_base; i < s->count && s->owner_count != 0 && s->live; i += 1)
+            {
+                const uint32_t kind = s->kinds[i];
+                const uint64_t value = s->values[i];
+                if ((kind == BUSTER_C_TAPE_TYPED_LOCAL || kind == BUSTER_C_TAPE_TYPED_STORE_LOCAL || kind == BUSTER_C_TAPE_TYPED_SET_LOCAL) && (value & BUSTER_TAPE_STREAM_HIDDEN_LOCAL) != 0)
+                {
+                    s->values[i] = numbers[(uint32_t)value >> 1] + ((uint32_t)value & 1u);
+                }
             }
             for (uint32_t i = 0; i < s->insert_count && s->live; i += 1)
             {
-                if (s->inserts[i].kind == BUSTER_C_TAPE_TYPED_LOCAL && (s->inserts[i].value & BUSTER_TAPE_STREAM_SWITCH_LOCAL) != 0)
+                const uint64_t value = s->inserts[i].value;
+                if (s->inserts[i].kind == BUSTER_C_TAPE_TYPED_LOCAL && (value & BUSTER_TAPE_STREAM_HIDDEN_LOCAL) != 0)
                 {
-                    s->inserts[i].value = declared + (uint32_t)s->inserts[i].value;
+                    s->inserts[i].value = numbers[(uint32_t)value >> 1] + ((uint32_t)value & 1u);
                 }
             }
         }
@@ -2411,6 +3473,7 @@ static void tape_stream_function_end(TapeCC* cc, uint32_t sym, uint32_t type, ui
         }
         s->live = false;
         s->inside = false;
+        s->bracket_volatile = false;
     }
 }
 

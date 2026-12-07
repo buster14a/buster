@@ -6,7 +6,8 @@
 // by mistake would have to be the lowering's stream. The control flow the sink does write is in control.c, logic.c and
 // switches.c; what it refuses of it is here: conditions and a switch's value the lowering folds, a switch it dispatches
 // through a table or one of 128 cases, a statement after a jump (it writes none), and a conversion sunk into the arm
-// of an arm.
+// of an arm. The places it writes are in places.c, updates.c and commas.c; what it refuses of them is at the end. (An
+// address constant as a truth is refused too, but no unit reaches it: the tape path leaves such a unit first.)
 struct S { int a; int b; };
 union U { int a; long b; };
 extern int ext(int a, long b);
@@ -18,23 +19,13 @@ extern volatile int port;
 extern double real;
 extern _Bool truth;
 extern int g_outside;
-int member(struct S* s) { return s->a; }
 int member_value(struct S s) { return s.b; }
-int member_union(union U* u) { return u->a; }
-int indirect(int* p) { return *p; }
-int index_of(int i) { return array[i]; }
-int* address(void) { return &array[1]; }
-int address_local(int a) { int* p = &a; return p == 0; }
 const char* text(void) { return "text"; }
 double floating(double a) { return a + 1.0; }
 int from_floating(void) { return (int)real; }
 float narrow_floating(float a) { return a; }
 _Bool boolean(int a) { return a; }
 int from_boolean(void) { return truth; }
-int compound(int a) { a += 2; return a; }
-int increment(int a) { a++; return a; }
-int decrement(int a) { return --a; }
-int comma(int a) { return (ext(a, 1), a); }
 int through(int a) { return pointer(a); }
 int unprototyped(void) { return old(); }
 int variadic(int a, ...) { return a; }
@@ -61,8 +52,6 @@ int static_local(void) { static int kept; return kept; }
 int array_local(void) { int a[2]; a[0] = 1; return a[0]; }
 struct S aggregate(void) { struct S s = { 1, 2 }; return s; }
 long double extended(long double a) { return a; }
-int pointer_difference(int* a, int* b) { return a - b; }
-int* pointer_sum(int* a, int b) { return a + b; }
 int mixed(int a, double b) { return a; }
 // Library functions whose calls the lowering computes inline, or whose callers it marks (CTapeStreamReader.lowered_call).
 extern int abs(int);
@@ -79,3 +68,25 @@ void* fills(void* a) { return memset(a, 0, 4); }
 int compares(void* a, void* b) { return memcmp(a, b, 4); }
 int saves(void* a) { return setjmp(a); }
 int forks(void) { return vfork(); }
+// Places the sink refuses (#4191's slice 2): objects of classes it doesn't write, what the lowering folds and the
+// generator doesn't, and what the generator doesn't keep.
+struct Bits { int a : 3; int b : 5; };
+struct Flags { _Bool t; double d; };
+struct Incomplete;
+extern _Thread_local int per_thread;
+extern struct S records[2];
+int bit_field(struct Bits* b) { return b->b; }
+int boolean_member(struct Flags* f) { return f->t; }
+int floating_member(struct Flags* f) { return f->d > 0; }
+void record_copy(struct S* a, struct S* b) { *a = *b; }
+int thread_local_read(void) { return per_thread; }
+int (*designator(void))(int a, long b) { return ext; }
+long address_integer(void) { return (long)&g_outside; }
+long address_difference(void) { return &array[3] - &array[1]; }
+int address_compare(void) { return &array[1] < &array[2]; }
+int* sum_first(int* p, int a) { return (a + 1) + p; }
+typedef int Step(int);
+Step* function_step(Step* p) { return p + 1; }
+int floating_compound(int a) { a += real; return a; }
+void bracket_volatile(int x[volatile 5]) { x[3] = 42; }
+int folded_comma(int a) { return ((void)a, 5); }

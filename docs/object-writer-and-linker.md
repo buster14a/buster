@@ -1274,8 +1274,11 @@ the scalar hash.
     that a vector holds one field of eight sections. Bounds, alignments and
     the class chain of `import_section_class` are lane masks, and the 16 first
     bytes of each name are compared with the names the classes depend on
-    (`.init`, `.fini`, `.eh_frame`, `.sframe`, `.data.rel.ro`) by a ternary
-    logic op and a test per pattern. Then the atoms are compressed into the
+    (`.init`, `.fini`, `.eh_frame`, `.sframe`, `.data.rel.ro`): the eight
+    names' first words in one vector and their second in another, and per
+    pattern an AND with its mask and a compare of each, the second only for
+    a pattern longer than eight bytes (`import_match_names`, whose masks are
+    a constant table). Then the atoms are compressed into the
     columns, and each section's atom id is expanded into its lane;
   - *symbols:* eight 24-byte entries in three vectors, transposed to their
     three words by six `vpermt2q`. Each symbol's atom, and the atom's class
@@ -1326,6 +1329,31 @@ the scalar hash.
   multiply-adds of pairs, fours and eights. The index's names are split at
   their NULs, found 64 bytes at a time. An archive without an index, or with a
   special member past the first ones, is the exact path's.
+- **An archive's index alone** (`import_archive_lazy`, what a link reads of
+  an archive it doesn't take whole) is one reader (#3453). It shares the
+  special members' parse (`import_archive_specials`) and the ranking above
+  (`import_archive_index_ordered`), which stops at the first offset below the
+  one before it. Such an index is ranked by a sort instead
+  (`import_archive_index_sorted`): the byte-swapped offsets, each with its
+  place, are sorted eight at a time by a network of six layers, then merged
+  bottom-up, two blocks a step by a bitonic merge. The keys go by minimum and
+  maximum, which is the merge's loop-carried chain; the places follow the
+  comparison off it. A block's padding repeats the block's first offset, so
+  it needs no tie-break. A member's rank is the count of sorted offsets that
+  differ from the one before them, a prefix count within the block, and the
+  changed offsets are compressed into the members' table. An archive that is
+  its magic and nothing else (glibc 2.39's `libdl.a`, `libpthread.a`,
+  `librt.a` and `libutil.a`) has no symbols and no members. On the 9700X
+  (Release, CPU 2, ticks a call, the reader before → this one): an index in
+  archive order of 1, 16 and 4,096 symbols 102 → 79, 161 → 133 and 21,531 →
+  20,919; in descending order of 2 and 4,096 symbols 223 → 153 and 436,973 →
+  142,245 (the reader before sorted one offset at a time); the magic alone
+  54 → 20. Every cell of the gate is below the reader before
+  ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/archive-index-3453-2026-12-07)).
+  The special members' parse and the ranking are never inlined: inlined into
+  the whole-archive reader, the parse cost its walk of the members 7
+  instructions a member, and whole archives then read as before (`libc.a`
+  32.0 cycles an index entry before and after).
 - **Shared libraries** (`import_library_vector`). `.dynsym` is read eight
   entries at a time, as `.symtab` is. Each export's version is looked up in a
   512-bit set of the defined versions' indices in a register: its word by
@@ -1557,14 +1585,32 @@ Exact layout is a recurrence (x′ = align_up(x, a) + s), not a prefix sum of
   recurrence. An over-aligned function, past 16, goes first in `.text`.
 
 The count and the placement go through the atoms 16 at a time
-(`executable_atom_block`): a block of one bucket, as consecutive atoms mostly
-are, of the classes whose alignment is their own (a function's raised to 16),
-takes vectors. The count adds its sizes, padded to their alignment, and its
-pieces; the placement scans them into its atoms' addresses, and when its
-atoms are all in the file, or none, interleaves their pieces' records with
-permutes, two to a vector. A block with a bucket's change, or an atom of the
-classes that keep id order or are entries, goes one atom at a time, which
-also finds any atom the layout refuses.
+(`executable_atom_block`). Each lane's class looks up its flags, its least and
+most alignment and its last bucket in tables in a register
+(`executable_class_flags`), so a block's buckets, padded sizes and pieces are
+vectors whatever its classes are. A block of one bucket, of the classes whose
+alignment is their own (a function's raised to 16), is a run: the count adds
+its padded sizes and its pieces to the run's, in registers; the placement
+scans them into its atoms' addresses, and when its atoms are all in the file,
+or none, interleaves their pieces' records with permutes, two to a vector.
+Any other block takes the rest of its lanes' answers the same way
+(`executable_atom_lanes`: the lanes the layout refuses, the classes that keep
+id order, an oversized `.bss` atom's bucket, a bound section's), and then
+each lane adds to its own bucket's count, or takes its bucket's address and
+piece, with a load and a store of its own: a gather and a scatter of 16 lanes
+are 64 and 88 uops on Zen 5 and a block's lanes share buckets. Only a refused
+lane, an `.init_array` priority's and a total that wraps leave the block's
+loop (`executable_count_others`, `executable_place_refused`). Until #3454
+such a block went one atom at a time, and with libc that was every block:
+none of a static `sqlite3` shell's 215 blocks was a run, each of 4 to 12
+classes and alignments. `benchmark-executable`'s static executables of 1,
+64 and 2,000 workers went from 18.4, 18.6 and 30.1 us of count to 14.1, 14.2
+and 25.5, and from 10.6, 10.7 and 12.3 us of layout to 6.0, 6.1 and 7.4, on
+one lane of the 9700X; the links whose blocks are runs keep their vectors
+(180,000 workers as a dynamic PIE: 1,496.6 to 1,475.6 and 321.5 to 301.6).
+The count no longer saves each atom's bucket and padding for a one-lane
+static link's placement to read back: classifying the block again costs
+less than storing and loading them did.
 Then each symbol's reference, 16 at a time: a block's symbols in atoms that
 aren't thread-local gather their atoms' classes and addresses
 (`executable_resolve_plain`), and its others (undefined, thread-local, an
@@ -5698,6 +5744,7 @@ Where the decisions stand:
 | Copying chunks | bandwidth | `memcpy`; the chunks stay in L2 |
 | Hashing names | arithmetic | vectorized, one name per masked load, several in flight |
 | Reading foreign objects' global symbols (the foreign path's parse) | shuffles and masked loads | AVX-512 with an exact path, eight symbols at a time with their names hashed and copied eight at a time (done: 8.3 against 13.8 ns per symbol for the synth-size link; "Steps 1 to 5, as built") |
+| Reading foreign objects' section headers (the resolution's header pass) | each object's lines, and a batch's fixed work where an object has nine sections | AVX-512 with an exact path: eight headers transposed, a row past an object's last read at the first's address (a load masked to no lanes reads its lines), each name's 16 bytes compared with the patterns as two vectors of words (done: 829 to 496 µs on 4,097 objects of nine sections, where the exact path takes 327, so that path stays; a static hello and four objects of 10,013 sections as before; [the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-foreign-headers-2924-2026-12-07)) |
 | The foreign path's exchange | stores to every partition | the records built eight at a time by a transpose and stored from the registers, with an exact path; the counts a histogram of the hashes' top bits on both (done: 3.7 against 4.1 ns per record, bound by the records' new memory; a batch stored to memory and copied a record at a time lost to the exact path) |
 | Resolving foreign names (a partition's table) | each compare's wait for two names' bytes | scalar probes per record on both paths, each record's name prefetched ahead, and its slot, entry and entry's name where an earlier round made the entry (done: 12 ns per record): grouping a partition's records by name first with a radix sort, to probe each name once, lost (7.7 against 5.3 ms for the synth-size link before the prefetches; "Steps 1 to 5, as built") |
 | Splitting strings at NULs | arithmetic | the lexer's bitmask-to-positions method |
@@ -5714,7 +5761,7 @@ Where the decisions stand:
 | Ordering prioritized init and fini arrays | a few entries | scalar on lane 0, a stable radix sort: six entries take 0.24 µs of a 99.5 µs write |
 | Decompressing foreign objects' zlib debug sections (DEFLATE) | each code's table lookup, which waits for the one before: a stream is one chain | scalar within a stream, the streams over the lanes, costliest first; the fast loop keeps its state in registers, takes up to three literals per refill and leaves codes past 11 bits to a cold function (done: SQLite's shell at `-g`, the DWARF's build 6.84 against 9.68 ms on one lane; "Foreign executables, as built") |
 | Their Adler-32 | arithmetic | 64 bytes at a time, `vpsadbw` for the bytes' sums and `vpdpbusd` for the weighted ones (done; its byte-loop twin was deleted by #2924) |
-| Applying foreign debug relocations | each relocation's symbol, its section's place and the link's symbol | 8 at a time with one gather from a table of what each object's symbols mean, scatters for the fields and compresses for the writer's records, the exact pass for a batch with a rare relocation: four dependent gathers per batch were barely faster than the exact pass (1.30 against 1.41 ms), and plain stores in lane order lost to the scatters (done: 0.96 against 1.40 ms for SQLite's uncompressed DWARF) |
+| Applying foreign debug relocations | each relocation's symbol, its section's place and the link's symbol | 8 at a time with one gather from a table of what each object's symbols mean, scatters for the fields and compresses for the writer's records, the exact pass for a batch with an `R_X86_64_NONE` or a refused relocation: four dependent gathers per batch were barely faster than the exact pass (1.30 against 1.41 ms), and plain stores in lane order lost to the scatters (done: 0.96 against 1.40 ms for SQLite's uncompressed DWARF). The check's batch takes fields out of order as any others (our own objects' `.rela.debug_info` has one, #4353: 118 ticks a batch one at a time, 28 in the batch), with the last field's end in a register between batches and read from the records (0.971 to 1.006 of the check before on sections of 1 to 4,096 relocations). A rare batch's rules as masks over its lanes lost where it is short (40 ticks against 14 for one relocation and 27 for two, ahead from four), so it stays one at a time |
 
 So on the direct path, most of the output is produced by a vector kernel that
 already exists (the encoder), and what is left for the linker is load/store

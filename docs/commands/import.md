@@ -13,7 +13,9 @@ requirements. [Command index](README.md).
   scripts that `libc.so` and GCC's `_asneeded` libraries are. The object,
   archive and library readers each have a vector path and an exact one, which
   takes what the vector path leaves to it (the design's "Step 5's phases,
-  data-parallel"). `runtime.c` finds the C runtime's files as GCC's driver
+  data-parallel"). The reader of an archive's index alone
+  (`import_archive_lazy`) is one path: an index out of archive order is
+  ranked by a sort in registers (#3453). `runtime.c` finds the C runtime's files as GCC's driver
   does (`Scrt1.o`, `crti.o`, `crtbeginS.o`, `crtendS.o` and `crtn.o`, GCC's
   `libgcc.a`, which the driver names around `libc.so`, `libgcc_s.so.1`, which
   it names as needed after each `libgcc.a`, where the system has one, and the
@@ -81,6 +83,21 @@ the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and
   an odd member's padding, a member of no bytes, a member without a symbol,
   an index of several of the vector path's batches with a member's symbols
   across them, and no members), then malformed ones;
+- the section names' patterns (`import_name_matches`): each pattern's mask
+  must cover the bytes its length says, and each pattern's own name, the name
+  less its last byte and the name with a byte more, in each of the eight lanes
+  with the others empty, must match the patterns a byte compare gives;
+- archives' indexes alone (`import_archive_lazy`, and its sort,
+  `import_archive_index_sorted`, on every index, in order or not): 32- and
+  64-bit indexes of 1
+  to 40, 63 to 65, 100, 513 and 4,097 symbols in archive order, descending,
+  all of one member, with the last two swapped and at random over few and
+  many members (offsets past 2^32 and the largest one among the 64-bit
+  ones). The members must be in ascending order, each one named, and each
+  symbol's member the one its index entry gave. Then damaged ones in both
+  orders, each with its error, offset and symbol: an empty index, a name
+  without its NUL, names missing, a count past the index, a broken header, a
+  wrong magic and the magic alone;
 - a shared library made by hand: version definitions, a name at a default
   version and at a hidden one (kept apart, with its version's index), IFUNC,
   `GNU_UNIQUE`, `COMMON`, TLS and absolute symbols, weak and protected ones,

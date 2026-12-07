@@ -732,7 +732,7 @@ static __attribute__((noinline, cold)) void tape_cc_incdec_other(TapeCC* cc, uin
 // and a modification for -Wunsequenced's count (c_tape_sequence.c).
 static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
 {
-    BUSTER_TAPE_STREAM_REFUSE(cc, "an increment or a decrement");
+    BUSTER_TAPE_STREAM_INCDEC(cc, token, postfix);
     tape_cc_effect_check(cc);
     tape_cc_const_place_check(cc, cc->vtop);
     cc->seq_mods += 1;
@@ -1527,6 +1527,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     TapeOp* const op = cc->otop;
     cc->otop = op - 1;
     TapeValue* const callee = cc->values + op->a;
+    cc->calls += 1;
     // What the call is to the full pipeline's checks (#3820): an effect, but for a const or pure function's; and a
     // noreturn or warn_unused_result function's mark. A builtin's call counts as an effect.
     uint32_t calls = callee->kind == TAPE_VALUE_GLOBAL ? cc->compiled->sym_calls[callee->sym] : BUSTER_TAPE_CALL_ASKED;
@@ -4400,7 +4401,7 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
     }
     else
     {
-        BUSTER_TAPE_STREAM_REFUSE(cc, "a comma operator");
+        BUSTER_TAPE_STREAM_COMMA(cc);
         tape_cc_dead_check(cc);
         if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_PACKED) != 0, 0))
         {
@@ -4726,6 +4727,7 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_close_index
             tape_cc_packed_operand(cc, 0);
         }
         cc->otop -= 1;
+        BUSTER_TAPE_STREAM_INDEX(cc);
         tape_cc_index(cc, cc->vtop - 1, cc->vtop, follow);
         cc->vtop -= 1;
         // The element is an operand of no operation of its own (#3820).

@@ -1860,20 +1860,57 @@ static bool foreign_debug_test_missing_symbols(void)
     return valid;
 }
 
+// Change `change` of foreign_debug_test_kernels' list to relocation `j` of `entries`, whose section has `size` bytes
+// and whose object `symbol_count` symbols; `symbol_entry` and `symbol_value` come out nonzero where the change is to
+// the relocation's symbol instead: to its section's index, or to its value.
+static void foreign_debug_test_change(uint32_t change, Elf64_Rela* entries, uint64_t j, uint32_t symbol_count, uint64_t size, uint64_t* symbol_entry, uint64_t* symbol_value)
+{
+    Elf64_Rela* changed = &entries[j];
+    const uint32_t index = (uint32_t)ELF64_R_SYM(changed->r_info);
+    const uint32_t type = ELF64_R_TYPE(changed->r_info);
+    switch (change)
+    {
+        case 1: changed->r_info = ELF64_R_INFO(index, R_X86_64_NONE); break;
+        case 2: changed->r_info = ELF64_R_INFO(index, R_X86_64_PC32); break;
+        case 3: changed->r_info = ELF64_R_INFO(index, R_X86_64_DTPOFF32); break;
+        case 4: changed->r_offset = size; break;
+        case 5: changed->r_info = ELF64_R_INFO(symbol_count, type); break;
+        case 6: *symbol_entry = index; break;
+        case 7: changed->r_info = ELF64_R_INFO(0, type); break;
+        case 8:
+            changed->r_info = ELF64_R_INFO(index, R_X86_64_32);
+            changed->r_addend += 1ll << 32;
+            break;
+        case 9: changed->r_offset = j != 0 ? entries[j - 1].r_offset + 2 : changed->r_offset; break;
+        case 10: changed->r_offset = j != 0 ? entries[j - 1].r_offset - 4 : changed->r_offset; break;
+        case 11: changed->r_addend = -changed->r_addend - 3; break;
+        case 12: *symbol_value = index; break;
+        // No symbol: R_X86_64_DTPOFF32's value is signed, R_X86_64_32's unsigned.
+        case 13: changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32); changed->r_addend = -1; break;
+        case 14: changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32); changed->r_addend = INT64_C(0x80000000); break;
+        case 15: changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32); changed->r_addend = INT32_MIN; break;
+        case 16: changed->r_info = ELF64_R_INFO(0, R_X86_64_32); changed->r_addend = -1; break;
+        case 17: changed->r_info = ELF64_R_INFO(0, R_X86_64_32); changed->r_addend = INT64_C(0xffffffff); break;
+        default: break;
+    }
+}
+
 // The relocations' check, 8 at a time, against one at a time (foreign_debug_check_vector, foreign_debug_check), and the
 // writer's batches against one relocation at a time (executable_debug_apply, executable_debug_exact), on each debug
 // relocation section of an object gcc compiles with -g (a thread-local among its variables), moved to
 // the end of a copy of the object that ends at a PROT_NONE page, where a load past its entries faults: as compiled, cut
-// to each count short of a batch, and with relocation j of the first 24 changed each way a batch leaves to the
-// one-at-a-time path or that changes what a batch writes: R_X86_64_NONE, a type debug sections don't take
+// to each count short of a batch, and with relocation j of the first 24 changed each way that sends its batch to the
+// check one at a time, or that changes what a batch checks or writes: R_X86_64_NONE, a type debug sections don't take
 // (R_X86_64_PC32), a thread-local offset (where its symbol is a debug section's, refused), a field past the section, a
 // symbol past the table, its symbol's section through SHN_XINDEX without the extended table, no symbol, an ABS32 whose
 // value doesn't fit, a field that overlaps the one before or comes before it, a negated addend, its symbol at a place
 // in its section (a section's symbol, which compilers use, is at 0), and without a symbol (its value its addend) a
 // thread-local offset of -1, of 2^31 (past a signed 32-bit field's reach), of -2^31 (its least), and an ABS32 of -1
-// (past an unsigned one's) and of 2^32 - 1 (its most). Each copy's runs must agree: the same failure, or the same last
-// field's end (UINT64_MAX for fields out of order) and, where the writer takes the section as it is, the same bytes,
-// applied whole and in two halves cut inside, at and between its fields (foreign_debug_test_twins).
+// (past an unsigned one's) and of 2^32 - 1 (its most); and each of these with a second change one or three relocations
+// later, so that a batch has two changed relocations, or two batches one each. Each copy's runs must agree: the same
+// failure, or the same last field's end (UINT64_MAX for fields out of order) and, where the writer takes the section as
+// it is, the same bytes, applied whole and in two halves cut inside, at and between its fields
+// (foreign_debug_test_twins).
 static void foreign_debug_test_kernels(ForeignTestTally* tally, const char* directory, Arena* arena)
 {
     foreign_test_expect(tally, foreign_debug_test_missing_symbols(), "empty symbol table reports the first relocation in input order", directory);
@@ -1908,73 +1945,60 @@ static void foreign_debug_test_kernels(ForeignTestTally* tally, const char* dire
         uint8_t* copy = debug ? arena_push(arena, place + (total + 1) * sizeof(Elf64_Rela), 8) : 0;
         foreign_test_expect(tally, !debug || (entries != 0 && copy != 0), "room for the kernels' copies", object);
         sections += entries != 0 && copy != 0 ? 1 : 0;
-        for (uint32_t change = 0; entries != 0 && copy != 0 && change < 18; change += 1)
+        // Each change alone, then (`second`) with one more of those that need no symbol's change, one and three
+        // relocations later: two changed relocations of a batch, or of two.
+        static const uint8_t seconds[] = { 0, 1, 2, 4, 5, 8, 10 };
+        for (uint32_t pair = 0; entries != 0 && copy != 0 && pair < 1 + 2 * (BUSTER_ARRAY_LENGTH(seconds) - 1); pair += 1)
         {
-            for (uint64_t j = 0; j < (change == 0 ? 9 : 24) && j < total; j += 1)
+            const uint32_t second = seconds[(pair + 1) / 2];
+            const uint64_t distance = pair % 2 != 0 ? 1 : 3;
+            for (uint32_t change = second == 0 ? 0 : 1; change < 18; change += 1)
             {
-                memcpy(entries, bytes.pointer + header.sh_offset, total * sizeof(Elf64_Rela));
-                uint64_t count = change == 0 ? total - j : total;
-                Elf64_Rela* changed = &entries[j];
-                const uint32_t index = (uint32_t)ELF64_R_SYM(changed->r_info);
-                const uint32_t type = ELF64_R_TYPE(changed->r_info);
-                uint64_t symbol_entry = 0;
-                uint64_t symbol_value = 0;
-                switch (change)
+                for (uint64_t j = 0; j < (change == 0 ? 9 : second == 0 ? 24 : 9) && j < total; j += 1)
                 {
-                    case 1: changed->r_info = ELF64_R_INFO(index, R_X86_64_NONE); break;
-                    case 2: changed->r_info = ELF64_R_INFO(index, R_X86_64_PC32); break;
-                    case 3: changed->r_info = ELF64_R_INFO(index, R_X86_64_DTPOFF32); break;
-                    case 4: changed->r_offset = target.sh_size; break;
-                    case 5: changed->r_info = ELF64_R_INFO(symbols.count, type); break;
-                    case 6: symbol_entry = index; break;
-                    case 7: changed->r_info = ELF64_R_INFO(0, type); break;
-                    case 8:
-                        changed->r_info = ELF64_R_INFO(index, R_X86_64_32);
-                        changed->r_addend += 1ll << 32;
-                        break;
-                    case 9: changed->r_offset = j != 0 ? entries[j - 1].r_offset + 2 : changed->r_offset; break;
-                    case 10: changed->r_offset = j != 0 ? entries[j - 1].r_offset - 4 : changed->r_offset; break;
-                    case 11: changed->r_addend = -changed->r_addend - 3; break;
-                    case 12: symbol_value = index; break;
-                    // No symbol: R_X86_64_DTPOFF32's value is signed, R_X86_64_32's unsigned.
-                    case 13: changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32); changed->r_addend = -1; break;
-                    case 14: changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32); changed->r_addend = INT64_C(0x80000000); break;
-                    case 15: changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32); changed->r_addend = INT32_MIN; break;
-                    case 16: changed->r_info = ELF64_R_INFO(0, R_X86_64_32); changed->r_addend = -1; break;
-                    case 17: changed->r_info = ELF64_R_INFO(0, R_X86_64_32); changed->r_addend = INT64_C(0xffffffff); break;
-                    default: break;
+                    memcpy(entries, bytes.pointer + header.sh_offset, total * sizeof(Elf64_Rela));
+                    const uint64_t count = change == 0 ? total - j : total;
+                    const uint32_t index = (uint32_t)ELF64_R_SYM(entries[j].r_info);
+                    uint64_t symbol_entry = 0;
+                    uint64_t symbol_value = 0;
+                    if (second != 0 && j + distance < total)
+                    {
+                        uint64_t unused = 0;
+                        foreign_debug_test_change(second, entries, j + distance, symbols.count, target.sh_size, &unused, &unused);
+                    }
+                    foreign_debug_test_change(change, entries, j, symbols.count, target.sh_size, &symbol_entry, &symbol_value);
+                    memcpy(copy, bytes.pointer, bytes.length);
+                    memset(copy + bytes.length, 0, place - bytes.length);
+                    memcpy(copy + place, entries, count * sizeof(Elf64_Rela));
+                    Elf64_Shdr moved = header;
+                    moved.sh_offset = place;
+                    moved.sh_size = count * sizeof(Elf64_Rela);
+                    memcpy(copy + elf.section_offset + (uint64_t)relocation * sizeof(Elf64_Shdr), &moved, sizeof(moved));
+                    if (symbol_entry != 0)
+                    {
+                        const uint16_t extended = SHN_XINDEX;
+                        memcpy(copy + import_section_header(&elf, symbols.section).sh_offset + index * sizeof(Elf64_Sym) + 6, &extended, sizeof(extended));
+                    }
+                    if (symbol_value != 0)
+                    {
+                        // A symbol at a place in its section, as a section's symbols aren't.
+                        const uint64_t value = 8 + 4 * j;
+                        memcpy(copy + import_section_header(&elf, symbols.section).sh_offset + index * sizeof(Elf64_Sym) + 8, &value, sizeof(value));
+                    }
+                    const uint64_t length = place + count * sizeof(Elf64_Rela);
+                    ForeignTestEdge edge;
+                    bool same = foreign_test_edge(&edge, length);
+                    if (same)
+                    {
+                        memcpy(edge.end - length, copy, length);
+                        same = foreign_debug_test_twins(edge.end - length, length, relocation, (const uint8_t*)contents.pointer, target.sh_size);
+                    }
+                    foreign_test_edge_release(&edge);
+                    char what[128];
+                    snprintf(what, sizeof(what), "the relocation kernels agree: section %u, changes %u and %u, relocation %llu", relocation, change, second, (unsigned long long)j);
+                    foreign_test_expect(tally, same, what, object);
+                    runs += 1;
                 }
-                memcpy(copy, bytes.pointer, bytes.length);
-                memset(copy + bytes.length, 0, place - bytes.length);
-                memcpy(copy + place, entries, count * sizeof(Elf64_Rela));
-                Elf64_Shdr moved = header;
-                moved.sh_offset = place;
-                moved.sh_size = count * sizeof(Elf64_Rela);
-                memcpy(copy + elf.section_offset + (uint64_t)relocation * sizeof(Elf64_Shdr), &moved, sizeof(moved));
-                if (symbol_entry != 0)
-                {
-                    const uint16_t extended = SHN_XINDEX;
-                    memcpy(copy + import_section_header(&elf, symbols.section).sh_offset + symbol_entry * sizeof(Elf64_Sym) + 6, &extended, sizeof(extended));
-                }
-                if (symbol_value != 0)
-                {
-                    // A symbol at a place in its section, as a section's symbols aren't.
-                    const uint64_t value = 8 + 4 * j;
-                    memcpy(copy + import_section_header(&elf, symbols.section).sh_offset + symbol_value * sizeof(Elf64_Sym) + 8, &value, sizeof(value));
-                }
-                const uint64_t length = place + count * sizeof(Elf64_Rela);
-                ForeignTestEdge edge;
-                bool same = foreign_test_edge(&edge, length);
-                if (same)
-                {
-                    memcpy(edge.end - length, copy, length);
-                    same = foreign_debug_test_twins(edge.end - length, length, relocation, (const uint8_t*)contents.pointer, target.sh_size);
-                }
-                foreign_test_edge_release(&edge);
-                char what[128];
-                snprintf(what, sizeof(what), "the relocation kernels agree: section %u, change %u, relocation %llu", relocation, change, (unsigned long long)j);
-                foreign_test_expect(tally, same, what, object);
-                runs += 1;
             }
         }
     }

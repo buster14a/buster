@@ -1446,7 +1446,7 @@ static void foreign_open(Foreign* foreign, ForeignLane* lane)
 // ---------------------------------------------------------------------------------------------------------------------
 // Archives' and libraries' indices
 //
-// Each archive's symbol index is read alone (import_archive_lazy, or on the exact path import_archive_lazy_scalar):
+// Each archive's symbol index is read alone (import_archive_lazy, on both paths):
 // none of its members, whose headers a later round reads when it loads them, as GNU ld seeks to the members its scan
 // loads. An archive under --whole-archive is read whole (import_archive, or import_archive_scalar). Each index entry's
 // name gets its link_hash (link_hash_names eight at a time, or one link_hash at a time), and the entries an
@@ -1525,7 +1525,7 @@ static void foreign_read_archive(Foreign* foreign, uint32_t a, ForeignLane* lane
     }
     else
     {
-        read = vector ? import_archive_lazy(&archive->index, input->bytes, &lane->arena) : import_archive_lazy_scalar(&archive->index, input->bytes, &lane->arena);
+        read = import_archive_lazy(&archive->index, input->bytes, &lane->arena);
         archive->thin = archive->index.thin;
         archive->member_count = read.error == IMPORT_ERROR_NONE ? archive->index.member_count : 0;
         archive->members = BUSTER_ARENA_PUSH_ARRAY(&lane->arena, ImportMember, (uint64_t)archive->member_count + 1);
@@ -2213,6 +2213,10 @@ static const uint8_t foreign_lto_pattern_bytes[BUSTER_FOREIGN_LTO_PATTERNS] = {
     sizeof(".gnu.lto_") - 1,
     sizeof(".llvm.lto"),
 };
+static const uint8_t foreign_lto_pattern_masks[BUSTER_FOREIGN_LTO_PATTERNS][BUSTER_IMPORT_PATTERN_BYTES] __attribute__((aligned(32))) = {
+    BUSTER_IMPORT_PATTERN_MASK(sizeof(".gnu.lto_") - 1),
+    BUSTER_IMPORT_PATTERN_MASK(sizeof(".llvm.lto")),
+};
 
 // Whether a section's name is one only an LTO plugin can link.
 static bool foreign_lto_name(String8 name)
@@ -2319,15 +2323,6 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena)
     const char* table = elf->bytes.pointer + elf->section_offset;
     const __m512i file_bytes = _mm512_set1_epi64((long long)elf->bytes.length);
     const __m512i lane_index = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
-    __m512i lto_patterns[BUSTER_FOREIGN_LTO_PATTERNS];
-    __m512i lto_significant[BUSTER_FOREIGN_LTO_PATTERNS];
-    for (uint32_t p = 0; p < BUSTER_FOREIGN_LTO_PATTERNS; p += 1)
-    {
-        lto_patterns[p] = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)foreign_lto_patterns[p]));
-        lto_significant[p] = _mm512_broadcast_i32x4(_mm_maskz_set1_epi8((__mmask16)_bzhi_u32(0xffff, foreign_lto_pattern_bytes[p]), (char)0xff));
-    }
-    ImportNamePatterns patterns;
-    import_name_patterns(&patterns);
     const String8 section_names = elf->section_names;
     // A name's last byte is its NUL only in a table that ends with one; without it, a name at the end has no NUL to
     // compare, and the exact path reads the object again.
@@ -2343,7 +2338,8 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena)
         __m512i words[BUSTER_IMPORT_BATCH];
         for (uint32_t r = 0; r < BUSTER_IMPORT_BATCH; r += 1)
         {
-            rows[r] = _mm512_maskz_loadu_epi64(r < n ? 0xff : 0, table + (uint64_t)(first + r) * sizeof(Elf64_Shdr));
+            // A row past the last reads the first's place: a load masked to no lanes still reads its lines.
+            rows[r] = _mm512_maskz_loadu_epi64(r < n ? 0xff : 0, table + (uint64_t)(first + (r < n ? r : 0)) * sizeof(Elf64_Shdr));
         }
         link_transpose_words(rows, words);
         // The names lie all over the string table, and each one's first read misses the caches: the names of the
@@ -2356,16 +2352,16 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena)
         }
         // Each name's first 16 bytes, read here alone: what they match of the importer's patterns is kept for the
         // conversion's section pass.
-        __m512i low;
-        __m512i high;
-        import_section_name_rows(section_names, rows, active, &low, &high);
-        import_store16(name_matches + first, import_name_matches(low, high, &patterns), n);
+        __m512i first_bytes;
+        __m512i second_bytes;
+        import_section_name_rows(section_names, rows, active, &first_bytes, &second_bytes);
+        import_store16(name_matches + first, import_name_matches(first_bytes, second_bytes), n);
         if (object->lto_section == 0)
         {
             uint32_t matches = 0;
             for (uint32_t p = 0; p < BUSTER_FOREIGN_LTO_PATTERNS; p += 1)
             {
-                matches |= import_match_names(low, high, lto_patterns[p], lto_significant[p]);
+                matches |= import_match_names(first_bytes, second_bytes, foreign_lto_patterns[p], foreign_lto_pattern_masks[p], foreign_lto_pattern_bytes[p]);
             }
             matches &= active;
             if (matches != 0)

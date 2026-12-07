@@ -212,15 +212,19 @@ typedef enum TapeTypeKind
 typedef struct TapeInitFrame TapeInitFrame;
 
 // An initializer list's walk, as -Winitializer-overrides asks of it (c_tape_cc.c's tape_cc_init_jump), in bits of the
-// object: where the entries written since the walk last jumped start, the highest place a jump left, the walk's first
-// span in TapeCC.init_spans, and whether a jump went back below that place (#3820).
+// object: where the entries written since the walk last jumped start, the lowest and the highest place of the runs it
+// logged, the walk's first entry in TapeCC.init_spans, whether a jump went back below the highest place (#3820), and
+// TapeCC.init_kept where the current run started and TapeCC.init_unions where the walk did (#4203).
 typedef struct TapeInitTrack TapeInitTrack;
 struct TapeInitTrack
 {
     uint64_t run_start;
+    uint64_t low;
     uint64_t high;
     uint32_t base;
     uint32_t checking;
+    uint32_t kept;
+    uint32_t unions;
 };
 
 typedef struct TapeCompound TapeCompound;
@@ -231,6 +235,7 @@ struct TapeCompound
     uint32_t frame_base;       // its first frame
     uint32_t depth;            // its frames
     uint8_t declaration;       // a statement expression's declaration's object: its end leaves no value
+    uint32_t entry_effects;    // tape_cc_init_effects where the current element's expression started (TapeCC.init_kept)
     TapeInitTrack track;
 };
 
@@ -676,6 +681,7 @@ struct TapeCC
     uint32_t seq_start;        // UINT32_MAX, or the first token of the full expression being compiled, kept across
                                // refills for -Wunsequenced's second look (c_tape_sequence.c)
     uint32_t seq_mods;         // the assignments, ++ and -- compiled so far (BUSTER_TAPE_SEQ_END)
+    uint32_t calls;            // the calls compiled so far: with seq_mods, an expression's effects (tape_cc_init_effects)
     uint8_t* seq_scratch;      // c_tape_sequence.c's tables: its masks, a full expression's tree, its regions
     uint64_t seq_scratch_capacity;
     uint64_t seq_scratch_used;
@@ -895,9 +901,15 @@ struct TapeCC
     TapeValue* argument_limit;
     uint32_t init_zero;        // the last automatic scalar's initializer stored the constant 0 (#3820, tape_cc_const_zero)
     uint32_t init_runtime;     // an automatic object's initializer stored a value that isn't a constant
-    uint64_t* init_spans;      // initializer lists' spans of entries, [start, end) bit pairs (TapeInitTrack)
+    uint64_t* init_spans;      // initializer walks' logs, [start, end) bit pairs (TapeInitTrack, tape_cc_init_log),
+    uint8_t* init_kinds;       // and each entry's kind (BUSTER_TAPE_INIT_*)
     uint32_t init_span_count;
     uint32_t init_span_capacity;
+    uint32_t init_kept;        // stores an override can't take back: a static object's address, a local's value with an
+                               // effect
+    uint32_t init_unions;      // designators that chose a union's member
+    uint64_t* init_scratch;    // tape_cc_init_resolve's words
+    uint64_t init_scratch_words;
     uint32_t declared_alignment;   // 1 once the unit declared an alignment (aligned, packed, _Alignas, #pragma pack): a
                                    // name's or a member's own may then differ from its type's (__alignof__, #3820)
     uint32_t atomic_alignment_limit; // the smallest file-scope aligned(N): a typedef's or a declaration's can underalign

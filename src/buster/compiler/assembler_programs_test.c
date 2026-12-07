@@ -169,6 +169,181 @@ static void asm_test_relax_programs(AsmTest* test, const char* directory, bool c
     }
 }
 
+// Random LEB128 programs (#3429): the relaxation programs' code with line rows and their view numbers, alone and in
+// runs of up to a hundred at one address with alignments among them, so that a view number's LEB128 changes size as an
+// alignment's padding comes and goes; a debug section of LEB128s of the code's distances (unsigned forward, signed
+// backward), constants of every size, view numbers and view numbers plus a constant; and a data section of LEB128s with
+// alignments, whose own labels' distances other LEB128s read. Each LEB128's size is where GNU as's passes leave the
+// labels. --cross-check compares each with GNU as. Otherwise their objects, and the errors of the LEB128s layout
+// refuses (a distance below zero as unsigned, an undefined symbol, labels of two sections and a relocation), give the
+// digest recorded from the layout before #3429's, which read every LEB128's expression in every round.
+#define BUSTER_ASM_TEST_LEB_DIGEST 0x9b76c92489bdb0aaull
+static void asm_test_leb_programs(AsmTest* test, const char* directory, bool cross_check)
+{
+    static const char* const branches[] = { "jmp", "je", "jne", "jl", "jg", "jb", "ja" };
+    static char source[262144];
+    const size_t room = sizeof(source) - 16384;
+    const uint64_t digest = test->digest;
+    const bool digesting = test->digesting;
+    test->digest = 0xcbf29ce484222325ull;
+    test->digesting = true;
+    uint64_t state = 3429;
+    for (uint32_t program = 0; program < 200; program += 1)
+    {
+        const uint32_t labels = 4 + (uint32_t)(asm_test_random(&state) % 29);
+        uint32_t views = 0;
+        size_t length = (size_t)snprintf(source, sizeof(source), ".file 0 \"/w\" \"m.c\"\n.text\nlebs:\n");
+        for (uint32_t label = 0; label < labels; label += 1)
+        {
+            length += (size_t)snprintf(source + length, sizeof(source) - length, ".Ll%u:\n", label);
+            const uint32_t statements = (uint32_t)(asm_test_random(&state) % 4);
+            for (uint32_t i = 0; i < statements && length < room; i += 1)
+            {
+                const uint32_t kind = (uint32_t)(asm_test_random(&state) % 24);
+                const uint32_t power = 2 + (uint32_t)(asm_test_random(&state) % 4);
+                const uint32_t most = (uint32_t)(asm_test_random(&state) % (1u << power));
+                const bool limited = asm_test_random(&state) % 10 < 7;
+                if (kind < 8)
+                {
+                    length += (size_t)snprintf(source + length, sizeof(source) - length, "%s .Ll%u\n", branches[asm_test_random(&state) % BUSTER_ARRAY_LENGTH(branches)], (uint32_t)(asm_test_random(&state) % labels));
+                }
+                else if (kind < 13)
+                {
+                    length += (size_t)snprintf(source + length, sizeof(source) - length, ".skip %u, 0x90\n", 1 + (uint32_t)(asm_test_random(&state) % 90));
+                }
+                else if (kind < 16 && limited)
+                {
+                    length += (size_t)snprintf(source + length, sizeof(source) - length, ".p2align %u, 0xcc, %u\n", power, most);
+                }
+                else if (kind < 16)
+                {
+                    length += (size_t)snprintf(source + length, sizeof(source) - length, ".p2align %u, 0xcc\n", power);
+                }
+                else if (kind < 22)
+                {
+                    const uint32_t rows = asm_test_random(&state) % 8 == 0 ? 40 + (uint32_t)(asm_test_random(&state) % 60) : 1 + (uint32_t)(asm_test_random(&state) % 3);
+                    for (uint32_t row = 0; row < rows; row += 1)
+                    {
+                        length += (size_t)snprintf(source + length, sizeof(source) - length, ".loc 0 %u 0 view .LVU%u\n", 1 + views % 200, views);
+                        views += 1;
+                        if (asm_test_random(&state) % 24 == 0)
+                        {
+                            length += (size_t)snprintf(source + length, sizeof(source) - length, ".p2align %u, 0xcc\n", power);
+                        }
+                    }
+                }
+                else
+                {
+                    length += (size_t)snprintf(source + length, sizeof(source) - length, "addl $1, %%eax\n");
+                }
+            }
+        }
+        length += (size_t)snprintf(source + length, sizeof(source) - length, "ret\n.section .debug_info,\"\",@progbits\n.long 0\n.section .debug_loclists,\"\",@progbits\n");
+        const uint32_t entries = 8 + (uint32_t)(asm_test_random(&state) % 56);
+        for (uint32_t i = 0; i < entries; i += 1)
+        {
+            const uint32_t kind = (uint32_t)(asm_test_random(&state) % 10);
+            const uint32_t a = (uint32_t)(asm_test_random(&state) % labels);
+            const uint32_t b = (uint32_t)(asm_test_random(&state) % labels);
+            const uint32_t value = (1u << (asm_test_random(&state) % 30)) + (uint32_t)(asm_test_random(&state) % 100);
+            if (kind < 3)
+            {
+                // An unsigned one's distance isn't below zero: the labels' numbers are in their addresses' order.
+                length += (size_t)snprintf(source + length, sizeof(source) - length, ".uleb128 .Ll%u-.Ll%u+%u\n", a > b ? a : b, a > b ? b : a, value % 3);
+            }
+            else if (kind < 5)
+            {
+                // A signed one's isn't above zero: GNU as writes one above zero within a frag in ten bytes (#4361).
+                length += (size_t)snprintf(source + length, sizeof(source) - length, ".sleb128 .Ll%u-.Ll%u\n", a > b ? b : a, a > b ? a : b);
+            }
+            else if (kind < 6)
+            {
+                length += (size_t)snprintf(source + length, sizeof(source) - length, ".uleb128 %u\n", value);
+            }
+            else if (kind < 7)
+            {
+                length += (size_t)snprintf(source + length, sizeof(source) - length, ".sleb128 %s%u\n", a > b ? "-" : "", value);
+            }
+            else if (kind < 9 && views != 0 && value % 4 == 0)
+            {
+                length += (size_t)snprintf(source + length, sizeof(source) - length, ".%cleb128 .LVU%u+%u\n", a > b ? 'u' : 's', (uint32_t)(asm_test_random(&state) % views), 40 + a);
+            }
+            else if (kind < 9 && views != 0)
+            {
+                length += (size_t)snprintf(source + length, sizeof(source) - length, ".uleb128 .LVU%u\n", (uint32_t)(asm_test_random(&state) % views));
+            }
+            else
+            {
+                length += (size_t)snprintf(source + length, sizeof(source) - length, ".byte %u\n", value % 256);
+            }
+        }
+        length += (size_t)snprintf(source + length, sizeof(source) - length, ".section .rodata.leb,\"a\",@progbits\n.Ld0:\n");
+        const uint32_t items = 4 + (uint32_t)(asm_test_random(&state) % 40);
+        uint32_t marks = 1;
+        for (uint32_t i = 0; i < items; i += 1)
+        {
+            const uint32_t kind = (uint32_t)(asm_test_random(&state) % 10);
+            const uint32_t a = (uint32_t)(asm_test_random(&state) % labels);
+            const uint32_t b = (uint32_t)(asm_test_random(&state) % labels);
+            const uint32_t mark = (uint32_t)(asm_test_random(&state) % marks);
+            if (kind < 3)
+            {
+                length += (size_t)snprintf(source + length, sizeof(source) - length, ".uleb128 .Ll%u-.Ll%u\n", a > b ? a : b, a > b ? b : a);
+            }
+            else if (kind < 4)
+            {
+                length += (size_t)snprintf(source + length, sizeof(source) - length, ".p2align 2\n");
+            }
+            else if (kind < 6)
+            {
+                length += (size_t)snprintf(source + length, sizeof(source) - length, ".Ld%u:\n", marks);
+                marks += 1;
+            }
+            else if (kind < 8)
+            {
+                length += (size_t)snprintf(source + length, sizeof(source) - length, ".uleb128 .Ld%u-.Ld%u\n", marks - 1, mark);
+            }
+            else if (kind < 9)
+            {
+                length += (size_t)snprintf(source + length, sizeof(source) - length, ".sleb128 .Ld%u-.Ld%u\n", mark, marks - 1);
+            }
+            else
+            {
+                length += (size_t)snprintf(source + length, sizeof(source) - length, ".skip %u\n", 1 + a * 5);
+            }
+        }
+        if (cross_check)
+        {
+            if (!asm_test_oracle(test, source, directory, X86_ARCH_BASELINE))
+            {
+                fprintf(stderr, "assembler LEB128 program %u:\n%s", program, source);
+            }
+        }
+        else
+        {
+            asm_test_pair(test, (String8){ .pointer = source, .length = length }, 1, X86_ARCH_BASELINE);
+        }
+    }
+    static const char* const refused[] = {
+        ".text\n.La: nop\n.Lb: ret\n.data\n.uleb128 .La-.Lb\n",
+        ".text\n.La: ret\n.data\n.uleb128 nowhere\n",
+        ".text\n.La: ret\n.data\n.Ld: .sleb128 .La-.Ld\n",
+        ".text\n.La: ret\n.data\n.uleb128 .La@GOTPCREL\n",
+    };
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(refused) && !cross_check; i += 1)
+    {
+        asm_test_pair(test, (String8){ .pointer = (char*)refused[i], .length = strlen(refused[i]) }, 0, X86_ARCH_BASELINE);
+    }
+    if (!cross_check)
+    {
+        char detail[32];
+        snprintf(detail, sizeof(detail), "0x%016llx", (unsigned long long)test->digest);
+        asm_test_check(test, test->digest == BUSTER_ASM_TEST_LEB_DIGEST, "the LEB128 programs' objects give the recorded digest", detail);
+    }
+    test->digest = digest;
+    test->digesting = digesting;
+}
+
 // A jump table as GCC's -O2 PIE code writes one (#1115): label differences whose subtrahend is the table's own label in
 // .rodata and whose minuend is .text's, which GNU as makes PC-relative relocations of the minuend; with an undefined
 // minuend, `.`, an addend, and `.quad`'s PC64.
@@ -353,6 +528,7 @@ static void asm_test_issue_fixtures(AsmTest* test, const char* directory, bool c
     };
     asm_test_groups(test, directory, cross_check);
     asm_test_relax_programs(test, directory, cross_check);
+    asm_test_leb_programs(test, directory, cross_check);
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(accepted); i += 1)
     {
         if (cross_check)

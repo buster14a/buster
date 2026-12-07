@@ -727,7 +727,7 @@ static bool assembly_evex_needed(const X86Instruction* record, const X86FormDesc
     return form->family == BUSTER_X86_FAMILY_EVEX && x86_opcode_map(form) != 4 && !decorated && !high && form->vector_length < 2;
 }
 
-// The Intel order of a form's operands as the disassembler's formatter spells them (x86_disassembly_format_scalar):
+// The Intel order of a form's operands as the disassembler's formatter spells them (x86_disassembly_format):
 // r reg, v vvvv, m rm, i immediate, t a branch's target, a the accumulator, o a moffs, l and h ENTER's, j and k
 // EXTRQ's, 4 an /is4 register, z its selector, c CL, d DX, s st(0), x XMM0, q [rcx] and 1 the shifts' 1.
 static const char* assembly_operands(uint8_t syntax)

@@ -7,7 +7,7 @@ requirements. [Command index](README.md).
 ## Module overview
 
 - `src/buster/compiler/assembler.c` is the callable GNU assembly frontend, in
-  AVX-512 (its layout's relaxation is scalar, #2924, #3429), with shared form
+  AVX-512 (its layout's passes take sixteen events at a time, #3429), with shared form
   matching in `x86_match.c`, whose value immediates follow #221's rule
   (`x86_immediate_encodes`). Its syntax is
   the form table's own (#1134, `x86_match_supported`: every 64-bit form whose
@@ -28,7 +28,10 @@ requirements. [Command index](README.md).
   pads code unlike binutils 2.47, its padding is taken as ours first. It also
   compares 300 random programs of labels, branches, filler and int3-filled
   alignments with GNU as, whose branch sizes follow GNU as's pass order (the
-  round-based layout before it differed on about 2 in 100).
+  round-based layout before it differed on about 2 in 100), and 200 more with
+  line rows, view numbers and LEB128s of distances, constants and view numbers
+  in a debug section and an aligned data section (#3429; without
+  `--cross-check` their objects give a recorded digest).
   `benchmark-assembler [--external]` reports phases,
   initialization/memory and optionally fresh-process GNU as/Clang comparisons.
   Run these through the shared lock; pin benchmarks to CPU 2. The supported

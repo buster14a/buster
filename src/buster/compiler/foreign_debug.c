@@ -234,12 +234,15 @@ static ForeignLinkResult foreign_debug_check(const ForeignDebugSection* section,
 // The check of a relocation section's relocations (foreign_debug_check's), 8 at a time, the last ones under a mask: the
 // records de-interleaved into offsets, infos and addends by permutes, each symbol's meaning gathered from the object's
 // table (foreign_debug_resolve), each value that is known here computed and compared with its field's range. A batch
-// passes when every relocation in it is a common one: a type DWARF uses (not R_X86_64_NONE), its field within the
-// section, its symbol in the table and not LEFT, a value that fits its field, no thread-local offset into a debug
-// section, and fields one after another without overlapping, as assemblers emit them; any other batch goes to
-// foreign_debug_check, which reports a failure where the batch has one. Either way the same `checked` comes out, whose
-// test of a passed batch is its first field against the batch before's end. An empty symbol table makes the first
-// relocation decisive.
+// passes when every relocation in it is one the link takes: a type DWARF uses, its field within the section, its
+// symbol in the table and not LEFT, a value that fits its field, and no thread-local offset into a debug section. Its
+// fields are then one after another without overlapping, as assemblers emit them, or out of order, which `checked`
+// says of the section (our own objects' .rela.debug_info lists its variables' addresses after its other fields,
+// #4353). A batch with an R_X86_64_NONE or a relocation the link refuses goes to foreign_debug_check, which reports
+// the failure where the batch has one. That is one relocation at a time because the batch's rules as masks over its
+// lanes, with the gather they need, lost on the 9700X where a batch is short: 40 ticks a batch against 14 for a batch
+// of one relocation and 27 for one of two, level at three, ahead from four (53 to 106 one at a time). Either way the
+// same `checked` comes out. An empty symbol table makes the first relocation decisive.
 static ForeignLinkResult foreign_debug_check_vector(const ForeignDebugSection* section, ForeignDebugChecked* checked)
 {
     ForeignLinkResult result = { 0 };
@@ -275,6 +278,9 @@ static ForeignLinkResult foreign_debug_check_vector(const ForeignDebugSection* s
     const __m512i next_lane = _mm512_set_epi64(7, 7, 6, 5, 4, 3, 2, 1);
     const __m512i size = _mm512_set1_epi64((int64_t)section->size);
     const __m512i value_mask = _mm512_set1_epi64((int64_t)BUSTER_EXECUTABLE_DEBUG_VALUE_MASK);
+    // `checked`'s end, which each batch writes there, also in a register for the next one's test: the batches' only
+    // dependence on each other stays out of memory.
+    uint64_t end = checked->end;
     for (uint64_t i = 0; result.error == FOREIGN_LINK_ERROR_NONE && i < total; i += 8)
     {
         const uint32_t count = total - i < 8 ? (uint32_t)(total - i) : 8;
@@ -302,7 +308,7 @@ static ForeignLinkResult foreign_debug_check_vector(const ForeignDebugSection* s
         const __mmask8 followed = (__mmask8)(present >> 1);
         const __mmask8 ordered = _mm512_mask_cmple_epu64_mask(followed, ends, _mm512_permutexvar_epi64(next_lane, offsets));
         const __mmask8 named = _mm512_mask_test_epi64_mask(present, indices, indices);
-        bool pass = (uint8_t)(absolute64 | absolute32 | module64 | module32) == present && inside == present && symbolized == present && ordered == followed;
+        bool pass = (uint8_t)(absolute64 | absolute32 | module64 | module32) == present && inside == present && symbolized == present;
         const __m512i meanings = pass ? _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), named, indices, section->meanings, 8) : _mm512_setzero_si512();
         const __m512i classes = _mm512_srli_epi64(meanings, BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT);
         const __m512i values = _mm512_and_si512(meanings, value_mask);
@@ -319,13 +325,20 @@ static ForeignLinkResult foreign_debug_check_vector(const ForeignDebugSection* s
         if (!pass)
         {
             result = foreign_debug_check(section, i, i + count, checked);
+            end = checked->end;
         }
         else
         {
-            // The batch's fields follow each other (`ordered`); the first must follow the batch before's last.
-            const uint64_t start = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(offsets));
-            const uint64_t stop = _mm512_mask_reduce_max_epu64(present, ends);
-            checked->end = checked->end != UINT64_MAX && start >= checked->end ? stop : UINT64_MAX;
+            // Where the batch's fields follow each other (`ordered`) and the first follows the batch before's last, the
+            // last one's end, both read from the records; fields out of order are the batch's as any others, and the
+            // section's from there on.
+            uint64_t start;
+            uint64_t last_offset;
+            memcpy(&start, at, sizeof(start));
+            memcpy(&last_offset, at + (count - 1) * sizeof(Elf64_Rela), sizeof(last_offset));
+            const uint64_t stop = last_offset + (((wide >> (count - 1)) & 1) != 0 ? 8 : 4);
+            end = end != UINT64_MAX && ordered == followed && start >= end ? stop : UINT64_MAX;
+            checked->end = end;
         }
     }
     return result;

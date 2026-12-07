@@ -11,7 +11,9 @@
 // statement's start, an operator pushed and reduced, a call, an initializer's and an expression statement's value, a
 // return; and one where a construct outside the sink's slices is read (a refusal), an attribute's name among them.
 // Control flow has its own: a control pushed and closed, a condition read, a for statement's top, an else, the place a
-// continue goes to, and where `&&`, `||`, `?` and `:` decide which code runs. The sink's file says what each one writes.
+// continue goes to, and where `&&`, `||`, `?` and `:` decide which code runs. Places have four: a member taken, a
+// subscript closed, `++` or `--`, and the comma operator (its left operand a discard, as a statement's value is). The
+// sink's file says what each one writes.
 
 #ifndef BUSTER_C_TAPE_STREAM_H
 #define BUSTER_C_TAPE_STREAM_H
@@ -30,6 +32,7 @@ typedef struct TapeControl TapeControl;
 
 static void tape_stream_refuse(TapeCC* cc, const char* reason);
 static void tape_stream_attribute(TapeCC* cc);
+static void tape_stream_bracket(TapeCC* cc, uint32_t qualifier);
 static void tape_stream_function_begin(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t name);
 static void tape_stream_function_end(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t name);
 static void tape_stream_parameter(TapeCC* cc, uint32_t index, TapeValue* binding);
@@ -51,9 +54,14 @@ static void tape_stream_close(TapeCC* cc);
 static void tape_stream_logical(TapeCC* cc, bool is_and);
 static void tape_stream_question(TapeCC* cc);
 static void tape_stream_colon(TapeCC* cc);
+static void tape_stream_member(TapeCC* cc, const TapeValue* value, uint32_t name, bool arrow);
+static void tape_stream_index(TapeCC* cc);
+static void tape_stream_incdec(TapeCC* cc, uint32_t token, bool postfix);
+static void tape_stream_comma(TapeCC* cc);
 
 #define BUSTER_TAPE_STREAM_REFUSE(cc, reason) tape_stream_refuse((cc), (reason))
 #define BUSTER_TAPE_STREAM_ATTRIBUTE(cc) tape_stream_attribute((cc))
+#define BUSTER_TAPE_STREAM_BRACKET(cc, qualifier) tape_stream_bracket((cc), (qualifier))
 #define BUSTER_TAPE_STREAM_FUNCTION_BEGIN(cc, sym, type, name) tape_stream_function_begin((cc), (sym), (type), (name))
 #define BUSTER_TAPE_STREAM_FUNCTION_END(cc, sym, type, name) tape_stream_function_end((cc), (sym), (type), (name))
 #define BUSTER_TAPE_STREAM_PARAMETER(cc, index, binding) tape_stream_parameter((cc), (index), (binding))
@@ -75,11 +83,16 @@ static void tape_stream_colon(TapeCC* cc);
 #define BUSTER_TAPE_STREAM_LOGICAL(cc, is_and) tape_stream_logical((cc), (is_and))
 #define BUSTER_TAPE_STREAM_QUESTION(cc) tape_stream_question((cc))
 #define BUSTER_TAPE_STREAM_COLON(cc) tape_stream_colon((cc))
+#define BUSTER_TAPE_STREAM_MEMBER(cc, value, name, arrow) tape_stream_member((cc), (value), (name), (arrow))
+#define BUSTER_TAPE_STREAM_INDEX(cc) tape_stream_index((cc))
+#define BUSTER_TAPE_STREAM_INCDEC(cc, token, postfix) tape_stream_incdec((cc), (token), (postfix))
+#define BUSTER_TAPE_STREAM_COMMA(cc) tape_stream_comma((cc))
 
 #else
 
 #define BUSTER_TAPE_STREAM_REFUSE(cc, reason) ((void)0)
 #define BUSTER_TAPE_STREAM_ATTRIBUTE(cc) ((void)0)
+#define BUSTER_TAPE_STREAM_BRACKET(cc, qualifier) ((void)0)
 #define BUSTER_TAPE_STREAM_FUNCTION_BEGIN(cc, sym, type, name) ((void)0)
 #define BUSTER_TAPE_STREAM_FUNCTION_END(cc, sym, type, name) ((void)0)
 #define BUSTER_TAPE_STREAM_PARAMETER(cc, index, binding) ((void)0)
@@ -101,6 +114,10 @@ static void tape_stream_colon(TapeCC* cc);
 #define BUSTER_TAPE_STREAM_LOGICAL(cc, is_and) ((void)0)
 #define BUSTER_TAPE_STREAM_QUESTION(cc) ((void)0)
 #define BUSTER_TAPE_STREAM_COLON(cc) ((void)0)
+#define BUSTER_TAPE_STREAM_MEMBER(cc, value, name, arrow) ((void)0)
+#define BUSTER_TAPE_STREAM_INDEX(cc) ((void)0)
+#define BUSTER_TAPE_STREAM_INCDEC(cc, token, postfix) ((void)0)
+#define BUSTER_TAPE_STREAM_COMMA(cc) ((void)0)
 
 #endif
 

@@ -101,6 +101,9 @@ _Static_assert(BUSTER_C_TAPE_TYPED_CLASS_VOID == BUSTER_TYPED_CLASS_VOID && BUST
                BUSTER_C_TAPE_TYPED_CLASS_I16 == BUSTER_TYPED_CLASS_I16 && BUSTER_C_TAPE_TYPED_CLASS_U16 == BUSTER_TYPED_CLASS_U16 && BUSTER_C_TAPE_TYPED_CLASS_I32 == BUSTER_TYPED_CLASS_I32 &&
                BUSTER_C_TAPE_TYPED_CLASS_U32 == BUSTER_TYPED_CLASS_U32 && BUSTER_C_TAPE_TYPED_CLASS_I64 == BUSTER_TYPED_CLASS_I64 && BUSTER_C_TAPE_TYPED_CLASS_U64 == BUSTER_TYPED_CLASS_U64,
                "the tape path's stream classes are the typed stream's");
+_Static_assert(BUSTER_C_TAPE_TYPED_LOCAL_ADDRESS == BUSTER_TYPED_LOCAL_ADDRESS && BUSTER_C_TAPE_TYPED_LOAD == BUSTER_TYPED_LOAD && BUSTER_C_TAPE_TYPED_PTR_ADD == BUSTER_TYPED_PTR_ADD &&
+               BUSTER_C_TAPE_TYPED_STORE == BUSTER_TYPED_STORE && BUSTER_C_TAPE_TYPED_SET == BUSTER_TYPED_SET && BUSTER_C_TAPE_TYPED_LOCAL_ADDRESS_TAKEN == BUSTER_TYPED_LOCAL_ADDRESS_TAKEN,
+               "the tape path's stream kinds are the typed stream's");
 
 // A function's symbols by name, for its text: the lowering's are its link's, the tape's its unit's.
 typedef struct TapeStreamNames TapeStreamNames;

@@ -4397,7 +4397,7 @@ static __attribute__((noinline, cold)) void tape_cc_member_packed(TapeCC* cc, co
 // x.name (arrow false) or p->name.
 static inline __attribute__((always_inline)) void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool arrow)
 {
-    BUSTER_TAPE_STREAM_REFUSE(cc, "a member");
+    BUSTER_TAPE_STREAM_MEMBER(cc, v, name, arrow);
     // (In a unit with a packed record: whether the record's value is such a member, tape_cc_member_packed.)
     const bool through = __builtin_expect(cc->packed_records != 0, 0) && !arrow && tape_cc_value_same(v, &cc->misaligned);
     if (arrow)
