@@ -666,6 +666,16 @@ struct TapeScan
     uint32_t depth;            // the braces open before the window
     uint32_t whole;            // nothing follows the tokens: a set-aside body's
 };
+// A #pragma weak ALIAS = TARGET (#4248): the two identifiers, and whether ALIAS's clone of TARGET's declaration is made
+// (1), a function's (2) (tape_cc_weak_clone).
+typedef struct TapeWeakAlias TapeWeakAlias;
+struct TapeWeakAlias
+{
+    uint32_t name;
+    uint32_t target;
+    uint32_t cloned;
+};
+
 typedef struct TapeCC TapeCC;
 struct TapeCC
 {
@@ -965,6 +975,12 @@ struct TapeCC
     uint32_t discarded_count;
     uint32_t discarded[BUSTER_TAPE_DISCARDED_MAX];
     uint32_t pack;             // #pragma pack's packing from here on: 1, or 0 for none (TAPE_PRAGMA_PACK)
+    // #pragma weak (#4248, tape_cc_pragma_weak): the names it named before any file-scope declaration (made weak by their
+    // first, tape_cc_weak_declared), and ALIAS = TARGET's pairs of identifiers, bound at the unit's end (tape_cc_weak_end).
+    uint32_t weak_name_count;
+    uint32_t weak_alias_count;
+    uint32_t weak_names[16];
+    TapeWeakAlias weak_aliases[16];
     // Static nodebug functions' bodies, set aside as tokens at their definitions and compiled at the unit's end
     // where something used them (tape_cc_defer, tape_cc_deferred_run): clang's intrinsic headers define thousands.
     TapeDeferred* deferred;

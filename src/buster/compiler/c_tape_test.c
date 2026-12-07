@@ -895,6 +895,61 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "#pragma clang loop hints that don't combine (unroll(enable) and unroll_count(4))",
         .source = "long run(long x)\n{\n    long s = 0;\n#pragma clang loop unroll(enable) unroll_count(4)\n    for (long i = 0; i < x; i++) s += i;\n    return s;\n}\n",
     },
+    // #pragma weak's forms the path leaves (#4248): clang's warning of a name nothing declares (nothing under -w), a
+    // pragma after the name's definition or use (which clang passes over), an alias declared with another type than
+    // its target's (clang's overload set), an alias named twice, and a use of a function's alias after its clone.
+    {
+        .name = "a #pragma weak of a name nothing declares",
+        .source = "#pragma weak missing\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "nothing declares",
+        .loud = true,
+    },
+    {
+        .name = "a #pragma weak after its name's definition",
+        .source = "long twice(long v)\n{\n    return v * 2;\n}\n#pragma weak twice\nlong run(long x)\n{\n    return twice(x);\n}\n",
+        .reason = "defined or used before it",
+    },
+    {
+        .name = "a #pragma weak after its name's use",
+        .source = "extern long counter;\nlong run(long x)\n{\n    return x + counter;\n}\n#pragma weak counter\n",
+        .reason = "defined or used before it",
+    },
+    {
+        .name = "a #pragma weak alias declared with another type than its target's",
+        .source = "long alias(int v);\nint target(double v)\n{\n    return v != 0;\n}\n#pragma weak alias = target\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "declared otherwise than its target",
+    },
+    {
+        .name = "a #pragma weak alias named twice",
+        .source = "long first(long v)\n{\n    return v;\n}\nlong second(long v)\n{\n    return v + 1;\n}\n#pragma weak alias = first\n#pragma weak alias = second\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "named twice",
+    },
+    {
+        .name = "a use of a function's #pragma weak alias after its clone",
+        .source = "long target(long v)\n{\n    return v + 1;\n}\nlong alias(long v);\n#pragma weak alias = target\nlong run(long x)\n{\n    return alias(x);\n}\n",
+        .reason = "isn't declared",
+    },
+    {
+        .name = "a #pragma unroll without a loop after it",
+        .source = "long run(long x)\n{\n#pragma unroll 4\n    x += 1;\n    return x;\n}\n",
+        .reason = "without a loop after it",
+    },
+    {
+        .name = "#pragma nounroll beside #pragma unroll's count (clang's incompatible directives)",
+        .source = "long run(long x)\n{\n    long s = 0;\n#pragma nounroll\n#pragma unroll 4\n    for (long i = 0; i < x; i++) s += i;\n    return s;\n}\n",
+        .reason = "don't combine",
+    },
+    {
+        .name = "a #pragma nounroll with tokens after it (clang drops it with a warning)",
+        .source = "long run(long x)\n{\n#pragma nounroll 4\n    return x;\n}\n",
+        .reason = "drops with a warning",
+        .loud = true,
+    },
+    {
+        .name = "an unknown STDC pragma (clang's warning)",
+        .source = "#pragma STDC UNKNOWN_STATE ON\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "#pragma",
+    },
     {
         .name = "a logical operator's constant operand other than 0 or 1 (-Wconstant-logical-operand)",
         .source = "long run(long x)\n{\n    return x && 4;\n}\n",
@@ -6623,6 +6678,59 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         if (object != NULL && !passed)
         {
             fprintf(stderr, "test-tape: symbols' visibility: %s\n", found ? "a symbol's visibility, binding or place is not what its attributes say" : "a function has no symbol");
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    // #pragma weak (#4248): a name made weak before its declaration and after one, an object's tentative definition,
+    // aliases of a function declared after their pragma and by their pragma alone, an object's alias declared again
+    // after its clone, and pragmas clang and the full pipeline pass over. The run's 86 is clang's at -O0, at -O2 and
+    // under its undefined-behaviour sanitizer; the alias is called before its clone is made, where it is one function.
+    if (started)
+    {
+        static const char source[] =
+            "#pragma weak early = later_target\n"
+            "#pragma weak flagged\n"
+            "#pragma tool_marker hint(3)\n"
+            "#pragma GCC unknown_option on\n"
+            "_Pragma(\"tool_region begin\")\n"
+            "long early(long v);\n"
+            "long call_early(long v) { return early(v); }\n"
+            "long later_target(long v) { return v + 1; }\n"
+            "long flagged(long v) { return v + 2; }\n"
+            "long declared(long v);\n"
+            "#pragma weak declared\n"
+            "long declared(long v) { return v + 3; }\n"
+            "long target(long v) { return v + 4; }\n"
+            "#pragma weak implicit = target\n"
+            "long value = 40;\n"
+            "#pragma weak value_alias = value\n"
+            "extern long value_alias;\n"
+            "long tentative;\n"
+            "#pragma weak tentative\n"
+            "long run(long x)\n"
+            "{\n"
+            "    tentative = x;\n"
+            "    return call_early(x) + flagged(x) + declared(x) + value_alias + tentative;\n"
+            "}\n";
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "#pragma weak", &size) : NULL;
+        Elf64_Sym early;
+        Elf64_Sym later_target;
+        Elf64_Sym flagged;
+        Elf64_Sym declared;
+        Elf64_Sym target;
+        Elf64_Sym implicit;
+        const bool found = object != NULL && tape_test_function_symbol(object, size, "early", &early) && tape_test_function_symbol(object, size, "later_target", &later_target) &&
+                           tape_test_function_symbol(object, size, "flagged", &flagged) && tape_test_function_symbol(object, size, "declared", &declared) &&
+                           tape_test_function_symbol(object, size, "target", &target) && tape_test_function_symbol(object, size, "implicit", &implicit);
+        const bool passed = found && ELF64_ST_BIND(early.st_info) == STB_WEAK && early.st_value == later_target.st_value && early.st_size == later_target.st_size &&
+                            ELF64_ST_BIND(later_target.st_info) == STB_GLOBAL && ELF64_ST_BIND(flagged.st_info) == STB_WEAK && ELF64_ST_BIND(declared.st_info) == STB_WEAK &&
+                            ELF64_ST_BIND(target.st_info) == STB_GLOBAL && ELF64_ST_BIND(implicit.st_info) == STB_WEAK && implicit.st_value == target.st_value &&
+                            implicit.st_shndx == target.st_shndx && tape_test_call(object, size, "#pragma weak", 10, 86);
+        if (object != NULL && !passed)
+        {
+            fprintf(stderr, "test-tape: #pragma weak: %s\n", found ? "a symbol's binding or place is not what its pragma says" : "a function has no symbol");
         }
         free(object);
         ok = ok && passed;

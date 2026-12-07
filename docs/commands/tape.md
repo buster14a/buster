@@ -1131,7 +1131,25 @@ is one test where the code is hot, without a branch inside, and a cold function 
   positive integer literal for a count: a name there is a constant the full pipeline doesn't read) and gives the
   hints to the generator as a `TAPE_PRAGMA_LOOP` token, which joins one pragma's with the next's
   (`tape_loop_hints_combine`: a category's state or count twice, or a count with unroll's state or with disable, is
-  clang's error) and wants a for, a while or a do after them.
+  clang's error) and wants a for, a while or a do after them. `#pragma unroll`, `nounroll`, `unroll_and_jam`,
+  `nounroll_and_jam` and `GCC unroll` (#4248) are the same token, as the full pipeline reads them
+  (`c_check_loop_input.c`): a state, or a count alone or in parentheses (unroll's 0 and 1 are its disable). One clang
+  drops (tokens after a `nounroll`, or after a count's parentheses) is no hint and clang's `-Wignored-pragmas`: it
+  leaves but under `-w`.
+- **`#pragma weak`** (#4248, `tape_cc_pragma_weak`): `NAME` makes the name's symbol weak from its declaration at the
+  pragma or else its first later one, as clang's Sema does; `ALIAS = TARGET` also declares ALIAS as a clone of
+  TARGET's declaration (at the pragma, or at TARGET's first declaration) and the unit's end makes ALIAS a weak symbol
+  at TARGET's place (the alias attribute's writer). What clang decides otherwise leaves: a name nothing declares
+  (its warning, nothing under `-w`), a pragma after the name's definition or use (clang passes over it, the symbol's
+  linkage fixed where it was first emitted), a static name's, one inside a function, an alias named twice, an alias
+  declared with a type other than its target's or defined, a target the unit doesn't define, and a use of a
+  function's alias after its clone (an overload set to clang: the alias's binding is taken away, so the use leaves as
+  an undeclared name's).
+- **Pragmas clang passes over** (#4248, `front_pragma_unknown`): a name neither the preprocessor's pragma handlers nor
+  the checker's know, without a namespace or in GCC's or clang's, is taken and changes nothing, as clang's
+  `-Wunknown-pragmas` (off without a `-W` option) and the full pipeline have it. An unknown `STDC` pragma is clang's
+  warning, and the names clang reads but the full pipeline doesn't (`unused`, `clang __debug`, `module`,
+  `max_tokens_*`) leave.
 - **Operands that aren't evaluated**: an assignment, `++` or `--` in sizeof's, `__alignof__`'s or a `_Generic`'s
   controlling operand, a statement expression's included (`-Wunevaluated-expression`; a declaration's initializer
   isn't one), and `_Alignof` of an expression (`-Wgnu-alignof-expression`; `__alignof__`'s is quiet).
