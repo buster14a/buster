@@ -19633,7 +19633,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 if (tape_status == 1 && tape_reportable && !source_rows && check_driver_tape_streams == NULL && check_driver_tape_reports(&options))
                 {
                     // The unit again by the reporting variant (c_tape_r.c), which says the warning and writes the
-                    // object; what it can't say exactly it leaves, with its own reason, for the full pipeline.
+                    // object; what it can't say exactly it leaves, with its own reason, for the full pipeline. It
+                    // runs on this thread alone: a piped compile's windows (BUSTER_TEST_TAPE_PIPED, below) are those
+                    // of the plain unit's read, which is the read the pipe carried.
                     tape_request.out_bail_reportable = NULL;
                     tape_request.say = check_driver_tape_say;
                     tape_request.say_context = &tape_said;
