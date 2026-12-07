@@ -41,7 +41,7 @@ environment()
 compile_tool()
 {
     local destination=$1
-    cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing \
+    cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -pthread \
         "$controller/tools/ci/campaign.c" -lm -o "$destination"
 }
 
