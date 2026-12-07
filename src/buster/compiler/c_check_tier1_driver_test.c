@@ -8686,3 +8686,132 @@ static void check_test_driver_tier1_stack(CheckTest* test, const char* clang, co
     unlink(callee_object);
     unlink(reference);
 }
+
+// The value of `name` in the first line of `text` at or after `from` that starts with `prefix`, into *value: whether
+// that line has the field.
+static bool check_test_tier1_work_field(const char* from, const char* prefix, const char* name, uint64_t* value)
+{
+    const char* line = from != NULL ? strstr(from, prefix) : NULL;
+    char key[64];
+    snprintf(key, sizeof(key), "\t%s=", name);
+    const char* end = line != NULL ? strchr(line, '\n') : NULL;
+    const char* field = line != NULL ? strstr(line, key) : NULL;
+    const bool found = field != NULL && (end == NULL || field < end);
+    *value = found ? strtoull(field + strlen(key), NULL, 10) : 0;
+    return found;
+}
+
+// --tier1-work and --tier1-function-work (#4400): they need --tier1; the object is the same bytes with and without
+// them; the report has a tier1-work line and a line for each of the unit's functions in source order, each with its
+// parts; and where the host lets a thread count its instructions (`uncounted` 0), the functions' parts sum to the
+// totals', the two halves are each part's sum, and both a function's halves are counted. The runs are always children:
+// two runs of one compile count different instructions, which a comparison of run modes would report.
+static void check_test_driver_tier1_work(CheckTest* test, const char* executable, const char* directory)
+{
+    static const char fixture[] =
+        "int outside(int);\n"
+        "static int small(int a) { return a * 3 + 1; }\n"
+        "int twice(int a) { return small(a) + small(a + 1) + outside(a); }\n"
+        "int sum(const int* p, int n)\n"
+        "{\n"
+        "    int s = 0;\n"
+        "    for (int i = 0; i < n; i++)\n"
+        "    {\n"
+        "        s += p[i];\n"
+        "    }\n"
+        "    return s;\n"
+        "}\n";
+    static const char* const names[] = { "small", "twice", "sum" };
+    char source[512];
+    char plain[512];
+    char counted[512];
+    snprintf(source, sizeof(source), "%s/tier1-work.c", directory);
+    snprintf(plain, sizeof(plain), "%s/tier1-work-plain.o", directory);
+    snprintf(counted, sizeof(counted), "%s/tier1-work-counted.o", directory);
+    const bool written = parse_test_write(source, fixture, sizeof(fixture) - 1);
+    char* without[] = { (char*)executable, "--tier1-work", "-c", "-o", counted, source, NULL };
+    char* text = NULL;
+    const bool refused = written && check_test_driver_child(without, &text, false, true) == 1 && text != NULL && strstr(text, "error: --tier1-work needs --tier1") != NULL;
+    free(text);
+    char* lines[] = { (char*)executable, "--tier1-function-work", "-c", "-o", counted, source, NULL };
+    const bool refused_lines = written && check_test_driver_child(lines, &text, false, true) == 1 && text != NULL && strstr(text, "error: --tier1-function-work needs --tier1") != NULL;
+    free(text);
+    check_test_expect(test, refused && refused_lines, "--tier1-work and --tier1-function-work need --tier1");
+    char* plain_arguments[] = { (char*)executable, "--tier1", "--lanes", "1", "-c", "-o", plain, source, NULL };
+    const bool compiled = written && check_test_driver_child(plain_arguments, &text, false, true) == 0;
+    free(text);
+    for (uint32_t variant = 0; variant < 2; variant += 1)
+    {
+        // The totals alone, then with each function's line.
+        char* arguments[] = { (char*)executable, "--tier1", "--lanes", "1", variant != 0 ? "--tier1-function-work" : "--tier1-work", "-c", "-o", counted, source, NULL };
+        const bool ran = compiled && check_test_driver_child(arguments, &text, false, true) == 0 && text != NULL;
+        check_test_expect(test, ran && check_test_driver_files_equal(plain, counted), "--tier1-work leaves the object's bytes as they are");
+        uint64_t functions = 0;
+        uint64_t uncounted = 0;
+        uint64_t front = 0;
+        uint64_t back = 0;
+        const bool totals = ran && check_test_tier1_work_field(text, "tier1-work\t", "functions", &functions) && check_test_tier1_work_field(text, "tier1-work\t", "uncounted", &uncounted) &&
+                            check_test_tier1_work_field(text, "tier1-work\t", "front", &front) && check_test_tier1_work_field(text, "tier1-work\t", "back", &back);
+        check_test_expect(test, totals && functions == BUSTER_ARRAY_LENGTH(names) && uncounted <= functions, "--tier1-work reports the unit's functions");
+        uint64_t parts[CHECK_TIER1_WORK_COUNT] = { 0 };
+        uint64_t part_front = 0;
+        uint64_t part_back = 0;
+        bool each = totals;
+        for (uint32_t k = 0; each && k < CHECK_TIER1_WORK_COUNT; k += 1)
+        {
+            each = check_test_tier1_work_field(text, "tier1-work\t", check_tier1_work_names[k], &parts[k]);
+            part_front += ((BUSTER_CHECK_TIER1_WORK_FRONT >> k) & 1) != 0 ? parts[k] : 0;
+            part_back += ((BUSTER_CHECK_TIER1_WORK_BACK >> k) & 1) != 0 ? parts[k] : 0;
+        }
+        check_test_expect(test, each && part_front == front && part_back == back, "--tier1-work's halves are their parts' sums");
+        check_test_expect(test, each && (uncounted != 0 || (front != 0 && back != 0 && parts[CHECK_TIER1_WORK_SELECT] != 0 && parts[CHECK_TIER1_WORK_EMIT] != 0)),
+                          "--tier1-work counts both halves where the host counts a thread's instructions");
+        const char* line = ran ? strstr(text, "tier1-function-work\t") : NULL;
+        check_test_expect(test, ran && (line != NULL) == (variant != 0), "only --tier1-function-work prints the functions' lines");
+        uint64_t sums[CHECK_TIER1_WORK_COUNT] = { 0 };
+        uint32_t listed = 0;
+        bool ordered = true;
+        bool shaped = true;
+        while (variant != 0 && line != NULL)
+        {
+            const char* end = strchr(line, '\n');
+            const char* name = strstr(line, "\tname=");
+            const bool named = listed < BUSTER_ARRAY_LENGTH(names) && name != NULL && end != NULL && name < end && (size_t)(end - name - 6) == strlen(names[listed]) &&
+                               memcmp(name + 6, names[listed], strlen(names[listed])) == 0;
+            ordered = ordered && named;
+            uint64_t entries = 0;
+            uint64_t rows = 0;
+            uint64_t records = 0;
+            const bool counts = check_test_tier1_work_field(line, "tier1-function-work\t", "entries", &entries) && check_test_tier1_work_field(line, "tier1-function-work\t", "rows", &rows) &&
+                                check_test_tier1_work_field(line, "tier1-function-work\t", "records", &records);
+            // A function with Tier 1's code has the rows selection read and the records it wrote; one the inlining left
+            // without code has neither.
+            const bool tier1 = strstr(line, "\ttier=tier1\t") != NULL && strstr(line, "\ttier=tier1\t") < end;
+            const bool none = strstr(line, "\ttier=none\t") != NULL && strstr(line, "\ttier=none\t") < end;
+            shaped = shaped && counts && entries != 0 && (tier1 || none) && (tier1 ? rows != 0 && records != 0 : records == 0);
+            for (uint32_t k = 0; k < CHECK_TIER1_WORK_COUNT; k += 1)
+            {
+                uint64_t part = 0;
+                shaped = shaped && check_test_tier1_work_field(line, "tier1-function-work\t", check_tier1_work_names[k], &part);
+                sums[k] += part;
+            }
+            listed += 1;
+            line = end != NULL ? strstr(end, "tier1-function-work\t") : NULL;
+        }
+        bool summed = true;
+        for (uint32_t k = 0; variant != 0 && k < CHECK_TIER1_WORK_COUNT; k += 1)
+        {
+            summed = summed && sums[k] == parts[k];
+        }
+        check_test_expect(test, variant == 0 || (listed == BUSTER_ARRAY_LENGTH(names) && ordered && shaped), "--tier1-function-work has a line for each function, in source order");
+        check_test_expect(test, variant == 0 || summed, "--tier1-function-work's parts sum to --tier1-work's");
+        if (ran && variant != 0 && !(listed == BUSTER_ARRAY_LENGTH(names) && ordered && shaped && summed))
+        {
+            fprintf(stderr, "test-checker: --tier1-function-work printed:\n%s\n", text);
+        }
+        free(text);
+    }
+    unlink(source);
+    unlink(plain);
+    unlink(counted);
+}

@@ -22,6 +22,7 @@
 #if !defined(BUSTER_UNIT) || BUSTER_SOURCE_CONSUMER
 #include "worker_budget.c"
 #include "c_check_tier1_outcome.c"
+#include "c_check_tier1_work.c"
 
 // The class constant CFStrings point to (#148), clang's global of this name.
 static const char check_program_cfstring_class_name[] = "__CFConstantStringClassReference";
@@ -688,6 +689,9 @@ struct CheckTier1Lane
     // The lowering whose jump tables the emitting body's switches load (#3298, check_tier1_switch_tables), which the
     // emission sets; null for none.
     const CheckProgramLowered* lowered;
+    // --tier1-work's count of the emitting body's instructions by part (#4400, c_check_tier1_work.c): its `work` is null
+    // without the option.
+    CheckTier1Working working;
 };
 
 // A body's CheckTier1Inline.held byte (#2541 step 2): one the unit stage may hold back, and one whose code waits for the
@@ -856,6 +860,11 @@ struct CheckTier1Report
     uint64_t store_motion[BUSTER_CHECK_TIER1_STORE_MOTION_COUNTS];
     // The functions the inlining left without code (#2541 step 2, CheckProgramCode.dead_functions).
     uint64_t dead_functions;
+    // --tier1-work's (#4400): the user instructions of Tier 1's pipeline by CheckTier1WorkPart, summed over the bodies
+    // it was given, those it refused, held or left dead among them; the bodies counted and those whose counter failed.
+    uint64_t work[CHECK_TIER1_WORK_COUNT];
+    uint64_t work_functions;
+    uint64_t work_failed;
 };
 
 // #1059's coverage of the operations a helper may implement, summed over a command's units (--helper-report): each
@@ -1128,6 +1137,10 @@ struct CheckProgramLanes
     CheckTier1Report tier1_report;
     FILE* tier1_refusals;
     FILE* tier1_function_sizes;
+    // --tier1-work (#4400): each body's instructions by part of Tier 1's pipeline, summed into the report; and
+    // --tier1-function-work's stream for a line a body, in source order.
+    bool tier1_work;
+    FILE* tier1_function_work;
     // Every emission's plan of its helpers' operations, summed (#1059, --helper-report), where the command asks for it
     // (`helper_reporting`): its direct forms are a pass over every lowered entry, which on sqlite3.c cost every compile
     // about a millisecond of the lowering's stage (#1048).
@@ -1298,6 +1311,7 @@ static void check_tier1_print_report(FILE* stream, const CheckTier1Report* repor
 // Prints a line on `stream` for a function Tier 1 refused: its name, `length` bytes at `name`, and its outcome's step and
 // IR operation or error.
 static void check_tier1_print_refusal(FILE* stream, const uint8_t* name, uint32_t length, CheckTier1Outcome outcome);
+static void check_tier1_print_work(FILE* stream, const uint8_t* name, uint32_t length, const char* tier, uint32_t entries, uint32_t records, const CheckTier1Work* work);
 
 // CLOCK_MONOTONIC, for CheckProgramLanes.timing.
 static uint64_t check_program_lanes_now(void)
@@ -1505,6 +1519,8 @@ struct CheckEmitRun
     // With --tier1, each body's complete outcome and its published code's counts (zero on refusal).
     CheckTier1Outcome* tier1_outcomes;
     CheckTier1Counts* tier1_counts;
+    // --tier1-work's count a body (#4400), null without it.
+    CheckTier1Work* tier1_work;
     const uint8_t* vectorize_volatile;
     // Loop store motion's symbols (#3309, check_program_store_motion_symbols), `access_count` of them, or null.
     const uint32_t* symbol_bytes;
@@ -2632,10 +2648,12 @@ static __attribute__((noinline)) CheckTier1Outcome check_program_emit_tier1(Chec
     lane->tier1->symbol_bytes_count = run->symbol_bytes != NULL ? run->access_count : 0;
     lane->tier1->emitting_body = b;
     lane->tier1->lowered = run->lowered;
+    check_tier1_work_begin(&lane->tier1->working, !naked ? run->tier1_work : NULL, b);
     CheckTier1Outcome outcome = naked ? check_tier1_failure(CHECK_TIER1_NAKED, CHECK_TIER1_CAUSE_ADMISSION, BUSTER_CHECK_TIER1_NAKED, UINT32_MAX, 0) :
                                         check_tier1_compile(lane->tier1, function, check_program_result_class(function, program, b, false), target, run->scalar,
                                                             !run->lanes->tier1_no_rematerialize, run->lanes->tier1_gvn, run->verify, run->sources, lane->scratch,
                                                             &run->codes[b], &run->tier1_counts[b], fault);
+    check_tier1_work_end(&lane->tier1->working);
     // A held body (#2541 step 2) has no outcome yet: the last pass's, or none for a dead one.
     outcome = outcome.held ? outcome : check_tier1_policy(outcome, run->lanes->tier1_strict);
     run->tier1_outcomes[b] = outcome.held ? (CheckTier1Outcome){ 0 } : outcome;
@@ -5404,6 +5422,11 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     const bool tier1 = valid && count != 0 && lanes != NULL && lanes->tier1;
     run.tier1_outcomes = tier1 ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckTier1Outcome, count) : 0;
     run.tier1_counts = tier1 ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckTier1Counts, count) : 0;
+    run.tier1_work = tier1 && lanes->tier1_work ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckTier1Work, count) : 0;
+    if (run.tier1_work != NULL)
+    {
+        memset(run.tier1_work, 0, (uint64_t)count * sizeof(CheckTier1Work));
+    }
     const bool vectorize = tier1 && (lanes->tier1_passes & BUSTER_CHECK_TIER1_PASS_VECTORIZE) != 0;
     // Loop store motion (#3309): the unit's distinct objects, and the bodies with a volatile expression, which keep
     // every access (the typed stream's indirect accesses have no flag for it, #2805). A unit that lists no symbol
@@ -5482,7 +5505,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         result->status = check_tier1_ready ? result->status : CHECK_PROGRAM_BACKEND;
     }
     valid = valid && (count == 0 || (run.codes != 0 && run.bodies != 0)) && (frames == 0 || run.frames != 0) && run.costs != 0 &&
-            (!tier1 || (run.tier1_outcomes != 0 && run.tier1_counts != 0 && check_tier1_ready)) && (!guarded || run.vectorize_volatile != NULL);
+            (!tier1 || (run.tier1_outcomes != 0 && run.tier1_counts != 0 && check_tier1_ready && (!lanes->tier1_work || run.tier1_work != NULL))) && (!guarded || run.vectorize_volatile != NULL);
     uint64_t total = 0;
     uint64_t largest = 0;
     for (uint32_t b = 0; valid && b < count; b += 1)
@@ -7648,6 +7671,17 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
             lanes->tier1_report.store_motion[k] += compiled ? counts->store_motion[k] : 0;
         }
     }
+    // --tier1-work (#4400): every body's instructions, a held or dead one's too, whose summary the pipeline still built.
+    for (uint32_t b = 0; run.tier1_work != NULL && b < report_end; b += 1)
+    {
+        const CheckTier1Work* work = &run.tier1_work[b];
+        lanes->tier1_report.work_functions += 1;
+        lanes->tier1_report.work_failed += work->failed != 0;
+        for (uint32_t k = 0; k < CHECK_TIER1_WORK_COUNT; k += 1)
+        {
+            lanes->tier1_report.work[k] += work->failed != 0 ? 0 : work->instructions[k];
+        }
+    }
     if (!valid)
     {
         const CheckProgramStatus status = result->status == CHECK_PROGRAM_OK ? CHECK_PROGRAM_RESOURCE : result->status;
@@ -7681,6 +7715,18 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         {
             check_tier1_print_refusal(lanes->tier1_refusals, result->link.names.bytes[name], result->link.names.length[name], run.tier1_outcomes[b]);
         }
+    }
+    // With --tier1-function-work (#4400), each body in source order: the tier its code is of (none for a body the
+    // inlining left without code), its typed entries, its optimized function's instructions, its records and its
+    // instructions by part.
+    for (uint32_t b = 0; valid && run.tier1_work != NULL && lanes->tier1_function_work != NULL && b < count; b += 1)
+    {
+        const SymbolId symbol = check_program_body_symbol(program, b);
+        const NameId name = symbol < result->link.symbols.count ? result->link.symbols.name[symbol] : 0;
+        const bool left = dead != NULL && dead[b] != 0;
+        const bool compiled = !left && run.tier1_outcomes[b].category == CHECK_TIER1_SUCCESS;
+        check_tier1_print_work(lanes->tier1_function_work, name != 0 ? result->link.names.bytes[name] : NULL, name != 0 ? result->link.names.length[name] : 0,
+                               left ? "none" : compiled ? "tier1" : "tier0", run.lowered->functions[b].count, compiled ? run.tier1_counts[b].records : 0, &run.tier1_work[b]);
     }
     arena_pop_to(scratch, temporary);
     if (timing)
