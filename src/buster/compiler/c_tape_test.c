@@ -5503,6 +5503,60 @@ static bool tape_test_dependency_rules(TapeTestPaths* paths, const char* tape_lo
     return ok;
 }
 
+// __FILE__ in a header that a quoted name includes, when the main file is named without a directory (#4368): clang and
+// the full pipeline join the includer's directory, "." for this file, to the name, so the header's name is "./inc/h.h".
+// The unit runs in its directory, compiled as "a.c".
+static bool tape_test_file_name(const TapeTestPaths* paths)
+{
+    static const char header[] = "const char* header_file_name(void) { return __FILE__; }\n";
+    static const char source[] = "#include \"inc/h.h\"\n"
+                                 "static const char want[] = \"./inc/h.h\";\n"
+                                 "long run(long x)\n"
+                                 "{\n"
+                                 "    const char* name = header_file_name();\n"
+                                 "    long i = 0;\n"
+                                 "    while (name[i] != 0 && name[i] == want[i])\n"
+                                 "    {\n"
+                                 "        i += 1;\n"
+                                 "    }\n"
+                                 "    return name[i] == 0 && want[i] == 0 ? x : -1;\n"
+                                 "}\n";
+    char directory[sizeof(paths->source) + 16];
+    char inc[sizeof(paths->source) + 32];
+    char header_path[sizeof(paths->source) + 48];
+    char source_path[sizeof(paths->source) + 48];
+    char cwd[4096];
+    snprintf(directory, sizeof(directory), "%s.file", paths->source);
+    snprintf(inc, sizeof(inc), "%s/inc", directory);
+    snprintf(header_path, sizeof(header_path), "%s/h.h", inc);
+    snprintf(source_path, sizeof(source_path), "%s/a.c", directory);
+    bool ok = getcwd(cwd, sizeof(cwd)) != NULL;
+    ok = ok && (mkdir(directory, 0700) == 0 || errno == EEXIST);
+    ok = ok && (mkdir(inc, 0700) == 0 || errno == EEXIST);
+    ok = ok && tape_test_write(header_path, header, sizeof(header) - 1u) && tape_test_write(source_path, source, sizeof(source) - 1u);
+    ok = ok && chdir(directory) == 0;
+    if (ok)
+    {
+        TapeTestPaths bare = *paths;
+        uint64_t size = 0;
+        (void)snprintf(bare.source, sizeof(bare.source), "a.c");
+        uint8_t* const object = tape_test_objects(&bare, "a header's __FILE__ in a bare main file", &size);
+        const bool passed = object != NULL && tape_test_call(object, size, "a header's __FILE__ in a bare main file", 7, 7);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: __FILE__ of a header a quoted name includes, from a main file without a directory, is not ./inc/h.h\n");
+        }
+        free(object);
+        ok = passed;
+    }
+    ok = chdir(cwd) == 0 && ok;
+    (void)unlink(header_path);
+    (void)unlink(source_path);
+    (void)rmdir(inc);
+    (void)rmdir(directory);
+    return ok;
+}
+
 // The command-line target selects POPCNT. A function with an overriding declaration stays baseline-safe.
 static bool tape_test_popcount_target(TapeTestPaths* paths, const char* tape_log)
 {
@@ -6664,6 +6718,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         ok = tape_test_search(&paths, directory) && ok;
         ok = tape_test_lazy(&paths, directory) && ok;
+        ok = tape_test_file_name(&paths) && ok;
     }
     if (started && ok)
     {
