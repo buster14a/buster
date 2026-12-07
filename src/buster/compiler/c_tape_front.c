@@ -14142,7 +14142,17 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         const char* const path = request->includes[i - 1u];
         if (path != NULL && path[0] != 0)
         {
-            ok = front_named_file(F, path, false, false);
+            // A relative forced include is named "./" + its name, as clang names it (the working directory's ".", #4368):
+            // its __FILE__ and its dependency rule spell it so. An absolute one is as written.
+            char spelled[BUSTER_FRONT_NAME_BYTES];
+            const uint64_t length = strlen(path);
+            const bool joined = path[0] != '/' && length + 3u <= sizeof(spelled);
+            if (joined)
+            {
+                memcpy(spelled, "./", 2u);
+                memcpy(spelled + 2u, path, length + 1u);
+            }
+            ok = front_named_file(F, joined ? spelled : path, false, false);
             F->files[F->file_depth - 1u].observe = (uint8_t)(F->collecting && ok);
         }
     }
