@@ -3026,6 +3026,30 @@ static __attribute__((noinline, cold)) void tape_cc_call_record(TapeCC* cc, uint
     }
 }
 
+// A format attribute's string index and first data argument (TapeAttributes.format_args) on a function of `type`:
+// the string a parameter that points to a character type, and the arguments the variadic ones after the last named
+// parameter, or none (0). Anything else is clang's error ("out of bounds", "not a string type", "requires variadic"),
+// or wider: an old-style function's (#4343).
+static __attribute__((noinline, cold)) void tape_cc_format_attribute_check(TapeCC* cc, uint32_t type, uint32_t format_args)
+{
+    const uint32_t index = format_args & 0xffffu;
+    const uint32_t first = format_args >> 16;
+    const TapeType* const function = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    const bool prototyped = (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && function->kind == TAPE_TYPE_FUNCTION && (function->flags & BUSTER_TAPE_TYPE_OLD_STYLE) == 0;
+    const bool variadic = (function->flags & BUSTER_TAPE_TYPE_VARIADIC) != 0;
+    bool ok = prototyped && index >= 1u && index <= function->count && (first == 0 || (variadic && first == function->count + 1u));
+    if (ok)
+    {
+        const uint32_t parameter = cc->params[function->first + index - 1u];
+        const uint32_t basic = (parameter & BUSTER_TAPE_TYPE_DEPTH) != 0 ? tape_cc_format_basic(cc, tape_cc_pointee(cc, parameter)) : TAPE_BASIC_COUNT;
+        ok = basic == TAPE_BASIC_CHAR || basic == TAPE_BASIC_SCHAR || basic == TAPE_BASIC_UCHAR;
+    }
+    if (!ok)
+    {
+        tape_cc_bail(cc, "a format attribute whose arguments the function's parameters don't have");
+    }
+}
+
 // The object symbol of a name with linkage, made at its first declaration.
 // A typedef named again at file scope with another handle (#3820): it must be the same type, which arrays and
 // functions (fresh entries at each declaration) can be with another handle; an array's size and a function's prototype
@@ -3318,6 +3342,14 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     if ((flags & BUSTER_TAPE_ATTR_RODATA) != 0)
     {
         symbol->extra_flags |= BUSTER_TAPE_SYM_NAMED_SECTION;
+    }
+    if (__builtin_expect((attributes->format_args | spec->attributes.format_args) != 0, 0) && is_function)
+    {
+        tape_cc_format_attribute_check(cc, type, attributes->format_args != 0 ? attributes->format_args : spec->attributes.format_args);
+        if (attributes->format_args != 0 && spec->attributes.format_args != 0)
+        {
+            tape_cc_format_attribute_check(cc, type, spec->attributes.format_args);
+        }
     }
     if (__builtin_expect((attributes->format | spec->attributes.format | attributes->nonnull | spec->attributes.nonnull) != 0, 0) && is_function && sym != 0)
     {
@@ -4627,6 +4659,7 @@ static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* c
         const uint32_t type = declarator.type;
         const uint32_t wanted_align = declarator.attributes.aligned > spec->attributes.aligned ? declarator.attributes.aligned : spec->attributes.aligned;
         if (name == 0 || tape_cc_class(cc, type) == TAPE_CLASS_FUNCTION || spec->storage == TAPE_STORAGE_TYPEDEF || (local && spec->storage == TAPE_STORAGE_NONE) ||
+            spec->storage == TAPE_STORAGE_AUTO || spec->storage == TAPE_STORAGE_REGISTER ||
             tape_cc_function_specified(spec) ||
             ((declarator.attributes.mode | spec->attributes.mode) != 0) || ((declarator.attributes.flags | spec->attributes.flags) & BUSTER_TAPE_ATTR_RODATA) != 0)
         {
