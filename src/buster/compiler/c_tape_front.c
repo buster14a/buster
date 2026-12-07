@@ -5842,6 +5842,7 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
         const uint32_t variadic = (macro->flags & BUSTER_FRONT_MACRO_VARIADIC) != 0 ? macro->parameter_count - 1u : UINT32_MAX;
         uint32_t pastes = 0;        // ## operators read whose right operand hasn't come
         bool left_empty = false;    // the last item was an argument without tokens before a ##: it takes that ## with it
+        bool paste_left_empty = false; // the last ## had such a left operand: the item after it takes the white space it had
         for (uint32_t k = 0; ok && k < count; k += 1)
         {
             const uint8_t kind = F->body_kinds[body + k];
@@ -5851,6 +5852,7 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
             if (kind == TAPE_FRONT_PASTE)
             {
                 pastes += left_empty ? 0u : 1u;
+                paste_left_empty = left_empty;
                 left_empty = false;
             }
             else if (kind < TAPE_FRONT_FIRST && pastes == 0 && !(k != 0 && F->body_kinds[body + k - 1u] == TAPE_FRONT_PASTE))
@@ -5886,6 +5888,8 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
                 FrontTok single;
                 uint32_t parameter = UINT32_MAX;
                 bool absent = false;
+                const bool takes_left_space = paste_left_empty;   // a placemarker on the left: its white space is the result's
+                paste_left_empty = false;
                 if (kind == TAPE_FRONT_PARAMETER)
                 {
                     parameter = F->body_data[body + k];
@@ -5949,7 +5953,11 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
                     {
                         pastes -= 1;
                     }
-                    carry_space = carry_space || (flags & BUSTER_FRONT_TOK_SPACE) != 0;
+                    // A placemarker on the right takes nothing: the left operand, which the result is, keeps its white space.
+                    if (k == 0 || F->body_kinds[body + k - 1u] != TAPE_FRONT_PASTE)
+                    {
+                        carry_space = carry_space || (flags & BUSTER_FRONT_TOK_SPACE) != 0;
+                    }
                 }
                 else if (pastes != 0)
                 {
@@ -5981,6 +5989,11 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
                     {
                         // An argument's first token has the white space its parameter had in the body.
                         out[0].flags = (uint8_t)((out[0].flags & ~BUSTER_FRONT_TOK_SPACE) | (flags & BUSTER_FRONT_TOK_SPACE));
+                    }
+                    if (from == 0 && takes_left_space)
+                    {
+                        // A ## with an empty left operand: the result's white space is the placemarker's, not the right one's.
+                        out[0].flags = (uint8_t)(out[0].flags & ~BUSTER_FRONT_TOK_SPACE);
                     }
                     out[0].flags = (uint8_t)(out[0].flags | (carry_space ? BUSTER_FRONT_TOK_SPACE : 0u));
                     carry_space = false;
