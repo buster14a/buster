@@ -94,9 +94,12 @@
 //
 // The symbols to match are tested 16 at a time against a filter of the runtime's names (their hashes and the filter's
 // words gathered), and those to bind selected 64 at a time from their columns; each object joins as a block of
-// columns: copies, with the ids moved eight or sixteen at a time, the symbols that join new compressed into place, and
-// the targets of its fixups moved by scalar loads in a pass of their own. An object with a COMDAT group to discard
-// maps its kept records instead (bind_join_records); fixups follow that map in packets.
+// columns: copies, with the ids moved eight or sixteen at a time, its symbols' link symbols gathered by their names'
+// entries, the symbols that join new compressed into place, and the targets of its fixups moved by scalar loads in a
+// pass of their own. An object with a COMDAT group to discard
+// joins in the same passes, with what is discarded compressed out of each table as it is copied: its atoms sixteen at
+// a time (bind_join_kept_atoms), its symbols in their batches, its priorities, and its fixups a kept atom's range at a
+// time, their targets and wide addends gathered (bind_join_kept_fixups).
 // For a static runtime, the closure in frontier rounds over a bitset of the members: each round's references 16 at a
 // time, the members they load compressed onto a list and marked a byte each after the round, and the next round's
 // members 64 at a time from the marks; past BUSTER_BIND_BLOCKED names that the program and a member both define, from
@@ -112,8 +115,8 @@
 //   - API: BindError, BindOverride, Bind and the entry points' prototypes.
 //   - Matching: bind_lane_mask, bind_visibility_rank, bind_fail, bind_name_symbol, bind_take_name, bind_match_filter
 //     and bind_match.
-//   - Joining an object: bind_visibility, bind_install, bind_merge, bind_piece_fits, bind_join_block, bind_join_record_fixups, bind_join_records,
-//     bind_discards and bind_join.
+//   - Joining an object: bind_visibility, bind_install, bind_merge, bind_piece_fits, bind_join_kept_atoms, bind_join_kept_fixups,
+//     bind_join_block, bind_discards and bind_join.
 //   - Binding: bind_relaxed_name, bind_referring_member, bind_resolve_symbol, bind_resolve,
 //     bind_members, bind_keep_imports, bind_keep_as_needed, bind_find_exports, bind_exported_lanes,
 //     bind_shared_exports, BindLibraryEdges, bind_library_edges, bind_library_satisfy, bind_library_satisfied_vector,
@@ -557,8 +560,138 @@ static void bind_clear(void* to, uint64_t bytes)
     }
 }
 
-// An object's join: each table's columns copied as a block (see the orientation comment).
-static void bind_join_block(Bind* bind, Link* link, const RuntimePieceView* view, const RuntimePiece* records)
+// The atoms of a piece that discards some (`discarded`, a bit per atom of the piece, in words of 64): the `count` from
+// `begin` of `source` but those, each column compressed onto the link's sixteen atoms at a time, with the units after
+// `unit_base` and, for a borrowed link, the bytes moved by `byte_delta`. A kept atom's fixups' range is the piece's
+// until bind_join_kept_fixups places it. `map`, with room for a batch past `count`, gets each atom's id in the link, 0
+// for a discarded one, and `first_map` the first sixteen of those. Returns how many it kept; the link's count is its
+// caller's.
+static uint32_t bind_join_kept_atoms(Link* link, const LinkAtoms* source, AtomId begin, uint32_t count, const uint64_t* discarded, uint32_t unit_base, uint64_t byte_delta, AtomId* map,
+                                     __m512i* first_map)
+{
+    LinkAtoms* atoms = &link->atoms;
+    const AtomId first = atoms->count;
+    const __m512i lane_index = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+    const __m512i delta = _mm512_set1_epi64((long long)byte_delta);
+    uint32_t kept_count = 0;
+    for (uint32_t i = 0; i < count; i += 16)
+    {
+        const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, count - i < 16 ? count - i : 16);
+        const __mmask16 kept = (__mmask16)(lanes & ~(discarded[i / 64] >> (i % 64)));
+        const uint32_t n = (uint32_t)__builtin_popcount(kept);
+        const __mmask16 placed = (__mmask16)_bzhi_u32(0xffff, n);
+        const AtomId from = begin + i;
+        const AtomId to = first + kept_count;
+        // A batch that keeps no atom, as a member of one atom that discards it has, loads and stores none.
+        if (kept != 0)
+        {
+            const __mmask8 kept_low = (__mmask8)kept;
+            const __mmask8 kept_high = (__mmask8)(kept >> 8);
+            const uint32_t low = (uint32_t)__builtin_popcount(kept_low);
+            const __m512i classes = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(lanes, source->class + from));
+            const __m512i alignments = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(lanes, source->alignment_log2 + from));
+            const __m512i units = _mm512_add_epi32(_mm512_maskz_loadu_epi32(lanes, source->unit + from), _mm512_set1_epi32((int)unit_base));
+            const __m512i fixup_begins = _mm512_maskz_loadu_epi32(lanes, source->fixup_begin + from);
+            const __m512i fixup_counts = _mm512_maskz_loadu_epi32(lanes, source->fixup_count + from);
+            const __m512i sizes_low = _mm512_maskz_loadu_epi64((__mmask8)lanes, source->size + from);
+            const __m512i sizes_high = _mm512_maskz_loadu_epi64((__mmask8)(lanes >> 8), source->size + from + 8);
+            const __m512i offsets_low = _mm512_maskz_loadu_epi64((__mmask8)lanes, source->bytes + from);
+            const __m512i offsets_high = _mm512_maskz_loadu_epi64((__mmask8)(lanes >> 8), source->bytes + from + 8);
+            const __m512i bytes_low = _mm512_mask_add_epi64(offsets_low, _mm512_test_epi64_mask(offsets_low, offsets_low), offsets_low, delta);
+            const __m512i bytes_high = _mm512_mask_add_epi64(offsets_high, _mm512_test_epi64_mask(offsets_high, offsets_high), offsets_high, delta);
+            _mm_mask_storeu_epi8(atoms->class + to, placed, _mm512_cvtepi32_epi8(_mm512_maskz_compress_epi32(kept, classes)));
+            _mm_mask_storeu_epi8(atoms->alignment_log2 + to, placed, _mm512_cvtepi32_epi8(_mm512_maskz_compress_epi32(kept, alignments)));
+            _mm512_mask_storeu_epi32(atoms->unit + to, placed, _mm512_maskz_compress_epi32(kept, units));
+            _mm512_mask_storeu_epi32(atoms->fixup_begin + to, placed, _mm512_maskz_compress_epi32(kept, fixup_begins));
+            _mm512_mask_storeu_epi32(atoms->fixup_count + to, placed, _mm512_maskz_compress_epi32(kept, fixup_counts));
+            _mm512_mask_storeu_epi64(atoms->size + to, (__mmask8)bind_lane_mask(low), _mm512_maskz_compress_epi64(kept_low, sizes_low));
+            _mm512_mask_storeu_epi64(atoms->size + to + low, (__mmask8)bind_lane_mask(n - low), _mm512_maskz_compress_epi64(kept_high, sizes_high));
+            _mm512_mask_storeu_epi64(atoms->bytes + to, (__mmask8)bind_lane_mask(low), _mm512_maskz_compress_epi64(kept_low, bytes_low));
+            _mm512_mask_storeu_epi64(atoms->bytes + to + low, (__mmask8)bind_lane_mask(n - low), _mm512_maskz_compress_epi64(kept_high, bytes_high));
+        }
+        // A whole batch, on a cache line's boundary, so that the loads of single ids that follow are forwarded it: a
+        // masked store's aren't.
+        const __m512i ids = _mm512_maskz_expand_epi32(kept, _mm512_add_epi32(lane_index, _mm512_set1_epi32((int)to)));
+        _mm512_store_si512(map + i, ids);
+        if (i == 0)
+        {
+            *first_map = ids;
+        }
+        kept_count += n;
+    }
+    return kept_count;
+}
+
+// The fixups of a piece that discards atoms: each kept atom's range of `from`'s, in atom order, copied after the link's
+// sixteen fixups at a time, and the atom's range (bind_join_kept_atoms' atoms, from `atom_first`) placed there. A
+// fixup's target goes through the piece's symbols' link symbols (`taken`, by the symbol's index in the piece), and its
+// wide addend, which a gather reads, to the link's next. Returns false if a kept fixup's target is a local symbol of a
+// discarded atom, which has no link symbol.
+static bool bind_join_kept_fixups(Link* link, const Link* from, AtomId atom_begin, uint32_t atom_count, const uint64_t* discarded, AtomId atom_first, SymbolId symbol_begin,
+                                  const SymbolId* taken)
+{
+    LinkFixups* fixups = &link->fixups;
+    const LinkFixups* source = &from->fixups;
+    const __m512i lane_index = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+    AtomId to = atom_first;
+    FixupId placed = fixups->count;
+    uint32_t wide_count = fixups->wide_count;
+    uint32_t missing = 0;
+    for (uint32_t i = 0; i < atom_count; i += 64)
+    {
+        const uint64_t atoms = _bzhi_u64(UINT64_MAX, atom_count - i < 64 ? atom_count - i : 64);
+        for (uint64_t kept = atoms & ~discarded[i / 64]; kept != 0; kept &= kept - 1)
+        {
+            const AtomId atom = atom_begin + i + (uint32_t)__builtin_ctzll(kept);
+            const uint32_t range = from->atoms.fixup_count[atom];
+            const FixupId first = from->atoms.fixup_begin[atom];
+            link->atoms.fixup_begin[to] = range != 0 ? placed : first;
+            to += 1;
+            for (uint32_t f = 0; f < range; f += 16)
+            {
+                const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, range - f < 16 ? range - f : 16);
+                const __m512i kinds = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(lanes, source->kind + first + f));
+                const __m512i offsets = _mm512_maskz_loadu_epi32(lanes, source->offset + first + f);
+                __m512i addends = _mm512_maskz_loadu_epi32(lanes, source->addend + first + f);
+                const __m512i targets = _mm512_maskz_loadu_epi32(lanes, source->target + first + f);
+                const __mmask16 wide = _mm512_test_epi32_mask(kinds, _mm512_set1_epi32(BUSTER_LINK_FIXUP_WIDE));
+                if (wide != 0)
+                {
+                    // Each wide addend, by its index in the piece's side table, to the link's next entries, in fixup order.
+                    const __mmask8 wide_low = (__mmask8)wide;
+                    const __mmask8 wide_high = (__mmask8)(wide >> 8);
+                    const uint32_t low = (uint32_t)__builtin_popcount(wide_low);
+                    const uint32_t high = (uint32_t)__builtin_popcount(wide_high);
+                    const __m512i values_low = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), wide_low, _mm512_castsi512_si256(addends), source->wide_addends, sizeof(int64_t));
+                    const __m512i values_high = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), wide_high, _mm512_extracti64x4_epi64(addends, 1), source->wide_addends, sizeof(int64_t));
+                    _mm512_mask_storeu_epi64(fixups->wide_addends + wide_count, (__mmask8)bind_lane_mask(low), _mm512_maskz_compress_epi64(wide_low, values_low));
+                    _mm512_mask_storeu_epi64(fixups->wide_addends + wide_count + low, (__mmask8)bind_lane_mask(high), _mm512_maskz_compress_epi64(wide_high, values_high));
+                    addends = _mm512_mask_expand_epi32(addends, wide, _mm512_add_epi32(lane_index, _mm512_set1_epi32((int)wide_count)));
+                    wide_count += low + high;
+                }
+                const __m512i symbols = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, _mm512_sub_epi32(targets, _mm512_set1_epi32((int)symbol_begin)), taken, sizeof(SymbolId));
+                missing |= _mm512_mask_testn_epi32_mask(lanes, symbols, symbols);
+                _mm512_mask_storeu_epi32(fixups->offset + placed + f, lanes, offsets);
+                _mm512_mask_storeu_epi32(fixups->addend + placed + f, lanes, addends);
+                _mm512_mask_storeu_epi32(fixups->target + placed + f, lanes, symbols);
+                _mm_mask_storeu_epi8(fixups->kind + placed + f, lanes, _mm512_cvtepi32_epi8(kinds));
+            }
+            placed += range;
+        }
+    }
+    fixups->count = placed;
+    fixups->wide_count = wide_count;
+    return missing == 0;
+}
+
+// An object's join: each table's columns copied as a block (see the orientation comment). `discarded`, when the piece
+// has a COMDAT group that doesn't join, marks its atoms in such groups (a bit per atom, by its index in the piece):
+// they join with no atom, fixups or priorities, their symbols' definitions join as references, and their local symbols
+// don't join, so that a fixup to one from an atom that joins is an error (BIND_ERROR_DISCARDED), and the link then one
+// to abandon. What is discarded is compressed out of each table as it is copied: the atoms sixteen at a time
+// (bind_join_kept_atoms), the symbols in their batches, the priorities, and the fixups a kept atom's range at a time
+// (bind_join_kept_fixups).
+static void bind_join_block(Bind* bind, Link* link, const RuntimePieceView* view, const RuntimePiece* records, const uint64_t* discarded)
 {
     const Runtime* runtime = bind->runtime;
     const Link* from = &view->link;
@@ -578,6 +711,7 @@ static void bind_join_block(Bind* bind, Link* link, const RuntimePieceView* view
     const uint32_t atom_delta = atom_first - begin.atoms;
     const uint32_t fixup_delta = fixup_first - begin.fixups;
     const uint32_t wide_delta = link->fixups.wide_count - begin.wide_addends;
+    const bool discarding = discarded != 0;
 
     // Names: the piece's bytes are one run in the runtime's name arena. In a borrowed link their pointers can refer
     // straight into the snapshot, which already outlives the link's atom bytes.
@@ -602,65 +736,80 @@ static void bind_join_block(Bind* bind, Link* link, const RuntimePieceView* view
     bind_copy(link->names.hash + name_first, from->names.hash + begin.names, name_count * sizeof(uint64_t));
     link->names.count += name_count;
 
-    // Atoms: units and fixup ranges moved sixteen at a time.
+    // Atoms: units and fixup ranges moved sixteen at a time; the kept ones compressed from the piece where it discards
+    // some, with each of the piece's atoms' ids in the link (0 for a discarded one).
     LinkAtoms* atoms = &link->atoms;
-    bind_copy(atoms->class + atom_first, from->atoms.class + begin.atoms, atom_count);
-    bind_copy(atoms->alignment_log2 + atom_first, from->atoms.alignment_log2 + begin.atoms, atom_count);
-    bind_copy(atoms->size + atom_first, from->atoms.size + begin.atoms, atom_count * sizeof(uint64_t));
-    bind_copy(atoms->fixup_count + atom_first, from->atoms.fixup_count + begin.atoms, atom_count * sizeof(uint32_t));
-    // A runtime atom's section isn't one of the program's, and the snapshot doesn't keep its name: no __start_ or
-    // __stop_ reference can bound it (the runtime's sections' names aren't C identifiers).
-    bind_clear(atoms->section + atom_first, atom_count * sizeof(*atoms->section));
-    bind_clear(atoms->address + atom_first, atom_count * sizeof(uint64_t));
-    for (uint32_t i = 0; i < atom_count; i += 16)
+    Scratch scratch = scratch_begin(bind->bytes);
+    // On a cache line's boundary, as bind_join_kept_atoms stores it sixteen ids at a time and the symbols' gathers
+    // that follow are forwarded a store within a line.
+    AtomId* atom_map = discarding ? arena_push(scratch.arena, ((uint64_t)atom_count + 16) * sizeof(AtomId), 64) : 0;
+    const bool mapped = !discarding || atom_map != 0;
+    // A piece of up to sixteen atoms, as a libc member with a group is, has its whole map in a register: its symbols'
+    // and priorities' atoms are a permute of it, where a gather would wait for the map's store ("SIMD and Zen 5" in
+    // docs/coding-style.md).
+    __m512i atom_map_first = _mm512_setzero_si512();
+    const bool map_in_register = atom_count <= 16;
+    uint32_t joined_atoms = 0;
+    if (!discarding)
     {
-        const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, atom_count - i < 16 ? atom_count - i : 16);
-        const __m512i units = _mm512_maskz_loadu_epi32(lanes, from->atoms.unit + begin.atoms + i);
-        _mm512_mask_storeu_epi32(atoms->unit + atom_first + i, lanes, _mm512_add_epi32(units, _mm512_set1_epi32((int)bind->unit_base)));
-        const __m512i counts = _mm512_maskz_loadu_epi32(lanes, from->atoms.fixup_count + begin.atoms + i);
-        const __m512i firsts = _mm512_maskz_loadu_epi32(lanes, from->atoms.fixup_begin + begin.atoms + i);
-        const __mmask16 ranged = _mm512_test_epi32_mask(counts, counts);
-        _mm512_mask_storeu_epi32(atoms->fixup_begin + atom_first + i, lanes, _mm512_mask_add_epi32(firsts, ranged, firsts, _mm512_set1_epi32((int)fixup_delta)));
-    }
-    if (borrow)
-    {
+        bind_copy(atoms->class + atom_first, from->atoms.class + begin.atoms, atom_count);
+        bind_copy(atoms->alignment_log2 + atom_first, from->atoms.alignment_log2 + begin.atoms, atom_count);
+        bind_copy(atoms->size + atom_first, from->atoms.size + begin.atoms, atom_count * sizeof(uint64_t));
+        bind_copy(atoms->fixup_count + atom_first, from->atoms.fixup_count + begin.atoms, atom_count * sizeof(uint32_t));
+        for (uint32_t i = 0; i < atom_count; i += 16)
+        {
+            const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, atom_count - i < 16 ? atom_count - i : 16);
+            const __m512i units = _mm512_maskz_loadu_epi32(lanes, from->atoms.unit + begin.atoms + i);
+            _mm512_mask_storeu_epi32(atoms->unit + atom_first + i, lanes, _mm512_add_epi32(units, _mm512_set1_epi32((int)bind->unit_base)));
+            const __m512i counts = _mm512_maskz_loadu_epi32(lanes, from->atoms.fixup_count + begin.atoms + i);
+            const __m512i firsts = _mm512_maskz_loadu_epi32(lanes, from->atoms.fixup_begin + begin.atoms + i);
+            const __mmask16 ranged = _mm512_test_epi32_mask(counts, counts);
+            _mm512_mask_storeu_epi32(atoms->fixup_begin + atom_first + i, lanes, _mm512_mask_add_epi32(firsts, ranged, firsts, _mm512_set1_epi32((int)fixup_delta)));
+        }
         const __m512i delta = _mm512_set1_epi64((long long)runtime->byte_delta);
-        for (uint32_t i = 0; i < atom_count; i += BUSTER_BIND_BATCH)
+        for (uint32_t i = 0; borrow && i < atom_count; i += BUSTER_BIND_BATCH)
         {
             const __mmask8 lanes = (__mmask8)bind_lane_mask(atom_count - i < BUSTER_BIND_BATCH ? atom_count - i : BUSTER_BIND_BATCH);
             const __m512i offsets = _mm512_maskz_loadu_epi64(lanes, from->atoms.bytes + begin.atoms + i);
             const __mmask8 present = _mm512_test_epi64_mask(offsets, offsets);
             _mm512_mask_storeu_epi64(atoms->bytes + atom_first + i, lanes, _mm512_mask_add_epi64(offsets, present, offsets, delta));
         }
+        joined_atoms = atom_count;
     }
-    else
+    else if (mapped)
     {
-        for (uint32_t i = 0; i < atom_count; i += 1)
+        joined_atoms = bind_join_kept_atoms(link, &from->atoms, begin.atoms, atom_count, discarded, bind->unit_base, runtime->byte_delta, atom_map, &atom_map_first);
+    }
+    // A runtime atom's section isn't one of the program's, and the snapshot doesn't keep its name: no __start_ or
+    // __stop_ reference can bound it (the runtime's sections' names aren't C identifiers).
+    bind_clear(atoms->section + atom_first, joined_atoms * sizeof(*atoms->section));
+    bind_clear(atoms->address + atom_first, joined_atoms * sizeof(uint64_t));
+    // A link that doesn't borrow takes a copy of each joined atom's bytes, an allocation an atom.
+    AtomId copied = atom_first;
+    for (uint32_t i = 0; !borrow && mapped && i < atom_count; i += 1)
+    {
+        const AtomId atom = begin.atoms + i;
+        const bool joins = !discarding || (discarded[i / 64] >> (i % 64) & 1) == 0;
+        const uint8_t* bytes = joins ? runtime_view_atom_bytes(runtime, view, atom) : 0;
+        uint8_t* placed = bytes != 0 ? arena_push(bind->bytes, from->atoms.size[atom], (uint64_t)1 << from->atoms.alignment_log2[atom]) : 0;
+        if (bytes != 0)
         {
-            const AtomId atom = begin.atoms + i;
-            const uint8_t* bytes = runtime_view_atom_bytes(runtime, view, atom);
-            uint8_t* placed = bytes != 0 ? arena_push(bind->bytes, from->atoms.size[atom], (uint64_t)1 << from->atoms.alignment_log2[atom]) : 0;
-            if (bytes != 0)
-            {
-                memcpy(placed, bytes, from->atoms.size[atom]);
-            }
-            atoms->bytes[atom_first + i] = placed;
+            memcpy(placed, bytes, from->atoms.size[atom]);
+        }
+        if (joins)
+        {
+            atoms->bytes[copied] = placed;
+            copied += 1;
         }
     }
-    atoms->count += atom_count;
+    atoms->count += joined_atoms;
 
-    // Symbols: each one's link symbol, if its name has one, by scalar loads in a pass of their own; then eight at a time,
-    // those without one compressed into place with their name and atom ids moved. The temporary becomes the piece's
-    // complete symbol map: old owners are below symbol_first and newly placed symbols start there. Every fixup targets
-    // a symbol of its own imported object, so this map lives only through the piece's fixups and is reused by the next
-    // join instead of touching a sparse runtime-wide map.
-    Scratch scratch = scratch_begin(bind->bytes);
-    SymbolId* taken = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, SymbolId, (uint64_t)symbol_count + BUSTER_BIND_BATCH);
-    for (uint32_t i = 0; taken != 0 && i < symbol_count; i += 1)
-    {
-        const uint32_t entry = symbol_names[begin.symbols + i];
-        taken[i] = entry != 0 ? bind->name_symbols[entry - 1] : 0;
-    }
+    // Symbols, eight at a time: each one's link symbol, if its name has one, gathered by its name's entry, and those
+    // without one compressed into place with their name and atom ids moved. The temporary becomes the piece's complete
+    // symbol map: old owners are below symbol_first and newly placed symbols start there. Every fixup targets a symbol
+    // of its own imported object, so this map lives only through the piece's fixups and is reused by the next join
+    // instead of touching a sparse runtime-wide map.
+    SymbolId* taken = mapped ? arena_push(scratch.arena, ((uint64_t)symbol_count + BUSTER_BIND_BATCH) * sizeof(SymbolId), 64) : 0;
     LinkSymbols* symbols = &link->symbols;
     const __m512i lane_index = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
     uint32_t added = 0;
@@ -669,26 +818,51 @@ static void bind_join_block(Bind* bind, Link* link, const RuntimePieceView* view
         const uint32_t n = symbol_count - i < BUSTER_BIND_BATCH ? symbol_count - i : BUSTER_BIND_BATCH;
         const __mmask8 lanes = (__mmask8)bind_lane_mask(n);
         const SymbolId first = begin.symbols + i;
-        const __m512i owner = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(lanes, taken + i));
-        const __mmask8 fresh = _mm512_mask_testn_epi64_mask(lanes, owner, owner);
-        const uint32_t fresh_count = (uint32_t)__builtin_popcount(fresh);
-        const __mmask8 placed = (__mmask8)bind_lane_mask(fresh_count);
+        const __m256i entries = _mm256_maskz_loadu_epi32(lanes, symbol_names + first);
+        const __mmask8 named = _mm256_test_epi32_mask(entries, entries);
+        // A batch of symbols without names, an object's local ones, gathers nothing: a gather issues its loads' work
+        // whatever its mask.
+        const __m256i owners = named != 0 ? _mm256_mmask_i32gather_epi32(_mm256_setzero_si256(), named, _mm256_sub_epi32(entries, _mm256_set1_epi32(1)), bind->name_symbols, sizeof(SymbolId))
+                                          : _mm256_setzero_si256();
+        const __m512i owner = _mm512_cvtepu32_epi64(owners);
+        __mmask8 fresh = _mm512_mask_testn_epi64_mask(lanes, owner, owner);
         const __m512i names = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(lanes, from->symbols.name + first));
         const __m512i atom_ids = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(lanes, from->symbols.atom + first));
+        const __mmask8 in_atom = _mm512_test_epi64_mask(atom_ids, atom_ids);
         const __m512i moved_names = _mm512_mask_add_epi64(names, _mm512_test_epi64_mask(names, names), names, _mm512_set1_epi64(name_delta));
-        const __m512i moved_atoms = _mm512_mask_add_epi64(atom_ids, _mm512_test_epi64_mask(atom_ids, atom_ids), atom_ids, _mm512_set1_epi64(atom_delta));
+        __m512i moved_atoms = _mm512_mask_add_epi64(atom_ids, in_atom, atom_ids, _mm512_set1_epi64(atom_delta));
+        __m512i values = _mm512_maskz_loadu_epi64(lanes, from->symbols.value + first);
+        __m512i sizes = _mm512_maskz_loadu_epi64(lanes, from->symbols.size + first);
+        const __m512i flags = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(lanes, from->symbols.flags + first));
+        __m512i sources = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(lanes, from->symbols.source + first));
+        if (discarding)
+        {
+            // A symbol of a discarded atom: its local doesn't join, and its definition joins as a reference of its name.
+            const __m512i places = _mm512_sub_epi64(atom_ids, _mm512_set1_epi64(begin.atoms));
+            const __m256i mapped_atoms = map_in_register ? _mm512_castsi512_si256(_mm512_permutexvar_epi32(_mm512_castsi256_si512(_mm512_cvtepi64_epi32(places)), atom_map_first))
+                                                         : _mm512_mask_i64gather_epi32(_mm256_setzero_si256(), in_atom, places, atom_map, sizeof(AtomId));
+            moved_atoms = _mm512_maskz_cvtepu32_epi64(in_atom, mapped_atoms);
+            const __mmask8 dropped = (__mmask8)(in_atom & _mm512_testn_epi64_mask(moved_atoms, moved_atoms));
+            const __mmask8 local = _mm512_cmpeq_epi64_mask(_mm512_and_si512(flags, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_BINDING)), _mm512_set1_epi64(BUSTER_LINK_SYMBOL_LOCAL));
+            fresh = (__mmask8)(fresh & ~(dropped & local));
+            values = _mm512_maskz_mov_epi64((__mmask8)~dropped, values);
+            sizes = _mm512_maskz_mov_epi64((__mmask8)~dropped, sizes);
+            sources = _mm512_mask_mov_epi64(sources, dropped, _mm512_set1_epi64(BUSTER_LINK_SOURCE_NONE));
+        }
+        const uint32_t fresh_count = (uint32_t)__builtin_popcount(fresh);
+        const __mmask8 placed = (__mmask8)bind_lane_mask(fresh_count);
         const SymbolId to = symbol_first + added;
         _mm256_mask_storeu_epi32(symbols->name + to, placed, _mm512_cvtepi64_epi32(_mm512_maskz_compress_epi64(fresh, moved_names)));
         _mm256_mask_storeu_epi32(symbols->atom + to, placed, _mm512_cvtepi64_epi32(_mm512_maskz_compress_epi64(fresh, moved_atoms)));
-        _mm512_mask_storeu_epi64(symbols->value + to, placed, _mm512_maskz_compress_epi64(fresh, _mm512_maskz_loadu_epi64(lanes, from->symbols.value + first)));
-        _mm512_mask_storeu_epi64(symbols->size + to, placed, _mm512_maskz_compress_epi64(fresh, _mm512_maskz_loadu_epi64(lanes, from->symbols.size + first)));
-        const __m512i flags = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(lanes, from->symbols.flags + first));
-        const __m512i sources = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(lanes, from->symbols.source + first));
+        _mm512_mask_storeu_epi64(symbols->value + to, placed, _mm512_maskz_compress_epi64(fresh, values));
+        _mm512_mask_storeu_epi64(symbols->size + to, placed, _mm512_maskz_compress_epi64(fresh, sizes));
         _mm_mask_storeu_epi8(symbols->flags + to, placed, _mm512_cvtepi64_epi8(_mm512_maskz_compress_epi64(fresh, flags)));
         _mm_mask_storeu_epi8(symbols->source + to, placed, _mm512_cvtepi64_epi8(_mm512_maskz_compress_epi64(fresh, sources)));
         // A fresh symbol's id is the next of the block's, by its rank among the fresh ones: an expand of consecutive ids.
         const __m512i fresh_ids = _mm512_maskz_expand_epi64(fresh, _mm512_add_epi64(lane_index, _mm512_set1_epi64(to)));
-        _mm256_mask_storeu_epi32(taken + i, lanes, _mm512_cvtepi64_epi32(_mm512_mask_blend_epi64(fresh, owner, fresh_ids)));
+        // A whole batch within a cache line (the scratch has room for one past the symbols): the loads of single ids
+        // that follow are forwarded it, as a masked store's aren't.
+        _mm256_store_si256((__m256i*)(taken + i), _mm512_cvtepi64_epi32(_mm512_mask_blend_epi64(fresh, owner, fresh_ids)));
         added += fresh_count;
     }
     bind_clear(symbols->got_slot + symbol_first, added * sizeof(uint32_t));
@@ -696,20 +870,28 @@ static void bind_join_block(Bind* bind, Link* link, const RuntimePieceView* view
     bind_clear(symbols->version + symbol_first, added * sizeof(uint16_t));
     bind_clear(symbols->reference + symbol_first, added * sizeof(uint32_t));
     symbols->count += added;
-    // The names of the fresh global symbols are theirs now; the others join their link symbols.
-    for (uint32_t i = 0; taken != 0 && i < symbol_count; i += 1)
+    // The names of the fresh global symbols are theirs now, and the others join their link symbols: the symbols with a
+    // name's entry and a link symbol, a batch's as a mask (a discarded atom's local has no link symbol).
+    for (uint32_t i = 0; taken != 0 && i < symbol_count; i += BUSTER_BIND_BATCH)
     {
-        const SymbolId from_symbol = begin.symbols + i;
-        const uint32_t entry = symbol_names[from_symbol];
-        const bool fresh = taken[i] >= symbol_first;
-        if (fresh && entry != 0)
+        const __mmask8 lanes = (__mmask8)bind_lane_mask(symbol_count - i < BUSTER_BIND_BATCH ? symbol_count - i : BUSTER_BIND_BATCH);
+        const __m256i entries = _mm256_maskz_loadu_epi32(lanes, symbol_names + begin.symbols + i);
+        const __m256i placed = _mm256_load_si256((const __m256i*)(taken + i));
+        for (uint32_t joining = _mm256_mask_test_epi32_mask(_mm256_test_epi32_mask(entries, entries), placed, placed); joining != 0; joining &= joining - 1)
         {
-            bind_name_symbol(bind, entry - 1, taken[i]);
-        }
-        else if (!fresh)
-        {
-            const AtomId from_atom = from->symbols.atom[from_symbol];
-            bind_merge(bind, link, view, from_symbol, taken[i], from_atom != 0 ? from_atom + atom_delta : 0, false);
+            const uint32_t at = i + (uint32_t)__builtin_ctz(joining);
+            const SymbolId from_symbol = begin.symbols + at;
+            const SymbolId symbol = taken[at];
+            if (symbol >= symbol_first)
+            {
+                bind_name_symbol(bind, symbol_names[from_symbol] - 1, symbol);
+            }
+            else
+            {
+                const AtomId from_atom = from->symbols.atom[from_symbol];
+                const AtomId atom = from_atom == 0 ? 0 : discarding ? atom_map[from_atom - begin.atoms] : from_atom + atom_delta;
+                bind_merge(bind, link, view, from_symbol, symbol, atom, from_atom != 0 && atom == 0);
+            }
         }
     }
     if (taken == 0)
@@ -718,41 +900,63 @@ static void bind_join_block(Bind* bind, Link* link, const RuntimePieceView* view
     }
 
     // Priorities: the piece's entries, after the link's, their atoms moved sixteen at a time.
+    // A discarded atom's entries are compressed out.
     LinkPriorities* priorities = &link->priorities;
     const uint32_t priority_count = end.priorities - begin.priorities;
-    for (uint32_t i = 0; i < priority_count; i += 16)
+    uint32_t prioritized_count = 0;
+    for (uint32_t i = 0; mapped && i < priority_count; i += 16)
     {
         const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, priority_count - i < 16 ? priority_count - i : 16);
         const __m512i prioritized = _mm512_maskz_loadu_epi32(lanes, from->priorities.atom + begin.priorities + i);
-        _mm512_mask_storeu_epi32(priorities->atom + priorities->count + i, lanes, _mm512_add_epi32(prioritized, _mm512_set1_epi32((int)atom_delta)));
+        const __m512i ranks = _mm512_cvtepu16_epi32(_mm256_maskz_loadu_epi16(lanes, from->priorities.priority + begin.priorities + i));
+        __m512i moved = _mm512_add_epi32(prioritized, _mm512_set1_epi32((int)atom_delta));
+        __mmask16 kept = lanes;
+        if (discarding)
+        {
+            const __m512i places = _mm512_sub_epi32(prioritized, _mm512_set1_epi32((int)begin.atoms));
+            moved = map_in_register ? _mm512_maskz_permutexvar_epi32(lanes, places, atom_map_first) : _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, places, atom_map, sizeof(AtomId));
+            kept = _mm512_mask_test_epi32_mask(lanes, moved, moved);
+        }
+        const uint32_t n = (uint32_t)__builtin_popcount(kept);
+        const __mmask16 stored = (__mmask16)_bzhi_u32(0xffff, n);
+        const uint32_t to = priorities->count + prioritized_count;
+        _mm512_mask_storeu_epi32(priorities->atom + to, stored, _mm512_maskz_compress_epi32(kept, moved));
+        _mm256_mask_storeu_epi16(priorities->priority + to, stored, _mm512_cvtepi32_epi16(_mm512_maskz_compress_epi32(kept, ranks)));
+        prioritized_count += n;
     }
-    bind_copy(priorities->priority + priorities->count, from->priorities.priority + begin.priorities, priority_count * sizeof(uint16_t));
-    priorities->count += priority_count;
+    priorities->count += prioritized_count;
 
     // Fixups: offsets and kinds copied, wide addends' indices moved sixteen at a time, targets through the symbols' link
     // symbols by scalar loads, and the wide addends copied.
     LinkFixups* fixups = &link->fixups;
-    bind_copy(fixups->offset + fixup_first, from->fixups.offset + begin.fixups, fixup_count * sizeof(uint32_t));
-    bind_copy(fixups->kind + fixup_first, from->fixups.kind + begin.fixups, fixup_count);
-    for (uint32_t i = 0; i < fixup_count; i += 16)
+    if (!discarding)
     {
-        const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, fixup_count - i < 16 ? fixup_count - i : 16);
-        const __m512i kinds = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(lanes, from->fixups.kind + begin.fixups + i));
-        const __mmask16 wide = _mm512_test_epi32_mask(kinds, _mm512_set1_epi32(BUSTER_LINK_FIXUP_WIDE));
-        const __m512i addends = _mm512_maskz_loadu_epi32(lanes, from->fixups.addend + begin.fixups + i);
-        _mm512_mask_storeu_epi32(fixups->addend + fixup_first + i, lanes, _mm512_mask_add_epi32(addends, wide, addends, _mm512_set1_epi32((int)wide_delta)));
+        bind_copy(fixups->offset + fixup_first, from->fixups.offset + begin.fixups, fixup_count * sizeof(uint32_t));
+        bind_copy(fixups->kind + fixup_first, from->fixups.kind + begin.fixups, fixup_count);
+        for (uint32_t i = 0; i < fixup_count; i += 16)
+        {
+            const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, fixup_count - i < 16 ? fixup_count - i : 16);
+            const __m512i kinds = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(lanes, from->fixups.kind + begin.fixups + i));
+            const __mmask16 wide = _mm512_test_epi32_mask(kinds, _mm512_set1_epi32(BUSTER_LINK_FIXUP_WIDE));
+            const __m512i addends = _mm512_maskz_loadu_epi32(lanes, from->fixups.addend + begin.fixups + i);
+            _mm512_mask_storeu_epi32(fixups->addend + fixup_first + i, lanes, _mm512_mask_add_epi32(addends, wide, addends, _mm512_set1_epi32((int)wide_delta)));
+        }
+        // The piece's symbols have their link symbols unless the scratch above had no room (BIND_ERROR_FULL).
+        for (uint32_t i = 0; taken != 0 && i < fixup_count; i += 1)
+        {
+            fixups->target[fixup_first + i] = taken[from->fixups.target[begin.fixups + i] - begin.symbols];
+        }
+        bind_copy(fixups->wide_addends + fixups->wide_count, from->fixups.wide_addends + begin.wide_addends, wide_count * sizeof(int64_t));
+        fixups->count += fixup_count;
+        fixups->wide_count += wide_count;
     }
-    // The piece's symbols have their link symbols unless the scratch above had no room (BIND_ERROR_FULL).
-    for (uint32_t i = 0; taken != 0 && i < fixup_count; i += 1)
+    else if (taken != 0 && !bind_join_kept_fixups(link, from, begin.atoms, atom_count, discarded, atom_first, begin.symbols, taken))
     {
-        fixups->target[fixup_first + i] = taken[from->fixups.target[begin.fixups + i] - begin.symbols];
+        bind_fail(bind, BIND_ERROR_DISCARDED, 0);
     }
-    bind_copy(fixups->wide_addends + fixups->wide_count, from->fixups.wide_addends + begin.wide_addends, wide_count * sizeof(int64_t));
-    fixups->count += fixup_count;
-    fixups->wide_count += wide_count;
     // A block copied from an authenticated snapshot preserves its previously checked fixup ranges. Keep
-    // consecutive blocks together. The program and individually rebuilt COMDAT members separate the ranges.
-    if (bind->checked_ranges != NULL && atom_count != 0)
+    // consecutive blocks together. The program and the members whose COMDAT groups were taken out separate the ranges.
+    if (bind->checked_ranges != NULL && atom_count != 0 && !discarding)
     {
         LinkCheckedRange* last = bind->checked_count == 0 ? NULL : &bind->checked_ranges[bind->checked_count - 1];
         if (last != NULL && last->atom_end == atom_first && last->fixup_end == fixup_first && last->symbol_end == symbol_first)
@@ -769,174 +973,21 @@ static void bind_join_block(Bind* bind, Link* link, const RuntimePieceView* view
     scratch_end(scratch);
 }
 
-// A kept atom's checked fixup range still fits the whole-piece reservation. Commit the prefix before the first
-// discarded local. Import appends wide addends in fixup order, so the wide rows of that prefix are contiguous.
-static bool bind_join_record_fixups(Link* link, const LinkFixups* source, AtomId atom, FixupId begin, uint32_t count, SymbolId symbol_begin, const SymbolId* symbols)
-{
-    LinkFixups* fixups = &link->fixups;
-    const FixupId fixup_begin = fixups->count;
-    const SymbolId* source_targets = source->target;
-    SymbolId* targets_out = fixups->target;
-    // Map targets in order, as in the block join, stopping before a dropped local.
-    uint32_t kept_count = 0;
-    for (; kept_count < count; kept_count += 1)
-    {
-        const SymbolId target = symbols[source_targets[begin + kept_count] - symbol_begin];
-        if (target == 0)
-        {
-            break;
-        }
-        targets_out[fixup_begin + kept_count] = target;
-    }
-    if (kept_count != 0)
-    {
-        const uint32_t* source_offsets = source->offset;
-        const int32_t* source_addends = source->addend;
-        const uint8_t* source_kinds = source->kind;
-        const int64_t* source_wide = source->wide_addends;
-        uint32_t* offsets = fixups->offset;
-        int32_t* addends_out = fixups->addend;
-        uint8_t* kinds_out = fixups->kind;
-        int64_t* wide_out = fixups->wide_addends;
-        FixupId placed = fixup_begin;
-        uint32_t wide_count = fixups->wide_count;
-        for (uint32_t i = 0; i < kept_count;)
-        {
-            const FixupId first = begin + i;
-            const uint32_t remaining = kept_count - i;
-            const uint32_t fixed = remaining < BUSTER_BIND_BATCH ? remaining : BUSTER_BIND_BATCH;
-            const __mmask8 kept = (__mmask8)bind_lane_mask(fixed);
-            const __m128i kinds = _mm_maskz_loadu_epi8(kept, source_kinds + first);
-            const __mmask8 wide = (__mmask8)_mm_movepi8_mask(kinds);
-            __m256i addends = _mm256_maskz_loadu_epi32(kept, source_addends + first);
-            if (wide != 0)
-            {
-                const uint32_t count_wide = (uint32_t)__builtin_popcount(wide);
-                const uint32_t first_wide = (uint32_t)source_addends[first + _tzcnt_u32(wide)];
-                const __mmask8 copied = (__mmask8)bind_lane_mask(count_wide);
-                const __m512i values = _mm512_maskz_loadu_epi64(copied, source_wide + first_wide);
-                _mm512_mask_storeu_epi64(wide_out + wide_count, copied, values);
-                const __m256i delta = _mm256_set1_epi32((int32_t)(wide_count - first_wide));
-                addends = _mm256_mask_add_epi32(addends, wide, addends, delta);
-                wide_count += count_wide;
-            }
-            _mm256_mask_storeu_epi32(offsets + placed, kept, _mm256_maskz_loadu_epi32(kept, source_offsets + first));
-            _mm256_mask_storeu_epi32(addends_out + placed, kept, addends);
-            _mm_mask_storeu_epi8(kinds_out + placed, kept, kinds);
-            placed += fixed;
-            i += fixed;
-        }
-        link->atoms.fixup_begin[atom] = fixup_begin;
-        link->atoms.fixup_count[atom] = placed - fixup_begin;
-        fixups->count = placed;
-        fixups->wide_count = wide_count;
-    }
-    return kept_count == count;
-}
-
-// The join of an object with a COMDAT group to discard. `discarded` marks the piece's atoms
-// (a byte per atom, by its index in the piece) in COMDAT groups that don't join: they join with no atom, fixups or
-// priorities, their symbols' definitions join as references, and their local symbols don't join, so that a fixup to
-// one from an atom that joins is an error.
-static void bind_join_records(Bind* bind, Link* link, const RuntimePieceView* view, uint32_t piece, const uint8_t* discarded)
-{
-    const Runtime* runtime = bind->runtime;
-    const Link* from = &view->link;
-    const uint32_t* symbol_names = view->symbol_names;
-    const ImportMark begin = runtime->pieces[piece].begin;
-    const ImportMark end = runtime->pieces[piece].end;
-    const NameId name_first = link->names.count;
-    bool result = true;
-    for (NameId name = begin.names; result && name < end.names; name += 1)
-    {
-        result = link_add_name_hashed(link, runtime_view_name_bytes(runtime, view, name), from->names.length[name], from->names.hash[name]) == name_first + (name - begin.names);
-    }
-    // Each of the piece's atoms and symbols in the link, or 0 for a discarded atom or its unneeded local symbol.
-    Scratch scratch = scratch_begin(bind->bytes);
-    AtomId* atoms = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, AtomId, (uint64_t)(end.atoms - begin.atoms) + 1);
-    SymbolId* symbols = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, SymbolId, (uint64_t)(end.symbols - begin.symbols) + 1);
-    result = result && atoms != 0 && symbols != 0;
-    for (AtomId atom = begin.atoms; result && atom < end.atoms; atom += 1)
-    {
-        const bool dropped = discarded != 0 && discarded[atom - begin.atoms] != 0;
-        const uint8_t* bytes = runtime_view_atom_bytes(runtime, view, atom);
-        const bool copied = bytes != 0 && !dropped && !bind->borrow;
-        uint8_t* placed = copied ? arena_push(bind->bytes, from->atoms.size[atom], (uint64_t)1 << from->atoms.alignment_log2[atom]) :
-                          dropped ? 0 : (uint8_t*)(uintptr_t)bytes;
-        if (copied && placed != 0)
-        {
-            memcpy(placed, bytes, from->atoms.size[atom]);
-        }
-        const AtomId expected = link->atoms.count;
-        const AtomId added = dropped ? 0 : link_add_atom(link, from->atoms.class[atom], from->atoms.alignment_log2[atom], from->atoms.size[atom], placed, from->atoms.unit[atom] + bind->unit_base);
-        atoms[atom - begin.atoms] = added;
-        result = dropped || (added == expected && (bytes == 0 || placed != 0));
-    }
-    for (SymbolId symbol = begin.symbols; result && symbol < end.symbols; symbol += 1)
-    {
-        const uint32_t entry = symbol_names[symbol];
-        const SymbolId taken = entry != 0 ? bind->name_symbols[entry - 1] : 0;
-        const AtomId from_atom = from->symbols.atom[symbol];
-        const AtomId atom = from_atom != 0 ? atoms[from_atom - begin.atoms] : 0;
-        const bool dropped = from_atom != 0 && atom == 0;
-        const uint8_t flags = from->symbols.flags[symbol];
-        const bool local = (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL;
-        if (taken == 0 && dropped && local)
-        {
-            symbols[symbol - begin.symbols] = 0;
-        }
-        else if (taken == 0)
-        {
-            // A definition in a discarded group joins as a reference of its name.
-            const NameId name = from->symbols.name[symbol];
-            const SymbolId added = link_add_symbol(link, name != 0 ? name_first + (name - begin.names) : 0, atom, dropped ? 0 : from->symbols.value[symbol],
-                                                   dropped ? 0 : from->symbols.size[symbol], flags, dropped ? BUSTER_LINK_SOURCE_NONE : from->symbols.source[symbol]);
-            symbols[symbol - begin.symbols] = added;
-            result = added != 0;
-            if (entry != 0)
-            {
-                bind_name_symbol(bind, entry - 1, added);
-            }
-        }
-        else
-        {
-            symbols[symbol - begin.symbols] = taken;
-            bind_merge(bind, link, view, symbol, taken, atom, dropped);
-        }
-    }
-    for (AtomId atom = begin.atoms; result && atom < end.atoms; atom += 1)
-    {
-        const AtomId to = atoms[atom - begin.atoms];
-        if (to != 0 && from->atoms.fixup_count[atom] != 0)
-        {
-            result = bind_join_record_fixups(link, &from->fixups, to, from->atoms.fixup_begin[atom], from->atoms.fixup_count[atom], begin.symbols, symbols);
-            if (!result)
-            {
-                bind_fail(bind, BIND_ERROR_DISCARDED, 0);
-            }
-        }
-    }
-    for (uint32_t entry = begin.priorities; result && entry < end.priorities; entry += 1)
-    {
-        const AtomId to = atoms[from->priorities.atom[entry] - begin.atoms];
-        result = to == 0 || link_add_priority(link, to, from->priorities.priority[entry]);
-    }
-    scratch_end(scratch);
-    if (!result)
-    {
-        bind_fail(bind, BIND_ERROR_FULL, 0);
-    }
-}
-
 // The atoms of piece `piece` in COMDAT groups that don't join, those of a group whose signature's first group in link
-// order has joined, marked in a byte per atom of the piece pushed on `arena`; 0 if the piece discards none. The
-// signatures of the piece's groups are then the link's.
-static uint8_t* bind_discards(Bind* bind, uint32_t piece, Arena* arena)
+// order has joined, marked in a bit per atom of the piece, in words of 64 pushed on `arena`; 0 if the piece discards
+// none. The signatures of the piece's groups are then the link's. Bits and not bytes: the join reads a batch's marks
+// in one load, which the stores of a word are forwarded to and those of its bytes aren't. The words are cleared eight
+// at a time on a cache line's boundary, a store that a word's load is forwarded.
+static uint64_t* bind_discards(Bind* bind, uint32_t piece, Arena* arena)
 {
     const Runtime* runtime = bind->runtime;
     const ImportMark begin = runtime->pieces[piece].begin;
     const uint32_t atom_count = runtime->pieces[piece].end.atoms - begin.atoms;
-    uint8_t* result = 0;
+    const uint32_t words = (atom_count / 64 + 8) & ~7u;
+    uint64_t* result = 0;
+    // The first word's marks, in a register until every group's are in: a load of the word after the store that cleared
+    // it would wait for that store, and the join's load of it is forwarded this one's 8 bytes at once.
+    uint64_t low = 0;
     bool fits = true;
     for (uint32_t g = runtime->group_begin[piece]; fits && g < runtime->group_begin[piece + 1]; g += 1)
     {
@@ -946,17 +997,30 @@ static uint8_t* bind_discards(Bind* bind, uint32_t piece, Arena* arena)
         bind->signatures[group->signature / 64] |= bit;
         if (joined && group->count != 0 && result == 0)
         {
-            result = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)atom_count + 1);
+            result = arena_push(arena, (uint64_t)words * sizeof(uint64_t), 64);
             fits = result != 0;
-            if (fits)
+            for (uint32_t w = 0; fits && w < words; w += 8)
             {
-                memset(result, 0, atom_count);
+                _mm512_store_si512(result + w, _mm512_setzero_si512());
             }
         }
         for (uint32_t i = 0; joined && fits && i < group->count; i += 1)
         {
-            result[runtime->group_atoms[group->first + i] - begin.atoms] = 1;
+            const uint32_t atom = runtime->group_atoms[group->first + i] - begin.atoms;
+            const uint64_t mark = 1ull << (atom % 64);
+            if (atom < 64)
+            {
+                low |= mark;
+            }
+            else
+            {
+                result[atom / 64] |= mark;
+            }
         }
+    }
+    if (result != 0)
+    {
+        result[0] = low;
     }
     if (!fits)
     {
@@ -971,7 +1035,10 @@ static uint8_t* bind_discards(Bind* bind, uint32_t piece, Arena* arena)
 static bool bind_join(Bind* bind, Link* link, uint32_t piece)
 {
     const bool current = runtime_piece_current(bind->runtime, piece);
-    RuntimePieceView view;
+    // On a cache line's boundary: the link's columns are copied into the view 64 bytes at a time, and the loads of the
+    // columns' pointers that follow are forwarded a store within a line, but not the part of one in its second line,
+    // for which they wait until the store is in the cache ("SIMD and Zen 5" in docs/coding-style.md).
+    _Alignas(64) RuntimePieceView view;
     if (current)
     {
         // The view is decoded once from the authenticated directory and reused through the entire join.
@@ -979,7 +1046,7 @@ static bool bind_join(Bind* bind, Link* link, uint32_t piece)
     }
     const bool fits = current && bind_piece_fits(bind, link, &view, &bind->runtime->pieces[piece]);
     Scratch scratch = scratch_begin(bind->bytes);
-    const uint8_t* discarded = fits ? bind_discards(bind, piece, scratch.arena) : 0;
+    const uint64_t* discarded = fits ? bind_discards(bind, piece, scratch.arena) : 0;
     if (!current)
     {
         bind_fail(bind, BIND_ERROR_SNAPSHOT, 0);
@@ -992,13 +1059,9 @@ static bool bind_join(Bind* bind, Link* link, uint32_t piece)
     {
         // bind_discards had no room.
     }
-    else if (discarded == 0)
-    {
-        bind_join_block(bind, link, &view, &bind->runtime->pieces[piece]);
-    }
     else
     {
-        bind_join_records(bind, link, &view, piece, discarded);
+        bind_join_block(bind, link, &view, &bind->runtime->pieces[piece], discarded);
     }
     scratch_end(scratch);
     return bind->error == BIND_ERROR_NONE;
@@ -2136,7 +2199,7 @@ static bool bind_batch(Bind* bind, Link* link, const RuntimeBatch* batch)
                         return true;
                     }
                 }
-                bind_join_block(bind, link, &view, &batch->records);
+                bind_join_block(bind, link, &view, &batch->records, 0);
             }
         }
     }

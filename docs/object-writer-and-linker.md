@@ -1116,7 +1116,8 @@ and `crtn.o`. No name binds to a shared library.
   later one's atoms don't, its definitions join as references of their names,
   and a fixup of an atom that joins to one of its local symbols is an error
   (`BIND_ERROR_DISCARDED`), as GNU ld's reference to a discarded section is.
-  A member with a group to discard joins a record at a time.
+  A member with a group to discard joins as a block too, with what is
+  discarded compressed out of each table (below).
 - **What nothing defines:** `__tls_get_addr`, which the PIC members' general-
   and local-dynamic accesses call, stays undefined for the writer, whose
   relaxation to local-exec consumes the call. Any other strong reference to a
