@@ -274,7 +274,8 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
             found.symbol_tables = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
             found.extended = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
             found.relocations = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
-            vector = found.symbol_tables != 0 && found.extended != 0 && found.relocations != 0 && import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, object, &found);
+            vector = found.symbol_tables != 0 && found.extended != 0 && found.relocations != 0 &&
+                     import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, object, &found).error == IMPORT_ERROR_NONE;
             scratch_end(scratch);
             if (!vector)
             {
@@ -292,6 +293,23 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
     return result;
 }
 
+// Returns the link's tables and the arenas to `mark`: what the vector pass added, before the exact one reads the object
+// again.
+static void foreign_link_restore(Link* link, Arena* arena, ImportMark mark)
+{
+    link->names.count = mark.names;
+    link->atoms.count = mark.atoms;
+    link->symbols.count = mark.symbols;
+    link->fixups.count = mark.fixups;
+    link->fixups.wide_count = mark.wide_addends;
+    link->priorities.count = mark.priorities;
+    if (link->name_arena != 0)
+    {
+        arena_pop_to(link->name_arena, mark.name_bytes);
+    }
+    arena_pop_to(arena, mark.arena);
+}
+
 static ImportResult foreign_link_locals(ForeignLink* output, const ForeignObject* input, uint32_t id, ForeignPath path, Arena* arena)
 {
     ImportSymbols symbols = input->symbols;
@@ -304,11 +322,11 @@ static ImportResult foreign_link_locals(ForeignLink* output, const ForeignObject
     {
         const ImportMark mark = import_mark(link, arena);
         Scratch scratch = scratch_begin(arena);
-        vector = import_vector_symbols(link, &input->elf, &symbols, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, true, object, scratch.arena);
+        vector = import_vector_symbols(link, &input->elf, &symbols, id, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, true, object, scratch.arena).error == IMPORT_ERROR_NONE;
         scratch_end(scratch);
         if (!vector)
         {
-            import_restore(link, arena, mark);
+            foreign_link_restore(link, arena, mark);
             memset(object->symbols, 0, (uint64_t)symbols.count * sizeof(SymbolId));
         }
     }
@@ -341,9 +359,9 @@ static __attribute__((unused)) bool foreign_link_object_vector(ForeignLink* outp
     found.extended = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
     found.relocations = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
     bool result = found.symbol_tables != 0 && found.extended != 0 && found.relocations != 0;
-    result = result && import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, object, &found);
+    result = result && import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, object, &found).error == IMPORT_ERROR_NONE;
     result = result && object->executable_stack_section == 0;
-    result = result && import_vector_symbols(link, &input->elf, &symbols, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, true, object, scratch.arena);
+    result = result && import_vector_symbols(link, &input->elf, &symbols, id, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, true, object, scratch.arena).error == IMPORT_ERROR_NONE;
     scratch_end(scratch);
     return result && link->error == LINK_ERROR_NONE;
 }
@@ -692,13 +710,13 @@ static ImportResult foreign_link_relocations(ForeignLink* output, const Foreign*
         Scratch scratch = scratch_begin(arena);
         if (result.error == IMPORT_ERROR_NONE && foreign_link_unwind(output, id, header.sh_info) != 0)
         {
-            if (path == FOREIGN_PATH_EXACT || !import_vector_relocation_entries(link, &input->symbols, object, atom, entries, kinds, scratch.arena))
+            if (path == FOREIGN_PATH_EXACT || import_vector_relocation_entries(link, &input->symbols, object, atom, entries, 0, kinds, scratch.arena).error != IMPORT_ERROR_NONE)
             {
                 result = import_relocation_entries(link, &input->symbols, object, atom, entries, 0, scratch.arena);
                 result.section = result.error != IMPORT_ERROR_NONE ? section : 0;
             }
         }
-        else if (result.error == IMPORT_ERROR_NONE && (path == FOREIGN_PATH_EXACT || !import_vector_relocations(link, &input->elf, &input->symbols, section, object, kinds, scratch.arena)))
+        else if (result.error == IMPORT_ERROR_NONE && (path == FOREIGN_PATH_EXACT || import_vector_relocations(link, &input->elf, &input->symbols, section, object, kinds, scratch.arena).error != IMPORT_ERROR_NONE))
         {
             result = import_relocations(link, &input->elf, &input->symbols, section, object, scratch.arena);
         }
