@@ -2523,7 +2523,7 @@ static __attribute__((noinline, cold)) void tape_cc_init_volatile_zeros(TapeCC* 
     const uint64_t* const spans = cc->init_spans + (uint64_t)track->base * 2u;
     const uint8_t* const kinds = cc->init_kinds + track->base;
     TapeInitFrame frame;
-    tape_cc_init_frame(cc, &frame, type, 0, true);
+    tape_cc_init_frame(cc, &frame, type, 0, true, true);
     const uint64_t size = tape_cc_size(cc, type);
     uint64_t covered = 0;
     uint32_t zeros = 0;
