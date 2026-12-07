@@ -12,12 +12,15 @@ build/compiler link-foreign [-o OUTPUT] [-e ENTRY] [-static] [-pie|-no-pie] [-sh
     [--lanes N] [--scalar] [-s|--strip-all] [-S|--strip-debug] [--time]
     [--gc-sections|--no-gc-sections]
     [--merge-strings|--no-merge-strings]
+    [--merge-debug-strings|--no-merge-debug-strings]
     [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative]
     INPUT... [-L DIR] [-l LIB] [-u NAME]
 ```
 
 Defaults are a static executable named `a.out`, entry `_start`, the lanes
-its objects pay for (below), and all optional transformations disabled. `-pie` makes a dynamic PIE,
+its objects pay for (below), and all optional transformations disabled but the
+debug sections' strings' merge ("Merged debug strings";
+`--no-merge-debug-strings` concatenates them). `-pie` makes a dynamic PIE,
 `-no-pie` (or `--no-pie`, `--no-pic-executable`) a position-dependent dynamic
 executable (#1503): an `ET_EXEC` at a fixed address with the interpreter, as
 GNU ld writes a dynamically linked executable that isn't a PIE, the last of
@@ -334,8 +337,9 @@ selected object's debug sections (`.debug_info`, `.debug_abbrev`,
 `.debug_ranges`, `.debug_loc` and the rest of DWARF 4's and 5's), concatenated
 by name in input order, each contribution at its alignment after the one
 before, as GNU ld and lld concatenate them. `.debug_str`'s and
-`.debug_line_str`'s strings aren't merged, which lld does: the sections are
-larger, and only their offsets differ from lld's. A section of a COMDAT group
+`.debug_line_str`'s strings are merged, as those linkers merge them ("Merged
+debug strings"): the sections have lld's sizes and strings, in another
+order. A section of a COMDAT group
 the resolution discarded goes with its group, and an excluded one
 (`SHF_EXCLUDE`) is left out, as GNU ld and lld leave it out of a final link.
 An empty one keeps its place, which a reference into it takes. Each output
@@ -355,6 +359,9 @@ A relocation's value:
 - a reference into a debug section (`DW_FORM_sec_offset`'s and `DW_FORM_strp`'s
   `R_X86_64_32`, or `R_X86_64_64` in 64-bit DWARF) is that section's place in
   its output section plus the symbol's value and the addend;
+- a reference into a section whose strings are merged (`DW_FORM_strp`'s and
+  `DW_FORM_line_strp`'s, and `.debug_str_offsets`' entries) is where the
+  output has the string it names ("Merged debug strings");
 - a reference to code or data the link keeps (a `DW_AT_low_pc`'s or a line
   program's `R_X86_64_64`, an `R_X86_64_32` address, a thread-local's
   `R_X86_64_DTPOFF32` or `_64`) is the link's symbol's: the definition's
@@ -451,6 +458,93 @@ two rows have no debug sections:
 | 128 C++ objects `-O2 -g` | 351.6 | 223.5 | −36.4% | 212.7 | 125.4 | −41.0% |
 | 512 C objects `-O2` | 58.86 | 58.66 | −0.3% | 29.98 | 30.23 | +0.9% |
 | 128 C++ objects `-O2` | 58.37 | 57.81 | −1.0% | 34.18 | 33.74 | −1.3% |
+
+## Merged debug strings
+
+A `-g` object has every string its DWARF names, and a C++ program's objects
+have the same ones over and over: #4273's 128 C++ objects carry 333 MB of
+`.debug_str`, 3.16 million strings of which 140,000 are distinct, 12 MB. GNU
+ld, lld, mold, wild and bald write each once; `link-foreign` does too
+(`foreign_debug_strings.c`), unless `--no-merge-debug-strings` asks for the
+objects' sections one after another.
+
+- **What is merged.** A kept debug section of strings to merge, as compilers
+  emit `.debug_str` and `.debug_line_str`: `SHF_MERGE | SHF_STRINGS` with
+  one-byte characters, unaligned, not empty, compressed or not, and without a
+  relocation section of its own. Another section of the name is concatenated
+  as before, ahead of the kind's merged block, and so is a link's one such
+  section of a name, whole: a compiler has each of a section's strings once,
+  so there is nothing to merge it with, and a link of one unit with `-g`
+  (RAD Debugger's is 436 KB of 24,600 strings) reads none of them. (lld
+  merges a section's own repeats too, and refuses one that doesn't end with
+  a NUL; a section alone here is bytes.) A string is the bytes from the
+  section's start, or from after a NUL, to the next NUL, which is what lld
+  merges. The block has each distinct string where its first occurrence in
+  link order (object, then offset) puts it, so its bytes don't depend on the
+  lanes.
+- **References.** ELF has two ways to name a place in a section to merge,
+  and both are taken as GNU ld and lld take them. The section's own symbol
+  names a place by the addend, which is what compilers' references are: the
+  value is where the output has that place, its string's place plus its
+  distance from the string's start. A symbol of the place's own names its
+  string: the value is where the output has the symbol, plus the addend
+  (which the writer adds, and checks against a 4-byte field then). The
+  section's end is its last string's end, where lld has a symbol there (by
+  the section's symbol lld writes the addend alone, GNU ld the output
+  section's end). A place by the section's symbol past the section's end is
+  refused by the relocations' check, naming the object and the relocation,
+  as lld refuses it; and so is a section whose last
+  byte isn't a NUL. The writer gets a map
+  for each such section (`ExecutableDebugStrings`): each string's start
+  beside its place in the output, in the order of the starts, and the
+  strings that start before each 128 bytes of the section. As it applies a
+  chunk's relocations it takes eight references through the map: their
+  buckets' bounds by one gather, then the buckets' strings in turn, a
+  gather each, until each reference has its start (a C++ program's buckets
+  hold a string or two); a place inside a string, which no compiler emits,
+  goes one at a time.
+- **How.** Each lane reads its sections once, 32 KB at a time, so that the
+  bytes are in its caches for everything it does with them: the strings'
+  starts from the NULs, 64 bytes a compare and a compress; each string's hash, two AES
+  rounds a 64 bytes; and its slot in one table the lanes share, a 64-bit
+  word that a compare and swap takes from empty and that keeps the smallest
+  occurrence of its string. The strings go 32 at a time, their slots and
+  then the strings those hold asked for ahead of the compares. The table
+  starts at two and a half slots for each distinct string there may be (the
+  largest section's strings, by the NULs of its first 32 KB, and a 32nd of
+  the others') and stays under half full: a
+  lane that can't reserve a tile's insertions asks for a larger one, the
+  lanes stop at their next tile, lane 0 moves the words to a table of four
+  times the slots, and each lane moves the slots it has recorded. The
+  occurrences that hold their slots at the end are the first ones: each lane
+  copies its own into the block, at places lane 0 gives the sections in
+  order.
+- **What it costs and saves, on the 9700X**
+  ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-foreign-debug-strings-4273-2026-12-07)).
+  The outputs' `.debug_str` are the size every other linker writes: 328 →
+  12.0 MB for the 128 C++ objects (the output 777.6 → 461.5 MB, lld's
+  461.4), 3.9 → 1.0 MB for the 512 C objects (123.6 → 120.7 MB) and 9.8 →
+  1.6 MB for buster's 45 (209.3 → 201.0 MB). The merge reads every string
+  once, 48 ms of one core for the C++ objects' 333 MB, a quarter of it the
+  bytes' way from memory; what it saves is the write of the bytes that are
+  gone, which is most where the output's pages are new. Median milliseconds
+  without and with it, each link over its own last output and, after the
+  slash, with no output there:
+
+  | Input | one lane | default lanes |
+  | --- | --- | --- |
+  | 128 C++ objects `-O2 -g` | 207.2 → 240.9 / 245.6 → 261.0 | 90.1 → 85.0 / 146.8 → 125.1 |
+  | 512 C objects `-O2 -g` | 85.8 → 93.2 / 93.3 → 101.9 | 39.7 → 41.1 / 43.8 → 46.9 |
+  | buster's 45 objects, static `-g` | 62.9 → 69.4 / 75.0 → 80.1 | 38.2 → 40.0 / 48.8 → 51.1 |
+
+  The C programs' strings are short and mostly their own (107,000 distinct
+  of 420,000 in 3.5 MB), so their links pay for the strings' read and get
+  3 MB less to write. In lists whose configurations share an output path
+  (the C++ link on one lane, main at 231): two reads of the strings, one
+  for the hashes and a count to size the table by and one to insert them,
+  took 297 ms; one read with a map of the starts as a bit a byte and the
+  strings before each 64 bytes, 63 MB to write for that link against 36 MB,
+  265 to 274; this, 246 to 252.
 
 ## Regular symbols
 

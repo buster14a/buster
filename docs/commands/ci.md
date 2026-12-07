@@ -472,6 +472,13 @@ there at a time, so everything takes one lock:
     passed, each built as the job builds it.
   - The file's count is this job's build's (`BUSTER_HOST_ARCH=znver5`) on this
     host. A toolchain's upgrade moves it, and states it the same way.
+  - On the nightly coordinator's dispatches (a snapshot or a backlog run) a count
+    out of its band doesn't fail the case (#4428): the step prints
+    `BUSTER_MOVE c077 instructions PERCENT`, `campaign.sh collect` gathers it
+    with the paired checker's and program quality's regressions, and the
+    coverage record's `moves` names them. The run completes as a measurement,
+    and the snapshot's report line shows the move. Any other failure of the
+    step still fails it, and every other run's step fails as before.
 - On checker pull requests and applicable merge-queue candidates, plain hosted
   vector shard 2 builds the first parent of the tested merge while shard 1
   builds the merge revision. Shard 2 compiles the same frozen `sqlite3.c` with

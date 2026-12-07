@@ -230,6 +230,12 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   constants and in a static initializer; and hints' operands read without
   their code, so that `__builtin_assume(++i)` under `-w` leaves `i` as it
   was and `__builtin_expect`'s second argument runs nothing.
+  Two are #4329's, compiled with warnings too: typedefs aligned below their
+  types' alignment, their sizes, alignments and offsets (scalars, a
+  `double`, vectors, records, arrays, a block's typedef), and loads and
+  stores through them at odd offsets (xxHash's reads, a `__m128_u`-style
+  member, a viewed record, globals, records by value); four refusals go
+  with them.
   One is nine skipped groups whose long stretches open, hold and end comments
   before the lines that are their directives or are not (the scan passes such
   a stretch without following it and reads its state off the bytes before the
@@ -842,8 +848,13 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   cross tape and Clang `-O0`/`-O2` caller/callee objects. Their INTEGER, SSE
   and mixed records exercise available and exhausted register classes,
   16-byte stack alignment, an empty tail-padding eightbyte and the scalar
-  argument after each record. A matching mistake in both tape objects
-  therefore cannot conceal an ABI disagreement.
+  argument after each record. The aligned typedef inputs (#4329) pass,
+  return and share as globals records whose members' types are typedefs
+  aligned below their types: off the original alignment (memory) and at it
+  (registers), with scalars, a `double` and a record viewed, and a vector's
+  record shared as a global (one holding a vector isn't passed by value). A
+  matching mistake in both tape objects therefore cannot conceal an ABI
+  disagreement.
 
 Twenty-two faults planted in the debug information's writer, one at a time,
 each fail the test, and twenty-seven more in what the RAD Debugger's
@@ -1091,7 +1102,14 @@ is one test where the code is hot, without a branch inside, and a cold function 
   object's: one test with the redeclaration's), an unnamed parameter in a definition before C23, a noreturn
   function's return or reachable end, a parameter list with a comma before its `)`, and one that names two parameters
   alike (`tape_cc_params_named_twice`: AVX-512 CD's conflict detection over the list's names, 16 at once, after the
-  `)`). `__func__`, `__FUNCTION__` and `__PRETTY_FUNCTION__` are keywords, as clang's are (`TAPE_KW_FUNC_NAME`), so no
+  `)`). Also (#4343): a member's storage class, `_Thread_local` or function specifier, a parameter's `_Thread_local`
+  or `inline`, `_Thread_local` with `auto` or `register`, `_Alignas` of an incomplete type, an `_Atomic` of void, an
+  incomplete type, an array, a function or a qualified type (wider: an operand other than keywords, qualifiers, `*`,
+  a typedef's name or a tag, read from its tokens by `tape_cc_atomic_type_name`), a subscript of a pointer to a
+  function, a pointer to a prototyped function converted to one without a prototype where a parameter isn't its own
+  default promotion or the prototype is variadic, a `format` attribute whose string index isn't a parameter that
+  points to a character type or whose first data argument isn't 0 or the one after a variadic function's last
+  parameter, and `packed` with arguments. `__func__`, `__FUNCTION__` and `__PRETTY_FUNCTION__` are keywords, as clang's are (`TAPE_KW_FUNC_NAME`), so no
   declaration, member, label or parameter takes one as its name.
 - **Attributes' subjects and deprecation** (#4344, `tape_cc_attribute_subject`, cold): an attribute clang takes on
   some declarations alone and ignores elsewhere (`-Wignored-attributes`). noinline, cold, hot, leaf, returns_twice,
@@ -1159,7 +1177,26 @@ is one test where the code is hot, without a branch inside, and a cold function 
   positive integer literal for a count: a name there is a constant the full pipeline doesn't read) and gives the
   hints to the generator as a `TAPE_PRAGMA_LOOP` token, which joins one pragma's with the next's
   (`tape_loop_hints_combine`: a category's state or count twice, or a count with unroll's state or with disable, is
-  clang's error) and wants a for, a while or a do after them.
+  clang's error) and wants a for, a while or a do after them. `#pragma unroll`, `nounroll`, `unroll_and_jam`,
+  `nounroll_and_jam` and `GCC unroll` (#4248) are the same token, as the full pipeline reads them
+  (`c_check_loop_input.c`): a state, or a count alone or in parentheses (unroll's 0 and 1 are its disable). One clang
+  drops (tokens after a `nounroll`, or after a count's parentheses) is no hint and clang's `-Wignored-pragmas`: it
+  leaves but under `-w`.
+- **`#pragma weak`** (#4248, `tape_cc_pragma_weak`): `NAME` makes the name's symbol weak from its declaration at the
+  pragma or else its first later one, as clang's Sema does; `ALIAS = TARGET` also declares ALIAS as a clone of
+  TARGET's declaration (at the pragma, or at TARGET's first declaration) and the unit's end makes ALIAS a weak symbol
+  at TARGET's place (the alias attribute's writer). What clang decides otherwise leaves: a name nothing declares
+  (its warning, nothing under `-w`), a pragma after the name's definition or use (clang passes over it, the symbol's
+  linkage fixed where it was first emitted), a static name's, one inside a function, an alias named twice, an alias
+  declared with a type other than its target's or defined, a target the unit doesn't define or names by an asm
+  label (the full pipeline looks it up by its C name), and an alias's use or declaration after a clone made beside
+  its own declaration, or a function's alias declared after its clone (an overload set to clang, a use ambiguous and a
+  declaration in conflict: the alias's binding is taken away, so the use leaves as an undeclared name's).
+- **Pragmas clang passes over** (#4248, `front_pragma_unknown`): a name neither the preprocessor's pragma handlers nor
+  the checker's know, without a namespace or in GCC's or clang's, is taken and changes nothing, as clang's
+  `-Wunknown-pragmas` (off without a `-W` option) and the full pipeline have it. An unknown `STDC` pragma is clang's
+  warning, and the names clang reads but the full pipeline doesn't (`unused`, `clang __debug`, `module`,
+  `max_tokens_*`) leave.
 - **Operands that aren't evaluated**: an assignment, `++` or `--` in sizeof's, `__alignof__`'s or a `_Generic`'s
   controlling operand, a statement expression's included (`-Wunevaluated-expression`; a declaration's initializer
   isn't one), and `_Alignof` of an expression (`-Wgnu-alignof-expression`; `__alignof__`'s is quiet).
@@ -1440,8 +1477,8 @@ is one test where the code is hot, without a branch inside, and a cold function 
   lowest bit, is below the member type's own (packed records and members, `#pragma pack`), and an atomic builtin
   whose arguments made such an access since its name was read leaves (`tape_cc_atomic_operand`; the count since
   then is kept in the builtin's unused register bytes). A pointer that merely holds such an address is aligned to
-  clang as well, so it stays. The path's types keep no `aligned(N)` (a reduced-alignment typedef has its base
-  type's alignment there), so those annotations are judged by scope (`tape_cc_atomic_alignment`): a file-scope one
+  clang as well, so it stays. A reduced-alignment typedef's type is a view with its alignment (the next item), but
+  its annotation is still judged by scope, where the typedef is declared (`tape_cc_atomic_alignment`): a file-scope one
   below the widest atomic used sends the unit away, also for an annotation after the atomic; one inside a function,
   such as xxHash's block typedefs for unaligned reads, reaches only that function's later atomics. `_Alignas`
   cannot lower an alignment and is not counted. Units with packed records or such block typedefs elsewhere, as the
@@ -1449,6 +1486,22 @@ is one test where the code is hot, without a branch inside, and a cold function 
   (`tests/tape/atomic-alignment/pack-elsewhere.c`, `unaligned-read-elsewhere.c`), as do byte atomics in packed
   records. The full pipeline owns precise alignment checks and its existing refusal of operations that would need
   libatomic.
+- **Aligned typedefs below their types' alignment** (#4329): `aligned(N)` on a typedef lowers the alignment for the
+  typedef's name, as clang does (on a declaration only `packed` lowers it): xxHash's unaligned-read typedefs and the
+  intrinsics headers' `__m128_u` family. The name is given a view of its type (`tape_cc_aligned_view`, cold): a copy
+  of a scalar, a vector or a complete record, of the same kind, class, size and members, with the smaller alignment,
+  marked `BUSTER_TAPE_MARK_ALIGNED_VIEW`, its `inner` the original (an array of views is marked too). `_Alignof`,
+  member offsets and record sizes follow the view; loads and stores go by the class, and every access the path makes
+  is unaligned already (plain moves, `movdqu`/`vmovdqu`). `tape_cc_types_compatible` takes a scalar's view as the
+  scalar, so `&` of one stores into a pointer of the scalar's type. What clang still takes from the original type
+  (`tape_cc_view_natural_align`): an object's alignment (a global `u g;` of an `aligned(1)` `unsigned long long` is
+  8-aligned) and a record's ABI class, which is memory's where such a member is off its original type's alignment
+  (`struct { char c; u v; }` is passed in memory, `struct { u v; char c; }` in two registers). `printf`'s format check
+  reads a view as its scalar, and a vector of a view's elements is a vector of the scalar. With `-g`, a scalar's view
+  is spelled by the declarator's type; neither the path nor the full pipeline writes `DW_AT_alignment`, which clang
+  gives the typedef and the member. A pointer's typedef (its type has no entry to copy), an enum's, a bit-field of a
+  view's type (clang places it by the view's alignment) and a file-scope typedef named again with another alignment
+  leave (`tests/tape/aligned-typedef/`). Raising a view's alignment again is the over-aligned typedef's refusal.
 - **Bit-field access units** (#4279): an ordinary member, a zero-width separator or the record's end closes a
   contiguous run. `tape_cc_bitfield_units` gives runs of up to eight bytes one rounded storage unit, bounded by the
   next member or the record's end; longer runs keep each field's existing unit clipped to those bounds. A union's

@@ -336,6 +336,17 @@ struct FrontDependencyId
     uint64_t inode;
 };
 
+// #pragma once (#4381): the files with it, by their device and inode, an open-addressing table with linear probing. The
+// slot's info is the file's index plus one (0: empty); a table is at most half full.
+typedef struct FrontOnceSlot FrontOnceSlot;
+struct FrontOnceSlot
+{
+    uint64_t device;
+    uint64_t inode;
+    uint32_t info;
+    uint32_t pad;
+};
+
 typedef struct FrontDependency FrontDependency;
 struct FrontDependency
 {
@@ -566,6 +577,10 @@ struct TapeFront
     uint32_t* once_infos;      // the files with #pragma once, by their infos' indices
     uint32_t once_count;
     uint32_t once_capacity;
+    uint32_t once_hashed;      // the once_infos entered into once_table (or passed over: their device and inode unknown)
+    uint32_t once_entries;     // the slots of once_table in use
+    uint32_t once_slots;       // once_table's slot count, a power of two (0: none yet)
+    FrontOnceSlot* once_table;
     uint64_t bytes_included;   // cumulative bytes of #include'd files, for dynamic huge-page promotion (#3743)
     bool small_base_pages;     // front_small_unit chose base pages for front_heap (do not lend a 2 MB huge-page tail)
     // -MD and its kin (#3820): the files the unit read, a record each in the order of their first reading, as the full
@@ -5200,6 +5215,22 @@ static void front_emit(TapeFront* F, const FrontTok* tok)
     }
 }
 
+// Whether the letters at `offset` are an encoding prefix of a literal (L, u, U or u8 before a quote or an apostrophe).
+// Such a token is the literal, not a name the lexer's lookup may have replaced, whatever its kind is (#4347: a name
+// whose macro's one token is a string literal is a letter-led token too).
+static bool front_prefixed_literal(const TapeFront* F, uint32_t offset)
+{
+    const uint8_t* const q = F->text + offset;
+    uint32_t length = 1;
+    while ((F->classes[q[length]] & BUSTER_FRONT_CODE_LETTER) != 0)
+    {
+        length += 1;
+    }
+    const bool quoted = q[length] == '"' || q[length] == '\'';
+    const bool prefix = length == 1 ? (q[0] == 'L' || q[0] == 'u' || q[0] == 'U') : (length == 2 && q[0] == 'u' && q[1] == '8');
+    return quoted && prefix;
+}
+
 // Raw token `index` as the lists have tokens: a macro's name as the name, its place, the white space before it.
 static void front_raw_token(TapeFront* F, uint32_t index, FrontTok* tok)
 {
@@ -5211,7 +5242,7 @@ static void front_raw_token(TapeFront* F, uint32_t index, FrontTok* tok)
         const uint32_t m = front_macro_of(F, data);
         kind = m != 0 ? F->macros[m].saved_kind : tape_ident_kind(&F->tape->idents, data);
     }
-    else if ((F->classes[F->text[offset]] & 0xe0u) == BUSTER_FRONT_CODE_LETTER && kind != TAPE_STRING)
+    else if ((F->classes[F->text[offset]] & 0xe0u) == BUSTER_FRONT_CODE_LETTER && !front_prefixed_literal(F, offset))
     {
         // A name the lexer's lookup may have replaced by its macro's one token: in a list it is the name again, so
         // that # and ## see what was written and an expansion gives the token its body's spelling.
@@ -8848,6 +8879,92 @@ static __attribute__((noinline, cold)) void front_pragma_pack(TapeFront* F, cons
     }
 }
 
+// #pragma weak NAME and #pragma weak ALIAS = TARGET (#4248): a TAPE_PRAGMA_WEAK token with the name (the alias's),
+// and for an alias a TAPE_PRAGMA_WEAK_ALIAS token after it with the target; the generator applies them
+// (tape_cc_pragma_weak). Each name is an identifier no macro names (clang reads the line expanded): any other form
+// leaves the unit.
+static __attribute__((noinline, cold)) void front_pragma_weak(TapeFront* F, const FrontSink* sink)
+{
+    const uint32_t n = sink->count;
+    const bool name = n >= 2 && sink->kinds[1] == TAPE_IDENT && front_macro_of(F, sink->data[1]) == 0;
+    const bool alias = n == 4 && sink->kinds[2] == TAPE_ASSIGN && sink->kinds[3] == TAPE_IDENT && front_macro_of(F, sink->data[3]) == 0;
+    if (!name || !(n == 2 || alias))
+    {
+        front_bail(F, "a #pragma weak the path doesn't read");
+    }
+    else
+    {
+        const FrontTok tok = { .kind = TAPE_PRAGMA_WEAK, .data = sink->data[1] };
+        front_emit(F, &tok);
+        if (alias)
+        {
+            const FrontTok target = { .kind = TAPE_PRAGMA_WEAK_ALIAS, .data = sink->data[3] };
+            front_emit(F, &target);
+        }
+    }
+}
+
+// clang's other loop hints (#4248), as the full pipeline reads them (c_check_loop_input.c's check_input_loop_unroll):
+// `#pragma unroll` and `#pragma GCC unroll` (one hint, unroll's), `#pragma unroll_and_jam`, each with a count after
+// it, alone or in parentheses, or none (a state, enable); `#pragma nounroll` and `#pragma nounroll_and_jam` (disable).
+// A count is an int's integer literal, 0 among them, and unroll's 0 and 1 are its disable. A nounroll with tokens
+// after it, and a count in parentheses with tokens after them, are dropped as clang drops them: no hint, and clang's
+// warning (-Wignored-pragmas, on by default), so that such a unit leaves but under -w. The hints are
+// a TAPE_PRAGMA_LOOP token, as #pragma clang loop's, which the generator joins with the loop's others and checks for
+// a loop after them; any other form leaves.
+static __attribute__((noinline, cold)) void front_pragma_unroll(TapeFront* F, const FrontSink* sink, uint32_t start, bool counted, bool jam, bool disable)
+{
+    const uint32_t n = sink->count;
+    const uint32_t rest = n - start;
+    const uint32_t shift = jam ? 9u : 6u;
+    const bool parenthesized = counted && rest >= 3 && sink->kinds[start] == TAPE_LPAREN && sink->kinds[start + 1u] == TAPE_INT && sink->kinds[start + 2u] == TAPE_RPAREN;
+    const bool plain = counted && rest == 1 && sink->kinds[start] == TAPE_INT;
+    const bool dropped = (!counted && rest != 0) || (parenthesized && rest > 3);
+    const uint32_t value = plain ? sink->data[start] : parenthesized ? sink->data[start + 1u] : 0u;
+    uint32_t bits = 0;
+    if (rest == 0)
+    {
+        bits = (disable ? 5u : 1u) << shift;
+    }
+    else if ((plain || parenthesized) && !dropped)
+    {
+        bits = (!jam && value <= 1u ? 5u : 2u) << shift;
+    }
+    if ((bits == 0 && !dropped) || (dropped && !F->request->quiet))
+    {
+        front_bail(F, "a loop hint pragma the path doesn't read, or one clang drops with a warning");
+    }
+    else if (bits != 0)
+    {
+        const FrontTok tok = { .kind = TAPE_PRAGMA_LOOP, .data = bits };
+        front_emit(F, &tok);
+    }
+}
+
+// Whether a pragma is one clang and the full pipeline pass over in silence (#4248): a name no pragma handler of the
+// preprocessor's (pp_pragma_kind) or the checker's (check_input_pragma_disposition) knows, without a namespace or in GCC's
+// or clang's. -Wunknown-pragmas, which would speak of it, is off without a -W option, and a unit with one doesn't reach
+// this path. STDC's unknown ones are clang's warning on by default, and the names clang reads that the full pipeline
+// doesn't (unused, clang __debug, module, max_tokens_*) stay out: both leave.
+static __attribute__((noinline, cold)) bool front_pragma_unknown(const char* first, const char* second, bool vendor)
+{
+    static const char* const plain[] = { "once", "mark", "region", "endregion", "push_macro", "pop_macro", "message", "omp", "pack", "weak", "redefine_extname",
+                                         "ms_struct", "float_control", "unroll", "nounroll", "unroll_and_jam", "nounroll_and_jam", "acc", "align", "options",
+                                         "comment", "unused", "fenv_access", "STDC" };
+    static const char* const named[] = { "poison", "system_header", "dependency", "diagnostic", "warning", "error", "assume_nonnull", "arc_cf_code_audited",
+                                         "unsafe_buffer_usage", "fp", "deprecated", "final", "restrict_expansion", "unroll", "visibility", "loop", "section",
+                                         "optimize", "attribute", "__debug", "module", "max_tokens_here", "max_tokens_total", "riscv" };
+    const char* const name = vendor ? second : first;
+    const char* const* const list = vendor ? named : plain;
+    const uint32_t count = vendor ? (uint32_t)(sizeof(named) / sizeof(named[0])) : (uint32_t)(sizeof(plain) / sizeof(plain[0]));
+    bool known = false;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        known = known || strcmp(name, list[i]) == 0;
+    }
+    return !known;
+}
+
 // A #pragma's tokens (the line's after `pragma`, or _Pragma's string lexed): what changes no token and no meaning is
 // taken, everything else leaves the unit.
 static void front_pragma(TapeFront* F, const FrontSink* sink)
@@ -8984,7 +9101,21 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     {
         front_pragma_pack(F, sink);
     }
-    else if (!F->any_pragma)
+    else if (strcmp(first, "weak") == 0)
+    {
+        front_pragma_weak(F, sink);
+    }
+    else if (strcmp(first, "unroll") == 0 || strcmp(first, "nounroll") == 0 || strcmp(first, "unroll_and_jam") == 0 || strcmp(first, "nounroll_and_jam") == 0)
+    {
+        const bool jam = strcmp(first, "unroll_and_jam") == 0 || strcmp(first, "nounroll_and_jam") == 0;
+        const bool disable = first[0] == 'n';
+        front_pragma_unroll(F, sink, 1, !disable, jam, disable);
+    }
+    else if (strcmp(first, "GCC") == 0 && strcmp(second, "unroll") == 0)
+    {
+        front_pragma_unroll(F, sink, 2, true, false, false);
+    }
+    else if (!F->any_pragma && !front_pragma_unknown(first, second, compiler))
     {
         // (A test's knob passes over every other pragma.)
         front_bail(F, "a #pragma the front doesn't take");
@@ -10199,8 +10330,68 @@ static bool front_include_exists(TapeFront* F, const uint8_t* name, uint32_t len
     return exists;
 }
 
-// A file with #pragma once is one file whatever path reaches it: its device and inode identify it.
-// Uses the already-open `fd` via fstat() when available to avoid redundant path-walk stat() syscalls (#3743).
+// A file with #pragma once is one file whatever path reaches it: its device and inode identify it (#4381: they are
+// looked up in a table, not in the list of the files with #pragma once, so an include costs one probe however many).
+static inline uint32_t front_once_home(uint64_t device, uint64_t inode, uint32_t mask)
+{
+    uint64_t h = device * UINT64_C(0x9E3779B97F4A7C15) + inode;
+    h = (h ^ (h >> 29)) * UINT64_C(0xBF58476D1CE4E5B9);
+    return (uint32_t)(h >> 32) & mask;
+}
+
+// The slot of a file with this identity, or the first empty one of its probe sequence (then `*found` is false).
+static inline uint32_t front_once_find(const FrontOnceSlot* table, uint32_t mask, uint64_t device, uint64_t inode, bool* found)
+{
+    uint32_t s = front_once_home(device, inode, mask);
+    *found = false;
+    while (table[s].info != 0 && !*found)
+    {
+        *found = table[s].device == device && table[s].inode == inode;
+        s = *found ? s : (s + 1u) & mask;
+    }
+    return s;
+}
+
+// Enters the file `info` (its index plus one) under its identity, growing the table when it is half full. False when
+// the heap is spent (a bail).
+static bool front_once_enter(TapeFront* F, uint64_t device, uint64_t inode, uint32_t info)
+{
+    bool ok = true;
+    if ((uint64_t)(F->once_entries + 1u) * 2u > F->once_slots)
+    {
+        const uint32_t slots = F->once_slots == 0 ? 16u : F->once_slots * 2u;
+        FrontOnceSlot* const table = (FrontOnceSlot*)front_heap(F, (uint64_t)slots * sizeof(FrontOnceSlot), 64);
+        ok = table != NULL;
+        if (ok)
+        {
+            memset(table, 0, (uint64_t)slots * sizeof(FrontOnceSlot));
+            for (uint32_t s = 0; s < F->once_slots; s += 1)
+            {
+                const FrontOnceSlot* const old = F->once_table + s;
+                if (old->info != 0)
+                {
+                    bool found = false;
+                    const uint32_t d = front_once_find(table, slots - 1u, old->device, old->inode, &found);
+                    table[d] = *old;
+                }
+            }
+            F->once_table = table;
+            F->once_slots = slots;
+        }
+    }
+    if (ok)
+    {
+        bool found = false;
+        const uint32_t s = front_once_find(F->once_table, F->once_slots - 1u, device, inode, &found);
+        if (!found)
+        {
+            F->once_table[s] = (FrontOnceSlot){ .device = device, .inode = inode, .info = info, .pad = 0 };
+            F->once_entries += 1;
+        }
+    }
+    return ok;
+}
+
 static bool front_once_seen(TapeFront* F, uint32_t info_index, int fd, struct stat* stat_out, bool* has_stat_out)
 {
     FrontFileInfo* const info = F->infos + info_index;
@@ -10217,14 +10408,15 @@ static bool front_once_seen(TapeFront* F, uint32_t info_index, int fd, struct st
                 *has_stat_out = fd >= 0;
             }
         }
-        // (The files with #pragma once alone: all the unit's files at each #include were a loop of 7% of
-        // front_segment's cycles in raddbg_main.c, #3743.)
-        for (uint32_t j = 0; info->identified != 0 && j < F->once_count && !seen; j += 1)
+        if (info->identified != 0)
         {
-            const uint32_t i = F->once_infos[j];
-            FrontFileInfo* const other = F->infos + i;
-            if (i != info_index)
+            // The files with #pragma once are entered as they are asked about, each one stat'd by its path once (#3743's
+            // list, #4381's table): the ones not entered yet are the ones marked since the last include.
+            bool ok = true;
+            while (ok && F->once_hashed < F->once_count)
             {
+                const uint32_t i = F->once_infos[F->once_hashed];
+                FrontFileInfo* const other = F->infos + i;
                 if (other->identified == 0)
                 {
                     struct stat status;
@@ -10235,7 +10427,17 @@ static bool front_once_seen(TapeFront* F, uint32_t info_index, int fd, struct st
                         other->identified = 1;
                     }
                 }
-                seen = other->identified != 0 && other->device == info->device && other->inode == info->inode;
+                if (other->identified != 0)
+                {
+                    ok = front_once_enter(F, other->device, other->inode, i + 1u);
+                }
+                F->once_hashed += 1;
+            }
+            if (ok && F->once_slots != 0)
+            {
+                bool found = false;
+                (void)front_once_find(F->once_table, F->once_slots - 1u, info->device, info->inode, &found);
+                seen = found;
             }
         }
     }
@@ -14228,7 +14430,17 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         const char* const path = request->includes[i - 1u];
         if (path != NULL && path[0] != 0)
         {
-            ok = front_named_file(F, path, false, false);
+            // A relative forced include is named "./" + its name, as clang names it (the working directory's ".", #4368):
+            // its __FILE__ and its dependency rule spell it so. An absolute one is as written.
+            char spelled[BUSTER_FRONT_NAME_BYTES];
+            const uint64_t length = strlen(path);
+            const bool joined = path[0] != '/' && length + 3u <= sizeof(spelled);
+            if (joined)
+            {
+                memcpy(spelled, "./", 2u);
+                memcpy(spelled + 2u, path, length + 1u);
+            }
+            ok = front_named_file(F, joined ? spelled : path, false, false);
             F->files[F->file_depth - 1u].observe = (uint8_t)(F->collecting && ok);
         }
     }
