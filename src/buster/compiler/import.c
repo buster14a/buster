@@ -1807,21 +1807,28 @@ static bool import_vector_sections(Link* link, const ImportElf* elf, uint32_t un
     return result;
 }
 
-// import_symbols, from the lists the section pass made: the same table where import_symbols succeeds, false where it
-// fails.
-static bool import_vector_symbol_table(const ImportElf* elf, const ImportVectorSections* found, ImportSymbols* symbols)
+// import_symbols, from the lists the section pass made: the same table where import_symbols succeeds, and false with
+// its failure in *failure (written then alone) where it fails.
+static bool import_vector_symbol_table(const ImportElf* elf, const ImportVectorSections* found, ImportSymbols* symbols, ImportResult* failure)
 {
+    bool result = true;
     *symbols = (ImportSymbols){ 0 };
-    bool result = found->symbol_table_count <= 1;
-    if (result && found->symbol_table_count == 1)
+    if (found->symbol_table_count != 0)
     {
         const uint32_t index = found->symbol_tables[0];
         const Elf64_Shdr header = import_section_header(elf, index);
         uint64_t count = 0;
         const bool table = import_table(&header, sizeof(Elf64_Sym), &count) && count >= 1 && count <= UINT32_MAX;
         const bool linked = header.sh_link != SHN_UNDEF && header.sh_link < elf->section_count && import_section_header(elf, header.sh_link).sh_type == SHT_STRTAB;
-        result = table && linked;
-        if (result)
+        // The first table malformed, or a second one: what import_symbols meets first in the sections' order.
+        const uint32_t refused = !table || !linked ? index : found->symbol_table_count > 1 ? found->symbol_tables[1] : 0;
+        if (refused != 0)
+        {
+            result = false;
+            *failure = import_fail(refused == index ? IMPORT_ERROR_BOUNDS : IMPORT_ERROR_UNSUPPORTED, elf->section_offset + (uint64_t)refused * sizeof(Elf64_Shdr));
+            failure->section = refused;
+        }
+        else
         {
             const Elf64_Shdr names = import_section_header(elf, header.sh_link);
             symbols->section = index;
@@ -1832,11 +1839,17 @@ static bool import_vector_symbol_table(const ImportElf* elf, const ImportVectorS
         // Each extended index table of the symbol table must fit it, and the last one is the one import_symbols keeps.
         for (uint32_t i = 0; result && i < found->extended_count; i += 1)
         {
-            const Elf64_Shdr extended = import_section_header(elf, found->extended[i]);
+            const uint32_t at = found->extended[i];
+            const Elf64_Shdr extended = import_section_header(elf, at);
             uint64_t entries = 0;
-            if (extended.sh_link == index)
+            if (extended.sh_link == index && (!import_table(&extended, sizeof(uint32_t), &entries) || entries != symbols->count))
             {
-                result = import_table(&extended, sizeof(uint32_t), &entries) && entries == symbols->count;
+                result = false;
+                *failure = import_fail(IMPORT_ERROR_BOUNDS, elf->section_offset + (uint64_t)at * sizeof(Elf64_Shdr));
+                failure->section = at;
+            }
+            else if (extended.sh_link == index)
+            {
                 symbols->extended = import_section_bytes(elf, &extended);
             }
         }
@@ -2324,7 +2337,9 @@ static bool import_object_vector(Link* link, String8 bytes, uint32_t unit, uint8
         object->section_count = elf.section_count;
     }
     result = result && import_vector_sections(link, &elf, unit, 0, 0, object, &found);
-    result = result && import_vector_symbol_table(&elf, &found, &symbols);
+    // The pass's caller reads an object this refuses again, and reports it; the failure told here is dropped.
+    ImportResult refused;
+    result = result && import_vector_symbol_table(&elf, &found, &symbols, &refused);
     if (result)
     {
         object->symbols = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, symbols.count);

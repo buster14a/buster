@@ -2642,6 +2642,365 @@ static void foreign_test_unstarted(ForeignTestTally* tally, char** arguments, ui
     }
 }
 
+// An edit of an object's bytes: `width` bytes at `offset` set to `value`.
+typedef struct ForeignTestEdit ForeignTestEdit;
+struct ForeignTestEdit
+{
+    uint64_t offset;
+    uint32_t width;
+    uint64_t value;
+};
+
+static ForeignTestEdit foreign_test_edit(uint64_t offset, uint32_t width, uint64_t value)
+{
+    const ForeignTestEdit result = {
+        .offset = offset,
+        .width = width,
+        .value = value,
+    };
+    return result;
+}
+
+// Both paths on one object given alone, on one lane: whether they describe the resolution alike and fail alike, the
+// type an unsupported symbol or section reports included. *failure is the vector path's.
+static bool foreign_test_paths_agree(String8 bytes, ForeignFailure* failure, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    ForeignArgument argument = {
+        .name = foreign_string("edited.o"),
+        .bytes = bytes,
+    };
+    const ForeignCommand command = {
+        .arguments = &argument,
+        .argument_count = 1,
+    };
+    ForeignTestText texts[2];
+    ForeignFailure failures[2];
+    bool result = true;
+    for (uint32_t path = 0; path < 2; path += 1)
+    {
+        texts[path] = (ForeignTestText){
+            .bytes = arena_push(arena, 1u << 20, 64),
+            .capacity = 1u << 20,
+        };
+        Foreign foreign;
+        failures[path] = foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, 1, 0);
+        if (texts[path].bytes != 0)
+        {
+            foreign_test_describe(&foreign, &texts[path]);
+        }
+        result = result && texts[path].bytes != 0;
+        foreign_release(&foreign);
+    }
+    result = result && texts[0].length == texts[1].length && memcmp(texts[0].bytes, texts[1].bytes, texts[0].length) == 0 && foreign_test_same_failure(&failures[0], &failures[1]) &&
+             failures[0].import.type == failures[1].import.type;
+    *failure = failures[1];
+    arena_pop_to(arena, mark);
+    return result;
+}
+
+// What a sweep of edits found: how many objects it gave, how many of them a path refused, and how many the paths read
+// differently, with the first of those.
+typedef struct ForeignTestSweep ForeignTestSweep;
+struct ForeignTestSweep
+{
+    uint32_t cases;
+    uint32_t refused;
+    uint32_t differ;
+    ForeignTestEdit first[2];
+    uint32_t first_count;
+};
+
+// A copy of `base` with the edits applied, by both paths.
+static void foreign_test_sweep_edits(ForeignTestSweep* sweep, String8 base, const ForeignTestEdit* edits, uint32_t count, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    char* copy = arena_push(arena, base.length, 64);
+    bool applied = copy != 0;
+    if (applied)
+    {
+        memcpy(copy, base.pointer, base.length);
+    }
+    for (uint32_t e = 0; applied && e < count; e += 1)
+    {
+        applied = edits[e].width <= sizeof(uint64_t) && edits[e].offset <= base.length && edits[e].width <= base.length - edits[e].offset;
+        if (applied)
+        {
+            memcpy(copy + edits[e].offset, &edits[e].value, edits[e].width);
+        }
+    }
+    ForeignFailure failure = { 0 };
+    const String8 edited = {
+        .pointer = copy,
+        .length = base.length,
+    };
+    const bool agree = applied && foreign_test_paths_agree(edited, &failure, arena);
+    sweep->cases += 1;
+    sweep->refused += failure.error != FOREIGN_ERROR_NONE ? 1 : 0;
+    if (!agree && sweep->differ == 0)
+    {
+        sweep->first_count = count < 2 ? count : 2;
+        memcpy(sweep->first, edits, sweep->first_count * sizeof(ForeignTestEdit));
+    }
+    sweep->differ += agree ? 0 : 1;
+    arena_pop_to(arena, mark);
+}
+
+static void foreign_test_sweep_edit(ForeignTestSweep* sweep, String8 base, uint64_t offset, uint32_t width, uint64_t value, Arena* arena)
+{
+    const ForeignTestEdit edit = foreign_test_edit(offset, width, value);
+    foreign_test_sweep_edits(sweep, base, &edit, 1, arena);
+}
+
+// A sweep's verdict: no object read differently by the paths, and both kinds of object among them, refused and read.
+static void foreign_test_sweep_expect(ForeignTestTally* tally, const char* what, const ForeignTestSweep* sweep)
+{
+    char detail[256];
+    snprintf(detail, sizeof(detail), "%u objects, %u refused, %u read differently by the paths; the first: %u bytes at %llu set to %#llx%s", sweep->cases, sweep->refused, sweep->differ,
+             sweep->first[0].width, (unsigned long long)sweep->first[0].offset, (unsigned long long)sweep->first[0].value, sweep->first_count > 1 ? " and a second edit" : "");
+    foreign_test_expect(tally, sweep->differ == 0 && sweep->refused != 0 && sweep->refused != sweep->cases, what, detail);
+}
+
+// The vector path's own reports (#3453): it reads every object the exact path reads and refuses every other one as the
+// exact path does, with no reader behind it. The exact path (link-foreign --scalar) is the check. One object, rule_main.o,
+// edited a field at a time: every global symbol's st_info at each of its 256 values, its name and section index at the
+// values the checks tell apart, a common symbol's alignment, and pairs of faults on two symbols of one batch, of which
+// the first in the table's order is the one reported; every section header's fields; and the file header's. Then
+// string tables that don't end with a NUL: the object's own tables moved to the file's end with bytes after their
+// last NUL, which names none of its strings and must read as the object does, a symbol named by those bytes, and a
+// table with no NUL at all.
+static void foreign_test_vector_reports(ForeignTestTally* tally, String8 object, const ImportSymbols* table, Arena* arena)
+{
+    ImportElf elf;
+    const bool read = import_elf(&elf, object, ET_REL).error == IMPORT_ERROR_NONE && table->section != 0;
+    foreign_test_expect(tally, read, "rule_main.o's sections", 0);
+    const uint32_t first_global = read ? import_section_header(&elf, table->section).sh_info : 0;
+    const uint64_t entries = read ? (uint64_t)(table->entries.pointer - object.pointer) : 0;
+    const uint64_t names_length = table->names.length;
+    ForeignTestSweep symbols = { 0 };
+    for (uint32_t i = first_global; read && i < table->count; i += 1)
+    {
+        const uint64_t offset = entries + (uint64_t)i * sizeof(Elf64_Sym);
+        const Elf64_Sym symbol = import_symbol(table, i);
+        String8 name = { 0 };
+        const bool named = import_string(table->names, symbol.st_name, &name);
+        for (uint32_t info = 0; info < 256; info += 1)
+        {
+            foreign_test_sweep_edit(&symbols, object, offset + offsetof(Elf64_Sym, st_info), 1, info, arena);
+        }
+        const uint64_t name_values[] = {
+            0, 1, names_length - 1, names_length, names_length + 1, UINT32_MAX, named ? symbol.st_name + name.length : 0, named && name.length > 1 ? symbol.st_name + 1 : 0,
+        };
+        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(name_values); v += 1)
+        {
+            foreign_test_sweep_edit(&symbols, object, offset + offsetof(Elf64_Sym, st_name), 4, name_values[v], arena);
+        }
+        const uint64_t section_values[] = {
+            SHN_UNDEF, 1, elf.section_count - 1, elf.section_count, SHN_LORESERVE, SHN_LOPROC, SHN_ABS, SHN_COMMON, SHN_XINDEX, SHN_XINDEX - 1,
+        };
+        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(section_values); v += 1)
+        {
+            foreign_test_sweep_edit(&symbols, object, offset + offsetof(Elf64_Sym, st_shndx), 2, section_values[v], arena);
+        }
+        // A common symbol: each binding with an alignment that is a power of two, one that isn't, and none.
+        const uint64_t alignments[] = { 0, 1, 3, 16, 1ull << 63, UINT64_MAX };
+        const uint8_t bindings[] = { STB_GLOBAL, STB_WEAK, BUSTER_FOREIGN_UNIQUE, STB_LOCAL };
+        for (uint32_t a = 0; a < BUSTER_ARRAY_LENGTH(alignments); a += 1)
+        {
+            for (uint32_t b = 0; b < BUSTER_ARRAY_LENGTH(bindings); b += 1)
+            {
+                const ForeignTestEdit common[] = {
+                    foreign_test_edit(offset + offsetof(Elf64_Sym, st_shndx), 2, SHN_COMMON),
+                    foreign_test_edit(offset + offsetof(Elf64_Sym, st_value), 8, alignments[a]),
+                    foreign_test_edit(offset + offsetof(Elf64_Sym, st_info), 1, ELF64_ST_INFO(bindings[b], STT_OBJECT)),
+                };
+                foreign_test_sweep_edits(&symbols, object, common, BUSTER_ARRAY_LENGTH(common), arena);
+            }
+        }
+    }
+    foreign_test_sweep_expect(tally, "every global symbol's fields, by both paths", &symbols);
+    // Two faults in one batch: the first symbol's is the one reported, whichever kind each is. A name's NUL is an empty
+    // name, which only the names' lengths show.
+    ForeignTestSweep pairs = { 0 };
+    for (uint32_t i = first_global; read && i + 1 < table->count; i += 1)
+    {
+        for (uint32_t j = i + 1; j < table->count && j < i + 3; j += 1)
+        {
+            const uint32_t pair[2] = { i, j };
+            ForeignTestEdit faults[2][6];
+            for (uint32_t k = 0; k < 2; k += 1)
+            {
+                const uint64_t offset = entries + (uint64_t)pair[k] * sizeof(Elf64_Sym);
+                const Elf64_Sym symbol = import_symbol(table, pair[k]);
+                String8 name = { 0 };
+                const bool named = import_string(table->names, symbol.st_name, &name);
+                faults[k][0] = foreign_test_edit(offset + offsetof(Elf64_Sym, st_name), 4, named ? symbol.st_name + name.length : 0);
+                faults[k][1] = foreign_test_edit(offset + offsetof(Elf64_Sym, st_info), 1, ELF64_ST_INFO(STB_LOCAL, STT_OBJECT));
+                faults[k][2] = foreign_test_edit(offset + offsetof(Elf64_Sym, st_info), 1, ELF64_ST_INFO(STB_HIPROC, STT_OBJECT));
+                faults[k][3] = foreign_test_edit(offset + offsetof(Elf64_Sym, st_info), 1, ELF64_ST_INFO(STB_GLOBAL, STT_SECTION));
+                faults[k][4] = foreign_test_edit(offset + offsetof(Elf64_Sym, st_shndx), 2, elf.section_count);
+                faults[k][5] = foreign_test_edit(offset + offsetof(Elf64_Sym, st_shndx), 2, SHN_LOPROC);
+            }
+            for (uint32_t a = 0; a < 6; a += 1)
+            {
+                for (uint32_t b = 0; b < 6; b += 1)
+                {
+                    const ForeignTestEdit both[2] = {
+                        faults[0][a],
+                        faults[1][b],
+                    };
+                    foreign_test_sweep_edits(&pairs, object, both, 2, arena);
+                }
+            }
+        }
+    }
+    char detail[256];
+    snprintf(detail, sizeof(detail), "%u objects, %u refused, %u read differently by the paths; the first: %u bytes at %llu set to %#llx", pairs.cases, pairs.refused, pairs.differ,
+             pairs.first[0].width, (unsigned long long)pairs.first[0].offset, (unsigned long long)pairs.first[0].value);
+    foreign_test_expect(tally, pairs.differ == 0 && (pairs.cases == 0 || pairs.refused == pairs.cases), "two faulty symbols in one batch, by both paths", detail);
+    // The section headers and the file header.
+    ForeignTestSweep sections = { 0 };
+    for (uint32_t index = 1; read && index < elf.section_count; index += 1)
+    {
+        const uint64_t offset = elf.section_offset + (uint64_t)index * sizeof(Elf64_Shdr);
+        const uint64_t section_names = elf.section_names.length;
+        const uint64_t name_values[] = { 0, section_names - 1, section_names, UINT32_MAX };
+        const uint64_t types[] = { SHT_NULL, SHT_PROGBITS, SHT_SYMTAB, SHT_STRTAB, SHT_RELA, SHT_NOBITS, SHT_REL, SHT_GROUP, SHT_SYMTAB_SHNDX };
+        const uint64_t flags[] = { 0, SHF_ALLOC, SHF_EXCLUDE, SHF_EXCLUDE | SHF_ALLOC };
+        const uint64_t places[] = { 0, 1, object.length, object.length + 1, UINT64_MAX };
+        const uint64_t links[] = { 0, index, table->section, elf.section_count - 1, elf.section_count, UINT32_MAX };
+        const uint64_t entry_sizes[] = { 0, 1, sizeof(uint32_t), sizeof(Elf64_Sym), sizeof(Elf64_Rela) };
+        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(name_values); v += 1)
+        {
+            foreign_test_sweep_edit(&sections, object, offset + offsetof(Elf64_Shdr, sh_name), 4, name_values[v], arena);
+        }
+        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(types); v += 1)
+        {
+            foreign_test_sweep_edit(&sections, object, offset + offsetof(Elf64_Shdr, sh_type), 4, types[v], arena);
+        }
+        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(flags); v += 1)
+        {
+            foreign_test_sweep_edit(&sections, object, offset + offsetof(Elf64_Shdr, sh_flags), 8, flags[v], arena);
+        }
+        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(places); v += 1)
+        {
+            foreign_test_sweep_edit(&sections, object, offset + offsetof(Elf64_Shdr, sh_offset), 8, places[v], arena);
+            foreign_test_sweep_edit(&sections, object, offset + offsetof(Elf64_Shdr, sh_size), 8, places[v], arena);
+        }
+        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(links); v += 1)
+        {
+            foreign_test_sweep_edit(&sections, object, offset + offsetof(Elf64_Shdr, sh_link), 4, links[v], arena);
+            foreign_test_sweep_edit(&sections, object, offset + offsetof(Elf64_Shdr, sh_info), 4, links[v], arena);
+        }
+        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(entry_sizes); v += 1)
+        {
+            foreign_test_sweep_edit(&sections, object, offset + offsetof(Elf64_Shdr, sh_entsize), 8, entry_sizes[v], arena);
+        }
+    }
+    foreign_test_sweep_expect(tally, "every section header's fields, by both paths", &sections);
+    ForeignTestSweep header = { 0 };
+    if (read)
+    {
+        const uint64_t counts[] = { 0, 1, elf.section_count - 1, elf.section_count + 1, SHN_LORESERVE, SHN_XINDEX };
+        const uint64_t offsets[] = { 0, sizeof(Elf64_Ehdr), elf.section_offset - 1, elf.section_offset + sizeof(Elf64_Shdr), object.length, UINT64_MAX };
+        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(counts); v += 1)
+        {
+            foreign_test_sweep_edit(&header, object, offsetof(Elf64_Ehdr, e_shnum), 2, counts[v], arena);
+            foreign_test_sweep_edit(&header, object, offsetof(Elf64_Ehdr, e_shstrndx), 2, counts[v], arena);
+        }
+        for (uint32_t index = 1; index < elf.section_count; index += 1)
+        {
+            foreign_test_sweep_edit(&header, object, offsetof(Elf64_Ehdr, e_shstrndx), 2, index, arena);
+        }
+        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(offsets); v += 1)
+        {
+            foreign_test_sweep_edit(&header, object, offsetof(Elf64_Ehdr, e_shoff), 8, offsets[v], arena);
+        }
+        foreign_test_sweep_edit(&header, object, offsetof(Elf64_Ehdr, e_type), 2, ET_DYN, arena);
+        foreign_test_sweep_edit(&header, object, offsetof(Elf64_Ehdr, e_machine), 2, EM_386, arena);
+        foreign_test_sweep_edit(&header, object, offsetof(Elf64_Ehdr, e_shentsize), 2, sizeof(Elf64_Shdr) - 1, arena);
+        foreign_test_sweep_edit(&header, object, EI_CLASS, 1, ELFCLASS32, arena);
+    }
+    foreign_test_sweep_expect(tally, "the file header's fields, by both paths", &header);
+    printf("  malformed: %u objects edited at a symbol, %u at two, %u at a section header and %u at the file header, by both paths; %u refused\n", symbols.cases, pairs.cases,
+           sections.cases, header.cases, symbols.refused + pairs.refused + sections.refused + header.refused);
+    // String tables that don't end with a NUL. Each of the object's string tables (the symbols' and the sections'
+    // names', which clang writes as one) goes to the file's end, followed by `tail`.
+    static const char tail[] = "tail";
+    const uint64_t tail_bytes = sizeof(tail) - 1;
+    uint32_t names_section = 0;
+    for (uint32_t index = 1; read && index < elf.section_count; index += 1)
+    {
+        const Elf64_Shdr section = import_section_header(&elf, index);
+        names_section = section.sh_type == SHT_STRTAB && object.pointer + section.sh_offset == elf.section_names.pointer ? index : names_section;
+    }
+    const uint32_t symbol_names_section = read ? import_section_header(&elf, table->section).sh_link : 0;
+    const uint32_t moved[2] = {
+        symbol_names_section,
+        names_section != symbol_names_section ? names_section : 0,
+    };
+    uint64_t moved_bytes = 0;
+    for (uint32_t m = 0; read && m < 2; m += 1)
+    {
+        moved_bytes += moved[m] != 0 ? import_section_header(&elf, moved[m]).sh_size + tail_bytes : 0;
+    }
+    const uint64_t mark = arena->length;
+    char* copy = read && names_section != 0 ? arena_push(arena, object.length + moved_bytes, 64) : 0;
+    foreign_test_expect(tally, copy != 0, "rule_main.o's string tables", 0);
+    if (copy != 0)
+    {
+        memcpy(copy, object.pointer, object.length);
+        uint64_t end = object.length;
+        uint64_t symbol_names_end = 0;
+        for (uint32_t m = 0; m < 2; m += 1)
+        {
+            if (moved[m] != 0)
+            {
+                const uint64_t header_offset = elf.section_offset + (uint64_t)moved[m] * sizeof(Elf64_Shdr);
+                const Elf64_Shdr section = import_section_header(&elf, moved[m]);
+                const uint64_t size = section.sh_size + tail_bytes;
+                memcpy(copy + end, object.pointer + section.sh_offset, section.sh_size);
+                memcpy(copy + end + section.sh_size, tail, tail_bytes);
+                memcpy(copy + header_offset + offsetof(Elf64_Shdr, sh_offset), &end, sizeof(end));
+                memcpy(copy + header_offset + offsetof(Elf64_Shdr, sh_size), &size, sizeof(size));
+                symbol_names_end = m == 0 ? section.sh_size : symbol_names_end;
+                end += size;
+            }
+        }
+        const String8 open = {
+            .pointer = copy,
+            .length = object.length + moved_bytes,
+        };
+        ForeignFailure whole = { 0 };
+        ForeignFailure failure = { 0 };
+        const bool whole_agrees = foreign_test_paths_agree(object, &whole, arena);
+        bool agree = foreign_test_paths_agree(open, &failure, arena);
+        snprintf(detail, sizeof(detail), "%s, and %s as the object is (%s)", agree ? "the paths agree" : "the paths differ", foreign_test_errors[failure.error], foreign_test_errors[whole.error]);
+        foreign_test_expect(tally, whole_agrees && agree && foreign_test_same_failure(&failure, &whole), "string tables with bytes after their last NUL", detail);
+        // The first global symbol named by those bytes: no string, so malformed, at its place.
+        const uint64_t first_offset = entries + (uint64_t)first_global * sizeof(Elf64_Sym);
+        const uint32_t tail_name = (uint32_t)symbol_names_end;
+        memcpy(copy + first_offset + offsetof(Elf64_Sym, st_name), &tail_name, sizeof(tail_name));
+        agree = foreign_test_paths_agree(open, &failure, arena);
+        snprintf(detail, sizeof(detail), "%s: %s, import error %d, symbol %u, offset %llu", agree ? "the paths agree" : "the paths differ", foreign_test_errors[failure.error], failure.import.error,
+                 failure.import.symbol, (unsigned long long)failure.import.offset);
+        foreign_test_expect(tally, agree && failure.error == FOREIGN_ERROR_MALFORMED && failure.import.error == IMPORT_ERROR_BOUNDS && failure.import.symbol == first_global &&
+                                       failure.import.offset == first_offset,
+                            "a symbol named by the bytes after a string table's last NUL", detail);
+        // No NUL in the symbols' names at all: no name is a string, and the first global symbol is the one reported.
+        const uint64_t names_header = elf.section_offset + (uint64_t)symbol_names_section * sizeof(Elf64_Shdr);
+        const uint64_t tail_offset = object.length + symbol_names_end;
+        memcpy(copy, object.pointer, object.length);
+        memcpy(copy + names_header + offsetof(Elf64_Shdr, sh_offset), &tail_offset, sizeof(tail_offset));
+        memcpy(copy + names_header + offsetof(Elf64_Shdr, sh_size), &tail_bytes, sizeof(tail_bytes));
+        agree = foreign_test_paths_agree(open, &failure, arena);
+        snprintf(detail, sizeof(detail), "%s: %s, import error %d, section %u, symbol %u, offset %llu", agree ? "the paths agree" : "the paths differ", foreign_test_errors[failure.error],
+                 failure.import.error, failure.import.section, failure.import.symbol, (unsigned long long)failure.import.offset);
+        foreign_test_expect(tally, agree && failure.error == FOREIGN_ERROR_MALFORMED, "a string table without a NUL", detail);
+    }
+    arena_pop_to(arena, mark);
+}
+
 static bool foreign_test_refusals(const char* directory, Arena* arena)
 {
     ForeignTestTally tally = {
@@ -2694,6 +3053,7 @@ static bool foreign_test_refusals(const char* directory, Arena* arena)
             foreign_test_malformed(&tally, "an SHT_REL section", object, rela_header + offsetof(Elf64_Shdr, sh_type), 4, SHT_REL, FOREIGN_ERROR_MALFORMED,
                                    foreign_test_place(IMPORT_ERROR_UNSUPPORTED, rela, 0, SHT_REL, rela_header), arena);
         }
+        foreign_test_vector_reports(&tally, object, &table, arena);
     }
     // Files and command lines.
     char missing[BUSTER_FOREIGN_TEST_PATH_BYTES];

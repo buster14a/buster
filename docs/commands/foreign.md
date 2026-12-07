@@ -132,7 +132,15 @@ and every COMDAT group's fate.
   file, a FIFO (refused, not waited on), an input of four bytes (the ELF
   magic alone), an unknown option, and a shared library under `-Bstatic`, on
   the line or by a script, when the command refuses it as the mixed route's
-  does (`static_refuses_libraries`); and the paths of a thin archive's members
+  does (`static_refuses_libraries`); the vector path's own reports (#3453),
+  which have no exact reader behind them: 2,304 copies of an object with a
+  field changed (each global symbol's `st_info` at its 256 values, its name,
+  section index and a common symbol's alignment; two faulty symbols of one
+  batch, of which the first is reported; each section header's and the file
+  header's fields), each read or refused alike by both paths, and string
+  tables that don't end with a NUL (the object's own, moved to the file's end
+  with bytes after their last NUL, which must read as the object does; a
+  symbol named by those bytes; a table with no NUL); and the paths of a thin archive's members
   beside it, in the root for an archive in the root (#4201); a script's
   directory without the slashes that end it, as GNU ld's `ldirname` gives it,
   and none for a script in the root or without a directory, whose inputs

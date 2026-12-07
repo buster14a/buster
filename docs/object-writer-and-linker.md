@@ -4635,6 +4635,25 @@ are the later parts.
     sections), their names' lengths by masked loads, their hashes by
     `link_hash_rows`, and a copy of each name, which the resolution compares,
     made by a masked store of the row the hash read.
+    The vector path has no reader behind it (#3453): it reads every object
+    the exact path (`--scalar`) reads and refuses every other one in that
+    path's words and place. The header pass reports the header, then the
+    first section outside the file, the names' table, the symbol tables and
+    the relocation sections' checks, in the exact path's order; a batch of
+    symbols with one it can't take reports the first of them in the table's
+    order (`foreign_symbols_refusal`: the masks say which lane and whether it
+    is malformed or not linked here, and only a lane before it is read again,
+    for an empty name). A string table is read up to its last NUL
+    (`import_strings_end`), which is all of a table that ends with one, as
+    every table of the 9700X's objects does: an offset past it names no
+    string. `test-foreign` gives both paths 2,304 copies of an object with a
+    symbol's, two symbols', a section header's or the file header's fields
+    changed, and its string tables moved with bytes after their last NUL,
+    and requires the same resolution or the same failure of both. On the
+    9700X the link of 4,097 nine-section objects resolves in main's time
+    (its header and symbol passes 708 µs together on both, over eight
+    placements of the code) and takes 0.995 of main's whole
+    ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/foreign-reports-3453-2026-12-07)).
   - *The partitions* come from round 0's counted records and the archives'
     index entries, about 2,048 records each: an input's size, never the
     lanes. The file sizes they were first taken from gave the synth-size link
