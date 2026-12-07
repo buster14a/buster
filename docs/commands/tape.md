@@ -945,7 +945,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 600 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 642 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -956,11 +956,17 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 600 (567 until #3817's cleanup attribute and late builtins took 33) and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
+  files") holds `tests/` at 0 and 642 (567 until #3817's cleanup attribute and late builtins took 33, 600 until
+  #4383, whose catalog's silent library declarations it took with the units written since) and c-testsuite's programs
+  at 0 and 197: since step 1's checks (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
   pipeline prints, and one it can't tell yet leaves to the full pipeline. A change that makes the path leave
-  silent units on purpose, a check that is wider than the full pipeline's, lowers the floor by them and says so.
+  silent units on purpose, a check that is wider than the full pipeline's, lowers the floor by them and says so. So
+  does a fix of the full pipeline that makes a unit the path wrote silently print something: c-testsuite's floor was
+  198 until #4383, whose `00025.c` declares `int strlen(char *);`, clang's `-Wincompatible-library-redeclaration`,
+  which the full pipeline now prints and the path leaves to it (as it does `tests/`'s
+  `driver/warnings/call-warnings/0014.c`, whose catalog row turns that warning off).
   Each file is compiled a third time by `--tape-pipe -c` (#3743), which must be the default compile: the same exit,
   output and bail log, and, where the tape path wrote the object, the same bytes (two objects whose `__TIME__` or
   `__DATE__` read another second aren't compared, and the line counts them). Each piped compile's log
@@ -978,9 +984,9 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 599 and 1 (an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 641 and 1 (an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
-  and 198 (with `-g --tape` too), musl's `src/` at 0 and 1,116 with its build's options, and SQLite's
+  and 197 (with `-g --tape` too; 198 until #4383's `00025.c` left, as above), musl's `src/` at 0 and 1,116 with its build's options, and SQLite's
   two files at 0 and 1 (`shell.c` leaves the path) with the differential's. Lua 5.4.8's 34 files hold too (with `-g --tape` as well), out of the inventory: the
   frozen corpus doesn't have them.
 
@@ -1091,7 +1097,15 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Declarations and attributes**: `target("default")`, `diagnose_if`, `fallthrough` on a declaration, `f(...)`, a
   member after a flexible array member or of a name already taken, a qualifier in an array's brackets that isn't a
   parameter's outermost, `[*]` in a definition, a tag of another kind, an enum defined again or not yet, `restrict`
-  on anything but a pointer to an object, `main`'s parameters, `#pragma STDC FP_CONTRACT`, an attribute on a
+  on anything but a pointer to an object, `main`'s parameters (and a static, variadic or one-parameter `main`, and a
+  variable named `main` with external linkage unless `-ffreestanding`: clang's `-Wmain`, #4383), a library
+  function's first declaration with external linkage that clang's builtin of the name rejects
+  (`tape_cc_library_declaration`, #4383: the prototype comes from the full pipeline's catalogue by
+  `CTapeRequest.library_prototype`, where the unit's language and options enable the row, and the path reads it into
+  handles, `tape_cc_library_type`; a function of an incompatible type is `-Wincompatible-library-redeclaration` and
+  an object "redefinition as different kind of symbol"; a prototype naming a `FILE` the unit hasn't declared at file
+  scope is `-Wbuiltin-requires-header`, and one the path doesn't read, a `_Complex` or a typedef'd type in a block,
+  leaves too; a header's compatible prototypes go on), `#pragma STDC FP_CONTRACT`, an attribute on a
   declaration after its symbol's definition (wider: even one the definition had), `weak` on a typedef, `stdcall`
   (x86-64 ignores it), a function declared without a prototype and with parameters, arguments passed to one
   without a prototype (`-Wdeprecated-non-prototype`: the call's old-style branch, the redeclaration's), a const
@@ -1563,9 +1577,12 @@ is one test where the code is hot, without a branch inside, and a cold function 
 checks ask (`tape_cc_bail_warning`, which reads `CTapeRequest.quiet`): a statement's value without an effect, a
 comma's left operand without one, an object compared with itself (the RAD Debugger's units have hundreds of each), an
 assignment or a parenthesized equality as a condition, a dangling else, a string literal added to or compared, an
-address, an array or a function compared with null (musl's units have these), and an initializer that overrides an
-earlier one's sub-object where the path writes clang's object ([below](#initializer-overrides-under--w-4203-4218)).
-Every other check leaves the unit with `-w` as without it.
+address, an array or a function compared with null (musl's units have these), an initializer that overrides an
+earlier one's sub-object where the path writes clang's object ([below](#initializer-overrides-under--w-4203-4218)),
+and #4383's warnings: a static, variadic or one-parameter `main` and a variable named `main` (`-Wmain`), and a
+library function's declaration that its builtin rejects or whose row names a `FILE` the unit hasn't declared (an object
+of a library function's name is clang's error, and leaves under `-w` too, as does an object whose row the path doesn't
+read). Every other check leaves the unit with `-w` as without it.
 That is right for an error and wider for a warning. A check moves to the same gate once its reason holds no error: a
 pointer's conversion holds `-Wpointer-sign` beside `-Wincompatible-pointer-types`, which is an error by default and
 which `-w` keeps. The differential above compiles without `-w` and says nothing of this; `test-tape`'s program and

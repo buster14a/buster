@@ -246,6 +246,31 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an atomic object's alignment after a layout annotation",
         .loud_too = true,
     },
+    // clang's -Wmain warnings (#4383): each leaves with warnings on, and stays under -w, where the full pipeline is silent.
+    {
+        .name = "a variable named main with external linkage",
+        .source_path = "tests/tape/library-redeclaration/main-object.c",
+        .reason = "a variable named main with external linkage (-Wmain)",
+        .loud = true,
+    },
+    {
+        .name = "a static main (-Wmain)",
+        .source_path = "tests/tape/library-redeclaration/main-static.c",
+        .reason = "a static, variadic or one-parameter main (-Wmain)",
+        .loud = true,
+    },
+    {
+        .name = "a variadic main (-Wmain)",
+        .source_path = "tests/tape/library-redeclaration/main-variadic.c",
+        .reason = "a static, variadic or one-parameter main (-Wmain)",
+        .loud = true,
+    },
+    {
+        .name = "a main with one parameter (-Wmain)",
+        .source_path = "tests/tape/library-redeclaration/main-one-param.c",
+        .reason = "a static, variadic or one-parameter main (-Wmain)",
+        .loud = true,
+    },
     {
         .name = "a nonconstant comma operand in a file-scope initializer",
         .source_path = "tests/tape/constant-initializers/comma-object.c",

@@ -3367,6 +3367,31 @@ static const char* check_driver_warning_note(const Parser* parser, Preprocessor*
             result = check_warning_text(scratch, "use 'static' to give inline function '%.*s' internal linkage", (int)name.length, name.pointer);
             break;
         case CHECK_WARNING_NOTE_MAIN_RETURN_TYPE: result = "change return type to 'int'"; break;
+        case CHECK_WARNING_NOTE_LIBRARY_BUILTIN:
+        {
+            // The library row's prototype as clang spells the builtin's type (#4383), with the function's own name: size_t's
+            // __size_t, FILE's and ucontext_t's typedefs and C99's restrict, then its a.k.a. without them, as
+            // check_driver_implicit_library spells it; the declared type's spelling where the row's isn't spelled so.
+            const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup(name.pointer, (uint32_t)name.length);
+            const bool c99 = pp->options.language.standard >= 1999;
+            const bool needs = info != NULL && (memchr(info->encoding, 'P', info->encoding_length) != NULL || memchr(info->encoding, 'J', info->encoding_length) != NULL ||
+                                                memchr(info->encoding, 'K', info->encoding_length) != NULL);
+            const uint64_t mark = scratch->length;
+            const CBuiltinLibraryNamed named = needs ? check_driver_library_named(pp, types, input, scratch) : (CBuiltinLibraryNamed){ 0 };
+            char sugared[256];
+            char plain[256];
+            bool sized = false;
+            const bool spelled = info != NULL && cbuiltin_library_spell(info->encoding, info->encoding_length, info->attributes, info->attributes_length, true, c99,
+                                                                         &named, sugared, sizeof(sugared), &sized) &&
+                                 cbuiltin_library_spell(info->encoding, info->encoding_length, info->attributes, info->attributes_length, false, c99, &named,
+                                                        plain, sizeof(plain), &sized);
+            scratch->length = mark;
+            const String8 type = spelled ? (String8){ 0 } : check_driver_warning_type(parser, pp, input, types, spell, scratch, note->payload.first_type, 0);
+            result = spelled && sized ? check_warning_text(scratch, "'%.*s' is a builtin with type '%s' (aka '%s')", (int)name.length, name.pointer, sugared, plain) :
+                     spelled          ? check_warning_text(scratch, "'%.*s' is a builtin with type '%s'", (int)name.length, name.pointer, sugared) :
+                                        check_warning_text(scratch, "'%.*s' is a builtin with type %.*s", (int)name.length, name.pointer, (int)type.length, type.pointer);
+            break;
+        }
         case CHECK_WARNING_NOTE_USED_HERE: result = "used here"; break;
         case CHECK_WARNING_NOTE_LOGICAL_BITWISE:
             result = note->payload.data != 0 ? "use '|' for a bitwise operation" : "use '&' for a bitwise operation";
