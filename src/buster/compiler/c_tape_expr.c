@@ -3202,6 +3202,7 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
             // followed by a fence. The order must be a constant.
             const bool is_store = builtin == TAPE_BUILTIN_ATOMIC_STORE;
             const uint32_t order_at = is_store ? 2u : 1u;
+            int32_t order = 0;
             if (argc != order_at + 1u || args[order_at].kind != TAPE_VALUE_IMM || tape_cc_decay(cc, args) != TAPE_CLASS_PTR)
             {
                 tape_cc_bail(cc, "an atomic builtin the path doesn't make");
@@ -3219,12 +3220,17 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
                     // clang's error: the address must point to a non-const object (#4214).
                     tape_cc_bail(cc, "an atomic store to a const object");
                 }
+                else if (is_store && !tape_cc_order_int(cc, args + order_at, &order))
+                {
+                    // clang converts a floating or wider order (#4295): its int value is the one that picks the fence.
+                    tape_cc_bail(cc, "an atomic store whose order isn't an int");
+                }
                 else if (is_store)
                 {
                     tape_cc_atomic_operand(cc, callee, tape_class_sizes[cls]);
                     tape_cc_store(cc, args, args + 1);
                     args[1].kind = TAPE_VALUE_VOID;
-                    if (args[2].imm == 5)
+                    if (order == 5)
                     {
                         tape_x_byte(cc, 0x0f);
                         tape_x_byte(cc, 0xae);

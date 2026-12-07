@@ -177,6 +177,16 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
+        .name = "an atomic store whose order is 5.0, which clang converts to seq_cst (#4295)",
+        .source_path = "tests/tape/atomic-order/store-double-order.c",
+        .reason = "an atomic store whose order isn't an int",
+    },
+    {
+        .name = "an atomic store whose order is 0x100000005, which clang converts to seq_cst (#4295)",
+        .source_path = "tests/tape/atomic-order/store-wide-order.c",
+        .reason = "an atomic store whose order isn't an int",
+    },
+    {
         .name = "an atomic load after pragma pack inside a function (#4304)",
         .source_path = "tests/tape/atomic-alignment/load-pragma-local.c",
         .reason = "an atomic object's alignment after a layout annotation",
