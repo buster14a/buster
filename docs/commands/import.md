@@ -11,8 +11,9 @@ requirements. [Command index](README.md).
   index, shared libraries' exports at their default versions (indexed by name
   hash), version definitions and references, and the commands of the linker
   scripts that `libc.so` and GCC's `_asneeded` libraries are. The object
-  reader has a vector path and an exact one, which
-  takes what the vector path leaves to it (the design's "Step 5's phases,
+  reader (`import_object`) is one path, eight records at a time, which
+  reports what it refuses and where ([the object
+  reader](#the-object-reader); the design's "Step 5's phases,
   data-parallel"). The reader of an archive's index alone
   (`import_archive_lazy`) is one path: an index out of archive order is
   ranked by a sort in registers (#3453). The reader of a whole archive
@@ -45,6 +46,56 @@ requirements. [Command index](README.md).
   `import_test.c` holds their tests (`main.c` includes it; `./build/compiler
   test-import` runs them) and `import_benchmark.c` provides
   `benchmark-import`.
+
+## The object reader
+
+`import_object` reads a relocatable object on one path (#3453). Before, a
+vector path read the objects a compiler writes, and a reader of a record at
+a time read the others, after the vector path had given the link's tables
+back, and was the vector path's check. Of the 9700X's 11,057 x86-64
+relocatable objects (13,362 members of 270 archives among them, under
+`/usr/lib` and `/usr/local/lib`), the vector path left 362 to it, each for a
+common symbol (368 symbols; ncurses' debug archives and `libisl.a` have 350
+of them). None has two relocation sections for a section, fields that
+overlap, a second symbol table, an `SHT_SYMTAB_SHNDX` or `SHT_REL` section
+or a relocation type without a kind; 1,473 have fields out of offset order,
+which the vector path sorted already; and 333 have a `STB_GNU_UNIQUE`
+symbol, which neither path read. The reader now:
+
+- gives a common symbol its record with its batch and its atom after it
+  (`import_vector_symbol_commons`), a `.bss` atom of the symbol's size and
+  alignment, out of line: a batch without one tests a mask;
+- reads a names' table that ends without a NUL up to its last NUL
+  (`import_strings_end`): a name that ends within it is a name, and the
+  first symbol whose name doesn't is out of bounds;
+- adds a second relocation section's fixups after the first's when those
+  are the table's last, and refuses them otherwise, as the link's tables do;
+- reads into tables without room for a record of every entry: a batch of
+  symbols counts its own records, and a relocation section's fixups go to a
+  scratch copy of the columns first, since its `R_X86_64_NONE` entries take
+  no room;
+- stops at the first section or symbol it refuses, in the file's order, and
+  at a section's first relocation in offset order, and says of it what the
+  reader of a record at a time said: the error, the index, the type and the
+  byte offset, with the records before it left in the link's tables. A
+  batch's masks give the lane; the report is made out of line
+  (`import_vector_section_refusal`, `import_vector_symbol_refusal`,
+  `import_vector_relocations_refusal`).
+
+The order within a record is the old reader's: a section is out of bounds
+before it is unsupported, and unsupported before the link refuses its atom;
+a symbol likewise, a section symbol's missing atom being a link error; and
+a relocation is unsupported, then out of bounds, then refused by the link.
+
+A loop's refusal is kept out of its body. Written as `if (bad) { refused =
+…; error = …; limit = …; }` inside the loop, clang turned the three
+assignments into conditional moves on values kept in the stack frame, 12
+instructions a batch that every batch ran; the loops carry a mask instead,
+their condition tests it, and the lane and the error are worked out after
+the loop. The parts no compiler's object reaches (commons, a batch with a
+symbol the reader refuses, a names' arena without room) are calls out of
+line behind one test of a mask.
+
 ## The library reader
 
 `import_library` reads a shared library on one path (#3453). Before, a
@@ -299,9 +350,9 @@ the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and
   never trips, one change at a time, with the error, the index of the
   section, symbol or relocation, the type and the byte offset it reports;
 - common symbols (#1849): the hand-made object's global object made an
-  `SHN_COMMON` one of alignment 8 (and `STT_COMMON`), which the exact path
+  `SHN_COMMON` one of alignment 8 (and `STT_COMMON`), which the reader
   imports as a `BUSTER_LINK_SYMBOL_COMMON` symbol of its own `.bss` atom of its
-  size and alignment, the vector path leaving the object to it; a common of
+  size and alignment; a common of
   alignment 0 or 3, a weak one and a function's, which are unsupported; and the
   object writer's object of a common and a function that refers to it, read
   back to the same common and its fixup;
@@ -366,15 +417,26 @@ the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and
   a random value, ending at a `PROT_NONE` page, through every reader: each
   succeeds, or fails reporting a place within its input. A read past the end
   faults; the command then names the input and exits with status 1;
-- the paths: each object above (the round trips, the
-  inputs made by hand, every malformed one, every page-edge input and this
-  system's runtime) is read by its reader's vector path, its exact path and
-  the reader itself, each into a link of its own. The reader's
-  result and records must be the exact path's; the vector path may take an
-  input only when the exact path reads it without an error, and must then
-  make the same records, column by column. Each well-formed input must take
-  the vector path, which sorts relocations out of order, and each check
-  prints how many inputs each path took. A library has one reader: each
+- the object reader, which is one path (#3453): tables without room
+  (`import_test_object_rooms`): the hand-made object into exactly the room
+  it needs, then with one record less of each table in turn (names, atoms,
+  symbols, fixups, wide addends and priorities), which must be a link error
+  at the last named symbol, the last section with an atom, the last symbol
+  with a record, the relocations of the last fixup and of the last wide
+  addend, and the prioritized array; forms a compiler doesn't write
+  (`import_test_object_forms`): a names' table that ends without a NUL
+  (imported the same while each name ends within it, and out of bounds at
+  the first symbol whose name doesn't), and a second relocation section for
+  a section, whose fixups follow the first's or are refused where they
+  don't; 20,000 copies of the hand-made object with one to three changes
+  drawn at random (a field's value, a common symbol, two relocations
+  exchanged, a relocation at another's offset, a relocation section given
+  another's section, fewer sections), one in four into a table with less
+  room than it needs: seed 1's reads, results and records, must give the
+  digest the reader of a record at a time gave for them before it went, and
+  each must report a place within the file; and each crt object and member
+  of this system's runtimes must read into the room
+  `import_object_capacity` counts for it. A library has one reader: each
   library above that reads, this system's among them, must have an index
   that finds what a linear scan of its exports finds. An archive has one
   too: each archive that reads, this system's runtime's and static
@@ -429,7 +491,7 @@ the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and
   different ones otherwise; each piece's strong references as a scan of its
   symbols finds them, with the member each loads, and each global name's
   defining member; `link_check` on the whole runtime; and every crt object
-  and member taking the vector path;
+  and member read on its own;
 - the static PIE's runtime: `runtime_import_static_pie`, checked as the
   static runtime is: `rcrt1.o`, `crtbeginS.o` and `crtendS.o`, with the
   same archives; `_dl_relocate_static_pie` bound to `libc.a`'s
@@ -446,8 +508,8 @@ the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and
   defines, and `morestack.o`'s `_Unwind_Resume` bound to `libgcc_s.so.1`;
   `_init` crti.o's and
   `__dso_handle` crtbeginS.o's; the names its linker defines (`_DYNAMIC`
-  among them), and no other; and every crt object and member taking the
-  vector path.
+  among them), and no other; and every crt object and member read on its
+  own.
 
 `--cross-check`, which needs `readelf`, compares `libc.so.6`'s, the
 loader's and `libgcc_s.so.1`'s exports (name, version, type, binding and
@@ -464,10 +526,9 @@ and the random bytes. The 9700X job's test step runs it with `--cross-check`.
 ## Import benchmark
 
 `./build/compiler benchmark-import [--units N] [--functions N] [--seed N]
-[--library PATH]... [--archive PATH]...` checks that the object
-reader's vector path reads its inputs as the exact path does, then reports
-21-run medians of both, the paths taking turns, and of the libraries' and
-the archives' one reader each (time, cycles, instructions, IPC):
+[--library PATH]... [--archive PATH]...` reports 21-run medians of the
+objects' one reader, the libraries' and the archives' (time, cycles,
+instructions, IPC):
 
 - objects: the object writer's objects of a generated program of `--units`
   units (64) of `--functions` workers (200), each about one of synth's
@@ -479,7 +540,7 @@ the archives' one reader each (time, cycles, instructions, IPC):
   exports' index against the open-addressing table it replaced, built and
   looked up for every name; `libc_nonshared.a` and each `--archive` (per
   index entry, or per member when it has no index); `libc.so`'s script,
-  which has no vector path;
+  read a byte at a time;
   `runtime_import` end to end; the static runtime's archives; and
   `runtime_import_static` and `runtime_import_static_pie` end to end (a
   static PIE's runtime is the static executable's archives with other crt
