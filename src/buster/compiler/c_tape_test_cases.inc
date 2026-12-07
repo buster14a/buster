@@ -42,6 +42,12 @@
         .loud = true,
     },
     {
+        .name = "a string-literal macro expanded in an argument that another macro stringizes, and the string predefines (#4347)",
+        .argument = 5,
+        .expected = 15,
+        .source_path = "tests/tape/string-macro/stringize-through-macro.c",
+    },
+    {
         .name = "address spills preserve a pending condition: branches, SETcc, positive, negative and zero displacements",
         .argument = 5,
         .expected = INT64_C(5),

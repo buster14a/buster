@@ -5198,6 +5198,22 @@ static void front_emit(TapeFront* F, const FrontTok* tok)
     }
 }
 
+// Whether the letters at `offset` are an encoding prefix of a literal (L, u, U or u8 before a quote or an apostrophe).
+// Such a token is the literal, not a name the lexer's lookup may have replaced, whatever its kind is (#4347: a name
+// whose macro's one token is a string literal is a letter-led token too).
+static bool front_prefixed_literal(const TapeFront* F, uint32_t offset)
+{
+    const uint8_t* const q = F->text + offset;
+    uint32_t length = 1;
+    while ((F->classes[q[length]] & BUSTER_FRONT_CODE_LETTER) != 0)
+    {
+        length += 1;
+    }
+    const bool quoted = q[length] == '"' || q[length] == '\'';
+    const bool prefix = length == 1 ? (q[0] == 'L' || q[0] == 'u' || q[0] == 'U') : (length == 2 && q[0] == 'u' && q[1] == '8');
+    return quoted && prefix;
+}
+
 // Raw token `index` as the lists have tokens: a macro's name as the name, its place, the white space before it.
 static void front_raw_token(TapeFront* F, uint32_t index, FrontTok* tok)
 {
@@ -5209,7 +5225,7 @@ static void front_raw_token(TapeFront* F, uint32_t index, FrontTok* tok)
         const uint32_t m = front_macro_of(F, data);
         kind = m != 0 ? F->macros[m].saved_kind : tape_ident_kind(&F->tape->idents, data);
     }
-    else if ((F->classes[F->text[offset]] & 0xe0u) == BUSTER_FRONT_CODE_LETTER && kind != TAPE_STRING)
+    else if ((F->classes[F->text[offset]] & 0xe0u) == BUSTER_FRONT_CODE_LETTER && !front_prefixed_literal(F, offset))
     {
         // A name the lexer's lookup may have replaced by its macro's one token: in a list it is the name again, so
         // that # and ## see what was written and an expansion gives the token its body's spelling.
