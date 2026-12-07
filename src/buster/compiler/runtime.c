@@ -2364,7 +2364,7 @@ static RuntimeError runtime_library_versions(const ImportLibrary* library, Strin
     }
     result = result == RUNTIME_ERROR_NONE && !resolved ? RUNTIME_ERROR_IMPORT : result;
     // The hidden exports' names' lengths, a masked 64-byte load each, then their hashes eight at a time, as
-    // import_library_vector gives its exports'.
+    // import_library gives its exports'.
     const ImportHiddenExports* others = &library->hidden;
     RuntimeHiddenExports hidden = {
         .name = others->name,

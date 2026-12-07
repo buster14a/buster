@@ -722,31 +722,52 @@ static void link_transpose_words(const __m512i* rows, __m512i* words)
     words[7] = _mm512_shuffle_i64x2(s3, s7, 0xee);
 }
 
+// `steps` words of eight names mixed into their hashes: words[j] holds the names' word `first + j`, and each is mixed
+// into the lanes whose names have it (word_counts).
+static __m512i link_hash_mix_steps(__m512i hash, const __m512i* words, __m512i word_counts, uint64_t first, uint64_t steps)
+{
+    const __m512i multiplier = _mm512_set1_epi64((long long)BUSTER_LINK_HASH_MULTIPLIER);
+    __m512i result = hash;
+    for (uint64_t j = 0; j < steps; j += 1)
+    {
+        const __mmask8 active = _mm512_cmpgt_epu64_mask(word_counts, _mm512_set1_epi64((long long)(first + j)));
+        __m512i mixed = _mm512_mullo_epi64(_mm512_xor_si512(result, words[j]), multiplier);
+        mixed = _mm512_xor_si512(mixed, _mm512_srli_epi64(mixed, 32));
+        result = _mm512_mask_mov_epi64(result, active, mixed);
+    }
+    return result;
+}
+
+// Eight words of eight names mixed into their hashes, as link_hash_mix_steps does: as many of them as the longest of
+// the names has past `first` (word_counts, at least one of which is past it).
+static __m512i link_hash_mix(__m512i hash, const __m512i* words, __m512i word_counts, uint64_t first)
+{
+    const uint64_t most = _mm512_reduce_max_epu64(word_counts) - first;
+    return link_hash_mix_steps(hash, words, word_counts, first, most < BUSTER_LINK_HASH_BATCH ? most : BUSTER_LINK_HASH_BATCH);
+}
+
+// The words a name of each length has: eight bytes each, and one for the empty name.
+static __m512i link_hash_word_counts(__m512i lengths)
+{
+    return _mm512_max_epu64(_mm512_srli_epi64(_mm512_add_epi64(lengths, _mm512_set1_epi64(7)), 3), _mm512_set1_epi64(1));
+}
+
 // The hashes of eight names of up to 64 bytes, rows[lane] holding a name's bytes and zeros past its length: the rows
 // transposed so that a vector holds word j of the eight names, then the words mixed in lane by lane while a lane's name
 // has them. Each lane's hash is link_hash's for its name; a longer name's is not, and is the caller's to replace.
 static __m512i link_hash_rows(const __m512i* rows, __m512i lengths)
 {
-    const __m512i multiplier = _mm512_set1_epi64((long long)BUSTER_LINK_HASH_MULTIPLIER);
     __m512i words[BUSTER_LINK_HASH_BATCH];
     link_transpose_words(rows, words);
-    const __m512i word_counts = _mm512_max_epu64(_mm512_srli_epi64(_mm512_add_epi64(lengths, _mm512_set1_epi64(7)), 3), _mm512_set1_epi64(1));
-    const uint64_t most = _mm512_reduce_max_epu64(word_counts);
-    const uint64_t steps = most < BUSTER_LINK_HASH_BATCH ? most : BUSTER_LINK_HASH_BATCH;
-    __m512i hash = _mm512_xor_si512(_mm512_set1_epi64((long long)BUSTER_LINK_HASH_SEED), lengths);
-    for (uint64_t j = 0; j < steps; j += 1)
-    {
-        const __mmask8 active = _mm512_cmpgt_epu64_mask(word_counts, _mm512_set1_epi64((long long)j));
-        __m512i mixed = _mm512_mullo_epi64(_mm512_xor_si512(hash, words[j]), multiplier);
-        mixed = _mm512_xor_si512(mixed, _mm512_srli_epi64(mixed, 32));
-        hash = _mm512_mask_mov_epi64(hash, active, mixed);
-    }
-    return link_hash_finish_vector(hash);
+    const __m512i seeded = _mm512_xor_si512(_mm512_set1_epi64((long long)BUSTER_LINK_HASH_SEED), lengths);
+    return link_hash_finish_vector(link_hash_mix(seeded, words, link_hash_word_counts(lengths), 0));
 }
 
 // Each batch of eight: each name's first 64 bytes in a masked load (none past its length is read, so a name may end at
 // a page's end), hashed by link_hash_rows; the last batch's missing lanes are empty names, whose hashes aren't stored.
-// A name past 64 bytes goes to link_hash.
+// A name past 64 bytes goes to link_hash. A missing lane's row is zero without a load: a load that keeps no byte still
+// has an address, and from address 0 it takes Zen 5's fault-suppressing path, hundreds of cycles
+// (docs/commands/import.md).
 static void link_hash_names(const uint8_t* const* names, const uint32_t* lengths, uint64_t count, uint64_t* hashes)
 {
     for (uint64_t i = 0; i < count; i += BUSTER_LINK_HASH_BATCH)
@@ -754,12 +775,16 @@ static void link_hash_names(const uint8_t* const* names, const uint32_t* lengths
         const uint32_t batch = count - i < BUSTER_LINK_HASH_BATCH ? (uint32_t)(count - i) : BUSTER_LINK_HASH_BATCH;
         __m512i rows[BUSTER_LINK_HASH_BATCH];
         uint32_t long_names = 0;
-        for (uint32_t lane = 0; lane < BUSTER_LINK_HASH_BATCH; lane += 1)
+        for (uint32_t lane = 0; lane < batch; lane += 1)
         {
-            const uint32_t length = lane < batch ? lengths[i + lane] : 0;
+            const uint32_t length = lengths[i + lane];
             const uint64_t loaded = length < BUSTER_LINK_HASH_VECTOR_BYTES ? length : BUSTER_LINK_HASH_VECTOR_BYTES;
-            rows[lane] = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, (uint32_t)loaded), lane < batch ? names[i + lane] : 0);
+            rows[lane] = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, (uint32_t)loaded), names[i + lane]);
             long_names |= (length > BUSTER_LINK_HASH_VECTOR_BYTES ? 1u : 0u) << lane;
+        }
+        for (uint32_t lane = batch; lane < BUSTER_LINK_HASH_BATCH; lane += 1)
+        {
+            rows[lane] = _mm512_setzero_si512();
         }
         const __m512i length_vector = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32((__mmask8)_bzhi_u32(0xff, batch), lengths + i));
         _mm512_mask_storeu_epi64(hashes + i, (__mmask8)_bzhi_u32(0xff, batch), link_hash_rows(rows, length_vector));

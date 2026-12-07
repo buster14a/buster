@@ -1255,9 +1255,9 @@ against its exact path on the 9700X (`benchmark-import`, one CPU, medians of
 | one object of 33,000 functions in sections of their own | 430,617 | 1.06 ms, 2.45 ns | 6.17 ms, 14.3 ns | 5.8× |
 | the crt objects and `libc_nonshared.a`'s members | 94 | 1.36 µs | 1.74 µs | 1.3× |
 | a static executable's crt objects and archives' 2,622 members | 71,412 | 0.66 ms, 9.18 ns | 1.47 ms, 20.5 ns | 2.2× |
-| `libc.so.6` (glibc 2.44) | 2,651 names | 11.0 µs, 4.2 ns per name | 41.9 µs, 15.8 ns | 3.8× |
-| `libstdc++.so.6` | 6,345 names | 83 µs, 13.2 ns | 214 µs, 33.8 ns | 2.6× |
-| `libLLVM.so.23.1` | 48,048 names | 1.47 ms, 30.6 ns | 1.98 ms, 41.2 ns | 1.35× |
+| `libc.so.6` (glibc 2.44) | 2,651 names | 11.1 µs, 4.2 ns per name | one reader | |
+| `libstdc++.so.6` | 6,345 names | 34 µs, 5.4 ns | one reader | |
+| `libLLVM.so.23.1` | 48,048 names | 0.59 ms, 12.3 ns | one reader | |
 | `libc.a` (2,231 members) | 4,880 index entries | 28 µs, 5.7 ns per entry | 111 µs, 22.7 ns | 4.0× |
 | `libgcc.a` (298 members) | 699 index entries | 3.2 µs, 4.5 ns | 10.4 µs, 14.9 ns | 3.3× |
 | `libc_nonshared.a` | 5 index entries | 0.12 µs | 0.16 µs | 1.3× |
@@ -1265,8 +1265,10 @@ against its exact path on the 9700X (`benchmark-import`, one CPU, medians of
 The records are an object's symbol table entries and relocations, and a
 library's exports and references. The small inputs are bound by what each
 file costs whatever its size: the ELF header, the arrays pushed, the tables
-set up. libLLVM's names are C++'s, mostly past 64 bytes, which take memchr and
-the scalar hash.
+set up. A shared library has one reader ([the library
+reader](commands/import.md#the-library-reader) has it against the two paths
+it replaced). libLLVM's names are C++'s, mostly past 64 bytes, whose lengths
+and hashes are finished 64 bytes a round, out of line.
 
 - **Objects** (`import_object_vector`). Eight records at a time, one per
   64-bit lane, written straight into the link's columns past their counts:
@@ -1354,15 +1356,22 @@ the scalar hash.
   the whole-archive reader, the parse cost its walk of the members 7
   instructions a member, and whole archives then read as before (`libc.a`
   32.0 cycles an index entry before and after).
-- **Shared libraries** (`import_library_vector`). `.dynsym` is read eight
-  entries at a time, as `.symtab` is. Each export's version is looked up in a
-  512-bit set of the defined versions' indices in a register: its word by
-  `vpermq`, its bit by a variable shift. The exports' and references' columns
-  are compressed into place, then their names' lengths come from a masked load
-  each and their hashes eight at a time. `.dynamic`'s tags are compared eight
+- **Shared libraries** (`import_library`) have one reader (#3453). `.dynsym`
+  is read eight entries at a time, twice. The first pass finds every entry's
+  name's length and hash: each name's first 64 bytes cut at its NUL by mask
+  registers, the eight rows transposed into words, and the words mixed in a
+  word a step, each turn loading the next batch before it hashes the one in
+  hand. The second reads the fields as `.symtab`'s are read, looks each
+  export's version up in a 512-bit set of the defined versions' indices in a
+  register (its word by `vpermq`, its bit by a variable shift), and
+  compresses the exports', references' and hidden exports' columns into
+  place. `.dynamic`'s tags and the section headers are compared eight
   entries at a time. The version definitions are a chain of entries that only
-  `vd_next` places, 47 in glibc 2.44's: both paths read them with the exact
-  code.
+  `vd_next` places, 47 in glibc 2.44's, read an entry at a time. [The library
+  reader](commands/import.md#the-library-reader) has what bounds the names'
+  pass on the 9700X and the numbers: `libc.so.6` 59,500 cycles a read, where
+  the entry-at-a-time reader it replaced took 235,400 and the vector path
+  beside it 66,900.
 - **The exports' index** (`import_index_build`). One bucket per export,
   rounded up to a power of two, by the hash's top bits, filled by a counting
   sort: the buckets by a vector shift, the counts, an exclusive prefix sum in
@@ -1411,15 +1420,18 @@ the scalar hash.
   groups 18 µs (medians of 21 runs of each phase, one CPU). Each import
   starts from new arenas, whose first touches are in these figures.
 
-Each vector path is tested against its exact path on every input the tests
-have: every unit's object of test-link's programs, the objects, archives and
-libraries made by hand, every malformed one, every page-edge input (each
-prefix and each changed byte, ending at a `PROT_NONE` page), and this
-system's runtime. The vector path may take an input only when the exact path
-reads it without an error, and must then make the same records, column by
-column. The import of an input must give the exact path's result and records
-either way. The tests also check that each well-formed input takes the
-vector path.
+An object's and an archive's vector path is tested against its exact path on
+every input the tests have: every unit's object of test-link's programs, the
+objects and archives made by hand, every malformed one, every page-edge
+input (each prefix and each changed byte, ending at a `PROT_NONE` page), and
+this system's runtime. The vector path may take an input only when the exact
+path reads it without an error, and must then make the same records, column
+by column. The import of an input must give the exact path's result and
+records either way. The tests also check that each well-formed input takes
+the vector path. A library has one reader, tested by what it must find (each
+hand-made library's exports, references and errors by name and place, an
+index that agrees with a scan, and readelf's symbols of this system's
+libraries) and by the frozen digest of 20,000 changed copies' reads.
 
 Binding, the second part (`bind.c`), joins the runtime to the program's link
 and binds every name before any layout:

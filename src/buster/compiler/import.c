@@ -51,11 +51,12 @@
 // (name@VERSION), which only a reference that requires that version binds to. An IFUNC is exported as a function, as
 // linkers show it in a program's .dynsym.
 //
-// Each of the three has two paths (docs/object-writer-and-linker.md, "Step 5's phases, data-parallel"): a vector path
-// (import_object_vector, import_archive_vector, import_library_vector), which reads eight records at a time in 64-bit
-// lanes and gives up on anything out of the ordinary, and an exact path (import_object_scalar, import_archive_scalar,
-// import_library_scalar), a record at a time, which reports what is wrong and where. The reader runs the vector path,
-// and the exact one when the vector path gives up; the tests compare the two on every input they have.
+// Objects and archives each have two paths (docs/object-writer-and-linker.md, "Step 5's phases, data-parallel"): a
+// vector path (import_object_vector, import_archive_vector), which reads eight records at a time in 64-bit lanes and
+// gives up on anything out of the ordinary, and an exact path (import_object_scalar, import_archive_scalar), a record
+// at a time, which reports what is wrong and where. The reader runs the vector path, and the exact one when the vector
+// path gives up; the tests compare the two on every input they have. A shared library has one reader, eight entries at
+// a time, which reads every form and reports what is wrong and where itself (#3453).
 //
 // Linker scripts (import_script): OUTPUT_FORMAT, GROUP and INPUT, whose inputs are paths or -l names, each of which
 // AS_NEEDED can mark, and comments. A name in double quotes is one word, spaces and all, without its quotes and with no
@@ -71,8 +72,9 @@
 //   - Objects, the vector path: ImportMark, the vector helpers (import_load_records3, import_name_rows,
 //     import_kind_table), the section, symbol and relocation passes, import_object_vector and import_object.
 //   - Archives: import_archive_scalar, then import_archive_size, import_archive_vector and import_archive.
-//   - Shared libraries: the names' index (import_exclusive_scan, import_index_build, import_index_bucket),
-//     import_library_find, import_library_scalar, import_library_vector and import_library.
+//   - Shared libraries: the versions, the names' index (import_exclusive_scan, import_index_build,
+//     import_index_bucket), import_library_find, the sections, the soname, the names' pass (import_library_names) and
+//     import_library.
 //   - Linker scripts: import_script.
 
 #include <stdint.h>
@@ -327,14 +329,9 @@ static __attribute__((unused)) ImportResult import_archive_lazy(ImportArchiveInd
 // A header that doesn't read, or a special member's, fails at its offset.
 static __attribute__((unused)) ImportResult import_archive_member(ImportMember* member, String8 bytes, const ImportArchiveIndex* index, uint32_t rank);
 // Reads a shared library's soname, versions, exports and references, and indexes the exports by hash; the arrays are
-// pushed from `arena`, the names are slices of the library's bytes. The vector path (import_library_vector) reads
-// them, or if anything in .dynsym is out of the ordinary, import_library_scalar does.
+// pushed from `arena`, the names are slices of the library's bytes. One reader, eight entries at a time, which reports
+// what is wrong and where (#3453).
 static __attribute__((unused)) ImportResult import_library(ImportLibrary* library, String8 bytes, Arena* arena);
-// The exact path, an entry at a time, which reports what is wrong and where: the vector path's oracle in the tests.
-static __attribute__((unused)) ImportResult import_library_scalar(ImportLibrary* library, String8 bytes, Arena* arena);
-// The vector path: true if it read the library exactly as import_library_scalar would have. Otherwise it may have
-// pushed from the arena, which import_library takes back before the exact path.
-static __attribute__((unused)) bool import_library_vector(ImportLibrary* library, String8 bytes, Arena* arena);
 // The index of the library's first export of that name plus 1, or 0 if it doesn't export it.
 static __attribute__((unused)) uint32_t import_library_find(const ImportLibrary* library, const uint8_t* name, uint64_t length, uint64_t hash);
 // Indexes `count` items by their hashes (ImportNameIndex), pushed from `arena`; false if it can't hold them.
@@ -403,7 +400,6 @@ typedef struct ImportElf ImportElf;
 struct ImportElf
 {
     String8 bytes;
-    Elf64_Ehdr header;
     uint64_t section_offset;
     uint32_t section_count;
     String8 section_names;
@@ -438,11 +434,14 @@ static ImportResult import_elf_header(ImportElf* elf, String8 bytes, uint16_t ty
     *names = 0;
     elf->bytes = bytes;
     const bool header_fits = bytes.length >= sizeof(Elf64_Ehdr);
+    // The header's fields are read from the file's bytes, and no copy of it is kept: read back from one in *elf, each
+    // field waited for the 64-byte store that had copied it there (docs/commands/import.md).
+    Elf64_Ehdr copy = { 0 };
     if (header_fits)
     {
-        memcpy(&elf->header, bytes.pointer, sizeof(Elf64_Ehdr));
+        memcpy(&copy, bytes.pointer, sizeof(Elf64_Ehdr));
     }
-    const Elf64_Ehdr* header = &elf->header;
+    const Elf64_Ehdr* header = &copy;
     const bool identified = header_fits && memcmp(header->e_ident, ELFMAG, SELFMAG) == 0 && header->e_ident[EI_CLASS] == ELFCLASS64 &&
                             header->e_ident[EI_DATA] == ELFDATA2LSB && header->e_ident[EI_VERSION] == EV_CURRENT;
     if (!identified || header->e_type != type || header->e_machine != EM_X86_64 || header->e_version != EV_CURRENT)
@@ -3263,38 +3262,6 @@ static ImportResult import_library_versions(ImportLibrary* library, const Import
     return result;
 }
 
-// The library's soname, DT_SONAME in its .dynamic, a string of the table the section links to: the last DT_SONAME
-// before the first DT_NULL. The vector path reads the entries' tags eight at a time (import_vector_soname).
-static ImportResult import_library_soname(ImportLibrary* library, const ImportElf* elf, uint32_t index)
-{
-    ImportResult result = { 0 };
-    const Elf64_Shdr header = import_section_header(elf, index);
-    const String8 section = import_section_bytes(elf, &header);
-    uint64_t count = 0;
-    const bool table = import_table(&header, sizeof(Elf64_Dyn), &count);
-    const bool linked = header.sh_link != SHN_UNDEF && header.sh_link < elf->section_count && import_section_header(elf, header.sh_link).sh_type == SHT_STRTAB;
-    if (!table || !linked)
-    {
-        result = import_fail(IMPORT_ERROR_BOUNDS, header.sh_offset);
-        result.section = index;
-    }
-    const Elf64_Shdr strings = linked ? import_section_header(elf, header.sh_link) : header;
-    const String8 names = linked ? import_section_bytes(elf, &strings) : (String8){ 0 };
-    bool ended = false;
-    for (uint64_t i = 0; result.error == IMPORT_ERROR_NONE && !ended && i < count; i += 1)
-    {
-        Elf64_Dyn entry;
-        memcpy(&entry, section.pointer + i * sizeof(entry), sizeof(entry));
-        ended = entry.d_tag == DT_NULL;
-        if (entry.d_tag == DT_SONAME && !import_string(names, entry.d_un.d_val, &library->soname))
-        {
-            result = import_fail(IMPORT_ERROR_BOUNDS, header.sh_offset + i * sizeof(entry));
-            result.section = index;
-        }
-    }
-    return result;
-}
-
 // An exclusive prefix sum of `count` 32-bit values in place, sixteen at a time: each vector's inclusive sum in four
 // shifts and adds (valignd by 1, 2, 4 and 8 lanes), plus the total of the vectors before it.
 static void import_exclusive_scan(uint32_t* values, uint64_t count)
@@ -3315,51 +3282,46 @@ static void import_exclusive_scan(uint32_t* values, uint64_t count)
     }
 }
 
-// One bucket per item, rounded up to a power of two (16 at least), filled by a counting sort: the buckets in vectors,
-// the counts, an exclusive prefix sum (import_exclusive_scan), then each item placed in item order, so that a name
-// that two items share comes first at the first of them. Split across lanes, the counts would be per lane, summed by
-// the prefix sum, as rule 4's exchange is (docs/object-writer-and-linker.md, "Lanes").
+// One bucket per item, rounded up to a power of two (16 at least), filled by a counting sort: the counts, an exclusive
+// prefix sum (import_exclusive_scan), then each item placed in item order, so that a name that two items share comes
+// first at the first of them. An item's bucket is its hash's top bits, shifted out where it is counted and where it is
+// placed. The index is one push, the hashes before the starts and the order: three pushes and a scratch array of the
+// buckets were most of what a library of a few names waited for (docs/commands/import.md). Split across lanes, the
+// counts would be per lane, summed by the prefix sum, as rule 4's exchange is (docs/object-writer-and-linker.md,
+// "Lanes").
 static bool import_index_build(ImportNameIndex* index, const uint64_t* hashes, uint32_t count, Arena* arena)
 {
-    uint32_t bits = 4;
-    while (((uint64_t)1 << bits) < count)
-    {
-        bits += 1;
-    }
+    const uint32_t bits = count > 16 ? 64 - (uint32_t)_lzcnt_u64((uint64_t)count - 1) : 4;
+    const uint32_t shift = 64 - bits;
     const uint64_t buckets = (uint64_t)1 << bits;
+    const uint64_t hash_bytes = (uint64_t)count * sizeof(uint64_t);
+    const uint64_t start_bytes = (buckets + 1) * sizeof(uint32_t);
+    uint8_t* bytes = arena_push(arena, hash_bytes + start_bytes + (uint64_t)count * sizeof(uint32_t), _Alignof(uint64_t));
+    const bool result = bytes != 0;
     index->bucket_bits = bits;
-    index->start = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, buckets + 1);
-    index->order = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, count);
-    index->hash = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count);
-    Scratch scratch = scratch_begin(arena);
-    uint32_t* bucket = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, count);
-    const bool result = index->start != 0 && index->order != 0 && index->hash != 0 && bucket != 0;
+    index->hash = (uint64_t*)bytes;
+    index->start = result ? (uint32_t*)(bytes + hash_bytes) : 0;
+    index->order = result ? (uint32_t*)(bytes + hash_bytes + start_bytes) : 0;
     if (result)
     {
         uint32_t* start = index->start;
-        memset(start, 0, (buckets + 1) * sizeof(uint32_t));
-        for (uint32_t first = 0; first < count; first += BUSTER_IMPORT_BATCH)
-        {
-            const uint32_t n = count - first < BUSTER_IMPORT_BATCH ? count - first : BUSTER_IMPORT_BATCH;
-            const __m512i hash = _mm512_maskz_loadu_epi64((__mmask8)import_lane_mask(n), hashes + first);
-            import_store32(bucket + first, _mm512_srli_epi64(hash, 64 - bits), n);
-        }
+        memset(start, 0, start_bytes);
         // Bucket b counted in start[b + 1], whose exclusive sum is then where b's items go. Each item placed moves it on
         // by one, so that it ends as b's end, which is b + 1's start; start[0] stays 0.
         for (uint32_t i = 0; i < count; i += 1)
         {
-            start[bucket[i] + 1] += 1;
+            start[(hashes[i] >> shift) + 1] += 1;
         }
         import_exclusive_scan(start + 1, buckets);
         for (uint32_t i = 0; i < count; i += 1)
         {
-            const uint32_t place = start[bucket[i] + 1];
-            start[bucket[i] + 1] = place + 1;
+            const uint64_t hash = hashes[i];
+            const uint32_t place = start[(hash >> shift) + 1];
+            start[(hash >> shift) + 1] = place + 1;
             index->order[place] = i;
-            index->hash[place] = hashes[i];
+            index->hash[place] = hash;
         }
     }
-    scratch_end(scratch);
     return result;
 }
 
@@ -3410,42 +3372,39 @@ static uint32_t import_library_find(const ImportLibrary* library, const uint8_t*
     return result;
 }
 
-// Whether `index` is VER_NDX_GLOBAL or one of the library's version definitions' indices, as an export's must be: GNU ld
-// and lld refuse a library whose export, at its name's default version or not, names another.
-static bool import_library_version_defined(const ImportLibrary* library, uint16_t index)
-{
-    bool defined = index == VER_NDX_GLOBAL;
-    for (uint32_t v = 0; !defined && v < library->version_count; v += 1)
-    {
-        defined = library->versions[v].index == index;
-    }
-    return defined;
-}
+// The bytes one entry takes in the exports', references' and hidden exports' columns together: seven columns of 8
+// bytes, two of 4, four of 2 and two of 1.
+#define BUSTER_IMPORT_LIBRARY_COLUMN_BYTES (7 * 8 + 2 * 4 + 4 * 2 + 2 * 1)
 
-// Pushes the exports', references' and hidden exports' columns, with room for `count` of each.
+// Pushes the exports', references' and hidden exports' columns, with room for `count` of each (at most UINT32_MAX): one
+// push, the columns in it by falling alignment. Fifteen pushes were a chain of fifteen loads and stores of the arena's
+// length, which a library of a few names waited for (docs/commands/import.md).
 static bool import_library_columns(ImportLibrary* library, uint64_t count, Arena* arena)
 {
     ImportExports* exports = &library->exports;
     ImportReferences* references = &library->references;
     ImportHiddenExports* hidden = &library->hidden;
-    exports->name = BUSTER_ARENA_PUSH_ARRAY(arena, const uint8_t*, count);
-    exports->length = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, count);
-    exports->hash = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count);
-    exports->size = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count);
-    exports->flags = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, count);
-    exports->version = BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, count);
-    exports->value = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count);
-    exports->section = BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, count);
-    references->name = BUSTER_ARENA_PUSH_ARRAY(arena, const uint8_t*, count);
-    references->length = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, count);
-    references->hash = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count);
-    references->weak = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, count);
-    references->version = BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, count);
-    hidden->name = BUSTER_ARENA_PUSH_ARRAY(arena, const uint8_t*, count);
-    hidden->version = BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, count);
-    return exports->name != 0 && exports->length != 0 && exports->hash != 0 && exports->size != 0 && exports->flags != 0 && exports->version != 0 && exports->value != 0 &&
-           exports->section != 0 && references->name != 0 && references->length != 0 && references->hash != 0 && references->weak != 0 && references->version != 0 &&
-           hidden->name != 0 && hidden->version != 0;
+    uint8_t* bytes = arena_push(arena, count * BUSTER_IMPORT_LIBRARY_COLUMN_BYTES, _Alignof(uint64_t));
+    const bool result = bytes != 0;
+    if (result)
+    {
+        exports->name = (const uint8_t**)bytes;
+        exports->hash = (uint64_t*)(bytes + count * 8);
+        exports->size = (uint64_t*)(bytes + count * 16);
+        exports->value = (uint64_t*)(bytes + count * 24);
+        references->name = (const uint8_t**)(bytes + count * 32);
+        references->hash = (uint64_t*)(bytes + count * 40);
+        hidden->name = (const uint8_t**)(bytes + count * 48);
+        exports->length = (uint32_t*)(bytes + count * 56);
+        references->length = (uint32_t*)(bytes + count * 60);
+        exports->version = (uint16_t*)(bytes + count * 64);
+        exports->section = (uint16_t*)(bytes + count * 66);
+        references->version = (uint16_t*)(bytes + count * 68);
+        hidden->version = (uint16_t*)(bytes + count * 70);
+        exports->flags = bytes + count * 72;
+        references->weak = bytes + count * 73;
+    }
+    return result;
 }
 
 // The sections a library's reader reads: .dynsym, .gnu.version, .gnu.version_d and .dynamic, each the first of its type
@@ -3502,20 +3461,427 @@ static ImportResult import_library_symbols(const ImportElf* elf, const ImportLib
     return result;
 }
 
-static ImportResult import_library_scalar(ImportLibrary* library, String8 bytes, Arena* arena)
+// The headers of a table of fewer than eight sections, which no library of the census has: a row past the last reads
+// the first's place with no lane kept (docs/coding-style.md). Out of line, so that the masks it loads by aren't made
+// where every table's eight whole headers are loaded.
+static __attribute__((noinline)) void import_library_section_rows_few(const char* table, uint32_t lanes, __m512i* rows)
+{
+    for (uint32_t r = 0; r < BUSTER_IMPORT_BATCH; r += 1)
+    {
+        rows[r] = _mm512_maskz_loadu_epi64(r < lanes ? 0xff : 0, table + (uint64_t)(r < lanes ? r : 0) * sizeof(Elf64_Shdr));
+    }
+}
+
+// Loads the section headers `at` to `at + lanes - 1`, each within the file as import_elf_header checked, and transposes
+// the words the reader wants: each one's type, offset and size, zero in the lanes past them. Eight are loaded whole;
+// fewer, which only a table of fewer than eight has, from its start (import_library_section_rows_few).
+static void import_library_section_words(const char* table, uint32_t at, uint32_t lanes, __m512i* type, __m512i* offset, __m512i* size)
+{
+    __m512i rows[BUSTER_IMPORT_BATCH];
+    __m512i words[BUSTER_IMPORT_BATCH];
+    if (lanes == BUSTER_IMPORT_BATCH)
+    {
+        for (uint32_t r = 0; r < BUSTER_IMPORT_BATCH; r += 1)
+        {
+            rows[r] = _mm512_loadu_si512(table + (uint64_t)(at + r) * sizeof(Elf64_Shdr));
+        }
+    }
+    else
+    {
+        import_library_section_rows_few(table, lanes, rows);
+    }
+    link_transpose_words(rows, words);
+    *type = _mm512_srli_epi64(words[0], 32);
+    *offset = words[3];
+    *size = words[4];
+}
+
+// The library's section table, eight headers at a time as the object path's (link_transpose_words): each section's
+// bounds, and the first of each type import_library reads. A table's last batch is its last eight headers, so that no
+// load is masked: the headers it reads again were within the file, and a type's first section was found before them.
+// The error is the first section's whose contents aren't within the file.
+static ImportResult import_library_sections(const ImportElf* elf, ImportLibrarySections* sections)
+{
+    ImportResult result = { 0 };
+    const char* table = elf->bytes.pointer + elf->section_offset;
+    const uint32_t count = elf->section_count;
+    const uint32_t lanes = count < BUSTER_IMPORT_BATCH ? count : BUSTER_IMPORT_BATCH;
+    const __m512i file_bytes = _mm512_set1_epi64((long long)elf->bytes.length);
+    const uint32_t types[4] = {
+        SHT_DYNSYM,
+        SHT_GNU_versym,
+        SHT_GNU_verdef,
+        SHT_DYNAMIC,
+    };
+    uint32_t found[4] = { 0 };
+    for (uint32_t first = 0; result.error == IMPORT_ERROR_NONE && first < count; first += BUSTER_IMPORT_BATCH)
+    {
+        const uint32_t at = first < count - lanes ? first : count - lanes;
+        const uint32_t active = import_lane_mask(lanes) & (at == 0 ? 0xfe : 0xff);
+        __m512i type;
+        __m512i offset;
+        __m512i size;
+        import_library_section_words(table, at, lanes, &type, &offset, &size);
+        const uint32_t in_file = _mm512_cmple_epu64_mask(offset, file_bytes) & _mm512_cmple_epu64_mask(size, _mm512_sub_epi64(file_bytes, offset));
+        const uint32_t outside = active & ~in_file & ~import_lanes_equal(type, SHT_NOBITS);
+        if (outside != 0)
+        {
+            const uint32_t index = at + _tzcnt_u32(outside);
+            result = import_fail(IMPORT_ERROR_BOUNDS, elf->section_offset + (uint64_t)index * sizeof(Elf64_Shdr));
+            result.section = index;
+        }
+        for (uint32_t t = 0; t < 4; t += 1)
+        {
+            const uint32_t of_type = active & import_lanes_equal(type, types[t]);
+            found[t] = found[t] == 0 && of_type != 0 ? at + _tzcnt_u32(of_type) : found[t];
+        }
+    }
+    sections->dynsym = found[0];
+    sections->versym = found[1];
+    sections->verdef = found[2];
+    sections->dynamic = found[3];
+    return result;
+}
+
+// The library's soname, DT_SONAME in its .dynamic, a string of the table the section links to: the last DT_SONAME
+// before the first DT_NULL. Eight entries a batch, two vectors of four: an Elf64_Dyn is d_tag then d_val, so the even
+// words of each vector are the tags, compared whole, and a DT_SONAME's value is read from its entry. A table's last
+// batch is its last eight entries, which reads again only entries before a DT_NULL that didn't end the table, in
+// order. The error is the first DT_SONAME's whose value isn't a string of the table.
+static ImportResult import_library_soname(ImportLibrary* library, const ImportElf* elf, uint32_t index)
+{
+    ImportResult result = { 0 };
+    const Elf64_Shdr header = import_section_header(elf, index);
+    const String8 section = import_section_bytes(elf, &header);
+    uint64_t count = 0;
+    const bool table = import_table(&header, sizeof(Elf64_Dyn), &count);
+    const bool linked = header.sh_link != SHN_UNDEF && header.sh_link < elf->section_count && import_section_header(elf, header.sh_link).sh_type == SHT_STRTAB;
+    if (!table || !linked)
+    {
+        result = import_fail(IMPORT_ERROR_BOUNDS, header.sh_offset);
+        result.section = index;
+    }
+    const Elf64_Shdr strings = linked ? import_section_header(elf, header.sh_link) : header;
+    const String8 names = linked ? import_section_bytes(elf, &strings) : (String8){ 0 };
+    const uint32_t lanes = (uint32_t)(count < BUSTER_IMPORT_BATCH ? count : BUSTER_IMPORT_BATCH);
+    const uint32_t words = _bzhi_u32(0xffff, 2 * lanes);
+    const uint32_t tag_words = words & 0x5555;
+    bool ended = false;
+    for (uint64_t first = 0; result.error == IMPORT_ERROR_NONE && !ended && first < count; first += BUSTER_IMPORT_BATCH)
+    {
+        const uint64_t at = first < count - lanes ? first : count - lanes;
+        const char* entries = section.pointer + at * sizeof(Elf64_Dyn);
+        // A vector of which no word is kept reads the first one's place again (docs/coding-style.md).
+        const __m512i low = _mm512_maskz_loadu_epi64((__mmask8)words, entries);
+        const __m512i high = _mm512_maskz_loadu_epi64((__mmask8)(words >> 8), entries + (lanes > 4 ? 64 : 0));
+        const uint32_t nulls = (import_lanes_equal(low, DT_NULL) | import_lanes_equal(high, DT_NULL) << 8) & tag_words;
+        // The tags up to and including the first DT_NULL.
+        const uint32_t before = nulls != 0 ? _blsmsk_u32(nulls) : tag_words;
+        uint32_t sonames = (import_lanes_equal(low, DT_SONAME) | import_lanes_equal(high, DT_SONAME) << 8) & before & tag_words;
+        while (result.error == IMPORT_ERROR_NONE && sonames != 0)
+        {
+            const uint64_t entry = at + _tzcnt_u32(sonames) / 2;
+            uint64_t value = 0;
+            memcpy(&value, section.pointer + entry * sizeof(Elf64_Dyn) + offsetof(Elf64_Dyn, d_un), sizeof(value));
+            if (!import_string(names, value, &library->soname))
+            {
+                result = import_fail(IMPORT_ERROR_BOUNDS, header.sh_offset + entry * sizeof(Elf64_Dyn));
+                result.section = index;
+            }
+            sonames &= sonames - 1;
+        }
+        ended = nulls != 0;
+    }
+    return result;
+}
+
+// The bytes of a string table up to and including its last NUL, 0 for a table without one: an offset below it starts a
+// string of the table. Sixty-four bytes at a time from the table's end, where a table that ends with a NUL has it.
+static uint64_t import_strings_end(String8 table)
+{
+    uint64_t result = 0;
+    uint64_t end = table.length;
+    while (result == 0 && end != 0)
+    {
+        const uint64_t take = end < 64 ? end : 64;
+        const __mmask64 loaded = _bzhi_u64(~0ull, (uint32_t)take);
+        const __m512i row = _mm512_maskz_loadu_epi8(loaded, table.pointer + end - take);
+        const uint64_t nuls = _mm512_mask_testn_epi8_mask(loaded, row, row);
+        result = nuls != 0 ? end - take + 64 - _lzcnt_u64(nuls) : 0;
+        end -= take;
+    }
+    return result;
+}
+
+// The version indices an export may have, VER_NDX_GLOBAL and the library's definitions', as a 512-bit set in a register:
+// each index below 512 sets its bit of its word. *high says whether a definition's index is past the set, which no
+// library of the census has.
+static __m512i import_library_defined(const ImportLibrary* library, bool* high)
+{
+    __m512i result = _mm512_maskz_set1_epi64(1, (long long)1 << VER_NDX_GLOBAL);
+    *high = false;
+    for (uint32_t v = 0; v < library->version_count; v += 1)
+    {
+        const uint32_t index = library->versions[v].index;
+        const bool low = index < 64 * BUSTER_IMPORT_BATCH;
+        result = _mm512_mask_or_epi64(result, (__mmask8)((low ? 1u : 0u) << (index / 64 % BUSTER_IMPORT_BATCH)), result, _mm512_set1_epi64((long long)((uint64_t)1 << (index % 64))));
+        *high = *high || !low;
+    }
+    return result;
+}
+
+// The lanes of `lanes` whose version index is one the library defines: its word of the set by vpermq and its bit by a
+// variable shift; with `high`, an index past the set is compared with each definition's, eight lanes at a time.
+static uint32_t import_library_defined_lanes(const ImportLibrary* library, __m512i set, bool high, __m512i version_index, uint32_t lanes)
+{
+    const __m512i word = _mm512_permutexvar_epi64(_mm512_srli_epi64(version_index, 6), set);
+    const uint32_t low = _mm512_cmplt_epu64_mask(version_index, _mm512_set1_epi64(64 * BUSTER_IMPORT_BATCH));
+    uint32_t result = low & _mm512_test_epi64_mask(_mm512_srlv_epi64(word, _mm512_and_si512(version_index, _mm512_set1_epi64(63))), _mm512_set1_epi64(1));
+    const uint32_t past = lanes & ~low;
+    for (uint32_t v = 0; high && past != 0 && v < library->version_count; v += 1)
+    {
+        result |= past & import_lanes_equal(version_index, library->versions[v].index);
+    }
+    return lanes & result;
+}
+
+// A name's first 64 bytes cut at its NUL, and how many bytes it has before it: 64 for a name with no NUL there. The
+// bytes kept are the ones below the lowest NUL's bit in the 64 bytes' mask of NULs, nuls ^ (nuls - 1) less that bit's
+// byte, which is zero as it is; the mask stays in a mask register (kaddq, kxorq), and only the count goes through a
+// general one (docs/commands/import.md, "The names' pass").
+static __m512i import_library_name_row(__m512i row, uint64_t* length)
+{
+    const __mmask64 nuls = _mm512_testn_epi8_mask(row, row);
+    const __mmask64 kept = _kxor_mask64(nuls, _kadd_mask64(nuls, _cvtu64_mask64(~0ull)));
+    *length = _tzcnt_u64(_cvtmask64_u64(nuls));
+    return _mm512_maskz_mov_epi8(kept, row);
+}
+
+// `steps` words of eight strings mixed into their hashes, each string cut at its NUL: words[j] holds the strings' word
+// j, zero from a string's NUL on. A string has a word where the word isn't zero, since its bytes before the NUL aren't,
+// so each step's lanes come from its own word and wait for no length.
+static __m512i import_library_hash_mix(__m512i hash, const __m512i* words, uint64_t steps)
+{
+    const __m512i multiplier = _mm512_set1_epi64((long long)BUSTER_LINK_HASH_MULTIPLIER);
+    __m512i result = hash;
+    for (uint64_t j = 0; j < steps; j += 1)
+    {
+        const __mmask8 active = _mm512_test_epi64_mask(words[j], words[j]);
+        __m512i mixed = _mm512_mullo_epi64(_mm512_xor_si512(result, words[j]), multiplier);
+        mixed = _mm512_xor_si512(mixed, _mm512_srli_epi64(mixed, 32));
+        result = _mm512_mask_mov_epi64(result, active, mixed);
+    }
+    return result;
+}
+
+// The lengths of the names of `long_names`, which go on past their first 64 bytes: each one's NUL, which the table has
+// (import_strings_end), found 64 bytes at a time, none read past the table.
+static __m512i import_library_long_lengths(String8 table, __m512i name_offsets, __m512i length, uint32_t long_names)
+{
+    uint64_t offsets[BUSTER_IMPORT_BATCH];
+    uint64_t lengths[BUSTER_IMPORT_BATCH];
+    _mm512_storeu_si512(offsets, name_offsets);
+    _mm512_storeu_si512(lengths, length);
+    for (uint32_t rest = long_names; rest != 0; rest &= rest - 1)
+    {
+        const uint32_t lane = _tzcnt_u32(rest);
+        uint64_t at = offsets[lane] + 64;
+        for (uint64_t nuls = 0; nuls == 0; at += 64)
+        {
+            const uint64_t remaining = table.length - at;
+            const __mmask64 loaded = _bzhi_u64(~0ull, (uint32_t)(remaining < 64 ? remaining : 64));
+            const __m512i row = _mm512_maskz_loadu_epi8(loaded, table.pointer + at);
+            nuls = _mm512_mask_testn_epi8_mask(loaded, row, row);
+            lengths[lane] += _tzcnt_u64(nuls);
+        }
+    }
+    return _mm512_loadu_si512(lengths);
+}
+
+// The words past the first eight of the names of `long_names`, mixed into their hashes: 64 bytes of each a round,
+// loaded up to its length and transposed as the first were, until none has more.
+static __m512i import_library_long_hash(String8 table, __m512i name_offsets, __m512i length, __m512i word_counts, uint32_t long_names, __m512i hash)
+{
+    uint64_t offsets[BUSTER_IMPORT_BATCH];
+    uint64_t lengths[BUSTER_IMPORT_BATCH];
+    _mm512_storeu_si512(offsets, name_offsets);
+    _mm512_storeu_si512(lengths, length);
+    __m512i result = hash;
+    uint32_t more = long_names;
+    for (uint64_t done = 64; more != 0; done += 64)
+    {
+        __m512i rows[BUSTER_IMPORT_BATCH];
+        __m512i words[BUSTER_IMPORT_BATCH];
+        const uint32_t reading = more;
+        more = 0;
+        for (uint32_t lane = 0; lane < BUSTER_IMPORT_BATCH; lane += 1)
+        {
+            rows[lane] = _mm512_setzero_si512();
+            if ((reading >> lane & 1) != 0)
+            {
+                const uint64_t left = lengths[lane] - done;
+                rows[lane] = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, (uint32_t)(left < 64 ? left : 64)), table.pointer + offsets[lane] + done);
+                more |= (left > 64 ? 1u : 0u) << lane;
+            }
+        }
+        link_transpose_words(rows, words);
+        result = link_hash_mix(result, words, word_counts, done / 8);
+    }
+    return result;
+}
+
+// A batch of eight names between the first pass's two halves: the names' words (words[j] the names' word j, zero from
+// a name's NUL on), their offsets in the table and lengths, the entry the batch starts at, and the lanes whose names
+// go on past 64 bytes.
+typedef struct ImportLibraryNameBatch ImportLibraryNameBatch;
+struct ImportLibraryNameBatch
+{
+    __m512i words[BUSTER_IMPORT_BATCH];
+    __m512i name_offsets;
+    __m512i length;
+    uint64_t at;
+    uint32_t long_names;
+};
+
+// The first pass over .dynsym: every entry's name's length and link_hash, eight entries a batch, stored at the entry's
+// index in `lengths` and `hashes`, which have room for the table's count. A batch has two halves. The first loads it:
+// the entries' st_name come as the second pass's fields do (import_load_records3), and each is then moved to a
+// register to load its name's row from. An entry whose st_name is at or past `strings_end` (import_strings_end) isn't
+// a string of the table; it reads the table's first one, and the second pass refuses it. The eight names are loaded
+// 64 bytes each, whole where the file has 64 bytes after any name (`available`, the bytes from the table's start to
+// the file's end), whatever follows the table there, since each name ends in the table; otherwise each load is masked
+// to the file. Each row is cut at its NUL (import_library_name_row) and the rows are transposed into the names'
+// words. The second half mixes the words into the hashes, a word a step (import_library_hash_mix), and stores them
+// with the lengths. A table's last batch is its last eight entries, some hashed again; a table of fewer than eight
+// has the table's first name in the lanes past them, which aren't stored.
+//
+// Each turn loads a batch and then hashes the one before it, the last turn only hashing; the batch between the two
+// halves is in registers. A hash's steps wait for one another, and on the 9700X they fill the vector scheduler while
+// they wait: written after them, the next batch's loads waited outside it, a batch at a time; written before them,
+// they run while the steps do (docs/commands/import.md, "The names' pass").
+static void import_library_names(const ImportDynamicSymbols* symbols, uint64_t strings_end, uint64_t available, uint32_t* lengths, uint64_t* hashes)
+{
+    const String8 names = symbols->names;
+    const uint64_t count = symbols->count;
+    const uint32_t lanes = (uint32_t)(count < BUSTER_IMPORT_BATCH ? count : BUSTER_IMPORT_BATCH);
+    const uint64_t batch_count = (count + BUSTER_IMPORT_BATCH - 1) / BUSTER_IMPORT_BATCH;
+    const bool whole = available >= (strings_end != 0 ? strings_end : 1) + 63;
+    const __m512i strings_end_lanes = _mm512_set1_epi64((long long)strings_end);
+    const __m512i low32 = _mm512_set1_epi64(BUSTER_IMPORT_LOW32);
+    ImportLibraryNameBatch current = { 0 };
+    for (uint64_t turn = 0; count != 0 && turn <= batch_count; turn += 1)
+    {
+        ImportLibraryNameBatch next = current;
+        if (turn < batch_count)
+        {
+            const uint64_t first = turn * BUSTER_IMPORT_BATCH;
+            const uint64_t at = first < count - lanes ? first : count - lanes;
+            __m512i fields[3];
+            __m512i rows[BUSTER_IMPORT_BATCH];
+            uint64_t row_lengths[BUSTER_IMPORT_BATCH];
+            // The names of the batch after the next one, asked for now: .dynsym is in the dynamic hash table's order,
+            // so its names are all over .dynstr, which is past the first cache's size in any library of a few thousand
+            // entries, and a batch waits for its eight names' lines before anything else in it can run. Each name's 64
+            // bytes are on two lines. A prefetch reads nothing, so an st_name is taken as it is.
+            if (first + 3 * BUSTER_IMPORT_BATCH <= count)
+            {
+                const char* ahead = symbols->entries.pointer + (first + 2 * BUSTER_IMPORT_BATCH) * sizeof(Elf64_Sym);
+                for (uint32_t lane = 0; lane < BUSTER_IMPORT_BATCH; lane += 1)
+                {
+                    uint32_t st_name;
+                    memcpy(&st_name, ahead + lane * sizeof(Elf64_Sym) + offsetof(Elf64_Sym, st_name), sizeof(st_name));
+                    const uintptr_t name = (uintptr_t)names.pointer + st_name;
+                    _mm_prefetch((const char*)name, _MM_HINT_T0);
+                    _mm_prefetch((const char*)(name + 63), _MM_HINT_T0);
+                }
+            }
+            import_load_records3(symbols->entries.pointer + at * sizeof(Elf64_Sym), lanes, fields);
+            const __m512i name = _mm512_and_si512(fields[0], low32);
+            const __m512i name_offsets = _mm512_maskz_mov_epi64(_mm512_cmplt_epu64_mask(name, strings_end_lanes), name);
+            const __m256i low_offsets = _mm512_castsi512_si256(name_offsets);
+            const __m256i high_offsets = _mm512_extracti64x4_epi64(name_offsets, 1);
+            const uint64_t offsets[BUSTER_IMPORT_BATCH] = {
+                (uint64_t)_mm256_extract_epi64(low_offsets, 0),
+                (uint64_t)_mm256_extract_epi64(low_offsets, 1),
+                (uint64_t)_mm256_extract_epi64(low_offsets, 2),
+                (uint64_t)_mm256_extract_epi64(low_offsets, 3),
+                (uint64_t)_mm256_extract_epi64(high_offsets, 0),
+                (uint64_t)_mm256_extract_epi64(high_offsets, 1),
+                (uint64_t)_mm256_extract_epi64(high_offsets, 2),
+                (uint64_t)_mm256_extract_epi64(high_offsets, 3),
+            };
+            if (whole)
+            {
+                for (uint32_t lane = 0; lane < BUSTER_IMPORT_BATCH; lane += 1)
+                {
+                    rows[lane] = import_library_name_row(_mm512_loadu_si512(names.pointer + offsets[lane]), &row_lengths[lane]);
+                }
+            }
+            else
+            {
+                for (uint32_t lane = 0; lane < BUSTER_IMPORT_BATCH; lane += 1)
+                {
+                    const uint64_t remaining = available - offsets[lane];
+                    const __mmask64 loaded = _bzhi_u64(~0ull, (uint32_t)(remaining < 64 ? remaining : 64));
+                    // No load where no byte is left: one that keeps no byte still has an address (link_hash_names).
+                    const __m512i row = loaded != 0 ? _mm512_maskz_loadu_epi8(loaded, names.pointer + offsets[lane]) : _mm512_setzero_si512();
+                    rows[lane] = import_library_name_row(row, &row_lengths[lane]);
+                }
+            }
+            __m512i length = _mm512_set_epi64((long long)row_lengths[7], (long long)row_lengths[6], (long long)row_lengths[5], (long long)row_lengths[4], (long long)row_lengths[3],
+                                              (long long)row_lengths[2], (long long)row_lengths[1], (long long)row_lengths[0]);
+            link_transpose_words(rows, next.words);
+            // Without a NUL in the table no entry's name is a string of it, and none is read past its first 64 bytes.
+            const uint32_t long_names = strings_end != 0 ? _mm512_cmpeq_epi64_mask(length, _mm512_set1_epi64(64)) : 0;
+            if (long_names != 0)
+            {
+                length = import_library_long_lengths(names, name_offsets, length, long_names);
+            }
+            next.name_offsets = name_offsets;
+            next.length = length;
+            next.at = at;
+            next.long_names = long_names;
+        }
+        if (turn != 0)
+        {
+            // Four words of every name, then four more where a name of the batch has over 32 bytes: as many steps as
+            // the batch's longest name has words would be another count in two batches of three of libc's, and the
+            // loop's branch mispredicted at each (docs/commands/import.md).
+            __m512i hash = import_library_hash_mix(_mm512_xor_si512(_mm512_set1_epi64((long long)BUSTER_LINK_HASH_SEED), current.length), current.words, BUSTER_IMPORT_BATCH / 2);
+            if (_mm512_test_epi64_mask(current.words[BUSTER_IMPORT_BATCH / 2], current.words[BUSTER_IMPORT_BATCH / 2]) != 0)
+            {
+                hash = import_library_hash_mix(hash, current.words + BUSTER_IMPORT_BATCH / 2, BUSTER_IMPORT_BATCH / 2);
+            }
+            if (current.long_names != 0)
+            {
+                hash = import_library_long_hash(names, current.name_offsets, current.length, link_hash_word_counts(current.length), current.long_names, hash);
+            }
+            import_store64(hashes + current.at, link_hash_finish_vector(hash), lanes);
+            import_store32(lengths + current.at, current.length, lanes);
+        }
+        current = next;
+    }
+}
+
+// Two passes over .dynsym, eight entries a batch. The first finds each name's length and hash (import_library_names).
+// The second has the fields in 64-bit lanes, sorts the entries into exports, references and hidden exports by masks,
+// and writes each kind's columns with a compress and a masked store. The error is the first entry's whose name isn't
+// a string of the table, or whose export's version the library doesn't define.
+static ImportResult import_library(ImportLibrary* library, String8 bytes, Arena* arena)
 {
     ImportElf elf;
     ImportLibrarySections sections = { 0 };
     ImportDynamicSymbols symbols = { 0 };
+    uint32_t names_index = 0;
     *library = (ImportLibrary){ 0 };
-    ImportResult result = import_elf(&elf, bytes, ET_DYN);
-    for (uint32_t index = 1; result.error == IMPORT_ERROR_NONE && index < elf.section_count; index += 1)
+    ImportResult result = import_elf_header(&elf, bytes, ET_DYN, &names_index);
+    if (result.error == IMPORT_ERROR_NONE)
     {
-        const uint32_t type = import_section_header(&elf, index).sh_type;
-        sections.dynsym = type == SHT_DYNSYM && sections.dynsym == 0 ? index : sections.dynsym;
-        sections.versym = type == SHT_GNU_versym && sections.versym == 0 ? index : sections.versym;
-        sections.verdef = type == SHT_GNU_verdef && sections.verdef == 0 ? index : sections.verdef;
-        sections.dynamic = type == SHT_DYNAMIC && sections.dynamic == 0 ? index : sections.dynamic;
+        result = import_library_sections(&elf, &sections);
+    }
+    if (result.error == IMPORT_ERROR_NONE && !import_elf_names(&elf, names_index))
+    {
+        result = import_fail(IMPORT_ERROR_BOUNDS, offsetof(Elf64_Ehdr, e_shstrndx));
     }
     if (result.error == IMPORT_ERROR_NONE)
     {
@@ -3523,6 +3889,7 @@ static ImportResult import_library_scalar(ImportLibrary* library, String8 bytes,
     }
     const uint64_t versions_offset = sections.versym != 0 ? import_section_header(&elf, sections.versym).sh_offset : 0;
     const uint64_t symbols_offset = sections.dynsym != 0 ? import_section_header(&elf, sections.dynsym).sh_offset : 0;
+    // The version definitions are a chain of entries that only vd_next places, read an entry at a time.
     if (result.error == IMPORT_ERROR_NONE && sections.verdef != 0)
     {
         result = import_library_versions(library, &elf, sections.verdef, arena);
@@ -3535,236 +3902,75 @@ static ImportResult import_library_scalar(ImportLibrary* library, String8 bytes,
     {
         result = import_fail(IMPORT_ERROR_MEMORY, 0);
     }
-    ImportExports* exports = &library->exports;
-    ImportReferences* references = &library->references;
-    ImportHiddenExports* hidden = &library->hidden;
-    for (uint64_t i = 1; result.error == IMPORT_ERROR_NONE && i < symbols.count; i += 1)
-    {
-        Elf64_Sym symbol;
-        memcpy(&symbol, symbols.entries.pointer + i * sizeof(symbol), sizeof(symbol));
-        String8 name = { 0 };
-        uint16_t version = 1;
-        if (symbols.versions.length != 0)
-        {
-            memcpy(&version, symbols.versions.pointer + i * sizeof(version), sizeof(version));
-        }
-        const uint32_t type = ELF64_ST_TYPE(symbol.st_info);
-        const uint32_t binding = ELF64_ST_BIND(symbol.st_info);
-        const uint32_t visibility = ELF64_ST_VISIBILITY(symbol.st_other);
-        const bool global = binding == STB_GLOBAL || binding == STB_WEAK || binding == STB_GNU_UNIQUE;
-        const uint16_t version_index = (uint16_t)(version & 0x7fff);
-        // A name@VERSION entry (the hidden bit) isn't its name's default; VER_NDX_LOCAL entries aren't exported.
-        const bool default_version = (version & 0x8000) == 0 && version_index != VER_NDX_LOCAL;
-        if (!import_string(symbols.names, symbol.st_name, &name))
-        {
-            result = import_fail(IMPORT_ERROR_BOUNDS, symbols_offset + i * sizeof(symbol));
-            result.symbol = (uint32_t)i;
-        }
-        else if (symbol.st_shndx == SHN_UNDEF && global && name.length != 0)
-        {
-            const uint32_t at = references->count;
-            references->name[at] = (const uint8_t*)name.pointer;
-            references->length[at] = (uint32_t)name.length;
-            references->hash[at] = link_hash((const uint8_t*)name.pointer, name.length);
-            references->weak[at] = binding == STB_WEAK ? 1 : 0;
-            references->version[at] = version_index;
-            references->count += 1;
-        }
-        else if (symbol.st_shndx != SHN_UNDEF && global && (version & 0x8000) != 0 && version_index > VER_NDX_GLOBAL && name.length != 0 &&
-                 (visibility == STV_DEFAULT || visibility == STV_PROTECTED))
-        {
-            if (!import_library_version_defined(library, version_index))
-            {
-                result = import_fail(IMPORT_ERROR_BOUNDS, versions_offset + i * sizeof(version));
-                result.symbol = (uint32_t)i;
-            }
-            hidden->name[hidden->count] = (const uint8_t*)name.pointer;
-            hidden->version[hidden->count] = version_index;
-            hidden->count += 1;
-        }
-        else if (symbol.st_shndx != SHN_UNDEF && global && default_version && name.length != 0 && (visibility == STV_DEFAULT || visibility == STV_PROTECTED))
-        {
-            const uint32_t exported_type = type == STT_GNU_IFUNC ? STT_FUNC : type == STT_COMMON ? STT_OBJECT : type;
-            const uint32_t exported_binding = binding == STB_WEAK ? STB_WEAK : STB_GLOBAL;
-            if (!import_library_version_defined(library, version_index))
-            {
-                result = import_fail(IMPORT_ERROR_BOUNDS, versions_offset + i * sizeof(version));
-                result.symbol = (uint32_t)i;
-            }
-            const uint32_t at = exports->count;
-            exports->name[at] = (const uint8_t*)name.pointer;
-            exports->length[at] = (uint32_t)name.length;
-            exports->hash[at] = link_hash((const uint8_t*)name.pointer, name.length);
-            exports->size[at] = symbol.st_size;
-            exports->flags[at] = (uint8_t)((exported_type & BUSTER_LINK_SYMBOL_TYPE) | (exported_binding << 4));
-            exports->version[at] = version_index;
-            exports->value[at] = symbol.st_value;
-            exports->section[at] = symbol.st_shndx;
-            exports->count += 1;
-        }
-    }
-    if (result.error == IMPORT_ERROR_NONE && !import_library_index(library, arena))
-    {
-        result = import_fail(IMPORT_ERROR_MEMORY, 0);
-    }
-    return result;
-}
-
-// The library's section table, eight headers at a time as the object path's (link_transpose_words): each section's
-// bounds, and the first of each type import_library reads.
-static bool import_vector_library_sections(const ImportElf* elf, ImportLibrarySections* sections)
-{
-    const char* table = elf->bytes.pointer + elf->section_offset;
-    const uint32_t count = elf->section_count;
-    const __m512i file_bytes = _mm512_set1_epi64((long long)elf->bytes.length);
-    const uint32_t types[4] = {
-        SHT_DYNSYM,
-        SHT_GNU_versym,
-        SHT_GNU_verdef,
-        SHT_DYNAMIC,
-    };
-    uint32_t found[4] = { 0 };
-    uint32_t failed = 0;
-    for (uint32_t first = 0; first < count; first += BUSTER_IMPORT_BATCH)
-    {
-        const uint32_t n = count - first < BUSTER_IMPORT_BATCH ? count - first : BUSTER_IMPORT_BATCH;
-        const uint32_t active = import_lane_mask(n) & (first == 0 ? 0xfe : 0xff);
-        __m512i rows[BUSTER_IMPORT_BATCH];
-        __m512i words[BUSTER_IMPORT_BATCH];
-        for (uint32_t r = 0; r < BUSTER_IMPORT_BATCH; r += 1)
-        {
-            // A row past the last reads the first's place: a load masked to no lanes still reads its lines.
-            rows[r] = _mm512_maskz_loadu_epi64(r < n ? 0xff : 0, table + (uint64_t)(first + (r < n ? r : 0)) * sizeof(Elf64_Shdr));
-        }
-        link_transpose_words(rows, words);
-        const __m512i type = _mm512_srli_epi64(words[0], 32);
-        const __m512i offset = words[3];
-        const __m512i size = words[4];
-        const uint32_t in_file = _mm512_cmple_epu64_mask(offset, file_bytes) & _mm512_cmple_epu64_mask(size, _mm512_sub_epi64(file_bytes, offset));
-        failed |= active & ~in_file & ~import_lanes_equal(type, SHT_NOBITS);
-        for (uint32_t t = 0; t < 4; t += 1)
-        {
-            const uint32_t lanes = active & import_lanes_equal(type, types[t]);
-            found[t] = found[t] == 0 && lanes != 0 ? first + _tzcnt_u32(lanes) : found[t];
-        }
-    }
-    sections->dynsym = found[0];
-    sections->versym = found[1];
-    sections->verdef = found[2];
-    sections->dynamic = found[3];
-    return failed == 0;
-}
-
-// The soname, as import_library_soname reads it: eight entries' tags at a time (two vectors, deinterleaved), the first
-// DT_NULL by its lane, and each DT_SONAME before it read.
-static bool import_vector_soname(ImportLibrary* library, const ImportElf* elf, uint32_t index)
-{
-    const Elf64_Shdr header = import_section_header(elf, index);
-    const String8 section = import_section_bytes(elf, &header);
-    uint64_t count = 0;
-    const bool table = import_table(&header, sizeof(Elf64_Dyn), &count);
-    const bool linked = header.sh_link != SHN_UNDEF && header.sh_link < elf->section_count && import_section_header(elf, header.sh_link).sh_type == SHT_STRTAB;
-    const Elf64_Shdr strings = linked ? import_section_header(elf, header.sh_link) : header;
-    const String8 names = linked ? import_section_bytes(elf, &strings) : (String8){ 0 };
-    bool result = table && linked;
-    bool ended = false;
-    for (uint64_t first = 0; result && !ended && first < count; first += BUSTER_IMPORT_BATCH)
-    {
-        const uint32_t n = (uint32_t)(count - first < BUSTER_IMPORT_BATCH ? count - first : BUSTER_IMPORT_BATCH);
-        const char* entries = section.pointer + first * sizeof(Elf64_Dyn);
-        // Elf64_Dyn is two words, d_tag then d_val: the even words of the 16 are the tags, the odd ones the values.
-        const __m512i low = _mm512_maskz_loadu_epi64((__mmask8)import_lane_mask(2 * n), entries);
-        const __m512i high = _mm512_maskz_loadu_epi64((__mmask8)import_lane_mask(2 * n > 8 ? 2 * n - 8 : 0), entries + 64);
-        const __m512i tags = _mm512_permutex2var_epi64(low, _mm512_set_epi64(14, 12, 10, 8, 6, 4, 2, 0), high);
-        const __m512i values = _mm512_permutex2var_epi64(low, _mm512_set_epi64(15, 13, 11, 9, 7, 5, 3, 1), high);
-        const uint32_t nulls = import_lanes_equal(tags, DT_NULL) & import_lane_mask(n);
-        // The lanes up to and including the first DT_NULL.
-        const uint32_t before = nulls != 0 ? _blsmsk_u32(nulls) : import_lane_mask(n);
-        uint32_t sonames = import_lanes_equal(tags, DT_SONAME) & before;
-        uint64_t offsets[BUSTER_IMPORT_BATCH];
-        _mm512_storeu_si512(offsets, values);
-        while (result && sonames != 0)
-        {
-            result = import_string(names, offsets[_tzcnt_u32(sonames)], &library->soname);
-            sonames &= sonames - 1;
-        }
-        ended = nulls != 0;
-    }
-    return result;
-}
-
-static bool import_library_vector(ImportLibrary* library, String8 bytes, Arena* arena)
-{
-    ImportElf elf;
-    ImportLibrarySections sections = { 0 };
-    ImportDynamicSymbols symbols = { 0 };
-    uint32_t names_index = 0;
-    *library = (ImportLibrary){ 0 };
-    bool result = import_elf_header(&elf, bytes, ET_DYN, &names_index).error == IMPORT_ERROR_NONE && import_elf_names(&elf, names_index);
-    result = result && import_vector_library_sections(&elf, &sections);
-    result = result && import_library_symbols(&elf, &sections, &symbols).error == IMPORT_ERROR_NONE;
-    // The version definitions are a chain of entries that only vd_next places: the exact path's reader. A defined index
-    // past 511 is left to the exact path, which the set below can't hold.
-    result = result && (sections.verdef == 0 || import_library_versions(library, &elf, sections.verdef, arena).error == IMPORT_ERROR_NONE);
-    result = result && (sections.dynamic == 0 || import_vector_soname(library, &elf, sections.dynamic));
-    result = result && import_library_columns(library, symbols.count, arena);
-    // An offset within the names' table starts a name when the table ends with a NUL, and st_name 0, which the batches
-    // below take as the empty name, is the empty name when the table starts with one. In a table that doesn't, the exact
-    // path reads the name it starts with.
     const String8 names = symbols.names;
-    result = result && (names.length == 0 || (names.pointer[0] == 0 && names.pointer[names.length - 1] == 0));
-    uint64_t defined[BUSTER_IMPORT_BATCH] = {
-        (uint64_t)1 << VER_NDX_GLOBAL,
-    };
-    for (uint32_t v = 0; result && v < library->version_count; v += 1)
-    {
-        const uint16_t version_index = library->versions[v].index;
-        result = version_index < 64 * BUSTER_IMPORT_BATCH;
-        defined[(version_index / 64) % BUSTER_IMPORT_BATCH] |= (uint64_t)1 << (version_index % 64);
-    }
-    const __m512i defined_set = _mm512_loadu_si512(defined);
+    // The bytes from the names' start to the file's end, where a name's 64 bytes may be loaded.
+    const uint64_t available = names.length != 0 ? (uint64_t)(bytes.pointer + bytes.length - names.pointer) : 0;
+    bool defined_high = false;
+    const __m512i defined_set = import_library_defined(library, &defined_high);
+    const uint64_t names_end = result.error == IMPORT_ERROR_NONE ? import_strings_end(names) : 0;
+    const __m512i strings_end = _mm512_set1_epi64((long long)names_end);
     const __m512i low32 = _mm512_set1_epi64(BUSTER_IMPORT_LOW32);
     const __m512i names_base = _mm512_set1_epi64((long long)(uintptr_t)names.pointer);
     ImportExports* exports = &library->exports;
     ImportReferences* references = &library->references;
     ImportHiddenExports* hidden = &library->hidden;
-    uint32_t failed = 0;
-    for (uint64_t first = 0; result && failed == 0 && first < symbols.count; first += BUSTER_IMPORT_BATCH)
+    if (result.error == IMPORT_ERROR_NONE)
+    {
+        // Every entry's name's length and hash, in the exports' columns, which have room for them all.
+        import_library_names(&symbols, names_end, available, exports->length, exports->hash);
+    }
+    uint32_t e = 0;
+    uint32_t r = 0;
+    uint32_t h = 0;
+    for (uint64_t first = 0; result.error == IMPORT_ERROR_NONE && first < symbols.count; first += BUSTER_IMPORT_BATCH)
     {
         const uint32_t n = (uint32_t)(symbols.count - first < BUSTER_IMPORT_BATCH ? symbols.count - first : BUSTER_IMPORT_BATCH);
         const uint32_t active = import_lane_mask(n) & (first == 0 ? 0xfe : 0xff);
-        __m512i words[3];
-        import_load_records3(symbols.entries.pointer + first * sizeof(Elf64_Sym), n, words);
-        const __m512i name = _mm512_and_si512(words[0], low32);
-        const __m512i info = _mm512_and_si512(_mm512_srli_epi64(words[0], 32), _mm512_set1_epi64(0xff));
+        __m512i fields[3];
+        import_load_records3(symbols.entries.pointer + first * sizeof(Elf64_Sym), n, fields);
+        const __m512i name = _mm512_and_si512(fields[0], low32);
+        const __m512i info = _mm512_and_si512(_mm512_srli_epi64(fields[0], 32), _mm512_set1_epi64(0xff));
         const __m512i type = _mm512_and_si512(info, _mm512_set1_epi64(0x0f));
         const __m512i binding = _mm512_srli_epi64(info, 4);
-        const __m512i visibility = _mm512_and_si512(_mm512_srli_epi64(words[0], 40), _mm512_set1_epi64(0x03));
-        const __m512i shndx = _mm512_srli_epi64(words[0], 48);
+        const __m512i visibility = _mm512_and_si512(_mm512_srli_epi64(fields[0], 40), _mm512_set1_epi64(0x03));
+        const __m512i shndx = _mm512_srli_epi64(fields[0], 48);
         __m512i version = _mm512_set1_epi64(VER_NDX_GLOBAL);
         if (symbols.versions.length != 0)
         {
             version = _mm512_cvtepu16_epi64(_mm_maskz_loadu_epi16((__mmask8)import_lane_mask(n), symbols.versions.pointer + first * sizeof(uint16_t)));
         }
         const __m512i version_index = _mm512_and_si512(version, _mm512_set1_epi64(0x7fff));
-        const uint32_t named = _mm512_test_epi64_mask(name, name);
-        // Every entry's name, st_name 0 among them, is a string of the table, as import_library_scalar checks.
-        failed |= active & _mm512_cmpge_epu64_mask(name, _mm512_set1_epi64((long long)names.length));
+        // Every entry's name is a string of the table, st_name 0 among them, which is the empty name only in a table that
+        // starts with a NUL.
+        const uint32_t strings = active & _mm512_cmplt_epu64_mask(name, strings_end);
+        const uint32_t unnamed = active & ~strings;
+        // The first pass's lengths and hashes of these entries, read before the stores below, which write no entry past
+        // them: an export's go where the entries before it left room, in the same columns.
+        const __m512i length = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32((__mmask8)import_lane_mask(n), exports->length + first));
+        const __m512i hash = _mm512_maskz_loadu_epi64((__mmask8)import_lane_mask(n), exports->hash + first);
+        const uint32_t named = strings & _mm512_test_epi64_mask(length, length);
         const uint32_t global = import_lanes_equal(binding, STB_GLOBAL) | import_lanes_equal(binding, STB_WEAK) | import_lanes_equal(binding, STB_GNU_UNIQUE);
         const uint32_t undefined = _mm512_testn_epi64_mask(shndx, shndx);
-        const uint32_t default_version = _mm512_testn_epi64_mask(version, _mm512_set1_epi64(0x8000)) & _mm512_test_epi64_mask(version_index, version_index);
+        const uint32_t hidden_bit = _mm512_test_epi64_mask(version, _mm512_set1_epi64(0x8000));
+        // A name@VERSION entry (the hidden bit) isn't its name's default; VER_NDX_LOCAL entries aren't exported.
+        const uint32_t default_version = ~hidden_bit & _mm512_test_epi64_mask(version_index, version_index);
+        const uint32_t hidden_version = hidden_bit & _mm512_cmpgt_epu64_mask(version_index, _mm512_set1_epi64(VER_NDX_GLOBAL));
         const uint32_t visible = import_lanes_equal(visibility, STV_DEFAULT) | import_lanes_equal(visibility, STV_PROTECTED);
-        // A name of no bytes past st_name 0 is the exact path's: the lengths below send the library there.
         const uint32_t referenced = active & named & undefined & global;
         const uint32_t exported = active & named & ~undefined & global & default_version & visible;
-        const uint32_t hidden_version = _mm512_test_epi64_mask(version, _mm512_set1_epi64(0x8000)) & _mm512_cmpgt_epu64_mask(version_index, _mm512_set1_epi64(VER_NDX_GLOBAL));
         const uint32_t hidden_export = active & named & ~undefined & global & hidden_version & visible;
-        // Each export's version, at its name's default or not, in the set of defined ones: a 512-bit set in a register,
-        // its word by vpermq and its bit by a variable shift.
-        const __m512i set_word = _mm512_permutexvar_epi64(_mm512_srli_epi64(version_index, 6), defined_set);
-        const uint32_t in_set = _mm512_test_epi64_mask(_mm512_srlv_epi64(set_word, _mm512_and_si512(version_index, _mm512_set1_epi64(63))), _mm512_set1_epi64(1)) &
-                                _mm512_cmplt_epu64_mask(version_index, _mm512_set1_epi64(64 * BUSTER_IMPORT_BATCH));
-        failed |= (exported | hidden_export) & ~in_set;
+        // Each export's version, at its name's default or not, is one the library defines: GNU ld and lld refuse a
+        // library whose export names another.
+        const uint32_t versioned = exported | hidden_export;
+        const uint32_t undefined_version = versioned & ~import_library_defined_lanes(library, defined_set, defined_high, version_index, versioned);
+        const uint32_t wrong = unnamed | undefined_version;
+        if (wrong != 0)
+        {
+            const uint32_t lane = _tzcnt_u32(wrong);
+            const uint64_t entry = first + lane;
+            result = (unnamed >> lane & 1) != 0 ? import_fail(IMPORT_ERROR_BOUNDS, symbols_offset + entry * sizeof(Elf64_Sym)) : import_fail(IMPORT_ERROR_BOUNDS, versions_offset + entry * sizeof(uint16_t));
+            result.symbol = (uint32_t)entry;
+        }
         const __m512i pointers = _mm512_add_epi64(names_base, name);
         const __m512i exported_type = _mm512_mask_mov_epi64(_mm512_mask_mov_epi64(type, (__mmask8)import_lanes_equal(type, STT_GNU_IFUNC), _mm512_set1_epi64(STT_FUNC)),
                                                             (__mmask8)import_lanes_equal(type, STT_COMMON), _mm512_set1_epi64(STT_OBJECT));
@@ -3774,60 +3980,39 @@ static bool import_library_vector(ImportLibrary* library, String8 bytes, Arena* 
         const uint32_t export_count = (uint32_t)__builtin_popcount(exported);
         const uint32_t reference_count = (uint32_t)__builtin_popcount(referenced);
         const uint32_t hidden_count = (uint32_t)__builtin_popcount(hidden_export);
-        const uint32_t e = exports->count;
-        const uint32_t r = references->count;
-        const uint32_t h = hidden->count;
         import_store64(exports->name + e, _mm512_maskz_compress_epi64((__mmask8)exported, pointers), export_count);
-        import_store64(exports->size + e, _mm512_maskz_compress_epi64((__mmask8)exported, words[2]), export_count);
+        import_store32(exports->length + e, _mm512_maskz_compress_epi64((__mmask8)exported, length), export_count);
+        import_store64(exports->hash + e, _mm512_maskz_compress_epi64((__mmask8)exported, hash), export_count);
+        import_store64(exports->size + e, _mm512_maskz_compress_epi64((__mmask8)exported, fields[2]), export_count);
         import_store8(exports->flags + e, _mm512_maskz_compress_epi64((__mmask8)exported, flags), export_count);
         import_store16(exports->version + e, _mm512_maskz_compress_epi64((__mmask8)exported, version_index), export_count);
-        import_store64(exports->value + e, _mm512_maskz_compress_epi64((__mmask8)exported, words[1]), export_count);
+        import_store64(exports->value + e, _mm512_maskz_compress_epi64((__mmask8)exported, fields[1]), export_count);
         import_store16(exports->section + e, _mm512_maskz_compress_epi64((__mmask8)exported, shndx), export_count);
-        import_store64(references->name + r, _mm512_maskz_compress_epi64((__mmask8)referenced, pointers), reference_count);
-        import_store8(references->weak + r, _mm512_maskz_compress_epi64((__mmask8)referenced, _mm512_maskz_mov_epi64((__mmask8)weak, _mm512_set1_epi64(1))), reference_count);
-        import_store16(references->version + r, _mm512_maskz_compress_epi64((__mmask8)referenced, version_index), reference_count);
-        import_store64(hidden->name + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, pointers), hidden_count);
-        import_store16(hidden->version + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, version_index), hidden_count);
-        exports->count += export_count;
-        references->count += reference_count;
-        hidden->count += hidden_count;
+        // A library's references are its first entries, and few have a hidden export: most batches have neither, and
+        // skip their seven columns' compresses and stores (docs/commands/import.md).
+        if (referenced != 0)
+        {
+            import_store64(references->name + r, _mm512_maskz_compress_epi64((__mmask8)referenced, pointers), reference_count);
+            import_store32(references->length + r, _mm512_maskz_compress_epi64((__mmask8)referenced, length), reference_count);
+            import_store64(references->hash + r, _mm512_maskz_compress_epi64((__mmask8)referenced, hash), reference_count);
+            import_store8(references->weak + r, _mm512_maskz_compress_epi64((__mmask8)referenced, _mm512_maskz_mov_epi64((__mmask8)weak, _mm512_set1_epi64(1))), reference_count);
+            import_store16(references->version + r, _mm512_maskz_compress_epi64((__mmask8)referenced, version_index), reference_count);
+        }
+        if (hidden_export != 0)
+        {
+            import_store64(hidden->name + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, pointers), hidden_count);
+            import_store16(hidden->version + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, version_index), hidden_count);
+        }
+        e += export_count;
+        r += reference_count;
+        h += hidden_count;
     }
-    // A hidden export's name has a byte before its NUL, as the exact path takes them: an empty one sends the library
-    // there. Each offset is in the table, which ends with a NUL.
-    for (uint32_t i = 0; result && failed == 0 && i < hidden->count; i += 1)
+    exports->count = e;
+    references->count = r;
+    hidden->count = h;
+    if (result.error == IMPORT_ERROR_NONE && !import_library_index(library, arena))
     {
-        failed |= hidden->name[i][0] == 0 ? 1 : 0;
-    }
-    // The names' lengths, a masked 64-byte load each, then their hashes eight at a time.
-    for (uint32_t i = 0; result && failed == 0 && i < exports->count; i += 1)
-    {
-        const uint64_t length = import_name_length(names, (uint64_t)((const char*)exports->name[i] - names.pointer));
-        failed |= length == 0 || length > UINT32_MAX ? 1 : 0;
-        exports->length[i] = (uint32_t)length;
-    }
-    for (uint32_t i = 0; result && failed == 0 && i < references->count; i += 1)
-    {
-        const uint64_t length = import_name_length(names, (uint64_t)((const char*)references->name[i] - names.pointer));
-        failed |= length == 0 || length > UINT32_MAX ? 1 : 0;
-        references->length[i] = (uint32_t)length;
-    }
-    result = result && failed == 0;
-    if (result)
-    {
-        link_hash_names(exports->name, exports->length, exports->count, exports->hash);
-        link_hash_names(references->name, references->length, references->count, references->hash);
-    }
-    return result && import_library_index(library, arena);
-}
-
-static ImportResult import_library(ImportLibrary* library, String8 bytes, Arena* arena)
-{
-    const uint64_t length = arena->length;
-    ImportResult result = { 0 };
-    if (!import_library_vector(library, bytes, arena))
-    {
-        arena_pop_to(arena, length);
-        result = import_library_scalar(library, bytes, arena);
+        result = import_fail(IMPORT_ERROR_MEMORY, 0);
     }
     return result;
 }
