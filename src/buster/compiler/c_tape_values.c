@@ -2973,8 +2973,9 @@ static __attribute__((noinline, cold)) void tape_cc_pointer_compare_check(TapeCC
     {
         tape_cc_bail_warning(cc, token == TAPE_EQ || token == TAPE_NE ? "a comparison of a pointer and an integer (-Wpointer-integer-compare)" : "an ordered comparison of a pointer and an integer");
     }
-    else if (!tape_cc_void_pointer(cc, a->type) && !tape_cc_void_pointer(cc, b->type) && !tape_cc_pointees_compatible(cc, a->type, b->type))
+    else if (!tape_cc_pointees_compatible(cc, a->type, b->type) && !((token == TAPE_EQ || token == TAPE_NE) && (tape_cc_void_pointer(cc, a->type) || tape_cc_void_pointer(cc, b->type))))
     {
+        // (The full pipeline lets a void pointer in an equality alone: its check, distinct pointers, is `!equality || !void`.)
         // (Below the pointee's own level a const makes another type: `char **` and `const char **`.)
         tape_cc_bail_warning(cc, "a comparison of pointers to distinct types (-Wcompare-distinct-pointer-types)");
     }
@@ -3202,6 +3203,12 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
         // already tells them apart: an integer on the left, here; a constant or a variable on the right, where its
         // compare is made (#4216). (Not pointers of distinct types: narrower, that test cost sqlite3.c's compile more
         // than its unit's worth, 37.6 K instructions with it.)
+        // Pointers of distinct types (-Wcompare-distinct-pointer-types, #4331): a type handle compare first, the cold check
+        // only where they differ.
+        if (__builtin_expect(ca == TAPE_CLASS_PTR && cb == TAPE_CLASS_PTR && a->type != b->type, 0))
+        {
+            tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
+        }
         if (ca != TAPE_CLASS_PTR)
         {
             tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
