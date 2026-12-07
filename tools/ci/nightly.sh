@@ -454,7 +454,7 @@ ledger_artifact()
 load_ledger()
 {
     local ledger=$1 id='' run
-    printf '# buster-nightly-ledger 1\n' > "$ledger"
+    printf '# buster-nightly-ledger 2\n' > "$ledger"
     : > "$work/ledger.previous"
     id=$(ledger_artifact "${GITHUB_RUN_ID:?}")
     if ! [[ "$id" =~ ^[1-9][0-9]*$ ]]; then
@@ -474,9 +474,10 @@ load_ledger()
         head -c 67108864 "$work/published/nightly/main-coverage.tsv" > "$work/ledger.previous"
     fi
     if [ -s "$work/ledger.previous" ]; then
-        # The C reader validates it: harvest's list reads the ledger whole and refuses any invalid line.
-        if "$tool" harvest --ledger "$work/ledger.previous" --facts /dev/null --states "$work/states.tsv" --list > /dev/null; then
-            cp "$work/ledger.previous" "$ledger"
+        # The C reader validates it whole, refusing any invalid line, and writes it in the current format: a version 1
+        # ledger's rows get their moves, none (#4428), so that this job's rows can follow them.
+        if "$tool" ledger --ledger "$work/ledger.previous" > "$work/ledger.current"; then
+            cp "$work/ledger.current" "$ledger"
         else
             printf '::warning title=Nightly ledger::the previous ledger is invalid; starting a new one from the runs'"'"' records\n'
         fi
@@ -570,7 +571,7 @@ harvest()
     while IFS=$'\t' read -r _ run attempt; do
         fetched=false
         if fetch_record "$run" "$attempt" "$records/$run.tsv"; then
-            if [[ -f "$records/$run.tsv" ]] && grep -Fx $'format\tbuster-coverage-record-2' "$records/$run.tsv" > /dev/null &&
+            if [[ -f "$records/$run.tsv" ]] && grep -Ex $'format\tbuster-coverage-record-[23]' "$records/$run.tsv" > /dev/null &&
                grep -Fx $'hardware_protocol\tcampaign' "$records/$run.tsv" > /dev/null; then
                 if fetch_campaign_jobs "$run" "$attempt" > "$work/run-jobs.tsv"; then fetched=true; fi
             elif fetch_jobs "$run" > "$work/run-jobs.tsv"; then

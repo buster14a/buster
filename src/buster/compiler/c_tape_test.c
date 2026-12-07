@@ -105,6 +105,16 @@ static const TapeTestOrder tape_test_orders[] = {
 
 static const TapeTestRefusal tape_test_refusals[] = {
     {
+        .name = "a huge positive constant vector index, bounded before the displacement is computed (#4299)",
+        .source_path = "tests/tape/vector-index/huge-positive.c",
+        .reason = "a vector's index too far for the path",
+    },
+    {
+        .name = "a huge negative constant vector index, bounded before the displacement is computed (#4299)",
+        .source_path = "tests/tape/vector-index/huge-negative.c",
+        .reason = "a vector's index too far for the path",
+    },
+    {
         .name = "evaluated preprocessor addition overflow (#4307)",
         .source_path = "tests/tape/preprocessor-overflow/add.c",
         .reason = "a directive's expression the front doesn't take",
@@ -231,6 +241,156 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a nonconstant nested comma in an aggregate initializer",
         .source_path = "tests/tape/constant-initializers/comma-aggregate.c",
         .reason = "a comma operator in a constant initializer",
+    },
+    {
+        .name = "a static member (#4343)",
+        .source_path = "tests/tape/specifiers/member-static.c",
+        .reason = "a member with a storage class or a function specifier",
+        .loud_too = true,
+    },
+    {
+        .name = "an extern member (#4343)",
+        .source_path = "tests/tape/specifiers/member-extern.c",
+        .reason = "a member with a storage class or a function specifier",
+        .loud_too = true,
+    },
+    {
+        .name = "a register member (#4343)",
+        .source_path = "tests/tape/specifiers/member-register.c",
+        .reason = "a member with a storage class or a function specifier",
+        .loud_too = true,
+    },
+    {
+        .name = "a typedef among a record's members (#4343)",
+        .source_path = "tests/tape/specifiers/member-typedef.c",
+        .reason = "a member with a storage class or a function specifier",
+        .loud_too = true,
+    },
+    {
+        .name = "a _Thread_local member (#4343)",
+        .source_path = "tests/tape/specifiers/member-thread.c",
+        .reason = "a member with a storage class or a function specifier",
+        .loud_too = true,
+    },
+    {
+        .name = "an inline member (#4343)",
+        .source_path = "tests/tape/specifiers/member-inline.c",
+        .reason = "a member with a storage class or a function specifier",
+        .loud_too = true,
+    },
+    {
+        .name = "a _Noreturn member (#4343)",
+        .source_path = "tests/tape/specifiers/member-noreturn.c",
+        .reason = "a member with a storage class or a function specifier",
+        .loud_too = true,
+    },
+    {
+        .name = "an auto _Thread_local object (#4343)",
+        .source_path = "tests/tape/specifiers/thread-auto.c",
+        .reason = "a thread-local declaration the path doesn't make",
+        .loud_too = true,
+    },
+    {
+        .name = "a register _Thread_local object (#4343)",
+        .source_path = "tests/tape/specifiers/thread-register.c",
+        .reason = "a thread-local declaration the path doesn't make",
+        .loud_too = true,
+    },
+    {
+        .name = "a _Thread_local parameter (#4343)",
+        .source_path = "tests/tape/specifiers/parameter-thread.c",
+        .reason = "a parameter with a storage class other than register, _Thread_local or inline",
+        .loud_too = true,
+    },
+    {
+        .name = "an inline parameter (#4343)",
+        .source_path = "tests/tape/specifiers/parameter-inline.c",
+        .reason = "a parameter with a storage class other than register, _Thread_local or inline",
+        .loud_too = true,
+    },
+    {
+        .name = "an _Alignas of an incomplete record (#4343)",
+        .source_path = "tests/tape/specifiers/alignas-incomplete.c",
+        .reason = "an _Alignas of an incomplete type",
+        .loud_too = true,
+    },
+    {
+        .name = "an _Alignas of void (#4343)",
+        .source_path = "tests/tape/specifiers/alignas-void.c",
+        .reason = "an _Alignas of an incomplete type",
+        .loud_too = true,
+    },
+    {
+        .name = "an _Atomic(void) (#4343)",
+        .source_path = "tests/tape/specifiers/atomic-void.c",
+        .reason = "an _Atomic of a type it doesn't apply to",
+        .loud_too = true,
+    },
+    {
+        .name = "an _Atomic void (#4343)",
+        .source_path = "tests/tape/specifiers/atomic-void-qualifier.c",
+        .reason = "an _Atomic of a type it doesn't apply to",
+        .loud_too = true,
+    },
+    {
+        .name = "an _Atomic of a const type (#4343)",
+        .source_path = "tests/tape/specifiers/atomic-const.c",
+        .reason = "an _Atomic of a type it doesn't apply to",
+        .loud_too = true,
+    },
+    {
+        .name = "an _Atomic of a volatile type (#4343)",
+        .source_path = "tests/tape/specifiers/atomic-volatile.c",
+        .reason = "an _Atomic of a type it doesn't apply to",
+        .loud_too = true,
+    },
+    {
+        .name = "an _Atomic of a function type (#4343)",
+        .source_path = "tests/tape/specifiers/atomic-function.c",
+        .reason = "an _Atomic of a type it doesn't apply to",
+        .loud_too = true,
+    },
+    {
+        .name = "an _Atomic of an incomplete record (#4343)",
+        .source_path = "tests/tape/specifiers/atomic-incomplete.c",
+        .reason = "an _Atomic of a type it doesn't apply to",
+        .loud_too = true,
+    },
+    {
+        .name = "an _Atomic of an array type (#4343)",
+        .source_path = "tests/tape/specifiers/atomic-array.c",
+        .reason = "an _Atomic of a type it doesn't apply to",
+        .loud_too = true,
+    },
+    {
+        .name = "a subscript of a pointer to a function (#4343)",
+        .source_path = "tests/tape/specifiers/subscript-function.c",
+        .reason = "a subscript of a pointer to an incomplete type or a function",
+        .loud_too = true,
+    },
+    {
+        .name = "a function with a char parameter for a pointer to one without a prototype (#4343)",
+        .source_path = "tests/tape/specifiers/unprototyped-promotion.c",
+        .reason = "a pointer's conversion between types that aren't compatible",
+        .loud_too = true,
+    },
+    {
+        .name = "a format attribute's string index past the parameters (#4343)",
+        .source_path = "tests/tape/specifiers/format-bounds.c",
+        .reason = "a format attribute whose arguments the function's parameters don't have",
+        .loud_too = true,
+    },
+    {
+        .name = "a format attribute's string index at a parameter that isn't a string (#4343)",
+        .source_path = "tests/tape/specifiers/format-string.c",
+        .reason = "a format attribute whose arguments the function's parameters don't have",
+        .loud_too = true,
+    },
+    {
+        .name = "a packed attribute with an argument (#4343)",
+        .source_path = "tests/tape/specifiers/packed-arguments.c",
+        .reason = "a packed attribute with arguments",
+        .loud_too = true,
     },
     {
         .name = "a syntax error",
@@ -3622,6 +3782,9 @@ static uint64_t tape_test_pipe_compiles;
 static const char* const* tape_test_directories;
 static uint32_t tape_test_directory_count;
 static const uint8_t* tape_test_directory_system;
+// The -include files the compiles name (none, but for the forced include's own test).
+static const char* const* tape_test_forced_includes;
+static uint32_t tape_test_forced_count;
 
 // One compile of the source file by the path: no predefined macros, no search directories but a test's, no PIC but a
 // refusal's that asks.
@@ -3630,6 +3793,8 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
     const CTapeRequest request = {
         .input_path = paths->source,
         .output_path = paths->object,
+        .includes = tape_test_forced_includes,
+        .include_count = tape_test_forced_count,
         .directories = tape_test_directories,
         .directory_count = tape_test_directory_count,
         .directory_system = tape_test_directory_system,
@@ -5493,6 +5658,118 @@ static bool tape_test_dependency_rules(TapeTestPaths* paths, const char* tape_lo
     return ok;
 }
 
+// __FILE__ in a header that a quoted name includes, when the main file is named without a directory (#4368): clang and
+// the full pipeline join the includer's directory, "." for this file, to the name, so the header's name is "./inc/h.h".
+// The unit runs in its directory, compiled as "a.c".
+static bool tape_test_file_name(const TapeTestPaths* paths)
+{
+    static const char header[] = "const char* header_file_name(void) { return __FILE__; }\n";
+    static const char source[] = "#include \"inc/h.h\"\n"
+                                 "static const char want[] = \"./inc/h.h\";\n"
+                                 "long run(long x)\n"
+                                 "{\n"
+                                 "    const char* name = header_file_name();\n"
+                                 "    long i = 0;\n"
+                                 "    while (name[i] != 0 && name[i] == want[i])\n"
+                                 "    {\n"
+                                 "        i += 1;\n"
+                                 "    }\n"
+                                 "    return name[i] == 0 && want[i] == 0 ? x : -1;\n"
+                                 "}\n";
+    char directory[sizeof(paths->source) + 16];
+    char inc[sizeof(paths->source) + 32];
+    char header_path[sizeof(paths->source) + 48];
+    char source_path[sizeof(paths->source) + 48];
+    char cwd[4096];
+    snprintf(directory, sizeof(directory), "%s.file", paths->source);
+    snprintf(inc, sizeof(inc), "%s/inc", directory);
+    snprintf(header_path, sizeof(header_path), "%s/h.h", inc);
+    snprintf(source_path, sizeof(source_path), "%s/a.c", directory);
+    bool ok = getcwd(cwd, sizeof(cwd)) != NULL;
+    ok = ok && (mkdir(directory, 0700) == 0 || errno == EEXIST);
+    ok = ok && (mkdir(inc, 0700) == 0 || errno == EEXIST);
+    ok = ok && tape_test_write(header_path, header, sizeof(header) - 1u) && tape_test_write(source_path, source, sizeof(source) - 1u);
+    ok = ok && chdir(directory) == 0;
+    if (ok)
+    {
+        TapeTestPaths bare = *paths;
+        uint64_t size = 0;
+        (void)snprintf(bare.source, sizeof(bare.source), "a.c");
+        uint8_t* const object = tape_test_objects(&bare, "a header's __FILE__ in a bare main file", &size);
+        const bool passed = object != NULL && tape_test_call(object, size, "a header's __FILE__ in a bare main file", 7, 7);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: __FILE__ of a header a quoted name includes, from a main file without a directory, is not ./inc/h.h\n");
+        }
+        free(object);
+        ok = passed;
+    }
+    ok = chdir(cwd) == 0 && ok;
+    (void)unlink(header_path);
+    (void)unlink(source_path);
+    (void)rmdir(inc);
+    (void)rmdir(directory);
+    return ok;
+}
+
+// __FILE__ in a -include file named relative (#4368): clang names it "./" and the name, whatever directory the main file
+// has, so a file "inc/h.h" reads "./inc/h.h". The unit runs in its directory, compiled as "a.c" with "inc/h.h" forced.
+static bool tape_test_forced_file_name(const TapeTestPaths* paths)
+{
+    static const char header[] = "const char* forced_file_name(void) { return __FILE__; }\n";
+    static const char source[] = "const char* forced_file_name(void);\n"
+                                 "static const char want[] = \"./inc/h.h\";\n"
+                                 "long run(long x)\n"
+                                 "{\n"
+                                 "    const char* name = forced_file_name();\n"
+                                 "    long i = 0;\n"
+                                 "    while (name[i] != 0 && name[i] == want[i])\n"
+                                 "    {\n"
+                                 "        i += 1;\n"
+                                 "    }\n"
+                                 "    return name[i] == 0 && want[i] == 0 ? x : -1;\n"
+                                 "}\n";
+    static const char* const forced[] = { "inc/h.h" };
+    char directory[sizeof(paths->source) + 16];
+    char inc[sizeof(paths->source) + 32];
+    char header_path[sizeof(paths->source) + 48];
+    char source_path[sizeof(paths->source) + 48];
+    char cwd[4096];
+    snprintf(directory, sizeof(directory), "%s.forced", paths->source);
+    snprintf(inc, sizeof(inc), "%s/inc", directory);
+    snprintf(header_path, sizeof(header_path), "%s/h.h", inc);
+    snprintf(source_path, sizeof(source_path), "%s/a.c", directory);
+    bool ok = getcwd(cwd, sizeof(cwd)) != NULL;
+    ok = ok && (mkdir(directory, 0700) == 0 || errno == EEXIST);
+    ok = ok && (mkdir(inc, 0700) == 0 || errno == EEXIST);
+    ok = ok && tape_test_write(header_path, header, sizeof(header) - 1u) && tape_test_write(source_path, source, sizeof(source) - 1u);
+    ok = ok && chdir(directory) == 0;
+    if (ok)
+    {
+        TapeTestPaths bare = *paths;
+        uint64_t size = 0;
+        (void)snprintf(bare.source, sizeof(bare.source), "a.c");
+        tape_test_forced_includes = forced;
+        tape_test_forced_count = 1;
+        uint8_t* const object = tape_test_objects(&bare, "a -include file's __FILE__", &size);
+        const bool passed = object != NULL && tape_test_call(object, size, "a -include file's __FILE__", 7, 7);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: __FILE__ of a relative -include file is not ./inc/h.h\n");
+        }
+        tape_test_forced_includes = NULL;
+        tape_test_forced_count = 0;
+        free(object);
+        ok = passed;
+    }
+    ok = chdir(cwd) == 0 && ok;
+    (void)unlink(header_path);
+    (void)unlink(source_path);
+    (void)rmdir(inc);
+    (void)rmdir(directory);
+    return ok;
+}
+
 // The command-line target selects POPCNT. A function with an overriding declaration stays baseline-safe.
 static bool tape_test_popcount_target(TapeTestPaths* paths, const char* tape_log)
 {
@@ -6654,6 +6931,8 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         ok = tape_test_search(&paths, directory) && ok;
         ok = tape_test_lazy(&paths, directory) && ok;
+        ok = tape_test_file_name(&paths) && ok;
+        ok = tape_test_forced_file_name(&paths) && ok;
     }
     if (started && ok)
     {
@@ -6839,6 +7118,67 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         free(object);
         (void)unlink(link);
         (void)unlink(header);
+        ok = ok && passed;
+    }
+    // #4381: forty headers with #pragma once (past the first table's half-full point, so it grows), and a symbolic link
+    // to the seventh included last: the same file by its device and inode, among them, and not read again (its static
+    // function twice would be the unit's error). run sums the forty functions.
+    if (started && ok)
+    {
+        const int source_length = (int)strlen(paths.source) - 2;
+        char header[600];
+        char link[600];
+        char text[16384];
+        uint64_t length = 0;
+        bool passed = source_length > 0;
+        const uint32_t count = 40u;
+        for (uint32_t k = 0; passed && k < count; k += 1)
+        {
+            char body[160];
+            const int header_length = snprintf(header, sizeof(header), "%.*s_many_%u.h", source_length, paths.source, k);
+            const int body_length = snprintf(body, sizeof(body), "#pragma once\nstatic long once_many_%u(long x)\n{\n    return x + %u;\n}\n", k, k);
+            passed = header_length > 0 && (size_t)header_length < sizeof(header) && body_length > 0 && tape_test_write(header, body, (uint64_t)body_length);
+            const char* const slash = strrchr(header, '/');
+            const int line = snprintf(text + length, sizeof(text) - length, "#include \"%s\"\n", slash != NULL ? slash + 1 : header);
+            passed = passed && line > 0 && (size_t)line < sizeof(text) - length;
+            length += passed ? (uint64_t)line : 0u;
+        }
+        const int link_length = snprintf(link, sizeof(link), "%.*s_many_link.h", source_length, paths.source);
+        const int seventh_length = snprintf(header, sizeof(header), "%.*s_many_7.h", source_length, paths.source);
+        (void)unlink(link);
+        passed = passed && link_length > 0 && (size_t)link_length < sizeof(link) && seventh_length > 0 && symlink(header, link) == 0;
+        const char* const link_slash = strrchr(link, '/');
+        const int include_length = passed ? snprintf(text + length, sizeof(text) - length, "#include \"%s\"\n", link_slash != NULL ? link_slash + 1 : link) : 0;
+        passed = passed && include_length > 0 && (size_t)include_length < sizeof(text) - length;
+        length += passed ? (uint64_t)include_length : 0u;
+        const int body_length = passed ? snprintf(text + length, sizeof(text) - length, "long run(long x)\n{\n    long total = 0;\n") : 0;
+        passed = passed && body_length > 0 && (size_t)body_length < sizeof(text) - length;
+        length += passed ? (uint64_t)body_length : 0u;
+        for (uint32_t k = 0; passed && k < count; k += 1)
+        {
+            const int line = snprintf(text + length, sizeof(text) - length, "    total += once_many_%u(x);\n", k);
+            passed = line > 0 && (size_t)line < sizeof(text) - length;
+            length += passed ? (uint64_t)line : 0u;
+        }
+        const int tail_length = passed ? snprintf(text + length, sizeof(text) - length, "    return total;\n}\n") : 0;
+        passed = passed && tail_length > 0 && (size_t)tail_length < sizeof(text) - length;
+        length += passed ? (uint64_t)tail_length : 0u;
+        passed = passed && tape_test_write(paths.source, text, length);
+        uint64_t size = 0;
+        uint8_t* const object = passed ? tape_test_objects(&paths, "forty headers with #pragma once and a link", &size) : NULL;
+        // run(3): the sum of x + k over k below forty, 780 + 120.
+        passed = object != NULL && tape_test_call(object, size, "forty headers with #pragma once and a link", 3, 900);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: forty headers with #pragma once, and a symbolic link to one of them included last: the path failed\n");
+        }
+        free(object);
+        (void)unlink(link);
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            (void)snprintf(header, sizeof(header), "%.*s_many_%u.h", source_length, paths.source, k);
+            (void)unlink(header);
+        }
         ok = ok && passed;
     }
     // A line comment the general loop opens (a block comment before it in its block is the general loop's) and the

@@ -200,7 +200,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 192 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 195 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -449,6 +449,18 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   also place runs beside ordinary members: byte, short and int units, signed
   fields, unnamed fields, zero-width separators, union alternatives, and
   3-, 5-, 6- and 7-byte runs. Reads and writes must stay within the run.
+- **Volatile local initializers** (#4283, `test-checker-driver`'s
+  `check_test_driver_volatile_initializers`). A volatile local array or struct
+  of scalars, none a bit-field, that a braced list initializes isn't cleared
+  first: each entry's store is its element's only write, and at the walk's end
+  each element no run of its track covers (`TapeInitTrack`'s log and its last
+  run) is zeroed by one store of its own width, a struct's padding by
+  `tape_cc_zero` (`tape_cc_init_volatile_zeros`). Any other volatile
+  aggregate (a union, a bit-field, nested aggregates) and a list that leaves
+  more than 64 elements zero leave for the full pipeline, which zeroes them in
+  the same way ([the checker guide's initializers](../c-checker.md)). A string
+  literal's array and a non-volatile record's volatile members are written as
+  before.
 - **Search directories.** Five directories of real files, searched in
   turn ([what their lists are for](../tape-path.md#the-units-files-3743)).
   Two names that are nowhere have every directory listed or given up on,
@@ -1085,7 +1097,14 @@ is one test where the code is hot, without a branch inside, and a cold function 
   object's: one test with the redeclaration's), an unnamed parameter in a definition before C23, a noreturn
   function's return or reachable end, a parameter list with a comma before its `)`, and one that names two parameters
   alike (`tape_cc_params_named_twice`: AVX-512 CD's conflict detection over the list's names, 16 at once, after the
-  `)`). `__func__`, `__FUNCTION__` and `__PRETTY_FUNCTION__` are keywords, as clang's are (`TAPE_KW_FUNC_NAME`), so no
+  `)`). Also (#4343): a member's storage class, `_Thread_local` or function specifier, a parameter's `_Thread_local`
+  or `inline`, `_Thread_local` with `auto` or `register`, `_Alignas` of an incomplete type, an `_Atomic` of void, an
+  incomplete type, an array, a function or a qualified type (wider: an operand other than keywords, qualifiers, `*`,
+  a typedef's name or a tag, read from its tokens by `tape_cc_atomic_type_name`), a subscript of a pointer to a
+  function, a pointer to a prototyped function converted to one without a prototype where a parameter isn't its own
+  default promotion or the prototype is variadic, a `format` attribute whose string index isn't a parameter that
+  points to a character type or whose first data argument isn't 0 or the one after a variadic function's last
+  parameter, and `packed` with arguments. `__func__`, `__FUNCTION__` and `__PRETTY_FUNCTION__` are keywords, as clang's are (`TAPE_KW_FUNC_NAME`), so no
   declaration, member, label or parameter takes one as its name.
 - **Addresses and strings**: an array's or a function's designator, or `&x`, as a truth or compared with null (not a
   string literal's, not a weak symbol's), and a string literal compared or added to.

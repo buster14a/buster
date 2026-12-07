@@ -62,9 +62,10 @@ static __attribute__((noinline, cold)) void tape_cc_sequence_check(TapeCC* cc, u
 // Whether the last value is the expression's only modification: 1 where it can be (an assignment, ++ or -- made it).
 #define BUSTER_TAPE_SEQ_SOLE(cc) (((cc)->last >> BUSTER_TAPE_LAST_MODIFIED_SHIFT) & 1u)
 
-// The full expression ends before the current token: more modifications than `sole` are looked at again.
+// The full expression ends before the current token: more modifications than `sole` are looked at again. Under -w
+// (CTapeRequest.quiet) the look's answer is dropped with its warning (tape_cc_bail_warning), so it is not made.
 #define BUSTER_TAPE_SEQ_END(cc, seq, sole)                                                     \
-    if (__builtin_expect((cc)->seq_mods - (seq).mods > (sole), 0))                             \
+    if (__builtin_expect((cc)->seq_mods - (seq).mods > (sole) && !(cc)->request->quiet, 0))    \
     {                                                                                          \
         tape_cc_sequence_check((cc), (cc)->seq_start + (seq).offset, (cc)->pos);               \
     }                                                                                          \

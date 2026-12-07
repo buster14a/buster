@@ -94,6 +94,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-tape-stream` (the tape path's typed streams against the lowering's) | `c_tape_stream.c` | [tape-stream](tape-stream.md) |
 | `test-tier0, test-tier0-inline, benchmark-backend, benchmark-backend-source, measure-tier0-entries` | `tier0.c`, `tier0_inline.c`, `tier0_entries_measure.c` | [tier0](tier0.md) |
 | `test-tier1-select, test-tier1-pipeline, test-tier1-masks, measure-tier1-programs, measure-tier1-rows` | `tier1_select.c`, `tier1_programs_measure.c`, `tier1_rows_measure.c` | [tier1](tier1.md) |
+| `--tier1-work, --tier1-function-work, measure-typed-streams` | `c_check_tier1_work.c`, `typed_stream_measure.c` | [tier1-work](tier1-work.md) |
 | `test-tier1-allocation, benchmark-tier1-allocation` | `tier1_allocate.c` | [tier1-allocation](tier1-allocation.md) |
 | `benchmark-tier1-certificate`, `benchmark-tier1-code-certificate`, allocation and code certificate checks | `tier1_certificate.c` | [tier1-certificate](tier1-certificate.md) |
 | `test-tier1-cfg, test-tier1-cfg-source` | `tier1_cfg.c` | [tier1-cfg](tier1-cfg.md) |

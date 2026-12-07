@@ -2423,6 +2423,8 @@ static void check_units_lane_functions(const CheckUnitsRun* run, CheckUnitsLane*
         .tier1_passes = command->tier1_passes,
         .tier1_refusals = command->tier1_refusals != NULL ? errors : NULL,
         .tier1_function_sizes = command->tier1_function_sizes != NULL ? errors : NULL,
+        .tier1_work = command->tier1_work,
+        .tier1_function_work = command->tier1_function_work != NULL ? errors : NULL,
         .helper_reporting = command->helper_report != NULL,
         .units_lane = lane,
         .helper_forms = command->helper_forms,
@@ -2714,6 +2716,12 @@ static void check_units_compile(CheckUnitsRun* run, CheckUnitsLane* lane, CheckU
             {
                 __atomic_fetch_add(&report->store_motion[k], unit_report->store_motion[k], __ATOMIC_RELAXED);
             }
+            for (uint32_t k = 0; k < CHECK_TIER1_WORK_COUNT; k += 1)
+            {
+                __atomic_fetch_add(&report->work[k], unit_report->work[k], __ATOMIC_RELAXED);
+            }
+            __atomic_fetch_add(&report->work_functions, unit_report->work_functions, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&report->work_failed, unit_report->work_failed, __ATOMIC_RELAXED);
         }
         check_program_lanes_settle(&lane->functions);
         Arena* arenas[] = { &lane->output, &lane->scratch, &lane->arena, &lane->functions.arenas[0].scratch };
