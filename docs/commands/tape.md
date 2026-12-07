@@ -1127,6 +1127,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `-Wformat-security`'s without data arguments. Positional arguments and scanf's sets leave the unit: wider.
   The same call bit carries a `nonnull` attribute's parameters (every declaration's, merged; without indices, the
   pointers): a null pointer constant passed there is `-Wnonnull`'s. The functions are kept open-addressed by symbol.
+  A declaration's nonnull alone sets the call bit with no format mark, as glibc's `fprintf`, `vfprintf` and `fscanf`
+  declarations do (`__nonnull ((1))`); the library's mark still applies to such a function (#4382, the regressions
+  under `tests/tape/format-fprintf/`, checked by `test-tape --differential`). A declared `format` attribute keeps its own.
 - **Loop hints** (`#pragma clang loop`): the front reads each hint's argument (a state word its category takes, or a
   positive integer literal for a count: a name there is a constant the full pipeline doesn't read) and gives the
   hints to the generator as a `TAPE_PRAGMA_LOOP` token, which joins one pragma's with the next's
