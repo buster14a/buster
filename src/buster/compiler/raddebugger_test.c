@@ -677,10 +677,17 @@ static bool rad_test_build(Arena* arena, RadTest* t, uint32_t b, char blake3[BUS
             char reason[512];
             rad_test_bail_reason(arena, bails[p], reason, sizeof(reason));
             const bool taken = unit_ok && sqlite_test_tape_object(objects[p]);
+            // A unit that names __PRETTY_FUNCTION__ (glibc's assert does, in GNU C) leaves by design: clang's signature
+            // spelling needs typedef names, which the path doesn't keep (#4345). Its object is the full pipeline's.
+            const bool pretty_leave = unit_ok && !taken && strncmp(reason, "__PRETTY_FUNCTION__", sizeof("__PRETTY_FUNCTION__") - 1u) == 0;
             const char* const unit = strrchr(rad_test_programs[p].unit, '/') + 1;
             if (taken)
             {
                 printf("test-raddebugger: --tape's %s: the tape path's object\n", unit);
+            }
+            else if (pretty_leave)
+            {
+                printf("test-raddebugger: --tape's %s: the tape path left it for __PRETTY_FUNCTION__ (expected: the full pipeline's object)\n", unit);
             }
             else
             {
@@ -709,7 +716,7 @@ static bool rad_test_build(Arena* arena, RadTest* t, uint32_t b, char blake3[BUS
                     printf("%s", printed != NULL ? printed : "");
                 }
             }
-            unit_ok = taken && pipe_same;
+            unit_ok = (taken && pipe_same) || pretty_leave;
         }
         if (status != 0)
         {
