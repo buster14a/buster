@@ -169,6 +169,30 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
+        .name = "a pointer's typedef aligned below its alignment, which the path has no view of (#4329)",
+        .source_path = "tests/tape/aligned-typedef/pointer.c",
+        .reason = "a typedef that lowers the alignment of a pointer, an enum or a type the path keeps no view of",
+        .loud_too = true,
+    },
+    {
+        .name = "an enum's typedef aligned below its alignment (#4329)",
+        .source_path = "tests/tape/aligned-typedef/enum.c",
+        .reason = "a typedef that lowers the alignment of a pointer, an enum or a type the path keeps no view of",
+        .loud_too = true,
+    },
+    {
+        .name = "a bit-field of an aligned typedef's type (#4329)",
+        .source_path = "tests/tape/aligned-typedef/bitfield.c",
+        .reason = "one of an aligned typedef's type",
+        .loud_too = true,
+    },
+    {
+        .name = "a typedef named again with another alignment (#4329)",
+        .source_path = "tests/tape/aligned-typedef/again.c",
+        .reason = "a typedef named again with another type",
+        .loud_too = true,
+    },
+    {
         .name = "an atomic load from a packed array member (#4304)",
         .source_path = "tests/tape/atomic-alignment/load-array.c",
         .reason = "an atomic object's alignment after a layout annotation",

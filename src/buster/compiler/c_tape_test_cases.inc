@@ -1,4 +1,18 @@
     {
+        .name = "aligned typedefs below their types' alignment: sizes, alignments and offsets (#4329)",
+        .argument = 3,
+        .expected = INT64_C(7347426076305725444),
+        .source_path = "tests/tape/aligned-typedef/layout.c",
+        .loud = true,
+    },
+    {
+        .name = "loads and stores through aligned typedefs below their types' alignment (#4329)",
+        .argument = 3,
+        .expected = INT64_C(7505393852796898889),
+        .source_path = "tests/tape/aligned-typedef/access.c",
+        .loud = true,
+    },
+    {
         .name = "packed records with unions of unnamed bit-fields keep their layout (#4349)",
         .argument = 5,
         .expected = INT64_C(5630668941954179),
@@ -6480,6 +6494,42 @@
                   "    }\n"
                   "    return (long)(sum % 100003);\n"
                   "}\n",
+    },
+    {
+        .name = "a compare-exchange of an object with itself as the expected object: a success leaves the desired value (#4294)",
+        .argument = 5,
+        .expected = 81,
+        .source_path = "tests/tape/atomic-compare-exchange/aliased-success.c",
+    },
+    {
+        .name = "a one-byte compare-exchange of an object with itself: a success leaves the desired value (#4294)",
+        .argument = 5,
+        .expected = 81,
+        .source_path = "tests/tape/atomic-compare-exchange/aliased-success-narrow.c",
+    },
+    {
+        .name = "a 16-byte compare-exchange of an object with itself: a success leaves the desired value, through cmpxchg16b (#4294)",
+        .argument = 5,
+        .expected = 81,
+        .source_path = "tests/tape/atomic-compare-exchange/aliased-success-wide.c",
+    },
+    {
+        .name = "a failed compare-exchange writes the object's value to the expected object, and leaves the object (#4294)",
+        .argument = 5,
+        .expected = 6060,
+        .source_path = "tests/tape/atomic-compare-exchange/failure-scalar.c",
+    },
+    {
+        .name = "a 16-byte compare-exchange's failure writes the object's value to the expected object, through cmpxchg16b (#4294)",
+        .argument = 5,
+        .expected = 6060,
+        .source_path = "tests/tape/atomic-compare-exchange/failure-wide.c",
+    },
+    {
+        .name = "a 16-byte compare-exchange's success with a separate expected object leaves that object (#4294)",
+        .argument = 5,
+        .expected = 99051,
+        .source_path = "tests/tape/atomic-compare-exchange/success-distinct-wide.c",
     },
     {
         .name = "a tag redeclared in nested and sibling blocks: each new definition is its block's, and a closed block's binding is restored (#4378)",

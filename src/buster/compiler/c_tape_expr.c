@@ -865,8 +865,8 @@ static __attribute__((noinline, cold)) void tape_cc_call_record(TapeCC* cc, uint
 // The basic type a value's type is, without its qualifiers: TAPE_BASIC_COUNT where it isn't one.
 static uint32_t tape_cc_format_basic(const TapeCC* cc, uint32_t type)
 {
-    // (An enum is its integer type here.)
-    const uint32_t bare = tape_cc_unqualified(tape_cc_unenum(cc, type));
+    // (An enum is its integer type here, and an aligned view its scalar's, #4329.)
+    const uint32_t bare = tape_cc_unqualified(tape_cc_unview(cc, tape_cc_unenum(cc, type)));
     return (bare & BUSTER_TAPE_TYPE_DEPTH) == 0 && (bare >> BUSTER_TAPE_TYPE_SHIFT) < TAPE_BASIC_COUNT ? bare >> BUSTER_TAPE_TYPE_SHIFT : TAPE_BASIC_COUNT;
 }
 
@@ -2842,7 +2842,8 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
         case TAPE_BUILTIN_ATOMIC_COMPARE_EXCHANGE:
         {
             // lock cmpxchg (cmpxchg16b for 16 bytes) against the expected value in rax (rdx:rax), which is written
-            // back to its object whatever the outcome (unchanged where the exchange took place); the result is ZF.
+            // back to its object only where the exchange failed (#4294: a successful one leaves the object as the
+            // desired value, even when the expected object is the same object); the result is ZF.
             const uint32_t cls = argc == 6u && args[3].kind == TAPE_VALUE_IMM && args[4].kind == TAPE_VALUE_IMM && args[5].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, true) : TAPE_CLASS_VOID;
             const bool wide = tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128);
             if (cls == TAPE_CLASS_VOID || tape_cc_decay(cc, args + 1) != TAPE_CLASS_PTR)
@@ -2895,8 +2896,11 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
                     tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RCX, &desired_high, 0);
                     tape_x_byte(cc, 0xf0);
                     tape_x_rm(cc, 0xc7 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W, 1, args, 0);
+                    // Only a failed exchange writes the expected value back; mov leaves ZF for the result.
+                    const uint32_t exchanged = tape_cc_jump_if(cc, TAPE_CC_E, 0);
                     tape_x_rm(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RAX, expected, 0);
                     tape_x_rm(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RDX, &expected_high, 0);
+                    tape_cc_patch_chain(cc, exchanged, tape_cc_here(cc));
                     tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RBX, TAPE_R11);
                     // sete cl; movzx ecx, cl
                     tape_x_rr(cc, 0x94 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM, 0, TAPE_RCX);
@@ -2918,7 +2922,10 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
                 tape_x_rm(cc, tape_cc_atomic_size(cls, 0x8bu), TAPE_RAX, expected, 0);
                 tape_x_byte(cc, 0xf0);
                 tape_x_rm(cc, tape_cc_atomic_size(cls, 0xb1u | BUSTER_TAPE_X_0F), value, args, 0);
+                // Only a failed exchange writes the expected value back (#4294); mov leaves ZF for the result.
+                const uint32_t exchanged = tape_cc_jump_if(cc, TAPE_CC_E, 0);
                 tape_x_rm(cc, tape_cc_atomic_size(cls, 0x89u), TAPE_RAX, expected, 0);
+                tape_cc_patch_chain(cc, exchanged, tape_cc_here(cc));
                 // sete; movzx: the result in the new value's register.
                 tape_x_rr(cc, 0x94 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM, 0, value);
                 tape_x_rr(cc, 0xb6 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM, value, value);

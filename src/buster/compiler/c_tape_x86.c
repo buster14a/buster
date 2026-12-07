@@ -193,6 +193,9 @@ typedef enum TapeTypeKind
 // What a type's copy is for: a packed record's member's view (tape_cc_packed_view), whose address only a cast to an
 // integer or to a pointer to bytes or void takes without clang's -Waddress-of-packed-member (#4109).
 #define BUSTER_TAPE_MARK_PACKED_VIEW 0x01u
+// A typedef's aligned(N) below its type's alignment (tape_cc_aligned_view, #4329): the type's copy with the smaller
+// alignment, compatible with the type; an array of such copies carries the mark too.
+#define BUSTER_TAPE_MARK_ALIGNED_VIEW 0x02u
 
 // A record with a field that is const itself (#3820), or a record field that has one: as clang's RecordType's
 // hasConstFields, which makes an assignment of the record its error (an array of const elements counts, an array of
