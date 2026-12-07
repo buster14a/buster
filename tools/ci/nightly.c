@@ -2197,6 +2197,7 @@ enum NightlyStatus
 {
     NIGHTLY_STATUS_NOT_REQUIRED,
     NIGHTLY_STATUS_COMPLETE,
+    NIGHTLY_STATUS_COVERED,
     NIGHTLY_STATUS_IN_FLIGHT,
     NIGHTLY_STATUS_BLOCKED_NATIVE,
     NIGHTLY_STATUS_BLOCKED_HOSTED,
@@ -2204,9 +2205,10 @@ enum NightlyStatus
     NIGHTLY_STATUS_READY,
     NIGHTLY_STATUS_PREPARING,
     NIGHTLY_STATUS_NEEDS_PREPARATION,
+    NIGHTLY_STATUS_AWAITING_PAIR,
     NIGHTLY_STATUS_COUNT
 };
-static const char* const nightly_status_names[] = { "not-required", "complete", "in-flight", "blocked-native", "blocked-hosted", "failed", "ready", "preparing", "needs-preparation" };
+static const char* const nightly_status_names[] = { "not-required", "complete", "covered", "in-flight", "blocked-native", "blocked-hosted", "failed", "ready", "preparing", "needs-preparation", "awaiting-pair" };
 
 typedef struct NightlyState NightlyState;
 struct NightlyState
@@ -2232,6 +2234,10 @@ struct NightlyState
     bool full_this_cycle;
     uint64_t complete_run;
     uint64_t source;
+    // A snapshot pair covers it (#4428): a comprehensive run of it or a later state completed paired with an earlier
+    // state and recorded no moves. The latest such run is the evidence.
+    bool covered;
+    uint64_t covered_run;
     // A merge-queue candidate's run of this very commit (#1430), and whether one passed: the queue's per-merge
     // correctness, which the report checks once the queue has run.
     bool queue_record;
@@ -2549,6 +2555,27 @@ static bool nightly_latest_attempt(const NightlyLedger* ledger, uint32_t index)
     return latest;
 }
 
+// The state a ledger row's comprehensive run of state `index` was paired with, where that run completed and recorded no
+// moves: every state after it up to `index` is covered (#4428). -1 for any other row, and for a base that isn't an
+// earlier first-parent state (a run before pairs names none; its first parent covers nothing but itself).
+static int64_t nightly_pair_base(const NightlyStates* states, const NightlyRow* row, int64_t index)
+{
+    const bool paired = index >= 0 && row->outcome == NIGHTLY_OUTCOME_COMPLETE && row->coverage == NIGHTLY_COVERAGE_FULL && row->moves[0] == 0 && row->base[0] != 0;
+    const int64_t base = paired ? nightly_state_index(states, row->base) : -1;
+    return base < index ? base : -1;
+}
+
+// The latest state whose comprehensive run completed, or -1.
+static int64_t nightly_latest_full(const NightlyStates* states)
+{
+    int64_t latest = -1;
+    for (uint32_t i = 0; i < states->count; i += 1)
+    {
+        latest = states->items[i].full ? (int64_t)i : latest;
+    }
+    return latest;
+}
+
 // Folds the rows, the runs in flight and the pending dispatches into each state, and into the cycle's bookkeeping.
 // A state's verdicts are its latest run's latest attempt's, whatever order the ledger holds them in. Each failed or
 // interrupted attempt counts toward the state's failures, as each one occupied the 9700X; the cycle counts each run
@@ -2572,6 +2599,12 @@ static void nightly_fold(const NightlyPlanInput* input, NightlyCycleState* cycle
             state->full_this_cycle |= complete && row->coverage == NIGHTLY_COVERAGE_FULL && this_cycle && admit && row->purpose == NIGHTLY_PURPOSE_SNAPSHOT;
             state->source = complete && row->source != 0 ? row->source : state->source;
             state->complete_run = complete && row->run > state->complete_run ? row->run : state->complete_run;
+            const int64_t base = nightly_pair_base(states, row, index);
+            for (int64_t k = base + 1; base >= 0 && k <= index; k += 1)
+            {
+                states->items[k].covered = true;
+                states->items[k].covered_run = row->run > states->items[k].covered_run ? row->run : states->items[k].covered_run;
+            }
             // A candidate's pass is its deferral: its hosted contract passed, its hardware is the window's.
             state->queue_record |= row->purpose == NIGHTLY_PURPOSE_QUEUE;
             state->queue_passed |= row->purpose == NIGHTLY_PURPOSE_QUEUE && row->outcome == NIGHTLY_OUTCOME_DEFERRED;
@@ -2673,6 +2706,7 @@ static void nightly_fold(const NightlyPlanInput* input, NightlyCycleState* cycle
         cycle->preparations_this_cycle += this_cycle && purpose == NIGHTLY_PURPOSE_BACKLOG && !admit;
         cycle->selected += this_cycle && admit;
     }
+    const int64_t latest = nightly_latest_full(states);
     for (uint32_t i = 0; i < states->count; i += 1)
     {
         NightlyState* state = &states->items[i];
@@ -2684,6 +2718,10 @@ static void nightly_fold(const NightlyPlanInput* input, NightlyCycleState* cycle
         else if (state->targeted)
         {
             status = NIGHTLY_STATUS_COMPLETE;
+        }
+        else if (state->covered)
+        {
+            status = NIGHTLY_STATUS_COVERED;
         }
         else if (state->admit_in_flight)
         {
@@ -2715,7 +2753,11 @@ static void nightly_fold(const NightlyPlanInput* input, NightlyCycleState* cycle
             // of its plain rows (a person's dispatch) still makes it ready.
             status = NIGHTLY_STATUS_BLOCKED_HOSTED;
         }
-        state->status = status;
+        // After the latest comprehensively measured state, a state waits for the next snapshot's pair, which either
+        // covers it or names what moved (#4428): no backlog run prepares or measures it alone. Before any comprehensive
+        // run, every state is the backlog's, as before pairs.
+        const bool retryable = status == NIGHTLY_STATUS_READY || status == NIGHTLY_STATUS_PREPARING || status == NIGHTLY_STATUS_NEEDS_PREPARATION;
+        state->status = retryable && latest >= 0 && (int64_t)i > latest ? NIGHTLY_STATUS_AWAITING_PAIR : status;
     }
 }
 
@@ -2755,7 +2797,7 @@ static void nightly_dispatch(FILE* output, const NightlyPlanInput* input, Nightl
 
 static bool nightly_terminal(NightlyStatus status)
 {
-    return status == NIGHTLY_STATUS_NOT_REQUIRED || status == NIGHTLY_STATUS_COMPLETE || status == NIGHTLY_STATUS_BLOCKED_NATIVE || status == NIGHTLY_STATUS_BLOCKED_HOSTED || status == NIGHTLY_STATUS_FAILED;
+    return status == NIGHTLY_STATUS_NOT_REQUIRED || status == NIGHTLY_STATUS_COMPLETE || status == NIGHTLY_STATUS_COVERED || status == NIGHTLY_STATUS_BLOCKED_NATIVE || status == NIGHTLY_STATUS_BLOCKED_HOSTED || status == NIGHTLY_STATUS_FAILED;
 }
 
 static void nightly_run_url(char* output, size_t capacity, uint64_t run)
@@ -2938,14 +2980,17 @@ static NightlyCapacity nightly_capacity(const NightlyPlanInput* input, const Nig
         if (complete && row->completed <= input->now)
         {
             const int64_t index = nightly_state_index(states, row->commit);
-            if (index >= 0 && index <= cycle->snapshot && states->items[index].code)
+            // A pair's run first covers every state of its span as it first measures its own (#4428).
+            const int64_t base = nightly_pair_base(states, row, index);
+            for (int64_t k = base >= 0 ? base + 1 : index; index >= 0 && k <= index && k <= cycle->snapshot; k += 1)
             {
-                const NightlyRow* previous = first[index];
+                const NightlyRow* previous = first[k];
                 // Reruns retain their run's creation time and ID. Order by completion, then a stable attempt identity,
                 // never by ledger order or run creation. An unknown timestamp prevents claiming a new first completion.
-                if (previous == NULL || row->completed < previous->completed || (row->completed == previous->completed && nightly_later(previous->run, previous->attempt, row->run, row->attempt)))
+                const bool earlier = previous == NULL || row->completed < previous->completed || (row->completed == previous->completed && nightly_later(previous->run, previous->attempt, row->run, row->attempt));
+                if (states->items[k].code && earlier)
                 {
-                    first[index] = row;
+                    first[k] = row;
                 }
             }
         }
@@ -2994,11 +3039,12 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
         reused += state->status == NIGHTLY_STATUS_COMPLETE && state->source != 0;
         oldest = oldest < 0 && nightly_pending_status(state->status) ? i : oldest;
         unknown_windows += nightly_pending_status(state->status) && !state->worker_window_valid;
-        const bool unmeasured = state->code && !state->targeted;
+        const bool unmeasured = state->code && !state->targeted && !state->covered;
         outstanding += unmeasured;
         oldest_outstanding = oldest_outstanding < 0 && unmeasured ? i : oldest_outstanding;
     }
     uint32_t pending = counts[NIGHTLY_STATUS_IN_FLIGHT] + counts[NIGHTLY_STATUS_READY] + counts[NIGHTLY_STATUS_PREPARING] + counts[NIGHTLY_STATUS_NEEDS_PREPARATION];
+    const uint32_t awaiting = counts[NIGHTLY_STATUS_AWAITING_PAIR];
     const NightlyCapacity capacity = nightly_capacity(input, cycle);
     const double arrival_rate = capacity.cycles != 0 ? (double)capacity.arrivals / capacity.cycles : 0.0;
     const double completion_rate = capacity.cycles != 0 ? (double)capacity.completions / capacity.cycles : 0.0;
@@ -3033,7 +3079,8 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
     {
         fprintf(report, "| %s | %u |\n", nightly_status_names[i], counts[i]);
     }
-    fprintf(report, "\nComplete by a pull request's reused measurement: %u. This cycle: %u hardware runs selected, %u completed, %u failed or blocked, %u deferred; %u hosted preparations.\n", reused, cycle->selected, cycle->completed, cycle->failed, cycle->deferred, cycle->preparations_this_cycle);
+    fprintf(report, "\nCovered by a snapshot pair that recorded no moves, and counted with the measured states: %u. ", counts[NIGHTLY_STATUS_COVERED]);
+    fprintf(report, "Complete by a pull request's reused measurement: %u. This cycle: %u hardware runs selected, %u completed, %u failed or blocked, %u deferred; %u hosted preparations.\n", reused, cycle->selected, cycle->completed, cycle->failed, cycle->deferred, cycle->preparations_this_cycle);
     if (oldest >= 0)
     {
         fprintf(report, "Carried over: %u states; the oldest is `%s`, committed %.1f hours ago. These are retryable states only.\n", pending, states->items[oldest].sha, oldest_hours);
@@ -3042,9 +3089,19 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
     {
         fprintf(report, "Carried over: nothing retryable.\n");
     }
+    if (awaiting != 0)
+    {
+        const int64_t latest = nightly_latest_full(states);
+        fprintf(report, "Awaiting the next snapshot's pair: %u states after `%.12s`, the latest comprehensively measured state; a pair that records no moves covers them, and none is measured alone.\n", awaiting, states->items[latest].sha);
+    }
     if (oldest_outstanding >= 0)
     {
-        fprintf(report, "Outstanding code coverage: %u unmeasured states (%u retryable, %u blocked or failed); the oldest is `%s`, committed %.1f hours ago.\n", outstanding, pending, outstanding - pending, states->items[oldest_outstanding].sha, outstanding_hours);
+        char waiting[64] = { 0 };
+        if (awaiting != 0)
+        {
+            snprintf(waiting, sizeof(waiting), "%u awaiting the next pair, ", awaiting);
+        }
+        fprintf(report, "Outstanding code coverage: %u unmeasured states (%u retryable, %s%u blocked or failed); the oldest is `%s`, committed %.1f hours ago.\n", outstanding, pending, waiting, outstanding - pending - awaiting, states->items[oldest_outstanding].sha, outstanding_hours);
     }
     else
     {
@@ -3052,8 +3109,8 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
     }
     if (capacity.cycles != 0)
     {
-        fprintf(report, "Capacity: %.1f enumerated code states a day arrived; %.1f newly measured states per closed calendar cycle (%u arrivals, %u first completions, %u cycles, %s through %s inclusive). Zero-admission dates are included.\n", arrival_rate, completion_rate, capacity.arrivals, capacity.completions, capacity.cycles, capacity.dates[0], capacity.dates[capacity.cycles - 1]);
-        fprintf(report, "Arrival interval: [%lld, %lld) Unix seconds, 08:00 Madrid before the first cycle through 08:00 of the last, from main enumerated through `%s`, including states after the pin. First completions concern the pinned scope and use the request's cycle date; repeated measurements and coverage first gained outside nightly admissions do not add capacity.\n", (long long)capacity.arrival_start, (long long)capacity.arrival_end, states->items[states->count - 1].sha);
+        fprintf(report, "Capacity: %.1f enumerated code states a day arrived; %.1f newly measured or covered states per closed calendar cycle (%u arrivals, %u first completions, %u cycles, %s through %s inclusive). Zero-admission dates are included.\n", arrival_rate, completion_rate, capacity.arrivals, capacity.completions, capacity.cycles, capacity.dates[0], capacity.dates[capacity.cycles - 1]);
+        fprintf(report, "Arrival interval: [%lld, %lld) Unix seconds, 08:00 Madrid before the first cycle through 08:00 of the last, from main enumerated through `%s`, including states after the pin. First completions concern the pinned scope and use the request's cycle date; a snapshot pair's run first completes every state it covers; repeated measurements and coverage first gained outside nightly admissions do not add capacity.\n", (long long)capacity.arrival_start, (long long)capacity.arrival_end, states->items[states->count - 1].sha);
     }
     else
     {
@@ -3061,7 +3118,7 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
     }
     if (capacity.untimed != 0)
     {
-        fprintf(report, "Capacity evidence: %u covered code states have an unknown first completion time; they add no observed capacity.\n", capacity.untimed);
+        fprintf(report, "Capacity evidence: %u measured or covered code states have an unknown first completion time; they add no observed capacity.\n", capacity.untimed);
     }
     if (unknown_windows != 0)
     {
@@ -3116,7 +3173,7 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
     if (alert)
     {
         fprintf(report, "\n**The backlog cannot drain at this rate**: arrivals exceed the observed nightly capacity, or the oldest unmeasured code state is over three days old. Blocked and failed states still lack coverage.\n");
-        fprintf(output, "alert\t%u code states unmeasured; %.1f arrive a day against %.1f newly measured per closed cycle; the oldest is %.0f hours old\n", outstanding, arrival_rate, completion_rate, outstanding_hours);
+        fprintf(output, "alert\t%u code states unmeasured; %.1f arrive a day against %.1f newly measured or covered per closed cycle; the oldest is %.0f hours old\n", outstanding, arrival_rate, completion_rate, outstanding_hours);
     }
     fprintf(report, "\n### Evidence\n\n");
     uint32_t listed = 0;
@@ -3125,7 +3182,7 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
         const NightlyState* state = &states->items[i];
         // A state blocked by its preparations has no failed plain row: its latest preparation is the evidence.
         const bool unprepared = state->status == NIGHTLY_STATUS_BLOCKED_HOSTED && state->plain != NIGHTLY_PLAIN_FAILED;
-        const uint64_t run = state->status == NIGHTLY_STATUS_COMPLETE ? (state->source != 0 ? state->source : state->complete_run) : state->status == NIGHTLY_STATUS_BLOCKED_NATIVE ? state->blocked_run : unprepared ? state->unprepared_run : state->status == NIGHTLY_STATUS_BLOCKED_HOSTED ? state->plain_run : state->status == NIGHTLY_STATUS_FAILED ? state->admitted_run : 0;
+        const uint64_t run = state->status == NIGHTLY_STATUS_COMPLETE ? (state->source != 0 ? state->source : state->complete_run) : state->status == NIGHTLY_STATUS_COVERED ? state->covered_run : state->status == NIGHTLY_STATUS_BLOCKED_NATIVE ? state->blocked_run : unprepared ? state->unprepared_run : state->status == NIGHTLY_STATUS_BLOCKED_HOSTED ? state->plain_run : state->status == NIGHTLY_STATUS_FAILED ? state->admitted_run : 0;
         if (run != 0)
         {
             char url[128];
@@ -3147,7 +3204,7 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
     listed = 0;
     for (int64_t i = 0; i <= scope && listed < 30; i += 1)
     {
-        if (nightly_pending_status(states->items[i].status))
+        if (nightly_pending_status(states->items[i].status) || states->items[i].status == NIGHTLY_STATUS_AWAITING_PAIR)
         {
             const NightlyState* state = &states->items[i];
             fprintf(report, "- `%.12s` %s%s", state->sha, nightly_status_names[state->status], state->refused ? " (branch refused)" : "");
@@ -3163,7 +3220,7 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
             listed += 1;
         }
     }
-    fprintf(report, "%s", listed == 0 ? "- none\n" : pending > listed ? "- ...\n" : "");
+    fprintf(report, "%s", listed == 0 ? "- none\n" : pending + awaiting > listed ? "- ...\n" : "");
 }
 
 // Whether work of the bound fits the window from now; with an override (a person's reason, reported), always.
@@ -5090,6 +5147,103 @@ static void nightly_test_capacity(NightlyTest* test)
     nightly_scenario_free(scenario);
 }
 
+// Coverage by pairs (#4428): a comprehensive run paired with an earlier state that recorded no moves covers the span
+// between them; after the latest comprehensive run, states wait for the next pair instead of the backlog.
+static void nightly_test_pairs(NightlyTest* test)
+{
+    const int64_t committed = nightly_test_madrid(2026, 11, 1, 9, 0);
+    const int64_t evening = nightly_test_madrid(2026, 11, 3, 22, 7);
+    const int64_t opening = nightly_test_madrid(2026, 11, 4, 4, 10);
+    char line[256];
+
+    // States 0..7, the snapshot 7. State 2's comprehensive run is from before pairs (no base); state 5's was paired with
+    // state 2 and recorded no moves, so 3 and 4 are covered; 6 and 7 come after it.
+    NightlyScenario* scenario = nightly_scenario(8, committed);
+    nightly_scenario_pushes(scenario);
+    nightly_scenario_cycle(scenario, "2026-11-04", 7);
+    nightly_scenario_row(scenario, 150, 2, NIGHTLY_PURPOSE_SNAPSHOT, "20261102.700.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
+    nightly_scenario_row(scenario, 160, 5, NIGHTLY_PURPOSE_SNAPSHOT, "20261103.800.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
+    nightly_copy(scenario->ledger.rows[scenario->ledger.row_count - 1].base, 41, scenario->states.items[2].sha);
+    nightly_scenario_row(scenario, 200, 7, NIGHTLY_PURPOSE_SNAPSHOT, "20261104.900.1.defer", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_SKIP, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_DEFERRED);
+    nightly_scenario_plan(scenario, opening);
+    const NightlyState* items = scenario->states.items;
+    nightly_expect(test, items[3].status == NIGHTLY_STATUS_COVERED && items[4].status == NIGHTLY_STATUS_COVERED && items[5].status == NIGHTLY_STATUS_COMPLETE && items[2].status == NIGHTLY_STATUS_COMPLETE, "a pair with no moves covers the states after its base; both ends are complete");
+    nightly_expect(test, items[0].status == NIGHTLY_STATUS_READY && items[1].status == NIGHTLY_STATUS_READY, "a run from before pairs covers nothing but its own state");
+    nightly_expect(test, items[6].status == NIGHTLY_STATUS_AWAITING_PAIR && items[7].status == NIGHTLY_STATUS_AWAITING_PAIR, "the states after the latest comprehensive run wait for the next pair");
+    snprintf(line, sizeof(line), "dispatch\tsnapshot\tadmit\t%s\t20261104.900.1.admit\t%s\t%s\n", items[7].sha, items[7].sha, items[5].sha);
+    nightly_expect(test, nightly_has(scenario, line) && nightly_count(scenario, "dispatch\t") == 1, "the snapshot is still measured, paired with the latest comprehensive run");
+    nightly_expect(test, strstr(scenario->report, "| covered | 2 |") != NULL && strstr(scenario->report, "| awaiting-pair | 2 |") != NULL && strstr(scenario->report, "| ready | 2 |") != NULL, "the report counts covered and awaiting states");
+    nightly_expect(test, strstr(scenario->report, "Covered by a snapshot pair that recorded no moves, and counted with the measured states: 2.") != NULL, "covered states are counted with the measured ones");
+    snprintf(line, sizeof(line), "Awaiting the next snapshot's pair: 2 states after `%.12s`, the latest comprehensively measured state", items[5].sha);
+    nightly_expect(test, strstr(scenario->report, line) != NULL, "the report names the states awaiting the next pair");
+    nightly_expect(test, strstr(scenario->report, "Outstanding code coverage: 4 unmeasured states (2 retryable, 2 awaiting the next pair, 0 blocked or failed)") != NULL, "covered states aren't outstanding; awaiting ones are, apart from the retryable");
+    snprintf(line, sizeof(line), "- `%.12s` covered: https://github.com/buster14a/buster/actions/runs/160\n", items[4].sha);
+    nightly_expect(test, strstr(scenario->report, line) != NULL, "a covered state's evidence is its pair's run");
+    snprintf(line, sizeof(line), "- `%.12s` awaiting-pair\n", items[6].sha);
+    nightly_expect(test, strstr(scenario->report, line) != NULL, "awaiting states remain in the report's list");
+
+    // Tonight's pair completed with no moves: 6 is covered, and the backlog measures the states before the pairs.
+    nightly_scenario_row(scenario, 301, 7, NIGHTLY_PURPOSE_SNAPSHOT, "20261104.900.1.admit", NIGHTLY_PLAIN_NONE, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
+    NightlyRow* pair = &scenario->ledger.rows[scenario->ledger.row_count - 1];
+    nightly_copy(pair->base, sizeof(pair->base), items[5].sha);
+    nightly_scenario_plan(scenario, opening + 1800);
+    snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t", items[0].sha);
+    nightly_expect(test, items[6].status == NIGHTLY_STATUS_COVERED && items[7].status == NIGHTLY_STATUS_COMPLETE && nightly_has(scenario, line), "a pair with no moves covers tonight's span; the backlog goes on with the states before pairs");
+    // It recorded a move: its span isn't covered, and 6 is the backlog's (until bisection).
+    nightly_copy(pair->moves, sizeof(pair->moves), "c077:paired-instructions:+0.700%");
+    nightly_scenario_plan(scenario, opening + 1800);
+    nightly_expect(test, items[6].status == NIGHTLY_STATUS_READY && strstr(scenario->report, "| covered | 2 |") != NULL && strstr(scenario->report, "| awaiting-pair | 0 |") != NULL, "a pair that moved covers nothing; its states are the backlog's");
+    // A pair that didn't complete, or names a base that isn't an earlier state, covers nothing.
+    pair->moves[0] = 0;
+    pair->outcome = NIGHTLY_OUTCOME_FAILED;
+    nightly_scenario_plan(scenario, opening + 1800);
+    nightly_expect(test, items[6].status == NIGHTLY_STATUS_AWAITING_PAIR && items[7].status == NIGHTLY_STATUS_AWAITING_PAIR, "a failed pair covers nothing, and the states after the last comprehensive run still wait");
+    pair->outcome = NIGHTLY_OUTCOME_COMPLETE;
+    nightly_copy(pair->base, sizeof(pair->base), items[7].sha);
+    nightly_scenario_plan(scenario, opening + 1800);
+    nightly_expect(test, items[6].status == NIGHTLY_STATUS_READY, "a base that isn't an earlier state covers nothing");
+    nightly_copy(pair->base, sizeof(pair->base), "0123456789012345678901234567890123456789");
+    nightly_scenario_plan(scenario, opening + 1800);
+    nightly_expect(test, items[6].status == NIGHTLY_STATUS_READY, "nor a base that isn't a first-parent state");
+    nightly_scenario_free(scenario);
+
+    // Before the window: no hosted preparation for a state that waits for a pair, nor for a covered one.
+    scenario = nightly_scenario(8, committed);
+    nightly_scenario_row(scenario, 150, 2, NIGHTLY_PURPOSE_SNAPSHOT, "20261102.700.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
+    nightly_scenario_row(scenario, 160, 5, NIGHTLY_PURPOSE_SNAPSHOT, "20261103.800.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
+    nightly_copy(scenario->ledger.rows[scenario->ledger.row_count - 1].base, 41, scenario->states.items[2].sha);
+    nightly_scenario_plan(scenario, evening);
+    items = scenario->states.items;
+    snprintf(line, sizeof(line), "dispatch\tsnapshot\tdefer\t%s\t", items[7].sha);
+    nightly_expect(test, nightly_has(scenario, line) && nightly_count(scenario, "dispatch\tbacklog\tdefer") == 2, "the snapshot is prepared, and only the states before pairs are");
+    snprintf(line, sizeof(line), "dispatch\tbacklog\tdefer\t%s\t", items[6].sha);
+    nightly_expect(test, !nightly_has(scenario, line), "a state awaiting a pair is not prepared");
+    nightly_scenario_free(scenario);
+
+    // Capacity: a pair's run first completes every state of its span on its request's cycle date.
+    const int64_t observed = nightly_test_madrid(2026, 11, 30, 10, 0);
+    const int64_t first_day = nightly_test_madrid(2026, 11, 24, 7, 0);
+    scenario = nightly_scenario(8, nightly_test_madrid(2026, 11, 20, 9, 0));
+    nightly_scenario_complete(scenario, 100, 1, NIGHTLY_PURPOSE_SNAPSHOT, "20261123.900.1.admit", first_day - 86400);
+    NightlyRow* row = nightly_scenario_complete(scenario, 200, 5, NIGHTLY_PURPOSE_SNAPSHOT, "20261124.900.1.admit", first_day);
+    nightly_copy(row->base, sizeof(row->base), scenario->states.items[1].sha);
+    row = nightly_scenario_complete(scenario, 300, 7, NIGHTLY_PURPOSE_SNAPSHOT, "20261125.900.1.admit", first_day + 86400);
+    nightly_copy(row->base, sizeof(row->base), scenario->states.items[5].sha);
+    nightly_copy(row->moves, sizeof(row->moves), "c050:sqlite-checker:regression");
+    NightlyCapacity capacity = nightly_scenario_capacity(scenario, observed, 7);
+    nightly_expect(test, capacity.completions == 5, "a pair with no moves first completes its four states; one that moved, only its own");
+    nightly_scenario_complete(scenario, 400, 3, NIGHTLY_PURPOSE_BACKLOG, "20261126.900.1.admit", first_day + 2 * 86400);
+    capacity = nightly_scenario_capacity(scenario, observed, 7);
+    nightly_expect(test, capacity.completions == 5, "a later measurement of a covered state is no new completion");
+    row = nightly_scenario_complete(scenario, 500, 6, NIGHTLY_PURPOSE_SNAPSHOT, "20261127.900.1.admit", first_day + 3 * 86400);
+    nightly_copy(row->base, sizeof(row->base), scenario->states.items[6].sha);
+    capacity = nightly_scenario_capacity(scenario, observed, 7);
+    nightly_expect(test, capacity.completions == 6, "a run whose base isn't an earlier state still first completes its own state");
+    capacity = nightly_scenario_capacity(scenario, observed, 3);
+    nightly_expect(test, capacity.completions == 2, "only the pinned scope's states count (2 and 3), whichever state's run covered them");
+    nightly_scenario_free(scenario);
+}
+
 static void nightly_test_snapshot_report(NightlyTest* test)
 {
     const int64_t committed = nightly_test_madrid(2026, 11, 1, 9, 0);
@@ -5753,6 +5907,7 @@ static int nightly_self_test(const char* root)
     nightly_test_queue(&test);
     nightly_test_states(&test);
     nightly_test_plan(&test);
+    nightly_test_pairs(&test);
     nightly_test_capacity(&test);
     nightly_test_snapshot_report(&test);
     nightly_test_observe(&test);

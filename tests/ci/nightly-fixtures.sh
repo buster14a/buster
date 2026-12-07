@@ -1141,6 +1141,7 @@ echo '{"artifacts":[{"id":92101,"name":"nightly-ledger-prepare-1","expired":fals
 : > "$fixtures/calls.log"
 GITHUB_RUN_ID=9210 NIGHTLY_NOW=$(madrid '2026-11-04 04:10') NIGHTLY_SNAPSHOT=$head NIGHTLY_PENDING=$prepared run_coordinator "$work/paired" window run
 expect_match "$fixtures/calls.log" "^workflow run 9700x.yml .*--ref nightly/$head -f purpose=snapshot -f hardware=admit .*-f request=20261104\.9210\.100[0-9][0-9]\.admit -f paired_base=$merge$" 'the snapshot is paired with the latest earlier comprehensively measured state'
+expect_match "$work/paired/report.md" '\| awaiting-pair \| 1 \|' 'after that run, the snapshot awaits its pair, not the backlog'
 # The night the clocks go back, the window is 7 hours: longer than one job's 345 minutes, within two.
 autumn=$("$work/nightly" window-times --now 1792886400)
 autumn_length=$(( $(awk -F '\t' '$1 == "deadline" { print $2 }' <<< "$autumn") - $(awk -F '\t' '$1 == "start" { print $2 }' <<< "$autumn") ))

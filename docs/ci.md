@@ -1447,25 +1447,35 @@ complete or pruned for this reason. Each job rebuilds the metadata from Git,
 including after a prepare/window/continuation handoff. The worker still checks
 its window independently after taking the shared lock.
 
-States move between `not-required`, `complete`, `in-flight`, `ready`,
-`preparing` and `needs-preparation`; `blocked-hosted`, `blocked-native` and
-`failed` (three failed or interrupted measurements) are reported and skipped,
-and never block later states. A state is `blocked-hosted` when its plain rows
-fail, or after three of the coordinator's preparations of it (its `defer`
-requests) end with no plain verdict: a job the rows need failed, or they were
-cancelled or skipped. The report links the latest such preparation. Without that
-limit a state whose own revision can't run its plain rows took every
-preparation of every evening: #2308's merge fails its selector's self-test
+**Coverage by pairs (#4428).** A comprehensive run that completed paired with
+an earlier state and recorded no moves covers every state after that base, up
+to its own. Those states are `covered`: they count with the measured states,
+and no backlog run measures them alone. A pair that recorded moves covers
+nothing. Until bisection (#4428's stage 4), its states are the backlog's, as
+before pairs. After the latest comprehensively measured state, a state that
+would otherwise be retryable is `awaiting-pair`. It gets no hosted preparation
+and no backlog run, because the next snapshot's pair either covers it or names
+what moved. Before any comprehensive run, every state is the backlog's.
+
+States move between `not-required`, `complete`, `covered`, `in-flight`, `ready`,
+`preparing`, `needs-preparation` and `awaiting-pair`; `blocked-hosted`,
+`blocked-native` and `failed` (three failed or interrupted measurements) are
+reported and skipped, and never block later states. A state is `blocked-hosted`
+when its plain rows fail, or after three of the coordinator's preparations of it
+(its `defer` requests) end with no plain verdict: a job the rows need failed, or
+they were cancelled or skipped. The report links the latest such preparation.
+Without that limit a state whose own revision can't run its plain rows took
+every preparation of every evening: #2308's merge fails its selector's self-test
 (`rerun --self-test`), and from 11 to 23 November the prepare job dispatched it
 every five minutes until the cycle's 40 were spent, 478 runs in all. A later
 conclusive pass of the plain rows, such as a person's `full` dispatch of that
-commit, still makes the state ready. A rerun keeps its run's ID and takes the next
-attempt. So a state's hosted and native verdicts are its latest run's latest
-attempt's, whatever order the ledger holds them in. Each failed attempt counts
-toward the three, since each one occupied the 9700X. The cycle's report counts
-each run once, by its latest attempt. Nothing depends on dates but the cycle, so
-unfinished states carry over, and a completion never moves a cursor past an
-earlier gap. Pending dispatches that aren't yet visible as runs prevent
+commit, still makes the state ready. A rerun keeps its run's ID and takes the
+next attempt. So a state's hosted and native verdicts are its latest run's
+latest attempt's, whatever order the ledger holds them in. Each failed attempt
+counts toward the three, since each one occupied the 9700X. The cycle's report
+counts each run once, by its latest attempt. Nothing depends on dates but the
+cycle, so unfinished states carry over, and a completion never moves a cursor
+past an earlier gap. Pending dispatches that aren't yet visible as runs prevent
 duplicates. A step whose run listing fails, even partly, plans nothing until a
 full listing succeeds; otherwise a run in flight it hid would be dispatched
 again. An admitted run older than two hours is cancelled.
@@ -1594,12 +1604,14 @@ to a branch that doesn't exist yet, never forced over one that does.
 **The report** gives each status's count; this cycle's selected, completed,
 failed and deferred runs and hosted preparations; reuse; the oldest carried-over
 state; the remaining states; and evidence links. `Carried over` names the
-retryable work. `Outstanding code coverage` also counts blocked and failed
-states and names the oldest code state still lacking a completed targeted or
-full measurement. An exhausted measurement links its latest admitted run and
-the failed/interrupted attempt count. Stopping retries does not satisfy its
-coverage obligation. The capacity alert includes these terminal gaps, even
-when no work remains retryable.
+retryable work. A separate line counts the states awaiting the next pair.
+`Outstanding code coverage` also counts those and the blocked and failed states,
+and names the oldest code state still lacking a completed targeted or full
+measurement or a pair's coverage. Covered states count with the measured ones,
+and each links its pair's run. An exhausted measurement links its latest
+admitted run and the failed/interrupted attempt count. Stopping retries does not
+satisfy its coverage obligation. The capacity alert includes these terminal
+gaps, even when no work remains retryable.
 
 **Full snapshot measurement** separately reports the latest admitted `snapshot`
 attempt for the report's cycle: its exact target SHA, whether it is the pin or
@@ -1618,7 +1630,7 @@ not detect missing past cycles or change admission, retry or recovery policy.
 The independent calendar observer below supplies that historical observation.
 
 **Capacity.** The report compares incoming code states with distinct states
-first covered by nightly measurements over the latest seven **closed Madrid
+first measured or covered by nightly runs over the latest seven **closed Madrid
 calendar cycles**, or the shorter history since the worker's epoch. A cycle
 closes at 08:00; neither a currently open cycle nor tomorrow's pin enters the
 rate. Dates with no admissions or no surviving pin remain in the denominator
@@ -1635,19 +1647,21 @@ that state list. The duration follows Madrid's civil clock through DST, while
 the divisor remains the number of calendar cycles. Documentation-only states
 add no demand.
 
-The completion numerator concerns the pinned obligations. For each code SHA,
-its earliest completed targeted/full ledger row decides when coverage was
-first gained, ordered by completion timestamp rather than run creation, run ID
-or ledger order. It contributes once only if that first row is an admitted
-nightly backlog/snapshot request for a date in the closed interval. Repeated
-snapshots, repeated successful measurements and previously covered states add no throughput;
-earlier manual or other qualifying coverage also prevents counting a later
-nightly repeat. PR evidence, plain-only coverage, documentation and states
-outside the pin add no nightly completion. The request names the cycle; the
-ledger completion timestamp may be later than hardware execution because
-report publication follows it. A future timestamp is not observed yet, and an
-unknown first-completion timestamp is reported separately without adding
-capacity. This accounting changes no admission, retry or coverage policy.
+The completion numerator concerns the pinned obligations. For each code SHA, its
+earliest completed targeted/full ledger row decides when coverage was first
+gained, ordered by completion timestamp rather than run creation, run ID or
+ledger order. A snapshot pair's run with no moves first gains coverage for every
+state of its span, as well as its own. It contributes once only if that first
+row is an admitted nightly backlog/snapshot request for a date in the closed
+interval. Repeated snapshots, repeated successful measurements and previously
+covered states add no throughput; earlier manual or other qualifying coverage
+also prevents counting a later nightly repeat. PR evidence, plain-only coverage,
+documentation and states outside the pin add no nightly completion. The request
+names the cycle; the ledger completion timestamp may be later than hardware
+execution because report publication follows it. A future timestamp is not
+observed yet, and an unknown first-completion timestamp is reported separately
+without adding capacity. This accounting changes no admission, retry or coverage
+policy.
 
 The report warns when arrivals exceed observed capacity or when the oldest
 unmeasured code state, including blocked/failed states, is over three days old.
