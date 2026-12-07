@@ -3632,6 +3632,9 @@ static uint64_t tape_test_pipe_compiles;
 static const char* const* tape_test_directories;
 static uint32_t tape_test_directory_count;
 static const uint8_t* tape_test_directory_system;
+// The -include files the compiles name (none, but for the forced include's own test).
+static const char* const* tape_test_forced_includes;
+static uint32_t tape_test_forced_count;
 
 // One compile of the source file by the path: no predefined macros, no search directories but a test's, no PIC but a
 // refusal's that asks.
@@ -3640,6 +3643,8 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
     const CTapeRequest request = {
         .input_path = paths->source,
         .output_path = paths->object,
+        .includes = tape_test_forced_includes,
+        .include_count = tape_test_forced_count,
         .directories = tape_test_directories,
         .directory_count = tape_test_directory_count,
         .directory_system = tape_test_directory_system,
@@ -5557,6 +5562,64 @@ static bool tape_test_file_name(const TapeTestPaths* paths)
     return ok;
 }
 
+// __FILE__ in a -include file named relative (#4368): clang names it "./" and the name, whatever directory the main file
+// has, so a file "inc/h.h" reads "./inc/h.h". The unit runs in its directory, compiled as "a.c" with "inc/h.h" forced.
+static bool tape_test_forced_file_name(const TapeTestPaths* paths)
+{
+    static const char header[] = "const char* forced_file_name(void) { return __FILE__; }\n";
+    static const char source[] = "const char* forced_file_name(void);\n"
+                                 "static const char want[] = \"./inc/h.h\";\n"
+                                 "long run(long x)\n"
+                                 "{\n"
+                                 "    const char* name = forced_file_name();\n"
+                                 "    long i = 0;\n"
+                                 "    while (name[i] != 0 && name[i] == want[i])\n"
+                                 "    {\n"
+                                 "        i += 1;\n"
+                                 "    }\n"
+                                 "    return name[i] == 0 && want[i] == 0 ? x : -1;\n"
+                                 "}\n";
+    static const char* const forced[] = { "inc/h.h" };
+    char directory[sizeof(paths->source) + 16];
+    char inc[sizeof(paths->source) + 32];
+    char header_path[sizeof(paths->source) + 48];
+    char source_path[sizeof(paths->source) + 48];
+    char cwd[4096];
+    snprintf(directory, sizeof(directory), "%s.forced", paths->source);
+    snprintf(inc, sizeof(inc), "%s/inc", directory);
+    snprintf(header_path, sizeof(header_path), "%s/h.h", inc);
+    snprintf(source_path, sizeof(source_path), "%s/a.c", directory);
+    bool ok = getcwd(cwd, sizeof(cwd)) != NULL;
+    ok = ok && (mkdir(directory, 0700) == 0 || errno == EEXIST);
+    ok = ok && (mkdir(inc, 0700) == 0 || errno == EEXIST);
+    ok = ok && tape_test_write(header_path, header, sizeof(header) - 1u) && tape_test_write(source_path, source, sizeof(source) - 1u);
+    ok = ok && chdir(directory) == 0;
+    if (ok)
+    {
+        TapeTestPaths bare = *paths;
+        uint64_t size = 0;
+        (void)snprintf(bare.source, sizeof(bare.source), "a.c");
+        tape_test_forced_includes = forced;
+        tape_test_forced_count = 1;
+        uint8_t* const object = tape_test_objects(&bare, "a -include file's __FILE__", &size);
+        const bool passed = object != NULL && tape_test_call(object, size, "a -include file's __FILE__", 7, 7);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: __FILE__ of a relative -include file is not ./inc/h.h\n");
+        }
+        tape_test_forced_includes = NULL;
+        tape_test_forced_count = 0;
+        free(object);
+        ok = passed;
+    }
+    ok = chdir(cwd) == 0 && ok;
+    (void)unlink(header_path);
+    (void)unlink(source_path);
+    (void)rmdir(inc);
+    (void)rmdir(directory);
+    return ok;
+}
+
 // The command-line target selects POPCNT. A function with an overriding declaration stays baseline-safe.
 static bool tape_test_popcount_target(TapeTestPaths* paths, const char* tape_log)
 {
@@ -6719,6 +6782,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         ok = tape_test_search(&paths, directory) && ok;
         ok = tape_test_lazy(&paths, directory) && ok;
         ok = tape_test_file_name(&paths) && ok;
+        ok = tape_test_forced_file_name(&paths) && ok;
     }
     if (started && ok)
     {
