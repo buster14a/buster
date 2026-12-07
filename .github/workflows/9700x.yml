@@ -2717,6 +2717,10 @@ jobs:
             moves=${moves:+$moves,}c078:program-quality:regression
           fi
           printf 'moves=%s\n' "$moves" | tee -a "$GITHUB_OUTPUT"
+          # A move no longer fails the run, so the run's annotations name it.
+          if [ -n "$moves" ]; then
+            printf '::warning title=Moved past their band::%s (#4428: the coverage record names them)\n' "$moves"
+          fi
 
       - name: Retain the campaign coverage and overhead report
         if: always()
