@@ -527,10 +527,10 @@ static uint64_t x86_decode_test_prefix_mask(const uint8_t* bytes, uint32_t lengt
 
 // The decoder's own contract, checked without a second decoder (#2924). Records tile the consumed bytes from the
 // start, and the stop is explained. Each record decodes alone to itself: a one-instruction slice is a window of one
-// lane, where the stream's record was one of up to 16. Its text is the same at every capacity that holds it (the planned
-// writer at a full buffer, the bounded writer at its exact length). The listing's address and byte columns are
-// the ones written here, and the record re-encodes to an instruction that decodes back to it. Bytes that stop the
-// decode decode alone to nothing, with the same status.
+// lane, where the stream's record was one of up to 16. Its text is the same at every capacity that holds it (written
+// in place at a full buffer, through the formatter's local one at its exact length). The listing's address and byte
+// columns are the ones written here, and the record re-encodes to an instruction that decodes back to it. Bytes that
+// stop the decode decode alone to nothing, with the same status.
 static bool x86_decode_test_check(const uint8_t* bytes, uint32_t size, bool verbose)
 {
     X86Decoded records[128];
@@ -778,9 +778,9 @@ static uint64_t x86_decode_test_format_bounds(uint64_t* state)
                     const uint32_t size = encode_one(&instruction, bytes, x86_test_mode);
                     X86Decoded decoded[16] = {0};
                     const X86DecodeResult result = x86_disassemble(bytes, size, decoded, BUSTER_ARRAY_LENGTH(decoded));
-                    // The reference is the planned writer's text at a full buffer; smaller capacities that still hold it
-                    // take the bounded writer, which must write the same.
-                    char reference[512];
+                    // The reference is the text written in place at a full buffer; a smaller capacity that still holds it
+                    // gets it through the formatter's local buffer, which must give the same.
+                    char reference[BUSTER_X86_TEXT_BOUND];
                     const int64_t length = result.status == X86_DECODE_OK && result.count == 1 ? x86_disassembly_format(decoded, reference, sizeof(reference)) : -1;
                     const X86DisassemblyPlan* plan = &x86_disassembly_plans[x86_form_description(decoded[0].instruction.form) - x86_form_descriptions];
                     const uint32_t bound = plan->bound;
@@ -816,6 +816,51 @@ static uint64_t x86_decode_test_format_bounds(uint64_t* state)
     return failures;
 }
 
+// The formatter's text against a recorded digest: eight instances of every supported form in both address modes, each
+// one's text at the capacity that just holds it folded with its terminator (FNV-1a), from a seed of its own. The
+// digest was recorded on main 75a8ad935, where that capacity took the bounded writer #2924 has since deleted and a
+// full buffer the planned one, and the two agreed on every instance. A form added to the catalogue, or a spelling
+// changed on purpose, changes it: check the new text with --objdump, then record the digest this prints.
+#define BUSTER_X86_DISASSEMBLY_DIGEST 0x1bf5f41ccc3ad0feull
+
+static uint64_t x86_decode_test_format_digest(void)
+{
+    uint64_t state = 0x243f6a8885a308d3ull;
+    uint64_t digest = 0xcbf29ce484222325ull;
+    uint64_t texts = 0;
+    uint64_t failures = 0;
+    for (uint32_t address32 = 0; address32 < 2; address32 += 1)
+    {
+        x86_test_mode = address32 ? X86_ENCODER_MODE_ADDRESS32 : X86_ENCODER_MODE_64;
+        for (uint32_t row = 1; row < X86_FORM_COUNT; row += 1)
+        {
+            for (uint32_t instance = 0; instance < 8 && x86_decode_form_supported(row) && !(address32 && x86_form_is_bound_memory(row)); instance += 1)
+            {
+                const X86Instruction instruction = x86_random_instruction(&state, (uint16_t)row, false);
+                uint8_t bytes[32];
+                const uint32_t size = encode_one(&instruction, bytes, x86_test_mode);
+                X86Decoded decoded[16] = {0};
+                const X86DecodeResult result = x86_disassemble(bytes, size, decoded, BUSTER_ARRAY_LENGTH(decoded));
+                char full[512];
+                char exact[512];
+                const int64_t length = result.status == X86_DECODE_OK && result.count == 1 ? x86_disassembly_format(decoded, full, sizeof(full)) : -1;
+                const int64_t exact_length = length >= 0 ? x86_disassembly_format(decoded, exact, (uint64_t)length + 1) : -1;
+                const bool same = length >= 0 && exact_length == length && memcmp(full, exact, (uint64_t)length + 1) == 0;
+                failures += !same;
+                for (int64_t i = 0; same && i <= length; i += 1)
+                {
+                    digest = (digest ^ (uint8_t)exact[i]) * 0x100000001b3ull;
+                }
+                texts += same;
+            }
+        }
+    }
+    x86_test_mode = X86_ENCODER_MODE_64;
+    failures += digest != BUSTER_X86_DISASSEMBLY_DIGEST;
+    printf("disassembler formatter digest: %llu texts, 0x%016llx (recorded 0x%016llx), failures=%llu\n", (unsigned long long)texts, (unsigned long long)digest,
+           (unsigned long long)BUSTER_X86_DISASSEMBLY_DIGEST, (unsigned long long)failures);
+    return failures;
+}
 static bool x86_decode_test_same_file(const char* left, const char* right)
 {
     FILE* a = fopen(left, "rb");
@@ -1320,6 +1365,7 @@ static int run_x86_disassembler_tests(int argc, char** argv)
         failures += x86_decode_test_fixtures();
         failures += x86_decode_test_simple(seed);
         failures += x86_decode_test_format_bounds(&state);
+        failures += x86_decode_test_format_digest();
         failures += x86_decode_test_index(&state);
         failures += x86_decode_test_hints(&state);
         failures += x86_decode_test_cli();

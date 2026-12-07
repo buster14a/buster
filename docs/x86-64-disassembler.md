@@ -4,8 +4,8 @@
 slices into the encoder's semantic instruction records and retains each input
 instruction's offset and encoded length. It has one implementation, the AVX-512
 one (#2924); it does not execute input. `x86_64_disassembly.c` supplies planned
-Intel formatting and SIMD address/byte listings; the bounded formatter takes
-buffers smaller than a form's planned bound, and forms without a plan.
+Intel formatting and SIMD address/byte listings; a buffer smaller than a form's
+planned bound gets its text through a local one of that bound.
 
 ```sh
 ./build/compiler disassemble input.text
@@ -163,9 +163,19 @@ buffer, returns its NUL-terminated text length, or `-1` when capacity is insuffi
 Formatting plans resolve operand roles, register classes, prefixes, memory sizes
 and a conservative output bound once per supported form. With enough capacity,
 the writer copies packed register tokens, converts decimal digits in pairs and
-uses an XMM nibble shuffle for hexadecimal immediates. Smaller buffers, and forms
-without a plan, take the fully bounded writer (`x86_disassembly_format_scalar`, a
-fallback that #2924's phase D owns). A listing converts up to fifteen instruction bytes
+uses an XMM nibble shuffle for hexadecimal immediates. A smaller buffer gets the
+same writer's text from a local buffer of the largest bound
+(`BUSTER_X86_TEXT_BOUND`), copied when all of it fits; every supported form has a
+plan. The bounded writer that took those, one checked fragment at a time
+(`x86_disassembly_format_scalar`), is gone (#3451), and the writer calls
+nothing: each copy's length is the compiler's to know (a prefix's or a rounding's
+eight bytes, the mnemonic's 32 from a load of its bytes alone), and a decimal's
+pairs are stored in their places once its digits are counted. On the 9700X the
+one writer takes 0.40 to 0.86 of the two writers' ticks at every capacity from 1
+to 560 over an instance of each form, and decoding with formatting 21.2 ns an
+instruction where it took 24.2 ([the
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/disassembly-formatter-3451-2026-12-07)).
+A listing converts up to fifteen instruction bytes
 with masked loads and in-register byte permutations, then stores the exact fixed
 56-byte address/byte prefix. Operand selection and decimal conversion are still scalar; formatting
 is not described as entirely vectorized.
@@ -223,9 +233,13 @@ record boundary decodes to exactly those; bytes that stop a decode decode alone 
 nothing, with the same status; a smaller capacity keeps the first records; and the
 record re-encodes to an instruction that decodes back to it.
 
-A record's text is the same at every capacity that holds it: the planned writer at
-a full buffer, the bounded writer below the plan's bound. All supported forms
-exercise capacities from zero through their planned bound at a guard page. The
+A record's text is the same at every capacity that holds it: written in place at
+a full buffer, through the formatter's local buffer below the plan's bound. All
+supported forms exercise capacities from zero through their planned bound at a
+guard page. The text itself is checked against a recorded digest
+(`BUSTER_X86_DISASSEMBLY_DIGEST`): eight instances of every supported form in
+both address modes, recorded where the deleted bounded writer wrote the same
+text as the planned one, and by `--objdump`, where GNU as reassembles it. The
 listing's address and byte columns are compared with columns the test writes
 itself. Command tests compare empty, one-instruction and 3,073-instruction files
 against listings written the same way, in both modes, and check delayed `/dev/full`
@@ -642,8 +656,9 @@ outside the catalogue. Actual lengths cannot be reconstructed by canonical
 re-encoding, which may choose a different displacement or prefix length.
 
 Formatting retains catalogue-only decisions and bounded register tokens instead
-of rebuilding them per instruction. Smaller output capacities use the exact
-bounded writer; insufficient room returns -1. Listing additionally borrows the
+of rebuilding them per instruction. Smaller output capacities get the text
+through a local buffer; insufficient room returns -1 and writes nothing.
+Listing additionally borrows the
 original bytes through formatting and uses the actual length, with a rebased
 display address. Semantic assembly formatting needs only the validated record
 and live tables. The command retains source mappings through all chunks and
