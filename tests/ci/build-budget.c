@@ -4,6 +4,7 @@
 #include "../../tools/ci/build-budget.c"
 #undef main
 #include <fcntl.h>
+#include <stdarg.h>
 
 static bool build_test_plan(void)
 {
@@ -47,29 +48,50 @@ static bool build_test_plan(void)
     return valid;
 }
 
+// The fixtures cancel probes at any instant and read each record they find, so a record appears whole or not at all:
+// it is written under a hidden name and renamed into place. A probe stopped before the rename leaves no record, and
+// has not yet forked the held child that its record precedes.
+static bool build_test_record(const char* directory, const char* name, const char* format, ...) __attribute__((format(printf, 3, 4)));
+
+static bool build_test_record(const char* directory, const char* name, const char* format, ...)
+{
+    char partial[4096];
+    char path[4096];
+    snprintf(partial, sizeof(partial), "%s/.%s.partial", directory, name);
+    snprintf(path, sizeof(path), "%s/%s", directory, name);
+    FILE* file = fopen(partial, "w");
+    bool valid = file != NULL;
+    if (valid)
+    {
+        va_list arguments;
+        va_start(arguments, format);
+        valid = vfprintf(file, format, arguments) >= 0;
+        va_end(arguments);
+        valid = fclose(file) == 0 && valid;
+        valid = valid && rename(partial, path) == 0;
+    }
+    return valid;
+}
+
 static int build_test_probe(const char* directory, const char* name, const char* peer, const char* outcome)
 {
     char path[4096];
-    snprintf(path, sizeof(path), "%s/%s", directory, name);
-    FILE* file = fopen(path, "w");
     cpu_set_t allowed;
     int result = 1;
     const char* jobs = getenv("BUSTER_BUILD_JOBS");
-    bool valid = file != NULL && jobs != NULL && sched_getaffinity(0, sizeof(allowed), &allowed) == 0 &&
-        atoi(jobs) > 0 && CPU_COUNT(&allowed) == atoi(jobs);
-    if (file != NULL)
+    bool valid = jobs != NULL && sched_getaffinity(0, sizeof(allowed), &allowed) == 0 && atoi(jobs) > 0 &&
+        CPU_COUNT(&allowed) == atoi(jobs);
+    // At most five bytes per CPU ("1023,").
+    char cpus[CPU_SETSIZE * 5 + 1] = { 0 };
+    int length = 0;
+    for (int i = 0; valid && i < CPU_SETSIZE; i += 1)
     {
-        fprintf(file, "%ld %s ", (long)getpid(), jobs == NULL ? "missing" : jobs);
-        if (valid)
+        if (CPU_ISSET(i, &allowed))
         {
-            for (int i = 0; i < CPU_SETSIZE; i += 1)
-            {
-                if (CPU_ISSET(i, &allowed)) fprintf(file, "%d,", i);
-            }
+            length += snprintf(cpus + length, sizeof(cpus) - (size_t)length, "%d,", i);
         }
-        fprintf(file, "\n");
-        fclose(file);
     }
+    valid = build_test_record(directory, name, "%ld %s %s\n", (long)getpid(), jobs == NULL ? "missing" : jobs, cpus) && valid;
     if (valid)
     {
         if (strcmp(outcome, "hold") == 0 || strcmp(outcome, "orphan") == 0 || strcmp(outcome, "escape") == 0 || strcmp(outcome, "escape-orphan") == 0)
@@ -79,11 +101,8 @@ static int build_test_probe(const char* directory, const char* name, const char*
             {
                 if (strncmp(outcome, "escape", 6) == 0 && setsid() < 0) _exit(1);
                 signal(SIGTERM, SIG_IGN);
-                snprintf(path, sizeof(path), "%s/%s-child", directory, name);
-                file = fopen(path, "w");
-                if (file == NULL) _exit(1);
-                fprintf(file, "%ld\n", (long)getpid());
-                fclose(file);
+                snprintf(path, sizeof(path), "%s-child", name);
+                if (!build_test_record(directory, path, "%ld\n", (long)getpid())) _exit(1);
                 for (;;) pause();
             }
             valid = child > 0;

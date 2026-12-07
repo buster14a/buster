@@ -191,6 +191,7 @@ static void check_tier1_lane_release(CheckTier1Lane* lane)
     arena_release(&lane->scratch);
     arena_release(&lane->forms);
     arena_release(&lane->inline_arena);
+    check_tier1_counter_close(&lane->working.counter);
     *lane = (CheckTier1Lane){ 0 };
 }
 
@@ -1057,6 +1058,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
     // The calls of the unit's candidates expanded from their offers, and the aggregates' slots split (#1282, #2541,
     // c_check_tier1_inline.c), in steps[4] and steps[5]: what the solver and promotion take in place of the lowering.
     IrFunction expanded = { 0 };
+    check_tier1_work_enter(&lane->working, CHECK_TIER1_WORK_EXPAND);
     // Whether `lowered` is verified: the lowering is as it is made, and an expansion SROA took is by SROA; another
     // expansion isn't until promotion.
     bool lowered_verified = true;
@@ -1178,6 +1180,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
     const IrFunction* unssa = gvn_applied ? &gvn_result.function : &lowered;
     // The passes from promotion to the optimizer (check_tier1_passes), or a candidate's own summary's, which ran them.
     IrVerifiedRevision revision = { 0 };
+    check_tier1_work_enter(&lane->working, CHECK_TIER1_WORK_PASSES);
     if (stage == CHECK_TIER1_COMPILED && !own)
     {
         // GVN's result and the lowering's are each verified whole as they're made, so promotion doesn't verify them again
@@ -1212,6 +1215,11 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
     const uint32_t sunk = passes.sunk;
     // #866's congruence solver's result, if it ran, is `unssa`; `ir` is what the plan below reads.
     const IrFunction* ir = &passes.optimized.function;
+    check_tier1_work_enter(&lane->working, CHECK_TIER1_WORK_SELECT);
+    if (stage == CHECK_TIER1_COMPILED && lane->working.work != NULL)
+    {
+        lane->working.work->rows = ir->instruction_count;
+    }
     if (stage == CHECK_TIER1_COMPILED)
     {
         const bool current = ir_verified_current(&analysis, &revision, ir);
@@ -1251,6 +1259,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
         stage = outcome.stage;
     }
     Tier1EmitResult emitted = { 0 };
+    check_tier1_work_enter(&lane->working, CHECK_TIER1_WORK_EMIT);
     if (stage == CHECK_TIER1_COMPILED)
     {
         Tier1EmitDiagnostic diagnostic = { 0 };
@@ -1296,6 +1305,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
         outcome.operation = node < ir->instruction_count ? ir->op[node] : IR_OP_COUNT;
         stage = outcome.stage;
     }
+    check_tier1_work_enter(&lane->working, CHECK_TIER1_WORK_PUBLISH);
     // The code in `output`, as Tier 0's is: its records, branch columns and references.
     const uint64_t mark = output->length;
     const Tier1SelectCode* selected = &emitted.code;
@@ -1541,6 +1551,24 @@ static void check_tier1_print_refusal(FILE* stream, const uint8_t* name, uint32_
             (uint32_t)outcome.dominance_checked, outcome.fallback == CHECK_TIER1_FALLBACK_TIER0 ? "tier0" : "forbidden", kinds);
 }
 
+// --tier1-function-work's line (#4400): a body's tier, typed entries, optimized instructions, records and its pipeline's
+// user instructions by part, with the two halves #4336 replaces; its name last, as its symbol has it.
+static void check_tier1_print_work(FILE* stream, const uint8_t* name, uint32_t length, const char* tier, uint32_t entries, uint32_t records, const CheckTier1Work* work)
+{
+    uint64_t front = 0;
+    uint64_t back = 0;
+    fprintf(stream, "tier1-function-work\ttier=%s\tentries=%" PRIu32 "\trows=%" PRIu32 "\trecords=%" PRIu32 "\tcounted=%u", tier, entries, work->rows, records, work->failed != 0 ? 0u : 1u);
+    for (uint32_t k = 0; k < CHECK_TIER1_WORK_COUNT; k += 1)
+    {
+        // A body whose counter failed has no count the totals take.
+        const uint64_t part = work->failed != 0 ? 0 : work->instructions[k];
+        front += ((BUSTER_CHECK_TIER1_WORK_FRONT >> k) & 1) != 0 ? part : 0;
+        back += ((BUSTER_CHECK_TIER1_WORK_BACK >> k) & 1) != 0 ? part : 0;
+        fprintf(stream, "\t%s=%" PRIu64, check_tier1_work_names[k], part);
+    }
+    fprintf(stream, "\tfront=%" PRIu64 "\tback=%" PRIu64 "\tname=%.*s\n", front, back, (int)length, name != NULL ? (const char*)name : "");
+}
+
 static void check_tier1_print_report(FILE* stream, const CheckTier1Report* report)
 {
     const char* const* stages = check_tier1_stage_names;
@@ -1651,5 +1679,20 @@ static void check_tier1_print_report(FILE* stream, const CheckTier1Report* repor
             fprintf(stream, "\tsink.%s=%" PRIu64, ir_store_motion_sink_names[k], report->store_motion[tail + 3 + k]);
         }
         fprintf(stream, "\twrite-backs=%" PRIu64 "\n", report->store_motion[tail + 3 + IR_STORE_MOTION_SINK_COUNT]);
+    }
+    // --tier1-work's (#4400): the pipeline's user instructions by part over the bodies it was given, and the two halves
+    // #4336 replaces. `uncounted` bodies' counter could not be opened or read (perf_event_open refused): their parts are 0.
+    if (report->work_functions != 0)
+    {
+        uint64_t front = 0;
+        uint64_t back = 0;
+        fprintf(stream, "tier1-work\tfunctions=%" PRIu64 "\tuncounted=%" PRIu64, report->work_functions, report->work_failed);
+        for (uint32_t k = 0; k < CHECK_TIER1_WORK_COUNT; k += 1)
+        {
+            front += ((BUSTER_CHECK_TIER1_WORK_FRONT >> k) & 1) != 0 ? report->work[k] : 0;
+            back += ((BUSTER_CHECK_TIER1_WORK_BACK >> k) & 1) != 0 ? report->work[k] : 0;
+            fprintf(stream, "\t%s=%" PRIu64, check_tier1_work_names[k], report->work[k]);
+        }
+        fprintf(stream, "\tfront=%" PRIu64 "\tback=%" PRIu64 "\n", front, back);
     }
 }

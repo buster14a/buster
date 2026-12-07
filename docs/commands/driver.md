@@ -75,6 +75,8 @@ requirements. [Command index](README.md).
   `--tier1-strict` fails qualification on an unsupported body rather than
   falling back, while resource and internal failures fail either mode;
   `--tier1-report` and `--tier1-refusals` say which step refused the others
+  (`--tier1-work` and `--tier1-function-work` add the pipeline's instructions
+  by part, [tier1-work](tier1-work.md))
   (and with `--verify`, how many functions' code its certificate proved,
   `code_certified`, or left for a shape it doesn't decode, `code_uncertified`),
   and `--tier1-no-rematerialize` compiles them without rematerialization,
@@ -958,11 +960,52 @@ fixup off every field) is `ASSEMBLY_INVALID`, an internal error. An arena too
 small for the text or the tables is `ASSEMBLY_FULL`; each failure leaves both
 arenas as they were.
 
-Per record and per symbol the writer is scalar: formatting is variable-length
-text, and only `-S` runs it. Data's rows of sixteen bytes, the bulk of a large
-unit's text, go through an AVX-512 VBMI kernel (`assembly_byte_row`: the
-nibbles' digits by `vpermb`, the line's 80 bytes gathered by two more). Its
-throughput has not been measured on the 9700X.
+What a record prints of its form alone comes from a table with a row per form
+(`AssemblyForm`, `assembly_form`, #4277):
+- its AT&T mnemonic for each rm (the form's own, or a name from
+  `assembly_renames`: the extension moves, the renamed mnemonics and the x87's
+  reversals) and its length;
+- the letters after it (movz's widths, the string instructions' l, a size
+  suffix), on every record or only on those with memory;
+- flags for an indirect jmp or call, `bnd`, the moves `{load}` and `{store}`
+  weigh, an immediate operand, a VEX form that yields to its EVEX siblings, and
+  an AT&T spelling;
+- its operand count.
+
+The C driver's executable has the table baked (`assembly_forms_initialize`,
+83 KB of `buster_baked`, ["Baked tables"](../compile-time.md#baked-tables-590)).
+Any other process fills a row at its form's first record, each row's state
+ordering that between threads. Neither way takes memory from the unit's arenas,
+which an explicit `--tape`'s small ones need. A register's name is an
+eight-byte token (its bytes, then its length) that the process keeps per class
+and number (`assembly_register`). A literal's length is known when compiled
+(`BUSTER_ASSEMBLY_LITERAL`). An append of up to 64 bytes is a masked load and a
+store into room the text pushes ahead on its arena (`assembly_room`,
+`assembly_bytes`). Data's rows of sixteen bytes go through an AVX-512 VBMI kernel
+(`assembly_byte_row`: the nibbles' digits by `vpermb`, the line's 80 bytes
+gathered by two more).
+
+On the 9700X, against the per-record string compares before it
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-s-forms-4277-2026-12-07)),
+the tape path's `-S` went:
+- for `sqlite3.c`, from 59.1 to 35.5 ms (951 to 542 million instructions);
+- for Lua's 33 units, from 53.9 to 42.3 ms;
+- for musl's 1,355, from 1,143 to 985 ms.
+
+The full pipeline's `-S` of `sqlite3.c` went from 163.2 to 134.7 ms. Filling
+the table in each process rather than baking it left Lua's units at 48.6 ms
+and musl's at 1,125: every unit is a process, and a row's suffix rule scans
+every form.
+
+Per record the writer stays scalar. In `sqlite3.c`'s tape `-S` the record
+printer (`assembly_instruction`, its operand loop and appends) is 17% of the
+cycles, the decimal numbers (`assembly_signed`) 5% and `memmove` 0.3%, down
+from 8.5%. Taking the digits and the other built bytes to the text from
+registers, never through a buffer that a 64-byte load reads back, moved the
+time by -0.4% (14 of 21 rounds faster) for 1.1% more instructions, so it isn't
+kept. A vector form needs many records' bytes at once: each record's length
+first, then its bytes at its length's prefix sum, which is the cut of the text
+into chunks on lanes that the sink's header leaves to a later stage.
 
 ```sh
 ./build/compiler test-assembly-output [--cross-check] [--keep]

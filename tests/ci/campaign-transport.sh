@@ -56,7 +56,7 @@ fi
 jq -e '.native_mode=="full"' "$directory/specification.json" > /dev/null
 
 tool="$temporary/campaign"
-cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$root/tools/ci/campaign.c" -lm -o "$tool"
+cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -pthread "$root/tools/ci/campaign.c" -lm -o "$tool"
 hash() { sha256sum | cut -d' ' -f1; }
 
 # A small, valid prepared snapshot exercises the real prepare-tree reuse path

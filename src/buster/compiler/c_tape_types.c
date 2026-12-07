@@ -5819,9 +5819,13 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                         }
                         else if (f->is_union)
                         {
-                            if (unit > f->size)
+                            // A union's member is at its start and is as long as the bytes its bits cover, as clang
+                            // lays it out (#4349): an unnamed field gives its width's bytes, so `int : 0` none, and no
+                            // alignment. A named one keeps its type's unit, which is also its alignment.
+                            const uint32_t bytes = declarator.name != 0 ? unit : (uint32_t)((width + 7) / 8);
+                            if (bytes > f->size)
                             {
-                                f->size = unit;
+                                f->size = bytes;
                             }
                             if (width != 0 && declarator.name != 0)
                             {
