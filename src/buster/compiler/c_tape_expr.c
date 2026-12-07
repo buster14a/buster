@@ -291,6 +291,22 @@ static __attribute__((noinline, cold)) bool tape_cc_argument_watch(TapeCC* cc)
     return full;
 }
 
+// __builtin_expect's operands are longs (its prototype): a pointer, an array or a function one is clang's
+// -Wint-conversion error (#4379), which the full pipeline prints, so the unit leaves. Other classes convert as before.
+static __attribute__((noinline, cold)) void tape_cc_expect_pointer(TapeCC* cc, const TapeValue* v)
+{
+    tape_cc_conversion_check(cc, v, BUSTER_TAPE_T_LONG, 0u, BUSTER_TAPE_GATE_EVALUATED);
+}
+
+static inline void tape_cc_expect_operand(TapeCC* cc, const TapeValue* v)
+{
+    const uint32_t cls = tape_cc_class(cc, v->type);
+    if (__builtin_expect(cls == TAPE_CLASS_PTR || cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_FUNCTION, 0))
+    {
+        tape_cc_expect_pointer(cc, v);
+    }
+}
+
 // A hint's call: its operand, read where its code isn't kept, is checked and dropped there, and the code is kept again.
 static __attribute__((noinline, cold)) void tape_cc_hint_close(TapeCC* cc, TapeValue* callee, TapeValue* args, uint32_t argc)
 {
@@ -301,6 +317,10 @@ static __attribute__((noinline, cold)) void tape_cc_hint_close(TapeCC* cc, TapeV
     }
     for (uint32_t i = expect; i < argc; i += 1)
     {
+        if (expect != 0)
+        {
+            tape_cc_expect_operand(cc, args + i);
+        }
         tape_cc_discard(cc, args + i);
         args[i].kind = TAPE_VALUE_VOID;
     }
@@ -3056,6 +3076,8 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
             else
             {
                 // (Its second argument was dropped where its code isn't kept, tape_cc_hint_close.)
+                tape_cc_expect_operand(cc, args);
+                tape_cc_expect_operand(cc, args + 1);
                 const uint32_t cls = tape_cc_decay(cc, args);
                 if (args->kind == TAPE_VALUE_FLAGS)
                 {

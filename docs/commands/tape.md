@@ -1082,7 +1082,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `)`). `__func__`, `__FUNCTION__` and `__PRETTY_FUNCTION__` are keywords, as clang's are (`TAPE_KW_FUNC_NAME`), so no
   declaration, member, label or parameter takes one as its name.
 - **Addresses and strings**: an array's or a function's designator, or `&x`, as a truth or compared with null (not a
-  string literal's, not a weak symbol's), and a string literal compared or added to.
+  string literal's, not a weak symbol's), and a string literal compared or added to. A pointer, an array or a function
+  as either operand of `__builtin_expect` is clang's `-Wint-conversion` error, as its prototype takes longs (#4379;
+  `tests/tape/builtin-expect/`).
 - **Precedence** (`TapeCC.last`'s shapes): `-Wparentheses`' bitwise and comparison mix and its assignment as a
   condition, `-Wshift-op-parentheses`, `-Wlogical-not-parentheses`, `-Wparentheses-equality` (unless a macro's
   body wrote the parenthesis, which the front marks) and clang 23's chained comparison error.

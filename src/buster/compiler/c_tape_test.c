@@ -233,6 +233,30 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a comma operator in a constant initializer",
     },
     {
+        .name = "a pointer as __builtin_expect's value (clang's -Wint-conversion error; #4379)",
+        .source_path = "tests/tape/builtin-expect/pointer-value.c",
+        .reason = "a pointer made an integer without a cast (-Wint-conversion)",
+        .loud_too = true,
+    },
+    {
+        .name = "a pointer as __builtin_expect's expected value (clang's -Wint-conversion error; #4379)",
+        .source_path = "tests/tape/builtin-expect/pointer-expected.c",
+        .reason = "a pointer made an integer without a cast (-Wint-conversion)",
+        .loud_too = true,
+    },
+    {
+        .name = "a pointer in an if's __builtin_expect (clang's -Wint-conversion error; #4379)",
+        .source_path = "tests/tape/builtin-expect/pointer-condition.c",
+        .reason = "a pointer made an integer without a cast (-Wint-conversion)",
+        .loud_too = true,
+    },
+    {
+        .name = "an array as __builtin_expect's expected value (clang's -Wint-conversion error; #4379)",
+        .source_path = "tests/tape/builtin-expect/array-expected.c",
+        .reason = "a pointer made an integer without a cast (-Wint-conversion)",
+        .loud_too = true,
+    },
+    {
         .name = "a syntax error",
         .source = "long run(long x)\n{\n    return x +;\n}\n",
     },
