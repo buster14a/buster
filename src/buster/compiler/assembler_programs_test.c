@@ -253,7 +253,8 @@ static void asm_test_leb_programs(AsmTest* test, const char* directory, bool cro
             }
             else if (kind < 5)
             {
-                // A signed one's isn't above zero: GNU as writes one above zero within a frag in ten bytes (#4361).
+                // A signed one's isn't above zero: GNU as writes some above zero in ten bytes, in a frag that buster doesn't
+                // emulate (#4361), and writes these short in every probe the guide records.
                 length += (size_t)snprintf(source + length, sizeof(source) - length, ".sleb128 .Ll%u-.Ll%u\n", a > b ? b : a, a > b ? a : b);
             }
             else if (kind < 6)
