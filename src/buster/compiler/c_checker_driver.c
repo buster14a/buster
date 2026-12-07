@@ -14911,6 +14911,8 @@ struct CheckDriverCommand
     uint32_t parse_tile_tokens;
     // --tier1-schedule=post|pre (#172): BUSTER_CHECK_TIER1_SCHEDULE_*.
     uint8_t tier1_schedule;
+    // --tier1-sweeps=back (#4410): BUSTER_CHECK_TIER1_SWEEPS_*.
+    uint8_t tier1_sweeps;
     // --tier1-passes='s turned passes (#139): BUSTER_CHECK_TIER1_PASS_*.
     uint32_t tier1_passes;
     // The report its units sum their --tier1 outcomes into, atomically; null unless an option prints it (#4228).
@@ -18570,6 +18572,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     bool tier1_gvn = false;
     bool tier1_schedule_seen = false;
     bool invalid_tier1_schedule = false;
+    bool tier1_sweeps_seen = false;
     bool tier1_passes_seen = false;
     bool invalid_tier1_passes = false;
     // --helper-report prints, on standard error, how many uses of each helper family the lowering took directly and how
@@ -18893,6 +18896,19 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             if (!known)
             {
                 fprintf(stderr, "error: --tier1-schedule= takes none, post or pre\n");
+            }
+            invalid_tier1_schedule |= !known;
+        }
+        else if (match.joined == C_OPTION_TIER1_SWEEPS_EQ)
+        {
+            // #4336's sweeps, a half at a time: back, the back end over today's plan (#4410); none, as without the option.
+            const char* variant = arguments[i] + 15;
+            const bool known = strcmp(variant, "none") == 0 || strcmp(variant, "back") == 0;
+            lanes->tier1_sweeps = strcmp(variant, "back") == 0 ? BUSTER_CHECK_TIER1_SWEEPS_BACK : BUSTER_CHECK_TIER1_SWEEPS_NONE;
+            tier1_sweeps_seen = true;
+            if (!known)
+            {
+                fprintf(stderr, "error: --tier1-sweeps= takes none or back\n");
             }
             invalid_tier1_schedule |= !known;
         }
@@ -19243,7 +19259,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // instrumentation, ABI layouts and the language/target. The Tier 1 combination check has no source dependency.
     const CheckRequestRefusal refusal = parsed ? check_request_refusal(&request, &options, request_code) : codegen;
     const bool invalid_tier1 = !lanes->tier1 && (lanes->tier1_strict || tier1_report || lanes->tier1_refusals != NULL || lanes->tier1_no_rematerialize ||
-                                               tier1_gvn || lanes->tier1_no_lifetimes || lanes->tier1_no_inline || lanes->tier1_no_hold || tier1_schedule_seen || tier1_passes_seen);
+                                               tier1_gvn || lanes->tier1_no_lifetimes || lanes->tier1_no_inline || lanes->tier1_no_hold || tier1_schedule_seen || tier1_passes_seen || tier1_sweeps_seen);
     const bool libraries_ready = !parsed || refusal.error != CHECK_REQUEST_ACCEPTED || !link || mixed_inputs || libraries.count == 0 ||
                                  worker_budget.dry_run || invalid_tier1 || check_driver_named_archives(&libraries, runtime_kind, &arena, &mixed_inputs);
     // The sources are read, standard input's to its end, only for a request accepted so far (#4223): a refusal known
@@ -19397,6 +19413,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         .window_tokens = lanes->window_tokens,
         .parse_tile_tokens = parse_tile_tokens,
         .tier1_schedule = lanes->tier1_schedule,
+        .tier1_sweeps = lanes->tier1_sweeps,
         .tier1_passes = lanes->tier1_passes,
         // Only --tier1-report and --tier1-function-sizes print the sum, so only they pay its atomic adds (#4228).
         .tier1_report = tier1_report ? &lanes->tier1_report : NULL,
@@ -19443,7 +19460,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     else if (!parsed)
     {
         fprintf(stderr, "usage: compiler [check] [--scalar] [--verify] [--check-transitions] [--node-window | --node-window-assignments | --node-window-constants] [--node-bodies] [--dump-typed] [--dump-static] [-flazy-system-headers] [--deferred-bodies | --no-deferred-bodies] [--attested=on|verify|off] [--attested-memo=DIRECTORY] [--root-image=on|off] [--lower-all] [--poison-arenas] [--shared-parts] [--units-memory=BYTES] [--lanes N] [--lane-cpus LIST] "
-                        "[--worker-budget N] [--time-stages] [--id-order N] [--tier1 [--tier1-strict] [--tier1-report] [--tier1-refusals] [--tier1-function-sizes] [--tier1-work] [--tier1-function-work] [--tier1-no-rematerialize] [--tier1-gvn] [--tier1-no-lifetimes] [--tier1-schedule=none|post|pre] [--tier1-passes=LIST]] [--helper-report] [--helper-forms=LIST] [-fsyntax-only | -c | -S] [-o file] [-lNAME] [-LDIR] [preprocessor options] file.c...\n");
+                        "[--worker-budget N] [--time-stages] [--id-order N] [--tier1 [--tier1-strict] [--tier1-report] [--tier1-refusals] [--tier1-function-sizes] [--tier1-work] [--tier1-function-work] [--tier1-no-rematerialize] [--tier1-gvn] [--tier1-no-lifetimes] [--tier1-schedule=none|post|pre] [--tier1-sweeps=none|back] [--tier1-passes=LIST]] [--helper-report] [--helper-forms=LIST] [-fsyntax-only | -c | -S] [-o file] [-lNAME] [-LDIR] [preprocessor options] file.c...\n");
         fprintf(stderr, "note: -O flags set preprocessor optimization macros but do not select Tier 1; Tier 0 is the default, and --tier1 opts into Tier 1 (with per-function Tier 0 fallback)\n");
     }
     else if (inputs_missing)
@@ -19479,7 +19496,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                                                     tier1_report ? "--tier1-report" : lanes->tier1_refusals != NULL ? "--tier1-refusals" :
                                                     lanes->tier1_no_rematerialize ? "--tier1-no-rematerialize" : tier1_gvn ? "--tier1-gvn" :
                                                     lanes->tier1_no_lifetimes ? "--tier1-no-lifetimes" : lanes->tier1_no_inline ? "--tier1-no-inline" :
-                                                    lanes->tier1_no_hold ? "--tier1-no-hold" : tier1_passes_seen ? "--tier1-passes=" : "--tier1-schedule");
+                                                    lanes->tier1_no_hold ? "--tier1-no-hold" : tier1_passes_seen ? "--tier1-passes=" : tier1_sweeps_seen ? "--tier1-sweeps=" : "--tier1-schedule");
     }
     else
     {

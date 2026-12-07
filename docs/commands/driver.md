@@ -77,6 +77,8 @@ requirements. [Command index](README.md).
   `--tier1-report` and `--tier1-refusals` say which step refused the others
   (`--tier1-work` and `--tier1-function-work` add the pipeline's instructions
   by part, [tier1-work](tier1-work.md))
+  (`--tier1-sweeps=back`, an experiment's option, compiles the functions in
+  its slice by the two-pass back end, [tier1-sweeps](tier1-sweeps.md))
   (and with `--verify`, how many functions' code its certificate proved,
   `code_certified`, or left for a shape it doesn't decode, `code_uncertified`),
   and `--tier1-no-rematerialize` compiles them without rematerialization,
