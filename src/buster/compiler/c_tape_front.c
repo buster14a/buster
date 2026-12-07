@@ -11575,7 +11575,9 @@ static bool front_segment(TapeFront* F, bool inside)
             const bool may_hex = !inside && before == 0 &&
                                  (F->in_raw_hex_init || (tc != 0 && (F->tape->kinds[tc - 1u] == TAPE_RAW_BYTES ||
                                                                      (tc >= 2u && F->tape->kinds[tc - 1u] == TAPE_LBRACE && F->tape->kinds[tc - 2u] == TAPE_ASSIGN))));
-            const bool may_raw_fn = !inside && before == 0 && file->system != 0;
+            // The deferral of system-header raw functions stays off in both modes: a body read again where it is used
+            // is away from its __COUNTER__, __LINE__ and __FILE__, which the deferral doesn't keep yet (#3743).
+            const bool may_raw_fn = false;
             bool raw_handled = false;
             if (__builtin_expect(may_raw_fn || may_hex, 0))
             {
