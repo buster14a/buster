@@ -35,6 +35,8 @@
 #define BUSTER_TAPE_OP_GENERIC_CONTROL 0x20u // _Generic's frame while its controlling expression is read
 #define BUSTER_TAPE_OP_GENERIC_DEAD 0x40u    // ... while an association that isn't the chosen one is read
 #define BUSTER_TAPE_OP_HIGH_ARM 0x80u  // a conditional's constant first arm whose upper 32 bits aren't zero (a negative one)
+// A conditional's pointer arm beside an integer one that is no null pointer constant, under a constant condition or not.
+#define BUSTER_TAPE_CONDITIONAL_MISMATCH_REASON "a conditional of a pointer and an integer that isn't a null pointer constant (-Wconditional-type-mismatch)"
 #define BUSTER_TAPE_OP_COMMA 0x01u     // a parenthesis's frame or an expression's bottom: a comma operator at its level (#3820)
 #define BUSTER_TAPE_OP_MACRO 0x02u     // a parenthesis's frame: a macro's body wrote it (#3820)
 // A call's frame: its arguments that are a 0 an operation made, a bit for each of the first seven and one for the rest
@@ -3411,7 +3413,11 @@ static __attribute__((noinline)) void tape_cc_conditional_constant(TapeCC* cc, T
     }
     else if (other_class == TAPE_CLASS_PTR && tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER))
     {
-        // An integer (a null pointer constant, in a valid program) beside a pointer.
+        // An integer beside a pointer: one that is no null pointer constant is -Wconditional-type-mismatch's (#4333).
+        if (!(v->kind == TAPE_VALUE_IMM && v->imm == 0))
+        {
+            tape_cc_bail_warning(cc, BUSTER_TAPE_CONDITIONAL_MISMATCH_REASON);
+        }
         if (v->kind == TAPE_VALUE_FLAGS)
         {
             tape_cc_flags_to_reg(cc, v);
@@ -3420,7 +3426,12 @@ static __attribute__((noinline)) void tape_cc_conditional_constant(TapeCC* cc, T
     }
     else if (cls == TAPE_CLASS_PTR && tape_class_in(other_class, BUSTER_TAPE_CLASSES_INTEGER))
     {
-        // The pointer is the value, beside an integer that would have been one.
+        // The pointer is the value, beside an integer that would have been one (the same warning's where it is no null
+        // pointer constant).
+        if (!other_null)
+        {
+            tape_cc_bail_warning(cc, BUSTER_TAPE_CONDITIONAL_MISMATCH_REASON);
+        }
     }
     else if (cls == TAPE_CLASS_RECORD && other_class == TAPE_CLASS_RECORD)
     {
@@ -3838,6 +3849,13 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                 {
                     tape_cc_bail_warning(cc, "a pointer cast to a smaller integer (-Wpointer-to-int-cast)");
                 }
+                // An integer narrower than a pointer, but _Bool, cast to one, unless it is a constant: clang's
+                // -Wint-to-pointer-cast (#4333; wider: an enumeration's value, which clang lets be).
+                if (__builtin_expect(to == TAPE_CLASS_PTR, 0) && from != TAPE_CLASS_BOOL && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER) && tape_class_sizes[from] < 8u &&
+                    v->kind != TAPE_VALUE_IMM)
+                {
+                    tape_cc_bail_warning(cc, "an integer cast to a pointer wider than it (-Wint-to-pointer-cast)");
+                }
                 if (!tape_class_in(to, BUSTER_TAPE_CLASSES_TRUTH | BUSTER_TAPE_CLASSES_WIDE128) && !(to == TAPE_CLASS_RECORD && from == TAPE_CLASS_RECORD))
                 {
                     tape_cc_bail(cc, "a cast to a type that isn't scalar");
@@ -4016,6 +4034,12 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                 else if (tape_class_in(cx, BUSTER_TAPE_CLASSES_GP) && tape_class_in(cy, BUSTER_TAPE_CLASSES_GP))
                 {
                     const uint32_t py = tape_class_promote(cy);
+                    // A pointer beside an integer that is no null pointer constant: -Wconditional-type-mismatch (#4333).
+                    if (__builtin_expect((cx == TAPE_CLASS_PTR) != (py == TAPE_CLASS_PTR), 0) &&
+                        (cx == TAPE_CLASS_PTR ? !(y->kind == TAPE_VALUE_IMM && y->imm == 0) : (op.flags & BUSTER_TAPE_OP_NULL_ARM) == 0))
+                    {
+                        tape_cc_bail_warning(cc, BUSTER_TAPE_CONDITIONAL_MISMATCH_REASON);
+                    }
                     const uint32_t cls = cx == TAPE_CLASS_PTR || py == TAPE_CLASS_PTR ? (uint32_t)TAPE_CLASS_PTR : (cx > py ? cx : py);
                     uint32_t type = cx == TAPE_CLASS_PTR ? x_type : (py == TAPE_CLASS_PTR ? y->type : tape_arithmetic_type(cls, x_type, y->type));
                     if (__builtin_expect((x_type | y->type) >= BUSTER_TAPE_ENUM_HANDLE, 0) && cls != TAPE_CLASS_PTR)

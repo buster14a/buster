@@ -8846,7 +8846,16 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     const char* const second = n >= 2 && front_kind_is_name(sink->kinds[1]) ? tape_ident_text(idents, sink->data[1]) : "";
     const bool compiler = strcmp(first, "GCC") == 0 || strcmp(first, "clang") == 0;
     const bool push = strcmp(first, "push_macro") == 0;
-    if (strcmp(first, "once") == 0 && n == 1)
+    if (strcmp(first, "once") == 0 && n == 1 && file->info == F->files[0].info)
+    {
+        // In the main file, the bottom of the stack: -Wpragma-once-outside-header (#4333). The full pipeline marks no
+        // main file as read once, so a quiet unit marks nothing either.
+        if (!F->request->quiet)
+        {
+            front_bail(F, "#pragma once in the main file (-Wpragma-once-outside-header)");
+        }
+    }
+    else if (strcmp(first, "once") == 0 && n == 1)
     {
         if (F->infos[file->info].once == 0 && front_reserve(F, &F->once_infos, &F->once_capacity, F->once_count, (uint64_t)F->once_count + 1u, sizeof(uint32_t), 0))
         {
@@ -8879,7 +8888,16 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
         else if (n == 4 && level && sink->kinds[3] == TAPE_STRING && F->tape->strings[sink->data[3]].length > 2 &&
                  memcmp(F->tape->string_bytes + F->tape->strings[sink->data[3]].offset, "-W", 2) == 0)
         {
-            // A group's name isn't checked: an unknown one is clang's warning, which this path doesn't give.
+            // An unknown group is -Wunknown-warning-option's (#4333): the full pipeline's catalog answers (__has_warning's
+            // query), as pp_pragma_diagnostic reads it, -Weverything known beside it. Without the query, none is known.
+            const TapeString group = F->tape->strings[sink->data[3]];
+            const uint8_t* const name = F->tape->string_bytes + group.offset;
+            const bool everything = group.length == 12u && memcmp(name, "-Weverything", 12) == 0;
+            if (!F->request->quiet && !everything &&
+                (F->request->feature_query == NULL || F->request->feature_query(F->request->feature_context, C_TAPE_QUERY_HAS_WARNING, name, group.length) == 0))
+            {
+                front_bail(F, "a #pragma clang diagnostic of a warning group the full pipeline doesn't know (-Wunknown-warning-option)");
+            }
         }
         else
         {
