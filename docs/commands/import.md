@@ -83,6 +83,10 @@ the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and
   an odd member's padding, a member of no bytes, a member without a symbol,
   an index of several of the vector path's batches with a member's symbols
   across them, and no members), then malformed ones;
+- the section names' patterns (`import_name_matches`): each pattern's mask
+  must cover the bytes its length says, and each pattern's own name, the name
+  less its last byte and the name with a byte more, in each of the eight lanes
+  with the others empty, must match the patterns a byte compare gives;
 - archives' indexes alone (`import_archive_lazy`, and its sort,
   `import_archive_index_sorted`, on every index, in order or not): 32- and
   64-bit indexes of 1

@@ -224,6 +224,16 @@ fully audited merely because this rule was added.
   every lane of a load over memory nothing wrote, load a line of zeros instead
   (`check_input_rare_line`, and `docs/compile-time.md`'s "The rare columns
   read only where written", #628).
+- Nor are they free at lines the caches don't hold: a load masked to no lanes
+  still reads its lines. On the 9700X a batch of one row and seven loads
+  masked to no lanes took 135.6 ns where the seven addressed lines in memory
+  and 111.3 ns where they addressed the row's own (20.7 against 19.5 ns in
+  L3). Give a load that keeps no lane an address its batch reads anyway, as
+  `import_vector_sections` gives the rows past an object's last ([the
+  record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-foreign-headers-2924-2026-12-07)).
+- A masked store forwards to a load of what it wrote, in 4.33 ns for a store
+  and a load against 3.25 ns after a whole store (the same record): keep a
+  masked store where it saves a tail's branch.
 - Spell out assumptions about sentinel bytes, alignment, vector widths,
   overlap, and inactive lanes. Test empty inputs, short inputs, page edges,
   and lengths around every vector/chunk boundary.

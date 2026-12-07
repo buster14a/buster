@@ -2390,6 +2390,57 @@ static void import_test_index_check(ImportTestTally* tally, const uint64_t* offs
     arena_pop_to(arena, position);
 }
 
+// The section name patterns: each one's mask has its length's bytes, and its bytes past its length are zero, as the
+// compares of eight names take them; then each pattern's own name, that name less its last byte and that name with one
+// more, in each lane of a batch of names, matches the patterns a byte compare says and no other lane matches any.
+static void import_test_patterns(ImportTestTally* tally)
+{
+    for (uint32_t p = 0; p < IMPORT_PATTERNS; p += 1)
+    {
+        bool tables = true;
+        for (uint32_t byte = 0; byte < BUSTER_IMPORT_PATTERN_BYTES; byte += 1)
+        {
+            const bool within = byte < import_section_pattern_bytes[p];
+            tables = tables && import_section_pattern_masks[p][byte] == (within ? 0xff : 0) && (within || import_section_patterns[p][byte] == 0);
+        }
+        import_test_expect(tally, tables, "a section name pattern's mask", p);
+        for (uint32_t variant = 0; variant < 3; variant += 1)
+        {
+            char name[BUSTER_IMPORT_PATTERN_BYTES] = { 0 };
+            const uint64_t length = strlen(import_section_patterns[p]);
+            memcpy(name, import_section_patterns[p], length);
+            if (variant == 1)
+            {
+                name[length - 1] = 0;
+            }
+            else if (variant == 2 && length + 1 < BUSTER_IMPORT_PATTERN_BYTES)
+            {
+                name[length] = 'x';
+            }
+            uint64_t expected = 0;
+            for (uint32_t q = 0; q < IMPORT_PATTERNS; q += 1)
+            {
+                expected |= (uint64_t)(memcmp(name, import_section_patterns[q], import_section_pattern_bytes[q]) == 0 ? 1 : 0) << q;
+            }
+            bool same = true;
+            for (uint32_t lane = 0; lane < BUSTER_IMPORT_BATCH; lane += 1)
+            {
+                uint64_t first[BUSTER_IMPORT_BATCH] = { 0 };
+                uint64_t second[BUSTER_IMPORT_BATCH] = { 0 };
+                uint64_t found[BUSTER_IMPORT_BATCH];
+                memcpy(&first[lane], name, sizeof(uint64_t));
+                memcpy(&second[lane], name + sizeof(uint64_t), sizeof(uint64_t));
+                _mm512_storeu_si512(found, import_name_matches(_mm512_loadu_si512(first), _mm512_loadu_si512(second)));
+                for (uint32_t other = 0; other < BUSTER_IMPORT_BATCH; other += 1)
+                {
+                    same = same && found[other] == (other == lane ? expected : 0);
+                }
+            }
+            import_test_expect(tally, same, "a section name's patterns", (uint64_t)p << 8 | variant);
+        }
+    }
+}
+
 // Indices of 1 to 40 symbols and of some larger counts, of both widths, in each order: their members' offsets
 // ascending with repeats, as ar writes them; descending; all the same; ascending but for the last two; and at random,
 // from few members and from many, an 8-byte index's among them past 4 GiB and at the largest value a field holds. Then
@@ -2653,6 +2704,7 @@ static bool import_test_archives(Arena* arena)
             }
         }
     }
+    import_test_patterns(&tally);
     import_test_archive_indices(&tally, arena);
     archive.width = 0;
     built = import_test_archive(&file, &archive, arena);
