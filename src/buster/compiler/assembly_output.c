@@ -35,9 +35,10 @@
 // The writer is scalar per record and per symbol: formatting is variable-length text, and the sink is -S's alone
 // (a compile without -S runs none of it). The bulk of a large unit's text, its data's rows, goes through the vector
 // kernel; the per-record formatting is independent across functions, which a later stage can cut into chunks on lanes
-// by prefix sums of their lengths. What a record prints of its form alone, and a register's name, are tables the
-// process fills at their first use (assembly_form, assembly_register), and an append is a masked load and a store into
-// room the text holds ahead on its arena (assembly_bytes, #4277).
+// by prefix sums of their lengths. What a record prints of its form alone is a table the C driver's executable has
+// baked and any other process fills at a form's first use (assembly_form), a register's name one the process fills
+// (assembly_register), and an append is a masked load and a store into room the text holds ahead on its arena
+// (assembly_bytes, #4277).
 //
 // Layout: the API (AssemblyCode, AssemblyView, AssemblyError, AssemblyResult, assembly_print); the text (AssemblyText
 // and its appenders); names (assembly_plain_name, AssemblyNames, assembly_names, assembly_name); instructions (the
@@ -517,15 +518,45 @@ static const char* assembly_operands(uint8_t syntax)
 #define BUSTER_ASSEMBLY_FORM_IMMEDIATE 32u
 // A VEX form that yields to its EVEX siblings (x86_match_yields): `{vex}`.
 #define BUSTER_ASSEMBLY_FORM_VEX 64u
+// A form with an AT&T spelling (assembly_operands): a record of any other is its bytes.
+#define BUSTER_ASSEMBLY_FORM_SPELLED 128u
+
+// The AT&T names that stand for a form's mnemonic (assembly_form_name), a row's AssemblyForm.rename less one: Intel's
+// name, then AT&T's. The extension moves' (movzx's and movsx's, and movsxd's as movsx's), the renamed mnemonics' from
+// ASSEMBLY_RENAME_RENAMED and the x87's reversals' from ASSEMBLY_RENAME_REVERSED, the popping ones last.
+#define ASSEMBLY_RENAME_RENAMED 2
+#define ASSEMBLY_RENAME_REVERSED 13
+static const char* const assembly_renames[][2] = {
+    { "movzx", "movz" },
+    { "movsx", "movs" },
+    { "cbw", "cbtw" },
+    { "cwde", "cwtl" },
+    { "cdqe", "cltq" },
+    { "cwd", "cwtd" },
+    { "cdq", "cltd" },
+    { "cqo", "cqto" },
+    { "iretd", "iretl" },
+    { "sysretd", "sysretl" },
+    { "retfw", "lretw" },
+    { "retfd", "lretl" },
+    { "retfq", "lretq" },
+    { "fsub", "fsubr" },
+    { "fsubr", "fsub" },
+    { "fdiv", "fdivr" },
+    { "fdivr", "fdiv" },
+    { "fsubp", "fsubrp" },
+    { "fsubrp", "fsubp" },
+    { "fdivp", "fdivrp" },
+    { "fdivrp", "fdivp" },
+};
 
 typedef struct AssemblyForm AssemblyForm;
 struct AssemblyForm
 {
     // The mnemonic's name up to its letters, for a record whose rm is 0 and for any other (the x87's reversals differ):
-    // bytes of the form's mnemonic, of a renamed one's or of a literal.
-    const char* name[2];
-    // Its operands in the Intel order (assembly_operands), 0 for a form without an AT&T spelling.
-    const char* operands;
+    // the form's mnemonic (0) or an AT&T name (assembly_renames' row plus one), and its bytes' count. A row holds no
+    // address, so that the bake can write it (#590: a PIE's verifier loads it elsewhere).
+    uint8_t rename[2];
     uint8_t name_length[2];
     char letters[2];
     uint8_t letters_length;
@@ -534,17 +565,20 @@ struct AssemblyForm
     uint8_t flags;
 };
 
-// The table, a row for each form row, which each fills at the process's first record of the form (assembly_form). Its
-// facts are the form's alone, the same for every unit, so every printing in the process shares them, with no scratch
-// of its own (an explicit --tape's unit prints within a 128 KB scratch arena, c_checker_driver.c's lean arenas), and its
-// pages are mapped as its rows are found. A row's state orders its filling for printings on several threads:
-// ASSEMBLY_FORM_EMPTY, then ASSEMBLY_FORM_FILLING for the one thread that fills it, then ASSEMBLY_FORM_READY, after which
-// it is only read.
+// The table, a row for each form row. Its facts are the form's alone, the same for every unit, so every printing in the
+// process shares them, with no scratch of its own (an explicit --tape's unit prints within a 128 KB scratch arena,
+// c_checker_driver.c's lean arenas). The checker's unit, the C driver's, has it baked (baked.h, #590:
+// assembly_forms_initialize fills every row), since a process filling a unit's rows at their first records was 7.3% of
+// musl's tape -S and 8.1% of Lua's on the 9700X (tape-s-forms-4277-2026-12-07). Where it isn't baked (a PIE,
+// BUSTER_BAKE=0, another unit's copy) a row is filled at the process's first record of its form (assembly_form), and the
+// row's state orders that for printings on several threads: ASSEMBLY_FORM_EMPTY, then ASSEMBLY_FORM_FILLING for the one
+// thread that fills it, then ASSEMBLY_FORM_READY, after which it is only read.
 #define ASSEMBLY_FORM_EMPTY 0
 #define ASSEMBLY_FORM_FILLING 1
 #define ASSEMBLY_FORM_READY 2
-static AssemblyForm assembly_form_rows[X86_FORM_COUNT];
-static uint8_t assembly_form_states[X86_FORM_COUNT];
+static BUSTER_BAKED_UNIT AssemblyForm assembly_form_rows[X86_FORM_COUNT];
+static BUSTER_BAKED_UNIT uint8_t assembly_form_states[X86_FORM_COUNT];
+static BUSTER_BAKED_UNIT bool assembly_forms_ready;
 
 // The mnemonic's name for a record whose rm is 0 or isn't (`rm`), and its letters: the extension moves' widths, the string
 // instructions' l and the x87's 16-bit environment's s. Returns whether a size suffix may follow: not after a renamed
@@ -559,7 +593,7 @@ static bool assembly_form_name(AssemblyForm* facts, const X86FormDescription* fo
     {
         static const char letters[] = "?bw?l???q";
         const uint32_t destination = 1u << ((form->reg & BUSTER_X86_OPERAND_CLASS) - BUSTER_X86_CLASS_GPR8);
-        facts->name[rm] = zero ? "movz" : "movs";
+        facts->rename[rm] = zero ? 1 : 2;
         facts->name_length[rm] = 4;
         facts->letters[0] = letters[form->operand_bytes & 15];
         facts->letters[1] = letters[destination & 15];
@@ -568,39 +602,20 @@ static bool assembly_form_name(AssemblyForm* facts, const X86FormDescription* fo
     }
     else
     {
-        static const char* const renamed[][2] = {
-            { "cbw", "cbtw" },
-            { "cwde", "cwtl" },
-            { "cdqe", "cltq" },
-            { "cwd", "cwtd" },
-            { "cdq", "cltd" },
-            { "cqo", "cqto" },
-            { "iretd", "iretl" },
-            { "sysretd", "sysretl" },
-            { "retfw", "lretw" },
-            { "retfd", "lretl" },
-            { "retfq", "lretq" },
-        };
-        static const char* const reversed[][2] = {
-            { "fsub", "fsubr" },
-            { "fsubr", "fsub" },
-            { "fdiv", "fdivr" },
-            { "fdivr", "fdiv" },
-            { "fsubp", "fsubrp" },
-            { "fsubrp", "fsubp" },
-            { "fdivp", "fdivrp" },
-            { "fdivrp", "fdivp" },
-        };
-        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(renamed); i += 1)
+        uint32_t rename = 0;
+        for (uint32_t i = ASSEMBLY_RENAME_RENAMED; i < ASSEMBLY_RENAME_REVERSED; i += 1)
         {
-            const bool match = strcmp(mnemonic, renamed[i][0]) == 0;
-            mnemonic = match ? renamed[i][1] : mnemonic;
+            const bool match = strcmp(mnemonic, assembly_renames[i][0]) == 0;
+            rename = match ? i + 1 : rename;
+            mnemonic = match ? assembly_renames[i][1] : mnemonic;
             suffix = suffix && !match;
         }
-        for (uint32_t i = 0; form->syntax == X86_SYNTAX_RM_ST && i < BUSTER_ARRAY_LENGTH(reversed); i += 1)
+        for (uint32_t i = ASSEMBLY_RENAME_REVERSED; form->syntax == X86_SYNTAX_RM_ST && i < BUSTER_ARRAY_LENGTH(assembly_renames); i += 1)
         {
-            const bool popping = i >= 4;
-            mnemonic = strcmp(form->mnemonic, reversed[i][0]) == 0 && (popping || rm != 0) ? reversed[i][1] : mnemonic;
+            const bool popping = i >= ASSEMBLY_RENAME_REVERSED + 4;
+            const bool match = strcmp(form->mnemonic, assembly_renames[i][0]) == 0 && (popping || rm != 0);
+            rename = match ? i + 1 : rename;
+            mnemonic = match ? assembly_renames[i][1] : mnemonic;
         }
         const uint64_t length = strlen(mnemonic);
         // The x87's 16-bit environment and state forms (fnstenvw, frstorw): AT&T's s for the w (fnstenvs).
@@ -609,7 +624,7 @@ static bool assembly_form_name(AssemblyForm* facts, const X86FormDescription* fo
         const bool string = form->syntax == X86_SYNTAX_NONE && length >= 4 && mnemonic[length - 1] == 'd' &&
                             (strncmp(tail, "movs", 4) == 0 || strncmp(tail, "cmps", 4) == 0 || strncmp(tail, "lods", 4) == 0 || strncmp(tail, "stos", 4) == 0 ||
                              strncmp(tail, "scas", 4) == 0 || strncmp(tail, "outs", 4) == 0 || strncmp(mnemonic + length - 4, "ins", 3) == 0);
-        facts->name[rm] = mnemonic;
+        facts->rename[rm] = (uint8_t)rename;
         facts->name_length[rm] = (uint8_t)(length - (string || environment ? 1 : 0));
         if (string || environment)
         {
@@ -672,7 +687,8 @@ static void assembly_form_suffix(AssemblyForm* facts, const X86FormDescription* 
 static void assembly_form_facts(AssemblyForm* facts, uint32_t row)
 {
     const X86FormDescription* form = &x86_form_descriptions[row];
-    *facts = (AssemblyForm){ .operands = assembly_operands(form->syntax) };
+    const char* operands = assembly_operands(form->syntax);
+    *facts = (AssemblyForm){ .flags = operands != 0 ? BUSTER_ASSEMBLY_FORM_SPELLED : 0 };
     const bool suffix = assembly_form_name(facts, form, 0);
     assembly_form_name(facts, form, 1);
     if (suffix)
@@ -685,9 +701,9 @@ static void assembly_form_facts(AssemblyForm* facts, uint32_t row)
                           ((length >= 3 && strcmp(mnemonic + length - 3, "jmp") == 0) || (length >= 4 && strcmp(mnemonic + length - 4, "call") == 0));
     const bool bnd = strncmp(mnemonic, "bnd ", 4) == 0 || strstr(mnemonic, " bnd ") != 0;
     const bool move = strncmp(mnemonic, "mov", 3) == 0 || strncmp(mnemonic, "vmov", 4) == 0;
-    const bool immediate = facts->operands != 0 && strchr(facts->operands, 'i') != 0;
+    const bool immediate = operands != 0 && strchr(operands, 'i') != 0;
     const bool vex = form->family == BUSTER_X86_FAMILY_VEX && x86_match_yields(row);
-    facts->operand_count = (uint8_t)(facts->operands != 0 ? strlen(facts->operands) : 0);
+    facts->operand_count = (uint8_t)(operands != 0 ? strlen(operands) : 0);
     facts->flags |= (indirect ? BUSTER_ASSEMBLY_FORM_INDIRECT : 0) | (bnd ? BUSTER_ASSEMBLY_FORM_BND : 0) | (move ? BUSTER_ASSEMBLY_FORM_MOVE : 0) |
                     (immediate ? BUSTER_ASSEMBLY_FORM_IMMEDIATE : 0) | (vex ? BUSTER_ASSEMBLY_FORM_VEX : 0);
 }
@@ -718,6 +734,27 @@ static const AssemblyForm* assembly_form(const X86FormDescription* form)
     }
     return &assembly_form_rows[row];
 }
+
+// The mnemonic's bytes a record of the form prints, for a record whose rm is 0 or isn't (`variant`): name_length of them.
+static const char* assembly_form_spelling(const X86FormDescription* form, const AssemblyForm* facts, uint32_t variant)
+{
+    const uint32_t rename = facts->rename[variant];
+    return rename != 0 ? assembly_renames[rename - 1][1] : form->mnemonic;
+}
+
+#if !defined(BUSTER_UNIT) || BUSTER_SOURCE_CONSUMER
+// Every row of the table, which the bake runs (bake_build, baked.c, in the units main.c includes it in) so that the C
+// driver's executable starts with them.
+static bool assembly_forms_initialize(void)
+{
+    for (uint32_t row = 0; row < X86_FORM_COUNT; row += 1)
+    {
+        assembly_form_fill(row);
+    }
+    assembly_forms_ready = true;
+    return true;
+}
+#endif
 
 // Each register's AT&T name (assembly_register_token) by operand class and number, 0 before the process's first operand
 // of it: a token any thread may fill, each with the same bytes.
@@ -1007,13 +1044,13 @@ static bool assembly_instruction(AssemblyText* text, const Link* link, const Ass
 {
     const X86FormDescription* form = x86_form_description(record->form);
     const AssemblyForm* facts = assembly_form(form);
-    const char* operands = facts->operands;
+    const char* operands = assembly_operands(form->syntax);
     const bool memory = (record->mode & BUSTER_X86_MODE_MEMORY) != 0;
     // The callers split a relocated record GNU as encodes otherwise into bytes and symbolic fields before this point.
     const bool otherwise = assembly_escaped(record, form, facts, immediate->present);
     const bool referenced = displacement->present || immediate->present;
     const bool escaped = otherwise && !referenced;
-    bool spelled = operands != 0;
+    bool spelled = (facts->flags & BUSTER_ASSEMBLY_FORM_SPELLED) != 0;
     if (escaped)
     {
         BUSTER_ASSEMBLY_LITERAL(text, "\t# ");
@@ -1037,7 +1074,7 @@ static bool assembly_instruction(AssemblyText* text, const Link* link, const Ass
         BUSTER_ASSEMBLY_LITERAL_IF(text, near || (record->mode & BUSTER_X86_MODE_DISP32), "{disp32} ");
         // The mnemonic (the x87's reversal by rm), and its letters where they follow on this record.
         const uint32_t variant = record->rm != 0;
-        assembly_bytes(text, facts->name[variant], facts->name_length[variant]);
+        assembly_bytes(text, assembly_form_spelling(form, facts, variant), facts->name_length[variant]);
         const bool lettered = (facts->flags & BUSTER_ASSEMBLY_FORM_LETTERS) != 0 || ((facts->flags & BUSTER_ASSEMBLY_FORM_LETTERS_MEMORY) != 0 && memory);
         assembly_bytes(text, facts->letters, lettered ? facts->letters_length : 0);
         const bool indirect = (facts->flags & BUSTER_ASSEMBLY_FORM_INDIRECT) != 0;

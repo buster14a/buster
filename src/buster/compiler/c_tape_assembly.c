@@ -705,7 +705,7 @@ static bool tape_assembly_decode(TapeAssembly* assembly, uint32_t section, const
         }
         const X86FormDescription* form = x86_form_description(instruction->form);
         const AssemblyForm* facts = assembly_form(form);
-        const bool spelled = same && facts->operands != NULL;
+        const bool spelled = same && (facts->flags & BUSTER_ASSEMBLY_FORM_SPELLED) != 0;
         const bool otherwise = assembly_direction(instruction, form, facts) != ASSEMBLY_DIRECTION_NONE || tape_assembly_assemblers_differ(instruction, form);
         code->state[r] = spelled ? (otherwise ? BUSTER_TAPE_ASSEMBLY_COMMENTED : BUSTER_TAPE_ASSEMBLY_SPELLED) : 0;
     }
