@@ -770,6 +770,40 @@ Labels, declarations and expression state retain their source order. For
 mixed fragments, branch promotions remain an ordered pass, sixteen events at a
 time up to each event that changes size; layout timings include it. No claim is made that a stage cannot be vectorized further.
 
+A directive is found by number (#4363, `asm_directive_number`). The statement's
+name is loaded once under a mask; its first eight bytes are compared with every
+directive's, eight keys at a time, and the whole name, 32 bytes with its zeros,
+then decides among the few with that key (the `.cfi_def_cfa`s share one).
+`asm_directive` and `asm_cfi_directive` branch on the number. Before, they
+compared the name with one directive after another, a `strlen` and a `memcmp`
+each: fifty before a `.long` or a `.uleb128` was known, which a debug section
+has a million of. A name in an expression or a label is hashed once
+(`asm_name_hash`) for the two questions asked of it, whether a section has that
+name and which symbol it is; a plain section's hash is its name's own.
+On the 9700X the two took the parse of sqlite3.c by `gcc -O2 -g` from 806 ms
+to 677 ms of a whole `assemble`'s 1,208 ms, and the parse of sqlite3.c and
+`lvm.c` without debug information to 0.87 to 0.91 of main's
+([record](https://github.com/buster14a/buster-performance/tree/27aff5aac/docs/measurements/assembler-names-4363-3452-2026-12-07)).
+
+An instruction's mnemonic is worked out once a spelling (#3452, `AsmMnemonic`).
+What `asm_instruction` asks of the name is the same for every instruction that
+spells it: the catalogue's name behind an alias (`sal`, `je`), an AT&T suffix
+and the width it gives, a compare's predicate, and whether it is a branch, a
+shift, an exchange, LEA or an x87 instruction. The parser keeps those under the
+name's 31 bytes and its syntax, in a table it probes with one masked load and
+one 32-byte compare; AT&T's `movq` takes one more bit, whether a vector
+register is among its operands. Only the first instruction of a spelling walks
+the chain of name comparisons: sqlite3.c by `gcc -O2` has 218,692 instructions
+of 205 spellings. A prefix that takes the next word (`lock`, `rep`, `notrack`,
+`bnd`) and a string instruction, whose operands may name its size, are worked
+out each time, as before.
+With the table, sqlite3.c by `gcc -O2` parses in 26.5 ms where main took
+43.0 ms, and assembles in 76.8 ms where it took 92.9 ms; with debug information
+it assembles in 1,036 ms where it took 1,208 ms. `benchmark-assembler`'s AT&T
+rows parse in 0.55 to 0.73 of main's time, and no workload is slower at any
+size
+([record](https://github.com/buster14a/buster-performance/tree/27aff5aac/docs/measurements/assembler-names-4363-3452-2026-12-07)).
+
 The register tables use Zen 5's measured
 [`VPERMW`](https://uops.info/html-instr/VPERMW_ZMM_ZMM_ZMM.html) cost:
 one micro-op, four-cycle register latency and 0.50-cycle reciprocal throughput.

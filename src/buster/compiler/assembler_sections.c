@@ -3,10 +3,16 @@
 // Assembly section identities survive layout as one atom each. The optional writer descriptors preserve their
 // original names/flags/entry widths without changing the shared Link classes or the writer's default grouping.
 
+// A section's hash from its name's (asm_name_hash): a plain section's, with no group, link, unique ID or retain flag,
+// is its name's own, so a symbol reference's one hash finds both.
+static uint64_t asm_section_mix(uint64_t hash, uint32_t group, uint32_t linked_symbol, uint64_t unique, uint64_t flags)
+{
+    return hash ^ (group * UINT64_C(0x9e3779b97f4a7c15)) ^ (linked_symbol * UINT64_C(0xc2b2ae3d27d4eb4f)) ^ (unique * UINT64_C(0x165667b19e3779f9)) ^ (flags & SHF_GNU_RETAIN);
+}
+
 static uint64_t asm_section_hash(String8 name, uint32_t group, uint32_t linked_symbol, uint64_t unique, uint64_t flags)
 {
-    return link_hash((const uint8_t*)name.pointer, name.length) ^ (group * UINT64_C(0x9e3779b97f4a7c15)) ^
-           (linked_symbol * UINT64_C(0xc2b2ae3d27d4eb4f)) ^ (unique * UINT64_C(0x165667b19e3779f9)) ^ (flags & SHF_GNU_RETAIN);
+    return asm_section_mix(asm_name_hash(name), group, linked_symbol, unique, flags);
 }
 
 static void asm_section_index(AsmParser* parser, uint32_t id)
@@ -91,12 +97,12 @@ static void asm_section_index(AsmParser* parser, uint32_t id)
     }
 }
 
-static uint32_t asm_find_latest_section(const AsmParser* parser, String8 name)
+static uint32_t asm_find_latest_section(const AsmParser* parser, String8 name, uint64_t hash)
 {
     uint32_t result = 0;
     if (parser->section_name_slots != 0)
     {
-        uint32_t slot = link_hash((const uint8_t*)name.pointer, name.length) & parser->section_name_mask;
+        uint32_t slot = hash & parser->section_name_mask;
         result = parser->section_name_slots[slot];
         while (result != 0)
         {
@@ -182,9 +188,9 @@ static bool asm_section_prefix(String8 name, const char* prefix)
     return name.length >= length && memcmp(name.pointer, prefix, length) == 0;
 }
 
-static uint32_t asm_find_section_variant(const AsmParser* parser, String8 name, uint32_t group, uint32_t linked_symbol, uint64_t unique, uint64_t flags)
+static uint32_t asm_find_section_mixed(const AsmParser* parser, String8 name, uint64_t hash, uint32_t group, uint32_t linked_symbol, uint64_t unique, uint64_t flags)
 {
-    uint32_t slot = asm_section_hash(name, group, linked_symbol, unique, flags) & parser->section_mask;
+    uint32_t slot = asm_section_mix(hash, group, linked_symbol, unique, flags) & parser->section_mask;
     uint32_t result = parser->section_slots[slot];
     while (result != 0)
     {
@@ -202,9 +208,20 @@ static uint32_t asm_find_section_variant(const AsmParser* parser, String8 name, 
     return result;
 }
 
+static uint32_t asm_find_section_variant(const AsmParser* parser, String8 name, uint32_t group, uint32_t linked_symbol, uint64_t unique, uint64_t flags)
+{
+    return asm_find_section_mixed(parser, name, asm_name_hash(name), group, linked_symbol, unique, flags);
+}
+
 static uint32_t asm_find_section(const AsmParser* parser, String8 name, uint32_t group)
 {
     return asm_find_section_variant(parser, name, group, 0, 0, 0);
+}
+
+// The plain section of a name whose hash the caller has.
+static uint32_t asm_find_section_hashed(const AsmParser* parser, String8 name, uint64_t hash)
+{
+    return asm_find_section_mixed(parser, name, hash, 0, 0, 0, 0);
 }
 
 static uint32_t asm_section_link_target(AsmParser* parser, uint32_t end, uint32_t location)

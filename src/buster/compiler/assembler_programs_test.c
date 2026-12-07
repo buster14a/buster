@@ -344,6 +344,161 @@ static void asm_test_leb_programs(AsmTest* test, const char* directory, bool cro
     test->digesting = digesting;
 }
 
+// #3452: an instruction's bytes don't depend on whether its mnemonic's facts came from the parser's table
+// (asm_mnemonic_find) or were worked out, as the first of each spelling's are, and every prefixed or string
+// instruction's. Each statement alone, where its mnemonic is new, and then all of them in one source, in order and
+// reversed and in both syntaxes: there a spelling comes back with other operands (a shift by 1, by CL and by a count;
+// movq of general and of vector registers; an exchange either way round; an x87 instruction with and without its
+// stack registers), in the other syntax, and after the table has grown. GNU as gives each list the same bytes.
+static void asm_test_mnemonic_table(AsmTest* test)
+{
+    static const char* const att[] = {
+        "addq %rax,%rbx", "addl %eax,%ebx", "add %al,%bl", "addq $1,(%rdi)", "shll %eax", "shll $3,%eax",
+        "shll %cl,%eax", "shl %cl,%eax", "sarq %rdx", "rcrl %ecx", "shldl %cl,%eax,%ebx", "movq %rax,%rbx",
+        "movq %xmm0,%rax", "movq %rax,%xmm1", "movq (%rdi),%xmm2", "movq 8(%rsp),%rcx", "xchg %rax,%rcx",
+        "xchg %rcx,%rax", "xchgl %eax,%edx", "leaq 8(%rdi),%rax", "leal 4(%rsi),%ecx", "movzbl (%rdi),%eax",
+        "movzbl %cl,%edx", "movslq %ecx,%rax", "movsbw %al,%cx", "fadd", "fadd %st(2)", "faddp", "fadds (%rdi)",
+        "faddl (%rdi)", "fildll (%rsi)", "fildl (%rsi)", "fxch", "fsub %st,%st(1)", "cmpltsd %xmm2,%xmm1",
+        "cmpltsd (%rdi),%xmm3", "sete %al", "setz %cl", "cmovzl %eax,%ebx", "cmovel %ecx,%edx", "cltq", "cqto",
+        "cltd", "call *%rax", "jmp *%rcx", "callq *(%rdi)", "pushq %rbx", "popq %rbx", "push %r12",
+        "cvtsi2sdl %eax,%xmm0", "cvtsi2sdq %rax,%xmm0", "cvttsd2si %xmm0,%eax", "rep movsb", "movsl",
+        "movsd %xmm0,%xmm1", "movsd (%rsi),%xmm1", "movss %xmm0,%xmm1", "lock addl $1,(%rdi)",
+        "lock xaddq %rax,(%rdi)", "nop", "ret",
+    };
+    static const char* const intel[] = {
+        "add rbx,rax", "add ebx,eax", "add qword ptr [rdi],1", "shl eax", "shl eax,3", "shl eax,cl", "sar rdx",
+        "movq rax,xmm0", "movq xmm1,rax", "movq xmm2,qword ptr [rdi]", "xchg rax,rcx", "xchg rcx,rax",
+        "lea rax,[rdi+8]", "movzx eax,byte ptr [rdi]", "movsx rax,ecx", "movsxd rax,ecx", "fadd st(2)", "fxch",
+        "fild qword ptr [rsi]", "cmpltsd xmm1,xmm2", "sete al", "setz cl", "cmovz ebx,eax", "cdqe", "call rax",
+        "jmp rcx", "push rbx", "rep movsb", "movsd xmm1,xmm0", "lock add dword ptr [rdi],1", "nop", "ret",
+    };
+    static const char* const syntax[] = { ".att_syntax prefix\n", ".intel_syntax noprefix\n" };
+    static const char* const* const statements[] = { att, intel };
+    static const uint32_t counts[] = { BUSTER_ARRAY_LENGTH(att), BUSTER_ARRAY_LENGTH(intel) };
+    static char source[16384];
+    static uint8_t expected[4096];
+    static uint8_t bytes[2][BUSTER_ARRAY_LENGTH(att)][16];
+    static uint8_t sizes[2][BUSTER_ARRAY_LENGTH(att)];
+    bool alone = true;
+    for (uint32_t s = 0; s < 2; s += 1)
+    {
+        for (uint32_t i = 0; i < counts[s]; i += 1)
+        {
+            const int length = snprintf(source, sizeof(source), ".text\n%s%s\n", syntax[s], statements[s][i]);
+            const AsmResult result = asm_test_pair(test, (String8){ .pointer = source, .length = (uint64_t)length }, 1, 0);
+            const bool assembled = result.error == 0 && result.link.atoms.count > 1 && result.link.atoms.size[1] - 1 < 15;
+            sizes[s][i] = assembled ? (uint8_t)result.link.atoms.size[1] : 0;
+            if (assembled)
+            {
+                memcpy(bytes[s][i], result.link.atoms.bytes[1], sizes[s][i]);
+            }
+            else if (alone)
+            {
+                fprintf(stderr, "assembler: the mnemonic table's fixture: %s\n", statements[s][i]);
+            }
+            alone &= assembled;
+        }
+    }
+    asm_test_check(test, alone, "each instruction of the mnemonic table's fixture assembles alone", 0);
+    uint32_t length = (uint32_t)snprintf(source, sizeof(source), ".text\n");
+    uint32_t size = 0;
+    for (uint32_t pass = 0; pass < 4; pass += 1)
+    {
+        const uint32_t s = pass & 1;
+        length += (uint32_t)snprintf(source + length, sizeof(source) - length, "%s", syntax[s]);
+        for (uint32_t i = 0; i < counts[s]; i += 1)
+        {
+            const uint32_t at = pass < 2 ? i : counts[s] - 1 - i;
+            length += (uint32_t)snprintf(source + length, sizeof(source) - length, "%s\n", statements[s][at]);
+            memcpy(expected + size, bytes[s][at], sizes[s][at]);
+            size += sizes[s][at];
+        }
+    }
+    const AsmResult result = asm_test_pair(test, (String8){ .pointer = source, .length = length }, 1, 0);
+    const bool same = alone && result.error == 0 && result.link.atoms.count > 1 && result.link.atoms.size[1] == size && memcmp(result.link.atoms.bytes[1], expected, size) == 0;
+    asm_test_check(test, same, "an instruction's bytes are the same with its mnemonic's facts from the table", result.error);
+}
+
+// The directives' numbers (#4363): every name gives its own, and a name that isn't one gives none, whether it is a
+// directive's with a byte more, a byte fewer or its last byte changed (the names that share their first eight bytes
+// differ only after them), or longer than any. The expected number is the table read a name at a time. Each spelling
+// ends its allocation, so that a read past the token is one past the block.
+static void asm_test_directive_numbers(AsmTest* test)
+{
+    bool exact = true;
+    bool near = true;
+    for (uint32_t number = 1; number < ASM_DOT_COUNT; number += 1)
+    {
+        const uint64_t length = strlen(asm_dot_names[number]);
+        for (uint32_t form = 0; form < 5; form += 1)
+        {
+            char spelling[48] = ".";
+            memcpy(spelling + 1, asm_dot_names[number], length);
+            uint64_t size = length + 1;
+            if (form == 1)
+            {
+                spelling[size++] = 'x';
+            }
+            else if (form == 2)
+            {
+                size -= 1;
+            }
+            else if (form == 3)
+            {
+                spelling[size - 1] = spelling[size - 1] == 'z' ? 'y' : 'z';
+            }
+            else if (form == 4)
+            {
+                memset(spelling + size, 'a', sizeof(spelling) - size);
+                size = 40;
+            }
+            uint32_t expected = ASM_DOT_NONE;
+            for (uint32_t other = 1; other < ASM_DOT_COUNT; other += 1)
+            {
+                expected = strlen(asm_dot_names[other]) == size - 1 && memcmp(asm_dot_names[other], spelling + 1, size - 1) == 0 ? other : expected;
+            }
+            char* text = malloc(size);
+            if (text != 0)
+            {
+                memcpy(text, spelling, size);
+                AsmToken token = {
+                    .end = (uint32_t)size,
+                    .kind = BUSTER_ASM_WORD,
+                };
+                AsmParser parser = {
+                    .source = {
+                        .pointer = text,
+                        .length = size,
+                    },
+                    .tokens = &token,
+                };
+                const uint32_t found = asm_directive_number(&parser, 0);
+                exact &= form != 0 || found == number;
+                near &= found == expected;
+                free(text);
+            }
+        }
+    }
+    asm_test_check(test, exact, "every directive's name gives its number", 0);
+    asm_test_check(test, near, "a name beside a directive's gives the number of the directive it is, or none", 0);
+    static const char* const refused[] = {
+        ".text\n.uleb1289 1\n",
+        ".text\n.lo 1\n",
+        ".text\n.p2alignp2alignp2alignp2alignp2align 4\n",
+        ".text\n.cfi_startproc\n.cfi_def_cfa_offsex 16\n.cfi_endproc\n",
+        ".text\n.cfi_startprocc\n",
+    };
+    // The refused sources stay out of the suite's digest, as the programs before them do.
+    const uint64_t digest = test->digest;
+    const bool digesting = test->digesting;
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(refused); i += 1)
+    {
+        asm_test_pair(test, (String8){ .pointer = (char*)refused[i], .length = strlen(refused[i]) }, 0, X86_ARCH_BASELINE);
+    }
+    test->digest = digest;
+    test->digesting = digesting;
+}
+
 // A jump table as GCC's -O2 PIE code writes one (#1115): label differences whose subtrahend is the table's own label in
 // .rodata and whose minuend is .text's, which GNU as makes PC-relative relocations of the minuend; with an undefined
 // minuend, `.`, an addend, and `.quad`'s PC64.
@@ -529,6 +684,8 @@ static void asm_test_issue_fixtures(AsmTest* test, const char* directory, bool c
     asm_test_groups(test, directory, cross_check);
     asm_test_relax_programs(test, directory, cross_check);
     asm_test_leb_programs(test, directory, cross_check);
+    asm_test_directive_numbers(test);
+    asm_test_mnemonic_table(test);
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(accepted); i += 1)
     {
         if (cross_check)

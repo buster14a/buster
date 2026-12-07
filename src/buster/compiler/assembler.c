@@ -202,6 +202,39 @@ struct AsmInstruction
     bool address32;
 };
 
+// What a mnemonic's spelling says of its instruction (#3452, asm_mnemonic_find): the catalogue's name of it, the
+// width and predicate its spelling carries, and which of the parser's rules it takes. An instruction's first of a
+// spelling works these out by comparing names; the others read them here.
+typedef struct AsmMnemonic AsmMnemonic;
+struct AsmMnemonic
+{
+    // The mnemonic as written, in 31 bytes with its zeros, then the syntax it was read in: the key.
+    uint8_t key[32];
+    String8 name;
+    int32_t predicate;
+    uint8_t width;
+    uint8_t source_width;
+    uint16_t flags;
+} __attribute__((aligned(64)));
+
+_Static_assert(sizeof(AsmMnemonic) == 64, "a mnemonic's facts are one cache line");
+
+#define BUSTER_ASM_MNEMONIC_USED 1u
+// The parser checks each operand's width against the suffix's.
+#define BUSTER_ASM_MNEMONIC_CHECKED 2u
+// An AT&T suffix gave the width, which the matcher checks against each form.
+#define BUSTER_ASM_MNEMONIC_SUFFIXED 4u
+// LEA: its memory operand is an address, and its suffix sizes the destination alone.
+#define BUSTER_ASM_MNEMONIC_ADDRESS 8u
+#define BUSTER_ASM_MNEMONIC_BRANCH 16u
+// A shift or double shift, whose AT&T count may be %cl beside a suffix of another width.
+#define BUSTER_ASM_MNEMONIC_COUNTED 32u
+// A shift or rotate, which shifts one operand by 1.
+#define BUSTER_ASM_MNEMONIC_SHIFT 64u
+#define BUSTER_ASM_MNEMONIC_XCHG 128u
+// An x87 name, whose stack operands asm_x87_operands completes.
+#define BUSTER_ASM_MNEMONIC_X87 256u
+
 typedef struct AsmOptions AsmOptions;
 struct AsmOptions
 {
@@ -408,6 +441,13 @@ struct AsmParser
     AsmInstruction* instructions;
     uint32_t* symbol_slots;
     uint32_t symbol_mask;
+    // The directives' keys (asm_directive_number), built at the source's first directive.
+    uint64_t dot_keys[72] __attribute__((aligned(64)));
+    bool dot_ready;
+    // The mnemonics met so far, by spelling and syntax (asm_mnemonic_find): a power of two of slots, at most half used.
+    AsmMnemonic* mnemonics;
+    uint32_t mnemonic_slots;
+    uint32_t mnemonic_count;
     uint32_t token_count;
     uint32_t at;
     uint32_t capacity;
@@ -914,12 +954,25 @@ static uint32_t asm_fragment(AsmParser* parser, uint8_t kind, uint32_t location)
 }
 
 static uint32_t asm_find_section(const AsmParser* parser, String8 name, uint32_t group);
-static uint32_t asm_find_latest_section(const AsmParser* parser, String8 name);
+static uint32_t asm_find_section_hashed(const AsmParser* parser, String8 name, uint64_t hash);
+static uint32_t asm_find_latest_section(const AsmParser* parser, String8 name, uint64_t hash);
 static void asm_line_instruction(AsmParser* parser, uint32_t location);
+
+// A name's hash, which the section tables and the symbol table all start from: a reference that asks both whether the
+// name is a section's and which symbol it is hashes it once (#4363).
+static uint64_t asm_name_hash(String8 name)
+{
+    return link_hash((const uint8_t*)name.pointer, name.length);
+}
+
+static uint32_t asm_name_section_hashed(const AsmParser* parser, String8 name, uint64_t hash)
+{
+    return parser->code ? 0 : parser->section_name_slots != 0 ? asm_find_latest_section(parser, name, hash) : asm_find_section_hashed(parser, name, hash);
+}
 
 static uint32_t asm_name_section(const AsmParser* parser, String8 name)
 {
-    return parser->code ? 0 : parser->section_name_slots != 0 ? asm_find_latest_section(parser, name) : asm_find_section(parser, name, 0);
+    return asm_name_section_hashed(parser, name, asm_name_hash(name));
 }
 
 // An ordinary or grouped section reserves its spelling. A linked-order table can instead share a symbol's name.
@@ -928,10 +981,15 @@ static bool asm_section_binds_name(const AsmParser* parser, uint32_t section)
     return section != 0 && (parser->section_name_slots == 0 || parser->sections[section].name_binds_section);
 }
 
+static uint32_t asm_symbol_section_hashed(const AsmParser* parser, String8 name, uint64_t hash)
+{
+    const uint32_t section = asm_name_section_hashed(parser, name, hash);
+    return asm_section_binds_name(parser, section) ? section : 0;
+}
+
 static uint32_t asm_symbol_section(const AsmParser* parser, String8 name)
 {
-    const uint32_t section = asm_name_section(parser, name);
-    return asm_section_binds_name(parser, section) ? section : 0;
+    return asm_symbol_section_hashed(parser, name, asm_name_hash(name));
 }
 
 static bool asm_symbol_name_valid(String8 name)
@@ -939,9 +997,9 @@ static bool asm_symbol_name_valid(String8 name)
     return name.length != 0 && !(name.pointer[0] >= '0' && name.pointer[0] <= '9') && !(name.length == 1 && name.pointer[0] == '.');
 }
 
-static uint32_t asm_symbol_slot(const AsmParser* parser, String8 name, bool internal)
+static uint32_t asm_symbol_slot_hashed(const AsmParser* parser, String8 name, uint64_t hash, bool internal)
 {
-    uint32_t slot = (link_hash((const uint8_t*)name.pointer, name.length) ^ (internal ? 0x9e3779b9u : 0)) & parser->symbol_mask;
+    uint32_t slot = (hash ^ (internal ? 0x9e3779b9u : 0)) & parser->symbol_mask;
     while (parser->symbol_slots[slot] != 0)
     {
         const AsmSymbol* symbol = &parser->symbols[parser->symbol_slots[slot]];
@@ -954,13 +1012,18 @@ static uint32_t asm_symbol_slot(const AsmParser* parser, String8 name, bool inte
     return slot;
 }
 
-static uint32_t asm_symbol_scoped(AsmParser* parser, String8 name, uint32_t location, bool internal, bool section_only)
+static uint32_t asm_symbol_slot(const AsmParser* parser, String8 name, bool internal)
+{
+    return asm_symbol_slot_hashed(parser, name, asm_name_hash(name), internal);
+}
+
+static uint32_t asm_symbol_scoped_hashed(AsmParser* parser, String8 name, uint64_t hash, uint32_t location, bool internal, bool section_only)
 {
     if (!section_only && !asm_symbol_name_valid(name))
     {
         asm_fail(parser, location, "invalid symbol name");
     }
-    const uint32_t slot = asm_symbol_slot(parser, name, internal);
+    const uint32_t slot = asm_symbol_slot_hashed(parser, name, hash, internal);
     uint32_t result = parser->symbol_slots[slot];
     if (result == 0)
     {
@@ -980,7 +1043,7 @@ static uint32_t asm_symbol_scoped(AsmParser* parser, String8 name, uint32_t loca
             };
             if (!internal && name.length != 0 && name.pointer[0] == '.')
             {
-                const uint32_t section = asm_find_section(parser, name, 0);
+                const uint32_t section = asm_find_section_hashed(parser, name, hash);
                 parser->symbols[result].section_start = section != 0;
                 parser->symbols[result].section_index = section;
             }
@@ -988,6 +1051,11 @@ static uint32_t asm_symbol_scoped(AsmParser* parser, String8 name, uint32_t loca
         }
     }
     return result;
+}
+
+static uint32_t asm_symbol_scoped(AsmParser* parser, String8 name, uint32_t location, bool internal, bool section_only)
+{
+    return asm_symbol_scoped_hashed(parser, name, asm_name_hash(name), location, internal, section_only);
 }
 
 static void asm_pending_section_name(AsmParser* parser, uint32_t id)
@@ -1037,11 +1105,16 @@ static void asm_bind_forward_section(AsmParser* parser, String8 name, uint32_t s
     }
 }
 
-static uint32_t asm_symbol(AsmParser* parser, String8 name, uint32_t location)
+static uint32_t asm_symbol_hashed(AsmParser* parser, String8 name, uint64_t hash, uint32_t location)
 {
-    const uint32_t result = asm_symbol_scoped(parser, name, location, false, false);
+    const uint32_t result = asm_symbol_scoped_hashed(parser, name, hash, location, false, false);
     parser->symbols[result].ordinary = true;
     return result;
+}
+
+static uint32_t asm_symbol(AsmParser* parser, String8 name, uint32_t location)
+{
+    return asm_symbol_hashed(parser, name, asm_name_hash(name), location);
 }
 
 // Section symbols have ELF attributes of their own, which the shared writer cannot currently preserve. Remember
@@ -1433,7 +1506,8 @@ static AsmExpr asm_expression_mode(AsmParser* parser, uint32_t end, bool address
                         {
                             asm_fail(parser, token.start, "expected address register");
                         }
-                        const uint32_t section = asm_name_section(parser, text);
+                        const uint64_t hash = asm_name_hash(text);
+                        const uint32_t section = asm_name_section_hashed(parser, text, hash);
                         uint32_t symbol = 0;
                         if (token.kind != BUSTER_ASM_STRING && text.length == 1 && text.pointer[0] == '.')
                         {
@@ -1463,7 +1537,7 @@ static AsmExpr asm_expression_mode(AsmParser* parser, uint32_t end, bool address
                         else
                         {
                             const bool section_only = token.kind == BUSTER_ASM_STRING && text.length != 0 && !asm_symbol_name_valid(text);
-                            symbol = section_only ? asm_symbol_scoped(parser, text, token.start, false, true) : asm_symbol(parser, text, token.start);
+                            symbol = section_only ? asm_symbol_scoped_hashed(parser, text, hash, token.start, false, true) : asm_symbol_hashed(parser, text, hash, token.start);
                             if (section != 0 || section_only)
                             {
                                 asm_pending_section_name(parser, symbol);
@@ -2726,6 +2800,126 @@ static uint32_t asm_encoding_prefixes(AsmParser* parser, uint32_t end)
     return encoding;
 }
 
+// The rules a catalogue name takes (BUSTER_ASM_MNEMONIC_BRANCH and after).
+static uint32_t asm_mnemonic_rules(String8 name)
+{
+    static const char* const counted[] = { "shl", "shr", "sar", "rol", "ror", "shld", "shrd" };
+    static const char* const shifts[] = { "shl", "shr", "sar", "rol", "ror", "rcl", "rcr" };
+    uint32_t rules = asm_branch_mnemonic(name) ? BUSTER_ASM_MNEMONIC_BRANCH : 0;
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(counted); i += 1)
+    {
+        rules |= x86_match_name(name, counted[i]) ? BUSTER_ASM_MNEMONIC_COUNTED : 0;
+        rules |= x86_match_name(name, shifts[i]) ? BUSTER_ASM_MNEMONIC_SHIFT : 0;
+    }
+    rules |= x86_match_name(name, "xchg") ? BUSTER_ASM_MNEMONIC_XCHG : 0;
+    rules |= name.length != 0 && name.pointer[0] == 'f' ? BUSTER_ASM_MNEMONIC_X87 : 0;
+    return rules;
+}
+
+// A mnemonic whose instruction its spelling alone doesn't say, which the table therefore never holds: a prefix that
+// takes the next word (lock, notrack, bnd, rep and its kin), and a string instruction, whose operands may name its size
+// and its prefixes (asm_string_mnemonic, asm_string_operands: SSE's movsd and cmpsd are spelled as two of them).
+static bool asm_mnemonic_special(String8 text)
+{
+    static const char* const prefixes[] = { "lock", "notrack", "bnd" };
+    static const char* const strings[] = { "movs", "cmps", "stos", "lods", "scas", "ins", "outs" };
+    bool special = text.length >= 3 && memcmp(text.pointer, "rep", 3) == 0;
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(prefixes); i += 1)
+    {
+        special |= x86_match_name(text, prefixes[i]);
+    }
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(strings); i += 1)
+    {
+        const uint64_t length = strlen(strings[i]);
+        special |= (text.length == length || text.length == length + 1) && memcmp(text.pointer, strings[i], length) == 0;
+    }
+    return special;
+}
+
+// The table's key of a mnemonic: its bytes, which a masked load reads alone, and in the last byte the syntax, with
+// whether AT&T's movq has a vector register among its operands, which makes it SSE2's or MMX's and not mov's 64-bit
+// form. False for a name of more than 31 bytes, which no catalogue name is.
+static bool asm_mnemonic_key(const AsmParser* parser, String8 text, uint32_t end, __m256i* key)
+{
+    const bool keyed = text.length - 1 < 31;
+    *key = _mm256_setzero_si256();
+    if (keyed)
+    {
+        const __m256i name = _mm256_maskz_loadu_epi8(_bzhi_u32(UINT32_MAX, (uint32_t)text.length), text.pointer);
+        const bool movq = !parser->options.intel && (uint64_t)_mm256_extract_epi64(name, 0) == UINT64_C(0x71766f6d);
+        const uint8_t syntax = (uint8_t)(1 + (parser->options.intel ? 1 : 0) + (movq && asm_vector_operands(parser, end) ? 2 : 0));
+        *key = _mm256_mask_set1_epi8(name, UINT32_C(1) << 31, (char)syntax);
+    }
+    return keyed;
+}
+
+static uint32_t asm_mnemonic_slot(__m256i key, uint32_t slots)
+{
+    const uint64_t hash = (uint64_t)_mm256_extract_epi64(key, 0) * UINT64_C(0x9e3779b97f4a7c15) ^ (uint64_t)_mm256_extract_epi64(key, 1) * UINT64_C(0xc2b2ae3d27d4eb4f) ^
+                          (uint64_t)_mm256_extract_epi64(key, 3) * UINT64_C(0x165667b19e3779f9);
+    return (uint32_t)(hash >> 40) & (slots - 1);
+}
+
+// The facts of a mnemonic the table holds.
+static bool asm_mnemonic_find(const AsmParser* parser, __m256i key, AsmMnemonic* facts)
+{
+    bool found = false;
+    if (parser->mnemonic_slots != 0)
+    {
+        uint32_t slot = asm_mnemonic_slot(key, parser->mnemonic_slots);
+        while ((parser->mnemonics[slot].flags & BUSTER_ASM_MNEMONIC_USED) && _mm256_cmpneq_epi8_mask(key, _mm256_load_si256((const __m256i*)parser->mnemonics[slot].key)) != 0)
+        {
+            slot = (slot + 1) & (parser->mnemonic_slots - 1);
+        }
+        found = (parser->mnemonics[slot].flags & BUSTER_ASM_MNEMONIC_USED) != 0;
+        if (found)
+        {
+            *facts = parser->mnemonics[slot];
+        }
+    }
+    return found;
+}
+
+// Keep a mnemonic's facts under its key, in a table twice as large when this one would be more than half used. A table
+// the arena can't hold is no error: the next instruction of the spelling works its facts out again.
+static void asm_mnemonic_keep(AsmParser* parser, __m256i key, const AsmMnemonic* facts)
+{
+    if ((parser->mnemonic_count + 1) * 2 > parser->mnemonic_slots)
+    {
+        const uint32_t slots = parser->mnemonic_slots == 0 ? 64 : parser->mnemonic_slots * 2;
+        AsmMnemonic* table = BUSTER_ARENA_PUSH_ARRAY(parser->arena, AsmMnemonic, slots);
+        if (table != 0)
+        {
+            memset(table, 0, (uint64_t)slots * sizeof(AsmMnemonic));
+            for (uint32_t i = 0; i < parser->mnemonic_slots; i += 1)
+            {
+                if (parser->mnemonics[i].flags & BUSTER_ASM_MNEMONIC_USED)
+                {
+                    uint32_t slot = asm_mnemonic_slot(_mm256_load_si256((const __m256i*)parser->mnemonics[i].key), slots);
+                    while (table[slot].flags & BUSTER_ASM_MNEMONIC_USED)
+                    {
+                        slot = (slot + 1) & (slots - 1);
+                    }
+                    table[slot] = parser->mnemonics[i];
+                }
+            }
+            parser->mnemonics = table;
+            parser->mnemonic_slots = slots;
+        }
+    }
+    if ((parser->mnemonic_count + 1) * 2 <= parser->mnemonic_slots)
+    {
+        uint32_t slot = asm_mnemonic_slot(key, parser->mnemonic_slots);
+        while (parser->mnemonics[slot].flags & BUSTER_ASM_MNEMONIC_USED)
+        {
+            slot = (slot + 1) & (parser->mnemonic_slots - 1);
+        }
+        parser->mnemonics[slot] = *facts;
+        _mm256_store_si256((__m256i*)parser->mnemonics[slot].key, key);
+        parser->mnemonic_count += 1;
+    }
+}
+
 static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
 {
     const uint32_t location = parser->tokens[parser->at].start;
@@ -2738,45 +2932,70 @@ static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
         AsmInstruction* instruction = &parser->instructions[parser->instruction_count++];
         *instruction = (AsmInstruction){.location = location};
         instruction->request.encoding = encoding;
-        instruction->request.mnemonic = asm_token_text(parser, parser->at++);
-        String8* name = &instruction->request.mnemonic;
-        asm_lock_mnemonic(parser, name, end);
-        asm_prefixed_mnemonic(parser, name, end);
-        instruction->rep_scan = asm_string_mnemonic(parser, name, end);
-        instruction->written = asm_token_text(parser, parser->at - 1);
+        const String8 text = asm_token_text(parser, parser->at++);
+        instruction->written = text;
+        __m256i key;
+        const bool keyed = asm_mnemonic_key(parser, text, end, &key);
+        AsmMnemonic facts = { 0 };
         uint8_t string_prefixes[2];
-        const uint32_t string_prefix_count = asm_string_operands(parser, name, end, string_prefixes);
-        const int32_t predicate = asm_compare_predicate(name);
-        uint32_t width = 0;
-        uint32_t source_width = 0;
-        // A complete alias keeps its last letter: jnb, jnl and sal end in suffix letters.
-        bool known = asm_alias(name) || (!parser->options.intel && asm_att_extension(name, &width, &source_width));
-        // Whether the parser checks each operand's width against the suffix's: a move's extension (movzbl, both widths),
-        // the x87's memory width and LEA's destination. Any other suffix the matcher checks against each form.
-        bool checked = width != 0;
-        if (!parser->options.intel && !known && name->length > 1)
+        uint32_t string_prefix_count = 0;
+        if (!keyed || !asm_mnemonic_find(parser, key, &facts))
         {
-            // Strip suffixes only when the full mnemonic has no catalogue name, and movq's (mov's 64-bit form) unless an
-            // XMM operand makes it SSE2's. A name whose forms the target refuses is still that instruction's.
-            const uint32_t bucket = x86_match_bucket(parser->index, *name);
-            known = parser->index->name_rows[bucket] != 0 && (!x86_match_name(*name, "movq") || asm_vector_operands(parser, end));
-            if (!known)
+            facts.name = text;
+            String8* spelled = &facts.name;
+            asm_lock_mnemonic(parser, spelled, end);
+            asm_prefixed_mnemonic(parser, spelled, end);
+            instruction->rep_scan = asm_string_mnemonic(parser, spelled, end);
+            instruction->written = asm_token_text(parser, parser->at - 1);
+            string_prefix_count = asm_string_operands(parser, spelled, end, string_prefixes);
+            facts.predicate = asm_compare_predicate(spelled);
+            uint32_t width = 0;
+            uint32_t source_width = 0;
+            // A complete alias keeps its last letter: jnb, jnl and sal end in suffix letters.
+            bool known = asm_alias(spelled) || (!parser->options.intel && asm_att_extension(spelled, &width, &source_width));
+            // Whether the parser checks each operand's width against the suffix's: a move's extension (movzbl, both
+            // widths), the x87's memory width and LEA's destination. Any other suffix the matcher checks against each form.
+            bool checked = width != 0;
+            bool suffixed = false;
+            if (!parser->options.intel && !known && spelled->length > 1)
             {
-                bool x87 = false;
-                width = asm_att_suffix(parser->index, name, &x87);
-                source_width = x87 ? width : 0;
-                checked = x87;
-                instruction->suffixed = width != 0 && !x87;
-                asm_alias(name);
+                // Strip suffixes only when the full mnemonic has no catalogue name, and movq's (mov's 64-bit form) unless
+                // an XMM operand makes it SSE2's. A name whose forms the target refuses is still that instruction's.
+                const uint32_t bucket = x86_match_bucket(parser->index, *spelled);
+                known = parser->index->name_rows[bucket] != 0 && (!x86_match_name(*spelled, "movq") || asm_vector_operands(parser, end));
+                if (!known)
+                {
+                    bool x87 = false;
+                    width = asm_att_suffix(parser->index, spelled, &x87);
+                    source_width = x87 ? width : 0;
+                    checked = x87;
+                    suffixed = width != 0 && !x87;
+                    asm_alias(spelled);
+                }
+            }
+            // LEA's memory operand is an address, not a load: its suffix sizes the destination register alone.
+            const bool lea = x86_match_name(*spelled, "lea");
+            checked |= lea && width != 0;
+            suffixed &= !lea;
+            facts.width = (uint8_t)width;
+            facts.source_width = (uint8_t)source_width;
+            facts.flags = (uint16_t)(BUSTER_ASM_MNEMONIC_USED | (checked ? BUSTER_ASM_MNEMONIC_CHECKED : 0) | (suffixed ? BUSTER_ASM_MNEMONIC_SUFFIXED : 0) |
+                                     (lea ? BUSTER_ASM_MNEMONIC_ADDRESS : 0) | asm_mnemonic_rules(*spelled));
+            if (keyed && !asm_mnemonic_special(text))
+            {
+                asm_mnemonic_keep(parser, key, &facts);
             }
         }
-        // LEA's memory operand is an address, not a load: its suffix sizes the destination register alone.
-        const bool address = x86_match_name(*name, "lea");
-        checked |= address && width != 0;
-        instruction->suffixed &= !address;
+        instruction->request.mnemonic = facts.name;
+        const int32_t predicate = facts.predicate;
+        const uint32_t width = facts.width;
+        const uint32_t source_width = facts.source_width;
+        const bool checked = (facts.flags & BUSTER_ASM_MNEMONIC_CHECKED) != 0;
+        const bool address = (facts.flags & BUSTER_ASM_MNEMONIC_ADDRESS) != 0;
+        instruction->suffixed = (facts.flags & BUSTER_ASM_MNEMONIC_SUFFIXED) != 0;
         // Extension forms describe their source memory width; the destination is fixed by its register class.
         instruction->request.width = address ? 0 : source_width != 0 ? source_width : width;
-        instruction->branch = asm_branch_mnemonic(*name);
+        instruction->branch = (facts.flags & BUSTER_ASM_MNEMONIC_BRANCH) != 0;
         uint32_t begins[4];
         uint32_t ends[4];
         uint32_t first = parser->at;
@@ -2830,8 +3049,8 @@ static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
                     operand->mode |= BUSTER_X86_MODE_DISP32;
                 }
             }
-            const bool shift = x86_match_name(*name, "shl") || x86_match_name(*name, "shr") || x86_match_name(*name, "sar") || x86_match_name(*name, "rol") || x86_match_name(*name, "ror") || x86_match_name(*name, "shld") || x86_match_name(*name, "shrd");
-            const bool count_register = !parser->options.intel && i == 0 && shift && operand->kind == X86_OPERAND_REGISTER && operand->class == BUSTER_X86_CLASS_GPR8 && operand->reg == 1;
+            const bool counted = (facts.flags & BUSTER_ASM_MNEMONIC_COUNTED) != 0;
+            const bool count_register = !parser->options.intel && i == 0 && counted && operand->kind == X86_OPERAND_REGISTER && operand->class == BUSTER_X86_CLASS_GPR8 && operand->reg == 1;
             if (checked && width != 0 && operand->kind != X86_OPERAND_IMMEDIATE && !count_register && !(address && operand->kind == X86_OPERAND_MEMORY))
             {
                 const uint32_t expected_width = i == 0 && source_width != 0 ? source_width : width;
@@ -2848,12 +3067,7 @@ static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
         }
         // A shift or rotate of one operand shifts it by 1, as GNU as reads `shrl %ecx` (clang's x >> 1): the count written
         // out, which takes D1's form.
-        static const char* const shifts[] = { "shl", "shr", "sar", "rol", "ror", "rcl", "rcr" };
-        bool shift = false;
-        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(shifts); i += 1)
-        {
-            shift |= x86_match_name(*name, shifts[i]);
-        }
+        const bool shift = (facts.flags & BUSTER_ASM_MNEMONIC_SHIFT) != 0;
         // A compare-predicate name's predicate is the immediate (asm_compare_predicate): first in AT&T, last in Intel.
         if (parser->result.error == 0 && predicate >= 0)
         {
@@ -2897,11 +3111,14 @@ static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
                 instruction->expressions[j] = expression;
             }
         }
-        asm_x87_operands(parser, &instruction->request);
+        if (facts.flags & BUSTER_ASM_MNEMONIC_X87)
+        {
+            asm_x87_operands(parser, &instruction->request);
+        }
         // An exchange of two general registers is commutative: with the accumulator first (Intel's order), its operands
         // swap, so that the accumulator's one-byte form (90+r) can take it, as GNU as encodes `xchg rax, rcx` (#1134).
         X86Operand* exchanged = instruction->request.operands;
-        if (encoding == 0 && x86_match_name(*name, "xchg") && instruction->request.count == 2 && exchanged[0].kind == X86_OPERAND_REGISTER && exchanged[1].kind == X86_OPERAND_REGISTER &&
+        if (encoding == 0 && (facts.flags & BUSTER_ASM_MNEMONIC_XCHG) && instruction->request.count == 2 && exchanged[0].kind == X86_OPERAND_REGISTER && exchanged[1].kind == X86_OPERAND_REGISTER &&
             exchanged[0].class >= BUSTER_X86_CLASS_GPR16 && exchanged[0].class <= BUSTER_X86_CLASS_GPR64 && exchanged[1].class == exchanged[0].class && exchanged[0].reg == 0 &&
             exchanged[1].reg != 0)
         {
@@ -3149,8 +3366,9 @@ static void asm_common_directive(AsmParser* parser, uint32_t token, uint32_t end
     else
     {
         const String8 name = asm_name_text(parser, parser->at++);
-        const uint32_t id = asm_symbol(parser, name, location);
-        const uint32_t section = asm_symbol_section(parser, name);
+        const uint64_t hash = asm_name_hash(name);
+        const uint32_t id = asm_symbol_hashed(parser, name, hash, location);
+        const uint32_t section = asm_symbol_section_hashed(parser, name, hash);
         if (section != 0)
         {
             asm_fail(parser, location, "section name already defined as a symbol");
@@ -3382,6 +3600,141 @@ static void asm_resolve_aliases(AsmParser* parser)
     }
 }
 
+// The directives by number (#4363). A statement's directive was found by comparing its name with one after another, a
+// strlen and a memcmp each: fifty before a `.long` or a `.uleb128` was known, and a debug section is a million of
+// those. The names' first eight bytes are now one column of keys, which the statement's is compared with eight at a
+// time; the whole name, 32 bytes with its zeros, then decides among the few with that key (the `.cfi_def_cfa`s share
+// one). asm_directive and asm_cfi_directive branch on the number. The CFI directives come last, so that one compare
+// tells them from the rest.
+#define BUSTER_ASM_DOTS(X) \
+    X(INTEL_SYNTAX, "intel_syntax") \
+    X(ATT_SYNTAX, "att_syntax") \
+    X(RELOC, "reloc") \
+    X(LOC, "loc") \
+    X(PREFALIGN, "prefalign") \
+    X(FILE, "file") \
+    X(IDENT, "ident") \
+    X(ADDRSIG, "addrsig") \
+    X(ADDRSIG_SYM, "addrsig_sym") \
+    X(SECTION, "section") \
+    X(PUSHSECTION, "pushsection") \
+    X(POPSECTION, "popsection") \
+    X(PREVIOUS, "previous") \
+    X(TEXT, "text") \
+    X(DATA, "data") \
+    X(BSS, "bss") \
+    X(GLOBL, "globl") \
+    X(GLOBAL, "global") \
+    X(LOCAL, "local") \
+    X(WEAK, "weak") \
+    X(HIDDEN, "hidden") \
+    X(PROTECTED, "protected") \
+    X(INTERNAL, "internal") \
+    X(TYPE, "type") \
+    X(SIZE, "size") \
+    X(EQU, "equ") \
+    X(EQUIV, "equiv") \
+    X(SET, "set") \
+    X(BYTE, "byte") \
+    X(WORD, "word") \
+    X(SHORT, "short") \
+    X(VALUE, "value") \
+    X(LONG, "long") \
+    X(INT, "int") \
+    X(QUAD, "quad") \
+    X(ULEB128, "uleb128") \
+    X(SLEB128, "sleb128") \
+    X(ASCII, "ascii") \
+    X(ASCIZ, "asciz") \
+    X(STRING, "string") \
+    X(BASE64, "base64") \
+    X(ZERO, "zero") \
+    X(SKIP, "skip") \
+    X(SPACE, "space") \
+    X(NOPS, "nops") \
+    X(ALIGN, "align") \
+    X(BALIGN, "balign") \
+    X(P2ALIGN, "p2align") \
+    X(COMM, "comm") \
+    X(LCOMM, "lcomm") \
+    X(CFI_SECTIONS, "cfi_sections") \
+    X(CFI_STARTPROC, "cfi_startproc") \
+    X(CFI_ENDPROC, "cfi_endproc") \
+    X(CFI_SIGNAL_FRAME, "cfi_signal_frame") \
+    X(CFI_RETURN_COLUMN, "cfi_return_column") \
+    X(CFI_DEF_CFA, "cfi_def_cfa") \
+    X(CFI_OFFSET, "cfi_offset") \
+    X(CFI_REL_OFFSET, "cfi_rel_offset") \
+    X(CFI_VAL_OFFSET, "cfi_val_offset") \
+    X(CFI_DEF_CFA_OFFSET, "cfi_def_cfa_offset") \
+    X(CFI_ADJUST_CFA_OFFSET, "cfi_adjust_cfa_offset") \
+    X(CFI_DEF_CFA_REGISTER, "cfi_def_cfa_register") \
+    X(CFI_RESTORE, "cfi_restore") \
+    X(CFI_UNDEFINED, "cfi_undefined") \
+    X(CFI_SAME_VALUE, "cfi_same_value") \
+    X(CFI_REGISTER, "cfi_register") \
+    X(CFI_REMEMBER_STATE, "cfi_remember_state") \
+    X(CFI_RESTORE_STATE, "cfi_restore_state") \
+    X(CFI_ESCAPE, "cfi_escape")
+
+enum
+{
+    ASM_DOT_NONE,
+#define X(id, text) ASM_DOT_##id,
+    BUSTER_ASM_DOTS(X)
+#undef X
+    ASM_DOT_COUNT,
+    ASM_DOT_CFI = ASM_DOT_CFI_SECTIONS,
+};
+
+#define BUSTER_ASM_DOT_GROUPS 9
+_Static_assert(ASM_DOT_COUNT <= BUSTER_ASM_DOT_GROUPS * 8, "the directive keys' groups hold every directive");
+
+// Each name after its dot, in 32 bytes with its zeros: one compare reads a whole name.
+static const char asm_dot_names[BUSTER_ASM_DOT_GROUPS * 8][32] __attribute__((aligned(64))) = {
+    "",
+#define X(id, text) text,
+    BUSTER_ASM_DOTS(X)
+#undef X
+};
+
+// The directive `token` names, or ASM_DOT_NONE.
+static uint32_t asm_directive_number(AsmParser* parser, uint32_t token)
+{
+    if (!parser->dot_ready)
+    {
+        for (uint32_t i = 0; i < BUSTER_ASM_DOT_GROUPS * 8; i += 1)
+        {
+            memcpy(&parser->dot_keys[i], asm_dot_names[i], 8);
+        }
+        parser->dot_ready = true;
+    }
+    const String8 text = asm_token_text(parser, token);
+    uint32_t result = ASM_DOT_NONE;
+    // A dot and one to 31 bytes: no directive's name is longer, and the masked load reads the token's bytes alone.
+    if (text.length - 2 < 31)
+    {
+        const __m256i name = _mm256_maskz_loadu_epi8(_bzhi_u32(UINT32_MAX, (uint32_t)text.length - 1), text.pointer + 1);
+        const __m512i key = _mm512_broadcastq_epi64(_mm256_castsi256_si128(name));
+        uint64_t candidates[2] = {0};
+        for (uint32_t group = 0; group < BUSTER_ASM_DOT_GROUPS; group += 1)
+        {
+            candidates[group >> 3] |= (uint64_t)_mm512_cmpeq_epi64_mask(key, _mm512_load_si512(parser->dot_keys + group * 8)) << ((group & 7) * 8);
+        }
+        for (uint32_t word = 0; word < 2; word += 1)
+        {
+            while (candidates[word] != 0)
+            {
+                const uint32_t candidate = word * 64 + (uint32_t)__builtin_ctzll(candidates[word]);
+                const bool equal = _mm256_cmpneq_epi8_mask(name, _mm256_load_si256((const __m256i*)asm_dot_names[candidate])) == 0;
+                result = equal ? candidate : result;
+                candidates[word] &= candidates[word] - 1;
+            }
+        }
+    }
+    return result;
+}
+
 #include "assembler_sections.c"
 #include "assembler_cfi.c"
 #include "assembler_lines.c"
@@ -3430,20 +3783,21 @@ static void asm_directive(AsmParser* parser, uint32_t end)
 {
     const uint32_t token = parser->at++;
     const uint32_t location = parser->tokens[token].start;
-    if (parser->code && !asm_is(parser, token, ".intel_syntax") && !asm_is(parser, token, ".att_syntax"))
+    const uint32_t kind = asm_directive_number(parser, token);
+    if (parser->code && kind != ASM_DOT_INTEL_SYNTAX && kind != ASM_DOT_ATT_SYNTAX)
     {
         // Code that another function's records hold (asm_assemble_code) has no sections, data or symbols of its own: the
         // caller assembles the unit whole (asm_assemble) when this says a template has such a directive.
         parser->directive = true;
         asm_fail(parser, location, "inline assembly takes no directive but .intel_syntax and .att_syntax");
     }
-    else if (asm_is(parser, token, ".reloc"))
+    else if (kind == ASM_DOT_RELOC)
     {
         asm_explicit_relocation(parser, location, end);
     }
-    else if (asm_is(parser, token, ".intel_syntax") || asm_is(parser, token, ".att_syntax"))
+    else if (kind == ASM_DOT_INTEL_SYNTAX || kind == ASM_DOT_ATT_SYNTAX)
     {
-        parser->options.intel = asm_is(parser, token, ".intel_syntax");
+        parser->options.intel = kind == ASM_DOT_INTEL_SYNTAX;
         parser->prefix = true;
         if (parser->at < end)
         {
@@ -3454,24 +3808,24 @@ static void asm_directive(AsmParser* parser, uint32_t end)
             parser->prefix = !asm_is(parser, parser->at++, "noprefix");
         }
     }
-    else if (asm_section_prefix(asm_token_text(parser, token), ".cfi_"))
+    else if (kind >= ASM_DOT_CFI || (kind == ASM_DOT_NONE && asm_section_prefix(asm_token_text(parser, token), ".cfi_")))
     {
-        asm_cfi_directive(parser, token, end);
+        asm_cfi_directive(parser, token, kind, end);
     }
-    else if (asm_is(parser, token, ".loc"))
+    else if (kind == ASM_DOT_LOC)
     {
         // A line row of GNU as's line table, and GCC's view numbers (#1115, assembler_lines.c).
         asm_line_loc(parser, location, end);
     }
-    else if (asm_is(parser, token, ".prefalign"))
+    else if (kind == ASM_DOT_PREFALIGN)
     {
         // LLVM's preferred-alignment hint doesn't change the code this object writer records. GNU as 2.42 doesn't
         // accept .prefalign either; taking the hint as no alignment still assembles compiler output.
         parser->at = end;
     }
-    else if (asm_is(parser, token, ".file") || asm_is(parser, token, ".ident"))
+    else if (kind == ASM_DOT_FILE || kind == ASM_DOT_IDENT)
     {
-        const bool numbered = asm_is(parser, token, ".file") && parser->at < end && parser->tokens[parser->at].kind == BUSTER_ASM_WORD &&
+        const bool numbered = kind == ASM_DOT_FILE && parser->at < end && parser->tokens[parser->at].kind == BUSTER_ASM_WORD &&
                               asm_token_text(parser, parser->at).pointer[0] >= '0' && asm_token_text(parser, parser->at).pointer[0] <= '9';
         if (numbered)
         {
@@ -3485,16 +3839,16 @@ static void asm_directive(AsmParser* parser, uint32_t end)
         else
         {
             const String8 text = asm_name_text(parser, parser->at++);
-            if (asm_is(parser, token, ".file"))
+            if (kind == ASM_DOT_FILE)
             {
                 parser->result.source_name = text;
             }
         }
     }
-    else if (asm_is(parser, token, ".addrsig") || asm_is(parser, token, ".addrsig_sym"))
+    else if (kind == ASM_DOT_ADDRSIG || kind == ASM_DOT_ADDRSIG_SYM)
     {
         // Omitting LLVM's optional address-significance table conservatively marks every address significant.
-        if (asm_is(parser, token, ".addrsig_sym"))
+        if (kind == ASM_DOT_ADDRSIG_SYM)
         {
             if (parser->at >= end || !asm_name_token(parser, parser->at))
             {
@@ -3506,10 +3860,10 @@ static void asm_directive(AsmParser* parser, uint32_t end)
             }
         }
     }
-    else if ((asm_is(parser, token, ".section") || asm_is(parser, token, ".pushsection")) && asm_note_section(parser, end))
+    else if ((kind == ASM_DOT_SECTION || kind == ASM_DOT_PUSHSECTION) && asm_note_section(parser, end))
     {
         // The shared writer already supplies the empty non-executable-stack marker.
-        if (asm_is(parser, token, ".pushsection"))
+        if (kind == ASM_DOT_PUSHSECTION)
         {
             if (parser->section_stack == 0 || parser->section_depth >= parser->section_capacity)
             {
@@ -3538,7 +3892,7 @@ static void asm_directive(AsmParser* parser, uint32_t end)
             }
         }
     }
-    else if (asm_is(parser, token, ".pushsection"))
+    else if (kind == ASM_DOT_PUSHSECTION)
     {
         if (parser->section_stack == 0 || parser->section_depth >= parser->section_capacity)
         {
@@ -3550,7 +3904,7 @@ static void asm_directive(AsmParser* parser, uint32_t end)
             asm_section_directive(parser, token, end);
         }
     }
-    else if (asm_is(parser, token, ".popsection"))
+    else if (kind == ASM_DOT_POPSECTION)
     {
         if (parser->section_depth == 0)
         {
@@ -3562,19 +3916,19 @@ static void asm_directive(AsmParser* parser, uint32_t end)
             parser->section = parser->section_stack[--parser->section_depth];
         }
     }
-    else if (asm_is(parser, token, ".previous"))
+    else if (kind == ASM_DOT_PREVIOUS)
     {
         const uint32_t current = parser->section;
         parser->section = parser->previous_section;
         parser->previous_section = current;
     }
-    else if (asm_is(parser, token, ".text") || asm_is(parser, token, ".data") || asm_is(parser, token, ".bss") || asm_is(parser, token, ".section"))
+    else if (kind == ASM_DOT_TEXT || kind == ASM_DOT_DATA || kind == ASM_DOT_BSS || kind == ASM_DOT_SECTION)
     {
         asm_section_directive(parser, token, end);
     }
-    else if (asm_is(parser, token, ".globl") || asm_is(parser, token, ".global") || asm_is(parser, token, ".local") || asm_is(parser, token, ".weak"))
+    else if (kind == ASM_DOT_GLOBL || kind == ASM_DOT_GLOBAL || kind == ASM_DOT_LOCAL || kind == ASM_DOT_WEAK)
     {
-        const uint8_t binding = asm_is(parser, token, ".local") ? BUSTER_LINK_SYMBOL_LOCAL : asm_is(parser, token, ".weak") ? BUSTER_LINK_SYMBOL_WEAK
+        const uint8_t binding = kind == ASM_DOT_LOCAL ? BUSTER_LINK_SYMBOL_LOCAL : kind == ASM_DOT_WEAK ? BUSTER_LINK_SYMBOL_WEAK
                                                                                                                             : BUSTER_LINK_SYMBOL_GLOBAL;
         do
         {
@@ -3598,10 +3952,10 @@ static void asm_directive(AsmParser* parser, uint32_t end)
             symbol->explicit_binding = true;
         } while (asm_take(parser, ','));
     }
-    else if (asm_is(parser, token, ".hidden") || asm_is(parser, token, ".protected") || asm_is(parser, token, ".internal"))
+    else if (kind == ASM_DOT_HIDDEN || kind == ASM_DOT_PROTECTED || kind == ASM_DOT_INTERNAL)
     {
-        const uint8_t visibility = asm_is(parser, token, ".hidden") ? BUSTER_LINK_SYMBOL_HIDDEN
-                                  : asm_is(parser, token, ".internal") ? BUSTER_LINK_SYMBOL_INTERNAL
+        const uint8_t visibility = kind == ASM_DOT_HIDDEN ? BUSTER_LINK_SYMBOL_HIDDEN
+                                  : kind == ASM_DOT_INTERNAL ? BUSTER_LINK_SYMBOL_INTERNAL
                                                                        : BUSTER_LINK_SYMBOL_PROTECTED;
         do
         {
@@ -3616,7 +3970,7 @@ static void asm_directive(AsmParser* parser, uint32_t end)
             symbol->flags = (symbol->flags & ~BUSTER_LINK_SYMBOL_VISIBILITY) | visibility;
         } while (asm_take(parser, ','));
     }
-    else if (asm_is(parser, token, ".type") || asm_is(parser, token, ".size") || asm_is(parser, token, ".equ") || asm_is(parser, token, ".equiv") || asm_is(parser, token, ".set"))
+    else if (kind == ASM_DOT_TYPE || kind == ASM_DOT_SIZE || kind == ASM_DOT_EQU || kind == ASM_DOT_EQUIV || kind == ASM_DOT_SET)
     {
         if (parser->at >= end || !asm_name_token(parser, parser->at))
         {
@@ -3626,17 +3980,17 @@ static void asm_directive(AsmParser* parser, uint32_t end)
         {
             const String8 name = asm_name_text(parser, parser->at++);
             AsmSymbol* symbol = &parser->symbols[asm_symbol(parser, name, location)];
-            if (asm_is(parser, token, ".type") || asm_is(parser, token, ".size"))
+            if (kind == ASM_DOT_TYPE || kind == ASM_DOT_SIZE)
             {
                 asm_section_attribute(parser, symbol, name, location);
             }
             const uint32_t section = asm_symbol_section(parser, name);
-            if (section != 0 && (asm_is(parser, token, ".equ") || asm_is(parser, token, ".equiv") || asm_is(parser, token, ".set")))
+            if (section != 0 && (kind == ASM_DOT_EQU || kind == ASM_DOT_EQUIV || kind == ASM_DOT_SET))
             {
                 asm_fail(parser, location, "section name already defined as a symbol");
             }
             asm_expect(parser, ',', "expected ',' after symbol");
-            if (asm_is(parser, token, ".type"))
+            if (kind == ASM_DOT_TYPE)
             {
                 if (!asm_take(parser, '@') && !asm_take(parser, '%'))
                 {
@@ -3687,7 +4041,7 @@ static void asm_directive(AsmParser* parser, uint32_t end)
                 symbol->flags = (symbol->flags & ~BUSTER_LINK_SYMBOL_TYPE) | type;
                 parser->at += 1;
             }
-            else if (asm_is(parser, token, ".size"))
+            else if (kind == ASM_DOT_SIZE)
             {
                 symbol->size = asm_expression(parser, end);
                 symbol->has_size = true;
@@ -3697,7 +4051,7 @@ static void asm_directive(AsmParser* parser, uint32_t end)
                 const uint32_t value_location = parser->tokens[parser->at].start;
                 const AsmExpr value = asm_expression(parser, end);
                 const bool absolute = value.plus == 0 && value.minus == 0 && value.relocation == ASM_RELOCATION_NONE;
-                if (absolute && symbol->defined && (!symbol->absolute || asm_is(parser, token, ".equiv")))
+                if (absolute && symbol->defined && (!symbol->absolute || kind == ASM_DOT_EQUIV))
                 {
                     asm_fail(parser, location, "duplicate symbol definition");
                 }
@@ -3736,16 +4090,16 @@ static void asm_directive(AsmParser* parser, uint32_t end)
             }
         }
     }
-    else if (asm_is(parser, token, ".byte") || asm_is(parser, token, ".word") || asm_is(parser, token, ".short") || asm_is(parser, token, ".value") || asm_is(parser, token, ".long") ||
-             asm_is(parser, token, ".int") || asm_is(parser, token, ".quad") || asm_is(parser, token, ".uleb128") || asm_is(parser, token, ".sleb128"))
+    else if (kind == ASM_DOT_BYTE || kind == ASM_DOT_WORD || kind == ASM_DOT_SHORT || kind == ASM_DOT_VALUE || kind == ASM_DOT_LONG ||
+             kind == ASM_DOT_INT || kind == ASM_DOT_QUAD || kind == ASM_DOT_ULEB128 || kind == ASM_DOT_SLEB128)
     {
-        const bool leb = asm_is(parser, token, ".uleb128") || asm_is(parser, token, ".sleb128");
-        const uint32_t width = asm_is(parser, token, ".byte") ? 1 : asm_is(parser, token, ".quad") ? 8 : asm_is(parser, token, ".long") || asm_is(parser, token, ".int") ? 4 : 2;
+        const bool leb = kind == ASM_DOT_ULEB128 || kind == ASM_DOT_SLEB128;
+        const uint32_t width = kind == ASM_DOT_BYTE ? 1 : kind == ASM_DOT_QUAD ? 8 : kind == ASM_DOT_LONG || kind == ASM_DOT_INT ? 4 : 2;
         do
         {
             // `.` is the address of this datum, so it is bound before the datum takes its place.
             const AsmExpr expression = asm_expression(parser, end);
-            const uint32_t fragment = asm_fragment(parser, leb ? (asm_is(parser, token, ".uleb128") ? ASM_ULEB : ASM_SLEB) : ASM_VALUE, location);
+            const uint32_t fragment = asm_fragment(parser, leb ? (kind == ASM_DOT_ULEB128 ? ASM_ULEB : ASM_SLEB) : ASM_VALUE, location);
             if (fragment != 0 || parser->result.error == 0)
             {
                 parser->fragments[fragment].expression = expression;
@@ -3754,25 +4108,25 @@ static void asm_directive(AsmParser* parser, uint32_t end)
         } while (parser->result.error == 0 && asm_take(parser, ','));
         parser->sections[parser->section].data = true;
     }
-    else if (asm_is(parser, token, ".ascii") || asm_is(parser, token, ".asciz") || asm_is(parser, token, ".string"))
+    else if (kind == ASM_DOT_ASCII || kind == ASM_DOT_ASCIZ || kind == ASM_DOT_STRING)
     {
-        asm_string(parser, end, !asm_is(parser, token, ".ascii"));
+        asm_string(parser, end, kind != ASM_DOT_ASCII);
         parser->sections[parser->section].data = true;
     }
-    else if (asm_is(parser, token, ".base64"))
+    else if (kind == ASM_DOT_BASE64)
     {
         asm_base64(parser, end);
         parser->sections[parser->section].data = true;
     }
-    else if (asm_is(parser, token, ".zero") || asm_is(parser, token, ".skip") || asm_is(parser, token, ".space") || asm_is(parser, token, ".nops") ||
-             asm_is(parser, token, ".align") || asm_is(parser, token, ".balign") || asm_is(parser, token, ".p2align"))
+    else if (kind == ASM_DOT_ZERO || kind == ASM_DOT_SKIP || kind == ASM_DOT_SPACE || kind == ASM_DOT_NOPS ||
+             kind == ASM_DOT_ALIGN || kind == ASM_DOT_BALIGN || kind == ASM_DOT_P2ALIGN)
     {
-        const bool nops = asm_is(parser, token, ".nops");
+        const bool nops = kind == ASM_DOT_NOPS;
         // GNU as's .zero is its .space, of an optional fill too: clang writes `.zero 16,63` for a vector of 63s (#1115).
-        const bool skip = asm_is(parser, token, ".skip") || asm_is(parser, token, ".space") || asm_is(parser, token, ".zero");
+        const bool skip = kind == ASM_DOT_SKIP || kind == ASM_DOT_SPACE || kind == ASM_DOT_ZERO;
         const bool align = !skip && !nops;
         __int128 value = asm_absolute(parser, end);
-        if (asm_is(parser, token, ".p2align"))
+        if (kind == ASM_DOT_P2ALIGN)
         {
             if (value < 0 || value > 28)
             {
@@ -3843,7 +4197,7 @@ static void asm_directive(AsmParser* parser, uint32_t end)
             }
         }
     }
-    else if (asm_is(parser, token, ".comm") || asm_is(parser, token, ".lcomm"))
+    else if (kind == ASM_DOT_COMM || kind == ASM_DOT_LCOMM)
     {
         asm_common_directive(parser, token, end);
     }
@@ -4044,8 +4398,9 @@ static void asm_parse(AsmParser* parser)
             }
             else
             {
-                id = asm_symbol(parser, name, location);
-                const uint32_t section = asm_symbol_section(parser, name);
+                const uint64_t hash = asm_name_hash(name);
+                id = asm_symbol_hashed(parser, name, hash, location);
+                const uint32_t section = asm_symbol_section_hashed(parser, name, hash);
                 if (section != 0)
                 {
                     asm_fail(parser, location, "section name already defined as a symbol");
