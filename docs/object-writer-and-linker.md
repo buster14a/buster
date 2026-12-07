@@ -1274,8 +1274,11 @@ the scalar hash.
     that a vector holds one field of eight sections. Bounds, alignments and
     the class chain of `import_section_class` are lane masks, and the 16 first
     bytes of each name are compared with the names the classes depend on
-    (`.init`, `.fini`, `.eh_frame`, `.sframe`, `.data.rel.ro`) by a ternary
-    logic op and a test per pattern. Then the atoms are compressed into the
+    (`.init`, `.fini`, `.eh_frame`, `.sframe`, `.data.rel.ro`): the eight
+    names' first words in one vector and their second in another, and per
+    pattern an AND with its mask and a compare of each, the second only for
+    a pattern longer than eight bytes (`import_match_names`, whose masks are
+    a constant table). Then the atoms are compressed into the
     columns, and each section's atom id is expanded into its lane;
   - *symbols:* eight 24-byte entries in three vectors, transposed to their
     three words by six `vpermt2q`. Each symbol's atom, and the atom's class
@@ -5741,6 +5744,7 @@ Where the decisions stand:
 | Copying chunks | bandwidth | `memcpy`; the chunks stay in L2 |
 | Hashing names | arithmetic | vectorized, one name per masked load, several in flight |
 | Reading foreign objects' global symbols (the foreign path's parse) | shuffles and masked loads | AVX-512 with an exact path, eight symbols at a time with their names hashed and copied eight at a time (done: 8.3 against 13.8 ns per symbol for the synth-size link; "Steps 1 to 5, as built") |
+| Reading foreign objects' section headers (the resolution's header pass) | each object's lines, and a batch's fixed work where an object has nine sections | AVX-512 with an exact path: eight headers transposed, a row past an object's last read at the first's address (a load masked to no lanes reads its lines), each name's 16 bytes compared with the patterns as two vectors of words (done: 829 to 496 µs on 4,097 objects of nine sections, where the exact path takes 327, so that path stays; a static hello and four objects of 10,013 sections as before; [the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-foreign-headers-2924-2026-12-07)) |
 | The foreign path's exchange | stores to every partition | the records built eight at a time by a transpose and stored from the registers, with an exact path; the counts a histogram of the hashes' top bits on both (done: 3.7 against 4.1 ns per record, bound by the records' new memory; a batch stored to memory and copied a record at a time lost to the exact path) |
 | Resolving foreign names (a partition's table) | each compare's wait for two names' bytes | scalar probes per record on both paths, each record's name prefetched ahead, and its slot, entry and entry's name where an earlier round made the entry (done: 12 ns per record): grouping a partition's records by name first with a radix sort, to probe each name once, lost (7.7 against 5.3 ms for the synth-size link before the prefetches; "Steps 1 to 5, as built") |
 | Splitting strings at NULs | arithmetic | the lexer's bitmask-to-positions method |
