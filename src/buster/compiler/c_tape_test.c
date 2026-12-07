@@ -3474,18 +3474,21 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source_path = "tests/tape/deprecated/function-address.c",
         .reason = "the address of a deprecated or unavailable function",
         .loud = true,
+        .quiet_reason = "the address of a deprecated or unavailable function",
     },
     {
         .name = "a deprecated function's address in a function leaves (#4344)",
         .source_path = "tests/tape/deprecated/function-address-local.c",
         .reason = "the address of a deprecated or unavailable function",
         .loud = true,
+        .quiet_reason = "the address of a deprecated or unavailable function",
     },
     {
         .name = "a deprecated function cast to void * leaves (#4344)",
         .source_path = "tests/tape/deprecated/function-cast.c",
         .reason = "the address of a deprecated or unavailable function",
         .loud = true,
+        .quiet_reason = "the address of a deprecated or unavailable function",
     },
     {
         .name = "a deprecated member read leaves (#4344)",
