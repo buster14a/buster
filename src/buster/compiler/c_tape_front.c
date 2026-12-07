@@ -5233,24 +5233,40 @@ static void front_raw_token(TapeFront* F, uint32_t index, FrontTok* tok)
     *tok = (FrontTok){ .data = data, .spell = offset, .kind = (uint8_t)kind, .flags = (uint8_t)(BUSTER_FRONT_TOK_SOURCE | (front_space_before(F, offset) ? BUSTER_FRONT_TOK_SPACE : 0)) };
 }
 
-// A value's spelling written into the scratch text: its offset.
-static uint32_t front_spell_bytes(TapeFront* F, const char* bytes, uint32_t length)
+// The digits of a value in decimal, without a leading zero (zero has one digit).
+static uint32_t front_decimal_length(uint32_t value)
 {
+    uint32_t length = 1;
+    for (uint32_t rest = value; rest >= 10u; rest /= 10u)
+    {
+        length += 1u;
+    }
+    return length;
+}
+
+// The decimal digits of a value written into `at`, which holds exactly `length` bytes (see front_decimal_length).
+static void front_decimal_write(uint8_t* at, uint32_t length, uint32_t value)
+{
+    uint32_t rest = value;
+    for (uint32_t i = length; i != 0; i -= 1)
+    {
+        at[i - 1] = (uint8_t)('0' + rest % 10u);
+        rest /= 10u;
+    }
+}
+
+// An integer token whose spelling is the value's decimal digits, written into the scratch text: its offset.
+static void front_int_token(TapeFront* F, uint32_t value, uint8_t flags, FrontTok* tok)
+{
+    const uint32_t length = front_decimal_length(value);
     uint8_t* const at = front_scratch(F, length);
     uint32_t offset = 0;
     if (at != NULL)
     {
-        memcpy(at, bytes, length);
+        front_decimal_write(at, length, value);
         offset = (uint32_t)(at - F->text);
     }
-    return offset;
-}
-
-static void front_int_token(TapeFront* F, uint32_t value, uint8_t flags, FrontTok* tok)
-{
-    char digits[16];
-    const int length = snprintf(digits, sizeof(digits), "%u", value);
-    *tok = (FrontTok){ .data = value, .spell = front_spell_bytes(F, digits, (uint32_t)length), .kind = TAPE_INT, .flags = flags };
+    *tok = (FrontTok){ .data = value, .spell = offset, .kind = TAPE_INT, .flags = flags };
 }
 
 // A string literal made by the front: its entry in the string table and its spelling (quoted, with a backslash before
