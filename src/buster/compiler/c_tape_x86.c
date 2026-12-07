@@ -808,6 +808,9 @@ struct TapeCC
     TapeMemberBucket* member_buckets;       // a power of two of 4-way cache-line buckets, half full at most
     TapeMemberBucket* member_buckets_other; // its other span, so that what a unit touches stays as small as its members
     TapeMemberBucket* member_buckets_spare; // full span backing a compact initial member_buckets if it ever grows (#3743)
+    uint32_t* member_indexes;               // per way of member_buckets: the member's index in its record (#4387), a designator's
+    uint32_t* member_indexes_other;         // the same spans as member_buckets_other and member_buckets_spare
+    uint32_t* member_indexes_spare;
     uint32_t member_buckets_other_used;
     uint32_t member_bucket_mask;
     uint32_t member_slot_count;
