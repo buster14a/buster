@@ -655,6 +655,46 @@ static inline uint32_t tape_cc_unenum(const TapeCC* cc, uint32_t type)
     return (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && type >= BUSTER_TAPE_ENUM_HANDLE ? cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner | (type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS) : type;
 }
 
+// Whether a type (a pointer isn't) is an aligned view (tape_cc_aligned_view) or an array of one.
+static inline bool tape_cc_is_aligned_view(const TapeCC* cc, uint32_t type)
+{
+    return (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].marks & BUSTER_TAPE_MARK_ALIGNED_VIEW) != 0;
+}
+
+// The scalar type an aligned view of a scalar is, with the handle's qualifiers; any other type as it is.
+static inline uint32_t tape_cc_unview(const TapeCC* cc, uint32_t type)
+{
+    const TapeType* const entry = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    const bool view = (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && (entry->marks & BUSTER_TAPE_MARK_ALIGNED_VIEW) != 0 && entry->kind == TAPE_TYPE_BASIC;
+    return view ? entry->inner | (type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS) : type;
+}
+
+// The alignment of an aligned view's original type, through an array of views too (#4329): the one clang gives an
+// object of the view's type (its global's, a local's slot), and the one a member's offset is a multiple of or makes
+// its record memory's, as clang classes records by their members' canonical types. Any other type's own alignment.
+static __attribute__((noinline, cold)) uint32_t tape_cc_view_natural_align(const TapeCC* cc, uint32_t type)
+{
+    while (tape_cc_class(cc, type) == TAPE_CLASS_ARRAY)
+    {
+        type = cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner;
+    }
+    const TapeType* const entry = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    uint32_t natural = tape_cc_align(cc, type);
+    if (tape_cc_is_aligned_view(cc, type) && entry->kind == TAPE_TYPE_BASIC)
+    {
+        natural = tape_cc_align(cc, entry->inner);
+    }
+    else if (tape_cc_is_aligned_view(cc, type) && entry->kind == TAPE_TYPE_VECTOR)
+    {
+        natural = entry->size < 64u ? entry->size : 64u;
+    }
+    else if (tape_cc_is_aligned_view(cc, type))
+    {
+        natural = cc->types[entry->inner].align;
+    }
+    return natural;
+}
+
 static uint32_t tape_cc_pointer_to(TapeCC* cc, uint32_t type)
 {
     uint32_t result = type + 1u;
@@ -695,7 +735,8 @@ static uint32_t tape_cc_array_of(TapeCC* cc, uint32_t element, uint64_t count, b
     else
     {
         type = tape_cc_type_new(cc, (TapeType){ .kind = TAPE_TYPE_ARRAY, .flags = (uint8_t)(flexible ? BUSTER_TAPE_TYPE_FLEXIBLE : BUSTER_TAPE_TYPE_COMPLETE), .abi = BUSTER_TAPE_ABI_MEMORY,
-                                                .size = (uint32_t)(element_size * count), .align = element_align, .inner = element, .count = (uint32_t)count },
+                                                .marks = (uint8_t)(tape_cc_is_aligned_view(cc, element) ? BUSTER_TAPE_MARK_ALIGNED_VIEW : 0u), .size = (uint32_t)(element_size * count),
+                                                .align = element_align, .inner = element, .count = (uint32_t)count },
                                 element_class == TAPE_CLASS_UNSUPPORTED ? (uint32_t)TAPE_CLASS_UNSUPPORTED : (uint32_t)TAPE_CLASS_ARRAY);
     }
     return type;
@@ -775,6 +816,14 @@ static bool tape_cc_types_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
                         }
                     }
                     same = true;
+                }
+                else if (difference == 0 && tx->kind == TAPE_TYPE_BASIC && ty->kind == TAPE_TYPE_BASIC && ((tx->marks | ty->marks) & BUSTER_TAPE_MARK_ALIGNED_VIEW) != 0)
+                {
+                    // A typedef's alignment isn't part of its type (#4329): an aligned view is its scalar's type, at
+                    // any depth of pointers (the decorations are the same).
+                    const uint32_t bx = (tx->marks & BUSTER_TAPE_MARK_ALIGNED_VIEW) != 0 ? tx->inner >> BUSTER_TAPE_TYPE_SHIFT : x >> BUSTER_TAPE_TYPE_SHIFT;
+                    const uint32_t by = (ty->marks & BUSTER_TAPE_MARK_ALIGNED_VIEW) != 0 ? ty->inner >> BUSTER_TAPE_TYPE_SHIFT : y >> BUSTER_TAPE_TYPE_SHIFT;
+                    same = bx == by;
                 }
                 else if (difference == 0 && tx->kind == TAPE_TYPE_BASIC && ty->kind == TAPE_TYPE_BASIC && ((x < BUSTER_TAPE_ENUM_HANDLE) != (y < BUSTER_TAPE_ENUM_HANDLE)))
                 {
@@ -5091,7 +5140,7 @@ static __attribute__((noinline, cold)) void tape_cc_record_pack_after(TapeCC* cc
             continue;
         }
         const uint32_t cls = tape_cc_class(cc, type);
-        if (cls == TAPE_CLASS_UNSUPPORTED || (offset & (tape_cc_align(cc, type) - 1u)) != 0 || !tape_cc_abi_merge(cc, &frame->abi, type, offset))
+        if (cls == TAPE_CLASS_UNSUPPORTED || (offset & (tape_cc_view_natural_align(cc, type) - 1u)) != 0 || !tape_cc_abi_merge(cc, &frame->abi, type, offset))
         {
             frame->memory = 1;
         }
@@ -5154,6 +5203,50 @@ static void tape_cc_members_flatten(TapeCC* cc, uint32_t record, uint32_t anonym
             }
         }
     }
+}
+
+// A typedef's aligned(N) below its type's alignment (#4329): clang lowers the alignment for the typedef's name (on a
+// declaration only `packed` lowers it), so that a member of it is laid out at a multiple of N and `_Alignof` is N, as
+// xxHash's unaligned reads and the intrinsics headers' __m128_u family declare. The name is given a view of the type:
+// its copy, of the same kind, class, size and members, with the smaller alignment, marked BUSTER_TAPE_MARK_ALIGNED_VIEW,
+// `inner` the original (a scalar's unqualified handle, a record's first index; a vector's stays its element). Loads
+// and stores go by the class, and every one the path makes is unaligned already (a plain move, movdqu and vmovdqu).
+// tape_cc_types_compatible takes the view as its type, and tape_cc_view_natural_align gives what clang still takes
+// from the original: an object's alignment and a record's memory class. A pointer's (it has no entry of its own),
+// an enum's, a bool's, a long double's or a 128-bit integer's, and an incomplete type's leave.
+static __attribute__((noinline, cold)) uint32_t tape_cc_aligned_view(TapeCC* cc, uint32_t type, uint32_t align)
+{
+    const uint32_t cls = tape_cc_class(cc, type);
+    const uint32_t base = type >> BUSTER_TAPE_TYPE_SHIFT;
+    TapeType copy = cc->types[base];
+    const bool scalar = copy.kind == TAPE_TYPE_BASIC && tape_class_in(cls, BUSTER_TAPE_CLASSES_ARITHMETIC) && cls != TAPE_CLASS_BOOL && type < BUSTER_TAPE_ENUM_HANDLE;
+    const bool record = (copy.kind == TAPE_TYPE_STRUCT || copy.kind == TAPE_TYPE_UNION) && cls == TAPE_CLASS_RECORD;
+    const bool vector = copy.kind == TAPE_TYPE_VECTOR && cls == TAPE_CLASS_RECORD;
+    uint32_t view = BUSTER_TAPE_T_UNSUPPORTED;
+    if ((type & BUSTER_TAPE_TYPE_DEPTH) != 0 || !tape_cc_type_complete(cc, type) || !(scalar || record || vector))
+    {
+        tape_cc_bail(cc, "a typedef that lowers the alignment of a pointer, an enum or a type the path keeps no view of");
+    }
+    else
+    {
+        if (record)
+        {
+            copy.inner = tape_record_origin(&copy, base);
+        }
+        else if (scalar && (copy.marks & BUSTER_TAPE_MARK_ALIGNED_VIEW) == 0)
+        {
+            copy.inner = tape_cc_unqualified(type);
+        }
+        copy.align = align;
+        copy.marks |= BUSTER_TAPE_MARK_ALIGNED_VIEW;
+        view = tape_cc_type_new(cc, copy, cls);
+        if (record && view != BUSTER_TAPE_T_UNSUPPORTED)
+        {
+            tape_cc_members_flatten(cc, view >> BUSTER_TAPE_TYPE_SHIFT, type, 0, (cc->types[base].flags & BUSTER_TAPE_TYPE_PACKED) != 0);
+        }
+        view |= type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS;
+    }
+    return view;
 }
 
 // An enum's tag that isn't one defined enum's (#3820). At file scope, a tag no type has yet, without a body, declares
@@ -5817,9 +5910,12 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                         const int64_t width = tape_cc_const_int_value(cc);
                         const uint32_t unit = tape_cc_size(cc, type);
                         // (A named bit-field of no width is clang's error, #3820.)
-                        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || width < 0 || width > (int64_t)unit * 8 || (width == 0 && declarator.name != 0))
+                        // (A bit-field of an aligned view's type is laid out by the view's alignment, #4329, which the
+                        // path's storage units don't take.)
+                        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || width < 0 || width > (int64_t)unit * 8 || (width == 0 && declarator.name != 0) ||
+                            tape_cc_is_aligned_view(cc, type))
                         {
-                            tape_cc_bail(cc, "a bit-field the path doesn't lay out, or a named one of no width");
+                            tape_cc_bail(cc, "a bit-field the path doesn't lay out, a named one of no width, or one of an aligned typedef's type");
                         }
                         else if (f->packed)
                         {
@@ -5924,9 +6020,11 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                             f->align = align;
                         }
                         // (A packed record is memory's where a member isn't at a multiple of its type's alignment,
-                        // as clang classes it; one whose members all are keeps their classes. A long double makes
+                        // as clang classes it; one whose members all are keeps their classes. So is one with a
+                        // member of an aligned view's type off its original's alignment, #4329. A long double makes
                         // its record memory's here: tape_cc_record_x87 looks again at the record's end.)
-                        if (cls == TAPE_CLASS_UNSUPPORTED || (packed_member && (offset & (tape_cc_align(cc, type) - 1u)) != 0) || !tape_cc_abi_merge(cc, &f->abi, type, offset))
+                        const bool off_view = __builtin_expect(tape_cc_is_aligned_view(cc, type), 0) && (offset & (tape_cc_view_natural_align(cc, type) - 1u)) != 0;
+                        if (cls == TAPE_CLASS_UNSUPPORTED || (packed_member && (offset & (tape_cc_align(cc, type) - 1u)) != 0) || off_view || !tape_cc_abi_merge(cc, &f->abi, type, offset))
                         {
                             f->memory = 1;
                         }
