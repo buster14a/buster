@@ -1,4 +1,18 @@
     {
+        .name = "aligned typedefs below their types' alignment: sizes, alignments and offsets (#4329)",
+        .argument = 3,
+        .expected = 7347426076305725444,
+        .source_path = "tests/tape/aligned-typedef/layout.c",
+        .loud = true,
+    },
+    {
+        .name = "loads and stores through aligned typedefs below their types' alignment (#4329)",
+        .argument = 3,
+        .expected = 7505393852796898889,
+        .source_path = "tests/tape/aligned-typedef/access.c",
+        .loud = true,
+    },
+    {
         .name = "preprocessor addition wraps under -w (#4307)",
         .argument = 5,
         .expected = 47,
