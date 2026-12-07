@@ -3354,6 +3354,8 @@ struct NightlyCapacity
     int64_t arrival_start;
     int64_t arrival_end;
     uint32_t arrivals;
+    // The legacy code states committed in the interval, left out of the arrivals (#4428).
+    uint32_t legacy;
     uint32_t completions;
     uint32_t untimed;
 };
@@ -3423,8 +3425,10 @@ static NightlyCapacity nightly_capacity(const NightlyPlanInput* input, const Nig
     for (uint32_t i = 0; i < states->count; i += 1)
     {
         const NightlyState* state = &states->items[i];
-        // A legacy state is no longer an obligation (#4428): it arrived, but no cycle will measure it.
-        capacity.arrivals += state->code && state->status != NIGHTLY_STATUS_LEGACY && capacity.cycles != 0 && state->committed >= capacity.arrival_start && state->committed < capacity.arrival_end && state->committed <= input->now;
+        // A legacy state is no longer an obligation (#4428): it arrived, but no cycle will measure it. The report counts it.
+        const bool arrived = state->code && capacity.cycles != 0 && state->committed >= capacity.arrival_start && state->committed < capacity.arrival_end && state->committed <= input->now;
+        capacity.arrivals += arrived && state->status != NIGHTLY_STATUS_LEGACY;
+        capacity.legacy += arrived && state->status == NIGHTLY_STATUS_LEGACY;
     }
     for (int64_t i = 0; i <= cycle->snapshot; i += 1)
     {
@@ -3605,6 +3609,10 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
     {
         fprintf(report, "Capacity: %.1f enumerated code states a day arrived; %.1f newly measured or covered states per closed calendar cycle (%u arrivals, %u first completions, %u cycles, %s through %s inclusive). Zero-admission dates are included.\n", arrival_rate, completion_rate, capacity.arrivals, capacity.completions, capacity.cycles, capacity.dates[0], capacity.dates[capacity.cycles - 1]);
         fprintf(report, "Arrival interval: [%lld, %lld) Unix seconds, 08:00 Madrid before the first cycle through 08:00 of the last, from main enumerated through `%s`, including states after the pin. First completions concern the pinned scope and use the request's cycle date; a snapshot pair's run first completes every state it covers; repeated measurements and coverage first gained outside nightly admissions do not add capacity.\n", (long long)capacity.arrival_start, (long long)capacity.arrival_end, states->items[states->count - 1].sha);
+        if (capacity.legacy != 0)
+        {
+            fprintf(report, "The arrivals leave out %u legacy code states committed in that interval: no cycle measures them.\n", capacity.legacy);
+        }
     }
     else
     {
@@ -5758,6 +5766,7 @@ static void nightly_test_pairs(NightlyTest* test)
     nightly_expect(test, strstr(scenario->report, "| covered | 2 |") != NULL && strstr(scenario->report, "| awaiting-pair | 2 |") != NULL && strstr(scenario->report, "| ready | 0 |") != NULL && strstr(scenario->report, "| legacy | 2 |") != NULL, "the report counts covered, awaiting and legacy states");
     snprintf(line, sizeof(line), "Legacy: 2 code states at or before `%.12s`, the first snapshot pair's base, that no run measured;", items[2].sha);
     nightly_expect(test, strstr(scenario->report, line) != NULL, "the report names the legacy boundary");
+    nightly_expect(test, strstr(scenario->report, "The arrivals leave out 2 legacy code states committed in that interval: no cycle measures them.") != NULL, "the report counts the legacy states left out of the arrivals");
     nightly_expect(test, strstr(scenario->report, "Covered by a snapshot pair that recorded no moves, or by a moved pair's probes, and counted with the measured states: 2.") != NULL, "covered states are counted with the measured ones");
     snprintf(line, sizeof(line), "Awaiting the next snapshot's pair: 2 states after `%.12s`, the latest comprehensively measured state", items[5].sha);
     nightly_expect(test, strstr(scenario->report, line) != NULL, "the report names the states awaiting the next pair");
@@ -5919,7 +5928,7 @@ static void nightly_test_migration(NightlyTest* test)
     const uint32_t arrivals = capacity.arrivals;
     scenario->states.items[1].status = NIGHTLY_STATUS_LEGACY;
     capacity = nightly_scenario_capacity(scenario, observed, 3);
-    nightly_expect(test, arrivals == 4 && capacity.arrivals == 3, "a legacy state adds no arrival");
+    nightly_expect(test, arrivals == 4 && capacity.arrivals == 3 && capacity.legacy == 1, "a legacy state adds no arrival, and is counted as left out");
     nightly_scenario_free(scenario);
 
     // Tonight's snapshot 10, paired with 2, failed its native correctness: a native span, bisected for its culprit, whose

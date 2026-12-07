@@ -1733,7 +1733,9 @@ It includes enumerated states after the current pin: they still add future
 work. The report names the captured main head; it cannot infer arrivals beyond
 that state list. The duration follows Madrid's civil clock through DST, while
 the divisor remains the number of calendar cycles. Documentation-only states
-add no demand, and neither do legacy states.
+add no demand, and neither do legacy states: the report counts those committed
+in the interval, since they are why the arrivals fall in the week after the
+first pair.
 
 The completion numerator concerns the pinned obligations. For each code SHA, its
 earliest completed targeted/full ledger row decides when coverage was first
