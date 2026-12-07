@@ -948,6 +948,7 @@ struct TapeCC
     uint32_t id_trap;
     uint32_t id_main;
     uint32_t id_c11_alignof;   // _Alignof's spelling, which a keyword's token data is
+    uint32_t id_pretty_function;   // __PRETTY_FUNCTION__'s spelling, the same way (#4345)
     uint32_t id_memcpy;
     uint32_t id_memset;
     uint32_t attribute_ids[128];

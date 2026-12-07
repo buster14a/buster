@@ -294,7 +294,8 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
         cc->id_main = tape_intern(names, "main", 4);
         cc->id_memset = tape_intern(names, "memset", 6);
         cc->id_c11_alignof = tape_intern(names, "_Alignof", 8);
-        ok = cc->id_va_list != 0 && cc->id_main != 0 && cc->id_memset != 0 && cc->id_c11_alignof != 0;
+        cc->id_pretty_function = tape_intern(names, "__PRETTY_FUNCTION__", 19);
+        ok = cc->id_va_list != 0 && cc->id_main != 0 && cc->id_memset != 0 && cc->id_c11_alignof != 0 && cc->id_pretty_function != 0;
         const uint32_t id_int128 = tape_intern(names, "__int128_t", 10);
         const uint32_t id_uint128 = tape_intern(names, "__uint128_t", 11);
         ok = ok && id_int128 != 0 && id_uint128 != 0;

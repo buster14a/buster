@@ -5168,9 +5168,15 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             state = TAPE_EXPR_OPERAND;
             break;
         case TAPE_KW_FUNC_NAME:
-            // The function's name, a string literal of its own. (__PRETTY_FUNCTION__ too, as GCC spells it in C: clang's
-            // spells the function's type with it, `long f(int)`, which only an assertion's message shows.)
-            if (cc->scope_depth == 0)
+            // The function's name, a string literal of its own. __PRETTY_FUNCTION__ is not: clang spells the function's
+            // type with it (`long f(int)`), which this path cannot spell exactly, so the unit leaves for the full
+            // pipeline (#4345).
+            if (cc->data[cc->pos] == cc->id_pretty_function)
+            {
+                tape_cc_bail(cc, "__PRETTY_FUNCTION__ (the function's full signature, which the path does not spell)");
+                *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+            }
+            else if (cc->scope_depth == 0)
             {
                 tape_cc_bail(cc, "__func__ outside a function");
                 *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };

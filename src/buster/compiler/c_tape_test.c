@@ -2570,6 +2570,31 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a declaration without a name",
     },
     {
+        .name = "__PRETTY_FUNCTION__ in a function returning a pointer to const char (#4345: clang's `const char *f(void)`)",
+        .source = "static const char* f1(void)\n{\n    return __PRETTY_FUNCTION__;\n}\nlong run(long x)\n{\n    return f1() != 0 ? x : 0;\n}\n",
+        .reason = "__PRETTY_FUNCTION__",
+    },
+    {
+        .name = "__PRETTY_FUNCTION__ with its sizeof in a variadic function with pointer and double parameters (#4345)",
+        .source = "long f2(int a, double* b, ...)\n{\n    return (long)sizeof __PRETTY_FUNCTION__ + a + (b != 0);\n}\nlong run(long x)\n{\n    return f2(1, 0) + x;\n}\n",
+        .reason = "__PRETTY_FUNCTION__",
+    },
+    {
+        .name = "__PRETTY_FUNCTION__ in a function taking an array of const pointers and returning a struct (#4345)",
+        .source = "struct S { int a; };\nstatic struct S f3(struct S s, const char* const p[])\n{\n    (void)p;\n    (void)__PRETTY_FUNCTION__;\n    return s;\n}\nlong run(long x)\n{\n    return f3((struct S){ 1 }, 0).a + x;\n}\n",
+        .reason = "__PRETTY_FUNCTION__",
+    },
+    {
+        .name = "__PRETTY_FUNCTION__ in a function taking a pointer to a function (#4345)",
+        .source = "static long f4(long (*g)(int))\n{\n    return g != 0 ? 1 : 0;\n}\nlong run(long x)\n{\n    const char* name = __PRETTY_FUNCTION__;\n    return f4(0) + name[0] + x;\n}\n",
+        .reason = "__PRETTY_FUNCTION__",
+    },
+    {
+        .name = "__PRETTY_FUNCTION__ in a K&R definition (#4345: the path leaves an identifier list)",
+        .source = "long f5(a, b)\nlong a;\nint b;\n{\n    return a + b + (long)sizeof __PRETTY_FUNCTION__;\n}\nlong run(long x)\n{\n    return f5(x, 1);\n}\n",
+        .reason = "a parameter without a type",
+    },
+    {
         .name = "a prototype's parameter named __func__ (clang's error: a keyword)",
         .source = "long f(long __func__);\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "a parameter without a type",
