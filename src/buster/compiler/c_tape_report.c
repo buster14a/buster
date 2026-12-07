@@ -6,13 +6,15 @@
 // Included by c_tape_cc.c in that variant alone; the unit every silent compile runs has none of it.
 //
 // One family so far: -Wshift-op-parentheses, clang's DiagnoseAdditionInShift. The generator's reduction of a << or
-// a >> whose operand is a + or a - (tape_cc_precedence_check) only notes that the full expression has one
+// a >> whose operand is a + or a - (tape_cc_precedence_check) only counts what the full expression has to say
 // (tape_report_pending). At the full expression's end (BUSTER_TAPE_SEQ_END) its tokens, which the window keeps from
 // its first one, are looked at again here: each token's depth in the brackets, which + - * & are binary (the token
 // before ends an operand), and for each shift its two operands' extents and their roots, the lowest binary operator
 // at the shift's depth. That is the rule clang applies to its tree, and it is the tokens' alone. An operand whose
 // root is a + or a - is said: the warning at that operator with the operand's range and the shift's token, and the
-// note with its two insertions, in clang's layout (pp_diagnostic_snippet's, for one line of plain text).
+// note with its two insertions, in clang's layout (pp_diagnostic_snippet's, for one line of plain text). The look
+// must find what the generator counted, as many operands of as many >> and as many right ones, or the unit leaves:
+// the generator's operands are its values' shapes, this file's are the tokens', and neither reads the other's.
 //
 // What it can't say exactly leaves the unit, as the plain unit left it, for the full pipeline: a token of the
 // warning that was not written where it lies (a macro's expansion's), a file with a #line or made a system header's
@@ -43,6 +45,10 @@
 #define BUSTER_TAPE_REPORT_LINES 16u     // clang's -fcaret-diagnostics-max-lines, which the gutter's width allows for
 // The key of the include stack last printed, before any (clang's LastIncludeLoc): no inclusion's.
 #define BUSTER_TAPE_REPORT_NO_STACK (UINT32_MAX - 1u)
+
+// One operand to say, in TapeCC.report_pending: the count, how many are a >>'s and how many a right operand, ten bits
+// each (a full expression past them matches nothing and leaves).
+#define BUSTER_TAPE_REPORT_ONE(shr, right) (1u + ((uint32_t)(shr) << 10) + ((uint32_t)(right) << 20))
 
 struct TapeReport
 {
@@ -466,6 +472,7 @@ static __attribute__((noinline, cold)) void tape_report_expression(TapeCC* cc, u
 {
     const uint8_t* const kinds = cc->kinds;
     const uint32_t count = end - start;
+    const uint32_t counted = cc->report_pending;
     cc->report_pending = 0;
     // Each token's group (the bracket that opens it, or none), each bracket's partner, and whether the token ends an
     // operand: a name, a constant, a closing bracket but a cast's parenthesis, a ++ or -- after an operand.
@@ -507,8 +514,9 @@ static __attribute__((noinline, cold)) void tape_report_expression(TapeCC* cc, u
                     const uint32_t ident = cc->data[start + open + 1u];
                     type = ident < cc->ident_capacity && cc->bindings[ident].kind == TAPE_VALUE_TYPEDEF;
                 }
+                // (Nor does one after an operand, a call's: the generator reads no type there either.)
                 const uint32_t outside = open != 0 ? kinds[start + open - 1u] : TAPE_END;
-                ends[i] = !type || outside == TAPE_KW_SIZEOF || outside == TAPE_KW_ALIGNOF;
+                ends[i] = !type || outside == TAPE_KW_SIZEOF || outside == TAPE_KW_ALIGNOF || (open != 0 && ends[open - 1u]);
                 // (A type's name holds no operator this looks at: one with a shift in it is not read.)
                 for (uint32_t j = open + 1u; type && ok && j < i; j += 1)
                 {
@@ -636,20 +644,21 @@ static __attribute__((noinline, cold)) void tape_report_expression(TapeCC* cc, u
             if (root != UINT32_MAX && (kinds[start + root] == TAPE_PLUS || kinds[start + root] == TAPE_MINUS))
             {
                 tape_report_shift(cc, start + extents[side][0], start + extents[side][1], start + root, start + q);
-                said += 1;
+                said += BUSTER_TAPE_REPORT_ONE(kinds[start + q] == TAPE_SHR, side);
             }
         }
     }
-    // (The generator saw one: a look that finds none didn't read the expression as it did.)
-    if (!ok || said == 0)
+    // (A look that finds another count than the generator's didn't read the expression as it did.)
+    if (!ok || said != counted)
     {
         tape_cc_bail(cc, BUSTER_TAPE_REPORT_REASON("a full expression it doesn't read"));
     }
 }
 
-// The generator's note that the full expression being compiled has a shift to say (tape_cc_precedence_check). Outside
-// a full expression whose tokens the window keeps (a constant's, a type's) nothing can be said.
-static __attribute__((noinline, cold)) void tape_report_pending(TapeCC* cc)
+// The generator's count of what the full expression being compiled has to say: `token`, a shift, with operands of
+// the shapes `left` and `right`, each + or - of which clang says (tape_cc_precedence_check). Outside a full expression
+// whose tokens the window keeps (a constant's, a type's) nothing can be said.
+static __attribute__((noinline, cold)) void tape_report_pending(TapeCC* cc, uint32_t token, uint32_t left, uint32_t right)
 {
     if (cc->seq_start == UINT32_MAX || cc->kinds != cc->tape->kinds)
     {
@@ -657,7 +666,8 @@ static __attribute__((noinline, cold)) void tape_report_pending(TapeCC* cc)
     }
     else
     {
-        cc->report_pending = 1;
+        cc->report_pending += ((left & BUSTER_TAPE_LAST_ADDITIVE) != 0 ? BUSTER_TAPE_REPORT_ONE(token == TAPE_SHR, 0) : 0u) +
+                              ((right & BUSTER_TAPE_LAST_ADDITIVE) != 0 ? BUSTER_TAPE_REPORT_ONE(token == TAPE_SHR, 1) : 0u);
     }
 }
 

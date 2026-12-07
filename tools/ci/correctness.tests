@@ -310,7 +310,7 @@ clang -fsyntax-only "-I$directory/control" "${flags[@]}" "$directory/control/c_t
 # path takes where it can and leaves to the full pipeline where it can't, and with --no-tape, the full pipeline
 # alone, both with the frozen corpus's pinned predefines and headers, so that the counts are the same on every host.
 # Where the tape path writes a unit it must print what the full pipeline prints: since #3817's step 1 (#3820) no file
-# differs (--tape-ceiling 0), and the units it writes with the full pipeline's silent output may not fall below
+# differs (--tape-ceiling 0), and the units it writes printing what the full pipeline prints may not fall below
 # --tape-floor; a change of the tape path that raises the floor moves its pin with it (the run prints the new value).
 # Each file is compiled a third time by --tape-pipe (#3743: the tape path with its front on a thread of its own), which
 # must be the default compile: the same exit, output and reason for leaving the path, and the same object where the

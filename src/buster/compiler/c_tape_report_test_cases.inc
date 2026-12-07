@@ -630,6 +630,118 @@
         ,
     },
     {
+        .name = "cast then negation",
+        .source =
+            "typedef long T; long f(long a, long b, long c) { return (T)-a << 2 | b + c << 1; }\n"
+        ,
+        .said =
+            "$R/unit.c:1:72: warning: operator '<<' has lower precedence than '+'; '+' will be evaluated first [-Wshift-op-parentheses]\n"
+            "    1 | typedef long T; long f(long a, long b, long c) { return (T)-a << 2 | b + c << 1; }\n"
+            "      |                                                                      ~~^~~ ~~\n"
+            "$R/unit.c:1:72: note: place parentheses around the '+' expression to silence this warning\n"
+            "    1 | typedef long T; long f(long a, long b, long c) { return (T)-a << 2 | b + c << 1; }\n"
+            "      |                                                                        ^\n"
+            "      |                                                                      (    )\n"
+            "1 warning generated.\n"
+        ,
+    },
+    {
+        .name = "shadowed typedef",
+        .source =
+            "typedef long T; long f(long a, long b) { long T = a; return (T) + b << 2; }\n"
+        ,
+        .said =
+            "$R/unit.c:1:65: warning: operator '<<' has lower precedence than '+'; '+' will be evaluated first [-Wshift-op-parentheses]\n"
+            "    1 | typedef long T; long f(long a, long b) { long T = a; return (T) + b << 2; }\n"
+            "      |                                                             ~~~~^~~ ~~\n"
+            "$R/unit.c:1:65: note: place parentheses around the '+' expression to silence this warning\n"
+            "    1 | typedef long T; long f(long a, long b) { long T = a; return (T) + b << 2; }\n"
+            "      |                                                                 ^\n"
+            "      |                                                             (      )\n"
+            "1 warning generated.\n"
+        ,
+    },
+    {
+        .name = "unevaluated",
+        .source =
+            "long f(long a, long b) { return sizeof(a + b << 1); }\n"
+        ,
+        .said =
+            "$R/unit.c:1:42: warning: operator '<<' has lower precedence than '+'; '+' will be evaluated first [-Wshift-op-parentheses]\n"
+            "    1 | long f(long a, long b) { return sizeof(a + b << 1); }\n"
+            "      |                                        ~~^~~ ~~\n"
+            "$R/unit.c:1:42: note: place parentheses around the '+' expression to silence this warning\n"
+            "    1 | long f(long a, long b) { return sizeof(a + b << 1); }\n"
+            "      |                                          ^\n"
+            "      |                                        (    )\n"
+            "1 warning generated.\n"
+        ,
+    },
+    {
+        .name = "dead branch",
+        .source =
+            "long f(long a, long b) { return 0 ? a + b << 1 : 2; }\n"
+        ,
+        .said =
+            "$R/unit.c:1:39: warning: operator '<<' has lower precedence than '+'; '+' will be evaluated first [-Wshift-op-parentheses]\n"
+            "    1 | long f(long a, long b) { return 0 ? a + b << 1 : 2; }\n"
+            "      |                                     ~~^~~ ~~\n"
+            "$R/unit.c:1:39: note: place parentheses around the '+' expression to silence this warning\n"
+            "    1 | long f(long a, long b) { return 0 ? a + b << 1 : 2; }\n"
+            "      |                                       ^\n"
+            "      |                                     (    )\n"
+            "1 warning generated.\n"
+        ,
+    },
+    {
+        .name = "calls",
+        .source =
+            "long g(long); long f(long* v, long a) { return g(v[a])+v[0] << 1; }\n"
+        ,
+        .said =
+            "$R/unit.c:1:55: warning: operator '<<' has lower precedence than '+'; '+' will be evaluated first [-Wshift-op-parentheses]\n"
+            "    1 | long g(long); long f(long* v, long a) { return g(v[a])+v[0] << 1; }\n"
+            "      |                                                ~~~~~~~^~~~~ ~~\n"
+            "$R/unit.c:1:55: note: place parentheses around the '+' expression to silence this warning\n"
+            "    1 | long g(long); long f(long* v, long a) { return g(v[a])+v[0] << 1; }\n"
+            "      |                                                       ^\n"
+            "      |                                                (           )\n"
+            "1 warning generated.\n"
+        ,
+    },
+    {
+        .name = "pointers",
+        .source =
+            "long f(char* p, char* q) { return p - q >> 1; }\n"
+        ,
+        .said =
+            "$R/unit.c:1:37: warning: operator '>>' has lower precedence than '-'; '-' will be evaluated first [-Wshift-op-parentheses]\n"
+            "    1 | long f(char* p, char* q) { return p - q >> 1; }\n"
+            "      |                                   ~~^~~ ~~\n"
+            "$R/unit.c:1:37: note: place parentheses around the '-' expression to silence this warning\n"
+            "    1 | long f(char* p, char* q) { return p - q >> 1; }\n"
+            "      |                                     ^\n"
+            "      |                                   (    )\n"
+            "1 warning generated.\n"
+        ,
+    },
+    {
+        .name = "label address",
+        .source =
+            "long f(long a) { l: return (long)&&l + a << 1; }\n"
+        ,
+        .said =
+            "$R/unit.c:1:38: warning: operator '<<' has lower precedence than '+'; '+' will be evaluated first [-Wshift-op-parentheses]\n"
+            "    1 | long f(long a) { l: return (long)&&l + a << 1; }\n"
+            "      |                            ~~~~~~~~~~^~~ ~~\n"
+            "$R/unit.c:1:38: note: place parentheses around the '+' expression to silence this warning\n"
+            "    1 | long f(long a) { l: return (long)&&l + a << 1; }\n"
+            "      |                                      ^\n"
+            "      |                            (            )\n"
+            "1 warning generated.\n"
+        ,
+    },
+    {
         .name = "static function",
         .source =
             "static inline long f(long a, long b) { return a + b << 1; } long g(long a) { return f(a, 1); }\n"

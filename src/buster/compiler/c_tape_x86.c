@@ -1033,7 +1033,7 @@ struct TapeCC
     // The reporting variant's (c_tape_report.c): what the unit has said, and whether the full expression being
     // compiled has something to say at its end.
     struct TapeReport* report;
-    uint8_t report_pending;
+    uint32_t report_pending;
 #endif
     TapeLiteralSlot literal_sets[1u << BUSTER_TAPE_LITERAL_SET_BITS][2];
 #if !BUSTER_TAPE_DWARF
@@ -1084,7 +1084,7 @@ static __attribute__((noinline, cold)) void tape_cc_bail_warning(TapeCC* cc, con
 // The reporting variant's (c_tape_report.c): the full expression being compiled has a shift to say, and what a full
 // expression says at its end.
 typedef struct TapeReport TapeReport;
-static void tape_report_pending(TapeCC* cc);
+static void tape_report_pending(TapeCC* cc, uint32_t token, uint32_t left, uint32_t right);
 static void tape_report_expression(TapeCC* cc, uint32_t start, uint32_t end);
 #endif
 

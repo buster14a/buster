@@ -930,7 +930,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--` on both: the frozen corpus's pinned predefines and headers, so that its counts are every host's. A file
   differs where the two exit otherwise or print other bytes. The tape path writes a unit where its run exits 0 and its
   bail log (`BUSTER_TEST_TAPE_BAILS`) names nothing. `--tape-ceiling` is the most files that may differ and
-  `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
+  `--tape-floor` the fewest it must write printing what the full pipeline prints; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
   files") holds `tests/` at 0 and 600 (567 until #3817's cleanup attribute and late builtins took 33) and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file

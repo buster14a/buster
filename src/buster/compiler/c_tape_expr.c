@@ -3507,7 +3507,7 @@ static __attribute__((noinline, cold)) void tape_cc_precedence_check(TapeCC* cc,
 #if BUSTER_TAPE_REPORT
     if (said)
     {
-        tape_report_pending(cc);
+        tape_report_pending(cc, token, left, right);
     }
     else
 #else
