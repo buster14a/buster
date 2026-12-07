@@ -855,19 +855,31 @@ coordinate()
                     printf '%s\n' "$(cut -f 2- <<< "$line")" >> "$ledger"
                     ;;
                 dispatch)
-                    local purpose=${action[1]} hardware=${action[2]} commit=${action[3]} request=${action[4]} pinned=${action[5]:-}
+                    local purpose=${action[1]} hardware=${action[2]} commit=${action[3]} request=${action[4]} pinned=${action[5]:-} base=${action[6]:--}
                     sha "$commit"
                     # The cycle's pinned snapshot, the planner's: main's head may have moved on since the pin.
                     sha "$pinned"
                     local branch=0
                     ensure_branch "$commit" || branch=$?
                     if [ "$branch" -eq 0 ]; then
-                        local override_arguments=()
+                        local override_arguments=() base_arguments=()
                         if [ -n "${NIGHTLY_OVERRIDE:-}" ]; then
                             override_arguments=(-f "override=$NIGHTLY_OVERRIDE")
                         fi
+                        # The state the run's paired measures compare it with (#4428), where its own workflow takes one:
+                        # paired_base came on 24 November, after the epoch, and a dispatch with an input its workflow
+                        # lacks is refused. Without it the worker pairs the state with its first parent, as its record
+                        # then says.
+                        if [ "$base" != - ]; then
+                            sha "$base"
+                            if git -C "$work/history.git" cat-file blob "$commit:.github/workflows/9700x.yml" 2> /dev/null |
+                                grep -qx '      paired_base:'; then
+                                base_arguments=(-f "paired_base=$base")
+                            fi
+                        fi
                         "$gh" workflow run 9700x.yml --repo "$repository" --ref "nightly/$commit" -f "purpose=$purpose" \
-                            -f "hardware=$hardware" -f "snapshot=$pinned" -f "request=$request" "${override_arguments[@]}"
+                            -f "hardware=$hardware" -f "snapshot=$pinned" -f "request=$request" "${override_arguments[@]}" \
+                            "${base_arguments[@]}"
                         printf 'pending\t%s\t%s\t%s\t%s\t%s\n' "$request" "$purpose" "$hardware" "$commit" "$(now)" >> "$pending"
                     elif [ "$branch" -eq 2 ]; then
                         printf '%s\n' "$commit" >> "$refused"

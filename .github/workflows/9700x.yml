@@ -20,7 +20,7 @@ on:
         options: [full, backlog, snapshot]
         default: full
       paired_base:
-        description: 'Optional for full dispatch on a trusted PR branch. Compare this revision with the supplied full base SHA.'
+        description: 'Optional for full dispatch on a trusted PR branch, and the coordinator''s for a snapshot: compare this revision with the supplied full base SHA.'
         type: string
         default: ''
       compiler_portfolio:
@@ -283,11 +283,19 @@ jobs:
           PURPOSE: ${{ inputs.purpose }}
         run: |
           base=$(git rev-parse HEAD^1)
-          if [[ "$PURPOSE" == full ]]; then
+          # A full dispatch's base, or a snapshot's (#4428): the coordinator pairs a snapshot with the latest earlier state
+          # whose comprehensive run completed, so that one run compares the whole span between them. Without one, a
+          # snapshot or backlog run is paired with its first parent.
+          if [[ "$PURPOSE" == full || ( "$PURPOSE" == snapshot && -n "$REQUESTED_BASE" ) ]]; then
             [[ "$REQUESTED_BASE" =~ ^[0-9a-f]{40}$ ]]
             # Only build references from protected main on the shared host.
             relation=$(gh api "repos/$GITHUB_REPOSITORY/compare/$REQUESTED_BASE...main" --jq .status)
             [[ "$relation" == ahead || "$relation" == identical ]]
+            if [[ "$PURPOSE" == snapshot ]]; then
+              # An earlier state of the snapshot's own history.
+              relation=$(gh api "repos/$GITHUB_REPOSITORY/compare/$REQUESTED_BASE...$GITHUB_SHA" --jq .status)
+              [[ "$relation" == ahead ]]
+            fi
             base=$REQUESTED_BASE
           fi
           [[ "$base" =~ ^[0-9a-f]{40}$ ]]
@@ -307,6 +315,13 @@ jobs:
             bundle|qualify) mode=$MEASUREMENT_BUNDLE ;;
             auto)
               mode=host
+              # A snapshot's paired base is the previous measured snapshot (#4428), further back than the checkout's
+              # two commits: fetch it, as the bundle's preparation does, or its build.sh reads as missing and the run
+              # silently builds on the host.
+              if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] && ! git cat-file -e "$BASE^{commit}" 2> /dev/null &&
+                 ! git fetch --no-tags --no-recurse-submodules --depth=1 origin "$BASE"; then
+                  echo "::warning::Could not fetch the paired base $BASE; the run builds on the host"
+              fi
               if [[ "$ROLLOUT" == on && ( "$PURPOSE" == backlog || "$PURPOSE" == snapshot ) ]] &&
                  git show HEAD:build.sh | grep BUSTER_SYSROOT > /dev/null &&
                  git show "$BASE:build.sh" | grep BUSTER_SYSROOT > /dev/null; then
@@ -2600,23 +2615,47 @@ jobs:
         # On the nightly coordinator's dispatches (a snapshot or a backlog run), a count past its band is a move that the
         # coverage record names (#4428), `BUSTER_MOVE c077 instructions PERCENT`, not a failed case: the run completes as
         # a measurement, and the coordinator reads what moved. Only the band's verdict is a move; any other failure
-        # still fails the case.
+        # still fails the case. On those dispatches the run's paired base is counted the same way, and the pair's move
+        # past the same band is `BUSTER_MOVE c077 paired-instructions PERCENT`: a snapshot's pair spans the states since
+        # the previous measured snapshot, whatever the file states. A paired run's move is the pair's alone; the file's
+        # verdict stays in the log.
         env:
           BUSTER_CAMPAIGN_CASE: c077
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
           sqlite="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}/sqlite"
           printf '%s  %s\n' 0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d "$sqlite/sqlite3.c" | sha256sum --check
+          options=(-c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE "-I$sqlite" "$sqlite/sqlite3.c")
           status=0
-          taskset -c 2 ./build/compiler measure-compile --runs 3 --instructions-baseline tools/ci/compile-instructions.txt -- \
-            -c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE "-I$sqlite" "$sqlite/sqlite3.c" |
+          taskset -c 2 ./build/compiler measure-compile --runs 3 --instructions-baseline tools/ci/compile-instructions.txt -- "${options[@]}" |
             tee "$RUNNER_TEMP/c077.txt" || status=$?
           move=$(sed -n 's/^instructions: the default compile.s median is [0-9]* user instructions, \([+-][0-9]*\.[0-9]*%\) of .*/\1/p' "$RUNNER_TEMP/c077.txt")
           if [ "$status" -ne 0 ] && [ "${MOVE_RECORDED:-}" = true ] && [[ "$move" =~ ^[+-][0-9]+\.[0-9]+%$ ]] &&
             [ "$(grep -c FAILED "$RUNNER_TEMP/c077.txt")" -eq 1 ] &&
             grep -q '^instructions: FAILED (the default compile takes [a-z]* user instructions than the baseline.s band holds' "$RUNNER_TEMP/c077.txt"; then
-            printf 'BUSTER_MOVE c077 instructions %s\n' "$move"
+            # A paired run's move is its pair's, below: a count the file never restated would otherwise be every later
+            # pair's move too, and cover no span (#4428).
+            if [ -z "${PAIRED_BASE:-}" ]; then
+              printf 'BUSTER_MOVE c077 instructions %s\n' "$move"
+            fi
             status=0
+          fi
+          if [ "$status" -eq 0 ] && [ "${MOVE_RECORDED:-}" = true ] && [ -n "${PAIRED_BASE:-}" ]; then
+            base="${BUSTER_BENCHMARK_BUILDS:?}/base"
+            test "$(git -C "$base" rev-parse HEAD)" = "$PAIRED_BASE"
+            # The base's own verdict against the file is no concern of this run's: only its count.
+            taskset -c 2 "$base/build/compiler" measure-compile --runs 3 --instructions-baseline tools/ci/compile-instructions.txt -- "${options[@]}" |
+              tee "$RUNNER_TEMP/c077-base.txt" || true
+            counted() { sed -n 's/^instructions: the default compile.s median is \([0-9]*\) user instructions, .*/\1/p' "$1"; }
+            head_count=$(counted "$RUNNER_TEMP/c077.txt")
+            base_count=$(counted "$RUNNER_TEMP/c077-base.txt")
+            [[ "$head_count" =~ ^[1-9][0-9]*$ && "$base_count" =~ ^[1-9][0-9]*$ ]]
+            paired=$(awk -v head="$head_count" -v base="$base_count" 'BEGIN { printf "%+.3f%%", (head - base) * 100 / base }')
+            printf 'paired: %s user instructions against the paired base %s, %s; %s\n' "$head_count" "$PAIRED_BASE" "$base_count" "$paired"
+            delta=$(( head_count > base_count ? head_count - base_count : base_count - head_count ))
+            if (( delta * 200 > base_count )); then
+              printf 'BUSTER_MOVE c077 paired-instructions %s\n' "$paired"
+            fi
           fi
           exit "$status"
 

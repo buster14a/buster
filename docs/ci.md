@@ -1412,7 +1412,13 @@ that state's own. Its run name, `Nightly PURPOSE (admit|defer) of SHA
    and says so. The comprehensive run is a daily requirement: only one
    completed in this cycle meets it. An unchanged main still gets its daily
    full run and oracle audit, though an earlier cycle measured the same
-   commit.
+   commit. The comprehensive run is paired with the latest earlier state whose
+   comprehensive run completed (#4428), usually the previous cycle's snapshot,
+   so that one run compares every state between them. The dispatch passes it as
+   `paired_base` where the state's own workflow takes that input, and the
+   worker checks it is on protected main and in the snapshot's history. With
+   no such state (the first cycle), or a worker that predates the input, the
+   run is paired with its first parent, as its record's `paired_base` says.
 
 While exactly one admitted run is visible, the window job checks that run
 at 30 and 60 seconds during the usual 90-second wait. A confirmed terminal

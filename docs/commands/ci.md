@@ -479,6 +479,15 @@ there at a time, so everything takes one lock:
     coverage record's `moves` names them. The run completes as a measurement,
     and the snapshot's report line shows the move. Any other failure of the
     step still fails it, and every other run's step fails as before.
+  - On those dispatches the step also counts the run's paired base's compile
+    (`base/build/compiler` of the benchmark builds) and prints
+    `BUSTER_MOVE c077 paired-instructions PERCENT` where the pair moved past
+    the same 0.5% band. A snapshot is paired with the previous measured
+    snapshot, so this is the day's move, whatever the file states: a move left
+    unstated shows in the file's band every night but in the pair only once.
+    A paired run's move is therefore the pair's alone: it prints no
+    `instructions` move, and the file's verdict stays in the log. Otherwise a
+    stale file would make every later pair move, and no span would be covered.
 - On checker pull requests and applicable merge-queue candidates, plain hosted
   vector shard 2 builds the first parent of the tested merge while shard 1
   builds the merge revision. Shard 2 compiles the same frozen `sqlite3.c` with

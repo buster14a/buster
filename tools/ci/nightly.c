@@ -2724,14 +2724,31 @@ static bool nightly_pending_status(NightlyStatus status)
     return status == NIGHTLY_STATUS_IN_FLIGHT || status == NIGHTLY_STATUS_READY || status == NIGHTLY_STATUS_PREPARING || status == NIGHTLY_STATUS_NEEDS_PREPARATION;
 }
 
-// `dispatch PURPOSE admit|defer SHA REQUEST SNAPSHOT`: the run's state, its request token and the cycle's pinned
+// The state an admitted snapshot run is paired with (#4428): the latest earlier state whose comprehensive run completed,
+// so that one pair compares every state between them, the whole day's merges. -1 where there is none (the first
+// cycle), and the worker pairs it with its first parent.
+static int64_t nightly_snapshot_base(const NightlyStates* states, const NightlyState* target)
+{
+    int64_t base = -1;
+    for (int64_t i = target - states->items - 1; i >= 0 && base < 0; i -= 1)
+    {
+        base = states->items[i].full ? i : -1;
+    }
+    return base;
+}
+
+// `dispatch PURPOSE admit|defer SHA REQUEST SNAPSHOT BASE`: the run's state, its request token, the cycle's pinned
 // snapshot, which the worker checks the state's first-parent ancestry against and records (not main's head now, which
-// may have moved on since the pin). The state is marked dispatched, so that the same plan never prunes its ref.
+// may have moved on since the pin), and the state its paired measures compare it with, or `-` for its first parent
+// (an admitted snapshot's, nightly_snapshot_base). The state is marked dispatched, so that the same plan never prunes
+// its ref.
 static void nightly_dispatch(FILE* output, const NightlyPlanInput* input, NightlyCycleState* cycle, uint32_t* sequence, NightlyPurpose purpose, bool admit, NightlyState* state)
 {
     char date[9];
     snprintf(date, sizeof(date), "%.4s%.2s%.2s", cycle->date, cycle->date + 5, cycle->date + 8);
-    fprintf(output, "%s\t%s\t%s\t%s\t%s.%llu.%u.%s\t%s\n", input->run ? "dispatch" : "would-dispatch", nightly_purpose_names[purpose], admit ? "admit" : "defer", state->sha, date, (unsigned long long)input->coordinator, *sequence, admit ? "admit" : "defer", input->states->items[cycle->snapshot].sha);
+    const int64_t base = purpose == NIGHTLY_PURPOSE_SNAPSHOT && admit ? nightly_snapshot_base(input->states, state) : -1;
+    fprintf(output, "%s\t%s\t%s\t%s\t%s.%llu.%u.%s\t%s\t%s\n", input->run ? "dispatch" : "would-dispatch", nightly_purpose_names[purpose], admit ? "admit" : "defer", state->sha, date, (unsigned long long)input->coordinator, *sequence, admit ? "admit" : "defer", input->states->items[cycle->snapshot].sha,
+            base >= 0 ? input->states->items[base].sha : "-");
     state->dispatched = true;
     *sequence += 1;
 }
@@ -4541,9 +4558,9 @@ static void nightly_test_plan(NightlyTest* test)
     nightly_scenario_plan(scenario, evening);
     snprintf(line, sizeof(line), "pin\tcycle\t2026-11-04\t%s\t900\t", scenario->states.items[5].sha);
     nightly_expect(test, nightly_has(scenario, line), "the cycle pins main's head as its snapshot");
-    snprintf(line, sizeof(line), "dispatch\tsnapshot\tdefer\t%s\t20261104.900.1.defer\t%s\n", scenario->states.items[5].sha, scenario->states.items[5].sha);
+    snprintf(line, sizeof(line), "dispatch\tsnapshot\tdefer\t%s\t20261104.900.1.defer\t%s\t-\n", scenario->states.items[5].sha, scenario->states.items[5].sha);
     nightly_expect(test, nightly_has(scenario, line), "the snapshot's daily hosted run is prepared first");
-    snprintf(line, sizeof(line), "dispatch\tbacklog\tdefer\t%s\t20261104.900.2.defer\t%s\n", scenario->states.items[0].sha, scenario->states.items[5].sha);
+    snprintf(line, sizeof(line), "dispatch\tbacklog\tdefer\t%s\t20261104.900.2.defer\t%s\t-\n", scenario->states.items[0].sha, scenario->states.items[5].sha);
     nightly_expect(test, nightly_has(scenario, line) && nightly_count(scenario, "dispatch\tbacklog\tdefer") == 3, "the oldest states' hosted rows are prepared, three at a time");
     nightly_expect(test, nightly_count(scenario, "dispatch\t") == 4 && nightly_count(scenario, "dispatch\tbacklog\tadmit") == 0 && nightly_has(scenario, "done\tprepared"), "nothing is admitted before 02:00");
     nightly_scenario_free(scenario);
@@ -4585,9 +4602,23 @@ static void nightly_test_plan(NightlyTest* test)
     nightly_scenario_cycle(scenario, "2026-11-04", 5);
     nightly_scenario_row(scenario, 200, 5, NIGHTLY_PURPOSE_SNAPSHOT, "20261104.900.1.defer", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_SKIP, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_DEFERRED);
     nightly_scenario_plan(scenario, opening);
-    snprintf(line, sizeof(line), "dispatch\tsnapshot\tadmit\t%s\t20261104.900.1.admit\t%s\n", scenario->states.items[5].sha, scenario->states.items[5].sha);
+    snprintf(line, sizeof(line), "dispatch\tsnapshot\tadmit\t%s\t20261104.900.1.admit\t%s\t-\n", scenario->states.items[5].sha, scenario->states.items[5].sha);
     nightly_expect(test, nightly_has(scenario, line) && nightly_count(scenario, "dispatch\t") == 1 && nightly_has(scenario, "\nwait\t"), "the snapshot's comprehensive run is admitted first, alone");
     nightly_expect(test, strstr(scenario->report, "plain satisfies") == NULL && strstr(scenario->report, "| ready | 6 |") != NULL, "every-plain-run pushes don't satisfy targeted coverage");
+    // The snapshot is paired with the latest earlier state whose comprehensive run completed (#4428), whatever measured it.
+    {
+        NightlyScenario* paired = nightly_scenario(6, committed);
+        nightly_scenario_pushes(paired);
+        nightly_scenario_cycle(paired, "2026-11-04", 5);
+        nightly_scenario_row(paired, 150, 1, NIGHTLY_PURPOSE_SNAPSHOT, "20261102.700.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
+        nightly_scenario_row(paired, 160, 3, NIGHTLY_PURPOSE_SNAPSHOT, "20261103.800.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
+        nightly_scenario_row(paired, 170, 4, NIGHTLY_PURPOSE_BACKLOG, "20261103.800.2.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_TARGETED, NIGHTLY_OUTCOME_COMPLETE);
+        nightly_scenario_row(paired, 200, 5, NIGHTLY_PURPOSE_SNAPSHOT, "20261104.900.1.defer", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_SKIP, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_DEFERRED);
+        nightly_scenario_plan(paired, opening);
+        snprintf(line, sizeof(line), "dispatch\tsnapshot\tadmit\t%s\t20261104.900.1.admit\t%s\t%s\n", paired->states.items[5].sha, paired->states.items[5].sha, paired->states.items[3].sha);
+        nightly_expect(test, nightly_has(paired, line), "an admitted snapshot is paired with the latest earlier comprehensively measured state, not a targeted one");
+        nightly_scenario_free(paired);
+    }
     // A hardware run in flight: wait, admit nothing.
     nightly_scenario_flying(scenario, 300, "snapshot", "admit", 5, "20261104.900.1.admit", opening);
     nightly_scenario_plan(scenario, opening + 60);
@@ -4690,7 +4721,7 @@ static void nightly_test_plan(NightlyTest* test)
     nightly_scenario_cycle(scenario, "2026-11-04", 3);
     nightly_scenario_row(scenario, 200, 3, NIGHTLY_PURPOSE_SNAPSHOT, "20261104.900.1.defer", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_SKIP, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_DEFERRED);
     nightly_scenario_plan(scenario, opening);
-    snprintf(line, sizeof(line), "dispatch\tsnapshot\tadmit\t%s\t20261104.900.1.admit\t%s\n", scenario->states.items[3].sha, scenario->states.items[3].sha);
+    snprintf(line, sizeof(line), "dispatch\tsnapshot\tadmit\t%s\t20261104.900.1.admit\t%s\t-\n", scenario->states.items[3].sha, scenario->states.items[3].sha);
     nightly_expect(test, nightly_has(scenario, line) && !nightly_has(scenario, scenario->states.items[4].sha), "after main moves on, the cycle's pinned snapshot is the one dispatched and named");
     nightly_scenario_free(scenario);
 

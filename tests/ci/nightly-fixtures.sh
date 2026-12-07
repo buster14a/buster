@@ -231,8 +231,11 @@ git -C "$history" add -A
 commit_at 1793700500 commit -q -m docs
 docs=$(git -C "$history" rev-parse HEAD)
 echo code > "$history/src/c.c"
-# The later state has the widened window; old commits keep their own worker declarations.
+# The later state has the widened window; old commits keep their own worker declarations. Its workflow takes a paired
+# base (#4428), which the earlier states' lack.
 printf '#define BUSTER_NIGHTLY_WINDOW_START_HOUR 2\n#define BUSTER_NIGHTLY_WINDOW_END_HOUR 8\n' > "$history/tools/ci/nightly.c"
+mkdir -p "$history/.github/workflows"
+printf 'on:\n  workflow_dispatch:\n    inputs:\n      paired_base:\n        type: string\n' > "$history/.github/workflows/9700x.yml"
 git -C "$history" add -A
 commit_at 1793700600 commit -q -m code
 head=$(git -C "$history" rev-parse HEAD)
@@ -1041,7 +1044,7 @@ expect_line "$work/dry/states.tsv" $'worker-window\t2\t8' 'later workers declare
 test "$(find "$work/dry/worker-windows" -name '*.tsv' | wc -l)" -eq 2 || fail 'worker metadata is cached once per source blob'
 expect_no_match "$work/dry/states.tsv" "$inside" 'a merged branch'"'"'s own commits are not states'
 expect_match "$work/dry/report.md" '\| not-required \| 1 \|' 'the documentation change needs nothing'
-expect_match "$work/dry/plan.tsv" "^would-dispatch	snapshot	defer	$head	20261104\.9100\.1\.defer	$head$" 'the dry run would prepare the snapshot'
+expect_match "$work/dry/plan.tsv" "^would-dispatch	snapshot	defer	$head	20261104\.9100\.1\.defer	$head	-$" 'the dry run would prepare the snapshot'
 expect_match "$work/dry/plan.tsv" "^would-dispatch	backlog	defer	$epoch	" 'and the oldest states'"'"' hosted rows'
 expect_line "$work/dry/plan.tsv" $'done\tdry run' 'and does nothing'
 expect_no_match "$fixtures/calls.log" '^workflow run|-X POST|-X DELETE' 'a dry run writes nothing'
@@ -1125,6 +1128,19 @@ expect_match "$fixtures/calls.log" "^workflow run 9700x.yml .*--ref nightly/$hea
 test "$(grep -E -c '^workflow run .*hardware=admit' "$fixtures/calls.log")" -eq 1 || fail 'one hardware run at a time'
 expect_line "$work/window/ledger.tsv" "cycle	2026-11-04	$head	9200	$(madrid '2026-11-03 22:10')" 'the window keeps the prepare job'"'"'s pin'
 expect_line "$GITHUB_OUTPUT" 'continue=closed' 'a window job with time left hands over nothing'
+expect_no_match "$fixtures/calls.log" 'paired_base=' 'with no earlier comprehensive measurement, the snapshot is paired with its first parent'
+# With an earlier state's comprehensive run complete (the previous cycle's snapshot), the snapshot is paired with it
+# (#4428), since its own workflow takes the input.
+mkdir -p "$work/paired-ledger"
+{
+    cat "$work/prepare/ledger.tsv"
+    printf 'run\t880\t1\t%s\tworkflow_dispatch\tsnapshot\t20261103.8800.1.admit\t1793660000\t1793670000\tok\tadmit\tfull\tcomplete\t-\t-\t-\t-\t-\n' "$merge"
+} > "$work/paired-ledger/ledger.tsv"
+(cd "$work/paired-ledger" && zip -q "$fixtures/artifact-92101.zip" ledger.tsv)
+echo '{"artifacts":[{"id":92101,"name":"nightly-ledger-prepare-1","expired":false}]}' > "$fixtures/artifacts-9210.json"
+: > "$fixtures/calls.log"
+GITHUB_RUN_ID=9210 NIGHTLY_NOW=$(madrid '2026-11-04 04:10') NIGHTLY_SNAPSHOT=$head NIGHTLY_PENDING=$prepared run_coordinator "$work/paired" window run
+expect_match "$fixtures/calls.log" "^workflow run 9700x.yml .*--ref nightly/$head -f purpose=snapshot -f hardware=admit .*-f request=20261104\.9210\.100[0-9][0-9]\.admit -f paired_base=$merge$" 'the snapshot is paired with the latest earlier comprehensively measured state'
 # The night the clocks go back, the window is 7 hours: longer than one job's 345 minutes, within two.
 autumn=$("$work/nightly" window-times --now 1792886400)
 autumn_length=$(( $(awk -F '\t' '$1 == "deadline" { print $2 }' <<< "$autumn") - $(awk -F '\t' '$1 == "start" { print $2 }' <<< "$autumn") ))
