@@ -504,6 +504,8 @@ struct TapeFront
     bool trial_failed;
     bool pragma_operator;      // the pragma being taken is a _Pragma's
     bool nonnull_open;         // a #pragma clang assume_nonnull region is open (front_pragma_nonnull)
+    uint32_t poison_count;     // the names #pragma GCC poison poisoned (front_pragma_poison), read by front_poison_scan
+    uint32_t poison[16];
     bool planning;             // the trial is of an invocation whose arguments are its parameters' markers
     bool plan_nested;          // and it read an invocation's arguments
     uint32_t substituting;     // the macro whose body front_substitute read last
@@ -3350,11 +3352,34 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
     return F->bailed ? FRONT_STOP_BAIL : stop;
 }
 
+// After a #pragma GCC poison (#4248), the names a file's text gave a sink from `first` on: one that the pragma poisoned
+// is clang's error wherever it is read from a file (code, a directive's line, a macro's body or arguments, another
+// pragma), though not where a macro defined before the pragma expands to it, whose body this doesn't read again.
+static __attribute__((noinline, cold)) void front_poison_scan(TapeFront* F, const FrontSink* sink, uint32_t first)
+{
+    for (uint32_t i = first; i < sink->count && !F->bailed; i += 1)
+    {
+        const bool name = sink->kinds[i] == TAPE_IDENT || sink->kinds[i] == TAPE_FRONT_MACRO;
+        for (uint32_t k = 0; k < F->poison_count && name; k += 1)
+        {
+            if (sink->data[i] == F->poison[k])
+            {
+                front_bail(F, "a name #pragma GCC poison poisoned, read from a file after the pragma (clang's error)");
+            }
+        }
+    }
+}
+
 // A segment of text into an arbitrary sink (F->raw, or directly into F->tape for macro-free zero-copy segments, #3743).
 static __attribute__((noinline)) FrontStop front_lex_text_into(TapeFront* F, FrontSink* sink, FrontCursor* cursor, uint32_t budget)
 {
     const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_LEX);
+    const uint32_t first = sink->count;
     const FrontStop stop = front_words_reserve(F, sink->capacity + BUSTER_FRONT_SLACK) ? front_lex_core(F, sink, cursor, false, budget) : FRONT_STOP_BAIL;
+    if (__builtin_expect(F->poison_count != 0, 0))
+    {
+        front_poison_scan(F, sink, first);
+    }
     (void)front_clock(clock);
     return stop;
 }
@@ -3384,6 +3409,10 @@ static __attribute__((noinline)) FrontStop front_lex_line(TapeFront* F, FrontSin
     {
         const uint8_t kind = sink->kinds[i];
         sink->kinds[i] = kind == BUSTER_FRONT_CODE_HASH ? TAPE_FRONT_HASH : kind == BUSTER_FRONT_CODE_PASTE ? TAPE_FRONT_PASTE : kind;
+    }
+    if (__builtin_expect(F->poison_count != 0, 0))
+    {
+        front_poison_scan(F, sink, 0);
     }
     return stop;
 }
@@ -7797,7 +7826,9 @@ static bool front_condition(TapeFront* F, FrontCursor* cursor, uint32_t directiv
 {
     const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_CONDITION);
     bool value = false;
-    if (front_condition_simple(F, cursor, &value) || F->bailed || front_condition_tokens(F, cursor, &value) || F->bailed)
+    // Once a name is poisoned the line is lexed whole, for front_poison_scan to see its names.
+    const bool fast = F->poison_count == 0;
+    if ((fast && front_condition_simple(F, cursor, &value)) || F->bailed || (fast && front_condition_tokens(F, cursor, &value)) || F->bailed)
     {
     }
     else if (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line))
@@ -8945,6 +8976,35 @@ static __attribute__((noinline, cold)) void front_pragma_unroll(TapeFront* F, co
     }
 }
 
+// #pragma GCC poison NAME... (#4248), read unexpanded as clang reads it: each name a plain identifier no macro has
+// (poisoning a macro is clang's warning), kept for front_poison_scan, which leaves the unit where a file's text names
+// one again; the directives' fast paths that read names without the lexer step aside meanwhile. A keyword, a name
+// past 16 and any other token leave.
+static __attribute__((noinline, cold)) void front_pragma_poison(TapeFront* F, const FrontSink* sink)
+{
+    bool ok = sink->count > 2u;
+    for (uint32_t i = 2; i < sink->count && ok; i += 1)
+    {
+        const uint32_t id = sink->data[i];
+        ok = sink->kinds[i] == TAPE_IDENT && id != 0 && front_macro_of(F, id) == 0;
+        bool known = false;
+        for (uint32_t k = 0; k < F->poison_count && ok; k += 1)
+        {
+            known = known || F->poison[k] == id;
+        }
+        ok = ok && (known || F->poison_count < sizeof(F->poison) / sizeof(F->poison[0]));
+        if (ok && !known)
+        {
+            F->poison[F->poison_count] = id;
+            F->poison_count += 1;
+        }
+    }
+    if (!ok)
+    {
+        front_bail(F, "a #pragma GCC poison the path doesn't take (a keyword, a macro's name, past 16 names, another token)");
+    }
+}
+
 // #pragma GCC visibility push(VISIBILITY) and pop (#4248), read unexpanded as clang reads them: default, hidden,
 // internal (hidden in the object, as clang writes it) or protected, each a TAPE_PRAGMA_VISIBILITY token whose data is
 // the pushed BUSTER_TAPE_VISIBILITY_*, 0 for a pop (tape_cc_pragma_visibility). An unknown visibility and tokens after
@@ -9266,6 +9326,10 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     {
         front_pragma_visibility(F, sink);
     }
+    else if (strcmp(first, "GCC") == 0 && strcmp(second, "poison") == 0)
+    {
+        front_pragma_poison(F, sink);
+    }
     else if (strcmp(first, "pack") == 0)
     {
         front_pragma_pack(F, sink);
@@ -9347,7 +9411,7 @@ static void front_directive(TapeFront* F, bool inside)
             const bool guard_start = directive == FRONT_DIRECTIVE_IFNDEF && file->guard_state == BUSTER_FRONT_GUARD_START;
             uint32_t id = 0;
             bool defined = false;
-            bool got = front_line_name_query(F, cursor, guard_start, &id, &defined);
+            bool got = F->poison_count == 0 && front_line_name_query(F, cursor, guard_start, &id, &defined);
             if (!got && front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && F->line.count == 1 && front_kind_is_name(F->line.kinds[0]))
             {
                 id = F->line.data[0];
@@ -9446,10 +9510,10 @@ static void front_directive(TapeFront* F, bool inside)
                 {
                     front_bail(F, "a #define between a macro's arguments");
                 }
-                else if (front_define_lazy_batch(F, cursor) || front_define_lazy(F, cursor))
+                else if (F->poison_count == 0 && (front_define_lazy_batch(F, cursor) || front_define_lazy(F, cursor)))
                 {
                 }
-                else if (front_define_simple(F, cursor) || (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line)))
+                else if ((F->poison_count == 0 && front_define_simple(F, cursor)) || (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line)))
                 {
                     front_define(F);
                 }
@@ -9461,7 +9525,7 @@ static void front_directive(TapeFront* F, bool inside)
         {
             uint32_t name = 0;
             bool defined = false;
-            if (!inside && front_line_name_query(F, cursor, false, &name, &defined))
+            if (!inside && F->poison_count == 0 && front_line_name_query(F, cursor, false, &name, &defined))
             {
                 if (name != 0)
                 {

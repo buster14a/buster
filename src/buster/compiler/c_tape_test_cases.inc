@@ -3856,6 +3856,26 @@
           "}\n",
     },
     {
+        // #4248: #pragma GCC poison of a name a macro defined before it expands to, and of one in a group #if 0 skips:
+        // clang reads neither from a file after the pragma, so neither is its error.
+        .name = "#pragma GCC poison of names only earlier macros and skipped groups hold",
+        .argument = 10,
+        .expected = 15,
+        .loud = true,
+        .source =
+          "#define OLD(x) (strange + (x))\n"
+          "#define ID(a) a\n"
+          "static long strange = 5;\n"
+          "#pragma GCC poison strange unused_name\n"
+          "#if 0\n"
+          "strange unused_name\n"
+          "#endif\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return ID(OLD(x));\n"
+          "}\n",
+    },
+    {
         .name = "typeof of names, aliases and a protected function",
         .argument = 5,
         .expected = 172,

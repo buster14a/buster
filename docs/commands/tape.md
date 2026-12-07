@@ -1165,7 +1165,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `nounroll_and_jam` and `GCC unroll` (#4248) are the same token, as the full pipeline reads them
   (`c_check_loop_input.c`): a state, or a count alone or in parentheses (unroll's 0 and 1 are its disable). One clang
   drops (tokens after a `nounroll`, or after a count's parentheses) is no hint and clang's `-Wignored-pragmas`: it
-  leaves but under `-w`.
+  leaves but under `-w`, as does a count with a stray `)` after it (`#pragma unroll 4)`), which clang keeps as the
+  count and warns of. Since #4248 the front also reads `licm(disable)`, `assume_safety` for `vectorize_predicate`,
+  and `vectorize_width`'s `fixed` or `scalable` after its count or alone (a count without its number).
 - **`#pragma weak`** (#4248, `tape_cc_pragma_weak`): `NAME` makes the name's symbol weak from its declaration at the
   pragma or else its first later one, as clang's Sema does; `ALIAS = TARGET` also declares ALIAS as a clone of
   TARGET's declaration (at the pragma, or at TARGET's first declaration) and the unit's end makes ALIAS a weak symbol
@@ -1197,6 +1199,28 @@ is one test where the code is hot, without a branch inside, and a cold function 
   environment); and an intrinsic header's function in a unit where a pragma changed the state. `test-tape`'s program
   (`tape_test_fp_pragmas`) reads the flags each operation raised and the rounding it found through a function of the
   test's own, against clang's value.
+- **`#pragma clang assume_nonnull`** (#4248, `front_pragma_nonnull`): a begin and its end in the main file, at file
+  scope, are a `TAPE_PRAGMA_NONNULL` token that sets `TapeCC.nonnull`. Clang makes a region's pointers `_Nonnull`, which
+  changes no code; its `-Wnonnull` then speaks of a null passed to such a function's parameter or returned from it,
+  which the full pipeline doesn't, so a function's type (a prototype, a definition, a pointer to one) or a typedef in
+  a region leaves, and objects', records' and members' pointers are taken. Clang's errors leave too: nested regions,
+  an end without a begin, a region open at its file's end or around an `#include`, and the pragma inside a function.
+- **`#pragma GCC visibility`** (#4248, `front_pragma_visibility`, `tape_cc_pragma_visibility`): a file-scope
+  `push(default|hidden|internal|protected)` and `pop` keep a stack of 16 (`TapeCC.visibility_stack`). As clang has it,
+  a global name declared first while one is pushed takes its visibility unless an attribute names one, a later
+  declaration inherits the first's, a name already defined keeps its own, a tentative definition takes the pushed one
+  and a static name stays local (`tape_cc_pragma_visibility_apply`, cold). What leaves: a pop with nothing pushed
+  (clang's error), an unknown visibility or tokens after it (clang's warnings, after which its pop is an error), a
+  stack deeper than 16, the pragma inside a function, and a block's declaration in a unit that pushed one. `test-tape`
+  reads each function's visibility from the object's symbols.
+- **`#pragma GCC poison`** (#4248, `front_pragma_poison`, `front_poison_scan`): the front keeps up to 16 poisoned
+  names, each a plain identifier no macro has, and after the pragma every segment and directive line it lexes from a
+  file is scanned for them (a cold branch per segment while one is poisoned): a poisoned name read from a file again
+  (code, a macro's arguments, `#if`, `#ifdef`, `#undef`, a `#define`'s line, another pragma, a `_Pragma`) is clang's
+  error and leaves, while a macro defined before the pragma still expands to it and a group a condition skips may
+  hold it, as in clang. The directives' fast paths that read a name without the lexer (`front_line_name_query`,
+  `front_define_simple`, the lazy defines, `front_condition_simple` and `front_condition_tokens`) step aside once a
+  name is poisoned. A macro's name (clang's warning), a keyword, a seventeenth name and a name poisoned again leave.
 - **Pragmas clang passes over** (#4248, `front_pragma_unknown`): a name neither the preprocessor's pragma handlers nor
   the checker's know, without a namespace or in GCC's or clang's, is taken and changes nothing, as clang's
   `-Wunknown-pragmas` (off without a `-W` option) and the full pipeline have it. An unknown `STDC` pragma is clang's

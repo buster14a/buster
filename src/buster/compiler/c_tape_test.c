@@ -1272,6 +1272,59 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "#pragma GCC visibility push(hidden)\nlong other = 1;\n#pragma GCC visibility pop\nlong run(long x)\n{\n    extern long other;\n    return x + other;\n}\n",
         .reason = "a declaration in a block in a unit with #pragma GCC visibility",
     },
+    // #4248: a name #pragma GCC poison poisoned, read from the file again (clang's error) in code, in a macro's
+    // argument, in #ifdef's, #if's, #undef's and #define's lines and in a _Pragma; the pragma poisoning a macro's name
+    // (clang's warning) or a keyword, and once more of a name it poisoned.
+    {
+        .name = "a poisoned name in code (clang's error)",
+        .source = "#pragma GCC poison x\nlong run(long y)\n{\n    long x = y;\n    return x;\n}\n",
+        .reason = "poisoned, read from a file after the pragma",
+    },
+    {
+        .name = "a poisoned name in a macro's argument (clang's error)",
+        .source = "#define ID(a) a\n#pragma GCC poison x\nlong x;\nlong run(long y)\n{\n    return ID(x) + y;\n}\n",
+        .reason = "poisoned, read from a file after the pragma",
+    },
+    {
+        .name = "a poisoned name in #ifdef's line (clang's error)",
+        .source = "#pragma GCC poison x\n#ifdef x\n#endif\nlong run(long y)\n{\n    return y;\n}\n",
+        .reason = "poisoned, read from a file after the pragma",
+    },
+    {
+        .name = "a poisoned name in #if's line (clang's error)",
+        .source = "#pragma GCC poison x\n#if defined(x)\n#endif\nlong run(long y)\n{\n    return y;\n}\n",
+        .reason = "poisoned, read from a file after the pragma",
+    },
+    {
+        .name = "a poisoned name in #undef's line (clang's error)",
+        .source = "#pragma GCC poison x\n#undef x\nlong run(long y)\n{\n    return y;\n}\n",
+        .reason = "poisoned, read from a file after the pragma",
+    },
+    {
+        .name = "a poisoned name in a #define's body (clang's error)",
+        .source = "#pragma GCC poison x\n#define Y x\nlong run(long y)\n{\n    return y;\n}\n",
+        .reason = "poisoned, read from a file after the pragma",
+    },
+    {
+        .name = "a poisoned name in a _Pragma (clang's error)",
+        .source = "#pragma GCC poison x\n_Pragma(\"weak x\")\nlong run(long y)\n{\n    return y;\n}\n",
+        .reason = "poisoned, read from a file after the pragma",
+    },
+    {
+        .name = "#pragma GCC poison of a macro's name (clang's warning)",
+        .source = "#define M 1\n#pragma GCC poison M\nlong run(long y)\n{\n    return y;\n}\n",
+        .reason = "a #pragma GCC poison the path doesn't take",
+    },
+    {
+        .name = "#pragma GCC poison of a keyword",
+        .source = "#pragma GCC poison long\nint run(int y)\n{\n    return y;\n}\n",
+        .reason = "a #pragma GCC poison the path doesn't take",
+    },
+    {
+        .name = "#pragma GCC poison of a name it poisoned",
+        .source = "#pragma GCC poison x\n#pragma GCC poison x\nlong run(long y)\n{\n    return y;\n}\n",
+        .reason = "poisoned, read from a file after the pragma",
+    },
     {
         .name = "__builtin_constant_p under strict exceptions",
         .source = "#pragma clang fp exceptions(strict)\nlong run(long x)\n{\n    return x + __builtin_constant_p(1.0 / 3.0);\n}\n",
@@ -7596,6 +7649,31 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         }
         free(object);
         (void)unlink(link);
+        (void)unlink(header);
+        ok = ok && passed;
+    }
+    // #4248: a header included after a #pragma GCC poison whose object-like and function-like macros name the poisoned
+    // name: a header's #define is read lazily (front_define_lazy), which a poison turns off, so that the line is lexed
+    // and the name found there, clang's error.
+    if (started && ok)
+    {
+        char header[600];
+        const int source_length = (int)strlen(paths.source) - 2;
+        const int header_length = snprintf(header, sizeof(header), "%.*s_poison.h", source_length, paths.source);
+        static const char header_text[] = "#define LATE poisoned_name\n#define LATE_CALL(a) (poisoned_name + (a))\n";
+        const char* const slash = strrchr(header, '/');
+        const char* const name = slash != NULL ? slash + 1 : header;
+        char text[800];
+        const int length = snprintf(text, sizeof(text), "#pragma GCC poison poisoned_name\n#include \"%s\"\nlong run(long x)\n{\n    return x;\n}\n", name);
+        bool passed = header_length > 0 && (size_t)header_length < sizeof(header) && length > 0 && (size_t)length < sizeof(text) && tape_test_write(header, header_text, sizeof(header_text) - 1u) &&
+                      tape_test_write(paths.source, text, (uint64_t)length);
+        const char* bail = NULL;
+        const int status = passed ? tape_test_compile(&paths, 0, 0, &bail) : 0;
+        passed = passed && status == 1 && bail != NULL && strstr(bail, "poisoned, read from a file after the pragma") != NULL;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: a header's macros naming a name #pragma GCC poison poisoned: the path answered %d (%s)\n", status, bail != NULL ? bail : "no reason");
+        }
         (void)unlink(header);
         ok = ok && passed;
     }
