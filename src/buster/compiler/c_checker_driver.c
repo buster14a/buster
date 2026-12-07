@@ -14917,6 +14917,9 @@ struct CheckDriverCommand
     CheckTier1Report* tier1_report;
     FILE* tier1_refusals;
     FILE* tier1_function_sizes;
+    // --tier1-work and --tier1-function-work's stream (#4400, CheckProgramLanes.tier1_work).
+    bool tier1_work;
+    FILE* tier1_function_work;
     // The report its units' emissions sum their helper plans into, atomically (#1059's --helper-report), null without the
     // option, when no unit makes its report; and --helper-forms' families, whose operations take their helpers
     // (CheckProgramOptions.helper_forms).
@@ -18561,6 +18564,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // --tier1-report prints how many each tier compiled and why Tier 1 refused the others, and --tier1-refusals each
     // function Tier 0 compiled with the step that refused it, on standard error; --tier1-no-rematerialize compiles Tier
     // 1's functions spilling the values it would recompute (#178's comparison: the report's spills and frames).
+    // --tier1-work implies --tier1-report and adds the pipeline's user instructions by part, and --tier1-function-work
+    // implies it and adds a line a function (#4400, c_check_tier1_work.c).
     bool tier1_report = false;
     bool tier1_gvn = false;
     bool tier1_schedule_seen = false;
@@ -18801,6 +18806,17 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         else if (match.exact == C_OPTION_TIER1_REFUSALS)
         {
             lanes->tier1_refusals = stderr;
+        }
+        else if (match.exact == C_OPTION_TIER1_WORK)
+        {
+            lanes->tier1_work = true;
+            tier1_report = true;
+        }
+        else if (match.exact == C_OPTION_TIER1_FUNCTION_WORK)
+        {
+            lanes->tier1_function_work = stderr;
+            lanes->tier1_work = true;
+            tier1_report = true;
         }
         else if (match.exact == C_OPTION_HELPER_REPORT)
         {
@@ -19386,6 +19402,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         .tier1_report = tier1_report ? &lanes->tier1_report : NULL,
         .tier1_refusals = lanes->tier1_refusals,
         .tier1_function_sizes = lanes->tier1_function_sizes,
+        .tier1_work = lanes->tier1_work,
+        .tier1_function_work = lanes->tier1_function_work,
         .helper_report = helper_report ? &lanes->helper_report : NULL,
         .helper_forms = lanes->helper_forms,
         .deferred_lowering = lanes->deferred_lowering,
@@ -19425,7 +19443,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     else if (!parsed)
     {
         fprintf(stderr, "usage: compiler [check] [--scalar] [--verify] [--check-transitions] [--node-window | --node-window-assignments | --node-window-constants] [--node-bodies] [--dump-typed] [--dump-static] [-flazy-system-headers] [--deferred-bodies | --no-deferred-bodies] [--attested=on|verify|off] [--attested-memo=DIRECTORY] [--root-image=on|off] [--lower-all] [--poison-arenas] [--shared-parts] [--units-memory=BYTES] [--lanes N] [--lane-cpus LIST] "
-                        "[--worker-budget N] [--time-stages] [--id-order N] [--tier1 [--tier1-strict] [--tier1-report] [--tier1-refusals] [--tier1-function-sizes] [--tier1-no-rematerialize] [--tier1-gvn] [--tier1-no-lifetimes] [--tier1-schedule=none|post|pre] [--tier1-passes=LIST]] [--helper-report] [--helper-forms=LIST] [-fsyntax-only | -c | -S] [-o file] [-lNAME] [-LDIR] [preprocessor options] file.c...\n");
+                        "[--worker-budget N] [--time-stages] [--id-order N] [--tier1 [--tier1-strict] [--tier1-report] [--tier1-refusals] [--tier1-function-sizes] [--tier1-work] [--tier1-function-work] [--tier1-no-rematerialize] [--tier1-gvn] [--tier1-no-lifetimes] [--tier1-schedule=none|post|pre] [--tier1-passes=LIST]] [--helper-report] [--helper-forms=LIST] [-fsyntax-only | -c | -S] [-o file] [-lNAME] [-LDIR] [preprocessor options] file.c...\n");
         fprintf(stderr, "note: -O flags set preprocessor optimization macros but do not select Tier 1; Tier 0 is the default, and --tier1 opts into Tier 1 (with per-function Tier 0 fallback)\n");
     }
     else if (inputs_missing)
@@ -19457,6 +19475,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     else if (invalid_tier1)
     {
         fprintf(stderr, "error: %s needs --tier1\n", lanes->tier1_strict ? "--tier1-strict" : lanes->tier1_function_sizes != NULL ? "--tier1-function-sizes" :
+                                                    lanes->tier1_function_work != NULL ? "--tier1-function-work" : lanes->tier1_work ? "--tier1-work" :
                                                     tier1_report ? "--tier1-report" : lanes->tier1_refusals != NULL ? "--tier1-refusals" :
                                                     lanes->tier1_no_rematerialize ? "--tier1-no-rematerialize" : tier1_gvn ? "--tier1-gvn" :
                                                     lanes->tier1_no_lifetimes ? "--tier1-no-lifetimes" : lanes->tier1_no_inline ? "--tier1-no-inline" :

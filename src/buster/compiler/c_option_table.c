@@ -80,6 +80,7 @@
     ENTRY(TIER0_NO_INLINE, "--tier0-no-inline") \
     ENTRY(TIER1, "--tier1") \
     ENTRY(TIER1_FUNCTION_SIZES, "--tier1-function-sizes") \
+    ENTRY(TIER1_FUNCTION_WORK, "--tier1-function-work") \
     ENTRY(TIER1_GVN, "--tier1-gvn") \
     ENTRY(TIER1_NO_HOLD, "--tier1-no-hold") \
     ENTRY(TIER1_NO_INLINE, "--tier1-no-inline") \
@@ -90,6 +91,7 @@
     ENTRY(TIER1_REPORT, "--tier1-report") \
     ENTRY(TIER1_SCHEDULE_EQ, "--tier1-schedule=") \
     ENTRY(TIER1_STRICT, "--tier1-strict") \
+    ENTRY(TIER1_WORK, "--tier1-work") \
     ENTRY(TIME_STAGES, "--time-stages") \
     ENTRY(UNITS_MEMORY_EQ, "--units-memory=") \
     ENTRY(VERIFY, "--verify") \

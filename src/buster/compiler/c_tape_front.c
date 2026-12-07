@@ -3376,23 +3376,17 @@ static uint32_t front_record_of(const FrontSink* sink, uint32_t hint, uint32_t i
 {
     uint32_t lo = 0;
     uint32_t hi = sink->record_count;
-    if (hint < sink->record_count && sink->records[hint].first <= index)
+    if (hint < sink->record_count && sink->records[hint].first > index)
     {
-        lo = hint;
-        if (hint + 1u >= sink->record_count || sink->records[hint + 1u].first > index)
-        {
-            return hint;
-        }
-        lo = hint + 1u;
-        if (lo + 1u >= sink->record_count || sink->records[lo + 1u].first > index)
-        {
-            return lo;
-        }
-        lo += 1u;
+        hi = hint;
     }
     else if (hint < sink->record_count)
     {
-        hi = hint;
+        // A rising ask's record is the hint's or the next one: probe the next one before searching.
+        const uint32_t next = hint + 1u;
+        const bool has_next = next < sink->record_count;
+        lo = has_next && sink->records[next].first <= index ? next : hint;
+        hi = has_next && sink->records[next].first > index ? next : sink->record_count;
     }
     // Invariant: records[lo].first <= index (or lo is 0 with none before it) and hi is 0 or past the last such record.
     while (hi - lo > 1u)
@@ -10012,18 +10006,22 @@ static uint32_t front_include_find(TapeFront* F, const uint8_t* name, uint32_t l
         }
         else if (!angled)
         {
-            // The including file's own directory: its path up to its last slash.
+            // The including file's own directory, as clang joins it: its path up to its last slash, or "./" for a path
+            // without one (the main file named without a directory), so the name is spelled "./name" as clang and the
+            // full pipeline spell it (__FILE__, #4368).
             uint32_t directory_length = from->path_length;
             while (directory_length != 0 && F->names[from->path + directory_length - 1u] != '/')
             {
                 directory_length -= 1;
             }
-            if (directory_length + length < BUSTER_FRONT_NAME_BYTES)
+            const uint8_t* const directory_text = directory_length != 0 ? F->names + from->path : (const uint8_t*)"./";
+            const uint32_t prefix_length = directory_length != 0 ? directory_length : 2u;
+            if (prefix_length + length < BUSTER_FRONT_NAME_BYTES)
             {
-                memcpy(path, F->names + from->path, directory_length);
-                memcpy(path + directory_length, name, length);
-                path[directory_length + length] = 0;
-                found = front_info_find(F, path, directory_length + length);
+                memcpy(path, directory_text, prefix_length);
+                memcpy(path + prefix_length, name, length);
+                path[prefix_length + length] = 0;
+                found = front_info_find(F, path, prefix_length + length);
                 if (found == UINT32_MAX)
                 {
                     // By the search directory's descriptor where the including file came from one: a shorter walk.
@@ -10032,7 +10030,7 @@ static uint32_t front_include_find(TapeFront* F, const uint8_t* name, uint32_t l
                     *fd = base == -1 ? -1 : openat(base, relative, O_RDONLY | O_CLOEXEC);
                     if (*fd >= 0)
                     {
-                        found = front_info_add(F, path, directory_length + length, UINT32_MAX, directory_length, includer->system != 0);
+                        found = front_info_add(F, path, prefix_length + length, UINT32_MAX, prefix_length, includer->system != 0);
                     }
                 }
                 searching = found == UINT32_MAX;
@@ -14244,9 +14242,18 @@ static const CTapeDependency* tape_front_dependencies(Tape* tape, uint32_t* coun
     CTapeDependency* const files = (CTapeDependency*)front_heap(F, ((uint64_t)F->dependency_count + 1u) * sizeof(CTapeDependency), 64);
     for (uint32_t i = 0; files != NULL && i < F->dependency_count; i += 1)
     {
+        // A prerequisite drops its leading "./" components (c_dependency_driver.c's dependency_prerequisite), though the
+        // file's name keeps them for __FILE__.
+        const char* path = (const char*)(F->names + F->dependencies[i].path);
+        uint32_t length = F->dependencies[i].length;
+        while (length >= 2u && path[0] == '.' && path[1] == '/')
+        {
+            path += 2;
+            length -= 2u;
+        }
         files[i] = (CTapeDependency){
-            .path = (const char*)(F->names + F->dependencies[i].path),
-            .length = F->dependencies[i].length,
+            .path = path,
+            .length = length,
             .used = i + 1u != F->dependency_main,
             .system = F->dependencies[i].system != 0,
         };
