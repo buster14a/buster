@@ -2427,6 +2427,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "two increments of one pointer in a dereferenced assignment (-Wunsequenced)",
+        .source = "long run(long x) { int a[2] = { 0, 0 }; int* p = a; *p++ = *p++; return x + a[0]; }\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
+        .name = "a dereferenced assignment whose value reads a pointer its increment modifies, twice (-Wunsequenced)",
+        .source = "long run(long x) { int a = 1; int b = 2; int* p = &a; int* q = &b; *p = *q++ + *q; return x + a; }\n",
+        .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
+        .loud = true,
+    },
+    {
         .name = "a compound assignment whose value post-increments its own object (-Wunsequenced)",
         .source = "long run(long x) { x += x++; return x; }\n",
         .reason = "a modification unsequenced with another access to the object (-Wunsequenced)",
