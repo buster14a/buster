@@ -1460,6 +1460,16 @@ It gets no hosted preparation and no backlog run, because the next snapshot's
 pair either covers it or names what moved. Before any comprehensive run, every
 state is the backlog's.
 
+**Legacy states (#4428).** The first snapshot pair's base ends the per-state
+backlog. A code state at or before it that no run measured, covered or named
+in a culprit is `legacy`: counted, never retried, its branch pruned, and left
+out of the outstanding coverage, the capacity alert's oldest gap and the
+arrivals, since no cycle will measure it. That includes a state that failed or
+was blocked before then, and a run already in flight still completes its state.
+Only a snapshot's pair, a comprehensive run of the coordinator's, sets the
+boundary; a person's manual comprehensive run paired with an earlier state
+covers its span but ends no backlog.
+
 **Bisection on a move (#4428).** A pair that recorded moves covers nothing
 until probes find which states moved. A probe is a `backlog` run of a state in
 the span dispatched with `paired_base`: the worker takes the base under the
@@ -1468,7 +1478,9 @@ measure against it whatever its own gates select (the paired SQLite checker,
 c077's paired count, and generated-program quality). Its record names the base
 and the measures that moved against it. The planner reads probes back from the
 ledger and narrows each moved span (base, top], seeking the measures the pair
-recorded:
+recorded. A comprehensive run paired with an earlier state is a probe too (a
+substitute for an ineligible snapshot, say), though the span's own pair is
+not:
 
 - `low` starts at the base, the last state known not to move; `high` at the
   top, the earliest state known to move. A probe applies when its base is
@@ -1504,6 +1516,19 @@ included, is one culprit, every inner state of which is `moved` by the pair's
 run. While a span is unresolved, its code states after `low` are `bisecting`,
 and no backlog run measures them alone.
 
+**Native correctness (#4428).** A snapshot whose native correctness failed on
+the 9700X measured nothing else, so its record moves nothing; the planner reads
+it, paired with its base, as a span that seeks `native:correctness:fail`. A
+probe whose native correctness failed records that move; one that completed is
+clean for it, whatever else it measured. A probe whose native correctness failed
+decides nothing in a span seeking any other measure, since it measured none.
+The span narrows and names its culprit as any other, but covers no state and
+marks none `moved`: the clean probes measured native correctness, not what a
+pair covers. The next snapshot pairs with the latest comprehensive run before
+the failure, so its pair covers the span or names what moved. A state whose
+native correctness failed can't be probed again, and is reported as
+`blocked-native` inside a span as outside one.
+
 A probe runs a backlog campaign, so generated-program quality (c078) compares
 the `targeted` profile, not the snapshot's `nightly` profile, which needs the
 corpus inputs only a comprehensive run prepares. A c078 regression that only
@@ -1511,8 +1536,8 @@ the nightly profile's programs (SQLite, speedtest1, Lua) show is reported as
 not reproduced, and the pair covers its span.
 
 States move between `not-required`, `complete`, `covered`, `moved`,
-`in-flight`, `ready`, `preparing`, `needs-preparation`, `awaiting-pair` and
-`bisecting`; `blocked-hosted`,
+`in-flight`, `ready`, `preparing`, `needs-preparation`, `awaiting-pair`,
+`bisecting` and `legacy`; `blocked-hosted`,
 `blocked-native` and `failed` (three failed or interrupted measurements) are
 reported and skipped, and never block later states. A state is `blocked-hosted`
 when its plain rows fail, or after three of the coordinator's preparations of it
@@ -1659,7 +1684,9 @@ to a branch that doesn't exist yet, never forced over one that does.
 failed and deferred runs and hosted preparations; reuse; the oldest carried-over
 state; the remaining states; and evidence links. `Carried over` names the
 retryable work. A separate line counts the states awaiting the next pair.
-`Moves` lists the ten newest moved pairs: each span, its run and what moved;
+A line counts the legacy states and names the first snapshot pair's base.
+`Moves` lists the ten newest moved pairs and failed snapshots: each span, its
+run and what moved;
 each culprit with its moves and the run that found it; a move no probe
 reproduced; and for an unresolved span what it still seeks, in which range,
 its next probe and whether that probe is ready, in flight or still preparing.
@@ -1706,7 +1733,7 @@ It includes enumerated states after the current pin: they still add future
 work. The report names the captured main head; it cannot infer arrivals beyond
 that state list. The duration follows Madrid's civil clock through DST, while
 the divisor remains the number of calendar cycles. Documentation-only states
-add no demand.
+add no demand, and neither do legacy states.
 
 The completion numerator concerns the pinned obligations. For each code SHA, its
 earliest completed targeted/full ledger row decides when coverage was first

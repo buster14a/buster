@@ -67,6 +67,8 @@
 // Comprehensive pairs that moved, as bisected spans, and the culprits one span names (#4428).
 #define BUSTER_NIGHTLY_SPANS 64
 #define BUSTER_NIGHTLY_CULPRITS 8
+// The move a run whose native correctness failed on the 9700X stands for: its record moved nothing, as it measured nothing.
+#define BUSTER_NIGHTLY_NATIVE_MOVE "native:correctness:fail"
 #define BUSTER_NIGHTLY_REASON 160
 #define BUSTER_NIGHTLY_RUNS 8192
 #define BUSTER_NIGHTLY_JOBS 65536
@@ -2233,9 +2235,10 @@ enum NightlyStatus
     NIGHTLY_STATUS_NEEDS_PREPARATION,
     NIGHTLY_STATUS_AWAITING_PAIR,
     NIGHTLY_STATUS_BISECTING,
+    NIGHTLY_STATUS_LEGACY,
     NIGHTLY_STATUS_COUNT
 };
-static const char* const nightly_status_names[] = { "not-required", "complete", "covered", "moved", "in-flight", "blocked-native", "blocked-hosted", "failed", "ready", "preparing", "needs-preparation", "awaiting-pair", "bisecting" };
+static const char* const nightly_status_names[] = { "not-required", "complete", "covered", "moved", "in-flight", "blocked-native", "blocked-hosted", "failed", "ready", "preparing", "needs-preparation", "awaiting-pair", "bisecting", "legacy" };
 
 typedef struct NightlyState NightlyState;
 struct NightlyState
@@ -2574,6 +2577,9 @@ struct NightlySpan
     int64_t base;
     int64_t top;
     uint64_t run;
+    // A snapshot whose native correctness failed: its span seeks the merge that broke it. Its probes narrow it and name
+    // the culprit, but cover nothing: its run measured nothing else, so the next snapshot's pair covers the span.
+    bool native;
     char moves[BUSTER_NIGHTLY_MOVES];
     char sought[BUSTER_NIGHTLY_MOVES];
     int64_t low;
@@ -2584,7 +2590,8 @@ struct NightlySpan
     uint64_t latest;
     NightlyCulprit culprits[BUSTER_NIGHTLY_CULPRITS];
     uint32_t culprit_count;
-    // What a probe paired with `low` at `high` didn't record again: not reproduced, and the rest of the span covered.
+    // What a probe paired with `low` at `high` didn't record again: not reproduced, and the rest of the span covered
+    // (a native span's is left to the next pair).
     char unreproduced[BUSTER_NIGHTLY_MOVES];
     bool resolved;
     // The plan's: the next probe's state (-1: none can be dispatched now) and the states either of its outcomes probes
@@ -2621,6 +2628,8 @@ struct NightlyCycleState
     // The comprehensive pairs that moved, oldest first, and their bisection (nightly_resolve).
     NightlySpan* spans;
     uint32_t span_count;
+    // The first snapshot pair's base (-1: none yet): before and at it, a state no run measured is legacy (#4428).
+    int64_t legacy;
 };
 
 static bool nightly_request_this_cycle(const char* request, const char* date, bool* admit)
@@ -2759,13 +2768,23 @@ static int nightly_row_order(const void* left, const void* right)
     return nightly_later(a->run, a->attempt, b->run, b->attempt) ? 1 : nightly_later(b->run, b->attempt, a->run, a->attempt) ? -1 : 0;
 }
 
+// The measures a run moved past their band: its record's, or native correctness where that failed on the 9700X, which
+// measured nothing else (#4428).
+static const char* nightly_row_moves(const NightlyRow* row)
+{
+    return row->outcome == NIGHTLY_OUTCOME_BLOCKED_NATIVE ? BUSTER_NIGHTLY_NATIVE_MOVE : row->moves;
+}
+
 // Bisects the moved pair `pair` of (base, top] by the probes, in run order (#4428). A probe is a backlog run paired with
 // the span's `low` at a state in (low, high]: one that records a sought measure is the new `high`, confirmed; one that
 // records none covers the states up to it and is the new `low`. Where no state inside (low, high) is left to probe, and
 // a run paired with `low` measured `high` (or `high` can't be probed again), the move is `high`'s, with the inner states
 // that couldn't be probed: the culprit. The sought measures it didn't record are sought again after it, up to `top`. A
 // probe at `high` that records none of them leaves them unreproduced, and covers the rest of the span; so does a span
-// whose rest no probe can measure.
+// whose rest no probe can measure. A probe is any run paired with `low`, comprehensive runs included, but not the pair
+// itself; one whose native correctness failed measured only that. A native span (a snapshot whose native correctness
+// failed) narrows and names its culprit the same way, but covers nothing and marks no state moved: the next snapshot's
+// pair measures the span.
 static void nightly_bisect(const NightlyPlanInput* input, NightlySpan* span, const NightlyRow* pair, int64_t base, int64_t top, const NightlyRow* const* probes, uint32_t probe_count)
 {
     NightlyStates* states = (NightlyStates*)input->states;
@@ -2779,9 +2798,11 @@ static void nightly_bisect(const NightlyPlanInput* input, NightlySpan* span, con
         .latest = pair->run,
         .next = -1,
         .after = { -1, -1 },
+        .native = pair->outcome == NIGHTLY_OUTCOME_BLOCKED_NATIVE,
     };
-    nightly_copy(span->moves, sizeof(span->moves), pair->moves);
-    nightly_move_names(pair->moves, "", false, span->sought, sizeof(span->sought));
+    const bool covers = !span->native;
+    nightly_copy(span->moves, sizeof(span->moves), nightly_row_moves(pair));
+    nightly_move_names(span->moves, "", false, span->sought, sizeof(span->sought));
     // The run that confirmed `high`, and the latest run taken: the one that resolves what remains.
     const NightlyRow* confirming = pair;
     const NightlyRow* latest = pair;
@@ -2792,12 +2813,15 @@ static void nightly_bisect(const NightlyPlanInput* input, NightlySpan* span, con
         const bool inner = nightly_probe_middle(input, span->low, span->high, false) >= 0;
         const bool settled = !inner && (span->confirmed || !nightly_probe_capable(input, &states->items[span->high]));
         char explained[BUSTER_NIGHTLY_MOVES];
-        nightly_move_names(confirming->moves, span->sought, true, explained, sizeof(explained));
+        nightly_move_names(nightly_row_moves(confirming), span->sought, true, explained, sizeof(explained));
         if (settled && explained[0] == 0)
         {
             // What is still sought after a culprit, where nothing after it can be probed: not attributed.
             nightly_copy(span->unreproduced, sizeof(span->unreproduced), span->sought);
-            nightly_cover(states, span->low, span->top, latest);
+            if (covers)
+            {
+                nightly_cover(states, span->low, span->top, latest);
+            }
             span->resolved = true;
         }
         else if (settled)
@@ -2810,10 +2834,10 @@ static void nightly_bisect(const NightlyPlanInput* input, NightlySpan* span, con
                 culprit->first = span->low + 1;
                 culprit->last = span->high;
                 culprit->run = confirming->run;
-                nightly_copy(culprit->moves, sizeof(culprit->moves), confirming->moves);
+                nightly_copy(culprit->moves, sizeof(culprit->moves), nightly_row_moves(confirming));
                 span->culprit_count += 1;
             }
-            for (int64_t k = span->low + 1; k < span->high; k += 1)
+            for (int64_t k = span->low + 1; covers && k < span->high; k += 1)
             {
                 NightlyState* state = &states->items[k];
                 state->moved = state->code;
@@ -2826,7 +2850,10 @@ static void nightly_bisect(const NightlyPlanInput* input, NightlySpan* span, con
             if (remaining[0] == 0 || span->high == span->top || span->culprit_count == BUSTER_NIGHTLY_CULPRITS)
             {
                 nightly_copy(span->unreproduced, sizeof(span->unreproduced), remaining);
-                nightly_cover(states, span->high, span->top, latest);
+                if (covers)
+                {
+                    nightly_cover(states, span->high, span->top, latest);
+                }
                 span->resolved = true;
             }
             else
@@ -2841,16 +2868,20 @@ static void nightly_bisect(const NightlyPlanInput* input, NightlySpan* span, con
         {
             const NightlyRow* probe = NULL;
             int64_t at = -1;
+            // A run whose native correctness failed measured nothing but that: no probe of any other measure.
+            char measured[BUSTER_NIGHTLY_MOVES];
+            nightly_move_names(span->sought, BUSTER_NIGHTLY_NATIVE_MOVE, false, measured, sizeof(measured));
             for (; probe == NULL && next < probe_count; next += 1)
             {
+                const bool blind = probes[next]->outcome == NIGHTLY_OUTCOME_BLOCKED_NATIVE && measured[0] != 0;
                 at = nightly_state_index(states, probes[next]->commit);
-                probe = nightly_state_index(states, probes[next]->base) == span->low && at > span->low && at <= span->high ? probes[next] : NULL;
+                probe = probes[next] != pair && !blind && nightly_state_index(states, probes[next]->base) == span->low && at > span->low && at <= span->high ? probes[next] : NULL;
             }
             waiting = probe == NULL;
             if (probe != NULL)
             {
                 char found[BUSTER_NIGHTLY_MOVES];
-                nightly_move_names(probe->moves, span->sought, true, found, sizeof(found));
+                nightly_move_names(nightly_row_moves(probe), span->sought, true, found, sizeof(found));
                 span->probes += 1;
                 span->latest = probe->run;
                 latest = probe;
@@ -2863,13 +2894,19 @@ static void nightly_bisect(const NightlyPlanInput* input, NightlySpan* span, con
                 else if (at == span->high)
                 {
                     nightly_copy(span->unreproduced, sizeof(span->unreproduced), span->sought);
-                    nightly_cover(states, span->low, span->top, probe);
+                    if (covers)
+                    {
+                        nightly_cover(states, span->low, span->top, probe);
+                    }
                     span->low = span->high;
                     span->resolved = true;
                 }
                 else
                 {
-                    nightly_cover(states, span->low, at, probe);
+                    if (covers)
+                    {
+                        nightly_cover(states, span->low, at, probe);
+                    }
                     span->low = at;
                     span->confirmed = false;
                 }
@@ -2884,27 +2921,33 @@ static void nightly_bisect(const NightlyPlanInput* input, NightlySpan* span, con
 
 // Folds the comprehensive pairs and the probes into the states (#4428). A pair is a comprehensive run's latest attempt
 // that completed paired with an earlier first-parent state: with no moves it covers every state after its base up to
-// its own; with moves, it is a span to bisect (nightly_bisect). A probe is a backlog run's latest attempt that completed
-// paired with an earlier state, on a state whose worker measures probes (an older worker's backlog run names its first
-// parent, whatever it measured).
-static void nightly_resolve(const NightlyPlanInput* input, NightlySpan* spans, uint32_t* span_count)
+// its own; with moves, it is a span to bisect (nightly_bisect). So is an admitted snapshot whose native correctness
+// failed, paired with its base. A probe is any of those, or a backlog run's latest attempt that completed or failed
+// native correctness paired with an earlier state, on a state whose worker measures probes (an older worker's backlog
+// run names its first parent, whatever it measured). Returns the first snapshot pair's base, at and before which a
+// state no run measured is legacy (-1: none yet).
+static int64_t nightly_resolve(const NightlyPlanInput* input, NightlySpan* spans, uint32_t* span_count)
 {
     NightlyStates* states = (NightlyStates*)input->states;
     const NightlyLedger* ledger = input->ledger;
     const NightlyRow** probes = nightly_allocate((size_t)ledger->row_count + 1, sizeof(*probes));
     uint32_t probe_count = 0;
+    int64_t legacy = -1;
     *span_count = 0;
     for (uint32_t pass = 0; pass < 2; pass += 1)
     {
         for (uint32_t i = 0; i < ledger->row_count; i += 1)
         {
             const NightlyRow* row = &ledger->rows[i];
-            const bool paired = row->base[0] != 0 && row->outcome == NIGHTLY_OUTCOME_COMPLETE && row->purpose != NIGHTLY_PURPOSE_PR;
+            const bool complete = row->outcome == NIGHTLY_OUTCOME_COMPLETE;
+            const bool native = row->outcome == NIGHTLY_OUTCOME_BLOCKED_NATIVE && row->hardware == NIGHTLY_HARDWARE_ADMIT;
+            const bool paired = row->base[0] != 0 && (complete || native) && row->purpose != NIGHTLY_PURPOSE_PR;
             const int64_t index = paired ? nightly_state_index(states, row->commit) : -1;
             const int64_t base = index >= 0 ? nightly_state_index(states, row->base) : -1;
             const bool usable = base >= 0 && base < index && nightly_latest_attempt(ledger, i);
-            const bool probe = usable && row->purpose == NIGHTLY_PURPOSE_BACKLOG && row->hardware == NIGHTLY_HARDWARE_ADMIT && states->items[index].worker_probes;
-            const bool pair = usable && row->coverage == NIGHTLY_COVERAGE_FULL;
+            const bool pair = usable && complete && row->coverage == NIGHTLY_COVERAGE_FULL;
+            const bool blocked = usable && native && row->purpose == NIGHTLY_PURPOSE_SNAPSHOT;
+            const bool probe = pair || blocked || (usable && row->purpose == NIGHTLY_PURPOSE_BACKLOG && row->hardware == NIGHTLY_HARDWARE_ADMIT && states->items[index].worker_probes);
             if (pass == 0 && probe)
             {
                 probes[probe_count] = row;
@@ -2914,11 +2957,13 @@ static void nightly_resolve(const NightlyPlanInput* input, NightlySpan* spans, u
             {
                 nightly_cover(states, base, index, row);
             }
-            else if (pass == 1 && pair && *span_count < BUSTER_NIGHTLY_SPANS)
+            else if (pass == 1 && (pair || blocked) && *span_count < BUSTER_NIGHTLY_SPANS)
             {
                 nightly_bisect(input, &spans[*span_count], row, base, index, probes, probe_count);
                 *span_count += 1;
             }
+            const bool snapshot = pass == 1 && (pair || blocked) && row->purpose == NIGHTLY_PURPOSE_SNAPSHOT;
+            legacy = snapshot && (legacy < 0 || base < legacy) ? base : legacy;
         }
         if (pass == 0)
         {
@@ -2926,6 +2971,7 @@ static void nightly_resolve(const NightlyPlanInput* input, NightlySpan* spans, u
         }
     }
     free(probes);
+    return legacy;
 }
 
 // Folds the rows, the runs in flight and the pending dispatches into each state, and into the cycle's bookkeeping.
@@ -3053,7 +3099,7 @@ static void nightly_fold(const NightlyPlanInput* input, NightlyCycleState* cycle
         cycle->selected += this_cycle && admit;
     }
     // The pairs, and the bisection of those that moved (#4428), from the folded verdicts.
-    nightly_resolve(input, cycle->spans, &cycle->span_count);
+    cycle->legacy = nightly_resolve(input, cycle->spans, &cycle->span_count);
     const int64_t latest = nightly_latest_full(states);
     for (uint32_t i = 0; i < states->count; i += 1)
     {
@@ -3079,10 +3125,17 @@ static void nightly_fold(const NightlyPlanInput* input, NightlyCycleState* cycle
         {
             status = NIGHTLY_STATUS_IN_FLIGHT;
         }
-        else if (state->bisecting)
+        else if (state->bisecting && !state->blocked_native)
         {
-            // Its span's probes decide it: no backlog run of its own (the plan's probes, nightly_plan).
+            // Its span's probes decide it: no backlog run of its own (the plan's probes, nightly_plan). One whose native
+            // correctness failed can't be probed, and is reported as blocked.
             status = NIGHTLY_STATUS_BISECTING;
+        }
+        else if ((int64_t)i <= cycle->legacy)
+        {
+            // At or before the first snapshot pair's base, a state no run measured is legacy (#4428): counted, not
+            // retried, whatever stopped it. The pairs measure every state after it.
+            status = NIGHTLY_STATUS_LEGACY;
         }
         else if (state->blocked_native)
         {
@@ -3162,7 +3215,7 @@ static void nightly_dispatch(FILE* output, const NightlyPlanInput* input, Nightl
 
 static bool nightly_terminal(NightlyStatus status)
 {
-    return status == NIGHTLY_STATUS_NOT_REQUIRED || status == NIGHTLY_STATUS_COMPLETE || status == NIGHTLY_STATUS_COVERED || status == NIGHTLY_STATUS_MOVED || status == NIGHTLY_STATUS_BLOCKED_NATIVE || status == NIGHTLY_STATUS_BLOCKED_HOSTED || status == NIGHTLY_STATUS_FAILED;
+    return status == NIGHTLY_STATUS_NOT_REQUIRED || status == NIGHTLY_STATUS_COMPLETE || status == NIGHTLY_STATUS_COVERED || status == NIGHTLY_STATUS_MOVED || status == NIGHTLY_STATUS_BLOCKED_NATIVE || status == NIGHTLY_STATUS_BLOCKED_HOSTED || status == NIGHTLY_STATUS_FAILED || status == NIGHTLY_STATUS_LEGACY;
 }
 
 static void nightly_run_url(char* output, size_t capacity, uint64_t run)
@@ -3370,7 +3423,8 @@ static NightlyCapacity nightly_capacity(const NightlyPlanInput* input, const Nig
     for (uint32_t i = 0; i < states->count; i += 1)
     {
         const NightlyState* state = &states->items[i];
-        capacity.arrivals += state->code && capacity.cycles != 0 && state->committed >= capacity.arrival_start && state->committed < capacity.arrival_end && state->committed <= input->now;
+        // A legacy state is no longer an obligation (#4428): it arrived, but no cycle will measure it.
+        capacity.arrivals += state->code && state->status != NIGHTLY_STATUS_LEGACY && capacity.cycles != 0 && state->committed >= capacity.arrival_start && state->committed < capacity.arrival_end && state->committed <= input->now;
     }
     for (int64_t i = 0; i <= cycle->snapshot; i += 1)
     {
@@ -3400,7 +3454,7 @@ static void nightly_report_moves(const NightlyPlanInput* input, const NightlyCyc
     const NightlyStates* states = input->states;
     if (cycle->span_count != 0)
     {
-        fprintf(report, "\n### Moves\n\nComprehensive pairs that recorded a measure past its band, newest first, and their bisection: a probe pairs a state with the last one known not to have moved.\n\n");
+        fprintf(report, "\n### Moves\n\nComprehensive pairs that recorded a measure past its band, and snapshots whose native correctness failed (`%s`), newest first, and their bisection: a probe pairs a state with the last one known not to have moved.\n\n", BUSTER_NIGHTLY_NATIVE_MOVE);
     }
     for (uint32_t i = cycle->span_count; i > 0 && cycle->span_count - i < 10; i -= 1)
     {
@@ -3433,7 +3487,7 @@ static void nightly_report_moves(const NightlyPlanInput* input, const NightlyCyc
         }
         if (span->unreproduced[0] != 0)
         {
-            fprintf(report, " Not reproduced by a probe: `%s`; the rest of the span is covered.", span->unreproduced);
+            fprintf(report, " Not reproduced by a probe: `%s`; %s.", span->unreproduced, span->native ? "the next snapshot's pair measures the span" : "the rest of the span is covered");
         }
         if (!span->resolved)
         {
@@ -3471,7 +3525,7 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
         reused += state->status == NIGHTLY_STATUS_COMPLETE && state->source != 0;
         oldest = oldest < 0 && nightly_pending_status(state->status) ? i : oldest;
         unknown_windows += nightly_pending_status(state->status) && !state->worker_window_valid;
-        const bool unmeasured = state->code && !state->targeted && !state->covered && !state->moved;
+        const bool unmeasured = state->code && !state->targeted && !state->covered && !state->moved && state->status != NIGHTLY_STATUS_LEGACY;
         outstanding += unmeasured;
         oldest_outstanding = oldest_outstanding < 0 && unmeasured ? i : oldest_outstanding;
     }
@@ -3529,6 +3583,10 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
     {
         const int64_t latest = nightly_latest_full(states);
         fprintf(report, "Awaiting the next snapshot's pair: %u states after `%.12s`, the latest comprehensively measured state; a pair that records no moves covers them, and none is measured alone.\n", awaiting, states->items[latest].sha);
+    }
+    if (counts[NIGHTLY_STATUS_LEGACY] != 0)
+    {
+        fprintf(report, "Legacy: %u code states at or before `%.12s`, the first snapshot pair's base, that no run measured; they are counted here, not retried and not outstanding, since the pairs measure every state after it.\n", counts[NIGHTLY_STATUS_LEGACY], states->items[cycle->legacy].sha);
     }
     if (oldest_outstanding >= 0)
     {
@@ -3698,6 +3756,7 @@ static void nightly_plan(const NightlyPlanInput* input, FILE* output, FILE* repo
         .substitute = -1,
         .measured = -1,
         .spans = nightly_allocate(BUSTER_NIGHTLY_SPANS, sizeof(NightlySpan)),
+        .legacy = -1,
     };
     cycle.window = nightly_window(input->now, 0);
     NightlyStates* states = (NightlyStates*)input->states;
@@ -5692,27 +5751,30 @@ static void nightly_test_pairs(NightlyTest* test)
     nightly_scenario_plan(scenario, opening);
     const NightlyState* items = scenario->states.items;
     nightly_expect(test, items[3].status == NIGHTLY_STATUS_COVERED && items[4].status == NIGHTLY_STATUS_COVERED && items[5].status == NIGHTLY_STATUS_COMPLETE && items[2].status == NIGHTLY_STATUS_COMPLETE, "a pair with no moves covers the states after its base; both ends are complete");
-    nightly_expect(test, items[0].status == NIGHTLY_STATUS_READY && items[1].status == NIGHTLY_STATUS_READY, "a run from before pairs covers nothing but its own state");
+    nightly_expect(test, items[0].status == NIGHTLY_STATUS_LEGACY && items[1].status == NIGHTLY_STATUS_LEGACY, "a run from before pairs covers nothing but its own state, and the states before the first pair's base are legacy");
     nightly_expect(test, items[6].status == NIGHTLY_STATUS_AWAITING_PAIR && items[7].status == NIGHTLY_STATUS_AWAITING_PAIR, "the states after the latest comprehensive run wait for the next pair");
     snprintf(line, sizeof(line), "dispatch\tsnapshot\tadmit\t%s\t20261104.900.1.admit\t%s\t%s\n", items[7].sha, items[7].sha, items[5].sha);
     nightly_expect(test, nightly_has(scenario, line) && nightly_count(scenario, "dispatch\t") == 1, "the snapshot is still measured, paired with the latest comprehensive run");
-    nightly_expect(test, strstr(scenario->report, "| covered | 2 |") != NULL && strstr(scenario->report, "| awaiting-pair | 2 |") != NULL && strstr(scenario->report, "| ready | 2 |") != NULL, "the report counts covered and awaiting states");
+    nightly_expect(test, strstr(scenario->report, "| covered | 2 |") != NULL && strstr(scenario->report, "| awaiting-pair | 2 |") != NULL && strstr(scenario->report, "| ready | 0 |") != NULL && strstr(scenario->report, "| legacy | 2 |") != NULL, "the report counts covered, awaiting and legacy states");
+    snprintf(line, sizeof(line), "Legacy: 2 code states at or before `%.12s`, the first snapshot pair's base, that no run measured;", items[2].sha);
+    nightly_expect(test, strstr(scenario->report, line) != NULL, "the report names the legacy boundary");
     nightly_expect(test, strstr(scenario->report, "Covered by a snapshot pair that recorded no moves, or by a moved pair's probes, and counted with the measured states: 2.") != NULL, "covered states are counted with the measured ones");
     snprintf(line, sizeof(line), "Awaiting the next snapshot's pair: 2 states after `%.12s`, the latest comprehensively measured state", items[5].sha);
     nightly_expect(test, strstr(scenario->report, line) != NULL, "the report names the states awaiting the next pair");
-    nightly_expect(test, strstr(scenario->report, "Outstanding code coverage: 4 unmeasured states (2 retryable, 2 awaiting the next pair, 0 blocked or failed)") != NULL, "covered states aren't outstanding; awaiting ones are, apart from the retryable");
+    nightly_expect(test, strstr(scenario->report, "Outstanding code coverage: 2 unmeasured states (0 retryable, 2 awaiting the next pair, 0 blocked or failed)") != NULL, "covered and legacy states aren't outstanding; awaiting ones are, apart from the retryable");
     snprintf(line, sizeof(line), "- `%.12s` covered: https://github.com/buster14a/buster/actions/runs/160\n", items[4].sha);
     nightly_expect(test, strstr(scenario->report, line) != NULL, "a covered state's evidence is its pair's run");
     snprintf(line, sizeof(line), "- `%.12s` awaiting-pair\n", items[6].sha);
     nightly_expect(test, strstr(scenario->report, line) != NULL, "awaiting states remain in the report's list");
 
-    // Tonight's pair completed with no moves: 6 is covered, and the backlog measures the states before the pairs.
+    // Tonight's pair completed with no moves: 6 is covered, and nothing is left to measure: the states before the first
+    // pair's base are legacy.
     nightly_scenario_row(scenario, 301, 7, NIGHTLY_PURPOSE_SNAPSHOT, "20261104.900.1.admit", NIGHTLY_PLAIN_NONE, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
     NightlyRow* pair = &scenario->ledger.rows[scenario->ledger.row_count - 1];
     nightly_copy(pair->base, sizeof(pair->base), items[5].sha);
     nightly_scenario_plan(scenario, opening + 1800);
     snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t", items[0].sha);
-    nightly_expect(test, items[6].status == NIGHTLY_STATUS_COVERED && items[7].status == NIGHTLY_STATUS_COMPLETE && nightly_has(scenario, line), "a pair with no moves covers tonight's span; the backlog goes on with the states before pairs");
+    nightly_expect(test, items[6].status == NIGHTLY_STATUS_COVERED && items[7].status == NIGHTLY_STATUS_COMPLETE && !nightly_has(scenario, line) && nightly_count(scenario, "dispatch\t") == 0, "a pair with no moves covers tonight's span; no backlog run measures a legacy state");
     // It recorded a move: its span isn't covered, and 6 is bisected (nightly_test_bisect).
     nightly_copy(pair->moves, sizeof(pair->moves), "c077:paired-instructions:+0.700%");
     nightly_scenario_plan(scenario, opening + 1800);
@@ -5739,7 +5801,7 @@ static void nightly_test_pairs(NightlyTest* test)
     nightly_scenario_plan(scenario, evening);
     items = scenario->states.items;
     snprintf(line, sizeof(line), "dispatch\tsnapshot\tdefer\t%s\t", items[7].sha);
-    nightly_expect(test, nightly_has(scenario, line) && nightly_count(scenario, "dispatch\tbacklog\tdefer") == 2, "the snapshot is prepared, and only the states before pairs are");
+    nightly_expect(test, nightly_has(scenario, line) && nightly_count(scenario, "dispatch\tbacklog\tdefer") == 0, "the snapshot is prepared, and neither the legacy states nor those awaiting a pair are");
     snprintf(line, sizeof(line), "dispatch\tbacklog\tdefer\t%s\t", items[6].sha);
     nightly_expect(test, !nightly_has(scenario, line), "a state awaiting a pair is not prepared");
     nightly_scenario_free(scenario);
@@ -5804,6 +5866,112 @@ static uint32_t nightly_status_count(const NightlyScenario* scenario, NightlySta
     return count;
 }
 
+// The migration to pairs (#4428): legacy states before the first snapshot pair's base, a snapshot whose native
+// correctness failed bisected for its culprit, and a comprehensive run as a probe.
+static void nightly_test_migration(NightlyTest* test)
+{
+    const int64_t committed = nightly_test_madrid(2026, 11, 1, 9, 0);
+    const int64_t opening = nightly_test_madrid(2026, 11, 4, 4, 10);
+    const int64_t inside = nightly_test_madrid(2026, 11, 4, 5, 10);
+    char line[512];
+
+    // States 0..7, the snapshot 7: 2's comprehensive run is from before pairs, 5's paired with 2 and moved nothing.
+    // Before 2, a failed state, a blocked one and one in flight.
+    NightlyScenario* scenario = nightly_scenario(8, committed);
+    nightly_scenario_pushes(scenario);
+    nightly_scenario_cycle(scenario, "2026-11-04", 7);
+    nightly_scenario_row(scenario, 150, 2, NIGHTLY_PURPOSE_SNAPSHOT, "20261102.700.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
+    nightly_scenario_row(scenario, 160, 5, NIGHTLY_PURPOSE_SNAPSHOT, "20261103.800.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
+    nightly_copy(scenario->ledger.rows[scenario->ledger.row_count - 1].base, 41, scenario->states.items[2].sha);
+    for (uint64_t attempt = 0; attempt < 3; attempt += 1)
+    {
+        nightly_scenario_row(scenario, 120 + attempt, 0, NIGHTLY_PURPOSE_BACKLOG, "20261102.700.2.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_TARGETED, NIGHTLY_OUTCOME_FAILED);
+    }
+    nightly_scenario_row(scenario, 200, 7, NIGHTLY_PURPOSE_SNAPSHOT, "20261104.900.1.defer", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_SKIP, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_DEFERRED);
+    nightly_scenario_flying(scenario, 210, "backlog", "admit", 1, "20261104.900.2.admit", opening - 600);
+    nightly_copy(scenario->refs[0], 41, scenario->states.items[0].sha);
+    scenario->ref_count = 1;
+    nightly_scenario_plan(scenario, opening);
+    const NightlyState* items = scenario->states.items;
+    snprintf(line, sizeof(line), "prune\t%s\n", items[0].sha);
+    nightly_expect(test, nightly_has(scenario, line), "a legacy state is finished: its branch is pruned");
+    nightly_expect(test, items[0].status == NIGHTLY_STATUS_LEGACY && items[1].status == NIGHTLY_STATUS_IN_FLIGHT, "a state before the first pair's base is legacy whatever stopped it; a run in flight stays in flight");
+    nightly_expect(test, strstr(scenario->report, "| legacy | 1 |") != NULL && strstr(scenario->report, "| failed | 0 |") != NULL, "the report counts it as legacy, not failed");
+    nightly_scenario_free(scenario);
+
+    // A manual comprehensive run paired with an earlier state covers its span but starts no legacy: only a snapshot's
+    // pair does.
+    scenario = nightly_scenario(8, committed);
+    nightly_scenario_pushes(scenario);
+    nightly_scenario_cycle(scenario, "2026-11-04", 7);
+    nightly_scenario_row(scenario, 160, 5, NIGHTLY_PURPOSE_FULL, "", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
+    nightly_copy(scenario->ledger.rows[scenario->ledger.row_count - 1].base, 41, scenario->states.items[3].sha);
+    nightly_scenario_row(scenario, 200, 7, NIGHTLY_PURPOSE_SNAPSHOT, "20261104.900.1.defer", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_SKIP, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_DEFERRED);
+    nightly_scenario_plan(scenario, opening);
+    items = scenario->states.items;
+    nightly_expect(test, items[4].status == NIGHTLY_STATUS_COVERED && items[0].status == NIGHTLY_STATUS_READY && nightly_status_count(scenario, NIGHTLY_STATUS_LEGACY) == 0, "a manual pair covers its span and starts no legacy");
+    nightly_scenario_free(scenario);
+
+    // Capacity: a legacy state that arrived is no obligation.
+    const int64_t observed = nightly_test_madrid(2026, 11, 30, 10, 0);
+    scenario = nightly_scenario(4, nightly_test_madrid(2026, 11, 26, 9, 0));
+    NightlyCapacity capacity = nightly_scenario_capacity(scenario, observed, 3);
+    const uint32_t arrivals = capacity.arrivals;
+    scenario->states.items[1].status = NIGHTLY_STATUS_LEGACY;
+    capacity = nightly_scenario_capacity(scenario, observed, 3);
+    nightly_expect(test, arrivals == 4 && capacity.arrivals == 3, "a legacy state adds no arrival");
+    nightly_scenario_free(scenario);
+
+    // Tonight's snapshot 10, paired with 2, failed its native correctness: a native span, bisected for its culprit, whose
+    // probes cover nothing (the next pair measures the span).
+    scenario = nightly_scenario_moved(committed, "");
+    items = scenario->states.items;
+    NightlyRow* pair = &scenario->ledger.rows[scenario->ledger.row_count - 1];
+    pair->outcome = NIGHTLY_OUTCOME_BLOCKED_NATIVE;
+    pair->coverage = NIGHTLY_COVERAGE_NONE;
+    nightly_scenario_plan(scenario, inside);
+    snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t20261104.900.1.admit\t%s\t%s\n", items[6].sha, items[10].sha, items[2].sha);
+    nightly_expect(test, nightly_has(scenario, line) && nightly_status_count(scenario, NIGHTLY_STATUS_BISECTING) == 7 && items[10].status == NIGHTLY_STATUS_BLOCKED_NATIVE && items[0].status == NIGHTLY_STATUS_LEGACY, "a snapshot whose native correctness failed is bisected, from its base");
+    snprintf(line, sizeof(line), "- `%.12s`..`%.12s` (8 code states), https://github.com/buster14a/buster/actions/runs/300: `native:correctness:fail`. Bisecting `native:correctness`", items[2].sha, items[10].sha);
+    nightly_expect(test, strstr(scenario->report, line) != NULL, "the report names the native span");
+    // 6 passed (complete, whatever it measured): 3..5 aren't covered, they await the next pair; 8 failed native
+    // correctness against 6.
+    nightly_scenario_probe(scenario, 310, 6, 2, "20261104.900.2.admit", "c077:paired-instructions:+0.700%");
+    nightly_scenario_probe(scenario, 320, 8, 6, "20261104.900.3.admit", "");
+    scenario->ledger.rows[scenario->ledger.row_count - 1].outcome = NIGHTLY_OUTCOME_BLOCKED_NATIVE;
+    scenario->ledger.rows[scenario->ledger.row_count - 1].coverage = NIGHTLY_COVERAGE_NONE;
+    nightly_scenario_plan(scenario, inside + 1800);
+    snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t20261104.900.1.admit\t%s\t%s\n", items[7].sha, items[10].sha, items[6].sha);
+    nightly_expect(test, items[4].status == NIGHTLY_STATUS_AWAITING_PAIR && items[7].status == NIGHTLY_STATUS_BISECTING && items[8].status == NIGHTLY_STATUS_BLOCKED_NATIVE && nightly_has(scenario, line), "a native span's clean probe covers nothing, and a failed one narrows it");
+    // 7 passed against 6: 8 broke it, as its own probe showed (a state whose native correctness failed isn't probed
+    // again). 9 isn't covered.
+    nightly_scenario_probe(scenario, 330, 7, 6, "20261104.900.4.admit", "");
+    nightly_scenario_plan(scenario, inside + 3600);
+    snprintf(line, sizeof(line), "Culprit `%.12s`: `native:correctness:fail`, https://github.com/buster14a/buster/actions/runs/320. 3 probes.\n", items[8].sha);
+    nightly_expect(test, strstr(scenario->report, line) != NULL && nightly_status_count(scenario, NIGHTLY_STATUS_BISECTING) == 0 && items[9].status == NIGHTLY_STATUS_AWAITING_PAIR && nightly_status_count(scenario, NIGHTLY_STATUS_COVERED) == 0 && nightly_status_count(scenario, NIGHTLY_STATUS_MOVED) == 0, "the native culprit is named; nothing is covered or moved, and the next pair measures the span");
+    nightly_scenario_free(scenario);
+
+    // A probe whose native correctness failed measured no other move: it decides nothing in a span that seeks one.
+    scenario = nightly_scenario_moved(committed, "c077:paired-instructions:+0.800%");
+    items = scenario->states.items;
+    nightly_scenario_probe(scenario, 310, 6, 2, "20261104.900.2.admit", "");
+    scenario->ledger.rows[scenario->ledger.row_count - 1].outcome = NIGHTLY_OUTCOME_BLOCKED_NATIVE;
+    nightly_scenario_plan(scenario, inside);
+    nightly_expect(test, nightly_status_count(scenario, NIGHTLY_STATUS_BISECTING) == 6 && items[5].status == NIGHTLY_STATUS_BISECTING && strstr(scenario->report, " 0 probes.\n") != NULL, "a blocked probe is no probe of another measure");
+    nightly_scenario_free(scenario);
+
+    // A comprehensive run paired with the span's base (the snapshot's substitute) is a probe: clean, it covers up to its
+    // state; with the move, it narrows the span to it. The pair itself is none.
+    scenario = nightly_scenario_moved(committed, "c077:paired-instructions:+0.800%");
+    items = scenario->states.items;
+    nightly_scenario_row(scenario, 310, 6, NIGHTLY_PURPOSE_SNAPSHOT, "20261104.900.2.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
+    nightly_copy(scenario->ledger.rows[scenario->ledger.row_count - 1].base, 41, items[2].sha);
+    nightly_scenario_plan(scenario, inside);
+    snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t20261104.900.1.admit\t%s\t%s\n", items[8].sha, items[10].sha, items[6].sha);
+    nightly_expect(test, items[4].status == NIGHTLY_STATUS_COVERED && items[7].status == NIGHTLY_STATUS_BISECTING && nightly_has(scenario, line) && strstr(scenario->report, " 1 probes.\n") != NULL, "a comprehensive run paired with the span's base is a probe");
+    nightly_scenario_free(scenario);
+}
+
 static void nightly_test_bisect(NightlyTest* test)
 {
     const int64_t committed = nightly_test_madrid(2026, 11, 1, 9, 0);
@@ -5822,7 +5990,7 @@ static void nightly_test_bisect(NightlyTest* test)
     snprintf(line, sizeof(line), "- `%.12s`..`%.12s` (8 code states), https://github.com/buster14a/buster/actions/runs/300: `%s`. Bisecting `c077:paired-instructions` in (`%.12s`, `%.12s`]; next probe `%.12s`, ready. 0 probes.\n", items[2].sha, items[10].sha, moved, items[2].sha, items[10].sha, items[6].sha);
     nightly_expect(test, strstr(scenario->report, "### Moves") != NULL && strstr(scenario->report, line) != NULL && strstr(scenario->report, "| bisecting | 7 |") != NULL, "the report shows the span and its next probe");
     snprintf(line, sizeof(line), "- `%.12s` bisecting\n", items[3].sha);
-    nightly_expect(test, strstr(scenario->report, "Outstanding code coverage: 9 unmeasured states (9 retryable, 0 blocked or failed)") != NULL && strstr(scenario->report, line) != NULL, "bisected states are outstanding and retryable, and listed as remaining");
+    nightly_expect(test, strstr(scenario->report, "Outstanding code coverage: 7 unmeasured states (7 retryable, 0 blocked or failed)") != NULL && strstr(scenario->report, line) != NULL, "bisected states are outstanding and retryable, and listed as remaining");
 
     // 6 recorded none of the move (another measure moved there): 3 to 5 are covered by it, and the next probe is 8,
     // paired with 6.
@@ -5845,8 +6013,7 @@ static void nightly_test_bisect(NightlyTest* test)
     nightly_expect(test, nightly_status_count(scenario, NIGHTLY_STATUS_BISECTING) == 0 && items[8].status == NIGHTLY_STATUS_COMPLETE && items[9].status == NIGHTLY_STATUS_COVERED && items[9].covered_run == 340, "the culprit is found: every state of the span is measured or covered");
     snprintf(line, sizeof(line), "Culprit `%.12s`: `c077:paired-instructions:+0.790%%`, https://github.com/buster14a/buster/actions/runs/340. 4 probes.\n", items[8].sha);
     nightly_expect(test, strstr(scenario->report, line) != NULL, "the report names the culprit merge and the run that isolated it");
-    snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t", items[0].sha);
-    nightly_expect(test, nightly_has(scenario, line) && nightly_count(scenario, "dispatch\t") == 1, "with the span resolved, the backlog goes on");
+    nightly_expect(test, nightly_count(scenario, "dispatch\t") == 0 && items[0].status == NIGHTLY_STATUS_LEGACY, "with the span resolved, nothing is left: the states before the pair's base are legacy");
     // A probe paired with another state than the span's latest clean one, or on a state whose worker doesn't measure
     // probes, decides nothing.
     nightly_copy(scenario->ledger.rows[scenario->ledger.row_count - 1].base, 41, items[5].sha);
@@ -5876,7 +6043,7 @@ static void nightly_test_bisect(NightlyTest* test)
     snprintf(line, sizeof(line), "Culprit `%.12s`..`%.12s`, with 7 states no probe could measure: `%s`, https://github.com/buster14a/buster/actions/runs/300.", items[3].sha, items[10].sha, moved);
     nightly_expect(test, nightly_status_count(scenario, NIGHTLY_STATUS_MOVED) == 6 && items[4].moved_run == 300 && items[3].status == NIGHTLY_STATUS_COMPLETE && strstr(scenario->report, line) != NULL, "with nothing to probe, the pair's span is the culprit");
     snprintf(line, sizeof(line), "- `%.12s` moved: https://github.com/buster14a/buster/actions/runs/300\n", items[9].sha);
-    nightly_expect(test, strstr(scenario->report, line) != NULL && strstr(scenario->report, "Outstanding code coverage: 2 unmeasured states") != NULL, "a state in a culprit is evidenced by its run, and counted as measured");
+    nightly_expect(test, strstr(scenario->report, line) != NULL && strstr(scenario->report, "Outstanding code coverage: none.") != NULL, "a state in a culprit is evidenced by its run, and counted as measured");
     nightly_scenario_free(scenario);
 
     // A probe of the pair's own state paired with its base that records none of the move: not reproduced, and covered.
@@ -6658,6 +6825,7 @@ static int nightly_self_test(const char* root)
     nightly_test_plan(&test);
     nightly_test_pairs(&test);
     nightly_test_bisect(&test);
+    nightly_test_migration(&test);
     nightly_test_capacity(&test);
     nightly_test_snapshot_report(&test);
     nightly_test_observe(&test);
