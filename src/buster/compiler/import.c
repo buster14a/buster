@@ -2927,6 +2927,8 @@ BUSTER_LINKER_ENTRY ImportResult import_object(Link* link, String8 bytes, uint32
             result = import_object_sections_refusal(&elf, named, &found, result);
         }
     }
+    // Whether each pass took what it read: the passes' refusals are in `result`.
+    bool taken = false;
     if (result.error == IMPORT_ERROR_NONE && import_vector_symbol_table(&elf, &found, &symbols, &result))
     {
         object->symbols = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, symbols.count);
@@ -2934,14 +2936,12 @@ BUSTER_LINKER_ENTRY ImportResult import_object(Link* link, String8 bytes, uint32
         {
             result = import_fail(IMPORT_ERROR_MEMORY, 0);
         }
-    }
-    // Whether each pass took what it read: the passes' refusals are in `result`.
-    bool taken = false;
-    if (result.error == IMPORT_ERROR_NONE)
-    {
-        memset(object->symbols, 0, (uint64_t)symbols.count * sizeof(SymbolId));
-        object->symbol_count = symbols.count;
-        taken = import_vector_symbols(link, &elf, &symbols, unit, source, false, object, scratch.arena, &result);
+        else
+        {
+            memset(object->symbols, 0, (uint64_t)symbols.count * sizeof(SymbolId));
+            object->symbol_count = symbols.count;
+            taken = import_vector_symbols(link, &elf, &symbols, unit, source, false, object, scratch.arena, &result);
+        }
     }
     const __m512i kinds = import_kind_table();
     for (uint32_t i = 0; taken && i < found.relocation_count; i += 1)
