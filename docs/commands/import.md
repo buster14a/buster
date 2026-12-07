@@ -10,12 +10,15 @@ requirements. [Command index](README.md).
   relocatable objects into the representation, archives' members and symbol
   index, shared libraries' exports at their default versions (indexed by name
   hash), version definitions and references, and the commands of the linker
-  scripts that `libc.so` and GCC's `_asneeded` libraries are. The object,
-  archive and library readers each have a vector path and an exact one, which
+  scripts that `libc.so` and GCC's `_asneeded` libraries are. The object
+  and archive readers each have a vector path and an exact one, which
   takes what the vector path leaves to it (the design's "Step 5's phases,
   data-parallel"). The reader of an archive's index alone
   (`import_archive_lazy`) is one path: an index out of archive order is
-  ranked by a sort in registers (#3453). `runtime.c` finds the C runtime's files as GCC's driver
+  ranked by a sort in registers (#3453). A shared library's reader
+  (`import_library`) is one path too, eight `.dynsym` entries at a time,
+  which reads every form and reports what is wrong and where
+  ([the library reader](#the-library-reader)). `runtime.c` finds the C runtime's files as GCC's driver
   does (`Scrt1.o`, `crti.o`, `crtbeginS.o`, `crtendS.o` and `crtn.o`, GCC's
   `libgcc.a`, which the driver names around `libc.so`, `libgcc_s.so.1`, which
   it names as needed after each `libgcc.a`, where the system has one, and the
@@ -40,6 +43,141 @@ requirements. [Command index](README.md).
   `import_test.c` holds their tests (`main.c` includes it; `./build/compiler
   test-import` runs them) and `import_benchmark.c` provides
   `benchmark-import`.
+## The library reader
+
+`import_library` reads a shared library on one path (#3453). Before, a
+vector path read the libraries whose form it knew, and a reader of an entry
+at a time read the others and was the vector path's check. On the 9700X's
+1,019 shared libraries the vector path read every one and was the slower of
+the two on 415, every library of fewer than eight exports and references
+among them, so neither could go as it was. The reader now:
+
+- reads the ELF header's fields from the file's bytes, with no copy of the
+  header (read back from a copy, each field waited for the 64-byte store
+  that had made it), and finds `.dynsym`, `.gnu.version`, `.gnu.version_d`
+  and `.dynamic` eight section headers at a time, a table's last batch
+  being its last eight headers, so that no load is masked. A table of fewer
+  than eight is read by masked loads out of line (no library here has
+  one);
+- reads the version definitions an entry at a time: they are a chain that
+  only `vd_next` places, 47 entries in glibc 2.44's;
+- finds the soname by comparing `.dynamic`'s tags eight entries at a time;
+- pushes the exports', references' and hidden exports' fifteen columns as
+  one block sized by `.dynsym`'s count. Fifteen pushes were a chain of
+  fifteen loads and stores of the arena's length, which a library of a few
+  names waited for;
+- finds every entry's name's length and hash ([the names'
+  pass](#the-names-pass));
+- reads every entry's fields in 64-bit lanes, sorts the entries into
+  exports, references and hidden exports by masks, checks each export's
+  version against a 512-bit set of the defined versions' indices, and
+  writes each kind's columns with a compress and a masked store. A batch
+  with no reference skips the references' five columns, and one with no
+  hidden export the hidden exports' two: a library's references are its
+  first entries and few libraries have a hidden export, so the two
+  branches are taken a handful of times a library;
+- builds the exports' index, its three columns one push and its buckets'
+  counts in the column of their starts: three pushes and a scratch array of
+  the buckets were most of what a library of a few names waited for.
+
+A library of one export took 983 cycles on main's vector path and takes 413
+now; the pushes, the header's copy and the masks made for whole batches
+were the difference, not the entries.
+
+It reports the first entry whose name isn't a string of the table or whose
+export's version the library doesn't define, where the reader before left
+such a library to the entry-at-a-time one.
+
+On the 9700X (Release, CPU 2, cycles a read, the median of 21 runs of 5 to
+200,000 reads in a row; main's two paths are main at `21d11ac55` with the
+same loop):
+
+| Library | Exports, references | Main: entry at a time | Main: vector | This reader |
+| --- | ---: | ---: | ---: | ---: |
+| `libicudata.so.78.3` | 1, 0 | 586 | 983 | 413 |
+| `libunwind-setjmp.so.0.0.0` | 2, 0 | 641 | 1,002 | 418 |
+| `plugin_jbd2.so` | 2, 3 | 842 | 1,409 | 419 |
+| `libgcc_s.so.1` | 190, 27 | 15,240 | 6,340 | 4,600 |
+| `libc.so.6` | 2,630, 21 | 235,380 | 66,870 | 59,530 |
+| `libstdc++.so.6` | 6,139, 206 | 1,130,240 | 382,630 | 186,270 |
+
+Over the 9700X's 1,019 shared libraries, each read 5 to 20,000 times in a
+row by this reader and by main's two paths, the three give the same counts
+of exports and references for every library, and this reader takes 0.159
+to 0.717 of the entry-at-a-time reader's cycles and 0.259 to 0.903 of the
+vector path's. By exports and references, the median library's cycles a
+read:
+
+| Exports and references | Libraries | Main: entry at a time | Main: vector | This reader |
+| --- | ---: | ---: | ---: | ---: |
+| 0–7 | 25 | 950 | 1,456 | 435 |
+| 8–31 | 472 | 1,336 | 1,642 | 593 |
+| 32–127 | 263 | 4,450 | 2,632 | 1,472 |
+| 128–1,023 | 208 | 18,927 | 7,724 | 5,494 |
+| 1,024 and more | 51 | 171,145 | 66,533 | 43,938 |
+
+The [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/library-reader-3453-2026-12-07)
+has every library's row, the forms tried on the way and their counters.
+
+### The names' pass
+
+The first pass over `.dynsym` (`import_library_names`) was most of a read:
+at libc's size 37,500 of 71,000 cycles before the changes below. For each
+batch of eight entries it loads each name's first 64 bytes, cuts each row
+at its NUL, transposes the eight rows into the names' words, and mixes the
+words into the eight hashes, a word a step. A name of 64 bytes or more
+(none of `libc.so.6`'s 3,189 entries' and 1,664 of `libstdc++.so.6`'s
+6,373) is finished out of line. What the counters showed on the 9700X, and
+what each change bought:
+
+- **The vector scheduler was the limit, not the loads or the branches.** A
+  batch is 150 to 170 vector operations on a chain of about 95 cycles (the
+  loads, the cut, three layers of the transpose, four to eight multiplies
+  and the finish), and with the hash's steps waiting for one another the
+  scheduler filled: dispatch stalled for a vector scheduler entry in 44% of
+  the cycles (`de_dispatch_stall_cycle_dynamic_tokens_part1.fp_sch_rsrc_stall`),
+  so batches ran one at a time; it is 22% with the changes below. The mix
+  loop's branch mispredicted 18 times a read of libc.
+- **The rows are cut at their NULs before the transpose, in mask
+  registers.** The bytes kept are the ones below the lowest NUL:
+  `nuls ^ (nuls + ~0)` by `kaddq` and `kxorq`, less the NUL's own byte,
+  which is zero as it is, so the mask never goes through a general
+  register; only the length does (`tzcnt`). The form before found the NULs
+  after the transpose, each word's first zero byte by
+  `(word - 0x01…01) & ~word & 0x80…80` in its lane, with the lengths summed
+  from the last word back, all of it on the chain between the loads and
+  the hash: libc 71,000 → 66,600 cycles a read.
+- **A step's lanes come from its word.** A name cut at its NUL has a word
+  where the word isn't zero, so a step mixes the lanes of `vptestmq` of its
+  own word and waits for no length. Four steps are fixed, and four more run
+  when any name of the batch has over 32 bytes (30 of libc's entries, 4,494
+  of libstdc++'s): a count of steps by the batch's longest name was another
+  count in two batches of three of libc's.
+- **The names two batches ahead are prefetched.** `.dynsym` is in the
+  dynamic hash table's order, so its names are all over `.dynstr` (libc's
+  is 35 KB beside 77 KB of `.dynsym`, libstdc++'s 313 KB), and a batch
+  waits for its names' lines before anything else in it can run. Fills from
+  the second cache a read of libc: 5,600 before, 4,300 to 4,800 after;
+  libc 66,600 → 59,700 cycles a read with the skipped columns above, and
+  libstdc++ 227,400 → 215,700.
+- **A turn loads the next batch before it hashes this one.** Written after
+  the hash's steps, the next batch's loads, cuts and transpose waited
+  outside the scheduler until the steps left it; written before them, they
+  run while the steps wait for one another. The batch between its two
+  halves is ten registers. libstdc++, most of whose names take all eight
+  steps: 215,700 → 186,300 cycles a read; libc, whose names take four:
+  59,700 → 59,500. Kept in memory instead (two batches' state on the
+  stack, a store and a load of each word), the same order gained as much
+  at libstdc++ and cost libc 2% and the small libraries 5%: 64-byte stores
+  to the stack, still in flight, held up the names' 64-byte loads
+  (`ls_bad_status2.stli_other` 148 → 3,400 a read of libc).
+- **A masked load that keeps no byte isn't made.** Where the file ends
+  within 64 bytes of a name, each load is masked to the file, and a lane
+  with no byte left takes a zero row without a load. `link_hash_names` does
+  the same for a last batch's missing lanes: a load that keeps no byte
+  still has an address, and from address 0 it takes Zen 5's
+  fault-suppressing path, hundreds of cycles.
+
 ## Import tests
 
 `SHF_EXCLUDE` sections do not create atoms, definitions or fixups in final
@@ -103,7 +241,13 @@ the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and
   `GNU_UNIQUE`, `COMMON`, TLS and absolute symbols, weak and protected ones,
   hidden and local ones and one at `VER_NDX_LOCAL`, which aren't exported,
   references (with their versions' indices), and a name exported twice (the
-  index finds the first); the same without `.gnu.version`; then malformed ones;
+  index finds the first); the same without `.gnu.version`; then malformed
+  ones, each with its error and place; then 20,000 copies with one to three
+  changes each at random (a field's value, a version's index below, at or
+  past the 512 a register's set holds, or fewer sections), each read's index
+  checked against a scan and the reads' digests folded into one, which for
+  seed 1 must be the digest the exact, entry-at-a-time reader gave before it
+  went (8,131 of the copies read; #3453);
 - linker scripts: `libc.so`'s and GCC's `_asneeded` ones, commas, comments
   and `OUTPUT_FORMAT`; quoted names, each one word with its spaces and never
   a `-l` name or a keyword, as GNU ld reads them (#4199); then each error at
@@ -113,7 +257,7 @@ the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and
   a random value, ending at a `PROT_NONE` page, through every reader: each
   succeeds, or fails reporting a place within its input. A read past the end
   faults; the command then names the input and exits with status 1;
-- the paths: each object, archive and library above (the round trips, the
+- the paths: each object and archive above (the round trips, the
   inputs made by hand, every malformed one, every page-edge input and this
   system's runtime) is read by its reader's vector path, its exact path and
   the reader itself, each into a link (or a read) of its own. The reader's
@@ -121,8 +265,9 @@ the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and
   input only when the exact path reads it without an error, and must then
   make the same records, column by column. Each well-formed input must take
   the vector path, which sorts relocations out of order, and each check
-  prints how many inputs each path took. A library's index must find what a
-  linear scan of its exports finds;
+  prints how many inputs each path took. A library has one reader: each
+  library above that reads, this system's among them, must have an index
+  that finds what a linear scan of its exports finds;
 - discovery: GCC's search under a directory of the test's own, whose newer
   version's directory has no `crtbeginS.o`: the search picks the older
   version and probes the newer one's `crtbeginS.o` too, so that installing it
@@ -208,9 +353,10 @@ and the random bytes. The 9700X job's test step runs it with `--cross-check`.
 ## Import benchmark
 
 `./build/compiler benchmark-import [--units N] [--functions N] [--seed N]
-[--library PATH]... [--archive PATH]...` checks that each reader's vector
-path reads its inputs as the exact path does, then reports 21-run medians of
-both, the paths taking turns (time, cycles, instructions, IPC):
+[--library PATH]... [--archive PATH]...` checks that each object and archive
+reader's vector path reads its inputs as the exact path does, then reports
+21-run medians of both, the paths taking turns, and of the libraries' one
+reader (time, cycles, instructions, IPC):
 
 - objects: the object writer's objects of a generated program of `--units`
   units (64) of `--functions` workers (200), each about one of synth's
@@ -233,3 +379,11 @@ Run it under the 9700X's lock with `taskset -c 2`. With `--library
 data-parallel" has the numbers for. The default 9700X job runs it after the
 tests, pinned to one allowed CPU; like the others, its measurements are
 informational.
+
+`./build/compiler benchmark-import --reads N --library PATH [--library
+PATH]...` does nothing but read each library N times in a row, 21 times,
+and prints a line a library: its path, whether it read, its exports and
+references, and the median run's cycles and instructions a read. It is for
+counters and profiles of libraries too small for one read to time; scale N
+to the library (200,000 for one of an export, 1,000 for `libstdc++.so.6`)
+so that a hold of the lock stays short.

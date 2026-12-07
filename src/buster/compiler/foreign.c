@@ -1450,8 +1450,8 @@ static void foreign_open(Foreign* foreign, ForeignLane* lane)
 // none of its members, whose headers a later round reads when it loads them, as GNU ld seeks to the members its scan
 // loads. An archive under --whole-archive is read whole (import_archive, or import_archive_scalar). Each index entry's
 // name gets its link_hash (link_hash_names eight at a time, or one link_hash at a time), and the entries an
-// ImportNameIndex by hash, in which a name's owner is found. Each library's exports (import_library, or
-// import_library_scalar) come indexed. The lanes split the archives and libraries by bytes.
+// ImportNameIndex by hash, in which a name's owner is found. Each library's exports (import_library, the one reader on
+// both paths) come indexed. The lanes split the archives and libraries by bytes.
 
 // Lane 0, after opening: the archives and libraries listed in link order, and each input's item.
 static bool foreign_list_inputs(Foreign* foreign, ForeignLane* lane)
@@ -1600,7 +1600,7 @@ static void foreign_read_library(Foreign* foreign, uint32_t l, ForeignLane* lane
 {
     ForeignLibrary* library = &foreign->libraries[l];
     const ForeignInput* input = &foreign->inputs[library->input];
-    ImportResult read = foreign->path == FOREIGN_PATH_VECTOR ? import_library(&library->library, input->bytes, &lane->arena) : import_library_scalar(&library->library, input->bytes, &lane->arena);
+    ImportResult read = import_library(&library->library, input->bytes, &lane->arena);
     // With ForeignCommand.library_versions, what the import leaves out of the library's versions, read as the direct
     // path reads its -l libraries' (runtime_library_dependencies and runtime_library_versions, a walk of the section
     // headers, the few DT_NEEDED entries and version needs, and the references' and hidden exports' columns, shared by

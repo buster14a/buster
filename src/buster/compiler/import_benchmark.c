@@ -2,9 +2,11 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // The import path's benchmark: what reading files into the link representation costs on each reader's vector path and
-// on its exact path (docs/object-writer-and-linker.md, "Step 5's phases, data-parallel").
+// on its exact path (docs/object-writer-and-linker.md, "Step 5's phases, data-parallel"), and by the libraries' one
+// reader.
 //
 // Usage: build/compiler benchmark-import [--units N] [--functions N] [--seed N] [--library PATH]... [--archive PATH]...
+//        build/compiler benchmark-import --reads N --library PATH [--library PATH]...
 //
 // Run it under the 9700X's lock pinned to one CPU (taskset -c 2 ...). The object cases:
 //   - program: the objects the object writer makes of a generated program of --units units (64 by default) of
@@ -16,8 +18,8 @@
 //     libatomic.a where GCC has it, and libc.a), as runtime_import_static finds them.
 // Each run imports every object of its case into a link of its own (import_object_capacity's room), the paths taking
 // turns, and checks that both make the same records: the time per object, and per record (each symbol table entry and
-// relocation). Then the files: this system's libc.so.6 and each --library, read by import_library's two paths, per
-// .dynsym entry; libc_nonshared.a and each --archive, by import_archive's two paths, per index entry; and for each
+// relocation). Then the files: this system's libc.so.6 and each --library, read by import_library, per export and
+// reference; libc_nonshared.a and each --archive, by import_archive's two paths, per index entry; and for each
 // library, the exports' index (import_library_index) against the open-addressing table it replaced, built and then
 // looked up for every export's name and every reference's; libc.so's script, which only the exact path reads;
 // runtime_import end to end, as a link without the snapshot would run it; the static runtime's archives, by
@@ -25,6 +27,9 @@
 // is the static executable's archives with rcrt1.o, crtbeginS.o and crtendS.o for crt1.o, crtbeginT.o and crtend.o, so
 // the static rows above are its too). Each figure is the median of BUSTER_IMPORT_BENCHMARK_RUNS runs after a warm-up,
 // with cycles and instructions from the hardware counters (zero when unavailable).
+// With --reads N, nothing but each --library read N times in a row, BUSTER_IMPORT_BENCHMARK_RUNS times: one line a
+// library of its path, exports, references and the median run's cycles and instructions a read, for the counters and
+// profiles of a library too small for one read to time (#3453).
 // The exit status is 1 if the arguments are invalid, a case or a file can't be made or read, or the paths disagree.
 
 #include "host_isa.h"
@@ -376,38 +381,18 @@ typedef enum ImportBenchmarkFile
     IMPORT_BENCHMARK_ARCHIVE,
 } ImportBenchmarkFile;
 
-// One read of a library or an archive on one path; whether it read.
+// One read of a library, or of an archive on one path; whether it read.
 static bool import_benchmark_read_file(ImportBenchmarkFile kind, ImportBenchmarkPath path, String8 bytes, ImportLibrary* library, ImportArchive* archive, Arena* arena)
 {
     bool result = false;
     if (kind == IMPORT_BENCHMARK_LIBRARY)
     {
-        result = path == IMPORT_BENCHMARK_VECTOR ? import_library_vector(library, bytes, arena) : import_library_scalar(library, bytes, arena).error == IMPORT_ERROR_NONE;
+        result = import_library(library, bytes, arena).error == IMPORT_ERROR_NONE;
     }
     else
     {
         result = path == IMPORT_BENCHMARK_VECTOR ? import_archive_vector(archive, bytes, arena) : import_archive_scalar(archive, bytes, arena).error == IMPORT_ERROR_NONE;
     }
-    return result;
-}
-
-// Whether the two paths read a library the same: its exports and references, column by column, and its index.
-static bool import_benchmark_same_library(const ImportLibrary* a, const ImportLibrary* b)
-{
-    const ImportExports* x = &a->exports;
-    const ImportExports* y = &b->exports;
-    const ImportReferences* p = &a->references;
-    const ImportReferences* q = &b->references;
-    const uint64_t e = x->count;
-    const uint64_t r = p->count;
-    const uint64_t buckets = (uint64_t)1 << a->index.bucket_bits;
-    bool result = e == y->count && r == q->count && a->version_count == b->version_count && a->soname.pointer == b->soname.pointer && a->index.bucket_bits == b->index.bucket_bits;
-    result = result && memcmp(x->name, y->name, e * sizeof(*x->name)) == 0 && memcmp(x->length, y->length, e * sizeof(uint32_t)) == 0 &&
-             memcmp(x->hash, y->hash, e * sizeof(uint64_t)) == 0 && memcmp(x->size, y->size, e * sizeof(uint64_t)) == 0 && memcmp(x->flags, y->flags, e) == 0 &&
-             memcmp(x->version, y->version, e * sizeof(uint16_t)) == 0;
-    result = result && memcmp(p->name, q->name, r * sizeof(*p->name)) == 0 && memcmp(p->length, q->length, r * sizeof(uint32_t)) == 0 &&
-             memcmp(p->hash, q->hash, r * sizeof(uint64_t)) == 0 && memcmp(p->weak, q->weak, r) == 0;
-    result = result && memcmp(a->index.start, b->index.start, (buckets + 1) * sizeof(uint32_t)) == 0 && memcmp(a->index.order, b->index.order, e * sizeof(uint32_t)) == 0;
     return result;
 }
 
@@ -440,23 +425,25 @@ static void import_benchmark_print(const char* what, uint64_t* nanoseconds, uint
            instruction_count / count, item, cycle_count != 0 ? instruction_count / cycle_count : 0.0);
 }
 
-// A library or an archive read on both paths, which must agree and the vector path take, the paths taking turns.
+// A library read by its one reader, or an archive read on both paths, which must agree and the vector path take, the
+// paths taking turns.
 static bool import_benchmark_file(ImportBenchmarkFile kind, const char* name, String8 bytes, int cycles_counter, int instructions_counter, Arena* arena)
 {
     const uint64_t position = arena->length;
-    ImportLibrary libraries[IMPORT_BENCHMARK_PATHS];
+    const uint32_t paths = kind == IMPORT_BENCHMARK_LIBRARY ? 1 : IMPORT_BENCHMARK_PATHS;
+    ImportLibrary library;
     ImportArchive archives[IMPORT_BENCHMARK_PATHS];
-    const bool vector = import_benchmark_read_file(kind, IMPORT_BENCHMARK_VECTOR, bytes, &libraries[0], &archives[0], arena);
-    const bool exact = import_benchmark_read_file(kind, IMPORT_BENCHMARK_EXACT, bytes, &libraries[1], &archives[1], arena);
+    const bool vector = import_benchmark_read_file(kind, IMPORT_BENCHMARK_VECTOR, bytes, &library, &archives[0], arena);
+    const bool exact = kind == IMPORT_BENCHMARK_LIBRARY ? vector : import_benchmark_read_file(kind, IMPORT_BENCHMARK_EXACT, bytes, &library, &archives[1], arena);
     bool result = exact && vector;
-    result = result && (kind == IMPORT_BENCHMARK_LIBRARY ? import_benchmark_same_library(&libraries[0], &libraries[1]) : import_benchmark_same_archive(&archives[0], &archives[1]));
-    const uint64_t items = kind == IMPORT_BENCHMARK_LIBRARY ? (uint64_t)libraries[1].exports.count + libraries[1].references.count : archives[1].symbol_count;
+    result = result && (kind == IMPORT_BENCHMARK_LIBRARY || import_benchmark_same_archive(&archives[0], &archives[1]));
+    const uint64_t items = kind == IMPORT_BENCHMARK_LIBRARY ? (uint64_t)library.exports.count + library.references.count : archives[1].symbol_count;
     if (result)
     {
         printf("%s: %llu bytes, ", name, (unsigned long long)bytes.length);
         if (kind == IMPORT_BENCHMARK_LIBRARY)
         {
-            printf("%u exports, %u references, %u versions\n", libraries[1].exports.count, libraries[1].references.count, libraries[1].version_count);
+            printf("%u exports, %u references, %u versions\n", library.exports.count, library.references.count, library.version_count);
         }
         else
         {
@@ -474,13 +461,13 @@ static bool import_benchmark_file(ImportBenchmarkFile kind, const char* name, St
     uint64_t instructions[IMPORT_BENCHMARK_PATHS][BUSTER_IMPORT_BENCHMARK_RUNS];
     for (uint32_t run = 0; result && run < BUSTER_IMPORT_BENCHMARK_RUNS; run += 1)
     {
-        for (uint32_t turn = 0; result && turn < IMPORT_BENCHMARK_PATHS; turn += 1)
+        for (uint32_t turn = 0; result && turn < paths; turn += 1)
         {
-            const ImportBenchmarkPath path = (ImportBenchmarkPath)((run + turn) % IMPORT_BENCHMARK_PATHS);
+            const ImportBenchmarkPath path = (ImportBenchmarkPath)((run + turn) % paths);
             const uint64_t cycles_before = import_benchmark_count(cycles_counter);
             const uint64_t instructions_before = import_benchmark_count(instructions_counter);
             const uint64_t start = import_benchmark_now();
-            result = import_benchmark_read_file(kind, path, bytes, &libraries[path], &archives[path], arena);
+            result = import_benchmark_read_file(kind, path, bytes, &library, &archives[path], arena);
             const uint64_t end = import_benchmark_now();
             cycles[path][run] = import_benchmark_count(cycles_counter) - cycles_before;
             instructions[path][run] = import_benchmark_count(instructions_counter) - instructions_before;
@@ -489,9 +476,9 @@ static bool import_benchmark_file(ImportBenchmarkFile kind, const char* name, St
         }
     }
     const char* item = kind == IMPORT_BENCHMARK_LIBRARY ? "name" : "entry";
-    for (uint32_t path = 0; result && path < IMPORT_BENCHMARK_PATHS; path += 1)
+    for (uint32_t path = 0; result && path < paths; path += 1)
     {
-        import_benchmark_print(import_benchmark_path_names[path], nanoseconds[path], cycles[path], instructions[path], items, item);
+        import_benchmark_print(kind == IMPORT_BENCHMARK_LIBRARY ? "import_library" : import_benchmark_path_names[path], nanoseconds[path], cycles[path], instructions[path], items, item);
     }
     return result;
 }
@@ -556,7 +543,7 @@ static bool import_benchmark_index(const char* name, String8 bytes, int cycles_c
 {
     const uint64_t position = arena->length;
     ImportLibrary library;
-    bool result = import_library_vector(&library, bytes, arena);
+    bool result = import_library(&library, bytes, arena).error == IMPORT_ERROR_NONE;
     const ImportExports* exports = &library.exports;
     const ImportReferences* references = &library.references;
     const uint32_t lookups = result ? exports->count + references->count : 0;
@@ -719,10 +706,17 @@ int run_import_benchmark(int argc, char** argv)
     const char* archives[BUSTER_IMPORT_BENCHMARK_MAX_FILES];
     uint32_t library_count = 0;
     uint32_t archive_count = 0;
+    uint64_t reads = 0;
     bool valid = true;
     for (int i = 1; valid && i < argc; i += 1)
     {
         const bool has_value = i + 1 < argc;
+        if (strcmp(argv[i], "--reads") == 0 && has_value)
+        {
+            valid = import_benchmark_parse(argv[i + 1], &reads) && reads >= 1;
+            i += 1;
+            continue;
+        }
         if (strcmp(argv[i], "--units") == 0 && has_value)
         {
             valid = import_benchmark_parse(argv[i + 1], &units) && units >= 1 && units <= BUSTER_IMPORT_BENCHMARK_MAX_OBJECTS;
@@ -758,8 +752,43 @@ int run_import_benchmark(int argc, char** argv)
     if (!valid)
     {
         printf("usage: benchmark-import [--units N] [--functions N] [--seed N] [--library PATH]... [--archive PATH]...\n");
+        printf("       benchmark-import --reads N --library PATH [--library PATH]...\n");
     }
     Arena arena = arena_reserve(BUSTER_IMPORT_BENCHMARK_ARENA_BYTES);
+    // The loop (#3453): each --library read `reads` times, and nothing else, for counters and profiles.
+    bool looped = false;
+    if (valid && reads != 0)
+    {
+        const int loop_cycles = import_benchmark_counter(PERF_COUNT_HW_CPU_CYCLES);
+        const int loop_instructions = import_benchmark_counter(PERF_COUNT_HW_INSTRUCTIONS);
+        looped = true;
+        for (uint32_t i = 0; i < library_count; i += 1)
+        {
+            const String8 bytes = import_benchmark_read(libraries[i], &arena);
+            const uint64_t position = arena.length;
+            ImportLibrary library = { 0 };
+            ImportArchive archive = { 0 };
+            bool read = bytes.length != 0;
+            uint64_t samples[BUSTER_IMPORT_BENCHMARK_RUNS];
+            uint64_t counts[BUSTER_IMPORT_BENCHMARK_RUNS];
+            for (uint32_t run = 0; run < BUSTER_IMPORT_BENCHMARK_RUNS; run += 1)
+            {
+                const uint64_t cycles_before = import_benchmark_count(loop_cycles);
+                const uint64_t instructions_before = import_benchmark_count(loop_instructions);
+                for (uint64_t r = 0; read && r < reads; r += 1)
+                {
+                    read = import_benchmark_read_file(IMPORT_BENCHMARK_LIBRARY, IMPORT_BENCHMARK_VECTOR, bytes, &library, &archive, &arena);
+                    arena_pop_to(&arena, position);
+                }
+                samples[run] = import_benchmark_count(loop_cycles) - cycles_before;
+                counts[run] = import_benchmark_count(loop_instructions) - instructions_before;
+            }
+            printf("%s %s %u %u %.1f %.1f\n", libraries[i], read ? "read" : "unread", library.exports.count, library.references.count,
+                   (double)import_benchmark_median(samples, BUSTER_IMPORT_BENCHMARK_RUNS) / (double)reads, (double)import_benchmark_median(counts, BUSTER_IMPORT_BENCHMARK_RUNS) / (double)reads);
+            arena_pop_to(&arena, position);
+        }
+        valid = false;
+    }
     ImportBenchmarkCase* cases = valid ? BUSTER_ARENA_PUSH_ARRAY(&arena, ImportBenchmarkCase, BUSTER_IMPORT_BENCHMARK_CASES) : 0;
     Runtime runtime;
     Runtime static_runtime;
@@ -857,6 +886,6 @@ int run_import_benchmark(int argc, char** argv)
         runtime_release(&static_runtime);
     }
     arena_release(&arena);
-    return result ? 0 : 1;
+    return result || looped ? 0 : 1;
 }
 

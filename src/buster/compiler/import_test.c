@@ -71,11 +71,13 @@
 //     references, and the relocations of the crt objects and the archives' members, both static runtimes' among them,
 //     against `readelf -W -r`: each one a fixup of its kind at its offset, against the symbol (or the section) readelf
 //     names, with its addend, and no other fixups.
-// Throughout, each object, archive and library is also read by its reader's vector path, its exact path and the reader
-// itself, each into a link (or a read) of its own (import_test_paths and its archive and library twins): the reader's
-// result and records must be the exact path's, and the vector path may take an input only when the exact path reads
-// it without an error, and must then make the same records, column by column. Each well-formed input must take the
-// vector path, and each check reports how many inputs each path took.
+// Throughout, each object and archive is also read by its reader's vector path, its exact path and the reader itself,
+// each into a link (or a read) of its own (import_test_paths and its archive twin): the reader's result and records
+// must be the exact path's, and the vector path may take an input only when the exact path reads it without an error,
+// and must then make the same records, column by column. Each well-formed input must take the vector path, and each
+// check reports how many inputs each path took. A shared library has one reader (#3453): each read's index must find
+// what a linear scan finds (import_test_library_reads), and seed 1's libraries changed at random must read to a frozen
+// digest.
 // The exit status is 1 if the arguments are invalid or a check fails.
 //
 // Layout, in this order: the tally, the paths' comparisons, the round trips, files made by hand, objects, archives,
@@ -319,43 +321,6 @@ static void import_test_paths(ImportTestTally* tally, String8 bytes, ImportTestP
     tally->exact += vector ? 0 : 1;
 }
 
-// Whether two reads of a library are the same: its soname, versions, exports, references, hidden exports and index,
-// column by column.
-static bool import_test_same_library(const ImportLibrary* a, const ImportLibrary* b)
-{
-    const ImportExports* x = &a->exports;
-    const ImportExports* y = &b->exports;
-    const ImportReferences* p = &a->references;
-    const ImportReferences* q = &b->references;
-    const ImportHiddenExports* g = &a->hidden;
-    const ImportHiddenExports* k = &b->hidden;
-    bool result = a->soname.pointer == b->soname.pointer && a->soname.length == b->soname.length && a->version_count == b->version_count && x->count == y->count &&
-                  p->count == q->count && g->count == k->count && a->index.bucket_bits == b->index.bucket_bits && (a->index.start == 0) == (b->index.start == 0);
-    for (uint32_t v = 0; result && v < a->version_count; v += 1)
-    {
-        const ImportVersion* c = &a->versions[v];
-        const ImportVersion* d = &b->versions[v];
-        result = c->name.pointer == d->name.pointer && c->name.length == d->name.length && c->hash == d->hash && c->index == d->index && c->base == d->base;
-    }
-    for (uint32_t i = 0; result && i < x->count; i += 1)
-    {
-        result = x->name[i] == y->name[i] && x->length[i] == y->length[i] && x->hash[i] == y->hash[i] && x->size[i] == y->size[i] && x->flags[i] == y->flags[i] &&
-                 x->version[i] == y->version[i] && x->value[i] == y->value[i] && x->section[i] == y->section[i] && a->index.order[i] == b->index.order[i] &&
-                 a->index.hash[i] == b->index.hash[i];
-    }
-    for (uint32_t i = 0; result && i < p->count; i += 1)
-    {
-        result = p->name[i] == q->name[i] && p->length[i] == q->length[i] && p->hash[i] == q->hash[i] && p->weak[i] == q->weak[i] && p->version[i] == q->version[i];
-    }
-    for (uint32_t i = 0; result && i < g->count; i += 1)
-    {
-        result = g->name[i] == k->name[i] && g->version[i] == k->version[i];
-    }
-    const uint64_t buckets = a->index.start != 0 ? (uint64_t)1 << a->index.bucket_bits : 0;
-    result = result && (buckets == 0 || memcmp(a->index.start, b->index.start, (buckets + 1) * sizeof(uint32_t)) == 0);
-    return result;
-}
-
 // Whether import_library_find finds what a linear scan of the exports finds: each export's name, and each reference's,
 // at the name's first export, or nowhere.
 static bool import_test_index_agrees(const ImportLibrary* library)
@@ -380,46 +345,18 @@ static bool import_test_index_agrees(const ImportLibrary* library)
     return result;
 }
 
-// The library reader's paths against each other, as import_test_paths_agree does for objects: import_library must give
-// import_library_scalar's result and read, import_library_vector may take the library only when the exact path reads
-// it, and then read it the same; and the index must find what a linear scan finds. *taken says whether the vector
-// path took it.
-static bool import_test_library_paths_agree(String8 bytes, bool* taken, Arena* arena)
+// One read of a library by import_library, which has no second reader to be compared with (#3453): whether, where it
+// reads, the index finds what a linear scan finds. What the read holds is checked against the library made by hand
+// (import_test_library_check), each refusal's place (import_test_case), readelf (--cross-check) and a frozen digest of
+// the reads of libraries changed at random (import_test_library_mutations).
+static bool import_test_library_reads(String8 bytes, Arena* arena)
 {
     const uint64_t length = arena->length;
-    ImportLibrary vector;
-    ImportLibrary exact;
-    ImportLibrary combined;
-    *taken = import_library_vector(&vector, bytes, arena);
-    const ImportResult exact_result = import_library_scalar(&exact, bytes, arena);
-    const ImportResult combined_result = import_library(&combined, bytes, arena);
-    bool result = import_test_same_result(exact_result, combined_result);
-    if (exact_result.error == IMPORT_ERROR_NONE)
-    {
-        result = result && import_test_same_library(&exact, &combined) && import_test_index_agrees(&exact);
-    }
-    if (*taken)
-    {
-        result = result && exact_result.error == IMPORT_ERROR_NONE && import_test_same_library(&vector, &exact);
-    }
+    ImportLibrary library;
+    const ImportResult read = import_library(&library, bytes, arena);
+    const bool result = read.error != IMPORT_ERROR_NONE || import_test_index_agrees(&library);
     arena_pop_to(arena, length);
     return result;
-}
-
-// import_test_library_paths_agree as a check, with the path the library must take, counted in the tally.
-static void import_test_library_paths(ImportTestTally* tally, String8 bytes, ImportTestPath expected, const char* what, Arena* arena)
-{
-    bool vector = false;
-    const bool agree = import_test_library_paths_agree(bytes, &vector, arena);
-    const bool path = expected == IMPORT_TEST_EITHER || vector == (expected == IMPORT_TEST_VECTOR);
-    if ((!agree || !path) && tally->failures < BUSTER_IMPORT_TEST_REPORTED)
-    {
-        printf("  %s: %s: the paths %s, and the vector path %s it\n", tally->check, what, agree ? "agree" : "disagree", vector ? "took" : "left");
-    }
-    tally->checked += 1;
-    tally->failures += agree && path ? 0 : 1;
-    tally->vector += vector ? 1 : 0;
-    tally->exact += vector ? 0 : 1;
 }
 
 // Whether two reads of an archive are the same: its members and its index, field by field.
@@ -1079,7 +1016,7 @@ static void import_test_case(ImportTestTally* tally, ImportTestReader reader, co
     }
     if (reader == IMPORT_TEST_READ_LIBRARY && changed.bytes != 0)
     {
-        import_test_library_paths(tally, import_test_bytes(&changed), IMPORT_TEST_EITHER, what, arena);
+        import_test_expect(tally, import_test_library_reads(import_test_bytes(&changed), arena), what, 0);
     }
     if (reader == IMPORT_TEST_READ_ARCHIVE && changed.bytes != 0)
     {
@@ -2751,6 +2688,13 @@ typedef enum ImportTestLibrarySection
 } ImportTestLibrarySection;
 
 #define BUSTER_IMPORT_TEST_VERSIONS 3
+// .dynamic's entries: more than a batch of eight, so that the table's last batch reads entries again.
+#define BUSTER_IMPORT_TEST_DYNAMIC 12
+// The copies of the hand-made library read with changes drawn at random.
+#define BUSTER_IMPORT_TEST_LIBRARY_MUTATIONS 20000
+// The digest of seed 1's reads, 8,131 of them libraries and the rest refusals with their places: what the exact reader,
+// an entry at a time, gave for each before it went (#3453).
+#define BUSTER_IMPORT_TEST_LIBRARY_MUTATIONS_DIGEST 0x1a14d22f44eada7dull
 #define BUSTER_IMPORT_TEST_VERDEF_BYTES (sizeof(Elf64_Verdef) + sizeof(Elf64_Verdaux))
 #define BUSTER_IMPORT_TEST_HIDDEN_VERSION 0x8000
 
@@ -2786,6 +2730,14 @@ static uint32_t import_test_elf_hash(const char* name)
     return hash;
 }
 
+// Names at and past the 64 bytes a vector holds: the library reader finds a longer one's end and hashes it 64 bytes at
+// a time.
+#define BUSTER_IMPORT_TEST_NAME_63 "a_name_of_63_bytes_abcdefghijklmnopqrstuvwxyz0123456789abcdefgh"
+#define BUSTER_IMPORT_TEST_NAME_64 "a_name_of_64_bytes_abcdefghijklmnopqrstuvwxyz0123456789abcdefghi"
+#define BUSTER_IMPORT_TEST_NAME_65 "a_name_of_65_bytes_abcdefghijklmnopqrstuvwxyz0123456789abcdefghij"
+#define BUSTER_IMPORT_TEST_NAME_128 "a_name_of_128_bytes_abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefgh" "ijklmnopqrstuvwxyz0123456789"
+#define BUSTER_IMPORT_TEST_NAME_150 "a_name_of_150_bytes_abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefgh" "ijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuv"
+
 // Adds a dynamic symbol: its version index, and what it must import as (its export flags or BUSTER_IMPORT_TEST_NONE,
 // and its reference: 0, 1, or 2 for a weak one). Returns its index.
 static uint32_t import_test_add_dynamic(ImportTestLibrary* test, const char* name, uint8_t info, uint8_t visibility, uint16_t section, uint64_t value, uint64_t size,
@@ -2803,7 +2755,7 @@ static bool import_test_library(ImportTestLibrary* test, Arena* arena)
     uint8_t data[32];
     uint8_t tdata[8];
     uint8_t definitions[BUSTER_IMPORT_TEST_VERSIONS * BUSTER_IMPORT_TEST_VERDEF_BYTES];
-    Elf64_Dyn dynamic[2];
+    Elf64_Dyn dynamic[BUSTER_IMPORT_TEST_DYNAMIC];
     memset(text, 0xc3, sizeof(text));
     memset(data, 0x5a, sizeof(data));
     memset(tdata, 0xa5, sizeof(tdata));
@@ -2830,6 +2782,11 @@ static bool import_test_library(ImportTestLibrary* test, Arena* arena)
     import_test_add_dynamic(test, "common", ELF64_ST_INFO(STB_GLOBAL, STT_COMMON), 0, data_section, 24, 8, 3, global | BUSTER_LINK_SYMBOL_OBJECT, 0);
     import_test_add_dynamic(test, "old_function", ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, text_section, 0, 16, 2, global | BUSTER_LINK_SYMBOL_FUNCTION, 0);
     import_test_add_dynamic(test, "absolute", ELF64_ST_INFO(STB_GLOBAL, STT_OBJECT), 0, SHN_ABS, 0, 0, 2, global | BUSTER_LINK_SYMBOL_OBJECT, 0);
+    import_test_add_dynamic(test, BUSTER_IMPORT_TEST_NAME_63, ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, text_section, 0, 4, 2, global | BUSTER_LINK_SYMBOL_FUNCTION, 0);
+    import_test_add_dynamic(test, BUSTER_IMPORT_TEST_NAME_64, ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, text_section, 4, 4, 2, global | BUSTER_LINK_SYMBOL_FUNCTION, 0);
+    import_test_add_dynamic(test, BUSTER_IMPORT_TEST_NAME_65, ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), 0, text_section, 8, 4, 3, global | BUSTER_LINK_SYMBOL_FUNCTION, 0);
+    import_test_add_dynamic(test, BUSTER_IMPORT_TEST_NAME_128, ELF64_ST_INFO(STB_WEAK, STT_FUNC), 0, text_section, 12, 4, 2, BUSTER_LINK_SYMBOL_WEAK | BUSTER_LINK_SYMBOL_FUNCTION, 0);
+    import_test_add_dynamic(test, BUSTER_IMPORT_TEST_NAME_150, ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE), 0, SHN_UNDEF, 0, 0, VER_NDX_GLOBAL, none, 1);
     for (uint32_t v = 0; v < BUSTER_IMPORT_TEST_VERSIONS; v += 1)
     {
         test->version_names[v] = import_test_string(&test->symbols.names, import_test_version_names[v]);
@@ -2853,10 +2810,21 @@ static bool import_test_library(ImportTestLibrary* test, Arena* arena)
         memcpy(definitions + v * BUSTER_IMPORT_TEST_VERDEF_BYTES + sizeof(definition), &auxiliary, sizeof(auxiliary));
     }
     const ImportTestSymbols* s = &test->symbols;
+    // The soname first and again in the table's last batch, entries between them whose values are DT_SONAME's number,
+    // and after the DT_NULL that ends the table a DT_SONAME that isn't read.
+    for (uint32_t d = 0; d < BUSTER_IMPORT_TEST_DYNAMIC; d += 1)
+    {
+        dynamic[d].d_tag = DT_FLAGS;
+        dynamic[d].d_un.d_val = DT_SONAME;
+    }
     dynamic[0].d_tag = DT_SONAME;
     dynamic[0].d_un.d_val = test->version_names[0];
-    dynamic[1].d_tag = DT_NULL;
-    dynamic[1].d_un.d_val = 0;
+    dynamic[BUSTER_IMPORT_TEST_DYNAMIC - 3].d_tag = DT_SONAME;
+    dynamic[BUSTER_IMPORT_TEST_DYNAMIC - 3].d_un.d_val = test->version_names[0];
+    dynamic[BUSTER_IMPORT_TEST_DYNAMIC - 2].d_tag = DT_NULL;
+    dynamic[BUSTER_IMPORT_TEST_DYNAMIC - 2].d_un.d_val = 0;
+    dynamic[BUSTER_IMPORT_TEST_DYNAMIC - 1].d_tag = DT_SONAME;
+    dynamic[BUSTER_IMPORT_TEST_DYNAMIC - 1].d_un.d_val = test->version_names[1];
     ImportTestSection sections[IMPORT_TEST_LIBRARY_SECTIONS] = { 0 };
     sections[IMPORT_TEST_LIBRARY_TEXT] = import_test_section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 16, 0, 0, 0, text, sizeof(text));
     sections[IMPORT_TEST_LIBRARY_DATA] = import_test_section(".data", SHT_PROGBITS, SHF_WRITE | SHF_ALLOC, 8, 0, 0, 0, data, sizeof(data));
@@ -2953,11 +2921,283 @@ static void import_test_library_check(ImportTestTally* tally, const ImportTestLi
         printf("\n");
     }
     import_test_expect(tally, same, what, exports);
-    import_test_library_paths(tally, bytes, IMPORT_TEST_VECTOR, what, arena);
+    import_test_expect(tally, import_test_library_reads(bytes, arena), what, exports);
     arena_pop_to(arena, length);
 }
 
-static bool import_test_libraries(Arena* arena)
+static uint64_t import_test_mix(uint64_t digest, uint64_t value)
+{
+    const uint64_t mixed = (digest ^ value) * 0x9e3779b97f4a7c15ull;
+    return mixed ^ (mixed >> 32);
+}
+
+// A digest of a library's read: the result, and of a library that read, the soname, the versions, every column of
+// the exports, references and hidden exports, and the exports' index, each name as its offset in the file.
+static uint64_t import_test_library_digest(ImportResult result, const ImportLibrary* library, String8 bytes)
+{
+    const uint8_t* base = (const uint8_t*)bytes.pointer;
+    uint64_t digest = import_test_mix(0, result.error);
+    digest = import_test_mix(digest, result.section);
+    digest = import_test_mix(digest, result.symbol);
+    digest = import_test_mix(digest, result.relocation);
+    digest = import_test_mix(digest, result.type);
+    digest = import_test_mix(digest, result.offset);
+    if (result.error == IMPORT_ERROR_NONE)
+    {
+        const ImportExports* e = &library->exports;
+        const ImportReferences* r = &library->references;
+        const ImportHiddenExports* h = &library->hidden;
+        digest = import_test_mix(digest, library->soname.pointer != 0 ? (uint64_t)((const uint8_t*)library->soname.pointer - base) : UINT64_MAX);
+        digest = import_test_mix(digest, library->soname.length);
+        digest = import_test_mix(digest, library->version_count);
+        for (uint32_t v = 0; v < library->version_count; v += 1)
+        {
+            const ImportVersion* version = &library->versions[v];
+            digest = import_test_mix(digest, (uint64_t)((const uint8_t*)version->name.pointer - base));
+            digest = import_test_mix(digest, version->name.length);
+            digest = import_test_mix(digest, version->hash);
+            digest = import_test_mix(digest, version->index);
+            digest = import_test_mix(digest, version->base ? 1 : 0);
+        }
+        digest = import_test_mix(digest, e->count);
+        for (uint32_t i = 0; i < e->count; i += 1)
+        {
+            digest = import_test_mix(digest, (uint64_t)(e->name[i] - base));
+            digest = import_test_mix(digest, e->length[i]);
+            digest = import_test_mix(digest, e->hash[i]);
+            digest = import_test_mix(digest, e->size[i]);
+            digest = import_test_mix(digest, e->flags[i]);
+            digest = import_test_mix(digest, e->version[i]);
+            digest = import_test_mix(digest, e->value[i]);
+            digest = import_test_mix(digest, e->section[i]);
+            digest = import_test_mix(digest, library->index.order[i]);
+            digest = import_test_mix(digest, library->index.hash[i]);
+        }
+        digest = import_test_mix(digest, r->count);
+        for (uint32_t i = 0; i < r->count; i += 1)
+        {
+            digest = import_test_mix(digest, (uint64_t)(r->name[i] - base));
+            digest = import_test_mix(digest, r->length[i]);
+            digest = import_test_mix(digest, r->hash[i]);
+            digest = import_test_mix(digest, r->weak[i]);
+            digest = import_test_mix(digest, r->version[i]);
+        }
+        digest = import_test_mix(digest, h->count);
+        for (uint32_t i = 0; i < h->count; i += 1)
+        {
+            digest = import_test_mix(digest, (uint64_t)(h->name[i] - base));
+            digest = import_test_mix(digest, h->version[i]);
+        }
+        digest = import_test_mix(digest, library->index.bucket_bits);
+        const uint64_t buckets = library->index.start != 0 ? ((uint64_t)1 << library->index.bucket_bits) + 1 : 0;
+        for (uint64_t b = 0; b < buckets; b += 1)
+        {
+            digest = import_test_mix(digest, library->index.start[b]);
+        }
+    }
+    return digest;
+}
+
+// A field of a file: its offset and its width in bytes.
+typedef struct ImportTestField ImportTestField;
+struct ImportTestField
+{
+    uint64_t offset;
+    uint32_t width;
+};
+
+// A field of the hand-made library drawn at random: of the ELF header, of a section header, of a .dynsym entry, a
+// .gnu.version entry, a field of a version definition or of its name's entry, a .dynamic entry's tag or value, or a
+// byte of .dynstr, its first and its last more often than the others.
+static ImportTestField import_test_library_field(const ImportTestLibrary* test, uint64_t* state)
+{
+    static const ImportTestField header[] = {
+        { 0, 1 },
+        { EI_CLASS, 1 },
+        { EI_DATA, 1 },
+        { EI_VERSION, 1 },
+        { offsetof(Elf64_Ehdr, e_type), 2 },
+        { offsetof(Elf64_Ehdr, e_machine), 2 },
+        { offsetof(Elf64_Ehdr, e_version), 4 },
+        { offsetof(Elf64_Ehdr, e_shoff), 8 },
+        { offsetof(Elf64_Ehdr, e_shentsize), 2 },
+        { offsetof(Elf64_Ehdr, e_shnum), 2 },
+        { offsetof(Elf64_Ehdr, e_shstrndx), 2 },
+    };
+    static const ImportTestField section[] = {
+        { offsetof(Elf64_Shdr, sh_name), 4 },
+        { offsetof(Elf64_Shdr, sh_type), 4 },
+        { offsetof(Elf64_Shdr, sh_flags), 8 },
+        { offsetof(Elf64_Shdr, sh_offset), 8 },
+        { offsetof(Elf64_Shdr, sh_size), 8 },
+        { offsetof(Elf64_Shdr, sh_link), 4 },
+        { offsetof(Elf64_Shdr, sh_info), 4 },
+        { offsetof(Elf64_Shdr, sh_entsize), 8 },
+    };
+    static const ImportTestField symbol[] = {
+        { offsetof(Elf64_Sym, st_name), 4 },
+        { offsetof(Elf64_Sym, st_info), 1 },
+        { offsetof(Elf64_Sym, st_other), 1 },
+        { offsetof(Elf64_Sym, st_shndx), 2 },
+        { offsetof(Elf64_Sym, st_value), 8 },
+        { offsetof(Elf64_Sym, st_size), 8 },
+    };
+    static const ImportTestField definition[] = {
+        { offsetof(Elf64_Verdef, vd_version), 2 },
+        { offsetof(Elf64_Verdef, vd_flags), 2 },
+        { offsetof(Elf64_Verdef, vd_ndx), 2 },
+        { offsetof(Elf64_Verdef, vd_cnt), 2 },
+        { offsetof(Elf64_Verdef, vd_hash), 4 },
+        { offsetof(Elf64_Verdef, vd_aux), 4 },
+        { offsetof(Elf64_Verdef, vd_next), 4 },
+        { sizeof(Elf64_Verdef) + offsetof(Elf64_Verdaux, vda_name), 4 },
+    };
+    const ImportTestFile* f = &test->file;
+    const uint32_t region = link_test_below(state, 8);
+    ImportTestField result = { 0 };
+    if (region == 0)
+    {
+        result = header[link_test_below(state, BUSTER_ARRAY_LENGTH(header))];
+    }
+    else if (region == 1)
+    {
+        result = section[link_test_below(state, BUSTER_ARRAY_LENGTH(section))];
+        result.offset += f->headers[link_test_below(state, IMPORT_TEST_LIBRARY_SECTIONS + 1)];
+    }
+    else if (region == 2 || region == 3)
+    {
+        result = symbol[link_test_below(state, BUSTER_ARRAY_LENGTH(symbol))];
+        result.offset += f->contents[IMPORT_TEST_LIBRARY_DYNSYM] + (uint64_t)link_test_below(state, test->symbols.count) * sizeof(Elf64_Sym);
+    }
+    else if (region == 4)
+    {
+        result.offset = f->contents[IMPORT_TEST_LIBRARY_VERSYM] + (uint64_t)link_test_below(state, test->symbols.count) * sizeof(uint16_t);
+        result.width = 2;
+    }
+    else if (region == 5)
+    {
+        result = definition[link_test_below(state, BUSTER_ARRAY_LENGTH(definition))];
+        result.offset += f->contents[IMPORT_TEST_LIBRARY_VERDEF] + (uint64_t)link_test_below(state, BUSTER_IMPORT_TEST_VERSIONS) * BUSTER_IMPORT_TEST_VERDEF_BYTES;
+    }
+    else if (region == 6)
+    {
+        result.offset = f->contents[IMPORT_TEST_LIBRARY_DYNAMIC] + (uint64_t)link_test_below(state, 2 * BUSTER_IMPORT_TEST_DYNAMIC) * sizeof(uint64_t);
+        result.width = 8;
+    }
+    else
+    {
+        const uint64_t length = test->symbols.names.length;
+        const uint32_t place = link_test_below(state, 4);
+        result.offset = f->contents[IMPORT_TEST_LIBRARY_DYNSTR] + (place == 0 ? 0 : place == 1 ? length - 1 : link_test_below(state, (uint32_t)length));
+        result.width = 1;
+    }
+    return result;
+}
+
+// A value for a field of `width` bytes that holds `old`: 0, a small number, the old one with a bit changed, every bit
+// set, an offset in or just past .dynstr, a number near the file's size, the number of DT_SONAME or of a section, or
+// any.
+static uint64_t import_test_library_value(const ImportTestLibrary* test, uint64_t old, uint32_t width, uint64_t* state)
+{
+    const uint32_t kind = link_test_below(state, 9);
+    const uint64_t any = link_test_random(state);
+    uint64_t result = any;
+    result = kind == 0 ? 0 : result;
+    result = kind == 1 ? any % 20 : result;
+    result = kind == 2 ? old ^ ((uint64_t)1 << (any % (8 * width))) : result;
+    result = kind == 3 ? UINT64_MAX : result;
+    result = kind == 4 ? any % (test->symbols.names.length + 2) : result;
+    result = kind == 5 ? test->file.size - 2 + any % 4 : result;
+    result = kind == 6 ? DT_SONAME : result;
+    result = kind == 7 ? any % (IMPORT_TEST_LIBRARY_SECTIONS + 2) : result;
+    return result;
+}
+
+// Reads `count` copies of the hand-made library, each with one to three changes drawn from `seed`: a field given a
+// value (import_test_library_field, import_test_library_value); a version definition's index and a symbol's version
+// set to one number, below or past the 512 a register's set holds, or to neighbours; or fewer sections, with the
+// section names' table among them. Every read's index finds what a linear scan finds, and the reads' digests are
+// folded into one, which is returned: import_test_libraries holds seed 1's to the digest of the reads the exact,
+// entry-at-a-time reader gave before it went (#3453).
+static uint64_t import_test_library_mutations(ImportTestTally* tally, const ImportTestLibrary* test, uint64_t seed, uint32_t count, Arena* arena)
+{
+    static const uint16_t indices[] = {
+        0, 1, 2, 4, 5, 63, 64, 65, 511, 512, 513, 600, 4095, 0x7ffe, 0x7fff,
+    };
+    const ImportTestFile* f = &test->file;
+    uint64_t state = seed * 0x9e3779b97f4a7c15ull + 1;
+    uint64_t digest = 0;
+    uint32_t read = 0;
+    uint8_t* bytes = arena_push(arena, f->size, 64);
+    import_test_expect(tally, bytes != 0, "a copy of the library to change", 0);
+    for (uint32_t i = 0; bytes != 0 && i < count; i += 1)
+    {
+        const uint64_t length = arena->length;
+        memcpy(bytes, f->bytes, f->size);
+        const uint32_t changes = 1 + link_test_below(&state, 3);
+        for (uint32_t c = 0; c < changes; c += 1)
+        {
+            const uint32_t kind = link_test_below(&state, 16);
+            if (kind == 0)
+            {
+                const uint16_t index = indices[link_test_below(&state, BUSTER_ARRAY_LENGTH(indices))];
+                const uint16_t version = (uint16_t)((index + link_test_below(&state, 3) - 1) & 0x7fff) | (link_test_below(&state, 2) != 0 ? BUSTER_IMPORT_TEST_HIDDEN_VERSION : 0);
+                const uint64_t definition = f->contents[IMPORT_TEST_LIBRARY_VERDEF] + (uint64_t)link_test_below(&state, BUSTER_IMPORT_TEST_VERSIONS) * BUSTER_IMPORT_TEST_VERDEF_BYTES;
+                memcpy(bytes + definition + offsetof(Elf64_Verdef, vd_ndx), &index, sizeof(index));
+                memcpy(bytes + f->contents[IMPORT_TEST_LIBRARY_VERSYM] + (uint64_t)link_test_below(&state, test->symbols.count) * sizeof(uint16_t), &version, sizeof(version));
+            }
+            else if (kind == 1)
+            {
+                const uint16_t sections = (uint16_t)(1 + link_test_below(&state, IMPORT_TEST_LIBRARY_SECTIONS + 1));
+                const uint16_t names = (uint16_t)link_test_below(&state, 2) != 0 ? IMPORT_TEST_LIBRARY_DYNSTR : (uint16_t)link_test_below(&state, sections);
+                memcpy(bytes + offsetof(Elf64_Ehdr, e_shnum), &sections, sizeof(sections));
+                memcpy(bytes + offsetof(Elf64_Ehdr, e_shstrndx), &names, sizeof(names));
+            }
+            else
+            {
+                const ImportTestField field = import_test_library_field(test, &state);
+                uint64_t old = 0;
+                memcpy(&old, bytes + field.offset, field.width);
+                const uint64_t value = import_test_library_value(test, old, field.width, &state);
+                memcpy(bytes + field.offset, &value, field.width);
+            }
+        }
+        const String8 changed = {
+            .pointer = (char*)bytes,
+            .length = f->size,
+        };
+        ImportLibrary library;
+        const ImportResult result = import_library(&library, changed, arena);
+        digest = import_test_mix(digest, import_test_library_digest(result, &library, changed));
+        read += result.error == IMPORT_ERROR_NONE ? 1 : 0;
+        import_test_expect(tally, result.error != IMPORT_ERROR_NONE || import_test_index_agrees(&library), "a library changed at random", i);
+        arena_pop_to(arena, length);
+    }
+    printf("  shared libraries: %u changed at random, %u of them read, digest 0x%016llx\n", count, read, (unsigned long long)digest);
+    return digest;
+}
+
+// A copy of the library with .dynstr's bytes again at the file's end, and the section there: its last names' 64 bytes
+// would pass the file's last byte.
+static ImportTestFile import_test_names_last(const ImportTestFile* base, Arena* arena)
+{
+    ImportTestFile result = *base;
+    const uint64_t header = base->headers[IMPORT_TEST_LIBRARY_DYNSTR];
+    uint64_t length = 0;
+    memcpy(&length, base->bytes + header + offsetof(Elf64_Shdr, sh_size), sizeof(length));
+    result.size = base->size + length;
+    result.bytes = arena_push(arena, result.size, 64);
+    if (result.bytes != 0)
+    {
+        memcpy(result.bytes, base->bytes, base->size);
+        memcpy(result.bytes + base->size, base->bytes + base->contents[IMPORT_TEST_LIBRARY_DYNSTR], length);
+        memcpy(result.bytes + header + offsetof(Elf64_Shdr, sh_offset), &base->size, sizeof(base->size));
+        result.contents[IMPORT_TEST_LIBRARY_DYNSTR] = base->size;
+    }
+    return result;
+}
+
+static bool import_test_libraries(uint64_t seed, Arena* arena)
 {
     ImportTestTally tally = {
         .check = "shared libraries",
@@ -3025,9 +3265,8 @@ static bool import_test_libraries(Arena* arena)
         const ImportResult empty_result = import_test_read(l, import_test_bytes(&empty), arena);
         const ImportResult expected = import_test_result(IMPORT_ERROR_BOUNDS, f->contents[IMPORT_TEST_LIBRARY_DYNSYM] + sizeof(Elf64_Sym), 0, 1, 0, 0);
         import_test_expect(&tally, import_test_same_result(empty_result, expected), "names in a string table of no bytes", empty_result.error);
-        import_test_library_paths(&tally, import_test_bytes(&empty), IMPORT_TEST_EXACT, "names in a string table of no bytes", arena);
-        // An export with st_name 0 in a .dynstr that doesn't start with a NUL: the exact path exports it under the name the
-        // table starts with, so the vector path, which takes st_name 0 as the empty name, must leave it to the exact path.
+        // An export with st_name 0 in a .dynstr that doesn't start with a NUL: it is exported under the name the table
+        // starts with, not as the empty name.
         ImportTestFile unnamed = import_test_changed(f, f->contents[IMPORT_TEST_LIBRARY_DYNSTR], 1, 'X', arena);
         unnamed = import_test_changed(&unnamed, variable + offsetof(Elf64_Sym, st_name), 4, 0, arena);
         ImportLibrary original;
@@ -3036,7 +3275,56 @@ static bool import_test_libraries(Arena* arena)
         const ImportResult unnamed_result = import_library(&unnamed_library, import_test_bytes(&unnamed), arena);
         import_test_expect(&tally, original_result.error == IMPORT_ERROR_NONE && unnamed_result.error == IMPORT_ERROR_NONE && unnamed_library.exports.count == original.exports.count,
                            "an export with st_name 0 in a .dynstr that doesn't start with a NUL", unnamed_library.exports.count);
-        import_test_library_paths(&tally, import_test_bytes(&unnamed), IMPORT_TEST_EXACT, "an export with st_name 0 in a .dynstr that doesn't start with a NUL", arena);
+        import_test_expect(&tally, import_test_library_reads(import_test_bytes(&unnamed), arena), "the index of a library with an export at st_name 0", 0);
+        // A version index past the 512 a register's set holds: defined, the export reads; one off, it is refused.
+        const uint64_t third_index = third + offsetof(Elf64_Verdef, vd_ndx);
+        uint16_t third_version = 0;
+        memcpy(&third_version, import_test_bytes(f).pointer + third_index, sizeof(third_version));
+        ImportTestFile high = import_test_changed(f, third_index, 2, 600, arena);
+        for (uint32_t i = 1; i < test->symbols.count; i += 1)
+        {
+            // The entries at the third version follow it to 600, each keeping its hidden bit.
+            const uint64_t at = f->contents[IMPORT_TEST_LIBRARY_VERSYM] + (uint64_t)i * sizeof(uint16_t);
+            uint16_t version = 0;
+            memcpy(&version, import_test_bytes(f).pointer + at, sizeof(version));
+            if ((version & 0x7fff) == third_version)
+            {
+                high = import_test_changed(&high, at, 2, (uint64_t)(version & 0x8000) | 600, arena);
+            }
+        }
+        high = import_test_changed(&high, variable_version, 2, 600, arena);
+        ImportLibrary high_library;
+        const ImportResult high_result = import_library(&high_library, import_test_bytes(&high), arena);
+        import_test_expect(&tally, high_result.error == IMPORT_ERROR_NONE && high_library.exports.count == original.exports.count, "an export at version 600, which is defined",
+                           high_result.error);
+        import_test_expect(&tally, import_test_library_reads(import_test_bytes(&high), arena), "the index of a library with an export at version 600", 0);
+        import_test_case(&tally, l, &high, "an export at version 601 beside a version 600", variable_version, 2, 601,
+                         import_test_result(IMPORT_ERROR_BOUNDS, variable_version, 0, test->variable, 0, 0), arena);
+        // Six sections, .dynstr their names' table: fewer than a batch of eight, and neither versions nor a soname.
+        ImportTestFile few = import_test_changed(f, offsetof(Elf64_Ehdr, e_shnum), 2, IMPORT_TEST_LIBRARY_DYNSTR + 1, arena);
+        few = import_test_changed(&few, offsetof(Elf64_Ehdr, e_shstrndx), 2, IMPORT_TEST_LIBRARY_DYNSTR, arena);
+        ImportLibrary few_library;
+        ImportLibrary unversioned_library;
+        const ImportResult few_result = import_library(&few_library, import_test_bytes(&few), arena);
+        const ImportResult unversioned_result = import_library(&unversioned_library, import_test_bytes(&unversioned), arena);
+        import_test_expect(&tally,
+                           few_result.error == IMPORT_ERROR_NONE && unversioned_result.error == IMPORT_ERROR_NONE && few_library.exports.count == unversioned_library.exports.count &&
+                               few_library.references.count == unversioned_library.references.count && few_library.hidden.count == 0 && few_library.soname.length == 0 &&
+                               few_library.version_count == 0,
+                           "six sections", few_library.exports.count);
+        import_test_expect(&tally, import_test_library_reads(import_test_bytes(&few), arena), "the index of a library of six sections", 0);
+        // A .dynstr that doesn't end with a NUL: its last string, a version's name here, isn't one.
+        const uint64_t last = f->contents[IMPORT_TEST_LIBRARY_DYNSTR] + test->symbols.names.length - 1;
+        import_test_case(&tally, l, f, "a .dynstr that doesn't end with a NUL", last, 1, 'X', import_test_result(IMPORT_ERROR_BOUNDS, third, IMPORT_TEST_LIBRARY_VERDEF, 0, 0, 0), arena);
+        // The names at the file's end, where a name's 64 bytes aren't all there to load.
+        const ImportTestFile names_last = import_test_names_last(f, arena);
+        import_test_expect(&tally, names_last.bytes != 0, "the library with its names at the file's end", 0);
+        if (names_last.bytes != 0)
+        {
+            import_test_library_check(&tally, test, import_test_bytes(&names_last), true, "names at the file's end", arena);
+        }
+        const uint64_t digest = import_test_library_mutations(&tally, test, seed, BUSTER_IMPORT_TEST_LIBRARY_MUTATIONS, arena);
+        import_test_expect(&tally, seed != 1 || digest == BUSTER_IMPORT_TEST_LIBRARY_MUTATIONS_DIGEST, "the digest of seed 1's libraries changed at random", digest);
     }
     arena_pop_to(arena, position);
     return import_test_report(&tally);
@@ -3141,7 +3429,7 @@ struct ImportTestInput
     uint64_t size;
 };
 
-#define BUSTER_IMPORT_TEST_INPUTS 9
+#define BUSTER_IMPORT_TEST_INPUTS 10
 
 // The input being read, for the fault handler.
 static char import_test_fault_input[256];
@@ -3174,10 +3462,10 @@ static bool import_test_edge(const uint8_t* end, uint64_t length, Arena* arena)
         const ImportResult read = import_test_read((ImportTestReader)reader, bytes, arena);
         result = result && read.offset <= length;
     }
-    // And the object and library readers' paths agree.
+    // And the object and archive readers' paths agree, and a library's index finds what a scan finds.
     bool taken = false;
     result = result && import_test_paths_agree(bytes, 0, &taken, arena);
-    result = result && import_test_library_paths_agree(bytes, &taken, arena);
+    result = result && import_test_library_reads(bytes, arena);
     result = result && import_test_archive_paths_agree(bytes, &taken, arena);
     return result;
 }
@@ -3741,12 +4029,13 @@ static bool import_test_runtime(bool cross_check, Arena* arena)
             found += runtime.probes[p].found ? 1 : 0;
         }
         import_test_expect(&tally, found >= RUNTIME_OBJECTS + 4, "the files found among the probes", found);
-        // The vector paths read libc.so.6, each crt object and each member, as the exact paths do.
-        import_test_library_paths(&tally, runtime.libc_bytes, IMPORT_TEST_VECTOR, "libc.so.6", arena);
-        import_test_library_paths(&tally, runtime.loader_bytes, IMPORT_TEST_VECTOR, "the loader", arena);
+        // The libraries' indexes find what a scan finds; the vector paths read each crt object and each member, as the
+        // exact paths do.
+        import_test_expect(&tally, import_test_library_reads(runtime.libc_bytes, arena), "libc.so.6's index", 0);
+        import_test_expect(&tally, import_test_library_reads(runtime.loader_bytes, arena), "the loader's index", 0);
         if (gcc_s)
         {
-            import_test_library_paths(&tally, runtime.gcc_s_bytes, IMPORT_TEST_VECTOR, "libgcc_s.so.1", arena);
+            import_test_expect(&tally, import_test_library_reads(runtime.gcc_s_bytes, arena), "libgcc_s.so.1's index", 0);
         }
         for (uint32_t a = 0; a < runtime.archive_count; a += 1)
         {
@@ -4524,6 +4813,8 @@ static bool import_test_edges(uint64_t seed, Arena* arena)
     // In offset order, its relocations take the vector path.
     const ImportTestFile sorted = result ? import_test_sorted(object, &object->file, arena) : (ImportTestFile){ 0 };
     result = result && sorted.bytes != 0;
+    const ImportTestFile names_last = result ? import_test_names_last(&library->file, arena) : (ImportTestFile){ 0 };
+    result = result && names_last.bytes != 0;
     if (result)
     {
         const ImportTestInput inputs[BUSTER_IMPORT_TEST_INPUTS] = {
@@ -4541,6 +4832,11 @@ static bool import_test_edges(uint64_t seed, Arena* arena)
                 .name = "the shared library made by hand",
                 .bytes = library->file.bytes,
                 .size = library->file.size,
+            },
+            {
+                .name = "the shared library made by hand, its names at the file's end",
+                .bytes = names_last.bytes,
+                .size = names_last.size,
             },
             {
                 .name = "the archive with a 32-bit index",
@@ -4707,7 +5003,7 @@ static int run_import_tests(int argc, char** argv)
         passed = import_test_excluded(&arena) && passed;
         passed = import_test_stack(&arena) && passed;
         passed = import_test_archives(&arena) && passed;
-        passed = import_test_libraries(&arena) && passed;
+        passed = import_test_libraries(seed, &arena) && passed;
         passed = import_test_scripts(&arena) && passed;
         passed = import_test_edges(seed, &arena) && passed;
         passed = import_test_discovery() && passed;
