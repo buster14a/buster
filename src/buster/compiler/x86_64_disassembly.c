@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// Formatting plans for validated decoder records. The bounded formatter above this include
-// (x86_disassembly_format_scalar) writes the same text into any capacity, one checked fragment at a time. Plans
-// resolve catalogue-only choices once, while register tokens carry their byte length. A proved per-form bound admits
-// direct stores; smaller buffers, and forms without a plan, take the bounded writer (#2924's phase D). No allocation
-// or variable-length string scan occurs while formatting a record.
+// Formatting plans for validated decoder records. Plans resolve catalogue-only choices once, while register tokens
+// carry their byte length. A proved per-form bound admits direct stores; a smaller buffer gets its text from a local
+// one of that bound, copied when it fits (#2924's phase D deleted the bounded writer that took those, one checked
+// fragment at a time). No allocation or variable-length string scan occurs while formatting a record.
+
+// The most a plan's bound may be: the formatter's local buffer for a smaller output. Every supported form's fits, which
+// test-x86-disassembler checks.
+#define BUSTER_X86_TEXT_BOUND 512u
 
 #define BUSTER_X86_TEXT_EVEX 1u
 #define BUSTER_X86_TEXT_VEX 2u
@@ -118,12 +121,13 @@ static void x86_disassembly_initialize(void)
             const uint32_t mnemonic_length = (uint32_t)strlen(form->mnemonic);
             const uint32_t count = operands != 0 ? (uint32_t)strlen(operands) : 8;
             X86DisassemblyPlan* plan = &x86_disassembly_plans[row];
-            if (mnemonic_length < 256 && count < 8)
+            if (count < 8 && mnemonic_length <= 32 && mnemonic_length + 31 + count * 66 + 32 + 8 <= BUSTER_X86_TEXT_BOUND)
             {
                 plan->mnemonic_length = (uint8_t)mnemonic_length;
                 memcpy(&plan->operands, operands, count);
                 // Prefixes total <=31 bytes; each operand, including memory and a separator, <=66. Decorations
-                // and rounding total <=32. Eight extra bytes permit a packed token store past its logical end.
+                // and rounding total <=32. Eight extra bytes permit a packed token store past its logical end, and
+                // a rounding's or a prefix's eight bytes. The mnemonic's store is 32 bytes, which end by 63.
                 // Hex stores mask out leading and trailing bytes. The register/memory/number bounds follow
                 // their validated fields; the largest memory spelling is below the 64-byte operand allowance.
                 plan->bound = (uint16_t)(mnemonic_length + 31 + count * 66 + 32 + 8);
@@ -166,27 +170,50 @@ static char* x86_disassembly_write_register(char* output, uint32_t reg, uint32_t
 static char* x86_disassembly_write_unsigned(char* output, uint64_t value)
 {
     static const char pairs[] = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
-    char digits[20];
-    uint32_t at = sizeof(digits);
+    // The digits' count first, so that each pair is stored in its place, the last first: a buffer of them took a copy
+    // of a length known only here, a call. A value below 2^bits has floor(bits * log10(2)) digits or one more.
+    static const uint64_t powers[20] =
+    {
+        1ull,
+        10ull,
+        100ull,
+        1000ull,
+        10000ull,
+        100000ull,
+        1000000ull,
+        10000000ull,
+        100000000ull,
+        1000000000ull,
+        10000000000ull,
+        100000000000ull,
+        1000000000000ull,
+        10000000000000ull,
+        100000000000000ull,
+        1000000000000000ull,
+        10000000000000000ull,
+        100000000000000000ull,
+        1000000000000000000ull,
+        10000000000000000000ull,
+    };
+    const uint32_t bits = 64 - (uint32_t)_lzcnt_u64(value | 1);
+    const uint32_t below = (bits * 1233) >> 12;
+    const uint32_t length = below + 1 - ((value | 1) < powers[below]);
+    uint32_t at = length;
     while (value >= 100)
     {
         const uint64_t next = value / 100;
         at -= 2;
-        memcpy(digits + at, pairs + (value - next * 100) * 2, 2);
+        memcpy(output + at, pairs + (value - next * 100) * 2, 2);
         value = next;
     }
     if (value >= 10)
     {
-        at -= 2;
-        memcpy(digits + at, pairs + value * 2, 2);
+        memcpy(output, pairs + value * 2, 2);
     }
     else
     {
-        at -= 1;
-        digits[at] = (char)('0' + value);
+        *output = (char)('0' + value);
     }
-    const uint32_t length = sizeof(digits) - at;
-    memcpy(output, digits + at, length);
     return output + length;
 }
 
@@ -216,7 +243,9 @@ static char* x86_disassembly_write_hex(char* output, uint64_t value)
     return output + length;
 }
 
-static char* x86_disassembly_write_memory(char* output, const X86Decoded* decoded, const X86DisassemblyPlan* plan)
+// Inlined into both of its callers' writers: out of line, an instruction with a memory operand paid a call in the
+// direct writer, which had inlined it while it was that writer's alone.
+static inline __attribute__((always_inline)) char* x86_disassembly_write_memory(char* output, const X86Decoded* decoded, const X86DisassemblyPlan* plan)
 {
     const X86Instruction* instruction = &decoded->instruction;
     if (plan->memory != 0)
@@ -288,128 +317,161 @@ static char* x86_disassembly_write_memory(char* output, const X86Decoded* decode
     return output;
 }
 
-static int64_t x86_disassembly_format(const X86Decoded* decoded, char* output, uint64_t capacity)
+// A record's text at `at`, without a terminator; returns its end. The stores write up to the plan's bound past `at`
+// whatever the text's length.
+static inline __attribute__((always_inline)) char* x86_disassembly_write(const X86Decoded* decoded, char* at)
 {
     const X86Instruction* instruction = &decoded->instruction;
     const X86FormDescription* form = x86_form_description(instruction->form);
     const X86DisassemblyPlan* plan = &x86_disassembly_plans[form - x86_form_descriptions];
-    int64_t length;
-    if (output == 0 || plan->bound == 0 || capacity < plan->bound)
+    const bool memory = (instruction->mode & BUSTER_X86_MODE_MEMORY) != 0;
+    // Every copy here has a length the compiler knows, so that the writer calls nothing: a prefix's or a rounding's
+    // eight bytes whatever its length, and the mnemonic's 32. What they write past the text is the next piece's place
+    // or within the plan's bound.
+    static const char encodings[2][8] = {"{vex} ", "{evex} "};
+    static const char directions[2][8] = {"{load} ", "{store} "};
+    if (plan->flags & (BUSTER_X86_TEXT_EVEX | BUSTER_X86_TEXT_VEX))
     {
-        length = x86_disassembly_format_scalar(decoded, output, capacity);
+        const bool evex = (plan->flags & BUSTER_X86_TEXT_EVEX) != 0;
+        memcpy(at, encodings[evex], 8);
+        at += 6 + evex;
     }
-    else
+    if (!memory && (plan->flags & BUSTER_X86_TEXT_DIRECTION))
     {
-        char* at = output;
-        const bool memory = (instruction->mode & BUSTER_X86_MODE_MEMORY) != 0;
-        if (plan->flags & (BUSTER_X86_TEXT_EVEX | BUSTER_X86_TEXT_VEX))
+        const bool store = (plan->flags & BUSTER_X86_TEXT_STORE) != 0;
+        memcpy(at, directions[store], 8);
+        at += 7 + store;
+    }
+    if (plan->flags & BUSTER_X86_TEXT_DISP32)
+    {
+        memcpy(at, "{disp32} ", 9);
+        at += 9;
+    }
+    const bool hidden_index = (plan->flags & BUSTER_X86_TEXT_SIB) && instruction->index == 4;
+    const bool general_index = (instruction->mode & BUSTER_X86_MODE_INDEX) && !hidden_index && !(plan->flags & BUSTER_X86_TEXT_VSIB);
+    const bool address_register = (plan->flags & BUSTER_X86_TEXT_ADDRESS_REGISTER) != 0;
+    const bool shown_address = address_register || (instruction->mode & (BUSTER_X86_MODE_BASE | BUSTER_X86_MODE_RIP)) || general_index;
+    if (decoded->address32 && !shown_address)
+    {
+        memcpy(at, "addr32 ", 7);
+        at += 7;
+    }
+    // The mnemonic's bytes alone are loaded. The prefixes end within 31 bytes and every bound is past 70.
+    _mm256_storeu_si256((__m256i*)at, _mm256_maskz_loadu_epi8(_bzhi_u32(~0u, plan->mnemonic_length), form->mnemonic));
+    at += plan->mnemonic_length;
+    static const char rounding_names[5][8] = {"{rn-sae}", "{rd-sae}", "{ru-sae}", "{rz-sae}", "{sae}"};
+    const bool rounding_mode = (plan->flags & BUSTER_X86_TEXT_ROUNDING_MODE) != 0;
+    const uint32_t rounding_length = rounding_mode ? 8 : 5;
+    const char* rounding_name = rounding_names[rounding_mode ? (instruction->decorations >> 5) & 3 : 4];
+    bool rounding = (plan->flags & BUSTER_X86_TEXT_ROUNDING) != 0;
+    uint32_t operand_index = 0;
+    for (uint64_t operands = plan->operands; operands != 0; operands >>= 8)
+    {
+        if (operand_index != 0)
         {
-            const uint32_t count = (plan->flags & BUSTER_X86_TEXT_EVEX) ? 7 : 6;
-            memcpy(at, (plan->flags & BUSTER_X86_TEXT_EVEX) ? "{evex} " : "{vex} ", count);
-            at += count;
-        }
-        if (!memory && (plan->flags & BUSTER_X86_TEXT_DIRECTION))
-        {
-            const uint32_t count = (plan->flags & BUSTER_X86_TEXT_STORE) ? 8 : 7;
-            memcpy(at, (plan->flags & BUSTER_X86_TEXT_STORE) ? "{store} " : "{load} ", count);
-            at += count;
-        }
-        if (plan->flags & BUSTER_X86_TEXT_DISP32)
-        {
-            memcpy(at, "{disp32} ", 9);
-            at += 9;
-        }
-        const bool hidden_index = (plan->flags & BUSTER_X86_TEXT_SIB) && instruction->index == 4;
-        const bool general_index = (instruction->mode & BUSTER_X86_MODE_INDEX) && !hidden_index && !(plan->flags & BUSTER_X86_TEXT_VSIB);
-        const bool address_register = (plan->flags & BUSTER_X86_TEXT_ADDRESS_REGISTER) != 0;
-        const bool shown_address = address_register || (instruction->mode & (BUSTER_X86_MODE_BASE | BUSTER_X86_MODE_RIP)) || general_index;
-        if (decoded->address32 && !shown_address)
-        {
-            memcpy(at, "addr32 ", 7);
-            at += 7;
-        }
-        memcpy(at, form->mnemonic, plan->mnemonic_length);
-        at += plan->mnemonic_length;
-        static const char rounding_names[4][8] = {"{rn-sae}", "{rd-sae}", "{ru-sae}", "{rz-sae}"};
-        const bool rounding_mode = (plan->flags & BUSTER_X86_TEXT_ROUNDING_MODE) != 0;
-        const uint32_t rounding_length = rounding_mode ? 8 : 5;
-        const char* rounding_name = rounding_mode ? rounding_names[(instruction->decorations >> 5) & 3] : "{sae}";
-        bool rounding = (plan->flags & BUSTER_X86_TEXT_ROUNDING) != 0;
-        uint32_t operand_index = 0;
-        for (uint64_t operands = plan->operands; operands != 0; operands >>= 8)
-        {
-            if (operand_index != 0)
-            {
-                *at = ',';
-                at += 1;
-            }
-            *at = ' ';
+            *at = ',';
             at += 1;
-            const char operand = (char)operands;
-            if (operand == 'i' && rounding)
-            {
-                memcpy(at, rounding_name, rounding_length);
-                memcpy(at + rounding_length, ", ", 2);
-                at += rounding_length + 2;
-                rounding = false;
-            }
-            switch (operand)
-            {
-                case 'r': at = x86_disassembly_write_register(at, instruction->reg, decoded->address32 && address_register ? BUSTER_X86_CLASS_GPR32 : plan->reg); break;
-                case 'v': at = x86_disassembly_write_register(at, instruction->vvvv, plan->vvvv); break;
-                case 'm': at = memory ? x86_disassembly_write_memory(at, decoded, plan) : x86_disassembly_write_register(at, instruction->rm, decoded->address32 && address_register ? BUSTER_X86_CLASS_GPR32 : plan->rm); break;
-                case 'i':
-                    if (plan->immediate == 2)
-                    {
-                        memcpy(at, "0x", 2);
-                        at = x86_disassembly_write_hex(at + 2, (uint32_t)instruction->immediate | ((uint64_t)(uint32_t)instruction->displacement << 32));
-                    }
-                    else if (plan->immediate == 3)
-                    {
-                        at = x86_disassembly_write_unsigned(at, (uint32_t)instruction->immediate);
-                    }
-                    else
-                    {
-                        at = x86_disassembly_write_signed(at, plan->immediate == 1 ? (int8_t)instruction->immediate : instruction->immediate, false);
-                    }
-                    break;
-                case 't': *at = '.'; at = x86_disassembly_write_signed(at + 1, (int64_t)instruction->displacement + decoded->length, true); break;
-                case 'a': at = x86_disassembly_write_register(at, 0, plan->accumulator); break;
-                case 'o': memcpy(at, "ds:0x", 5); at = x86_disassembly_write_hex(at + 5, (uint32_t)instruction->immediate | ((uint64_t)(uint32_t)instruction->displacement << 32)); break;
-                case 'l': at = x86_disassembly_write_unsigned(at, (uint32_t)instruction->immediate & 65535); break;
-                case 'h': at = x86_disassembly_write_unsigned(at, (uint32_t)instruction->immediate >> 16); break;
-                case 'j': at = x86_disassembly_write_unsigned(at, (uint32_t)instruction->immediate & 255); break;
-                case 'k': at = x86_disassembly_write_unsigned(at, ((uint32_t)instruction->immediate >> 8) & 255); break;
-                case '4': at = x86_disassembly_write_register(at, (uint32_t)instruction->immediate >> 4, plan->reg); break;
-                case 'z': at = x86_disassembly_write_unsigned(at, (uint32_t)instruction->immediate & 15); break;
-                case 'c': memcpy(at, "cl", 2); at += 2; break;
-                case 'd': memcpy(at, "dx", 2); at += 2; break;
-                case 's': memcpy(at, "st(0)", 5); at += 5; break;
-                case 'x': memcpy(at, "xmm0", 4); at += 4; break;
-                case 'q': memcpy(at, "[rcx]", 5); at += 5; break;
-                default: *at = '1'; at += 1; break;
-            }
-            if (operand_index == 0 && (instruction->decorations & BUSTER_X86_DECORATION_MASK))
-            {
-                memcpy(at, "{k0}", 4);
-                at[2] = (char)('0' + (instruction->decorations & BUSTER_X86_DECORATION_MASK));
-                at += 4;
-            }
-            if (operand_index == 0 && (instruction->decorations & BUSTER_X86_DECORATION_ZEROING))
-            {
-                memcpy(at, "{z}", 3);
-                at += 3;
-            }
-            operand_index += 1;
         }
-        if (rounding)
+        *at = ' ';
+        at += 1;
+        const char operand = (char)operands;
+        if (operand == 'i' && rounding)
         {
-            memcpy(at, ", ", 2);
-            memcpy(at + 2, rounding_name, rounding_length);
+            memcpy(at, rounding_name, 8);
+            memcpy(at + rounding_length, ", ", 2);
             at += rounding_length + 2;
+            rounding = false;
         }
-        *at = 0;
-        length = at - output;
+        switch (operand)
+        {
+            case 'r': at = x86_disassembly_write_register(at, instruction->reg, decoded->address32 && address_register ? BUSTER_X86_CLASS_GPR32 : plan->reg); break;
+            case 'v': at = x86_disassembly_write_register(at, instruction->vvvv, plan->vvvv); break;
+            case 'm': at = memory ? x86_disassembly_write_memory(at, decoded, plan) : x86_disassembly_write_register(at, instruction->rm, decoded->address32 && address_register ? BUSTER_X86_CLASS_GPR32 : plan->rm); break;
+            case 'i':
+                if (plan->immediate == 2)
+                {
+                    memcpy(at, "0x", 2);
+                    at = x86_disassembly_write_hex(at + 2, (uint32_t)instruction->immediate | ((uint64_t)(uint32_t)instruction->displacement << 32));
+                }
+                else if (plan->immediate == 3)
+                {
+                    at = x86_disassembly_write_unsigned(at, (uint32_t)instruction->immediate);
+                }
+                else
+                {
+                    at = x86_disassembly_write_signed(at, plan->immediate == 1 ? (int8_t)instruction->immediate : instruction->immediate, false);
+                }
+                break;
+            case 't': *at = '.'; at = x86_disassembly_write_signed(at + 1, (int64_t)instruction->displacement + decoded->length, true); break;
+            case 'a': at = x86_disassembly_write_register(at, 0, plan->accumulator); break;
+            case 'o': memcpy(at, "ds:0x", 5); at = x86_disassembly_write_hex(at + 5, (uint32_t)instruction->immediate | ((uint64_t)(uint32_t)instruction->displacement << 32)); break;
+            case 'l': at = x86_disassembly_write_unsigned(at, (uint32_t)instruction->immediate & 65535); break;
+            case 'h': at = x86_disassembly_write_unsigned(at, (uint32_t)instruction->immediate >> 16); break;
+            case 'j': at = x86_disassembly_write_unsigned(at, (uint32_t)instruction->immediate & 255); break;
+            case 'k': at = x86_disassembly_write_unsigned(at, ((uint32_t)instruction->immediate >> 8) & 255); break;
+            case '4': at = x86_disassembly_write_register(at, (uint32_t)instruction->immediate >> 4, plan->reg); break;
+            case 'z': at = x86_disassembly_write_unsigned(at, (uint32_t)instruction->immediate & 15); break;
+            case 'c': memcpy(at, "cl", 2); at += 2; break;
+            case 'd': memcpy(at, "dx", 2); at += 2; break;
+            case 's': memcpy(at, "st(0)", 5); at += 5; break;
+            case 'x': memcpy(at, "xmm0", 4); at += 4; break;
+            case 'q': memcpy(at, "[rcx]", 5); at += 5; break;
+            default: *at = '1'; at += 1; break;
+        }
+        if (operand_index == 0 && (instruction->decorations & BUSTER_X86_DECORATION_MASK))
+        {
+            memcpy(at, "{k0}", 4);
+            at[2] = (char)('0' + (instruction->decorations & BUSTER_X86_DECORATION_MASK));
+            at += 4;
+        }
+        if (operand_index == 0 && (instruction->decorations & BUSTER_X86_DECORATION_ZEROING))
+        {
+            memcpy(at, "{z}", 3);
+            at += 3;
+        }
+        operand_index += 1;
+    }
+    if (rounding)
+    {
+        memcpy(at, ", ", 2);
+        memcpy(at + 2, rounding_name, 8);
+        at += rounding_length + 2;
+    }
+    return at;
+}
+
+// The text into a buffer smaller than the plan's bound: written to a local buffer of the largest bound and copied only
+// when all of it fits, so that nothing is written past `capacity`. The command's buffers are never this small. It takes
+// the formatter's own arguments, so that the formatter holds nothing for it across the direct writer.
+static __attribute__((noinline)) int64_t x86_disassembly_format_small(const X86Decoded* decoded, char* output, uint64_t capacity)
+{
+    char local[BUSTER_X86_TEXT_BOUND];
+    char* const end = x86_disassembly_write(decoded, local);
+    *end = 0;
+    const uint64_t written = (uint64_t)(end - local);
+    int64_t length = -1;
+    if (written < capacity)
+    {
+        memcpy(output, local, written + 1);
+        length = (int64_t)written;
+    }
+    return length;
+}
+
+static int64_t x86_disassembly_format(const X86Decoded* decoded, char* output, uint64_t capacity)
+{
+    const X86FormDescription* form = x86_form_description(decoded->instruction.form);
+    const uint64_t bound = x86_disassembly_plans[form - x86_form_descriptions].bound;
+    int64_t length = -1;
+    if (output != 0 && bound != 0 && capacity >= bound)
+    {
+        char* const end = x86_disassembly_write(decoded, output);
+        *end = 0;
+        length = end - output;
+    }
+    else if (output != 0 && bound != 0 && capacity != 0)
+    {
+        length = x86_disassembly_format_small(decoded, output, capacity);
     }
     return length;
 }

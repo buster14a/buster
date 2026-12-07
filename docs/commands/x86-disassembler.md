@@ -33,7 +33,10 @@ aren't a second decoder: the encoder's bytes for generated streams, a prefix tab
 for the classifier, hand-written semantic fixtures, and the decoder's contract on
 every decode (records tile the input, each decodes alone to itself, slices keep
 their records, a stop decodes alone the same, text is the same at every capacity
-that holds it, listing columns written by the test), the lane index against a
+that holds it, listing columns written by the test), the formatter's text of
+eight instances of every supported form against a recorded digest
+(`BUSTER_X86_DISASSEMBLY_DIGEST`; a new form or spelling changes it: check the
+text with `--objdump`, then record the digest the test prints), the lane index against a
 scan of each bucket's signatures, and the length pass's hint against every
 supported form's encoded length (#3451). [The design
 notes](../x86-64-disassembler.md#validation-and-measurement) list them. Keep the
