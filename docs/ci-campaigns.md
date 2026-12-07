@@ -121,7 +121,11 @@ toolchain commands, paired plan, saved environment and source manifests.
 Its exact byte digest is the campaign ID. The saved environment binds the
 host fingerprint, native qualification mode, corpus and executable paths.
 Every executed case verifies the pinned input bytes before and after the
-command. Every block also verifies source contents and the directory/file/
+command. The check hashes the inputs on parallel threads, one per CPU the
+process may run on and at most 16: with a full campaign's 27 inputs (1.19 GB,
+ten of them compiler executables), a case's time outside its command on the
+9700X fell from 5.6 s, one file at a time, to 1.5 s (#2029).
+Every block also verifies source contents and the directory/file/
 symlink inventory of the source directories and external c-testsuite, SQLite
 and RAD Debugger checkouts.
 An extra file that a wildcard benchmark could read therefore invalidates
@@ -250,7 +254,7 @@ The command is C; shell provides Git, environment and artifact transport.
 It reuses the performance tools' JSON and SHA-256 implementation.
 
 ```sh
-cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing \
+cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -pthread \
     tools/ci/campaign.c -lm -o build/campaign
 build/campaign init CONTRACT STATE
 build/campaign begin CONTRACT STATE BLOCK ATTEMPT
