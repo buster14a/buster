@@ -11,11 +11,13 @@ requirements. [Command index](README.md).
   index, shared libraries' exports at their default versions (indexed by name
   hash), version definitions and references, and the commands of the linker
   scripts that `libc.so` and GCC's `_asneeded` libraries are. The object
-  and archive readers each have a vector path and an exact one, which
+  reader has a vector path and an exact one, which
   takes what the vector path leaves to it (the design's "Step 5's phases,
   data-parallel"). The reader of an archive's index alone
   (`import_archive_lazy`) is one path: an index out of archive order is
-  ranked by a sort in registers (#3453). A shared library's reader
+  ranked by a sort in registers (#3453). The reader of a whole archive
+  (`import_archive`) is one path too ([the archive
+  reader](#the-archive-reader)). A shared library's reader
   (`import_library`) is one path too, eight `.dynsym` entries at a time,
   which reads every form and reports what is wrong and where
   ([the library reader](#the-library-reader)). `runtime.c` finds the C runtime's files as GCC's driver
@@ -178,6 +180,92 @@ what each change bought:
   still has an address, and from address 0 it takes Zen 5's
   fault-suppressing path, hundreds of cycles.
 
+## The archive reader
+
+`import_archive` reads a whole archive on one path (#3453). Before, a vector
+path read the archives whose special members come first and whose index is
+in archive order, and a reader of a member at a time read the others and was
+the vector path's check: an archive without an index or with an empty one,
+an index out of archive order, a special member past the first ones, and
+every damaged one. Of the 9700X's 269 archives the vector path read 250; 18
+have no index or an empty one (five of them are their magic and nothing
+else), and one is damaged. The reader now:
+
+- returns at once for a file that is its magic and nothing else (glibc's
+  `libdl.a`, `libpthread.a`, `librt.a`, `libutil.a` and `libanl.a`);
+- reads the special members (`import_archive_specials`), then the index in
+  archive order (`import_archive_index_ordered`) or, when it isn't, by the
+  lazy reader's sort (`import_archive_index_sorted`); an archive without an
+  index calls neither;
+- reads each indexed member's header on its own, at the index's offset, and
+  walks the members between two indexed ones, as the vector path did.
+  Without an index the walk is one gap, the whole file, each header's size
+  parsed in a vector (`import_vector_member`): 56 cycles a member, where the
+  reader before took 100;
+- leaves a header `import_vector_member` doesn't read to
+  `import_archive_other`, out of line: a special member past the first ones,
+  which replaces the index or the names' table in force, as GNU ar's readers
+  have it; a member whose name starts as a special member's does or isn't in
+  the table; or the header's error;
+- settles what such a walk leaves, out of line too
+  (`import_archive_settle`): the header that doesn't read, which is reported
+  first; the file's last index, read again when it is past the first special
+  members, its members found among the walked ones by a binary search; the
+  names of the members before the first names' table, from the file's last;
+  the first name that doesn't read; and an index that doesn't account for
+  itself, at its first entry without a name or whose offset is no member's
+  header.
+
+The walk's state for the two readers out of line (`ImportArchiveWalk`) is
+made when the first of them is called, and the loop's cursor and count are
+copied into it for the call, so that they stay in registers. An archive as
+ar writes it pays for none of it: after the loop it takes one test, the
+members' copy and the symbols' members. A first version that set the state
+up for every archive and tested its flags one by one ran 263 instructions of
+its own for an archive of one member, where main's vector path ran 176, and
+was 1 to 17% above main on the archives of a few members.
+
+On the 9700X (Release, CPU 2, cycles a read, the median of six rounds of 21
+runs of 16 to 65,536 reads in a row; main is `f384341da`, and its reader of
+a member at a time alone is the same build with the benchmark calling it;
+the one reader is this change's build):
+
+| Archive | Members, index entries | Main | Main, a member at a time | This reader |
+| --- | ---: | ---: | ---: | ---: |
+| `libdl.a` (the magic alone) | 0, 0 | 59 | 28 | 3 |
+| `libclang_rt.asan-preinit-x86_64.a` (an empty index) | 1, 0 | 456 | 351 | 212 |
+| Go's `test_go1.11_0i.a` (no index) | 2, 0 | 279 | 241 | 141 |
+| `libitclstub4.3.2.a` | 1, 3 | 218 | 289 | 218 |
+| `libc_nonshared.a` | 4, 5 | 427 | 815 | 423 |
+| `libgcc.a` | 289, 847 | 20,150 | 65,878 | 19,822 |
+| `libpython3.14.a` | 190, 3,311 | 40,087 | 133,806 | 38,920 |
+| `libstdc++.a` | 199, 8,086 | 98,511 | 322,333 | 95,707 |
+| `libc.a` | 2,231, 4,880 | 153,552 | 608,985 | 149,387 |
+| No index, 1 member | 1, 0 | 158 | 126 | 91 |
+| No index, 4,096 members | 4,096, 0 | 413,299 | 409,459 | 230,504 |
+| Index reversed, 2 members | 2, 2 | 479 | 368 | 354 |
+| Index reversed, 4,096 members | 4,096, 4,096 | 737,981 | 932,834 | 356,903 |
+| Index and names after the members, 1 member | 1, 3 | 424 | 392 | 464 |
+| The same, 2 members | 2, 6 | 620 | 587 | 608 |
+| The same, 3 members | 3, 9 | 814 | 778 | 762 |
+| The same, 4,096 members | 4,096, 10,752 | 1,630,142 | 1,781,900 | 1,092,321 |
+
+The gate reads 369 archives: the 268 of the 9700X's that read, and 101 made
+for it, of 1 to 4,096 members (as ar writes them, with three symbols a member
+and long names, without an index, with the index reversed, and with the index
+and the names after the members). Over six builds and placements of the
+code, the reader is at or below the reader of a member at a time on every
+one but the last shape's of one and two members, a shape no archive of the
+machine's has. Against main, 20 to 26 archives are above it at a placement,
+a different set at each and by 3% at most but for that one-member file
+(1.094 at each); over the placements no other archive's mean ratio is above
+1.01, and the median is 0.976. Over four placements `benchmark-import`'s
+rows for the runtime's archives are 0.971 to 0.991 of main's and
+`runtime_import_static`, end to end, 0.995; `runtime_import`, whose one
+archive is `libc_nonshared.a`, is at main's time within both builds' spread
+(367.3 and 367.7 µs)
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/archive-reader-3453-2026-12-07)).
+
 ## Import tests
 
 `SHF_EXCLUDE` sections do not create atoms, definitions or fixups in final
@@ -219,8 +307,29 @@ the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and
   back to the same common and its fixup;
 - archives made by hand (a 32-bit index, a 64-bit one and none, long names,
   an odd member's padding, a member of no bytes, a member without a symbol,
-  an index of several of the vector path's batches with a member's symbols
-  across them, and no members), then malformed ones;
+  an index of several batches with a member's symbols
+  across them, and no members), then malformed ones. Each read is checked
+  against the file (`import_test_archive_reads`): the thin flag against the
+  magic, each member's header, terminator, size, bytes and order, each
+  symbol's name a string of the file and its member one of the archive's,
+  and the index against `import_archive_lazy`'s where that reads the same
+  one;
+- archives in other orders (`import_test_archive_orders`), thin and not: a
+  second index and a second names' table past the first members, each of
+  which replaces the one before it (the members before the first names'
+  table get their names from the file's last one, and every symbol its
+  member from the file's last index); a name that doesn't read before a
+  header that doesn't (the header's error is the one reported); and index
+  entries that name no member's header, a special member's, a place past
+  the file or a name without its NUL, at both widths, each with its error,
+  offset and symbol;
+- 20,000 archives at random (`import_test_archive_mutations`): one to six
+  members, an index of either width or none, in order or not, long names,
+  thin or not, then one to three changes each (a header's byte, a size, an
+  index entry, a special member moved or repeated, the file cut short).
+  Each one that reads is checked against the file, and the reads' digests
+  are folded into one, which for seed 1 must be the digest the exact,
+  member-at-a-time reader gave before it went (3,618 of them read; #3453);
 - the section names' patterns (`import_name_matches`): each pattern's mask
   must cover the bytes its length says, and each pattern's own name, the name
   less its last byte and the name with a byte more, in each of the eight lanes
@@ -257,17 +366,19 @@ the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and
   a random value, ending at a `PROT_NONE` page, through every reader: each
   succeeds, or fails reporting a place within its input. A read past the end
   faults; the command then names the input and exits with status 1;
-- the paths: each object and archive above (the round trips, the
+- the paths: each object above (the round trips, the
   inputs made by hand, every malformed one, every page-edge input and this
   system's runtime) is read by its reader's vector path, its exact path and
-  the reader itself, each into a link (or a read) of its own. The reader's
+  the reader itself, each into a link of its own. The reader's
   result and records must be the exact path's; the vector path may take an
   input only when the exact path reads it without an error, and must then
   make the same records, column by column. Each well-formed input must take
   the vector path, which sorts relocations out of order, and each check
   prints how many inputs each path took. A library has one reader: each
   library above that reads, this system's among them, must have an index
-  that finds what a linear scan of its exports finds;
+  that finds what a linear scan of its exports finds. An archive has one
+  too: each archive that reads, this system's runtime's and static
+  runtime's among them, is checked against its file as above;
 - discovery: GCC's search under a directory of the test's own, whose newer
   version's directory has no `crtbeginS.o`: the search picks the older
   version and probes the newer one's `crtbeginS.o` too, so that installing it
@@ -353,10 +464,10 @@ and the random bytes. The 9700X job's test step runs it with `--cross-check`.
 ## Import benchmark
 
 `./build/compiler benchmark-import [--units N] [--functions N] [--seed N]
-[--library PATH]... [--archive PATH]...` checks that each object and archive
+[--library PATH]... [--archive PATH]...` checks that the object
 reader's vector path reads its inputs as the exact path does, then reports
-21-run medians of both, the paths taking turns, and of the libraries' one
-reader (time, cycles, instructions, IPC):
+21-run medians of both, the paths taking turns, and of the libraries' and
+the archives' one reader each (time, cycles, instructions, IPC):
 
 - objects: the object writer's objects of a generated program of `--units`
   units (64) of `--functions` workers (200), each about one of synth's
@@ -367,7 +478,8 @@ reader (time, cycles, instructions, IPC):
 - `libc.so.6` and each `--library` (per export and reference), with its
   exports' index against the open-addressing table it replaced, built and
   looked up for every name; `libc_nonshared.a` and each `--archive` (per
-  index entry); `libc.so`'s script, which has no vector path;
+  index entry, or per member when it has no index); `libc.so`'s script,
+  which has no vector path;
   `runtime_import` end to end; the static runtime's archives; and
   `runtime_import_static` and `runtime_import_static_pie` end to end (a
   static PIE's runtime is the static executable's archives with other crt
@@ -380,10 +492,11 @@ data-parallel" has the numbers for. The default 9700X job runs it after the
 tests, pinned to one allowed CPU; like the others, its measurements are
 informational.
 
-`./build/compiler benchmark-import --reads N --library PATH [--library
-PATH]...` does nothing but read each library N times in a row, 21 times,
-and prints a line a library: its path, whether it read, its exports and
-references, and the median run's cycles and instructions a read. It is for
-counters and profiles of libraries too small for one read to time; scale N
-to the library (200,000 for one of an export, 1,000 for `libstdc++.so.6`)
-so that a hold of the lock stays short.
+`./build/compiler benchmark-import --reads N [--library PATH]...
+[--archive PATH]...` does nothing but read each library and each archive N
+times in a row, 21 times, and prints a line a file: its path, whether it
+read, its exports and references (an archive's members and index entries),
+and the median run's cycles and instructions a read. It is for
+counters and profiles of files too small for one read to time; scale N
+to the file (200,000 for a library of an export, 1,000 for
+`libstdc++.so.6`, 50 for `libc.a`) so that a hold of the lock stays short.
