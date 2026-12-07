@@ -1420,7 +1420,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   RAD Debugger's unity builds are, keep their aligned atomics on the path
   (`tests/tape/atomic-alignment/pack-elsewhere.c`, `unaligned-read-elsewhere.c`), as do byte atomics in packed
   records. The full pipeline owns precise alignment checks and its existing refusal of operations that would need
-  libatomic.
+  libatomic. A pointer cast to another type (`(long *)&i`) counts as an underaligned access for the atomic builtin
+  its argument reaches (wider than clang: any retyping of a pointer, #4377). The value-taking atomic builtins take
+  the path only for an integer object and an integer value: a pointer object leaves, and so does a store of a
+  non-integer (#4377, `tests/tape/atomic-typing/`).
 - **Bit-field access units** (#4279): an ordinary member, a zero-width separator or the record's end closes a
   contiguous run. `tape_cc_bitfield_units` gives runs of up to eight bytes one rounded storage unit, bounded by the
   next member or the record's end; longer runs keep each field's existing unit clipped to those bounds. A union's
