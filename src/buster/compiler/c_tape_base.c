@@ -171,6 +171,8 @@ typedef enum TapeKind
     TAPE_PRAGMA_PACK,      // #pragma pack, at file scope: data the alignment records' members are packed to from here
                            // on, 1, or 0 for their own (the front's pragma stack, front_pragma_pack)
     TAPE_PRAGMA_LOOP,      // #pragma clang loop: data its hints (tape_loop_hints_combine); a loop must follow (#3820)
+    TAPE_PRAGMA_WEAK,      // #pragma weak: data the name's identifier, or the alias's where TAPE_PRAGMA_WEAK_ALIAS follows (#4248)
+    TAPE_PRAGMA_WEAK_ALIAS, // after TAPE_PRAGMA_WEAK, for #pragma weak ALIAS = TARGET: data the target's identifier
     TAPE_RAW_BYTES,        // data: index into Tape.raw_bytes; comma-terminated 0x00..0xff byte-array run (#3743)
     TAPE_RAW_FUNC,         // data: index into Tape.raw_funcs; deferred system-header static inline nodebug fn (#3743)
 
@@ -314,6 +316,8 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_KW_FUNC_NAME] = "__func__",
     [TAPE_PRAGMA_PACK] = "#pragma pack",
     [TAPE_PRAGMA_LOOP] = "#pragma clang loop",
+    [TAPE_PRAGMA_WEAK] = "#pragma weak",
+    [TAPE_PRAGMA_WEAK_ALIAS] = "#pragma weak's target",
     [TAPE_RAW_BYTES] = "<raw-bytes>",
     [TAPE_RAW_FUNC] = "<raw-func>",
 };

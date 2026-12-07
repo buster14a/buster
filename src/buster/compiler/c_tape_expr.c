@@ -858,8 +858,8 @@ static __attribute__((noinline, cold)) void tape_cc_call_record(TapeCC* cc, uint
 // The basic type a value's type is, without its qualifiers: TAPE_BASIC_COUNT where it isn't one.
 static uint32_t tape_cc_format_basic(const TapeCC* cc, uint32_t type)
 {
-    // (An enum is its integer type here.)
-    const uint32_t bare = tape_cc_unqualified(tape_cc_unenum(cc, type));
+    // (An enum is its integer type here, and an aligned view its scalar's, #4329.)
+    const uint32_t bare = tape_cc_unqualified(tape_cc_unview(cc, tape_cc_unenum(cc, type)));
     return (bare & BUSTER_TAPE_TYPE_DEPTH) == 0 && (bare >> BUSTER_TAPE_TYPE_SHIFT) < TAPE_BASIC_COUNT ? bare >> BUSTER_TAPE_TYPE_SHIFT : TAPE_BASIC_COUNT;
 }
 

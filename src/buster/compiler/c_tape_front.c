@@ -5215,6 +5215,22 @@ static void front_emit(TapeFront* F, const FrontTok* tok)
     }
 }
 
+// Whether the letters at `offset` are an encoding prefix of a literal (L, u, U or u8 before a quote or an apostrophe).
+// Such a token is the literal, not a name the lexer's lookup may have replaced, whatever its kind is (#4347: a name
+// whose macro's one token is a string literal is a letter-led token too).
+static bool front_prefixed_literal(const TapeFront* F, uint32_t offset)
+{
+    const uint8_t* const q = F->text + offset;
+    uint32_t length = 1;
+    while ((F->classes[q[length]] & BUSTER_FRONT_CODE_LETTER) != 0)
+    {
+        length += 1;
+    }
+    const bool quoted = q[length] == '"' || q[length] == '\'';
+    const bool prefix = length == 1 ? (q[0] == 'L' || q[0] == 'u' || q[0] == 'U') : (length == 2 && q[0] == 'u' && q[1] == '8');
+    return quoted && prefix;
+}
+
 // Raw token `index` as the lists have tokens: a macro's name as the name, its place, the white space before it.
 static void front_raw_token(TapeFront* F, uint32_t index, FrontTok* tok)
 {
@@ -5226,7 +5242,7 @@ static void front_raw_token(TapeFront* F, uint32_t index, FrontTok* tok)
         const uint32_t m = front_macro_of(F, data);
         kind = m != 0 ? F->macros[m].saved_kind : tape_ident_kind(&F->tape->idents, data);
     }
-    else if ((F->classes[F->text[offset]] & 0xe0u) == BUSTER_FRONT_CODE_LETTER && kind != TAPE_STRING)
+    else if ((F->classes[F->text[offset]] & 0xe0u) == BUSTER_FRONT_CODE_LETTER && !front_prefixed_literal(F, offset))
     {
         // A name the lexer's lookup may have replaced by its macro's one token: in a list it is the name again, so
         // that # and ## see what was written and an expansion gives the token its body's spelling.
@@ -8863,6 +8879,92 @@ static __attribute__((noinline, cold)) void front_pragma_pack(TapeFront* F, cons
     }
 }
 
+// #pragma weak NAME and #pragma weak ALIAS = TARGET (#4248): a TAPE_PRAGMA_WEAK token with the name (the alias's),
+// and for an alias a TAPE_PRAGMA_WEAK_ALIAS token after it with the target; the generator applies them
+// (tape_cc_pragma_weak). Each name is an identifier no macro names (clang reads the line expanded): any other form
+// leaves the unit.
+static __attribute__((noinline, cold)) void front_pragma_weak(TapeFront* F, const FrontSink* sink)
+{
+    const uint32_t n = sink->count;
+    const bool name = n >= 2 && sink->kinds[1] == TAPE_IDENT && front_macro_of(F, sink->data[1]) == 0;
+    const bool alias = n == 4 && sink->kinds[2] == TAPE_ASSIGN && sink->kinds[3] == TAPE_IDENT && front_macro_of(F, sink->data[3]) == 0;
+    if (!name || !(n == 2 || alias))
+    {
+        front_bail(F, "a #pragma weak the path doesn't read");
+    }
+    else
+    {
+        const FrontTok tok = { .kind = TAPE_PRAGMA_WEAK, .data = sink->data[1] };
+        front_emit(F, &tok);
+        if (alias)
+        {
+            const FrontTok target = { .kind = TAPE_PRAGMA_WEAK_ALIAS, .data = sink->data[3] };
+            front_emit(F, &target);
+        }
+    }
+}
+
+// clang's other loop hints (#4248), as the full pipeline reads them (c_check_loop_input.c's check_input_loop_unroll):
+// `#pragma unroll` and `#pragma GCC unroll` (one hint, unroll's), `#pragma unroll_and_jam`, each with a count after
+// it, alone or in parentheses, or none (a state, enable); `#pragma nounroll` and `#pragma nounroll_and_jam` (disable).
+// A count is an int's integer literal, 0 among them, and unroll's 0 and 1 are its disable. A nounroll with tokens
+// after it, and a count in parentheses with tokens after them, are dropped as clang drops them: no hint, and clang's
+// warning (-Wignored-pragmas, on by default), so that such a unit leaves but under -w. The hints are
+// a TAPE_PRAGMA_LOOP token, as #pragma clang loop's, which the generator joins with the loop's others and checks for
+// a loop after them; any other form leaves.
+static __attribute__((noinline, cold)) void front_pragma_unroll(TapeFront* F, const FrontSink* sink, uint32_t start, bool counted, bool jam, bool disable)
+{
+    const uint32_t n = sink->count;
+    const uint32_t rest = n - start;
+    const uint32_t shift = jam ? 9u : 6u;
+    const bool parenthesized = counted && rest >= 3 && sink->kinds[start] == TAPE_LPAREN && sink->kinds[start + 1u] == TAPE_INT && sink->kinds[start + 2u] == TAPE_RPAREN;
+    const bool plain = counted && rest == 1 && sink->kinds[start] == TAPE_INT;
+    const bool dropped = (!counted && rest != 0) || (parenthesized && rest > 3);
+    const uint32_t value = plain ? sink->data[start] : parenthesized ? sink->data[start + 1u] : 0u;
+    uint32_t bits = 0;
+    if (rest == 0)
+    {
+        bits = (disable ? 5u : 1u) << shift;
+    }
+    else if ((plain || parenthesized) && !dropped)
+    {
+        bits = (!jam && value <= 1u ? 5u : 2u) << shift;
+    }
+    if ((bits == 0 && !dropped) || (dropped && !F->request->quiet))
+    {
+        front_bail(F, "a loop hint pragma the path doesn't read, or one clang drops with a warning");
+    }
+    else if (bits != 0)
+    {
+        const FrontTok tok = { .kind = TAPE_PRAGMA_LOOP, .data = bits };
+        front_emit(F, &tok);
+    }
+}
+
+// Whether a pragma is one clang and the full pipeline pass over in silence (#4248): a name no pragma handler of the
+// preprocessor's (pp_pragma_kind) or the checker's (check_input_pragma_disposition) knows, without a namespace or in GCC's
+// or clang's. -Wunknown-pragmas, which would speak of it, is off without a -W option, and a unit with one doesn't reach
+// this path. STDC's unknown ones are clang's warning on by default, and the names clang reads that the full pipeline
+// doesn't (unused, clang __debug, module, max_tokens_*) stay out: both leave.
+static __attribute__((noinline, cold)) bool front_pragma_unknown(const char* first, const char* second, bool vendor)
+{
+    static const char* const plain[] = { "once", "mark", "region", "endregion", "push_macro", "pop_macro", "message", "omp", "pack", "weak", "redefine_extname",
+                                         "ms_struct", "float_control", "unroll", "nounroll", "unroll_and_jam", "nounroll_and_jam", "acc", "align", "options",
+                                         "comment", "unused", "fenv_access", "STDC" };
+    static const char* const named[] = { "poison", "system_header", "dependency", "diagnostic", "warning", "error", "assume_nonnull", "arc_cf_code_audited",
+                                         "unsafe_buffer_usage", "fp", "deprecated", "final", "restrict_expansion", "unroll", "visibility", "loop", "section",
+                                         "optimize", "attribute", "__debug", "module", "max_tokens_here", "max_tokens_total", "riscv" };
+    const char* const name = vendor ? second : first;
+    const char* const* const list = vendor ? named : plain;
+    const uint32_t count = vendor ? (uint32_t)(sizeof(named) / sizeof(named[0])) : (uint32_t)(sizeof(plain) / sizeof(plain[0]));
+    bool known = false;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        known = known || strcmp(name, list[i]) == 0;
+    }
+    return !known;
+}
+
 // A #pragma's tokens (the line's after `pragma`, or _Pragma's string lexed): what changes no token and no meaning is
 // taken, everything else leaves the unit.
 static void front_pragma(TapeFront* F, const FrontSink* sink)
@@ -8999,7 +9101,21 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     {
         front_pragma_pack(F, sink);
     }
-    else if (!F->any_pragma)
+    else if (strcmp(first, "weak") == 0)
+    {
+        front_pragma_weak(F, sink);
+    }
+    else if (strcmp(first, "unroll") == 0 || strcmp(first, "nounroll") == 0 || strcmp(first, "unroll_and_jam") == 0 || strcmp(first, "nounroll_and_jam") == 0)
+    {
+        const bool jam = strcmp(first, "unroll_and_jam") == 0 || strcmp(first, "nounroll_and_jam") == 0;
+        const bool disable = first[0] == 'n';
+        front_pragma_unroll(F, sink, 1, !disable, jam, disable);
+    }
+    else if (strcmp(first, "GCC") == 0 && strcmp(second, "unroll") == 0)
+    {
+        front_pragma_unroll(F, sink, 2, true, false, false);
+    }
+    else if (!F->any_pragma && !front_pragma_unknown(first, second, compiler))
     {
         // (A test's knob passes over every other pragma.)
         front_bail(F, "a #pragma the front doesn't take");

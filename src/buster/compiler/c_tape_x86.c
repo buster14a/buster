@@ -193,6 +193,9 @@ typedef enum TapeTypeKind
 // What a type's copy is for: a packed record's member's view (tape_cc_packed_view), whose address only a cast to an
 // integer or to a pointer to bytes or void takes without clang's -Waddress-of-packed-member (#4109).
 #define BUSTER_TAPE_MARK_PACKED_VIEW 0x01u
+// A typedef's aligned(N) below its type's alignment (tape_cc_aligned_view, #4329): the type's copy with the smaller
+// alignment, compatible with the type; an array of such copies carries the mark too.
+#define BUSTER_TAPE_MARK_ALIGNED_VIEW 0x02u
 
 // A record with a field that is const itself (#3820), or a record field that has one: as clang's RecordType's
 // hasConstFields, which makes an assignment of the record its error (an array of const elements counts, an array of
@@ -667,6 +670,16 @@ struct TapeScan
     uint32_t depth;            // the braces open before the window
     uint32_t whole;            // nothing follows the tokens: a set-aside body's
 };
+// A #pragma weak ALIAS = TARGET (#4248): the two identifiers, and whether ALIAS's clone of TARGET's declaration is made
+// (1), a function's (2), beside a declaration of its own (4) (tape_cc_weak_clone).
+typedef struct TapeWeakAlias TapeWeakAlias;
+struct TapeWeakAlias
+{
+    uint32_t name;
+    uint32_t target;
+    uint32_t cloned;
+};
+
 typedef struct TapeCC TapeCC;
 struct TapeCC
 {
@@ -967,6 +980,12 @@ struct TapeCC
     uint32_t discarded_count;
     uint32_t discarded[BUSTER_TAPE_DISCARDED_MAX];
     uint32_t pack;             // #pragma pack's packing from here on: 1, or 0 for none (TAPE_PRAGMA_PACK)
+    // #pragma weak (#4248, tape_cc_pragma_weak): the names it named before any file-scope declaration (made weak by their
+    // first, tape_cc_weak_declared), and ALIAS = TARGET's pairs of identifiers, bound at the unit's end (tape_cc_weak_end).
+    uint32_t weak_name_count;
+    uint32_t weak_alias_count;
+    uint32_t weak_names[16];
+    TapeWeakAlias weak_aliases[16];
     // Static nodebug functions' bodies, set aside as tokens at their definitions and compiled at the unit's end
     // where something used them (tape_cc_defer, tape_cc_deferred_run): clang's intrinsic headers define thousands.
     TapeDeferred* deferred;
