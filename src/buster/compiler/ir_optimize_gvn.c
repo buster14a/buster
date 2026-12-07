@@ -17,7 +17,6 @@
 typedef struct IrGvnOptions IrGvnOptions;
 struct IrGvnOptions
 {
-    uint32_t sweep_limit;
     // Key comparisons a grouping may make per instruction before it completes another way. Tests lower it.
     uint32_t probes;
     // Refine every instruction in synchronous rounds instead of numbering the acyclic ones first: the exact oracle
@@ -69,7 +68,6 @@ struct IrGvnResult
     uint64_t partition_probes;
     uint64_t partition_sort_fallbacks;
     uint64_t scratch_bytes;
-    bool fallback;
 };
 
 typedef struct IrGvnPayload IrGvnPayload;
@@ -132,7 +130,6 @@ struct IrGvnWork
 static __attribute__((unused)) IrGvnOptions ir_gvn_options(void)
 {
     const IrGvnOptions options = {
-        .sweep_limit = 64,
         .probes = BUSTER_IR_GVN_PROBES_PER_INSTRUCTION,
     };
     return options;
@@ -566,13 +563,16 @@ static uint32_t ir_gvn_partition_sorted(IrGvnWork* work, uint32_t count, bool in
 // They run from base + 1, so they never collide with the classes the acyclic numbering already published.
 //
 // Stop after a linear probe budget and restart the unchanged comparison sort on the already materialized keys.
-// This bounds a hostile all-collision round by O(n log n) key comparisons instead of quadratic probing. The table
-// probes use scalar indexed loads, not gathers; the preceding eight-lane SIMD key hashing stays unchanged.
-static uint32_t ir_gvn_partition_group(IrGvnWork* work, uint32_t count, bool initial, bool sorted, uint32_t base)
+// This bounds a hostile all-collision round by O(n log n) key comparisons instead of quadratic probing, and it is the
+// sort's one caller: a round past the 64th went to it too until #3449 measured refinement by the table at 0.21 to
+// 0.95 of refinement by the sort at every size. The table probes use scalar indexed loads, not gathers; the preceding
+// eight-lane SIMD key hashing stays unchanged.
+static uint32_t ir_gvn_partition_group(IrGvnWork* work, uint32_t count, bool initial, uint32_t base)
 {
     const uint32_t* members = work->members;
     uint32_t classes = 0;
-    if (!sorted && count != 0)
+    bool sorted = false;
+    if (count != 0)
     {
         uint32_t buckets = 1;
         while (buckets <= count / 2)
@@ -619,7 +619,7 @@ static uint32_t ir_gvn_partition_group(IrGvnWork* work, uint32_t count, bool ini
     return classes;
 }
 
-static uint32_t ir_gvn_partition(IrGvnWork* work, uint32_t count, bool initial, bool sorted, uint32_t base)
+static uint32_t ir_gvn_partition(IrGvnWork* work, uint32_t count, bool initial, uint32_t base)
 {
     if (work->relative_keys)
     {
@@ -629,7 +629,7 @@ static uint32_t ir_gvn_partition(IrGvnWork* work, uint32_t count, bool initial, 
     {
         ir_gvn_keys(work, count, initial);
     }
-    const uint32_t classes = ir_gvn_partition_group(work, count, initial, sorted, base);
+    const uint32_t classes = ir_gvn_partition_group(work, count, initial, base);
     for (uint32_t position = 0; position < count; position += 1)
     {
         work->classes[work->members[position]] = work->next_classes[position];
@@ -677,13 +677,14 @@ static uint32_t ir_gvn_freeze_singletons(IrGvnWork* work, uint32_t* count, uint3
 }
 
 // Refine the first count members from their static keys to the coarsest partition stable under operand classes. An
-// operand outside the members keeps its published class throughout. After sweep_limit rounds, comparison sorting completes the same fixed point.
-static uint32_t ir_gvn_refine(IrGvnWork* work, uint32_t count, uint32_t base, uint32_t sweep_limit, bool compact)
+// operand outside the members keeps its published class throughout. The rounds are as many as the longest chain of
+// members the keys can't tell apart, and every one groups by the table.
+static uint32_t ir_gvn_refine(IrGvnWork* work, uint32_t count, uint32_t base, bool compact)
 {
     const uint32_t first_base = base;
     // Every pending member still has class zero. A numbered operand has a permanent nonzero class, so
     // it can distinguish the initial groups immediately, including phi inputs in predecessor order.
-    uint32_t classes = ir_gvn_partition(work, count, base == 0, false, base);
+    uint32_t classes = ir_gvn_partition(work, count, base == 0, base);
     bool changed = base == 0 || classes < count;
     work->relative_keys = compact;
     while (changed)
@@ -694,11 +695,9 @@ static uint32_t ir_gvn_refine(IrGvnWork* work, uint32_t count, uint32_t base, ui
             base += frozen;
             classes -= frozen;
         }
-        const bool fallback = work->statistics.rounds > sweep_limit;
-        const uint32_t refined = ir_gvn_partition(work, count, false, fallback, base);
+        const uint32_t refined = ir_gvn_partition(work, count, false, base);
         changed = refined != classes && (first_base == 0 || refined < count);
         classes = refined;
-        work->statistics.fallback = work->statistics.fallback || fallback;
     }
     work->relative_keys = false;
     return (base - first_base) + classes;
@@ -1338,7 +1337,7 @@ static IrError ir_gvn_solve(IrGvnWork* work, IrGvnOptions options)
     {
         work->statistics.acyclic = 0;
     }
-    work->statistics.classes = numbered + (count != 0 ? ir_gvn_refine(work, count, numbered, options.sweep_limit, !options.complete) : 0);
+    work->statistics.classes = numbered + (count != 0 ? ir_gvn_refine(work, count, numbered, !options.complete) : 0);
     return IR_OK;
 }
 

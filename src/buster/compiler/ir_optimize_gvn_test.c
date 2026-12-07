@@ -236,10 +236,11 @@ static void ir_gvn_test_compare(IrOptimizeTest* test, const IrFunction* f, Arena
         const IrCheck cc = ir_optimize_gvn(f, reference, scratch, options, &complete);
         ir_optimize_test_expect(test, cc.error == IR_OK && complete.acyclic == 0 && complete.classes == a.classes && complete.scratch_bytes == a.scratch_bytes && ir_optimize_test_equal(&a.function, &complete.function), "GVN acyclic numbering matches complete refinement");
         arena_pop_to(reference, sm);
-        options.sweep_limit = 0;
+        // Complete refinement with no probe budget: every round that meets an occupied bucket is grouped by the sort.
+        options.probes = 0;
         IrGvnResult fallback = { 0 };
         const IrCheck fc = ir_optimize_gvn(f, reference, scratch, options, &fallback);
-        ir_optimize_test_expect(test, fc.error == IR_OK && fallback.fallback && fallback.classes == complete.classes && fallback.rounds == complete.rounds && fallback.scratch_bytes == complete.scratch_bytes && ir_optimize_test_equal(&complete.function, &fallback.function), "GVN forced sorted refinement completion is exact");
+        ir_optimize_test_expect(test, fc.error == IR_OK && fallback.partition_probes == 0 && fallback.classes == complete.classes && fallback.rounds == complete.rounds && fallback.scratch_bytes == complete.scratch_bytes && ir_optimize_test_equal(&complete.function, &fallback.function), "GVN sorted refinement completion is exact");
         // With no probe budget the acyclic numbering gives up at its first occupied bucket and every grouping at its
         // first comparison; complete refinement with sorted grouping still reaches the same partition.
         arena_pop_to(reference, sm);
@@ -388,7 +389,7 @@ static void ir_gvn_test_partitions(IrOptimizeTest* test)
                     }
                     work.hashes[i] = kind >= 2 ? 0 : ir_gvn_mix(BUSTER_IR_GVN_HASH_BASIS, key);
                 }
-                const uint32_t classes = ir_gvn_partition_group(&work, n, initial != 0, false, base);
+                const uint32_t classes = ir_gvn_partition_group(&work, n, initial != 0, base);
                 if (n != 0)
                 {
                     memcpy(grouped, work.next_classes, (uint64_t)n * sizeof(uint32_t));
@@ -396,7 +397,7 @@ static void ir_gvn_test_partitions(IrOptimizeTest* test)
                 ir_optimize_test_expect(test, work.statistics.partition_probes <= (uint64_t)n * BUSTER_IR_GVN_PROBES_PER_INSTRUCTION, "GVN partition probing obeys its linear budget");
                 const bool crowded = kind == 2 && n > 2 * BUSTER_IR_GVN_PROBES_PER_INSTRUCTION + 1;
                 ir_optimize_test_expect(test, work.statistics.partition_sort_fallbacks == crowded, "GVN distinct full-hash collisions take bounded sort completion; duplicate classes do not");
-                const uint32_t sorted = ir_gvn_partition_group(&work, n, initial != 0, true, base);
+                const uint32_t sorted = ir_gvn_partition_sorted(&work, n, initial != 0, base);
                 ir_optimize_test_expect(test, classes == sorted, "GVN grouped and sorted partition counts agree");
                 for (uint32_t i = 0; i < n; i += 1)
                 {
@@ -434,7 +435,7 @@ static void ir_gvn_test_large_partition(IrOptimizeTest* test, Arena* input, Aren
         ir_gvn_test_compare(test, &f, vector, reference, scratch, 1024, false, false);
         IrGvnResult result = { 0 };
         const IrCheck check = ir_optimize_gvn(&f, vector, scratch, ir_gvn_options(), &result);
-        ir_optimize_test_expect(test, check.error == IR_OK && result.partition_sort_fallbacks == 0 && !result.fallback, "GVN ordinary large DAG needs no comparison-sort completion");
+        ir_optimize_test_expect(test, check.error == IR_OK && result.partition_sort_fallbacks == 0, "GVN ordinary large DAG needs no comparison-sort completion");
         ir_optimize_test_expect(test, check.error == IR_OK && result.acyclic == f.instruction_count && result.rounds == 0 && result.partition_probes <= (uint64_t)f.instruction_count * BUSTER_IR_GVN_PROBES_PER_INSTRUCTION, "GVN numbers a large DAG once, within one linear probe budget");
         IrGvnOptions options = ir_gvn_options();
         options.complete = true;
