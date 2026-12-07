@@ -23,12 +23,6 @@
         .source_path = "tests/tape/float-range/in-range.c",
     },
     {
-        .name = "float constants past an integer bound are left to the full pipeline, not converted by the host (#4297)",
-        .argument = 5,
-        .expected = 5,
-        .source_path = "tests/tape/float-range/out-of-range.c",
-    },
-    {
         .name = "preprocessor addition wraps under -w (#4307)",
         .argument = 5,
         .expected = 47,

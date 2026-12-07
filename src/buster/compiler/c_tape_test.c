@@ -115,6 +115,11 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a vector's index too far for the path",
     },
     {
+        .name = "floating constants past an integer bound are left to the full pipeline, not converted by the host (#4297)",
+        .source_path = "tests/tape/float-range/out-of-range.c",
+        .reason = "a floating constant out of an integer's range",
+    },
+    {
         .name = "evaluated preprocessor addition overflow (#4307)",
         .source_path = "tests/tape/preprocessor-overflow/add.c",
         .reason = "a directive's expression the front doesn't take",
