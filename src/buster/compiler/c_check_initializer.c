@@ -192,6 +192,9 @@ struct CheckInitFrame
     // Whether a designator that names no member failed in this list or one inside it while it was open (#1842): clang's
     // InitListChecker has an error there, and its braces fill in no counted_by list as they close.
     bool member_failed;
+    // Whether a string literal filled this braced array (`char a[8] = { "ab", ... }`): a designator in its list is an excess
+    // element, as clang's InitListChecker takes it, so the string stays and the designated value is skipped with a warning.
+    bool string_filled;
 };
 
 // The lists of records with counted_by or counted_by_or_null pointer members (#1842's 3d), which a diagnostic walk traces
@@ -650,6 +653,8 @@ static void check_init_member_use(CheckInitWalker* walker, uint32_t member, uint
 // Above the warning bit in an excess event's payload.data: the initialized object's type goes in first_type and
 // the string-overflow form gets this marker, so the render picks clang's "initializer-string" message.
 #define CHECK_INIT_EXCESS_STRING UINT32_C(0x10000)
+// The marker of an excess element after a string literal filled a char array (#4365): clang's "char array" wording.
+#define CHECK_INIT_EXCESS_CHAR_STRING UINT32_C(0x20000)
 
 static bool check_init_semantic_publish(CheckInitWalker* walker)
 {
@@ -700,11 +705,11 @@ static bool check_init_semantic_publish(CheckInitWalker* walker)
 
 #include "c_check_init_history.c"
 
-static void check_init_warning(CheckInitWalker* walker, uint32_t token, TypeId object_type, bool string)
+static void check_init_warning(CheckInitWalker* walker, uint32_t token, TypeId object_type, uint32_t marker)
 {
     // A failed list has no excess tail, but later independent lists and string subobjects still warn (#2441). A
     // designator that names no member marks its lists the same way (check_init_skip_member, #1842).
-    if (string || walker->depth == 0 || !walker->frames[walker->depth - 1].failed)
+    if ((marker & CHECK_INIT_EXCESS_STRING) != 0 || walker->depth == 0 || !walker->frames[walker->depth - 1].failed)
     {
         if (walker->result->warning_count == 0)
         {
@@ -719,7 +724,7 @@ static void check_init_warning(CheckInitWalker* walker, uint32_t token, TypeId o
             .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
             .completion = walker->warning_completion,
             .payload = { .first_type = object_type, .token = BUSTER_CHECK_WARNING_NO_SOURCE,
-                         .data = (UINT32_C(1) << CHECK_WARNING_ID_EXCESS_INITIALIZERS) | (string ? CHECK_INIT_EXCESS_STRING : 0) },
+                         .data = (UINT32_C(1) << CHECK_WARNING_ID_EXCESS_INITIALIZERS) | marker },
         };
         check_init_semantic_warning(walker, &event, NULL, 0);
         CheckInitWarningCollector* warnings = walker->warnings;
@@ -1941,6 +1946,18 @@ static uint32_t check_init_skip_value(const Parser* parser, uint32_t token, uint
         result = check_init_expression_end(parser, token, end);
     }
     return result;
+}
+
+// Whether the braced list a designator would designate is one a string literal has filled (#4365): its designation is
+// an excess element, which clang's InitListChecker ignores with -Wexcess-initializers, keeping the string's bytes.
+static bool check_init_string_filled(const CheckInitWalker* walker)
+{
+    uint32_t depth = walker->depth;
+    while (depth > 1 && !walker->frames[depth - 1].braced)
+    {
+        depth -= 1;
+    }
+    return walker->frames[depth - 1].string_filled;
 }
 
 static void check_init_designate(CheckInitWalker* walker, uint32_t* position, uint32_t end)
@@ -3361,7 +3378,7 @@ static void check_init_value(CheckInitWalker* walker, const CheckInitSelection* 
             {
                 if (size < string->byte_count - unit)
                 {
-                    check_init_warning(walker, token, type, true);
+                    check_init_warning(walker, token, type, CHECK_INIT_EXCESS_STRING);
                 }
                 const CheckInitPart part = {
                     .kind = CHECK_INIT_BYTES,
@@ -3628,7 +3645,25 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
         {
             const bool designated = kind == PARSE_KIND_PERIOD || kind == PARSE_KIND_L_SQUARE ||
                                     check_init_old_style_designator(walker->parser, token, end);
-            if (designated)
+            // A designation in a list a string literal filled is an excess element (#4365): its value is skipped with the
+            // excess warning, as an undesignated excess element is, and the string keeps its bytes.
+            const bool string_excess = designated && walker->result->status == CHECK_INIT_OK && check_init_string_filled(walker);
+            if (string_excess)
+            {
+                const uint32_t stop = check_init_excess_end(walker->parser, token, end);
+                if (stop == token || stop == end || !walker->ignore_excess)
+                {
+                    check_init_fail(walker, CHECK_INIT_INVALID, token);
+                }
+                else
+                {
+                    check_init_warning(walker, token, walker->frames[walker->depth - 1].type, CHECK_INIT_EXCESS_CHAR_STRING);
+                    check_init_excess_commas(walker, token, stop);
+                    token = stop;
+                    after_value = true;
+                }
+            }
+            else if (designated)
             {
                 const uint32_t first_list = walker->counted != NULL ? walker->counted->list_count : 0;
                 check_init_designate(walker, &token, end);
@@ -3645,7 +3680,7 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
             after_value = after_value || skipped;
             CheckInitSelection selected = { 0 };
             CheckInitFrame* frame = &walker->frames[walker->depth - 1];
-            bool excess = skipped;
+            bool excess = skipped || string_excess;
             if (!excess && walker->result->status == CHECK_INIT_OK && (token >= end || !check_init_select(walker, frame, &selected)))
             {
                 if (token < end && !designated && frame->braced && walker->ignore_excess)
@@ -3659,7 +3694,7 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
                     {
                         // Expression checking already visited this span. It contributes no initialization,
                         // conversion, runtime evaluation or reference, including calls and string addresses.
-                        check_init_warning(walker, token, frame->type, false);
+                        check_init_warning(walker, token, frame->type, frame->string_filled ? CHECK_INIT_EXCESS_CHAR_STRING : 0);
                         check_init_excess_commas(walker, token, stop);
                         token = stop;
                         after_value = true;
@@ -3802,6 +3837,7 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
                             .history = frame->history,
                         };
                         check_init_value(walker, &array, token, stop, node, string);
+                        frame->string_filled = true;
                         const TypeId array_type = type_strip_aligned(walker->types, frame->type);
                         frame->next = array_type == walker->incomplete ? walker->extent : array_type == walker->flexible ? walker->flexible_extent :
                                       walker->types->types.extent[type_index(array_type)];
