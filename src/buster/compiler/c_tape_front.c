@@ -9078,8 +9078,9 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     else if ((push || strcmp(first, "pop_macro") == 0) && n == 4 && sink->kinds[1] == TAPE_LPAREN && sink->kinds[2] == TAPE_STRING && sink->kinds[3] == TAPE_RPAREN)
     {
         const TapeString string = F->tape->strings[sink->data[2]];
-        const uint32_t id = string.prefix == 0 ? front_intern(F, (const char*)(F->tape->string_bytes + string.offset), string.length) : 0u;
-        if (string.prefix != 0)
+        const bool prefixed = string.prefix != 0 || (string.flags & BUSTER_TAPE_STRING_U8) != 0;
+        const uint32_t id = prefixed ? 0u : front_intern(F, (const char*)(F->tape->string_bytes + string.offset), string.length);
+        if (prefixed)
         {
             // A prefixed string is clang's error (#4332).
             front_bail(F, "a push_macro or pop_macro of a prefixed string");
