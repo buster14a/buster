@@ -1,4 +1,10 @@
     {
+        .name = "stringized arguments in a table, each asked for after a rising walk past the record boundaries (#4376)",
+        .argument = 5,
+        .expected = 11095,
+        .source_path = "tests/tape/stringify-backward/names.c",
+    },
+    {
         .name = "preprocessor addition wraps under -w (#4307)",
         .argument = 5,
         .expected = 47,
