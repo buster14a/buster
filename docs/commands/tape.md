@@ -230,6 +230,12 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   constants and in a static initializer; and hints' operands read without
   their code, so that `__builtin_assume(++i)` under `-w` leaves `i` as it
   was and `__builtin_expect`'s second argument runs nothing.
+  Six are #4294's: three compare-exchanges whose expected object is the compared object (a success leaves
+  the desired value, and the failed-only store must not restore the old one), of one byte, of 8 bytes and of
+  16 bytes through `cmpxchg16b`, which give 51 for 81 without the fix; and three that pin the failure's
+  write-back of the current value to the expected object (scalar and 16-byte) and a 16-byte success that
+  leaves a separate expected object alone. The generic `__atomic_compare_exchange` is a name the path doesn't
+  make, so its unit leaves to the full pipeline, which stores the expected value only on its failure branch.
   Two are #4329's, compiled with warnings too: typedefs aligned below their
   types' alignment, their sizes, alignments and offsets (scalars, a
   `double`, vectors, records, arrays, a block's typedef), and loads and
