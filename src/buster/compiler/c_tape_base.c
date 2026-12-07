@@ -38,12 +38,18 @@
 #define BUSTER_TAPE_DWARF 0
 #endif
 // A third unit, c_tape_stream.c, sets BUSTER_TAPE_STREAM (#4191: the generator's stream sink, c_tape_stream.h).
-// BUSTER_TAPE_VARIANT is either of the two: a unit with no tests of its own, and so with no second copy of the state
+// BUSTER_TAPE_VARIANT is any of the variants: a unit with no tests of its own, and so with no second copy of the state
 // the first unit's tests set and read (a command that reached both copies would set one and compile by the other).
 #ifndef BUSTER_TAPE_STREAM
 #define BUSTER_TAPE_STREAM 0
 #endif
-#define BUSTER_TAPE_VARIANT (BUSTER_TAPE_DWARF || BUSTER_TAPE_STREAM)
+// A fourth, c_tape_r.c, sets BUSTER_TAPE_REPORT (#4403, #3817's step 4): the reporting variant, which says the
+// warnings it knows (c_tape_report.c) where the first unit leaves for them. Its front keeps each window token's place
+// in the text; the first unit keeps none.
+#ifndef BUSTER_TAPE_REPORT
+#define BUSTER_TAPE_REPORT 0
+#endif
+#define BUSTER_TAPE_VARIANT (BUSTER_TAPE_DWARF || BUSTER_TAPE_STREAM || BUSTER_TAPE_REPORT)
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Token kinds. A kind is a byte; the generator's tables are indexed by it, so the order below is part of the contract:
@@ -1204,6 +1210,30 @@ struct TapeRawFuncSlot
 
 #define BUSTER_TAPE_WINDOW_PAD 64u
 
+#if BUSTER_TAPE_REPORT
+// The reporting variant's (#4403): a token's place when it was not written where it lies in a file's text (a macro's
+// expansion's token, a directive's, a text the front made).
+#define BUSTER_TAPE_PLACE_NONE UINT32_MAX
+#define BUSTER_TAPE_INCLUSION_NONE UINT32_MAX
+
+// A file as the unit entered it once: its text, its name as the search spelled it, and the #include that entered it
+// (`parent`: the inclusion that directive's file is; `parent_place`: the directive's #). The main file has no parent.
+typedef struct TapeInclusion TapeInclusion;
+struct TapeInclusion
+{
+    uint32_t text;         // its bytes, from Tape.front_text
+    uint32_t text_length;
+    uint32_t path;         // its name, in Tape.report_names
+    uint32_t path_length;
+    uint32_t parent;
+    uint32_t parent_place;
+    uint8_t system;        // a system header's: clang says nothing of what is in one
+    uint8_t exact;         // its lines are the text's own and its name its own: no #line, and no text the front made
+    uint8_t dotted;        // clang's name for it starts with "./": it was found beside a file clang names so, or beside
+                           // one named without a directory (clang's name for that file's directory is ".")
+};
+#endif
+
 #if BUSTER_TAPE_DWARF
 // A file some token of the unit came from: its name as the unit spelled it (a #line's name where one renamed it).
 typedef struct TapeSourceFile TapeSourceFile;
@@ -1255,6 +1285,7 @@ struct Tape
     const uint8_t* front_text; // TapeFront.text, for name comparison in raw_func_table
 
     const char* bail;      // why the unit left the path, or NULL
+    bool bail_reportable;  // ... for a warning the reporting variant says (#4403, CTapeRequest.out_bail_reportable)
     uint64_t tokens;       // the tokens refills have delivered so far (a count for reports)
 
     TapeArena* arena;
@@ -1273,6 +1304,18 @@ struct Tape
     uint8_t* file_names;   // the files' names, each followed by a NUL
     uint32_t file_names_used;
     uint32_t file_names_capacity;
+#endif
+#if BUSTER_TAPE_REPORT
+    // The reporting variant's (#4403), beside kinds and data: where each token of the window starts in the text
+    // (BUSTER_TAPE_PLACE_NONE: nowhere it was written) and the inclusion that text is. The text is the front's
+    // (front_text), and the names too, where they stand after the last refill.
+    uint32_t* places;
+    uint32_t* origins;
+    TapeInclusion* inclusions;
+    uint32_t inclusion_count;
+    uint32_t inclusion_capacity;
+    const uint8_t* report_names;
+    bool report_mapped;    // a #pragma mapped a diagnostic: what clang says after it is not the command's alone
 #endif
 };
 

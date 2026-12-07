@@ -1029,6 +1029,12 @@ struct TapeCC
     uint16_t* replay_files;
     struct TapeDwarf* dwarf;
 #endif
+#if BUSTER_TAPE_REPORT
+    // The reporting variant's (c_tape_report.c): what the unit has said, and whether the full expression being
+    // compiled has something to say at its end.
+    struct TapeReport* report;
+    uint8_t report_pending;
+#endif
     TapeLiteralSlot literal_sets[1u << BUSTER_TAPE_LITERAL_SET_BITS][2];
 #if !BUSTER_TAPE_DWARF
     // What a push on the full stack of open statements writes (tape_cc_control_push), which nothing reads: the unit's
@@ -1073,6 +1079,14 @@ static __attribute__((noinline, cold)) void tape_cc_bail_warning(TapeCC* cc, con
         tape_cc_bail(cc, reason);
     }
 }
+
+#if BUSTER_TAPE_REPORT
+// The reporting variant's (c_tape_report.c): the full expression being compiled has a shift to say, and what a full
+// expression says at its end.
+typedef struct TapeReport TapeReport;
+static void tape_report_pending(TapeCC* cc);
+static void tape_report_expression(TapeCC* cc, uint32_t start, uint32_t end);
+#endif
 
 static inline uint32_t tape_cc_here(const TapeCC* cc)
 {

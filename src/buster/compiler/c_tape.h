@@ -4,7 +4,8 @@
 // The tape path (#3743): a plain -c of a single C file (#3820), built for throughput. The front streams small windows of
 // final tokens (AVX-512 lexing, interned identifiers, directives and macros done) that stay in the core's own caches,
 // and the generator turns each window into x86-64 code as it arrives. A unit it doesn't compile leaves, with nothing
-// written, for the full pipeline, which prints what the unit needs: the path prints nothing itself (#3817).
+// written, for the full pipeline, which prints what the unit needs. The path's plain unit prints nothing itself (#3817);
+// its reporting variant (c_tape_try_compile_r, #4403) says the warnings it knows through CTapeRequest.say.
 
 #ifndef BUSTER_C_TAPE_H
 #define BUSTER_C_TAPE_H
@@ -165,12 +166,29 @@ struct CTapeRequest
     // a symbol whose address the unit takes and discards (`(void)f;`), and the path's doesn't: a unit whose object
     // would neither define nor refer to such a symbol leaves, as a link of it could pass where today's fails.
     bool linked;
+    // Where the unit left for a warning the reporting variant says (#4403), receives true: the driver then tries
+    // c_tape_try_compile_r before the full pipeline. Optional; any other bailout leaves it false.
+    bool* out_bail_reportable;
+    // The reporting variant's (c_tape_try_compile_r): what the unit has to say, clang's text for its warnings with
+    // their count after them, once it has compiled and before its object is written. The bytes are the path's until
+    // the call returns; a false return leaves the unit to the full pipeline. The plain unit never calls it.
+    bool (*say)(void* context, const char* text, uint64_t length);
+    void* say_context;
 };
 
 // Returns 0 on success (object written), 1 on a clean bailout (nothing written: the caller runs the full pipeline),
 // or -1 where the object couldn't be written (the path prints nothing: the caller's full pipeline compiles the unit
 // and reports its own failure to write).
 int c_tape_try_compile(const CTapeRequest* request);
+
+// The reporting variant (#4403, #3817's step 4): the path compiled a fourth time (c_tape_r.c), which compiles a unit
+// the plain one left for a warning it knows (CTapeRequest.out_bail_reportable), says the warning through
+// CTapeRequest.say and writes the object the plain unit writes under -w. What it can't say exactly it leaves (1), as
+// the plain unit does. docs/tape-path.md, "What the path says".
+int c_tape_try_compile_r(const CTapeRequest* request);
+
+// The tests' entry to that unit: a compile at the windows' sizes given (0: the front's own).
+int c_tape_compile_r(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens);
 
 // The same with the unit's debug information (-g): DWARF 5 sections in the object, whose code and data are what
 // c_tape_try_compile writes. It is the path compiled a second time (c_tape_g.c), so that a compile without -g runs

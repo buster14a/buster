@@ -18288,6 +18288,35 @@ static uint8_t* check_driver_tape_object(void* context, uint64_t bytes)
     return (uint8_t*)memory;
 }
 
+// What a unit of the tape path's reporting variant said (#4403, CTapeRequest.say): kept in the command's memory until
+// the unit is the path's for good (its object written, its link done), then printed.
+typedef struct CheckDriverTapeSaid CheckDriverTapeSaid;
+struct CheckDriverTapeSaid
+{
+    Arena* arena;
+    String8 text;
+};
+
+static bool check_driver_tape_say(void* context, const char* text, uint64_t length)
+{
+    CheckDriverTapeSaid* const said = (CheckDriverTapeSaid*)context;
+    char* const memory = arena_push(said->arena, length != 0 ? length : 1, 1);
+    if (memory != NULL)
+    {
+        memcpy(memory, text, length);
+        said->text = (String8){ .pointer = memory, .length = length };
+    }
+    return memory != NULL;
+}
+
+// Whether what the reporting variant says is what the command's options ask the full pipeline to print: clang's
+// default layout (carets, the gutter's line numbers, the count after), with no limit or mapping of its own.
+static bool check_driver_tape_reports(const PPOptions* options)
+{
+    return options->carets && !options->no_line_numbers && !options->caret_lines_given && !options->no_diagnostic_summary && !options->fatal_errors &&
+           !options->suppress_warnings && options->error_limit == BUSTER_PP_DEFAULT_ERROR_LIMIT && options->semantic_warning_option_count == 0;
+}
+
 // A unit the tape path didn't compile (`status`, c_tape_try_compile's, not 0) is the full pipeline's: one the path left
 // (1), and one whose object it couldn't write (-1), which the path says nothing of and the full pipeline reports as it
 // fails to write its own. Why, where a test asks: a line of the reason and the input in the file
@@ -19557,6 +19586,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             };
             // A link's unit (#3817): its object into the command's memory, for the link.
             CheckDriverTapeObject tape_object = { .arena = &arena };
+            // What the reporting variant said of the unit (#4403), printed once the unit is the path's.
+            CheckDriverTapeSaid tape_said = { .arena = &arena };
             if (tape_ready)
             {
                 uint32_t tape_tokens = 0;
@@ -19594,8 +19625,20 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 // Before the link, its tables go back: the link's memory is its own.
                 tape_request.release = release || link;
                 // With -g, the path compiled with its debug information (c_tape_g.c).
+                // Whether the plain unit left for a warning the reporting variant says (#4403).
+                bool tape_reportable = false;
+                tape_request.out_bail_reportable = &tape_reportable;
                 tape_status = __builtin_expect(check_driver_tape_streams != NULL, 0) ? c_tape_stream_compile(&tape_request, check_driver_tape_stream_reader, check_driver_tape_streams) :
                               source_rows ? c_tape_try_compile_g(&tape_request) : c_tape_try_compile(&tape_request);
+                if (tape_status == 1 && tape_reportable && !source_rows && check_driver_tape_streams == NULL && check_driver_tape_reports(&options))
+                {
+                    // The unit again by the reporting variant (c_tape_r.c), which says the warning and writes the
+                    // object; what it can't say exactly it leaves, with its own reason, for the full pipeline.
+                    tape_request.out_bail_reportable = NULL;
+                    tape_request.say = check_driver_tape_say;
+                    tape_request.say_context = &tape_said;
+                    tape_status = c_tape_try_compile_r(&tape_request);
+                }
                 if (tape_status != 0)
                 {
                     tape_status = check_driver_tape_left(tape_status, tape_bail, path);
@@ -19628,6 +19671,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             if (tape_status == 0)
             {
                 check_clock_lanes(stage_clock, 1, 1);
+                if (tape_said.text.length != 0)
+                {
+                    fwrite(tape_said.text.pointer, 1, tape_said.text.length, stderr);
+                }
                 // The unit's dependency rule, published after its object as the full pipeline publishes its own
                 // (check_driver_one_unit); without -MD and its kin there is none.
                 result = dependency_publish(&tape_dependencies.output, stderr) ? 0 : 1;
