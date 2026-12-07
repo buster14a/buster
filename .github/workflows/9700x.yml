@@ -963,6 +963,8 @@ jobs:
       BUSTER_CAMPAIGN_ID: ${{ needs.benchmark-prepare.outputs.campaign }}
       BUSTER_CAMPAIGN_BLOCK: ${{ matrix.block }}
       BUSTER_CAMPAIGN_SECONDS: ${{ matrix.seconds }}
+      # c077 names a count past its band as a move on the coordinator's dispatches (#4428).
+      MOVE_RECORDED: ${{ github.event_name == 'workflow_dispatch' && (inputs.purpose == 'snapshot' || inputs.purpose == 'backlog') }}
       BUSTER_HOST_ARCH: znver5
       BUSTER_DEBUG_INFO: '0'
       BUSTER_ORACLE_CACHE: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog')) && 'check' || 'use' }}
@@ -2601,7 +2603,6 @@ jobs:
         # still fails the case.
         env:
           BUSTER_CAMPAIGN_CASE: c077
-          MOVE_RECORDED: ${{ github.event_name == 'workflow_dispatch' && (inputs.purpose == 'snapshot' || inputs.purpose == 'backlog') }}
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
           sqlite="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}/sqlite"
@@ -2611,7 +2612,7 @@ jobs:
             -c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE "-I$sqlite" "$sqlite/sqlite3.c" |
             tee "$RUNNER_TEMP/c077.txt" || status=$?
           move=$(sed -n 's/^instructions: the default compile.s median is [0-9]* user instructions, \([+-][0-9]*\.[0-9]*%\) of .*/\1/p' "$RUNNER_TEMP/c077.txt")
-          if [ "$status" -ne 0 ] && [ "$MOVE_RECORDED" = true ] && [[ "$move" =~ ^[+-][0-9]+\.[0-9]+%$ ]] &&
+          if [ "$status" -ne 0 ] && [ "${MOVE_RECORDED:-}" = true ] && [[ "$move" =~ ^[+-][0-9]+\.[0-9]+%$ ]] &&
             [ "$(grep -c FAILED "$RUNNER_TEMP/c077.txt")" -eq 1 ] &&
             grep -q '^instructions: FAILED (the default compile takes [a-z]* user instructions than the baseline.s band holds' "$RUNNER_TEMP/c077.txt"; then
             printf 'BUSTER_MOVE c077 instructions %s\n' "$move"
