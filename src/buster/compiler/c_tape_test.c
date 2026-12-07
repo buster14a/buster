@@ -6970,6 +6970,67 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         (void)unlink(header);
         ok = ok && passed;
     }
+    // #4381: forty headers with #pragma once (past the first table's half-full point, so it grows), and a symbolic link
+    // to the seventh included last: the same file by its device and inode, among them, and not read again (its static
+    // function twice would be the unit's error). run sums the forty functions.
+    if (started && ok)
+    {
+        const int source_length = (int)strlen(paths.source) - 2;
+        char header[600];
+        char link[600];
+        char text[16384];
+        uint64_t length = 0;
+        bool passed = source_length > 0;
+        const uint32_t count = 40u;
+        for (uint32_t k = 0; passed && k < count; k += 1)
+        {
+            char body[160];
+            const int header_length = snprintf(header, sizeof(header), "%.*s_many_%u.h", source_length, paths.source, k);
+            const int body_length = snprintf(body, sizeof(body), "#pragma once\nstatic long once_many_%u(long x)\n{\n    return x + %u;\n}\n", k, k);
+            passed = header_length > 0 && (size_t)header_length < sizeof(header) && body_length > 0 && tape_test_write(header, body, (uint64_t)body_length);
+            const char* const slash = strrchr(header, '/');
+            const int line = snprintf(text + length, sizeof(text) - length, "#include \"%s\"\n", slash != NULL ? slash + 1 : header);
+            passed = passed && line > 0 && (size_t)line < sizeof(text) - length;
+            length += passed ? (uint64_t)line : 0u;
+        }
+        const int link_length = snprintf(link, sizeof(link), "%.*s_many_link.h", source_length, paths.source);
+        const int seventh_length = snprintf(header, sizeof(header), "%.*s_many_7.h", source_length, paths.source);
+        (void)unlink(link);
+        passed = passed && link_length > 0 && (size_t)link_length < sizeof(link) && seventh_length > 0 && symlink(header, link) == 0;
+        const char* const link_slash = strrchr(link, '/');
+        const int include_length = passed ? snprintf(text + length, sizeof(text) - length, "#include \"%s\"\n", link_slash != NULL ? link_slash + 1 : link) : 0;
+        passed = passed && include_length > 0 && (size_t)include_length < sizeof(text) - length;
+        length += passed ? (uint64_t)include_length : 0u;
+        const int body_length = passed ? snprintf(text + length, sizeof(text) - length, "long run(long x)\n{\n    long total = 0;\n") : 0;
+        passed = passed && body_length > 0 && (size_t)body_length < sizeof(text) - length;
+        length += passed ? (uint64_t)body_length : 0u;
+        for (uint32_t k = 0; passed && k < count; k += 1)
+        {
+            const int line = snprintf(text + length, sizeof(text) - length, "    total += once_many_%u(x);\n", k);
+            passed = line > 0 && (size_t)line < sizeof(text) - length;
+            length += passed ? (uint64_t)line : 0u;
+        }
+        const int tail_length = passed ? snprintf(text + length, sizeof(text) - length, "    return total;\n}\n") : 0;
+        passed = passed && tail_length > 0 && (size_t)tail_length < sizeof(text) - length;
+        length += passed ? (uint64_t)tail_length : 0u;
+        passed = passed && tape_test_write(paths.source, text, length);
+        uint64_t size = 0;
+        uint8_t* const object = passed ? tape_test_objects(&paths, "forty headers with #pragma once and a link", &size) : NULL;
+        // run(3): the sum of x + k over k below forty, 780 + 120.
+        passed = object != NULL && tape_test_call(object, size, "forty headers with #pragma once and a link", 3, 900);
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: forty headers with #pragma once, and a symbolic link to one of them included last: the path failed\n");
+        }
+        free(object);
+        (void)unlink(link);
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            (void)snprintf(header, sizeof(header), "%.*s_many_%u.h", source_length, paths.source, k);
+            (void)unlink(header);
+        }
+        ok = ok && passed;
+    }
     // A line comment the general loop opens (a block comment before it in its block is the general loop's) and the
     // runs of plain blocks go on with, from the block after (#3743): its rest, letters, must be no name. After 0 to 69
     // bytes of indentation, so that the comment crosses a block's end at every place; a function after it.
