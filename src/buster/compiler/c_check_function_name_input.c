@@ -323,7 +323,15 @@ static void check_function_print_step(CheckFunctionPrinter* output, TypePrintFra
         type_print_push(printer, BUSTER_TYPE_PRINT_RESTORE, type, printer->empty, false, 0);
         printer->empty = false;
         type_print_push(printer, BUSTER_TYPE_PRINT_AFTER, base, false, false, 0);
-        if ((reader->types->types.flags[type_index(type)] & BUSTER_TYPE_FLAG_PROTOTYPE) != 0)
+        // Clang prints the parameters only of a definition that writes its prototype (hasWrittenPrototype), whatever
+        // type it has (#4538): a K&R identifier list, or `()` before C23, prints `()` even where the definition's type is
+        // the prototype of its promoted parameters or one inherited from an earlier declaration.
+        const Parser* parser = reader->parser;
+        const uint32_t list = context.function;
+        const bool identifiers = list != BUSTER_CHECK_NONE && parser->tokens.kinds[list + 1] == PARSE_KIND_IDENTIFIER &&
+                                 parser->tree.roles[list + 1] == PARSE_ROLE_OPERAND;
+        const bool empty = list != BUSTER_CHECK_NONE && parser->tree.parents[list] == list + 1 && parser->language.standard < 2023;
+        if ((reader->types->types.flags[type_index(type)] & BUSTER_TYPE_FLAG_PROTOTYPE) != 0 && !identifiers && !empty)
         {
             type_print_text(printer, "(");
             type_print_push(printer, BUSTER_TYPE_PRINT_PARAMETERS, type, false, false, 0);
