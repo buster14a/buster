@@ -1235,11 +1235,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   (code, a macro's arguments, `#if`, `#ifdef`, `#undef`, a `#define`'s line, another pragma, a `_Pragma`) is clang's
   error and leaves, while a macro defined before the pragma still expands to it and a group a condition skips may
   hold it, as in clang. The directives' fast paths that read a name without the lexer (`front_line_name_query`,
-  `front_condition_simple` and `front_condition_tokens`) bound its length by `TapeFront.name_bound`, which falls to 0,
-  and `BUSTER_FRONT_MODE_POISONED` in `TapeFront.directive_mode` gives a `#define` to the lexer instead of
-  `front_define_simple` and the lazy defines, so that the line is the lexer's to scan. Before a name is poisoned none
-  of it adds an instruction (#4248's G2). A macro's name (clang's warning), a keyword, a seventeenth name and a name
-  poisoned again leave.
+  `front_define_simple`, the lazy defines, `front_condition_simple` and `front_condition_tokens`) step aside once a
+  name is poisoned (a test of `TapeFront.poison_count` before each), so that the line is the lexer's to scan. A
+  macro's name (clang's warning), a keyword, a seventeenth name and a name poisoned again leave.
 - **Pragmas clang passes over** (#4248, `front_pragma_unknown`): a name neither the preprocessor's pragma handlers nor
   the checker's know, without a namespace or in GCC's or clang's, is taken and changes nothing, as clang's
   `-Wunknown-pragmas` (off without a `-W` option) and the full pipeline have it. An unknown `STDC` pragma is clang's
