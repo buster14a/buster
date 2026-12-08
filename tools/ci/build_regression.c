@@ -3022,7 +3022,8 @@ static void check_develop(void)
          "and the executable after the edits are undone is the clean build's",
          prepend_parts);
 
-    // The sources' times as they were, so that Release's objects stay current; Develop's go.
+    // The sources' times as they were, so that Release's objects stay current; Develop's, newer than them, stay so too,
+    // and the self-built checks build on them.
     const struct timespec header_times[2] = { header_status.st_atim, header_status.st_mtim };
     if (utimensat(AT_FDCWD, header, header_times, 0) != 0)
     {
@@ -3037,7 +3038,6 @@ static void check_develop(void)
         }
         develop_saved[i] = false;
     }
-    BUILD("clean", "--config", "Develop");
     snapshot(&before);
     BUILD("build", "--config", "Release");
     ran_since(&before, names, sizeof(names));
@@ -3078,7 +3078,26 @@ static void check_self_built(void)
     snprintf(build_log, sizeof(build_log), "%s/build.log", work);
     static const char* const tests[] = { "BUSTER_SELF_BUILT=tests", 0 };
     const struct stat release_status = status_of(release);
-    BUILD("clean", "--config", "Develop");
+    // Develop's own build, which check_develop leaves current: the previous stage replaces its objects of the units
+    // BUSTER_SELF_BUILT names, and the others stay, which saves a fresh build of the checker's parts. Without the
+    // backend's parts, a configuration that still used them would make them again; without one of the checker's, it
+    // makes that one.
+    BUILD("--config", "Develop");
+    const char* const pieces_setting = getenv("BUSTER_DEVELOP_SOURCE_PIECES");
+    const bool source_pieces = pieces_setting == NULL || strcmp(pieces_setting, "0") != 0;
+    char backend_parts_directory[PATH_MAX];
+    char checker_part[PATH_MAX];
+    snprintf(backend_parts_directory, sizeof(backend_parts_directory), "%s/Develop/%s/main_unit_backend", tree, source_pieces ? "source-pieces" : "parts");
+    snprintf(checker_part, sizeof(checker_part), "%s/Develop/%s/part0.o", tree, source_pieces ? "source-pieces/main_unit_checker/piece0" : "parts/main_unit_checker");
+    if (access(backend_parts_directory, F_OK) != 0 || access(checker_part, F_OK) != 0)
+    {
+        fail("Develop's build made no %s or no %s", backend_parts_directory, checker_part);
+    }
+    char* remove_parts[] = { "rm", "-r", backend_parts_directory, checker_part, 0 };
+    if (run(0, 0, remove_parts) != 0)
+    {
+        fail("can't remove the backend's parts and the checker's first");
+    }
     BUILD_ENV(tests, "--config", "Develop");
     const uint32_t built = occurrences(build_log, " with the previous stage");
     const uint32_t objects = self_built_objects();
@@ -3090,9 +3109,10 @@ static void check_self_built(void)
                                    occurrences(build_log, "Optimizing and generating main_unit_backend's part");
     const uint32_t checker_parts = occurrences(build_log, "Optimizing main_unit_checker's source piece") +
                                    occurrences(build_log, "Optimizing and generating main_unit_checker's part");
-    if (backend_parts != 0 || checker_parts == 0)
+    if (backend_parts != 0 || checker_parts != 1 || occurrences(build_log, "Optimizing ") != 1)
     {
-        fail("BUSTER_SELF_BUILT=tests optimized %u backend parts and %u checker parts, expected only checker parts", backend_parts, checker_parts);
+        fail("BUSTER_SELF_BUILT=tests optimized %u backend parts, %u checker parts and %u in all, expected the removed checker part alone",
+             backend_parts, checker_parts, occurrences(build_log, "Optimizing "));
     }
     if (!same_file("build/compiler", develop) || !same_time(status_of(release), release_status))
     {
@@ -3124,8 +3144,8 @@ static void check_self_built(void)
         Text log = capture(test);
         free(log.data);
     }
-    pass("BUSTER_SELF_BUILT=tests compiles %u of Develop's units with the Release executable, leaves Release as it was, writes Release's objects "
-         "and runs their tests",
+    pass("BUSTER_SELF_BUILT=tests compiles %u of Develop's units with the Release executable, keeps Develop's other objects and Release as they "
+         "were, writes Release's objects and runs their tests",
          built);
     // The previous stage's dependency records are the units' ownership records in this configuration.
     check_ownership(tree, "Develop");

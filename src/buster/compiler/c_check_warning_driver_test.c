@@ -532,6 +532,8 @@ static void check_test_driver_warning_catalog(CheckTest* test, const char* clang
 static void check_test_driver_default_warnings(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     check_test_driver_warning_suite(test, clang, executable, directory, "driver/warnings/default-warning", true);
+    // Library functions' redeclarations and the -Wmain warnings (#4383), which clang gives by default.
+    check_test_driver_warning_suite(test, clang, executable, directory, "driver/warnings/library-redeclaration", true);
     if (check_test_driver_takes())
     {
         check_test_driver_warning_catalog(test, clang, executable, directory, "checker/division-by-zero");

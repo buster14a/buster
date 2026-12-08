@@ -1,0 +1,65 @@
+buster-fixtures v2 checker-warnings
+0001	0001.c	1	0	1	-	-	void redeclaration of malloc (unit 1)
+0002	0002.c	1	0	1	-	-	char * redeclaration of strlen (unit 2)
+0003	0003.c	1	0	1	-	-	abs with two parameters (unit 3)
+0004	0004.c	1	0	1	-	-	sqrt with an int parameter (unit 4)
+0005	0005.c	1	0	1	-	-	memcpy with four parameters (unit 5)
+0006	0006.c	1	0	1	-	-	fabs with a long parameter (unit 6)
+0007	0007.c	1	0	1	-	-	free with no parameter (unit 7)
+0008	0008.c	1	0	1	-	-	strlen redeclared before a call (unit 8)
+0009	0009.c	0	1	2	-	-	int printf object is a different kind (unit 9)
+0010	0010.c	1	0	0	-	-	main with one parameter (unit 10)
+0011	0011.c	1	0	0	-	-	static main (unit 11)
+0012	0012.c	2	0	0	-	-	variadic main with one parameter (unit 12)
+0013	0013.c	1	0	0	-	-	main as an object (unit 13)
+0014	0014.c	0	0	0	-	-	compatible malloc with unsigned long
+0015	0015.c	0	0	0	-	-	malloc without a prototype
+0016	0016.c	0	0	0	-	-	compatible variadic printf
+0017	0017.c	0	0	0	-	-	block-scope printf object
+0018	0018.c	0	0	0	-	-	static printf object
+0019	0019.c	0	0	0	-	-	typedef named printf
+0020	0020.c	0	0	0	-	-fno-builtin	printf object without builtins
+0021	0021.c	0	0	0	-	-ffreestanding	main object when freestanding
+0022	0022.c	0	0	0	-	-	main with argc and argv
+0023	0023.c	0	0	0	-	-	main with three parameters
+0024	0024.c	0	0	0	-	-	compatible free
+0025	0025.c	1	0	1	-	-	printf defined without parameters
+0026	0026.c	1	0	1	-	-	block-scope malloc of another type
+0027	0027.c	0	1	2	-	-	block-scope extern printf object
+0028	0028.c	1	0	1	-	-	printf without a prototype is not variadic
+0029	0029.c	1	0	1	-	-	sqrtf without a prototype takes a promoted float
+0030	0030.c	0	0	0	-	-	sqrt without a prototype
+0031	0031.c	0	0	0	-	-	compatible abs definition
+0032	0032.c	1	0	1	c23	-	sqrt with empty parentheses in C23
+0033	0033.c	1	0	1	-	-	setjmp of another type after jmp_buf
+0034	0034.c	0	0	0	-	-	setjmp after jmp_buf
+0035	0035.c	0	0	0	-	-	setjmp object without jmp_buf
+0036	0036.c	0	0	0	-	-	umask object, a row without a type
+0037	0037.c	1	0	1	-	-	fprintf of another type after FILE
+0038	0038.c	0	0	0	-	-	fprintf after FILE
+0039	0039.c	0	1	2	-	-	fprintf object after FILE
+0040	0040.c	1	0	1	-	-	abs of an enum whose type is unsigned
+0041	0041.c	1	0	1	-	-	isdigit returning bool
+0042	0042.c	1	0	1	-	-	vprintf with a void pointer for va_list
+0043	0043.c	0	0	0	-	-	vprintf with va_list
+0044	0044.c	0	0	0	-	-	strlen with a const parameter
+0045	0045.c	0	1	2	-	-	thread-local printf object
+0046	0046.c	1	0	0	-	-	block-scope main with one parameter
+0047	0047.c	1	0	0	-	-	block-scope extern main object
+0048	0048.c	2	0	0	-	-	static main with one parameter
+0049	0049.c	0	1	2	-	-	alloca object in GNU mode
+0050	0050.c	0	0	0	-	-std=c17	alloca object outside GNU mode
+0051	0051.c	0	0	0	-	-	abs declared by a function typedef
+0052	0052.c	1	0	1	-	-	abs declared by a typedef of another type
+0053	0053.c	1	0	1	-	-	vfork of another result
+0054	0054.c	1	0	1	-	-	strlen redeclared, warned once
+0055	0055.c	0	0	0	-	-	memcpy with restrict parameters
+0056	0056.c	0	0	0	-	-	exit declared without noreturn
+0057	0057.c	1	0	1	-	-	exit of another result, a noreturn builtin
+0058	0058.c	0	0	0	-	-	noreturn abort declared and called
+0059	0059.c	1	0	0	-	-	static main after its type
+0060	0060.c	1	0	0	-	-	static main after an attribute
+0061	0061.c	1	0	0	-	-	static main as a second declarator
+0062	0062.c	1	0	0	-	-	main object as a second declarator
+0063	0063.c	1	0	0	-	-	block extern main object as a second declarator
+0064	0064.c	1	0	0	-	-	main object as a second declarator after an attribute
