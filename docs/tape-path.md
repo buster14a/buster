@@ -271,7 +271,8 @@ is a floor of 6 to 8 cycles a token under any generator of this kind.
 
 The path is opt-in because of these, each a place to extend it:
 
-- **Warnings and most errors.** It prints nothing. A unit with a syntax error, an undeclared name or a type it
+- **Warnings and most errors.** It prints nothing but one family of warning, by a unit of its own
+  ([What the path says](#what-the-path-says-4403)). A unit with a syntax error, an undeclared name or a type it
   doesn't know leaves for the paths behind it, which report; but it does not check everything the full pipeline
   checks, so it accepts some invalid programs. Parity needs the checks, in the generator's reductions where the
   types are at hand.
@@ -1686,6 +1687,88 @@ depend on the form alone could be read from a table built per form, which would 
 A plain `-c` doesn't change: 165,555,759 user instructions at the base and 165,555,791 at the branch for `sqlite3.c`
 (medians of five rounds of `measure-compile --runs 3`, each round's spread about 100), 68.5 M cycles at both;
 `compile-count.sh`'s instrumented count 23,792,663 and 23,792,662.
+
+## What the path says (#4403)
+
+#3817's step 1 made the path leave every unit the full pipeline prints anything for, and so a unit with one warning
+is compiled twice: read by the path as far as the warning, then by the full pipeline. musl's build is where that
+shows. Of its 1,355 units the path left 291, and 236 of those for one
+expression of one header, `include/endian.h`'s `__bswap32(__x)+0ULL<<32` (`-Wshift-op-parentheses`), which every
+unit that includes `<endian.h>` gets; the build's own lines took 0.999 s at main `86ddcaf3b` and the same lines under `-w` 0.686 s
+([the research's record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/one-thread-gbs-3743-2026-12-07)).
+Step 4 of #3817 is the path's own diagnostics, and this is its first slice: the path says that family itself.
+
+**A unit of its own.** The warning's text is clang's: the file's name as clang spells it, the line and column, the
+line of source, the two ranges and the caret under it, the note with its two insertions, the include stack before,
+the count after. None of that is anything the path's tokens have: a token is a kind and a word of data. So the
+places are kept by a fourth compile of the unit, `c_tape_r.c` (`BUSTER_TAPE_REPORT`), as `-g`'s lines are kept by
+the second: the plain unit has none of the hooks, and a compile with nothing to say runs it alone. Where the plain
+unit leaves for a shift's warning and nothing else (`Tape.bail_reportable`), the driver runs the reporting unit over
+the whole file; it says the warnings, goes on where the plain unit left, and writes the object the plain unit
+writes under `-w`. What it can't say exactly it leaves, and the unit is the full pipeline's as before, so the
+command's output never depends on which of the three wrote the object.
+
+**Places.** The front's lexer already keeps a record a block of 64 bytes with the bits of the tokens that start in
+it. The reporting front makes each raw segment's places from those records, a compress a block
+(`front_report_places`), copies them beside the tokens a segment's resolution copies to the tape (sixteen a store),
+and gives every other token of the tape no place: a macro's expansion's, a directive's. A token's inclusion is the
+file's entry (`TapeInclusion`: its text, its name, the `#include` whose `#` entered it), and an inclusion stops being
+exact at a `#line` or a pragma that makes it a system header's. The segments lexed straight into the tape
+(#3743's direct path for a segment without a macro) are off in this unit, as in `-g`'s, since they have no records'
+pass behind them; and it never pipes, the pipe's windows carrying no places.
+
+**The look.** The generator has no tree: an operand is a value and the shape of its last operator
+(`TapeCC.last`), which is what tells it that a shift's operand is a `+` or a `-`, and nothing says where that
+operand began. Rather than have every value carry its extent, the reporting generator only counts
+(`tape_report_pending`: how many operands, of how many `>>`, how many right ones), and at the full expression's end
+the tokens, which the window keeps from the expression's first, are read again (`tape_report_expression`): each
+bracket's partner, which `+ - * &` are binary (the token before ends an operand; a parenthesis that closes a type's
+name, by the generator's own rule for a cast, doesn't), and for each shift its two operands' extents and their
+roots, the last binary operator of the lowest precedence at the shift's depth. That is the rule clang applies to its
+tree, read from the tokens. The shifts are said in the order clang builds them, each when its right operand is
+complete, the left operand first. The look and the count don't read each other: where they disagree the unit
+leaves. So do a brace in the expression, a keyword that is not `sizeof`, `_Alignof` or a type's, and a range that
+is not one line of plain text in one exact file.
+
+**Why this part is a token at a time.** The look runs for the full expressions that have a warning to say, one a
+unit in musl's build (the same expression of `endian.h`), a few dozen tokens each, and its work is a bracket
+stack and two walks from each shift; the snippet is one line. The places, which every token of the reporting unit
+pays for, are made a block at a time.
+
+**The layout** is the full pipeline's (`pp_diagnostic_snippet`) for the case the variant takes: one line, bytes
+of plain ASCII and tabs (a tab to the next stop of eight, counted from the tab before), the gutter as wide as the
+line's number sixteen lines on needs, `~` under each range without the blanks at its ends, the caret over them, and
+under an insertion's column its text.
+
+**Measured** on the 9700X, Release for `znver5`, one CPU, whole processes, the branch's base (`ed4b2de1c`) and its
+head built side by side and run in turn
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-reports-4403-2026-12-07)):
+
+| | the base | this change |
+| --- | ---: | ---: |
+| musl's 1,355 units by the build's own lines | 935.2 and 936.6 ms | **752.4 and 749.8 ms** |
+| their user instructions | 6,294.5 M | 4,925.8 M |
+| units of them left to the full pipeline | 272 | 104 |
+| the same lines under `-w` | 615.7 and 616.4 ms | 611.3 and 609.3 ms |
+| their user instructions | 3,542.87 M | 3,542.85 M |
+| `sqlite3.c` | 13.91 and 13.79 ms | 13.73 and 13.79 ms |
+| its user instructions | 166,042,111 and 166,042,100 | 166,042,206 and 166,042,209 |
+| Lua's 34 units | 36.72 and 36.89 ms | 36.75 and 36.66 ms |
+| their user instructions | 309,949,358 and 309,949,911 | 309,950,472 and 309,949,622 |
+| 100 empty units | 15.12 and 15.51 ms | 15.20 and 15.28 ms |
+
+(Each pair is two turns, base and head alternating; a time is the median of 10 runs of musl's lists and of 20 of
+the others.) The 168 units the path newly writes are the ones whose only warning was the shift's, and musl's build
+by its own lines is a fifth faster for them. Each is still compiled twice, by the plain unit as far as the warning
+and then whole by the reporting one: that, and the 9 units more that leave for another warning, is what separates
+751 ms from `-w`'s 610 ms (the two were not measured apart). A compile with nothing to say is the plain unit's, whose instructions
+moved by a hundred in 166 million on `sqlite3.c` (the one word, `Tape.bail_reportable`, and the entry's read of
+it); its user cycles read 71.5 to 71.9 M at the base and 71.9 to 72.2 M at the head in these two builds, which is
+inside what one placement of the code moves them.
+
+**What is next.** The other families musl's and Lua's units leave for (the bail log's reasons, in the record), the
+units of a command with several files (`check_units_tape`), `-g`, a macro's expansion's notes, a range over
+several lines, and the `-W` options (#4250), each its own step of #3817's step 4.
 
 ## Where the cycles go
 

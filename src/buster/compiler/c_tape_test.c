@@ -8048,6 +8048,7 @@ static bool tape_test_volatile(const TapeTestPaths* paths, bool cross_check)
 }
 
 #include "buster/compiler/c_tape_debug_test.c"
+#include "buster/compiler/c_tape_report_test.c"
 #include "buster/compiler/c_tape_assembly_test.c"
 #include "buster/compiler/c_paths_differential.c"
 #include "buster/compiler/c_tape_static_address_test.c"
@@ -8560,6 +8561,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         ok = tape_test_search(&paths, directory) && ok;
         ok = tape_test_lazy(&paths, directory) && ok;
+        ok = tape_test_reports(directory) && ok;
         ok = tape_test_file_name(&paths) && ok;
         ok = tape_test_forced_file_name(&paths) && ok;
     }

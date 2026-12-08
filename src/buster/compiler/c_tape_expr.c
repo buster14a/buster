@@ -3810,6 +3810,18 @@ static __attribute__((noinline, cold)) void tape_cc_precedence_check(TapeCC* cc,
                                                                  ((right & BUSTER_TAPE_LAST_ADDRESS) != 0 && a->kind == TAPE_VALUE_IMM && a->imm == 0));
     // -w suppresses the precedence warnings and -Wtautological-pointer-compare, but clang rejects chained relational
     // comparisons even with -w.
+    // A shift's alone is what the reporting variant says (#4403, c_tape_report.c): there the full expression is looked
+    // at again at its end, and here the unit leaves for it (Tape.bail_reportable, where it is the first reason).
+    const bool said = shifted && !chained && !questioned && !negated && !null && !cc->request->quiet;
+#if BUSTER_TAPE_REPORT
+    if (said)
+    {
+        tape_report_pending(cc, token, left, right);
+    }
+    else
+#else
+    cc->tape->bail_reportable |= said && cc->bail == NULL;
+#endif
     if (chained || (!cc->request->quiet && (questioned || shifted || negated || null)))
     {
         tape_cc_bail(cc, null ? "an address compared with null (-Wtautological-pointer-compare)" :

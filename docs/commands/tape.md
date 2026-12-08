@@ -55,8 +55,18 @@ whole compiler, none built.
   hooks, each `((void)0)` in the other two units, and `c_tape_stream_sink.c`
   what they write; [its guide](tape-stream.md) has the rest and
   `test-tape-stream`.
+- `c_tape_r.c` is the unit compiled a fourth time, with `BUSTER_TAPE_REPORT`
+  set: the reporting variant (#4403, #3817's step 4), entered by
+  `c_tape_try_compile_r` for a unit the plain one left with
+  `CTapeRequest.out_bail_reportable` set. Its front keeps each token's place
+  in the text and the inclusion it came from (`front_report_*`), and
+  `c_tape_report.c` says the warnings it knows, as clang does
+  ([What the path says](#what-the-path-says-4403)). Every hook is under that
+  macro, so the unit a silent compile runs has none of it.
 - `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`;
-  `c_tape_debug_test.c` and `c_tape_debug_test_cases.inc` are its `-g` half.
+  `c_tape_debug_test.c` and `c_tape_debug_test_cases.inc` are its `-g` half,
+  `c_tape_report_test.c` and `c_tape_report_test_cases.inc` the reporting
+  variant's.
 
 ## Compiling with it
 
@@ -65,7 +75,9 @@ paths](driver.md#a-plain--cs-paths-3820)). A unit it reads and leaves goes to
 the full pipeline, so the path never changes whether a unit compiles or what it
 prints: it leaves every unit the full pipeline would print anything for
 ([Strictness](#strictness-3820)). `--no-tape` (or `BUSTER_NO_TAPE`) sends the
-unit to the full pipeline alone, the control.
+unit to the full pipeline alone, the control. A unit whose only warnings are
+`-Wshift-op-parentheses` the path writes itself and says the warnings, the
+full pipeline's bytes ([What the path says](#what-the-path-says-4403)).
 
 ```sh
 ./build/compiler -c file.c -o file.o
@@ -951,7 +963,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 651 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 653 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -959,12 +971,12 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--` on both: the frozen corpus's pinned predefines and headers, so that its counts are every host's. A file
   differs where the two exit otherwise or print other bytes. The tape path writes a unit where its run exits 0 and its
   bail log (`BUSTER_TEST_TAPE_BAILS`) names nothing. `--tape-ceiling` is the most files that may differ and
-  `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
+  `--tape-floor` the fewest it must write printing what the full pipeline prints; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 651 (567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
+  files") holds `tests/` at 0 and 653 (567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
   pragmas and the fixtures merged meanwhile took 39, 639 until #4248's pack, eval_method, `__builtin_constant_p` and
-  weak alias forms took 12) and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
+  weak alias forms took 12, 651 before #4403's two said units) and c-testsuite's programs at 0 and 198: since step 1's checks (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
   pipeline prints, and one it can't tell yet leaves to the full pipeline. A change that makes the path leave
@@ -986,9 +998,9 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 650 and 1 (an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 652 and 1 (an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
-  and 198 (with `-g --tape` too), musl's `src/` at 0 and 1,153 with its build's options, and SQLite's
+  and 198 (with `-g --tape` too), musl's `src/` at 0 and 1,372 with its build's options (1,153 silent units and the 219 whose `-S` says what their `-c` says, #4403), and SQLite's
   two files at 0 and 1 (`shell.c` leaves the path) with the differential's. Lua 5.4.8's 34 files hold too (with `-g --tape` as well), out of the inventory: the
   frozen corpus doesn't have them.
 
@@ -1165,7 +1177,8 @@ is one test where the code is hot, without a branch inside, and a cold function 
   string literal's, not a weak symbol's), and a string literal compared or added to.
 - **Precedence** (`TapeCC.last`'s shapes): `-Wparentheses`' bitwise and comparison mix and its assignment as a
   condition, `-Wshift-op-parentheses`, `-Wlogical-not-parentheses`, `-Wparentheses-equality` (unless a macro's
-  body wrote the parenthesis, which the front marks) and clang 23's chained comparison error.
+  body wrote the parenthesis, which the front marks) and clang 23's chained comparison error. A unit left for
+  `-Wshift-op-parentheses` alone is the reporting variant's ([What the path says](#what-the-path-says-4403)).
 - **Comparisons and truths clang knows**: a comparison with a constant outside its operand's promoted range
   (`-Wtautological-constant-out-of-range-compare`, with clang's mixed-signedness hole for `==` and `!=`), an object
   compared with itself (not yet a subscript's element or a member through a pointer), and a conditional of nonzero
@@ -1791,3 +1804,53 @@ instructions a designator at 16,384 over ascending's. The sort and the sweeps st
 went back, which `sqlite3.c`'s initializers never do (G2's count moved by 315 of 23.8 million), the sort's passes are
 a histogram's and a scatter's over the bytes that vary, and each sweep's union-find depends on the one before it.
 
+
+## What the path says (#4403)
+
+#3817's step 4 is the path's own diagnostics. Its first slice is one family, the one musl's build meets most:
+`-Wshift-op-parentheses`, which `include/endian.h`'s `__bswap32(__x)+0ULL<<32` gives 236 of musl's 1,355 units, all
+of which the path left to the full pipeline for it and now writes ([the design and the
+measurements](../tape-path.md#what-the-path-says-4403)).
+
+- **The plain unit** (`c_tape.c`) is unchanged but for one word: where the first thing it leaves a unit for is a
+  shift whose operand is a `+` or a `-`, and no other rule of that reduction holds, it sets `Tape.bail_reportable`
+  (`tape_cc_precedence_check`, cold), which the entry hands the driver in `CTapeRequest.out_bail_reportable`.
+- **The driver** then compiles the unit again by the reporting variant (`c_tape_try_compile_r`), where the command
+  is a `-c`, a `-S` or a link of one C file without `-g` whose diagnostics have the default layout
+  (`check_driver_tape_reports`: carets and the gutter's line numbers, the count after, no `-ferror-limit`,
+  `-Wfatal-errors` or `-W` option). The variant says through `CTapeRequest.say`, once, before it writes the object;
+  the driver keeps the text and prints it when the unit is the path's for good (after a link's unit linked), so a
+  unit that leaves after all prints the full pipeline's text alone. A `-c` of several files, `-g` and
+  `--tape-stream` don't ask for it yet.
+- **The reporting variant** (`c_tape_r.c`, `BUSTER_TAPE_REPORT`) is the plain unit with three additions. Its front
+  keeps two words a token of the window: its first byte's place in the text (`Tape.places`, none for a token an
+  expansion or a directive made) and the inclusion it came from (`Tape.origins`, an index into `Tape.inclusions`:
+  the file's name as clang spells it, its text, the `#include` that entered it). Its generator counts, where the
+  plain unit leaves, what the full expression has to say (`tape_report_pending`) and goes on. And at the full
+  expression's end `c_tape_report.c` looks at its tokens again, finds each shift's operands and their roots as
+  clang's tree has them, and writes the warning and its note in clang's layout. It takes no piped front (the
+  pipe's windows carry no places) and lexes no segment straight into the tape.
+- **What it leaves**, each with the reason `a warning the reporting variant can't say exactly (...)`: a token of
+  the warning that a macro's expansion wrote (clang's notes there name the expansion), a range over more than one
+  line, a line with a byte past ASCII or a control character, a file with a `#line` or a `#pragma GCC
+  system_header`, any `#pragma` that maps diagnostics, a full expression with a brace in it (a statement
+  expression, a compound literal, a braced initializer) or with a keyword but `sizeof`, `_Alignof` and a type's,
+  one of more than 512 tokens or 32 shifts, a shift outside a full expression the window keeps (a `for`'s third
+  clause, which is read again after the body), and any full expression where the look finds another count of
+  operands, of `>>` or of right operands than the generator counted. A unit with another warning after the shift's
+  leaves for that warning as the plain unit would.
+- **System headers** say nothing, as with clang: the warning is counted and skipped.
+
+`test-tape` holds it (`c_tape_report_test.c`): 50 units the plain unit must leave as reportable and write under
+`-w`, each then compiled by the variant at the path's window sizes and the tests' three, which must say clang
+23.1.4's frozen standard error for the unit (`c_tape_report_test_cases.inc`: both operands, nested and chained
+shifts, constants written as bit patterns (`TAPE_INT_PATTERN`, #4407), casts and typedef casts, a typedef's name shadowed by an object, sizeof, calls, subscripts, members, every
+statement that holds a full expression, tabs, a five-digit line, headers three inclusions deep, a system header's
+silence) once, and write the object the plain unit writes under `-w`, byte for byte; 9 units the variant must leave,
+each for its reason, having said and written nothing; and a unit named without a directory, in a child process
+that changes to its directory, whose header clang names `./beside.h`. The differential's row covers the driver:
+`tests/tape/reports/` has two units the path now writes and says (one behind an include stack) and one it leaves (a
+macro's expansion), and musl's `src/math` with its build's options (392 files, 335 the path's, 199 of them said,
+0 differing; four seconds on one CPU) has the header the family came from; each is held to the full pipeline's bytes
+and to `--tape-pipe`'s, whose windows for a said unit are the plain unit's read. `test-tape --assembly` holds a
+said unit's `-S` to print what `-c` prints and its text to the `-c` object.
