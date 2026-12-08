@@ -2306,34 +2306,38 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
             place->stack = stack_used;
             stack_used += 16;
         }
-        else if (tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128) && tape_class_in(from, BUSTER_TAPE_CLASSES_GP | BUSTER_TAPE_CLASSES_WIDE128))
+        else if (to == TAPE_CLASS_F80 || to == TAPE_CLASS_UNSUPPORTED || !tape_class_in(to, BUSTER_TAPE_CLASSES_SCALAR) || !tape_class_in(from, BUSTER_TAPE_CLASSES_SCALAR | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)))
         {
-            // A 128-bit integer (#4252): from memory to two general registers, its low half's first, where both are
-            // left, and else to 16 bytes of the stack aligned to 16, as a record of two eightbytes goes.
-            if (from != to)
+            // (A 128-bit integer isn't a scalar's class: its test behind this one keeps a scalar's tests as they were.)
+            if (tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128) && tape_class_in(from, BUSTER_TAPE_CLASSES_GP | BUSTER_TAPE_CLASSES_WIDE128))
             {
-                tape_cc_convert(cc, v, from, to_type);
-                from = to;
-            }
-            tape_cc_wide_to_memory(cc, v);
-            v->type = to_type;
-            if (gp_used + 2u <= 6u)
-            {
-                place->where = TAPE_ARG_RECORD_REGS;
-                place->reg = tape_arg_gp_regs[gp_used++];
-                place->reg2 = tape_arg_gp_regs[gp_used++];
+                // A 128-bit integer (#4252): from memory to two general registers, its low half's first, where both are
+                // left, and else to 16 bytes of the stack aligned to 16, as a record of two eightbytes goes.
+                if (from != to)
+                {
+                    tape_cc_convert(cc, v, from, to_type);
+                    from = to;
+                }
+                tape_cc_wide_to_memory(cc, v);
+                v->type = to_type;
+                if (gp_used + 2u <= 6u)
+                {
+                    place->where = TAPE_ARG_RECORD_REGS;
+                    place->reg = tape_arg_gp_regs[gp_used++];
+                    place->reg2 = tape_arg_gp_regs[gp_used++];
+                }
+                else
+                {
+                    place->where = TAPE_ARG_RECORD_STACK;
+                    stack_used = (stack_used + 15u) & ~15u;
+                    place->stack = stack_used;
+                    stack_used += 16;
+                }
             }
             else
             {
-                place->where = TAPE_ARG_RECORD_STACK;
-                stack_used = (stack_used + 15u) & ~15u;
-                place->stack = stack_used;
-                stack_used += 16;
+                tape_cc_bail(cc, "an argument of a type the path doesn't pass");
             }
-        }
-        else if (to == TAPE_CLASS_F80 || to == TAPE_CLASS_UNSUPPORTED || !tape_class_in(to, BUSTER_TAPE_CLASSES_SCALAR) || !tape_class_in(from, BUSTER_TAPE_CLASSES_SCALAR | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)))
-        {
-            tape_cc_bail(cc, "an argument of a type the path doesn't pass");
         }
         else
         {
@@ -2782,16 +2786,6 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
         tape_cc_f80_pop_temp(cc, callee);
         callee->type = result_type;
     }
-    else if (tape_class_in(result_class, BUSTER_TAPE_CLASSES_WIDE128))
-    {
-        // A 128-bit integer comes back in rax and rdx (#4252): to the frame at once.
-        const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
-        tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RAX, TAPE_RBP, slot);
-        tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RDX, TAPE_RBP, slot + 8);
-        callee->kind = TAPE_VALUE_LOCAL;
-        callee->reg = TAPE_RBP;
-        callee->disp = slot;
-    }
     else if (result_class == TAPE_CLASS_RECORD)
     {
         callee->kind = TAPE_VALUE_LOCAL;
@@ -2847,6 +2841,16 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
                 tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, gp == 0 ? TAPE_RAX : TAPE_RDX, TAPE_RBP, result_slot + 8);
             }
         }
+    }
+    else if (__builtin_expect(tape_class_in(result_class, BUSTER_TAPE_CLASSES_WIDE128), 0))
+    {
+        // A 128-bit integer comes back in rax and rdx (#4252): to the frame at once.
+        const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
+        tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RAX, TAPE_RBP, slot);
+        tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RDX, TAPE_RBP, slot + 8);
+        callee->kind = TAPE_VALUE_LOCAL;
+        callee->reg = TAPE_RBP;
+        callee->disp = slot;
     }
 }
 
@@ -7144,7 +7148,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_LPAREN:
                 operand_ident_lparen:
                 {
-                    const void* const next = operand_labels[operand_nexts[pairs[pos + 2u]]];
+                    const void* next = operand_labels[operand_nexts[pairs[pos + 2u]]];
                     tape_expr_push_ident(cc, data[pos], true);
                     if (__builtin_expect(cc->vtop->kind == TAPE_VALUE_BUILTIN && ((uint64_t)(cc->vtop->imm - TAPE_BUILTIN_PREFETCH) < 2u || cc->vtop->imm >= TAPE_BUILTIN_ROW), 0))
                     {
@@ -7159,13 +7163,16 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                         }
                         else
                         {
-                            // __builtin_bit_cast: its type isn't an operand, and its call's frame is its own.
+                            // __builtin_bit_cast: its type isn't an operand, and its call's frame is its own. Its operand's
+                            // case is the jump's (a jump back to operand_dispatch cost sqlite3.c's plain -c 0.17 M
+                            // instructions on the 9700X, #4252).
                             tape_cc_bit_cast_open(cc, cc->vtop, pos);
                             kinds = cc->kinds;
                             pairs = cc->pairs;
                             data = cc->data;
                             pos = cc->pos;
-                            goto operand_dispatch;
+                            next = operand_labels[operand_nexts[pairs[pos]]];
+                            goto *next;
                         }
                     }
 #if BUSTER_TAPE_DWARF

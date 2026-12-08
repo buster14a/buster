@@ -8134,26 +8134,30 @@ static void tape_cc_return_value(TapeCC* cc)
                 }
             }
         }
-        else if (tape_class_in(result_class, BUSTER_TAPE_CLASSES_WIDE128) && tape_class_in(from, BUSTER_TAPE_CLASSES_GP | BUSTER_TAPE_CLASSES_WIDE128))
-        {
-            // A 128-bit integer comes back in rax and rdx (#4252): its halves from memory, the low one through r11, so
-            // that neither load loses the register that addresses the other's.
-            if (from != result_class)
-            {
-                tape_cc_convert(cc, v, from, result_type);
-            }
-            tape_cc_wide_to_memory(cc, v);
-            tape_cc_ready(cc, v);
-            TapeValue high = *v;
-            high.disp += 8;
-            tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, v, 0);
-            tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RDX, &high, 0);
-            tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RAX, TAPE_R11);
-            tape_cc_release(cc, v);
-        }
         else if (!tape_class_in(result_class, BUSTER_TAPE_CLASSES_SCALAR) || !tape_class_in(from, BUSTER_TAPE_CLASSES_SCALAR))
         {
-            tape_cc_bail(cc, "a return of a type the path doesn't return");
+            // (A 128-bit integer isn't a scalar's class: its test behind this one keeps a scalar's tests as they were.)
+            if (tape_class_in(result_class, BUSTER_TAPE_CLASSES_WIDE128) && tape_class_in(from, BUSTER_TAPE_CLASSES_GP | BUSTER_TAPE_CLASSES_WIDE128))
+            {
+                // A 128-bit integer comes back in rax and rdx (#4252): its halves from memory, the low one through r11, so
+                // that neither load loses the register that addresses the other's.
+                if (from != result_class)
+                {
+                    tape_cc_convert(cc, v, from, result_type);
+                }
+                tape_cc_wide_to_memory(cc, v);
+                tape_cc_ready(cc, v);
+                TapeValue high = *v;
+                high.disp += 8;
+                tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, v, 0);
+                tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RDX, &high, 0);
+                tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RAX, TAPE_R11);
+                tape_cc_release(cc, v);
+            }
+            else
+            {
+                tape_cc_bail(cc, "a return of a type the path doesn't return");
+            }
         }
         else if (tape_class_in(result_class, BUSTER_TAPE_CLASSES_FLOAT))
         {
