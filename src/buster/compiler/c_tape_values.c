@@ -4733,6 +4733,8 @@ static inline __attribute__((always_inline)) void tape_cc_member(TapeCC* cc, Tap
 
 // A constant subscript's bound (c_tape_expr.c, beside the operators' flags it reads).
 static __attribute__((noinline, cold)) void tape_cc_bounds_check(TapeCC* cc, const TapeValue* array, const TapeValue* index, uint32_t follow);
+// A pointer's constant subscript past the address space (c_tape_expr.c, #4461).
+static __attribute__((noinline, cold)) void tape_cc_bounds_pointer(TapeCC* cc, const TapeValue* index, uint32_t cls, bool wide, uint64_t size);
 
 // a[i]: the element. `a` is the value below the top, `i` the top; the result replaces `a`. `follow` is the token after
 // the `]`.
@@ -4763,7 +4765,8 @@ static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t follo
         ci = c;
     }
     // A 128-bit index, narrowed to 64 bits as clang's (#4205).
-    if (__builtin_expect(tape_class_in(ci, BUSTER_TAPE_CLASSES_WIDE128), 0) && ca == TAPE_CLASS_PTR)
+    const bool wide = tape_class_in(ci, BUSTER_TAPE_CLASSES_WIDE128);
+    if (__builtin_expect(wide, 0) && ca == TAPE_CLASS_PTR)
     {
         tape_cc_wide_index(cc, TAPE_PLUS, a, i, &ca, &ci);
     }
@@ -4785,6 +4788,14 @@ static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t follo
         }
         if (i->kind == TAPE_VALUE_IMM)
         {
+            // The element after the indexed one past 64 bits of address (a 128-bit index's next one doesn't wrap):
+            // the cold call decides clang's -Warray-bounds of a pointer (#4461).
+            uint64_t end = 0;
+            const uint64_t next = (uint64_t)i->imm + 1u;
+            if (__builtin_expect(__builtin_mul_overflow(next, (uint64_t)size, &end) | ((next == 0) & wide & (size != 0)), 0))
+            {
+                tape_cc_bounds_pointer(cc, i, ci, wide, (uint64_t)size);
+            }
             const uint64_t offset = (uint64_t)i->imm * (uint64_t)size;
             const int64_t disp = (int64_t)((uint64_t)((a->kind == TAPE_VALUE_ADDR_LOCAL || a->kind == TAPE_VALUE_ADDR_GLOBAL || a->kind == TAPE_VALUE_REG_DISP) ? (int64_t)a->disp : 0) + offset);
             if (disp != (int64_t)(int32_t)disp)
