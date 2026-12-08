@@ -1126,6 +1126,17 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a typedef's, an enumerator's or a block's",
     },
     {
+        .name = "a #pragma weak alias of a function the unit declares and doesn't define, beside an alias attribute (clang's error)",
+        .source = "long implementation(long v)\n{\n    return v;\n}\nlong other(long v) __attribute__((alias(\"implementation\")));\nlong target(long v);\n"
+                  "#pragma weak alias = target\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "doesn't declare or define",
+    },
+    {
+        .name = "a #pragma weak alias of another #pragma weak alias (which clang passes over)",
+        .source = "long target(long v)\n{\n    return v + 1;\n}\n#pragma weak middle = target\n#pragma weak alias = middle\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "doesn't declare or define",
+    },
+    {
         .name = "a use of a function's #pragma weak alias after its clone",
         .source = "long target(long v)\n{\n    return v + 1;\n}\nlong alias(long v);\n#pragma weak alias = target\nlong run(long x)\n{\n    return alias(x);\n}\n",
         .reason = "isn't declared",
@@ -7610,8 +7621,8 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     }
     // #pragma weak aliases their clones declare (#4248): a name nothing declared before its clone is the clone's, of
     // its target's type and kind, which the unit uses and declares again; a declaration of its own of another type that
-    // nothing uses gives way to the target's. The symbols and the run's 41 are clang's (at -O0, at -O2 and under its
-    // undefined-behaviour sanitizer).
+    // nothing uses gives way to the target's; and a target an alias attribute defines. The symbols and the run's 61 are
+    // clang's (at -O0, at -O2 and under its undefined-behaviour sanitizer).
     if (started)
     {
         static const char source[] =
@@ -7627,9 +7638,13 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             "long object = 6;\n"
             "extern int other;\n"
             "#pragma weak other = object\n"
+            "long implementation(long v) { return v * 2; }\n"
+            "long attributed(long v);\n"
+            "#pragma weak relayed = attributed\n"
+            "long attributed(long v) __attribute__((alias(\"implementation\")));\n"
             "long run(long x)\n"
             "{\n"
-            "    return call(x) + saved(x) + data[0] + (*saved_array)[1] + array[1];\n"
+            "    return call(x) + saved(x) + data[0] + (*saved_array)[1] + array[1] + relayed(x);\n"
             "}\n";
         uint64_t size = 0;
         uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "#pragma weak clones", &size) : NULL;
@@ -7639,13 +7654,17 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         Elf64_Sym data;
         Elf64_Sym target;
         Elf64_Sym other;
+        Elf64_Sym implementation;
+        Elf64_Sym relayed;
         const bool found = object != NULL && tape_test_function_symbol(object, size, "function", &function) && tape_test_function_symbol(object, size, "call", &call) &&
                            tape_test_typed_symbol(object, size, "array", STT_OBJECT, &array) && tape_test_typed_symbol(object, size, "data", STT_OBJECT, &data) &&
-                           tape_test_typed_symbol(object, size, "object", STT_OBJECT, &target) && tape_test_typed_symbol(object, size, "other", STT_OBJECT, &other);
+                           tape_test_typed_symbol(object, size, "object", STT_OBJECT, &target) && tape_test_typed_symbol(object, size, "other", STT_OBJECT, &other) &&
+                           tape_test_function_symbol(object, size, "implementation", &implementation) && tape_test_function_symbol(object, size, "relayed", &relayed);
         const bool passed = found && ELF64_ST_BIND(call.st_info) == STB_WEAK && call.st_value == function.st_value && call.st_size == function.st_size &&
                             ELF64_ST_BIND(data.st_info) == STB_WEAK && data.st_value == array.st_value && data.st_shndx == array.st_shndx && data.st_size == 16u &&
                             ELF64_ST_BIND(other.st_info) == STB_WEAK && other.st_value == target.st_value && other.st_shndx == target.st_shndx && other.st_size == 8u &&
-                            tape_test_call(object, size, "#pragma weak clones", 10, 41);
+                            ELF64_ST_BIND(relayed.st_info) == STB_WEAK && relayed.st_value == implementation.st_value && relayed.st_size == implementation.st_size &&
+                            tape_test_call(object, size, "#pragma weak clones", 10, 61);
         if (object != NULL && !passed)
         {
             fprintf(stderr, "test-tape: #pragma weak clones: %s\n", found ? "an alias isn't its target's, or the run isn't clang's" : "a symbol is missing or of another kind");

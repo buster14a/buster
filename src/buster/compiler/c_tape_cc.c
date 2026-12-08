@@ -3450,9 +3450,10 @@ static __attribute__((noinline, cold)) void tape_cc_weak_again(TapeCC* cc, uint3
 }
 
 // The unit's end (#4248): a #pragma weak name nothing declared is clang's warning (and nothing under -w). Each
-// ALIAS = TARGET is a weak symbol ALIAS where the unit defines TARGET (the object's writer places it), ALIAS's own
-// declarations, where it has any, of TARGET's type exactly and none a definition. A TARGET nothing declares (clang's
-// warning) or defines, and an ALIAS of another type (which clang overloads or passes over) or defined, leave.
+// ALIAS = TARGET is a weak symbol ALIAS where the unit defines TARGET, itself or by an alias attribute (the object's
+// writer places the attributes' aliases first, then these). ALIAS's own declarations, where it has any, are of
+// TARGET's type or unused, and none a definition. A TARGET nothing declares (clang's warning) or defines, and an
+// ALIAS used by another type (which clang overloads or passes over) or defined, leave.
 // An alias's own declaration of its target's type (#4248): one handle, or functions of one shape, whose records aren't
 // shared (tape_cc_types_compatible). An array's or another object's of another handle leaves, as clang's own type does.
 static bool tape_cc_weak_same_type(const TapeCC* cc, uint32_t alias, uint32_t target)
@@ -3479,6 +3480,8 @@ static __attribute__((noinline, cold)) void tape_cc_weak_end(TapeCC* cc)
     {
         tape_cc_bail(cc, "a #pragma weak of a name nothing declares (clang's warning)");
     }
+    // (The alias attributes' entries come first: the writer places them, and then the pragmas' aliases of them.)
+    const uint32_t attribute_aliases = compiled->alias_count;
     for (uint32_t k = 0; k < cc->weak_alias_count && cc->bail == NULL; k += 1)
     {
         const TapeWeakAlias alias = cc->weak_aliases[k];
@@ -3493,7 +3496,12 @@ static __attribute__((noinline, cold)) void tape_cc_weak_end(TapeCC* cc)
         }
         const uint32_t target_sym = cc->globals[alias.target];
         const uint8_t target_flags = alias.cloned != 0 ? compiled->syms[target_sym].flags : 0u;
-        const bool defined = (target_flags & BUSTER_TAPE_SYM_DEFINED) != 0 ||
+        bool attributed = false;
+        for (uint32_t j = 0; j < attribute_aliases; j += 1)
+        {
+            attributed = attributed || compiled->aliases[j].offset == target_sym;
+        }
+        const bool defined = (target_flags & BUSTER_TAPE_SYM_DEFINED) != 0 || (alias.cloned != 0 && attributed) ||
                              (target_flags & (BUSTER_TAPE_SYM_TENTATIVE | BUSTER_TAPE_SYM_FUNCTION)) == BUSTER_TAPE_SYM_TENTATIVE;
         uint32_t sym = cc->globals[alias.name];
         if (later)
