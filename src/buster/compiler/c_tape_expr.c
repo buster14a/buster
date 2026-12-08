@@ -1268,6 +1268,18 @@ static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uin
     }
 }
 
+// The format mark a call record gave sym (0: none). A declaration's nonnull attribute records its entry with no mark,
+// so the entry's presence doesn't say that a format is known (#4382).
+static __attribute__((cold, noinline)) uint32_t tape_cc_format_mark_of(const TapeCC* cc, uint32_t sym)
+{
+    uint32_t at = (sym * 2654435761u) >> 22;
+    while (cc->format_syms[at] != sym && cc->format_syms[at] != 0)
+    {
+        at = (at + 1u) & (BUSTER_TAPE_CALL_TABLE - 1u);
+    }
+    return cc->format_syms[at] == sym ? cc->format_marks[at] : 0u;
+}
+
 static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uint32_t sym)
 {
     TapeCompiled* const compiled = cc->compiled;
@@ -1280,7 +1292,9 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
         const uint32_t marks = request->feature_query(request->feature_context, C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS,
                                                       (const uint8_t*)tape_ident_text(cc->tape->names, symbol->ident), tape_ident_length(cc->tape->names, symbol->ident));
         calls |= ((marks & BUSTER_C_TAPE_LIBRARY_PURE) != 0 ? BUSTER_TAPE_CALL_PURE : 0u) | ((marks & BUSTER_C_TAPE_LIBRARY_NORETURN) != 0 ? BUSTER_TAPE_CALL_NORETURN : 0u);
-        if ((marks & BUSTER_C_TAPE_LIBRARY_FORMAT) != 0 && (calls & BUSTER_TAPE_CALL_FORMAT) == 0)
+        // (A declared format attribute keeps its mark; a nonnull-only record of glibc's fprintf, vfprintf or fscanf
+        // doesn't hide the library's, #4382.)
+        if ((marks & BUSTER_C_TAPE_LIBRARY_FORMAT) != 0 && tape_cc_format_mark_of(cc, sym) == 0)
         {
             // A library printf or scanf: its format's index, and its data arguments after it unless a va_list's.
             const uint32_t kind = (marks >> 4) & 15u;
@@ -3323,6 +3337,7 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
             // followed by a fence. The order must be a constant.
             const bool is_store = builtin == TAPE_BUILTIN_ATOMIC_STORE;
             const uint32_t order_at = is_store ? 2u : 1u;
+            int32_t order = 0;
             if (argc != order_at + 1u || args[order_at].kind != TAPE_VALUE_IMM || tape_cc_decay(cc, args) != TAPE_CLASS_PTR)
             {
                 tape_cc_bail(cc, "an atomic builtin the path doesn't make");
@@ -3340,12 +3355,17 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
                     // clang's error: the address must point to a non-const object (#4214).
                     tape_cc_bail(cc, "an atomic store to a const object");
                 }
+                else if (is_store && !tape_cc_order_int(cc, args + order_at, &order))
+                {
+                    // clang converts a floating or wider order (#4295): its int value is the one that picks the fence.
+                    tape_cc_bail(cc, "an atomic store whose order isn't an int");
+                }
                 else if (is_store)
                 {
                     tape_cc_atomic_operand(cc, callee, tape_class_sizes[cls]);
                     tape_cc_store(cc, args, args + 1);
                     args[1].kind = TAPE_VALUE_VOID;
-                    if (args[2].imm == 5)
+                    if (order == 5)
                     {
                         tape_x_byte(cc, 0x0f);
                         tape_x_byte(cc, 0xae);

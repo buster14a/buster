@@ -9,3 +9,5 @@ elided.c	0	5	0	a failed designator ends a brace elision: later values take the m
 unions.c	1	4	1	a union list with a failed designator has its member: later values are left over
 vectors.c	0	4	0	a static vector value that is no constant, in a list with a failed designator, is no error
 strings.c	2	2	0	an overlong string and a later sibling list still warn beside a failed designator
+# #4365: a designator after a braced string that fills a char array is an excess element, as clang takes it.
+string-designators.c	5	0	0	global, local and nested string-filled arrays with designators keep their strings

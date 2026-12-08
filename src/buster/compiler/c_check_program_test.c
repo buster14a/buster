@@ -4535,6 +4535,7 @@ static __attribute__((noinline)) void check_test_programs(CheckTest* test, const
     if (check_test_takes())
     {
         check_test_program_suite(test, "checker/programs/ignored-excess-initializer-does-not-execute", clang);
+        check_test_program_suite(test, "checker/programs/string-designator-excess", clang);
         // Clang 23 accepts this outer-loop context but its generated break targets the inner while (10/10/14).
         // GNU's specified outer-loop target and GCC give 4/4/6 for n=-1/0/1; keep this focused independent oracle.
         check_test_program_source(test,

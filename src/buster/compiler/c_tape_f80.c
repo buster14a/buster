@@ -373,14 +373,14 @@ static __attribute__((noinline)) void tape_cc_convert_f80(TapeCC* cc, TapeValue*
         {
             v->imm = value != 0;
         }
-        else if (!(value > -9223372036854775809.0L && value < 18446744073709551616.0L))
+        else if (!(to == TAPE_CLASS_U64 || to == TAPE_CLASS_PTR ? value > -1.0L && value < 18446744073709551616.0L : value > -9223372036854775809.0L && value < 9223372036854775808.0L))
         {
-            // (Past 64 bits either way, and a NaN: nothing the host's own conversion below is defined for.)
+            // (Past the target's range either way, and a NaN: nothing the host's own conversion below is defined for (#4297).)
             tape_cc_bail(cc, "a floating constant out of an integer's range");
         }
         else
         {
-            v->imm = tape_imm_normalize(to, value >= 9223372036854775808.0L ? (int64_t)(uint64_t)value : (int64_t)value);
+            v->imm = tape_imm_normalize(to, to == TAPE_CLASS_U64 || to == TAPE_CLASS_PTR ? (int64_t)(uint64_t)value : (int64_t)value);
         }
     }
     else if (tape_class_in(to, BUSTER_TAPE_CLASSES_FLOAT))

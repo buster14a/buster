@@ -115,6 +115,11 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a vector's index too far for the path",
     },
     {
+        .name = "floating constants past an integer bound are left to the full pipeline, not converted by the host (#4297)",
+        .source_path = "tests/tape/float-range/out-of-range.c",
+        .reason = "a floating constant out of an integer's range",
+    },
+    {
         .name = "evaluated preprocessor addition overflow (#4307)",
         .source_path = "tests/tape/preprocessor-overflow/add.c",
         .reason = "a directive's expression the front doesn't take",
@@ -209,6 +214,16 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source_path = "tests/tape/atomic-alignment/store-pragma.c",
         .reason = "an atomic object's alignment after a layout annotation",
         .loud_too = true,
+    },
+    {
+        .name = "an atomic store whose order is 5.0, which clang converts to seq_cst (#4295)",
+        .source_path = "tests/tape/atomic-order/store-double-order.c",
+        .reason = "an atomic store whose order isn't an int",
+    },
+    {
+        .name = "an atomic store whose order is 0x100000005, which clang converts to seq_cst (#4295)",
+        .source_path = "tests/tape/atomic-order/store-wide-order.c",
+        .reason = "an atomic store whose order isn't an int",
     },
     {
         .name = "an atomic load after pragma pack inside a function (#4304)",
@@ -582,6 +597,66 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "#pragma push_macro of a U string (#4332)",
         .source_path = "tests/tape/invalid-units/push-macro-utf32.c",
         .reason = "a push_macro or pop_macro of a prefixed string",
+        .loud_too = true,
+    },
+    {
+        .name = "a negative selector other than -1, four-lane (#4298)",
+        .source_path = "tests/tape/shufflevector/negative-selector.c",
+        .reason = "__builtin_shufflevector with a selector that isn't an integer constant in range or -1",
+        .loud_too = true,
+    },
+    {
+        .name = "a negative selector other than -1, generic (#4298)",
+        .source_path = "tests/tape/shufflevector/negative-selector-generic.c",
+        .reason = "__builtin_shufflevector with a selector that isn't an integer constant in range or -1",
+        .loud_too = true,
+    },
+    {
+        .name = "a floating selector, four-lane (#4298)",
+        .source_path = "tests/tape/shufflevector/float-selector.c",
+        .reason = "__builtin_shufflevector with a selector that isn't an integer constant in range or -1",
+        .loud_too = true,
+    },
+    {
+        .name = "a floating selector, generic (#4298)",
+        .source_path = "tests/tape/shufflevector/float-selector-generic.c",
+        .reason = "__builtin_shufflevector with a selector that isn't an integer constant in range or -1",
+        .loud_too = true,
+    },
+    {
+        .name = "a selector past the operands, four-lane (#4298)",
+        .source_path = "tests/tape/shufflevector/out-of-range.c",
+        .reason = "__builtin_shufflevector with a selector that isn't an integer constant in range or -1",
+        .loud_too = true,
+    },
+    {
+        .name = "a selector past the operands, generic (#4298)",
+        .source_path = "tests/tape/shufflevector/out-of-range-generic.c",
+        .reason = "__builtin_shufflevector with a selector that isn't an integer constant in range or -1",
+        .loud_too = true,
+    },
+    {
+        .name = "an unsigned selector whose bits are negative, generic (#4298)",
+        .source_path = "tests/tape/shufflevector/unsigned-negative-generic.c",
+        .reason = "__builtin_shufflevector with a selector that isn't an integer constant in range or -1",
+        .loud_too = true,
+    },
+    {
+        .name = "operands of a floating element type, four-lane (#4298)",
+        .source_path = "tests/tape/shufflevector/element-mismatch.c",
+        .reason = "__builtin_shufflevector of operands with different element types",
+        .loud_too = true,
+    },
+    {
+        .name = "operands of an unsigned element type, four-lane (#4298)",
+        .source_path = "tests/tape/shufflevector/element-mismatch-signed.c",
+        .reason = "__builtin_shufflevector of operands with different element types",
+        .loud_too = true,
+    },
+    {
+        .name = "operands of a double element type, generic (#4298)",
+        .source_path = "tests/tape/shufflevector/element-mismatch-generic.c",
+        .reason = "__builtin_shufflevector of operands with different element types",
         .loud_too = true,
     },
     {
