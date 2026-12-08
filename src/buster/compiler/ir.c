@@ -2984,17 +2984,36 @@ static __attribute__((noinline)) IrCheck ir_check_rows_exact(const IrFunction* f
     return check;
 }
 
+// The sizes of up to 16 consecutive ABI records, the first `count` of them (the other lanes are zero). A record is three
+// dwords and its size the third, so 16 records' are in three vectors of dwords: ten sizes by a permute of the first
+// two and six by one of the third, where a gather's sixteen loads took longer for a call of two arguments. A vector
+// with none of the records is loaded from the first's address, with no lane.
+static inline __attribute__((always_inline)) __m512i ir_passed_sizes(const IrPassed* records, uint32_t count)
+{
+    _Static_assert(sizeof(IrPassed) == 12 && offsetof(IrPassed, size) == 8, "a record is three dwords, its size the third");
+    const uint64_t dwords = _bzhi_u64(UINT64_MAX, count >= BUSTER_IR_VECTOR_COUNT ? 3 * BUSTER_IR_VECTOR_COUNT : 3 * count);
+    const uint8_t* bytes = (const uint8_t*)records;
+    const __m512i first = _mm512_maskz_loadu_epi32((__mmask16)dwords, bytes);
+    const __m512i second = _mm512_maskz_loadu_epi32((__mmask16)(dwords >> 16), (dwords >> 16) != 0 ? bytes + 64 : bytes);
+    const __m512i third = _mm512_maskz_loadu_epi32((__mmask16)(dwords >> 32), (dwords >> 32) != 0 ? bytes + 128 : bytes);
+    const __m512i low = _mm512_permutex2var_epi32(first, _mm512_setr_epi32(2, 5, 8, 11, 14, 17, 20, 23, 26, 29, 0, 0, 0, 0, 0, 0), second);
+    const __m512i high = _mm512_permutexvar_epi32(_mm512_setr_epi32(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 6, 9, 12, 15), third);
+    return _mm512_mask_blend_epi32((__mmask16)0xfc00, low, high);
+}
+
 // Whether call `i`, whose columns the batch proved, follows its rule (IR_RULE_CALL): its table entry's fields one by
 // one, and its arguments 16 at a time, each a value of its parameter's type (a variadic call's later arguments have
 // none). Their types come from the 128 that end with the call's own, the function's first 128 (`head` and `second`), or
-// a gather (ir_operand_types). A call that passes or returns an aggregate by value (IrCall.abi) is not proved here: the
-// caller gives it the exact check.
-static inline __attribute__((always_inline)) bool ir_call_proved(const IrFunction* f, __m512i head, __m512i second, uint32_t i)
+// a gather (ir_operand_types). The form is of the calls with ABI records (IrCall.abi) where `records`, and of the
+// calls without where not, so that the second's loop has nothing of the first's: such a call (#4317) writes an
+// aggregate result where its c points, and an argument whose record passes it in memory is a pointer. ir_check_shape
+// bounds a call's records with its arguments; their sizes come 16 at a time (ir_passed_sizes).
+static inline __attribute__((always_inline)) bool ir_call_rule(const IrFunction* f, __m512i head, __m512i second, uint32_t i, bool records)
 {
     const uint32_t a = f->a[i];
     const uint32_t b = f->b[i];
     bool proved = false;
-    if (b < f->call_count)
+    if (b < f->call_count && (f->calls[b].abi != 0) == records)
     {
         const IrCall* call = &f->calls[b];
         const bool indirect = f->op[i] == IR_CALL_INDIRECT;
@@ -3002,7 +3021,10 @@ static inline __attribute__((always_inline)) bool ir_call_proved(const IrFunctio
         // An indirect call's a is an operand, which the batch proved a row; a direct call's is a symbol, or 0.
         const bool pointer = f->type[indirect ? a : 0] == IR_PTR;
         const bool callee = indirect ? !placed & pointer : placed ? a == 0 : (a != 0) & (a < f->symbol_count);
-        proved = callee & (call->abi == 0) & (call->result_type == f->type[i]) & (f->c[i] == BUSTER_IR_NONE);
+        const IrAbiCall* abi = records ? &f->abi_calls[call->abi - 1] : NULL;
+        const uint32_t c = f->c[i];
+        const bool result = records && abi->result_size != 0 ? c < f->instruction_count && f->type[c] == IR_PTR : c == BUSTER_IR_NONE;
+        proved = callee & result & (call->result_type == f->type[i]);
         const uint32_t count = call->argument_count;
         const uint32_t base = i + 1 > 2 * 64 ? i + 1 - 2 * 64 : 0;
         const __m512i types_low = base == 0 ? head : _mm512_loadu_si512(f->type + base);
@@ -3022,10 +3044,27 @@ static inline __attribute__((always_inline)) bool ir_call_proved(const IrFunctio
             const __mmask16 fixed = held & (parameters >= BUSTER_IR_VECTOR_COUNT ? (__mmask16)0xffff : (__mmask16)((1u << parameters) - 1u));
             const __m512i expected = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(fixed, fixed_types + call->type_first + p));
             failed |= held & (__mmask16)~(typed & ((__mmask16)~fixed | _mm512_cmpeq_epi32_mask(type, expected)));
+            if (records)
+            {
+                const __m512i sizes = ir_passed_sizes(&f->passed[abi->passed + p], remaining);
+                failed |= held & _mm512_cmpneq_epi32_mask(sizes, _mm512_setzero_si512()) & _mm512_cmpneq_epi32_mask(type, _mm512_set1_epi32(IR_PTR));
+            }
         }
         proved &= failed == 0;
     }
     return proved;
+}
+
+// ir_call_rule of a call with ABI records, out of line: 0.01% of the rows of sqlite3.c, Lua and musl.
+static __attribute__((noinline)) bool ir_call_records_proved(const IrFunction* f, __m512i head, __m512i second, uint32_t i)
+{
+    return ir_call_rule(f, head, second, i, true);
+}
+
+// Whether call `i` follows its rule. A call the first form doesn't prove has ABI records, or fails.
+static inline __attribute__((always_inline)) bool ir_call_proved(const IrFunction* f, __m512i head, __m512i second, uint32_t i)
+{
+    return ir_call_rule(f, head, second, i, false) || ir_call_records_proved(f, head, second, i);
 }
 
 // The batches whose deferred rows are decided together: 512 rows, whose columns stay in the first-level cache from the
@@ -3039,10 +3078,10 @@ enum
 // refused. The chunk starts at row `first`; `waiting` lists its batches that left rows, `pending_masks` has each
 // batch's lanes left and `checked_masks` those whose columns it proved. A lifetime marker, a parameter and a float's
 // or bits' cast are decided 16 rows at a time; the chunk's calls go to a list of their rows and are decided after its
-// batches, each with its arguments 16 at a time (ir_call_proved). Any other row, a call with ABI records and a row
-// whose columns the batch refused take the exact check (ir_check_instruction): 0.04% of the rows of sqlite3.c, Lua and
-// musl. `head` and `second` are the function's first 128 types. The result is whether some row fails; the caller
-// then has the exact check name the chunk's first error, so no vector form here orders or names one.
+// batches, each with its arguments 16 at a time (ir_call_proved), a call with ABI records too (#4317). Any other row
+// and a row whose columns the batch refused take the exact check (ir_check_instruction): 0.03% of the rows of
+// sqlite3.c, Lua and musl. `head` and `second` are the function's first 128 types. The result is whether some row
+// fails; the caller then has the exact check name the chunk's first error, so no vector form here orders or names one.
 //
 // Deciding them here, away from the batches, keeps the batch loop free of the rows' unpredictable branches: on the
 // 9700X the rows' check takes 0.875 to 0.922 of its time with the exact check after each batch, in every size bin.
@@ -3117,10 +3156,7 @@ static __attribute__((noinline)) bool ir_check_deferred(const IrFunction* f, __m
     }
     for (uint32_t k = 0; k < call_count; k += 1)
     {
-        if (!ir_call_proved(f, head, second, calls[k]))
-        {
-            suspect |= ir_check_instruction(f, calls[k], true).error != IR_OK;
-        }
+        suspect |= !ir_call_proved(f, head, second, calls[k]);
     }
     return suspect;
 }
