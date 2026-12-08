@@ -30,7 +30,8 @@ whole compiler, none built.
   `c_tape_types.c`, `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
   `c_tape_cleanup.c` (the cleanup attribute), `c_tape_builtins.c` (the builtins bound where they are first named)
   and `c_tape_pretty.c` (`__PRETTY_FUNCTION__`'s signature, spelled from the definition's tokens, #4345) are parts
-  of it ([Builtins and attributes](#builtins-and-attributes-3817)).
+  of it ([Builtins and attributes](#builtins-and-attributes-3817)), and so is `c_tape_typeof.c` (`typeof` of an
+  expression or a type name, and `__auto_type`, read ahead of their specifiers: [the design](../tape-path.md#typeof-and-__auto_type-4249), #4249).
 - `c_tape_pipe.c` is the pipe: the front on a thread of its own and the
   generator's view of its windows, where a compile asks for it (`--tape-pipe`).
   The generator then reads the pipe's view of the tape, whose own identifier

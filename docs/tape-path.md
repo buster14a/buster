@@ -282,7 +282,8 @@ The path is opt-in because of these, each a place to extend it:
 - **Language.** It leaves a unit for: `_Complex`, a bit-field in a 64-bit unit, VLAs,
   inline assembly but the templates musl's headers are written with and [the RAD Debugger's](#the-rad-debugger-3743)
   (`cpuid`, `xgetbv`), a vector operation or builtin it doesn't make, a statement expression with a loop but `do`, a
-  jump or a label in it, `typeof` of anything but a name outside a statement expression's declaration, `__auto_type`,
+  jump or a label in it, `typeof` of an expression after other specifiers or in a parameter's, a member's or a
+  `_Generic` association's type, `__auto_type` after other specifiers or with more than one declarator (#4249),
   digraphs and trigraphs, a multi-character constant, a function whose result is a record that is a `long double`
   and nothing else, a transparent union but the typedef of a union of pointers, a record aligned past 16 bytes
   passed by value, and what `test-tape`'s refusals and the bail log
@@ -1724,6 +1725,40 @@ A plain `-c` doesn't change: 165,555,759 user instructions at the base and 165,5
 (medians of five rounds of `measure-compile --runs 3`, each round's spread about 100), 68.5 M cycles at both;
 `compile-count.sh`'s instrumented count 23,792,663 and 23,792,662.
 
+## typeof and `__auto_type` (#4249)
+
+The specifier reader can't read an expression (the engine reads type names, which read specifiers, and nothing
+recurses), so a `typeof`'s operand, or an `__auto_type`'s initializer, is typed *before* the specifiers that hold it
+are read, and handed to them by its own token (`c_tape_typeof.c`):
+
+- **The type is the engine's**, read in code that isn't kept (`tape_cc_dead_enter`, as `sizeof`'s operand), with
+  `TapeCC.unevaluated` raised for a `typeof`'s. No second, type-only reader: the operand's checks are the engine's.
+- **The handoff** is `TapeCC.typeofs`, a ring of 16 that keys the `typeof` or `__auto_type` token's window position
+  (and the tokens' array, so that a replayed run's positions aren't the window's) to the type and the token after the
+  specifier. `tape_cc_refill` moves the positions with the window. `tape_cc_typeof_specifier` takes the type there,
+  or a declared name's as before.
+- **At statement level** (a declaration at file scope, in a block or in a `for`'s head, whose first specifier past
+  `__extension__` is one of the two), `tape_cc_typeof_ahead` reads the operand with `tape_cc_expr` (the statement's
+  code, which the engine never calls) and puts the current token back. An `__auto_type`'s initializer is typed as an
+  lvalue converted (an array's or a function's a pointer) and unqualified, and generated once, after, as any
+  initializer.
+- **Inside an expression** (a cast's or a compound literal's `(typeof(`, `sizeof(typeof(` and `_Alignof(typeof(`, and
+  a statement expression's `__auto_type`), a frame of the engine (`TAPE_OP_PAREN`, token `TAPE_KW_AUTO_TYPE`) reads
+  the operand. At its `)` (an initializer's `;`) the type is recorded and the engine goes back to the construct's first
+  token, which it reads again with the type known; the tokens from there are held while the frame is open
+  (`TapeCC.hold`), so a window that ends inside the operand keeps them (`tests/tape/typeof/long-operands.c`).
+- **The common paths don't pay**: the block's statement switch has cases of its own for the two keywords, a cast and
+  `sizeof(type)` compare the first token of their type name, and a file-scope declaration its first one.
+- **What leaves**, with its reason: a `typeof` of an expression after other specifiers (`const typeof(e)`), in a
+  parameter's, a member's or a `_Generic` association's type, or inside a `typeof`'s type name; `__auto_type` after
+  other specifiers, without an initializer, or with more than one declarator (clang takes several that deduce one
+  type); a comma operator in a frame's `typeof` operand; and clang's errors: a bit-field's `typeof` or
+  `__auto_type`, an `__auto_type` object named in its own initializer, a `typeof` type name whose pointer is const
+  itself (a handle can't say so).
+- **Variably modified operands.** Clang evaluates a `typeof` operand of a variably modified type; the full pipeline
+  drops its effects (#4296). The path has no such type yet (a VLA leaves it, #4244), so nothing here generates an
+  operand: the VLA work must, where it makes those types, evaluate such an operand rather than read it ahead.
+
 ## What the path says (#4403)
 
 #3817's step 1 made the path leave every unit the full pipeline prints anything for, and so a unit with one warning
@@ -2156,9 +2191,10 @@ visibility:
   a memory operand's address), so that none meets a register another waits in; then each is loaded into the register
   its row sets, the instruction's bytes are written, and a register output is stored to its local. Any other
   template, constraint or operand leaves the unit.
-- **`typeof`** takes a declared name alone (a variable's or a function's type as declared, an array's the array's,
+- **`typeof`** took a declared name alone (a variable's or a function's type as declared, an array's the array's,
   or a typedef's): an expression or a type name there would have the specifiers' reader call the expression's or
-  the declarator's, which read specifiers themselves, and the style has no recursion; **`alias("name")`**
+  the declarator's, which read specifiers themselves, and the style has no recursion. Since #4249 the operand is
+  typed *before* its specifiers are read ([typeof and `__auto_type`](#typeof-and-__auto_type-4249)); **`alias("name")`**
   makes the declared symbol another name of one the unit defines, found by the symbol's name (an asm label's where
   it has one) when the object is written, where a definition that is also an alias, or a name the unit doesn't
   define, leaves the unit as clang's error would; **`visibility("protected")`** is `STV_PROTECTED`. `weak_alias` is

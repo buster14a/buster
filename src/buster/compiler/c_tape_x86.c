@@ -690,6 +690,26 @@ struct TapeWeakAlias
                                // the clone's order above
 };
 
+// A typeof's operand, or an __auto_type's initializer, typed before the specifiers that hold it are read
+// (c_tape_typeof.c, #4249): the typeof's or the __auto_type's token (a window position, which tape_cc_refill moves
+// with the window), the token after it as the specifier reader goes on, and the type.
+#define BUSTER_TAPE_TYPEOFS 16u
+// The flags of a frame that reads one ahead in an expression: the typeof's token after the construct's first token
+// (0 to 2), and what the operand is.
+#define BUSTER_TAPE_TYPEOF_OFFSET 0x03u
+#define BUSTER_TAPE_TYPEOF_AUTO 0x04u        // an __auto_type's initializer, which ends at `;`
+#define BUSTER_TAPE_TYPEOF_STATEMENT 0x08u   // ... in a statement expression, whose statements read on after it
+
+typedef struct TapeTypeof TapeTypeof;
+struct TapeTypeof
+{
+    uint32_t at;
+    uint32_t end;
+    uint32_t type;
+    uint32_t own_const;        // a pointer const itself (BUSTER_TAPE_VALUE_OWN_CONST's sense)
+    const uint8_t* kinds;      // the tokens' array `at` is a place of (the window's, or a replayed run's)
+};
+
 typedef struct TapeCC TapeCC;
 struct TapeCC
 {
@@ -1082,6 +1102,10 @@ struct TapeCC
     uint32_t compound_frame_count;
     TapeStmtExpr stmt_exprs[BUSTER_TAPE_STMT_EXPR_OPEN];
     uint32_t stmt_expr_count;
+    // Types of typeof's operands and __auto_type's initializers, read ahead of their specifiers (c_tape_typeof.c): a
+    // ring, its newest at typeof_count - 1.
+    TapeTypeof typeofs[BUSTER_TAPE_TYPEOFS];
+    uint32_t typeof_count;
     // The fixed tables of the fields above (asm labels, forward enums and typedefs, static locals, dotted labels, the
     // target cache, wide offsets, checked calls), here so that a unit that uses none of them writes no page of them:
     // the state's pages it writes are its first fields' and the stacks' (#3820).

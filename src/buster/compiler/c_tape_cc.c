@@ -4861,6 +4861,12 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
                 s->control_count += 1;
             }
         }
+        else if (kind == TAPE_KW_AUTO_TYPE && tape_cc_typeof_open(cc, cc->pos, cc->pos, BUSTER_TAPE_TYPEOF_AUTO | BUSTER_TAPE_TYPEOF_STATEMENT))
+        {
+            // __auto_type's initializer typed first, then the declaration again (c_tape_typeof.c).
+            state = TAPE_EXPR_OPERAND;
+            reading = false;
+        }
         else if (kind == TAPE_KW_TYPEOF)
         {
             // typeof(expression) as a declaration's specifiers: the operand's type, its code not kept (as sizeof's).
@@ -5086,6 +5092,9 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_close(Tap
     }
     return state;
 }
+
+// typeof of an expression or a type name, and __auto_type (#4249).
+#include "buster/compiler/c_tape_typeof.c"
 
 // Homes (#3820): their registers in the order declarations take them, and the classes a home's register holds.
 static const uint8_t tape_home_registers[8] = { TAPE_RBX, 12, 13, 14, 15, 0, 0, 0 };
@@ -7865,6 +7874,10 @@ static __attribute__((noinline)) void tape_cc_for_head(TapeCC* cc)
     }
     else if (tape_cc_starts_type(cc, first, cc->data[cc->pos]) || (first >= TAPE_KW_TYPEDEF && first <= TAPE_KW_ALIGNAS))
     {
+        if (__builtin_expect(first == TAPE_KW_TYPEOF || first == TAPE_KW_AUTO_TYPE, 0))
+        {
+            tape_cc_typeof_ahead(cc);
+        }
         (void)tape_cc_declaration(cc);
     }
     else
@@ -9549,6 +9562,10 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 // Before a declaration or an expression: what follows says which.
                 if (tape_cc_starts_type_at(cc, 1) || (tape_cc_peek(cc, 1) >= TAPE_KW_TYPEDEF && tape_cc_peek(cc, 1) <= TAPE_KW_STATIC_ASSERT))
                 {
+                    if (tape_cc_typeof_first(cc))
+                    {
+                        tape_cc_typeof_ahead(cc);
+                    }
                     (void)tape_cc_declaration(cc);
                 }
                 else
@@ -9591,6 +9608,13 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 break;
             case TAPE_EOF:
                 tape_cc_bail(cc, "the unit ends inside a function");
+                break;
+            case TAPE_KW_TYPEOF:
+            case TAPE_KW_AUTO_TYPE:
+                // Its operand or initializer typed first (c_tape_typeof.c).
+                tape_cc_typeof_ahead(cc);
+                (void)tape_cc_declaration(cc);
+                ended = true;
                 break;
             default:
                 if ((kind >= TAPE_KW_VOID && kind <= TAPE_KW_ALIGNAS) || kind == TAPE_KW_STATIC_ASSERT)
@@ -9786,6 +9810,10 @@ static bool tape_cc_file_declaration(TapeCC* cc)
 {
     cc->hold = cc->pos;
     cc->header_held = 1;
+    if (__builtin_expect(tape_cc_typeof_first(cc), 0))
+    {
+        tape_cc_typeof_ahead(cc);
+    }
     const bool declared = tape_cc_declaration(cc);
     cc->hold = UINT32_MAX;
     cc->header_held = 0;

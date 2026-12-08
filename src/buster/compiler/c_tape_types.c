@@ -56,6 +56,9 @@ static void tape_cc_window(TapeCC* cc)
     }
 }
 
+// The types read ahead of typeof's and __auto_type's specifiers (c_tape_typeof.c, #4249).
+static void tape_cc_typeof_shift(TapeCC* cc, uint32_t keep);
+
 // More tokens where cc->pos is at the window's end. Tokens from cc->hold on (or from pos) stay, and those of the full
 // expression being compiled (cc->seq_start, c_tape_sequence.c).
 static __attribute__((noinline)) void tape_cc_refill(TapeCC* cc)
@@ -84,6 +87,10 @@ static __attribute__((noinline)) void tape_cc_refill(TapeCC* cc)
     }
     tape_cc_window(cc);
     cc->pos -= keep;
+    if (cc->typeof_count != 0)
+    {
+        tape_cc_typeof_shift(cc, keep);
+    }
     if (cc->hold != UINT32_MAX)
     {
         cc->hold -= keep;
@@ -2685,6 +2692,8 @@ typedef enum TapeSpecStep
     TAPE_SPEC_ATTRIBUTE        // an attribute list (the current token), which the caller reads
 } TapeSpecStep;
 
+static TapeSpecStep tape_cc_typeof_specifier(TapeCC* cc, TapeSpec* spec, uint32_t kind);
+
 // One specifier token, taken into `spec`. An attribute list is left to the caller: a type name inside a constant
 // has none, which keeps the constants an attribute reads from coming back here.
 static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
@@ -2786,34 +2795,9 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
             break;
         }
         case TAPE_KW_TYPEOF:
-        {
-            // typeof (GNU, C23) of a name alone: a variable's or a function's type as declared (an array's is the
-            // array's), or a typedef's. That is `extern __typeof(old) new`, musl's weak_alias. An expression or a
-            // type name there would need the expression's or the declarator's reader, which read specifiers
-            // themselves (the style has no recursion): the unit leaves the path.
-            const bool named = tape_cc_peek(cc, 1) == TAPE_LPAREN && tape_cc_peek(cc, 2) == TAPE_IDENT && tape_cc_peek(cc, 3) == TAPE_RPAREN;
-            const TapeValue* const binding = cc->bindings + (named ? cc->data[cc->pos + 2u] : 0u);
-            const bool typed = named && (binding->kind == TAPE_VALUE_LOCAL || binding->kind == TAPE_VALUE_GLOBAL || binding->kind == TAPE_VALUE_GLOBAL_GOT || binding->kind == TAPE_VALUE_TYPEDEF);
-            if (!typed || spec->bits != 0)
-            {
-                tape_cc_bail(cc, "typeof of anything but a declared name");
-                step = TAPE_SPEC_END;
-            }
-            else
-            {
-                spec->bits = BUSTER_TAPE_SPEC_OTHER;
-                spec->type = binding->type;
-                spec->own_const = (uint8_t)(binding->flags >> 7);
-#if BUSTER_TAPE_DWARF
-                spec->sugar = binding->kind == TAPE_VALUE_TYPEDEF ? binding->sym : 0u;
-#endif
-                cc->pos += 4;
-            }
-            break;
-        }
         case TAPE_KW_AUTO_TYPE:
-            tape_cc_bail(cc, "__auto_type");
-            step = TAPE_SPEC_END;
+            // typeof of a declared name, or a type read ahead of these specifiers (c_tape_typeof.c, #4249).
+            step = tape_cc_typeof_specifier(cc, spec, kind);
             break;
         case TAPE_KW_ALIGNAS:
             // An alignment the attribute reader takes (tape_cc_attributes), as it does `aligned`.
