@@ -5113,6 +5113,11 @@ static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* c
                 }
                 else if (initialized || (spec->storage != TAPE_STORAGE_EXTERN && (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_DEFINED) == 0))
                 {
+                    // (-Wextern-initializer, #4333, as an object's that isn't thread-local.)
+                    if (initialized && spec->storage == TAPE_STORAGE_EXTERN && !local)
+                    {
+                        tape_cc_bail_warning(cc, "an extern object with an initializer (-Wextern-initializer)");
+                    }
                     const TapeObjSym* const symbol = cc->compiled->syms + sym;
                     const uint32_t wanted = (symbol->extra_flags & BUSTER_TAPE_SYM_ARRAY_ALIGN) != 0 ? symbol->align : wanted_align;
                     tape_cc_define_thread(cc, sym, symbol->type, initialized, wanted);
@@ -6334,6 +6339,11 @@ static bool tape_cc_declaration(TapeCC* cc)
                 const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
                 if (initialized || spec.storage != TAPE_STORAGE_EXTERN)
                 {
+                    // An extern object's initializer at file scope: -Wextern-initializer (#4333).
+                    if (__builtin_expect(initialized && spec.storage == TAPE_STORAGE_EXTERN && !local, 0))
+                    {
+                        tape_cc_bail_warning(cc, "an extern object with an initializer (-Wextern-initializer)");
+                    }
                     if (local)
                     {
                         tape_cc_bail(cc, "an object with linkage defined in a block");

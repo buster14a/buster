@@ -4096,6 +4096,26 @@ static __attribute__((noinline, cold)) void tape_cc_binary_designators(TapeCC* c
     {
         tape_cc_bail_warning(cc, "an array or a function compared with null (-Wtautological-pointer-compare)");
     }
+    // An array made a pointer by + or - whose result is that pointer (beside an integer), the whole of sizeof's operand
+    // in its parentheses: -Wsizeof-array-decay (#4333), as clang's warnOnSizeofOnArrayDecay reads the operand's binary
+    // operator. (The comma's is tape_cc_comma_value's.) Wider: the operator lowest in those parentheses, which a later
+    // one may still take as its operand (`sizeof(a + 0 + 1)`, which clang lets be): the expression loop keeps the
+    // token's place to itself, so where the parentheses close isn't known here.
+    const uint32_t pointers = BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_ARRAY) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR);
+    const bool a_decayed = ca == TAPE_CLASS_ARRAY && (token == TAPE_PLUS || token == TAPE_MINUS) && !tape_class_in(cb, pointers);
+    const bool b_decayed = cb == TAPE_CLASS_ARRAY && token == TAPE_PLUS && !tape_class_in(ca, pointers);
+    if ((a_decayed || b_decayed) && cc->unevaluated != 0)
+    {
+        const TapeOp* op = cc->otop;
+        while (op > cc->ops && op->kind == TAPE_OP_PAREN && op->token == 0)
+        {
+            op -= 1;
+        }
+        if (op->kind == TAPE_OP_SIZEOF)
+        {
+            tape_cc_bail_warning(cc, "an array + or - made a pointer, as sizeof's operand (-Wsizeof-array-decay)");
+        }
+    }
 }
 
 // A binary operator's operands in a hint's operand (#4207), whose code isn't kept: a volatile object among them, which
@@ -4485,6 +4505,14 @@ static void tape_cc_unary(TapeCC* cc, uint32_t token, TapeValue* v)
         const uint32_t type = tape_arithmetic_type(promoted, v->type, BUSTER_TAPE_T_VOID);
         if (v->kind == TAPE_VALUE_IMM)
         {
+            // -INT_MIN or -LLONG_MIN: signed overflow, -Winteger-overflow's where it is evaluated (#4333), as the binary
+            // operators' (tape_const_questioned).
+            const int64_t least = promoted == TAPE_CLASS_I64 ? INT64_MIN : INT32_MIN;
+            if (__builtin_expect(token == TAPE_MINUS && (promoted == TAPE_CLASS_I32 || promoted == TAPE_CLASS_I64) && tape_imm_normalize(promoted, v->imm) == least, 0) &&
+                BUSTER_TAPE_LIVE(cc))
+            {
+                tape_cc_bail_warning(cc, "a constant's negation that overflows (-Winteger-overflow)");
+            }
             const int64_t value = token == TAPE_MINUS ? (int64_t)(0u - (uint64_t)v->imm) : (token == TAPE_TILDE ? ~v->imm : v->imm);
             v->imm = tape_imm_normalize(promoted, value);
         }

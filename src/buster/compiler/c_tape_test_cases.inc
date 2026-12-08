@@ -37,6 +37,13 @@
         .source_path = "tests/tape/zero-width-unions/runtime.c",
     },
     {
+        .name = "forms beside #4333's warnings that both paths compile silently, with warnings enabled",
+        .argument = 3,
+        .expected = 4294967352,
+        .source_path = "tests/tape/warnings/quiet-controls.c",
+        .loud = true,
+    },
+    {
         .name = "float constants just inside each integer bound fold as the host converts them (#4297)",
         .argument = 5,
         .expected = -6161608334357309859,

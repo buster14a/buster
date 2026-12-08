@@ -3693,6 +3693,8 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                         }
                         else if (top.token == TAPE_MINUS)
                         {
+                            // -INT_MIN or -LLONG_MIN overflows (-Winteger-overflow, #4333).
+                            v.questioned |= (uint8_t)(v.is_unsigned == 0 && v.value == (v.is_wide != 0 ? INT64_MIN : INT32_MIN));
                             v.value = (int64_t)(0u - (uint64_t)v.value);
                         }
                         else if (top.token == TAPE_TILDE)
