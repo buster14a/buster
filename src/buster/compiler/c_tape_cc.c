@@ -149,6 +149,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
     compiled->cf_protection = request != NULL ? (uint8_t)(request->cf_protection & 3u) : 0u;
     cc->stack_protector = request != NULL ? request->stack_protector : 0u;
     cc->stack_clash = request != NULL && request->stack_clash;
+    cc->gnu_inline = request != NULL && request->gnu_inline;
     // -fpatchable-function-entry (#4251): what goes before a function's push rbp, its FDE's first advance's.
     compiled->patchable_count = request != NULL ? request->patchable_count : 0u;
     compiled->patchable_offset = request != NULL ? request->patchable_offset : 0u;
@@ -3300,14 +3301,16 @@ static __attribute__((noinline, cold)) void tape_cc_block_linkage(TapeCC* cc, ui
 // A file-scope name declared again as another kind (a function's and an object's), or a C99 inline definition's
 // (tape_cc_inline_definition) declared again. A declaration that would make that definition external (one without
 // `inline`, or with a storage class) leaves the path: the definition would be emitted after all. A plain inline one, or a
-// block's, doesn't change it (C99 6.7.4p7 counts the file scope's).
+// block's, doesn't change it (C99 6.7.4p7 counts the file scope's). Under GNU's inline semantics (#4251) any file-scope
+// declaration of an extern inline definition's name leaves: clang makes the definition external for a later inline one
+// without extern, which the path doesn't tell from the others.
 static __attribute__((noinline, cold)) void tape_cc_symbol_again(TapeCC* cc, uint32_t sym, const TapeSpec* spec, bool is_function)
 {
     if (is_function != ((cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_FUNCTION) != 0))
     {
         tape_cc_bail(cc, "a name declared as a function and as an object");
     }
-    else if (cc->scope_depth == 0 && ((spec->flags & BUSTER_TAPE_SPEC_INLINE) == 0 || spec->storage != TAPE_STORAGE_NONE))
+    else if (cc->scope_depth == 0 && (cc->gnu_inline || (spec->flags & BUSTER_TAPE_SPEC_INLINE) == 0 || spec->storage != TAPE_STORAGE_NONE))
     {
         tape_cc_bail(cc, "a declaration that makes an earlier inline definition external");
     }
@@ -6692,7 +6695,10 @@ static bool tape_cc_declaration(TapeCC* cc)
                         // The body is the caller's to compile (tape_cc_compile): a block's declarations come here. A C99
                         // inline definition's is compiled under a symbol of its own (one that an earlier declaration
                         // made static is static: its name has internal linkage).
-                        const bool inline_definition = (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0 && spec.storage == TAPE_STORAGE_NONE &&
+                        // Under GNU's inline semantics (#4251) it is an extern inline one's, and a plain inline
+                        // definition is external.
+                        const bool inline_definition = (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0 &&
+                                                       spec.storage == (cc->gnu_inline ? TAPE_STORAGE_EXTERN : TAPE_STORAGE_NONE) &&
                                                        (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_STATIC) == 0;
                         cc->pending_function = true;
                         cc->pending_sym = __builtin_expect(inline_definition, 0) ? tape_cc_inline_definition(cc, sym, name) : sym;

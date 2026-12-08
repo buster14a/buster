@@ -18470,6 +18470,8 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
         .stack_protector = check_driver_tape_stack_protector(&options->predefines),
         .stack_clash = predefines_stack_clash(&options->predefines),
         .c23 = options->language.standard >= 2023,
+        .c89 = options->language.standard < 1999,
+        .gnu_inline = predefines_gnu_inline(&options->predefines, options->language),
         .strict_iso = !options->language.gnu,
         .no_gnu_keywords = !c_language_gnu_keywords(options->language),
         .trigraphs = options->trigraphs,
@@ -19690,8 +19692,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !emit_window_seen && !parse_tile_seen && !lanes->deferred_lowering &&
             !lanes->tier0_no_inline && !lanes->tier0_no_hold && !lanes->tier0_inline_shapes &&
             lanes->helper_forms == 0 && getenv("BUSTER_TEST_NODE_BODIES") == NULL &&
-            !selection_census && !branch_truth_census && !provisional_selection && !windowed_loop && !shared_parts && !helper_report &&
-            options.language.standard >= 1999 && !predefines_gnu_inline(&options.predefines, options.language);
+            !selection_census && !branch_truth_census && !provisional_selection && !windowed_loop && !shared_parts && !helper_report;
         // (#4251: a command reaches this only once check_request_refusal has accepted it, which refuses, wherever code is
         // emitted, the sanitizers, coverage, OpenMP, -fblocks, -ffunction-sections, -fdata-sections, -fshort-enums,
         // -fpack-struct and -fshort-wchar: none of them is a term here. -fno-omit-frame-pointer isn't either: the path's

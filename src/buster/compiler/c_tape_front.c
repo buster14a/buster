@@ -10638,6 +10638,12 @@ static void front_file_enter(TapeFront* F, uint32_t info_index, bool synthetic)
             // Where trigraphs are replaced, a file that has one isn't this front's.
             front_bail(F, "a trigraph");
         }
+        else if (__builtin_expect(F->request->c89 && F->request->strict_iso, 0) && memmem(file->cursor.start, (size_t)(file->cursor.end - file->cursor.start), "//", 2) != NULL)
+        {
+            // -std=c89 and -std=c90 have no line comments (#4251): `a //* */ b` is a division there. A file with a
+            // `//` anywhere, in a literal or a comment too, isn't this front's.
+            front_bail(F, "a // where C89 has no line comments");
+        }
     }
 }
 
@@ -14940,7 +14946,7 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
             (void)madvise((void*)start, (uint64_t)(F->text + end - start), BUSTER_TAPE_MADV_POPULATE_WRITE);
         }
     }
-    ok = ok && tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23);
+    ok = ok && tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23, !request->c89);
     if (ok)
     {
         F->keyword_count = tape->idents.count;

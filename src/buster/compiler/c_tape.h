@@ -144,6 +144,10 @@ struct CTapeRequest
     bool stack_clash;                // -fstack-clash-protection (#4251): a frame of a page or more is grown a page at a
                                      // time, each page written
     bool c23;
+    bool c89;                        // a standard before C99 (#4251): `restrict` is an identifier, and `inline` is one
+                                     // without GNU's keywords, whose line comments a unit with `//` leaves for
+    bool gnu_inline;                 // GNU's inline semantics (-std=gnu89, -fgnu89-inline: predefines_gnu_inline): an
+                                     // extern inline definition is the one not emitted, a plain inline one external
     bool strict_iso;                 // -std=cNN without GNU's extensions: `, ## __VA_ARGS__` and main as clang has them there
     bool no_gnu_keywords;            // asm, and typeof before C23, are identifiers (-std=cNN, -fno-gnu-keywords, -fno-asm)
     bool trigraphs;                  // trigraphs are replaced (-std=c99/c11/c17, -trigraphs): a unit that has one leaves

@@ -163,6 +163,14 @@ frame a page at a time, writing each, then the rest, and jumps back, as the full
 frame of a few pages, and starts past 4,096). `test-tape`'s `tape_test_stack_clash` reads which functions probe and runs
 frames of 20,000 and 200,000 bytes.
 
+A standard before C99 and `-fgnu89-inline` are the path's (#4251). Before C99 `restrict` is an identifier, and so is
+`inline` but in GNU's modes (`tape_idents_keywords`, as clang's keyword table has them); `-std=c89` and
+`-std=iso9899:199409` have no line comments, so a file with a `//` anywhere leaves the path, as one with a trigraph
+does where they are replaced. Under GNU's inline semantics (`CTapeRequest.gnu_inline`: `-std=gnu89`, `-fgnu89-inline`)
+a plain inline definition is external and an extern inline one is the one not emitted (`tape_cc_inline_definition`);
+any later file-scope declaration of such a name leaves. `test-tape`'s `tape_test_old_standards` covers each and runs
+the units it writes.
+
 A `-c` of several inputs sends each of its C source files to the path on the
 lane that takes the unit (#3817's step 2, [the driver's
 paths](driver.md#a-plain--cs-paths-3820)): a unit's object is its plain `-c`'s,

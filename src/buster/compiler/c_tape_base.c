@@ -370,9 +370,13 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
 
 // Every spelling of every keyword, in GNU C17: the identifier table starts with them, each slot's kind the keyword's.
 // `asm` and `typeof` are GNU's (a strict -std=cNN leaves them identifiers: BUSTER_TAPE_KEYWORD_GNU), and the C23
-// spellings are keywords from C23 (BUSTER_TAPE_KEYWORD_C23).
+// spellings are keywords from C23 (BUSTER_TAPE_KEYWORD_C23). Before C99 (#4251) `restrict` is an identifier
+// (BUSTER_TAPE_KEYWORD_C99) and `inline` one but in GNU's modes (BUSTER_TAPE_KEYWORD_C99_GNU), as clang's table has
+// them.
 #define BUSTER_TAPE_KEYWORD_GNU 1u
 #define BUSTER_TAPE_KEYWORD_C23 2u
+#define BUSTER_TAPE_KEYWORD_C99 3u
+#define BUSTER_TAPE_KEYWORD_C99_GNU 4u
 
 typedef struct TapeKeyword TapeKeyword;
 struct TapeKeyword
@@ -418,7 +422,7 @@ static const TapeKeyword tape_keywords[] = {
     BUSTER_TAPE_KW("volatile", TAPE_KW_VOLATILE, 0),
     BUSTER_TAPE_KW("__volatile", TAPE_KW_VOLATILE, 0),
     BUSTER_TAPE_KW("__volatile__", TAPE_KW_VOLATILE, 0),
-    BUSTER_TAPE_KW("restrict", TAPE_KW_RESTRICT, 0),
+    BUSTER_TAPE_KW("restrict", TAPE_KW_RESTRICT, BUSTER_TAPE_KEYWORD_C99),
     BUSTER_TAPE_KW("__restrict", TAPE_KW_RESTRICT, 0),
     BUSTER_TAPE_KW("__restrict__", TAPE_KW_RESTRICT, 0),
     BUSTER_TAPE_KW("_Atomic", TAPE_KW_ATOMIC, 0),
@@ -427,7 +431,7 @@ static const TapeKeyword tape_keywords[] = {
     BUSTER_TAPE_KW("static", TAPE_KW_STATIC, 0),
     BUSTER_TAPE_KW("auto", TAPE_KW_AUTO, 0),
     BUSTER_TAPE_KW("register", TAPE_KW_REGISTER, 0),
-    BUSTER_TAPE_KW("inline", TAPE_KW_INLINE, 0),
+    BUSTER_TAPE_KW("inline", TAPE_KW_INLINE, BUSTER_TAPE_KEYWORD_C99_GNU),
     BUSTER_TAPE_KW("__inline", TAPE_KW_INLINE, 0),
     BUSTER_TAPE_KW("__inline__", TAPE_KW_INLINE, 0),
     BUSTER_TAPE_KW("_Noreturn", TAPE_KW_NORETURN, 0),
@@ -1211,7 +1215,7 @@ static inline uint32_t tape_ident_length(const TapeIdents* idents, uint32_t id)
 
 // The keywords, each spelling a slot with its kind. `gnu` has `asm` and `typeof`, `c23` the C23 spellings.
 // Batched 4-wide VAESENC4 hashing + parallel slot prefetch + direct insertion into the fresh table (#3743).
-static bool tape_idents_keywords(TapeIdents* idents, bool gnu, bool c23)
+static bool tape_idents_keywords(TapeIdents* idents, bool gnu, bool c23, bool c99)
 {
     bool ok = true;
     if (idents->count == 0 && idents->capacity >= 1024u)
@@ -1222,6 +1226,7 @@ static bool tape_idents_keywords(TapeIdents* idents, bool gnu, bool c23)
         {
             const TapeKeyword* const kw = tape_keywords + i;
             if (kw->when == 0 || (kw->when == BUSTER_TAPE_KEYWORD_GNU && gnu) || (kw->when == BUSTER_TAPE_KEYWORD_C23 && c23) ||
+                (kw->when == BUSTER_TAPE_KEYWORD_C99 && c99) || (kw->when == BUSTER_TAPE_KEYWORD_C99_GNU && (c99 || gnu)) ||
                 (kw->kind == TAPE_KW_TYPEOF && c23))
             {
                 picked[n] = (uint8_t)i;

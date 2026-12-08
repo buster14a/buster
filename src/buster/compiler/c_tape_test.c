@@ -8832,6 +8832,91 @@ static bool tape_test_stack_clash(TapeTestPaths* paths, const char* tape_log)
     return ok;
 }
 
+// A standard before C99 and GNU's inline semantics (#4251): the path takes the commands. Under -std=c89 `restrict` and
+// `inline` are identifiers and a unit with `//` leaves (C89 has no line comments: `4 //* */ 2` is 2 there); under
+// -std=gnu89 `inline` is a keyword and `restrict` still an identifier. Under GNU's inline semantics (-std=gnu89,
+// -fgnu89-inline) a plain inline definition is external and an extern inline one isn't emitted, C99's the other way
+// round; a later declaration of an extern inline definition's name leaves. Each unit's symbols are read as clang
+// makes them, and each written one runs.
+static bool tape_test_old_standards(TapeTestPaths* paths, const char* tape_log)
+{
+#define BUSTER_TAPE_TEST_INLINE "inline long plain(long x) { return x + 1; }\nextern inline long outer(long x) { return x + 100; }\nlong run(long x) { return plain(x) + 20; }\n"
+    static const struct
+    {
+        const char* name;
+        const char* options[2];
+        const char* source;
+        const char* reason;     // NULL: written
+        int64_t result;         // run(5)
+        int8_t plain_defined;   // whether `plain` and `outer` are global definitions (-1: not looked at)
+        int8_t outer_defined;
+    } cases[] = {
+        { "C89's identifiers", { "-std=c89", NULL }, "static long restrict = 2;\nlong run(long inline) { return inline + restrict; }\n", NULL, 7, -1, -1 },
+        { "C89's division where C99 has a comment", { "-std=c89", NULL }, "static long a = 4 //* */ 2\n;\nlong run(long x) { return x + a; }\n", "no line comments", 0, -1, -1 },
+        { "C94's too", { "-std=iso9899:199409", NULL }, "long run(long x) { return x; } // done\n", "no line comments", 0, -1, -1 },
+        { "GNU89's comment", { "-std=gnu89", NULL }, "static long a = 4 //* */ 2\n;\nlong run(long x) { return x + a; }\n", NULL, 9, -1, -1 },
+        { "GNU89's restrict, an identifier", { "-std=gnu89", NULL }, "static long restrict = 2;\nlong run(long x) { return x + restrict; }\n", NULL, 7, -1, -1 },
+        { "GNU89's inline definitions", { "-std=gnu89", NULL }, BUSTER_TAPE_TEST_INLINE, NULL, 26, 1, 0 },
+        { "-fgnu89-inline's", { "-fgnu89-inline", NULL }, BUSTER_TAPE_TEST_INLINE, NULL, 26, 1, 0 },
+        { "C99's", { "-std=c99", NULL }, "inline long plain(long x) { return x + 1; }\nextern inline long outer(long x) { return x + 100; }\nlong run(long x) { return outer(x) + 1; }\n", NULL, 106, 0, 1 },
+        { "-fgnu89-inline -fno-gnu89-inline", { "-fgnu89-inline", "-fno-gnu89-inline" }, "inline long plain(long x) { return x + 1; }\nextern inline long outer(long x) { return x + 100; }\nlong run(long x) { return outer(x) + 1; }\n", NULL, 106, 0, 1 },
+        { "an extern inline definition declared again", { "-std=gnu89", NULL }, "extern inline long outer(long x) { return x + 100; }\nlong outer(long x);\nlong run(long x) { return x; }\n", "makes an earlier inline definition external", 0, -1, -1 },
+    };
+#undef BUSTER_TAPE_TEST_INLINE
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[8] = { (char*)"buster", (char*)"-c" };
+        int count = 2;
+        for (uint32_t o = 0; o < 2 && cases[i].options[o] != NULL; o += 1)
+        {
+            arguments[count++] = (char*)cases[i].options[o];
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        const int status = tape_test_write(paths->source, cases[i].source, strlen(cases[i].source)) ? tape_test_driver_quiet(arguments, count, tape_log) : -1;
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, cases[i].reason, &has_reason);
+        bool passed = cases[i].reason == NULL ? status == 0 && by_tape && lines == 0 : !by_tape && lines == 1u && has_reason;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: old standards, %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].name, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, has_reason ? "" : " (not the expected one)");
+        }
+        for (uint32_t k = 0; passed && k < 2; k += 1)
+        {
+            const int8_t expected = k == 0 ? cases[i].plain_defined : cases[i].outer_defined;
+            Elf64_Sym symbol;
+            memset(&symbol, 0, sizeof(symbol));
+            bool global_definition = false;
+            // (The path keeps a local symbol of an inline definition's body: the global one is looked for.)
+            const char* const name = k == 0 ? "plain" : "outer";
+            if (tape_test_typed_symbol(object, size, name, STT_FUNC, &symbol))
+            {
+                global_definition = ELF64_ST_BIND(symbol.st_info) == STB_GLOBAL && symbol.st_shndx != SHN_UNDEF;
+            }
+            passed = expected < 0 || global_definition == (expected == 1);
+            if (!passed)
+            {
+                fprintf(stderr, "test-tape: old standards, %s: %s is %s\n", cases[i].name, name, global_definition ? "a global definition" : "not a global definition");
+            }
+        }
+        if (passed && cases[i].reason == NULL)
+        {
+            passed = tape_test_call(object, size, cases[i].name, 5, cases[i].result);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
 // #4196: a volatile object is accessed once, at its own width, wherever its value is taken (C17 6.7.3p7): discarded,
 // narrowed, tested, passed, an operand of `!`, `?:`, `,`, `&&`, `||` or a statement expression, a member, a
 // bit-field. A program's result can't tell (a narrower read gives the same one), so the test counts its accesses.
@@ -11034,6 +11119,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_patchable(&paths, tape_log);
         driver = driver && tape_test_stack_protector(&paths, tape_log, cross_check);
         driver = driver && tape_test_stack_clash(&paths, tape_log);
+        driver = driver && tape_test_old_standards(&paths, tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);
