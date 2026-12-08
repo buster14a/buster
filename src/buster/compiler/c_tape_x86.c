@@ -823,6 +823,7 @@ struct TapeCC
     uint32_t label_ref_count;
     uint32_t label_ref_capacity;
     uint32_t asm_local_count;
+    uint32_t asm_unique;       // the asm statements compiled so far: %='s number (c_tape_asm.c)
     bool computed_gotos;       // the function has a `goto *`,
     bool label_addresses;      // and a `&&name`
 

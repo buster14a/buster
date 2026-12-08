@@ -1910,6 +1910,7 @@ static int tape_debug_compile(const TapeTestPaths* paths, uint32_t window_tokens
         .tape_pipe = tape_test_pipe,
         .tape_pipe_thread = tape_test_pipe_thread,
         .out_bail_reason = bail,
+        .assemble = c_tape_assemble,
     };
     *bail = NULL;
     (void)unlink(paths->object);

@@ -3765,6 +3765,45 @@
           "}\n",
     },
     {
+        .name = "inline assembly in general (#4247): fixed and chosen registers, named operands, a constant, memory through a pointer, a flag output, a matching input zero-extended, XMM and x87 operands, a local label and an asm goto",
+        .argument = 5,
+        .expected = INT64_C(3513196),
+        .source =
+          "static long mixed(long x, long* p)\n"
+          "{\n"
+          "    long a = x, b = x * 3, out;\n"
+          "    __asm__(\"leaq (%1,%2,2), %0\" : \"=r\"(out) : \"a\"(a), \"b\"(b));\n"
+          "    int narrow = (int)x;\n"
+          "    __asm__(\"addl %[k], %[v]\" : [v] \"+r\"(narrow) : [k] \"rI\"(7));\n"
+          "    __asm__(\"addq %1, %0\" : \"+m\"(*p) : \"r\"(x));\n"
+          "    _Bool zero;\n"
+          "    __asm__(\"testq %1, %1\" : \"=@ccz\"(zero) : \"r\"(x - 5));\n"
+          "    long wide;\n"
+          "    __asm__(\"\" : \"=r\"(wide) : \"0\"((signed char)-x));\n"
+          "    double d = (double)x;\n"
+          "    __asm__(\"addsd %1, %0\" : \"+x\"(d) : \"x\"(0.5));\n"
+          "    long double v = (long double)x - 9.0L;\n"
+          "    __asm__(\"fabs\" : \"+t\"(v));\n"
+          "    int count = 0, n = (int)(x & 3) + 1;\n"
+          "    __asm__(\"1:\\n\\taddl $5, %0\\n\\tdecl %1\\n\\tjnz 1b\" : \"+r\"(count), \"+r\"(n) : : \"cc\");\n"
+          "    return out * 100000 + narrow * 1000 + *p * 10 + zero + wide * 3 + (long)(d * 2) * 7 + (long)v * 11 + count * 13;\n"
+          "}\n"
+          "static int which(int x)\n"
+          "{\n"
+          "    __asm__ goto(\"cmpl $2, %0\\n\\tje %l[two]\\n\\tjg %l1\" : : \"r\"(x) : \"cc\" : two, more);\n"
+          "    return 1;\n"
+          "two:\n"
+          "    return 20;\n"
+          "more:\n"
+          "    return 300;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long kept = x * 2;\n"
+          "    return mixed(x, &kept) + which((int)x) + which((int)x - 3) + which((int)x - 4);\n"
+          "}\n",
+    },
+    {
         .name = "inline assembly: system calls, atomics and the thread pointer",
         .argument = 5,
         .expected = 607175292,

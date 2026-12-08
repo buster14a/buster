@@ -286,9 +286,13 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   One is inline assembly as musl's headers have it: system calls of no,
   three and six arguments (the last through locals declared in `r10`, `r8`
   and `r9`), every atomic at 4 and at 8 bytes, `bsf` and `bsr`, the thread
-  pointer and the empty barrier. Eight faults planted in its rows (an
-  operand's width, two registers swapped, an instruction's half left out, a
-  register variable not followed, an output not kept) each fail it. One is
+  pointer and the empty barrier (eight faults planted in the table of
+  templates that #4247 replaced each failed it). Another is inline assembly
+  in general (#4247): fixed and chosen registers, named operands, a
+  constant, memory through a pointer, a flag output, a matching input
+  zero-extended, XMM and x87 operands, a local label and an asm goto; and
+  `tests/tape/inline-assembly/general.c`, which the correctness row runs
+  against clang's object, has the rest of what the path places. One is
   `typeof` of names (a variable's, an array's, which does not decay, a
   typedef's, with a declarator after it), aliases of a function, of an
   object and of a static function, and a protected function.
@@ -674,7 +678,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   piped compiles (above) run in the same rows.
 - **The driver's order.** Where the test runs in the compiler itself, three
   command lines by the driver, each in a child of the test's, on a unit the
-  path leaves (an asm statement that is no template of this path's table): a
+  path leaves (an asm statement whose template aligns its code, #4247): a
   plain `-c` gives this path's log of reasons a line and the object is the full
   pipeline's; `--no-tape` gives the log nothing; `-MD` gives it the line and the
   full pipeline writes the rule's file; `-g` gives it nothing, and `--tape -g`
@@ -710,9 +714,10 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   windows of one token. Five are labels' addresses it doesn't take: outside a function,
   of a label the function doesn't define, a difference of two in a static
   initializer, a computed goto of an integer, and one in a function that
-  takes no label's address (clang's error). Three are inline assembly: a
-  template without a row, operands that aren't its row's, a register output
-  that isn't a local. Three are aliases clang has an error for: of a name the
+  takes no label's address (clang's error). Six are inline assembly (#4247): a
+  template the assembler refuses (`outb`), an x87 operand of any register
+  (`f`), a call of a symbol and a label the object would name (no symbol is
+  placed), a register variable of `ah`, and an asm goto under a cleanup. Three are aliases clang has an error for: of a name the
   unit only declares, a definition that is also one, and one by the C name
   of a function whose symbol has another. Two are `typeof` of an expression
   and of a type name that isn't a typedef's; one is `__auto_type`. Three are
@@ -767,7 +772,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   opening, with an `#else` inside the comment that would be read), and an `R`
   before a quote (a raw string's start; the tests compile with raw strings
   on, as GNU C does). Five are where the RAD Debugger's features stop: a
-  `vector_size` on a member, an asm statement it doesn't recognize, a packed
+  `vector_size` on a member, an asm statement that aligns its code, a packed
   bit-field across more than eight bytes, a compound literal in a static
   object's initializer, and a `for` inside a statement expression. Seven
   are warnings that `-w` turns off, compiled without it, as no other
@@ -973,7 +978,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 725 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 767 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -984,13 +989,14 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write printing what the full pipeline prints; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 725 (713 until #4352's unit, which joins the tests/ tree, took 1; 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
+  files") holds `tests/` at 0 and 767 (725 until #4247's inline assembly took 41 of `tests/`'s asm units and its own
+  `tests/tape/inline-assembly/general.c`; 713 until #4352's unit, which joins the tests/ tree, took 1; 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
   pragmas and the fixtures merged meanwhile took 39, 639 until #4248's pack, eval_method, `__builtin_constant_p` and
   weak alias forms took 12, 651 before #4403's two said units, 653 until #4383, whose catalog's silent library
   declarations it took with the units written since, 673 until the units written since then took 33, 706 until #4351's
   attribute units, 709 after them, 711 with #4377's atomic-alignment units `void-pointer-cast.c` and
   `cas16-aligned-list.c`, in 5,715 files, and 713 with #4345's two, its `tests/tape/pretty-function/signatures.c`
-  among them, and 725 now, 11 of them #4293's writing fortify fixtures) and c-testsuite's programs at 0 and 197: since step 1's checks
+  among them, and 725 then, 11 of them #4293's writing fortify fixtures) and c-testsuite's programs at 0 and 197: since step 1's checks
   (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
@@ -1017,10 +1023,11 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 724 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two; an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 766 and 1 (724 until #4247's inline assembly; 705 until #4351's attribute units, 708 after them, 710 until #4345's two; an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
-  and 197 (with `-g --tape` too; 198 until #4383's `00025.c` left, as above), musl's `src/` at 0 and 1,372 with its
-  build's options (1,153 silent units and the 219 whose `-S` says what their `-c` says, #4403), and SQLite's
+  and 197 (with `-g --tape` too; 198 until #4383's `00025.c` left, as above), musl's `src/` at 0 and 1,389 with its
+  build's options (1,372 until #4247's inline assembly took 17: `src/thread/__unmapself.c` and other architectures' files; 1,153 silent units and the 219 whose `-S` says what
+  their `-c` says at #4403), and SQLite's
   two files at 0 and 1 (`shell.c` leaves the path) with the differential's. Lua 5.4.8's 34 files hold too (with `-g --tape` as well), out of the inventory: the
   frozen corpus doesn't have them.
 
