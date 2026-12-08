@@ -1178,14 +1178,20 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **`#pragma weak`** (#4248, `tape_cc_pragma_weak`): `NAME` makes the name's symbol weak from its declaration at the
   pragma or else its first later one, as clang's Sema does; `ALIAS = TARGET` also declares ALIAS as a clone of
   TARGET's declaration (at the pragma, or at TARGET's first declaration) and the unit's end makes ALIAS a weak symbol
-  at TARGET's place (the alias attribute's writer). What clang decides otherwise leaves: a name nothing declares
+  at TARGET's place (the alias attribute's writer). Where nothing declared ALIAS before its clone, the clone is its
+  declaration (`tape_cc_weak_clone` binds the name to the weak symbol, `TapeWeakAlias.cloned`'s 8), of TARGET's type
+  and kind, which later code uses and declares again as clang's does (`_Static_assert(sizeof(alias) == ...)`, a call,
+  an address, `extern` again). An own declaration of another type that nothing uses gives way to TARGET's: clang's
+  alias is TARGET's, of its type and kind. What clang decides otherwise leaves: a name nothing declares
   (its warning, nothing under `-w`), a pragma after the name's definition or use (clang passes over it, the symbol's
   linkage fixed where it was first emitted), a static name's, one inside a function, an alias named twice by functions'
   clones (clang's overload set) or declared after two clones (clang's error), an alias
-  declared with a type other than its target's or defined, a target the unit doesn't define or names by an asm
-  label (the full pipeline looks it up by its C name), and an alias's use or declaration after a clone made beside
-  its own declaration, or a function's alias declared after its clone (an overload set to clang, a use ambiguous and a
-  declaration in conflict: the alias's binding is taken away, so the use leaves as an undeclared name's).
+  declared with a type other than its target's and used (clang's calls take the alias's type), or defined, a target the
+  unit doesn't define or names by an asm label (the full pipeline looks it up by its C name), an alias whose name is a
+  typedef's or an enumerator's (an ambiguous reference to clang), and an alias's use or declaration after a clone made
+  beside its own declaration (an overload set to clang, a use ambiguous and a declaration in conflict: the alias's
+  binding is taken away, so the use leaves as an undeclared name's, and `tape_cc_weak_again` leaves at a declaration).
+  test-tape's `#pragma weak clones` program runs the clone-declared forms against clang's symbols and result.
   An alias named twice by objects' clones is the one clang emits, the clone made first (at the pragma where its
   target was declared, or else at the target's declaration: `TapeWeakAlias.cloned` keeps the order), and the other is
   passed over whatever its target (`CodeGenModule::EmitAliasDefinition` passes over a name already defined).

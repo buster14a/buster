@@ -677,13 +677,15 @@ struct TapeScan
     uint32_t whole;            // nothing follows the tokens: a set-aside body's
 };
 // A #pragma weak ALIAS = TARGET (#4248): the two identifiers, and whether ALIAS's clone of TARGET's declaration is made
-// (1), a function's (2), beside a declaration of its own (4) (tape_cc_weak_clone).
+// (1), a function's (2), beside a declaration of its own (4), or the declaration that binds ALIAS's name (8)
+// (tape_cc_weak_clone).
 typedef struct TapeWeakAlias TapeWeakAlias;
 struct TapeWeakAlias
 {
     uint32_t name;
     uint32_t target;
-    uint32_t cloned;           // 1 once cloned, 2 a function's, 4 beside a declaration of its own; the clone's order above
+    uint32_t cloned;           // 1 once cloned, 2 a function's, 4 beside a declaration of its own, 8 binding the name;
+                               // the clone's order above
 };
 
 typedef struct TapeCC TapeCC;

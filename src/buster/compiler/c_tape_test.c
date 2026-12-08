@@ -1081,8 +1081,9 @@ static const TapeTestRefusal tape_test_refusals[] = {
     },
     // #pragma weak's forms the path leaves (#4248): clang's warning of a name nothing declares (nothing under -w), a
     // pragma after the name's definition or use (which clang passes over), an alias declared with another type than
-    // its target's (clang's overload set), an alias named twice by functions' clones or declared after two clones, and
-    // a use of a function's alias after its clone.
+    // its target's and used (whose calls clang makes by the alias's type), an alias named twice by functions' clones
+    // or declared after two clones, a function's alias declared before its clone and used or declared again (clang's
+    // overload set), and an alias whose name is an enumerator's.
     {
         .name = "a #pragma weak of a name nothing declares",
         .source = "#pragma weak missing\nlong run(long x)\n{\n    return x;\n}\n",
@@ -1100,9 +1101,9 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "defined or used before it",
     },
     {
-        .name = "a #pragma weak alias declared with another type than its target's",
-        .source = "long alias(int v);\nint target(double v)\n{\n    return v != 0;\n}\n#pragma weak alias = target\nlong run(long x)\n{\n    return x;\n}\n",
-        .reason = "declared otherwise than its target",
+        .name = "a #pragma weak alias declared with another type than its target's and used",
+        .source = "long alias(int v);\n#pragma weak alias = target\nlong run(long x)\n{\n    return x + alias(2);\n}\nint target(double v)\n{\n    return v != 0;\n}\n",
+        .reason = "declared otherwise than its target and used",
     },
     {
         .name = "a #pragma weak alias named twice by functions' clones (clang's overload set)",
@@ -1113,6 +1114,16 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a #pragma weak alias declared after two of its clones (clang's error)",
         .source = "long early = 7;\nlong late = 9;\n#pragma weak alias = early\n#pragma weak alias = late\nextern long alias;\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "declared after two of its clones",
+    },
+    {
+        .name = "a function's #pragma weak alias declared again after a clone beside its own (clang's ambiguous call)",
+        .source = "long target(long v)\n{\n    return v + 1;\n}\nlong alias(long v);\n#pragma weak alias = target\nlong alias(long v);\nlong run(long x)\n{\n    return alias(x);\n}\n",
+        .reason = "declared again after its clone",
+    },
+    {
+        .name = "a #pragma weak alias whose name is an enumerator's (clang's ambiguous reference)",
+        .source = "enum { alias = 3 };\nlong target = 1;\n#pragma weak alias = target\nlong run(long x)\n{\n    return x + alias;\n}\n",
+        .reason = "a typedef's, an enumerator's or a block's",
     },
     {
         .name = "a use of a function's #pragma weak alias after its clone",
@@ -7593,6 +7604,51 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         if (object != NULL && !passed)
         {
             fprintf(stderr, "test-tape: #pragma weak aliases named twice: %s\n", found ? "an alias isn't at the target clang chose" : "an object has no symbol");
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    // #pragma weak aliases their clones declare (#4248): a name nothing declared before its clone is the clone's, of
+    // its target's type and kind, which the unit uses and declares again; a declaration of its own of another type that
+    // nothing uses gives way to the target's. The symbols and the run's 41 are clang's (at -O0, at -O2 and under its
+    // undefined-behaviour sanitizer).
+    if (started)
+    {
+        static const char source[] =
+            "long function(long v) { return v + 5; }\n"
+            "#pragma weak call = function\n"
+            "long array[2] = { 3, 4 };\n"
+            "#pragma weak data = array\n"
+            "long (*saved)(long) = call;\n"
+            "long (*saved_array)[2] = &data;\n"
+            "_Static_assert(sizeof(data) == sizeof(array), \"the clone has the target's type\");\n"
+            "extern long data[2];\n"
+            "long call(long v);\n"
+            "long object = 6;\n"
+            "extern int other;\n"
+            "#pragma weak other = object\n"
+            "long run(long x)\n"
+            "{\n"
+            "    return call(x) + saved(x) + data[0] + (*saved_array)[1] + array[1];\n"
+            "}\n";
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "#pragma weak clones", &size) : NULL;
+        Elf64_Sym function;
+        Elf64_Sym call;
+        Elf64_Sym array;
+        Elf64_Sym data;
+        Elf64_Sym target;
+        Elf64_Sym other;
+        const bool found = object != NULL && tape_test_function_symbol(object, size, "function", &function) && tape_test_function_symbol(object, size, "call", &call) &&
+                           tape_test_typed_symbol(object, size, "array", STT_OBJECT, &array) && tape_test_typed_symbol(object, size, "data", STT_OBJECT, &data) &&
+                           tape_test_typed_symbol(object, size, "object", STT_OBJECT, &target) && tape_test_typed_symbol(object, size, "other", STT_OBJECT, &other);
+        const bool passed = found && ELF64_ST_BIND(call.st_info) == STB_WEAK && call.st_value == function.st_value && call.st_size == function.st_size &&
+                            ELF64_ST_BIND(data.st_info) == STB_WEAK && data.st_value == array.st_value && data.st_shndx == array.st_shndx && data.st_size == 16u &&
+                            ELF64_ST_BIND(other.st_info) == STB_WEAK && other.st_value == target.st_value && other.st_shndx == target.st_shndx && other.st_size == 8u &&
+                            tape_test_call(object, size, "#pragma weak clones", 10, 41);
+        if (object != NULL && !passed)
+        {
+            fprintf(stderr, "test-tape: #pragma weak clones: %s\n", found ? "an alias isn't its target's, or the run isn't clang's" : "a symbol is missing or of another kind");
         }
         free(object);
         ok = ok && passed;
