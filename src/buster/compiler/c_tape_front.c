@@ -292,6 +292,9 @@ struct FrontFile
     uint32_t line_number;
     uint32_t presumed;           // #line's name for the file: its string + 1, or 0
     uint8_t line_fixed;          // #line set the anchor: a place before it has no line
+#if BUSTER_TAPE_REPORT
+    uint32_t inclusion;          // the reporting variant's: its place among the tape's inclusions (front_report_enter)
+#endif
 #if BUSTER_TAPE_DWARF
     // -g's own anchor, which only goes forward with the text the lexer has passed (__LINE__'s may be asked for a place
     // behind it), and the file its tokens are given: the file's own, or a #line's name's.
@@ -643,6 +646,17 @@ struct TapeFront
     uint16_t source_segment_file; // the file the raw segment's tokens came from
     uint16_t* source_file_slots;  // newest file index plus one by exact name, once #line needs a larger table
     uint32_t source_slot_count;
+#endif
+#if BUSTER_TAPE_REPORT
+    // The reporting variant's (front_report_*, #4403): the raw segment's tokens' places, beside its kinds; the raw
+    // sink's records whose tokens have theirs; the tape's tokens that have a place, or are known to have none; the
+    // inclusion the raw segment's text is; and the # of the #include whose file is being entered.
+    uint32_t* raw_places;
+    uint32_t raw_places_capacity;
+    uint32_t raw_placed;
+    uint32_t tape_placed;
+    uint32_t report_inclusion;
+    uint32_t report_include_at;
 #endif
     // The files being read, last: an empty unit reads three, and the rest of the 19 KB stack stays untouched after
     // the fields every unit writes (#3820).
@@ -2714,7 +2728,7 @@ static __attribute__((noinline)) uint8_t front_lex_names_text(TapeFront* F, Fron
             const __m256i v = tape_ident_first32(text + s, l);
             const __m128i key = _mm256_castsi256_si128(v);
             tile_keys[j] = key;
-            const uint32_t h = tape_ident_hash(_mm_xor_si128(key, _mm256_extracti128_si256(v, 1)), l);
+            const uint32_t h = tape_ident_name_hash(v, text + s, l);
             tile_hashes[j] = h;
             _mm_prefetch((const char*)(slots + (h & pmask)), _MM_HINT_T0);
         }
@@ -2769,7 +2783,7 @@ static __attribute__((noinline)) void front_lex_names_line(TapeFront* F, FrontSi
         const uint8_t* const q = text + s;
         const __m256i first32 = tape_ident_first32(q, length);
         const __m128i key = _mm256_castsi256_si128(first32);
-        const uint32_t hash = tape_ident_hash(tape_ident_fold(first32), length);
+        const uint32_t hash = tape_ident_name_hash(first32, q, length);
         const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
         const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
         const uint32_t differs_second = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
@@ -3683,7 +3697,7 @@ static inline __attribute__((always_inline)) void front_macro_bloom_add_id(TapeF
 {
     const TapeIdents* const idents = &F->tape->idents;
     const TapeIdentMeta* const m = idents->slots + idents->slot_of[id];
-    const uint32_t h = tape_ident_hash(tape_ident_fold(tape_ident_first32(idents->bytes + m->text, m->length)), m->length);
+    const uint32_t h = tape_ident_name_hash(tape_ident_first32(idents->bytes + m->text, m->length), idents->bytes + m->text, m->length);
     front_macro_bloom_set(F, h);
 }
 
@@ -5054,7 +5068,7 @@ static __attribute__((noinline)) bool front_define_lazy_batch(TapeFront* F, Fron
             {
                 const __m256i v = tape_ident_first32(b_name[j], b_len[j]);
                 const __m128i k0 = _mm256_castsi256_si128(v);
-                const uint32_t h = tape_ident_hash(_mm_xor_si128(k0, _mm256_extracti128_si256(v, 1)), b_len[j]);
+                const uint32_t h = tape_ident_name_hash(v, b_name[j], b_len[j]);
                 b_key[j] = k0;
                 b_hash[j] = h;
                 _mm_prefetch((const char*)(slots + (h & pmask)), _MM_HINT_T0);
@@ -5222,6 +5236,12 @@ static __attribute__((noinline, cold)) bool front_tape_grow(TapeFront* F, uint32
         ok = ok && front_reserve(F, &tape->lines, &capacity, tape->count, (uint64_t)tape->count + extra, 4, BUSTER_FRONT_SLACK);
         capacity = tape->capacity;
         ok = ok && front_reserve(F, &tape->line_files, &capacity, tape->count, (uint64_t)tape->count + extra, 2, BUSTER_FRONT_SLACK);
+#endif
+#if BUSTER_TAPE_REPORT
+        capacity = tape->capacity;
+        ok = ok && front_reserve(F, &tape->places, &capacity, tape->count, (uint64_t)tape->count + extra, 4, BUSTER_FRONT_SLACK);
+        capacity = tape->capacity;
+        ok = ok && front_reserve(F, &tape->origins, &capacity, tape->count, (uint64_t)tape->count + extra, 4, BUSTER_FRONT_SLACK);
 #endif
         if (ok)
         {
@@ -8936,6 +8956,121 @@ static __attribute__((noinline)) void front_skip(TapeFront* F, FrontFile* file, 
 
 static void front_include(TapeFront* F, FrontFile* file, const uint8_t* at, bool next);
 
+#if BUSTER_TAPE_REPORT
+// ---------------------------------------------------------------------------------------------------------------------
+// The reporting variant (#4403): where every token of the window was written (Tape.places, Tape.origins), for what
+// the generator says of it (c_tape_report.c). As -g's lines (front_source_*): the lexer keeps a record a block, so a
+// segment's tokens' places are made from the records once it is lexed, a compress a block; a segment's resolution
+// copies the places of the tokens it copies, and every other token of the tape (a macro's expansion's, a
+// directive's, whatever else puts one there) has none, which is what makes the variant leave a unit it can't speak
+// of exactly.
+
+// A file's lines or name are not its text's own from here on (a #line, a pragma that makes it a system header's):
+// nothing is said of its tokens.
+static void front_report_inexact(TapeFront* F, const FrontFile* file)
+{
+    Tape* const tape = F->tape;
+    if (file->inclusion < tape->inclusion_count)
+    {
+        tape->inclusions[file->inclusion].exact = 0;
+    }
+}
+
+// A file is entered: its inclusion, whose parent is the file whose #include entered it (F->report_include_at, the
+// directive's #). A file the command line named is the main file where it is the first, and inexact otherwise (a
+// forced include, the predefines: clang's place for them is no file's).
+static void front_report_enter(TapeFront* F, FrontFile* file, const FrontFileInfo* info, bool synthetic)
+{
+    Tape* const tape = F->tape;
+    file->inclusion = BUSTER_TAPE_INCLUSION_NONE;
+    if (front_reserve(F, &tape->inclusions, &tape->inclusion_capacity, tape->inclusion_count, (uint64_t)tape->inclusion_count + 1u, sizeof(TapeInclusion), 0))
+    {
+        const bool included = F->report_include_at != BUSTER_TAPE_PLACE_NONE && F->file_depth != 0;
+        const uint32_t parent = included ? F->files[F->file_depth - 1u].inclusion : BUSTER_TAPE_INCLUSION_NONE;
+        tape->inclusions[tape->inclusion_count] = (TapeInclusion){
+            .text = info->text,
+            .text_length = info->text_length,
+            .path = info->path,
+            .path_length = info->path_length,
+            .parent = parent,
+            .parent_place = included ? F->report_include_at : BUSTER_TAPE_PLACE_NONE,
+            .system = info->system,
+            .exact = (uint8_t)(!synthetic && (included ? parent != BUSTER_TAPE_INCLUSION_NONE : F->file_depth == 0)),
+        };
+        file->inclusion = tape->inclusion_count;
+        tape->inclusion_count += 1;
+    }
+}
+
+// The tape's tokens that have no place yet have none.
+static void front_report_fill(TapeFront* F)
+{
+    Tape* const tape = F->tape;
+    const uint32_t from = F->tape_placed;
+    const uint32_t to = tape->count;
+    if (from < to && tape->places != NULL)
+    {
+        // (Past `to` by less than a store: the arrays have the tape's room after what they hold.)
+        const __m512i none = _mm512_set1_epi32(-1);
+        for (uint32_t i = from; i < to; i += 16)
+        {
+            _mm512_storeu_si512(tape->places + i, none);
+            _mm512_storeu_si512(tape->origins + i, none);
+        }
+        F->tape_placed = to;
+    }
+}
+
+// A run of raw tokens was copied to the tape's end (its count not yet raised): their places with them, in the
+// segment's inclusion. What came onto the tape before the run without a place has none.
+static inline void front_report_run(TapeFront* F, uint32_t raw_first, uint32_t run)
+{
+    Tape* const tape = F->tape;
+    const uint32_t at = tape->count;
+    front_report_fill(F);
+    const __m512i origin = _mm512_set1_epi32((int)F->report_inclusion);
+    for (uint32_t i = 0; i < run; i += 16)
+    {
+        _mm512_storeu_si512(tape->places + at + i, _mm512_loadu_si512(F->raw_places + raw_first + i));
+        _mm512_storeu_si512(tape->origins + at + i, origin);
+    }
+    F->tape_placed = at + run;
+}
+
+// The places of the raw segment's tokens that have none yet: the records a lexer call just added, which are of
+// `file`'s text. (The last record placed before is done again, as front_source_lines does it: a literal may have
+// taken its prefix's identifier back and stand in its place.) A record is a block of 64 bytes and the bits of the
+// tokens that start in it: their places are the block's place and the bits' indices, compressed together.
+static void front_report_places(TapeFront* F, const FrontFile* file)
+{
+    const FrontSink* const raw = &F->raw;
+    F->report_inclusion = file->inclusion;
+    if (front_reserve(F, &F->raw_places, &F->raw_places_capacity, raw->capacity < F->raw_places_capacity ? raw->capacity : F->raw_places_capacity, raw->capacity, 4, BUSTER_FRONT_SLACK))
+    {
+        const __m512i indices = _mm512_set_epi64(0x3f3e3d3c3b3a3938ll, 0x3736353433323130ll, 0x2f2e2d2c2b2a2928ll, 0x2726252423222120ll, 0x1f1e1d1c1b1a1918ll, 0x1716151413121110ll, 0x0f0e0d0c0b0a0908ll,
+                                                 0x0706050403020100ll);
+        uint32_t* const raw_places = F->raw_places;
+        const FrontRecord* const records = raw->records;
+        for (uint32_t r = F->raw_placed != 0 ? F->raw_placed - 1u : 0; r < raw->record_count; r += 1)
+        {
+            const FrontRecord* const record = records + r;
+            const uint64_t starts = record->starts;
+            __m512i offsets = _mm512_maskz_compress_epi8((__mmask64)starts, indices);
+            const __m512i base = _mm512_set1_epi32((int)record->text);
+            const uint32_t count = (uint32_t)_mm_popcnt_u64(starts);
+            uint32_t* const out = raw_places + record->first;
+            _mm512_storeu_si512(out, _mm512_add_epi32(base, _mm512_cvtepu8_epi32(_mm512_castsi512_si128(offsets))));
+            for (uint32_t i = 16; i < count; i += 16)
+            {
+                offsets = _mm512_alignr_epi32(_mm512_setzero_si512(), offsets, 4);
+                _mm512_storeu_si512(out + i, _mm512_add_epi32(base, _mm512_cvtepu8_epi32(_mm512_castsi512_si128(offsets))));
+            }
+        }
+        F->raw_placed = raw->record_count;
+    }
+}
+#endif
+
 // #pragma pack's forms the generator lays out: push, pop, a packing of 1 (as the packed attribute lays a record out), 2,
 // 4, 8 or 16 (a cap on its members' alignment, #4248), or none (0 too). Each change is a TAPE_PRAGMA_PACK token with the
 // packing from there on; any other form leaves the unit (another packing is clang's warning, which ignores it).
@@ -9332,9 +9467,16 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     {
         file->system = 1;
         F->infos[file->info].system = 1;
+#if BUSTER_TAPE_REPORT
+        // (Its tokens before the pragma were no system header's: the reporting variant says nothing of either part.)
+        front_report_inexact(F, file);
+#endif
     }
     else if (compiler && strcmp(second, "diagnostic") == 0)
     {
+#if BUSTER_TAPE_REPORT
+        F->tape->report_mapped = true;
+#endif
         // Warnings are not this path's: a well-formed one changes nothing here; any other is clang's diagnostic.
         const char* const third = n >= 3 && front_kind_is_name(sink->kinds[2]) ? tape_ident_text(idents, sink->data[2]) : "";
         // (One that makes a warning an error would make this path, which gives no warnings, take what clang refuses;
@@ -9442,8 +9584,14 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     else if ((push || strcmp(first, "pop_macro") == 0) && n == 4 && sink->kinds[1] == TAPE_LPAREN && sink->kinds[2] == TAPE_STRING && sink->kinds[3] == TAPE_RPAREN)
     {
         const TapeString string = F->tape->strings[sink->data[2]];
-        const uint32_t id = front_intern(F, (const char*)(F->tape->string_bytes + string.offset), string.length);
-        if (id == 0)
+        const bool prefixed = string.prefix != 0 || (string.flags & BUSTER_TAPE_STRING_U8) != 0;
+        const uint32_t id = prefixed ? 0u : front_intern(F, (const char*)(F->tape->string_bytes + string.offset), string.length);
+        if (prefixed)
+        {
+            // A prefixed string is clang's error (#4332).
+            front_bail(F, "a push_macro or pop_macro of a prefixed string");
+        }
+        else if (id == 0)
         {
             front_bail(F, "the identifier table is full");
         }
@@ -9673,14 +9821,20 @@ static void front_directive(TapeFront* F, bool inside)
         {
             uint32_t name = 0;
             bool defined = false;
+            // (`defined` is no macro's name: clang's error, #4332.)
             if (!inside && F->poison_count == 0 && front_line_name_query(F, cursor, false, &name, &defined))
             {
-                if (name != 0)
+                if (__builtin_expect(name == F->id_defined, 0))
+                {
+                    front_bail(F, "an #undef the front doesn't take");
+                }
+                else if (name != 0)
                 {
                     front_undefine(F, name);
                 }
             }
-            else if (inside || front_lex_line(F, &F->line, cursor) != FRONT_STOP_LINE || F->line.count != 1 || !front_kind_is_name(F->line.kinds[0]))
+            else if (inside || front_lex_line(F, &F->line, cursor) != FRONT_STOP_LINE || F->line.count != 1 || !front_kind_is_name(F->line.kinds[0]) ||
+                     F->line.data[0] == F->id_defined)
             {
                 front_bail(F, "an #undef the front doesn't take");
             }
@@ -9738,6 +9892,9 @@ static void front_directive(TapeFront* F, bool inside)
                     }
 #if BUSTER_TAPE_DWARF
                     front_source_renamed(F, file, named ? toks[1].data : UINT32_MAX);
+#endif
+#if BUSTER_TAPE_REPORT
+                    front_report_inexact(F, file);
 #endif
                 }
                 else
@@ -10470,6 +10627,9 @@ static void front_file_enter(TapeFront* F, uint32_t info_index, bool synthetic)
         file->source_anchor = file->cursor.start;
         file->source_line = 1;
 #endif
+#if BUSTER_TAPE_REPORT
+        front_report_enter(F, file, info, synthetic);
+#endif
         F->file_depth += 1;
         if (F->request->trigraphs && front_has_trigraph(file->cursor.start, file->cursor.end))
         {
@@ -10969,7 +11129,13 @@ static void front_include(TapeFront* F, FrontFile* file, const uint8_t* at, bool
                 }
                 else
                 {
+#if BUSTER_TAPE_REPORT
+                    F->report_include_at = (uint32_t)(at - F->text);
+#endif
                     front_file_enter(F, found, false);
+#if BUSTER_TAPE_REPORT
+                    F->report_include_at = BUSTER_TAPE_PLACE_NONE;
+#endif
                 }
             }
         }
@@ -12078,7 +12244,7 @@ static __attribute__((noinline)) bool front_try_raw_static_fns(TapeFront* F, Fro
                     {
                         front_macro_bloom_sync(F);
                     }
-                    const uint32_t name_hash = tape_ident_hash(tape_ident_fold(tape_ident_first32(name_start, name_len)), name_len);
+                    const uint32_t name_hash = tape_ident_name_hash(tape_ident_first32(name_start, name_len), name_start, name_len);
                     bool name_ok = tape->raw_funcs_count < tape->raw_funcs_capacity;
                     if (name_ok && (F->macro_bloom == NULL || front_macro_bloom_may_have(F, name_hash)))
                     {
@@ -12292,7 +12458,9 @@ static bool front_segment(TapeFront* F, bool inside)
             bool direct_lexed = false;
             if (!raw_handled)
             {
-#if !BUSTER_TAPE_DWARF
+#if !BUSTER_TAPE_DWARF && !BUSTER_TAPE_REPORT
+                // (Tokens lexed straight into the tape have no records' pass after them: neither -g's unit nor the
+                // reporting one, which make their lines and places from the raw segment's, lexes so.)
                 if (!inside && before == 0 && F->raw_hits_prev == 0 && (uint64_t)tc + F->segment_target + 64u <= F->tape->capacity)
                 {
                     FrontSink direct = {
@@ -12355,6 +12523,9 @@ static bool front_segment(TapeFront* F, bool inside)
                 {
 #if BUSTER_TAPE_DWARF
                     front_source_lines(F, file);
+#endif
+#if BUSTER_TAPE_REPORT
+                    front_report_places(F, file);
 #endif
                     more = true;
                     looking = false;
@@ -13721,6 +13892,12 @@ static inline __attribute__((always_inline)) void front_resolve(TapeFront* F)
                 front_source_run(F, pos, run);
             }
 #endif
+#if BUSTER_TAPE_REPORT
+            if (!F->in_raw_func)
+            {
+                front_report_run(F, pos, run);
+            }
+#endif
             count += run;
             tape->count = count;
         }
@@ -13761,6 +13938,12 @@ static inline __attribute__((always_inline)) void front_resolve(TapeFront* F)
         F->raw_lined = 0;
     }
 #endif
+#if BUSTER_TAPE_REPORT
+    if (!F->in_raw_func)
+    {
+        F->raw_placed = 0;
+    }
+#endif
     F->raw.count = 0;
     F->raw.record_count = 0;
     F->raw.hit_count = 0;
@@ -13782,6 +13965,9 @@ static __attribute__((noinline)) void front_window_fill(TapeFront* F, uint32_t k
     F->tape_lined = kept;
     F->tape_filed = kept;
 #endif
+#if BUSTER_TAPE_REPORT
+    F->tape_placed = kept;
+#endif
     const uint64_t target = (uint64_t)kept + F->window_target;
     while (tape->count < target && !F->unit_done && !F->bailed)
     {
@@ -13799,6 +13985,11 @@ static __attribute__((noinline)) void front_window_fill(TapeFront* F, uint32_t k
 #if BUSTER_TAPE_DWARF
     front_source_fill(F, F->source_last_line);
     front_source_files(F, F->source_last_file);
+#endif
+#if BUSTER_TAPE_REPORT
+    // (The names where they are now: a table that grew stands elsewhere.)
+    front_report_fill(F);
+    tape->report_names = F->names;
 #endif
     memset(tape->kinds + tape->count, TAPE_END, BUSTER_TAPE_WINDOW_PAD);
     tape->tokens += tape->count - kept;
@@ -13857,6 +14048,10 @@ static uint32_t tape_refill(Tape* tape, uint32_t keep)
 #if BUSTER_TAPE_DWARF
         memmove(tape->lines, tape->lines + from, (uint64_t)kept * 4u);
         memmove(tape->line_files, tape->line_files + from, (uint64_t)kept * 2u);
+#endif
+#if BUSTER_TAPE_REPORT
+        memmove(tape->places, tape->places + from, (uint64_t)kept * 4u);
+        memmove(tape->origins, tape->origins + from, (uint64_t)kept * 4u);
 #endif
     }
     tape->count = kept;
@@ -14646,6 +14841,9 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
             F->dependency_table = NULL;
             F->dependency_table_capacity = 0;
             tape->front_text = span;
+#if BUSTER_TAPE_REPORT
+            F->report_include_at = BUSTER_TAPE_PLACE_NONE;
+#endif
             F->heap_used = ((heap_start + 63u) & ~UINT64_C(63)) + sizeof(TapeFront);
             F->heap_limit = BUSTER_FRONT_SPAN_BYTES;
             F->main_offset = (uint32_t)main_offset;

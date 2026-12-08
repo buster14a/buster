@@ -562,7 +562,8 @@ register variable requested".
 
 A clobber is checked as clang's `TargetInfo::isValidClobber` checks it (#2262):
 `memory`, `cc`, `unwind`, or a register name clang's x86-64 target knows
-(`check_input_register_name_valid`, the register variables' set: past one `%`
+(`x86_register_name_valid` in `x86_register_name.c`, which the tape path's
+clobbers share, the register variables' set: past one `%`
 or `#`, GCCRegNames and AddlRegNames, or an index of up to 180 in
 `getAsInteger`'s radixes). So `sil`, `dil`, `spl`, `bpl`, the segment
 registers, `rip`, `st0` and `st(0)` are clang's "unknown register name 'X' in

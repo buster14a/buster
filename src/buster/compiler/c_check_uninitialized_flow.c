@@ -143,7 +143,7 @@ static uint32_t check_common_init_mask(const CheckCommonInitFlow* flow, uint32_t
 {
     const CheckProgram* program = flow->program;
     const CheckGraph* graph = &program->input->graph;
-    uint32_t mask = check_common_operand_mask(graph, program->stream, program->types, program, node);
+    uint32_t mask = check_common_operand_mask(graph, program->stream, program->types, program, NULL, node);
     if (graph->ops[node] == CHECK_OP_SELECT)
     {
         mask = 1;

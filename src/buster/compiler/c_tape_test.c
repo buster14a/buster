@@ -598,6 +598,174 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
+        .name = "_Alignas on a bit-field (#4332)",
+        .source_path = "tests/tape/invalid-units/alignas-bitfield.c",
+        .reason = "_Alignas on a bit-field",
+        .loud_too = true,
+    },
+    {
+        .name = "_Alignas on a function parameter (#4332)",
+        .source_path = "tests/tape/invalid-units/alignas-parameter.c",
+        .reason = "_Alignas on a function parameter",
+        .loud_too = true,
+    },
+    {
+        .name = "_Alignas on a register object (#4332)",
+        .source_path = "tests/tape/invalid-units/alignas-register.c",
+        .reason = "_Alignas on a register object",
+        .loud_too = true,
+    },
+    {
+        .name = "a _Bool bit-field wider than one bit (#4332)",
+        .source_path = "tests/tape/invalid-units/bool-width.c",
+        .reason = "a bit-field the path doesn't lay out",
+        .loud_too = true,
+    },
+    {
+        .name = "a _Bool typedef's bit-field wider than one bit (#4332, #4343)",
+        .source_path = "tests/tape/invalid-units/bool-width-typedef.c",
+        .reason = "a bit-field the path doesn't lay out",
+        .loud_too = true,
+    },
+    {
+        .name = "an enum without an enumerator (#4332)",
+        .source_path = "tests/tape/invalid-units/empty-enum.c",
+        .reason = "an enum without an enumerator",
+        .loud_too = true,
+    },
+    {
+        .name = "an enumerator's name declared again as an object (#4332)",
+        .source_path = "tests/tape/invalid-units/enumerator-object.c",
+        .reason = "another kind of symbol",
+        .loud_too = true,
+    },
+    {
+        .name = "an enumerator's name declared again as a typedef (#4332)",
+        .source_path = "tests/tape/invalid-units/enumerator-typedef.c",
+        .reason = "another kind of symbol",
+        .loud_too = true,
+    },
+    {
+        .name = "a typedef's name declared again as an object (#4332)",
+        .source_path = "tests/tape/invalid-units/typedef-object.c",
+        .reason = "another kind of symbol",
+        .loud_too = true,
+    },
+    {
+        .name = "an object's name declared again as a typedef (#4332)",
+        .source_path = "tests/tape/invalid-units/object-typedef.c",
+        .reason = "another kind of symbol",
+        .loud_too = true,
+    },
+    {
+        .name = "a block's function declared static (#4332)",
+        .source_path = "tests/tape/invalid-units/block-static-function.c",
+        .reason = "static on a block's",
+        .loud_too = true,
+    },
+    {
+        .name = "an automatic object's flexible array member initialized (#4332)",
+        .source_path = "tests/tape/invalid-units/flexible-initializer.c",
+        .reason = "a flexible array member initialized",
+        .loud_too = true,
+    },
+    {
+        .name = "an automatic object's flexible array member initialized without its braces (#4332)",
+        .source_path = "tests/tape/invalid-units/flexible-elided.c",
+        .reason = "a flexible array member initialized",
+        .loud_too = true,
+    },
+    {
+        .name = "a compound literal's flexible array member initialized (#4332)",
+        .source_path = "tests/tape/invalid-units/flexible-compound.c",
+        .reason = "a flexible array member initialized",
+        .loud_too = true,
+    },
+    {
+        .name = "an automatic object's flexible array member initialized by a string (#4332)",
+        .source_path = "tests/tape/invalid-units/flexible-string.c",
+        .reason = "a flexible array member initialized",
+        .loud_too = true,
+    },
+    {
+        .name = "a static array element's flexible array member initialized (#4332)",
+        .source_path = "tests/tape/invalid-units/flexible-nested-static.c",
+        .reason = "a flexible array member initialized",
+        .loud_too = true,
+    },
+    {
+        .name = "a mode attribute clang doesn't know (#4332)",
+        .source_path = "tests/tape/invalid-units/unknown-mode.c",
+        .reason = "an unknown machine mode",
+        .loud_too = true,
+    },
+    {
+        .name = "an asm clobber that names no register (#4332)",
+        .source_path = "tests/tape/invalid-units/asm-clobber.c",
+        .reason = "an asm clobber that names no register",
+        .loud_too = true,
+    },
+    {
+        .name = "an asm clobber that names no register, in a statement of a known shape (#4332)",
+        .source_path = "tests/tape/invalid-units/asm-clobber-shape.c",
+        .reason = "an asm clobber that names no register",
+        .loud_too = true,
+    },
+    {
+        .name = "__atomic_fetch_and on a pointer object (#4332)",
+        .source_path = "tests/tape/invalid-units/atomic-pointer.c",
+        .reason = "a bitwise one on a pointer",
+        .loud_too = true,
+    },
+    {
+        .name = "__atomic_or_fetch on a pointer object (#4332)",
+        .source_path = "tests/tape/invalid-units/atomic-or-pointer.c",
+        .reason = "a bitwise one on a pointer",
+        .loud_too = true,
+    },
+    {
+        .name = "__builtin_expect of a pointer (#4332)",
+        .source_path = "tests/tape/invalid-units/expect-pointer.c",
+        .reason = "__builtin_expect of a value that isn't arithmetic",
+        .loud_too = true,
+    },
+    {
+        .name = "__builtin_expect expecting a pointer (#4332)",
+        .source_path = "tests/tape/invalid-units/expect-pointer-expected.c",
+        .reason = "__builtin_expect of a value that isn't arithmetic",
+        .loud_too = true,
+    },
+    {
+        .name = "#undef defined (#4332)",
+        .source_path = "tests/tape/invalid-units/undef-defined.c",
+        .reason = "an #undef the front doesn't take",
+        .loud_too = true,
+    },
+    {
+        .name = "#pragma push_macro of an L string (#4332)",
+        .source_path = "tests/tape/invalid-units/push-macro-wide.c",
+        .reason = "a push_macro or pop_macro of a prefixed string",
+        .loud_too = true,
+    },
+    {
+        .name = "#pragma push_macro of a u8 string (#4332)",
+        .source_path = "tests/tape/invalid-units/push-macro-utf8.c",
+        .reason = "a push_macro or pop_macro of a prefixed string",
+        .loud_too = true,
+    },
+    {
+        .name = "#pragma push_macro of a u string (#4332)",
+        .source_path = "tests/tape/invalid-units/push-macro-utf16.c",
+        .reason = "a push_macro or pop_macro of a prefixed string",
+        .loud_too = true,
+    },
+    {
+        .name = "#pragma push_macro of a U string (#4332)",
+        .source_path = "tests/tape/invalid-units/push-macro-utf32.c",
+        .reason = "a push_macro or pop_macro of a prefixed string",
+        .loud_too = true,
+    },
+    {
         .name = "a negative selector other than -1, four-lane (#4298)",
         .source_path = "tests/tape/shufflevector/negative-selector.c",
         .reason = "__builtin_shufflevector with a selector that isn't an integer constant in range or -1",
@@ -1112,6 +1280,24 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a hexadecimal constant wider than the signed char it is made (-Wconstant-conversion)",
         .source = "long run(long x)\n{\n    signed char c = 0x1e2;\n    return x + c;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant made a signed char of its width as the eighth argument, the first on the stack (-Wconstant-conversion)",
+        .source = "static long f(int a, int b, int c, int d, int e, int g, int h, signed char x)\n{\n    return a + b + c + d + e + g + h + x;\n}\n"
+                  "long run(long x)\n{\n    return x + f(1, 2, 3, 4, 5, 6, 7, 226);\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant made a signed char of its width as the ninth argument, after a bit pattern on the stack (-Wconstant-conversion)",
+        .source = "static long f(int a, int b, int c, int d, int e, int g, int h, signed char x, signed char y)\n{\n    return a + b + c + d + e + g + h + x + y;\n}\n"
+                  "long run(long x)\n{\n    return x + f(1, 2, 3, 4, 5, 6, 7, 0xe2, 226);\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant made a short of its width as the sixteenth argument, past the arguments' own marks, after bit patterns (-Wconstant-conversion)",
+        .source = "static long f(int a, int b, int c, int d, int e, int g, int h, int i, int j, int k, int l, int m, int n, int o, short p, short q)\n{\n    return a + b + c + d + e + g + h + i + j + k + l + m + n + o + p + q;\n}\n"
+                  "long run(long x)\n{\n    return x + f(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0x8000, 40000);\n}\n",
         .reason = "-Wconstant-conversion",
     },
     {
@@ -7892,10 +8078,203 @@ static bool tape_test_volatile(const TapeTestPaths* paths, bool cross_check)
 }
 
 #include "buster/compiler/c_tape_debug_test.c"
+#include "buster/compiler/c_tape_report_test.c"
 #include "buster/compiler/c_tape_assembly_test.c"
 #include "buster/compiler/c_paths_differential.c"
 #include "buster/compiler/c_tape_static_address_test.c"
 #include "buster/compiler/c_tape_linked_test.c"
+
+// Families of names that share their first 32 bytes and their length and differ past them: at the end (generated
+// code's numbered names), in the middle, past 96 bytes (the hash's second 64-byte step) and near the longest name the
+// table takes; and names of 256 bytes that differ in their first 6, whose first 32 bytes were read as none (_bzhi_u32
+// reads its index's low byte alone), so that all of them were one name. Each must spread over the table: before #4375 a family hashed to one place, every lookup of one of its
+// names walked the chain of all of them (a family of 2,000 names displaced its last by 2,000 slots), and the table's
+// growth must place the names where a lookup looks for them.
+#define BUSTER_TAPE_TEST_HASH_FAMILIES 5u
+#define BUSTER_TAPE_TEST_HASH_DISPLACEMENT 256u
+
+static bool tape_test_ident_hash(void)
+{
+    static const uint32_t lengths[BUSTER_TAPE_TEST_HASH_FAMILIES] = {64, 100, 200, BUSTER_TAPE_IDENT_LENGTH_MAX, 256};
+    static const uint32_t number_at[BUSTER_TAPE_TEST_HASH_FAMILIES] = {58, 40, 150, 4000, 0};
+    static const uint32_t counts[BUSTER_TAPE_TEST_HASH_FAMILIES] = {2000, 2000, 2000, 64, 64};
+    TapeArena arena;
+    TapeIdents table;
+    uint8_t* const name = (uint8_t*)malloc(BUSTER_TAPE_IDENT_LENGTH_MAX);
+    bool ok = name != NULL && tape_arena_init(&arena, UINT64_C(1) << 30);
+    const bool arena_made = ok;
+    ok = ok && tape_idents_init(&table, &arena, 1024, NULL, false);
+    uint32_t worst = 0;
+    uint32_t names = 0;
+    for (uint32_t pass = 0; pass < 2u && ok; pass += 1u)
+    {
+        uint32_t id = 0;
+        for (uint32_t family = 0; family < BUSTER_TAPE_TEST_HASH_FAMILIES && ok; family += 1u)
+        {
+            const uint32_t length = lengths[family];
+            for (uint32_t i = 0; i < length; i += 1u)
+            {
+                name[i] = (uint8_t)('a' + (i + family) % 26u);
+            }
+            for (uint32_t n = 0; n < counts[family] && ok; n += 1u)
+            {
+                char digits[8];
+                (void)snprintf(digits, sizeof(digits), "%06u", n);
+                memcpy(name + number_at[family], digits, 6);
+                id += 1u;
+                // The first pass interns each name, the second (after every growth) finds it where it was placed.
+                const uint32_t got = pass == 0u ? tape_intern_id(&table, name, length) : tape_ident_find(&table, name, length);
+                const uint32_t again = tape_intern_id(&table, name, length);
+                if (got != id || again != id)
+                {
+                    fprintf(stderr, "test-tape: identifier hash: name %u of %u bytes (family %u) was given id %u, then %u, not %u\n", n, length, family, got, again, id);
+                    ok = false;
+                }
+                else if (pass == 1u)
+                {
+                    const uint32_t home = tape_ident_name_hash(tape_ident_first32(name, length), name, length) & table.mask & ~1u;
+                    const uint32_t displacement = (table.slot_of[id] - home) & table.mask;
+                    worst = displacement > worst ? displacement : worst;
+                }
+            }
+        }
+        names = id;
+    }
+    if (ok && (table.count != names || table.capacity <= 1024u))
+    {
+        fprintf(stderr, "test-tape: identifier hash: %u names made %u ids in a table of %u slots\n", names, table.count, table.capacity);
+        ok = false;
+    }
+    if (ok && worst > BUSTER_TAPE_TEST_HASH_DISPLACEMENT)
+    {
+        fprintf(stderr, "test-tape: identifier hash: a name sharing its first 32 bytes and length with others sat %u slots past its hash's (at most %u): the bytes past 32 aren't hashed (#4375)\n", worst,
+                BUSTER_TAPE_TEST_HASH_DISPLACEMENT);
+        ok = false;
+    }
+    if (arena_made)
+    {
+        tape_arena_destroy(&arena);
+    }
+    free(name);
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: the identifier table's hash of long names failed\n");
+    }
+    return ok;
+}
+
+// The text of the identifier growth test's name `index`: of 3 to 47 bytes, so that the hash reads the bytes past the
+// slot's 16 for some (tape_ident_slot_hash) and past the first 32 for others.
+static uint32_t tape_test_idents_name(char* text, uint32_t index)
+{
+    static const char* const forms[] = {
+        "n%u",
+        "a_name_of_some_length_%u",
+        "a_name_whose_bytes_reach_well_past_the_first_32_%u",
+    };
+    const int length = snprintf(text, 64, forms[index % 3u], index);
+    return length > 0 ? (uint32_t)length : 0u;
+}
+
+// The identifier table, grown (#4371): every name found where it was interned, with its id, after each growth. Before
+// each growth the test plants names whose home is the old table's last pair and the grown table's last too, so that
+// the old table's run at its start wraps around its end (the names a growth sets aside) and those names wrap around
+// the grown table's end as they are put back. Each origin of the first table (the caller's block, which the first
+// growth leaves, and a span of the table's own, grown in place from the start) and each way of huge pages.
+static bool tape_test_idents_growth(void)
+{
+    static const uint8_t ways[] = {
+        BUSTER_TAPE_HUGE_NONE,
+        BUSTER_TAPE_HUGE_ASK,
+        BUSTER_TAPE_HUGE_PLAIN,
+    };
+    const uint32_t names = 200000;
+    char text[64];
+    bool ok = true;
+    for (uint32_t run = 0; run < 2u * sizeof(ways) && ok; run += 1u)
+    {
+        const bool block = run % 2u == 0;
+        TapeArena arena;
+        TapeIdents table;
+        bool made = tape_arena_init(&arena, UINT64_C(1) << 30);
+        arena.huge_way = ways[run / 2u];
+        TapeSlot* const first = made && block ? (TapeSlot*)tape_arena_span(&arena, 1024u * sizeof(TapeSlot)) : NULL;
+        made = made && (!block || first != NULL) && tape_idents_init(&table, &arena, 1024u, first, true);
+        uint32_t* const ids = made ? (uint32_t*)tape_arena_span(&arena, (uint64_t)names * 2u * sizeof(uint32_t)) : NULL;
+        uint32_t* const planted = made ? (uint32_t*)tape_arena_span(&arena, (uint64_t)names * sizeof(uint32_t)) : NULL;
+        ok = ids != NULL && planted != NULL;
+        uint32_t interned = 0;
+        uint32_t plants = 0;
+        uint32_t growths = 0;
+        uint32_t candidate = 0;
+        uint32_t planted_for = 0;
+        for (uint32_t i = 0; i < names && ok; i += 1u)
+        {
+            // Plant ten names for the next growth, while there is room before it.
+            const uint32_t capacity = table.capacity;
+            const uint32_t target_min = table.grown_way == BUSTER_TAPE_HUGE_NONE ? BUSTER_TAPE_IDENT_GROWN : (capacity < 8192u ? 16384u : BUSTER_TAPE_IDENT_GROWN);
+            const uint32_t grown_mask = (capacity < target_min ? target_min : capacity * 2u) - 1u;
+            for (uint32_t p = 0; p < 10u && planted_for != capacity && table.count + 12u < table.limit && ok; p += 1u)
+            {
+                uint32_t length = 0;
+                bool searching = true;
+                while (searching)
+                {
+                    candidate += 1u;
+                    length = tape_test_idents_name(text, names + candidate);
+                    const uint32_t hash = tape_ident_name_hash(tape_ident_first32((const uint8_t*)text, length), (const uint8_t*)text, length);
+                    searching = (hash & grown_mask & ~1u) != grown_mask - 1u;
+                }
+                const uint32_t id = tape_intern(&table, text, length);
+                ok = id == table.count;
+                planted[plants] = names + candidate;
+                ids[names + plants] = id;
+                plants += 1u;
+                planted_for = p == 9u ? capacity : planted_for;
+            }
+            const uint32_t length = tape_test_idents_name(text, i);
+            const uint32_t id = tape_intern(&table, text, length);
+            ok = ok && id == table.count;
+            ids[i] = id;
+            interned = i + 1u;
+            // After a growth, and at the end: every name so far.
+            const bool grew = table.capacity != capacity;
+            growths += grew ? 1u : 0u;
+            for (uint32_t j = 0; j < interned + plants && ok && (grew || i + 1u == names); j += 1u)
+            {
+                const uint32_t index = j < interned ? j : planted[j - interned];
+                const uint32_t want = j < interned ? ids[j] : ids[names + j - interned];
+                const uint32_t name_length = tape_test_idents_name(text, index);
+                const TapeSlot* const slot = table.slots + table.slot_of[want];
+                const bool found = tape_ident_find(&table, (const uint8_t*)text, name_length) == want && slot->id == want && slot->length == name_length &&
+                                   memcmp(table.bytes + slot->text, text, name_length) == 0;
+                if (!found)
+                {
+                    fprintf(stderr, "test-tape: the identifier table's growth: %s (id %u) is lost at %u slots after %u growths (the first table %s, huge pages' way %u)\n", text, want, table.capacity,
+                            growths, block ? "the caller's" : "its own", ways[run / 2u]);
+                }
+                ok = found;
+            }
+        }
+        // As many names as ids, each once.
+        uint32_t occupied = 0;
+        for (uint32_t at = 0; at < table.capacity && ok; at += 1u)
+        {
+            occupied += table.slots[at].id != 0 ? 1u : 0u;
+        }
+        if (ok && (occupied != table.count || growths < 4u))
+        {
+            fprintf(stderr, "test-tape: the identifier table's growth: %u slots taken for %u names, %u growths\n", occupied, table.count, growths);
+            ok = false;
+        }
+        if (!made)
+        {
+            fprintf(stderr, "test-tape: the identifier table's growth: no memory\n");
+        }
+        tape_arena_destroy(&arena);
+    }
+    return ok;
+}
 
 static int run_c_tape_unit_tests(int argc, char** argv)
 {
@@ -7927,7 +8306,9 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     const bool started = ok;
     if (started)
     {
-        ok = tape_test_narrow_call(&paths);
+        ok = tape_test_ident_hash();
+        ok = tape_test_idents_growth() && ok;
+        ok = tape_test_narrow_call(&paths) && ok;
         ok = tape_test_fp_pragmas(&paths) && ok;
         ok = tape_test_fp_constant_p(&paths) && ok;
         ok = tape_test_volatile(&paths, cross_check) && ok;
@@ -8324,6 +8705,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         ok = tape_test_search(&paths, directory) && ok;
         ok = tape_test_lazy(&paths, directory) && ok;
+        ok = tape_test_reports(directory) && ok;
         ok = tape_test_file_name(&paths) && ok;
         ok = tape_test_forced_file_name(&paths) && ok;
     }
@@ -8730,7 +9112,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     }
     // The tables that grow, in units of small main files: their spans are of base pages, and a grown table of a huge
     // page or more takes huge pages the way the compile does (#3743). The identifier table grows three times, from its
-    // block in the front's heap to 65,536 slots in one span, 131,072 in the other and 262,144 in the first again, for
+    // block in the front's heap to 65,536 slots in a span of its own, then in place to 131,072 and 262,144 (#4371), for
     // the 111,110 names that macros paste. The tape grows past its first room of 49,152 tokens: the generator holds a
     // local array's initializer of 40,000 elements, about 80,000 tokens, to count it. Each unit is compiled at the
     // path's windows and at others, each way of huge pages and none: every object the same. (No windows of one token:

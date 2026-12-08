@@ -7783,7 +7783,9 @@ elements costs O(N). An unmodeled write through inline
 assembly or a builtin suppresses the warning, and `-Wunused-but-set-parameter`
 keeps a separate read that is not the target of the same compound assignment or
 increment.
-`-Wformat` checks the four `printf`-family names, a declaration's
+`-Wformat` checks the four `printf`-family names and their `va_list` forms
+(`vprintf`, `vfprintf`, `vsprintf`, `vsnprintf`: the literal, as clang's builtin
+metadata gives them no data arguments, #4491), a declaration's
 `format(printf, ...)` attribute, the integer class for every length modifier
 (`long` against `long long`, `%zd`, `%jd`, `%td`, ...; the signed and unsigned
 types of one class agree), `%n`'s integer pointer by class (`signed char *`,

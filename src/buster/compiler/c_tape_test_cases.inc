@@ -6825,6 +6825,23 @@
         .loud = true,
     },
     {
+        .name = "bit patterns as stack arguments, the eighth on: as clang, quiet (-Wconstant-conversion)",
+        .argument = 1,
+        .expected = -165067,
+        .source = "static long take(long a, long b, long c, long d, long e, long f, long g, signed char h, short i, signed char j)\n"
+                  "{\n"
+                  "    return a + b + c + d + e + f + g + h * 3 + i * 5 + j * 7;\n"
+                  "}\n"
+                  "static long word(int a, int b, int c, int d, int e, int f, int g, short h)\n"
+                  "{\n"
+                  "    return a - b + c - d + e - f + g + h;\n"
+                  "}\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    return x + take(1, 2, 3, 4, 5, 6, 7, 0xe2, 0x8001, 0x90) + word(1, 2, 3, 4, 5, 6, 7, 0xffff) + take(x, 0, 0, 0, 0, 0, 0, 0x80, 0, 0377);\n"
+                  "}\n",
+    },
+    {
         .name = "bit patterns a macro gives, object-like or function-like, in parentheses or not, and in #if: as clang, quiet (-Wconstant-conversion)",
         .argument = 1,
         .expected = -32336,
@@ -6942,6 +6959,41 @@
           "    }\n"
           "    return r + x * 0;\n"
           "}\n",
+    },
+    {
+        .name = "a static object's flexible array member initialized, and an automatic one's by an empty list (#4332)",
+        .argument = 17,
+        .expected = 27,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/flexible-static.c",
+    },
+    {
+        .name = "mode attributes clang knows, of types the path doesn't have too (#4332)",
+        .argument = 17,
+        .expected = 25,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/known-modes.c",
+    },
+    {
+        .name = "asm clobbers clang knows (#4332)",
+        .argument = 17,
+        .expected = 18,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/asm-clobbers.c",
+    },
+    {
+        .name = "file-scope names declared again as their own kind, and shadowed in a block (#4332)",
+        .argument = 17,
+        .expected = 41,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/redeclarations.c",
+    },
+    {
+        .name = "__builtin_expect's usual forms: likely, unlikely, comparisons and integers (#4332)",
+        .argument = 17,
+        .expected = 46,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/expect-forms.c",
     },
     {
         .name = "attributes where clang takes them silently stay on the path (#4344)",

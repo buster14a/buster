@@ -11329,9 +11329,26 @@ static void check_common_graph_warnings(const Parser* parser, Preprocessor* pp, 
 // A printf-family call's format string: its name decides the format argument, and a literal's bytes decide each
 // conversion's expected type.
 // Only infer a plain library name's format where the unit keeps it a builtin. Explicit __builtin_ spellings
-// remain builtins under the same options; dprintf, absent from the builtin catalog, needs an explicit attribute.
-static uint32_t check_common_format_index(String8 name, const PPOptions* options)
+// remain builtins under the same options; dprintf and vdprintf, absent from the builtin catalog, need an explicit
+// attribute. The v forms take a va_list (#4491, clang's 'P' builtins): their literal is checked, no argument is.
+static uint32_t check_common_format_index(String8 name, const PPOptions* options, bool* list_arguments)
 {
+    static const struct
+    {
+        const char* name;
+        uint8_t length;
+        uint8_t index;
+        bool list_arguments;
+    } formats[] = {
+        { "printf", 6, 0, false },
+        { "fprintf", 7, 1, false },
+        { "sprintf", 7, 1, false },
+        { "snprintf", 8, 2, false },
+        { "vprintf", 7, 0, true },
+        { "vfprintf", 8, 1, true },
+        { "vsprintf", 8, 1, true },
+        { "vsnprintf", 9, 2, true },
+    };
     const bool explicit_builtin = name.length > 10 && memcmp(name.pointer, "__builtin_", 10) == 0;
     if (explicit_builtin)
     {
@@ -11339,14 +11356,18 @@ static uint32_t check_common_format_index(String8 name, const PPOptions* options
         name.length -= 10;
     }
     uint32_t result = UINT32_MAX;
-    if (name.length == 6 && memcmp(name.pointer, "printf", 6) == 0) result = 0;
-    else if (name.length == 7 && memcmp(name.pointer, "fprintf", 7) == 0) result = 1;
-    else if (name.length == 7 && memcmp(name.pointer, "sprintf", 7) == 0) result = 1;
-    else if (name.length == 8 && memcmp(name.pointer, "snprintf", 8) == 0) result = 2;
+    bool takes_list = false;
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(formats); i += 1)
+    {
+        const bool named = name.length == formats[i].length && memcmp(name.pointer, formats[i].name, formats[i].length) == 0;
+        result = named ? formats[i].index : result;
+        takes_list = named ? formats[i].list_arguments : takes_list;
+    }
     if (result != UINT32_MAX && !explicit_builtin && !pp_library_builtin(options, (const uint8_t*)name.pointer, (uint32_t)name.length))
     {
         result = UINT32_MAX;
     }
+    *list_arguments = result != UINT32_MAX && takes_list;
     return result;
 }
 
@@ -12062,8 +12083,9 @@ static void check_common_format(const Parser* parser, Preprocessor* pp, const Ch
         {
             // Clang compares every format_matches reference before ordinary printf argument checking, even when
             // the format attribute was written first. After the final contract, run the existing call check once.
-            format_index = function_callee ? check_common_format_index(name, &pp->options) : UINT32_MAX;
-            first_argument = format_index != UINT32_MAX ? format_index + 1 : UINT32_MAX;
+            bool list_arguments = false;
+            format_index = function_callee ? check_common_format_index(name, &pp->options, &list_arguments) : UINT32_MAX;
+            first_argument = format_index != UINT32_MAX && !list_arguments ? format_index + 1 : UINT32_MAX;
             if (format_index == UINT32_MAX && definition < input->token_count)
             {
                 const bool found = check_common_format_attribute(parser, pp, attributes, &format_index, &first_argument, &matches, 0, false);
@@ -14300,14 +14322,28 @@ static bool check_common_discards(const CheckGraph* graph, const CheckStream* st
     return result;
 }
 
+// A pass's memo of the branch folds' walks (check_cfg_try_memo, #4414), zeroed: a byte a node, on `scratch`, or null
+// without a program or room. It is not one of the pass's counted pushes (check_common_push_array): without it each fold
+// walks as before, and the tests' failing pushes keep their indices.
+static uint8_t* check_common_branch_memo(const CheckProgram* program, uint32_t count, Arena* scratch)
+{
+    uint8_t* memo = program != NULL && count != 0 ? arena_push_array(scratch, count, sizeof(uint8_t), 64) : NULL;
+    if (memo != NULL)
+    {
+        memset(memo, 0, count);
+    }
+    return memo;
+}
+
 // The operands and arguments of `node` that its evaluation evaluates, as check_common_evaluated's reverse pass reads them:
 // an operand's or argument's bit `i`, any at 32 and past. A sizeof's or alignof's operand isn't, but a variably modified
 // type's bound; nor is a constant condition's unselected arm, nor the arm of a condition one operand of a logical
 // operator decides though the other isn't known (`x && 0`, `x || 1`, through `!` and casts), which clang's CFG builder
 // leaves unreachable for the runtime warnings (#1447, tryEvaluateBool in VisitConditionalOperator and
-// VisitLogicalOperator: check_program_branch_truth, with the unit's program).
+// VisitLogicalOperator: check_program_branch_truth, with the unit's program). `memo` keeps the branch folds' walks'
+// answers across a pass's questions (check_cfg_try_memo, #4414), null for none.
 static uint32_t check_common_operand_mask(const CheckGraph* graph, const CheckStream* stream, const TypeTable* types, const CheckProgram* program,
-                                          uint32_t node)
+                                          uint8_t* memo, uint32_t node)
 {
     const CheckOp op = graph->ops[node];
     uint32_t mask = UINT32_MAX;
@@ -14330,7 +14366,7 @@ static uint32_t check_common_operand_mask(const CheckGraph* graph, const CheckSt
         bool known = condition < graph->count && (condition_value.flags & BUSTER_CHECK_MODIFICATION) == 0 && check_action_truth(types, &condition_value, &truth);
         if (!known && program != NULL && condition < graph->count)
         {
-            known = check_program_branch_truth(program, node, condition, &truth);
+            known = check_program_branch_truth_memo(program, memo, node, condition, &truth);
         }
         if (known)
         {
@@ -14394,6 +14430,7 @@ static uint8_t* check_common_evaluated(const CheckGraph* graph, const CheckStrea
         {
             result = NULL;
         }
+        uint8_t* memo = check_common_branch_memo(program, graph->count, scratch);
         for (uint32_t node = graph->count; node-- > 0;)
         {
             const CheckOp op = graph->ops[node];
@@ -14405,7 +14442,7 @@ static uint8_t* check_common_evaluated(const CheckGraph* graph, const CheckStrea
             {
                 continue;
             }
-            const uint32_t mask = check_common_operand_mask(graph, stream, types, program, node);
+            const uint32_t mask = check_common_operand_mask(graph, stream, types, program, memo, node);
             const uint32_t operands[] = { graph->operand0[node], graph->operand1[node], graph->operand2[node] };
             for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(operands); i += 1)
             {
@@ -14718,12 +14755,13 @@ static uint8_t* check_common_evaluated_tree(const CheckGraph* graph, const Check
             result = NULL;
         }
         check_common_mark_subtrees(graph, root_bits, evaluated, 1, stack);
+        uint8_t* memo = check_common_branch_memo(program, count, scratch);
         CheckCommonScan masks = { 0 };
         for (uint32_t node = check_common_next_candidate(candidates, CHECK_COMMON_CANDIDATE_MASK, &masks); node < count;
              node = check_common_next_candidate(candidates, CHECK_COMMON_CANDIDATE_MASK, &masks))
         {
             uint32_t depth = 0;
-            const uint32_t mask = check_common_operand_mask(graph, stream, types, program, node);
+            const uint32_t mask = check_common_operand_mask(graph, stream, types, program, memo, node);
             const uint32_t slots[] = { graph->operand0[node], graph->operand1[node], graph->operand2[node] };
             for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(slots); i += 1)
             {
