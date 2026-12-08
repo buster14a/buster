@@ -200,7 +200,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 195 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 202 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -1119,6 +1119,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   points to a character type or whose first data argument isn't 0 or the one after a variadic function's last
   parameter, and `packed` with arguments. `__func__`, `__FUNCTION__` and `__PRETTY_FUNCTION__` are keywords, as clang's are (`TAPE_KW_FUNC_NAME`), so no
   declaration, member, label or parameter takes one as its name.
+- **Vector builtins** (#4298): `__builtin_shufflevector`'s two operands of one element type (their sizes already
+  checked), and each selector an integer constant of a type that holds it, from -1 (a don't-care lane) to 2n - 1, or
+  unsigned from 0 to 2n - 1; the check runs before both the four-lane route and the generic one. The path takes the
+  builtin only in a `nodebug` static function (elsewhere it leaves, as "a name that isn't declared"), so the fixtures
+  under `tests/tape/shufflevector/` put each call in one.
 - **Addresses and strings**: an array's or a function's designator, or `&x`, as a truth or compared with null (not a
   string literal's, not a weak symbol's), and a string literal compared or added to.
 - **Precedence** (`TapeCC.last`'s shapes): `-Wparentheses`' bitwise and comparison mix and its assignment as a

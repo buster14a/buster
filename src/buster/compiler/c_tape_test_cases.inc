@@ -3083,6 +3083,12 @@
           "}\n",
     },
     {
+        .name = "shufflevector's -1 don't-care lanes and an unsigned selector, four-lane and generic (#4298)",
+        .argument = 7,
+        .expected = 98,
+        .source_path = "tests/tape/shufflevector/dont-care.c",
+    },
+    {
         .name = "vectors: GNU vector operators, casts, elements, shufflevector and ia32 builtins of 16, 32 and 64 bytes, through nodebug functions set aside",
         .argument = 7,
         .expected = INT64_C(480750046790),
