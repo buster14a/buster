@@ -105,6 +105,46 @@ static const TapeTestOrder tape_test_orders[] = {
 
 static const TapeTestRefusal tape_test_refusals[] = {
     {
+        .name = "va_end without its argument (#4291)",
+        .source_path = "tests/tape/variadic-builtins/end-no-argument.c",
+        .reason = "a variadic builtin without its arguments",
+    },
+    {
+        .name = "va_end with two arguments (#4291)",
+        .source_path = "tests/tape/variadic-builtins/end-two-arguments.c",
+        .reason = "a variadic builtin without its arguments",
+    },
+    {
+        .name = "va_end of an int pointer (#4291)",
+        .source_path = "tests/tape/variadic-builtins/end-int-pointer.c",
+        .reason = "a variadic builtin's list isn't a va_list",
+    },
+    {
+        .name = "va_copy of two int pointers (#4291)",
+        .source_path = "tests/tape/variadic-builtins/copy-int-pointers.c",
+        .reason = "a variadic builtin's list isn't a va_list",
+    },
+    {
+        .name = "va_copy without its second argument (#4291)",
+        .source_path = "tests/tape/variadic-builtins/copy-one-argument.c",
+        .reason = "a variadic builtin without its arguments",
+    },
+    {
+        .name = "va_start of an int array (#4291)",
+        .source_path = "tests/tape/variadic-builtins/start-int-array.c",
+        .reason = "a variadic builtin's list isn't a va_list",
+    },
+    {
+        .name = "va_start without its second argument (#4291)",
+        .source_path = "tests/tape/variadic-builtins/start-one-argument.c",
+        .reason = "a variadic builtin without its arguments",
+    },
+    {
+        .name = "va_start of a pointer to a va_list (#4291)",
+        .source_path = "tests/tape/variadic-builtins/start-list-pointer.c",
+        .reason = "a variadic builtin's list isn't a va_list",
+    },
+    {
         .name = "evaluated preprocessor addition overflow (#4307)",
         .source_path = "tests/tape/preprocessor-overflow/add.c",
         .reason = "a directive's expression the front doesn't take",
