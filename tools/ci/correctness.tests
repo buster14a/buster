@@ -333,7 +333,7 @@ if BUSTER_TEST_PIPE_FAULT=BUSTER_PIPE_FAULT "$BUSTER_COMPILER" test-tape --diffe
 grep -q "^test-tape: DIFF .*/fault/object\.c: --tape-pipe isn't the default compile: its object (" "$directory/fault.txt"
 grep -q "^test-tape: DIFF .*/fault/warning\.c: --tape-pipe isn't the default compile: its output, its bail log, its object (" "$directory/fault.txt"
 grep -q "^test-tape: with --tape-pipe: 2 files not the default compile; the same object for 1 of the tape path's 3, 1 of those piped (FAILED)$" "$directory/fault.txt"
-for set in "642 tests" "197 build/c-testsuite/tests/single-exec"; do
+for set in "673 tests" "197 build/c-testsuite/tests/single-exec"; do
     "$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor "${set%% *}" "${set#* }" -- "${corpus[@]}" \
         > "$directory/run.txt" 2>&1 || { cat "$directory/run.txt"; exit 1; }
     cat "$directory/run.txt"
@@ -350,11 +350,11 @@ done
 test -f build/c-testsuite/tests/single-exec/00001.c
 corpus=(--predefines "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
     -isystem "$BUSTER_CORPUS/headers/usr/lib/clang/23/include" -isystem "$BUSTER_CORPUS/headers/usr/local/include" -isystem "$BUSTER_CORPUS/headers/usr/include")
-"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 641 --leave-ceiling 1 tests -- "${corpus[@]}"
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 672 --leave-ceiling 1 tests -- "${corpus[@]}"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 197 build/c-testsuite/tests/single-exec -- "${corpus[@]}"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 197 build/c-testsuite/tests/single-exec -- -g --tape "${corpus[@]}"
 musl="$BUSTER_CORPUS/libc/musl"
-"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1116 "$musl/src" -- -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 \
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1153 "$musl/src" -- -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 \
   -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal" -I "$musl/src/include" -I "$musl/src/internal" \
   -I "$BUSTER_CORPUS/musl-generated/obj/include" -I "$musl/include"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1 "$BUSTER_CORPUS/sqlite" -- "${corpus[@]}" -DSQLITE_OMIT_LOAD_EXTENSION \
@@ -436,6 +436,12 @@ test "$compiled" -ge 200
 # --tier1-no-inline, to be at most clang -O0's matching bytes; --check-code-size implies the object/Clang cross-check
 # and validates the evidence.
 "$BUSTER_COMPILER" test-c-testsuite --tier1 --check-code-size --clang clang --jobs "$BUSTER_PARALLEL_CPUS" --subset tests/c-testsuite/subset.txt build/c-testsuite
+== Test c-testsuite's programs with Tier 1's sweeps [4 CPUs]
+# #4410: each program compiled by --tier1 --tier1-sweeps=back, the two-pass back end on the functions in its slice and
+# the CFG consumer on the others, run, and linked from its object and run again. The sweeps must take functions and fail
+# on none (a failure is their own error, which the compile survives by the CFG consumer's code). Without --verify,
+# which the sweeps refuse: the heading above has it.
+"$BUSTER_COMPILER" test-c-testsuite --tier1 --tier1-sweeps --cross-check --clang clang --jobs "$BUSTER_PARALLEL_CPUS" --subset tests/c-testsuite/subset.txt build/c-testsuite
 == Test -S of c-testsuite's programs against -c and GNU as
 # #1362: each program's -S at Tier 0 and with --tier1, assembled by GNU as into -c's object but for the form contract's
 # normalizations (docs/commands/driver.md's "-S"), then linked from GNU as's object and run. The declared subset must

@@ -206,6 +206,33 @@ static const char asm_test_kmov[] =
     "kmovd %k4,%k3\nkmovd 4(%rdi),%k5\nkmovd %k6,(%r12)\nkmovd %r10d,%k7\nkmovd %k0,%eax\n"
     "kmovq %k2,%k1\nkmovq 2240(%rdi),%k0\nkmovq %k0,2240(%rdi)\nkmovq %r11,%k3\nkmovq %k7,%r14\n";
 
+// A copy of `count` relocation entries at `records` in offset order, stably: each entry's key, its offset above its
+// index, built 8 at a time, then sorted (import_sort_keys), and the entries copied in the keys' order. 0 if an offset
+// is past UINT32_MAX, which no fixup has, or the arena has no room.
+static const char* assembler_test_sort_relocations(const char* records, uint64_t count, Arena* arena)
+{
+    uint64_t* keys = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, 2 * count);
+    char* sorted = BUSTER_ARENA_PUSH_ARRAY(arena, char, count * sizeof(Elf64_Rela));
+    const __m512i lane_index = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
+    __m512i largest = _mm512_setzero_si512();
+    for (uint64_t first = 0; keys != 0 && first < count; first += BUSTER_IMPORT_BATCH)
+    {
+        const uint32_t n = (uint32_t)(count - first < BUSTER_IMPORT_BATCH ? count - first : BUSTER_IMPORT_BATCH);
+        __m512i words[3];
+        import_load_records3(records + first * sizeof(Elf64_Rela), n, words);
+        largest = _mm512_mask_max_epu64(largest, (__mmask8)import_lane_mask(n), largest, words[0]);
+        import_store64(keys + first, _mm512_or_si512(_mm512_slli_epi64(words[0], 32), _mm512_add_epi64(lane_index, _mm512_set1_epi64((long long)first))), n);
+    }
+    const uint64_t offset_limit = _mm512_reduce_max_epu64(largest);
+    const char* result = keys != 0 && sorted != 0 && offset_limit <= UINT32_MAX ? sorted : 0;
+    const uint64_t* order = result != 0 ? import_sort_keys(keys, count, offset_limit) : 0;
+    for (uint64_t e = 0; result != 0 && e < count; e += 1)
+    {
+        memcpy(sorted + e * sizeof(Elf64_Rela), records + (order[e] & BUSTER_IMPORT_LOW32) * sizeof(Elf64_Rela), sizeof(Elf64_Rela));
+    }
+    return result;
+}
+
 static bool asm_test_ordered_object(ObjectView* view, String8 bytes, bool foreign, Arena* scratch, char* error, uint64_t error_size)
 {
     // GAS appends relaxed branch relocations after ones made during parsing. ELF permits that order; the shared
@@ -224,7 +251,7 @@ static bool asm_test_ordered_object(ObjectView* view, String8 bytes, bool foreig
             if (valid && count > 1)
             {
                 const uint64_t saved = scratch->length;
-                const char* sorted = import_vector_sort_relocations(bytes.pointer + header.sh_offset, count, scratch);
+                const char* sorted = assembler_test_sort_relocations(bytes.pointer + header.sh_offset, count, scratch);
                 valid = sorted != 0;
                 if (valid)
                 {

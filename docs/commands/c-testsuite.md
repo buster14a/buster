@@ -8,7 +8,7 @@ requirements. [Command index](README.md).
 
 - `src/buster/compiler/c_testsuite.c` is #145's harness: `test-c-testsuite
   [--subset FILE] [--jobs N] [--timeout SECONDS] [--compiler PATH]
-  [--clang PATH] [--id-order N] [--tier1] [--cross-check] [--code-size]
+  [--clang PATH] [--id-order N] [--tier1 [--tier1-sweeps]] [--cross-check] [--code-size]
   [--check-code-size] [--keep] DIR` compiles each of
   c-testsuite's single-exec programs by the direct path, by both paths, the
   scalar one with its identifiers' ids in another order (#153's `--id-order`),
@@ -17,7 +17,10 @@ requirements. [Command index](README.md).
   functions and objects it defines with `clang -O0 -c`'s (#129,
   `c_lowering_symbols.c`); with `--tier1`, clang's may also have local
   functions that inlining left without code (#2541 step 2), as many as the
-  compile's `--tier1-report` counts `dead` at most. `--code-size` requires `--tier1`, implies
+  compile's `--tier1-report` counts `dead` at most. `--tier1-sweeps` (#4410)
+  compiles with `--tier1-sweeps=back` in `--verify`'s place and fails where the
+  sweeps took no function or failed on one ([tier1-sweeps](tier1-sweeps.md)).
+  `--code-size` requires `--tier1`, implies
   `--cross-check`, and compares the corpus's sum of all emitted Tier 1 function
   bytes with the matching Clang `-O0` functions' sum. `--check-code-size`
   enables that measurement and requires the first sum not to exceed the

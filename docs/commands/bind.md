@@ -49,7 +49,11 @@ A join checks a snapshot piece before constructing its `RuntimePieceView`.
 Its source-to-destination symbol map occupies scratch space for that piece
 alone, indexed relative to its first symbol. The block join reuses its
 global-name lookup scratch for the final map, keeping it alive through the
-fixups; the COMDAT join uses a separate map for its kept symbols. No link
+fixups. A piece with a COMDAT group to discard joins in the same passes,
+with what is discarded compressed out as it is copied: its atoms sixteen at
+a time (`bind_join_kept_atoms`), whose map of the piece's atoms the symbols
+and the priorities read, and its fixups a kept atom's range at a time, their
+targets and wide addends gathered (`bind_join_kept_fixups`). No link
 allocates or writes a sparse map over every runtime symbol (#2546).
 
 ## Bind tests
@@ -162,9 +166,21 @@ its imports, exports and members by the test's own rules:
   and binding;
 - piece symbol maps: consecutive joins of 0, 1, 7, 8, 9, 16 and 17 symbols,
   with scratch dirtied before and after each join, merged globals, local
-  symbols and wide addends, must preserve every fixup's destination. The
-  COMDAT path also discards a duplicate group before another join and
-  rejects a kept fixup to a discarded local symbol;
+  symbols and wide addends, must preserve every fixup's destination. With
+  COMDAT groups the middle object discards a duplicate group before another
+  join, and a kept fixup to a discarded local symbol refuses the join
+  (`BIND_ERROR_DISCARDED`; nothing is checked of a refused link, which the
+  caller abandons);
+- discarded groups (`bind_test_piece_discards`): an object of 1, 3, 15, 16,
+  17, 33, 64 and 100 atoms, two of whose four COMDAT groups the link has
+  already, so that two atoms in seven are discarded with their local symbols,
+  their fixups (none to 149 an atom, a wide addend in three) and their
+  priorities, joined to a link that already refers to a third of its global
+  names. Exactly the others must join, in order: each atom with its bytes
+  and fixup range, each fixup with its target's link symbol and addend, each
+  discarded definition as a reference, and the kept priorities; then
+  `link_check`. A kept fixup to a discarded atom's local symbol among them
+  refuses the join;
 - the linkers' cases, programs whose binding GNU ld and lld decide for
   themselves: a weak `_init` that exits with 7 if it runs, against crti.o's;
   `main` returning a weak `data_start` of 7, after Scrt1.o's of 0; a call
@@ -214,9 +230,12 @@ Then the same against the static runtime (`runtime_import_static`):
   join); a weak absolute definition of `data_start` (crt1.o's weak one, first
   in link order, takes its place, at `__data_start`'s, as GNU ld and lld
   bind it); a reference to a name a member defines absolutely; and weak
-  definitions of 4 and of 24 names the members refer to (none thread-local),
-  which the closure compares with, or past 16 leaves to its queue
-  (`bind_closure_queue`);
+  definitions of 4, 16, 17, 24, 64 and 256 names the members refer to (none
+  thread-local), and of 16 of them with 480 names of members the link doesn't
+  load, which the closure tests each batch of references against: a filter
+  of 1,024 bits in two registers, then the names' bytes for the lanes it
+  passes (the 480 set bits of the filter and leave the closure its size, so
+  references to other names pass it);
 - with `--cross-check`: each static program's own objects linked by
   `cc -static` with GNU ld (its `--trace` given twice) and with lld
   (`--why-extract`), which must load the members that joined and no others,
@@ -283,7 +302,7 @@ removed at the end unless `--keep`. The 9700X job's test step runs it with
 
 ## Bind benchmark
 
-`./build/compiler benchmark-bind [--functions LIST] [--seed N]` binds
+`./build/compiler benchmark-bind [--functions LIST] [--discards LIST] [--blocked LIST] [--seed N]` binds
 generated programs that call libc, of 1, 64, 2,000 and 102,400 workers by
 default (`--functions` takes a list), 200 workers per unit as synth's
 translation units have, against the dynamic PIE's runtime, a
@@ -295,9 +314,24 @@ cycles, instructions, IPC) of libm's import (`runtime_libraries_import`), the
 match (the program's global symbols looked
 up in the runtime's names, per global symbol), `bind_begin`, the static
 runtimes' closure (the members the link needs, per member) and `bind_end`,
-each run on the same link put back as it was. Run it under the 9700X's lock
-with `taskset -c 2`; the design's "Step
-5's phases, data-parallel", "Static links, as built" and "Libraries named with
-`-l`" have the numbers. The
+each run on the same link put back as it was. Then the joins that discard a
+COMDAT group, per member: 4,096 atoms a row in members made by hand of 1, 2,
+4, 8, 16, 64, 256 and 1,024 atoms by default (`--discards` takes a list),
+each discarding its first atom and every eighth after it
+(`bind_benchmark_discards`). That link's tables start 2,112 bytes into
+their pages and its names 1,344, where the runtime's start at their pages':
+at the same offsets, a load from the runtime and the store to the link
+before it shared their addresses' low 12 bits, and a row ran a quarter
+slower by where a build had placed the code or by the run. Then, for each
+static runtime, the closure of a link of main and weak definitions of names
+that members define too, per closure (`bind_benchmark_blocked`): none, then
+1, 2, 4, 8, 16, 17, 24, 32, 64, 256 and 1,024 by default (`--blocked` takes a
+list) of the names that the members of a link of main alone refer to, whose
+references then load nothing (the closure shrinks: 256 leave one member),
+and of names of members that link doesn't load and its members don't refer
+to, which leave the closure its 442 members. Run it under the
+9700X's lock with `taskset -c 2`; the design's "Step 5's phases,
+data-parallel", "Static links, as built" and "Libraries named with `-l`" have
+the numbers. The
 default 9700X job runs it after the tests, pinned to one allowed CPU;
 like the others, its measurements are informational.
