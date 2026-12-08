@@ -87,7 +87,9 @@ parentheses: `[rax+(rsi)]` and `[rax+2*(rsi)]` have their usual addressing
 meaning. Subtracting registers, multiplying registers together and scales
 outside 1/2/4/8 are rejected. Intel memory can specify `byte` through
 `zmmword ptr`, including GCC's uppercase `QWORD PTR`. Both `[rip+symbol]`
-and `symbol[rip]` are accepted.
+and `symbol[rip]` are accepted. A sized operand in brackets, as GCC writes a
+call through a table's member (`call [QWORD PTR "aSyscall"[rip+56]]`, #4542),
+is the operand inside them, as GNU as reads it.
 A 32-bit address in 64-bit mode (#2339), as GNU as and clang's integrated
 assembler take it: 32-bit base and index registers (`r8d` to `r15d` too), or
 EIP, in either syntax, e.g. `leal (%eax,%ecx), %eax` from an inline template's

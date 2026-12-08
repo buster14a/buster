@@ -222,6 +222,12 @@ static void asm_test_compatibility(AsmTest* test, const char* directory, bool cr
         ".intel_syntax noprefix\n.text\nuppercase:\nmov rax,QWORD PTR [rdi]\n"
         "mov eax,DWORD PTR [rdi+4]\nmov rax,OFFSET FLAT:external\n"
         "mov rax,QWORD PTR external[rip]\nmov eax,DWORD PTR FS:[8]\nret\n",
+        // #4542: gcc -masm=intel's call through a table's member wraps the sized operand in brackets, which GNU as
+        // reads as the operand inside; with a quoted name, other instructions, a base, spaces and a segment.
+        ".intel_syntax noprefix\n.text\nwrapped:\ncall [QWORD PTR \"aSyscall\"[rip+56]]\n"
+        "call [QWORD PTR aSyscall[rip+56]]\njmp [QWORD PTR aSyscall[rip+8]]\n"
+        "mov rax,[QWORD PTR aSyscall[rip+56]]\nmov [DWORD PTR aSyscall[rip]],5\n"
+        "call [ QWORD PTR [rax+8] ]\ncall [QWORD PTR fs:[8]]\nret\n",
         ".intel_syntax noprefix\n.text\nparentheses:\nmov eax,[rax+(rsi)]\n"
         "mov eax,[rax+2*(rsi)]\nmov eax,[(rax+rsi*4)+8]\nmov eax,[((rsi))+rax]\n"
         "mov eax,[rax+(rsp)]\nmov eax,[rax+(2+2)*(rsi)]\nret\n",
@@ -352,6 +358,10 @@ static void asm_test_compatibility(AsmTest* test, const char* directory, bool cr
         ".intel_syntax noprefix\nmov eax,[rax+rsi+rdi]\n",
         ".intel_syntax noprefix\nmov eax,[rip*1]\n",
         ".intel_syntax noprefix\nmov eax,[rsp*1]\n",
+        // #4542: what GNU as refuses too: more inside the brackets after the operand, or after them, or no operand.
+        ".intel_syntax noprefix\ncall [QWORD PTR [rax] rbx]\n",
+        ".intel_syntax noprefix\ncall [QWORD PTR [rax]] rbx\n",
+        ".intel_syntax noprefix\ncall [QWORD PTR]\n",
         ".text\n.cfi_endproc\n",
         ".text\nf: .cfi_startproc\n.cfi_startproc\n",
         ".text\nf: .cfi_startproc\nret\n",
@@ -391,6 +401,11 @@ static void asm_test_compatibility(AsmTest* test, const char* directory, bool cr
     asm_test_check(test, got.error == 0 && got.link.fixups.count == 3 && (got.link.fixups.kind[1] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_LOAD_GOT &&
                            (got.link.fixups.kind[2] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_LOAD_GOT,
                    "@GOTPCREL on movq takes GNU as's relaxable GOT form", got.error);
+    // #4542: the wrapped operand is the operand inside, as GNU as encodes it: a call through RIP-relative memory and one
+    // through a base with a displacement.
+    static const uint8_t wrapped[] = {0xff, 0x15, 0, 0, 0, 0, 0xff, 0x50, 0x08};
+    asm_test_bytes(test, ".intel_syntax noprefix\ncall [QWORD PTR \"aSyscall\"[rip+56]]\ncall [QWORD PTR [rax+8]]\n", 1, wrapped, sizeof(wrapped),
+                   "a bracketed sized operand is the operand inside");
     asm_test_local_symbols(test);
     if (cross_check)
     {
