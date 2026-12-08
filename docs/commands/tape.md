@@ -26,7 +26,7 @@ whole compiler, none built.
   arena.
 - `c_tape_front.c` is the front: bytes to windows of final tokens (the block
   lexer, names, directives, macros, includes).
-- `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_f80.c`,
+- `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_f80.c`, `c_tape_i128.c`,
   `c_tape_types.c`, `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
   `c_tape_cleanup.c` (the cleanup attribute), `c_tape_builtins.c` (the builtins bound where they are first named)
   and `c_tape_pretty.c` (`__PRETTY_FUNCTION__`'s signature, spelled from the definition's tokens, #4345) are parts
@@ -724,8 +724,9 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   make (#4209): a pointer that isn't a string literal (a parameter, a literal
   plus an offset), a null pointer constant, and strings `getAsInteger` refuses
   (`"0x"`, `"08"`, `"0O17"`, one with a NUL, `"1.5"` in a static initializer).
-  One is an `__int128` converted to `float`, which the full pipeline rounds
-  once (#4208). Thirteen
+  (An `__int128` converted to `float`, which the full pipeline rounds once,
+  #4208, was one until #4246 folded it with one rounding too: a program now.)
+  Thirteen
   are `long double`'s: a constant past the type's largest value and one that
   rounds to zero (clang's warnings); a record that is a `long double` and
   nothing else as a function's result, defined or called (the ABI returns it
@@ -880,7 +881,16 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   return and share as globals records whose members' types are typedefs
   aligned below their types: off the original alignment (memory) and at it
   (registers), with scalars, a `double` and a record viewed, and a vector's
-  record shared as a global (one holding a vector isn't passed by value). A
+  record shared as a global (one holding a vector isn't passed by value). The
+  `__int128` inputs (#4246) pass 128-bit integers in register pairs, on the
+  stack after a single register left and after an odd stack slot, through
+  `...` and `va_arg` with registers left and exhausted, through function
+  pointers both ways, and return them; the callee's `operate` divides,
+  shifts by counts known at run time and converts to and from the floating
+  types around values held in registers, its results frozen from clang -O0,
+  -O2 `-fwrapv` and its undefined-behaviour sanitizer. Planted faults (a
+  parameter's or an argument's stack alignment, the register left consumed,
+  a result's or a return's halves swapped) each failed a mixed pair. A
   matching mistake in both tape objects therefore cannot conceal an ABI
   disagreement.
 
@@ -990,7 +1000,8 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   declarations it took with the units written since, 673 until the units written since then took 33, 706 until #4351's
   attribute units, 709 after them, 711 with #4377's atomic-alignment units `void-pointer-cast.c` and
   `cas16-aligned-list.c`, in 5,715 files, and 713 with #4345's two, its `tests/tape/pretty-function/signatures.c`
-  among them, and 725 now, 11 of them #4293's writing fortify fixtures) and c-testsuite's programs at 0 and 197: since step 1's checks
+  among them, 725 until #4246, 11 of them #4293's writing fortify fixtures, and 729 now: #4246's `__int128` took
+  `int128-memory-and-calls.c` and its three fixtures) and c-testsuite's programs at 0 and 197: since step 1's checks
   (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
@@ -1017,7 +1028,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 724 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two; an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 728 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4246's four; an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
   and 197 (with `-g --tape` too; 198 until #4383's `00025.c` left, as above), musl's `src/` at 0 and 1,372 with its
   build's options (1,153 silent units and the 219 whose `-S` says what their `-c` says, #4403), and SQLite's
@@ -1669,10 +1680,23 @@ is one test where the code is hot, without a branch inside, and a cold function 
   Comparisons read both halves (`xor` and `or` for `==` and `!=`; `cmp` and `sbb` for the others), and a narrow
   operand compared with a constant its type doesn't hold leaves (`tape_cc_compare_wide_range`). A truth test ors the
   halves; `-x` and `~x` are `0 - x` and `~0 ^ x`, and a signed 64-bit operand's high half is its sign's copies.
-  Division, a shift by a value at run time, a 128-bit parameter or return, and a conditional with a 128-bit arm leave,
-  but for a conditional whose condition is a constant: its arms make the usual arithmetic conversions, the
-  unselected one by its type alone (#4206), and a 128-bit arm beside one that isn't an integer leaves (wider).
-  Pointer arithmetic takes a 128-bit index narrowed to 64 bits (#4205).
+  A conditional whose condition is a constant makes its arms' usual arithmetic conversions, the unselected one by its
+  type alone (#4206), and a 128-bit arm beside one that isn't an integer leaves (wider). Pointer arithmetic takes a
+  128-bit index narrowed to 64 bits (#4205).
+- **128-bit integers across calls, and libgcc's operations** (#4246, `c_tape_i128.c`): a parameter, an argument and
+  `va_arg` are a record's two INTEGER eightbytes (two registers while two are left, else 16 bytes of the stack aligned
+  to 16, the register left staying for the arguments after it), a result comes back in rax:rdx, and a return puts it
+  there. Division and remainder call `__divti3`, `__udivti3`, `__modti3` and `__umodti3`, and the conversions with
+  `float`, `double` and `long double` `__floattisf` ... `__floatuntixf` and `__fixsfti` ... `__fixunsxfti`, as clang
+  -O0 and the full pipeline do: the operands go to the frame, the general and vector registers the expression's values
+  hold are saved to it around the call and loaded back after the result is stored, so no value moves. Constants fold
+  (a division by a constant 0 and the least value by -1 leave as clang's questions; a conversion rounds once, as the
+  helpers do, and a floating constant past the integer's range leaves). A shift by a count known at run time is
+  `shld`/`shrd` and a shift by cl, then a test of the count's bit 6 and two `cmov`s; `++` and `--` of an object
+  reached through registers, and its old value, are copies in the frame; a conditional's 128-bit arms are objects
+  whose addresses join, the second converted to the type both make (a 128-bit second arm beside a narrower first one
+  leaves). Leaves: a `switch` on a 128-bit value, a bit-field of a 128-bit type, the overflow builtins, a shift of a
+  narrower integer by a 128-bit count, and the typed stream (#4191) of a division or conversion.
 - **Precedence in types' constants** (enumerators' values, array sizes): the types' evaluator keeps the operator that
   made each value (0 through parentheses) and asks `tape_const_precedence`: one comparison inside `&`, `^` or `|`,
   `&&` inside `||`, `&` or `^` inside `|`, `&` inside `^`, `+` or `-` inside a shift, `!` on a comparison's left.

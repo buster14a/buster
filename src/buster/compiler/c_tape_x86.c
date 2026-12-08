@@ -1005,6 +1005,7 @@ struct TapeCC
     uint32_t id_pretty_function;   // __PRETTY_FUNCTION__'s spelling, the same way (#4345)
     uint32_t id_memcpy;
     uint32_t id_memset;
+    uint32_t wide_helpers[16]; // libgcc's 128-bit helpers' symbols, 0 before a call (c_tape_i128.c)
     // The typedefs a library prototype names (#4383), interned before a piped front starts: the generator reads their
     // bindings by these ids and never looks a name up in the table the front grows.
     uint32_t id_file;

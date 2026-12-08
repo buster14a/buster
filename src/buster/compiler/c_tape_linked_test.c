@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// #4300, #4303 and #4329's linked programs, owned by c_tape_test.c. --cross-check uses Clang's linker for weak-symbol
+// #4300, #4303, #4329 and #4246's linked programs, owned by c_tape_test.c. --cross-check uses Clang's linker for weak-symbol
 // resolution and crosses caller/callee objects so a matching pair of tape ABI mistakes cannot hide a failure.
 
 static bool tape_test_linked_command(const char* name, char* const* arguments)
@@ -75,12 +75,14 @@ static bool tape_test_linked(const TapeTestPaths* paths)
         }
     }
     tape_test_pic = false;
-    // Record varargs (#4303), and records with members of aligned typedefs' types passed, returned and shared (#4329).
-    static const char* const programs[2][3] = {
+    // Record varargs (#4303), records with members of aligned typedefs' types passed, returned and shared (#4329), and
+    // 128-bit integers passed, returned, fetched by va_arg and given to libgcc's helpers (#4246).
+    static const char* const programs[3][3] = {
         { "variadic record", "tests/tape/linked/va-records-caller.c", "tests/tape/linked/va-records-callee.c" },
         { "aligned typedef record", "tests/tape/linked/aligned-typedef-caller.c", "tests/tape/linked/aligned-typedef-callee.c" },
+        { "128-bit integer", "tests/tape/linked/int128-caller.c", "tests/tape/linked/int128-callee.c" },
     };
-    for (uint32_t program = 0; program < 2u && ok; program += 1)
+    for (uint32_t program = 0; program < 3u && ok; program += 1)
     {
         const char* const* const sources = programs[program] + 1;
         for (uint32_t i = 0; i < 2u && ok; i += 1)
@@ -116,7 +118,7 @@ static bool tape_test_linked(const TapeTestPaths* paths)
     }
     if (ok)
     {
-        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; record varargs and aligned typedefs' records matched Clang -O0/-O2 across caller/callee pairs\n");
+        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; record varargs, aligned typedefs' records and 128-bit integers matched Clang -O0/-O2 across caller/callee pairs\n");
     }
     return ok;
 }

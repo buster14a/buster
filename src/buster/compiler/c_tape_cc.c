@@ -145,6 +145,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
     cc->pic = request != NULL && request->pic;
     cc->unsigned_char = request != NULL && request->unsigned_char;
     cc->brace_base = NULL;
+    memset(cc->wide_helpers, 0, sizeof(cc->wide_helpers));
     const bool compact = compact_tokens != 0 && arena->small_base != NULL;
     const uint32_t id_cap = compact ? tape->names->count + 1024u : BUSTER_TAPE_IDENT_SLOTS_MAX;
     const uint32_t type_cap = compact ? compact_tokens * 2u + 256u : BUSTER_TAPE_TYPES_MAX;
@@ -7774,6 +7775,10 @@ static void tape_cc_return_value(TapeCC* cc)
                 }
             }
         }
+        else if (tape_class_in(result_class, BUSTER_TAPE_CLASSES_WIDE128))
+        {
+            tape_cc_wide_return(cc, v, from, result_type);
+        }
         else if (!tape_class_in(result_class, BUSTER_TAPE_CLASSES_SCALAR) || !tape_class_in(from, BUSTER_TAPE_CLASSES_SCALAR))
         {
             tape_cc_bail(cc, "a return of a type the path doesn't return");
@@ -8201,9 +8206,13 @@ static void tape_cc_parameters(TapeCC* cc, const TapeType* function)
                 binding.disp = (int32_t)stack;
                 stack += 16;
             }
+            else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128))
+            {
+                tape_cc_wide_parameter(cc, &binding, &gp, &stack);
+            }
             else
             {
-                tape_cc_bail(cc, "a parameter of a type the path doesn't pass (__int128, _Complex)");
+                tape_cc_bail(cc, "a parameter of a type the path doesn't pass (_Complex, __float128)");
             }
         }
         else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT))
