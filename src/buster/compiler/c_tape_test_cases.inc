@@ -6324,3 +6324,9 @@
           "    return r * 100 + (long)__builtin_offsetof(struct T, d[1].c[1]) + (long)__builtin_offsetof(struct T, b[2]);\n"
           "}\n",
     },
+    {
+        .name = "__builtin_prefetch's integer constant expressions stay on the path (#4290)",
+        .argument = 5,
+        .expected = 6,
+        .source_path = "tests/tape/prefetch-operands/valid-controls.c",
+    },

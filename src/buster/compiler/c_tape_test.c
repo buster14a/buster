@@ -1479,10 +1479,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
-        .name = "__builtin_prefetch's integer constant expressions stay on the path (#4290)",
-        .source_path = "tests/tape/prefetch-operands/valid-controls.c",
-    },
-    {
         .name = "__builtin_nan's integer payload argument",
         .source = "double f(void) { return __builtin_nan(1); }\n",
         .reason = "a NaN builtin without a valid payload argument",

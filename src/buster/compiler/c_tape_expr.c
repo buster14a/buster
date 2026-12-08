@@ -2645,10 +2645,10 @@ static __attribute__((noinline, cold)) bool tape_cc_prefetch_token(uint32_t kind
             ok = true;
             break;
         case TAPE_STAR:
-            ok = previous == TAPE_INT || previous == TAPE_STAR || (previous >= TAPE_KW_VOID && previous <= TAPE_KW_BOOL);
+            ok = previous == TAPE_INT || previous == TAPE_RPAREN || previous == TAPE_STAR || (previous >= TAPE_KW_VOID && previous <= TAPE_KW_BOOL);
             break;
         case TAPE_AMP:
-            ok = previous == TAPE_INT;
+            ok = previous == TAPE_INT || previous == TAPE_RPAREN;
             break;
         default:
             break;
