@@ -158,7 +158,7 @@ times, for a tool whose entries have them), which `stat` gives beside a file's
 kind, size, owner and permissions, and `fstat` of any descriptor (a pipe's, a
 capture's), with no path to trace. They differ from one run to the next for
 every file a test or a run makes anew (clang's driver stats its source, and
-`cc`'s link the executable it wrote), so that a state that held them would
+`clang`'s link the executable it wrote), so that a state that held them would
 never be found again. A compiler's result depends on none of them: with
 `SOURCE_DATE_EPOCH`, clang's and gcc's outputs are the same from run to run,
 which check mode verifies, and a run whose result depends on one fails there,

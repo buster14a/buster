@@ -24,8 +24,10 @@
 // some cut by the chunks' boundaries, links on every lane count, by the exact path and into a FIFO into the same bytes
 // (foreign_debug_test_chunks).
 // With --cross-check, ld.lld links the same objects: llvm-dwarfdump --verify finds no error in either output, their
-// --statistics agree but for .debug_str's and .debug_line_str's sizes (lld merges their strings), and gdb, stopped in a
-// function of each, gives the same backtrace, arguments and locals but for addresses.
+// --statistics agree, .debug_str's and .debug_line_str's sizes too, whose strings are lld's, each once, in another
+// order, and gdb, stopped in a function of each, gives the same backtrace, arguments and locals but for addresses.
+// The strings' merge is checked against its rule a string at a time, on every lane count (foreign_debug_test_merge),
+// and through link-foreign on sections of strings assembled for it (foreign_debug_test_strings).
 
 #define BUSTER_FOREIGN_DEBUG_TEST_STATISTICS 192
 // The most relocations a section of the kernels' fixture has (foreign_debug_test_kernels).
@@ -125,8 +127,7 @@ static const char* foreign_debug_test_stop(const ForeignDebugTestVariant* varian
     return variant->cxx ? "dbg_other" : unoptimized ? "dbg_sum.c:8" : "dbg_sum";
 }
 
-// The pairs "key": value of llvm-dwarfdump --statistics' JSON, as "key=value" rows, sorted, but the file's name and the
-// sizes of the sections whose strings lld merges.
+// The pairs "key": value of llvm-dwarfdump --statistics' JSON, as "key=value" rows, sorted, but the file's name.
 typedef struct ForeignDebugTestStatistics ForeignDebugTestStatistics;
 struct ForeignDebugTestStatistics
 {
@@ -161,7 +162,7 @@ static void foreign_debug_test_statistics(String8 json, ForeignDebugTestStatisti
         if (key_end != 0)
         {
             const int key_length = (int)(key_end - key - 1);
-            const bool skipped = (key_length == 4 && memcmp(key + 1, "file", 4) == 0) || (key_length >= 9 && memcmp(key + 1, "#bytes in", 9) == 0 && memmem(key + 1, (uint64_t)key_length, "_str", 4) != 0);
+            const bool skipped = key_length == 4 && memcmp(key + 1, "file", 4) == 0;
             if (!skipped)
             {
                 snprintf(statistics->rows[statistics->count], sizeof(statistics->rows[0]), "%.*s=%.*s", key_length, key + 1, (int)(value_end - value), value);
@@ -201,8 +202,51 @@ static void foreign_debug_test_normalize(String8 text, char* normalized, uint64_
     normalized[used] = 0;
 }
 
+static int foreign_debug_test_compare_strings(const void* a, const void* b)
+{
+    return strcmp(*(const char* const*)a, *(const char* const*)b);
+}
+
+// Whether section `name` of two outputs holds the same strings, each once in each: both without the section, or their
+// strings, sorted, the same and without a repeat.
+static bool foreign_debug_test_same_strings(String8 ours, String8 theirs, const char* name, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    const String8 files[2] = { ours, theirs };
+    const char** strings[2] = { 0 };
+    uint64_t counts[2] = { 0 };
+    bool present[2] = { false, false };
+    bool result = true;
+    for (uint32_t side = 0; result && side < 2; side += 1)
+    {
+        const DynamicTestImage image = dynamic_test_image(files[side]);
+        const Elf64_Shdr* section = dynamic_test_section(&image, name);
+        const char* bytes = (const char*)dynamic_test_bytes(&image, section);
+        const uint64_t size = section != 0 ? section->sh_size : 0;
+        present[side] = section != 0;
+        strings[side] = BUSTER_ARENA_PUSH_ARRAY(arena, const char*, size + 1);
+        result = image.valid && strings[side] != 0 && (size == 0 || bytes[size - 1] == 0);
+        for (uint64_t at = 0; result && at < size; at += strlen(bytes + at) + 1)
+        {
+            strings[side][counts[side]] = bytes + at;
+            counts[side] += 1;
+        }
+        if (result)
+        {
+            qsort(strings[side], counts[side], sizeof(const char*), foreign_debug_test_compare_strings);
+        }
+    }
+    result = result && present[0] == present[1] && counts[0] == counts[1];
+    for (uint64_t i = 0; result && i < counts[0]; i += 1)
+    {
+        result = strcmp(strings[0][i], strings[1][i]) == 0 && (i == 0 || strcmp(strings[0][i], strings[0][i - 1]) != 0);
+    }
+    arena_pop_to(arena, mark);
+    return result;
+}
+
 // The sizes of an output's debug sections, as "name size" lines in the names' order (linkers order them their own
-// ways), but .debug_str's and .debug_line_str's.
+// ways).
 static void foreign_debug_test_sizes(String8 file, char* sizes, uint64_t capacity, bool* any)
 {
     const DynamicTestImage image = dynamic_test_image(file);
@@ -215,7 +259,7 @@ static void foreign_debug_test_sizes(String8 file, char* sizes, uint64_t capacit
         const char* name = image.names + section->sh_name;
         const bool debug = strncmp(name, ".debug_", 7) == 0;
         *any = *any || debug;
-        if (debug && strcmp(name, ".debug_str") != 0 && strcmp(name, ".debug_line_str") != 0 && count < BUSTER_ARRAY_LENGTH(lines))
+        if (debug && count < BUSTER_ARRAY_LENGTH(lines))
         {
             snprintf(lines[count], sizeof(lines[0]), "%s %llu\n", name, (unsigned long long)section->sh_size);
             count += 1;
@@ -436,7 +480,13 @@ static void foreign_debug_test_variant(ForeignTestTally* tally, const char* dire
             char* lld_breakpoint = strstr(transcripts[1], "Breakpoint 1, ");
             foreign_test_expect(tally, breakpoint != 0 && lld_breakpoint != 0 && strcmp(breakpoint, lld_breakpoint) == 0 && ours_name != 0 && theirs_name != 0,
                                 "gdb's backtrace, arguments and locals as in lld's output", variant->name);
-            foreign_test_expect(tally, strcmp(sizes[0], sizes[1]) == 0, "the debug sections of lld's output's sizes, but its merged strings'", variant->name);
+            foreign_test_expect(tally, strcmp(sizes[0], sizes[1]) == 0, "the debug sections of lld's output's sizes, its merged strings' too", variant->name);
+            static const char* const merged[] = { ".debug_str", ".debug_line_str" };
+            for (uint32_t m = 0; m < BUSTER_ARRAY_LENGTH(merged); m += 1)
+            {
+                foreign_test_expect(tally, foreign_debug_test_same_strings(foreign_test_read(arena, ours), foreign_test_read(arena, theirs), merged[m], arena),
+                                    "the merged strings are lld's, each once, in an order of their own", merged[m]);
+            }
         }
     }
     arena_pop_to(arena, mark);
@@ -734,7 +784,7 @@ static void foreign_debug_test_sections(ForeignTestTally* tally, const char* dir
         char* assemble[] = { (char*)"as", sources[s], (char*)"-o", assembled[s], 0 };
         ready = foreign_test_write(sources[s], texts[s], lengths[s]) && object_test_run(assemble, "/dev/null", errors) == 0;
     }
-    char* compile[] = { (char*)"cc", (char*)"-c", (char*)"-O2", plain_source, (char*)"-o", plain, 0 };
+    char* compile[] = { (char*)BUSTER_TEST_CC, (char*)"-c", (char*)"-O2", plain_source, (char*)"-o", plain, 0 };
     ready = ready && object_test_run(compile, "/dev/null", errors) == 0;
     foreign_test_expect(tally, ready, "assemble the excluded and empty debug sections' fixtures", errors);
     const bool emptied = ready && foreign_debug_test_empty_relocations(assembled[0], objects[1], ".rela.debug_aranges", arena) &&
@@ -1142,6 +1192,346 @@ static void foreign_debug_test_offsets(ForeignTestTally* tally, const char* dire
     arena_pop_to(arena, mark);
 }
 
+// The merged strings' fixtures (foreign_debug_test_strings): four objects linked in this order with a main compiled
+// without -g. Each has a .debug_info of fields after a marker of its own, each a reference to a string:
+//   - a: .debug_str's "shared_one", "only_a", an empty string and "tail_shared", then a reference five bytes into the
+//     last ("shared"), one into .debug_line_str ("dir/file.c"), and an 8-byte one to "only_a";
+//   - b: "only_b", "shared_one", "tail_shared" and an empty string in another order, five bytes into "tail_shared", and
+//     .debug_line_str's "dir/file.c" and "dir/other.c"; then the two ways ELF has to name a place in a section to
+//     merge, in the object whose strings the merge moves apart: by the section's own symbol, whose addend is the place
+//     (23: five bytes into "tail_shared"; 31, the section's end), and by a symbol of the place's own, whose addend is
+//     added to where the output has the symbol ("shared_one" and 13, past that string; "only_b" and 4096, past the
+//     section; a symbol five bytes into "tail_shared" and 9, past that string, which no batch takes; and "only_b" and
+//     7, which is where its section has another string);
+//   - c: a .debug_str without the flags of strings to merge ("plain_first"), which is concatenated: a reference to it and
+//     one three bytes in;
+//   - d: assembled with zlib compression, a string of 512 bytes, which compresses, and "shared_one".
+// Then the fixtures a link of them with the first refuses: a reference by the section's symbol past a section of
+// strings to merge, one before it, and such a section whose last byte isn't a NUL. And one whose section of strings to
+// merge has a string twice, linked with the third alone: the link's one such section, which is kept as it is. And one
+// whose reference, by a string's own symbol and 2^32 - 1, has a value past its four bytes wherever the string is but at
+// its section's start: refused after the first, by the writer where the strings are merged, which knows the place. And
+// one whose section of strings to merge has a relocation of its own, a field after "rel" that refers to its .debug_info:
+// linked with the first, it is a contribution as any other, ahead of the first's strings, its field relocated. And
+// three whose sections to merge aren't of the kind that is merged: one of strings aligned to 4, with a string the first
+// has; one of two-byte characters, whose second is an empty string to a reader of bytes; and one of bytes to merge
+// that aren't strings, the first's string again: with the first, all three are whole in the output.
+static const char* const foreign_debug_test_strings_sources[] = {
+    "    .section .debug_str,\"MS\",@progbits,1\n.La0:\n    .asciz \"shared_one\"\n.La1:\n    .asciz \"only_a\"\n.La2:\n    .asciz \"\"\n.La3:\n    .asciz \"tail_shared\"\n"
+    "    .section .debug_line_str,\"MS\",@progbits,1\n.Lal:\n    .asciz \"dir/file.c\"\n"
+    "    .section .debug_info,\"\",@progbits\n    .long 0x5a5a5a01\n    .long .La0\n    .long .La1\n    .long .La2\n    .long .La3\n    .long .La3 + 5\n    .long .Lal\n    .quad .La1\n",
+    "    .section .debug_str,\"MS\",@progbits,1\n.Lb0:\n    .asciz \"only_b\"\n.Lb1:\n    .asciz \"shared_one\"\n.Lb2:\n    .ascii \"tail_\"\n.Lb4:\n    .asciz \"shared\"\n.Lb3:\n"
+    "    .asciz \"\"\n"
+    "    .section .debug_line_str,\"MS\",@progbits,1\n.Lbl:\n    .asciz \"dir/file.c\"\n.Lbm:\n    .asciz \"dir/other.c\"\n"
+    "    .section .debug_info,\"\",@progbits\n    .long 0x5a5a5a02\n    .long .Lb0\n    .long .Lb1\n    .long .Lb2\n    .long .Lb3\n    .long .Lb2 + 5\n    .long .Lbl\n    .long .Lbm\n"
+    "    .long .debug_str + 23\n    .long .Lb1 + 13\n    .long .debug_str + 31\n    .long .Lb0 + 4096\n    .long .Lb4 + 9\n    .long .Lb0 + 7\n",
+    "    .section .debug_str,\"\",@progbits\n.Lc0:\n    .asciz \"plain_first\"\n"
+    "    .section .debug_info,\"\",@progbits\n    .long 0x5a5a5a03\n    .long .Lc0\n    .long .Lc0 + 3\n",
+    "    .section .debug_str,\"MS\",@progbits,1\n.Ld0:\n    .rept 64\n    .ascii \"abcdefgh\"\n    .endr\n    .byte 0\n.Ld1:\n    .asciz \"shared_one\"\n"
+    "    .section .debug_info,\"\",@progbits\n    .long 0x5a5a5a04\n    .long .Ld0\n    .long .Ld1\n",
+    "    .section .debug_str,\"MS\",@progbits,1\n    .asciz \"past\"\n    .section .debug_info,\"\",@progbits\n    .long .debug_str + 6\n",
+    "    .section .debug_str,\"MS\",@progbits,1\n    .asciz \"before\"\n    .section .debug_info,\"\",@progbits\n    .quad .debug_str - 1\n",
+    "    .section .debug_str,\"MS\",@progbits,1\n.Lg0:\n    .ascii \"no_nul\"\n    .section .debug_info,\"\",@progbits\n    .long .Lg0\n",
+    "    .section .debug_str,\"MS\",@progbits,1\n    .asciz \"dup\"\n    .asciz \"dup\"\n    .section .debug_info,\"\",@progbits\n    .long 0x5a5a5a08\n    .long .debug_str + 4\n",
+    "    .section .debug_str,\"MS\",@progbits,1\n.Li0:\n    .asciz \"wide\"\n    .section .debug_info,\"\",@progbits\n    .long .Li0 + 0xffffffff\n",
+    "    .section .debug_str,\"MS\",@progbits,1\n    .asciz \"rel\"\n    .long .Lj0\n    .section .debug_info,\"\",@progbits\n.Lj0:\n    .long 0x5a5a5a0b\n",
+    "    .section .debug_str,\"MS\",@progbits,1\n    .p2align 2\n    .asciz \"shared_one\"\n",
+    "    .section .debug_str,\"MS\",@progbits,2\n    .short 0x4141, 0x4141, 0\n",
+    "    .section .debug_str,\"M\",@progbits,1\n    .asciz \"shared_one\"\n",
+};
+
+// The string an output's .debug_info field `field` (4 bytes, or 8 with `wide`) after marker `marker` refers to, in
+// section `name`: where the field's value is within the section. Its place comes out in `place`.
+static const char* foreign_debug_test_field_string(String8 file, uint32_t marker, uint32_t field, bool wide, const char* name, uint64_t* place)
+{
+    const DynamicTestImage image = dynamic_test_image(file);
+    const Elf64_Shdr* section = dynamic_test_section(&image, name);
+    const uint8_t* fields = foreign_debug_test_marked(file, ".debug_info", marker, 4, 4 + 4ull * field + (wide ? 8 : 4));
+    uint64_t value = UINT64_MAX;
+    if (fields != 0)
+    {
+        value = 0;
+        memcpy(&value, fields + 4 + 4ull * field, wide ? 8 : 4);
+    }
+    *place = value;
+    // The section ends with a NUL, so a string that starts within it ends within it.
+    const bool held = section != 0 && value < section->sh_size && ((const char*)dynamic_test_bytes(&image, section))[section->sh_size - 1] == 0;
+    return held ? (const char*)dynamic_test_bytes(&image, section) + value : 0;
+}
+
+// Whether an output of the strings' fixtures' link holds them: each field the string its comment says, the same string
+// at one place whatever object refers to it, a place inside a string that far past the string's, a symbol's addend
+// added to where the output has the symbol, and .debug_str's and .debug_line_str's sizes `strings` and `line_strings`
+// bytes. `ours`: the section's end by the section's symbol is its last string's end, where lld writes the addend alone
+// and GNU ld the output section's end.
+static bool foreign_debug_test_strings_hold(String8 file, uint64_t strings, uint64_t line_strings, bool merged, bool ours)
+{
+    static const struct
+    {
+        uint32_t marker;
+        uint32_t field;
+        bool wide;
+        const char* section;
+        const char* expected;
+    } fields[] = {
+        { 0x5a5a5a01, 0, false, ".debug_str", "shared_one" },   { 0x5a5a5a01, 1, false, ".debug_str", "only_a" },      { 0x5a5a5a01, 2, false, ".debug_str", "" },
+        { 0x5a5a5a01, 3, false, ".debug_str", "tail_shared" },  { 0x5a5a5a01, 4, false, ".debug_str", "shared" },      { 0x5a5a5a01, 5, false, ".debug_line_str", "dir/file.c" },
+        { 0x5a5a5a01, 6, true, ".debug_str", "only_a" },        { 0x5a5a5a02, 0, false, ".debug_str", "only_b" },      { 0x5a5a5a02, 1, false, ".debug_str", "shared_one" },
+        { 0x5a5a5a02, 2, false, ".debug_str", "tail_shared" },  { 0x5a5a5a02, 3, false, ".debug_str", "" },            { 0x5a5a5a02, 4, false, ".debug_str", "shared" },
+        { 0x5a5a5a02, 5, false, ".debug_line_str", "dir/file.c" }, { 0x5a5a5a02, 6, false, ".debug_line_str", "dir/other.c" }, { 0x5a5a5a03, 0, false, ".debug_str", "plain_first" },
+        { 0x5a5a5a03, 1, false, ".debug_str", "in_first" },     { 0x5a5a5a04, 1, false, ".debug_str", "shared_one" },  { 0x5a5a5a02, 7, false, ".debug_str", "shared" },
+    };
+    uint64_t places[BUSTER_ARRAY_LENGTH(fields)];
+    bool result = true;
+    for (uint32_t f = 0; result && f < BUSTER_ARRAY_LENGTH(fields); f += 1)
+    {
+        const char* string = foreign_debug_test_field_string(file, fields[f].marker, fields[f].field, fields[f].wide, fields[f].section, &places[f]);
+        result = string != 0 && strcmp(string, fields[f].expected) == 0;
+        // Merged, a string is at one place for every reference to it.
+        for (uint32_t earlier = 0; result && merged && earlier < f; earlier += 1)
+        {
+            const bool same = strcmp(fields[earlier].section, fields[f].section) == 0 && strcmp(fields[earlier].expected, fields[f].expected) == 0;
+            result = !same || places[earlier] == places[f];
+        }
+    }
+    // Five bytes into "tail_shared", by its symbol and by the section's, and the compressed object's long string.
+    result = result && places[4] == places[3] + 5 && places[11] == places[9] + 5 && places[17] == places[9] + 5;
+    // "shared_one"'s symbol and 13, "only_b"'s and 4096, and the section's end, a byte past its last string, the empty
+    // one.
+    uint64_t past = 0;
+    uint64_t end = 0;
+    uint64_t far = 0;
+    uint64_t inside = 0;
+    uint64_t next = 0;
+    foreign_debug_test_field_string(file, 0x5a5a5a02, 12, false, ".debug_str", &next);
+    foreign_debug_test_field_string(file, 0x5a5a5a02, 8, false, ".debug_str", &past);
+    foreign_debug_test_field_string(file, 0x5a5a5a02, 9, false, ".debug_str", &end);
+    foreign_debug_test_field_string(file, 0x5a5a5a02, 10, false, ".debug_str", &far);
+    foreign_debug_test_field_string(file, 0x5a5a5a02, 11, false, ".debug_str", &inside);
+    result = result && past == places[8] + 13 && far == places[7] + 4096 && inside == places[9] + 5 + 9 && next == places[7] + 7 && (!ours || end == places[10] + 1);
+    uint64_t long_place = 0;
+    const char* long_string = result ? foreign_debug_test_field_string(file, 0x5a5a5a04, 0, false, ".debug_str", &long_place) : 0;
+    result = result && long_string != 0 && strlen(long_string) == 512 && memcmp(long_string, "abcdefghabcdefgh", 16) == 0;
+    const DynamicTestImage image = dynamic_test_image(file);
+    const Elf64_Shdr* debug_str = dynamic_test_section(&image, ".debug_str");
+    const Elf64_Shdr* debug_line_str = dynamic_test_section(&image, ".debug_line_str");
+    return result && debug_str != 0 && debug_str->sh_size == strings && debug_line_str != 0 && debug_line_str->sh_size == line_strings;
+}
+
+// The sections of strings merged through link-foreign (foreign_debug_test_strings_sources): the first four objects
+// link on 1 lane, on 8 and by the exact path into the same bytes, which run, in which each reference reads its string,
+// a string referred to from several objects is at one place, and .debug_str is the concatenated section's 12 bytes and
+// the six distinct strings' 551, .debug_line_str the two distinct strings' 23; with --no-merge-debug-strings every
+// reference reads the same string from sections that are the objects' own, one after another (598 and 34 bytes). Each
+// of the three after, linked with the first, is refused, naming its object, and links without the merge, where its
+// section is bytes as any other's. The last one's section, the one of its link to merge, is the output's after the
+// third's 12 bytes, whole, its string twice, and its reference reads it there. With --cross-check, lld's output of the
+// four has sections of those sizes, with the same strings, each once, and each reference reading its string; and lld
+// refuses the three too.
+static void foreign_debug_test_strings(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, bool cross_check, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    ForeignTestPath plain;
+    snprintf(plain, sizeof(plain), "%s/dbg_plain.o", directory);
+    ForeignTestPath objects[BUSTER_ARRAY_LENGTH(foreign_debug_test_strings_sources)];
+    bool assembled = true;
+    for (uint32_t fixture = 0; fixture < BUSTER_ARRAY_LENGTH(foreign_debug_test_strings_sources); fixture += 1)
+    {
+        ForeignTestPath source;
+        ForeignTestPath errors;
+        snprintf(source, sizeof(source), "%s/dbg_strings%u.s", directory, fixture);
+        snprintf(objects[fixture], sizeof(objects[fixture]), "%s/dbg_strings%u.o", directory, fixture);
+        snprintf(errors, sizeof(errors), "%s.err", objects[fixture]);
+        char* assemble[] = { (char*)"as", fixture == 3 ? (char*)"--compress-debug-sections=zlib" : (char*)"--compress-debug-sections=none", source, (char*)"-o", objects[fixture], 0 };
+        const bool made = foreign_test_write(source, foreign_debug_test_strings_sources[fixture], strlen(foreign_debug_test_strings_sources[fixture])) &&
+                          object_test_run(assemble, "/dev/null", errors) == 0;
+        foreign_test_expect(tally, made, "assemble a merged strings' fixture", errors);
+        assembled = assembled && made;
+    }
+    if (assembled)
+    {
+        // The fourth object's .debug_str is compressed, as the fixture means it: the one section of the object with
+        // the flags of strings to merge.
+        const String8 compressed = foreign_test_read(arena, objects[3]);
+        Elf64_Ehdr header = { 0 };
+        bool found = false;
+        if (compressed.pointer != 0 && compressed.length >= sizeof(header))
+        {
+            memcpy(&header, compressed.pointer, sizeof(header));
+        }
+        for (uint64_t s = 0; s < header.e_shnum && header.e_shoff + (s + 1) * sizeof(Elf64_Shdr) <= compressed.length; s += 1)
+        {
+            Elf64_Shdr section;
+            memcpy(&section, compressed.pointer + header.e_shoff + s * sizeof(Elf64_Shdr), sizeof(section));
+            found = found || (section.sh_flags & (SHF_MERGE | SHF_STRINGS | SHF_COMPRESSED)) == (SHF_MERGE | SHF_STRINGS | SHF_COMPRESSED);
+        }
+        foreign_test_expect(tally, found, "the assembler compresses the fixture's strings", objects[3]);
+    }
+    // link 0: the four objects; links 1 to 3 and 5: the first and a refused fixture; link 4: the third and the lone one;
+    // link 6: the first and the relocated one; link 7: the first, the aligned one, the one of two-byte characters and
+    // the one of bytes.
+    for (uint32_t link = 0; assembled && link < 8; link += 1)
+    {
+        ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
+        char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, BUSTER_FOREIGN_TEST_MAX_ARGUMENTS + 16);
+        const bool lined = line != 0 && arguments != 0;
+        const uint32_t refused = link == 5 ? 8 : 3 + link;
+        if (lined)
+        {
+            *line = (ForeignTestLine){ 0 };
+            foreign_test_pie_begin(line, system);
+            foreign_test_add(line, plain, true, true);
+            for (uint32_t object = 0; object < BUSTER_ARRAY_LENGTH(objects); object += 1)
+            {
+                const bool linked = link == 0 ? object < 4 : link == 4 ? object == 2 || object == 7 : link == 6 ? object == 0 || object == 9 : link == 7 ? object == 0 || object >= 10 : object == 0 || object == refused;
+                if (linked)
+                {
+                    foreign_test_add(line, objects[object], true, true);
+                }
+            }
+            foreign_test_pie_end(line, system);
+        }
+        static const char* const ways[4] = { "--lanes=1", "--lanes=8", "--scalar", "--no-merge-debug-strings" };
+        String8 files[4] = { 0 };
+        for (uint32_t way = 0; lined && way < 4; way += 1)
+        {
+            ForeignTestPath output;
+            ForeignTestPath link_errors;
+            snprintf(output, sizeof(output), "%s/strings%u.out%u", directory, link, way);
+            snprintf(link_errors, sizeof(link_errors), "%s.err", output);
+            static const char* const head[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
+            uint32_t count = 0;
+            for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(head); i += 1)
+            {
+                arguments[count] = (char*)head[i];
+                count += 1;
+            }
+            arguments[count] = (char*)ways[way];
+            arguments[count + 1] = (char*)"-o";
+            arguments[count + 2] = output;
+            count += 3;
+            for (uint32_t i = 0; i < line->our_count; i += 1)
+            {
+                arguments[count] = line->ours[i];
+                count += 1;
+            }
+            arguments[count] = 0;
+            const int status = object_test_run(arguments, "/dev/null", link_errors);
+            if (link == 0)
+            {
+                foreign_test_expect(tally, status == 0, "link-foreign links the merged strings' fixtures", link_errors);
+                files[way] = status == 0 ? foreign_test_read(arena, output) : (String8){ 0 };
+                char* run[] = { output, 0 };
+                foreign_test_expect(tally, status == 0 && object_test_run(run, "/dev/null", "/dev/null") == 0, "the program runs", output);
+                const bool merged = way != 3;
+                foreign_test_expect(tally, files[way].pointer != 0 && foreign_debug_test_strings_hold(files[way], merged ? 12 + 551 : 31 + 31 + 12 + 524, merged ? 23 : 11 + 23, merged, true),
+                                    merged ? "each reference reads its string, each distinct string is once, and the sections have the distinct strings' bytes" :
+                                             "without the merge each reference reads its string from the objects' own sections",
+                                    output);
+            }
+            else if (link == 4)
+            {
+                const String8 file = status == 0 ? foreign_test_read(arena, output) : (String8){ 0 };
+                const DynamicTestImage image = dynamic_test_image(file);
+                const Elf64_Shdr* section = dynamic_test_section(&image, ".debug_str");
+                uint64_t place = 0;
+                const char* string = file.pointer != 0 ? foreign_debug_test_field_string(file, 0x5a5a5a08, 0, false, ".debug_str", &place) : 0;
+                foreign_test_expect(tally, section != 0 && section->sh_size == 12 + 8 && string != 0 && strcmp(string, "dup") == 0 && place == 12 + 4,
+                                    "a link's one section of strings to merge is kept as it is, after the name's other contributions", link_errors);
+            }
+            else if (link == 6)
+            {
+                const String8 file = status == 0 ? foreign_test_read(arena, output) : (String8){ 0 };
+                const DynamicTestImage image = dynamic_test_image(file);
+                const Elf64_Shdr* strings = dynamic_test_section(&image, ".debug_str");
+                const Elf64_Shdr* info = dynamic_test_section(&image, ".debug_info");
+                const uint8_t* marker = file.pointer != 0 ? foreign_debug_test_marked(file, ".debug_info", 0x5a5a5a0b, 4, 4) : 0;
+                const uint8_t* bytes = strings != 0 ? dynamic_test_bytes(&image, strings) : 0;
+                // Merged or not, the first's 31 bytes and this one's 8, which lead where the strings are merged.
+                const uint64_t at = way != 3 ? 0 : 31;
+                uint32_t field = UINT32_MAX;
+                const bool held = bytes != 0 && info != 0 && marker != 0 && strings->sh_size == 31 + 8 && memcmp(bytes + at, "rel", 4) == 0;
+                if (held)
+                {
+                    memcpy(&field, bytes + at + 4, sizeof(field));
+                }
+                foreign_test_expect(tally, held && field == (uint64_t)(marker - (const uint8_t*)dynamic_test_bytes(&image, info)),
+                                    "a section of strings to merge with relocations of its own is a contribution as any other, relocated", link_errors);
+            }
+            else if (link == 7)
+            {
+                // The aligned section's 11 bytes, the wide one's 6, the bytes' 11 and the first's 31, the only one to
+                // merge; without the merge the first's lead, and the aligned one starts at 32.
+                const String8 file = status == 0 ? foreign_test_read(arena, output) : (String8){ 0 };
+                const DynamicTestImage image = dynamic_test_image(file);
+                const Elf64_Shdr* strings = dynamic_test_section(&image, ".debug_str");
+                foreign_test_expect(tally, strings != 0 && strings->sh_size == (way != 3 ? 11 + 6 + 11 + 31 : 32 + 11 + 6 + 11) && strings->sh_addralign == 4,
+                                    "sections to merge that are aligned, of wider characters or not of strings are contributions as any other", link_errors);
+            }
+            else if (link == 5)
+            {
+                foreign_test_expect(tally, status > 0, "a reference to a string whose value is past its four bytes is refused", link_errors);
+            }
+            else if (way != 3)
+            {
+                const String8 message = foreign_test_read(arena, link_errors);
+                const char* file = strrchr(objects[refused], '/');
+                foreign_test_expect(tally, status > 0 && message.pointer != 0 && file != 0 && strstr(message.pointer, file + 1) != 0,
+                                    link == 3 ? "a section of strings to merge that doesn't end with a NUL is refused, naming its object" :
+                                                "a reference by its symbol outside a section of strings to merge is refused, naming its object",
+                                    link_errors);
+            }
+            else
+            {
+                // Concatenated, the section is bytes as any other's, and a place past it its place plus the distance.
+                foreign_test_expect(tally, status == 0, "the same objects link without the merge", link_errors);
+            }
+        }
+        for (uint32_t way = 1; lined && link == 0 && way < 3; way += 1)
+        {
+            foreign_test_expect(tally, files[0].pointer != 0 && files[way].pointer != 0 && files[0].length == files[way].length &&
+                                       memcmp(files[0].pointer, files[way].pointer, files[0].length) == 0,
+                                "the same bytes on 8 lanes and by the exact path as on 1", "merged strings");
+        }
+        if (lined && cross_check && link < 4)
+        {
+            ForeignTestPath theirs;
+            ForeignTestPath lld_errors;
+            snprintf(theirs, sizeof(theirs), "%s/strings%u.lld", directory, link);
+            snprintf(lld_errors, sizeof(lld_errors), "%s.err", theirs);
+            static const char* const head[] = { "ld.lld", "--hash-style=gnu", "--build-id", "--eh-frame-hdr", "-z", "now", "-z", "relro", "-o" };
+            uint32_t count = 0;
+            for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(head); i += 1)
+            {
+                arguments[count] = (char*)head[i];
+                count += 1;
+            }
+            arguments[count] = theirs;
+            count += 1;
+            for (uint32_t i = 0; i < line->their_count; i += 1)
+            {
+                arguments[count] = line->theirs[i];
+                count += 1;
+            }
+            arguments[count] = 0;
+            const int status = object_test_run(arguments, "/dev/null", lld_errors);
+            if (link == 0)
+            {
+                const String8 file = status == 0 ? foreign_test_read(arena, theirs) : (String8){ 0 };
+                foreign_test_expect(tally, file.pointer != 0 && foreign_debug_test_strings_hold(file, 12 + 551, 23, true, false), "lld's output of the fixtures holds the same", lld_errors);
+                foreign_test_expect(tally, file.pointer != 0 && files[0].pointer != 0 && foreign_debug_test_same_strings(files[0], file, ".debug_str", arena) &&
+                                           foreign_debug_test_same_strings(files[0], file, ".debug_line_str", arena),
+                                    "the fixtures' merged strings are lld's", theirs);
+            }
+            else
+            {
+                foreign_test_expect(tally, status > 0, "lld refuses the fixture too", lld_errors);
+            }
+        }
+    }
+    arena_pop_to(arena, mark);
+}
+
 // The fields' fixtures (foreign_debug_test_fields), each assembled (`compress` with GNU as's zlib compression, else
 // none) and linked with a main compiled without -g. Two functions, f1 and f2, and a .debug_info whose relocations:
 // write two R_X86_64_64 at one place against both (refused: which the writer's lanes patched last would decide it); an
@@ -1379,7 +1769,8 @@ static void foreign_debug_test_fields(ForeignTestTally* tally, const char* direc
 // that the boundaries fall at three places in a row of the fields' period and one cuts a field: a .debug_addr of
 // R_X86_64_64s against f1, each with its number in its addend (9 bytes a field: a chunk is 1 more than a multiple of 9),
 // and a .debug_info of R_X86_64_32s against a place in .debug_str, each with its number too (5 bytes a field: a chunk
-// is 4 more than a multiple of 5). Each addend has a nonzero byte at every place of its field
+// is 4 more than a multiple of 5); the .debug_str is without the flags of strings to merge, so that it is
+// concatenated, a place in it and past it its place in the output plus the number. Each addend has a nonzero byte at every place of its field
 // (BUSTER_FOREIGN_DEBUG_TEST_CHUNK_QUAD and _LONG), so that a byte of a field that no chunk wrote, which the assembler
 // left zero, shows. Before .debug_addr's fields, three more against the symbols whose addresses aren't a definition's
 // place: an absolute symbol (its value), a weak one defined nowhere (address 0) and a name of the linker's own, _end.
@@ -1393,7 +1784,7 @@ static const char foreign_debug_test_chunks_source[] =
     "    .globl dbg_chunks_absolute\n"
     "    .set dbg_chunks_absolute, 0x12345678\n"
     "    .weak dbg_chunks_missing\n"
-    "    .section .debug_str,\"MS\",@progbits,1\n"
+    "    .section .debug_str,\"\",@progbits\n"
     "    .asciz \"dbg_chunks_before\"\n"
     ".Lplace:\n"
     "    .asciz \"dbg_chunks_place\"\n"
@@ -1712,9 +2103,46 @@ static bool foreign_debug_test_twins(const uint8_t* file, uint64_t length, uint3
     }
     ImportObject object = { .symbols = map, .symbol_count = symbols.count };
     static uint64_t meanings[4096];
+    // The object's sections of strings to merge, as one pool, merged as a link's are (on this thread), so that a
+    // reference into one goes through its map on both sides.
+    static uint32_t strings[256];
+    static ForeignDebugStringSection string_sections[8];
+    static ExecutableDebugStrings maps[8];
+    static uint64_t string_costs[8];
+    static uint8_t string_storage[1u << 21];
+    Arena string_arena = { .base = string_storage, .capacity = sizeof(string_storage) };
+    uint32_t string_count = 0;
+    for (uint32_t s = 0; same && s < elf.section_count; s += 1)
+    {
+        const Elf64_Shdr candidate = import_section_header(&elf, s);
+        uint32_t other = 0;
+        strings[s] = BUSTER_FOREIGN_DEBUG_STRINGS_NONE;
+        if (s != 0 && foreign_debug_section(&input, s, &other) && candidate.sh_size != 0 && string_count < BUSTER_ARRAY_LENGTH(maps) &&
+            foreign_debug_strings_mergeable(&candidate, candidate.sh_addralign > 1 ? candidate.sh_addralign : 1))
+        {
+            ForeignDebugStringSection* merged = &string_sections[string_count];
+            *merged = (ForeignDebugStringSection){ .section = s, .bytes = file + candidate.sh_offset, .size = candidate.sh_size };
+            merged->index = BUSTER_ARENA_PUSH_ARRAY(&string_arena, uint32_t, (candidate.sh_size + BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET - 1) / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET + 1);
+            same = merged->index != 0;
+            string_costs[string_count] = (string_count != 0 ? string_costs[string_count - 1] : 0) + candidate.sh_size;
+            strings[s] = string_count;
+            string_count += 1;
+        }
+    }
+    if (same && string_count != 0)
+    {
+        ForeignDebugStringPool pool = { .sections = string_sections, .count = string_count, .costs = string_costs, .base = 0x2000, .limit = UINT32_MAX, .arena = &string_arena };
+        foreign_debug_strings_merge(&pool);
+        same = pool.result.error == FOREIGN_LINK_ERROR_NONE;
+        for (uint32_t m = 0; same && m < string_count; m += 1)
+        {
+            const ForeignDebugStringSection* merged = &string_sections[m];
+            maps[m] = (ExecutableDebugStrings){ .index = merged->index, .strings = merged->strings, .size = merged->size };
+        }
+    }
     if (same && symbols.count != 0)
     {
-        foreign_debug_resolve(&input, &object, bases, meanings);
+        foreign_debug_resolve(&input, &object, bases, strings, meanings);
     }
     const ForeignDebugSection section = {
         .input = &input,
@@ -1722,6 +2150,8 @@ static bool foreign_debug_test_twins(const uint8_t* file, uint64_t length, uint3
         .size = size,
         .bases = bases,
         .meanings = meanings,
+        .strings = strings,
+        .string_sections = string_sections,
     };
     ForeignDebugChecked checked[2] = { 0 };
     const ForeignLinkResult a = same ? foreign_debug_check_vector(&section, &checked[0]) : (ForeignLinkResult){ 0 };
@@ -1751,7 +2181,7 @@ static bool foreign_debug_test_twins(const uint8_t* file, uint64_t length, uint3
             .meanings = meanings,
             .meaning_count = symbols.count,
         };
-        ExecutableDebugSections debug = { .parts = &part };
+        ExecutableDebugSections debug = { .parts = &part, .strings = maps, .string_count = string_count };
         debug.sizes[kind] = size;
         for (uint32_t k = kind + 1; k <= BUSTER_EXECUTABLE_DEBUG_KINDS; k += 1)
         {
@@ -1920,7 +2350,7 @@ static void foreign_debug_test_kernels(ForeignTestTally* tally, const char* dire
     snprintf(object, sizeof(object), "%s/kernels.o", directory);
     char include[BUSTER_FOREIGN_TEST_PATH_BYTES + 2];
     snprintf(include, sizeof(include), "-I%s", directory);
-    char* arguments[] = { (char*)"cc", (char*)"-c", (char*)"-g", (char*)"-O2", (char*)"-gz=none", include, source, (char*)"-o", object, 0 };
+    char* arguments[] = { (char*)BUSTER_TEST_CC, (char*)"-c", (char*)"-g", (char*)"-O2", (char*)"-gz=none", include, source, (char*)"-o", object, 0 };
     const bool compiled = object_test_run(arguments, "/dev/null", "/dev/null") == 0;
     foreign_test_expect(tally, compiled, "compile the kernels' fixture", object);
     const String8 bytes = compiled ? foreign_test_read(arena, object) : (String8){ 0 };
@@ -2056,7 +2486,7 @@ static void foreign_debug_test_storage(ForeignTestTally* tally)
         uint8_t storage[4096];
         memset(storage, 0xa5, sizeof(storage));
         Arena arena = { .base = storage, .capacity = sizeof(storage) };
-        const ForeignLinkResult result = foreign_debug_build(&output, &foreign, order, &arena);
+        const ForeignLinkResult result = foreign_debug_build(&output, &foreign, order, true, &arena);
         if (bad_stream)
         {
             foreign_test_expect(tally, result.error == FOREIGN_LINK_ERROR_COMPRESSION && result.object == 1 && result.import.section == 2,
@@ -2082,12 +2512,253 @@ static void foreign_debug_test_storage(ForeignTestTally* tally)
     }
 }
 
+// The strings' merge (foreign_debug_strings_merge) against the rule it implements, taken one string at a time: a pool of
+// sections of generated strings (the empty one, one of a byte, ones of 63, 64, 65, 127, 128, 129 and 300 bytes, ones
+// that another starts or ends with, and many that differ in a late byte), some sections a multiple of 64 bytes, one a
+// lone NUL, one whose strings are all another's. Expected: each distinct string where its first occurrence, by section
+// and offset, puts it after the distinct strings before it, and each place of each section mapped to its string's place
+// plus its distance from the string's start, the section's end its last string's (executable_debug_string_place). The same block and maps must come out on
+// 1, 2, 3 and 8 lanes, from a table sized by the sections' bytes and from one of 64 slots at first, which larger ones
+// replace as the lanes fill it, each moving the slots it has recorded. A section that doesn't end with a NUL is
+// refused, naming it, and so is a block past its limit. Then 80,000 strings that differ, twice.
+typedef struct ForeignDebugTestMerge ForeignDebugTestMerge;
+struct ForeignDebugTestMerge
+{
+    ForeignDebugStringPool* pool;
+};
+
+static void foreign_debug_test_merge_lane(void* argument)
+{
+    ForeignDebugTestMerge* merge = argument;
+    foreign_debug_strings_merge(merge->pool);
+}
+
+// A generated string's bytes into `out` (no NUL), and their count: `choice` picks its length's class and its contents.
+static uint32_t foreign_debug_test_string(uint64_t choice, uint8_t* out)
+{
+    static const uint32_t lengths[] = { 0, 1, 5, 17, 63, 64, 65, 127, 128, 129, 300, 40, 90, 200 };
+    const uint32_t length = lengths[choice % BUSTER_ARRAY_LENGTH(lengths)];
+    const uint64_t variety = choice / BUSTER_ARRAY_LENGTH(lengths) % 9;
+    for (uint32_t i = 0; i < length; i += 1)
+    {
+        // The strings of a length share their bytes but the last ones, where `variety` shows.
+        out[i] = (uint8_t)('a' + (i * 7 + length) % 26);
+    }
+    if (length != 0)
+    {
+        out[length - 1] = (uint8_t)('A' + variety);
+        out[length / 2] = (uint8_t)('0' + variety % 3);
+    }
+    return length;
+}
+
+static void foreign_debug_test_merge(ForeignTestTally* tally, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    enum { section_count = 23, string_room = 4096 };
+    static ForeignDebugStringSection sections[section_count];
+    static uint64_t costs[section_count];
+    // The sections' bytes: each a run of generated strings, the sections' sizes and contents from a counter.
+    uint64_t state = 0x9e3779b97f4a7c15ull;
+    uint64_t total_strings = 0;
+    bool held = true;
+    for (uint32_t s = 0; held && s < section_count; s += 1)
+    {
+        const uint32_t wanted = s == 5 ? 1 : s == 9 ? 0 : 3 + (uint32_t)(state >> 40) % 700;
+        uint8_t* bytes = arena_push(arena, (uint64_t)wanted * 301 + 128, 64);
+        held = bytes != 0;
+        uint64_t size = 0;
+        for (uint32_t i = 0; held && i < wanted; i += 1)
+        {
+            state = state * 6364136223846793005ull + 1442695040888963407ull;
+            // Section 11's strings are section 2's, and section 5 is a lone NUL.
+            const uint64_t choice = s == 5 ? 0 : s == 11 ? (uint64_t)i * 3 : state >> 33;
+            size += foreign_debug_test_string(choice, bytes + size);
+            bytes[size] = 0;
+            size += 1;
+        }
+        if (s == 9)
+        {
+            // A lone NUL after an empty string's: two empty strings.
+            bytes[0] = 0;
+            bytes[1] = 0;
+            size = 2;
+        }
+        // Some sections end on a multiple of 64 bytes: more NULs, each an empty string.
+        while (held && s % 4 == 1 && size % 64 != 0)
+        {
+            bytes[size] = 0;
+            size += 1;
+        }
+        sections[s] = (ForeignDebugStringSection){ .object = s + 1, .section = 7, .bytes = bytes, .size = size };
+        sections[s].index = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (size + BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET - 1) / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET + 1);
+        held = held && sections[s].index != 0;
+        costs[s] = (s != 0 ? costs[s - 1] : 0) + size;
+    }
+    foreign_test_expect(tally, held, "room for the merge's sections", 0);
+    // The rule, one string at a time: the distinct strings so far, searched by their bytes.
+    const uint64_t base = 0x1230;
+    uint8_t* expected = held ? arena_push(arena, costs[section_count - 1], 1) : 0;
+    uint64_t expected_bytes = 0;
+    uint32_t* expected_places = held ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, costs[section_count - 1]) : 0;
+    held = held && expected != 0 && expected_places != 0;
+    for (uint32_t s = 0; held && s < section_count; s += 1)
+    {
+        const ForeignDebugStringSection* section = &sections[s];
+        uint32_t* places = expected_places + (s != 0 ? costs[s - 1] : 0);
+        for (uint64_t start = 0; start < section->size;)
+        {
+            const uint64_t length = strlen((const char*)section->bytes + start);
+            uint64_t found = UINT64_MAX;
+            for (uint64_t at = 0; found == UINT64_MAX && at < expected_bytes; at += strlen((const char*)expected + at) + 1)
+            {
+                found = strcmp((const char*)expected + at, (const char*)section->bytes + start) == 0 ? at : UINT64_MAX;
+            }
+            if (found == UINT64_MAX)
+            {
+                found = expected_bytes;
+                memcpy(expected + expected_bytes, section->bytes + start, length + 1);
+                expected_bytes += length + 1;
+            }
+            for (uint64_t k = 0; k <= length; k += 1)
+            {
+                places[start + k] = (uint32_t)(base + found + k);
+            }
+            start += length + 1;
+            total_strings += 1;
+        }
+    }
+    static const uint32_t lane_counts[] = { 1, 2, 3, 8 };
+    for (uint32_t l = 0; held && l < BUSTER_ARRAY_LENGTH(lane_counts); l += 1)
+    {
+        for (uint32_t small = 0; small < 2; small += 1)
+        {
+            const uint64_t before = arena->length;
+            for (uint32_t s = 0; s < section_count; s += 1)
+            {
+                sections[s].found = 0;
+                sections[s].strings = 0;
+                sections[s].count = 0;
+                sections[s].kept_base = 0;
+                sections[s].kept_bytes = 0;
+            }
+            ForeignDebugStringPool pool = {
+                .sections = sections,
+                .count = section_count,
+                .costs = costs,
+                .base = base,
+                .limit = UINT32_MAX,
+                .arena = arena,
+                .first_capacity = small != 0 ? 64 : 0,
+            };
+            ForeignDebugTestMerge merge = { .pool = &pool };
+            const bool ran = lane_run(lane_counts[l], foreign_debug_test_merge_lane, &merge, 0);
+            char detail[96];
+            snprintf(detail, sizeof(detail), "%u lanes, %s", lane_counts[l], small != 0 ? "a table of 64 slots at first" : "a table by the sections' bytes");
+            const bool merged = ran && pool.result.error == FOREIGN_LINK_ERROR_NONE && pool.merged_bytes == expected_bytes && pool.merged != 0 &&
+                                memcmp(pool.merged, expected, expected_bytes) == 0;
+            foreign_test_expect(tally, merged, "the merged strings are the distinct ones, each where its first occurrence puts it", detail);
+            bool mapped = merged;
+            uint64_t counted = 0;
+            for (uint32_t s = 0; mapped && s < section_count; s += 1)
+            {
+                const ForeignDebugStringSection* section = &sections[s];
+                const ExecutableDebugStrings map = { .index = section->index, .strings = section->strings, .size = section->size };
+                const uint32_t* places = expected_places + (s != 0 ? costs[s - 1] : 0);
+                counted += section->count;
+                for (uint64_t at = 0; mapped && at < section->size; at += 1)
+                {
+                    uint64_t place = 0;
+                    mapped = executable_debug_string_place(&map, at, &place) && place == places[at];
+                }
+                // The section's end is its last string's, a byte past its NUL; no place is past it.
+                uint64_t end = 0;
+                uint64_t outside = 0;
+                mapped = mapped && executable_debug_string_place(&map, section->size, &end) && end == (uint64_t)places[section->size - 1] + 1 &&
+                         !executable_debug_string_place(&map, section->size + 1, &outside) && !executable_debug_string_place(&map, UINT64_MAX, &outside);
+            }
+            foreign_test_expect(tally, mapped && counted == total_strings, "each place of each section maps to its string's place in the block", detail);
+            arena_pop_to(arena, before);
+        }
+    }
+    // Refusals: a section whose last byte isn't a NUL, and a block past its limit.
+    for (uint32_t refusal = 0; held && refusal < 2; refusal += 1)
+    {
+        const uint64_t before = arena->length;
+        for (uint32_t s = 0; s < section_count; s += 1)
+        {
+            sections[s].found = 0;
+            sections[s].strings = 0;
+            sections[s].count = 0;
+            sections[s].kept_base = 0;
+            sections[s].kept_bytes = 0;
+        }
+        ForeignDebugStringPool pool = { .sections = sections, .count = section_count, .costs = costs, .base = base, .limit = refusal == 0 ? UINT32_MAX : expected_bytes - 1, .arena = arena };
+        uint8_t* last = (uint8_t*)(uintptr_t)(sections[13].bytes + sections[13].size - 1);
+        *last = refusal == 0 ? 'x' : 0;
+        ForeignDebugTestMerge merge = { .pool = &pool };
+        const bool ran = lane_run(3, foreign_debug_test_merge_lane, &merge, 0);
+        *last = 0;
+        const bool refused = ran && (refusal == 0 ? pool.result.error == FOREIGN_LINK_ERROR_UNSUPPORTED && pool.result.object == 14 && pool.result.import.section == 7 :
+                                                    pool.result.error == FOREIGN_LINK_ERROR_CAPACITY);
+        foreign_test_expect(tally, refused, refusal == 0 ? "a section of strings that doesn't end with a NUL is refused, naming it" : "merged strings past their limit are refused", 0);
+        arena_pop_to(arena, before);
+    }
+    // Many strings that differ: four sections of 20,000 each, none twice, half of them alike for their first 70 bytes,
+    // and the four again. Enough of them meet another's slot with its hash's tag that only their bytes, all of them,
+    // tell them apart: the block must be the first four sections, and each string of the others where its first is.
+    enum { many_sections = 8, many_strings = 20000 };
+    static ForeignDebugStringSection many[many_sections];
+    static uint64_t many_costs[many_sections];
+    uint8_t* many_bytes = held ? arena_push(arena, (uint64_t)(many_sections / 2) * many_strings * 84, 64) : 0;
+    uint64_t many_size = 0;
+    bool many_held = many_bytes != 0;
+    for (uint32_t s = 0; many_held && s < many_sections; s += 1)
+    {
+        const uint64_t begin = many_size;
+        for (uint32_t i = 0; s < many_sections / 2 && i < many_strings; i += 1)
+        {
+            if (i % 2 == 0)
+            {
+                memset(many_bytes + many_size, 'p', 70);
+                many_size += 70;
+            }
+            many_size += (uint64_t)snprintf((char*)many_bytes + many_size, 13, "n%u", s * 1000000 + i) + 1;
+        }
+        // The last four are the first four's bytes.
+        const ForeignDebugStringSection* first = &many[s % (many_sections / 2)];
+        many[s] = s < many_sections / 2 ? (ForeignDebugStringSection){ .object = s + 1, .section = 9, .bytes = many_bytes + begin, .size = many_size - begin } :
+                                          (ForeignDebugStringSection){ .object = s + 1, .section = 9, .bytes = first->bytes, .size = first->size };
+        many[s].index = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (many[s].size + BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET - 1) / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET + 1);
+        many_held = many[s].index != 0;
+        many_costs[s] = (s != 0 ? many_costs[s - 1] : 0) + many[s].size;
+    }
+    if (many_held)
+    {
+        ForeignDebugStringPool pool = { .sections = many, .count = many_sections, .costs = many_costs, .base = base, .limit = UINT32_MAX, .arena = arena };
+        ForeignDebugTestMerge merge = { .pool = &pool };
+        const bool ran = lane_run(3, foreign_debug_test_merge_lane, &merge, 0);
+        bool apart = ran && pool.result.error == FOREIGN_LINK_ERROR_NONE && pool.merged_bytes == many_size && pool.merged != 0 && memcmp(pool.merged, many_bytes, many_size) == 0;
+        for (uint32_t s = many_sections / 2; apart && s < many_sections; s += 1)
+        {
+            const ForeignDebugStringSection* first = &many[s - many_sections / 2];
+            apart = many[s].count == many_strings && first->count == many_strings && memcmp(many[s].strings, first->strings, (uint64_t)many_strings * sizeof(uint64_t)) == 0;
+        }
+        foreign_test_expect(tally, apart, "strings that differ, however alike, are each kept, and each again has its first's place", "80,000 strings twice");
+    }
+    foreign_test_expect(tally, !held || many_held, "room for the merge's many strings", 0);
+    printf("  merged strings: %llu strings of %u sections, %llu bytes of %llu kept\n", (unsigned long long)total_strings, (uint32_t)section_count, (unsigned long long)expected_bytes,
+           (unsigned long long)costs[section_count - 1]);
+    arena_pop_to(arena, mark);
+}
+
 static bool foreign_debug_test(const char* directory, Arena* arena, bool cross_check, ForeignTestSystem* system)
 {
     ForeignTestTally tally = {
         .check = "foreign DWARF",
     };
     foreign_debug_test_storage(&tally);
+    foreign_debug_test_merge(&tally, arena);
     bool written = system->found;
     foreign_test_expect(&tally, written, "find the system's C runtime", 0);
     for (uint32_t s = 0; written && s < BUSTER_ARRAY_LENGTH(foreign_debug_test_sources); s += 1)
@@ -2108,6 +2779,7 @@ static bool foreign_debug_test(const char* directory, Arena* arena, bool cross_c
         foreign_debug_test_names(&tally, directory, system, cross_check, arena);
         foreign_debug_test_offsets(&tally, directory, system, cross_check, arena);
         foreign_debug_test_fields(&tally, directory, system, cross_check, arena);
+        foreign_debug_test_strings(&tally, directory, system, cross_check, arena);
         foreign_debug_test_chunks(&tally, directory, system, arena);
         foreign_debug_test_zero_streams(&tally, directory, system, arena);
         foreign_debug_test_kernels(&tally, directory, arena);

@@ -2801,11 +2801,11 @@ static void check_test_driver_split_stack(CheckTest* test, const char* clang, co
     }
 }
 
-// Whether this system has libgcc_s.so.1 where GCC's driver finds it: cc -print-file-name names its path, or the name
+// Whether this system has libgcc_s.so.1 where GCC's driver finds it: clang -print-file-name names its path, or the name
 // alone when it finds none.
 static bool check_test_driver_has_gcc_s(void)
 {
-    FILE* output = popen("cc -print-file-name=libgcc_s.so.1", "r");
+    FILE* output = popen("clang -print-file-name=libgcc_s.so.1", "r");
     char path[4096] = { 0 };
     const bool read = output != NULL && fgets(path, sizeof(path), output) != NULL;
     if (output != NULL)
@@ -3204,7 +3204,7 @@ static void check_test_driver_switch_tables(CheckTest* test, const char* clang, 
 }
 
 // #1122: __start_SEC and __stop_SEC over the sections of C identifiers, which GNU ld and lld define: a registry of
-// three entries with an alignment, a section of one, and a weak reference to a missing one, by -c's object that cc
+// three entries with an alignment, a section of one, and a weak reference to a missing one, by -c's object that clang
 // links, by the direct path and by --tier1, each printing clang's build's output.
 static void check_test_driver_section_bounds(CheckTest* test, const char* clang, const char* executable, const char* directory, const CheckDriverProgramInput* inputs)
 {
@@ -3215,7 +3215,7 @@ static void check_test_driver_section_bounds(CheckTest* test, const char* clang,
     char direct_path[3][256];
     snprintf(source, sizeof(source), "%s/section-bounds.c", directory);
     snprintf(object, sizeof(object), "%s/section-bounds.o", directory);
-    snprintf(linked_path, sizeof(linked_path), "%s/section-bounds-cc", directory);
+    snprintf(linked_path, sizeof(linked_path), "%s/section-bounds-clang", directory);
     for (uint32_t path = 0; path < 3; path += 1)
     {
         snprintf(direct_path[path], sizeof(direct_path[path]), "%s/section-bounds-%u", directory, path);
@@ -3236,13 +3236,13 @@ static void check_test_driver_section_bounds(CheckTest* test, const char* clang,
     const int object_status = written ? check_test_driver_spawn(object_arguments, &text) : -1;
     free(text);
     text = NULL;
-    char* link_arguments[] = { "cc", "-o", linked_path, object, NULL };
+    char* link_arguments[] = { BUSTER_TEST_CC, "-o", linked_path, object, NULL };
     const int linked = object_status == 0 ? check_test_driver_spawn(link_arguments, &text) : -1;
     free(text);
     text = NULL;
     char captured[64];
     check_test_expect(test, linked == 0 && check_test_driver_capture(linked_path, captured, sizeof(captured)) && strcmp(captured, expected) == 0,
-                      "the object, linked by cc, prints clang's build's output");
+                      "the object, linked by clang, prints clang's build's output");
     static const char* const option_names[] = { "the direct path", "--tier1", "--tier1 --scalar" };
     for (uint32_t path = 0; path < 3; path += 1)
     {
@@ -3263,7 +3263,7 @@ static void check_test_driver_section_bounds(CheckTest* test, const char* clang,
 }
 
 // Constant CFStrings in code (#148, check_data_cfstring_keys): clang's build of a unit of them, and the unit's -c objects by
-// each path and tier, linked by cc beside a driver that defines __CFConstantStringClassReference, and the direct path's
+// each path and tier, linked by clang beside a driver that defines __CFConstantStringClassReference, and the direct path's
 // link of both, each printing clang's: one object of each literal (a static initializer's, NSString's and another
 // function's), an address constant cast and offset, the records' fields (the class's address, the flags, ASCII and
 // UTF-16 characters, a surrogate pair, a NUL, a conversion cut short, parentheses and a cast, the empty string) and the
@@ -3272,7 +3272,7 @@ static void check_test_driver_section_bounds(CheckTest* test, const char* clang,
 // The unit doesn't declare the class: its object's symbol is the program's own, an undefined global. A unit that declares
 // it takes the declaration's object. And a unit of a CFString in sizeof alone, whose record nothing references, has no
 // record, characters or class (#1363's review): its object, by -c and by -c --lower-all, names no class, and it links
-// without one, by cc and by the direct path.
+// without one, by clang and by the direct path.
 static bool check_test_driver_file_holds(const char* path, const char* needle)
 {
     FILE* file = fopen(path, "rb");
@@ -3314,7 +3314,7 @@ static void check_test_driver_cfstrings(CheckTest* test, const char* clang, cons
         char expected[64] = { 0 };
         const bool oracle = referenced && check_test_driver_capture(reference, expected, sizeof(expected)) && expected[0] != 0;
         check_test_expect(test, oracle, variant == 0 ? "clang's build of the constant CFStrings runs" : "clang's build of a declared class's CFString runs");
-        static const char* const names[] = { "-c's object, linked by cc", "-c --scalar's", "-c --tier1's", "-c --tier1 --scalar's", "the direct path's link" };
+        static const char* const names[] = { "-c's object, linked by clang", "-c --scalar's", "-c --tier1's", "-c --tier1 --scalar's", "the direct path's link" };
         for (uint32_t path = 0; oracle && path < 5; path += 1)
         {
             char* plain[] = { (char*)executable, "-w", "-c", "-o", object, source, NULL };
@@ -3326,7 +3326,7 @@ static void check_test_driver_cfstrings(CheckTest* test, const char* clang, cons
             int status = check_test_driver_spawn(arguments, &text);
             free(text);
             text = NULL;
-            char* link_arguments[] = { "cc", "-o", linked, object, main_source, NULL };
+            char* link_arguments[] = { BUSTER_TEST_CC, "-o", linked, object, main_source, NULL };
             status = status == 0 && path < 4 ? check_test_driver_spawn(link_arguments, &text) : status;
             free(text);
             text = NULL;
@@ -3366,14 +3366,14 @@ static void check_test_driver_cfstrings(CheckTest* test, const char* clang, cons
         text = NULL;
         const bool clean = direct || (status == 0 && !check_test_driver_file_holds(object, "__CFConstantStringClassReference") &&
                                       !check_test_driver_file_holds(object, "cfstring"));
-        char* link_arguments[] = { "cc", "-o", linked, object, NULL };
+        char* link_arguments[] = { BUSTER_TEST_CC, "-o", linked, object, NULL };
         status = status == 0 && !direct ? check_test_driver_spawn(link_arguments, &text) : status;
         free(text);
         text = NULL;
         char captured[16] = { 0 };
         char description[160];
         snprintf(description, sizeof(description), "a CFString in sizeof alone%s: %s, no record or class, links and runs", all ? " (--lower-all)" : "",
-                 direct ? "the direct path's link" : "-c's object, linked by cc");
+                 direct ? "the direct path's link" : "-c's object, linked by clang");
         check_test_expect(test, clean && status == 0 && check_test_driver_capture(linked, captured, sizeof(captured)), description);
         unlink(linked);
     }
@@ -3381,7 +3381,7 @@ static void check_test_driver_cfstrings(CheckTest* test, const char* clang, cons
     unlink(object);
 }
 
-// #1122's own program, one atom in the section, whose count is 1: by clang, by -c's object that cc links, by the direct
+// #1122's own program, one atom in the section, whose count is 1: by clang, by -c's object that clang links, by the direct
 // path and by --tier1 with and without its scalar twin, each printing "5 1"; and a strong reference to a section that
 // doesn't exist, which stays undefined, as GNU ld and lld leave it.
 static void check_test_driver_section_bounds_exact(CheckTest* test, const char* clang, const char* executable, const char* directory, const CheckDriverProgramInput* inputs)
@@ -3399,7 +3399,7 @@ static void check_test_driver_section_bounds_exact(CheckTest* test, const char* 
     snprintf(missing_source, sizeof(missing_source), "%s/section-bounds-missing.c", directory);
     snprintf(object, sizeof(object), "%s/section-bounds-exact.o", directory);
     snprintf(reference, sizeof(reference), "%s/section-bounds-exact-clang", directory);
-    snprintf(linked_path, sizeof(linked_path), "%s/section-bounds-exact-cc", directory);
+    snprintf(linked_path, sizeof(linked_path), "%s/section-bounds-exact-clang", directory);
     for (uint32_t path = 0; path < 3; path += 1)
     {
         snprintf(direct_path[path], sizeof(direct_path[path]), "%s/section-bounds-exact-%u", directory, path);
@@ -3418,12 +3418,12 @@ static void check_test_driver_section_bounds_exact(CheckTest* test, const char* 
     const int object_status = written ? check_test_driver_spawn(object_arguments, &text) : -1;
     free(text);
     text = NULL;
-    char* link_arguments[] = { "cc", "-o", linked_path, object, NULL };
+    char* link_arguments[] = { BUSTER_TEST_CC, "-o", linked_path, object, NULL };
     const int linked = object_status == 0 ? check_test_driver_spawn(link_arguments, &text) : -1;
     free(text);
     text = NULL;
     check_test_expect(test, linked == 0 && check_test_driver_capture(linked_path, captured, sizeof(captured)) && strcmp(captured, expected) == 0,
-                      "the object, linked by cc, prints 5 1");
+                      "the object, linked by clang, prints 5 1");
     static const char* const option_names[] = { "the direct path prints 5 1", "--tier1 prints 5 1", "--tier1 --scalar prints 5 1" };
     for (uint32_t path = 0; path < 3; path += 1)
     {
@@ -3467,7 +3467,7 @@ static void check_test_driver_section_bounds_rooted(CheckTest* test, const char*
     char message[160];
     snprintf(source, sizeof(source), "%s/%s.c", directory, stem);
     snprintf(object, sizeof(object), "%s/%s.o", directory, stem);
-    snprintf(linked_path, sizeof(linked_path), "%s/%s-cc", directory, stem);
+    snprintf(linked_path, sizeof(linked_path), "%s/%s-clang", directory, stem);
     for (uint32_t path = 0; path < 3; path += 1)
     {
         snprintf(direct_path[path], sizeof(direct_path[path]), "%s/%s-%u", directory, stem, path);
@@ -3480,12 +3480,12 @@ static void check_test_driver_section_bounds_rooted(CheckTest* test, const char*
     const int object_status = written ? check_test_driver_spawn(object_arguments, &text) : -1;
     free(text);
     text = NULL;
-    char* link_arguments[] = { "cc", "-o", linked_path, object, NULL };
+    char* link_arguments[] = { BUSTER_TEST_CC, "-o", linked_path, object, NULL };
     const int linked = object_status == 0 ? check_test_driver_spawn(link_arguments, &text) : -1;
     free(text);
     text = NULL;
     char captured[64];
-    snprintf(message, sizeof(message), "the object keeps %s, and cc's link's bounds cover them", what);
+    snprintf(message, sizeof(message), "the object keeps %s, and clang's link's bounds cover them", what);
     check_test_expect(test, linked == 0 && check_test_driver_capture(linked_path, captured, sizeof(captured)) && strcmp(captured, expected) == 0, message);
     static const char* const option_names[] = { "the direct path", "--tier1", "--tier1 --scalar" };
     for (uint32_t path = 0; path < 3; path += 1)
@@ -3532,7 +3532,7 @@ static void check_test_driver_section_bounds_align(CheckTest* test, const char* 
     char direct_path[3][256];
     snprintf(source, sizeof(source), "%s/section-bounds-align.c", directory);
     snprintf(object, sizeof(object), "%s/section-bounds-align.o", directory);
-    snprintf(linked_path, sizeof(linked_path), "%s/section-bounds-align-cc", directory);
+    snprintf(linked_path, sizeof(linked_path), "%s/section-bounds-align-clang", directory);
     for (uint32_t path = 0; path < 3; path += 1)
     {
         snprintf(direct_path[path], sizeof(direct_path[path]), "%s/section-bounds-align-%u", directory, path);
@@ -3544,13 +3544,13 @@ static void check_test_driver_section_bounds_align(CheckTest* test, const char* 
     const int object_status = written ? check_test_driver_spawn(object_arguments, &text) : -1;
     free(text);
     text = NULL;
-    char* link_arguments[] = { "cc", "-o", linked_path, object, NULL };
+    char* link_arguments[] = { BUSTER_TEST_CC, "-o", linked_path, object, NULL };
     const int linked = object_status == 0 ? check_test_driver_spawn(link_arguments, &text) : -1;
     free(text);
     text = NULL;
     char captured[128];
     check_test_expect(test, linked == 0 && check_test_driver_capture(linked_path, captured, sizeof(captured)) && strcmp(captured, expected) == 0,
-                      "cc's link starts each run at its section's alignment");
+                      "clang's link starts each run at its section's alignment");
     static const char* const option_names[] = { "the direct path starts each run at its section's alignment", "--tier1 starts each run at its section's alignment",
                                                 "--tier1 --scalar starts each run at its section's alignment" };
     for (uint32_t path = 0; path < 3; path += 1)
@@ -4307,7 +4307,7 @@ static void check_test_driver_dependencies(CheckTest* test, const char* clang, c
 // A library whose strong reference to libgcc_s.so.1's _Unwind_Backtrace its own DT_NEEDED doesn't cover (#511's
 // review): clang compiles the helper, which GNU ld links with -shared alone (libhelper.so), and again with
 // libgcc_s.so.1 (libhelper_needs.so). main calls helper, -lhelper: GNU ld's --as-needed keeps libgcc_s.so.1 for the
-// library's reference, and so must the direct path, by both paths, its DT_NEEDED entries GNU ld's (cc -fuse-ld=bfd's)
+// library's reference, and so must the direct path, by both paths, its DT_NEEDED entries GNU ld's (clang -fuse-ld=bfd's)
 // and the program running, where lld drops the library and the program fails to load. With -lhelper_needs, the
 // library's DT_NEEDED loads libgcc_s.so.1 for it, and the executable needs only it; with main defining
 // _Unwind_Backtrace itself, which the executable exports, the reference is main's, and libgcc_s.so.1 isn't needed; and
@@ -4349,7 +4349,7 @@ static void check_test_driver_unwinder_dependency(CheckTest* test, const char* c
     snprintf(output, sizeof(output), "%s/calls_helper", directory);
     snprintf(reference, sizeof(reference), "%s/calls_helper_bfd", directory);
     snprintf(search, sizeof(search), "LD_LIBRARY_PATH=%s", directory);
-    FILE* found = unwinder ? popen("cc -print-file-name=libgcc_s.so.1", "r") : NULL;
+    FILE* found = unwinder ? popen("clang -print-file-name=libgcc_s.so.1", "r") : NULL;
     const bool located = found != NULL && fgets(gcc_s, sizeof(gcc_s), found) != NULL;
     if (found != NULL)
     {
@@ -4413,7 +4413,7 @@ static void check_test_driver_unwinder_dependency(CheckTest* test, const char* c
             ran = ran != 0 ? ran : status;
         }
         // GNU ld's link of the same program, through GCC's driver.
-        char* const bfd[] = { "cc", "-fuse-ld=bfd", "-o", reference, (char*)cases[c].source, "-L", (char*)directory, (char*)cases[c].library, (char*)cases[c].second, NULL };
+        char* const bfd[] = { BUSTER_TEST_CC, "-fuse-ld=bfd", "-o", reference, (char*)cases[c].source, "-L", (char*)directory, (char*)cases[c].library, (char*)cases[c].second, NULL };
         const bool reference_linked = check_test_driver_spawn(bfd, &text) == 0;
         free(text);
         text = NULL;
@@ -11697,10 +11697,12 @@ static int run_checker_driver_tests(int argc, char** argv)
             if (!lazy && check_test_driver_takes())
             {
                 check_test_driver_tier1_labels(&test, clang, executable, directory);
+                check_test_driver_tier1_sweeps(&test, clang, executable, directory);
             }
             if (!lazy && check_test_driver_takes())
             {
                 check_test_driver_tier1_value_tables(&test, clang, executable, directory);
+                check_test_driver_tier1_work(&test, executable, directory);
             }
             if (!lazy && check_test_driver_takes())
             {
@@ -11898,6 +11900,10 @@ static int run_checker_driver_tests(int argc, char** argv)
             if (!lazy && check_test_driver_takes())
             {
                 check_test_driver_volatile_order(&test, executable, directory);
+            }
+            if (!lazy && check_test_driver_takes())
+            {
+                check_test_driver_volatile_initializers(&test, executable, directory);
             }
             if (!lazy && check_test_driver_takes())
             {

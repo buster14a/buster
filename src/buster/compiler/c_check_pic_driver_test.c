@@ -5,7 +5,7 @@
 // position-independent code a shared library may take: a symbol another module may preempt through its GOT, a
 // thread-local by general- or local-dynamic access (CheckProgramOptions.pic); -shared links one, through the mixed
 // path's writer; a link's executable takes the options with the code it has without them, byte for byte. The library
-// test builds clang 23's -fPIC library's twins three ways (buster's -shared, buster's -c and cc -shared, and their
+// test builds clang 23's -fPIC library's twins three ways (buster's -shared, buster's -c and clang -shared, and their
 // executables linked from the objects) and runs the same programs against each: a threaded one, one that preempts the
 // library's definitions, and a dlopen harness. The option order's last PIC or PIE option decides, with clang's macros.
 
@@ -422,8 +422,8 @@ static int check_test_driver_pic_output(char* const* arguments, char** text)
 // thread-local and function, which the library must then reach (its address of the function, as Tier 1, like clang
 // -O1, may expand a call of it), and `dl` (clang's, with -rdynamic) loads it by dlopen. Each library takes clang's place
 // in turn, and each program's output must be the one it gives with clang's: buster's -shared at Tier 0 with -fPIC and
-// at Tier 1 with -fpic, and its -c object linked by cc -shared; then executables of the program and the object, linked
-// by the driver and by cc.
+// at Tier 1 with -fpic, and its -c object linked by clang -shared; then executables of the program and the object, linked
+// by the driver and by clang.
 static void check_test_driver_pic_library(CheckTest* test, const char* executable, const char* directory)
 {
     static const char library_text[] =
@@ -533,11 +533,11 @@ static void check_test_driver_pic_library(CheckTest* test, const char* executabl
     char* tier1[] = { (char*)executable, "-shared", "-fpic", "--tier1", "-Wl,-soname=libpic.so", "-o", library, library_source, data_source, NULL };
     char* compiled[] = { (char*)executable, "-c", "-fPIC", "-o", object, library_source, NULL };
     char* compiled_data[] = { (char*)executable, "-c", "-fPIC", "-o", data_object, data_source, NULL };
-    char* system_link[] = { "cc", "-shared", "-Wl,-soname,libpic.so", "-o", library, object, data_object, NULL };
+    char* system_link[] = { BUSTER_TEST_CC, "-shared", "-Wl,-soname,libpic.so", "-o", library, object, data_object, NULL };
     static const char* const variants[] = {
         "-shared -fPIC",
         "-shared -fpic --tier1",
-        "-c -fPIC and cc -shared",
+        "-c -fPIC and clang -shared",
     };
     for (uint32_t v = 0; expectations && v < BUSTER_ARRAY_LENGTH(variants); v += 1)
     {
@@ -565,10 +565,10 @@ static void check_test_driver_pic_library(CheckTest* test, const char* executabl
             free(output);
         }
     }
-    // The object in an executable: the driver's link (the mixed path's writer) and cc's relax its general- and
+    // The object in an executable: the driver's link (the mixed path's writer) and clang's relax its general- and
     // local-dynamic accesses and its GOT loads.
     char* link_direct[] = { (char*)executable, "-pthread", "-o", direct, main_source, object, data_object, NULL };
-    char* system_direct[] = { "cc", "-pthread", "-o", direct, main_source, object, data_object, NULL };
+    char* system_direct[] = { BUSTER_TEST_CC, "-pthread", "-o", direct, main_source, object, data_object, NULL };
     char* run_direct[] = { direct, NULL };
     for (uint32_t l = 0; expectations && l < 2; l += 1)
     {
@@ -578,7 +578,7 @@ static void check_test_driver_pic_library(CheckTest* test, const char* executabl
         free(text);
         char* output = NULL;
         const int status = built ? check_test_driver_pic_output(run_direct, &output) : -1;
-        snprintf(label, sizeof(label), "PIC library: an executable of the program and the -fPIC object, linked by %s, runs as clang's library does", l == 0 ? "the driver" : "cc");
+        snprintf(label, sizeof(label), "PIC library: an executable of the program and the -fPIC object, linked by %s, runs as clang's library does", l == 0 ? "the driver" : BUSTER_TEST_CC);
         check_test_expect(test, status == 0 && output != NULL && strcmp(output, expected[0]) == 0, label);
         free(output);
     }

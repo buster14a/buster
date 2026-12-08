@@ -41,7 +41,11 @@
 //   - Unwind tables: the scanner against its twin and what the test knows of .eh_frame atoms built here, the sort
 //     against a stable sort, and links whose tables must come out sorted, or are refused (see "Unwind tables").
 //   - Blocks: random links for the vector passes over blocks of 16 atoms and symbols, from the seed and from seed 116,
-//     written by every lane count into the same file, which runs (executable_test_blocks).
+//     written by every lane count into the same file, which runs and whose table and GOT slots hold what each symbol
+//     means; atom tables of two to eight atoms; symbols past 2 GiB in a block with others; an absolute symbol's
+//     bounds; the first of a block's symbols without a reference, refused; a shared library's absolute definition
+//     and a defined __tls_get_addr, each as any other symbol; a thread-local reference to one of the linker's names;
+//     and the linker's names, each found among them and none near one (executable_test_blocks).
 //   - The patch kernel: the fast path against the checked one (executable_test_kernel).
 // The exit status is 1 if the arguments are invalid or a check fails.
 //
@@ -148,7 +152,8 @@ static String8 executable_test_path(const ExecutableTestDirectory* directory, co
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_BACKEND
 // Runs the executable `arguments` name first with them (a null-terminated list), in `environment`: what it writes to
-// standard output, and how it ended.
+// standard output, and how it ended. What it writes past BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES is read and dropped, so
+// that it ends as it would have, not by SIGPIPE.
 static bool executable_test_run_arguments(char** arguments, char** environment, uint8_t* output, uint64_t* output_length, int* status)
 {
     int ends[2];
@@ -171,11 +176,13 @@ static bool executable_test_run_arguments(char** arguments, char** environment, 
         }
         close(ends[1]);
         result = child > 0;
+        uint8_t dropped[BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES];
         ssize_t got = 1;
-        while (result && got > 0 && *output_length < BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES)
+        while (result && got > 0)
         {
-            got = read(ends[0], output + *output_length, BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES - *output_length);
-            *output_length += got > 0 ? (uint64_t)got : 0;
+            const bool room = *output_length < BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES;
+            got = read(ends[0], room ? output + *output_length : dropped, room ? BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES - *output_length : sizeof(dropped));
+            *output_length += room && got > 0 ? (uint64_t)got : 0;
         }
         close(ends[0]);
         result = result && waitpid(child, status, 0) == child;
@@ -3430,10 +3437,12 @@ static void executable_test_frame_tails(ExecutableTestTally* tally)
     {
         bytes = guarded + page - size;
         memset(bytes, 0, size);
-        const uint32_t count_with_zero = executable_eh_frame_walk(&link, 0, 0, 0, 0);
+        bool plain = false;
+        uint8_t marks[1];
+        const uint32_t count_with_zero = executable_eh_frame(&link, 0, marks, &plain);
         executable_test_expect(tally, count_with_zero == (size >= 4 ? 0 : UINT32_MAX), "a short unwind tail ends only with a full terminator", size);
         bytes[0] = 4;
-        executable_test_expect(tally, executable_eh_frame_walk(&link, 0, 0, 0, 0) == UINT32_MAX, "a short unwind tail cannot contain a record", size);
+        executable_test_expect(tally, executable_eh_frame(&link, 0, marks, &plain) == UINT32_MAX, "a short unwind tail cannot contain a record", size);
     }
     if (guarded != MAP_FAILED)
     {
@@ -3510,14 +3519,26 @@ static bool executable_test_frames(uint64_t seed)
                 {
                     const uint64_t header = BUSTER_EXECUTABLE_TEST_FRAMES_HEADER;
                     const uint64_t address = BUSTER_EXECUTABLE_TEST_FRAMES_ADDRESS;
-                    const uint32_t walk = executable_eh_frame_walk(&link, atom, 0, 0, 0);
-                    const uint32_t fast = executable_eh_frame_fdes(&link, atom);
-                    executable_test_expect(&tally, walk == walked, "the walk's count", round);
-                    executable_test_expect(&tally, vector ? fast == walked : fast == UINT32_MAX, vector ? "the vector path's count" : "the vector path leaves it to the walk",
-                                           round);
-                    bool walked_vector = false;
-                    const bool counted = executable_eh_frame(&link, atom, &walked_vector) == walked;
-                    executable_test_expect(&tally, counted && walked_vector == !vector, "the count, and which read it", round);
+                    bool plain = false;
+                    // The marks, dirtied first: the walk writes a byte for each of the atom's fixups and at most the one
+                    // after them, the vector path none.
+                    uint8_t marks[BUSTER_EXECUTABLE_TEST_FRAMES_FIXUPS + 2];
+                    uint8_t marked[BUSTER_EXECUTABLE_TEST_FRAMES_FIXUPS + 2];
+                    memset(marks, 0xa5, sizeof(marks));
+                    memset(marked, 0xa5, sizeof(marked));
+                    const uint32_t read = executable_eh_frame(&link, atom, marks, &plain);
+                    executable_test_expect(&tally, read == walked, "the count", round);
+                    executable_test_expect(&tally, plain == vector, vector ? "the vector path takes an atom of one CIE and its FDEs" : "the vector path leaves it to the walk", round);
+                    // The walk's marks: the FDEs' fixups and no other, and no byte past the atom's.
+                    if (walked != UINT32_MAX && !vector)
+                    {
+                        memset(marked, 0, frames->fixup_count);
+                    }
+                    for (uint32_t j = 0; walked != UINT32_MAX && !vector && j < walked; j += 1)
+                    {
+                        marked[frames->fde_fixups[j]] = 1;
+                    }
+                    executable_test_expect(&tally, walked == UINT32_MAX || memcmp(marks, marked, sizeof(marks)) == 0, vector ? "the vector path writes no marks" : "the walk's marks", round);
                     // With entries: the reference's, from the FDEs before any terminator, or refused.
                     for (uint32_t j = 0; walked != UINT32_MAX && j < walked; j += 1)
                     {
@@ -3527,14 +3548,16 @@ static bool executable_test_frames(uint64_t seed)
                     }
                     memset(walk_entries, 0x5a, 2 * BUSTER_EXECUTABLE_TEST_FRAMES_FIXUPS * sizeof(int32_t));
                     memset(vector_entries, 0x5a, 2 * BUSTER_EXECUTABLE_TEST_FRAMES_FIXUPS * sizeof(int32_t));
-                    const uint32_t walk_with = executable_eh_frame_walk(&link, atom, walk_entries, header, address);
-                    const uint32_t entries = walked != UINT32_MAX && !refused ? walked : UINT32_MAX;
-                    executable_test_expect(&tally, walk_with == entries && (entries == UINT32_MAX || memcmp(walk_entries, expected, 8 * (uint64_t)entries) == 0),
-                                           refused ? "the walk refuses an entry outside int32" : "the walk's entries", round);
-                    // The vector path's entries, from the fixups of an atom it read.
-                    const bool fits = vector && executable_eh_frame_entries(&link, atom, vector_entries, header, address);
-                    executable_test_expect(&tally, !vector || (fits == !refused && (refused || memcmp(vector_entries, expected, 8 * (uint64_t)walked) == 0)),
-                                           refused ? "the vector path refuses an entry outside int32" : "the vector path's entries", round);
+                    // A walked atom's entries, from the fixups its marks have.
+                    const bool counted = walked != UINT32_MAX && read == walked && !plain;
+                    const bool given = counted && executable_eh_frame_entries(&link, atom, walked, marks, walk_entries, header, address);
+                    executable_test_expect(&tally, !counted || (given == !refused && (refused || memcmp(walk_entries, expected, 8 * (uint64_t)walked) == 0)),
+                                           refused ? "the marks' entries refuse one outside int32" : "the marks' entries", round);
+                    // The vector path's atom's entries, from every fixup.
+                    const bool taken = walked != UINT32_MAX && plain;
+                    const bool fits = taken && executable_eh_frame_entries(&link, atom, walked, 0, vector_entries, header, address);
+                    executable_test_expect(&tally, !taken || (fits == !refused && (refused || memcmp(vector_entries, expected, 8 * (uint64_t)walked) == 0)),
+                                           refused ? "the fixups' entries refuse one outside int32" : "the fixups' entries", round);
                     vector_taken += vector ? 1 : 0;
                     walk_taken += !vector && walked != UINT32_MAX ? 1 : 0;
                 }
@@ -3981,8 +4004,12 @@ static const uint8_t executable_test_block_classes[] = {
     BUSTER_LINK_CLASS_INIT_ARRAY, BUSTER_LINK_CLASS_FINI_ARRAY, BUSTER_LINK_CLASS_DATA_RELRO, BUSTER_LINK_CLASS_DATA,  BUSTER_LINK_CLASS_BSS,
 };
 
-// Builds one link from `state`, its atom table only as large as its atoms if `tight`. *start gets _start.
-static bool executable_test_block_link(ExecutableTestLink* test, uint64_t* state, bool tight, SymbolId* start)
+// The linker's names a block link has, one each.
+static const char* const executable_test_block_names[] = { "__ehdr_start", "_end", "_GLOBAL_OFFSET_TABLE_", "__init_array_end" };
+
+// Builds one link from `state`, its atom table only as large as its atoms if `tight`. *start gets _start, and *table
+// the atom with each symbol's value.
+static bool executable_test_block_link(ExecutableTestLink* test, uint64_t* state, bool tight, SymbolId* start, AtomId* table_atom)
 {
     const uint32_t atom_count = BUSTER_EXECUTABLE_TEST_BLOCK_ATOMS;
     const LinkCapacity capacity = {
@@ -4025,8 +4052,9 @@ static bool executable_test_block_link(ExecutableTestLink* test, uint64_t* state
         }
         const AtomId atom = zero_fill || size == 0 || bytes != 0 ? link_add_atom(link, run_class, run_alignment, size, bytes, 0) : 0;
         result = atom != 0;
-        // A symbol in half of them, at a random place, of up to the rest of the atom.
-        if (result && (pick >> 32) % 2 == 0)
+        // A symbol in half of them, at a random place, of up to the rest of the atom, and in each of the last three,
+        // whose classes a tight table's gather of 4 bytes can't read.
+        if (result && ((pick >> 32) % 2 == 0 || i + 3 >= atom_count))
         {
             char name[32];
             const int length = snprintf(name, sizeof(name), "a%u", i);
@@ -4044,6 +4072,22 @@ static bool executable_test_block_link(ExecutableTestLink* test, uint64_t* state
             const uint8_t type = (pick >> 52) % 2 == 0 ? BUSTER_LINK_SYMBOL_TLS : BUSTER_LINK_SYMBOL_OBJECT;
             const NameId id = link_add_name(link, (const uint8_t*)name, (uint32_t)length);
             result = id != 0 && link_add_symbol(link, id, 0, 0, 0, type | BUSTER_LINK_SYMBOL_WEAK, BUSTER_LINK_SOURCE_NONE) != 0;
+        }
+        // An absolute one, anywhere an int32 from the base reaches.
+        if (result && (pick >> 53) % 8 == 0)
+        {
+            char name[32];
+            const int length = snprintf(name, sizeof(name), "c%u", i);
+            const NameId id = link_add_name(link, (const uint8_t*)name, (uint32_t)length);
+            const uint64_t value = executable_test_random(state) % (BUSTER_EXECUTABLE_BASE + (1ull << 31));
+            result = id != 0 && link_add_symbol(link, id, 0, value, 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_OBJECT, BUSTER_LINK_SOURCE_ABSOLUTE) != 0;
+        }
+        // And four of the linker's names, among the others.
+        if (result && i % 50 == 7)
+        {
+            const char* name = executable_test_block_names[i / 50 % BUSTER_ARRAY_LENGTH(executable_test_block_names)];
+            const NameId id = link_add_name(link, (const uint8_t*)name, (uint32_t)strlen(name));
+            result = id != 0 && link_add_symbol(link, id, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_OBJECT, BUSTER_LINK_SOURCE_LINKER) != 0;
         }
     }
     // _start: loads through the GOT of some of the symbols (GOTTPOFF for a thread-local), then exit_group(0), each run
@@ -4075,12 +4119,99 @@ static bool executable_test_block_link(ExecutableTestLink* test, uint64_t* state
     const uint64_t table_size = 8 * (uint64_t)symbol_count;
     const AtomId table = result ? executable_test_data(test, BUSTER_LINK_CLASS_DATA, 3, table_size, 0, 0) : 0;
     result = result && table != 0;
+    *table_atom = table;
     for (SymbolId symbol = 2; result && symbol < symbol_count; symbol += 1)
     {
         const bool tls = (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS;
         result = link_add_fixup(link, table, 8 * symbol, tls ? BUSTER_LINK_FIXUP_TPOFF32 : BUSTER_LINK_FIXUP_ABS64, symbol, 0) != 0;
     }
     return result && link_check(link) == LINK_ERROR_NONE;
+}
+
+// What a written block link's table (if it has one) and GOT must hold, read from `file`, or what doesn't: each symbol's address, which
+// is its atom's plus its value, an absolute symbol's value, 0 for a weak one defined nowhere, or what the linker's name
+// means (the image's start and end from the headers, .got's address and .init_array's end where the file has those
+// sections); and for a thread-local one its offset from the thread pointer, which is the TLS segment's end at its
+// alignment (0 for a weak one defined nowhere), in the table's 4 bytes and in the GOT slot's 8.
+static const char* executable_test_block_values(const Link* link, String8 file, AtomId table, const ExecutableResult* result)
+{
+    const ExecutableTestImage image = executable_test_image(file);
+    const Elf64_Phdr* tls_segment = executable_test_segment(&image, PT_TLS);
+    const Elf64_Shdr* got = executable_test_section(&image, ".got");
+    const Elf64_Shdr* init = executable_test_section(&image, ".init_array");
+    const uint64_t base = BUSTER_EXECUTABLE_BASE;
+    const uint64_t table_offset = image.valid && table != 0 ? executable_test_file_offset(&image, base + link->atoms.address[table]) : UINT64_MAX;
+    const uint64_t tls_alignment = tls_segment != 0 && tls_segment->p_align != 0 ? tls_segment->p_align : 1;
+    const int64_t tls_end = tls_segment != 0 ? (int64_t)(tls_segment->p_vaddr - base + (tls_segment->p_memsz + tls_alignment - 1) / tls_alignment * tls_alignment) : 0;
+    const char* failed = !image.valid                                                                                              ? "the file"
+                         : table == 0 || (table_offset != UINT64_MAX && table_offset + 8 * (uint64_t)link->symbols.count <= file.length) ? 0
+                                                                                                                                         : "the table's place in the file";
+    for (SymbolId symbol = 2; failed == 0 && symbol < link->symbols.count; symbol += 1)
+    {
+        const AtomId atom = link->symbols.atom[symbol];
+        const uint8_t source = link->symbols.source[symbol];
+        const bool tls = atom != 0 ? link_class_is_tls(link->atoms.class[atom]) : (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS;
+        // Whether the file says what the symbol's value is: not for a name whose section it doesn't have.
+        bool known = true;
+        int64_t expected = 0;
+        if (atom != 0)
+        {
+            expected = (int64_t)(link->atoms.address[atom] + link->symbols.value[symbol]) + (tls ? -tls_end : (int64_t)base);
+        }
+        else if (source == BUSTER_LINK_SOURCE_ABSOLUTE)
+        {
+            expected = (int64_t)link->symbols.value[symbol];
+        }
+        else if (executable_named(link, symbol, "__ehdr_start"))
+        {
+            expected = (int64_t)base;
+        }
+        else if (executable_named(link, symbol, "_end"))
+        {
+            expected = (int64_t)(base + result->image_size);
+        }
+        else if (executable_named(link, symbol, "_GLOBAL_OFFSET_TABLE_"))
+        {
+            known = got != 0;
+            expected = known ? (int64_t)got->sh_addr : 0;
+        }
+        else if (executable_named(link, symbol, "__init_array_end"))
+        {
+            known = init != 0;
+            expected = known ? (int64_t)(init->sh_addr + init->sh_size) : 0;
+        }
+        uint64_t field = 0;
+        if (table != 0)
+        {
+            memcpy(&field, file.pointer + table_offset + 8 * (uint64_t)symbol, sizeof(field));
+        }
+        // A thread-local's field is 4 bytes (TPOFF32), in 8 of zeros.
+        const bool table_holds = table == 0 || (tls ? field == (uint32_t)expected : field == (uint64_t)expected);
+        const uint32_t slot = link->symbols.got_slot[symbol];
+        uint64_t slot_value = 0;
+        const bool slot_read = slot != 0 && got != 0 && 8 * ((uint64_t)slot + 1) <= got->sh_size && got->sh_offset + got->sh_size <= file.length;
+        if (slot_read)
+        {
+            memcpy(&slot_value, file.pointer + got->sh_offset + 8 * (uint64_t)slot, sizeof(slot_value));
+        }
+        failed = known && !table_holds                                 ? "a symbol's value in the table"
+                 : slot != 0 && !slot_read                             ? "a symbol's GOT slot in the file"
+                 : known && slot != 0 && slot_value != (uint64_t)expected ? "a symbol's value in its GOT slot"
+                                                                       : 0;
+    }
+    return failed;
+}
+
+// Writes a block link by every lane count, runs it, and checks the values in its file.
+static void executable_test_block_written(const ExecutableTestDirectory* directory, ExecutableTestTally* tally, Link* link, SymbolId start, AtomId table, String8 path, bool built)
+{
+    Scratch scratch = scratch_begin(0);
+    ExecutableResult result;
+    const bool written = built && executable_test_unwind_writes(directory, tally, link, start, path, 0, "every lane count writes the same file", &result);
+    const String8 file = written ? executable_test_read(scratch.arena, path.pointer) : (String8){ 0 };
+    const char* failed = file.pointer != 0 ? executable_test_block_values(link, file, table, &result) : "the written file";
+    executable_test_expect(tally, failed == 0, failed != 0 ? failed : "the symbols' values", 0);
+    scratch_end(scratch);
 }
 
 static bool executable_test_blocks(const ExecutableTestDirectory* directory, uint64_t seed)
@@ -4098,19 +4229,375 @@ static bool executable_test_blocks(const ExecutableTestDirectory* directory, uin
         {
             ExecutableTestLink test;
             SymbolId start = 0;
-            const bool built = executable_test_block_link(&test, &state, i % 2 == 1, &start);
+            AtomId table = 0;
+            const bool built = executable_test_block_link(&test, &state, i % 2 == 1, &start, &table);
             executable_test_expect(&tally, built, "the link", (uint64_t)s * BUSTER_EXECUTABLE_TEST_BLOCK_LINKS + i);
-            ExecutableResult result;
-            if (built)
-            {
-                executable_test_unwind_writes(directory, &tally, &test.link, start, path, 0, "every lane count writes the same file", &result);
-            }
+            executable_test_block_written(directory, &tally, &test.link, start, table, path, built);
             executable_test_link_end(&test);
         }
+    }
+    // Atom tables of two to eight atoms, whose first atoms' classes no gather of 4 bytes can read: two atoms of every
+    // pair of four classes, thread-local or not, each with a symbol in its middle, then the code and the table.
+    static const uint8_t tiny_classes[4] = { BUSTER_LINK_CLASS_TDATA, BUSTER_LINK_CLASS_TBSS, BUSTER_LINK_CLASS_DATA, BUSTER_LINK_CLASS_BSS };
+    for (uint32_t i = 0; i < 16 * 5; i += 1)
+    {
+        const LinkCapacity capacity = {
+            .names = 8,
+            .atoms = 4 + i / 16,
+            .symbols = 8,
+            .fixups = 16,
+            .wide_addends = 1,
+        };
+        ExecutableTestLink test;
+        bool built = executable_test_link_begin_with(&test, 4 * BUSTER_EXECUTABLE_PAGE_BYTES, capacity);
+        Link* link = &test.link;
+        const SymbolId start = built ? executable_test_symbol(link, "_start", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
+        built = built && start != 0;
+        for (uint32_t a = 0; built && a < 2; a += 1)
+        {
+            const uint8_t class = tiny_classes[(i >> (2 * a)) % 4];
+            const uint64_t size = 24 + 8 * (uint64_t)a;
+            uint8_t* bytes = link_class_is_zero_fill(class) ? 0 : arena_push(&test.bytes, size, 8);
+            if (bytes != 0)
+            {
+                memset(bytes, 0x5a, size);
+            }
+            const AtomId atom = link_class_is_zero_fill(class) || bytes != 0 ? link_add_atom(link, class, 3, size, bytes, 0) : 0;
+            const NameId id = link_add_name(link, (const uint8_t*)(a == 0 ? "first" : "second"), a == 0 ? 5 : 6);
+            const uint8_t type = link_class_is_tls(class) ? BUSTER_LINK_SYMBOL_TLS : BUSTER_LINK_SYMBOL_OBJECT;
+            built = atom != 0 && id != 0 && link_add_symbol(link, id, atom, 8 + 4 * (uint64_t)a, 0, type | BUSTER_LINK_SYMBOL_GLOBAL, BUSTER_LINK_SOURCE_PROGRAM) != 0;
+        }
+        ExecutableTestCode code = { 0 };
+        const X86Instruction load = {
+            .reg = X86_REGISTER_RAX,
+            .mode = BUSTER_X86_MEMORY_RIP,
+            .form = X86_FORM_MOV_R64_RM64,
+        };
+        for (SymbolId symbol = 2; built && symbol < 4; symbol += 1)
+        {
+            const bool tls = (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS;
+            executable_test_refer(&code, load, tls ? BUSTER_LINK_FIXUP_GOTTPOFF : BUSTER_LINK_FIXUP_LOAD_GOT, symbol, 0);
+        }
+        executable_test_exit(&code, 0);
+        built = built && executable_test_code(&test, 64, &code, 1, start) != 0;
+        const AtomId table = built ? executable_test_data(&test, BUSTER_LINK_CLASS_DATA, 3, 8 * (uint64_t)link->symbols.count, 0, 0) : 0;
+        built = built && table != 0;
+        for (SymbolId symbol = 2; built && symbol < link->symbols.count; symbol += 1)
+        {
+            const bool tls = (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS;
+            built = link_add_fixup(link, table, 8 * symbol, tls ? BUSTER_LINK_FIXUP_TPOFF32 : BUSTER_LINK_FIXUP_ABS64, symbol, 0) != 0;
+        }
+        built = built && link_check(link) == LINK_ERROR_NONE;
+        executable_test_expect(&tally, built, "the link of a small atom table", i);
+        executable_test_block_written(directory, &tally, link, start, table, path, built);
+        executable_test_link_end(&test);
+    }
+    // Symbols past 2 GiB in a block with others: one at the end of 2 GiB of .bss and the image's end, whose GOT
+    // slots hold addresses no reference does, beside a weak one defined nowhere, whose slot holds 0.
+    {
+        ExecutableTestLink test;
+        bool built = executable_test_link_begin(&test, BUSTER_EXECUTABLE_PAGE_BYTES);
+        Link* link = &test.link;
+        const SymbolId start = built ? executable_test_symbol(link, "_start", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
+        const AtomId large = start != 0 ? link_add_atom(link, BUSTER_LINK_CLASS_BSS, 3, BUSTER_EXECUTABLE_MAX_ADDRESS, 0, 0) : 0;
+        const NameId after_name = large != 0 ? link_add_name(link, (const uint8_t*)"after", 5) : 0;
+        const NameId end_name = after_name != 0 ? link_add_name(link, (const uint8_t*)"_end", 4) : 0;
+        const NameId nowhere_name = end_name != 0 ? link_add_name(link, (const uint8_t*)"nowhere", 7) : 0;
+        const uint8_t object = BUSTER_LINK_SYMBOL_OBJECT;
+        const SymbolId symbols[3] = {
+            nowhere_name != 0 ? link_add_symbol(link, after_name, large, BUSTER_EXECUTABLE_MAX_ADDRESS - 8, 8, BUSTER_LINK_SYMBOL_GLOBAL | object, BUSTER_LINK_SOURCE_PROGRAM) : 0,
+            nowhere_name != 0 ? link_add_symbol(link, end_name, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL | object, BUSTER_LINK_SOURCE_LINKER) : 0,
+            nowhere_name != 0 ? link_add_symbol(link, nowhere_name, 0, 0, 0, BUSTER_LINK_SYMBOL_WEAK | object, BUSTER_LINK_SOURCE_NONE) : 0,
+        };
+        ExecutableTestCode code = { 0 };
+        const X86Instruction load = {
+            .reg = X86_REGISTER_RAX,
+            .mode = BUSTER_X86_MEMORY_RIP,
+            .form = X86_FORM_MOV_R64_RM64,
+        };
+        for (uint32_t i = 0; i < 3; i += 1)
+        {
+            built = built && symbols[i] != 0;
+            executable_test_refer(&code, load, BUSTER_LINK_FIXUP_LOAD_GOT, symbols[i], 0);
+        }
+        executable_test_exit(&code, 0);
+        built = built && executable_test_code(&test, 64, &code, 1, start) != 0 && link_check(link) == LINK_ERROR_NONE;
+        executable_test_expect(&tally, built, "the link with symbols past 2 GiB", 0);
+        executable_test_block_written(directory, &tally, link, start, 0, path, built);
+        executable_test_expect(&tally, built && link->symbols.got_slot[symbols[0]] != 0 && link->symbols.got_slot[symbols[1]] != 0 && link->symbols.got_slot[symbols[2]] != 0,
+                               "the symbols past 2 GiB have GOT slots", 0);
+        executable_test_expect(&tally, built && BUSTER_EXECUTABLE_BASE + link->atoms.address[large] + link->symbols.value[symbols[0]] > (uint64_t)INT32_MAX,
+                               "the symbol at the end of 2 GiB of .bss is past a reference's reach", 0);
+        executable_test_link_end(&test);
+    }
+    // An absolute symbol's reference bounds what the patch may leave unchecked: a PC32 to one near the top of the
+    // references' reach, whose addend passes it, and to one below address 0, whose addend passes the bottom, are
+    // refused, though the image and the addends alone are small.
+    for (uint32_t low = 0; low < 2; low += 1)
+    {
+        ExecutableTestLink test;
+        bool built = executable_test_link_begin(&test, BUSTER_EXECUTABLE_PAGE_BYTES);
+        Link* link = &test.link;
+        const SymbolId start = built ? executable_test_symbol(link, "_start", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
+        ExecutableTestCode code = { 0 };
+        executable_test_exit(&code, 0);
+        built = built && start != 0 && executable_test_code(&test, 32, &code, 1, start) != 0;
+        const NameId name = built ? link_add_name(link, (const uint8_t*)"absolute", 8) : 0;
+        const uint64_t value = low != 0 ? 0 - (1ull << 30) : BUSTER_EXECUTABLE_BASE + 0x7fff0000ull;
+        const SymbolId absolute = name != 0 ? link_add_symbol(link, name, 0, value, 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_OBJECT, BUSTER_LINK_SOURCE_ABSOLUTE) : 0;
+        const AtomId table = absolute != 0 ? executable_test_data(&test, BUSTER_LINK_CLASS_DATA, 3, 8, 0, 0) : 0;
+        const FixupId field = table != 0 ? link_add_fixup(link, table, 0, BUSTER_LINK_FIXUP_PC32, absolute, low != 0 ? -(1ll << 30) : 0x20000) : 0;
+        built = field != 0 && link_check(link) == LINK_ERROR_NONE;
+        executable_test_expect(&tally, built, "the link with a PC32 to an absolute symbol", low);
+        if (built)
+        {
+            executable_test_refused(&tally, link, start, path, EXECUTABLE_ERROR_FIXUP, 0, 0, field, "a PC32 past the references' reach by an absolute symbol's value and its addend");
+        }
+        executable_test_link_end(&test);
+    }
+    // A block's first symbol without a reference is the one refused, whatever the others are: one defined nowhere, an
+    // absolute one farther than int32 from the base, and one the linker doesn't name, in each order, among symbols
+    // that have theirs.
+    for (uint32_t order = 0; order < 6; order += 1)
+    {
+        static const uint8_t orders[6][3] = { { 0, 1, 2 }, { 0, 2, 1 }, { 1, 0, 2 }, { 1, 2, 0 }, { 2, 0, 1 }, { 2, 1, 0 } };
+        const LinkCapacity capacity = {
+            .names = 48,
+            .atoms = 16,
+            .symbols = 48,
+            .fixups = 16,
+            .wide_addends = 1,
+        };
+        ExecutableTestLink test;
+        bool built = executable_test_link_begin_with(&test, BUSTER_EXECUTABLE_PAGE_BYTES, capacity);
+        Link* link = &test.link;
+        const SymbolId start = built ? executable_test_symbol(link, "_start", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
+        ExecutableTestCode code = { 0 };
+        executable_test_exit(&code, 0);
+        built = built && start != 0 && executable_test_code(&test, 32, &code, 1, start) != 0;
+        const AtomId data = built ? executable_test_data(&test, BUSTER_LINK_CLASS_DATA, 3, 64, 0, 0) : 0;
+        built = built && data != 0;
+        SymbolId refused[3] = { 0 };
+        for (uint32_t i = 0; built && i < 40; i += 1)
+        {
+            char name[16];
+            const int length = snprintf(name, sizeof(name), "symbol_%u", i);
+            const NameId id = link_add_name(link, (const uint8_t*)name, (uint32_t)length);
+            // The three at symbols 19, 23 and 27, in one block of every lane count's.
+            const uint32_t which = i >= 17 && i <= 25 && i % 4 == 1 ? orders[order][(i - 17) / 4] : 3;
+            const uint8_t flags = BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_OBJECT;
+            const SymbolId symbol = id == 0      ? 0
+                                    : which == 0 ? link_add_symbol(link, id, 0, 0, 0, flags, BUSTER_LINK_SOURCE_NONE)
+                                    : which == 1 ? link_add_symbol(link, id, 0, BUSTER_EXECUTABLE_BASE + (1ull << 31), 0, flags, BUSTER_LINK_SOURCE_ABSOLUTE)
+                                    : which == 2 ? link_add_symbol(link, id, 0, 0, 0, flags, BUSTER_LINK_SOURCE_LINKER)
+                                                 : link_add_symbol(link, id, data, i, 0, flags, BUSTER_LINK_SOURCE_PROGRAM);
+            built = symbol != 0;
+            if (which < 3)
+            {
+                refused[(i - 17) / 4] = symbol;
+            }
+        }
+        built = built && link_check(link) == LINK_ERROR_NONE;
+        executable_test_expect(&tally, built, "the link with three symbols without a reference", order);
+        if (built)
+        {
+            executable_test_refused(&tally, link, start, path, orders[order][0] == 0 ? EXECUTABLE_ERROR_UNDEFINED : EXECUTABLE_ERROR_UNSUPPORTED, 0, refused[0], 0,
+                                    "the first of a block's three symbols without a reference");
+        }
+        executable_test_link_end(&test);
+    }
+    // Definitions that a block resolves as any other symbol's, in links no other fixture has:
+    //   0: a shared library's absolute definition, which is preemptible: its GOT slot holds 0, for the loader to fill;
+    //   1: and a call to one is refused, so that no stub is an absolute symbol's.
+    //   2: a static runtime's __tls_get_addr defined as an absolute symbol: its value, and not the nothing that one
+    //      defined nowhere refers to;
+    //   3: or defined in a thread-local atom: its offset from the thread pointer. An absolute symbol beside it makes
+    //      the block read its symbols' sources.
+    //   4: a dynamic PIE's __tls_get_addr defined as an absolute symbol: its value.
+    //   5: a thread-local reference to one of the linker's names (_end), in a static executable: its GOT slot holds
+    //      the name's reference as a thread-local's, without the base (GNU ld refuses such a reference; what the
+    //      block's masks tell the names' call is what this pins);
+    //   6: and in a shared library, plus its TLS block's size.
+    for (uint32_t kind = 0; kind < 7; kind += 1)
+    {
+        const bool named = kind >= 5;
+        const bool library = kind < 2 || kind == 6;
+        const uint64_t absolute_value = BUSTER_EXECUTABLE_BASE + 0x123450;
+        ExecutableTestLink test;
+        bool built = executable_test_link_begin(&test, 4 * BUSTER_EXECUTABLE_PAGE_BYTES);
+        Link* link = &test.link;
+        const SymbolId start = built ? executable_test_symbol(link, library ? "exported" : "_start", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
+        const char* name = named ? "_end" : library ? "absolute" : "__tls_get_addr";
+        const NameId name_id = start != 0 ? link_add_name(link, (const uint8_t*)name, (uint32_t)strlen(name)) : 0;
+        uint8_t* tls_bytes = kind == 3 || kind == 6 ? arena_push(&test.bytes, 16, 8) : 0;
+        if (tls_bytes != 0)
+        {
+            memset(tls_bytes, 0x5a, 16);
+        }
+        const AtomId tdata = tls_bytes != 0 ? link_add_atom(link, BUSTER_LINK_CLASS_TDATA, 3, 16, tls_bytes, 0) : 0;
+        const uint8_t type = kind == 3 || named ? BUSTER_LINK_SYMBOL_TLS : kind == 0 ? BUSTER_LINK_SYMBOL_OBJECT : BUSTER_LINK_SYMBOL_FUNCTION;
+        const SymbolId symbol = name_id == 0 || (tls_bytes != 0 && tdata == 0) ? 0
+                                : named                                         ? link_add_symbol(link, name_id, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL | type, BUSTER_LINK_SOURCE_LINKER)
+                                : kind == 3                                     ? link_add_symbol(link, name_id, tdata, 4, 4, BUSTER_LINK_SYMBOL_GLOBAL | type, BUSTER_LINK_SOURCE_PROGRAM)
+                                                                                : link_add_symbol(link, name_id, 0, absolute_value, 0, BUSTER_LINK_SYMBOL_GLOBAL | type, BUSTER_LINK_SOURCE_ABSOLUTE);
+        const NameId beside_name = kind == 3 && symbol != 0 ? link_add_name(link, (const uint8_t*)"beside", 6) : 0;
+        const SymbolId beside = beside_name != 0 ? link_add_symbol(link, beside_name, 0, absolute_value + 8, 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_OBJECT, BUSTER_LINK_SOURCE_ABSOLUTE) : 0;
+        // The code: a load of the shared library's symbol through the GOT, or a call of it, then exit_group(0).
+        ExecutableTestCode code = { 0 };
+        const X86Instruction load = {
+            .reg = X86_REGISTER_RAX,
+            .mode = BUSTER_X86_MEMORY_RIP,
+            .form = X86_FORM_MOV_R64_RM64,
+        };
+        if (kind == 0 || named)
+        {
+            executable_test_refer(&code, load, named ? BUSTER_LINK_FIXUP_GOTTPOFF : BUSTER_LINK_FIXUP_LOAD_GOT, symbol, 0);
+        }
+        executable_test_exit(&code, 0);
+        const AtomId text = symbol != 0 && (kind != 3 || beside != 0) ? executable_test_code(&test, 64, &code, 1, start) : 0;
+        // The table: the symbol's value, as a block link's has it (8 bytes a symbol), for the executables.
+        const AtomId table = text != 0 ? executable_test_data(&test, BUSTER_LINK_CLASS_DATA, 3, 8 * (uint64_t)link->symbols.count, 0, 0) : 0;
+        const FixupId field = table == 0 ? 0
+                              : kind == 1 ? link_add_fixup(link, table, 0, BUSTER_LINK_FIXUP_CALL, symbol, -4)
+                              : kind >= 2 && !named ? link_add_fixup(link, table, 8 * symbol, kind == 3 ? BUSTER_LINK_FIXUP_TPOFF32 : BUSTER_LINK_FIXUP_ABS64, symbol, 0)
+                                                    : 1;
+        built = field != 0 && (kind != 3 || link_add_fixup(link, table, 8 * beside, BUSTER_LINK_FIXUP_ABS64, beside, 0) != 0) && link_check(link) == LINK_ERROR_NONE;
+        executable_test_expect(&tally, built, "the link with a definition as any other", kind);
+        const SymbolId exports[2] = { start, symbol };
+        const ExecutableDynamic dynamic = {
+            .interpreter = library ? (String8){ 0 } : BUSTER_S8("/lib64/ld-linux-x86-64.so.2"),
+            .exports = library ? exports : 0,
+            .export_count = kind == 6 ? 1 : library ? 2 : 0,
+            .tls_get_addr = kind == 4 ? symbol : 0,
+            .shared = library,
+        };
+        const ExecutableRuntime runtime = {
+            .tls_get_addr = symbol,
+        };
+        ExecutableTestWrite write = {
+            .link = link,
+            .options = {
+                .path = path,
+                .entry = library ? 0 : start,
+                .dynamic = library || kind == 4 ? &dynamic : 0,
+                .runtime = kind == 2 || kind == 3 ? &runtime : 0,
+            },
+        };
+        Scratch scratch = scratch_begin(0);
+        String8 first = { 0 };
+        bool same = built;
+        bool refused = built;
+        for (uint32_t l = 0; built && l < BUSTER_ARRAY_LENGTH(executable_test_lane_counts); l += 1)
+        {
+            const bool reset = executable_test_reset(link, path.pointer);
+            const bool written = reset && lane_run(executable_test_lane_counts[l], executable_test_lane_main, &write, 0) && write.succeeded;
+            const String8 file = written ? executable_test_read(scratch.arena, path.pointer) : (String8){ 0 };
+            first = l == 0 ? file : first;
+            same = same && file.pointer != 0 && file.length == first.length && memcmp(file.pointer, first.pointer, file.length) == 0;
+            refused = refused && !written && write.result.error == EXECUTABLE_ERROR_RELOCATION && write.result.cause == EXECUTABLE_CAUSE_RELOCATION_ABSOLUTE && write.result.fixup == field;
+        }
+        if (kind == 1)
+        {
+            executable_test_expect(&tally, refused, "a shared library's call to an absolute definition is refused", kind);
+        }
+        else
+        {
+            executable_test_expect(&tally, same, "every lane count writes the same file of a definition as any other", kind);
+        }
+        const ExecutableTestImage image = executable_test_image_of(same ? first : (String8){ 0 }, kind == 2 || kind == 3 || kind == 5 ? ET_EXEC : ET_DYN);
+        if (kind == 0 || named)
+        {
+            // Its slot, which the load reads: 0 for the definition; for the name, the image's size, where _end is,
+            // plus the library's TLS block's, as the file's TLS segment has it.
+            const Elf64_Shdr* got = image.valid ? executable_test_section(&image, ".got") : 0;
+            const Elf64_Phdr* tls = image.valid ? executable_test_segment(&image, PT_TLS) : 0;
+            const uint64_t tls_block = tls != 0 && tls->p_align != 0 ? executable_align(tls->p_memsz, tls->p_align) : 0;
+            const uint64_t expected = !named ? 0 : write.result.image_size + (kind == 6 ? tls_block : 0);
+            const uint32_t slot = built ? link->symbols.got_slot[symbol] : 0;
+            uint64_t slot_value = 1;
+            if (got != 0 && slot != 0 && 8 * ((uint64_t)slot + 1) <= got->sh_size && got->sh_offset + got->sh_size <= first.length)
+            {
+                memcpy(&slot_value, first.pointer + got->sh_offset + 8 * (uint64_t)slot, sizeof(slot_value));
+            }
+            executable_test_expect(&tally, slot_value == expected && (kind != 6 || tls_block != 0), named ? "a thread-local reference to a linker's name: its GOT slot" : "a shared library's absolute definition's GOT slot is the loader's to fill", kind);
+        }
+        else if (kind == 2 || kind == 3)
+        {
+            const char* failed = same ? executable_test_block_values(link, first, table, &write.result) : "the written file";
+            executable_test_expect(&tally, failed == 0, failed != 0 ? failed : "a defined __tls_get_addr's value", kind);
+            executable_test_expect(&tally, same && executable_test_runs_fixture(directory, path.pointer, (const uint8_t*)"", 0), "the executable with a defined __tls_get_addr runs", kind);
+        }
+        else if (kind == 4)
+        {
+            // An absolute symbol's ABS64 in a PIE is its value, which no load address moves.
+            const uint64_t offset = image.valid ? executable_test_file_offset(&image, link->atoms.address[table] + 8 * (uint64_t)symbol) : UINT64_MAX;
+            uint64_t value = 0;
+            if (offset != UINT64_MAX && offset + 8 <= first.length)
+            {
+                memcpy(&value, first.pointer + offset, sizeof(value));
+            }
+            executable_test_expect(&tally, value == absolute_value, "a dynamic PIE's absolute __tls_get_addr's value", kind);
+        }
+        scratch_end(scratch);
+        executable_test_link_end(&test);
     }
     if (!directory->keep)
     {
         unlink(path.pointer);
+    }
+    // The linker's own names (executable_linker_index): each is its row's, and no name near one is any row's: one
+    // with a byte changed, a byte more, a byte fewer or a zero byte more, nor one of 32 bytes or of 40 that starts as
+    // it does.
+    {
+        const uint32_t count = BUSTER_ARRAY_LENGTH(executable_linker_names);
+        const LinkCapacity capacity = {
+            .names = 8 * count + 8,
+            .atoms = 4,
+            .symbols = 8 * count + 8,
+            .fixups = 16,
+            .wide_addends = 1,
+        };
+        ExecutableTestLink test;
+        bool built = executable_test_link_begin_with(&test, 4 * BUSTER_EXECUTABLE_PAGE_BYTES, capacity);
+        Link* link = &test.link;
+        uint32_t rows = 0;
+        uint32_t found = 0;
+        uint32_t missed = 0;
+        for (uint32_t row = 0; built && row < count; row += 1)
+        {
+            const char* text = executable_linker_names[row];
+            const uint32_t length = (uint32_t)strnlen(text, BUSTER_EXECUTABLE_LINKER_NAME_BYTES);
+            rows += length != 0 && length < BUSTER_EXECUTABLE_LINKER_NAME_BYTES;
+            // The name, and the six near it, of 40 bytes that start with it: letters after it, or zeros.
+            uint8_t variants[7][40];
+            uint32_t lengths[7] = { length, length, length + 1, length - 1, length + 1, 32, 40 };
+            for (uint32_t v = 0; v < 7; v += 1)
+            {
+                memset(variants[v], v == 4 ? 0 : 'x', sizeof(variants[v]));
+                memcpy(variants[v], text, length);
+            }
+            variants[1][length / 2] ^= 1;
+            for (uint32_t v = 0; built && v < 7; v += 1)
+            {
+                uint8_t* bytes = arena_push(&test.bytes, lengths[v], 1);
+                built = bytes != 0;
+                if (built)
+                {
+                    memcpy(bytes, variants[v], lengths[v]);
+                    const NameId name = link_add_name(link, bytes, lengths[v]);
+                    const SymbolId symbol = name != 0 ? link_add_symbol(link, name, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_NOTYPE, BUSTER_LINK_SOURCE_LINKER) : 0;
+                    built = symbol != 0;
+                    const uint32_t index = built ? executable_linker_index(link, symbol) : 0;
+                    found += built && v == 0 && index == row;
+                    missed += built && v != 0 && index == count;
+                }
+            }
+        }
+        executable_test_expect(&tally, built, "the link of the linker's names", 0);
+        executable_test_expect(&tally, rows == count, "the linker's names' rows, each with a zero after its name", rows);
+        executable_test_expect(&tally, found == count, "the linker's names, each its row's", found);
+        executable_test_expect(&tally, missed == 6 * count, "the names near the linker's, none a row's", missed);
+        executable_test_link_end(&test);
     }
     return executable_test_report(&tally);
 }
@@ -4442,6 +4929,35 @@ static bool executable_test_bound_priorities(void)
     return executable_test_report(&tally);
 }
 
+// benchmark-executable keeps the core busy before its first row (#4481: on the 9700X a core runs a process's first
+// 0.1 to 0.8 ms at its base clock, and --only references' first row read 16.7 ns a block in 5 processes of 12, 11.4 in
+// the others). Runs `--only references` and checks that it exits with 0 and says so before its rows. Develop's and a
+// sanitizer build's executables leave executable_benchmark.c out (docs/commands/build.md, "Develop"): their stand-in
+// exits with 1 having written nothing to standard output (its refusal goes to standard error), which passes, as
+// test-preprocessor takes benchmark-preprocessor's.
+static bool executable_test_benchmark_ramp(void)
+{
+    static const char ramp[] = "Before the rows, the core ran for ";
+    static const char rows[] = " us at the end.\nSymbols' references:\n";
+    char* arguments[] = { "/proc/self/exe", "benchmark-executable", "--only", "references", 0 };
+    char* environment[] = { "BUSTER=1", 0 };
+    uint8_t output[BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES + 1];
+    uint64_t length = 0;
+    int status = -1;
+    const bool ran = executable_test_run_arguments(arguments, environment, output, &length, &status);
+    output[length] = 0;
+    const char* text = (const char*)output;
+    const char* end = strstr(text, rows);
+    ExecutableTestTally tally = {
+        .check = "benchmark-executable's ramp before its first row",
+    };
+    const bool absent = ran && WIFEXITED(status) && WEXITSTATUS(status) == 1 && length == 0;
+    executable_test_expect(&tally, absent || (ran && WIFEXITED(status) && WEXITSTATUS(status) == 0), "benchmark-executable --only references exits with 0", (uint64_t)status);
+    executable_test_expect(&tally, absent || (strncmp(text, ramp, sizeof(ramp) - 1) == 0 && end != 0 && memchr(text, '\n', (uint64_t)(end - text)) == 0),
+                           "its first line, the ramp's, then its rows", length);
+    return executable_test_report(&tally);
+}
+
 static int run_executable_tests(int argc, char** argv)
 {
     uint64_t seed = 1;
@@ -4522,6 +5038,7 @@ static int run_executable_tests(int argc, char** argv)
         passed = executable_test_blocks(&directory, seed) && passed;
         passed = executable_test_kernel(seed) && passed;
         passed = executable_test_symbols(&directory) && passed;
+        passed = executable_test_benchmark_ramp() && passed;
         result = passed ? 0 : 1;
         if (keep)
         {

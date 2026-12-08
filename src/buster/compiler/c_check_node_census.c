@@ -1202,7 +1202,8 @@ static __attribute__((noinline)) uint8_t node_census_declaration_facts_make(cons
     else if (asked == BUSTER_NODE_CENSUS_DECLARATION_CALLEE_KNOWN)
     {
         const String8 spelled = { .pointer = (char*)intern_bytes(s->pp->table, name), .length = intern_length(s->pp->table, name) };
-        const bool callee = check_common_format_index(spelled, &s->pp->options) != UINT32_MAX ||
+        bool list_arguments = false;
+        const bool callee = check_common_format_index(spelled, &s->pp->options, &list_arguments) != UINT32_MAX ||
                             node_census_attributed(input, declaration, node_census_callee_kinds, BUSTER_ARRAY_LENGTH(node_census_callee_kinds)) ||
                             node_census_conditioned(input, declaration);
         facts |= callee ? BUSTER_NODE_CENSUS_DECLARATION_CALLEE : 0;
@@ -1891,6 +1892,23 @@ static bool node_census_constant_tests(const NodeCensusScratch* s, uint32_t node
         // `&a[N]` is the array's end, which C allows: an address of a subscript may be one past its last element.
         const bool addressed = s->parents[node] != BUSTER_CHECK_NONE && graph->ops[s->parents[node]] == CHECK_OP_ADDRESS;
         result = sized && node_census_integer_constant(s, index, &value) && (value < 0 || value > (__int128)length || (value == (__int128)length && !addressed));
+        // A base of no sized array (a pointer, an incomplete or a variable array, #4461): clang's unbounded check, where
+        // the element after an unsigned or nonnegative index ends past the 64-bit address space
+        // (check_common_bounds_unbounded); an index wider than 64 bits, whose value this doesn't read, fires too.
+        bool sign = false;
+        const bool a_base = a_array || (a < graph->count && node_census_pointer(types, node_view_type(s, a)));
+        const uint32_t base = a_base ? a : b;
+        const uint32_t offset = a_base ? b : a;
+        const TypeId base_type = base < graph->count ? node_census_base(types, node_view_type(s, base)) : 0;
+        const bool unbounded = base_type != 0 && (node_census_pointer(types, base_type) ||
+                                                  (type_kind_is_array(type_kind(types, base_type)) && type_kind(types, base_type) != BUSTER_TYPE_KIND_ARRAY));
+        const uint32_t width = offset < graph->count ? node_census_width(types, node_view_type(s, offset), &sign) : 0;
+        const bool constant = unbounded && node_view_has(s, offset) && node_view_constant_kind(s, offset) == CHECK_CONSTANT_INTEGER;
+        const uint64_t size = constant ? type_size(types, node_view_type(s, node)) : 0;
+        const bool known = constant && width <= 64 && node_census_integer_constant(s, offset, &value);
+        uint64_t end = 0;
+        const bool past = known && !(sign && value < 0) && __builtin_mul_overflow((uint64_t)value + 1u, size, &end);
+        result = result || (constant && size != 0 && (width > 64 || past));
     }
     // -Wliteral-range's floating comparison (#1875, check_common_float_comparisons): an equality of a floating constant and a
     // floating operand, whatever its value (the literal's form and its exactness are the warning's own tests).
@@ -3065,6 +3083,17 @@ static inline NodeTestsTrigger node_tests_constants(const NodeCensusScratch* s, 
             const bool inside = known && value >= 0 && (uint64_t)value < length;
             trigger = sized && index_kind == CHECK_CONSTANT_INTEGER && (index_wide || (known && !inside)) ? NODE_TESTS_TRIGGER_BOUNDS : trigger;
         }
+        // A constant subscript of a pointer or of an array of no bound (#4461): the census's code where the element after
+        // the index may end past 64 bits of address (a negative index's too, or one the columns don't hold whole).
+        if (policy->array_bounds && op == CHECK_OP_SUBSCRIPT && ((first_bits | second_bits) & BUSTER_NODE_CENSUS_TYPE_CONVERTS) != 0)
+        {
+            const uint32_t side = (first_bits & BUSTER_NODE_CENSUS_TYPE_CONVERTS) != 0 ? 1 : 0;
+            bool index_wide = false;
+            const bool known = kinds[side] == CHECK_CONSTANT_INTEGER && node_tests_integer(s, o[side], &value, &index_wide);
+            uint64_t end = 0;
+            const bool past = known && __builtin_mul_overflow((uint64_t)value + 1u, type_size(types, columns->value_types[r]), &end);
+            trigger = kinds[side] == CHECK_CONSTANT_INTEGER && (index_wide || past) ? NODE_TESTS_TRIGGER_BOUNDS : trigger;
+        }
     }
     else if (node_census_comparison(op))
     {
@@ -3177,8 +3206,10 @@ _Static_assert(CHECK_OP_COUNT <= 128, "the own form's tables have an entry an op
 // `+`, `-`, `*`, `&`, `|`, `^` and their assignments, of two plain integers: the usual conversions narrow no integer.
 // And of a plain pointer and a plain integer, which `+`, `-` and their assignments alone take, and a subscript: the
 // integer is promoted, which narrows none either (check_action_pointer_arithmetic), and no other test of a constant
-// is a sum's. A subscript's other tests are a null constant pointer's dereference, which the loop keeps listed, and an
-// array's bound: an array is no plain pointer.
+// is a sum's. A subscript's other tests are a null constant pointer's dereference, which the loop keeps listed, an
+// array's bound: an array is no plain pointer, and a pointer's constant index past the address space's last possible
+// element (#4461), so a constant past 126 keeps a pointer's operator listed. (An index of 126 or less passes it only
+// for an element of 2^57 bytes or more, which this rule leaves quiet.)
 #define BUSTER_NODE_TESTS_QUIET_BINARY 0x01u
 // Unary `+`, `-`, `~` of a plain integer: the promotions narrow none.
 #define BUSTER_NODE_TESTS_QUIET_UNARY 0x02u
@@ -3231,7 +3262,8 @@ static void node_tests_quiet_pairs(uint8_t* pairs)
         const bool stored = zero_right || small_right;
         const bool converted = zero_left || small_left;
         const bool null = (left == BUSTER_NODE_TESTS_KIND_POINTER && zero_right) || (right == BUSTER_NODE_TESTS_KIND_POINTER && zero_left);
-        const bool pointed = (left == BUSTER_NODE_TESTS_KIND_POINTER && integer_right) || (integer_left && right == BUSTER_NODE_TESTS_KIND_POINTER);
+        const bool pointed = (left == BUSTER_NODE_TESTS_KIND_POINTER && integer_right && right != BUSTER_NODE_TESTS_KIND_CONSTANT) ||
+                             (integer_left && left != BUSTER_NODE_TESTS_KIND_CONSTANT && right == BUSTER_NODE_TESTS_KIND_POINTER);
         // An operator with one operand (a unary one, a return's conversion) has no second: its pair's second kind is
         // none, and its class's bit is the first's alone.
         pairs[pair] = (uint8_t)((both || pointed ? BUSTER_NODE_TESTS_QUIET_BINARY : 0) | (integer_left ? BUSTER_NODE_TESTS_QUIET_UNARY : 0) |
