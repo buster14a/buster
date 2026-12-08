@@ -974,7 +974,9 @@ static __attribute__((noinline)) bool tape_cc_member_grow(TapeCC* cc)
     {
         const uint32_t mask = old_capacity * 2u - 1u;
         const TapeMemberBucket* const old_buckets = cc->member_buckets;
+        const uint32_t* const old_indexes = cc->member_indexes;
         TapeMemberBucket* const buckets = cc->member_buckets_other;
+        uint32_t* const indexes = cc->member_indexes_other;
         if (cc->member_buckets_other_used != 0)
         {
             memset(buckets, 0, (uint64_t)cc->member_buckets_other_used * sizeof(TapeMemberBucket));
@@ -999,6 +1001,7 @@ static __attribute__((noinline)) bool tape_cc_member_grow(TapeCC* cc)
                                 nb->keys[w] = key;
                                 nb->types[w] = ob->types[k];
                                 nb->offsets[w] = ob->offsets[k];
+                                indexes[(uint64_t)at * 4u + w] = old_indexes[(uint64_t)i * 4u + k];
                                 placed = true;
                             }
                         }
@@ -1010,21 +1013,26 @@ static __attribute__((noinline)) bool tape_cc_member_grow(TapeCC* cc)
         if (cc->member_buckets_spare != NULL)
         {
             cc->member_buckets_other = cc->member_buckets_spare;
+            cc->member_indexes_other = cc->member_indexes_spare;
             cc->member_buckets_other_used = 0;
             cc->member_buckets_spare = NULL;
+            cc->member_indexes_spare = NULL;
         }
         else
         {
             cc->member_buckets_other = cc->member_buckets;
+            cc->member_indexes_other = cc->member_indexes;
             cc->member_buckets_other_used = old_capacity;
         }
         cc->member_buckets = buckets;
+        cc->member_indexes = indexes;
         cc->member_bucket_mask = mask;
     }
     return ok;
 }
 
-static void tape_cc_member_insert(TapeCC* cc, uint32_t record, uint32_t name, uint32_t type, uint32_t offset)
+// index: the member's index in its record, or for a member of an anonymous member the index of that anonymous member (#4387).
+static void tape_cc_member_insert(TapeCC* cc, uint32_t record, uint32_t name, uint32_t type, uint32_t offset, uint32_t index)
 {
     if ((cc->member_slot_count + 1u) * 2u > (cc->member_bucket_mask + 1u) * 4u && !tape_cc_member_grow(cc))
     {
@@ -1036,6 +1044,7 @@ static void tape_cc_member_insert(TapeCC* cc, uint32_t record, uint32_t name, ui
         const uint64_t key = (uint64_t)record | ((uint64_t)name << 32);
         uint32_t at = tape_cc_member_hash(record, name) & mask;
         TapeMemberBucket* target_bucket = NULL;
+        uint32_t target_at = 0;
         uint32_t target_way = 0;
         bool duplicate = false;
         while (target_bucket == NULL && !duplicate)
@@ -1050,6 +1059,7 @@ static void tape_cc_member_insert(TapeCC* cc, uint32_t record, uint32_t name, ui
                 else if (b->keys[w] == 0)
                 {
                     target_bucket = b;
+                    target_at = at;
                     target_way = w;
                 }
             }
@@ -1066,6 +1076,7 @@ static void tape_cc_member_insert(TapeCC* cc, uint32_t record, uint32_t name, ui
             target_bucket->keys[target_way] = key;
             target_bucket->types[target_way] = type;
             target_bucket->offsets[target_way] = offset;
+            cc->member_indexes[(uint64_t)target_at * 4u + target_way] = index;
         }
     }
 }
@@ -1092,6 +1103,38 @@ static __attribute__((noinline, cold)) uint64_t tape_cc_member_find_slow(const T
         else if ((b->keys[0] == 0) | (b->keys[1] == 0) | (b->keys[2] == 0) | (b->keys[3] == 0))
         {
             searching = false;
+        }
+    }
+    return result;
+}
+
+// A record's member's index in the record by name (#4387): a direct member's own, or the index of the anonymous member
+// that holds it. UINT32_MAX when the record has no member of the name. Probes as tape_cc_member_find does.
+static inline uint32_t tape_cc_member_index_of(const TapeCC* cc, uint32_t record, uint32_t name)
+{
+    const uint32_t mask = cc->member_bucket_mask;
+    uint32_t at = tape_cc_member_hash(record, name) & mask;
+    const uint64_t key = (uint64_t)record | ((uint64_t)name << 32);
+    const __m128i kv = _mm_set1_epi64x((long long)key);
+    uint32_t result = UINT32_MAX;
+    bool probing = true;
+    while (probing)
+    {
+        const TapeMemberBucket* const b = cc->member_buckets + at;
+        const uint32_t hit = (uint32_t)_mm_cmpeq_epi64_mask(kv, _mm_load_si128((const __m128i*)b->keys)) |
+                             ((uint32_t)_mm_cmpeq_epi64_mask(kv, _mm_load_si128((const __m128i*)(b->keys + 2))) << 2);
+        if (hit != 0)
+        {
+            result = cc->member_indexes[(uint64_t)at * 4u + _tzcnt_u32(hit)];
+            probing = false;
+        }
+        else if (b->keys[3] == 0)
+        {
+            probing = false;
+        }
+        else
+        {
+            at = (at + 1u) & mask;
         }
     }
     return result;
@@ -5623,16 +5666,19 @@ static __attribute__((noinline, cold)) void tape_cc_record_pack_after(TapeCC* cc
 }
 
 // An anonymous record member's members become the outer record's by name, at their offsets from its start (a packed
-// record's as their packed views, tape_cc_packed_view).
-static void tape_cc_members_flatten(TapeCC* cc, uint32_t record, uint32_t anonymous_type, uint32_t offset, bool packed)
+// record's as their packed views, tape_cc_packed_view). Their index in the record (#4387) is direct: the index of the
+// anonymous member in the record; or, when direct is UINT32_MAX, each of anonymous_type's own members' index in it.
+static void tape_cc_members_flatten(TapeCC* cc, uint32_t record, uint32_t anonymous_type, uint32_t offset, bool packed, uint32_t direct)
 {
     uint32_t stack_types[8];
     uint32_t stack_offsets[8];
     uint32_t stack_next[8];
+    uint32_t stack_direct[8];
     uint32_t depth = 0;
     stack_types[0] = anonymous_type;
     stack_offsets[0] = offset;
     stack_next[0] = 0;
+    stack_direct[0] = direct;
     bool running = true;
     while (running)
     {
@@ -5645,10 +5691,11 @@ static void tape_cc_members_flatten(TapeCC* cc, uint32_t record, uint32_t anonym
         else
         {
             const TapeMember* const member = cc->members + type->first + stack_next[depth];
+            const uint32_t own_direct = stack_direct[depth] != UINT32_MAX ? stack_direct[depth] : stack_next[depth];
             stack_next[depth] += 1;
             if (member->name != 0)
             {
-                tape_cc_member_insert(cc, record, member->name, packed ? tape_cc_packed_view(cc, member->type) : member->type, stack_offsets[depth] + member->offset);
+                tape_cc_member_insert(cc, record, member->name, packed ? tape_cc_packed_view(cc, member->type) : member->type, stack_offsets[depth] + member->offset, own_direct);
             }
             else if (tape_cc_class(cc, member->type) == TAPE_CLASS_RECORD)
             {
@@ -5662,6 +5709,7 @@ static void tape_cc_members_flatten(TapeCC* cc, uint32_t record, uint32_t anonym
                     stack_types[depth + 1u] = member->type;
                     stack_offsets[depth + 1u] = stack_offsets[depth] + member->offset;
                     stack_next[depth + 1u] = 0;
+                    stack_direct[depth + 1u] = own_direct;
                     depth += 1;
                 }
             }
@@ -5706,7 +5754,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_aligned_view(TapeCC* cc,
         view = tape_cc_type_new(cc, copy, cls);
         if (record && view != BUSTER_TAPE_T_UNSUPPORTED)
         {
-            tape_cc_members_flatten(cc, view >> BUSTER_TAPE_TYPE_SHIFT, type, 0, (cc->types[base].flags & BUSTER_TAPE_TYPE_PACKED) != 0);
+            tape_cc_members_flatten(cc, view >> BUSTER_TAPE_TYPE_SHIFT, type, 0, (cc->types[base].flags & BUSTER_TAPE_TYPE_PACKED) != 0, UINT32_MAX);
         }
         view |= type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS;
     }
@@ -6585,11 +6633,11 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                     }
                     if (declarator.name == 0 && tape_cc_class(cc, type) == TAPE_CLASS_RECORD)
                     {
-                        tape_cc_members_flatten(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, type, offset, packed_member);
+                        tape_cc_members_flatten(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, type, offset, packed_member, staged - f->stage_base);
                     }
                     else if (declarator.name != 0)
                     {
-                        tape_cc_member_insert(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, declarator.name, __builtin_expect(packed_member, 0) ? tape_cc_packed_view(cc, type) : type, offset);
+                        tape_cc_member_insert(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, declarator.name, __builtin_expect(packed_member, 0) ? tape_cc_packed_view(cc, type) : type, offset, staged - f->stage_base);
                     }
                     if (staged >= BUSTER_TAPE_RECORD_STAGE)
                     {

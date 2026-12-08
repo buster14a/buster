@@ -83,7 +83,10 @@ requirements. [Command index](README.md).
   the asm bodies' rows too (#3450): of the 13,222 functions of `sqlite3.c`,
   Lua and musl that `-c --tier1` validates, it leaves 22 to the scalar
   validator (10 with vectors, 12 with an entry of a kind or class it doesn't
-  take).
+  take). Its tables are vector forms for every function too (#3450): the
+  aggregates' places and the results into objects, an incoming variadic
+  area and a result in memory, which took the scalar helpers before (385 of
+  the 13,200 validations of `sqlite3.c`, Lua and musl by `--tier1`).
   `tier0_generate.c` makes random programs as typed streams and as C,
   `tier0_test.c` holds `test-tier0`, `tier0_benchmark.c` provides
   `benchmark-backend` and `tier0_source_benchmark.c` `benchmark-backend-source`,
@@ -342,8 +345,20 @@ depths and across blocks, loops, values at the end; values carried across
 64-entry blocks at every depth to 40, calls spanning blocks, the limits, and
 more than 128 locals and calls (the gathers); each stream with its columns
 ending at a `PROT_NONE` page; each field of the locals', the calls', the
-arguments', the parameters' and the result's tables at its edges, on a plain
-function and one with a result object; a function with a volatile local and
+arguments', the parameters' and the result's tables and of the frame's own
+fields at its edges, on a plain function and one with a result object; the
+aggregates' tables (#3450), which the vector tables decide 8 places and 16
+calls at a time: an argument's and a parameter's aggregate of each size at
+each kind of location, with each pair of registers, flags and stack offset,
+a call's result into an object by each result's kind, parts and registers
+and each object, the incoming variadic area's fields and the locals' roles
+in it, the function's own aggregate result, its Swift parts, a call of 20
+arguments whose registers meet across the vectors; there the vector path must
+take nothing the scalar validator refuses, and must take what it takes
+wherever the tables are of the shapes the vector tables decide (every one but
+an aggregate's location with flags or of a kind past the stack's, and a
+result into an object with flags or by other parts than eightbytes', long
+doubles' and vectors'); a function with a volatile local and
 asm bodies' rows (#3450: a row's arguments in any general register but `rsp`
 and in `xmm0` to `xmm15`, a result group of one register), which the vector
 path must take at every place in the 64-entry blocks, and each of their rules

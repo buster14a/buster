@@ -1792,11 +1792,27 @@ lanes, as Tier 0's own passes do:
    against the target's own where the same block holds the target. Otherwise it is checked against the first forward arrival's, and the target's
    block checks that one against its own. Code no path reaches, after a jump or a return and before a target, is at
    depth 0.
-5. **Tables** (`tier0_scan_tables`). A plain function's locals are checked 64 at a time and its calls' own rules 16 at
-   a time, where the blocks' call tables are made from the same loads (`tier0_scan_call_pass`). Each call's arguments
-   are checked eight at a time, no register taken by two of them, by `vpconflictq` (`tier0_scan_arguments`). A function
-   with aggregates' metadata, an incoming variadic area, or vectors' constants and operations takes the scalar helpers
-   instead.
+5. **Tables** (`tier0_scan_tables`). The frame's own fields are checked once (`tier0_scan_frame_valid`: the registers
+   its calls keep, its guard, an incoming variadic area's counts, what it preserves, its own aggregate or long double
+   result). The locals are checked 64 at a time (`tier0_scan_locals_valid`) and the calls' own rules 16 at a time,
+   where the blocks' call tables are made from the same loads (`tier0_scan_call_pass`). A call's result into an object
+   is checked in those lanes (`tier0_scan_result_objects`): the object a local with bytes, by a gather of the locals'
+   sizes, or the function's own hidden one, and the result in memory, ignored, or in registers as eightbytes, long
+   doubles or a vector's parts that the object's bytes hold. Each call's arguments and the function's parameters are
+   checked eight at a time (`tier0_scan_places`): a value in a register of its kind or in its slot; an aggregate, by
+   the sizes' column, ignored, on the stack whole, in one or two registers as eightbytes, or in one vector register
+   whole; and no register taken by two places, by `vpconflictq`, or by `vpconflictd` where a place has two.
+
+   These forms decide the shapes compiled code has. What they don't decide they refuse, which leaves the function to
+   the scalar validator: an aggregate's location with flags or of a kind past the stack's (an eightbyte alone, a split
+   one, a prefix, a payload, Swift's), a result into an object by other parts, and a function with vectors' constants
+   or operations' rows. Until #3450 a function with any aggregate, an incoming variadic area or a result in memory took
+   the scalar helpers for all of its tables (`tier0_frame_input_valid`, `tier0_calls_valid`, `tier0_parameters_valid`,
+   `tier0_validate_tables`), and the other functions' parameters took them too; those helpers are now the scalar
+   validator's and the compile paths' alone. On the 9700X the tables take 0.78 of their time over `sqlite3.c`, Lua
+   and musl (0.83 for the functions without those parts, 0.37 for the ones with them), and under 1 at every size
+   ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier0-validator-tables-3450-2026-12-08)).
+   `tier0_scan_tables` and the functions it calls out of line are named in the start order, after the vector path.
 
 The blocks go in groups of 16 (`BUSTER_TIER0_SCAN_GROUP`), in two passes (#3394). The first takes each block's work that
 needs nothing of the blocks before it, steps 1 and 2 and the rules that read no operand, every block of the group in
@@ -1814,6 +1830,9 @@ The vector path leaves these to the scalar validator:
 - a backward arrival with values on the stack;
 - a target whose arrivals bring values of two producers, as `x ?: y`'s do, which the scalar validator compares by
   class;
+- the tables' shapes step 5 doesn't decide: an aggregate's place with flags or of a kind past the stack's, a result
+  into an object by other parts than eightbytes, long doubles or a vector's, vectors' constants and operations' rows
+  (in `sqlite3.c`, Lua and musl these leave no function the vector path took before them);
 - every stream that breaks a rule.
 
 **Why the verdicts agree.** The vector path's stack is the one the prefix sums give each entry. The scalar validator's
