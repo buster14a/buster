@@ -655,3 +655,4 @@ buster-fixtures v1 preprocessor-cases
 0435	c17	-	-Wpedantic -Wno-pedantic	#if comma operator warnings can be disabled
 0436	c17	warnings=6	-pedantic-errors -Wno-error=pedantic	#if comma operator errors can be demoted
 0437	c17	-	-pedantic-errors -w	#if comma operator diagnostics stay suppressed by -w
+0438	c17	-	-	GNU comma paste with a non-empty argument takes the argument's white space (#4352)
