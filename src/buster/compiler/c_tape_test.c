@@ -115,6 +115,11 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a vector's index too far for the path",
     },
     {
+        .name = "floating constants past an integer bound are left to the full pipeline, not converted by the host (#4297)",
+        .source_path = "tests/tape/float-range/out-of-range.c",
+        .reason = "a floating constant out of an integer's range",
+    },
+    {
         .name = "evaluated preprocessor addition overflow (#4307)",
         .source_path = "tests/tape/preprocessor-overflow/add.c",
         .reason = "a directive's expression the front doesn't take",
@@ -209,6 +214,16 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source_path = "tests/tape/atomic-alignment/store-pragma.c",
         .reason = "an atomic object's alignment after a layout annotation",
         .loud_too = true,
+    },
+    {
+        .name = "an atomic store whose order is 5.0, which clang converts to seq_cst (#4295)",
+        .source_path = "tests/tape/atomic-order/store-double-order.c",
+        .reason = "an atomic store whose order isn't an int",
+    },
+    {
+        .name = "an atomic store whose order is 0x100000005, which clang converts to seq_cst (#4295)",
+        .source_path = "tests/tape/atomic-order/store-wide-order.c",
+        .reason = "an atomic store whose order isn't an int",
     },
     {
         .name = "an atomic load after pragma pack inside a function (#4304)",
@@ -414,6 +429,66 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a packed attribute with an argument (#4343)",
         .source_path = "tests/tape/specifiers/packed-arguments.c",
         .reason = "a packed attribute with arguments",
+        .loud_too = true,
+    },
+    {
+        .name = "a negative selector other than -1, four-lane (#4298)",
+        .source_path = "tests/tape/shufflevector/negative-selector.c",
+        .reason = "__builtin_shufflevector with a selector that isn't an integer constant in range or -1",
+        .loud_too = true,
+    },
+    {
+        .name = "a negative selector other than -1, generic (#4298)",
+        .source_path = "tests/tape/shufflevector/negative-selector-generic.c",
+        .reason = "__builtin_shufflevector with a selector that isn't an integer constant in range or -1",
+        .loud_too = true,
+    },
+    {
+        .name = "a floating selector, four-lane (#4298)",
+        .source_path = "tests/tape/shufflevector/float-selector.c",
+        .reason = "__builtin_shufflevector with a selector that isn't an integer constant in range or -1",
+        .loud_too = true,
+    },
+    {
+        .name = "a floating selector, generic (#4298)",
+        .source_path = "tests/tape/shufflevector/float-selector-generic.c",
+        .reason = "__builtin_shufflevector with a selector that isn't an integer constant in range or -1",
+        .loud_too = true,
+    },
+    {
+        .name = "a selector past the operands, four-lane (#4298)",
+        .source_path = "tests/tape/shufflevector/out-of-range.c",
+        .reason = "__builtin_shufflevector with a selector that isn't an integer constant in range or -1",
+        .loud_too = true,
+    },
+    {
+        .name = "a selector past the operands, generic (#4298)",
+        .source_path = "tests/tape/shufflevector/out-of-range-generic.c",
+        .reason = "__builtin_shufflevector with a selector that isn't an integer constant in range or -1",
+        .loud_too = true,
+    },
+    {
+        .name = "an unsigned selector whose bits are negative, generic (#4298)",
+        .source_path = "tests/tape/shufflevector/unsigned-negative-generic.c",
+        .reason = "__builtin_shufflevector with a selector that isn't an integer constant in range or -1",
+        .loud_too = true,
+    },
+    {
+        .name = "operands of a floating element type, four-lane (#4298)",
+        .source_path = "tests/tape/shufflevector/element-mismatch.c",
+        .reason = "__builtin_shufflevector of operands with different element types",
+        .loud_too = true,
+    },
+    {
+        .name = "operands of an unsigned element type, four-lane (#4298)",
+        .source_path = "tests/tape/shufflevector/element-mismatch-signed.c",
+        .reason = "__builtin_shufflevector of operands with different element types",
+        .loud_too = true,
+    },
+    {
+        .name = "operands of a double element type, generic (#4298)",
+        .source_path = "tests/tape/shufflevector/element-mismatch-generic.c",
+        .reason = "__builtin_shufflevector of operands with different element types",
         .loud_too = true,
     },
     {
@@ -2018,6 +2093,37 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "__builtin_prefetch's floating access argument",
         .source = "void f(int* p) { __builtin_prefetch(p, 0.0); }\n",
         .reason = "__builtin_prefetch's arguments that aren't integer constants",
+    },
+    {
+        .name = "__builtin_prefetch's access folded from a floating sum (#4290)",
+        .source_path = "tests/tape/prefetch-operands/access-float.c",
+        .reason = "__builtin_prefetch's arguments that aren't integer constant expressions",
+    },
+    {
+        .name = "__builtin_prefetch's locality folded from a floating sum (#4290)",
+        .source_path = "tests/tape/prefetch-operands/locality-float.c",
+        .reason = "__builtin_prefetch's arguments that aren't integer constant expressions",
+    },
+    {
+        .name = "__builtin_prefetch's locality with a call's comma (#4290)",
+        .source_path = "tests/tape/prefetch-operands/locality-call-comma.c",
+        .reason = "__builtin_prefetch's arguments that aren't integer constant expressions",
+    },
+    {
+        .name = "__builtin_prefetch's access with an assignment (#4290)",
+        .source_path = "tests/tape/prefetch-operands/access-assign.c",
+        .reason = "__builtin_prefetch's arguments that aren't integer constant expressions",
+    },
+    {
+        .name = "__builtin_prefetch's null address with a call's comma (#4290)",
+        .source_path = "tests/tape/prefetch-operands/address-call-comma-null.c",
+        .reason = "__builtin_prefetch's address that is a constant but not an integer constant expression",
+    },
+    {
+        .name = "__builtin_prefetch's address of a volatile object (#4290)",
+        .source_path = "tests/tape/prefetch-operands/address-volatile.c",
+        .reason = "__builtin_prefetch's address to a volatile object",
+        .loud = true,
     },
     {
         .name = "__builtin_nan's integer payload argument",

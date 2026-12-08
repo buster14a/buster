@@ -375,6 +375,24 @@ static inline int64_t tape_double_imm(double value)
     return bits;
 }
 
+// Whether a floating constant truncates to an integer of the class without the host's conversion being undefined (#4297):
+// a NaN, an infinity or a value past the target's range is left to the full pipeline. The bounds are exact in a double:
+// 2^63 and 2^64 are representable, and no double lies between -2^63 - 1 and -2^63, so the signed low bound is -2^63
+// itself. An unsigned 64-bit target takes (-1, 2^64): a value in (-1, 0) truncates to 0.
+static inline bool tape_double_truncates(uint32_t cls, double value)
+{
+    bool fits = false;
+    if (cls == TAPE_CLASS_U64 || cls == TAPE_CLASS_PTR)
+    {
+        fits = value > -1.0 && value < 0x1p64;
+    }
+    else
+    {
+        fits = value >= -0x1p63 && value < 0x1p63;
+    }
+    return fits;
+}
+
 // The kinds an address is in where clang knows it isn't null: an object's or a function's address, an array's, or one a
 // member's offset moved (`&p->m`, `p->array`, and conservatively any pointer plus a constant). A string literal's is
 // one too, and a weak symbol's isn't (#3820).
@@ -2121,7 +2139,7 @@ static __attribute__((noinline)) void tape_cc_convert_float(TapeCC* cc, TapeValu
             {
                 v->imm = value != 0.0;
             }
-            else if (!(value > -9.3e18 && value < 1.9e19))
+            else if (!tape_double_truncates(to, value))
             {
                 tape_cc_bail(cc, "a floating constant out of an integer's range");
             }

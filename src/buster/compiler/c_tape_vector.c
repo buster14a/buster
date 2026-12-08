@@ -940,6 +940,17 @@ static bool tape_cc_shuffle4x32(TapeCC* cc, TapeValue* args, uint32_t type, Tape
     return defined;
 }
 
+// A __builtin_shufflevector selector, as clang takes it: an integer constant of a signed type from -1 (a don't-care
+// lane) to 2n - 1, or of an unsigned type from 0 to 2n - 1 (a negative bit pattern there is a huge value). A float,
+// a bool and any other value leave the path, so the full pipeline diagnoses them.
+static bool tape_cc_shuffle_selector(const TapeCC* cc, const TapeValue* index, uint32_t n)
+{
+    const uint32_t cls = tape_cc_class(cc, index->type);
+    const bool integer = index->kind == TAPE_VALUE_IMM && tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) && cls != TAPE_CLASS_BOOL;
+    const int64_t least = tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) ? -1 : 0;
+    return integer && index->imm >= least && index->imm < (int64_t)(2u * n);
+}
+
 // __builtin_shufflevector(a, b, indices...): a packed shuffle where the selector fits, otherwise individual elements.
 static TapeValue tape_cc_vector_shuffle(TapeCC* cc, TapeValue* args, uint32_t argc)
 {
@@ -951,6 +962,11 @@ static TapeValue tape_cc_vector_shuffle(TapeCC* cc, TapeValue* args, uint32_t ar
         return result;
     }
     const uint32_t element = tape_cc_vector_element(cc, args[0].type);
+    if (tape_cc_vector_element(cc, args[1].type) >> BUSTER_TAPE_TYPE_SHIFT != element >> BUSTER_TAPE_TYPE_SHIFT)
+    {
+        tape_cc_bail(cc, "__builtin_shufflevector of operands with different element types");
+        return result;
+    }
     const uint32_t size = tape_cc_size(cc, element);
     const uint32_t n = bytes / size;
     const uint32_t count = argc - 2u;
@@ -958,6 +974,14 @@ static TapeValue tape_cc_vector_shuffle(TapeCC* cc, TapeValue* args, uint32_t ar
     if (cc->bail != NULL)
     {
         return result;
+    }
+    for (uint32_t k = 0; k < count; k += 1)
+    {
+        if (!tape_cc_shuffle_selector(cc, args + 2u + k, n))
+        {
+            tape_cc_bail(cc, "__builtin_shufflevector with a selector that isn't an integer constant in range or -1");
+            return result;
+        }
     }
     if (bytes == 16 && size == 4 && count == 4 && tape_cc_shuffle4x32(cc, args, type, &result))
     {
@@ -970,14 +994,10 @@ static TapeValue tape_cc_vector_shuffle(TapeCC* cc, TapeValue* args, uint32_t ar
     tape_cc_ready(cc, args + 1);
     static const uint16_t loads[9] = { 0, 0xb6 | BUSTER_TAPE_X_0F, 0xb7 | BUSTER_TAPE_X_0F, 0, 0x8b, 0, 0, 0, 0x8b | BUSTER_TAPE_X_W };
     static const uint16_t stores[9] = { 0, 0x88 | BUSTER_TAPE_X_BYTE, 0x89 | BUSTER_TAPE_X_66, 0, 0x89, 0, 0, 0, 0x89 | BUSTER_TAPE_X_W };
-    for (uint32_t k = 0; k < count && cc->bail == NULL; k += 1)
+    for (uint32_t k = 0; k < count; k += 1)
     {
         const TapeValue* const index = args + 2u + k;
-        if (index->kind != TAPE_VALUE_IMM || index->imm >= (int64_t)(2u * n))
-        {
-            tape_cc_bail(cc, "__builtin_shufflevector with an index that isn't a constant inside its operands");
-        }
-        else if (index->imm >= 0)
+        if (index->imm >= 0)
         {
             TapeValue from = args[index->imm < (int64_t)n ? 0 : 1];
             from.disp += (int32_t)(((uint32_t)index->imm % n) * size);

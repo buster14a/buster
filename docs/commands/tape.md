@@ -200,7 +200,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 195 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 202 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -1090,6 +1090,15 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Constants**: a shift's count and a left shift's overflow, a division by zero and a signed overflow, where the
   operation is evaluated (`tape_cc_evaluated`: not in sizeof, a `_Generic`'s unselected association, an operand a
   constant skips, or a statement no path reaches), as clang's run-time diagnostics are quiet there.
+- **Prefetch operands (#4290)**: `__builtin_prefetch`'s address and locality operands must be integer constant expressions,
+  as the full pipeline reads them. The name's scan (`tape_cc_prefetch_scan`, where the name is read) takes their tokens:
+  a floating constant, a call, an assignment, a comma, an identifier or a token outside an integer constant expression's
+  list leaves the unit, so `(int)(0.5 + 0.5)` and `(g(), 1)` leave, as an enumerator does (wider than clang, which the
+  contract allows). A null-address shape the path folds to an integer leaves unless its tokens are integer ones, and a
+  volatile object's address warns (`-Wincompatible-pointer-types-discards-qualifiers`), so `-w` keeps the unit. Binary
+  `&` and `*` after a `)` stay in the list, as `_mm_prefetch`'s `((sel) >> 2) & 1` and `(sel) & 0x3` need (RAD Debugger's
+  `radsort.h` compiles them with `sel` 0, #4290 CI); the folded value still decides. The cases are under
+  `tests/tape/prefetch-operands/`.
 - **Unused values and results**: an expression statement or a comma's left operand without an effect, and a
   `warn_unused_result` call's discarded value (`TapeCC.last`'s effects); control reaching the end of a function with
   a result (`-Wreturn-type`, from the statements' reachability).
@@ -1119,6 +1128,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   points to a character type or whose first data argument isn't 0 or the one after a variadic function's last
   parameter, and `packed` with arguments. `__func__`, `__FUNCTION__` and `__PRETTY_FUNCTION__` are keywords, as clang's are (`TAPE_KW_FUNC_NAME`), so no
   declaration, member, label or parameter takes one as its name.
+- **Vector builtins** (#4298): `__builtin_shufflevector`'s two operands of one element type (their sizes already
+  checked), and each selector an integer constant of a type that holds it, from -1 (a don't-care lane) to 2n - 1, or
+  unsigned from 0 to 2n - 1; the check runs before both the four-lane route and the generic one. The path takes the
+  builtin only in a `nodebug` static function (elsewhere it leaves, as "a name that isn't declared"), so the fixtures
+  under `tests/tape/shufflevector/` put each call in one.
 - **Addresses and strings**: an array's or a function's designator, or `&x`, as a truth or compared with null (not a
   string literal's, not a weak symbol's), and a string literal compared or added to.
 - **Precedence** (`TapeCC.last`'s shapes): `-Wparentheses`' bitwise and comparison mix and its assignment as a
@@ -1165,6 +1179,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `-Wformat-security`'s without data arguments. Positional arguments and scanf's sets leave the unit: wider.
   The same call bit carries a `nonnull` attribute's parameters (every declaration's, merged; without indices, the
   pointers): a null pointer constant passed there is `-Wnonnull`'s. The functions are kept open-addressed by symbol.
+  A declaration's nonnull alone sets the call bit with no format mark, as glibc's `fprintf`, `vfprintf` and `fscanf`
+  declarations do (`__nonnull ((1))`); the library's mark still applies to such a function (#4382, the regressions
+  under `tests/tape/format-fprintf/`, checked by `test-tape --differential`). A declared `format` attribute keeps its own.
 - **Loop hints** (`#pragma clang loop`): the front reads each hint's argument (a state word its category takes, or a
   positive integer literal for a count: a name there is a constant the full pipeline doesn't read) and gives the
   hints to the generator as a `TAPE_PRAGMA_LOOP` token, which joins one pragma's with the next's

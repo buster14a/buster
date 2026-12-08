@@ -5394,12 +5394,36 @@ static __attribute__((noinline)) void tape_cc_enum_value(TapeCC* cc, int64_t val
     }
 }
 
-// An enum's body after its `{`: its enumerators bound, the `}` taken. Returns the enum's type.
-static uint32_t tape_cc_enum_body(TapeCC* cc)
+// The bits a value needs as an unsigned magnitude (0 for 0).
+static inline uint32_t tape_cc_magnitude_bits(uint64_t magnitude)
+{
+    return magnitude == 0 ? 0u : 64u - (uint32_t)__builtin_clzll(magnitude);
+}
+
+// An enum's integer type without a fixed one, from its least and greatest enumerator values (both include 0), as clang
+// picks it (C23 6.7.2.2 and GNU): with a negative value, a signed type holding every value, the magnitude of the
+// greatest value taking one more bit; without, the unsigned type that holds the greatest value. int and unsigned int
+// are the 32-bit ones, long the 64-bit.
+static uint32_t tape_cc_enum_underlying(int64_t lowest, int64_t greatest)
+{
+    const uint32_t positive_bits = tape_cc_magnitude_bits((uint64_t)greatest);
+    uint32_t type = positive_bits <= 32u ? BUSTER_TAPE_T_UINT : BUSTER_TAPE_T_ULONG;
+    if (lowest < 0)
+    {
+        const uint32_t negative_bits = tape_cc_magnitude_bits((uint64_t)(-(lowest + 1))) + 1u;
+        const uint32_t bits = positive_bits + 1u > negative_bits ? positive_bits + 1u : negative_bits;
+        type = bits <= 32u ? BUSTER_TAPE_T_INT : BUSTER_TAPE_T_LONG;
+    }
+    return type;
+}
+
+// An enum's body after its `{`: its enumerators bound, the `}` taken. Returns the enum's type. `*out_of_int` says whether
+// an enumerator leaves int, so that every enumerator takes the enum's type (clang's rule).
+static uint32_t tape_cc_enum_body(TapeCC* cc, bool* out_of_int)
 {
     int64_t next = 0;
-    bool any_negative = false;
-    bool any_wide = false;
+    int64_t lowest = 0;
+    int64_t greatest = 0;
     bool implicit_past = false;
     bool running = true;
     while (running)
@@ -5442,11 +5466,12 @@ static uint32_t tape_cc_enum_body(TapeCC* cc)
             {
                 tape_cc_bail(cc, "an enumerator past INT64_MAX");
             }
-            any_negative = any_negative || next < 0;
-            any_wide = any_wide || next > 0xffffffffll || next < -0x80000000ll;
-            // An enumerator is an int where its value fits one: its enum's enumerators' int (TapeCC.enum_constant).
-            const uint32_t type = next >= -0x80000000ll && next <= 0x7fffffffll ? (cc->enum_constant != 0 ? cc->enum_constant : BUSTER_TAPE_T_INT)
-                                                                               : (next >= 0 && next <= 0xffffffffll ? BUSTER_TAPE_T_UINT : BUSTER_TAPE_T_LONG);
+            lowest = next < lowest ? next : lowest;
+            greatest = next > greatest ? next : greatest;
+            *out_of_int = *out_of_int || next < -0x80000000ll || next > 0x7fffffffll;
+            // An enumerator's type is its enum's enumerators' type (TapeCC.enum_constant), which tape_cc_enum_retype
+            // gives the enum's integer type once the body is read when a value leaves int.
+            const uint32_t type = cc->enum_constant != 0 ? cc->enum_constant : BUSTER_TAPE_T_INT;
             tape_cc_bind(cc, ident, (TapeValue){ .type = type, .kind = TAPE_VALUE_IMM, .imm = next });
             // (Each enum's values together, for -Wswitch: tape_cc_switch_enum_check.)
             if (cc->enum_constant != 0)
@@ -5465,7 +5490,7 @@ static uint32_t tape_cc_enum_body(TapeCC* cc)
             }
         }
     }
-    return any_wide ? (any_negative ? BUSTER_TAPE_T_LONG : BUSTER_TAPE_T_ULONG) : (any_negative ? BUSTER_TAPE_T_INT : BUSTER_TAPE_T_UINT);
+    return tape_cc_enum_underlying(lowest, greatest);
 }
 
 // For a packed enum the enumerators may select a char or short. Use signed types if any is negative.
@@ -5493,13 +5518,26 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_packed_enum_type(const i
 // int, then its own, a copy of the integer type its values give it (`*underlying`). Its enumerators' values follow
 // (`first` of its enumerators' entry, their count its own entry's), and its tag names it. (Inside tape_cc_specifiers,
 // with the body inlined into it, the enums' types cost every declaration's compile on the 9700X.)
+// An enum's enumerators take the enum's integer type once one of them leaves int (clang's rule, #4288): the copy of int
+// the enumerators' entry is becomes a copy of `base`, keeping the enum's identity.
+static __attribute__((noinline, cold)) void tape_cc_enum_retype(TapeCC* cc, uint32_t constant, uint32_t base)
+{
+    TapeType* const entry = cc->types + (constant >> BUSTER_TAPE_TYPE_SHIFT);
+    const uint32_t identity = entry->count;
+    *entry = cc->types[base >> BUSTER_TAPE_TYPE_SHIFT];
+    entry->inner = tape_cc_unqualified(base);
+    entry->count = identity;
+    cc->type_classes[constant >> BUSTER_TAPE_TYPE_SHIFT] = cc->type_classes[base >> BUSTER_TAPE_TYPE_SHIFT];
+}
+
 static __attribute__((noinline)) uint32_t tape_cc_enum_definition(TapeCC* cc, uint32_t tag, TapeAttributes* attributes, uint32_t* underlying)
 {
     const uint32_t outer_constant = cc->enum_constant;
     const uint32_t constant = tape_cc_enum_type_new(cc, BUSTER_TAPE_T_INT, 0);
     const uint32_t first = cc->enum_value_count;
+    bool out_of_int = false;
     cc->enum_constant = constant;
-    *underlying = tape_cc_enum_body(cc);
+    *underlying = tape_cc_enum_body(cc, &out_of_int);
     cc->enum_constant = outer_constant;
     tape_cc_attributes(cc, attributes);
     if (attributes->mode != 0)
@@ -5510,6 +5548,10 @@ static __attribute__((noinline)) uint32_t tape_cc_enum_definition(TapeCC* cc, ui
     if ((attributes->flags & BUSTER_TAPE_ATTR_PACKED) != 0 && count != 0 && cc->bail == NULL)
     {
         *underlying = tape_cc_packed_enum_type(cc->enum_values + first, count);
+    }
+    if (out_of_int && constant >= BUSTER_TAPE_ENUM_HANDLE)
+    {
+        tape_cc_enum_retype(cc, constant, *underlying);
     }
     const uint32_t type = tape_cc_enum_type_new(cc, *underlying, constant >> BUSTER_TAPE_TYPE_SHIFT);
     if (constant >= BUSTER_TAPE_ENUM_HANDLE && type >= BUSTER_TAPE_ENUM_HANDLE)
