@@ -353,14 +353,31 @@ markers, the parameters (a type of the first 64 by a permute, a later one by a
 gather) and the casts 16 rows at a time, and compresses the calls' rows into a
 list. The calls are decided after the chunk's other rows, one call at a time:
 its table entry's fields as scalars and its arguments 16 at a time
-(`ir_call_proved`), against types from the 128 that end with the call. These
+(`ir_call_proved`), against types from the 128 that end with the call. A call
+with ABI records (one that passes or returns a record by value, 0.01% of those
+compiles' rows) has its records' sizes 16 at a time too, from three loads of
+the 12-byte records and two permutes (`ir_passed_sizes`), in a form of the
+same rule out of line (`ir_call_records_proved`, #4317). These
 forms say only whether a row fails. A chunk with a failing row, or with a
 terminator out of place, is checked again row by row (`ir_check_rows_exact`),
 which names its first error, so code that verifies never runs it. The rarer
 rules' rows (hinted and indirect branches, fences, stack pointers, atomic and
-segment accesses, intrinsics), calls with ABI records and rows whose columns
+segment accesses, intrinsics) and rows whose columns
 the batch refused take the exact check, `ir_check_instruction`, in that pass:
-0.04% of those compiles' rows, which #4317 keeps.
+0.03% of those compiles' rows.
+
+#4317 measured both on the 9700X by `benchmark-ir --rows`, from 32 to 262,144
+rows
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/ir-verifier-abi-calls-4317-2026-12-08)).
+The records' form takes 0.95 to 0.97 of the exact check's time with one call
+with records in each batch of 16 rows, 0.86 to 0.88 with four and 0.80 to 0.83
+where every row is one; `ir_check_rows` over those compiles reads 0.997 of its
+time. Mask forms of the rarer rules over the rows a batch left were slower
+than the exact check with one such row a batch (4% to 11% from 512 rows, an
+indirect branch's labels 12% to 37%), which is already denser than compiled
+code's one in 234 batches, and faster from four a batch: they load the batch's
+columns again and compute every rule's mask for the one row, where the exact
+check is a switch and a few loads. Those rows stay on the exact check.
 
 #3449 first measured vector forms of those rules inside the batch: a call's
 arguments and an indirect branch's labels 16 at a time, and the parameters',
