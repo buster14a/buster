@@ -5919,6 +5919,67 @@ static uint32_t tape_test_log_lines(const char* path, const char* word, bool* ha
     return lines;
 }
 
+// --tape's outputs of a unit past the driver's lean arenas (#4473): a --tape command parses its options on stack buffers
+// where it compiles to an object file, and a link's object, and -S's copy of the object and its text, are a unit's size,
+// which those buffers would leave to the full pipeline without a word. The unit's array makes its object 256 KB, more
+// than either buffer. Each command succeeds and the path logs nothing; the object and the text also carry the path's
+// "buster tape" (an executable keeps no .comment of either path's). Every command runs, so a fault names each it moves.
+static bool tape_test_lean_outputs(TapeTestPaths* paths, const char* tape_log)
+{
+    static const char source[] =
+        "const unsigned char tape_lean_table[262144] = { 1, 2, 3 };\n"
+        "int main(void)\n"
+        "{\n"
+        "    return tape_lean_table[2] - 3;\n"
+        "}\n";
+    static const struct
+    {
+        const char* name;
+        const char* action;
+        bool marked;
+    } runs[] = {
+        { "-c", "-c", true },
+        { "a link", NULL, false },
+        { "-S", "-S", true },
+    };
+    const bool written = tape_test_write(paths->source, source, sizeof(source) - 1u);
+    bool ok = written;
+    for (uint32_t r = 0; written && r < sizeof(runs) / sizeof(runs[0]); r += 1)
+    {
+        char* arguments[8];
+        int count = 0;
+        arguments[count++] = (char*)"buster";
+        arguments[count++] = (char*)"--tape";
+        arguments[count++] = (char*)"-w";
+        if (runs[r].action != NULL)
+        {
+            arguments[count++] = (char*)runs[r].action;
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        (void)unlink(tape_log);
+        const int status = tape_test_driver(arguments, count, tape_log);
+        uint64_t size = 0;
+        uint8_t* const output = tape_test_read(paths->object, &size);
+        const bool by_tape = output != NULL && memmem(output, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        const bool passed = status == 0 && output != NULL && (by_tape || !runs[r].marked) && lines == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: --tape's %s of a 256 KB object: status %d, the output %s, %u lines of the tape path's reasons (expected 0)\n", runs[r].name, status,
+                    output == NULL ? "is missing" : by_tape ? "is the tape path's" : runs[r].marked ? "is the full pipeline's" : "is there", lines);
+        }
+        ok = ok && passed;
+        free(output);
+    }
+    (void)unlink(paths->object);
+    return ok;
+}
+
 // The target's features and functions' target attributes (#3820), each unit compiled by the driver for the target
 // named: one whose code or calls clang's check of target features, or its AVX calling convention, takes otherwise than
 // the path would leaves the path for the reason given; one the features allow is the path's. (The full pipeline's
@@ -7772,6 +7833,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_target_features(&paths, tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
+        driver = driver && tape_test_lean_outputs(&paths, tape_log);
         ok = ok && driver;
     }
     if (ok)
@@ -7795,7 +7857,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran, and the census's of %u, %u units grew their tables%s\n",
                ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS, BUSTER_TAPE_TEST_CENSUS_FUNCTIONS, grew,
-               driver ? ", the driver checked fallback routing, target-specific popcount and target features" : "");
+               driver ? ", the driver checked fallback routing, target-specific popcount, target features and --tape's outputs past its lean arenas" : "");
         if (piped)
         {
             printf("test-tape: with the front on a thread of its own every object and refusal was the same: %llu compiles started %llu threads, and took %llu windows in place, %llu behind kept tokens, %llu as copies, %llu of them grown past their buffers\n",

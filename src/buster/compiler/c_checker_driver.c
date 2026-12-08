@@ -18389,9 +18389,13 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     const char* warm_base_pages = getenv("BUSTER_TEST_ARENA_BASE_PAGES");
     const uint32_t warm_flags = (warm_fill != NULL && strcmp(warm_fill, "1") == 0 ? BUSTER_ARENA_WARM_FILL : 0) |
                                 (warm_base_pages != NULL && strcmp(warm_base_pages, "1") == 0 ? BUSTER_ARENA_WARM_BASE_PAGES : 0);
-    // For single-TU --tape compiles, back driver option parsing and predefines with borrowed stack arenas and defer
-    // the three 64 GB reservations (and 16 TB pool setup) until the full pipeline is actually entered (#3743).
+    // For single-TU --tape compiles to an object file, back driver option parsing and predefines with borrowed stack
+    // arenas and defer the three 64 GB reservations (and 16 TB pool setup) until the full pipeline is actually entered
+    // (#3743). A link and -S keep the reservations: the path puts a link's object, and -S's copy of the object and its
+    // text, on `arena` and `scratch`, a unit's size that a stack buffer leaves to the full pipeline (#4473).
     bool tape_hint = getenv("BUSTER_TAPE") != NULL && strcmp(getenv("BUSTER_TAPE"), "0") != 0;
+    bool compile_only = false;
+    bool assembly = false;
     uint64_t arg_bytes = 0;
     for (int i = 0; i < count; i += 1)
     {
@@ -18399,9 +18403,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         {
             tape_hint = true;
         }
+        compile_only = compile_only || c_option_is(arguments[i], "-c");
+        assembly = assembly || c_option_is(arguments[i], "-S");
         arg_bytes += strlen(arguments[i]) + 1u;
     }
-    const bool lean_arenas = tape_hint && !BUSTER_SANITIZER_RESOURCES && (warm_directory == NULL || warm_directory[0] == 0) &&
+    const bool lean_arenas = tape_hint && compile_only && !assembly && !BUSTER_SANITIZER_RESOURCES && (warm_directory == NULL || warm_directory[0] == 0) &&
                              warm_flags == 0 && count <= 128 && arg_bytes <= 8192u && getenv("BUSTER_NO_DIRECT") == NULL;
     _Alignas(64) uint8_t lean_arena_buf[65536];
     _Alignas(64) uint8_t lean_scratch_buf[131072];
