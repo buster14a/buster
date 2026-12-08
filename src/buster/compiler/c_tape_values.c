@@ -1138,11 +1138,26 @@ static __attribute__((noinline, cold)) void tape_cc_volatile_read(TapeCC* cc, Ta
 
 // Arrays become pointers to their first element, functions pointers to themselves, bit-fields their values, a volatile
 // object its value. The value's class after it.
+// A function's designator whose address is taken, by its decay or by `&` (#4344): a deprecated or unavailable
+// function's is clang's -Wdeprecated-declarations, or its error, as its call is (tape_cc_format_check).
+static __attribute__((noinline, cold)) void tape_cc_function_address(TapeCC* cc, const TapeValue* v)
+{
+    const bool global = v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT;
+    if (global && (cc->compiled->sym_calls[v->sym] & BUSTER_TAPE_CALL_DEPRECATED) != 0)
+    {
+        tape_cc_bail(cc, "the address of a deprecated or unavailable function (-Wdeprecated-declarations)");
+    }
+}
+
 static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeValue* v, uint32_t cls)
 {
     uint32_t result = cls;
     if (cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_FUNCTION)
     {
+        if (cls == TAPE_CLASS_FUNCTION)
+        {
+            tape_cc_function_address(cc, v);
+        }
         // An array carries the qualifications of its elements, including those inherited from a record.
         const uint32_t inner = cc->types[v->type >> BUSTER_TAPE_TYPE_SHIFT].inner;
         const uint32_t element = cls == TAPE_CLASS_ARRAY ? tape_cc_qualify(cc, inner, tape_cc_own_qualifiers(v->type)) : v->type;
@@ -4582,6 +4597,10 @@ static void tape_cc_address(TapeCC* cc, TapeValue* v)
     }
     else
     {
+        if (__builtin_expect(cls == TAPE_CLASS_FUNCTION, 0))
+        {
+            tape_cc_function_address(cc, v);
+        }
         switch (v->kind)
         {
             case TAPE_VALUE_LOCAL: v->kind = TAPE_VALUE_ADDR_LOCAL; break;

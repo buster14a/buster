@@ -1102,6 +1102,15 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Constants**: a shift's count and a left shift's overflow, a division by zero and a signed overflow, where the
   operation is evaluated (`tape_cc_evaluated`: not in sizeof, a `_Generic`'s unselected association, an operand a
   constant skips, or a statement no path reaches), as clang's run-time diagnostics are quiet there.
+- **Prefetch operands (#4290)**: `__builtin_prefetch`'s address and locality operands must be integer constant expressions,
+  as the full pipeline reads them. The name's scan (`tape_cc_prefetch_scan`, where the name is read) takes their tokens:
+  a floating constant, a call, an assignment, a comma, an identifier or a token outside an integer constant expression's
+  list leaves the unit, so `(int)(0.5 + 0.5)` and `(g(), 1)` leave, as an enumerator does (wider than clang, which the
+  contract allows). A null-address shape the path folds to an integer leaves unless its tokens are integer ones, and a
+  volatile object's address warns (`-Wincompatible-pointer-types-discards-qualifiers`), so `-w` keeps the unit. Binary
+  `&` and `*` after a `)` stay in the list, as `_mm_prefetch`'s `((sel) >> 2) & 1` and `(sel) & 0x3` need (RAD Debugger's
+  `radsort.h` compiles them with `sel` 0, #4290 CI); the folded value still decides. The cases are under
+  `tests/tape/prefetch-operands/`.
 - **Unused values and results**: an expression statement or a comma's left operand without an effect, and a
   `warn_unused_result` call's discarded value (`TapeCC.last`'s effects); control reaching the end of a function with
   a result (`-Wreturn-type`, from the statements' reachability).
@@ -1131,6 +1140,22 @@ is one test where the code is hot, without a branch inside, and a cold function 
   points to a character type or whose first data argument isn't 0 or the one after a variadic function's last
   parameter, and `packed` with arguments. `__func__`, `__FUNCTION__` and `__PRETTY_FUNCTION__` are keywords, as clang's are (`TAPE_KW_FUNC_NAME`), so no
   declaration, member, label or parameter takes one as its name.
+- **Attributes' subjects and deprecation** (#4344, `tape_cc_attribute_subject`, cold): an attribute clang takes on
+  some declarations alone and ignores elsewhere (`-Wignored-attributes`). noinline, cold, hot, leaf, returns_twice,
+  no_instrument_function, const, pure, always_inline, malloc, artificial and nonnull are a function's alone (a
+  pointer to one, a typedef of its type, a member or a parameter is not); malloc wants a pointer result, artificial
+  an inline function, and nonnull a prototype, a pointer at each index it names and (without indices, unless
+  variadic) a pointer parameter. nothrow, format and noreturn are a function's or a pointer to one's, nonstring a
+  character array's or a pointer to a character's, and used a function's or a defined object's with static storage.
+  A format archetype clang doesn't know (`format(nope, ...)`) and an attribute or `_Alignas` before a tag's keyword in
+  a declaration of the tag alone leave too. One test of the declarator's flags (a function's asks for malloc,
+  artificial and nonstring alone) guards the check, folded into packed's for members. A deprecated or unavailable
+  function's designator leaves where its address is taken (its decay, `&`) as its call does
+  (`-Wdeprecated-declarations`); a deprecated object, typedef, tag, member or parameter leaves where it is declared,
+  and a definition of a function with a nonnull pointer parameter leaves for the null comparisons and truths clang
+  finds in the body (`-Wtautological-pointer-compare`, `-Wpointer-bool-conversion`), both wider than clang, which
+  speaks at a use the path doesn't follow. Wider too: nonnull on a pointer to a function, and noreturn on a deeper
+  pointer to one. glibc's extern inline definitions of its nonnull functions leave already, for `gnu_inline`.
 - **Vector builtins** (#4298): `__builtin_shufflevector`'s two operands of one element type (their sizes already
   checked), and each selector an integer constant of a type that holds it, from -1 (a don't-care lane) to 2n - 1, or
   unsigned from 0 to 2n - 1; the check runs before both the four-lane route and the generic one. The path takes the
