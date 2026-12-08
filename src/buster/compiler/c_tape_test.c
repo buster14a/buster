@@ -105,6 +105,46 @@ static const TapeTestOrder tape_test_orders[] = {
 
 static const TapeTestRefusal tape_test_refusals[] = {
     {
+        .name = "_Alignas below an array local's type alignment (#4330)",
+        .source_path = "tests/tape/alignas-atomic/local-array.c",
+        .reason = "_Alignas asking less than the type's alignment",
+    },
+    {
+        .name = "_Alignas below a static local's type alignment (#4330)",
+        .source_path = "tests/tape/alignas-atomic/static-local.c",
+        .reason = "_Alignas asking less than the type's alignment",
+    },
+    {
+        .name = "_Alignas below a member's type alignment (#4330)",
+        .source_path = "tests/tape/alignas-atomic/member.c",
+        .reason = "_Alignas asking less than the type's alignment",
+    },
+    {
+        .name = "_Alignas of a type name below the local's type alignment (#4330)",
+        .source_path = "tests/tape/alignas-atomic/type-form.c",
+        .reason = "_Alignas asking less than the type's alignment",
+    },
+    {
+        .name = "_Atomic on a function type (#4330)",
+        .source_path = "tests/tape/alignas-atomic/atomic-function.c",
+        .reason = "_Atomic",
+    },
+    {
+        .name = "_Atomic on an incomplete type (#4330)",
+        .source_path = "tests/tape/alignas-atomic/atomic-incomplete.c",
+        .reason = "_Atomic",
+    },
+    {
+        .name = "_Atomic on an array type in a parameter (#4330)",
+        .source_path = "tests/tape/alignas-atomic/atomic-array-parameter.c",
+        .reason = "_Atomic",
+    },
+    {
+        .name = "_Atomic on an array typedef (#4330)",
+        .source_path = "tests/tape/alignas-atomic/atomic-array-typedef.c",
+        .reason = "_Atomic",
+    },
+    {
         .name = "va_end without its argument (#4291)",
         .source_path = "tests/tape/variadic-builtins/end-no-argument.c",
         .reason = "a variadic builtin without its arguments",
