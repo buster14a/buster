@@ -8794,6 +8794,31 @@ static const char check_test_tier1_sweeps_source[] =
         "    return fails != 0;\n"
         "}\n";
 
+// The sweeps' fixture for aggregates' copies (#4410): structures large enough that the optimizer copies them 16 bytes
+// at a time through a vector register, swapped, copied around a call in a loop and along both arms of a branch, with a
+// floating value live beside them.
+static const char check_test_tier1_sweeps_copies_source[] =
+        "#include <stdio.h>\n"
+        "struct E { long a[9]; };\n"
+        "struct F { long a[6]; double d; };\n"
+        "__attribute__((noinline)) static void swap(struct E* a, struct E* b) { struct E t = *a; *a = *b; *b = t; }\n"
+        "__attribute__((noinline)) static void copy(struct F* d, const struct F* s) { *d = *s; }\n"
+        "__attribute__((noinline)) static void touch(struct E* e) { e->a[0] += 100; }\n"
+        "__attribute__((noinline)) static void around(struct E* d, struct E* s, int n) { for (int i = 0; i < n; i++) { struct E t = *s; touch(s); *d = t; d->a[8] += i; } }\n"
+        "__attribute__((noinline)) static double pick(struct F* d, const struct F* a, const struct F* b, int c, double x) { double y = x * 2.5; if (c) { *d = *a; } else { *d = *b; } return y + d->d; }\n"
+        "int main(void)\n"
+        "{\n"
+        "    struct E a, b; struct F f, g, h;\n"
+        "    for (int i = 0; i < 9; i++) { a.a[i] = i + 1; b.a[i] = 10 * (i + 1); }\n"
+        "    for (int i = 0; i < 6; i++) { f.a[i] = 3 * i; g.a[i] = 7 * i; } f.d = 1.5; g.d = 2.5;\n"
+        "    swap(&a, &b); printf(\"%ld %ld %ld %ld\\n\", a.a[0], a.a[8], b.a[0], b.a[8]);\n"
+        "    copy(&h, &f); printf(\"%ld %ld %.1f\\n\", h.a[1], h.a[5], h.d);\n"
+        "    around(&a, &b, 3); printf(\"%ld %ld %ld %ld\\n\", a.a[0], a.a[8], b.a[0], b.a[8]);\n"
+        "    printf(\"%.1f %ld\\n\", pick(&h, &f, &g, 0, 2.0), h.a[5]);\n"
+        "    printf(\"%.1f %ld\\n\", pick(&h, &f, &g, 1, 2.0), h.a[5]);\n"
+        "    return 0;\n"
+        "}\n";
+
 // --tier1-sweeps (#4410): it needs --tier1 and takes none or back; `none` leaves the object's bytes; with `back` the
 // fixture's program and the labels fixture's print what clang -O0's builds print, the report's tier1-sweeps line says
 // that the sweeps took every function but the variadic definition, which it counts as refused, and that they failed on
@@ -8866,6 +8891,53 @@ static void check_test_driver_tier1_sweeps(CheckTest* test, const char* clang, c
         }
         free(text);
         text = NULL;
+    }
+    // back:FIRST-LAST:MASK, the prototype's aid: the sweeps for a range of bodies alone, the others counted as the
+    // option's; and with the 16-byte vectors' bit, the copies fixture's functions, which they refuse for those vectors
+    // without it, built and run against clang's.
+    {
+        char copies[512];
+        char reference[512];
+        char swept[512];
+        snprintf(copies, sizeof(copies), "%s/tier1-sweeps-copies.c", directory);
+        snprintf(reference, sizeof(reference), "%s/tier1-sweeps-copies-clang", directory);
+        snprintf(swept, sizeof(swept), "%s/tier1-sweeps-copies-back", directory);
+        const bool copied = parse_test_write(copies, check_test_tier1_sweeps_copies_source, sizeof(check_test_tier1_sweeps_copies_source) - 1);
+        char* malformed[] = { (char*)executable, "--tier1", "--tier1-sweeps=back:1", "-c", "-o", none, source, NULL };
+        const bool rejected = written && check_test_driver_child(malformed, &text, false, true) == 1 && text != NULL && strstr(text, "error: --tier1-sweeps= takes none or back") != NULL;
+        free(text);
+        text = NULL;
+        check_test_expect(test, rejected, "--tier1-sweeps=back: takes FIRST-LAST:MASK whole");
+        char* one[] = { (char*)executable, "--tier1", "--tier1-sweeps=back:0-0:0", "--tier1-report", "-w", "-c", "-o", none, source, NULL };
+        const bool ranged = written && check_test_driver_child(one, &text, false, true) == 0 && text != NULL;
+        uint64_t functions = 0;
+        uint64_t option = 0;
+        const bool counted = ranged && check_test_tier1_work_field(text, "tier1-sweeps\t", "functions", &functions) && check_test_tier1_work_field(text, "tier1-sweeps\t", "refused.option", &option);
+        check_test_expect(test, counted && functions > 1 && option == functions - 1, "--tier1-sweeps=back:0-0:0 gives the sweeps the first body alone");
+        free(text);
+        text = NULL;
+        char* clang_arguments[] = { (char*)clang, "-O0", "-w", "-o", reference, copies, NULL };
+        const bool referenced = copied && check_test_driver_spawn(clang_arguments, &text) == 0;
+        free(text);
+        text = NULL;
+        char expected[1024] = { 0 };
+        const bool ran = referenced && check_test_driver_capture(reference, expected, sizeof(expected)) && expected[0] != 0;
+        for (uint32_t vectors = 0; vectors < 2; vectors += 1)
+        {
+            char* arguments[] = { (char*)executable, "--tier1", vectors != 0 ? "--tier1-sweeps=back:0-16777215:20" : "--tier1-sweeps=back", "--tier1-report", "-w", "-o", swept, copies, NULL };
+            const bool built = ran && check_test_driver_child(arguments, &text, false, true) == 0 && text != NULL;
+            char actual[1024] = { 0 };
+            check_test_expect(test, built && check_test_driver_capture(swept, actual, sizeof(actual)) && strcmp(actual, expected) == 0, "the copies fixture prints clang's build's output");
+            uint64_t taken = 0;
+            uint64_t typed = 0;
+            uint64_t failed = 0;
+            const bool reported = built && check_test_tier1_work_field(text, "tier1-sweeps\t", "functions", &functions) && check_test_tier1_work_field(text, "tier1-sweeps\t", "taken", &taken) &&
+                                  check_test_tier1_work_field(text, "tier1-sweeps\t", "refused.type", &typed) && check_test_tier1_work_field(text, "tier1-sweeps\t", "failed", &failed);
+            check_test_expect(test, reported && failed == 0 && (vectors != 0 ? typed == 0 && taken == functions : typed != 0),
+                              "the sweeps take the copies' 16-byte vectors with their bit, and refuse them by type without it");
+            free(text);
+            text = NULL;
+        }
     }
     char* work_arguments[] = { (char*)executable, "--tier1", "--tier1-sweeps=back", "--tier1-function-work", "-w", "-c", "-o", none, source, NULL };
     const bool worked = written && check_test_driver_child(work_arguments, &text, false, true) == 0 && text != NULL;

@@ -2421,6 +2421,7 @@ static void check_units_lane_functions(const CheckUnitsRun* run, CheckUnitsLane*
         .poison_windows = command->poison_arenas,
         .tier1_schedule = command->tier1_schedule,
         .tier1_sweeps = command->tier1_sweeps,
+        .tier1_sweeps_debug = command->tier1_sweeps_debug,
         .tier1_passes = command->tier1_passes,
         .tier1_refusals = command->tier1_refusals != NULL ? errors : NULL,
         .tier1_function_sizes = command->tier1_function_sizes != NULL ? errors : NULL,

@@ -14911,8 +14911,9 @@ struct CheckDriverCommand
     uint32_t parse_tile_tokens;
     // --tier1-schedule=post|pre (#172): BUSTER_CHECK_TIER1_SCHEDULE_*.
     uint8_t tier1_schedule;
-    // --tier1-sweeps=back (#4410): BUSTER_CHECK_TIER1_SWEEPS_*.
+    // --tier1-sweeps=back (#4410): BUSTER_CHECK_TIER1_SWEEPS_*, and back:FIRST-LAST:MASK's restriction.
     uint8_t tier1_sweeps;
+    uint64_t tier1_sweeps_debug;
     // --tier1-passes='s turned passes (#139): BUSTER_CHECK_TIER1_PASS_*.
     uint32_t tier1_passes;
     // The report its units sum their --tier1 outcomes into, atomically; null unless an option prints it (#4228).
@@ -18902,9 +18903,19 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         else if (match.joined == C_OPTION_TIER1_SWEEPS_EQ)
         {
             // #4336's sweeps, a half at a time: back, the back end over today's plan (#4410); none, as without the option.
+            // back:FIRST-LAST:MASK is a prototype's aid: the sweeps for the bodies FIRST to LAST alone, with the parts
+            // of MASK (hexadecimal, tier1_sweep.c's BUSTER_TIER1_SWEEP_OFF_*) turned off, to find the body and the part
+            // behind a difference.
             const char* variant = arguments[i] + 15;
-            const bool known = strcmp(variant, "none") == 0 || strcmp(variant, "back") == 0;
-            lanes->tier1_sweeps = strcmp(variant, "back") == 0 ? BUSTER_CHECK_TIER1_SWEEPS_BACK : BUSTER_CHECK_TIER1_SWEEPS_NONE;
+            unsigned first = 0;
+            unsigned last = BUSTER_CHECK_TIER1_SWEEPS_DEBUG_BODIES;
+            unsigned mask = 0;
+            const bool restricted = strncmp(variant, "back:", 5) == 0 && sscanf(variant + 5, "%u-%u:%x", &first, &last, &mask) == 3 && first <= BUSTER_CHECK_TIER1_SWEEPS_DEBUG_BODIES &&
+                                    last <= BUSTER_CHECK_TIER1_SWEEPS_DEBUG_BODIES && mask <= UINT16_MAX;
+            const bool back = strcmp(variant, "back") == 0 || restricted;
+            const bool known = strcmp(variant, "none") == 0 || back;
+            lanes->tier1_sweeps = back ? BUSTER_CHECK_TIER1_SWEEPS_BACK : BUSTER_CHECK_TIER1_SWEEPS_NONE;
+            lanes->tier1_sweeps_debug = (uint64_t)last << 40 | (uint64_t)first << 16 | mask;
             tier1_sweeps_seen = true;
             if (!known)
             {
@@ -19414,6 +19425,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         .parse_tile_tokens = parse_tile_tokens,
         .tier1_schedule = lanes->tier1_schedule,
         .tier1_sweeps = lanes->tier1_sweeps,
+        .tier1_sweeps_debug = lanes->tier1_sweeps_debug,
         .tier1_passes = lanes->tier1_passes,
         // Only --tier1-report and --tier1-function-sizes print the sum, so only they pay its atomic adds (#4228).
         .tier1_report = tier1_report ? &lanes->tier1_report : NULL,
