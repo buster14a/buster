@@ -275,7 +275,13 @@ unused-warning fixtures also check exact scope-completion tokens.
   rule the bit is derived from and each shape it rejects and over
   `tests/checker/cfg-pruning`'s units (their counts frozen), over every unit of
   `tests/driver/warnings` that compiles alone, and over generated units of
-  random conditions (`c_check_branch_truth_driver_test.c`).
+  random conditions (`c_check_branch_truth_driver_test.c`). The census also
+  asks every condition through one memo of the unobserved walks
+  (`check_cfg_try_memo`, #4414), which must answer as the plain walk does
+  (`memo` 0), and prints the memo walks' `steps`: generated chains of `&&` and
+  `||` on both sides of the 64-level depth limit, and a chain of 1,000
+  `a == K` operands that may take 32 steps an operand (about 10 now, some
+  12,000 before the memo).
   `--query-bool-only` runs the original `tests/driver/query_bool_*.c` sources for
   boolean conversions in erased query/type expressions and successful selections
   (#2899). Complete Clang diagnostics cover integer and floating conditions,
