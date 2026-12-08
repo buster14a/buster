@@ -985,6 +985,12 @@ struct TapeCC
     uint32_t id_c11_alignof;   // _Alignof's spelling, which a keyword's token data is
     uint32_t id_memcpy;
     uint32_t id_memset;
+    // The typedefs a library prototype names (#4383), interned before a piped front starts: the generator reads their
+    // bindings by these ids and never looks a name up in the table the front grows.
+    uint32_t id_file;
+    uint32_t id_jmp_buf;
+    uint32_t id_sigjmp_buf;
+    uint32_t id_ucontext_t;
     uint32_t attribute_ids[128];
     uint8_t* attribute_actions;    // an identifier's attribute action + 1 (0: not an attribute's name), by its slot (#3820)
     uint32_t mode_ids[16];

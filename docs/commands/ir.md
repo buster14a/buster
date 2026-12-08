@@ -60,8 +60,11 @@ digests, which must equal the frozen ones (#2924). Outside the digests (#3449),
 a 97-row function with each rule the 16-row batch leaves
 (parameters past 64, casts, stack pointers, lifetimes, fences, atomic and
 segment accesses, calls with 20 arguments and with ABI records, hinted and
-indirect branches) must verify, and 53 broken variants must each give the exact
-check's error at the broken row. Those rows are decided after each chunk of 32
+indirect branches) must verify, and 104 broken variants must each give the exact
+check's error at the broken row: among them an integer passed in memory at
+each of the call with records' first 17 arguments, whose records' sizes are
+read 16 at a time (#4317), with and without the records' locations and as a
+call's last argument. Those rows are decided after each chunk of 32
 batches (`ir_check_deferred`; the parameters among a function's first 16 rows
 beside its first batch): a 1,100-row function of three chunks and three
 blocks has a group of them in each chunk, across both chunk boundaries and in
@@ -218,8 +221,15 @@ nanoseconds, cycles and instructions per lowered IR instruction. Run it
 under the 9700X's lock, pinned to one CPU.
 
 `./build/compiler benchmark-ir [--instructions N] [--passes N] [--only
-verify|uses|cfg]` measures the verifier and derived
-builders on small and large synthetic functions. `benchmark-ir-lowering
+verify|uses|cfg] [--rows hint|indirect|atomic|stack|fence|abi [--every N]]`
+measures the verifier and derived
+builders on small and large synthetic functions. `--rows KIND` gives the
+function one row in every N rows (16 unless given: one a batch of the
+verifier's) of a kind its batches leave to the pass after each chunk: a
+hinted or an indirect branch (each ending a block of N rows, 4 at least), an
+atomic access, a stack pointer's row, a fence, or `abi`, a call of two
+arguments with ABI records, the first a 24-byte record passed by value; only
+the verification and the derived arrays are timed for it (#4317). `benchmark-ir-lowering
 [--seed N] [--passes N] [--ordinary]` measures
 the complete available typed-stream-to-verified-IR path on generated mixed
 programs: small and larger value-only ones, and the larger shape with frame
