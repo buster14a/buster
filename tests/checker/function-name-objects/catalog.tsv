@@ -20,3 +20,8 @@ buster-fixtures v1 checker-sources
 0018	0018.c	-	attributes do not become signature suffixes
 0019	0019.c	-	macro-produced function identifier
 0020	0020.c	-	body typedef shadow does not alter header spelling
+0021	0021.c	-	K&R definition prints no parameters
+0022	0022.c	-	K&R definition after a prototype prints no parameters
+0023	0023.c	-	K&R definition returning a function pointer keeps the inner prototype
+0024	0024.c	-	empty list after a prototype prints no parameters
+0025	0025.c	-	K&R definition with a typedef return and parameter
