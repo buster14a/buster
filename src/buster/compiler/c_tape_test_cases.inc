@@ -1,4 +1,10 @@
     {
+        .name = "stringized arguments in a table, each asked for after a rising walk past the record boundaries (#4376)",
+        .argument = 5,
+        .expected = 11095,
+        .source_path = "tests/tape/stringify-backward/names.c",
+    },
+    {
         .name = "aligned typedefs below their types' alignment: sizes, alignments and offsets (#4329)",
         .argument = 3,
         .expected = INT64_C(7347426076305725444),

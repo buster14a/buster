@@ -3448,18 +3448,44 @@ static __attribute__((noinline)) FrontStop front_lex_line(TapeFront* F, FrontSin
     return stop;
 }
 
-// Where token `index` of a sink starts in the text. Asked in rising order mostly: the hint is the record last found.
+// The last record whose first token is at or before `index`: the hint's record or one of the two after it when the
+// ask is rising (the common case), else a binary search over the records' firsts, so a backward ask costs log n.
+static uint32_t front_record_of(const FrontSink* sink, uint32_t hint, uint32_t index)
+{
+    uint32_t lo = 0;
+    uint32_t hi = sink->record_count;
+    if (hint < sink->record_count && sink->records[hint].first > index)
+    {
+        hi = hint;
+    }
+    else if (hint < sink->record_count)
+    {
+        // A rising ask's record is the hint's or the next one: probe the next one before searching.
+        const uint32_t next = hint + 1u;
+        const bool has_next = next < sink->record_count;
+        lo = has_next && sink->records[next].first <= index ? next : hint;
+        hi = has_next && sink->records[next].first > index ? next : sink->record_count;
+    }
+    // Invariant: records[lo].first <= index (or lo is 0 with none before it) and hi is 0 or past the last such record.
+    while (hi - lo > 1u)
+    {
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        if (sink->records[mid].first <= index)
+        {
+            lo = mid;
+        }
+        else
+        {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+// Where token `index` of a sink starts in the text. The hint is the record last found; a backward ask is a search.
 static uint32_t front_position(const FrontSink* sink, uint32_t* hint, uint32_t index)
 {
-    uint32_t r = *hint < sink->record_count ? *hint : 0;
-    if (sink->records[r].first > index)
-    {
-        r = 0;
-    }
-    while (r + 1u < sink->record_count && sink->records[r + 1u].first <= index)
-    {
-        r += 1;
-    }
+    const uint32_t r = front_record_of(sink, *hint, index);
     *hint = r;
     const FrontRecord* const record = sink->records + r;
     return record->text + (uint32_t)_tzcnt_u64(_pdep_u64(UINT64_C(1) << (index - record->first), record->starts));

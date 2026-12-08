@@ -2190,7 +2190,9 @@ static bool check_driver_initializer_warning_events(const Parser* parser, Prepro
                                           object_kind == BUSTER_TYPE_KIND_STRUCT ? "struct" :
                                           object_kind == BUSTER_TYPE_KIND_UNION ? "union" : "scalar";
                     const bool string = (event->payload.data & CHECK_INIT_EXCESS_STRING) != 0;
+                    const bool char_string = (event->payload.data & CHECK_INIT_EXCESS_CHAR_STRING) != 0;
                     const char* message = string ? "initializer-string for char array is too long" :
+                                          char_string ? "excess elements in char array initializer" :
                                           object != 0 ? check_warning_text(scratch, "excess elements in %s initializer", subject) :
                                           check_diagnostic_message(CHECK_WARNING_EXCESS_INITIALIZERS);
                     const PPDiagnosticRecord* previous = pp->diagnostic_last;
