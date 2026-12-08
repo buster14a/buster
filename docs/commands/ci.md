@@ -132,15 +132,17 @@ nothing, since the queue tested it before it landed.
     minutes).
   It never uses the 9700X (`hardware=skip`, reason `merge-group`), and
   SQLite's full Tcl suite stays nightly.
-- **Selector.** `changes --event merge_group --files LIST --workflow
-  .github/workflows/9700x.yml` is its profile: `code`, `measure=all` and
-  `performance`, whatever it changes. LIST is the candidate's own change,
-  `HEAD^1..HEAD`, which picks its `auxiliary` workflows.
+- **Selector.** `changes --event merge_group --files LIST --base-root BASE
+  --workflow .github/workflows/9700x.yml` is its profile: `code`,
+  `measure=all` and `performance`, whatever it changes. LIST is the
+  candidate's own change, `HEAD^1..HEAD`, which picks its `auxiliary`
+  workflows. BASE holds `HEAD^1`'s version of each changed file it has.
 - **Auxiliary workflows.** The candidate calls `build.yml`, `build-pgo.yml`,
   `selfhost.yml` and `tier1-problem.yml` (job `auxiliary-NAME`) where its
   change touches a path in that workflow's `pull_request` list. The selector
-  reads the list from the workflow. A pull request runs them from their own
-  triggers.
+  reads the list from the workflow. A CMake file whose change is to comments
+  alone touches none (`changes_comment_only`; [the CI guide](../ci.md)). A
+  pull request runs them from their own triggers.
 - **Invalidated candidates.** The `stale` job (`bash tools/ci/nightly.sh stale
   DIR`, decided by `nightly stale --run RUN < CANDIDATES`) cancels unfinished
   candidate runs whose branch GitHub deleted or moved and whose commit isn't on

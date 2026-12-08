@@ -2871,10 +2871,19 @@ static void check_develop(void)
     char build_log[PATH_MAX];
     snprintf(build_log, sizeof(build_log), "%s/build.log", work);
     const struct stat release_status = status_of(release);
+    // A clean build, which the edits' incremental builds below must come back to.
+    BUILD("clean", "--config", "Develop");
     BUILD("--config", "Develop");
     if (access(develop, X_OK) != 0 || !same_file("build/compiler", develop) || !compile_commands_of("Develop"))
     {
         fail("the Develop build didn't publish its executable and compile commands");
+    }
+    char clean_develop[PATH_MAX];
+    snprintf(clean_develop, sizeof(clean_develop), "%s/develop-clean", work);
+    char* keep_clean[] = { "cp", develop, clean_develop, 0 };
+    if (run(0, 0, keep_clean) != 0)
+    {
+        fail("can't keep Develop's clean executable");
     }
     if (!same_time(status_of(release), release_status))
     {
@@ -2992,25 +3001,28 @@ static void check_develop(void)
     {
         fail("a header's time alone optimized %u parts or joined a unit again", occurrences(build_log, "Optimizing "));
     }
-    char incremental[PATH_MAX];
-    snprintf(incremental, sizeof(incremental), "%s/develop-incremental", work);
-    char* keep[] = { "cp", develop, incremental, 0 };
-    if (run(0, 0, keep) != 0)
+    // The edits undone: the sources as they were, at new times, so that Develop rebuilds what the edits changed, and
+    // its executable is then the clean build's above, byte for byte. A second clean build, of the edited sources, took
+    // 200 s of a hosted runner's 35 minutes and showed the same: that the incremental builds leave nothing stale.
+    for (uint32_t i = 0; i < BUSTER_REGRESSION_DEVELOP_EDITS; i += 1)
     {
-        fail("can't keep Develop's incremental executable");
+        char* undo[] = { "cp", develop_copies[i], (char*)develop_edited[i], 0 };
+        if (develop_saved[i] && run(0, 0, undo) != 0)
+        {
+            fail("can't undo the edit of %s", develop_edited[i]);
+        }
     }
-    BUILD("clean", "--config", "Develop");
     BUILD("--config", "Develop");
-    if (!same_bytes(develop, incremental))
+    if (occurrences(build_log, checker_optimization) == 0 || !same_bytes(develop, clean_develop))
     {
-        fail("Develop's executable after the edits isn't the one a clean build of the same sources makes");
+        fail("undoing the edits optimized %u checker parts, or Develop's executable after it isn't the clean build's of the same sources",
+             occurrences(build_log, checker_optimization));
     }
     pass("an appended function optimizes its one part (one before the file's first line %u), a header's time none, "
-         "and the executable after the edits is a clean build's",
+         "and the executable after the edits are undone is the clean build's",
          prepend_parts);
 
-    // The sources as they were, their times with them, so that Release's objects stay current; Develop's, built from
-    // the edits, go.
+    // The sources' times as they were, so that Release's objects stay current; Develop's go.
     const struct timespec header_times[2] = { header_status.st_atim, header_status.st_mtim };
     if (utimensat(AT_FDCWD, header, header_times, 0) != 0)
     {
@@ -3485,7 +3497,12 @@ static void check_failures(void)
         fail("the build after an interrupt didn't publish");
     }
 
-    // A clean of the tree while a build compiles in it: the clean waits for the build, which publishes.
+    // A clean of the tree while a build compiles in it: the clean waits for the build, which publishes. It takes the
+    // Debug executable check_configurations built.
+    if (access(debug, X_OK) != 0)
+    {
+        fail("the Debug executable a clean during a build of its tree must remove wasn't there");
+    }
     utimensat(AT_FDCWD, "src/buster/compiler/main_unit_types.c", 0, 0);
     char* clean_debug[] = { "./build.sh", "clean", "--config", "Debug", 0 };
     overlap(argv, clean_debug, "waiting for another build or clean", "a clean of a tree during its build");
@@ -3503,13 +3520,16 @@ static void check_failures(void)
     pass("a failed post-link step, a failed compile, an interrupt, a termination and an invalid setting publish nothing, "
          "and a clean during a build waits for it");
 
-    // A configuration's clean, which takes its outputs alone, after which check-call-graph fails before capturing.
-    BUILD("--config", "Debug");
+    // That clean, of a configuration, took its outputs alone: Release builds nothing after it. Then check-call-graph
+    // fails before capturing.
+    static Snapshot before;
+    char names[8192];
+    snapshot(&before);
     BUILD("build", "--config", "Release");
-    BUILD("clean", "--config", "Debug");
-    if (access(debug, F_OK) == 0 || access(release, X_OK) != 0 || !same_file("build/compiler", release))
+    ran_since(&before, names, sizeof(names));
+    if (access(debug, F_OK) == 0 || strstr(names, ".c.o") != 0 || !same_file("build/compiler", release))
     {
-        fail("clean --config Debug took more or less than the Debug configuration's outputs");
+        fail("clean --config Debug took more or less than the Debug configuration's outputs: Release then ran %s", names);
     }
     char check_log[PATH_MAX];
     snprintf(check_log, sizeof(check_log), "%s/build.log", work);
@@ -3606,20 +3626,15 @@ static void check_experiments(void)
     // A lexer variant, in a tree of its own, published as build/compiler, and the published executable back. The
     // variant's unit defines it, and the executable has it where c_lexer_benchmark.c refers to it: on a host with the
     // vector path (host_isa.h). Elsewhere nothing does, and a linker that drops what nothing refers to, as wild does,
-    // leaves it out.
-    const char* const quick[] = { "BUSTER_DEBUG_INFO=0", 0 };
-    BUILD_ENV(quick, "lexer-variant", "regression=src/buster/compiler/c_lexer.c");
-    char* quick_output[] = { "env", "BUSTER_DEBUG_INFO=0", "./build.sh", "print-output", 0 };
-    char lexer[PATH_MAX];
-    capture_line(quick_output, lexer, sizeof(lexer));
-    *strrchr(lexer, '/') = 0;
-    *strrchr(lexer, '/') = 0;
+    // leaves it out. Debug's: the tree, its variants and what links them are a configuration's choice no more than its
+    // flags are, and its build of every unit took 50 s of a hosted runner's 35 minutes, where Release's at -g0 took 250.
+    BUILD("lexer-variant", "--config", "Debug", "regression=src/buster/compiler/c_lexer.c");
     char lexer_compiler[PATH_MAX + 32];
     char variant[PATH_MAX + 128];
     char benchmark[PATH_MAX + 128];
-    snprintf(lexer_compiler, sizeof(lexer_compiler), "%s-lexer/Release/compiler", lexer);
-    snprintf(variant, sizeof(variant), "%s-lexer/CMakeFiles/buster_lexer_variant_regression.dir/Release/src/buster/compiler/c_lexer_variant.c.o", lexer);
-    snprintf(benchmark, sizeof(benchmark), "%s-lexer/CMakeFiles/buster_c_lexer_benchmark.dir/Release/src/buster/compiler/c_lexer_benchmark.c.o", lexer);
+    snprintf(lexer_compiler, sizeof(lexer_compiler), "%s-lexer/Debug/compiler", tree);
+    snprintf(variant, sizeof(variant), "%s-lexer/CMakeFiles/buster_lexer_variant_regression.dir/Debug/src/buster/compiler/c_lexer_variant.c.o", tree);
+    snprintf(benchmark, sizeof(benchmark), "%s-lexer/CMakeFiles/buster_c_lexer_benchmark.dir/Debug/src/buster/compiler/c_lexer_benchmark.c.o", tree);
     if (!same_file("build/compiler", lexer_compiler) || !has_symbol(variant, " T c_lexer_variant_regression"))
     {
         fail("lexer-variant didn't compile the variant or publish its tree's executable");
@@ -3659,13 +3674,16 @@ static void check_compile_commands(void)
     write_file("cmake/BusterCompileCommands.cmake", filter.data, 0644);
     free(filter.data);
     write_file("main.c", "int main(void) { return 0; }\n", 0644);
+    // The fixture evaluates the repository's buster_compile_commands, its text from a line that starts with its
+    // definition: a comment that names it can't be taken for it (CMakeLists.txt's comments call no Build workflow in the
+    // merge queue, tools/ci/changes.c's changes_comment_only).
     write_file("CMakeLists.txt",
         "cmake_minimum_required(VERSION 3.25)\n"
         "project(compile_commands_fixture C)\n"
         "set(CMAKE_CONFIGURATION_TYPES Debug Release)\n"
         "set(FIXTURE_VALUE 1 CACHE STRING \"A command that changes\")\n"
         "file(READ \"${BUSTER_SOURCE}/CMakeLists.txt\" source)\n"
-        "string(FIND \"${source}\" \"function(buster_compile_commands target)\" begin)\n"
+        "string(FIND \"${source}\" \"\\nfunction(buster_compile_commands target)\" begin)\n"
         "if(begin LESS 0)\n  message(FATAL_ERROR \"buster_compile_commands not found\")\nendif()\n"
         "string(SUBSTRING \"${source}\" ${begin} -1 tail)\n"
         "string(FIND \"${tail}\" \"\\nendfunction()\" end)\n"

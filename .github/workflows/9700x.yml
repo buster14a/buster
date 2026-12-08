@@ -197,9 +197,16 @@ jobs:
           workflow=.github/workflows/9700x.yml
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
               # The candidate's own change, its merge against its base (main or the entry ahead), picks the auxiliary
-              # workflows it calls, by each one's pull_request paths; everything else is the full profile.
+              # workflows it calls, by each one's pull_request paths; everything else is the full profile. The base's
+              # version of each changed file it has, under base/, lets a CMake file's change to comments alone call none.
               git diff --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/files"
-              "$RUNNER_TEMP/changes" --event merge_group --files "$RUNNER_TEMP/files" --workflow "$workflow" --output "$GITHUB_OUTPUT"
+              while IFS= read -r path; do
+                  if git cat-file -e "HEAD^1:$path" 2> /dev/null; then
+                      mkdir -p "$RUNNER_TEMP/base/$(dirname "$path")"
+                      git show "HEAD^1:$path" > "$RUNNER_TEMP/base/$path"
+                  fi
+              done < "$RUNNER_TEMP/files"
+              "$RUNNER_TEMP/changes" --event merge_group --files "$RUNNER_TEMP/files" --base-root "$RUNNER_TEMP/base" --workflow "$workflow" --output "$GITHUB_OUTPUT"
           elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$NIGHTLY" != on ]; then
               "$RUNNER_TEMP/changes" --event push --workflow "$workflow" --output "$GITHUB_OUTPUT"
           else
