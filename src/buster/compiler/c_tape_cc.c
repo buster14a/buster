@@ -7874,7 +7874,7 @@ static __attribute__((noinline)) void tape_cc_for_head(TapeCC* cc)
     }
     else if (tape_cc_starts_type(cc, first, cc->data[cc->pos]) || (first >= TAPE_KW_TYPEDEF && first <= TAPE_KW_ALIGNAS))
     {
-        if (__builtin_expect(first == TAPE_KW_TYPEOF || first == TAPE_KW_AUTO_TYPE, 0))
+        if (__builtin_expect(first - TAPE_KW_TYPEOF <= (uint32_t)(TAPE_KW_THREAD_LOCAL - TAPE_KW_TYPEOF), 0) && tape_cc_typeof_first(cc))
         {
             tape_cc_typeof_ahead(cc);
         }
@@ -9619,6 +9619,11 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
             default:
                 if ((kind >= TAPE_KW_VOID && kind <= TAPE_KW_ALIGNAS) || kind == TAPE_KW_STATIC_ASSERT)
                 {
+                    // (`static __auto_type`, `const typeof(e)`: c_tape_typeof.c.)
+                    if (__builtin_expect(kind - TAPE_KW_CONST <= (uint32_t)(TAPE_KW_THREAD_LOCAL - TAPE_KW_CONST), 0) && tape_cc_typeof_first(cc))
+                    {
+                        tape_cc_typeof_ahead(cc);
+                    }
                     (void)tape_cc_declaration(cc);
                 }
                 else
@@ -9810,7 +9815,8 @@ static bool tape_cc_file_declaration(TapeCC* cc)
 {
     cc->hold = cc->pos;
     cc->header_held = 1;
-    if (__builtin_expect(tape_cc_typeof_first(cc), 0))
+    const uint32_t first = tape_cc_peek(cc, 0);
+    if (__builtin_expect(first - TAPE_KW_TYPEOF <= (uint32_t)(TAPE_KW_THREAD_LOCAL - TAPE_KW_TYPEOF) || first == TAPE_KW_EXTENSION, 0) && tape_cc_typeof_first(cc))
     {
         tape_cc_typeof_ahead(cc);
     }

@@ -949,6 +949,7 @@ struct TapeCC
     uint32_t transparent_count;
     uint32_t unevaluated;      // sizeof's, _Alignof's or a _Generic's controlling operands open: an assignment, ++ or --
                                // there is -Wunevaluated-expression's (#3820)
+    uint32_t typeof_unevaluated; // ... of those, typeof's operands (c_tape_typeof.c), whose effects clang doesn't question
     // 1-entry cached pre-decoded flat-struct layout for tape_cc_init_struct_rows (#3743).
     uint32_t row_cache_type;
     uint32_t row_cache_mcount;

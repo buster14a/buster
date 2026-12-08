@@ -495,12 +495,16 @@ static __attribute__((noinline, cold)) void tape_cc_hint_effect(TapeCC* cc)
 }
 
 // An assignment, ++ or -- in an operand that isn't evaluated: -Wunevaluated-expression's (#3820); in a hint's, the
-// hint's (tape_cc_hint_effect).
+// hint's (tape_cc_hint_effect). Clang says nothing of one in typeof's operand (#4249); one with a sizeof's around it
+// too leaves, wider than clang, which questions only a sizeof's own operand.
 static __attribute__((noinline, cold)) void tape_cc_effect_found(TapeCC* cc)
 {
     if (cc->unevaluated != 0)
     {
-        tape_cc_bail(cc, "an effect in an operand that isn't evaluated (-Wunevaluated-expression)");
+        if (cc->unevaluated != cc->typeof_unevaluated)
+        {
+            tape_cc_bail(cc, "an effect in an operand that isn't evaluated (-Wunevaluated-expression)");
+        }
     }
     else
     {

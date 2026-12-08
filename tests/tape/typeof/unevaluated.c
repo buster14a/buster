@@ -14,7 +14,10 @@ long run(long x)
     __typeof__(({ long t = counted(x); t; })) b = 4;
     long sized = (long)sizeof(__typeof__(counted(1) + 2));
     long cast = (__typeof__(counted(x)))x;
+    __typeof__(i++) not_incremented = 7;        // an effect there, which clang doesn't question
+    __typeof__(({ i += 50; i; })) nor_added = 8;
+    long by_cast = (__typeof__(i--))2;
     __auto_type once = counted(x) + 1;
     long in_expression = ({ __auto_type again = counted(i) * 2; again; });
-    return a + b + sized + cast + once + in_expression + calls * 1000 + i;
+    return a + b + sized + cast + once + in_expression + calls * 1000 + i + not_incremented + nor_added + by_cast;
 }

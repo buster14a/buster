@@ -111,15 +111,25 @@ static TapeSpecStep tape_cc_typeof_specifier(TapeCC* cc, TapeSpec* spec, uint32_
     return step;
 }
 
-// Whether a declaration's first specifier, past __extension__, is typeof or __auto_type.
-static inline bool tape_cc_typeof_first(TapeCC* cc)
+// The tokens before a declaration's type specifier that the specifier reader takes around a typeof or an __auto_type:
+// __extension__, qualifiers (an `_Atomic(` is a type), storage classes, function specifiers. Where they end.
+static uint32_t tape_cc_typeof_lead(TapeCC* cc)
 {
     uint32_t ahead = 0;
-    while (tape_cc_peek(cc, ahead) == TAPE_KW_EXTENSION)
+    bool more = true;
+    while (more)
     {
-        ahead += 1;
+        const uint32_t kind = tape_cc_peek(cc, ahead);
+        more = kind == TAPE_KW_EXTENSION || (kind >= TAPE_KW_CONST && kind <= TAPE_KW_THREAD_LOCAL && (kind != TAPE_KW_ATOMIC || tape_cc_peek(cc, ahead + 1u) != TAPE_LPAREN));
+        ahead += (uint32_t)more;
     }
-    const uint32_t kind = tape_cc_peek(cc, ahead);
+    return ahead;
+}
+
+// Whether a declaration's type specifier, past what tape_cc_typeof_lead skips, is typeof or __auto_type.
+static inline bool tape_cc_typeof_first(TapeCC* cc)
+{
+    const uint32_t kind = tape_cc_peek(cc, tape_cc_typeof_lead(cc));
     return kind == TAPE_KW_TYPEOF || kind == TAPE_KW_AUTO_TYPE;
 }
 
@@ -225,7 +235,7 @@ static void tape_cc_auto_type_self(TapeCC* cc, uint32_t from, uint32_t name)
     }
 }
 
-// A declaration whose first specifier (past __extension__) is typeof or __auto_type, at the current token, before
+// A declaration whose type specifier (past tape_cc_typeof_lead's) is typeof or __auto_type, at the current token, before
 // tape_cc_declaration reads it: its operand or initializer typed (its code not kept), and the current token where
 // it was. A declaration that isn't one of these is left to the specifier reader, which leaves the unit.
 static __attribute__((noinline, cold)) void tape_cc_typeof_ahead(TapeCC* cc)
@@ -233,10 +243,7 @@ static __attribute__((noinline, cold)) void tape_cc_typeof_ahead(TapeCC* cc)
     uint32_t start;
     uint32_t outer;
     BUSTER_TAPE_HOLD_BEGIN(cc, start, outer);
-    while (tape_cc_peek(cc, 0) == TAPE_KW_EXTENSION)
-    {
-        cc->pos += 1;
-    }
+    cc->pos += tape_cc_typeof_lead(cc);
     const uint32_t at = cc->pos - cc->hold;
     if (tape_cc_peek(cc, 0) == TAPE_KW_TYPEOF)
     {
@@ -253,12 +260,14 @@ static __attribute__((noinline, cold)) void tape_cc_typeof_ahead(TapeCC* cc)
             {
                 tape_cc_dead_enter(cc);
                 cc->unevaluated += 1;
+                cc->typeof_unevaluated += 1;
                 tape_cc_expr(cc, 0);
                 TapeValue* const v = cc->vtop;
                 type = tape_cc_typeof_value(cc, v, &own_const);
                 tape_cc_discard(cc, v);
                 cc->vtop -= 1;
                 cc->unevaluated -= 1;
+                cc->typeof_unevaluated -= 1;
                 tape_cc_dead_leave(cc);
             }
             tape_cc_expect(cc, TAPE_RPAREN, "expected ) after typeof's operand");
@@ -340,6 +349,7 @@ static bool tape_cc_typeof_open(TapeCC* cc, uint32_t restart, uint32_t at, uint3
         tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_PAREN, .prec = 0, .token = TAPE_KW_AUTO_TYPE, .flags = (uint8_t)(offset | flags), .a = start, .b = outer, .c = cc->last });
         tape_cc_dead_enter(cc);
         cc->unevaluated += (uint32_t)((flags & BUSTER_TAPE_TYPEOF_AUTO) == 0);
+        cc->typeof_unevaluated += (uint32_t)((flags & BUSTER_TAPE_TYPEOF_AUTO) == 0);
         cc->last = 0;
     }
     else
@@ -373,6 +383,7 @@ static TapeExprState tape_cc_typeof_close(TapeCC* cc, uint32_t token)
         cc->vtop -= 1;
         tape_cc_dead_leave(cc);
         cc->unevaluated -= (uint32_t)!automatic;
+        cc->typeof_unevaluated -= (uint32_t)!automatic;
         const uint32_t start = op->a;
         const uint32_t outer = op->b;
         const uint32_t at = cc->hold + start + (flags & BUSTER_TAPE_TYPEOF_OFFSET);

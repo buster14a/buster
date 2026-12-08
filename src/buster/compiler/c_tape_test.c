@@ -1437,8 +1437,8 @@ static const TapeTestRefusal tape_test_refusals[] = {
     },
     // typeof and __auto_type (#4249): what isn't read ahead of its specifiers, and clang's errors.
     {
-        .name = "typeof of an expression after another specifier",
-        .source = "long run(long x)\n{\n    const __typeof__(x + 1) y = x;\n    return y;\n}\n",
+        .name = "typeof of an expression in a member's type",
+        .source = "long run(long x)\n{\n    struct { __typeof__(x + 1) m; } s = { x };\n    return s.m;\n}\n",
         .reason = "typeof of an expression where it isn't read ahead",
     },
     {
@@ -1465,6 +1465,11 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "__auto_type without an initializer (clang's error)",
         .source = "long run(long x)\n{\n    __auto_type y;\n    y = x;\n    return y;\n}\n",
         .reason = "__auto_type where its initializer isn't read ahead",
+    },
+    {
+        .name = "an effect in typeof's operand inside sizeof's (wider than clang, which questions sizeof's own operand alone)",
+        .source = "long run(long x)\n{\n    return (long)sizeof((__typeof__(x++))1) + x;\n}\n",
+        .reason = "-Wunevaluated-expression",
     },
     {
         .name = "an __auto_type object named in its own initializer (clang's error), an outer one of its name in scope",
