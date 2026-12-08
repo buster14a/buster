@@ -204,7 +204,9 @@ offline bundle alike. CI puts it in `build/raddebugger`.
   expected leave is a unit that names `__PRETTY_FUNCTION__` (glibc's `assert`
   does, in GNU C): its line reads `the tape path left it for
   __PRETTY_FUNCTION__ (expected: ...)`, and its object is the full pipeline's
-  (#4345).
+  (#4345). On the RAD Debugger's tree three units leave that way
+  (`radbin_main.c`, `lnk.c`, `raddbg_main.c`), so the good run expects two
+  tape-path objects, two piped compiles and those three leaves.
 - Each unit is compiled by `-c --tape-pipe` too (#3743), beside its `--tape`
   compile, and the tape path's object must be the same bytes: `--tape-pipe's
   lnk.c: --tape's object, piped (65 windows)`. `lnk.c` embeds `__TIME__`
