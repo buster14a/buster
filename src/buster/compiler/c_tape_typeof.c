@@ -20,7 +20,7 @@
 //     back at the construct's first token, which it reads again with the type known. The tokens from that first one
 //     are held while the frame is open (TapeCC.hold), so the window keeps them.
 //
-// Anything else (a typeof after other specifiers, in a parameter's or a member's type, in a _Generic's association,
+// Anything else (a typeof after other specifiers in a cast, in a parameter's or a member's type, in a _Generic's association,
 // a typeof inside a typeof's type name) leaves the unit as before. The operand is never generated: an operand of a
 // variably modified type would be (clang evaluates it), but the path has no such type yet (a VLA leaves it, #4244);
 // the full pipeline drops that operand's effects (#4296), and the path must not copy it when it takes VLAs.

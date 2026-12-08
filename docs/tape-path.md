@@ -282,8 +282,8 @@ The path is opt-in because of these, each a place to extend it:
 - **Language.** It leaves a unit for: `_Complex`, a bit-field in a 64-bit unit, VLAs,
   inline assembly but the templates musl's headers are written with and [the RAD Debugger's](#the-rad-debugger-3743)
   (`cpuid`, `xgetbv`), a vector operation or builtin it doesn't make, a statement expression with a loop but `do`, a
-  jump or a label in it, `typeof` of an expression after other specifiers or in a parameter's, a member's or a
-  `_Generic` association's type, `__auto_type` after other specifiers or with more than one declarator (#4249),
+  jump or a label in it, `typeof` of an expression after a type specifier in a cast or in a parameter's, a member's
+  or a `_Generic` association's type, `__auto_type` without an initializer or with more than one declarator (#4249),
   digraphs and trigraphs, a multi-character constant, a function whose result is a record that is a `long double`
   and nothing else, a transparent union but the typedef of a union of pointers, a record aligned past 16 bytes
   passed by value, and what `test-tape`'s refusals and the bail log
@@ -1737,22 +1737,28 @@ are read, and handed to them by its own token (`c_tape_typeof.c`):
   (and the tokens' array, so that a replayed run's positions aren't the window's) to the type and the token after the
   specifier. `tape_cc_refill` moves the positions with the window. `tape_cc_typeof_specifier` takes the type there,
   or a declared name's as before.
-- **At statement level** (a declaration at file scope, in a block or in a `for`'s head, whose first specifier past
-  `__extension__` is one of the two), `tape_cc_typeof_ahead` reads the operand with `tape_cc_expr` (the statement's
-  code, which the engine never calls) and puts the current token back. An `__auto_type`'s initializer is typed as an
-  lvalue converted (an array's or a function's a pointer) and unqualified, and generated once, after, as any
-  initializer.
+- **At statement level** (a declaration at file scope, in a block or in a `for`'s head, whose type specifier,
+  past `__extension__`, qualifiers, storage classes and function specifiers, is one of the two), the specifier reader
+  leaves with one reason (`tape_cc_typeof_wanted`); `tape_cc_declaration` tests for it where its specifiers took the
+  slow reader, and `tape_cc_typeof_retry` (the statement's code, which the engine never calls) reads the operand with
+  `tape_cc_expr` and the specifiers again from the declaration's start. Only where nothing else is between that start
+  and the token, in the same window (`TapeCC.windows`): a member's `typeof` leaves as before. An `__auto_type`'s
+  initializer is typed as an lvalue converted (an array's or a function's a pointer) and unqualified, and generated
+  once, after, as any initializer.
 - **Inside an expression** (a cast's or a compound literal's `(typeof(`, `sizeof(typeof(` and `_Alignof(typeof(`, and
   a statement expression's `__auto_type`), a frame of the engine (`TAPE_OP_PAREN`, token `TAPE_KW_AUTO_TYPE`) reads
   the operand. At its `)` (an initializer's `;`) the type is recorded and the engine goes back to the construct's first
   token, which it reads again with the type known; the tokens from there are held while the frame is open
   (`TapeCC.hold`), so a window that ends inside the operand keeps them (`tests/tape/typeof/long-operands.c`).
-- **The common paths don't pay**: the block's statement switch has cases of its own for the two keywords, a cast and
-  `sizeof(type)` compare the first token of their type name, and a file-scope declaration its first one.
-- **What leaves**, with its reason: a `typeof` of an expression after other specifiers (`const typeof(e)`), in a
-  parameter's, a member's or a `_Generic` association's type, or inside a `typeof`'s type name; `__auto_type` after
-  other specifiers, without an initializer, or with more than one declarator (clang takes several that deduce one
-  type); a comma operator in a frame's `typeof` operand; and clang's errors: a bit-field's `typeof` or
+- **The common paths don't pay** (G2): a declaration whose specifiers take the slow reader tests one reason, a cast
+  and `sizeof(type)` compare the first token of their type name, and the family's functions are `noinline` and
+  `cold`. Both matter: a first version that looked ahead of every declaration starting with a storage class or a
+  qualifier (some 9,000 of `sqlite3.c`'s) cost +0.49 M instructions, and one whose specifier case the compiler inlined
+  into `tape_cc_spec_token` made each call of it save two more registers (+0.39 M).
+- **What leaves**, with its reason: a `typeof` of an expression after other specifiers in a cast
+  (`(const typeof(e))`), in a parameter's, a member's or a `_Generic` association's type, inside a `typeof`'s type
+  name, or in a declaration whose specifiers a window's end falls in; `__auto_type` without an initializer or with
+  more than one declarator (clang takes several that deduce one type); a comma operator in a frame's `typeof` operand; and clang's errors: a bit-field's `typeof` or
   `__auto_type`, an `__auto_type` object named in its own initializer, a `typeof` type name whose pointer is const
   itself (a handle can't say so).
 - **Variably modified operands.** Clang evaluates a `typeof` operand of a variably modified type; the full pipeline
