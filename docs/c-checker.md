@@ -1150,8 +1150,12 @@ use the declared local's type, alignment and volatile semantics. The reader's
 unused parameters and `_Bool` truncation. Ordinary units reserve none of
 this extra room. No throughput improvement is claimed by this correctness fix.
 
-Definitions and no-prototype calls carry `-Wdeprecated-non-prototype`;
-known direct calls with a wrong count have a separate arity warning.
+Definitions and no-prototype calls carry `-Wdeprecated-non-prototype`, except
+an identifier-list definition with external linkage at file scope whose name
+is an enabled library builtin, when no written file-scope declaration of the
+name precedes it: clang merges that definition with the builtin's implicit
+declaration and gives no warning (`check_input_kr_library_merge`, #4427).
+Known direct calls with a wrong count have a separate arity warning.
 Source-ordered diagnostic pragmas control them, including promotion to errors,
 and quiet mode suppresses warnings. Calls in source-only `sizeof`/`typeof`
 queries publish sparse source diagnostics; their deferred-lane path retries

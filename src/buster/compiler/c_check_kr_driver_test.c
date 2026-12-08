@@ -68,6 +68,22 @@ static void check_test_driver_kr_policy(CheckTest* test, const char* clang, cons
         { definition, "-Wno-system-headers", "-Wsystem-headers", true, 1, 0 },
         { "#pragma clang diagnostic error \"-Wdeprecated-non-prototype\"\nint f(a)int a;{return a;}\n", "-Wsystem-headers", NULL, true, 0, 1 },
         { "int f();int g(void){return f(1);}\n", "-Werror", NULL, false, 0, 1 },
+        // #4427: clang merges an identifier-list definition with an enabled library builtin's implicit declaration, and gives
+        // it no warning, unless a written file-scope declaration of the name precedes it or the builtin is disabled.
+        { "int abs(a)int a;{return a<0?-a:a;}\n", NULL, NULL, false, 0, 0 },
+        { "int abs(a)char a;{return a;}\n", NULL, NULL, false, 0, 0 },
+        { "extern int abs(a)int a;{return a;}\n", NULL, NULL, false, 0, 0 },
+        { "void free(p)void *p;{}\n", NULL, NULL, false, 0, 0 },
+        { "int f(void){extern int abs(int);return abs(1);}\nint abs(a)int a;{return a;}\n", NULL, NULL, false, 0, 0 },
+        { "int f(void){int abs;return 0;}\nint abs(a)int a;{return a;}\n", NULL, NULL, false, 0, 0 },
+        { "int abs(a)int a;{return a;}\nint f(void){return abs(1);}\n", NULL, NULL, false, 0, 0 },
+        { "int abs(a)int a;{return a;}\nint abs(int);\n", NULL, NULL, false, 0, 0 },
+        { "int abs(a)int a;{return a;}\n", "-Werror", NULL, false, 0, 0 },
+        { "int abs(a)int a;{return a;}\n", "-Werror=deprecated-non-prototype", NULL, false, 0, 0 },
+        { "int abs(int);\nint abs(a)int a;{return a;}\n", NULL, NULL, false, 1, 0 },
+        { "static int abs(a)int a;{return a;}\n", NULL, NULL, false, 1, 0 },
+        { "int abs(a)int a;{return a;}\n", "-fno-builtin", NULL, false, 1, 0 },
+        { "int abs(a)int a;{return a;}\n", "-ffreestanding", NULL, false, 1, 0 },
         // #992: the body warnings of a K&R definition precede its deprecated-non-prototype warning, which the
         // same boundary's -Wreturn-type follows.
         { "int f(a)int a;{int x={{1}};return x+a;}\n", NULL, NULL, false, 2, 0 },

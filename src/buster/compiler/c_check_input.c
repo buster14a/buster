@@ -4464,6 +4464,33 @@ static TypeId check_input_expression_type(CheckInputReader* reader, uint32_t tok
     return type;
 }
 
+static bool check_input_library_enabled(const BuiltinIntrinsicInfo* info, const PPOptions* options);
+
+// clang gives an identifier-list definition of an enabled library builtin no -Wdeprecated-non-prototype when the definition
+// has external linkage at file scope and merges with the builtin's implicit declaration (#4427). That declaration is the
+// visible one unless a written file-scope declaration of the name came first: an earlier call only creates it, and a
+// block-scope declaration doesn't change the file-scope binding. `external_linkage` comes from the specifiers, because
+// check_input_declaration sets the linkage bits after this definition's diagnostics.
+static bool check_input_kr_library_merge(CheckInputReader* reader, uint32_t token, bool external_linkage)
+{
+    bool merged = false;
+    if (external_linkage && reader->pp != NULL && reader->scope_count == 0)
+    {
+        const uint32_t name = reader->parser->tokens.names[token];
+        const InternSpan span = reader->pp->table->spans[name];
+        const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)reader->pp->table->records + span.offset, span.length);
+        if (info != NULL && memchr(info->attributes, 'f', info->attributes_length) != NULL &&
+            check_input_library_enabled(info, &reader->pp->options))
+        {
+            const uint32_t visible = c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, name);
+            const uint32_t declaration = visible != 0 ? reader->bindings.declaration[visible - 1] : BUSTER_CHECK_NONE;
+            merged = visible == 0 || (reader->output->function_flags != NULL && declaration < reader->parser->tokens.count &&
+                                      (reader->output->function_flags[declaration] & CHECK_INPUT_FUNCTION_IMPLICIT_LIBRARY) != 0);
+        }
+    }
+    return merged;
+}
+
 // Only source diagnostics that cannot be carried by a retained expression need this list. Type-only queries
 // may revisit a call; adjacent repetitions coalesce here, and the report collector coalesces by source token.
 static void check_input_kr_diagnostic(CheckInputReader* reader, uint32_t token, uint32_t warning, uint32_t body)
@@ -14554,7 +14581,10 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 {
                     body += 1;
                 }
-                if (body < count)
+                // A library builtin's merge silences the definition's warning (#4427). In a lane, check_input_kr_diagnostic
+                // refuses the lane, and the sequential reader decides.
+                const bool external_linkage = !is_static && check_input_attribute_of(attributes, CHECK_ATTRIBUTE_INTERNAL_LINKAGE) == NULL;
+                if (body < count && (reader->lane || !check_input_kr_library_merge(reader, name, external_linkage)))
                 {
                     check_input_kr_diagnostic(reader, name, CHECK_WARNING_KR_DEFINITION, body);
                 }
