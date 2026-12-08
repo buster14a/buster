@@ -763,9 +763,56 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
     }
 }
 
+// A string's array joins the walk's hull (TapeInitTrack.string_low/high), which a brace-elided entry that enters an
+// aggregate overlapping it leaves for the full pipeline (#4366, `{ .str = "aaa", .c = 1, 'X' }`).
+static void tape_cc_init_string_hull(TapeInitTrack* track, uint64_t begin, uint64_t end)
+{
+    if (track->string_low == track->string_high)
+    {
+        track->string_low = begin;
+        track->string_high = end;
+    }
+    else
+    {
+        track->string_low = begin < track->string_low ? begin : track->string_low;
+        track->string_high = end > track->string_high ? end : track->string_high;
+    }
+}
+
+static inline bool tape_cc_init_in_string(const TapeInitTrack* track, uint64_t begin, uint64_t end)
+{
+    return track->string_low < track->string_high && begin < track->string_high && track->string_low < end;
+}
+
+// A brace-elided entry that reaches a string's array, when the walk's only string array is that one, replaces the array
+// as a braced list does: clang rebuilds it, so its bytes are zero but the entries the walk writes into it (#4366).
+// Returns false, and changes nothing, where the hull is another array's or several strings' (the path leaves).
+static bool tape_cc_init_string_rebuild(TapeCC* cc, TapeInitTarget* target, TapeInitTrack* track, uint32_t type, uint64_t offset)
+{
+    const uint64_t size = tape_cc_size(cc, type);
+    const bool whole = track->string_low == offset * 8u && track->string_high == (offset + size) * 8u;
+    if (whole && cc->bail == NULL)
+    {
+        if (target->is_static)
+        {
+            uint8_t* const bytes = tape_cc_static_bytes(cc, target, offset + size);
+            memset(bytes + offset, 0, size);
+        }
+        else
+        {
+            TapeValue place = tape_cc_init_place(cc, target, type, offset, NULL);
+            tape_cc_zero(cc, &place, (uint32_t)size);
+            tape_cc_release(cc, &place);
+        }
+        track->string_low = 0;
+        track->string_high = 0;
+    }
+    return whole;
+}
+
 // String literals at the current token initialize the char array of `type` at `offset`. Returns the array's
 // element count (the literal's, with its NUL, for an array without a size).
-static uint32_t tape_cc_init_string(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint64_t offset)
+static uint32_t tape_cc_init_string(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint64_t offset, TapeInitTrack* track)
 {
     const TapeType* const array = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
     const bool flexible = (array->flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
@@ -787,6 +834,10 @@ static uint32_t tape_cc_init_string(TapeCC* cc, TapeInitTarget* target, uint32_t
     else if (cc->bail == NULL)
     {
         const uint32_t copied = length < count ? length : count;
+        if (track != NULL && count != 0)
+        {
+            tape_cc_init_string_hull(track, offset * 8u, (offset + count) * 8u);
+        }
         if (target->is_static)
         {
             // The array's every byte, as a local's: the zeros past the literal too, over an entry this one overrides.
@@ -2606,7 +2657,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
     {
         const bool braced = first == TAPE_LBRACE;
         cc->pos += braced;
-        const uint32_t elements = tape_cc_init_string(cc, target, type, 0);
+        const uint32_t elements = tape_cc_init_string(cc, target, type, 0, NULL);
         if (count != NULL)
         {
             *count = elements;
@@ -2825,7 +2876,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                             if (tape_cc_is_char_array(cc, sub_type) && tape_cc_peek(cc, 1) == TAPE_STRING)
                             {
                                 cc->pos += 1;
-                                (void)tape_cc_init_string(cc, target, sub_type, sub_offset);
+                                (void)tape_cc_init_string(cc, target, sub_type, sub_offset, &track);
                                 (void)tape_cc_accept(cc, TAPE_COMMA);
                                 tape_cc_expect(cc, TAPE_RBRACE, "expected } after a string initializer");
                             }
@@ -2882,7 +2933,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         {
                             f->high = f->index;
                         }
-                        (void)tape_cc_init_string(cc, target, sub_type, sub_offset);
+                        (void)tape_cc_init_string(cc, target, sub_type, sub_offset, &track);
                     }
                     else if (token == TAPE_AMPAMP && sub_class == TAPE_CLASS_PTR && tape_cc_init_label(cc, target, sub_type, sub_offset))
                     {
@@ -2962,6 +3013,12 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                             if (depth >= BUSTER_TAPE_INIT_FRAMES)
                             {
                                 tape_cc_bail(cc, "an initializer nested too deep for the path");
+                            }
+                            else if (tape_cc_init_in_string(&track, sub_offset * 8u, (sub_offset + tape_cc_size(cc, sub_type)) * 8u) &&
+                                     !tape_cc_init_string_rebuild(cc, target, &track, sub_type, sub_offset))
+                            {
+                                // Several strings' arrays, or part of one: the path leaves (#4366).
+                                tape_cc_bail(cc, "a brace-elided entry that replaces an earlier string's array (-Winitializer-overrides)");
                             }
                             else
                             {
@@ -4364,7 +4421,7 @@ static TapeExprState tape_cc_compound_elements(TapeCC* cc)
                     if (tape_cc_is_char_array(cc, sub_type) && tape_cc_peek(cc, 1) == TAPE_STRING)
                     {
                         cc->pos += 1;
-                        (void)tape_cc_init_string(cc, &target, sub_type, sub_offset);
+                        (void)tape_cc_init_string(cc, &target, sub_type, sub_offset, &c->track);
                         (void)tape_cc_accept(cc, TAPE_COMMA);
                         tape_cc_expect(cc, TAPE_RBRACE, "expected } after a string initializer");
                     }
@@ -4387,7 +4444,7 @@ static TapeExprState tape_cc_compound_elements(TapeCC* cc)
                 {
                     f->index += 1;
                     f->high = f->index > f->high ? f->index : f->high;
-                    (void)tape_cc_init_string(cc, &target, sub_type, sub_offset);
+                    (void)tape_cc_init_string(cc, &target, sub_type, sub_offset, &c->track);
                 }
                 else
                 {
@@ -4479,6 +4536,12 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_compound_next(TapeC
         if (c->depth >= BUSTER_TAPE_INIT_FRAMES || c->frame_base + c->depth >= BUSTER_TAPE_COMPOUND_FRAMES)
         {
             tape_cc_bail(cc, "an initializer nested too deep for the path");
+        }
+        else if (tape_cc_init_in_string(&c->track, sub_offset * 8u, (sub_offset + tape_cc_size(cc, sub_type)) * 8u) &&
+                 !tape_cc_init_string_rebuild(cc, &target, &c->track, sub_type, sub_offset))
+        {
+            // Several strings' arrays, or part of one: the path leaves (#4366).
+            tape_cc_bail(cc, "a brace-elided entry that replaces an earlier string's array (-Winitializer-overrides)");
         }
         else
         {
@@ -5314,7 +5377,7 @@ static bool tape_cc_library_compatible(const TapeCC* cc, uint32_t type, const ui
 // -Wincompatible-library-redeclaration, and an object its "redefinition as different kind of symbol". clang declares no
 // builtin where the row has no type, or names a type the unit hasn't declared at file scope yet and lets that go (T):
 // those declarations go on. One whose row names such a type without letting it go is clang's -Wbuiltin-requires-header,
-// and one the path can't read leaves too. Under -w only the error leaves (an object, of a row read or not): the
+// which the full pipeline gives too (#4426), and one the path can't read leaves too. Under -w only the error leaves (an object, of a row read or not): the
 // warnings are off, and the declaration goes on with its own type, as the full pipeline's does. Whether it left.
 static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, uint32_t name, uint32_t type, uint32_t cls)
 {

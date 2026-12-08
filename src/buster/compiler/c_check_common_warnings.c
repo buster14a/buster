@@ -7203,6 +7203,195 @@ static void check_common_shift_op_parentheses(const Parser* parser, Preprocessor
     }
 }
 
+static uint32_t check_common_enum_question(const Parser* parser, uint32_t colon, bool conditional);
+
+// A conditional's condition clang questions (#4422, clang's DiagnoseConditionalPrecedence as it builds the conditional
+// whose `:` is `colon`): a `*`, `/`, `%`, `+`, `-`, `<<`, `>>`, `&` or `|`, unparenthesized, whose right operand clang
+// may take for a truth (check_common_looks_boolean). Not `^`, which clang leaves as a logical exclusive or's spelling,
+// nor a GNU `a ?: b`'s. The condition's operator, or BUSTER_CHECK_NONE, with the conditional's `?` and the right
+// operand's root (its parentheses kept) through `out_question` and `out_right`. Only the parser's tree: a warning's
+// candidates.
+static uint32_t check_common_conditional_condition(const Parser* parser, uint32_t colon, uint32_t* out_question, uint32_t* out_right)
+{
+    const uint32_t count = parser->tokens.count;
+    const bool conditional = colon < count && parser->tree.roles[colon] == PARSE_ROLE_CLOSE_TERNARY;
+    const uint32_t question = conditional ? check_common_enum_question(parser, colon, true) : colon;
+    // A GNU `a ?: b`'s `?` and `:` are adjacent.
+    const bool arms = conditional && question != 0 && question + 1 < colon;
+    const uint32_t condition = arms ? check_common_operand_root_of(parser, colon, question - 1) : BUSTER_CHECK_NONE;
+    const uint8_t role = condition < count ? parser->tree.roles[condition] : PARSE_ROLE_NONE;
+    const bool arithmetic = role == PARSE_ROLE_MULTIPLICATIVE || role == PARSE_ROLE_ADDITIVE || role == PARSE_ROLE_SHIFT ||
+                            role == PARSE_ROLE_BITWISE_AND || role == PARSE_ROLE_BITWISE_OR;
+    const uint32_t right = arithmetic ? check_common_operand_root_of(parser, condition, question - 1) : BUSTER_CHECK_NONE;
+    const bool found = right < count && condition < right;
+    *out_question = question;
+    *out_right = found ? right : BUSTER_CHECK_NONE;
+    return found ? condition : BUSTER_CHECK_NONE;
+}
+
+// The root inside the parentheses around `token`'s expression, all of them (clang's IgnoreParens).
+static uint32_t check_common_inside_groups(const Parser* parser, uint32_t token)
+{
+    const uint32_t count = parser->tokens.count;
+    uint32_t at = token;
+    for (uint32_t steps = 0; at < count && at != 0 && parser->tree.roles[at] == PARSE_ROLE_CLOSE_GROUP && steps < count; steps += 1)
+    {
+        at = check_common_operand_root_of(parser, at, at - 1);
+    }
+    return at;
+}
+
+// Whether the expression whose root inside its parentheses is `inner` (graph node `node`, of type `type`, where it has
+// one) is one clang's ExprLooksBoolean takes for a truth, its implicit conversions aside: a comparison, a logical operator,
+// a `!`, or a _Bool or a pointer (an array's or a function's designator is neither; a cast is its type's, and unary + or -
+// no truth). A constant the reader folds without a node (an enumerator's, an array's bound) is read by its operator alone.
+static bool check_common_looks_boolean(const Parser* parser, const TypeTable* types, uint32_t inner, uint32_t node, TypeId type)
+{
+    const uint32_t count = parser->tokens.count;
+    const uint8_t role = inner < count ? parser->tree.roles[inner] : PARSE_ROLE_NONE;
+    const bool truth = check_common_comparison_role(role) || role == PARSE_ROLE_LOGICAL_AND || role == PARSE_ROLE_LOGICAL_OR ||
+                       (role == PARSE_ROLE_PREFIX && parser->tokens.kinds[inner] == PARSE_KIND_EXCLAIM);
+    const bool boolean = node != BUSTER_CHECK_NONE && type != 0 && type_unqualified(type_strip_aligned(types, type)) == BUSTER_TYPE_BOOL;
+    const bool pointer = node != BUSTER_CHECK_NONE && type != 0 && check_action_kind(types, type) == BUSTER_TYPE_KIND_POINTER;
+    return truth || boolean || pointer;
+}
+
+// Clang's SuggestParentheses: a note's insertions around `range` where both its ends are a file's, and otherwise the range
+// itself, highlighted (a macro's expansion or argument).
+static void check_common_note_suggest_parentheses(const Preprocessor* pp, CheckCommonNote* note, PPDiagnosticRange range)
+{
+    const bool tokens = range.pending == PP_RANGE_TOKENS && pp->output.flags != NULL && range.begin < pp->output.count && range.end < pp->output.count;
+    const bool macro = tokens && ((pp->output.flags[range.begin] | pp->output.flags[range.end]) & BUSTER_PP_FROM_MACRO) != 0;
+    if (macro && note->range_count < BUSTER_PP_DIAGNOSTIC_RANGES)
+    {
+        note->ranges[note->range_count++] = range;
+    }
+    else if (!macro)
+    {
+        check_common_note_parentheses_range(note, range);
+    }
+}
+
+static const char* check_common_conditional_spelling(const Parser* parser, uint32_t token)
+{
+    const char* result = "?";
+    switch (parser->tokens.kinds[token])
+    {
+        case PARSE_KIND_STAR: result = "*"; break;
+        case PARSE_KIND_SLASH: result = "/"; break;
+        case PARSE_KIND_PERCENT: result = "%"; break;
+        case PARSE_KIND_PLUS: result = "+"; break;
+        case PARSE_KIND_MINUS: result = "-"; break;
+        case PARSE_KIND_LESSLESS: result = "<<"; break;
+        case PARSE_KIND_GREATERGREATER: result = ">>"; break;
+        case PARSE_KIND_AMP: result = "&"; break;
+        case PARSE_KIND_PIPE: result = "|"; break;
+        default: break;
+    }
+    return result;
+}
+
+// Whether the conditional whose `:` is `colon` is one clang questions (check_common_conditional_condition and
+// check_common_looks_boolean), with its condition's operator, its `?` and its condition's right operand's root.
+static bool check_common_conditional_questioned(const Parser* parser, const CheckInput* input, const CheckStream* stream, const TypeTable* types,
+                                                uint32_t colon, uint32_t* out_condition, uint32_t* out_question, uint32_t* out_right)
+{
+    const uint32_t count = parser->tokens.count;
+    const uint32_t condition = check_common_conditional_condition(parser, colon, out_question, out_right);
+    const uint32_t inner = condition < count ? check_common_inside_groups(parser, *out_right) : BUSTER_CHECK_NONE;
+    const uint32_t mapped = inner < count && input->token_nodes != NULL && inner < input->token_count ? input->token_nodes[inner] : BUSTER_CHECK_NONE;
+    const uint32_t node = mapped < input->graph.count ? mapped : BUSTER_CHECK_NONE;
+    const TypeId type = stream != NULL && node < stream->count ? check_stream_type(stream, node) : 0;
+    *out_condition = condition;
+    return inner < count && check_common_looks_boolean(parser, types, inner, node, type);
+}
+
+// The conditionals clang questions whose group is enabled, their `:`s kept in `colons` (up to `capacity`, none where it is
+// null) in the unit's order; their count.
+static uint32_t check_common_conditional_scan(const Parser* parser, const CheckInput* input, const CheckStream* stream, const TypeTable* types,
+                                              bool arithmetic_enabled, bool bitwise_enabled, uint32_t* colons, uint32_t capacity)
+{
+    const uint32_t count = parser->tokens.count;
+    static const uint8_t roles[] = { PARSE_ROLE_CLOSE_TERNARY };
+    CheckCommonScan scan = { 0 };
+    uint32_t found = 0;
+    for (uint32_t token = check_common_next_token(parser, count, BUSTER_CHECK_NONE, roles, BUSTER_ARRAY_LENGTH(roles), &scan); token < count;
+         token = check_common_next_token(parser, count, BUSTER_CHECK_NONE, roles, BUSTER_ARRAY_LENGTH(roles), &scan))
+    {
+        uint32_t condition = BUSTER_CHECK_NONE;
+        uint32_t question = BUSTER_CHECK_NONE;
+        uint32_t right = BUSTER_CHECK_NONE;
+        const bool questioned = check_common_conditional_questioned(parser, input, stream, types, token, &condition, &question, &right);
+        const uint8_t role = questioned ? parser->tree.roles[condition] : PARSE_ROLE_NONE;
+        const bool bitwise = role == PARSE_ROLE_BITWISE_AND || role == PARSE_ROLE_BITWISE_OR;
+        if (questioned && (bitwise ? bitwise_enabled : arithmetic_enabled))
+        {
+            if (colons != NULL && found < capacity)
+            {
+                colons[found] = token;
+            }
+            found += 1;
+        }
+    }
+    return found;
+}
+
+// -Wparentheses and -Wbitwise-conditional-parentheses (#4422, clang's DiagnoseConditionalPrecedence): "operator '?:' has
+// lower precedence than '+'; '+' will be evaluated first" at the `?`, the condition highlighted, with two notes there:
+// parentheses around the condition, and around its right operand through the conditional's last. `&` and `|` are the
+// second's. Given as the conditional is built, after its operands' own: a conditional in another's last operand ends
+// where it does and is built first, so the conditionals are reported last to first.
+static void check_common_conditional_precedence(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
+                                                const TypeTable* types, Arena* scratch)
+{
+    const bool arithmetic_enabled = check_common_enabled(pp, input, CHECK_WARNING_ID_PARENTHESES, false);
+    const bool bitwise_enabled = check_common_enabled(pp, input, CHECK_WARNING_ID_BITWISE_CONDITIONAL_PARENTHESES, false);
+    const uint64_t mark = scratch->length;
+    // The questioned conditionals' `:`s: counted, then kept.
+    const uint32_t found = arithmetic_enabled || bitwise_enabled ? check_common_conditional_scan(parser, input, stream, types, arithmetic_enabled, bitwise_enabled, NULL, 0) : 0;
+    uint32_t* colons = found != 0 ? CHECK_COMMON_PUSH_ARRAY(scratch, uint32_t, found) : NULL;
+    if (found != 0 && colons == NULL)
+    {
+        check_common_exhausted(pp);
+    }
+    const uint32_t kept = colons != NULL ? check_common_conditional_scan(parser, input, stream, types, arithmetic_enabled, bitwise_enabled, colons, found) : 0;
+    for (uint32_t i = kept < found ? kept : found; i != 0; i -= 1)
+    {
+        const uint32_t colon = colons[i - 1];
+        uint32_t condition = BUSTER_CHECK_NONE;
+        uint32_t question = BUSTER_CHECK_NONE;
+        uint32_t right = BUSTER_CHECK_NONE;
+        (void)check_common_conditional_questioned(parser, input, stream, types, colon, &condition, &question, &right);
+        const uint8_t role = parser->tree.roles[condition];
+        const bool bitwise = role == PARSE_ROLE_BITWISE_AND || role == PARSE_ROLE_BITWISE_OR;
+        const uint64_t report = scratch->length;
+        const char* spelled = check_common_conditional_spelling(parser, condition);
+        const char* message = check_warning_text(scratch, "operator '?:' has lower precedence than '%s'; '%s' will be evaluated first", spelled, spelled);
+        CheckCommonNote notes[2] = {
+            { question, check_warning_text(scratch, "place parentheses around the '%s' expression to silence this warning", spelled) },
+            { question, "place parentheses around the '?:' expression to evaluate it first" },
+        };
+        check_common_note_suggest_parentheses(pp, notes, check_semantic_token_range(parser, condition, false));
+        // From the right operand's first token (its parentheses too) to the conditional's last.
+        const uint32_t end = check_common_operand_end(parser, colon);
+        const uint32_t last = end > colon + 1 ? check_common_operand_root_of(parser, colon, end - 1) : BUSTER_CHECK_NONE;
+        PPDiagnosticRange evaluated = check_semantic_token_range(parser, right, false);
+        const PPDiagnosticRange third = check_semantic_token_range(parser, last, false);
+        evaluated.end = third.end;
+        evaluated.pending = third.pending == PP_RANGE_TOKENS ? evaluated.pending : third.pending;
+        check_common_note_suggest_parentheses(pp, notes + 1, evaluated);
+        if (message != NULL && notes[0].message != NULL)
+        {
+            check_semantic_range(parser, pp, condition, false);
+            check_common_report_at(parser, pp, input, question, end, bitwise ? CHECK_WARNING_ID_BITWISE_CONDITIONAL_PARENTHESES : CHECK_WARNING_ID_PARENTHESES,
+                                   false, message, notes, BUSTER_ARRAY_LENGTH(notes), scratch);
+            pp_diagnostic_ranges_clear(pp);
+        }
+        arena_pop_to(scratch, report);
+    }
+    arena_pop_to(scratch, mark);
+}
+
 // A chained comparison (#2264, clang's diagnoseChainedComparison as it builds a relational comparison): a `<`, `>`, `<=` or
 // `>=` whose left operand is one, unparenthesized, "chained comparison 'X < Y < Z' does not behave the same as a
 // mathematical expression" at the outer operator, -Wparentheses' error by default.
@@ -16894,6 +17083,7 @@ static void check_driver_common_warnings(const Parser* parser, Preprocessor* pp,
         check_common_parentheses(parser, pp, input, stream, types, scratch);
         check_common_chained_comparisons(parser, pp, input, scratch);
         check_common_shift_op_parentheses(parser, pp, input, scratch);
+        check_common_conditional_precedence(parser, pp, input, stream, types, scratch);
         check_common_assign_enum(parser, pp, input, stream, types, &spell, program, scratch);
         check_common_string_plus_int(parser, pp, input, stream, types, &spell, scratch);
         check_common_sizeof_array_decay(parser, pp, input, stream, types, &spell, scratch);

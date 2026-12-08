@@ -333,6 +333,8 @@ enum
     CHECK_WARNING_ID_MAIN_VARIADIC,
     CHECK_WARNING_ID_MAIN_ONE_PARAMETER,
     CHECK_WARNING_ID_MAIN_VARIABLE,
+    // A conditional whose condition is an unparenthesized `&` or `|` with a right operand that looks like a truth (#4422).
+    CHECK_WARNING_ID_BITWISE_CONDITIONAL_PARENTHESES,
     CHECK_WARNING_ID_COUNT,
 };
 

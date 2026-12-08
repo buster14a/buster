@@ -224,6 +224,8 @@ struct TapeInitTrack
     uint64_t run_start;
     uint64_t low;
     uint64_t high;
+    uint64_t string_low;       // the hull, in bits, of the char arrays the walk initialized with strings (#4366)
+    uint64_t string_high;
     uint32_t base;
     uint32_t checking;
     uint32_t kept;
