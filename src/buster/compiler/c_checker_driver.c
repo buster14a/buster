@@ -18141,7 +18141,9 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
                 i = k;
             }
         }
-        result = pp_library_builtin(options, name, length) ? marks | BUSTER_C_TAPE_LIBRARY_BUILTIN : 0u;
+        // (A name the builtins' table doesn't know is no library builtin, and isn't looked up again: most of a unit's
+        // external functions, #4251.)
+        result = info != NULL && pp_library_builtin(options, name, length) ? marks | BUSTER_C_TAPE_LIBRARY_BUILTIN : 0u;
     }
     else if (query == C_TAPE_QUERY_HAS_WARNING)
     {
