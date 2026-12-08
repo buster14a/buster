@@ -148,7 +148,7 @@ jobs:
       # upload one name at once, every upload succeeds: .github/workflows/vector-claim-race.yml's control), so the
       # candidates publish their verdicts, and the collector, one job, assigns the items to the qualifying ones by rank.
       - name: Publish the probe's verdict
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.probe.outputs.prefix }}-probe-${{ env.BUSTER_DRAW_LEVEL }}-${{ env.BUSTER_DRAW_CANDIDATE }}-${{ steps.probe.outputs.verdict == 'qualified' && format('yes{0}', steps.probe.outputs.speed) || 'no' }}
           path: ${{ runner.temp }}/vector-draw/record
@@ -173,7 +173,7 @@ jobs:
 
       # Every candidate's record, which the verdict reports: its CPU, the probe's verdict and its decision.
       - name: Record the draw
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.probe.outputs.prefix }}-draw-${{ env.BUSTER_DRAW_LEVEL }}-${{ env.BUSTER_DRAW_CANDIDATE }}
           path: ${{ runner.temp }}/vector-draw/record
@@ -338,7 +338,7 @@ jobs:
 
       - name: Publish the same-attempt sanitizer checker object
         if: steps.checker-build.outputs.digest != ''
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sanitizer-checker-${{ env.BUSTER_SANITIZER }}-O${{ inputs.optimization }}-${{ github.run_attempt }}-${{ steps.checker-build.outputs.digest }}
           path: ${{ runner.temp }}/sanitizer-checker/
@@ -362,7 +362,7 @@ jobs:
 
       - name: Download the sanitizer checker object
         if: steps.checker.outputs.name != ''
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: ./.github/actions/download-artifact-retry
         with:
           name: ${{ steps.checker.outputs.name }}
           path: ${{ runner.temp }}/sanitizer-checker
@@ -387,27 +387,12 @@ jobs:
           script: bash tools/ci/vector-draw.sh product "$BUSTER_SANITIZER"
 
       # The wait returns once download-artifact's own lookup (ListArtifacts by name) serves the product, not when the
-      # run's listing first names it, which was about a second earlier (#3301). The download still asks once more, after
-      # 30 s, if that ask fails, into an emptied directory; a product it can't fetch twice fails the item, and whatever
-      # it fetched is installed only by the SHA-256 its name holds.
+      # run's listing first names it, which was about a second earlier (#3301). download-artifact-retry retries transient
+      # failures twice (after 10s, then 30s) into an emptied directory; a product it still can't fetch fails the item,
+      # and whatever it fetched is installed only by the SHA-256 its name holds.
       - name: Download the vector configuration's product
-        id: download
         if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'
-        continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: ${{ steps.product.outputs.name }}
-          path: ${{ runner.temp }}/vector-product-download
-
-      - name: Wait to download the vector configuration's product again
-        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1' && steps.download.outcome == 'failure'
-        run: |
-          rm -rf -- "$RUNNER_TEMP/vector-product-download"
-          sleep 30
-
-      - name: Download the vector configuration's product again
-        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1' && steps.download.outcome == 'failure'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: ./.github/actions/download-artifact-retry
         with:
           name: ${{ steps.product.outputs.name }}
           path: ${{ runner.temp }}/vector-product-download
@@ -460,7 +445,7 @@ jobs:
 
       - name: Publish the product to the configuration's other items
         if: env.BUSTER_SHARD != '' && env.BUSTER_VECTOR_BUILDER == '1'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.probe.outputs.product }}-${{ env.BUSTER_SANITIZER }}-${{ steps.pack.outputs.digest }}
           path: ${{ runner.temp }}/vector-product/product.tar.zst
@@ -473,7 +458,7 @@ jobs:
       # see the terminal marker through the artifact service, without polling the repository's jobs REST endpoint.
       - name: Record that the vector builder has finished publishing
         if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.probe.outputs.prefix }}-builder-${{ env.BUSTER_SANITIZER }}-ended
           path: ${{ runner.temp }}/vector-draw/record
@@ -490,7 +475,7 @@ jobs:
       - name: Publish compiler objects for the next queue candidate
         continue-on-error: true
         if: steps.compiler-objects.outputs.objects == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: compiler-objects-vector-${{ env.BUSTER_SANITIZER }}-O${{ inputs.optimization }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/parent-objects/publish/
@@ -648,7 +633,7 @@ jobs:
 
       - name: Preserve memory admission diagnostics
         if: ${{ always() && inputs.host_arch == 'native' && env.BUSTER_SANITIZER == 'none' && env.BUSTER_SHARD == '1' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: memory-admission-${{ github.run_attempt }}
           path: ${{ runner.temp }}/memory-*/
@@ -706,7 +691,7 @@ jobs:
       # clean checkout of its revision on a CPU that passes the vector probe (tools/ci/feedback.sh replay).
       - name: Preserve exact feedback records and reproductions
         if: ${{ always() && env.BUSTER_SHARD != '' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: feedback-${{ inputs.host_arch }}-${{ env.BUSTER_SANITIZER }}-O${{ inputs.optimization }}-shard${{ env.BUSTER_SHARD }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/feedback-*/
@@ -716,7 +701,7 @@ jobs:
 
       - name: Preserve failed source SSA comparison inputs
         if: ${{ failure() && env.BUSTER_SHARD != '' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ssa-source-${{ inputs.host_arch }}-${{ env.BUSTER_SANITIZER }}-O${{ inputs.optimization }}-shard${{ env.BUSTER_SHARD }}-${{ github.run_attempt }}
           path: |
@@ -733,7 +718,7 @@ jobs:
 
       - name: Preserve failed Tier 1 code-size objects and reports
         if: ${{ failure() && env.BUSTER_SHARD != '' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tier1-code-size-${{ inputs.host_arch }}-${{ env.BUSTER_SANITIZER }}-O${{ inputs.optimization }}-shard${{ env.BUSTER_SHARD }}-${{ github.run_attempt }}
           path: |
@@ -774,7 +759,7 @@ jobs:
 
       - name: Preserve sanitizer diagnostics and detector proofs
         if: ${{ always() && env.BUSTER_SHARD != '' && env.BUSTER_SANITIZER != 'none' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sanitizers-${{ inputs.host_arch }}-${{ env.BUSTER_SANITIZER }}-O${{ inputs.optimization }}-shard${{ env.BUSTER_SHARD }}-${{ github.run_attempt }}
           path: |
@@ -812,7 +797,7 @@ jobs:
 
       - name: Record the vector item's qualified execution
         if: ${{ success() && env.BUSTER_SHARD != '' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.probe.outputs.prefix }}-evidence-${{ env.BUSTER_VECTOR_ITEM }}
           path: ${{ runner.temp }}/vector-draw/record
@@ -822,7 +807,7 @@ jobs:
 
       - name: Record the vector candidate's REST requests
         if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.host_arch }}-O${{ inputs.optimization }}-${{ github.run_attempt }}-rest-draw-${{ env.BUSTER_DRAW_LEVEL }}-${{ env.BUSTER_DRAW_CANDIDATE }}
           path: ${{ runner.temp }}/vector-rest/*.tsv
@@ -880,7 +865,7 @@ jobs:
 
       # One upload, by the one job that decides: its name is the assignment.
       - name: Publish the assignment
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.assign.outputs.name }}
           path: ${{ runner.temp }}/vector-assignment
@@ -890,7 +875,7 @@ jobs:
 
       - name: Record the vector collector's REST requests
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.host_arch }}-O${{ inputs.optimization }}-${{ github.run_attempt }}-rest-collect-${{ env.BUSTER_DRAW_LEVEL }}
           path: ${{ runner.temp }}/vector-rest/*.tsv
@@ -1057,6 +1042,7 @@ jobs:
           sparse-checkout: |
             tools/ci/vector-draw.sh
             .github/actions/vector-runtime
+            .github/actions/download-artifact-retry
           sparse-checkout-cone-mode: false
 
       # This job starts as the last draw's job ends, sooner than the run's listing names what that job uploaded last
@@ -1069,7 +1055,7 @@ jobs:
       # Every attempt's: a rerun of the failed jobs keeps its earlier attempt's assignments. Not the products
       # (vector-product-...), which only their configurations' items read.
       - name: Download the vector row's draws, assignments and evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: ./.vector-draw-script/.github/actions/download-artifact-retry
         with:
           pattern: ${{ inputs.host_arch }}-O${{ inputs.optimization }}-*
           path: ${{ runner.temp }}/vector-records

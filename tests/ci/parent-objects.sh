@@ -49,6 +49,7 @@ export GITHUB_SHA="$(git -C repo rev-parse HEAD)" GITHUB_EVENT_NAME=merge_group 
 export GITHUB_RUN_ID=51
 export BUSTER_VECTOR_ITEM=a1 BUSTER_SANITIZER=address BUSTER_SANITIZER_OPTIMIZATION=3 BUSTER_HOST_ARCH=vector
 export ImageOS=ubuntu26 ImageVersion=fixture
+export BUSTER_PARENT_DOWNLOAD_BACKOFF=0
 cat > bin/gh <<'GH'
 #!/usr/bin/env bash
 set -eu
@@ -58,7 +59,16 @@ case "$2" in
     "repos/owner/project/actions/workflows/9700x.yml/runs?event=merge_group&status=success&head_sha=${OTHER_PARENT:-absent}&per_page=5") cat "$FIXTURE/other.json" ;;
     "repos/owner/project/actions/workflows/9700x.yml/runs?event=merge_group&status=success&head_sha="*"&per_page=5") echo '{"workflow_runs":[]}' ;;
     'repos/owner/project/actions/runs/50/artifacts?name=compiler-objects-vector-address-O3-1&per_page=2') cat "$FIXTURE/artifact.json" ;;
-    repos/owner/project/actions/artifacts/60/zip) cat "$FIXTURE/archive.zip" ;;
+    repos/owner/project/actions/artifacts/60/zip)
+        if [ -f "$FIXTURE/fail_downloads" ]; then
+            rem=$(cat "$FIXTURE/fail_downloads")
+            if [ "${rem:-0}" -gt 0 ]; then
+                printf '%d\n' "$((rem - 1))" > "$FIXTURE/fail_downloads"
+                echo 'simulated artifact download failure' >&2
+                exit "${FIXTURE_DOWNLOAD_EXIT:-1}"
+            fi
+        fi
+        cat "$FIXTURE/archive.zip" ;;
     *) exit 1 ;;
 esac
 GH
@@ -137,6 +147,7 @@ done
 cp artifact.good artifact.json
 printf 'altered' >> archive.zip
 check changed-archive no
+grep -q 'failed SHA-256 verification' "$RUNNER_TEMP/log"
 rm archive.zip
 printf 'unexpected entry' > unexpected
 zip -q archive.zip unexpected
@@ -160,6 +171,15 @@ BUSTER_VECTOR_ITEM=a2 check helper-checker yes
 grep -Fxq "BUSTER_PARENT_CHECKER_ENTRY=$checker" "$GITHUB_ENV"
 check owner-checker yes
 if grep -q '^BUSTER_PARENT_CHECKER_ENTRY=' "$GITHUB_ENV"; then exit 1; fi
+# Verify transient download failure recovery and persistent timeout diagnostics.
+printf '1\n' > "$FIXTURE/fail_downloads"
+check retry-transient-failure yes
+grep -q 'download attempt 1/2 failed (exit 1' "$RUNNER_TEMP/log"
+grep -q 'simulated artifact download failure' "$RUNNER_TEMP/log"
+printf '2\n' > "$FIXTURE/fail_downloads"
+FIXTURE_DOWNLOAD_EXIT=124 check retry-timeout no
+grep -q 'timed out after' "$RUNNER_TEMP/log"
+rm -f "$FIXTURE/fail_downloads"
 second="checker-$(printf '%064d' 3)-$(printf '%064d' 4).zst"
 touch "$second"
 zip -q archive.zip "$second"

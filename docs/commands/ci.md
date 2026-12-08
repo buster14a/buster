@@ -144,9 +144,10 @@ nothing, since the queue tested it before it landed.
   alone touches none (`changes_comment_only`; [the CI guide](../ci.md)). A
   pull request runs them from their own triggers.
 - **Invalidated candidates.** The `stale` job (`bash tools/ci/nightly.sh stale
-  DIR`, decided by `nightly stale --run RUN < CANDIDATES`) cancels unfinished
-  candidate runs whose branch GitHub deleted or moved and whose commit isn't on
-  main. It never gates, and a failed read cancels nothing.
+  DIR`, decided by `nightly stale --run RUN < CANDIDATES`) and
+  `.github/workflows/cancel-destroyed-queue.yml` (on `merge_group: [destroyed]`)
+  cancel unfinished candidate runs whose branch GitHub deleted or moved and whose
+  commit isn't on main. Neither gates, and a failed read cancels nothing.
 - **Aggregate.** The required aggregate passes a candidate only through its
   coverage step, `bash tools/ci/nightly.sh coverage DIR`. That step reads the
   run's jobs and runs `nightly coverage --run RUN < FACTS`, which needs:
