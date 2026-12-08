@@ -132,39 +132,151 @@ static __m512i asm_word_registers_vector(__m512i words, __m512i sizes)
     return _mm512_or_si512(descriptions, _mm512_set1_epi64(BUSTER_ASM_REGISTER_CACHED));
 }
 
+// The registers of up to eight words, cached in their tokens' records (AsmToken.reserved): each word's eight bytes by
+// a gather of its text, cut to its length, and asm_word_registers_vector. `starts`, `lengths` and `places` hold the
+// words' first bytes, sizes and tokens, eight of each; `valid` has a bit a word. A word in the source's last eight
+// bytes takes its eight from `tail`, a copy of them with zeros after it, so that no gather reads past the source.
+static inline void asm_cache_words(AsmParser* parser, const uint32_t* starts, const uint32_t* lengths, const uint32_t* places, __mmask8 valid, const uint8_t* tail, uint32_t tail_first)
+{
+    const uint8_t* source = (const uint8_t*)parser->source.pointer;
+    const __m512i zero = _mm512_setzero_si512();
+    const __m256i first = _mm256_loadu_si256((const __m256i*)starts);
+    const __mmask8 near = valid & _mm256_cmplt_epu32_mask(first, _mm256_set1_epi32((int)tail_first));
+    const __mmask8 far = valid & ~near;
+    __m512i text = _mm512_mask_i32gather_epi64(zero, near, first, (const void*)source, 1);
+    if (far != 0)
+    {
+        text = _mm512_mask_i32gather_epi64(text, far, _mm256_sub_epi32(first, _mm256_set1_epi32((int)tail_first)), (const void*)tail, 1);
+    }
+    // The word's bytes alone: a shift by 64, a word of eight bytes, leaves zero, whose mask is every byte.
+    const __m512i sizes = _mm512_cvtepu32_epi64(_mm256_loadu_si256((const __m256i*)lengths));
+    const __m512i kept = _mm512_sub_epi64(_mm512_sllv_epi64(_mm512_set1_epi64(1), _mm512_slli_epi64(sizes, 3)), _mm512_set1_epi64(1));
+    uint32_t cached[8];
+    _mm256_storeu_si256((__m256i*)cached, _mm512_cvtepi64_epi32(asm_word_registers_vector(_mm512_and_si512(text, kept), sizes)));
+    // Each word's record takes its own: a scatter's eight stores cost more than these on Zen 5.
+    const uint32_t count = (uint32_t)_mm_popcnt_u32(valid);
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        parser->tokens[places[i]].reserved = cached[i];
+    }
+}
+
+// Every token's register, cached in its record, and its kind in its byte of AsmParser.codes (a word's and a string's
+// as 255), eight records at a time. The words of eight bytes or fewer, which alone can name a register, are packed
+// into a queue as they come, and classified eight at a time (asm_cache_words): whole vectors of words, whatever
+// their share of the tokens. Any other token's record keeps the zero its lexer wrote.
 static void asm_cache_registers(AsmParser* parser)
 {
-    uint64_t keys[64];
-    uint64_t lengths[64];
-    uint64_t descriptions[64];
-    uint32_t tokens[64];
-    uint32_t at = 0;
-    while (at < parser->token_count)
+    const uint32_t count = parser->token_count;
+    const uint8_t* source = (const uint8_t*)parser->source.pointer;
+    const uint32_t length = (uint32_t)parser->source.length;
+    const uint32_t tail_first = length < 8 ? 0 : length - 8;
+    uint8_t tail[16] __attribute__((aligned(16)));
+    // No masked load of an empty source: an empty mask at a null address faults nothing but takes an assist.
+    _mm_store_si128((__m128i*)tail, length != 0 ? _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffff, length - tail_first), source + tail_first) : _mm_setzero_si128());
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i fields = _mm512_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28, 0, 0, 0, 0, 0, 0, 0, 0);
+    const __m256i lanes = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    // Seven words may wait when eight more come.
+    uint32_t starts[16] = { 0 };
+    uint32_t lengths[16] = { 0 };
+    uint32_t places[16] = { 0 };
+    uint32_t queued = 0;
+    for (uint32_t at = 0; at < count; at += 8)
     {
-        uint32_t count = 0;
-        for (; at < parser->token_count && count < 64; at += 1)
+        const uint32_t left = count - at;
+        const uint32_t dwords = left >= 8 ? 0xffffffffu : _bzhi_u32(0xffffffffu, 4 * left);
+        const __mmask16 high = (__mmask16)(dwords >> 16);
+        const AsmToken* records = parser->tokens + at;
+        const __m512i first = _mm512_maskz_loadu_epi32((__mmask16)dwords, records);
+        // No load of a second vector past the tokens: a masked load of untouched pages takes a slow path.
+        const __m512i second = high != 0 ? _mm512_maskz_loadu_epi32(high, records + 4) : zero;
+        const __m256i begins = _mm512_castsi512_si256(_mm512_permutex2var_epi32(first, fields, second));
+        const __m256i ends = _mm512_castsi512_si256(_mm512_permutex2var_epi32(first, _mm512_add_epi32(fields, _mm512_set1_epi32(1)), second));
+        const __m256i kinds = _mm512_castsi512_si256(_mm512_permutex2var_epi32(first, _mm512_add_epi32(fields, _mm512_set1_epi32(2)), second));
+        // Eight bytes each time: the codes end on a whole block of 64.
+        _mm_storel_epi64((__m128i*)(parser->codes + at), _mm256_cvtusepi32_epi8(kinds));
+        const __m256i sizes = _mm256_sub_epi32(ends, begins);
+        const __mmask8 words = _mm256_cmpeq_epi32_mask(kinds, _mm256_set1_epi32(BUSTER_ASM_WORD)) & _mm256_cmple_epu32_mask(sizes, _mm256_set1_epi32(8));
+        // Packed in the register and stored whole: a compress to memory is slow.
+        _mm256_storeu_si256((__m256i*)(starts + queued), _mm256_maskz_compress_epi32(words, begins));
+        _mm256_storeu_si256((__m256i*)(lengths + queued), _mm256_maskz_compress_epi32(words, sizes));
+        _mm256_storeu_si256((__m256i*)(places + queued), _mm256_maskz_compress_epi32(words, _mm256_add_epi32(lanes, _mm256_set1_epi32((int)at))));
+        queued += (uint32_t)_mm_popcnt_u32(words);
+        if (queued >= 8)
         {
-            const AsmToken token = parser->tokens[at];
-            const uint32_t length = token.end - token.start;
-            if (token.kind == BUSTER_ASM_WORD && length <= 8)
-            {
-                keys[count] = 0;
-                memcpy(keys + count, parser->source.pointer + token.start, length);
-                lengths[count] = length;
-                tokens[count++] = at;
-            }
-        }
-        for (uint32_t first = 0; first < count; first += 8)
-        {
-            const uint32_t left = count - first;
-            const __mmask8 valid = left >= 8 ? 255 : (1u << left) - 1;
-            const __m512i words = _mm512_maskz_loadu_epi64(valid, keys + first);
-            const __m512i sizes = _mm512_maskz_loadu_epi64(valid, lengths + first);
-            _mm512_mask_storeu_epi64(descriptions + first, valid, asm_word_registers_vector(words, sizes));
-        }
-        for (uint32_t i = 0; i < count; i += 1)
-        {
-            parser->tokens[tokens[i]].reserved = descriptions[i];
+            asm_cache_words(parser, starts, lengths, places, 0xff, tail, tail_first);
+            queued -= 8;
+            _mm256_storeu_si256((__m256i*)starts, _mm256_loadu_si256((const __m256i*)(starts + 8)));
+            _mm256_storeu_si256((__m256i*)lengths, _mm256_loadu_si256((const __m256i*)(lengths + 8)));
+            _mm256_storeu_si256((__m256i*)places, _mm256_loadu_si256((const __m256i*)(places + 8)));
         }
     }
+    if (queued != 0)
+    {
+        asm_cache_words(parser, starts, lengths, places, (__mmask8)_bzhi_u32(0xff, queued), tail, tail_first);
+    }
+}
+
+// `value`'s bytes `by` lanes up, zeros below them.
+static inline __m512i asm_bytes_up(__m512i value, __m512i lanes, uint32_t by)
+{
+    return _mm512_maskz_permutexvar_epi8(~0ull << by, _mm512_sub_epi8(lanes, _mm512_set1_epi8((char)by)), value);
+}
+
+// A bit a token, 64 tokens at a time from their kinds' bytes (AsmParser.codes): the statements' ends, the commas
+// outside every operand delimiter, and the delimiters that fail a statement: one closed with none open, and a
+// statement's end with one still open. The depth before each token is a prefix sum of the block's delimiters over the
+// depth carried in. Nothing but a failing delimiter breaks that sum: it leaves the depth at zero, as a statement's end
+// finds it otherwise, so the tokens after one are summed again from zero. The source's end ends the last statement,
+// and the statements' ends bound the instructions (AsmParser.instruction_capacity).
+static void asm_token_marks(AsmParser* parser)
+{
+    const uint32_t count = parser->token_count + 1;
+    parser->codes[parser->token_count] = '\n';
+    const __m512i lanes = _mm512_set_epi8(63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32,
+                                          31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+    const __m512i one = _mm512_set1_epi8(1);
+    uint32_t depth = 0;
+    uint32_t lines = 0;
+    for (uint32_t first = 0; first < count; first += 64)
+    {
+        const uint32_t left = count - first;
+        const uint64_t valid = left >= 64 ? ~0ull : _bzhi_u64(~0ull, left);
+        const __m512i codes = _mm512_maskz_loadu_epi8(valid, parser->codes + first);
+        const uint64_t line = _mm512_cmpeq_epi8_mask(codes, _mm512_set1_epi8('\n'));
+        const uint64_t comma = _mm512_cmpeq_epi8_mask(codes, _mm512_set1_epi8(','));
+        const uint64_t opened = _mm512_cmpeq_epi8_mask(codes, _mm512_set1_epi8('(')) | _mm512_cmpeq_epi8_mask(codes, _mm512_set1_epi8('[')) | _mm512_cmpeq_epi8_mask(codes, _mm512_set1_epi8('{'));
+        const uint64_t closed = _mm512_cmpeq_epi8_mask(codes, _mm512_set1_epi8(')')) | _mm512_cmpeq_epi8_mask(codes, _mm512_set1_epi8(']')) | _mm512_cmpeq_epi8_mask(codes, _mm512_set1_epi8('}'));
+        uint64_t rest = valid;
+        uint64_t commas = 0;
+        uint64_t faults = 0;
+        while (rest != 0)
+        {
+            const __m512i steps = _mm512_sub_epi8(_mm512_maskz_mov_epi8(opened & rest, one), _mm512_maskz_mov_epi8(closed & rest, one));
+            __m512i sums = _mm512_add_epi8(steps, asm_bytes_up(steps, lanes, 1));
+            sums = _mm512_add_epi8(sums, asm_bytes_up(sums, lanes, 2));
+            sums = _mm512_add_epi8(sums, asm_bytes_up(sums, lanes, 4));
+            sums = _mm512_add_epi8(sums, asm_bytes_up(sums, lanes, 8));
+            sums = _mm512_add_epi8(sums, asm_bytes_up(sums, lanes, 16));
+            sums = _mm512_add_epi8(sums, asm_bytes_up(sums, lanes, 32));
+            // No depth before a token: the block's own sum before it undoes the depth carried in, which a block's 64
+            // tokens can do to a depth of 64 at most.
+            const uint64_t shallow = 0 - (uint64_t)(depth <= 64);
+            const uint64_t zero = _mm512_cmpeq_epi8_mask(_mm512_sub_epi8(sums, steps), _mm512_set1_epi8((char)(0 - depth))) & shallow;
+            const uint64_t failing = rest & ((closed & zero) | (line & ~zero));
+            // The tokens up to the first failing one, which are all of them where none fails.
+            const uint64_t through = _blsmsk_u64(failing);
+            commas |= comma & zero & rest & through;
+            faults |= _blsi_u64(failing);
+            const uint32_t after = depth + (uint32_t)_mm_popcnt_u64(opened & rest) - (uint32_t)_mm_popcnt_u64(closed & rest);
+            depth = failing != 0 ? 0 : after;
+            rest &= ~through;
+        }
+        parser->line_bits[first >> 6] = line;
+        parser->comma_bits[first >> 6] = commas;
+        parser->fault_bits[first >> 6] = faults;
+        lines += (uint32_t)_mm_popcnt_u64(line);
+    }
+    parser->instruction_capacity = lines;
 }

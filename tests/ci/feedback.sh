@@ -48,7 +48,7 @@ pass
 printf 'src/buster/compiler/object_writer.c\n' > "$work/files"
 plan affected
 grep -Fq '== Test the object writer' "$work/selected.tests" || fail 'object consumer lost'
-grep -Fq "== Test the direct path's executables [8 CPUs]" "$work/selected.tests" || fail 'execution consumer lost'
+grep -Fq "== Test the direct path's executables [2 CPUs]" "$work/selected.tests" || fail 'execution consumer lost'
 pass
 printf 'docs/new.md\nnew/shared.h\n' > "$work/files"
 plan affected

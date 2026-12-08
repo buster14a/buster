@@ -157,7 +157,7 @@ jobs:
           trap - EXIT
       - name: Retain the native preparation receipt
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-preparation-${{ needs.resolve.outputs.key }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/bench-install-evidence/
@@ -213,7 +213,7 @@ jobs:
             "$RUNNER_TEMP/bench-native/request/selection.txt" "$BENCH_GROUP" "$RUNNER_TEMP/bench-output"
       - name: Retain raw observations and incomplete outcomes
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-result-${{ needs.resolve.outputs.key }}-${{ matrix.group }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/bench-output/

@@ -1199,6 +1199,221 @@ static void asm_test_bytes(AsmTest* test, const char* source, AtomId atom, const
     asm_test_check(test, same, name, result.error);
 }
 
+// The tokens' cached registers and kinds' bytes (asm_cache_registers) of made sources: words that name registers of
+// every class, short words that name none, words of nine bytes and more, and punctuation, in every mix from no word
+// to words alone, so that the words packed for a classification come from one to many records and wait across them;
+// the source ends in a word, in a newline or in punctuation, and the short ones lie whole in the last eight bytes.
+// Each word of eight bytes or fewer has its register as the grammar reads its spelling (asm_register), or none; any
+// other token has nothing cached; each token's byte is its kind, a word's and a string's 255.
+static void asm_test_register_cache(AsmTest* test, uint64_t* random)
+{
+    static const char* const words[] = {
+        "rax", "eax", "ax", "al", "ah", "r8", "r15d", "r10w", "r9b", "sil", "rsp", "rip", "eip", "xmm0", "xmm31", "ymm15", "zmm7", "k1", "k7", "mm3", "st", "cr0", "dr7", "es", "gs",
+        "RAX", "Xmm5", "r16", "xmm32", "xmm00", "r08", "k8", "mm8", "nop", "mov", "movl", "ret", "a", "x", "label1", "abcdefgh", "12345678", "0x10", ".L1",
+        "abcdefghi", "long_symbol_name", "xmm0xmm0x", "rax_rax_rax", "_ZN3foo3barEv",
+    };
+    static const char punctuation[] = "%$,()[]{}:*+-\n\n";
+    static char source[4096];
+    static uint8_t codes[4096 + 128];
+    for (uint32_t round = 0; round < 6000; round += 1)
+    {
+        const uint32_t tokens = (uint32_t)(asm_test_random(random) % (round < 2000 ? 12 : 300));
+        const uint32_t wordy = (uint32_t)(asm_test_random(random) % 17);
+        const uint32_t ending = (uint32_t)(asm_test_random(random) % 3);
+        uint32_t length = 0;
+        for (uint32_t i = 0; i < tokens || (ending == 0 && i == tokens); i += 1)
+        {
+            const uint64_t value = asm_test_random(random);
+            if (value % 16 < wordy || i == tokens)
+            {
+                // A word, after a space where a word precedes it.
+                const char* word = words[(value >> 8) % BUSTER_ARRAY_LENGTH(words)];
+                const bool spaced = length != 0 && source[length - 1] != '\n' && strchr(punctuation, source[length - 1]) == 0;
+                length += (uint32_t)snprintf(source + length, sizeof(source) - length, "%s%s", spaced ? " " : "", word);
+            }
+            else
+            {
+                source[length++] = punctuation[(value >> 8) % (sizeof(punctuation) - 1)];
+            }
+        }
+        if (ending == 1)
+        {
+            source[length++] = '\n';
+        }
+        test->vector.length = 0;
+        AsmParser parser = { .source = { .pointer = source, .length = length }, .tokens = BUSTER_ARENA_PUSH_ARRAY(&test->vector, AsmToken, length + 4), .codes = codes };
+        bool cached = parser.tokens != 0;
+        bool coded = cached;
+        if (cached)
+        {
+            asm_lex_vector(&parser);
+            // Bytes the cache must write over, the source's end among them.
+            memset(codes, 1, sizeof(codes));
+            asm_cache_registers(&parser);
+            for (uint32_t i = 0; i < parser.token_count; i += 1)
+            {
+                const AsmToken token = parser.tokens[i];
+                const String8 text = { .pointer = source + token.start, .length = token.end - token.start };
+                uint32_t expected = 0;
+                if (token.kind == BUSTER_ASM_WORD && text.length <= 8)
+                {
+                    X86Operand reference = { 0 };
+                    const bool found = asm_register(text, &reference);
+                    expected = BUSTER_ASM_REGISTER_CACHED | (found ? X86_OPERAND_REGISTER | (uint32_t)reference.reg << 8 | (uint32_t)reference.class << 16 | (uint32_t)reference.width << 24 : 0);
+                }
+                cached &= token.reserved == expected;
+                coded &= codes[i] == (token.kind < 255 ? token.kind : 255);
+            }
+        }
+        asm_test_check(test, cached, "each short word's register is cached in its own token, and nothing in any other", 0);
+        asm_test_check(test, coded, "each token's kind is in its byte", 0);
+    }
+}
+
+// A statement's error, by its message and its byte.
+static void asm_test_marks_error(AsmTest* test, const char* source, uint32_t length, const char* message, uint32_t location, const char* name)
+{
+    const AsmResult result = asm_test_pair(test, (String8){.pointer = (char*)source, .length = length}, 0, 0);
+    asm_test_check(test, result.error != 0 && strcmp(result.error, message) == 0 && result.location == location, name, result.error);
+}
+
+// The statements' ends, the operands' commas and the failing delimiters (asm_token_marks), which the parser reads as
+// bits. Through the assembler: an instruction whose operand holds commas inside its delimiters, one whose immediate is
+// 70 parentheses deep (deeper than a block of 64 tokens), and the delimiters' three errors, each after 0 to 140 tokens
+// of other statements, so that the instruction's tokens fall at every place of a block and across two. Then the marks
+// alone, of made token kinds: statements of words, commas and delimiters, with runs of delimiters to 150 deep and, one
+// round in four, to about 256 and 512 deep, whose commas outside every delimiter, delimiters closed with none open and
+// ends with one still open the maker knows as it writes them; a delimiter that fails is followed by more of its
+// statement and by other statements in its block.
+static void asm_test_token_marks(AsmTest* test, uint64_t* random)
+{
+    static const uint8_t nested[] = { 0x8b, 0x4c, 0x58, 0x04 };
+    static const uint8_t deep[] = { 0xb8, 0x01, 0x00, 0x00, 0x00 };
+    for (uint32_t leading = 0; leading <= 140; leading += 1)
+    {
+        char source[2048];
+        uint8_t expected[128];
+        uint32_t length = (uint32_t)snprintf(source, sizeof(source), ".text\n");
+        uint32_t bytes = 0;
+        for (uint32_t i = 0; i < leading / 2; i += 1)
+        {
+            length += (uint32_t)snprintf(source + length, sizeof(source) - length, "nop\n");
+            expected[bytes++] = 0x90;
+        }
+        if (leading & 1)
+        {
+            source[length++] = '\n';
+        }
+        const uint32_t statement = length;
+        memcpy(expected + bytes, nested, sizeof(nested));
+        expected[bytes + sizeof(nested)] = 0xc3;
+        snprintf(source + statement, sizeof(source) - statement, "movl 4(%%rax,%%rbx,2), %%ecx\nret\n");
+        asm_test_bytes(test, source, 1, expected, bytes + sizeof(nested) + 1, "commas inside an operand's delimiters separate no operands");
+        uint32_t end = statement + (uint32_t)snprintf(source + statement, sizeof(source) - statement, "movl $");
+        memset(source + end, '(', 70);
+        source[end + 70] = '1';
+        memset(source + end + 71, ')', 70);
+        const uint32_t closed = end + 141;
+        snprintf(source + closed, sizeof(source) - closed, ", %%eax\nret\n");
+        memcpy(expected + bytes, deep, sizeof(deep));
+        expected[bytes + sizeof(deep)] = 0xc3;
+        asm_test_bytes(test, source, 1, expected, bytes + sizeof(deep) + 1, "an operand 70 delimiters deep is one operand");
+        // One more closed than opened, at the 71st; and one fewer, which the statement's end finds.
+        end = closed + (uint32_t)snprintf(source + closed, sizeof(source) - closed, "), %%eax\nret\n");
+        asm_test_marks_error(test, source, end, "unmatched operand delimiter", closed, "a delimiter closed with none open names its byte, 70 deep before it");
+        end = closed - 1 + (uint32_t)snprintf(source + closed - 1, sizeof(source) - closed + 1, ", %%eax\nmovl 4(%%rax), %%ecx\n");
+        asm_test_marks_error(test, source, end, "unclosed operand delimiter", statement, "a delimiter left open names its instruction, 70 deep");
+        end = statement + (uint32_t)snprintf(source + statement, sizeof(source) - statement, "movl 4)%%rax, %%ecx\nmovl 4(%%rax), %%ecx\n");
+        asm_test_marks_error(test, source, end, "unmatched operand delimiter", statement + 6, "a delimiter closed with none open names its byte");
+        end = statement + (uint32_t)snprintf(source + statement, sizeof(source) - statement, "movl 4(%%rax,%%rbx, %%ecx\nmovl 4(%%rax), %%ecx)\n");
+        asm_test_marks_error(test, source, end, "unclosed operand delimiter", statement, "a delimiter left open names its instruction");
+        end = statement + (uint32_t)snprintf(source + statement, sizeof(source) - statement, "movl ,%%eax)\n");
+        asm_test_marks_error(test, source, end, "empty operand or too many operands", statement, "an empty operand before a delimiter closed with none open is the error");
+        end = statement + (uint32_t)snprintf(source + statement, sizeof(source) - statement, "movl %%eax,,(%%ecx\n");
+        asm_test_marks_error(test, source, end, "empty operand or too many operands", statement, "an empty operand before a delimiter left open is the error");
+        // Nothing after a delimiter closed with none open is read: not an empty operand, nor the end it leaves empty.
+        end = statement + (uint32_t)snprintf(source + statement, sizeof(source) - statement, "movl 4),,%%eax\n");
+        asm_test_marks_error(test, source, end, "unmatched operand delimiter", statement + 6, "a delimiter closed with none open is the error before an empty operand after it");
+        end = statement + (uint32_t)snprintf(source + statement, sizeof(source) - statement, "movl %%eax,)\n");
+        asm_test_marks_error(test, source, end, "unmatched operand delimiter", statement + 10, "a delimiter closed with none open where an operand starts names its byte");
+        end = statement + (uint32_t)snprintf(source + statement, sizeof(source) - statement, "movl %%eax,%%ecx]\n");
+        asm_test_marks_error(test, source, end, "unmatched operand delimiter", statement + 14, "a delimiter closed with none open after the last operand names its byte");
+    }
+    enum { TOKENS = 1024, WORDS = TOKENS / 64 + 1 };
+    static uint8_t codes[WORDS * 64];
+    static const uint8_t opening[] = { '(', '[', '{' };
+    static const uint8_t closing[] = { ')', ']', '}' };
+    for (uint32_t round = 0; round < 4000; round += 1)
+    {
+        uint64_t lines[WORDS] = { 0 };
+        uint64_t commas[WORDS] = { 0 };
+        uint64_t faults[WORDS] = { 0 };
+        uint64_t marked_lines[WORDS];
+        uint64_t marked_commas[WORDS];
+        uint64_t marked_faults[WORDS];
+        const uint32_t count = (uint32_t)(asm_test_random(random) % (TOKENS + 1));
+        // How often a statement ends, and how often a delimiter opens against closes: the rounds differ in depth.
+        const uint32_t ends = 2 + (uint32_t)(asm_test_random(random) % 40);
+        const uint32_t opens = 1 + (uint32_t)(asm_test_random(random) % 5);
+        // One round in four nests to where a byte's count of the open delimiters comes round, 256 and 512 deep, and
+        // stays about there: no comma, statement's end or delimiter closed that deep is one with none open.
+        const bool deep = round % 4 == 0;
+        uint32_t depth = 0;
+        uint32_t run = 0;
+        uint32_t statements = 1;
+        for (uint32_t at = 0; at <= count; at += 1)
+        {
+            const uint64_t value = asm_test_random(random);
+            const uint32_t choice = (uint32_t)(value % 16);
+            const uint64_t bit = UINT64_C(1) << (at & 63);
+            uint8_t code = 255;
+            if (at == count || (run == 0 && (value >> 8) % ends == 0))
+            {
+                // A statement's end, the source's among them: it fails with a delimiter open.
+                code = '\n';
+                lines[at >> 6] |= bit;
+                faults[at >> 6] |= depth != 0 ? bit : 0;
+                statements += at < count ? 1 : 0;
+                depth = 0;
+            }
+            else if (run != 0 || choice < opens)
+            {
+                // A delimiter opened, and at times the first of a run of them.
+                code = opening[(value >> 16) % 3];
+                depth += 1;
+                const uint32_t landing = ((value >> 40) % 4 == 0 ? 508u : 252u) + (uint32_t)((value >> 32) % 8);
+                const uint32_t length = deep ? (landing > depth ? landing - depth : 0) : (uint32_t)((value >> 32) % 150);
+                run = run != 0 ? run - 1 : (value >> 20) % (deep ? 4 : 64) == 0 ? length : 0;
+            }
+            else if (choice < 6)
+            {
+                // A delimiter closed, of any kind: it fails with none open, and leaves none open.
+                code = closing[(value >> 16) % 3];
+                faults[at >> 6] |= depth == 0 ? bit : 0;
+                depth -= depth != 0 ? 1 : 0;
+            }
+            else if (choice < 10)
+            {
+                code = ',';
+                commas[at >> 6] |= depth == 0 ? bit : 0;
+            }
+            else if (choice < 12)
+            {
+                code = (uint8_t)"%$:*+-"[(value >> 16) % 6];
+            }
+            codes[at] = code;
+        }
+        // The source's end is the marks' to write.
+        codes[count] = 0;
+        AsmParser parser = { .token_count = count, .codes = codes, .line_bits = marked_lines, .comma_bits = marked_commas, .fault_bits = marked_faults };
+        asm_token_marks(&parser);
+        const uint32_t words = count / 64 + 1;
+        asm_test_check(test, memcmp(marked_lines, lines, words * sizeof(uint64_t)) == 0 && parser.instruction_capacity == statements, "the statements' ends are marked and counted", 0);
+        asm_test_check(test, memcmp(marked_commas, commas, words * sizeof(uint64_t)) == 0, "the commas outside every delimiter are marked", 0);
+        asm_test_check(test, memcmp(marked_faults, faults, words * sizeof(uint64_t)) == 0, "the failing delimiters are marked", 0);
+    }
+}
+
 // Code padding of every length to 135 bytes, and of 200 and 255, after an instruction and after data: GNU as pads with
 // its NOPs, starts with a nop after data and jumps over the rest past 87 bytes. Then fills of 0x90 and 0xcc, maximum
 // skips, padding that follows padding, and each section keeping its own last statement across section changes.
@@ -2050,6 +2265,10 @@ static int run_assembler_tests(int count, char** arguments)
         }
         asm_test_lex_guard(&test);
         test.digesting = false;
+        uint64_t marks_random = random;
+        asm_test_token_marks(&test, &marks_random);
+        uint64_t cache_random = random;
+        asm_test_register_cache(&test, &cache_random);
         asm_test_linked_section_names(&test);
         asm_test_line_directories(&test);
         if (seed == 1 && fuzz == 2000)

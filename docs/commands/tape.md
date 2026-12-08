@@ -973,7 +973,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 713 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 725 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -984,13 +984,13 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write printing what the full pipeline prints; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 713 (567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
+  files") holds `tests/` at 0 and 725 (713 until #4352's unit, which joins the tests/ tree, took 1; 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
   pragmas and the fixtures merged meanwhile took 39, 639 until #4248's pack, eval_method, `__builtin_constant_p` and
   weak alias forms took 12, 651 before #4403's two said units, 653 until #4383, whose catalog's silent library
   declarations it took with the units written since, 673 until the units written since then took 33, 706 until #4351's
   attribute units, 709 after them, 711 with #4377's atomic-alignment units `void-pointer-cast.c` and
   `cas16-aligned-list.c`, in 5,715 files, and 713 with #4345's two, its `tests/tape/pretty-function/signatures.c`
-  among them) and c-testsuite's programs at 0 and 197: since step 1's checks
+  among them, and 725 now, 11 of them #4293's writing fortify fixtures) and c-testsuite's programs at 0 and 197: since step 1's checks
   (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
@@ -1017,7 +1017,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 712 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two; an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 724 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two; an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
   and 197 (with `-g --tape` too; 198 until #4383's `00025.c` left, as above), musl's `src/` at 0 and 1,372 with its
   build's options (1,153 silent units and the 219 whose `-S` says what their `-c` says, #4403), and SQLite's
@@ -1211,6 +1211,25 @@ is one test where the code is hot, without a branch inside, and a cold function 
   under `tests/tape/shufflevector/` put each call in one.
 - **Addresses and strings**: an array's or a function's designator, or `&x`, as a truth or compared with null (not a
   string literal's, not a weak symbol's), and a string literal compared or added to.
+- **Fortified memory and string calls** (#4293, `tape_cc_fortify_call`): a call of `memcpy`, `memmove`, `mempcpy`,
+  `memset`, `strcpy`, `stpcpy`, `strcat`, `strncpy`, `stpncpy` or `strncat` leaves where clang's `-Wfortify-source`
+  could print. The destination must name an object whose extent the path knows, as the full pipeline sizes it
+  (`check_common_call_object`): a local of the frame (its binding, found through the frame register), a global (its
+  symbol's size), or a global reached through its symbol's address in a register (the GOT's, for a global the unit
+  doesn't bind: `IND` keeps the symbol). A constant length, or a string literal source's length to its NUL, that is
+  more than the bytes left leaves. A destination that names no object (a pointer read, a member through a pointer), a
+  dynamic length and a source that is not a literal stay on the path. `tests/tape/fortify/` holds the issue's units
+  and the controls that stay on the path.
+  The destination's object is found as far as the path knows it: a local of the frame (its binding, through the frame
+  register: the least bytes left in the bindings it is inside, or zero when it is inside none and ends just past one),
+  a global (its symbol's size), a global reached through its symbol's address in a register (the GOT's, for a global
+  the unit doesn't bind: `IND` keeps the symbol), and an over-aligned local (`IND_SLOT`, whose address decays from its
+  slot): an unknown destination leaves when the length is more than the smallest over-aligned local's size.
+  Residual, silent where the full pipeline warns, and not in `tests/` (which compares the two): the path has no
+  provenance through pointer arithmetic. (1) An address one past an object that is followed by another object's start
+  (a local array's end where a neighbour or a parameter's slot begins) is taken as that neighbour's. (2) Arithmetic on a
+  global array's address decays to a register with no object, so `gbuf + 4` past `char gbuf[4]` stays silent. A
+  compound literal's address is unknown and silent, which the full pipeline's check is too.
 - **Precedence** (`TapeCC.last`'s shapes): `-Wparentheses`' bitwise and comparison mix and its assignment as a
   condition, `-Wshift-op-parentheses`, `-Wlogical-not-parentheses`, `-Wparentheses-equality` (unless a macro's
   body wrote the parenthesis, which the front marks), clang 23's chained comparison error, and a conditional whose

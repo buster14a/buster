@@ -11,6 +11,9 @@ launcher=$root/bin/ccache
 release=ccache-4.14.4-linux-x86_64-glibc
 release_sha=239cfd2344a3de92629c7a517fea55f6d81f72bfcfae16075e6415628a57202a
 max_parents=8
+download_timeout=${BUSTER_PARENT_DOWNLOAD_TIMEOUT:-90s}
+download_attempts=${BUSTER_PARENT_DOWNLOAD_ATTEMPTS:-2}
+download_backoff=${BUSTER_PARENT_DOWNLOAD_BACKOFF:-5s}
 
 # A depth-one checkout still has the full commit object. Its first parent follows the tree header.
 first_parent()
@@ -93,6 +96,7 @@ ancestor_distance()
 restore_parent()
 {
     local parent=$1 repo sha run attempt row id digest extra entry key depth checker=
+    local try status bytes reason verified=0
     local receipt="${BUSTER_HOSTED_OFFLINE:?}/parent-objects/$BUSTER_SANITIZER"
     local api="repos/${GITHUB_REPOSITORY:?}/actions"
     [ -f "$receipt" ] && [ "${BUSTER_SANITIZER_OPTIMIZATION:?}" = 3 ] || return 1
@@ -100,8 +104,39 @@ restore_parent()
     [[ -z $extra && $repo = "$GITHUB_REPOSITORY_ID" && $sha =~ ^[0-9a-f]{40}$ && $row = "$BUSTER_SANITIZER" &&
        $run =~ ^[0-9]+$ && $run != "${GITHUB_RUN_ID:?}" && $attempt =~ ^[0-9]+$ && $id =~ ^[0-9]+$ && $digest =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
     depth=$(ancestor_distance "$parent" "$sha" "${receipt%/*}") || return 1
-    timeout 35s gh api "$api/artifacts/$id/zip" > "$root/parent.zip" 2>/dev/null || return 1
-    printf '%s  %s\n' "${digest#sha256:}" "$root/parent.zip" | sha256sum --check --status || return 1
+    for ((try = 1; try <= download_attempts; try++)); do
+        rm -f -- "$root/parent.zip" "$root/download.err"
+        status=0
+        timeout "$download_timeout" gh api "$api/artifacts/$id/zip" > "$root/parent.zip" 2> "$root/download.err" || status=$?
+        if [ "$status" -eq 0 ] && printf '%s  %s\n' "${digest#sha256:}" "$root/parent.zip" | sha256sum --check --status; then
+            verified=1
+            break
+        fi
+        bytes=0
+        if [ -f "$root/parent.zip" ]; then
+            bytes=$(wc -c < "$root/parent.zip" | tr -d '[:space:]')
+        fi
+        reason=''
+        if [ -s "$root/download.err" ]; then
+            IFS= read -r reason < "$root/download.err" || true
+        fi
+        if [ "$status" -eq 124 ]; then
+            printf 'Parent object archive %s download attempt %d/%d timed out after %s (%s bytes%s).\n' \
+                "$id" "$try" "$download_attempts" "$download_timeout" "$bytes" "${reason:+: $reason}"
+        elif [ "$status" -ne 0 ]; then
+            printf 'Parent object archive %s download attempt %d/%d failed (exit %d, %s bytes%s).\n' \
+                "$id" "$try" "$download_attempts" "$status" "$bytes" "${reason:+: $reason}"
+        else
+            printf 'Parent object archive %s download attempt %d/%d failed SHA-256 verification (%s bytes).\n' \
+                "$id" "$try" "$download_attempts" "$bytes"
+        fi
+        rm -f -- "$root/parent.zip" "$root/download.err"
+        if ((try < download_attempts)) && [ "$download_backoff" != 0 ] && [ "$download_backoff" != 0s ]; then
+            sleep "$download_backoff"
+        fi
+    done
+    rm -f -- "$root/download.err"
+    [ "$verified" -eq 1 ] || return 1
     # The publisher exports regular, self-contained result records. No cache configuration, manifests or inode cache.
     unzip -Z1 "$root/parent.zip" > "$root/entries" || return 1
     [ -s "$root/entries" ] || return 1

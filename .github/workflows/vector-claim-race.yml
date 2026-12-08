@@ -100,7 +100,7 @@ jobs:
       - name: Upload the control's name with every other racer
         id: control
         continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: race-${{ github.run_attempt }}-control
           path: ${{ runner.temp }}/race/record
@@ -109,7 +109,7 @@ jobs:
           retention-days: 7
 
       - name: Publish the racer's verdict
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vector-O0-${{ github.run_attempt }}-probe-1-${{ matrix.racer }}-${{ steps.wait.outputs.yes }}
           path: ${{ runner.temp }}/race/record
@@ -146,7 +146,7 @@ jobs:
             cat "$RUNNER_TEMP/race/outcomes"
 
       - name: Publish the racer's outcome
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: race-${{ github.run_attempt }}-racer-${{ matrix.racer }}
           path: ${{ runner.temp }}/race/outcomes
@@ -156,7 +156,7 @@ jobs:
 
       - name: Record the racer's REST requests
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vector-O0-${{ github.run_attempt }}-rest-draw-1-${{ matrix.racer }}
           path: ${{ runner.temp }}/vector-rest/*.tsv
@@ -201,7 +201,7 @@ jobs:
             cat "$RUNNER_TEMP/vector-assignment"
 
       - name: Publish the assignment
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.assign.outputs.name }}
           path: ${{ runner.temp }}/vector-assignment
@@ -211,7 +211,7 @@ jobs:
 
       - name: Record the race collector's REST requests
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vector-O0-${{ github.run_attempt }}-rest-collect-1
           path: ${{ runner.temp }}/vector-rest/*.tsv
@@ -233,7 +233,7 @@ jobs:
         shell: bash
     steps:
       - name: Download the racers' outcomes
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: race-${{ github.run_attempt }}-racer-*
           path: ${{ runner.temp }}/race

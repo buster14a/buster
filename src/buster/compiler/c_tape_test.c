@@ -105,6 +105,46 @@ static const TapeTestOrder tape_test_orders[] = {
 
 static const TapeTestRefusal tape_test_refusals[] = {
     {
+        .name = "_Alignas below an array local's type alignment (#4330)",
+        .source_path = "tests/tape/alignas-atomic/local-array.c",
+        .reason = "_Alignas asking less than the type's alignment",
+    },
+    {
+        .name = "_Alignas below a static local's type alignment (#4330)",
+        .source_path = "tests/tape/alignas-atomic/static-local.c",
+        .reason = "_Alignas asking less than the type's alignment",
+    },
+    {
+        .name = "_Alignas below a member's type alignment (#4330)",
+        .source_path = "tests/tape/alignas-atomic/member.c",
+        .reason = "_Alignas asking less than the type's alignment",
+    },
+    {
+        .name = "_Alignas of a type name below the local's type alignment (#4330)",
+        .source_path = "tests/tape/alignas-atomic/type-form.c",
+        .reason = "_Alignas asking less than the type's alignment",
+    },
+    {
+        .name = "_Atomic on a function type (#4330)",
+        .source_path = "tests/tape/alignas-atomic/atomic-function.c",
+        .reason = "_Atomic",
+    },
+    {
+        .name = "_Atomic on an incomplete type (#4330)",
+        .source_path = "tests/tape/alignas-atomic/atomic-incomplete.c",
+        .reason = "_Atomic",
+    },
+    {
+        .name = "_Atomic on an array type in a parameter (#4330)",
+        .source_path = "tests/tape/alignas-atomic/atomic-array-parameter.c",
+        .reason = "_Atomic",
+    },
+    {
+        .name = "_Atomic on an array typedef (#4330)",
+        .source_path = "tests/tape/alignas-atomic/atomic-array-typedef.c",
+        .reason = "_Atomic",
+    },
+    {
         .name = "va_end without its argument (#4291)",
         .source_path = "tests/tape/variadic-builtins/end-no-argument.c",
         .reason = "a variadic builtin without its arguments",
@@ -798,6 +838,96 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source_path = "tests/tape/specifiers/packed-arguments.c",
         .reason = "a packed attribute with arguments",
         .loud_too = true,
+    },
+    {
+        .name = "memcpy of four bytes into a two-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/memcpy.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "memmove of four bytes into a two-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/memmove.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "memset of four bytes into a two-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/memset.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "strcpy of a four-byte literal into a two-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/strcpy.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "strncpy of four bytes into a two-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/strncpy.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "strcat of a four-byte literal onto a two-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/strcat.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "memcpy of four bytes at an offset into a four-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/offset.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a memset past a member array leaves (#4293)",
+        .source_path = "tests/tape/fortify/member-overrun.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a memset past a global array leaves (#4293)",
+        .source_path = "tests/tape/fortify/global-overrun.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a memset one byte past a struct leaves (#4293)",
+        .source_path = "tests/tape/fortify/struct-overrun.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a strcpy of a five-byte literal into a four-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/strcpy-literal.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a strcat of a five-byte literal onto a two-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/strcat-overrun.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a memset of one byte from one past an array leaves (#4293)",
+        .source_path = "tests/tape/fortify/one-past-alone.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a memset of five bytes into an over-aligned four-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/over-aligned-memset.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a strcpy of a seven-byte literal into an over-aligned four-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/over-aligned-strcpy.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
     },
     {
         .name = "_Alignas on a bit-field (#4332)",

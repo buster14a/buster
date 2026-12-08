@@ -161,6 +161,11 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
                        : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
     cc->tag_marks = compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)id_cap * 4u, 64u)
                             : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
+    cc->frame_idents = compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)id_cap * 4u, 64u)
+                               : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
+    cc->frame_capacity = id_cap;
+    cc->frame_count = 0;
+    cc->frame_overflow = false;
     cc->attribute_actions = compact ? (uint8_t*)tape_arena_bump(arena, id_cap, 64u)
                                     : (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_IDENT_SLOTS_MAX);
     cc->globals = compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)id_cap * 4u, 64u)
@@ -4512,6 +4517,7 @@ static __attribute__((noinline, cold)) void tape_cc_overaligned_local(TapeCC* cc
         cc->aligned_locals[cc->aligned_local_count] = (struct TapeAlignedLocal){ .slot = address_slot, .room = room, .align = align, .undo = cc->undo_count };
         cc->aligned_local_count += 1;
         cc->aligned_init_undo = cc->undo_count;
+        cc->overaligned_locals += 1;
     }
 }
 
@@ -6784,6 +6790,12 @@ static bool tape_cc_declaration(TapeCC* cc)
                                         spec.storage == TAPE_STORAGE_EXTERN ? TAPE_SUBJECT_EXTERN :
                                         local && spec.storage != TAPE_STORAGE_STATIC ? TAPE_SUBJECT_AUTOMATIC : TAPE_SUBJECT_OBJECT;
             tape_cc_attribute_subject(cc, declared_flags, type, subject, (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0);
+        }
+        if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_ALIGNAS) != 0, 0) && spec.storage != TAPE_STORAGE_TYPEDEF &&
+            cls != TAPE_CLASS_FUNCTION && wanted_align != 0 && wanted_align < tape_cc_align(cc, type))
+        {
+            // A local or static local asking less than its type's alignment: clang's error, as at file scope (#4330).
+            tape_cc_bail(cc, "_Alignas asking less than the type's alignment");
         }
         if (name == 0)
         {
@@ -9460,6 +9472,8 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->function_type = type;
     cc->function_start = start;
     cc->locals = 0;
+    cc->frame_count = 0;
+    cc->frame_overflow = false;
     cc->temps = 0;
     cc->frame_max = 0;
     cc->out_args_max = 0;

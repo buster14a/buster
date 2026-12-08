@@ -150,6 +150,7 @@ case/GCC dependency missing #2cb9e1a648cb3913	9930e62d6a8e3a35
 case/GCC poison #f8998f9114fc2648	d7b781a1ba1e37bd
 case/GCC poison used #37c6aee1757cb667	8995a8d07b0d5a7d
 case/GNU comma and __VA_OPT__ #e9081d51439851cc	0f46a1b455ffe565
+case/GNU comma paste with a non-empty argument takes the argument's white space (#4352) #90b88e9ce42fd14e	4cedd0bbf1e782fb
 case/GNU's comma before __VA_OPT__ past empty arguments #d3c5769878549354	8ea39db15182940c
 case/GNU's comma before __VA_OPT__ past empty arguments, stringized #32db68a0f3a4f085	4409feb993c1c284
 case/GNU's comma paste after an argument #bda2125ab2fa37de	9860fa83a4ec40e2
@@ -636,6 +637,7 @@ compile/GCC dependency missing #2cb9e1a648cb3913	9930e62d6a8e3a35
 compile/GCC poison #f8998f9114fc2648	d7b781a1ba1e37bd
 compile/GCC poison used #37c6aee1757cb667	8995a8d07b0d5a7d
 compile/GNU comma and __VA_OPT__ #e9081d51439851cc	74d32095c47ba3e5
+compile/GNU comma paste with a non-empty argument takes the argument's white space (#4352) #90b88e9ce42fd14e	4fa10a62f464b13b
 compile/GNU's comma before __VA_OPT__ past empty arguments #d3c5769878549354	bb5cfe5b92b14a0c
 compile/GNU's comma before __VA_OPT__ past empty arguments, stringized #32db68a0f3a4f085	eb21acafc0a0b184
 compile/GNU's comma paste after an argument #bda2125ab2fa37de	fc898b7b58f1cee2
@@ -1200,6 +1202,7 @@ print/GCC dependency #b15cccb2090957ab	08f0de07b58d2b17
 print/GCC poison #f8998f9114fc2648	08f0de07b58d2b17
 print/GCC poison used #37c6aee1757cb667	08d59e07b575f69f
 print/GNU comma and __VA_OPT__ #e9081d51439851cc	cf4518df53a05008
+print/GNU comma paste with a non-empty argument takes the argument's white space (#4352) #90b88e9ce42fd14e	0a3949cade9fd1fe
 print/GNU's comma before __VA_OPT__ past empty arguments #d3c5769878549354	ddf754605eb3baec
 print/GNU's comma before __VA_OPT__ past empty arguments, stringized #32db68a0f3a4f085	107ea0f7059df487
 print/GNU's comma paste after an argument #bda2125ab2fa37de	ede798bf40fcb9ff
