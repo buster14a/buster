@@ -178,12 +178,18 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
         cc->member_buckets = (TapeMemberBucket*)tape_arena_bump(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_FIRST * sizeof(TapeMemberBucket), 64u);
         cc->member_buckets_other = (TapeMemberBucket*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket));
         cc->member_buckets_spare = (TapeMemberBucket*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket));
+        cc->member_indexes = (uint32_t*)tape_arena_bump(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_FIRST * 4u * 4u, 64u);
+        cc->member_indexes_other = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u);
+        cc->member_indexes_spare = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u);
     }
     else
     {
         cc->member_buckets = (TapeMemberBucket*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket));
         cc->member_buckets_other = (TapeMemberBucket*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket));
         cc->member_buckets_spare = NULL;
+        cc->member_indexes = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u);
+        cc->member_indexes_other = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u);
+        cc->member_indexes_spare = NULL;
     }
     cc->member_bucket_mask = BUSTER_TAPE_MEMBER_BUCKETS_FIRST - 1u;
     cc->params = compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)param_cap * 4u, 64u)
@@ -226,7 +232,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
     cc->census_params = (uint32_t*)tape_arena_bump(arena, ((uint64_t)BUSTER_TAPE_PARAM_NAMES + 16u) * 4u, 64u);
     const bool scanned = tape_cc_scan_init(&cc->window_scan, arena, BUSTER_TAPE_WINDOW_PAIRS_MAX);
     cc->scan = &cc->window_scan;
-    bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->tag_marks != NULL && cc->attribute_actions != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_buckets != NULL && cc->member_buckets_other != NULL && (!compact || cc->member_buckets_spare != NULL) &&
+    bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->tag_marks != NULL && cc->attribute_actions != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_buckets != NULL && cc->member_buckets_other != NULL && (!compact || cc->member_buckets_spare != NULL) && cc->member_indexes != NULL && cc->member_indexes_other != NULL && (!compact || cc->member_indexes_spare != NULL) &&
               cc->params != NULL && cc->param_names != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->label_indices != NULL && cc->label_refs != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL &&
               cc->f80_values != NULL && cc->sym_targets != NULL && cc->census != NULL && cc->census_params != NULL && scanned;
 #if BUSTER_TAPE_DWARF
@@ -936,24 +942,9 @@ static void tape_cc_init_designate(TapeCC* cc, TapeInitFrame* frames, uint32_t* 
     {
         TapeInitFrame* const f = frames + *depth - 1u;
         const TapeType* const record = cc->types + (f->type >> BUSTER_TAPE_TYPE_SHIFT);
-        const uint64_t slot = f->is_array ? 0u : tape_cc_member_find(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, name);
-        uint32_t index = record->count;
-        if (slot != 0)
-        {
-            // The direct member that is it, or else the anonymous record that holds it.
-            for (uint32_t m = 0; m < record->count && index == record->count; m += 1)
-            {
-                index = cc->members[record->first + m].name == name ? m : index;
-            }
-            for (uint32_t m = 0; m < record->count && index == record->count; m += 1)
-            {
-                const TapeMember* const member = cc->members + record->first + m;
-                if (member->name == 0 && tape_cc_class(cc, member->type) == TAPE_CLASS_RECORD && tape_cc_member_find(cc, member->type >> BUSTER_TAPE_TYPE_SHIFT, name) != 0)
-                {
-                    index = m;
-                }
-            }
-        }
+        // The member's index, from the member table: its own, or the anonymous member that holds it (#4387).
+        const uint32_t found = f->is_array ? UINT32_MAX : tape_cc_member_index_of(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, name);
+        const uint32_t index = found != UINT32_MAX ? found : record->count;
         if (index == record->count)
         {
             tape_cc_bail(cc, "a member designator that names no member");
@@ -6494,7 +6485,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                 copy.size = (copy.size + wanted_align - 1u) & ~(wanted_align - 1u);
                 copy.abi = copy.size > 16u ? BUSTER_TAPE_ABI_MEMORY : copy.abi;
                 const uint32_t aligned = tape_cc_type_new(cc, copy, TAPE_CLASS_RECORD);
-                tape_cc_members_flatten(cc, aligned >> BUSTER_TAPE_TYPE_SHIFT, type, 0, (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_PACKED) != 0);
+                tape_cc_members_flatten(cc, aligned >> BUSTER_TAPE_TYPE_SHIFT, type, 0, (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_PACKED) != 0, UINT32_MAX);
                 type = aligned | (type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS);
             }
             else if (wanted_align > tape_cc_align(cc, type) && cls != TAPE_CLASS_UNSUPPORTED)
