@@ -973,7 +973,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 729 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 744 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -984,13 +984,13 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write printing what the full pipeline prints; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 729 (713 until #4352's unit, which joins the tests/ tree, took 1; 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
+  files") holds `tests/` at 0 and 744 (713 until #4352's unit, which joins the tests/ tree, took 1; 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
   pragmas and the fixtures merged meanwhile took 39, 639 until #4248's pack, eval_method, `__builtin_constant_p` and
   weak alias forms took 12, 651 before #4403's two said units, 653 until #4383, whose catalog's silent library
   declarations it took with the units written since, 673 until the units written since then took 33, 706 until #4351's
   attribute units, 709 after them, 711 with #4377's atomic-alignment units `void-pointer-cast.c` and
   `cas16-aligned-list.c`, in 5,715 files, and 713 with #4345's two, its `tests/tape/pretty-function/signatures.c`
-  among them, 725 with #4293's 11 writing fortify fixtures, and 729 now, #4245's weakref and static alias units) and c-testsuite's programs at 0 and 197: since step 1's checks
+  among them, 725 with #4293's 11 writing fortify fixtures, 729 with #4245's weakref and static alias units, and 744 now, #4245's 15 musttail units) and c-testsuite's programs at 0 and 197: since step 1's checks
   (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
@@ -1017,7 +1017,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 728 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4245's four; an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 743 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4245's four, 728 until its 15 musttail units; an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
   and 197 (with `-g --tape` too; 198 until #4383's `00025.c` left, as above), musl's `src/` at 0 and 1,372 with its
   build's options (1,153 silent units and the 219 whose `-S` says what their `-c` says, #4403), and SQLite's
@@ -1098,6 +1098,17 @@ weakref in a block, without a name, of a name with external linkage, on a defini
 `used`, a section or an asm label, of a name already used, defined, tentative or thread-local, of an incomplete
 object, a declaration of its name after it, a function's weakref of an object or the other way, and any under `-g`.
 `[[gnu::weakref]]`'s units (two in `tests/`) wait for the standard attribute syntax at file scope.
+
+**musttail** (#4245, `tape_cc_musttail`, `tape_cc_tail_call`). `__attribute__((musttail)) return f(x);` is a jump: the
+call's arguments are placed as for the common call (at most six general values), then the homes' registers are
+restored, `leave`, and `jmp` to the callee (a pointer's callee first in `r11`), so a recursion of any depth keeps one
+frame, as clang's does. A function with one keeps every home the census chose (its restores aren't trimmed). The return's
+expression must be one call, after any `__extension__` and parentheses around it: a name or a parenthesized callee,
+postfix operators, the call. The callee's signature must be the caller's up to qualifiers at any level (clang's
+`hasSimilarType`). These leave: another signature, a variadic or unprototyped one, a call in an argument or anything
+around the call, a callee the common call doesn't place (an indexed table's, records, floats, more than six arguments),
+a cleanup in scope, a statement expression, the attribute on a declaration or on a statement but a return, and the
+typed stream's sink, which doesn't follow it. `[[clang::musttail]]` waits for the standard attribute syntax.
 
 **Left listed**, with why:
 

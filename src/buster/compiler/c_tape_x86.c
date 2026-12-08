@@ -902,6 +902,7 @@ struct TapeCC
     uint32_t array_params;     // ... and declared as arrays
     uint32_t const_params;     // ... and that are pointers const themselves (BUSTER_TAPE_VALUE_OWN_CONST)
     bool function_noreturn;    // the function being compiled is noreturn: a return, or its end reached, leaves (#3820)
+    uint8_t musttail;          // inside a musttail return (tape_cc_musttail, #4245): 1, and 2 once its call is a jump
     bool function_popcnt;      // the command-line target permits POPCNT and this function has no target override
     // Target features (#3820): beside each function symbol its always_inline, flatten and target attributes, the last
     // one's features (BUSTER_TAPE_TARGET_*) and its string's index from 1 (the high half); the unit's features and the

@@ -7082,6 +7082,127 @@ static __attribute__((noinline, cold)) void tape_cc_dangling_else(TapeCC* cc, Ta
     }
 }
 
+// Whether a musttail return's expression, from the token after `return` (at cc->pos) to its `;`, is one call: after
+// any `__extension__` and parentheses around the whole, a name or a parenthesized expression that isn't a type name,
+// then postfix operators (`[...]`, `.`, `->`), then the call's parentheses. No other call is in it (no `(` after a
+// name, a `)` or a `]` but the call's own), so the return's first call is it (tape_cc_tail_call). Wider than clang:
+// a cast of a call's operand, or a call in an argument, leaves.
+static __attribute__((noinline, cold)) bool tape_cc_musttail_shape(TapeCC* cc)
+{
+    // The `;`, and each token's depth on the way.
+    uint32_t end = 1;
+    uint32_t depth = 0;
+    bool ok = true;
+    while (ok && !(tape_cc_peek(cc, end) == TAPE_SEMI && depth == 0))
+    {
+        const uint32_t kind = tape_cc_peek(cc, end);
+        ok = kind != TAPE_EOF && kind != TAPE_END && end < 4096u;
+        depth += (uint32_t)(kind == TAPE_LPAREN || kind == TAPE_LBRACKET || kind == TAPE_LBRACE);
+        depth -= (uint32_t)((kind == TAPE_RPAREN || kind == TAPE_RBRACKET || kind == TAPE_RBRACE) && depth != 0);
+        end += 1;
+    }
+    uint32_t low = 1;
+    uint32_t high = end - 1u;
+    while (ok && low < high && tape_cc_peek(cc, low) == TAPE_KW_EXTENSION)
+    {
+        low += 1;
+    }
+    bool wrapped = true;
+    while (ok && wrapped && low < high && tape_cc_peek(cc, low) == TAPE_LPAREN && tape_cc_peek(cc, high) == TAPE_RPAREN && !tape_cc_starts_type_at(cc, low + 1u))
+    {
+        // Parentheses around the whole: the `(` at low closes at high.
+        uint32_t open = 0;
+        uint32_t at = low;
+        bool closed_before = false;
+        while (at <= high && !closed_before)
+        {
+            const uint32_t kind = tape_cc_peek(cc, at);
+            open += (uint32_t)(kind == TAPE_LPAREN);
+            open -= (uint32_t)(kind == TAPE_RPAREN);
+            closed_before = open == 0 && at != high;
+            at += 1;
+        }
+        wrapped = !closed_before;
+        low += wrapped;
+        high -= wrapped;
+    }
+    uint32_t calls = 0;
+    uint32_t top_call = 0;
+    uint32_t previous = TAPE_KW_RETURN;
+    depth = 0;
+    ok = ok && low <= high && (tape_cc_peek(cc, low) == TAPE_IDENT || (tape_cc_peek(cc, low) == TAPE_LPAREN && !tape_cc_starts_type_at(cc, low + 1u)));
+    for (uint32_t at = low; at <= high && ok; at += 1)
+    {
+        const uint32_t kind = tape_cc_peek(cc, at);
+        if (kind == TAPE_LPAREN && (previous == TAPE_IDENT || previous == TAPE_RPAREN || previous == TAPE_RBRACKET))
+        {
+            calls += 1;
+            top_call = depth == 0 ? at : top_call;
+        }
+        // At the top level only postfix operators and their names join the callee.
+        ok = depth != 0 || kind == TAPE_IDENT || kind == TAPE_LPAREN || kind == TAPE_RPAREN || kind == TAPE_LBRACKET || kind == TAPE_RBRACKET ||
+             kind == TAPE_DOT || kind == TAPE_ARROW;
+        depth += (uint32_t)(kind == TAPE_LPAREN || kind == TAPE_LBRACKET);
+        depth -= (uint32_t)((kind == TAPE_RPAREN || kind == TAPE_RBRACKET) && depth != 0);
+        previous = kind;
+    }
+    return ok && calls == 1 && top_call != 0 && tape_cc_peek(cc, high) == TAPE_RPAREN;
+}
+
+// A musttail return (#4245): `__attribute__((musttail)) return f(x);`, the attribute named once or more and alone in
+// its lists. The return's call is a jump (tape_cc_tail_call), and a return whose call isn't one the path jumps to (an
+// argument's place, a record's result, another signature) leaves. The typed stream's sink doesn't follow it: its
+// compile leaves. (-g's frame entries need nothing more: a jump's `leave` is a return's.) Clang's errors leave with it: the attribute on anything but a return of a call.
+static __attribute__((noinline, cold)) void tape_cc_musttail(TapeCC* cc)
+{
+    bool more = true;
+    while (more && cc->bail == NULL)
+    {
+        cc->pos += 3;
+        while (tape_cc_peek(cc, 0) == TAPE_IDENT && tape_cc_attr_action(cc, cc->data[cc->pos]) == TAPE_ATTRIBUTE_MUSTTAIL && tape_cc_peek(cc, 1) == TAPE_COMMA)
+        {
+            cc->pos += 2;
+        }
+        if (!(tape_cc_peek(cc, 0) == TAPE_IDENT && tape_cc_attr_action(cc, cc->data[cc->pos]) == TAPE_ATTRIBUTE_MUSTTAIL && tape_cc_peek(cc, 1) == TAPE_RPAREN &&
+              tape_cc_peek(cc, 2) == TAPE_RPAREN))
+        {
+            tape_cc_bail(cc, "a musttail attribute beside another, or with arguments");
+        }
+        cc->pos += 3;
+        more = tape_cc_peek(cc, 0) == TAPE_KW_ATTRIBUTE && tape_cc_peek(cc, 1) == TAPE_LPAREN && tape_cc_peek(cc, 2) == TAPE_LPAREN;
+    }
+    if (cc->bail != NULL)
+    {
+    }
+    else if (tape_cc_peek(cc, 0) != TAPE_KW_RETURN || tape_cc_peek(cc, 1) == TAPE_SEMI)
+    {
+        tape_cc_bail(cc, "a musttail attribute on anything but a return of a call (clang's error)");
+    }
+    else if (!tape_cc_musttail_shape(cc))
+    {
+        tape_cc_bail(cc, "a musttail return whose expression isn't one call the path makes a jump");
+    }
+    else if (cc->cleanups != NULL && cc->cleanups->count != 0)
+    {
+        tape_cc_bail(cc, "a musttail return past a cleanup (clang's error)");
+    }
+    else if (BUSTER_TAPE_STREAM || cc->stmt_expr_count != 0)
+    {
+        tape_cc_bail(cc, "a musttail return the typed stream or a statement expression doesn't follow");
+    }
+    else
+    {
+        cc->musttail = 1;
+        tape_cc_return_value(cc);
+        if (cc->musttail != 2)
+        {
+            tape_cc_bail(cc, "a musttail return whose call the path doesn't make a jump");
+        }
+        cc->musttail = 0;
+        cc->unreachable = 1;
+    }
+}
+
 // A fallthrough statement attribute, its semicolon taken (#3820): clang refuses one outside a switch, and one whose next
 // statement isn't a case's label. A block's end may come between them (wider than clang where an else or a loop's end
 // would lead to the label).
@@ -9081,6 +9202,19 @@ static inline void tape_cc_epilogue(TapeCC* cc)
     cc->cp = p + restores + 2u;
 }
 
+// A musttail return's epilogue (#4245, tape_cc_tail_call): the homes' registers restored and `leave`, the jump after it
+// the caller's. Its restores are every chosen home's, so the function's homes aren't trimmed (tape_cc_homes_trim keeps
+// them all past BUSTER_TAPE_HOME_RETURNS returns).
+static void tape_cc_tail_epilogue(TapeCC* cc)
+{
+    uint8_t* const p = cc->cp;
+    const uint32_t restores = 4u * cc->home_count;
+    cc->home_return_count = BUSTER_TAPE_HOME_RETURNS + 1u;
+    memcpy(p, tape_home_restores, 24);
+    p[restores] = 0xc9;
+    cc->cp = p + restores + 1u;
+}
+
 // The function's end where its declarations took fewer homes than the census chose: the prologue's saves and each
 // return's restores cut to those taken (a nop after the saves, int3s after a return's `ret`). Past
 // BUSTER_TAPE_HOME_RETURNS returns every one chosen stays saved. The homes saved.
@@ -9641,6 +9775,11 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                     cc->pos += 6;
                     tape_cc_expect(cc, TAPE_SEMI, "expected ; after a statement attribute");
                     tape_cc_fallthrough_check(cc);
+                }
+                else if (tape_cc_peek(cc, 1) == TAPE_LPAREN && tape_cc_peek(cc, 2) == TAPE_LPAREN && tape_cc_peek(cc, 3) == TAPE_IDENT &&
+                         tape_cc_attr_action(cc, cc->data[cc->pos + 3u]) == TAPE_ATTRIBUTE_MUSTTAIL)
+                {
+                    tape_cc_musttail(cc);
                 }
                 else
                 {

@@ -1347,6 +1347,7 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_NO_SANITIZE,
     TAPE_ATTRIBUTE_UNAVAILABLE,
     TAPE_ATTRIBUTE_WEAKREF,    // weakref: TapeAttributes.alias's BUSTER_TAPE_ALIAS_WEAKREF (tape_cc_weakref, #4245)
+    TAPE_ATTRIBUTE_MUSTTAIL,   // a return statement's alone (tape_cc_musttail, #4245): a declaration's leaves
     TAPE_ATTRIBUTE_UNKNOWN     // GCC's, which clang doesn't know: -Wunknown-attributes (access, optimize)
 } TapeAttributeAction;
 
@@ -1416,6 +1417,7 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "unavailable", TAPE_ATTRIBUTE_UNAVAILABLE },
     { "cleanup", TAPE_ATTRIBUTE_CLEANUP },
     { "weakref", TAPE_ATTRIBUTE_WEAKREF },
+    { "musttail", TAPE_ATTRIBUTE_MUSTTAIL },
     { "access", TAPE_ATTRIBUTE_UNKNOWN },
     { "optimize", TAPE_ATTRIBUTE_UNKNOWN },
 };
@@ -1505,6 +1507,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attr_lookup(const TapeCC
                 else if (len == 9u && memcmp(name, "may_alias", 9u) == 0) { action = TAPE_ATTRIBUTE_TYPE; }
                 else if (len == 12u && memcmp(name, "maybe_unused", 12u) == 0) { action = TAPE_ATTRIBUTE_BARE; }
                 else if (len == 16u && memcmp(name, "min_vector_width", 16u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                else if (len == 8u && memcmp(name, "musttail", 8u) == 0) { action = TAPE_ATTRIBUTE_MUSTTAIL; }
                 break;
             case 'n':
                 if (len == 7u && memcmp(name, "nothrow", 7u) == 0) { action = TAPE_ATTRIBUTE_NOTHROW; }
@@ -2129,6 +2132,10 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                                 break;
                             case TAPE_ATTRIBUTE_USED: attributes->flags |= BUSTER_TAPE_ATTR_USED | BUSTER_TAPE_ATTR_DECLARATION; break;
                             case TAPE_ATTRIBUTE_MODE: attributes->flags |= BUSTER_TAPE_ATTR_MODE | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            case TAPE_ATTRIBUTE_MUSTTAIL:
+                                // A return statement's alone (tape_cc_musttail): anywhere else, clang's error.
+                                tape_cc_bail(cc, "a musttail attribute on a declaration");
+                                break;
                             case TAPE_ATTRIBUTE_FALLTHROUGH:
                                 // Only a statement's (tape_cc_statement, which doesn't come here): on a declaration,
                                 // the full pipeline refuses it (#3820).

@@ -1484,6 +1484,41 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a weakref of a function by an object, or of an object by a function, or of a thread-local",
     },
     {
+        .name = "a musttail call of another signature (clang's error, #4245)",
+        .source = "long f(long, long);\nlong run(long x)\n{\n    __attribute__((musttail)) return f(x, 1);\n}\n",
+        .reason = "a musttail call of a function whose type isn't the caller's",
+    },
+    {
+        .name = "a musttail return past a cleanup (clang's error, #4245)",
+        .source = "long f(long);\nstatic void done(long* p) { (void)p; }\nlong run(long x)\n{\n    long c __attribute__((cleanup(done))) = x;\n    __attribute__((musttail)) return f(c);\n}\n",
+        .reason = "a musttail return past a cleanup (clang's error)",
+    },
+    {
+        .name = "a musttail attribute on a declaration (#4245)",
+        .source = "long f(long) __attribute__((musttail));\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a musttail attribute on a declaration",
+    },
+    {
+        .name = "a musttail return of something but a call (clang's error, #4245)",
+        .source = "long f(long);\nlong run(long x)\n{\n    __attribute__((musttail)) return f(x) + 1;\n}\n",
+        .reason = "a musttail return whose expression isn't one call the path makes a jump",
+    },
+    {
+        .name = "a musttail return with a call in an argument (#4245)",
+        .source = "long f(long);\nlong run(long x)\n{\n    __attribute__((musttail)) return f(f(x));\n}\n",
+        .reason = "a musttail return whose expression isn't one call the path makes a jump",
+    },
+    {
+        .name = "a musttail return through an indexed table, the general call's (#4245)",
+        .source = "typedef long fn(long);\nextern fn* table[2];\nlong run(long x)\n{\n    __attribute__((musttail)) return table[x & 1](x);\n}\n",
+        .reason = "a musttail return whose call the path doesn't make a jump",
+    },
+    {
+        .name = "a musttail attribute on a statement but a return (clang's error, #4245)",
+        .source = "long f(long);\nlong run(long x)\n{\n    __attribute__((musttail)) f(x);\n    return x;\n}\n",
+        .reason = "a musttail attribute on anything but a return of a call (clang's error)",
+    },
+    {
         .name = "a computed goto in a function that takes no label's address",
         .source = "long run(long x)\n{\n    void* place = (void*)x;\n    goto *place;\n}\n",
     },
