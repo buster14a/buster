@@ -91,6 +91,120 @@ struct CTapeDependency
     bool system;
 };
 
+// An x86 builtin the path compiles by the full pipeline's rows (#4252): the rules of c_builtin_x86_rows.inc and the
+// instruction records check_x86_lower_row_of makes of them, which the driver keeps (the path's units hold neither the
+// rules nor the encoder) and hands over in three answers, each of CTapeRequest.feature_context.
+//
+// CTapeRequest.x86_builtin: the builtin of a name, where clang has one and a rule lowers it: its type descriptor as
+// clang's Builtins tables spell it (the result first, then each parameter), whether it is const or pure, and the
+// driver's own handles of it.
+#define BUSTER_C_TAPE_X86_ARGUMENTS 8u
+#define BUSTER_C_TAPE_X86_OPERANDS 8u
+#define BUSTER_C_TAPE_X86_VECTORS 16u
+#define BUSTER_C_TAPE_X86_SCRATCH 4u
+#define BUSTER_C_TAPE_X86_CODE 128u   // the bytes a row's records encode to, at most (8 records of 15 bytes)
+typedef struct CTapeX86Builtin CTapeX86Builtin;
+struct CTapeX86Builtin
+{
+    const char* descriptor;
+    uint32_t descriptor_length;
+    uint32_t rule;             // the driver's: its rule's index
+    const void* info;          // the driver's: clang's record of the builtin
+    bool pure;
+};
+
+// CTapeRequest.x86_row: a call's row, in a function whose target attribute's string is `target` (NULL: without one).
+// `constants` holds the value of each of the call's `argc` arguments that is an integer constant, converted to its
+// parameter's type, and `constant_bits` a bit for each such argument. The answer is NULL and the row, or why the call
+// has none (a static string): an immediate that isn't a constant, features the function lacks (clang's error), a row
+// the function's target can't run.
+//   - `immediates`: a bit for each argument the records take as an immediate; the others are the row's operands, in order.
+//   - `operand_bytes[j]`: operand j's bytes where it is a vector, which the records read in the vector register
+//     `vectors[j]` (CTapeX86Registers), zero past the operand's bytes; 0 for an integer (a pointer among them), which
+//     they read in the general register `operands[j]`, extended to 32 bits where it is narrower, and for a float or a
+//     double (its bit in `operand_floating`), in the XMM register `operands[j]`.
+//   - `vectors`: how many vector registers the records name, `vectors[0]` to `vectors[vectors - 1]`, the operands'
+//     among them; `scratch`: how many general scratch registers.
+//   - the result: C_TAPE_X86_RESULT_VECTOR, `result_bytes` of it in `vectors[0]`; _INTEGER, an integer of
+//     `result_bytes` bytes, signed with `result_signed`, in `integer_result` (the register's bytes past the integer's
+//     are unspecified); _FLOAT or _DOUBLE, in `floating_result`; with `zero_test`, the call's value is whether the
+//     integer result is 0, an int.
+//   - the records write `operands`, `scratch`, the vector registers, k1 to k7 and the flags, and nothing else.
+// An integer result's register is the first integer operand's where the row has one (as Tier 0 places them), and a
+// floating result's the first floating operand's.
+typedef enum CTapeX86Result
+{
+    C_TAPE_X86_RESULT_VOID,
+    C_TAPE_X86_RESULT_VECTOR,
+    C_TAPE_X86_RESULT_INTEGER,
+    C_TAPE_X86_RESULT_FLOAT,
+    C_TAPE_X86_RESULT_DOUBLE
+} CTapeX86Result;
+
+typedef struct CTapeX86Row CTapeX86Row;
+struct CTapeX86Row
+{
+    uint32_t records[40];      // the driver's: the row itself
+    uint8_t operand_count;
+    uint8_t operand_bytes[BUSTER_C_TAPE_X86_OPERANDS];
+    uint8_t operand_floating;  // a bit for each operand that is a float or a double
+    uint8_t immediates;
+    uint8_t vectors;
+    uint8_t scratch;
+    uint8_t result;            // CTapeX86Result
+    uint8_t result_bytes;
+    bool result_signed;
+    bool zero_test;
+};
+
+// CTapeRequest.x86_code: the row's machine code with its registers placed, into `code` (BUSTER_C_TAPE_X86_CODE bytes):
+// the count of bytes, or -1 for a row the encoder refuses. Vector registers are 0 to 15.
+// A vector operation the driver has a row for (CTapeRequest.x86_vector): one of C's operators on two vectors of
+// `bytes` bytes of an element (its bytes, whether it is floating, whether it is signed), or a scalar's splat into such a
+// vector, its operand the scalar at the element's type (an integer's widened to 32 bits by its sign).
+typedef enum CTapeX86Operation
+{
+    C_TAPE_X86_NONE,
+    C_TAPE_X86_ADD,
+    C_TAPE_X86_SUBTRACT,
+    C_TAPE_X86_MULTIPLY,
+    C_TAPE_X86_DIVIDE,
+    C_TAPE_X86_REMAINDER,
+    C_TAPE_X86_SHIFT_LEFT,
+    C_TAPE_X86_SHIFT_RIGHT,
+    C_TAPE_X86_AND,
+    C_TAPE_X86_OR,
+    C_TAPE_X86_XOR,
+    C_TAPE_X86_LESS,
+    C_TAPE_X86_LESS_EQUAL,
+    C_TAPE_X86_GREATER,
+    C_TAPE_X86_GREATER_EQUAL,
+    C_TAPE_X86_EQUAL,
+    C_TAPE_X86_NOT_EQUAL,
+    C_TAPE_X86_SPLAT,
+    C_TAPE_X86_OPERATION_COUNT
+} CTapeX86Operation;
+
+typedef struct CTapeX86Vector CTapeX86Vector;
+struct CTapeX86Vector
+{
+    uint8_t operation;         // CTapeX86Operation
+    uint8_t element_bytes;
+    uint8_t bytes;
+    bool floating;
+    bool is_signed;
+};
+
+typedef struct CTapeX86Registers CTapeX86Registers;
+struct CTapeX86Registers
+{
+    uint8_t vectors[BUSTER_C_TAPE_X86_VECTORS];
+    uint8_t operands[BUSTER_C_TAPE_X86_OPERANDS];
+    uint8_t scratch[BUSTER_C_TAPE_X86_SCRATCH];
+    uint8_t integer_result;
+    uint8_t floating_result;
+};
+
 // A piece of the object's file for CTapeRequest.object_sink: `size` bytes at `bytes` (an iovec's layout).
 typedef struct CTapePiece CTapePiece;
 struct CTapePiece
@@ -158,6 +272,13 @@ struct CTapeRequest
     // attribute's string is `callee` (NULL: one without) holds only features one whose string is `caller` (NULL:
     // likewise) holds, as code generation's check reads them (check_target_feature_text_map). NULL: never.
     bool (*target_covers)(void* context, const uint8_t* caller, uint32_t caller_length, const uint8_t* callee, uint32_t callee_length);
+    // The x86 builtins' rows (#4252, CTapeX86Builtin, CTapeX86Row, CTapeX86Registers above), of feature_context. NULL:
+    // the path has only the builtins it encodes itself (c_tape_vector.c), and a unit with any other leaves.
+    bool (*x86_builtin)(void* context, const uint8_t* name, uint32_t length, CTapeX86Builtin* builtin);
+    const char* (*x86_row)(void* context, const CTapeX86Builtin* builtin, const uint8_t* target, uint32_t target_length, const int64_t* constants,
+                           uint32_t constant_bits, uint32_t argc, CTapeX86Row* row);
+    int32_t (*x86_code)(void* context, const CTapeX86Row* row, const CTapeX86Registers* registers, uint8_t* code);
+    const char* (*x86_vector)(void* context, const CTapeX86Vector* operation, const uint8_t* target, uint32_t target_length, CTapeX86Row* row);
     // -MD and its kin (#3592): once the unit has compiled and before its object is written, the files it read, one
     // record a file (by device and inode, under the first path it was read by) in the order of their first reading, as
     // the full pipeline's pp_dependency_observe records them. A false return leaves the unit to the full pipeline.

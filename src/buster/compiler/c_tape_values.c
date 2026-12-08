@@ -138,7 +138,23 @@ static void tape_cc_vector_return(TapeCC* cc, TapeValue* v);
 static TapeValue tape_cc_builtin_vector(TapeCC* cc, uint32_t builtin, TapeValue* args, uint32_t argc);
 static void tape_cc_vector_builtins_bind(TapeCC* cc);
 static uint32_t tape_cc_vector_make(TapeCC* cc, uint32_t element, uint32_t bytes);
+static bool tape_cc_x86_bind(TapeCC* cc, TapeValue* v, uint32_t ident);
+static void tape_cc_vector_literal(TapeCC* cc, TapeValue* value);
+static void tape_cc_vector_declared(TapeCC* cc, uint32_t name, uint32_t type, bool known, bool is_static);
+static TapeValue tape_cc_builtin_row(TapeCC* cc, uint32_t index, TapeValue* args, uint32_t argc);
 static bool tape_cc_record_holds_vector_walk(const TapeCC* cc, uint32_t type);
+// How a record that holds a vector is passed and returned (tape_cc_vector_record, c_tape_vector.c): in memory, in a
+// way the path leaves, or whole in a vector register (the vector's bytes: 16, 32 or 64).
+#define BUSTER_TAPE_VECTOR_RECORD_MEMORY 0u
+#define BUSTER_TAPE_VECTOR_RECORD_OTHER 1u
+static uint32_t tape_cc_vector_record(const TapeCC* cc, uint32_t type);
+
+// How a record that is a vector or holds one is passed: the vector's bytes, or one of the two above.
+static inline uint32_t tape_cc_vector_passed(const TapeCC* cc, uint32_t type)
+{
+    const TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    return record->kind == TAPE_TYPE_VECTOR ? record->size : tape_cc_vector_record(cc, type);
+}
 static void tape_cc_target_call(TapeCC* cc, uint32_t sym, const TapeValue* args, uint32_t argc, const uint32_t* params, uint32_t param_count, uint32_t result_type);
 
 // Whether a record holds a vector (tape_cc_record_holds_vector_walk), cached on TapeType.vector_state once complete
@@ -164,6 +180,15 @@ static inline bool tape_cc_record_holds_vector(const TapeCC* cc, uint32_t type)
         }
     }
     return holds;
+}
+
+// Whether a function's record result comes back in memory the caller gives, its address in rdi: a record of memory's
+// class that isn't a vector, nor one a vector register returns whole (tape_cc_vector_record, #4252).
+static inline bool tape_cc_result_in_memory(const TapeCC* cc, uint32_t result_type)
+{
+    const TapeType* const record = cc->types + (result_type >> BUSTER_TAPE_TYPE_SHIFT);
+    return record->abi == BUSTER_TAPE_ABI_MEMORY && record->kind != TAPE_TYPE_VECTOR &&
+           !(tape_cc_record_holds_vector(cc, result_type) && tape_cc_vector_record(cc, result_type) >= 16u);
 }
 
 #define BUSTER_TAPE_VALUE_DIRTY 0x01u
@@ -2661,6 +2686,8 @@ static void tape_cc_store_classes(TapeCC* cc, TapeValue* target, TapeValue* valu
             }
             else
             {
+                // (A value clang may know, #4252: a declaration's initializer counts those stored.)
+                cc->vector_known_stored += (uint32_t)(value->flags / BUSTER_TAPE_VALUE_KNOWN) & 1u;
                 tape_cc_copy_record(cc, target, value, tape_cc_size(cc, to_type));
                 tape_cc_release(cc, value);
                 cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
@@ -3915,6 +3942,69 @@ static __attribute__((noinline)) void tape_cc_wide_fold(TapeCC* cc, uint32_t tok
     a->type = type;
 }
 
+// A 128-bit division or remainder (#4252), the runtime library's as clang calls it: __divti3 and __modti3 for a signed
+// type, __udivti3 and __umodti3 for an unsigned one, the dividend's halves in rdi and rsi, the divisor's in rdx and
+// rcx, and the result's in rax and rdx. Both operands go to the frame first, so that no register addresses one when
+// the arguments' are loaded, and every value under them leaves the registers the call clobbers. One of constants,
+// which the path doesn't fold, and one by a constant zero (-Wdivision-by-zero) leave.
+static __attribute__((noinline, cold)) void tape_cc_wide_divide(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t cls, uint32_t type)
+{
+    static const char* const names[4] = { "__divti3", "__modti3", "__udivti3", "__umodti3" };
+    const uint32_t which = (cls == TAPE_CLASS_I128 ? 0u : 2u) + (token == TAPE_PERCENT ? 1u : 0u);
+    TapeCompiled* const compiled = cc->compiled;
+    if (b->kind == TAPE_VALUE_IMM && (a->kind == TAPE_VALUE_IMM || (b->imm == 0 && (b->flags & BUSTER_TAPE_VALUE_WIDE_POOL) == 0)))
+    {
+        tape_cc_bail(cc, "a 128-bit division of constants, or one by a constant zero");
+    }
+    else
+    {
+        if (cc->wide_divide_syms[which] == 0)
+        {
+            const uint32_t name = tape_object_name(compiled, names[which], (uint32_t)strlen(names[which]));
+            const uint32_t sym = name != 0 ? tape_object_symbol(compiled, 0, type, BUSTER_TAPE_SYM_FUNCTION) : 0u;
+            if (sym != 0)
+            {
+                compiled->syms[sym].name = name;
+            }
+            cc->wide_divide_syms[which] = sym;
+        }
+        const uint32_t sym = cc->wide_divide_syms[which];
+        const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
+        const int32_t slot_b = tape_cc_temp_slot(cc, 16, 16);
+        TapeValue target = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
+        TapeValue target_b = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot_b };
+        tape_cc_wide_write(cc, &target, a);
+        tape_cc_wide_write(cc, &target_b, b);
+        *a = target;
+        *b = target_b;
+        if (a > cc->values)
+        {
+            tape_cc_spill_all(cc, cc->values, a - 1);
+        }
+        if (sym == 0)
+        {
+            tape_cc_bail(cc, "the symbol table is full");
+        }
+        else
+        {
+            tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RDI, TAPE_RBP, slot);
+            tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RSI, TAPE_RBP, slot + 8);
+            tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RDX, TAPE_RBP, slot_b);
+            tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RCX, TAPE_RBP, slot_b + 8);
+            uint8_t* const p = cc->cp;
+            p[0] = 0xe8;
+            memset(p + 1, 0, 4);
+            cc->cp = p + 5;
+            if (cc->dead == 0)
+            {
+                tape_object_reloc(compiled, TAPE_SECTION_TEXT, (uint64_t)(p + 1 - cc->text), sym, -4, R_X86_64_PLT32);
+            }
+            tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RAX, TAPE_RBP, slot);
+            tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RDX, TAPE_RBP, slot + 8);
+        }
+    }
+}
+
 static __attribute__((noinline)) void tape_cc_binary_wide(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb)
 {
     const bool shift = token == TAPE_SHL || token == TAPE_SHR;
@@ -3922,9 +4012,76 @@ static __attribute__((noinline)) void tape_cc_binary_wide(TapeCC* cc, uint32_t t
     const uint32_t type = cls == TAPE_CLASS_U128 ? BUSTER_TAPE_T_UINT128 : BUSTER_TAPE_T_INT128;
     if (shift)
     {
-        if (!tape_class_in(ca, BUSTER_TAPE_CLASSES_WIDE128) || b->kind != TAPE_VALUE_IMM || b->imm < 0 || b->imm > 127 || (b->flags & BUSTER_TAPE_VALUE_WIDE_POOL & -(uint32_t)tape_class_in(cb, BUSTER_TAPE_CLASSES_WIDE128)) != 0)
+        if (tape_class_in(ca, BUSTER_TAPE_CLASSES_WIDE128) && b->kind != TAPE_VALUE_IMM && tape_class_in(cb, BUSTER_TAPE_CLASSES_GP))
         {
-            tape_cc_bail(cc, "a shift of or by a 128-bit integer that isn't one by a constant");
+            // A count the program computes, in cl: the pair shifted by its low six bits (shrd or shld, and the other
+            // half's own shift), then the halves moved over where the count's bit 6 is set, as the processor's shifts
+            // take no count past 63. (The count first, into rcx; then the left operand, which can't be in rcx any
+            // more: tape_cc_binary_special's order.)
+            const bool arithmetic = token == TAPE_SHR && ca == TAPE_CLASS_I128;
+            if (!(b->kind == TAPE_VALUE_REG && b->reg == TAPE_RCX))
+            {
+                tape_cc_gp_evict(cc, TAPE_RCX);
+                tape_cc_ready(cc, b);
+                TapeValue count = *b;
+                tape_cc_gp_take(cc, TAPE_RCX);
+                tape_cc_load_into(cc, &count, cb, cb, TAPE_RCX);
+                tape_cc_gp_take(cc, TAPE_RCX);
+                b->kind = TAPE_VALUE_REG;
+                b->reg = TAPE_RCX;
+                b->index = 0;
+                b->flags = 0;
+            }
+            tape_cc_wide_to_memory(cc, a);
+            const uint32_t low = tape_cc_gp_alloc(cc);
+            tape_cc_ready(cc, a);
+            TapeValue high_half = *a;
+            high_half.disp += 8;
+            tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, low, a, 0);
+            tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, &high_half, 0);
+            tape_cc_release(cc, a);
+            if (token == TAPE_SHR)
+            {
+                tape_x_rr(cc, 0xad | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W, TAPE_R11, low);
+                tape_x_rr(cc, 0xd3 | BUSTER_TAPE_X_W, arithmetic ? 7u : 5u, TAPE_R11);
+            }
+            else
+            {
+                tape_x_rr(cc, 0xa5 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W, low, TAPE_R11);
+                tape_x_rr(cc, 0xd3 | BUSTER_TAPE_X_W, 4, low);
+            }
+            // test cl, 64
+            tape_x_rr(cc, 0xf6, 0, TAPE_RCX);
+            tape_x_imm8(cc, 64);
+            const uint32_t under = tape_cc_jump_if(cc, TAPE_CC_E, 0);
+            if (token == TAPE_SHR)
+            {
+                tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, low, TAPE_R11);
+                if (arithmetic)
+                {
+                    tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 7, TAPE_R11);
+                    tape_x_imm8(cc, 63);
+                }
+                else
+                {
+                    tape_x_rr(cc, 0x31, TAPE_R11, TAPE_R11);
+                }
+            }
+            else
+            {
+                tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, low);
+                tape_x_rr(cc, 0x31, low, low);
+            }
+            tape_cc_patch_chain(cc, under, tape_cc_here(cc));
+            const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
+            tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, low, TAPE_RBP, slot);
+            tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot + 8);
+            cc->gp_free |= (1u << low) | (1u << TAPE_RCX);
+            *a = (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
+        }
+        else if (!tape_class_in(ca, BUSTER_TAPE_CLASSES_WIDE128) || b->kind != TAPE_VALUE_IMM || b->imm < 0 || b->imm > 127 || (b->flags & BUSTER_TAPE_VALUE_WIDE_POOL & -(uint32_t)tape_class_in(cb, BUSTER_TAPE_CLASSES_WIDE128)) != 0)
+        {
+            tape_cc_bail(cc, "a shift of or by a 128-bit integer that isn't one by a constant or of one by a narrower count");
         }
         else if (a->kind == TAPE_VALUE_IMM)
         {
@@ -4009,10 +4166,23 @@ static __attribute__((noinline)) void tape_cc_binary_wide(TapeCC* cc, uint32_t t
         }
         tape_cc_compare_wide(cc, token, a, b, ca, cb, cls);
     }
-    else if (!(token == TAPE_STAR || token == TAPE_PLUS || token == TAPE_MINUS || token == TAPE_AMP || token == TAPE_CARET || token == TAPE_PIPE) ||
+    else if (!(token == TAPE_STAR || token == TAPE_PLUS || token == TAPE_MINUS || token == TAPE_AMP || token == TAPE_CARET || token == TAPE_PIPE ||
+               token == TAPE_SLASH || token == TAPE_PERCENT) ||
              !(tape_class_in(ca, BUSTER_TAPE_CLASSES_GP) || tape_class_in(ca, BUSTER_TAPE_CLASSES_WIDE128)) || !(tape_class_in(cb, BUSTER_TAPE_CLASSES_GP) || tape_class_in(cb, BUSTER_TAPE_CLASSES_WIDE128)))
     {
-        tape_cc_bail(cc, "an operator on 128-bit integers that the path doesn't make (a division)");
+        tape_cc_bail(cc, "an operator on 128-bit integers that the path doesn't make");
+    }
+    else if (token == TAPE_SLASH || token == TAPE_PERCENT)
+    {
+        if (!tape_class_in(ca, BUSTER_TAPE_CLASSES_WIDE128))
+        {
+            tape_cc_convert_wide(cc, a, ca, cls, type);
+        }
+        if (!tape_class_in(cb, BUSTER_TAPE_CLASSES_WIDE128))
+        {
+            tape_cc_convert_wide(cc, b, cb, cls, type);
+        }
+        tape_cc_wide_divide(cc, token, a, b, cls, type);
     }
     else
     {
