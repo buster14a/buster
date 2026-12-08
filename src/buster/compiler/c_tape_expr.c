@@ -3543,10 +3543,9 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
                     // clang's error: the address must point to a non-const object (#4214).
                     tape_cc_bail(cc, "an atomic store to a const object");
                 }
-                else if (is_store && (cls == TAPE_CLASS_PTR ? args[1].type != args->type : !tape_class_in(tape_cc_decay(cc, args + 1), BUSTER_TAPE_CLASSES_INTEGER)))
+                else if (is_store && (cls == TAPE_CLASS_PTR ? tape_cc_decay(cc, args + 1) != TAPE_CLASS_PTR : !tape_class_in(tape_cc_decay(cc, args + 1), BUSTER_TAPE_CLASSES_INTEGER)))
                 {
-                    // Only an integer's store, or a pointer's store of the object's own type, takes the path: another
-                    // pointer's conversion is clang's diagnostic, which the path doesn't check (#4377).
+                    // Only an integer's store, or a pointer's store of a pointer, takes the path (#4377).
                     tape_cc_bail(cc, "an atomic store of a value that isn't an integer, or a pointer of another type");
                 }
                 else if (is_store && !tape_cc_order_int(cc, args + order_at, &order))
@@ -3556,6 +3555,12 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
                 }
                 else if (is_store)
                 {
+                    // A pointer's value takes the object's type by the assignment's conversion: clang's diagnostic for an
+                    // incompatible pointer, which the check leaves to the full pipeline (#4377).
+                    if (cls == TAPE_CLASS_PTR && BUSTER_TAPE_POINTERS_DIFFER(args[1].type, args->type, TAPE_CLASS_PTR))
+                    {
+                        tape_cc_qualifier_check(cc, args + 1, args->type);
+                    }
                     tape_cc_atomic_operand(cc, callee, tape_class_sizes[cls]);
                     tape_cc_store(cc, args, args + 1);
                     args[1].kind = TAPE_VALUE_VOID;
