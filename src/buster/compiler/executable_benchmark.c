@@ -34,9 +34,10 @@
 //     as static PIEs (--only static-pie); and generated as shared libraries (LinkProgramOptions.shared), bound against
 //     the shared library's runtime (runtime_import_shared) and written as shared libraries (--only shared). Every
 //     kind's GOT relaxation takes the forms it writes, so that a write over them again writes the same file.
-// The lane group's startup and shutdown are outside the write timings. --only kernels and --only hash need no group.
-// The exit status is 1 if the arguments are invalid, the lanes don't start, a variant's bytes differ, the runtime
-// doesn't import, or a link fails.
+// Before its first row it keeps the core busy for 10 ms (executable_benchmark_ramp), so that every row runs at the
+// clock the core reaches. The lane group's startup and shutdown are outside the write timings. --only kernels and
+// --only hash need no group. The exit status is 1 if the arguments are invalid, the lanes don't start, a variant's
+// bytes differ, the runtime doesn't import, or a link fails.
 
 #include "buster/compiler/test_paths.h"
 #include "host_isa.h"
@@ -92,6 +93,14 @@ struct String8
 #define BUSTER_EXECUTABLE_BENCHMARK_LARGE_RUNS 11
 #define BUSTER_EXECUTABLE_BENCHMARK_LARGE_BYTES (4ull << 20)
 #define BUSTER_EXECUTABLE_BENCHMARK_MAX_RUNS 41
+// The core's clock (#4481): on the 9700X a core that was idle runs the process's first work at its base clock, 3.8 GHz,
+// for 0.1 ms to past 0.8 ms, and then at up to 5.58 GHz. --only references' first row, 11 runs of about 70 us, read
+// 16.7 ns a block instead of 11.4 in the processes whose step came after its sixth run: 18 of 44, and 3 to 8 of 15 in
+// #3454's gates. With the core kept busy for 2 or 5 ms first, 24 processes of 24 read 11.3 to 11.5, and with this ramp
+// 44 of 44. The benchmark keeps it busy for 10 ms before its first row, by slices of a chain of dependent multiplies,
+// scalar on purpose: their time follows the clock alone (21.1 us a slice at the start, 14.4 at the end).
+#define BUSTER_EXECUTABLE_BENCHMARK_RAMP_NS 10000000ull
+#define BUSTER_EXECUTABLE_BENCHMARK_RAMP_MULTIPLIES 20000
 // Workers: a program the size of hello world's output, the test defaults', tcc's (440 KB) and synth's (46 MB).
 static const uint32_t executable_benchmark_functions[] = { 1, 64, 2000, 180000 };
 
@@ -484,28 +493,45 @@ static void executable_benchmark_program_kernel(Link* link, uint64_t got)
 }
 
 // The unwind tables' passes over a generated program's .eh_frame atoms, as executable_write runs them on one lane, the
-// program written once so that its references are filled: the FDEs counted by the vector path and by the walk, its
-// fallback for an atom it can't read, then their table entries both ways; and the sorted check of the table.
+// program written once so that its references are filled: the FDEs counted, each walked atom's marks of the fixups
+// that are its FDEs' kept as the count leaves them, then their table entries from the fixups; and the sorted check of
+// the table.
 static void executable_benchmark_unwind(Link* link, Arena* arena)
 {
+    const uint64_t mark = arena->length;
     uint64_t fdes = 0;
     uint64_t frame_atoms = 0;
+    uint64_t words = 0;
     for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
     {
         const bool frames = link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME;
-        bool walked = false;
-        const uint32_t count = frames ? executable_eh_frame(link, atom, &walked) : 0;
-        fdes += count != UINT32_MAX ? count : 0;
         frame_atoms += frames ? 1 : 0;
+        words += frames ? (uint64_t)link->atoms.fixup_count[atom] + 1 : 0;
     }
-    const uint64_t mark = arena->length;
-    uint8_t* bytes = arena_push(arena, BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES + 8 * fdes, 8);
+    // Each atom's FDEs, with BUSTER_EXECUTABLE_FRAMES_WALKED for one with marks, as executable_count_frames keeps them.
+    uint32_t* counts = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, frame_atoms + 1);
+    uint8_t* marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, words + 1);
+    bool room = counts != 0 && marks != 0;
+    uint64_t frame = 0;
+    uint64_t used = 0;
+    for (AtomId atom = 1; room && atom < link->atoms.count; atom += 1)
+    {
+        if (link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
+        {
+            bool plain = false;
+            const uint32_t count = executable_eh_frame(link, atom, marks + used, &plain);
+            counts[frame] = (count != UINT32_MAX ? count : 0) | (plain ? 0 : BUSTER_EXECUTABLE_FRAMES_WALKED);
+            used += plain ? 0 : (uint64_t)link->atoms.fixup_count[atom] + 1;
+            fdes += count != UINT32_MAX ? count : 0;
+            frame += 1;
+        }
+    }
+    uint8_t* bytes = room ? arena_push(arena, BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES + 8 * fdes, 8) : 0;
     int32_t* table = bytes != 0 ? (int32_t*)(bytes + BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES) : 0;
-    static const char* const names[] = { "count, vector", "count, walk", "entries, vector", "entries, walk" };
+    static const char* const names[] = { "count", "entries" };
     for (uint32_t way = 0; table != 0 && way < BUSTER_ARRAY_LENGTH(names); way += 1)
     {
-        const bool walk = way % 2 == 1;
-        const bool entries = way >= 2;
+        const bool entries = way == 1;
         uint64_t times[BUSTER_EXECUTABLE_BENCHMARK_RUNS];
         uint64_t found = 0;
         // Each run passes over the atoms enough times for about 4,096 FDEs, so that a small program's few take longer than
@@ -517,18 +543,28 @@ static void executable_benchmark_unwind(Link* link, Arena* arena)
             for (uint64_t repeat = 0; repeat < repeats; repeat += 1)
             {
                 found = 0;
+                frame = 0;
+                used = 0;
                 for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
                 {
                     if (link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
                     {
-                        // The count either way; then the entries, from the fixups of an atom the vector path reads (all of a
-                        // generated program's), or by the walk.
-                        const uint64_t address = link->atoms.address[atom];
-                        bool walked = false;
-                        const uint32_t count = !entries ? (!walk ? executable_eh_frame(link, atom, &walked) : executable_eh_frame_walk(link, atom, 0, 0, 0))
-                                               : !walk ? (executable_eh_frame_entries(link, atom, table + 2 * found, 0, address) ? link->atoms.fixup_count[atom] : 0)
-                                                       : executable_eh_frame_walk(link, atom, table + 2 * found, 0, address);
+                        // The count, the marks written again; or the entries from the fixups, by the marks of an atom that
+                        // has them (none of a generated program's has).
+                        const bool walked = (counts[frame] & BUSTER_EXECUTABLE_FRAMES_WALKED) != 0;
+                        uint32_t count = counts[frame] & ~BUSTER_EXECUTABLE_FRAMES_WALKED;
+                        bool plain = false;
+                        if (!entries)
+                        {
+                            count = executable_eh_frame(link, atom, marks + used, &plain);
+                        }
+                        else if (!executable_eh_frame_entries(link, atom, count, walked ? marks + used : 0, table + 2 * found, 0, link->atoms.address[atom]))
+                        {
+                            count = 0;
+                        }
+                        used += walked ? (uint64_t)link->atoms.fixup_count[atom] + 1 : 0;
                         found += count != UINT32_MAX ? count : 0;
+                        frame += 1;
                     }
                 }
             }
@@ -553,6 +589,358 @@ static void executable_benchmark_unwind(Link* link, Arena* arena)
                in_order ? "in order" : "out of order");
     }
     arena_pop_to(arena, mark);
+}
+
+// The unwind tables' passes over .eh_frame atoms made by hand in the shapes linked objects have, which a generated
+// program's (one CIE and its FDEs, no LSDA) don't show: `fdes` FDEs an atom, about 4,096 a row.
+typedef enum ExecutableBenchmarkFrameShape
+{
+    // A CIE and its FDEs, as a C compiler's object has.
+    EXECUTABLE_BENCHMARK_FRAMES_PLAIN,
+    // A C++ object's at -O2: a CIE and half the FDEs, then a CIE with a personality and the others, each with an LSDA.
+    EXECUTABLE_BENCHMARK_FRAMES_HALF_LSDA,
+    // A C++ object's at -O0: one FDE in 16 with an LSDA.
+    EXECUTABLE_BENCHMARK_FRAMES_FEW_LSDA,
+    // A CIE with a personality and its FDEs, each with an LSDA, as libstdc++'s and libgcc's members have.
+    EXECUTABLE_BENCHMARK_FRAMES_ALL_LSDA,
+    // The same, two FDEs in three with an LSDA's fixup (a null LSDA has none).
+    EXECUTABLE_BENCHMARK_FRAMES_SOME_LSDA,
+    // Two CIEs, each with half the FDEs, no LSDA: an assembly member's.
+    EXECUTABLE_BENCHMARK_FRAMES_TWO_CIES,
+    EXECUTABLE_BENCHMARK_FRAMES_SHAPES,
+} ExecutableBenchmarkFrameShape;
+
+static const char* const executable_benchmark_frame_shapes[EXECUTABLE_BENCHMARK_FRAMES_SHAPES] = {
+    [EXECUTABLE_BENCHMARK_FRAMES_PLAIN] = "a CIE and its FDEs",
+    [EXECUTABLE_BENCHMARK_FRAMES_HALF_LSDA] = "two CIEs, half the FDEs with an LSDA",
+    [EXECUTABLE_BENCHMARK_FRAMES_FEW_LSDA] = "two CIEs, an FDE in 16 with an LSDA",
+    [EXECUTABLE_BENCHMARK_FRAMES_ALL_LSDA] = "a CIE with a personality, every FDE with an LSDA",
+    [EXECUTABLE_BENCHMARK_FRAMES_SOME_LSDA] = "a CIE with a personality, two FDEs in three with an LSDA",
+    [EXECUTABLE_BENCHMARK_FRAMES_TWO_CIES] = "two CIEs, no LSDA",
+};
+
+// Appends a CIE to the atom's bytes at *size: "zR", or with `personality` "zPLR" and its fixup.
+static bool executable_benchmark_frame_cie(Link* link, AtomId atom, uint8_t* bytes, uint32_t* size, SymbolId personality)
+{
+    static const uint8_t plain[24] = { 0x14, 0, 0, 0, 0, 0, 0, 0, 1, 'z', 'R', 0, 1, 0x78, 0x10, 1, 0x1b, 0x0c, 7, 8, 0x90, 1, 0, 0 };
+    static const uint8_t handled[32] = { 0x1c, 0, 0, 0, 0, 0, 0, 0, 1, 'z', 'P', 'L', 'R', 0, 1, 0x78, 0x10, 7, 0x9b, 0, 0, 0, 0, 0x1b, 0x1b, 0x0c, 7, 8, 0x90, 1, 0, 0 };
+    const uint32_t start = *size;
+    const uint32_t length = personality != 0 ? sizeof(handled) : sizeof(plain);
+    memcpy(bytes + start, personality != 0 ? handled : plain, length);
+    *size = start + length;
+    return personality == 0 || link_add_fixup(link, atom, start + 19, BUSTER_LINK_FIXUP_PC32, personality, 0) != 0;
+}
+
+// Appends an FDE of the CIE at `cie` for `function`: 24, 32 or 40 bytes by `index`, with an LSDA's field if `handled`
+// and its fixup if `lsda`.
+static bool executable_benchmark_frame_fde(Link* link, AtomId atom, uint8_t* bytes, uint32_t* size, uint32_t cie, uint32_t index, SymbolId function, bool handled, SymbolId lsda)
+{
+    const uint32_t start = *size;
+    const uint32_t total = 24 + 8 * (index % 3) + (handled ? 8 : 0);
+    const uint32_t length = total - 4;
+    const uint32_t pointer = start + 4 - cie;
+    const uint32_t range = 16 + 16 * (index % 61);
+    memset(bytes + start, 0, total);
+    memcpy(bytes + start, &length, 4);
+    memcpy(bytes + start + 4, &pointer, 4);
+    memcpy(bytes + start + 12, &range, 4);
+    bytes[start + 16] = handled ? 4 : 0;
+    // DW_CFA_advance_loc 1, DW_CFA_def_cfa_offset 16; the rest DW_CFA_nop.
+    bytes[start + (handled ? 21 : 17)] = 0x41;
+    bytes[start + (handled ? 22 : 18)] = 0x0e;
+    bytes[start + (handled ? 23 : 19)] = 0x10;
+    *size = start + total;
+    return link_add_fixup(link, atom, start + 8, BUSTER_LINK_FIXUP_PC32, function, 0) != 0 && (lsda == 0 || link_add_fixup(link, atom, start + 17, BUSTER_LINK_FIXUP_PC32, lsda, 0) != 0);
+}
+
+// One shape's atoms of `fdes` FDEs each: the count, then the count and the entries, as executable_write's passes take the atoms.
+static bool executable_benchmark_frames(ExecutableBenchmarkFrameShape shape, uint32_t fdes)
+{
+    const uint32_t atom_count = fdes < 4096 ? 4096 / fdes : 1;
+    const uint32_t total = atom_count * fdes;
+    const LinkCapacity capacity = {
+        .names = 4,
+        .atoms = atom_count + 4,
+        .symbols = total + 8,
+        .fixups = 2 * total + atom_count + 8,
+        .wide_addends = 4,
+    };
+    Arena tables = arena_reserve(link_capacity_bytes(capacity));
+    Arena names = arena_reserve(BUSTER_EXECUTABLE_PAGE_BYTES);
+    // An atom's bytes: its CIEs and FDEs of at most 48 bytes.
+    const uint64_t atom_bytes = 64 + 48 * (uint64_t)fdes;
+    Arena bytes = arena_reserve(atom_count * atom_bytes + BUSTER_EXECUTABLE_PAGE_BYTES);
+    Scratch scratch = scratch_begin(0);
+    int32_t* table = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, int32_t, 2 * (uint64_t)total + 32);
+    // Each atom's FDEs as the count's pass leaves them, with BUSTER_EXECUTABLE_FRAMES_WALKED for one the walk read, and
+    // its marks: a byte for each of its fixups, two an FDE at most and a CIE's, and one more.
+    const uint64_t atom_marks = 2 * (uint64_t)fdes + 3;
+    uint32_t* counts = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, (uint64_t)atom_count + 1);
+    uint8_t* marks = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, atom_count * atom_marks);
+    Link link;
+    bool built = tables.base != 0 && names.base != 0 && bytes.base != 0 && table != 0 && counts != 0 && marks != 0 && link_initialize(&link, &tables, &names, capacity);
+    const SymbolId personality = built ? link_add_symbol(&link, 0, 0, 0, 0, BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_FUNCTION, BUSTER_LINK_SOURCE_PROGRAM) : 0;
+    const SymbolId lsda = built ? link_add_symbol(&link, 0, 0, 0, 0, BUSTER_LINK_SYMBOL_LOCAL, BUSTER_LINK_SOURCE_PROGRAM) : 0;
+    built = built && personality != 0 && lsda != 0;
+    const bool two = shape == EXECUTABLE_BENCHMARK_FRAMES_HALF_LSDA || shape == EXECUTABLE_BENCHMARK_FRAMES_FEW_LSDA || shape == EXECUTABLE_BENCHMARK_FRAMES_TWO_CIES;
+    const bool personal = shape != EXECUTABLE_BENCHMARK_FRAMES_PLAIN && shape != EXECUTABLE_BENCHMARK_FRAMES_TWO_CIES;
+    // The FDEs of an atom's second CIE: the half, or one in 16, at least one where the atom has two FDEs.
+    const uint32_t second = !two || fdes < 2                                    ? 0
+                            : shape == EXECUTABLE_BENCHMARK_FRAMES_FEW_LSDA ? (fdes + 15) / 16
+                                                                            : fdes / 2;
+    uint32_t function = 0;
+    uint64_t address = 0x400000;
+    for (uint32_t a = 0; built && a < atom_count; a += 1)
+    {
+        uint8_t* atom_base = arena_push(&bytes, atom_bytes, 8);
+        const AtomId atom = atom_base != 0 ? link_add_atom(&link, BUSTER_LINK_CLASS_EH_FRAME, 3, atom_bytes, atom_base, 0) : 0;
+        built = atom != 0;
+        uint32_t size = 0;
+        uint32_t cie = 0;
+        // A lone CIE has the personality where the shape has one; of two, the second has.
+        built = built && executable_benchmark_frame_cie(&link, atom, atom_base, &size, personal && !two ? personality : 0);
+        for (uint32_t f = 0; built && f < fdes; f += 1)
+        {
+            if (two && second != 0 && f == fdes - second)
+            {
+                cie = size;
+                built = executable_benchmark_frame_cie(&link, atom, atom_base, &size, personal ? personality : 0);
+            }
+            const bool handled = personal && (!two || (second != 0 && f >= fdes - second));
+            const bool with = handled && (shape != EXECUTABLE_BENCHMARK_FRAMES_SOME_LSDA || f % 3 != 2);
+            const SymbolId target = built ? link_add_symbol(&link, 0, 0, 0, 0, BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_FUNCTION, BUSTER_LINK_SOURCE_PROGRAM) : 0;
+            built = target != 0 && executable_benchmark_frame_fde(&link, atom, atom_base, &size, cie, function, target, handled, with ? lsda : 0);
+            if (built)
+            {
+                link.symbols.reference[target] = 0x100000 + 64 * function;
+            }
+            function += 1;
+        }
+        if (built)
+        {
+            link.atoms.size[atom] = size;
+            link.atoms.address[atom] = address;
+            address += size;
+        }
+    }
+    static const char* const passes[] = { "count", "entries" };
+    for (uint32_t pass = 0; built && pass < BUSTER_ARRAY_LENGTH(passes); pass += 1)
+    {
+        uint64_t times[BUSTER_EXECUTABLE_BENCHMARK_RUNS];
+        uint64_t found = 0;
+        bool fit = true;
+        for (uint32_t run = 0; run < BUSTER_EXECUTABLE_BENCHMARK_RUNS; run += 1)
+        {
+            const uint64_t begin = executable_now();
+            found = 0;
+            for (AtomId atom = 1; atom < link.atoms.count; atom += 1)
+            {
+                bool plain = false;
+                const uint32_t count = executable_eh_frame(&link, atom, marks + (atom - 1) * atom_marks, &plain);
+                counts[atom - 1] = (count != UINT32_MAX ? count : 0) | (plain ? 0 : BUSTER_EXECUTABLE_FRAMES_WALKED);
+                found += count != UINT32_MAX ? count : 0;
+            }
+            // The table's pass after the count's, as a link runs them: every atom's entries once every atom is counted.
+            uint64_t written = 0;
+            for (AtomId atom = 1; pass == 1 && atom < link.atoms.count; atom += 1)
+            {
+                const uint32_t count = counts[atom - 1] & ~BUSTER_EXECUTABLE_FRAMES_WALKED;
+                const bool walked = (counts[atom - 1] & BUSTER_EXECUTABLE_FRAMES_WALKED) != 0;
+                fit = executable_eh_frame_entries(&link, atom, count, walked ? marks + (atom - 1) * atom_marks : 0, table + 2 * written, 0x1000, link.atoms.address[atom]) && fit;
+                written += count;
+            }
+            times[run] = executable_now() - begin;
+        }
+        built = found == total && fit;
+        // The entries' pass counts every atom first: its time less the count's is the entries'.
+        printf("  unwind shapes, %-56s %5u FDEs an atom, %-7s %8.3f ns per FDE%s\n", executable_benchmark_frame_shapes[shape], fdes, passes[pass],
+               executable_benchmark_median(times, BUSTER_EXECUTABLE_BENCHMARK_RUNS) / (double)total, built ? "" : "  A DIFFERENT COUNT");
+    }
+    scratch_end(scratch);
+    arena_release(&tables);
+    arena_release(&names);
+    arena_release(&bytes);
+    return built;
+}
+
+// The symbols' references (executable_resolve_symbols) over symbols made by hand, 4,096 a row: blocks of 16 in which
+// `others` lanes aren't a plain symbol in an atom, by what those are, in every block or in one of four; one symbol in
+// eight has a GOT slot.
+typedef enum ExecutableBenchmarkReferenceKind
+{
+    // In a thread-local atom.
+    EXECUTABLE_BENCHMARK_REFERENCE_TLS,
+    // Weak and defined nowhere.
+    EXECUTABLE_BENCHMARK_REFERENCE_WEAK,
+    EXECUTABLE_BENCHMARK_REFERENCE_ABSOLUTE,
+    // An IFUNC without a stub, in an executable that takes them.
+    EXECUTABLE_BENCHMARK_REFERENCE_IFUNC,
+    // One of the linker's own names.
+    EXECUTABLE_BENCHMARK_REFERENCE_LINKER,
+    // As a static link of hello world has them: of 16, seven weak, five IFUNCs, two thread-local, one of the linker's
+    // names and one absolute.
+    EXECUTABLE_BENCHMARK_REFERENCE_RUNTIME,
+    EXECUTABLE_BENCHMARK_REFERENCE_KINDS,
+} ExecutableBenchmarkReferenceKind;
+
+static const char* const executable_benchmark_reference_kinds[EXECUTABLE_BENCHMARK_REFERENCE_KINDS] = {
+    [EXECUTABLE_BENCHMARK_REFERENCE_TLS] = "thread-local",
+    [EXECUTABLE_BENCHMARK_REFERENCE_WEAK] = "weak, defined nowhere",
+    [EXECUTABLE_BENCHMARK_REFERENCE_ABSOLUTE] = "absolute",
+    [EXECUTABLE_BENCHMARK_REFERENCE_IFUNC] = "IFUNCs",
+    [EXECUTABLE_BENCHMARK_REFERENCE_LINKER] = "the linker's names",
+    [EXECUTABLE_BENCHMARK_REFERENCE_RUNTIME] = "a static runtime's mix",
+};
+
+#define BUSTER_EXECUTABLE_BENCHMARK_REFERENCE_SYMBOLS 4096
+// Passes over the symbols a run, so that a run takes longer than the clock's resolution.
+#define BUSTER_EXECUTABLE_BENCHMARK_REFERENCE_PASSES 16
+
+static bool executable_benchmark_references(ExecutableBenchmarkReferenceKind kind, uint32_t others, uint32_t every)
+{
+    static const uint8_t runtime_mix[16] = {
+        EXECUTABLE_BENCHMARK_REFERENCE_WEAK,  EXECUTABLE_BENCHMARK_REFERENCE_IFUNC, EXECUTABLE_BENCHMARK_REFERENCE_WEAK,   EXECUTABLE_BENCHMARK_REFERENCE_TLS,
+        EXECUTABLE_BENCHMARK_REFERENCE_IFUNC, EXECUTABLE_BENCHMARK_REFERENCE_WEAK,  EXECUTABLE_BENCHMARK_REFERENCE_LINKER, EXECUTABLE_BENCHMARK_REFERENCE_IFUNC,
+        EXECUTABLE_BENCHMARK_REFERENCE_WEAK,  EXECUTABLE_BENCHMARK_REFERENCE_TLS,   EXECUTABLE_BENCHMARK_REFERENCE_IFUNC,  EXECUTABLE_BENCHMARK_REFERENCE_WEAK,
+        EXECUTABLE_BENCHMARK_REFERENCE_WEAK,  EXECUTABLE_BENCHMARK_REFERENCE_IFUNC, EXECUTABLE_BENCHMARK_REFERENCE_WEAK,   EXECUTABLE_BENCHMARK_REFERENCE_ABSOLUTE,
+    };
+    const uint32_t total = BUSTER_EXECUTABLE_BENCHMARK_REFERENCE_SYMBOLS;
+    const uint32_t atom_count = 64;
+    const LinkCapacity capacity = {
+        .names = 8,
+        // More than the atoms, so that none is past the class gather's limit.
+        .atoms = atom_count + 8,
+        .symbols = total + 8,
+        .fixups = 4,
+        .wide_addends = 4,
+    };
+    Arena tables = arena_reserve(link_capacity_bytes(capacity));
+    Arena names = arena_reserve(BUSTER_EXECUTABLE_PAGE_BYTES);
+    Scratch scratch = scratch_begin(0);
+    const uint64_t words = (total + 64) / 64 + 1;
+    ExecutableShared* shared = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ExecutableShared, 1);
+    ExecutableLayout* layout = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ExecutableLayout, 1);
+    uint64_t* ifunc_bits = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, words);
+    uint64_t* stub_marks = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, words);
+    uint64_t* stub_slot_marks = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, words);
+    uint8_t* got = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, 8 * ((uint64_t)total + 1));
+    Link link;
+    bool built = tables.base != 0 && names.base != 0 && shared != 0 && layout != 0 && ifunc_bits != 0 && stub_marks != 0 && stub_slot_marks != 0 && got != 0 &&
+                 link_initialize(&link, &tables, &names, capacity);
+    if (built)
+    {
+        memset(shared, 0, sizeof(*shared));
+        memset(layout, 0, sizeof(*layout));
+        memset(ifunc_bits, 0, words * sizeof(*ifunc_bits));
+        memset(stub_marks, 0, words * sizeof(*stub_marks));
+        memset(stub_slot_marks, 0, words * sizeof(*stub_slot_marks));
+    }
+    // Zero-fill atoms: 60 of data and 4 thread-local, 4 KB each, one after another.
+    AtomId first_data = 0;
+    AtomId first_tls = 0;
+    for (uint32_t a = 0; built && a < atom_count; a += 1)
+    {
+        const bool tls = a >= atom_count - 4;
+        const AtomId atom = link_add_atom(&link, tls ? BUSTER_LINK_CLASS_TBSS : BUSTER_LINK_CLASS_BSS, 3, 4096, 0, 0);
+        built = atom != 0;
+        first_data = a == 0 ? atom : first_data;
+        first_tls = a == atom_count - 4 ? atom : first_tls;
+        if (built)
+        {
+            link.atoms.address[atom] = 0x10000 + 4096 * (uint64_t)a;
+        }
+    }
+    const NameId end_name = built ? link_add_name(&link, (const uint8_t*)"_end", 4) : 0;
+    built = built && end_name != 0;
+    for (uint32_t i = 0; built && i < total; i += 1)
+    {
+        const uint32_t block = i / 16;
+        const uint32_t lane = i % 16;
+        // The block's others: `others` lanes spread over the 16, from a lane that moves with the block.
+        const uint32_t turned = (lane + 16 - block % 16) % 16;
+        const bool mixed = block % every == 0;
+        const uint32_t ordinal = turned * others / 16;
+        const bool other = mixed && (turned + 1) * others / 16 != ordinal;
+        const uint8_t what = kind == EXECUTABLE_BENCHMARK_REFERENCE_RUNTIME ? runtime_mix[(ordinal + block) % 16] : (uint8_t)kind;
+        SymbolId symbol = 0;
+        if (!other)
+        {
+            symbol = link_add_symbol(&link, 0, first_data + i % (atom_count - 4), 8 * (uint64_t)(i % 512), 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_OBJECT, BUSTER_LINK_SOURCE_PROGRAM);
+        }
+        else if (what == EXECUTABLE_BENCHMARK_REFERENCE_TLS)
+        {
+            symbol = link_add_symbol(&link, 0, first_tls + i % 4, 8 * (uint64_t)(i % 512), 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_TLS, BUSTER_LINK_SOURCE_PROGRAM);
+        }
+        else if (what == EXECUTABLE_BENCHMARK_REFERENCE_WEAK)
+        {
+            symbol = link_add_symbol(&link, 0, 0, 0, 0, BUSTER_LINK_SYMBOL_WEAK | BUSTER_LINK_SYMBOL_FUNCTION, BUSTER_LINK_SOURCE_NONE);
+        }
+        else if (what == EXECUTABLE_BENCHMARK_REFERENCE_ABSOLUTE)
+        {
+            symbol = link_add_symbol(&link, 0, 0, 0x400000 + 16 * (uint64_t)i, 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_NOTYPE, BUSTER_LINK_SOURCE_ABSOLUTE);
+        }
+        else if (what == EXECUTABLE_BENCHMARK_REFERENCE_IFUNC)
+        {
+            symbol = link_add_symbol(&link, 0, first_data + i % (atom_count - 4), 8 * (uint64_t)(i % 512), 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_IFUNC, BUSTER_LINK_SOURCE_PROGRAM);
+            if (symbol != 0)
+            {
+                ifunc_bits[symbol / 64] |= 1ull << (symbol % 64);
+            }
+        }
+        else
+        {
+            symbol = link_add_symbol(&link, end_name, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_NOTYPE, BUSTER_LINK_SOURCE_LINKER);
+        }
+        built = symbol != 0;
+        if (built && i % 8 == 3)
+        {
+            link.symbols.got_slot[symbol] = symbol;
+        }
+    }
+    if (built)
+    {
+        shared->got = got;
+        shared->scope = BUSTER_EXECUTABLE_SCOPE_STATIC;
+        shared->ifuncs = true;
+        shared->ifunc_bits = ifunc_bits;
+        shared->stub_marks = stub_marks;
+        shared->stub_slot_marks = stub_slot_marks;
+        shared->words_per_lane = words;
+        layout->base = BUSTER_EXECUTABLE_BASE;
+        layout->sections[EXECUTABLE_SECTION_TDATA].address = 0x10000 + 4096 * (uint64_t)(atom_count - 4);
+        layout->tls_block = 4 * 4096;
+        layout->image_size = 0x10000 + 4096 * (uint64_t)atom_count;
+        executable_linker_values(layout);
+        uint64_t times[BUSTER_EXECUTABLE_BENCHMARK_RUNS];
+        ExecutableLaneError error = { 0 };
+        uint64_t sum = 0;
+        for (uint32_t run = 0; run < BUSTER_EXECUTABLE_BENCHMARK_RUNS; run += 1)
+        {
+            const uint64_t begin = executable_now();
+            for (uint32_t pass = 0; pass < BUSTER_EXECUTABLE_BENCHMARK_REFERENCE_PASSES; pass += 1)
+            {
+                int64_t bounds[2] = { INT64_MAX, INT64_MIN };
+                executable_resolve_symbols(&link, shared, layout, 1, link.symbols.count, bounds, &error);
+            }
+            times[run] = executable_now() - begin;
+        }
+        // What the pass wrote, for two builds' rows to agree on: the references' and the slots' sum.
+        for (SymbolId symbol = 1; symbol < link.symbols.count; symbol += 1)
+        {
+            uint64_t slot = 0;
+            memcpy(&slot, got + 8 * (uint64_t)symbol, sizeof(slot));
+            sum += link.symbols.reference[symbol] + slot;
+        }
+        built = error.error == EXECUTABLE_ERROR_NONE;
+        const uint32_t blocks = total / 16;
+        printf("  references, %-24s %2u a block, %-22s %8.3f ns a block (sum %016llx)%s\n", executable_benchmark_reference_kinds[kind], others, every == 1 ? "every block" : "one block in four",
+               executable_benchmark_median(times, BUSTER_EXECUTABLE_BENCHMARK_RUNS) / (double)((uint64_t)blocks * BUSTER_EXECUTABLE_BENCHMARK_REFERENCE_PASSES), (unsigned long long)sum,
+               built ? "" : "  FAILED");
+    }
+    scratch_end(scratch);
+    arena_release(&tables);
+    arena_release(&names);
+    return built;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1224,6 +1612,38 @@ static bool executable_benchmark_parse_u64(const char* text, uint64_t* value)
     return result;
 }
 
+// A slice of the ramp: BUSTER_EXECUTABLE_BENCHMARK_RAMP_MULTIPLIES multiplies, each waiting for the one before.
+static uint64_t executable_benchmark_ramp_slice(uint64_t x)
+{
+    for (uint32_t i = 0; i < BUSTER_EXECUTABLE_BENCHMARK_RAMP_MULTIPLIES; i += 1)
+    {
+        x = x * 0x9E3779B97F4A7C15ull + 1;
+        __asm__ volatile("" : "+r"(x));
+    }
+    return x;
+}
+
+// Keeps the core busy for BUSTER_EXECUTABLE_BENCHMARK_RAMP_NS, so that the first row runs at the clock the later ones
+// do, and says how long a slice took at first and at the end: their ratio is the clock's step.
+static void executable_benchmark_ramp(void)
+{
+    const uint64_t begin = executable_now();
+    uint64_t now = begin;
+    uint64_t first = 0;
+    uint64_t last = 0;
+    uint64_t x = 1;
+    while (now - begin < BUSTER_EXECUTABLE_BENCHMARK_RAMP_NS)
+    {
+        const uint64_t start = now;
+        x = executable_benchmark_ramp_slice(x);
+        now = executable_now();
+        last = now - start;
+        first = first == 0 ? last : first;
+    }
+    printf("Before the rows, the core ran for %.1f ms: %u dependent multiplies took %.1f us at first and %.1f us at the end.\n", (double)(now - begin) / 1e6,
+           BUSTER_EXECUTABLE_BENCHMARK_RAMP_MULTIPLIES, (double)first / 1e3, (double)last / 1e3);
+}
+
 int run_executable_benchmark(int argc, char** argv);
 
 int run_executable_benchmark(int argc, char** argv)
@@ -1276,7 +1696,7 @@ int run_executable_benchmark(int argc, char** argv)
         {
             only = argv[i + 1];
             valid = valid && (strcmp(only, "kernels") == 0 || strcmp(only, "hash") == 0 || strcmp(only, "links") == 0 || strcmp(only, "dynamic") == 0 ||
-                              strcmp(only, "static") == 0 || strcmp(only, "static-pie") == 0 || strcmp(only, "shared") == 0);
+                              strcmp(only, "static") == 0 || strcmp(only, "static-pie") == 0 || strcmp(only, "shared") == 0 || strcmp(only, "unwind") == 0 || strcmp(only, "references") == 0);
             i += 1;
         }
         else if (strcmp(argv[i], "--tls") == 0 && i + 1 < argc)
@@ -1299,14 +1719,14 @@ int run_executable_benchmark(int argc, char** argv)
     // another value than the probe checks), and the control is the dynamic PIEs' rows' alone.
     const bool shared_tls = tls != 0 && (strcmp(tls, "general") == 0 || strcmp(tls, "local") == 0);
     valid = valid && (tls == 0 || (only != 0 && (strcmp(only, "dynamic") == 0 || (strcmp(only, "shared") == 0 && shared_tls))));
-    const bool writes = only == 0 || (strcmp(only, "kernels") != 0 && strcmp(only, "hash") != 0);
+    const bool writes = only == 0 || (strcmp(only, "kernels") != 0 && strcmp(only, "hash") != 0 && strcmp(only, "unwind") != 0 && strcmp(only, "references") != 0);
     LaneTeam team = { 0 };
     const bool started = valid && writes && lane_team_start(&team, (uint32_t)lanes, 0);
     int result = 1;
     if (!valid)
     {
         fprintf(stderr, "usage: benchmark-executable [--directory PATH] [--functions LIST] [--lanes N] [--seed N] [--only "
-                        "kernels|hash|links|dynamic|static|static-pie|shared] [--tls control|general|local|imported (with --only dynamic, or general|local "
+                        "kernels|hash|unwind|references|links|dynamic|static|static-pie|shared] [--tls control|general|local|imported (with --only dynamic, or general|local "
                         "with --only shared)] [--after-scalar MS]\n");
     }
     else if (writes && !started)
@@ -1316,6 +1736,7 @@ int run_executable_benchmark(int argc, char** argv)
     else
     {
         bool passed = true;
+        executable_benchmark_ramp();
         if (after_scalar != 0)
         {
             printf("Each complete writer sample after %llu ms of scalar fixup classification.\n", (unsigned long long)after_scalar);
@@ -1336,6 +1757,34 @@ int run_executable_benchmark(int argc, char** argv)
         {
             printf("Chunk hash:\n");
             executable_benchmark_hash(&state);
+        }
+        if (only == 0 || strcmp(only, "unwind") == 0)
+        {
+            static const uint32_t sizes[] = { 1, 2, 3, 4, 8, 16, 17, 32, 64, 256, 1024 };
+            printf("Unwind tables:\n");
+            for (uint32_t shape = 0; shape < EXECUTABLE_BENCHMARK_FRAMES_SHAPES; shape += 1)
+            {
+                for (uint32_t size = 0; size < BUSTER_ARRAY_LENGTH(sizes); size += 1)
+                {
+                    passed = executable_benchmark_frames((ExecutableBenchmarkFrameShape)shape, sizes[size]) && passed;
+                }
+            }
+        }
+        if (only == 0 || strcmp(only, "references") == 0)
+        {
+            static const uint32_t others[] = { 1, 2, 3, 4, 8, 16 };
+            printf("Symbols' references:\n");
+            passed = executable_benchmark_references(EXECUTABLE_BENCHMARK_REFERENCE_TLS, 0, 1) && passed;
+            for (uint32_t kind = 0; kind < EXECUTABLE_BENCHMARK_REFERENCE_KINDS; kind += 1)
+            {
+                for (uint32_t every = 1; every <= 4; every += 3)
+                {
+                    for (uint32_t count = 0; count < BUSTER_ARRAY_LENGTH(others); count += 1)
+                    {
+                        passed = executable_benchmark_references((ExecutableBenchmarkReferenceKind)kind, others[count], every) && passed;
+                    }
+                }
+            }
         }
         for (uint32_t i = 0; (only == 0 || strcmp(only, "links") == 0) && i < program_count; i += 1)
         {

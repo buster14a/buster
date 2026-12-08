@@ -81,16 +81,15 @@ requirements. [Command index](README.md).
   name of `NAME_MAX` bytes, into `/dev/null`, into a pipe, and into a missing
   directory (an error);
 - with `--cross-check`, which needs `readelf`, `llvm-readobj`, `as`,
-  `ld.bfd`, `ld.lld`, `mold` and `wild` on `PATH`, and a `cc` that takes
-  `-fuse-ld=wild` (GCC 16 on the 9700X):
+  `ld.bfd`, `ld.lld`, `mold`, `wild` and `clang` on `PATH`:
   - `readelf -W` and `llvm-readobj` list every object's OS ABI, sections,
     symbols and relocations, which must be what the test's reader read, field
     by field;
   - GNU ld, lld, mold and wild link each program's objects, without errors or
     warnings: the static programs with `-static -e _start`, the ones that
-    call libc through `cc` as a PIE, with `-no-pie` and with `-static`, and
-    the shared libraries through `cc -shared`, each loaded by a harness that
-    `cc` builds, which calls its `buster_library_main` with `main`'s
+    call libc through `clang` as a PIE, with `-no-pie` and with `-static`, and
+    the shared libraries through `clang -shared`, each loaded by a harness that
+    `clang` builds, which calls its `buster_library_main` with `main`'s
     arguments (`dlopen` and `dlsym`). The executable (or the harness) must
     exit with status 0 having printed what the program's model predicts. wild links only the programs without `SIZE32` and `SIZE64`, which
     wild 0.10 refuses, and among them one of 33,000 functions past

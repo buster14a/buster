@@ -64,7 +64,7 @@
 //     (import_test_linker_names); memcpy an IFUNC, _nl_current_LC_CTYPE_used absolute, and libgcc.a's priorities;
 //     each object's COMDAT groups as its ImportObject has them, numbered alike by signature; each piece's strong
 //     references against a scan of its symbols, with the member each loads, and each global name's defining member;
-//     link_check on the whole runtime; and every crt object and member taking the vector path.
+//     link_check on the whole runtime; and every crt object and member read on its own (import_test_reads).
 //   - The static PIE's runtime (runtime_import_static_pie), checked as the static runtime is: rcrt1.o, crti.o,
 //     crtbeginS.o, crtendS.o and crtn.o, with the same archives; _dl_relocate_static_pie bound to libc.a's
 //     dl-reloc-static-pie.o, which relocates the executable and whose _DYNAMIC is the linker's; and the IRELATIVE
@@ -74,14 +74,15 @@
 //     references, and the relocations of the crt objects and the archives' members, both static runtimes' among them,
 //     against `readelf -W -r`: each one a fixup of its kind at its offset, against the symbol (or the section) readelf
 //     names, with its addend, and no other fixups.
-// Throughout, each object is also read by its reader's vector path, its exact path and the reader itself, each into a
-// link of its own (import_test_paths): the reader's result and records must be the exact path's, and the vector path
-// may take an input only when the exact path reads it without an error, and must then make the same records, column
-// by column. Each well-formed input must take the vector path, and each check reports how many inputs each path took.
+// An object has one reader (#3453), checked by what each fixture says its records must be, by the first thing it must
+// refuse of each malformed one and where, by what it must leave in tables without room (import_test_object_rooms), and
+// by a frozen digest of seed 1's objects changed at random (import_test_object_mutations).
 // A shared library has one reader (#3453): each read's index must find what a linear scan finds
 // (import_test_library_reads), and seed 1's libraries changed at random must read to a frozen digest. An archive has
 // one too: what each read holds must account for its file (import_test_archive_reads), and seed 1's archives drawn
-// and changed at random must read to a frozen digest.
+// and changed at random must read to a frozen digest. The library mutations' streams other than seed 1's, and the page
+// edges' streams, are mixed from their seeds, and import_test_streams checks that seeds 1 to 64 share no draw of either
+// (#4401).
 // The exit status is 1 if the arguments are invalid or a check fails.
 //
 // Layout, in this order: the tally, the paths' comparisons, the round trips, files made by hand, objects, archives,
@@ -114,9 +115,6 @@ struct ImportTestTally
     const char* check;
     uint64_t checked;
     uint64_t failures;
-    // How many objects import_test_paths saw the vector path take, and leave to the exact path.
-    uint64_t vector;
-    uint64_t exact;
 };
 
 static void import_test_expect(ImportTestTally* tally, bool condition, const char* what, uint64_t index)
@@ -134,10 +132,6 @@ static void import_test_expect(ImportTestTally* tally, bool condition, const cha
 
 static bool import_test_report(const ImportTestTally* tally)
 {
-    if (tally->vector + tally->exact != 0)
-    {
-        printf("  the vector paths took %llu inputs and left %llu to the exact paths\n", (unsigned long long)tally->vector, (unsigned long long)tally->exact);
-    }
     printf("%s: %llu checks, %llu failed\n", tally->check, (unsigned long long)tally->checked, (unsigned long long)tally->failures);
     return tally->failures == 0;
 }
@@ -246,83 +240,26 @@ static bool import_test_same_object(const ImportObject* a, const ImportObject* b
     return result;
 }
 
-// How many records of each table import_test_paths_agree makes room for when import_object_capacity can't count them.
-#define BUSTER_IMPORT_TEST_PATH_ROOM 4096
-
-// Which path an object must take, for import_test_paths.
-typedef enum ImportTestPath
-{
-    // Either, as long as the paths agree.
-    IMPORT_TEST_EITHER,
-    // The vector path must import it.
-    IMPORT_TEST_VECTOR,
-    // The vector path must leave it to the exact path.
-    IMPORT_TEST_EXACT,
-} ImportTestPath;
-
-// The paths against each other on one object, each into a link of its own with the same room (`room`, or what
-// import_object_capacity counts, or BUSTER_IMPORT_TEST_PATH_ROOM records of each table where it fails): import_object
-// must give import_object_scalar's result, records and ImportObject, and import_object_vector may take the object only
-// when the exact path imports it, into the same records and ImportObject. *taken says whether it took it.
-static bool import_test_paths_agree(String8 bytes, const LinkCapacity* room, bool* taken, Arena* arena)
+// Whether the reader imports `bytes`, an object that is well formed, into a link of its own with the room
+// import_object_capacity counts for it.
+static void import_test_reads(ImportTestTally* tally, String8 bytes, const char* what, uint64_t index, Arena* arena)
 {
     const uint64_t length = arena->length;
-    LinkCapacity capacity = {
-        .names = BUSTER_IMPORT_TEST_PATH_ROOM,
-        .atoms = BUSTER_IMPORT_TEST_PATH_ROOM,
-        .symbols = BUSTER_IMPORT_TEST_PATH_ROOM,
-        .fixups = BUSTER_IMPORT_TEST_PATH_ROOM,
-        .wide_addends = BUSTER_IMPORT_TEST_PATH_ROOM,
-        .priorities = BUSTER_IMPORT_TEST_PATH_ROOM,
-    };
-    LinkCapacity counted;
-    if (room != 0)
+    LinkCapacity capacity = { 0 };
+    Link link;
+    ImportObject object = { 0 };
+    const bool linked = import_object_capacity(bytes, &capacity).error == IMPORT_ERROR_NONE && link_initialize(&link, arena, arena, capacity);
+    const ImportResult result = linked ? import_object(&link, bytes, BUSTER_IMPORT_TEST_UNIT, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, &object) :
+                                         import_test_result(IMPORT_ERROR_MEMORY, 0, 0, 0, 0, 0);
+    if (result.error != IMPORT_ERROR_NONE && tally->failures < BUSTER_IMPORT_TEST_REPORTED)
     {
-        capacity = *room;
-    }
-    else if (import_object_capacity(bytes, &counted).error == IMPORT_ERROR_NONE)
-    {
-        capacity = counted;
-    }
-    Link vector;
-    Link exact;
-    Link combined;
-    ImportObject vector_object = { 0 };
-    ImportObject exact_object = { 0 };
-    ImportObject combined_object = { 0 };
-    const bool linked = link_initialize(&vector, arena, arena, capacity) && link_initialize(&exact, arena, arena, capacity) && link_initialize(&combined, arena, arena, capacity);
-    bool result = linked;
-    *taken = false;
-    if (linked)
-    {
-        *taken = import_object_vector(&vector, bytes, BUSTER_IMPORT_TEST_UNIT, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, &vector_object);
-        const ImportResult exact_result = import_object_scalar(&exact, bytes, BUSTER_IMPORT_TEST_UNIT, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, &exact_object);
-        const ImportResult combined_result = import_object(&combined, bytes, BUSTER_IMPORT_TEST_UNIT, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, &combined_object);
-        result = import_test_same_result(exact_result, combined_result) && import_test_same_tables(&exact, &combined) && import_test_same_object(&exact_object, &combined_object);
-        if (*taken)
-        {
-            result = result && exact_result.error == IMPORT_ERROR_NONE && import_test_same_tables(&vector, &exact) && import_test_same_object(&vector_object, &exact_object);
-        }
-    }
-    arena_pop_to(arena, length);
-    return result;
-}
-
-// import_test_paths_agree as a check, with the path the object must take, counted in the tally.
-static void import_test_paths(ImportTestTally* tally, String8 bytes, ImportTestPath expected, const char* what, uint64_t index, Arena* arena)
-{
-    bool vector = false;
-    const bool agree = import_test_paths_agree(bytes, 0, &vector, arena);
-    const bool path = expected == IMPORT_TEST_EITHER || vector == (expected == IMPORT_TEST_VECTOR);
-    if ((!agree || !path) && tally->failures < BUSTER_IMPORT_TEST_REPORTED)
-    {
-        printf("  %s: %s (%llu): the paths %s, and the vector path %s it\n", tally->check, what, (unsigned long long)index, agree ? "agree" : "disagree",
-               vector ? "took" : "left");
+        printf("  %s: %s (%llu): ", tally->check, what, (unsigned long long)index);
+        import_test_print_result(result);
+        printf("\n");
     }
     tally->checked += 1;
-    tally->failures += agree && path ? 0 : 1;
-    tally->vector += vector ? 1 : 0;
-    tally->exact += vector ? 0 : 1;
+    tally->failures += result.error == IMPORT_ERROR_NONE ? 0 : 1;
+    arena_pop_to(arena, length);
 }
 
 // Whether import_library_find finds what a linear scan of the exports finds: each export's name, and each reference's,
@@ -615,7 +552,6 @@ static void import_test_unit(ImportTestTally* tally, const Link* original, const
     import_test_expect(tally, atoms_match, "each atom's bytes where the writer put them, and its fixups", index);
     import_test_expect(tally, symbols_match, "each symbol at its place, with its flags and size", index);
     import_test_expect(tally, ready && imported.fixups.count == fixups + 1, "no other fixups", index);
-    import_test_paths(tally, object_bytes, IMPORT_TEST_VECTOR, "the vector path imports the object, as the exact path does", index, arena);
 }
 
 // The objects of a program's units, with function sections or not as `first_sections` to 1 say, read back.
@@ -679,8 +615,7 @@ static bool import_test_round_trips(uint64_t seed, Arena* arena)
     many.functions = BUSTER_OBJECT_TEST_MANY_FUNCTIONS;
     many.filler = 0;
     objects += import_test_program(&tally, many, 1, BUSTER_LINK_TEST_PROGRAMS, arena);
-    printf("  %llu objects read back, one of %u functions in sections of their own; the vector path imported %llu, the exact path %llu\n", (unsigned long long)objects,
-           BUSTER_OBJECT_TEST_MANY_FUNCTIONS, (unsigned long long)tally.vector, (unsigned long long)tally.exact);
+    printf("  %llu objects read back, one of %u functions in sections of their own\n", (unsigned long long)objects, BUSTER_OBJECT_TEST_MANY_FUNCTIONS);
     return import_test_report(&tally);
 }
 #endif
@@ -1010,10 +945,6 @@ static void import_test_case(ImportTestTally* tally, ImportTestReader reader, co
     }
     tally->checked += 1;
     tally->failures += same ? 0 : 1;
-    if (reader == IMPORT_TEST_READ_OBJECT && changed.bytes != 0)
-    {
-        import_test_paths(tally, import_test_bytes(&changed), IMPORT_TEST_EITHER, what, 0, arena);
-    }
     if (reader == IMPORT_TEST_READ_LIBRARY && changed.bytes != 0)
     {
         import_test_expect(tally, import_test_library_reads(import_test_bytes(&changed), arena), what, 0);
@@ -1437,7 +1368,7 @@ static bool import_test_object_fixups(const ImportTestObject* test, const Link* 
 
 // Imports `bytes`, the object made by hand or a change of it that imports the same, and checks every section, symbol
 // and fixup against what `test` says they must be.
-static void import_test_object_check(ImportTestTally* tally, const ImportTestObject* test, String8 bytes, const char* what, ImportTestPath path, Arena* arena)
+static void import_test_object_check(ImportTestTally* tally, const ImportTestObject* test, String8 bytes, const char* what, Arena* arena)
 {
     const uint64_t length = arena->length;
     Link link;
@@ -1503,7 +1434,6 @@ static void import_test_object_check(ImportTestTally* tally, const ImportTestObj
     import_test_expect(tally, fixups, "each relocation a fixup in offset order, or none", 0);
     import_test_expect(tally, grouped, "each COMDAT group with its signature and sections", 0);
     import_test_expect(tally, prioritized, "each prioritized init and fini array with its priority", 0);
-    import_test_paths(tally, bytes, path, what, 0, arena);
     arena_pop_to(arena, length);
 }
 
@@ -1554,10 +1484,6 @@ static void import_test_common(ImportTestTally* tally, const ImportTestFile* bas
                         link.symbols.size[symbol] == 16 && link.atoms.class[atom] == BUSTER_LINK_CLASS_BSS && link.atoms.alignment_log2[atom] == 3 &&
                         link.atoms.size[atom] == 16 && link.atoms.unit[atom] == BUSTER_IMPORT_TEST_UNIT;
     import_test_expect(tally, common, "a common symbol imports as its own atom", symbol_index);
-    if (changed.bytes != 0)
-    {
-        import_test_paths(tally, bytes, IMPORT_TEST_EXACT, "a common symbol", symbol_index, arena);
-    }
     // Past the link's largest alignment, the symbol is unsupported before it adds its atom: the link has the sections'
     // atoms alone, as the hand-made object without a common has.
     const uint32_t sections_only = imported ? link.atoms.count - 1 : 0;
@@ -1622,9 +1548,239 @@ static void import_test_common_trip(ImportTestTally* tally, Arena* arena)
                       imported.atoms.class[atom] == BUSTER_LINK_CLASS_BSS && imported.atoms.alignment_log2[atom] == 4 && imported.atoms.size[atom] == 24 &&
                       referring == 1;
     import_test_expect(tally, same, "a common symbol's object, read back", 0);
+    arena_pop_to(arena, length);
+}
+
+// One read of `bytes` into a link with `room`, which must give `expected`. *link is the link, for what the caller checks
+// of a read that succeeds.
+static bool import_test_read_into(String8 bytes, LinkCapacity room, ImportResult expected, Link* link, ImportObject* object, Arena* arena)
+{
+    *object = (ImportObject){ 0 };
+    const bool linked = link_initialize(link, arena, arena, room);
+    const ImportResult result = linked ? import_object(link, bytes, BUSTER_IMPORT_TEST_UNIT, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, object) : import_test_result(IMPORT_ERROR_MEMORY, 0, 0, 0, 0, 0);
+    return linked && import_test_same_result(result, expected);
+}
+
+// Tables with room for the object's records and no more, and with room for one fewer (#3453): the hand-made object
+// reads into a link whose every table has exactly the records it adds; and with one record less of room in a table,
+// the read stops at the record that table has no room for, which is a link error at its place in the file: the last
+// symbol with a name, the last section with an atom, the last symbol with a record, the relocation whose fixup is the
+// last, the last one whose addend is outside 32 bits, and the last init or fini array with a priority. Each of its
+// names in turn is also the first without room, in the names' table and in the name arena.
+static void import_test_object_rooms(ImportTestTally* tally, const ImportTestObject* test, Arena* arena)
+{
+    const uint64_t length = arena->length;
+    const ImportTestFile* f = &test->file;
+    const String8 bytes = import_test_bytes(f);
+    const ImportResult none = { 0 };
+    Link whole;
+    ImportObject whole_object = { 0 };
+    const bool read = import_test_link(&whole, bytes, arena) &&
+                      import_object(&whole, bytes, BUSTER_IMPORT_TEST_UNIT, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, &whole_object).error == IMPORT_ERROR_NONE;
+    import_test_expect(tally, read, "the object made by hand, for its records' counts", 0);
     if (read)
     {
-        import_test_paths(tally, bytes, IMPORT_TEST_EXACT, "a common symbol's object", 0, arena);
+        const LinkCapacity exact_room = {
+            .names = whole.names.count - 1,
+            .atoms = whole.atoms.count - 1,
+            .symbols = whole.symbols.count - 1,
+            .fixups = whole.fixups.count - 1,
+            .wide_addends = whole.fixups.wide_count - 1,
+            .priorities = whole.priorities.count - 1,
+        };
+        Link link;
+        ImportObject object;
+        const bool fits = import_test_read_into(bytes, exact_room, none, &link, &object, arena) && import_test_same_tables(&whole, &link) && import_test_same_object(&whole_object, &object);
+        import_test_expect(tally, fits, "tables with room for the object's records and no more", 0);
+        // The symbols the last name and the last record are of.
+        uint32_t last_named = 0;
+        uint32_t last_symbol = 0;
+        for (uint32_t i = 1; i < whole_object.symbol_count; i += 1)
+        {
+            const SymbolId symbol = whole_object.symbols[i];
+            last_named = symbol != 0 && whole.symbols.name[symbol] == whole.names.count - 1 ? i : last_named;
+            last_symbol = symbol == whole.symbols.count - 1 ? i : last_symbol;
+        }
+        uint32_t last_section = 0;
+        for (uint32_t i = 1; i < whole_object.section_count; i += 1)
+        {
+            last_section = whole_object.section_atoms[i] == whole.atoms.count - 1 ? i : last_section;
+        }
+        // The relocations the last fixup and the last wide addend are of: their sections, and their entries by offset.
+        uint32_t last_wide = 0;
+        for (FixupId fixup = 1; fixup < whole.fixups.count; fixup += 1)
+        {
+            last_wide = (whole.fixups.kind[fixup] & BUSTER_LINK_FIXUP_WIDE) != 0 ? fixup : last_wide;
+        }
+        uint32_t fixup_section = 0;
+        uint32_t fixup_entry = 0;
+        uint32_t wide_section = 0;
+        uint32_t wide_entry = 0;
+        for (uint32_t i = 1; i < IMPORT_TEST_SECTIONS; i += 1)
+        {
+            const AtomId atom = test->sections[i].type == SHT_RELA ? whole_object.section_atoms[test->sections[i].info] : 0;
+            const FixupId begin = atom != 0 ? whole.atoms.fixup_begin[atom] : 0;
+            const FixupId end = begin + (atom != 0 ? whole.atoms.fixup_count[atom] : 0);
+            for (uint32_t e = 0; atom != 0 && e < test->relocations[i].count; e += 1)
+            {
+                const Elf64_Rela* entry = &test->relocations[i].entries[e];
+                const bool present = ELF64_R_TYPE(entry->r_info) != R_X86_64_NONE;
+                if (present && whole.fixups.count - 1 >= begin && whole.fixups.count - 1 < end && entry->r_offset == whole.fixups.offset[whole.fixups.count - 1])
+                {
+                    fixup_section = i;
+                    fixup_entry = e;
+                }
+                if (present && last_wide != 0 && last_wide >= begin && last_wide < end && entry->r_offset == whole.fixups.offset[last_wide])
+                {
+                    wide_section = i;
+                    wide_entry = e;
+                }
+            }
+        }
+        const uint64_t symbols_at = f->contents[IMPORT_TEST_SYMTAB];
+        LinkCapacity room = exact_room;
+        room.names -= 1;
+        ImportResult expected = import_test_result(IMPORT_ERROR_LINK, symbols_at + (uint64_t)last_named * sizeof(Elf64_Sym), 0, last_named, 0, 0);
+        import_test_expect(tally, last_named != 0 && import_test_read_into(bytes, room, expected, &link, &object, arena), "no room for the last name", last_named);
+        // Every name the names' table can lack room for, and every one the name arena can: the read stops at that
+        // name's symbol, with the names before it taken and their copies pushed, as one name at a time would be.
+        uint64_t copied = 0;
+        for (NameId name = 1; name < whole.names.count; name += 1)
+        {
+            uint32_t named = 0;
+            for (uint32_t i = 1; i < whole_object.symbol_count; i += 1)
+            {
+                const SymbolId symbol = whole_object.symbols[i];
+                named = symbol != 0 && whole.symbols.name[symbol] == name ? i : named;
+            }
+            expected = import_test_result(IMPORT_ERROR_LINK, symbols_at + (uint64_t)named * sizeof(Elf64_Sym), 0, named, 0, 0);
+            room = exact_room;
+            room.names = name - 1;
+            const bool roomless = named != 0 && import_test_read_into(bytes, room, expected, &link, &object, arena) && link.names.count == name;
+            import_test_expect(tally, roomless, "no room for a name", name);
+            // An arena with the bytes of the copies before the name's, and its own but for its NUL.
+            const uint64_t short_bytes = copied + whole.names.length[name];
+            Arena short_arena = {
+                .base = arena_push(arena, short_bytes, 1),
+                .capacity = short_bytes,
+            };
+            Link short_link;
+            ImportObject short_object = { 0 };
+            const bool short_linked = short_arena.base != 0 && link_initialize(&short_link, arena, &short_arena, exact_room);
+            const ImportResult short_result = short_linked ? import_object(&short_link, bytes, BUSTER_IMPORT_TEST_UNIT, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, &short_object)
+                                                           : import_test_result(IMPORT_ERROR_MEMORY, 0, 0, 0, 0, 0);
+            const bool copyless = named != 0 && import_test_same_result(short_result, expected) && short_link.names.count == name && short_arena.length == copied;
+            import_test_expect(tally, copyless, "a name arena without room for a name's copy", name);
+            copied += (uint64_t)whole.names.length[name] + 1;
+        }
+        room = exact_room;
+        room.atoms -= 1;
+        expected = import_test_result(IMPORT_ERROR_LINK, f->headers[last_section], last_section, 0, 0, test->sections[last_section].type);
+        import_test_expect(tally, last_section != 0 && import_test_read_into(bytes, room, expected, &link, &object, arena), "no room for the last atom", last_section);
+        room = exact_room;
+        room.symbols -= 1;
+        expected = import_test_result(IMPORT_ERROR_LINK, symbols_at + (uint64_t)last_symbol * sizeof(Elf64_Sym), 0, last_symbol, 0, 0);
+        import_test_expect(tally, last_symbol != 0 && import_test_read_into(bytes, room, expected, &link, &object, arena), "no room for the last symbol", last_symbol);
+        room = exact_room;
+        room.fixups -= 1;
+        expected = import_test_result(IMPORT_ERROR_LINK, f->contents[fixup_section] + (uint64_t)fixup_entry * sizeof(Elf64_Rela), fixup_section, 0, fixup_entry,
+                                      (uint32_t)ELF64_R_TYPE(test->relocations[fixup_section].entries[fixup_entry].r_info));
+        import_test_expect(tally, fixup_section != 0 && import_test_read_into(bytes, room, expected, &link, &object, arena), "no room for the last fixup", fixup_section);
+        room = exact_room;
+        room.wide_addends -= 1;
+        expected = import_test_result(IMPORT_ERROR_LINK, f->contents[wide_section] + (uint64_t)wide_entry * sizeof(Elf64_Rela), wide_section, 0, wide_entry,
+                                      (uint32_t)ELF64_R_TYPE(test->relocations[wide_section].entries[wide_entry].r_info));
+        import_test_expect(tally, wide_section != 0 && import_test_read_into(bytes, room, expected, &link, &object, arena), "no room for the last wide addend", wide_section);
+        room = exact_room;
+        room.priorities -= 1;
+        expected = import_test_result(IMPORT_ERROR_LINK, f->headers[IMPORT_TEST_FINI_PRIORITY], IMPORT_TEST_FINI_PRIORITY, 0, 0, SHT_FINI_ARRAY);
+        import_test_expect(tally, import_test_read_into(bytes, room, expected, &link, &object, arena), "no room for the last priority", 0);
+    }
+    arena_pop_to(arena, length);
+}
+
+// Forms no object of a system's runtime has, which the reader reads all the same (#3453). A symbol names table that
+// ends without a NUL: .strtab's size grown into the bytes after it, every name still ending within it, imports the
+// same; cut before its last byte, the symbol whose name the cut leaves without an end is out of bounds. And two
+// relocation sections for one section: the second's fixups follow the first's when its fields come after them, and its
+// entry is a link error when its field comes before the first's last.
+static void import_test_object_forms(ImportTestTally* tally, const ImportTestObject* test, Arena* arena)
+{
+    const uint64_t length = arena->length;
+    const ImportTestFile* f = &test->file;
+    const uint64_t size_field = f->headers[IMPORT_TEST_STRTAB] + offsetof(Elf64_Shdr, sh_size);
+    uint64_t names_size = 0;
+    memcpy(&names_size, f->bytes + size_field, sizeof(names_size));
+    const uint64_t names_at = f->contents[IMPORT_TEST_STRTAB];
+    // The first size past the table's whose last byte isn't a NUL.
+    uint64_t grown = names_size + 1;
+    while (names_at + grown < f->size && f->bytes[names_at + grown - 1] == 0)
+    {
+        grown += 1;
+    }
+    const bool open = names_at + grown <= f->size && f->bytes[names_at + grown - 1] != 0;
+    import_test_expect(tally, open, "bytes after .strtab to grow it into", grown);
+    if (open)
+    {
+        const ImportTestFile changed = import_test_changed(f, size_field, 8, grown, arena);
+        import_test_object_check(tally, test, import_test_bytes(&changed), "a names table that ends without a NUL", arena);
+    }
+    // The symbol whose name is the table's last.
+    uint32_t last = 0;
+    for (uint32_t i = 1; i < test->symbols.count; i += 1)
+    {
+        last = test->symbols.entries[i].st_name > test->symbols.entries[last].st_name ? i : last;
+    }
+    uint32_t first_of_name = last;
+    for (uint32_t i = test->symbols.count; i > 1; i -= 1)
+    {
+        first_of_name = test->symbols.entries[i - 1].st_name == test->symbols.entries[last].st_name ? i - 1 : first_of_name;
+    }
+    const ImportResult unterminated = import_test_result(IMPORT_ERROR_BOUNDS, f->contents[IMPORT_TEST_SYMTAB] + (uint64_t)first_of_name * sizeof(Elf64_Sym), 0, first_of_name, 0, 0);
+    import_test_case(tally, IMPORT_TEST_READ_OBJECT, f, "a names table cut before its last name's end", size_field, 8, names_size - 1, unterminated, arena);
+    // .rela.data, the next relocation section after .rela.text, made a second one of .text's: its first entry a 4-byte
+    // field after .text's last, and its others R_X86_64_NONE's, which are no fixups. .text's fixups are still the
+    // table's last when it is read, as a section's must be to take more.
+    const ImportTestRelocations* text = &test->relocations[IMPORT_TEST_RELA_TEXT];
+    uint64_t fields_end = 0;
+    uint32_t text_fixups = 0;
+    for (uint32_t e = 0; e < text->count; e += 1)
+    {
+        const uint8_t kind = text->kinds[e];
+        const uint64_t end = text->entries[e].r_offset + (kind != BUSTER_LINK_FIXUP_NONE ? link_fixup_kinds[kind & BUSTER_LINK_FIXUP_KIND].width : 0);
+        fields_end = end > fields_end ? end : fields_end;
+        text_fixups += kind != BUSTER_LINK_FIXUP_NONE ? 1 : 0;
+    }
+    const uint32_t second = IMPORT_TEST_RELA_DATA;
+    const bool suited = test->relocations[second].count >= 1 && fields_end + 4 <= BUSTER_IMPORT_TEST_TEXT_BYTES;
+    import_test_expect(tally, suited, "room for a field after .text's last", fields_end);
+    if (suited)
+    {
+        const uint64_t entry = f->contents[second];
+        const uint32_t symbol = (uint32_t)ELF64_R_SYM(test->relocations[second].entries[0].r_info);
+        ImportTestFile changed = import_test_changed(f, f->headers[second] + offsetof(Elf64_Shdr, sh_info), 4, IMPORT_TEST_TEXT, arena);
+        changed = import_test_changed(&changed, entry + offsetof(Elf64_Rela, r_info), 8, ELF64_R_INFO((uint64_t)symbol, R_X86_64_PC32), arena);
+        changed = import_test_changed(&changed, entry + offsetof(Elf64_Rela, r_addend), 8, 0, arena);
+        for (uint32_t e = 1; e < test->relocations[second].count; e += 1)
+        {
+            changed = import_test_changed(&changed, entry + (uint64_t)e * sizeof(Elf64_Rela) + offsetof(Elf64_Rela, r_info), 8, 0, arena);
+        }
+        const ImportTestFile after = import_test_changed(&changed, entry + offsetof(Elf64_Rela, r_offset), 8, fields_end, arena);
+        const String8 bytes = import_test_bytes(&after);
+        Link link;
+        ImportObject object;
+        LinkCapacity room = { 0 };
+        const bool read = after.bytes != 0 && import_object_capacity(bytes, &room).error == IMPORT_ERROR_NONE && import_test_read_into(bytes, room, (ImportResult){ 0 }, &link, &object, arena);
+        const AtomId atom = read ? object.section_atoms[IMPORT_TEST_TEXT] : 0;
+        const FixupId last_fixup = atom != 0 ? link.atoms.fixup_begin[atom] + link.atoms.fixup_count[atom] - 1 : 0;
+        const AtomId emptied = read ? object.section_atoms[IMPORT_TEST_DATA] : 0;
+        const bool followed = atom != 0 && link.atoms.fixup_count[atom] == text_fixups + 1 && link.fixups.offset[last_fixup] == fields_end &&
+                              (link.fixups.kind[last_fixup] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_PC32 && link.fixups.target[last_fixup] == object.symbols[symbol] &&
+                              emptied != 0 && link.atoms.fixup_count[emptied] == 0;
+        import_test_expect(tally, followed, "a second relocation section's fixups follow the first's", 0);
+        const ImportResult overlapping = import_test_result(IMPORT_ERROR_LINK, entry, second, 0, 0, R_X86_64_PC32);
+        import_test_case(tally, IMPORT_TEST_READ_OBJECT, &changed, "a second relocation section's field before the first's last", entry + offsetof(Elf64_Rela, r_offset), 8, 0,
+                         overlapping, arena);
     }
     arena_pop_to(arena, length);
 }
@@ -1642,28 +1798,27 @@ static bool import_test_objects(Arena* arena)
     {
         const ImportTestFile* f = &test->file;
         const uint32_t sections = f->count;
-        // Out of order, the vector path sorts its relocations; in order, it reads them as they are. Changes that
+        // Out of order, the reader sorts its relocations; in order, it reads them as they are. Changes that
         // import the same: the section count and the names' index in section 0, .eh_frame as SHT_PROGBITS, and tables
         // without sh_entsize.
         const ImportTestFile sorted = import_test_sorted(test, f, arena);
         for (uint32_t order = 0; order < 2; order += 1)
         {
             const ImportTestFile* g = order == 0 ? f : &sorted;
-            const ImportTestPath path = IMPORT_TEST_VECTOR;
-            import_test_object_check(&tally, test, import_test_bytes(g), order == 0 ? "the object made by hand imports" : "in offset order", path, arena);
+            import_test_object_check(&tally, test, import_test_bytes(g), order == 0 ? "the object made by hand imports" : "in offset order", arena);
             ImportTestFile changed = import_test_changed(g, offsetof(Elf64_Ehdr, e_shnum), 2, 0, arena);
             changed = import_test_changed(&changed, g->headers[0] + offsetof(Elf64_Shdr, sh_size), 8, sections, arena);
-            import_test_object_check(&tally, test, import_test_bytes(&changed), "e_shnum in section 0", path, arena);
+            import_test_object_check(&tally, test, import_test_bytes(&changed), "e_shnum in section 0", arena);
             changed = import_test_changed(g, offsetof(Elf64_Ehdr, e_shstrndx), 2, SHN_XINDEX, arena);
             changed = import_test_changed(&changed, g->headers[0] + offsetof(Elf64_Shdr, sh_link), 4, sections - 1, arena);
-            import_test_object_check(&tally, test, import_test_bytes(&changed), "e_shstrndx in section 0", path, arena);
+            import_test_object_check(&tally, test, import_test_bytes(&changed), "e_shstrndx in section 0", arena);
             changed = import_test_changed(g, g->headers[IMPORT_TEST_EH_FRAME] + offsetof(Elf64_Shdr, sh_type), 4, SHT_PROGBITS, arena);
-            import_test_object_check(&tally, test, import_test_bytes(&changed), ".eh_frame as SHT_PROGBITS", path, arena);
+            import_test_object_check(&tally, test, import_test_bytes(&changed), ".eh_frame as SHT_PROGBITS", arena);
             changed = import_test_changed(g, g->headers[IMPORT_TEST_SYMTAB] + offsetof(Elf64_Shdr, sh_entsize), 8, 0, arena);
             changed = import_test_changed(&changed, g->headers[IMPORT_TEST_RELA_TEXT] + offsetof(Elf64_Shdr, sh_entsize), 8, 0, arena);
-            import_test_object_check(&tally, test, import_test_bytes(&changed), "tables without sh_entsize", path, arena);
+            import_test_object_check(&tally, test, import_test_bytes(&changed), "tables without sh_entsize", arena);
         }
-        // Change the writable data section's name and check its independently specified class on both paths.
+        // Change the writable data section's name and check its independently specified class.
         static const struct { ImportTestSpareName name; uint8_t class; } names_to_class[] = {
             { IMPORT_TEST_NAME_CTORS_EXTRA, BUSTER_LINK_CLASS_DATA },
             { IMPORT_TEST_NAME_DTORS_EXTRA, BUSTER_LINK_CLASS_DATA },
@@ -1677,7 +1832,7 @@ static bool import_test_objects(Arena* arena)
             const ImportTestSpareName name = names_to_class[i].name;
             const ImportTestFile changed_name = import_test_changed(f, f->headers[IMPORT_TEST_DATA] + offsetof(Elf64_Shdr, sh_name), 4, f->spare_names[name], arena);
             test->classes[IMPORT_TEST_DATA] = names_to_class[i].class;
-            import_test_object_check(&tally, test, import_test_bytes(&changed_name), import_test_spare_names[name], IMPORT_TEST_VECTOR, arena);
+            import_test_object_check(&tally, test, import_test_bytes(&changed_name), import_test_spare_names[name], arena);
         }
         test->classes[IMPORT_TEST_DATA] = BUSTER_LINK_CLASS_DATA;
         ImportTestFile changed = { 0 };
@@ -1806,6 +1961,8 @@ static bool import_test_objects(Arena* arena)
         import_test_case(&tally, o, f, "a common symbol of alignment 0", object + offsetof(Elf64_Sym, st_shndx), 2, SHN_COMMON, object_unsupported, arena);
         import_test_common(&tally, f, test->global_object, arena);
         import_test_common_trip(&tally, arena);
+        import_test_object_rooms(&tally, test, arena);
+        import_test_object_forms(&tally, test, arena);
         changed = import_test_changed(f, object + offsetof(Elf64_Sym, st_shndx), 2, SHN_COMMON, arena);
         import_test_case(&tally, o, &changed, "a common symbol of alignment 3", object + offsetof(Elf64_Sym, st_value), 8, 3, object_unsupported, arena);
         changed = import_test_changed(&changed, object + offsetof(Elf64_Sym, st_value), 8, 8, arena);
@@ -1916,7 +2073,6 @@ static bool import_test_excluded(Arena* arena)
         if (made)
         {
             const String8 input = import_test_bytes(&file);
-            import_test_paths(&tally, input, IMPORT_TEST_VECTOR, "excluded symbols and relocations on both paths", count, arena);
             Link link;
             ImportObject object = { 0 };
             const bool linked = import_test_link(&link, input, arena);
@@ -1971,7 +2127,6 @@ static bool import_test_stack(Arena* arena)
                 if (made)
                 {
                     const String8 bytes = import_test_bytes(&file);
-                    import_test_paths(&tally, bytes, IMPORT_TEST_VECTOR, "stack-note exact/vector metadata and tails", index, arena);
                     Link link;
                     ImportObject object = {
                         .executable_stack_section = UINT32_MAX,
@@ -1986,8 +2141,8 @@ static bool import_test_stack(Arena* arena)
             }
         }
     }
-    // The vector section pass captures this batch's marker before validating a rare array priority. Scalar stops
-    // at the bad priority first. Retrying must restore the metadata too, not only atom and fixup counts.
+    // A batch's marker after an array whose name isn't a priority's: the reader stops at the array, and keeps the
+    // metadata of the sections before it alone.
     for (uint32_t first = 0; first < 2; first += 1)
     {
         const uint64_t position = arena->length;
@@ -1999,11 +2154,10 @@ static bool import_test_stack(Arena* arena)
         sections[3] = import_test_section(".comment", SHT_PROGBITS, 0, 1, 0, 0, 0, 0, 0);
         ImportTestFile file;
         const bool made = import_test_elf(&file, ET_REL, sections, BUSTER_ARRAY_LENGTH(sections), arena);
-        import_test_expect(&tally, made, "fallback stack-note records", first);
+        import_test_expect(&tally, made, "stack-note records beside a refused array", first);
         if (made)
         {
             const String8 bytes = import_test_bytes(&file);
-            import_test_paths(&tally, bytes, IMPORT_TEST_EXACT, "stack-note metadata on scalar retry", first, arena);
             Link link;
             ImportObject object = {
                 .executable_stack_section = UINT32_MAX,
@@ -2014,7 +2168,7 @@ static bool import_test_stack(Arena* arena)
             const uint32_t expected = first == 0 ? 0 : note;
             import_test_expect(&tally, imported.error == IMPORT_ERROR_UNSUPPORTED && imported.section == invalid && imported.offset == file.headers[invalid] &&
                                           imported.type == SHT_INIT_ARRAY && object.executable_stack_section == expected,
-                               "scalar retry keeps only earlier validated metadata", first);
+                               "a refusal keeps only earlier validated metadata", first);
         }
         arena_pop_to(arena, position);
     }
@@ -2032,7 +2186,7 @@ static uint64_t import_test_mix(uint64_t digest, uint64_t value)
 }
 
 #define BUSTER_IMPORT_TEST_MAX_MEMBERS 8
-// Enough for an index of several batches of the vector path's.
+// Enough for an index of several batches.
 #define BUSTER_IMPORT_TEST_ARCHIVE_SYMBOLS 64
 #define BUSTER_IMPORT_TEST_LONG_NAMES_BYTES 256
 
@@ -3674,6 +3828,16 @@ static uint64_t import_test_library_value(const ImportTestLibrary* test, uint64_
     return result;
 }
 
+// The library mutations' stream. Seeds other than 1 start it mixed with a constant of their own: from seed * G + 1,
+// link_test_random's draws would be the next seed's a draw later, so that seeds share libraries from one place on (#4401).
+// Seed 1 keeps seed * G + 1, the stream its frozen digest (BUSTER_IMPORT_TEST_LIBRARY_MUTATIONS_DIGEST) was made from: the
+// mixed stream's seed-1 reads don't yet agree with llvm-readelf (#4401), so that digest isn't re-frozen. import_test_streams
+// checks that the first draws of seeds 1 to 64 are all different.
+static uint64_t import_test_library_start(uint64_t seed)
+{
+    return seed == 1 ? seed * 0x9e3779b97f4a7c15ull + 1 : import_test_mix(seed, 0xe7037ed1a0b428dbull);
+}
+
 // Reads `count` copies of the hand-made library, each with one to three changes drawn from `seed`: a field given a
 // value (import_test_library_field, import_test_library_value); a version definition's index and a symbol's version
 // set to one number, below or past the 512 a register's set holds, or to neighbours; or fewer sections, with the
@@ -3686,7 +3850,7 @@ static uint64_t import_test_library_mutations(ImportTestTally* tally, const Impo
         0, 1, 2, 4, 5, 63, 64, 65, 511, 512, 513, 600, 4095, 0x7ffe, 0x7fff,
     };
     const ImportTestFile* f = &test->file;
-    uint64_t state = seed * 0x9e3779b97f4a7c15ull + 1;
+    uint64_t state = import_test_library_start(seed);
     uint64_t digest = 0;
     uint32_t read = 0;
     uint8_t* bytes = arena_push(arena, f->size, 64);
@@ -3756,6 +3920,361 @@ static ImportTestFile import_test_names_last(const ImportTestFile* base, Arena* 
         result.contents[IMPORT_TEST_LIBRARY_DYNSTR] = base->size;
     }
     return result;
+}
+
+// The copies of the hand-made object read with changes drawn at random.
+#define BUSTER_IMPORT_TEST_OBJECT_MUTATIONS 20000
+// The digest of seed 1's reads: what the exact reader, a record at a time, gave for each before it went (#3453).
+#define BUSTER_IMPORT_TEST_OBJECT_MUTATIONS_DIGEST 0x2c0ca203b53d0dd9ull
+// How many records of each table a changed object gets room for when import_object_capacity can't count them.
+#define BUSTER_IMPORT_TEST_OBJECT_ROOM 4096
+
+// What a read of an object holds, folded: its result, and where it reads, every record it added to the link's tables
+// (each name by its hash, each atom's bytes by their place in the file) and the object's maps and groups.
+static uint64_t import_test_object_digest(ImportResult result, const Link* link, const ImportObject* object, String8 bytes)
+{
+    const uint8_t* base = (const uint8_t*)bytes.pointer;
+    uint64_t digest = import_test_mix(0, result.error);
+    digest = import_test_mix(digest, result.section);
+    digest = import_test_mix(digest, result.symbol);
+    digest = import_test_mix(digest, result.relocation);
+    digest = import_test_mix(digest, result.type);
+    digest = import_test_mix(digest, result.offset);
+    if (result.error == IMPORT_ERROR_NONE)
+    {
+        digest = import_test_mix(digest, link->error);
+        digest = import_test_mix(digest, link->names.count);
+        for (NameId name = 1; name < link->names.count; name += 1)
+        {
+            digest = import_test_mix(digest, link->names.length[name]);
+            digest = import_test_mix(digest, link->names.hash[name]);
+            digest = import_test_mix(digest, link_hash(link->names.bytes[name], link->names.length[name]));
+        }
+        digest = import_test_mix(digest, link->atoms.count);
+        for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
+        {
+            const String8 section = link->atoms.section[atom];
+            digest = import_test_mix(digest, link->atoms.class[atom]);
+            digest = import_test_mix(digest, link->atoms.alignment_log2[atom]);
+            digest = import_test_mix(digest, link->atoms.unit[atom]);
+            digest = import_test_mix(digest, link->atoms.size[atom]);
+            digest = import_test_mix(digest, link->atoms.bytes[atom] != 0 ? 1 + (uint64_t)(link->atoms.bytes[atom] - base) : 0);
+            digest = import_test_mix(digest, link->atoms.fixup_begin[atom]);
+            digest = import_test_mix(digest, link->atoms.fixup_count[atom]);
+            digest = import_test_mix(digest, link->atoms.address[atom]);
+            digest = import_test_mix(digest, section.length);
+            digest = import_test_mix(digest, section.length != 0 ? link_hash((const uint8_t*)section.pointer, (uint32_t)section.length) : 0);
+        }
+        digest = import_test_mix(digest, link->symbols.count);
+        for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
+        {
+            digest = import_test_mix(digest, link->symbols.name[symbol]);
+            digest = import_test_mix(digest, link->symbols.atom[symbol]);
+            digest = import_test_mix(digest, link->symbols.value[symbol]);
+            digest = import_test_mix(digest, link->symbols.size[symbol]);
+            digest = import_test_mix(digest, link->symbols.flags[symbol]);
+            digest = import_test_mix(digest, link->symbols.source[symbol]);
+            digest = import_test_mix(digest, link->symbols.got_slot[symbol]);
+            digest = import_test_mix(digest, link->symbols.dynamic_index[symbol]);
+            digest = import_test_mix(digest, link->symbols.version[symbol]);
+            digest = import_test_mix(digest, link->symbols.reference[symbol]);
+        }
+        digest = import_test_mix(digest, link->fixups.count);
+        for (FixupId fixup = 1; fixup < link->fixups.count; fixup += 1)
+        {
+            digest = import_test_mix(digest, link->fixups.offset[fixup]);
+            digest = import_test_mix(digest, link->fixups.target[fixup]);
+            digest = import_test_mix(digest, (uint32_t)link->fixups.addend[fixup]);
+            digest = import_test_mix(digest, link->fixups.kind[fixup]);
+        }
+        digest = import_test_mix(digest, link->fixups.wide_count);
+        for (uint32_t wide = 1; wide < link->fixups.wide_count; wide += 1)
+        {
+            digest = import_test_mix(digest, (uint64_t)link->fixups.wide_addends[wide]);
+        }
+        digest = import_test_mix(digest, link->priorities.count);
+        for (uint32_t entry = 1; entry < link->priorities.count; entry += 1)
+        {
+            digest = import_test_mix(digest, link->priorities.atom[entry]);
+            digest = import_test_mix(digest, link->priorities.priority[entry]);
+        }
+        digest = import_test_mix(digest, object->section_count);
+        for (uint32_t section = 0; section < object->section_count; section += 1)
+        {
+            digest = import_test_mix(digest, object->section_atoms[section]);
+        }
+        digest = import_test_mix(digest, object->symbol_count);
+        for (uint32_t symbol = 0; symbol < object->symbol_count; symbol += 1)
+        {
+            digest = import_test_mix(digest, object->symbols[symbol]);
+        }
+        digest = import_test_mix(digest, object->executable_stack_section);
+        digest = import_test_mix(digest, object->group_count);
+        for (uint32_t g = 0; g < object->group_count; g += 1)
+        {
+            const ImportGroup* group = &object->groups[g];
+            digest = import_test_mix(digest, group->signature.length);
+            digest = import_test_mix(digest, link_hash((const uint8_t*)group->signature.pointer, (uint32_t)group->signature.length));
+            digest = import_test_mix(digest, group->first);
+            digest = import_test_mix(digest, group->count);
+            for (uint32_t member = 0; member < group->count; member += 1)
+            {
+                digest = import_test_mix(digest, object->group_sections[group->first + member]);
+            }
+        }
+    }
+    return digest;
+}
+
+// The hand-made object's relocation sections.
+static const uint8_t import_test_rela_sections[] = {
+    IMPORT_TEST_RELA_TEXT,          IMPORT_TEST_RELA_DATA,       IMPORT_TEST_RELA_RELRO,         IMPORT_TEST_RELA_INIT_ARRAY, IMPORT_TEST_RELA_FINI_ARRAY,
+    IMPORT_TEST_RELA_EH_FRAME,      IMPORT_TEST_RELA_GROUP_DATA, IMPORT_TEST_RELA_INIT_PRIORITY, IMPORT_TEST_RELA_SFRAME,
+};
+
+// A field of the hand-made object drawn at random: of the ELF header, of a section header, of a symbol, of a
+// relocation, a word of a group, or a byte of .strtab or .shstrtab, its first and its last more often than the others.
+static ImportTestField import_test_object_field(const ImportTestObject* test, uint64_t* state)
+{
+    static const ImportTestField header[] = {
+        { 0, 1 },
+        { EI_CLASS, 1 },
+        { EI_DATA, 1 },
+        { EI_VERSION, 1 },
+        { offsetof(Elf64_Ehdr, e_type), 2 },
+        { offsetof(Elf64_Ehdr, e_machine), 2 },
+        { offsetof(Elf64_Ehdr, e_version), 4 },
+        { offsetof(Elf64_Ehdr, e_shoff), 8 },
+        { offsetof(Elf64_Ehdr, e_shentsize), 2 },
+        { offsetof(Elf64_Ehdr, e_shnum), 2 },
+        { offsetof(Elf64_Ehdr, e_shstrndx), 2 },
+    };
+    static const ImportTestField section[] = {
+        { offsetof(Elf64_Shdr, sh_name), 4 },
+        { offsetof(Elf64_Shdr, sh_type), 4 },
+        { offsetof(Elf64_Shdr, sh_flags), 8 },
+        { offsetof(Elf64_Shdr, sh_offset), 8 },
+        { offsetof(Elf64_Shdr, sh_size), 8 },
+        { offsetof(Elf64_Shdr, sh_link), 4 },
+        { offsetof(Elf64_Shdr, sh_info), 4 },
+        { offsetof(Elf64_Shdr, sh_addralign), 8 },
+        { offsetof(Elf64_Shdr, sh_entsize), 8 },
+    };
+    static const ImportTestField symbol[] = {
+        { offsetof(Elf64_Sym, st_name), 4 },
+        { offsetof(Elf64_Sym, st_info), 1 },
+        { offsetof(Elf64_Sym, st_other), 1 },
+        { offsetof(Elf64_Sym, st_shndx), 2 },
+        { offsetof(Elf64_Sym, st_value), 8 },
+        { offsetof(Elf64_Sym, st_size), 8 },
+    };
+    static const ImportTestField relocation[] = {
+        { offsetof(Elf64_Rela, r_offset), 8 },
+        { offsetof(Elf64_Rela, r_info), 4 },
+        { offsetof(Elf64_Rela, r_info) + 4, 4 },
+        { offsetof(Elf64_Rela, r_addend), 8 },
+    };
+    const ImportTestFile* f = &test->file;
+    const uint32_t region = link_test_below(state, 12);
+    ImportTestField result = { 0 };
+    if (region == 0)
+    {
+        result = header[link_test_below(state, BUSTER_ARRAY_LENGTH(header))];
+    }
+    else if (region <= 3)
+    {
+        result = section[link_test_below(state, BUSTER_ARRAY_LENGTH(section))];
+        result.offset += f->headers[link_test_below(state, IMPORT_TEST_SECTIONS + 1)];
+    }
+    else if (region <= 6)
+    {
+        result = symbol[link_test_below(state, BUSTER_ARRAY_LENGTH(symbol))];
+        result.offset += f->contents[IMPORT_TEST_SYMTAB] + (uint64_t)link_test_below(state, test->symbols.count) * sizeof(Elf64_Sym);
+    }
+    else if (region <= 9)
+    {
+        // .rela.text's entries, a few batches of them, as often as all the others'.
+        const uint32_t rela = link_test_below(state, 2) != 0 ? IMPORT_TEST_RELA_TEXT : import_test_rela_sections[link_test_below(state, BUSTER_ARRAY_LENGTH(import_test_rela_sections))];
+        result = relocation[link_test_below(state, BUSTER_ARRAY_LENGTH(relocation))];
+        result.offset += f->contents[rela] + (uint64_t)link_test_below(state, test->relocations[rela].count) * sizeof(Elf64_Rela);
+    }
+    else if (region == 10)
+    {
+        const bool first = link_test_below(state, 2) != 0;
+        result.offset = f->contents[first ? IMPORT_TEST_GROUP : IMPORT_TEST_SECTION_GROUP] + (uint64_t)link_test_below(state, first ? 3 : 2) * sizeof(uint32_t);
+        result.width = 4;
+    }
+    else
+    {
+        const uint32_t table = link_test_below(state, 2) != 0 ? IMPORT_TEST_STRTAB : IMPORT_TEST_SECTIONS;
+        uint64_t length = 0;
+        memcpy(&length, f->bytes + f->headers[table] + offsetof(Elf64_Shdr, sh_size), sizeof(length));
+        const uint32_t place = link_test_below(state, 4);
+        result.offset = f->contents[table] + (place == 0 ? 0 : place == 1 ? length - 1 : link_test_below(state, (uint32_t)length));
+        result.width = 1;
+    }
+    return result;
+}
+
+// A value for a field of `width` bytes that holds `old`: 0, a small number, the old one with a bit changed, every bit
+// set, a number near the file's size or near 2^32, a reserved section index, a section's type, a relocation's, or any.
+static uint64_t import_test_object_value(const ImportTestObject* test, uint64_t old, uint32_t width, uint64_t* state)
+{
+    static const uint32_t reserved[] = {
+        SHN_ABS, SHN_COMMON, SHN_XINDEX, SHN_LORESERVE, SHN_LORESERVE - 1,
+    };
+    static const uint32_t types[] = {
+        SHT_NULL, SHT_PROGBITS, SHT_SYMTAB, SHT_STRTAB, SHT_RELA, SHT_NOTE, SHT_NOBITS, SHT_REL, SHT_INIT_ARRAY, SHT_FINI_ARRAY, SHT_PREINIT_ARRAY, SHT_GROUP, SHT_SYMTAB_SHNDX, SHT_X86_64_UNWIND,
+    };
+    const uint32_t kind = link_test_below(state, 11);
+    const uint64_t any = link_test_random(state);
+    uint64_t result = any;
+    result = kind == 0 ? 0 : result;
+    result = kind == 1 ? any % 48 : result;
+    result = kind == 2 ? old ^ ((uint64_t)1 << (any % (8 * width))) : result;
+    result = kind == 3 ? UINT64_MAX : result;
+    result = kind == 4 ? test->file.size - 2 + any % 4 : result;
+    result = kind == 5 ? (uint64_t)UINT32_MAX - 4 + any % 8 : result;
+    result = kind == 6 ? reserved[any % BUSTER_ARRAY_LENGTH(reserved)] : result;
+    result = kind == 7 ? types[any % BUSTER_ARRAY_LENGTH(types)] : result;
+    result = kind == 8 ? old + any % 16 - 8 : result;
+    result = kind == 9 ? (uint64_t)1 << (any % 40) : result;
+    return result;
+}
+
+// Reads `count` copies of the hand-made object, each with one to three changes drawn from `seed`: a field given a
+// value (import_test_object_field, import_test_object_value); a symbol made a common one; two relocations of a section
+// exchanged, or one given another's offset; a relocation section given another's section; or fewer sections. One read
+// in four is into tables with less room than the object needs: a table at random with room for fewer records than
+// import_object_capacity counts. The reads' digests are folded into one, which is returned: import_test_object_reads
+// holds seed 1's to the digest of the reads the exact, record-at-a-time reader gave before it went (#3453).
+static uint64_t import_test_object_mutations(ImportTestTally* tally, const ImportTestObject* test, uint64_t seed, uint32_t count, Arena* arena)
+{
+    const ImportTestFile* f = &test->file;
+    uint64_t state = import_test_mix(seed, 0x8cb92ba72f3d8dd7ull) | 1;
+    uint64_t digest = 0;
+    uint32_t read = 0;
+    uint8_t* bytes = arena_push(arena, f->size, 64);
+    import_test_expect(tally, bytes != 0, "a copy of the object to change", 0);
+    for (uint32_t i = 0; bytes != 0 && i < count; i += 1)
+    {
+        const uint64_t length = arena->length;
+        memcpy(bytes, f->bytes, f->size);
+        const uint32_t changes = 1 + link_test_below(&state, 3);
+        for (uint32_t c = 0; c < changes; c += 1)
+        {
+            const uint32_t kind = link_test_below(&state, 16);
+            const uint32_t rela = link_test_below(&state, 2) != 0 ? IMPORT_TEST_RELA_TEXT : import_test_rela_sections[link_test_below(&state, BUSTER_ARRAY_LENGTH(import_test_rela_sections))];
+            const uint32_t relocations = test->relocations[rela].count;
+            uint8_t* entries = bytes + f->contents[rela];
+            if (kind == 0)
+            {
+                // A common symbol: its alignment a power of two, or not.
+                uint8_t* entry = bytes + f->contents[IMPORT_TEST_SYMTAB] + (uint64_t)link_test_below(&state, test->symbols.count) * sizeof(Elf64_Sym);
+                const uint16_t common = SHN_COMMON;
+                const uint64_t alignment = link_test_below(&state, 8) != 0 ? (uint64_t)1 << link_test_below(&state, 14) : link_test_below(&state, 12);
+                memcpy(entry + offsetof(Elf64_Sym, st_shndx), &common, sizeof(common));
+                memcpy(entry + offsetof(Elf64_Sym, st_value), &alignment, sizeof(alignment));
+            }
+            else if (kind == 1 && relocations >= 2)
+            {
+                Elf64_Rela a;
+                Elf64_Rela b;
+                uint8_t* first = entries + (uint64_t)link_test_below(&state, relocations) * sizeof(Elf64_Rela);
+                uint8_t* second = entries + (uint64_t)link_test_below(&state, relocations) * sizeof(Elf64_Rela);
+                memcpy(&a, first, sizeof(a));
+                memcpy(&b, second, sizeof(b));
+                memcpy(first, &b, sizeof(b));
+                memcpy(second, &a, sizeof(a));
+            }
+            else if (kind == 2 && relocations >= 2)
+            {
+                // A field at another's offset, or a few bytes from it.
+                uint64_t offset = 0;
+                memcpy(&offset, entries + (uint64_t)link_test_below(&state, relocations) * sizeof(Elf64_Rela), sizeof(offset));
+                offset += link_test_below(&state, 9) - 4;
+                memcpy(entries + (uint64_t)link_test_below(&state, relocations) * sizeof(Elf64_Rela), &offset, sizeof(offset));
+            }
+            else if (kind == 3)
+            {
+                // Another relocation section's section, so that one has two.
+                const uint32_t other = import_test_rela_sections[link_test_below(&state, BUSTER_ARRAY_LENGTH(import_test_rela_sections))];
+                memcpy(bytes + f->headers[rela] + offsetof(Elf64_Shdr, sh_info), f->bytes + f->headers[other] + offsetof(Elf64_Shdr, sh_info), sizeof(uint32_t));
+            }
+            else if (kind == 4)
+            {
+                const uint16_t sections = (uint16_t)(1 + link_test_below(&state, IMPORT_TEST_SECTIONS + 1));
+                const uint16_t names = (uint16_t)link_test_below(&state, 2) != 0 ? IMPORT_TEST_STRTAB : (uint16_t)link_test_below(&state, sections);
+                memcpy(bytes + offsetof(Elf64_Ehdr, e_shnum), &sections, sizeof(sections));
+                memcpy(bytes + offsetof(Elf64_Ehdr, e_shstrndx), &names, sizeof(names));
+            }
+            else
+            {
+                const ImportTestField field = import_test_object_field(test, &state);
+                uint64_t old = 0;
+                memcpy(&old, bytes + field.offset, field.width);
+                const uint64_t value = import_test_object_value(test, old, field.width, &state);
+                memcpy(bytes + field.offset, &value, field.width);
+            }
+        }
+        const String8 changed = {
+            .pointer = (char*)bytes,
+            .length = f->size,
+        };
+        LinkCapacity capacity = {
+            .names = BUSTER_IMPORT_TEST_OBJECT_ROOM,
+            .atoms = BUSTER_IMPORT_TEST_OBJECT_ROOM,
+            .symbols = BUSTER_IMPORT_TEST_OBJECT_ROOM,
+            .fixups = BUSTER_IMPORT_TEST_OBJECT_ROOM,
+            .wide_addends = BUSTER_IMPORT_TEST_OBJECT_ROOM,
+            .priorities = BUSTER_IMPORT_TEST_OBJECT_ROOM,
+        };
+        LinkCapacity counted;
+        if (import_object_capacity(changed, &counted).error == IMPORT_ERROR_NONE)
+        {
+            capacity = counted;
+        }
+        if (link_test_below(&state, 4) == 0)
+        {
+            uint32_t* rooms[] = {
+                &capacity.names, &capacity.atoms, &capacity.symbols, &capacity.fixups, &capacity.wide_addends, &capacity.priorities,
+            };
+            uint32_t* room = rooms[link_test_below(&state, BUSTER_ARRAY_LENGTH(rooms))];
+            *room = link_test_below(&state, *room + 1);
+        }
+        Link link;
+        ImportObject object = { 0 };
+        const bool linked = link_initialize(&link, arena, arena, capacity);
+        import_test_expect(tally, linked, "a link for an object changed at random", i);
+        if (linked)
+        {
+            const ImportResult result = import_object(&link, changed, BUSTER_IMPORT_TEST_UNIT, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, &object);
+            digest = import_test_mix(digest, import_test_object_digest(result, &link, &object, changed));
+            read += result.error == IMPORT_ERROR_NONE ? 1 : 0;
+            import_test_expect(tally, result.offset <= f->size, "an object changed at random", i);
+        }
+        arena_pop_to(arena, length);
+    }
+    printf("  objects: %u changed at random, %u of them read, digest 0x%016llx\n", count, read, (unsigned long long)digest);
+    return digest;
+}
+
+static bool import_test_object_reads(uint64_t seed, Arena* arena)
+{
+    ImportTestTally tally = {
+        .check = "objects changed at random",
+    };
+    const uint64_t position = arena->length;
+    ImportTestObject* test = BUSTER_ARENA_PUSH_ARRAY(arena, ImportTestObject, 1);
+    const bool built = test != 0 && import_test_object(test, arena);
+    import_test_expect(&tally, built, "the object made by hand", 0);
+    if (built)
+    {
+        const uint64_t digest = import_test_object_mutations(&tally, test, seed, BUSTER_IMPORT_TEST_OBJECT_MUTATIONS, arena);
+        import_test_expect(&tally, seed != 1 || digest == BUSTER_IMPORT_TEST_OBJECT_MUTATIONS_DIGEST, "the digest of seed 1's objects changed at random", digest);
+    }
+    arena_pop_to(arena, position);
+    return import_test_report(&tally);
 }
 
 static bool import_test_libraries(uint64_t seed, Arena* arena)
@@ -4023,10 +4542,7 @@ static bool import_test_edge(const uint8_t* end, uint64_t length, Arena* arena)
         const ImportResult read = import_test_read((ImportTestReader)reader, bytes, arena);
         result = result && read.offset <= length;
     }
-    // And the object reader's paths agree, a library's index finds what a scan finds, and what an archive's read
-    // holds accounts for the file.
-    bool taken = false;
-    result = result && import_test_paths_agree(bytes, 0, &taken, arena);
+    // And a library's index finds what a scan finds, and what an archive's read holds accounts for the file.
     result = result && import_test_library_reads(bytes, arena);
     result = result && import_test_archive_reads(bytes, arena);
     return result;
@@ -4039,6 +4555,21 @@ static void import_test_describe(const char* name, const char* change, uint64_t 
                                  value <= 0xff ? " set to " : "", value <= 0xff ? value : 0);
     import_test_fault_length = written > 0 ? (uint64_t)written : 0;
     import_test_fault_length = import_test_fault_length < sizeof(import_test_fault_input) ? import_test_fault_length : sizeof(import_test_fault_input) - 1;
+}
+
+// The page edges' byte stream, started from seed mixed with a constant of its own, and never zero, which xorshift keeps.
+static uint64_t import_test_edge_start(uint64_t seed)
+{
+    return import_test_mix(seed, 0x8ebc6af09c88c6e3ull) | 1;
+}
+
+// The next draw of xorshift64 (13, 7, 17) from *state, which the page edges draw one byte from.
+static uint64_t import_test_edge_next(uint64_t* state)
+{
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    return *state;
 }
 
 static bool import_test_page_edges(const ImportTestInput* inputs, uint32_t count, uint64_t seed, Arena* arena)
@@ -4067,7 +4598,7 @@ static bool import_test_page_edges(const ImportTestInput* inputs, uint32_t count
         sigaction(SIGSEGV, &action, &previous_segv);
         sigaction(SIGBUS, &action, &previous_bus);
         fflush(stdout);
-        uint64_t state = seed * 0x9e3779b97f4a7c15ull + 1;
+        uint64_t state = import_test_edge_start(seed);
         for (uint32_t i = 0; i < count; i += 1)
         {
             const ImportTestInput* input = &inputs[i];
@@ -4080,13 +4611,10 @@ static bool import_test_page_edges(const ImportTestInput* inputs, uint32_t count
             }
             for (uint64_t position = 0; position < input->size; position += 1)
             {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
                 const uint8_t values[3] = {
                     0,
                     0xff,
-                    (uint8_t)state,
+                    (uint8_t)import_test_edge_next(&state),
                 };
                 for (uint32_t v = 0; v < 3; v += 1)
                 {
@@ -4104,6 +4632,47 @@ static bool import_test_page_edges(const ImportTestInput* inputs, uint32_t count
     }
     printf("  %u inputs: %llu prefixes and %llu changed bytes, ending at a PROT_NONE page, through every reader\n", count, (unsigned long long)prefixes,
            (unsigned long long)changes);
+    return import_test_report(&tally);
+}
+
+// The seeds, and the draws of each, that import_test_streams compares. A generator's draw is a bijection of its state, so
+// two equal draws are one stretch of stream, and seeds that share one share the rest of it from there (#4401).
+#define BUSTER_IMPORT_TEST_STREAM_SEEDS 64
+#define BUSTER_IMPORT_TEST_STREAM_DRAWS 64
+
+// The first draws of seeds 1 to BUSTER_IMPORT_TEST_STREAM_SEEDS, for each generator (0: the library mutations, 1: the page
+// edges), are all different. The starts are the ones the generators use.
+static bool import_test_streams(Arena* arena)
+{
+    ImportTestTally tally = {
+        .check = "the seeds' streams",
+    };
+    const uint64_t position = arena->length;
+    const uint64_t count = BUSTER_IMPORT_TEST_STREAM_SEEDS * BUSTER_IMPORT_TEST_STREAM_DRAWS;
+    uint64_t* draws = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count);
+    import_test_expect(&tally, draws != 0, "room for the draws", 0);
+    for (uint32_t generator = 0; draws != 0 && generator < 2; generator += 1)
+    {
+        for (uint64_t seed = 1; seed <= BUSTER_IMPORT_TEST_STREAM_SEEDS; seed += 1)
+        {
+            uint64_t state = generator == 0 ? import_test_library_start(seed) : import_test_edge_start(seed);
+            for (uint64_t draw = 0; draw < BUSTER_IMPORT_TEST_STREAM_DRAWS; draw += 1)
+            {
+                draws[(seed - 1) * BUSTER_IMPORT_TEST_STREAM_DRAWS + draw] = generator == 0 ? link_test_random(&state) : import_test_edge_next(&state);
+            }
+        }
+        bool distinct = true;
+        for (uint64_t i = 0; i < count; i += 1)
+        {
+            for (uint64_t j = i + 1; j < count; j += 1)
+            {
+                distinct = distinct && draws[i] != draws[j];
+            }
+        }
+        const char* what = generator == 0 ? "the library mutations' seeds share no draw" : "the page edges' seeds share no draw";
+        import_test_expect(&tally, distinct, what, generator);
+    }
+    arena_pop_to(arena, position);
     return import_test_report(&tally);
 }
 
@@ -4592,7 +5161,7 @@ static bool import_test_runtime(bool cross_check, Arena* arena)
         }
         import_test_expect(&tally, found >= RUNTIME_OBJECTS + 4, "the files found among the probes", found);
         // The libraries' indexes find what a scan finds; what the archives' reads hold accounts for their files; and
-        // the vector path reads each crt object and each member, as the exact path does.
+        // each crt object and each member reads on its own.
         import_test_expect(&tally, import_test_library_reads(runtime.libc_bytes, arena), "libc.so.6's index", 0);
         import_test_expect(&tally, import_test_library_reads(runtime.loader_bytes, arena), "the loader's index", 0);
         if (gcc_s)
@@ -4605,11 +5174,11 @@ static bool import_test_runtime(bool cross_check, Arena* arena)
         }
         for (uint32_t i = 0; i < RUNTIME_OBJECTS; i += 1)
         {
-            import_test_paths(&tally, runtime.object_bytes[i], IMPORT_TEST_VECTOR, "a crt object", i, arena);
+            import_test_reads(&tally, runtime.object_bytes[i], "a crt object", i, arena);
         }
         for (uint32_t m = 0; m < runtime.member_count; m += 1)
         {
-            import_test_paths(&tally, runtime.members[m].bytes, IMPORT_TEST_VECTOR, "a member of libgcc.a or libc_nonshared.a", m, arena);
+            import_test_reads(&tally, runtime.members[m].bytes, "a member of libgcc.a or libc_nonshared.a", m, arena);
         }
         if (cross_check)
         {
@@ -4676,8 +5245,8 @@ static uint32_t import_test_libc_member(const Runtime* runtime, const char* name
 }
 
 // A static kind's runtime (runtime_import_static, or for RUNTIME_KIND_STATIC_PIE runtime_import_static_pie, on this
-// system's files): what each crt object is for; the archives of GCC's group, in its order, every member imported by
-// both paths; the bindings of a few names, as the kind binds them; the names the kind's linker defines among the global
+// system's files): what each crt object is for; the archives of GCC's group, in its order, every member read on its
+// own; the bindings of a few names, as the kind binds them; the names the kind's linker defines among the global
 // names (import_test_linker_names); an IFUNC, an absolute symbol, the priorities and the COMDAT groups libc.a and
 // libgcc.a bring; each piece's references and groups as a scan of its records finds them, each group's signature number
 // equal exactly to those of the groups of the same signature; each global name's definition and member; and with
@@ -4950,14 +5519,14 @@ static bool import_test_static_runtime(RuntimeKind kind, bool cross_check, Arena
         arena_pop_to(arena, length);
         import_test_expect(&tally, defined, "each global name found, with its first definition and that definition's member", names->count);
         import_test_expect(&tally, link_check(&runtime.link) == LINK_ERROR_NONE, "link_check of the runtime's link", 0);
-        // Every crt object and member by both paths, which must take each.
+        // Every crt object and member, read on its own.
         for (uint32_t i = 0; i < RUNTIME_OBJECTS; i += 1)
         {
-            import_test_paths(&tally, runtime.object_bytes[i], IMPORT_TEST_VECTOR, "a static crt object", i, arena);
+            import_test_reads(&tally, runtime.object_bytes[i], "a static crt object", i, arena);
         }
         for (uint32_t m = 0; m < runtime.member_count; m += 1)
         {
-            import_test_paths(&tally, runtime.members[m].bytes, IMPORT_TEST_VECTOR, "a member of the static runtime's archives", m, arena);
+            import_test_reads(&tally, runtime.members[m].bytes, "a member of the static runtime's archives", m, arena);
         }
         if (cross_check)
         {
@@ -5377,7 +5946,7 @@ static bool import_test_edges(uint64_t seed, Arena* arena)
     result = result && import_test_archive(&archive32, &archive, arena);
     archive.width = 8;
     result = result && import_test_archive(&archive64, &archive, arena);
-    // In offset order, its relocations take the vector path.
+    // In offset order, its relocations are read as they are.
     const ImportTestFile sorted = result ? import_test_sorted(object, &object->file, arena) : (ImportTestFile){ 0 };
     result = result && sorted.bytes != 0;
     const ImportTestFile names_last = result ? import_test_names_last(&library->file, arena) : (ImportTestFile){ 0 };
@@ -5450,7 +6019,7 @@ static bool import_test_edges(uint64_t seed, Arena* arena)
 // crtbeginS.o, crtendS.o and crtn.o; libgcc.a, libgcc_s.so.1, libc.so.6, the loader and libc_nonshared.a; nothing
 // refers to main, which is no global name; morestack.o's _Unwind_Resume bound to libgcc_s.so.1; crti.o's _init and
 // crtbeginS.o's __dso_handle; the names the kind's linker defines (_DYNAMIC among them) and no other; and every crt
-// object and member taking the vector path.
+// object and member read on its own.
 static bool import_test_shared_runtime(Arena* arena)
 {
     ImportTestTally tally = {
@@ -5518,17 +6087,17 @@ static bool import_test_shared_runtime(Arena* arena)
         import_test_expect(&tally, init_symbol != 0 && link->atoms.unit[link->symbols.atom[init_symbol]] == RUNTIME_OBJECT_INIT_PROLOGUE, "_init: crti.o's", 0);
         import_test_expect(&tally, dso_symbol != 0 && link->atoms.unit[link->symbols.atom[dso_symbol]] == RUNTIME_OBJECT_BEGIN, "__dso_handle: crtbeginS.o's", 0);
         import_test_linker_names(&tally, &runtime);
-        // The vector paths read each crt object and each member, as the exact paths do.
+        // Each crt object and each member reads on its own.
         for (uint32_t i = 0; i < RUNTIME_OBJECTS; i += 1)
         {
             if (runtime.object_paths[i].length != 0)
             {
-                import_test_paths(&tally, runtime.object_bytes[i], IMPORT_TEST_VECTOR, "a crt object", i, arena);
+                import_test_reads(&tally, runtime.object_bytes[i], "a crt object", i, arena);
             }
         }
         for (uint32_t m = 0; m < runtime.member_count; m += 1)
         {
-            import_test_paths(&tally, runtime.members[m].bytes, IMPORT_TEST_VECTOR, "a member", m, arena);
+            import_test_reads(&tally, runtime.members[m].bytes, "a member", m, arena);
         }
         runtime_release(&runtime);
     }
@@ -5567,12 +6136,14 @@ static int run_import_tests(int argc, char** argv)
         bool passed = arena.base != 0;
         passed = import_test_round_trips(seed, &arena) && passed;
         passed = import_test_objects(&arena) && passed;
+        passed = import_test_object_reads(seed, &arena) && passed;
         passed = import_test_excluded(&arena) && passed;
         passed = import_test_stack(&arena) && passed;
         passed = import_test_archives(seed, &arena) && passed;
         passed = import_test_libraries(seed, &arena) && passed;
         passed = import_test_scripts(&arena) && passed;
         passed = import_test_edges(seed, &arena) && passed;
+        passed = import_test_streams(&arena) && passed;
         passed = import_test_discovery() && passed;
         passed = import_test_runtime(cross_check, &arena) && passed;
         passed = import_test_static_runtime(RUNTIME_KIND_STATIC, cross_check, &arena) && passed;

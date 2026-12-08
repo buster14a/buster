@@ -2,17 +2,18 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // The 9700X workflow's selector: what a pull request's job runs on the 9700X, from the files the merge changes and the
-// workflow's steps it changes. The `changes` job (.github/workflows/9700x.yml) builds it with the hosted runner's cc,
+// workflow's steps it changes. The `changes` job (.github/workflows/9700x.yml) builds it with the hosted runner's clang,
 // checks it (--self-test) and runs it:
 //
 //   changes --event pull_request --files LIST --base-workflow BASE.yml --workflow HEAD.yml [--root DIR] [--output FILE]
 //   changes --event push --workflow HEAD.yml [--output FILE]
 //   changes --event push --files LIST --base-workflow BASE.yml --workflow HEAD.yml [--root DIR] [--output FILE]
-//   changes --event merge_group --files LIST --workflow HEAD.yml [--root DIR] [--output FILE]
+//   changes --event merge_group --files LIST --workflow HEAD.yml [--base-root BASE] [--root DIR] [--output FILE]
 //   changes --self-test [--root DIR]
 //
 // LIST holds the merge's changed paths, one a line (`git diff --no-renames --name-only HEAD^1 HEAD`); BASE.yml is the
-// base's workflow, empty where it has none. It appends the outputs to FILE (GITHUB_OUTPUT) as `name=value` lines, in
+// base's workflow, empty where it has none; BASE, a directory holding the base's version of each changed file the base
+// has, at its path, from which a candidate's CMake files changed in comments alone call no auxiliary workflow. It appends the outputs to FILE (GITHUB_OUTPUT) as `name=value` lines, in
 // `changes_output_names`' order, and prints what it found. The outputs:
 //
 // - code: whether the merge changes anything but documentation (docs/**, *.md), docs/performance aside;
@@ -30,8 +31,9 @@
 // (`merge_group`, #1430) runs the full integration contract whatever it changes, documentation alone included: code,
 // measure all and the performance readers' qualification, which its hosted rows' shard 1 runs. It also selects the
 // hosted SQLite comparison from its own change; the hardware-only outputs stay false, since a candidate never runs
-// the 9700X job. Its auxiliary output names the workflows whose own pull request
-// paths its change touches (build.yml's, selfhost.yml's...), which it calls (changes_auxiliary_decide); every other
+// the 9700X job. Its auxiliary output names the workflows whose own pull request paths its change touches (build.yml's,
+// selfhost.yml's...), which it calls (changes_auxiliary_decide), except through a CMake file whose change is to
+// comments alone (changes_comment_only: build.yml's regressions take 35 minutes, for a comment); every other
 // event's is `,`, since those workflows run on their own triggers. `changes_decide` is the
 // decision; `changes_self_test` checks it on fixtures and checks the tables against the workflow and the sources at
 // --root (the repository by default), and checks the workflow's policies: the oracle cache's (changes_oracle_policy),
@@ -1273,6 +1275,9 @@ struct ChangesResult
     bool benchmarks[BUSTER_CHANGES_BENCHMARK_COUNT];
     // A merge-queue candidate's auxiliary workflows that apply, by changes_auxiliary's order (changes_auxiliary_decide).
     bool auxiliary[BUSTER_CHANGES_AUXILIARY_COUNT];
+    // The candidate's CMake files whose change is to comments alone, which call no auxiliary workflow
+    // (changes_comment_only).
+    TextList comment_only;
     // The steps the merge changes or adds, by name.
     TextList changed_steps;
 };
@@ -1567,6 +1572,11 @@ static void changes_print(FILE* output, const ChangesResult* result)
     }
     fprintf(output, "Runs the plain benchmarks: %s\n", changes_measure(result));
     fprintf(output, "Calls the auxiliary workflows: %s\n", changes_auxiliary_list(result));
+    for (uint32_t i = 0; i < result->comment_only.count; i += 1)
+    {
+        Text path = result->comment_only.items[i];
+        fprintf(output, "Changes only comments of %.*s, which calls no auxiliary workflow\n", (int)path.length, path.data);
+    }
 }
 
 // --- A merge-queue candidate's auxiliary workflows (#1430) ---
@@ -1709,11 +1719,227 @@ static bool changes_trigger_paths(Text workflow, TextList* patterns)
     return valid && state >= 3 && patterns->count != 0;
 }
 
-// Which auxiliary workflows apply to a merge-queue candidate: those whose `pull_request` paths match a file of its own
-// change (its merge against its base, HEAD^1..HEAD), as they would have matched its pull request's. Each workflow is
-// read at ROOT/.github/workflows/NAME.yml; false when one can't be read or its list can't (changes_trigger_paths).
-static bool changes_auxiliary_decide(const TextList* files, const char* root, ChangesResult* result)
+// --- Comment-only CMake changes ---
+
+// A file in CMake's language: CMakeLists.txt or *.cmake, in any directory. Others under cmake/ (BusterStartOrder.txt)
+// are data that build steps read whole, comments included.
+static bool changes_cmake_file(Text path)
 {
+    const char* slash = memrchr(path.data, '/', path.length);
+    Text name = {
+        .data = slash != NULL ? slash + 1 : path.data,
+        .length = slash != NULL ? path.length - (size_t)(slash + 1 - path.data) : path.length,
+    };
+    const bool lists = text_equal_c(name, "CMakeLists.txt");
+    const bool module = name.length > 6 && memcmp(name.data + name.length - 6, ".cmake", 6) == 0;
+    return lists || module;
+}
+
+// The length of a bracket's opening at text[i], `[`, then any number of `=`, then `[`, and its level (the `=` count)
+// in *level; 0 where none opens there.
+static size_t changes_cmake_bracket_open(Text text, size_t i, size_t* level)
+{
+    size_t length = 0;
+    if (i < text.length && text.data[i] == '[')
+    {
+        size_t j = i + 1;
+        while (j < text.length && text.data[j] == '=')
+        {
+            j += 1;
+        }
+        if (j < text.length && text.data[j] == '[')
+        {
+            *level = j - i - 1;
+            length = j + 1 - i;
+        }
+    }
+    return length;
+}
+
+// The offset past the close of a bracket of `level` whose content starts at text[i]: the first `]`, `level` `=`, `]`,
+// where CMake's lexer reads each `]` and the `=` after it as a possible end. 0 where nothing closes it.
+static size_t changes_cmake_bracket_close(Text text, size_t i, size_t level)
+{
+    size_t end = 0;
+    for (size_t j = i; end == 0 && j < text.length; j += 1)
+    {
+        if (text.data[j] == ']')
+        {
+            size_t k = j + 1;
+            while (k < text.length && text.data[k] == '=')
+            {
+                k += 1;
+            }
+            end = k < text.length && text.data[k] == ']' && k - j - 1 == level ? k + 1 : 0;
+        }
+    }
+    return end;
+}
+
+// Appends content to the code, after the separator owed before it, if any content precedes it: a space within a
+// command's parentheses (`depth` deep), where a line end separates arguments as a space does.
+static void changes_cmake_emit(char* code, size_t* length, char* separator, size_t depth, const char* data, size_t count)
+{
+    if (*length != 0 && *separator != 0)
+    {
+        code[*length] = depth != 0 ? ' ' : *separator;
+        *length += 1;
+    }
+    *separator = 0;
+    memcpy(code + *length, data, count);
+    *length += count;
+}
+
+// The file's CMake code without its comments, as cmake-language(7) and CMake's lexer (cmListFileLexer.in.l) read them:
+// a `#` that starts a token begins a line comment, to the end of its line, or a bracket comment where `[`, `=`s and `[`
+// follow it, to the matching `]`, `=`s and `]`. Within a quoted argument, a bracket argument or an escape it is text,
+// and in an unquoted argument it ends the argument first. Each run of spaces, line ends and comments between two pieces
+// of code becomes one separator: a line end where the run has one (a bracket comment's own included) between commands,
+// and a space otherwise and within a command's parentheses, where CMake reads a line end as it reads a space; none at
+// either end of the file. Every byte of code is kept. Two files whose code is the same differ in
+// comments and in white space between arguments alone, which CMake discards as it reads them.
+// False, refusing the file, where this reading can't be sure of CMake's: an unterminated quoted argument or bracket, an
+// escaped line end outside quotes, a NUL, a make variable `$(NAME)` (part of an unquoted argument in CMake's legacy
+// reading, whose parentheses aren't the command's), or a bracket's opening right after a quoted part's closing quote,
+// which CMake reads as a new bracket argument or as more of a legacy argument depending on that argument's characters.
+static bool changes_cmake_code(Text source, Text* code)
+{
+    char* out = arena_push(source.length + 1);
+    size_t length = 0;
+    char separator = 0;
+    bool valid = memchr(source.data, 0, source.length) == NULL;
+    // Within an unquoted argument (CMake's token), where `[[` is text; and right after a quoted part's closing quote.
+    bool token = false;
+    bool quoted = false;
+    // Within a command's arguments, `depth` parentheses deep (CMake's parser nests them).
+    size_t depth = 0;
+    size_t i = 0;
+    while (valid && i < source.length)
+    {
+        const char c = source.data[i];
+        size_t level = 0;
+        const bool ends = c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '(' || c == ')' || c == '#';
+        const size_t bracket = token ? 0 : changes_cmake_bracket_open(source, i, &level);
+        if (token && ends)
+        {
+            token = false;
+            quoted = false;
+        }
+        else if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+        {
+            separator = c == '\n' || separator == '\n' ? '\n' : ' ';
+            i += 1;
+        }
+        else if (c == '#')
+        {
+            const size_t open = changes_cmake_bracket_open(source, i + 1, &level);
+            size_t end = i + 1;
+            if (open != 0)
+            {
+                end = changes_cmake_bracket_close(source, i + 1 + open, level);
+                valid = end != 0;
+            }
+            else
+            {
+                while (end < source.length && source.data[end] != '\n')
+                {
+                    end += 1;
+                }
+            }
+            const bool line = valid && memchr(source.data + i, '\n', end - i) != NULL;
+            separator = line || separator == '\n' ? '\n' : ' ';
+            i = valid ? end : i;
+        }
+        else if (bracket != 0)
+        {
+            const size_t end = changes_cmake_bracket_close(source, i + bracket, level);
+            valid = end != 0;
+            if (valid)
+            {
+                changes_cmake_emit(out, &length, &separator, depth, source.data + i, end - i);
+                i = end;
+            }
+        }
+        else if (c == '(' || c == ')')
+        {
+            changes_cmake_emit(out, &length, &separator, depth, source.data + i, 1);
+            depth = c == '(' ? depth + 1 : depth - (depth != 0 ? 1 : 0);
+            i += 1;
+        }
+        else if (c == '"')
+        {
+            size_t end = i + 1;
+            while (end < source.length && source.data[end] != '"')
+            {
+                end += source.data[end] == '\\' ? 2 : 1;
+            }
+            valid = end < source.length;
+            if (valid)
+            {
+                changes_cmake_emit(out, &length, &separator, depth, source.data + i, end + 1 - i);
+                i = end + 1;
+                token = true;
+                quoted = true;
+            }
+        }
+        else if (c == '\\')
+        {
+            valid = i + 1 < source.length && source.data[i + 1] != '\n';
+            if (valid)
+            {
+                changes_cmake_emit(out, &length, &separator, depth, source.data + i, 2);
+                i += 2;
+                token = true;
+                quoted = false;
+            }
+        }
+        else
+        {
+            const bool make_variable = c == '$' && i + 1 < source.length && source.data[i + 1] == '(';
+            const bool ambiguous = quoted && changes_cmake_bracket_open(source, i, &level) != 0;
+            valid = !make_variable && !ambiguous;
+            if (valid)
+            {
+                changes_cmake_emit(out, &length, &separator, depth, source.data + i, 1);
+                i += 1;
+                token = true;
+                quoted = false;
+            }
+        }
+    }
+    out[length] = 0;
+    code->data = out;
+    code->length = length;
+    return valid;
+}
+
+// Whether a changed path's change is to CMake's comments alone: a CMake file (changes_cmake_file) that the candidate
+// and its base (under BASE_ROOT, at the same path) both have, whose code is the same (changes_cmake_code). Such a change
+// can't change what CMake does, so it calls no auxiliary workflow by matching that workflow's paths.
+static bool changes_comment_only(const char* root, const char* base_root, Text path)
+{
+    Text head = { 0 };
+    Text base = { 0 };
+    Text head_code = { 0 };
+    Text base_code = { 0 };
+    const bool readable = base_root != NULL && changes_cmake_file(path) && read_file(path_join(root, path), &head) && read_file(path_join(base_root, path), &base);
+    const bool read = readable && changes_cmake_code(head, &head_code) && changes_cmake_code(base, &base_code);
+    return read && text_equal(head_code, base_code);
+}
+
+// Which auxiliary workflows apply to a merge-queue candidate: those whose `pull_request` paths match a file of its own
+// change (its merge against its base, HEAD^1..HEAD), as they would have matched its pull request's, except a CMake
+// file whose change is to comments alone (changes_comment_only), where BASE_ROOT holds the base's changed files; each
+// such file is listed in result->comment_only. Each workflow is read at ROOT/.github/workflows/NAME.yml; false when
+// one can't be read or its list can't (changes_trigger_paths).
+static bool changes_auxiliary_decide(const TextList* files, const char* root, const char* base_root, ChangesResult* result)
+{
+    TextList counted = { 0 };
+    for (uint32_t j = 0; j < files->count; j += 1)
+    {
+        const bool comment_only = changes_comment_only(root, base_root, files->items[j]);
+        list_append(comment_only ? &result->comment_only : &counted, files->items[j]);
+    }
     bool valid = true;
     for (uint32_t i = 0; i < BUSTER_CHANGES_AUXILIARY_COUNT && valid; i += 1)
     {
@@ -1723,11 +1949,11 @@ static bool changes_auxiliary_decide(const TextList* files, const char* root, Ch
         TextList patterns = { 0 };
         valid = read_file(path, &workflow) && changes_trigger_paths(workflow, &patterns);
         bool applies = false;
-        for (uint32_t j = 0; j < files->count && valid; j += 1)
+        for (uint32_t j = 0; j < counted.count && valid; j += 1)
         {
             for (uint32_t k = 0; k < patterns.count; k += 1)
             {
-                applies = applies || changes_glob(patterns.items[k].data, files->items[j].data);
+                applies = applies || changes_glob(patterns.items[k].data, counted.items[j].data);
             }
         }
         result->auxiliary[i] = valid && applies;
@@ -2711,12 +2937,147 @@ static void changes_test_auxiliary(ChangesTest* test, Text workflow, const char*
             list_append(&terminated, text_c(text_terminated(files.items[j])));
         }
         ChangesResult result = { 0 };
-        const bool decided = changes_auxiliary_decide(&terminated, root, &result);
+        const bool decided = changes_auxiliary_decide(&terminated, root, NULL, &result);
         changes_expect(test, decided && strcmp(changes_auxiliary_list(&result), candidates[i].auxiliary) == 0, "a candidate calls the auxiliary workflows its change touches", text_c(candidates[i].files));
     }
     ChangesResult missing = { 0 };
     TextList none = { 0 };
-    changes_expect(test, !changes_auxiliary_decide(&none, "/nonexistent", &missing), "an unreadable auxiliary workflow fails the decision", (Text){ 0 });
+    changes_expect(test, !changes_auxiliary_decide(&none, "/nonexistent", NULL, &missing), "an unreadable auxiliary workflow fails the decision", (Text){ 0 });
+}
+
+// A CMake file's change to comments alone (changes_comment_only): which files are CMake's, the reading of comments
+// against arguments that hold a `#`, what it refuses, every CMake file of the repository read, and the decision.
+static void changes_test_comment_only(ChangesTest* test, const char* root)
+{
+    static const struct
+    {
+        const char* path;
+        bool cmake;
+    } names[] = {
+        { "CMakeLists.txt", true },
+        { "tools/ci/codegen_fixture/CMakeLists.txt", true },
+        { "cmake/BusterSettings.cmake", true },
+        { "cmake/BusterStartOrder.txt", false },
+        { "CMakePresets.json", false },
+        { "build.sh", false },
+        { "cmake/notes.cmake.in", false },
+    };
+    for (uint32_t i = 0; i < sizeof(names) / sizeof(names[0]); i += 1)
+    {
+        changes_expect(test, changes_cmake_file(text_c(names[i].path)) == names[i].cmake, "a CMake file is CMakeLists.txt or *.cmake", text_c(names[i].path));
+    }
+
+    static const struct
+    {
+        const char* base;
+        const char* head;
+        bool same;
+        const char* what;
+    } pairs[] = {
+        { "set(A 1)\n", "# A note.\nset(A 1)\n", true, "a line comment added" },
+        { "set(A 1) # one\n", "set(A 1) # two\n", true, "a trailing comment changed" },
+        { "set(A 1)\n", "set(A 1) #[[ a bracket\ncomment ]]\n", true, "a bracket comment added" },
+        { "#[==[ ]] ]=] ]==]\nset(A 1)\n", "set(A 1)\n", true, "a bracket comment closed at its own level" },
+        { "set(A 1)\n\n\nset(B 2)\n", "set(A 1)   \nset(B 2)", true, "blank lines and spaces" },
+        { "set(A a b)\n", "set(A a # first\n  b) # second\n", true, "a comment between arguments" },
+        { "set(A ab#one\n)\n", "set(A ab#two\n)\n", true, "a comment that ends an unquoted argument" },
+        { "set(A a[[b # one]]\n)\n", "set(A a[[b # two]]\n)\n", true, "an unquoted argument's `[[`, which opens no bracket" },
+        { "set(A 1)\n", "set(A 2)\n", false, "an argument" },
+        { "set(A 1)\nset(B 2)\n", "set(A 1) set(B 2)\n", false, "two commands joined on a line" },
+        { "set(A \"x # one\")\n", "set(A \"x # two\")\n", false, "a quoted argument's `#`" },
+        { "set(A \"x\\\" # one\")\n", "set(A \"x\\\" # two\")\n", false, "a `#` after an escaped quote" },
+        { "set(A \"x\\\n# one\")\n", "set(A \"x\\\n# two\")\n", false, "a `#` after a quoted line continuation" },
+        { "set(A [[x # one]])\n", "set(A [[x # two]])\n", false, "a bracket argument's `#`" },
+        { "set(A [=[ ]] # one ]=])\n", "set(A [=[ ]] # two ]=])\n", false, "a `#` past a lower level's close" },
+        { "set(A a\\#one)\n", "set(A a\\#two)\n", false, "an escaped `#`" },
+        { "set(A -Da=\"b # one\")\n", "set(A -Da=\"b # two\")\n", false, "a legacy argument's quoted `#`" },
+    };
+    for (uint32_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i += 1)
+    {
+        Text base = { 0 };
+        Text head = { 0 };
+        const bool read = changes_cmake_code(text_c(pairs[i].base), &base) && changes_cmake_code(text_c(pairs[i].head), &head);
+        changes_expect(test, read && text_equal(base, head) == pairs[i].same, "a change to CMake's comments alone, as CMake reads them", text_c(pairs[i].what));
+    }
+
+    static const struct
+    {
+        const char* text;
+        const char* what;
+    } refused[] = {
+        { "set(A \"x)\n", "an unterminated quoted argument" },
+        { "set(A [=[x]])\n", "an unterminated bracket argument" },
+        { "#[[ x\nset(A 1)\n", "an unterminated bracket comment" },
+        { "set(A a\\\nb)\n", "an escaped line end outside quotes" },
+        { "set(A $(B))\n", "a make variable" },
+        { "set(A \"x\"[[y # z]])\n", "a bracket right after a quoted part" },
+    };
+    for (uint32_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i += 1)
+    {
+        Text code = { 0 };
+        changes_expect(test, !changes_cmake_code(text_c(refused[i].text), &code), "a construct CMake may read otherwise is refused", text_c(refused[i].what));
+    }
+    Text nul = { 0 };
+    changes_expect(test, !changes_cmake_code((Text){ .data = "set(A\0)\n", .length = 8 }, &nul), "a construct CMake may read otherwise is refused", text_c("a NUL"));
+
+    // Every CMake file of the repository reads, so that a comment's change to it calls no auxiliary workflow.
+    TextList files = changes_words("CMakeLists.txt tools/ci/codegen_fixture/CMakeLists.txt");
+    DIR* directory = opendir(path_join(root, text_c("cmake")));
+    changes_expect(test, directory != NULL, "the CMake modules' directory", text_c("cmake"));
+    struct dirent* entry = directory != NULL ? readdir(directory) : NULL;
+    while (entry != NULL)
+    {
+        Text path = text_concat(text_c("cmake/"), text_c(entry->d_name));
+        if (changes_cmake_file(path))
+        {
+            list_append(&files, path);
+        }
+        entry = readdir(directory);
+    }
+    if (directory != NULL)
+    {
+        closedir(directory);
+    }
+    changes_expect(test, files.count > 10, "the repository's CMake files", (Text){ 0 });
+    for (uint32_t i = 0; i < files.count; i += 1)
+    {
+        Text source = { 0 };
+        Text code = { 0 };
+        const bool read = read_file(path_join(root, files.items[i]), &source) && changes_cmake_code(source, &code);
+        changes_expect(test, read, "a CMake file of the repository reads (changes_cmake_code)", files.items[i]);
+        changes_expect(test, changes_comment_only(root, root, text_c(text_terminated(files.items[i]))), "a CMake file is its own base's comments", files.items[i]);
+    }
+
+    // The decision: a base identical to the candidate stands for any change to comments alone.
+    static const struct
+    {
+        const char* files;
+        const char* base_root;
+        const char* auxiliary;
+    } candidates[] = {
+        { "cmake/BusterSettings.cmake", NULL, ",build,build-pgo,selfhost," },
+        { "cmake/BusterSettings.cmake", ".", "," },
+        { "CMakeLists.txt tools/ci/codegen_fixture/CMakeLists.txt", ".", "," },
+        { "cmake/BusterSettings.cmake docs/ci.md", ".", "," },
+        { "cmake/BusterSettings.cmake build.sh", ".", ",build,build-pgo,selfhost," },
+        { "cmake/BusterStartOrder.txt", ".", ",build,build-pgo,selfhost," },
+        { "cmake/BusterSettings.cmake", "/nonexistent", ",build,build-pgo,selfhost," },
+    };
+    for (uint32_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i += 1)
+    {
+        TextList words = changes_words(candidates[i].files);
+        TextList terminated = { 0 };
+        for (uint32_t j = 0; j < words.count; j += 1)
+        {
+            list_append(&terminated, text_c(text_terminated(words.items[j])));
+        }
+        const char* base_root = candidates[i].base_root;
+        const bool same_root = base_root != NULL && strcmp(base_root, ".") == 0;
+        ChangesResult result = { 0 };
+        const bool decided = changes_auxiliary_decide(&terminated, root, same_root ? root : base_root, &result);
+        Text detail = text_concat(text_c(candidates[i].files), text_concat(text_c(" from "), text_c(base_root != NULL ? base_root : "no base")));
+        changes_expect(test, decided && strcmp(changes_auxiliary_list(&result), candidates[i].auxiliary) == 0, "a candidate's comments alone call no auxiliary workflow", detail);
+    }
 }
 
 static void changes_test_workflow(ChangesTest* test, Text workflow, const char* root)
@@ -3565,7 +3926,7 @@ static bool changes_main_policy(Text workflow)
         { 0, "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}" },
         { 5, "    if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.purpose == 'backlog')" },
         { 5, "          if [ \"$GITHUB_EVENT_NAME\" = merge_group ]; then" },
-        { 5, "              \"$RUNNER_TEMP/changes\" --event merge_group --files \"$RUNNER_TEMP/files\" --workflow \"$workflow\" --output \"$GITHUB_OUTPUT\"" },
+        { 5, "              \"$RUNNER_TEMP/changes\" --event merge_group --files \"$RUNNER_TEMP/files\" --base-root \"$RUNNER_TEMP/base\" --workflow \"$workflow\" --output \"$GITHUB_OUTPUT\"" },
         { 5, "      auxiliary: ${{ steps.files.outputs.auxiliary }}" },
         { 6, "    if: ${{ always() && needs.evidence.outputs.retired != 'true' && !(github.event_name == 'workflow_dispatch' && (inputs.purpose == 'backlog' || inputs.purpose == 'snapshot')) && !(github.event_name == 'push' && needs.evidence.outputs.hardware_reason == 'deferred') && !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'hotfix')) }}" },
         { 6, "    name: Integration qualification" },
@@ -4614,6 +4975,7 @@ static int changes_self_test(const char* root)
         changes_test_events(&test, workflow, root);
         changes_test_sqlite_selection(&test, workflow, root);
         changes_test_auxiliary(&test, workflow, root);
+        changes_test_comment_only(&test, root);
         changes_test_workflow(&test, workflow, root);
         changes_test_mutation(&test, workflow, root);
         changes_test_sources(&test, root);
@@ -4651,7 +5013,7 @@ static const char* changes_usage =
     "usage: changes --event pull_request --files LIST --base-workflow BASE.yml --workflow HEAD.yml [--root DIR] [--output FILE]\n"
     "       changes --event push --workflow HEAD.yml [--output FILE]\n"
     "       changes --event push --files LIST --base-workflow BASE.yml --workflow HEAD.yml [--root DIR] [--output FILE]\n"
-    "       changes --event merge_group --files LIST --workflow HEAD.yml [--root DIR] [--output FILE]\n"
+    "       changes --event merge_group --files LIST --workflow HEAD.yml [--base-root BASE] [--root DIR] [--output FILE]\n"
     "       changes --self-test [--root DIR]\n";
 
 int main(int argc, char** argv)
@@ -4664,6 +5026,7 @@ int main(int argc, char** argv)
     const char* base_workflow = NULL;
     const char* head_workflow = NULL;
     const char* root = ".";
+    const char* base_root = NULL;
     const char* output = NULL;
     bool self_test = false;
     bool valid = true;
@@ -4696,6 +5059,10 @@ int main(int argc, char** argv)
         {
             root = value;
         }
+        else if (strcmp(argv[i], "--base-root") == 0)
+        {
+            base_root = value;
+        }
         else if (strcmp(argv[i], "--output") == 0)
         {
             output = value;
@@ -4712,7 +5079,7 @@ int main(int argc, char** argv)
     bool merge_group = event != NULL && strcmp(event, "merge_group") == 0;
     const bool targeted = push && files != NULL;
     const bool profile = merge_group && files != NULL && base_workflow == NULL;
-    valid = valid && root != NULL && (self_test ? event == NULL : ((push && (files == NULL) == (base_workflow == NULL)) || (pull_request && files != NULL && base_workflow != NULL) || profile) && head_workflow != NULL);
+    valid = valid && root != NULL && (base_root == NULL || profile) && (self_test ? event == NULL : ((push && (files == NULL) == (base_workflow == NULL)) || (pull_request && files != NULL && base_workflow != NULL) || profile) && head_workflow != NULL);
     int status = 2;
     if (!valid)
     {
@@ -4746,7 +5113,7 @@ int main(int argc, char** argv)
             input.files = text_lines(list);
             result = changes_decide(&input);
         }
-        const bool auxiliary = !read || !merge_group || changes_auxiliary_decide(&input.files, root, &result);
+        const bool auxiliary = !read || !merge_group || changes_auxiliary_decide(&input.files, root, base_root, &result);
         if (!read)
         {
             fprintf(stderr, "changes: can't read an input: %s\n", strerror(errno));

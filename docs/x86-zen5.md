@@ -461,6 +461,15 @@ register (140/256 and 148/256 of one from memory). With #4233's,
 the 2,165 rows share 222 IDs: the indexed kind's values are new. [The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-signaling-compares-unsigned-truncations-4233-4235-2026-12-06)
 has the process's output.
 
+[#4271](https://github.com/buster14a/buster/issues/4271) added six rows: the register, memory and indexed memory kinds
+of `vcvttss2usi` and `vcvttsd2usi` into a dword (`VCVTTSS2USI_R32_XM32`, `VCVTTSD2USI_R32_XM64`), by which Tier 0 and
+Tier 1 truncate a floating value to an unsigned I32 on targets with AVX512F (#4278), Tier 1 folding a single-use load.
+One `--missing --table` process on the 9700X (CPU 2, under the lock, built `BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0`
+at the change) measured them: each is the qword form's row, a latency of 7.5 cycles from a register and 12 from memory
+(13 indexed), 4.5 (5.5) of them the load's. The same process printed every other row as committed. The 2,171 rows
+share 222 IDs. [The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/zen5-unsigned-dword-truncations-4271-2026-12-07)
+has the process's output.
+
 ## Consumers
 
 - **Tier 0** asks the form choice for `inc` and `dec` where they cost no more

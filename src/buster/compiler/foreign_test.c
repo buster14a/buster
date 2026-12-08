@@ -16,11 +16,11 @@
 //     archive before the first unit, which only lld's back references load. Every name must be defined, but the
 //     linker's (runtime_linker_name), the weak references to nothing, and for the sets that call libc, libc's, which
 //     bind to libc.so.6 through the system's libc.so script, with the crt objects and libgcc as GCC's driver gives them.
-//   - Compiled programs: sources cc compiles (and g++, for COMDAT groups from inline functions and templates), in cases
+//   - Compiled programs: sources clang compiles (and g++, for COMDAT groups from inline functions and templates), in cases
 //     of commons, GNU ld's common rule, weak and strong definitions, archives (two of one name, a thin one, a whole one,
 //     -u, back references), a shared library beside an archive in each order, a duplicate, undefined names and a PIE
 //     linked with libc as GCC's driver links one: each with what its resolution must be (foreign_test_outcomes).
-//   - With --cross-check, which needs ld.bfd, ld.lld, cc and (for COMDAT groups) g++: each case linked by GNU ld and by
+//   - With --cross-check, which needs ld.bfd, ld.lld, clang and (for COMDAT groups) g++: each case linked by GNU ld and by
 //     lld, whose members (--trace twice, --why-extract), winners (the output's .symtab against the map's input
 //     sections), groups (the map) and -y lines must be the resolution's, and whose failures must be its undefined and
 //     duplicate names; a case says where a linker differs, as foreign.c documents, and those differences are counted
@@ -92,6 +92,16 @@ static void foreign_test_expect(ForeignTestTally* tally, bool condition, const c
         }
         tally->failures += 1;
     }
+}
+
+// An .eh_frame atom's FDEs by the linker's walk, whose marks go to scratch memory; UINT32_MAX for an atom it refuses.
+static uint32_t foreign_test_frame_count(const Link* link, AtomId atom)
+{
+    Scratch scratch = scratch_begin(0);
+    uint8_t* marks = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, (uint64_t)link->atoms.fixup_count[atom] + 1);
+    const uint32_t count = marks != 0 ? executable_eh_frame_walk(link, atom, marks) : UINT32_MAX;
+    scratch_end(scratch);
+    return count;
 }
 
 static bool foreign_test_report(const ForeignTestTally* tally)
@@ -360,7 +370,7 @@ static uint32_t foreign_test_name(const Foreign* foreign, const char* text)
 // Files
 //
 // The test writes its inputs into a directory of its own: the generated programs' objects (the object writer's), the C
-// programs' (cc's), and archives of them, which it writes itself (foreign_test_write_archive): GNU's format, the symbol
+// programs' (clang's), and archives of them, which it writes itself (foreign_test_write_archive): GNU's format, the symbol
 // index of every member's global definitions (commons, weak and absolute ones among them) in member order, as GNU ar
 // writes it, long names in "//", and for a thin archive, the members' headers alone with their paths as names.
 
@@ -1464,8 +1474,8 @@ static bool foreign_test_programs(uint64_t seed, uint32_t functions, bool cross_
 // ---------------------------------------------------------------------------------------------------------------------
 // Compiled programs
 //
-// Small C (and, where g++ exists, C++) sources that cc compiles, each case a command line of their objects, archives of
-// them (thin ones too), shared libraries cc links from them, and -u, linked without libc (-e main) unless a case says:
+// Small C (and, where g++ exists, C++) sources that clang compiles, each case a command line of their objects, archives of
+// them (thin ones too), shared libraries clang links from them, and -u, linked without libc (-e main) unless a case says:
 //   - commons (-fcommon): common symbols of two sizes (the larger wins, its alignment the largest), a common beside a
 //     strong definition (the strong one wins) and beside a weak one (the common wins);
 //   - GNU ld's common rule: a common symbol that an archive member defines as global data loads the member, one that
@@ -1561,7 +1571,7 @@ static const char foreign_test_header_text[] =
     "template <typename T> T thrice(T v) { return v * 3; }\n"
     "template <typename T> struct Counter { static int count() { static int calls; calls += 1; return calls; } };\n";
 
-// Compiles the sources into `directory`: each one's object there, by cc or (for .cc) g++. Returns whether C and C++
+// Compiles the sources into `directory`: each one's object there, by clang or (for .cc) g++. Returns whether C and C++
 // each compiled.
 static void foreign_test_compile(const char* directory, bool* c, bool* cplusplus, Arena* arena)
 {
@@ -1585,7 +1595,7 @@ static void foreign_test_compile(const char* directory, bool* c, bool* cplusplus
         snprintf(object, sizeof(object), "%s/%.*s.o", directory, (int)(strrchr(source->name, '.') - source->name), source->name);
         // C++ at -O0, so that its inline functions stay out of line, each in its group.
         char* arguments[] = {
-            (char*)(is_cplusplus ? "g++" : "cc"),
+            (char*)(is_cplusplus ? "g++" : BUSTER_TEST_CC),
             (char*)"-c",
             (char*)(is_cplusplus ? "-O0" : "-O1"),
             include,
@@ -2108,7 +2118,7 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
     foreign_test_compile(directory, &c, &cplusplus, arena);
     if (!c)
     {
-        printf("compiled: cc doesn't compile the sources, so the compiled programs aren't checked\n");
+        printf("compiled: clang doesn't compile the sources, so the compiled programs aren't checked\n");
     }
     // The archives.
     static const char* const rule[] = { "rule_data.o", "rule_function.o", "rule_weak.o", "rule_common.o" };
@@ -2155,7 +2165,7 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
     snprintf(output, sizeof(output), "%s/library.out", directory);
     snprintf(errors, sizeof(errors), "%s/library.err", directory);
     char* library_arguments[] = {
-        (char*)"cc",
+        (char*)BUSTER_TEST_CC,
         (char*)"-shared",
         (char*)"-o",
         library,
@@ -2169,7 +2179,7 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
     snprintf(dependency_library, sizeof(dependency_library), "%s/libdep.so", directory);
     snprintf(dependency_object, sizeof(dependency_object), "%s/dep_library.o", directory);
     char* dependency_arguments[] = {
-        (char*)"cc",
+        (char*)BUSTER_TEST_CC,
         (char*)"-shared",
         (char*)"-o",
         dependency_library,
@@ -2204,7 +2214,7 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
         snprintf(library, sizeof(library), "%s/%s", directory, clash_libraries[k][0]);
         snprintf(library_object, sizeof(library_object), "%s/%s", directory, clash_libraries[k][1]);
         char* clash_arguments[] = {
-            (char*)"cc",
+            (char*)BUSTER_TEST_CC,
             (char*)"-shared",
             (char*)"-nostdlib",
             (char*)clash_libraries[k][2],
@@ -2220,7 +2230,7 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
         snprintf(library, sizeof(library), "%s/%s", directory, version_libraries[v][0]);
         snprintf(library_object, sizeof(library_object), "%s/%s", directory, version_libraries[v][1]);
         char* version_arguments[] = {
-            (char*)"cc",
+            (char*)BUSTER_TEST_CC,
             (char*)"-shared",
             (char*)"-nostdlib",
             (char*)"-Wl,--no-as-needed",

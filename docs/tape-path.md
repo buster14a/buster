@@ -271,7 +271,8 @@ is a floor of 6 to 8 cycles a token under any generator of this kind.
 
 The path is opt-in because of these, each a place to extend it:
 
-- **Warnings and most errors.** It prints nothing. A unit with a syntax error, an undeclared name or a type it
+- **Warnings and most errors.** It prints nothing but one family of warning, by a unit of its own
+  ([What the path says](#what-the-path-says-4403)). A unit with a syntax error, an undeclared name or a type it
   doesn't know leaves for the paths behind it, which report; but it does not check everything the full pipeline
   checks, so it accepts some invalid programs. Parity needs the checks, in the generator's reductions where the
   types are at hand.
@@ -673,6 +674,19 @@ and gave one past its pair or longer than 32 bytes to `tape_intern_slot`; it com
 and in the slots after it, by one masked compare of 64 bytes (`front_ident_rest_same`). The lookups that leave the
 lexer are then the new names: 6,371 of Zydis's (6,276 new) and 48,744 of `raddbg_main.c`'s (48,661).
 
+**Names that share their first 32 bytes (#4375).** The same one step further out: the hash read a name's first 32
+bytes and its length alone, so generated code's numbered names (`a_rather_long_identifier_name_..._000123`) and
+Vulkan's `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_...` families each hashed to one place, quadratic in their number (32,000
+such declarations took 9.1 G cycles on a Zen 4 where `--no-tape` took 103 M). A name past 32 bytes now has the rest
+folded in too (`tape_ident_fold_tail`: a masked 64-byte load a step, folded to 16 bytes by xor, one step for names to
+96 bytes), behind a branch that names of 32 bytes or fewer, nearly all, don't take: they hash as before, and so keep
+their slots. Every site that hashes a name for the table, the macro filter or the raw functions' table takes the one
+helper, `tape_ident_name_hash`, and the growth's rehash folds the same bytes from the table's copy of the name.
+`tape_ident_first32` also clamps its length to 32: `_bzhi_u32` reads its index's low byte alone, so a name of 256 or
+4,096 bytes read none of its first 32, and since the slots compare bytes 0 to 15 by that key and the rest from byte
+16, two such names differing in their first 16 bytes were one. `test-tape` interns families of each shape and checks
+every name's id after the table's growths and how far each sits from its hash's slot.
+
 **The grown table's pages.** The table starts at 8,192 slots for a small main file and doubles at 60% load: each of
 the RAD Debugger's units grows it three times, to 65,536 slots (`raddbg_main.c` four times, to 131,072). The first
 table's pages are populated by one `MADV_POPULATE_WRITE`, since a lookup reads a slot before a name is written there
@@ -710,6 +724,35 @@ them, whose loads wait on nothing before them, then their insertions in the old 
 insertions one at a time would make, with the pair's first slot or its second taken without a branch. The units'
 mispredictions fall by 21 K to 42 K and their user cycles by 0.2% to 0.7% over eight placements, the five by 0.3%
 ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-lines-3743-2026-12-01)).
+
+**Growth in place (#4371).** Past the RAD Debugger's sizes, a unit that keeps making names spent 15 to 43% of its user
+cycles growing the table (a Zen 4 at 80,000 to 320,000 names): each growth copied every name into the other of two
+spans, cleared and populated anew, and probed it at the name's hash, a miss a name once the tables left the caches. Now
+the first growth moves the table out of the front's heap into a span of its own, and each later one grows it in place
+(`tape_idents_grow`). The grown table is regions of the old one's size (two, or up to 64 when a small first table grows
+to 65,536 slots), the old table is the first of them, and only the new ones' pages are populated. The old table is read
+16 slots at a time as before; a name whose home stays in the first region stays where it is or moves back into a slot a
+name before it left, without a write when it stays, and the others go to the new regions, each written as a stream: a
+region's frontier says how far it has been written, and a slot past it is empty without a read of its cold line. The run
+of names at the old table's start, before its first empty slot, and any name whose probe would wrap around the grown
+table's end are set aside and put back last, so that no name's probe passes over a slot the walk empties later. The
+table is no longer the one insertions one at a time would make, but each name is found from its home as before, and the
+objects are the same bytes. `test-tape` plants names that wrap around the end of each table before it grows, for each
+origin of the first table and each way of huge pages.
+
+In a cloud VM (an Intel Xeon at 2.3 GHz, no hardware counters, a shared host: informational, and **not the 9700X**),
+`rdtsc` around the growths of a unit of N enumerators (names of 32 bytes or fewer), medians of 11 interleaved
+compiles, against main before #4498:
+
+| names | growth before | in place | |
+| ---: | ---: | ---: | ---: |
+| 160,000 | 34.1 M | 24.5 M | -28% |
+| 320,000 | 73.2 M | 59.5 M | -19% |
+| 640,000 | 158.1 M | 131.2 M | -17% |
+| 320,000 `int gN;` | 73.9 M | 65.6 M | -11% |
+
+Populating the pages, a third to two fifths of a growth before, fell by about 30%. Not measured: the 9700X, and the
+RAD Debugger's units (three or four growths of 65,536 slots or fewer).
 
 **Names' slots fetched ahead.** In a unit of headers the table is 2 to 4 MB, past the second-level cache, and a
 lookup's pair of slots is at a hashed place: the load of its first slot's length was 7% of the lexer's samples in
@@ -1424,9 +1467,17 @@ text's end, `//` after any token, division in every spacing) found none of 6,000
 
 An `#include`, once some file of the unit has had `#pragma once`, asks whether the file it found is one of them by
 another path: the same device and inode. It looked through all the unit's files for that, at every `#include`, a loop
-of 7% of `front_segment`'s cycles in `raddbg_main.c`; the files with `#pragma once` are now listed (by their infos'
-indices, as the pragma is met), and only they are looked through. test-tape includes a header with `#pragma once` by its
-name and by a symbolic link's, which no test did; a fault that left the list empty fails it (a record defined twice).
+of 7% of `front_segment`'s cycles in `raddbg_main.c`. The files with `#pragma once` were then listed (by their infos'
+indices, as the pragma is met) and looked through, which was still a scan: a unit of 16,000 such headers cost 759 M
+user cycles against 68 M with include guards on Zen 4 (#4381). On the 9700X, Release, user cycles of a unit of 16,000
+`#pragma once` headers went from 470 M to 35 M (guarded: 35 M), 4,000 from 36 M to 8 M, 1,000 from 4.1 M to 2.4 M; a
+unit of 4 such headers and 2,000 guarded ones stays within noise (4.5 M, 4.6 M); the raw logs are in
+buster14a/buster-performance `docs/measurements/2026-12-07-4381-pragma-once`. Now each one is entered, once, in an open-addressing table keyed
+by its device and inode (`front_once_enter`, `front_once_find`), when the next `#include` asks: a file's stat by its path
+is taken then, once, and a probe answers. The table starts at 16 slots and doubles at half full, so the few-files case
+costs a probe of a line or two. test-tape includes a header with `#pragma once` by its name and by a symbolic link's,
+and forty such headers with a link to one of them included last, past the table's first growth; a fault that left the
+table empty fails them (a record defined twice).
 
 The lexer's name lookups made each name's hash eight names before its lookup, in the same loop, and fetched its pair of
 slots then; now a pass of its own makes every hash of the call's names (some 800 a segment) and fetches their pairs, and
@@ -1665,6 +1716,88 @@ depend on the form alone could be read from a table built per form, which would 
 A plain `-c` doesn't change: 165,555,759 user instructions at the base and 165,555,791 at the branch for `sqlite3.c`
 (medians of five rounds of `measure-compile --runs 3`, each round's spread about 100), 68.5 M cycles at both;
 `compile-count.sh`'s instrumented count 23,792,663 and 23,792,662.
+
+## What the path says (#4403)
+
+#3817's step 1 made the path leave every unit the full pipeline prints anything for, and so a unit with one warning
+is compiled twice: read by the path as far as the warning, then by the full pipeline. musl's build is where that
+shows. Of its 1,355 units the path left 291, and 236 of those for one
+expression of one header, `include/endian.h`'s `__bswap32(__x)+0ULL<<32` (`-Wshift-op-parentheses`), which every
+unit that includes `<endian.h>` gets; the build's own lines took 0.999 s at main `86ddcaf3b` and the same lines under `-w` 0.686 s
+([the research's record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/one-thread-gbs-3743-2026-12-07)).
+Step 4 of #3817 is the path's own diagnostics, and this is its first slice: the path says that family itself.
+
+**A unit of its own.** The warning's text is clang's: the file's name as clang spells it, the line and column, the
+line of source, the two ranges and the caret under it, the note with its two insertions, the include stack before,
+the count after. None of that is anything the path's tokens have: a token is a kind and a word of data. So the
+places are kept by a fourth compile of the unit, `c_tape_r.c` (`BUSTER_TAPE_REPORT`), as `-g`'s lines are kept by
+the second: the plain unit has none of the hooks, and a compile with nothing to say runs it alone. Where the plain
+unit leaves for a shift's warning and nothing else (`Tape.bail_reportable`), the driver runs the reporting unit over
+the whole file; it says the warnings, goes on where the plain unit left, and writes the object the plain unit
+writes under `-w`. What it can't say exactly it leaves, and the unit is the full pipeline's as before, so the
+command's output never depends on which of the three wrote the object.
+
+**Places.** The front's lexer already keeps a record a block of 64 bytes with the bits of the tokens that start in
+it. The reporting front makes each raw segment's places from those records, a compress a block
+(`front_report_places`), copies them beside the tokens a segment's resolution copies to the tape (sixteen a store),
+and gives every other token of the tape no place: a macro's expansion's, a directive's. A token's inclusion is the
+file's entry (`TapeInclusion`: its text, its name, the `#include` whose `#` entered it), and an inclusion stops being
+exact at a `#line` or a pragma that makes it a system header's. The segments lexed straight into the tape
+(#3743's direct path for a segment without a macro) are off in this unit, as in `-g`'s, since they have no records'
+pass behind them; and it never pipes, the pipe's windows carrying no places.
+
+**The look.** The generator has no tree: an operand is a value and the shape of its last operator
+(`TapeCC.last`), which is what tells it that a shift's operand is a `+` or a `-`, and nothing says where that
+operand began. Rather than have every value carry its extent, the reporting generator only counts
+(`tape_report_pending`: how many operands, of how many `>>`, how many right ones), and at the full expression's end
+the tokens, which the window keeps from the expression's first, are read again (`tape_report_expression`): each
+bracket's partner, which `+ - * &` are binary (the token before ends an operand; a parenthesis that closes a type's
+name, by the generator's own rule for a cast, doesn't), and for each shift its two operands' extents and their
+roots, the last binary operator of the lowest precedence at the shift's depth. That is the rule clang applies to its
+tree, read from the tokens. The shifts are said in the order clang builds them, each when its right operand is
+complete, the left operand first. The look and the count don't read each other: where they disagree the unit
+leaves. So do a brace in the expression, a keyword that is not `sizeof`, `_Alignof` or a type's, and a range that
+is not one line of plain text in one exact file.
+
+**Why this part is a token at a time.** The look runs for the full expressions that have a warning to say, one a
+unit in musl's build (the same expression of `endian.h`), a few dozen tokens each, and its work is a bracket
+stack and two walks from each shift; the snippet is one line. The places, which every token of the reporting unit
+pays for, are made a block at a time.
+
+**The layout** is the full pipeline's (`pp_diagnostic_snippet`) for the case the variant takes: one line, bytes
+of plain ASCII and tabs (a tab to the next stop of eight, counted from the tab before), the gutter as wide as the
+line's number sixteen lines on needs, `~` under each range without the blanks at its ends, the caret over them, and
+under an insertion's column its text.
+
+**Measured** on the 9700X, Release for `znver5`, one CPU, whole processes, the branch's base (`ed4b2de1c`) and its
+head built side by side and run in turn
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-reports-4403-2026-12-07)):
+
+| | the base | this change |
+| --- | ---: | ---: |
+| musl's 1,355 units by the build's own lines | 935.2 and 936.6 ms | **752.4 and 749.8 ms** |
+| their user instructions | 6,294.5 M | 4,925.8 M |
+| units of them left to the full pipeline | 272 | 104 |
+| the same lines under `-w` | 615.7 and 616.4 ms | 611.3 and 609.3 ms |
+| their user instructions | 3,542.87 M | 3,542.85 M |
+| `sqlite3.c` | 13.91 and 13.79 ms | 13.73 and 13.79 ms |
+| its user instructions | 166,042,111 and 166,042,100 | 166,042,206 and 166,042,209 |
+| Lua's 34 units | 36.72 and 36.89 ms | 36.75 and 36.66 ms |
+| their user instructions | 309,949,358 and 309,949,911 | 309,950,472 and 309,949,622 |
+| 100 empty units | 15.12 and 15.51 ms | 15.20 and 15.28 ms |
+
+(Each pair is two turns, base and head alternating; a time is the median of 10 runs of musl's lists and of 20 of
+the others.) The 168 units the path newly writes are the ones whose only warning was the shift's, and musl's build
+by its own lines is a fifth faster for them. Each is still compiled twice, by the plain unit as far as the warning
+and then whole by the reporting one: that, and the 9 units more that leave for another warning, is what separates
+751 ms from `-w`'s 610 ms (the two were not measured apart). A compile with nothing to say is the plain unit's, whose instructions
+moved by a hundred in 166 million on `sqlite3.c` (the one word, `Tape.bail_reportable`, and the entry's read of
+it); its user cycles read 71.5 to 71.9 M at the base and 71.9 to 72.2 M at the head in these two builds, which is
+inside what one placement of the code moves them.
+
+**What is next.** The other families musl's and Lua's units leave for (the bail log's reasons, in the record), the
+units of a command with several files (`check_units_tape`), `-g`, a macro's expansion's notes, a range over
+several lines, and the `-W` options (#4250), each its own step of #3817's step 4.
 
 ## Where the cycles go
 

@@ -5,7 +5,7 @@
 // The c-testsuite harness (#145), for the test-c-testsuite command:
 //
 //   build/compiler test-c-testsuite [--subset FILE] [--jobs N] [--timeout SECONDS] [--compiler PATH] [--clang PATH]
-//                                   [--id-order N] [--tier1] [--cross-check] [--code-size] [--check-code-size] [--keep] DIR
+//                                   [--id-order N] [--tier1 [--tier1-sweeps]] [--cross-check] [--code-size] [--check-code-size] [--keep] DIR
 //   build/compiler test-c-testsuite --self-test
 //
 // DIR is a checkout of c-testsuite (https://github.com/c-testsuite/c-testsuite) or its tests/single-exec directory. Each
@@ -20,8 +20,8 @@
 // names a feature it doesn't support yet ("unsupported: ...") is unsupported, with that feature, when both paths exit as
 // the compiler does for a unit with errors (status 1). Anything else fails: another compile error, a crash or a timeout
 // of the compiler (even after it named a feature) or of the program, a wrong status or output, the two paths
-// disagreeing. With --cross-check (which needs readelf, cc and clang), each test is also compiled with -c, its object
-// listed by readelf, linked by cc with -lm and run, and that program must give the expected output too, whatever the
+// disagreeing. With --cross-check (which needs readelf and clang), each test is also compiled with -c, its object
+// listed by readelf, linked by clang with -lm and run, and that program must give the expected output too, whatever the
 // direct path did: wrong code in a test the direct path can't link still fails. -c may refuse a test as unsupported,
 // exiting as a refusal does, only where the direct path refused it too. Then the object must define the functions and
 // objects that clang -O0 -c's (--clang's) defines, no more and no fewer (#129's selection, c_lowering_symbols.c).
@@ -32,6 +32,11 @@
 // executables differ: the scalar path's is compiled a third time, with the ids in source order, and must be the same bytes
 // as with them in another order, and both paths' programs must run as expected. The report adds how many of the tests'
 // functions Tier 1 compiled (the vector path's --tier1-report).
+//
+// --tier1-sweeps (#4410) requires --tier1 and adds --tier1-sweeps=back to its compiles, which are then without --verify,
+// since the sweeps leave a function that asks for its code's certificate to the CFG consumer. The report adds how many
+// functions the sweeps took and how many they failed on (the vector path's `tier1-sweeps` line); a failure, which the
+// compile survives by the CFG consumer's code, fails the suite, as does a run where they took none.
 //
 // --code-size requires --tier1 and implies --cross-check. After a successful cross-check, the test is compiled to an
 // object once more with --tier1-no-inline and the explicit per-body size report, kept apart from readelf's and the
@@ -109,6 +114,9 @@ struct CTestsuiteResult
     // With --tier1, the vector path's functions and those Tier 1 compiled (its --tier1-report).
     uint32_t tier1_functions;
     uint32_t tier1_compiled;
+    // With --tier1-sweeps, the functions the sweeps took and those they failed on (its `tier1-sweeps` line).
+    uint32_t sweeps_taken;
+    uint32_t sweeps_failed;
     Tier1CodeSize code_size;
     char detail[256];
 };
@@ -129,6 +137,7 @@ struct CTestsuite
     uint32_t compile_timeout;
     bool cross_check;
     bool tier1;
+    bool sweeps;
     bool code_size;
     bool check_code_size;
     // The scalar path's compiles' --id-order, test i's this plus i.
@@ -329,14 +338,14 @@ static bool c_testsuite_compiled(int status, bool timed_out, const char* log_pat
 
 // Whether the program at `program` exits with status 0 having written `expected`'s bytes, run in `directory` with its
 // output into `output`; if not, why, in `detail`.
-// A compile's arguments into `arguments`, which has room for BUSTER_C_TESTSUITE_ARGUMENTS: the compiler, --verify, with
-// --tier1 Tier 1's options, then `rest`'s `rest_count`, then a null pointer.
+// A compile's arguments into `arguments`, which has room for BUSTER_C_TESTSUITE_ARGUMENTS: the compiler, --verify (or,
+// with --tier1-sweeps, the sweeps' option in its place), with --tier1 Tier 1's options, then `rest`'s `rest_count`, then a null pointer.
 #define BUSTER_C_TESTSUITE_ARGUMENTS 16
 static void c_testsuite_compile_arguments(char** arguments, const CTestsuite* suite, char* const* rest, uint32_t rest_count)
 {
     uint32_t count = 0;
     arguments[count++] = (char*)suite->compiler;
-    arguments[count++] = "--verify";
+    arguments[count++] = suite->sweeps ? "--tier1-sweeps=back" : "--verify";
     if (suite->tier1)
     {
         arguments[count++] = "--tier1";
@@ -359,6 +368,20 @@ static void c_testsuite_tier1_counts(const char* log_path, uint32_t* functions, 
     const char* taken = line != 0 ? strstr(line, "\ttier1=") : 0;
     *functions = line != 0 ? (uint32_t)strtoul(line + strlen("tier1\tfunctions="), 0, 10) : 0;
     *compiled = taken != 0 ? (uint32_t)strtoul(taken + strlen("\ttier1="), 0, 10) : 0;
+    free(log);
+}
+
+// The functions the sweeps took and those they failed on, of the `tier1-sweeps` line in compile log `log_path`: zeros
+// without one.
+static void c_testsuite_sweeps_counts(const char* log_path, uint32_t* taken, uint32_t* failed)
+{
+    uint64_t length = 0;
+    char* log = c_testsuite_read(log_path, &length);
+    const char* line = log != 0 ? strstr(log, "tier1-sweeps\tfunctions=") : 0;
+    const char* took = line != 0 ? strstr(line, "\ttaken=") : 0;
+    const char* fell = line != 0 ? strstr(line, "\tfailed=") : 0;
+    *taken = took != 0 ? (uint32_t)strtoul(took + strlen("\ttaken="), 0, 10) : 0;
+    *failed = fell != 0 ? (uint32_t)strtoul(fell + strlen("\tfailed="), 0, 10) : 0;
     free(log);
 }
 
@@ -498,16 +521,16 @@ static bool c_testsuite_sizes(const CTestsuite* suite, const char* source, const
     char* compile[BUSTER_C_TESTSUITE_ARGUMENTS];
     char* const compile_rest[] = { "-c", (char*)source, "-o", object, "--tier1-function-sizes", "--tier1-no-inline" };
     c_testsuite_compile_arguments(compile, suite, compile_rest, BUSTER_ARRAY_LENGTH(compile_rest));
-    char* const link[] = { "cc", object, "-lm", "-o", program, 0 };
+    char* const link[] = { (char*)suite->clang, object, "-lm", "-o", program, 0 };
     bool timed_out = false;
     int status = c_testsuite_run(compile, directory, report, suite->compile_timeout, &timed_out);
     bool valid = c_testsuite_compiled(status, timed_out, report, "code-size: -c --tier1-no-inline", detail, capacity);
     if (valid)
     {
         status = c_testsuite_run(link, directory, log, suite->compile_timeout, &timed_out);
-        valid = c_testsuite_compiled(status, timed_out, log, "code-size: cc", detail, capacity);
+        valid = c_testsuite_compiled(status, timed_out, log, "code-size: clang", detail, capacity);
     }
-    valid = valid && c_testsuite_ran(suite, program, directory, output, expected, "code-size: cc's program", detail, capacity);
+    valid = valid && c_testsuite_ran(suite, program, directory, output, expected, "code-size: clang's program", detail, capacity);
     Arena arena = valid ? arena_reserve(UINT64_C(1) << 32) : (Arena){ 0 };
     if (valid)
     {
@@ -522,7 +545,7 @@ static bool c_testsuite_sizes(const CTestsuite* suite, const char* source, const
     return valid;
 }
 
-// --cross-check's half of a test: its object from -c, listed by readelf, linked by cc and run, and its symbols compared
+// --cross-check's half of a test: its object from -c, listed by readelf, linked by clang and run, and its symbols compared
 // with clang -O0 -c's. Whether it gave the expected output and the same symbols; if not, why, in `detail`. -c may refuse
 // a test as unsupported only where the direct path did too: when that compiled it (`required`), -c must compile it as
 // well.
@@ -535,15 +558,15 @@ static bool c_testsuite_cross_check(const CTestsuite* suite, const char* source,
     char compile_log[PATH_MAX];
     char output[PATH_MAX];
     snprintf(object, sizeof(object), "%s/object.o", directory);
-    snprintf(program, sizeof(program), "%s/program-cc", directory);
+    snprintf(program, sizeof(program), "%s/program-clang", directory);
     snprintf(log, sizeof(log), "%s/object.txt", directory);
     snprintf(compile_log, sizeof(compile_log), "%s/object-compile.txt", directory);
-    snprintf(output, sizeof(output), "%s/output-cc.txt", directory);
+    snprintf(output, sizeof(output), "%s/output-clang.txt", directory);
     char* compile[BUSTER_C_TESTSUITE_ARGUMENTS];
     char* const compile_rest[] = { "-c", (char*)source, "-o", object };
     c_testsuite_compile_arguments(compile, suite, compile_rest, BUSTER_ARRAY_LENGTH(compile_rest));
     char* const readelf[] = { "readelf", "-a", "-W", object, 0 };
-    char* const link[] = { "cc", object, "-lm", "-o", program, 0 };
+    char* const link[] = { (char*)suite->clang, object, "-lm", "-o", program, 0 };
     bool timed_out = false;
     int status = c_testsuite_run(compile, directory, compile_log, suite->compile_timeout, &timed_out);
     // A test the compiler refuses has no object to check. A refusal is one only when -c exits as the compiler does
@@ -572,11 +595,11 @@ static bool c_testsuite_cross_check(const CTestsuite* suite, const char* source,
     if (valid)
     {
         status = c_testsuite_run(link, directory, log, suite->compile_timeout, &timed_out);
-        valid = c_testsuite_compiled(status, timed_out, log, "cross-check: cc", detail, capacity);
+        valid = c_testsuite_compiled(status, timed_out, log, "cross-check: clang", detail, capacity);
     }
     if (valid)
     {
-        valid = c_testsuite_ran(suite, program, directory, output, expected, "cross-check: cc's program", detail, capacity);
+        valid = c_testsuite_ran(suite, program, directory, output, expected, "cross-check: clang's program", detail, capacity);
     }
     if (valid)
     {
@@ -589,7 +612,7 @@ static bool c_testsuite_cross_check(const CTestsuite* suite, const char* source,
     return valid || (unsupported && !required);
 }
 
-// Test `index`: compiled by both paths, run, and with --cross-check linked by cc too, into its result.
+// Test `index`: compiled by both paths, run, and with --cross-check linked by clang too, into its result.
 static void c_testsuite_one(const CTestsuite* suite, uint32_t index)
 {
     CTestsuiteResult* result = &suite->results[index];
@@ -649,6 +672,10 @@ static void c_testsuite_one(const CTestsuite* suite, uint32_t index)
     if (suite->tier1 && compiled)
     {
         c_testsuite_tier1_counts(log, &result->tier1_functions, &result->tier1_compiled);
+    }
+    if (suite->sweeps && compiled)
+    {
+        c_testsuite_sweeps_counts(log, &result->sweeps_taken, &result->sweeps_failed);
     }
     if (valid && compiled != scalar_compiled)
     {
@@ -944,15 +971,24 @@ static bool c_testsuite_report(const CTestsuite* suite, bool subset)
            counts[C_TESTSUITE_UNSUPPORTED], counts[C_TESTSUITE_FAILED], counts[C_TESTSUITE_NOT_RUN]);
     uint64_t tier1_functions = 0;
     uint64_t tier1_compiled = 0;
+    uint64_t sweeps_taken = 0;
+    uint64_t sweeps_failed = 0;
     for (uint32_t i = 0; suite->tier1 && i < suite->count; i += 1)
     {
         tier1_functions += suite->results[i].tier1_functions;
         tier1_compiled += suite->results[i].tier1_compiled;
+        sweeps_taken += suite->results[i].sweeps_taken;
+        sweeps_failed += suite->results[i].sweeps_failed;
     }
     if (suite->tier1)
     {
         printf("; Tier 1 compiled %" PRIu64 " of the compiled tests' %" PRIu64 " functions", tier1_compiled, tier1_functions);
     }
+    if (suite->sweeps)
+    {
+        printf("; the sweeps took %" PRIu64 " and failed on %" PRIu64, sweeps_taken, sweeps_failed);
+    }
+    const bool swept = !suite->sweeps || (sweeps_taken != 0 && sweeps_failed == 0);
     if (subset)
     {
         printf("; the subset's %u: %u passed", subset_count, subset_passed);
@@ -968,7 +1004,7 @@ static bool c_testsuite_report(const CTestsuite* suite, bool subset)
         }
         size_passed = tier1_code_size_report(&total, "c-testsuite", suite->check_code_size);
     }
-    return counts[C_TESTSUITE_FAILED] == 0 && counts[C_TESTSUITE_NOT_RUN] == 0 && subset_passed == subset_count && size_passed;
+    return counts[C_TESTSUITE_FAILED] == 0 && counts[C_TESTSUITE_NOT_RUN] == 0 && subset_passed == subset_count && size_passed && swept;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -978,7 +1014,7 @@ static bool c_testsuite_report(const CTestsuite* suite, bool subset)
 // source it was given exists from the test's directory, where it runs. 00001's program prints its expected line, 00002
 // is unsupported, and 00003's program doesn't end. With C_TESTSUITE_REFUSE_OBJECTS set, -c refuses every test as
 // unsupported, and set to `kill`, it is then killed by a signal. With C_TESTSUITE_EXTRA_SYMBOL set, -c of 00001 writes a
-// real object (cc's) of a program that prints the expected line, with a function more than 00001 has. With C_TESTSUITE_ABNORMAL set, every compile refuses
+// real object (the stand-in's) of a program that prints the expected line, with a function more than 00001 has. With C_TESTSUITE_ABNORMAL set, every compile refuses
 // its test, naming a feature, and then ends otherwise than a refusal does but in 00001's vector path: 00001's scalar path
 // and both of 00002's are killed by a signal, and both of 00003's sleep past the compile's time limit. A --tier1 -c
 // compile of 00001 makes a real object that links, runs and matches the oracle's symbols; one that asks for the size
@@ -1004,10 +1040,10 @@ static const char c_testsuite_stand_in[] =
     "if [ $object = 1 ] && [ -n \"$C_TESTSUITE_REFUSE_OBJECTS\" ]; then refuse 'a stand-in object' \"$C_TESTSUITE_REFUSE_OBJECTS\"; fi\n"
     "if [ $object = 1 ] && [ -n \"$C_TESTSUITE_EXTRA_SYMBOL\" ]; then case \"$source\" in *00001.c)\n"
     "    printf '#include <stdio.h>\\nint extra_symbol(void) { return 1; }\\nint main(void) { puts(\"passed\"); return 0; }\\n' > \"$output.c\"\n"
-    "    exec cc -c \"$output.c\" -o \"$output\";; esac; fi\n"
+    "    exec clang -c \"$output.c\" -o \"$output\";; esac; fi\n"
     "if [ $object = 1 ] && [ $tier1 = 1 ]; then case \"$source\" in *00001.c)\n"
     "    printf '#include <stdio.h>\\nint main(void) { puts(\"passed\"); return 0; }\\n' > \"$output.c\"\n"
-    "    exec cc -c \"$output.c\" -o \"$output\";; esac; fi\n"
+    "    exec clang -c \"$output.c\" -o \"$output\";; esac; fi\n"
     "case \"$source\" in *00002.c) refuse 'a stand-in feature';; esac\n"
     "case \"$source\" in *00003.c) body='exec sleep 30';; *) body='echo passed';; esac\n"
     "printf '#!/bin/sh\\n%s\\n' \"$body\" > \"$output\" && chmod +x \"$output\"\n";
@@ -1291,7 +1327,7 @@ static int c_testsuite_self_test(CTestsuite* suite)
         children[scenario] = valid ? fork() : -1;
         if (children[scenario] == 0)
         {
-            // The symbols and missing-report fixtures invoke real cc, readelf and clang processes. Give them
+            // The symbols and missing-report fixtures invoke real clang, readelf and clang processes. Give them
             // the normal compile deadline even when the runner is busy. Other scenarios use only stand-ins.
             const bool uses_toolchain = scenario == 5 || scenario == 6;
             if (!uses_toolchain)
@@ -1436,6 +1472,10 @@ static int run_c_testsuite_tests(int argc, char** argv)
         {
             suite.tier1 = true;
         }
+        else if (strcmp(argv[i], "--tier1-sweeps") == 0)
+        {
+            suite.sweeps = true;
+        }
         else if (strcmp(argv[i], "--code-size") == 0 || strcmp(argv[i], "--check-code-size") == 0)
         {
             suite.code_size = true;
@@ -1460,10 +1500,10 @@ static int run_c_testsuite_tests(int argc, char** argv)
         }
     }
     int result = 1;
-    if (!valid || (self_test ? root != 0 : root == 0) || (suite.code_size && (!suite.tier1 || self_test)))
+    if (!valid || (self_test ? root != 0 : root == 0) || (suite.code_size && (!suite.tier1 || self_test)) || (suite.sweeps && (!suite.tier1 || self_test)))
     {
         fprintf(stderr, "usage: compiler test-c-testsuite [--subset FILE] [--jobs N] [--timeout SECONDS] [--compiler PATH] [--clang PATH] "
-                        "[--id-order N] [--tier1] [--cross-check] [--code-size] [--check-code-size] [--keep] DIR\n       compiler test-c-testsuite --self-test\n");
+                        "[--id-order N] [--tier1 [--tier1-sweeps]] [--cross-check] [--code-size] [--check-code-size] [--keep] DIR\n       compiler test-c-testsuite --self-test\n");
     }
     else
     {

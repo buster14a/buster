@@ -2643,7 +2643,7 @@ static void check_lanes_test_session_threads(CheckLanesTestTally* tally, const c
     snprintf(source, sizeof(source), "%s/session_threads.c", directory);
     snprintf(library, sizeof(library), "%s/session_threads.so", directory);
     snprintf(errors, sizeof(errors), "%s/session_threads.errors", directory);
-    char* compile[] = { (char*)"cc", (char*)"-shared", (char*)"-fPIC", (char*)"-O1", source, (char*)"-o", library, NULL };
+    char* compile[] = { (char*)BUSTER_TEST_CC, (char*)"-shared", (char*)"-fPIC", (char*)"-O1", source, (char*)"-o", library, NULL };
     FILE* file = fopen(source, "w");
     const bool written = file != NULL && fwrite(counter, 1, sizeof(counter) - 1, file) == sizeof(counter) - 1;
     const bool closed = file != NULL && fclose(file) == 0;

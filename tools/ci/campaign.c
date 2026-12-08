@@ -6,6 +6,8 @@
 #include <dirent.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <pthread.h>
+#include <sched.h>
 #include <sys/file.h>
 #include <time.h>
 #define main campaign_manifest_cli
@@ -18,6 +20,7 @@
 #define BUSTER_CAMPAIGN_CASES 512
 #define BUSTER_CAMPAIGN_TOTAL_CASES 4096
 #define BUSTER_CAMPAIGN_INPUTS 8192
+#define BUSTER_CAMPAIGN_HASH_WORKERS 16
 #define BUSTER_CAMPAIGN_SECONDS 86400
 #define BUSTER_CAMPAIGN_NS_PER_MS UINT64_C(1000000)
 #define BUSTER_CAMPAIGN_NS_PER_SECOND UINT64_C(1000000000)
@@ -269,20 +272,74 @@ static bool campaign_hash_file(int directory, const char* name, char digest[65],
     return valid;
 }
 
-static bool campaign_inputs(const Campaign* campaign)
+// The inputs are hashed before and after every case, outside its measured command. A full campaign's 27 inputs hold
+// about ten compiler binaries, so one file at a time spent about 6 s of each case's block budget (#2029). The files
+// are independent: workers take the next unhashed one, and the slowest check is about its largest file's.
+typedef struct CampaignHashWork CampaignHashWork;
+struct CampaignHashWork
 {
-    bool valid = true;
-    for (size_t i = 0; valid && i < campaign->input_count; i += 1)
+    const Campaign* campaign;
+    bool* matches;
+    size_t next;
+};
+
+static void* campaign_hash_worker(void* argument)
+{
+    CampaignHashWork* work = argument;
+    size_t index = __atomic_fetch_add(&work->next, 1, __ATOMIC_RELAXED);
+    while (index < work->campaign->input_count)
     {
+        const CampaignInput* input = &work->campaign->inputs[index];
         char digest[65];
         uint64_t bytes = 0;
-        const CampaignInput* input = &campaign->inputs[i];
-        valid = campaign_hash_file(AT_FDCWD, input->path, digest, &bytes) && strcmp(digest, input->digest) == 0;
-        if (!valid)
+        work->matches[index] = campaign_hash_file(AT_FDCWD, input->path, digest, &bytes) && strcmp(digest, input->digest) == 0;
+        index = __atomic_fetch_add(&work->next, 1, __ATOMIC_RELAXED);
+    }
+    return NULL;
+}
+
+static bool campaign_inputs(const Campaign* campaign)
+{
+    bool* matches = calloc(campaign->input_count, sizeof(*matches));
+    bool valid = matches != NULL;
+    if (valid)
+    {
+        CampaignHashWork work = {
+            .campaign = campaign,
+            .matches = matches,
+            .next = 0
+        };
+        // The CPUs this process may run on, as a runner service's affinity or a cpuset limits them.
+        cpu_set_t allowed;
+        int count = sched_getaffinity(0, sizeof(allowed), &allowed) == 0 ? CPU_COUNT(&allowed) : 1;
+        size_t workers = count > 1 ? (size_t)count : 1;
+        workers = workers < BUSTER_CAMPAIGN_HASH_WORKERS ? workers : BUSTER_CAMPAIGN_HASH_WORKERS;
+        workers = workers < campaign->input_count ? workers : campaign->input_count;
+        // This thread is a worker too, so a thread that can't start only slows the check.
+        pthread_t threads[BUSTER_CAMPAIGN_HASH_WORKERS];
+        bool started[BUSTER_CAMPAIGN_HASH_WORKERS] = { 0 };
+        for (size_t i = 1; i < workers; i += 1)
         {
-            fprintf(stderr, "campaign: prepared input changed or unavailable: %s\n", input->path);
+            started[i] = pthread_create(&threads[i], NULL, campaign_hash_worker, &work) == 0;
+        }
+        campaign_hash_worker(&work);
+        for (size_t i = 1; i < workers; i += 1)
+        {
+            if (started[i])
+            {
+                valid = pthread_join(threads[i], NULL) == 0 && valid;
+            }
+        }
+        for (size_t i = 0; i < campaign->input_count; i += 1)
+        {
+            if (!matches[i])
+            {
+                fprintf(stderr, "campaign: prepared input changed or unavailable: %s\n", campaign->inputs[i].path);
+                valid = false;
+            }
         }
     }
+    free(matches);
     return valid;
 }
 

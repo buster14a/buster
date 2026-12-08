@@ -146,7 +146,7 @@ static bool foreign_link_test_compile(const char* directory, ForeignTestTally* t
         snprintf(source, sizeof(source), "%s/%s.s", directory, fixture->name);
         snprintf(object, sizeof(object), "%s/%s.o", directory, fixture->name);
         char* arguments[] = {
-            (char*)"cc",
+            (char*)BUSTER_TEST_CC,
             (char*)"-c",
             (char*)"-Wa,-L",
             source,
@@ -167,10 +167,10 @@ static bool foreign_link_test_compile(const char* directory, ForeignTestTally* t
         "volatile int section_relro_dot __attribute__((section(\".data.rel.ro.audit\"))) = 9;\n";
     snprintf(source, sizeof(source), "%s/fl_sections.c", directory);
     snprintf(object, sizeof(object), "%s/fl_sections.o", directory);
-    char* arguments[] = { (char*)"cc", (char*)"-c", source, (char*)"-o", object, 0 };
+    char* arguments[] = { (char*)BUSTER_TEST_CC, (char*)"-c", source, (char*)"-o", object, 0 };
     const bool written = foreign_test_write(source, section_source, strlen(section_source));
     const bool compiled = written && object_test_run(arguments, output, errors) == 0;
-    foreign_test_expect(tally, compiled, "compile section family fixture", "cc");
+    foreign_test_expect(tally, compiled, "compile section family fixture", BUSTER_TEST_CC);
     result = compiled && result;
     return result;
 }
@@ -303,7 +303,7 @@ static void foreign_link_test_structure(ForeignTestTally* tally, const Foreign* 
             }
             if (atom != 0 && link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
             {
-                frames += executable_eh_frame_walk(link, atom, 0, 0, 0);
+                frames += foreign_test_frame_count(link, atom);
                 const ForeignLinkUnwind* frame = foreign_link_unwind(converted, id, section);
                 if (frame != 0 && frame->plan.bytes.length < frame->plan.old_length)
                 {
