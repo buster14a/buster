@@ -5383,6 +5383,8 @@ static bool tape_cc_library_compatible(const TapeCC* cc, uint32_t type, const ui
 
 // A library prototype's descriptor (`length` bytes) read into `types`, its result and then its parameters (`*count` of
 // them in all), and whether it is variadic; its typedefs the file scope's with `file_scope` (tape_cc_library_typedef).
+// A library builtin's (tape_cc_builtin_library); a declaration's check reads its own, in its loop, as the compile's
+// count holds that check to its own.
 static TapeLibraryRead tape_cc_library_prototype(const TapeCC* cc, const char* descriptor, uint32_t length, bool file_scope, uint32_t* types, uint32_t* count, bool* variadic)
 {
     uint32_t n = 0;
@@ -5429,8 +5431,18 @@ static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, ui
     {
         uint32_t types[BUSTER_TAPE_LIBRARY_TYPES];
         uint32_t count = 0;
-        bool variadic = false;
-        const TapeLibraryRead read = tape_cc_library_prototype(cc, descriptor, length, false, types, &count, &variadic);
+        uint32_t at = 0;
+        TapeLibraryRead read = TAPE_LIBRARY_READ;
+        while (read == TAPE_LIBRARY_READ && at < length && descriptor[at] != '.')
+        {
+            const uint32_t decoded = tape_cc_library_type(cc, descriptor, length, &at, count != 0, false, &read);
+            read = read == TAPE_LIBRARY_READ && count == BUSTER_TAPE_LIBRARY_TYPES ? TAPE_LIBRARY_UNREAD : read;
+            types[count < BUSTER_TAPE_LIBRARY_TYPES ? count : 0u] = decoded;
+            count += 1;
+        }
+        const bool variadic = at < length && descriptor[at] == '.';
+        // (`v.`, a variadic function of no parameters, has no prototype before C23: no C library row is one.)
+        read = read == TAPE_LIBRARY_READ && ((variadic && (at + 1u != length || count == 1u)) || count == 0u) ? TAPE_LIBRARY_UNREAD : read;
         if (read == TAPE_LIBRARY_MISSING && !unchecked)
         {
             reason = "a declaration of a library function whose prototype names a type the unit hasn't declared (-Wbuiltin-requires-header)";

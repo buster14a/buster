@@ -26,7 +26,7 @@
 //   tape_builtin_calls             a builtin call's marks: a const or pure one's unused value (-Wunused-value)
 //   tape_cc_builtin_late_call      the call, from tape_cc_builtin
 //   tape_cc_builtin_library_callee a library builtin's call, from tape_cc_call: its function's
-//   tape_cc_sym_call_name          the name a call's library checks read: a library builtin's function's
+//   tape_cc_library_builtin_marks  a library builtin's function's marks, as tape_cc_call_ask's of a declared one
 
 #ifndef BUSTER_C_TAPE_BUILTINS_C
 #define BUSTER_C_TAPE_BUILTINS_C
@@ -97,50 +97,67 @@ static __attribute__((noinline, cold)) void tape_cc_builtin_late(TapeCC* cc, Tap
     }
 }
 
-// The name a call of `sym` is checked by (the library's format, fortify and absolute value rows): its identifier's, or
-// a library builtin's function's (tape_cc_builtin_library); NULL for an asm label's or a local static's.
-static const char* tape_cc_sym_call_name(const TapeCC* cc, uint32_t sym, uint32_t* length)
-{
-    const TapeObjSym* const symbol = cc->compiled->syms + sym;
-    const char* name = NULL;
-    *length = 0;
-    if (symbol->ident != 0 && symbol->name == 0)
-    {
-        name = tape_ident_text(cc->tape->names, symbol->ident);
-        *length = tape_ident_length(cc->tape->names, symbol->ident);
-    }
-    for (uint32_t i = 0; i < cc->library_builtin_count && name == NULL; i += 1)
-    {
-        if (cc->library_builtins[i] == sym)
-        {
-            name = (const char*)cc->compiled->names + symbol->name;
-            *length = (uint32_t)strlen(name);
-        }
-    }
-    return name;
-}
-
-// Whether `sym` is a library builtin's memset (a call's zero size, tape_cc_call): memset's own symbol is compared by its
-// identifier.
-static __attribute__((noinline, cold)) bool tape_cc_sym_is_memset(const TapeCC* cc, uint32_t sym)
-{
-    uint32_t length = 0;
-    const char* const name = cc->library_builtin_count != 0 ? tape_cc_sym_call_name(cc, sym, &length) : NULL;
-    return name != NULL && length == 6u && memcmp(name, "memset", 6) == 0;
-}
-
 static uint32_t tape_cc_call_ask(TapeCC* cc, uint32_t sym);
 static TapeValue tape_cc_global_binding(const TapeCC* cc, uint32_t sym);
+static __attribute__((noinline, cold)) void tape_cc_bail_warning(TapeCC* cc, const char* reason);
+static void tape_cc_call_record(TapeCC* cc, uint32_t sym, uint32_t format, uint32_t nonnull);
+static uint32_t tape_cc_format_mark_of(const TapeCC* cc, uint32_t sym);
+
+// The library's marks of a library builtin's function, `name` (`length` bytes), as tape_cc_call_ask gives a declared
+// one's by its identifier: const or pure, noreturn, a printf's or a scanf's format, and an absolute value function's
+// -Wabsolute-value.
+static __attribute__((noinline, cold)) uint32_t tape_cc_library_builtin_marks(TapeCC* cc, uint32_t sym, const char* name, uint32_t length)
+{
+    static const char* const absolutes[] = { "abs", "labs", "llabs", "fabs", "fabsf", "fabsl" };
+    const CTapeRequest* const request = cc->request;
+    uint32_t calls = 0;
+    const uint32_t marks = request != NULL && request->feature_query != NULL
+                               ? request->feature_query(request->feature_context, C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS, (const uint8_t*)name, length)
+                               : 0u;
+    calls |= ((marks & BUSTER_C_TAPE_LIBRARY_PURE) != 0 ? BUSTER_TAPE_CALL_PURE : 0u) | ((marks & BUSTER_C_TAPE_LIBRARY_NORETURN) != 0 ? BUSTER_TAPE_CALL_NORETURN : 0u);
+    if ((marks & BUSTER_C_TAPE_LIBRARY_FORMAT) != 0 && tape_cc_format_mark_of(cc, sym) == 0)
+    {
+        const uint32_t kind = (marks >> 4) & 15u;
+        const uint32_t index = (marks >> 8) & 255u;
+        const uint32_t first = kind == BUSTER_TAPE_FORMAT_PRINTF || kind == BUSTER_TAPE_FORMAT_SCANF ? index + 1u : 0xffu;
+        tape_cc_call_record(cc, sym, kind | (index << 8) | (first << 16), 0u);
+        calls |= BUSTER_TAPE_CALL_FORMAT;
+    }
+    for (uint32_t i = 0; i < sizeof(absolutes) / sizeof(absolutes[0]) && (marks & BUSTER_C_TAPE_LIBRARY_BUILTIN) != 0; i += 1)
+    {
+        calls |= strlen(absolutes[i]) == length && memcmp(absolutes[i], name, length) == 0 ? BUSTER_TAPE_CALL_ABS : 0u;
+    }
+    return calls;
+}
 
 // A library builtin's callee at its call (tape_cc_call): the function's symbol, called as the function is; the call's
-// marks.
-static __attribute__((noinline, cold)) uint32_t tape_cc_builtin_library_callee(TapeCC* cc, TapeValue* callee)
+// marks, and `*named` its function's name, by which tape_cc_call's checks of a library function's call read it. Its
+// arguments are made: a memset's zero size is checked here, where a declared memset's is by its identifier.
+static __attribute__((noinline, cold)) uint32_t tape_cc_builtin_library_callee(TapeCC* cc, TapeValue* callee, const char** named)
 {
     BUSTER_TAPE_STREAM_REFUSE(cc, "a library builtin (c_tape_builtins.c)");
     const uint32_t sym = (uint32_t)callee->imm - TAPE_BUILTIN_LIBRARY;
+    const TapeObjSym* const symbol = cc->compiled->syms + sym;
+    // (An earlier declaration's symbol has its identifier, which spells the name; one made for the builtin has it in
+    // the names.)
+    const char* const name = symbol->name != 0 ? (const char*)cc->compiled->names + symbol->name : tape_ident_text(cc->tape->names, symbol->ident);
+    const uint32_t length = symbol->name != 0 ? (uint32_t)strlen(name) : tape_ident_length(cc->tape->names, symbol->ident);
     *callee = tape_cc_global_binding(cc, sym);
-    const uint32_t calls = cc->compiled->sym_calls[sym];
-    return (calls & BUSTER_TAPE_CALL_ASKED) != 0 ? calls : tape_cc_call_ask(cc, sym);
+    uint32_t calls = cc->compiled->sym_calls[sym];
+    calls = (calls & BUSTER_TAPE_CALL_ASKED) != 0 ? calls : tape_cc_call_ask(cc, sym);
+    if (symbol->name != 0)
+    {
+        calls |= tape_cc_library_builtin_marks(cc, sym, name, length);
+        cc->compiled->sym_calls[sym] = (uint8_t)calls;
+    }
+    const TapeValue* const args = callee + 1;
+    const uint32_t argc = (uint32_t)(cc->vtop - callee);
+    if (argc == 3u && args[2].kind == TAPE_VALUE_IMM && args[2].imm == 0 && length == 6u && memcmp(name, "memset", 6) == 0)
+    {
+        tape_cc_bail_warning(cc, "a memset call with a zero size");
+    }
+    *named = name;
+    return calls;
 }
 
 // The marks clang's declaration of a builtin gives its call (tape_cc_call): nothing goes on past __builtin_unreachable
