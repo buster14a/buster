@@ -1253,6 +1253,24 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "-Wconstant-conversion",
     },
     {
+        .name = "a decimal constant made a signed char of its width as the eighth argument, the first on the stack (-Wconstant-conversion)",
+        .source = "static long f(int a, int b, int c, int d, int e, int g, int h, signed char x)\n{\n    return a + b + c + d + e + g + h + x;\n}\n"
+                  "long run(long x)\n{\n    return x + f(1, 2, 3, 4, 5, 6, 7, 226);\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant made a signed char of its width as the ninth argument, after a bit pattern on the stack (-Wconstant-conversion)",
+        .source = "static long f(int a, int b, int c, int d, int e, int g, int h, signed char x, signed char y)\n{\n    return a + b + c + d + e + g + h + x + y;\n}\n"
+                  "long run(long x)\n{\n    return x + f(1, 2, 3, 4, 5, 6, 7, 0xe2, 226);\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant made a short of its width as the sixteenth argument, past the arguments' own marks, after bit patterns (-Wconstant-conversion)",
+        .source = "static long f(int a, int b, int c, int d, int e, int g, int h, int i, int j, int k, int l, int m, int n, int o, short p, short q)\n{\n    return a + b + c + d + e + g + h + i + j + k + l + m + n + o + p + q;\n}\n"
+                  "long run(long x)\n{\n    return x + f(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0x8000, 40000);\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
         .name = "a narrowing value inside a group of signed char initializers",
         .source = "signed char bytes[] = { 0,1,2,3,4,5,6,7,128,9,10,11,12,13,14,15, };\n",
     },
