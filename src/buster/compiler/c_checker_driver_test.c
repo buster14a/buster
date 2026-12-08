@@ -793,6 +793,26 @@ static bool check_test_driver_run(const char* executable, const char* source, co
     return check_test_driver_run_with(executable, source, object, scalar, dump_static, quiet, lazy, NULL, 0, outcome, warnings);
 }
 
+#if !((__has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)) && !defined(BUSTER_SANITIZER_RESOURCES)) && \
+    !(defined(BUSTER_SANITIZER_RESOURCES) && BUSTER_SANITIZER_RESOURCES)
+// The stack check_test_driver_reservation_failure's child grows before it lowers RLIMIT_AS to 0 (#4527). Under that
+// limit the kernel grows no mapping, the stack's included, so the child has only the stack pages its parent had already
+// mapped: 140 KB in a cloud container, where check_driver_command's frame alone (its lean arenas, #3743) is 212 KB and
+// its prologue faulted. An exec'd compiler starts under no such limit, so every command has the stack it grows; 1 MiB
+// covers the driver's path to the reservation's failure several times over.
+#define CHECK_TEST_DRIVER_RESERVATION_STACK (UINT64_C(1) << 20)
+
+// Maps CHECK_TEST_DRIVER_RESERVATION_STACK bytes of stack below the caller's frame, a page at a time from the top.
+static __attribute__((noinline)) void check_test_driver_grow_stack(void)
+{
+    volatile uint8_t pages[CHECK_TEST_DRIVER_RESERVATION_STACK];
+    for (uint64_t page = CHECK_TEST_DRIVER_RESERVATION_STACK / 4096; page > 0; page -= 1)
+    {
+        pages[(page - 1) * 4096] = 0;
+    }
+}
+#endif
+
 // Exercise the real reservation failure in a child so its address-space limit cannot affect the test process.
 static void check_test_driver_reservation_failure(CheckTest* test)
 {
@@ -817,6 +837,7 @@ static void check_test_driver_reservation_failure(CheckTest* test)
                 lane_test_resources.arena_limit = 0;
                 const bool limited = true;
 #else
+                check_test_driver_grow_stack();
                 const struct rlimit limit = { 0, 0 };
                 const bool limited = setrlimit(RLIMIT_AS, &limit) == 0;
 #endif
@@ -836,10 +857,16 @@ static void check_test_driver_reservation_failure(CheckTest* test)
         char* output = NULL;
         size_t length = 0;
         const bool read = errors != NULL && waited == child && pp_test_read_output(errors, &output, &length);
+        // A child a signal ended (#4527's faults printed nothing) is named, with its signal, rather than left to the
+        // output's absent message.
+        const bool signaled = read && WIFSIGNALED(status);
+        char description[192] = { 0 };
+        snprintf(description, sizeof(description), "driver reservation failures report the requested size instead of usage%s%s%s",
+                 signaled ? " (command's child killed by " : "", signaled ? strsignal(WTERMSIG(status)) : "", signaled ? ")" : "");
         check_test_expect(test, read && WIFEXITED(status) && WEXITSTATUS(status) == 1 &&
                                 strstr(output, "fatal error: can't reserve checker memory") != NULL &&
                                 strstr(output, "68719476736 bytes") != NULL && strstr(output, "usage:") == NULL,
-                          "driver reservation failures report the requested size instead of usage");
+                          description);
         free(output);
         if (errors != NULL)
         {
