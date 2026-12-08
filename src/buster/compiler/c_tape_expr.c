@@ -4902,11 +4902,32 @@ static inline __attribute__((always_inline)) void tape_expr_assign(TapeCC* cc, u
     tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_ASSIGN, .prec = 2, .token = (uint8_t)token });
 }
 
+// A condition that is one of BUSTER_TAPE_CONDITIONAL_PRECEDENCE's operators (c_tape_types.c), `token`, unparenthesized,
+// with a right operand clang may take for a truth (a comparison's, a logical operator's or a `!`'s value through
+// parentheses, a _Bool, a pointer): clang's -Wparentheses or -Wbitwise-conditional-parentheses at the `?` (#4422), which
+// leaves the unit to the full pipeline. The operator is the last of the condition's to apply, its right operand the value
+// on top and TapeCC.last its shape. (A truth's shape is a little wider than clang's look: unary + and an assignment of
+// one keep it, where clang is quiet. Such a unit leaves too.)
+static __attribute__((noinline, cold)) void tape_cc_conditional_precedence(TapeCC* cc)
+{
+    const bool truth = BUSTER_TAPE_TRUTH(cc, cc->last, cc->vtop) != 0 || tape_cc_class(cc, cc->vtop->type) == TAPE_CLASS_PTR;
+    if (truth)
+    {
+        tape_cc_bail_warning(cc, "a conditional's condition whose operator's precedence clang questions (-Wparentheses, -Wbitwise-conditional-parentheses)");
+    }
+}
+
 // `?`: the condition decides which arm runs.
 static __attribute__((noinline)) void tape_expr_question(TapeCC* cc)
 {
     while (cc->otop->prec > 3u)
     {
+        // The condition's own operator is the last to apply: the one below it is no part of the condition.
+        const uint32_t at = (uint32_t)cc->otop->token - TAPE_STAR;
+        if (__builtin_expect(cc->otop->kind == TAPE_OP_BINARY && cc->otop[-1].prec <= 3u && at < 16u && ((BUSTER_TAPE_CONDITIONAL_PRECEDENCE >> at) & 1u) != 0, 0))
+        {
+            tape_cc_conditional_precedence(cc);
+        }
         tape_cc_reduce(cc);
     }
     if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_PACKED) != 0, 0))

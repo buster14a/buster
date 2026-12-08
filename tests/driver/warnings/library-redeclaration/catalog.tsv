@@ -63,3 +63,12 @@ buster-fixtures v2 checker-warnings
 0062	0062.c	1	0	0	-	-	main object as a second declarator
 0063	0063.c	1	0	0	-	-	block extern main object as a second declarator
 0064	0064.c	1	0	0	-	-	main object as a second declarator after an attribute
+0065	0065.c	1	0	0	-	-	fprintf without FILE needs its header
+0066	0066.c	1	0	0	-	-	block-scope fprintf without FILE needs its header
+0067	0067.c	1	0	0	-	-	fopen object without FILE needs its header
+0068	0068.c	1	0	0	-	-	block-scope extern fwrite object without FILE needs its header
+0069	0069.c	1	0	0	-	-	vfscanf after a block-scope FILE needs its header
+0070	0070.c	1	0	0	-	-	fprintf without FILE, warned once
+0071	0071.c	0	0	0	-	-fno-builtin-fprintf	fprintf without FILE or its builtin
+0072	0072.c	0	0	0	-	-	static fread without FILE
+0073	0073.c	0	0	0	-	-	block-scope fscanf object without FILE

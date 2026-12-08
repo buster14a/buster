@@ -9608,6 +9608,7 @@ static void check_test_driver_optimize_pragmas(CheckTest* test, const char* clan
 #include "c_check_chained_comparison_driver_test.c"
 #include "c_check_builtin_pointer_sign_driver_test.c"
 #include "c_check_shift_op_parentheses_driver_test.c"
+#include "c_check_conditional_precedence_driver_test.c"
 #include "c_check_unused_local_typedef_driver_test.c"
 #include "c_check_alignment_builtin_driver_test.c"
 #include "c_check_lvalue_cast_driver_test.c"
@@ -9625,6 +9626,7 @@ static void check_test_driver_optimize_pragmas(CheckTest* test, const char* clan
 #include "c_check_default_path_driver_test.c"
 #include "c_check_query_bool_driver_test.c"
 #include "c_check_ident_driver_test.c"
+#include "c_check_return_stack_driver_test.c"
 #include "c_check_c23_attributes_driver_test.c"
 #include "c_check_empty_unit_driver_test.c"
 #include "c_check_reserved_macro_driver_test.c"
@@ -11102,6 +11104,10 @@ static int run_checker_driver_tests(int argc, char** argv)
                 .weight = 49,
             },
             {
+                .check = check_test_driver_conditional_precedence,
+                .weight = 49,
+            },
+            {
                 .check = check_test_driver_unused_local_typedef,
                 .weight = 150,
             },
@@ -11156,6 +11162,10 @@ static int run_checker_driver_tests(int argc, char** argv)
             {
                 .check = check_test_driver_ident,
                 .weight = 37,
+            },
+            {
+                .check = check_test_driver_return_stack,
+                .weight = 12,
             },
             {
                 .check = check_test_driver_c23_attributes,
