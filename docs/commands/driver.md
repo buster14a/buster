@@ -881,9 +881,13 @@ don't move (0.999, 1.002). The record is buster-performance's
 
 What the writer can't print leaves the unit, with nothing written, to the full
 pipeline, which prints its own `-S`; `BUSTER_TEST_TAPE_BAILS` names the
-reason. Of `tests/`'s units one leaves: an inline definition beside an
+reason. Of `tests/`'s units two leave: an inline definition beside an
 external reference of its own name, which the path's object holds as a local
-and an undefined symbol of one name, and an assembler can't. `-S` costs a
+and an undefined symbol of one name, and an assembler can't; and a section
+named with a backslash (#4252, `tests/driver/hex_escape_recovery/valid.c`'s
+`literal\x`), which GNU as and Buster's assembler read as an escape inside
+quotes and clang reads as it is (outside quotes Buster's refuses it), so that
+no spelling gives all three the name. `-S` costs a
 plain `-c` one test of the request's sink.
 
 `test-tape --assembly` ([the guide](tape.md#the-gates-3818)) compiles every C

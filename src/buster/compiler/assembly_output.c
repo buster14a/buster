@@ -340,29 +340,6 @@ static void assembly_identifier(AssemblyText* text, const uint8_t* bytes, uint64
     }
 }
 
-// A section's or a group's name. GNU as reads a quoted name's escapes and clang's assembler doesn't (ELFAsmParser's
-// getStringContents), so a name with a backslash, which they would read apart, is written unquoted where both read it
-// as it is (#4252: a section attribute's `literal\x`): GNU as up to a comma, a semicolon or a blank, clang as the
-// adjacent tokens it is made of. Any other name, and one a comment, a quote or a byte past ASCII would cut, is quoted
-// as a symbol's is.
-static void assembly_section_name(AssemblyText* text, const uint8_t* bytes, uint64_t length)
-{
-    bool raw = length != 0 && memchr(bytes, '\\', length) != NULL;
-    for (uint64_t i = 0; raw && i < length; i += 1)
-    {
-        const uint8_t c = bytes[i];
-        raw = c > ' ' && c < 0x7f && c != ',' && c != ';' && c != '"' && c != '#';
-    }
-    if (raw)
-    {
-        assembly_bytes(text, bytes, length);
-    }
-    else
-    {
-        assembly_identifier(text, bytes, length, true);
-    }
-}
-
 // What the sink calls each symbol: its own name (own[s] = 1) or BUSTER_ASSEMBLY_PREFIX "s" and its id (own[s] = 0). A
 // symbol takes its own name where it has one, unless it is temporary and the name isn't a local label's (a temporary's
 // own name would put it in the object's symbol table, where the object writer leaves it out).
@@ -1459,7 +1436,7 @@ static bool assembly_section_directive(AssemblyText* text, AssemblySection secti
     if (spelled)
     {
         BUSTER_ASSEMBLY_LITERAL(text, "\t.section ");
-        assembly_section_name(text, (const uint8_t*)section.name, section.name_length);
+        assembly_identifier(text, (const uint8_t*)section.name, section.name_length, true);
         BUSTER_ASSEMBLY_LITERAL(text, ",\"");
         BUSTER_ASSEMBLY_LITERAL_IF(text, (section.flags & SHF_ALLOC) != 0, "a");
         BUSTER_ASSEMBLY_LITERAL_IF(text, (section.flags & SHF_WRITE) != 0, "w");
@@ -1486,7 +1463,7 @@ static bool assembly_section_directive(AssemblyText* text, AssemblySection secti
         {
             const LinkGroup group = link->groups.data[section.group];
             BUSTER_ASSEMBLY_LITERAL(text, ",");
-            assembly_section_name(text, link->names.bytes[group.name], link->names.length[group.name]);
+            assembly_identifier(text, link->names.bytes[group.name], link->names.length[group.name], true);
             assembly_append(text, (group.flags & BUSTER_LINK_GROUP_COMDAT) != 0 ? ",comdat" : identity != 0 ? "," : "");
         }
         if (identity != 0)

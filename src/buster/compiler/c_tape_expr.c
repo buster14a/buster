@@ -3248,7 +3248,8 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_ice_scan(const TapeCC* c
         {
             ice &= ~(argument < 31u ? 1u << argument : 0u);
         }
-        depth += (uint32_t)(kind == TAPE_LPAREN) - (uint32_t)(kind == TAPE_RPAREN);
+        // (Brackets and braces too: a comma inside `b[i, 0]` or `(v4){1, 2, 3, 4}` separates no argument.)
+        depth += (uint32_t)(kind == TAPE_LPAREN || kind == TAPE_LBRACKET || kind == TAPE_LBRACE) - (uint32_t)(kind == TAPE_RPAREN || kind == TAPE_RBRACKET || kind == TAPE_RBRACE);
         previous = kind;
     }
     return ice;

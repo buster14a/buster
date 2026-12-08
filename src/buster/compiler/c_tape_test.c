@@ -8007,6 +8007,12 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
         // isn't, though its value is known (#4252).
         { "an x86 builtin's immediate that isn't an integer constant expression", "-march=znver5", true,
           BUSTER_TAPE_TEST_V16 "v16 f(v16 a, int* p) { return __builtin_ia32_alignd512(a, a, ((*p)++, 3)); }\n", "isn't an integer constant expression" },
+        { "the same after a compound literal's commas", "-march=znver5", true,
+          "typedef int v4 __attribute__((vector_size(16)));\nv4 f(int* p) { return __builtin_ia32_vec_set_v4si((v4){1, 2, 3, 4}, 5, ((*p)++, 3)); }\n",
+          "isn't an integer constant expression" },
+        { "the same after a subscript's comma", "-march=znver5", true,
+          "typedef int v4 __attribute__((vector_size(16)));\nv4 f(v4* b, int* p, int i) { return __builtin_ia32_vec_set_v4si(b[(void)i, 0], 5, ((*p)++, 3)); }\n",
+          "isn't an integer constant expression" },
         { "the same of an enumerator and a cast", "-march=znver5", true,
           BUSTER_TAPE_TEST_V16 "enum { SHIFT = 3 };\nv16 f(v16 a) { return __builtin_ia32_alignd512(a, a, (int)(SHIFT + 1)); }\n", NULL },
     };
