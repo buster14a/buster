@@ -211,6 +211,16 @@ the original rows, including shuffled rows, self edges and empty graphs, and
 check rollback at each allocation failure. The mapping removes a repeated
 predecessor search at large joins without changing phi operand associations.
 
+A join's phi operands, in `tier1_emit_cfg_problem` and `tier1_cfg_from_ir`,
+come from one pass over each phi's pairs through the join's position table
+(`tier1_cfg_join_enter`, #4408): each IR block of the predecessor row maps
+to its first index, so a join of P predecessors and K phis reads K·P pairs,
+not K·P², and a block the row names twice takes the same operand at both.
+`test-tier1-emit` checks the table against the operands' definition (the last
+pair from each predecessor) on a row with a repeated block and the added entry,
+and runs a join of 2,001 predecessors natively, its two phis' pairs reversed
+and rotated, through every exit.
+
 `cross_block_values` counts genuinely nonlocal values, `edge_local_values`
 counts excluded phi operands, `liveness_bytes` counts one group's four matrices
 (or, sparse, its most touched rows), `live_entries` counts the entries of the

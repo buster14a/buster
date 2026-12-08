@@ -12,7 +12,7 @@
 // c_tape.c's unit, through c_tape_test.c: `test-tape --differential` (c_paths_differential).
 //
 //   --tape-ceiling N        at most N files may differ
-//   --tape-floor N          and the tape path must write N of them itself with the full pipeline's silent output
+//   --tape-floor N          and the tape path must write N of them itself printing what the full pipeline prints
 //   --jobs N                worker processes (CORES, or the CPUs online, by default)
 //   --list FILE             each file's verdict by each path, a line each: by default `differs`, `writes` (the path
 //                           wrote it and printed what the full pipeline prints) or `leaves`; with --tape-pipe
@@ -662,8 +662,9 @@ static bool paths_differential_compare(PathsDifferential* differential, uint32_t
 }
 
 // --assembly's comparison of file FILE's runs (their wait statuses STATUSES, -c's first, then -S's), and the removal of
-// their files: where the tape path wrote -c's object (a bail log that names nothing, exit status 0, nothing printed),
-// -S must have printed its text by the path too, and the assembler's object of the text must be that object
+// their files: where the tape path wrote -c's object (a bail log that names nothing, exit status 0; what it printed
+// is its reporting variant's warnings, #4403), -S must have printed its text by the path too, saying what -c said and
+// no more, and the assembler's object of the text must be that object
 // (tape_assembly_same). Such units count in `tape_written`, those whose text held in the -S path's `written_same`, the
 // others in its `differ`; the first BUSTER_PATHS_DIFFERENTIAL_REPORTS of those say why. False where a run's files can't
 // be read.
@@ -690,14 +691,15 @@ static bool paths_assembly_compare(PathsDifferential* differential, uint32_t fil
         read = read && outputs[r] != NULL && logs[r] != NULL;
     }
     PathsDifferentialPath* const printer = &differential->paths[1];
-    const bool written = read && WIFEXITED(statuses[0]) && WEXITSTATUS(statuses[0]) == 0 && log_lengths[0] == 0 && lengths[0] == 0;
+    const bool written = read && WIFEXITED(statuses[0]) && WEXITSTATUS(statuses[0]) == 0 && log_lengths[0] == 0;
     char why[1024] = "";
     bool held = false;
     bool left = false;
     if (written)
     {
         differential->tape_written += 1u;
-        const bool printed = WIFEXITED(statuses[1]) && WEXITSTATUS(statuses[1]) == 0 && log_lengths[1] == 0 && lengths[1] == 0;
+        const bool printed = WIFEXITED(statuses[1]) && WEXITSTATUS(statuses[1]) == 0 && log_lengths[1] == 0 && lengths[1] == lengths[0] &&
+                             memcmp(outputs[1], outputs[0], lengths[0]) == 0;
         left = !printed && log_lengths[1] != 0;
         if (left)
         {
@@ -1078,7 +1080,7 @@ static int c_paths_run(const char* command, int argc, char** argv, bool assembly
     else if (ok)
     {
         const PathsDifferentialPath* const path = &differential.paths[1];
-        printf("%s: %u C files: the tape path wrote %u of them itself, %u of those with the full pipeline's silent output; %u differ by default from --no-tape\n",
+        printf("%s: %u C files: the tape path wrote %u of them itself, %u of those printing what the full pipeline prints; %u differ by default from --no-tape\n",
                command, file_count, path->written, path->written_same, path->differ);
         if (path->differ > tape_ceiling)
         {
@@ -1092,7 +1094,7 @@ static int c_paths_run(const char* command, int argc, char** argv, bool assembly
         }
         if (path->written_same < tape_floor)
         {
-            printf("%s: the tape path wrote %u files with the full pipeline's silent output, fewer than --tape-floor %u (FAILED)\n", command, path->written_same, tape_floor);
+            printf("%s: the tape path wrote %u files printing what the full pipeline prints, fewer than --tape-floor %u (FAILED)\n", command, path->written_same, tape_floor);
         }
         else if (path->written_same > tape_floor)
         {

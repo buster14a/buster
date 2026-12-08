@@ -1103,7 +1103,10 @@ static uint64_t unwind_parts_bytes(const UnwindFunction* function, uint32_t shap
     return (bytes + 7) & ~UINT64_C(7);
 }
 
-static UnwindBatch unwind_batch(const UnwindFunction* functions, uint32_t count)
+// The batch's shapes, CFA operands and sizes. An emission pass's batch (`emitting`) leaves its row programs and parts
+// lanes unsized: their writers size them as they write them (#4334), so a call of more than eight functions sizes each
+// once, in the capacity pass.
+static UnwindBatch unwind_batch(const UnwindFunction* functions, uint32_t count, bool emitting)
 {
     const __m512i zero = _mm512_setzero_si512();
     const __mmask8 lanes = (__mmask8)((1u << count) - 1);
@@ -1157,12 +1160,16 @@ static UnwindBatch unwind_batch(const UnwindFunction* functions, uint32_t count)
     for (uint32_t lane = 0; lane < count; lane += 1)
     {
         const uint32_t shape = batch.shapes[lane];
-        const uint64_t bytes = shape == BUSTER_UNWIND_SHAPE_ROWS ? unwind_rows_bytes(functions + lane) :
-                               (shape & BUSTER_UNWIND_SHAPE_PARTS) != 0 ? unwind_parts_bytes(functions + lane, shape ^ BUSTER_UNWIND_SHAPE_PARTS) :
-                               (batch.sizes[lane] - unwind_advance_reduction(functions + lane) + 7) & ~UINT32_C(7);
-        batch.sizes[lane] = bytes <= UINT32_MAX ? (uint32_t)bytes : 0;
-        limited |= bytes > UINT32_MAX;
-        total += bytes;
+        // BUSTER_UNWIND_SHAPE_ROWS has the parts bit too.
+        if (!emitting || (shape & BUSTER_UNWIND_SHAPE_PARTS) == 0)
+        {
+            const uint64_t bytes = shape == BUSTER_UNWIND_SHAPE_ROWS ? unwind_rows_bytes(functions + lane) :
+                                   (shape & BUSTER_UNWIND_SHAPE_PARTS) != 0 ? unwind_parts_bytes(functions + lane, shape ^ BUSTER_UNWIND_SHAPE_PARTS) :
+                                   (batch.sizes[lane] - unwind_advance_reduction(functions + lane) + 7) & ~UINT32_C(7);
+            batch.sizes[lane] = bytes <= UINT32_MAX ? (uint32_t)bytes : 0;
+            limited |= bytes > UINT32_MAX;
+            total += bytes;
+        }
     }
     batch.bytes = total;
     batch.limited = limited;
@@ -1283,22 +1290,39 @@ static uint64_t unwind_tails_vector(uint8_t* output, const UnwindFunction* funct
 
 // A function's FDE in parts, where its shape's template alone isn't it: the template's bytes through the prologue (a
 // frame pointer's shapes have their own templates), its tail calls' CFI, and the template's epilogue unless the function
-// is open, each compacted after the one before; then the padding to `size`.
-static void unwind_function_parts(uint8_t* output, const UnwindFunction* function, uint32_t shape, uint64_t leb, uint32_t cie_pointer, uint32_t size)
+// is open, each compacted after the one before; then the padding to eight bytes and the length, stored last so that
+// emission doesn't size the FDE again (unwind_parts_bytes did in the capacity pass, #4334). Returns its bytes.
+static uint32_t unwind_function_parts(uint8_t* output, const UnwindFunction* function, uint32_t shape, uint64_t leb, uint32_t cie_pointer)
 {
-    const UnwindHoles holes = unwind_fde_holes(function, unwind_deltas_parts(function), leb, cie_pointer, size);
-    const uint32_t prologue = unwind_prologue_events(function);
-    uint64_t written = unwind_expand(output, unwind_templates[shape], unwind_indices[shape], unwind_patches[shape], 0, unwind_prologues[shape], holes);
-    if (function->tail_count != 0)
+    uint64_t written = 0;
+    if (shape == 0)
     {
-        written += unwind_tails_vector(output + written, function, prologue != 0 ? function->offsets[prologue - 1] : 0);
+        // A frameless function's template is its header alone, with no advances to compact: its CIE pointer and range
+        // and zeros (the length comes last, the initial location is relocated). Its tail calls follow from its entry.
+        _Static_assert(BUSTER_UNWIND_FDE_LOCATION == 8, "the initial location's dword");
+        _mm256_mask_storeu_epi8(output, (__mmask32)0x1ffff, _mm256_setr_epi32(0, (int32_t)cie_pointer, 0, (int32_t)function->size, 0, 0, 0, 0));
+        written = 17;
+        written += function->tail_count != 0 ? unwind_tails_vector(output + written, function, 0) : 0;
     }
-    // A frameless function's template ends with its header: no epilogue to expand.
-    if (function->open == 0 && unwind_ends[shape] != unwind_prologues[shape])
+    else
     {
-        written += unwind_expand(output + written, unwind_templates[shape], unwind_indices[shape], unwind_patches[shape], unwind_prologues[shape], unwind_ends[shape], holes);
+        const UnwindHoles holes = unwind_fde_holes(function, unwind_deltas_parts(function), leb, cie_pointer, 0);
+        const uint32_t prologue = unwind_prologue_events(function);
+        written = unwind_expand(output, unwind_templates[shape], unwind_indices[shape], unwind_patches[shape], 0, unwind_prologues[shape], holes);
+        if (function->tail_count != 0)
+        {
+            written += unwind_tails_vector(output + written, function, prologue != 0 ? function->offsets[prologue - 1] : 0);
+        }
+        if (function->open == 0)
+        {
+            written += unwind_expand(output + written, unwind_templates[shape], unwind_indices[shape], unwind_patches[shape], unwind_prologues[shape], unwind_ends[shape], holes);
+        }
     }
-    _mm_mask_storeu_epi8(output + written, (__mmask16)_bzhi_u32(0xff, (uint32_t)(size - written)), _mm_setzero_si128());
+    const uint32_t size = (uint32_t)((written + 7) & ~UINT64_C(7));
+    const uint32_t length = size - 4;
+    _mm_mask_storeu_epi8(output + written, (__mmask16)_bzhi_u32(0xff, size - (uint32_t)written), _mm_setzero_si128());
+    memcpy(output, &length, sizeof(length));
+    return size;
 }
 
 // Descriptors satisfy unwind_check, and tables are initialized. Only limits and output capacities are checked here;
@@ -1319,7 +1343,7 @@ static UnwindError unwind_write(const UnwindFunction* functions, uint32_t count,
     {
         const uint32_t remaining = count - first;
         const uint32_t lanes = remaining < BUSTER_UNWIND_BATCH ? remaining : BUSTER_UNWIND_BATCH;
-        batch = unwind_batch(functions + first, lanes);
+        batch = unwind_batch(functions + first, lanes, false);
         required += batch.bytes;
         result = batch.limited ? UNWIND_ERROR_LIMIT : UNWIND_OK;
         result = required > UINT32_MAX ? UNWIND_ERROR_LIMIT : result;
@@ -1351,7 +1375,7 @@ static UnwindError unwind_write(const UnwindFunction* functions, uint32_t count,
             const uint32_t lanes = remaining < BUSTER_UNWIND_BATCH ? remaining : BUSTER_UNWIND_BATCH;
             if (count > BUSTER_UNWIND_BATCH)
             {
-                batch = unwind_batch(functions + first, lanes);
+                batch = unwind_batch(functions + first, lanes, true);
             }
             for (uint32_t lane = 0; lane < lanes; lane += 1)
             {
@@ -1370,8 +1394,7 @@ static UnwindError unwind_write(const UnwindFunction* functions, uint32_t count,
                 }
                 else if ((shape & BUSTER_UNWIND_SHAPE_PARTS) != 0)
                 {
-                    unwind_function_parts(writer.bytes + writer.size, &functions[first + lane], shape ^ BUSTER_UNWIND_SHAPE_PARTS, batch.lebs[lane], cie_pointer, batch.sizes[lane]);
-                    writer.size += batch.sizes[lane];
+                    writer.size += unwind_function_parts(writer.bytes + writer.size, &functions[first + lane], shape ^ BUSTER_UNWIND_SHAPE_PARTS, batch.lebs[lane], cie_pointer);
                 }
                 else
                 {

@@ -2021,9 +2021,57 @@ static void object_fill_relocations(const ObjectBuilder* builder, uint8_t* bytes
     }
 }
 
+// The number of a sorted column's offsets below `value`: a record's place in .rela.debug_info is its index in its
+// column plus these counts over the other two columns. Each column is sorted and the three are disjoint (debug.c's
+// fields, and native_debug_extra_valid's), so the places are a permutation in offset order (#4353), and each count is
+// a binary search that doesn't depend on the others.
+static uint64_t object_debug_below_core(const uint32_t* offsets, uint64_t count, uint64_t value)
+{
+    uint64_t low = 0;
+    uint64_t high = count;
+    while (low < high)
+    {
+        const uint64_t middle = low + (high - low) / 2;
+        const bool below = offsets[middle] < value;
+        low = below ? middle + 1 : low;
+        high = below ? high : middle;
+    }
+    return low;
+}
+
+static uint64_t object_debug_below_fields(const NativeDebugField* fields, uint64_t count, uint64_t value)
+{
+    uint64_t low = 0;
+    uint64_t high = count;
+    while (low < high)
+    {
+        const uint64_t middle = low + (high - low) / 2;
+        const bool below = fields[middle].offset < value;
+        low = below ? middle + 1 : low;
+        high = below ? high : middle;
+    }
+    return low;
+}
+
+static uint64_t object_debug_below_addresses(const NativeDebugAddress* addresses, uint64_t count, uint64_t value)
+{
+    uint64_t low = 0;
+    uint64_t high = count;
+    while (low < high)
+    {
+        const uint64_t middle = low + (high - low) / 2;
+        const bool below = addresses[middle].offset < value;
+        low = below ? middle + 1 : low;
+        high = below ? high : middle;
+    }
+    return low;
+}
+
 // The DWARF's sections and their relocations (ObjectDebug): the descriptor's bytes with its fields and address slots
 // zeroed, each unit's fields relocated against the sections they point into, by the offsets they held, and each
-// function's address slot and line address against its section's symbol, in unit order.
+// function's address slot and line address against its section's symbol, in unit order. .rela.debug_info holds the
+// unit fields, the extra fields and the extra addresses merged by offset (#4353: a link-foreign input whose fields
+// are in order takes the common path).
 static void object_fill_debug(const ObjectBuilder* builder, uint8_t* bytes)
 {
     const ObjectDebug* debug = builder->debug;
@@ -2041,13 +2089,17 @@ static void object_fill_debug(const ObjectBuilder* builder, uint8_t* bytes)
     }
     Elf64_Rela* fields = (Elf64_Rela*)(bytes + headers[builder->debug_relocation_index[BUSTER_OBJECT_DEBUG_INFO]].sh_offset);
     const uint64_t core_fields = (uint64_t)BUSTER_OBJECT_DEBUG_FIELDS * (debug->unit_count != 0 ? debug->unit_count : 1);
+    const uint64_t extra_fields = debug->extra.field_count;
+    const uint64_t extra_addresses = debug->extra.address_count;
     for (uint64_t f = 0; f < core_fields; f += 1)
     {
         const uint32_t at = debug->fields[f];
         uint32_t value = 0;
         memcpy(&value, contents[BUSTER_OBJECT_DEBUG_INFO] + at, 4);
         memset(contents[BUSTER_OBJECT_DEBUG_INFO] + at, 0, 4);
-        fields[f] = (Elf64_Rela){
+        const uint64_t place = f + object_debug_below_fields(debug->extra.fields, extra_fields, at) +
+                               object_debug_below_addresses(debug->extra.addresses, extra_addresses, at);
+        fields[place] = (Elf64_Rela){
             .r_offset = at,
             .r_info = ELF64_R_INFO(builder->debug_symbol[f % BUSTER_OBJECT_DEBUG_FIELDS + 1], R_X86_64_32),
             .r_addend = value,
@@ -2059,7 +2111,9 @@ static void object_fill_debug(const ObjectBuilder* builder, uint8_t* bytes)
         uint32_t value = 0;
         memcpy(&value, contents[0] + field.offset, 4);
         memset(contents[0] + field.offset, 0, 4);
-        fields[core_fields + f] = (Elf64_Rela){
+        const uint64_t place = f + object_debug_below_core(debug->fields, core_fields, field.offset) +
+                               object_debug_below_addresses(debug->extra.addresses, extra_addresses, field.offset);
+        fields[place] = (Elf64_Rela){
             .r_offset = field.offset,
             .r_info = ELF64_R_INFO(builder->debug_symbol[field.section], R_X86_64_32),
             .r_addend = value,
@@ -2070,7 +2124,9 @@ static void object_fill_debug(const ObjectBuilder* builder, uint8_t* bytes)
         const NativeDebugAddress address = debug->extra.addresses[a];
         const AtomId atom = link->symbols.atom[address.symbol];
         memset(contents[0] + address.offset, 0, 8);
-        fields[core_fields + debug->extra.field_count + a] = (Elf64_Rela){
+        const uint64_t place = a + object_debug_below_core(debug->fields, core_fields, address.offset) +
+                               object_debug_below_fields(debug->extra.fields, extra_fields, address.offset);
+        fields[place] = (Elf64_Rela){
             .r_offset = address.offset,
             .r_info = ELF64_R_INFO(builder->sections[units->atom_section[atom]].symbol, R_X86_64_64),
             .r_addend = (int64_t)(units->atom_offset[atom] + link->symbols.value[address.symbol] + address.addend),

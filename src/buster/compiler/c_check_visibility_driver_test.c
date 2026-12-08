@@ -180,7 +180,7 @@ static bool check_test_visibility_listing(const char* path, bool relocations, ch
 // object at both tiers, alone, with -fcommon and with -fPIC, whose relocations show how the unit reaches each symbol
 // (directly or through its GOT, a thread-local by general- or local-dynamic access), must list clang's symbols and
 // accesses; so must a plain unit's, which the fused direct path takes only at the default visibility. Then a library
-// of hidden symbols but its export, built by clang, by buster at both tiers and by cc from buster's -c object, which a
+// of hidden symbols but its export, built by clang, by buster at both tiers and by clang from buster's -c object, which a
 // program can't preempt and whose hidden symbols dlsym doesn't find.
 static void check_test_driver_default_visibility(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
@@ -321,7 +321,7 @@ static void check_test_driver_default_visibility(CheckTest* test, const char* cl
     char* tier0[] = { (char*)executable, "-shared", "-fPIC", "-fvisibility=hidden", "-Wl,-soname,libvisibility.so", "-o", library, library_source, NULL };
     char* tier1[] = { (char*)executable, "-shared", "-fpic", "--tier1", "-fvisibility=hidden", "-Wl,-soname,libvisibility.so", "-o", library, library_source, NULL };
     char* compiled[] = { (char*)executable, "-c", "-fPIC", "-fvisibility=hidden", "-o", library_object, library_source, NULL };
-    char* system_link[] = { "cc", "-shared", "-Wl,-soname,libvisibility.so", "-o", library, library_object, NULL };
+    char* system_link[] = { BUSTER_TEST_CC, "-shared", "-Wl,-soname,libvisibility.so", "-o", library, library_object, NULL };
     char* link_preempt[] = { (char*)clang, "-o", preempt, preempt_source, library, rpath, NULL };
     char* link_dl[] = { (char*)clang, "-o", dl, dl_source, NULL };
     char* run_preempt[] = { preempt, NULL };
@@ -330,7 +330,7 @@ static void check_test_driver_default_visibility(CheckTest* test, const char* cl
         "clang's -shared",
         "-shared -fPIC",
         "-shared -fpic --tier1",
-        "-c -fPIC and cc -shared",
+        "-c -fPIC and clang -shared",
     };
     for (uint32_t v = 0; sources && v < BUSTER_ARRAY_LENGTH(variants); v += 1)
     {

@@ -26,8 +26,9 @@
 // - #2932's integer and floating equality loops, `if (p[i] == t) c += 5; else c += 1`: exactly one arithmetic
 //   operation on the returned accumulator's loop-carried dependency, with no select on that dependency;
 // - #2745's objects a vector's value initializes whole, as the intrinsics' wrappers are (a struct's, a union's, a
-//   compound literal's): no store of zeros before the vector's, while a volatile object and a union whose designator
-//   moves to another member after the vector's (whose rest clang leaves zeros) keep their eight;
+//   compound literal's, a volatile object's, whose one access the vector's store is since #4283): no store of zeros
+//   before the vector's, while a union whose designator moves to another member after the vector's (whose rest clang
+//   leaves zeros) keeps its eight;
 // - #3641's vectors constructed from runtime lanes and constants: no memory construction, with the lane bytes checked
 //   independently on zero, high-bit and unequal inputs, including required zero tails and observable effects;
 // - #2553's substrFunc loops, SQLite's SQLITE_SKIP_UTF8 `if (*(z++) >= 0xc0)`, whose comparison folds the load of z after
@@ -2411,7 +2412,7 @@ static const PatternsFunction patterns_functions[] = {
     { "patterns_whole_union", PATTERNS_WHOLE },
     { "patterns_whole_member", PATTERNS_WHOLE },
     { "patterns_whole_override", PATTERNS_CLEARED },
-    { "patterns_whole_volatile", PATTERNS_CLEARED },
+    { "patterns_whole_volatile", PATTERNS_WHOLE },
     { "patterns_gsub", PATTERNS_GSUB },
     { "patterns_arms_signed", PATTERNS_ARMS },
     { "patterns_arms_unsigned", PATTERNS_ARMS },

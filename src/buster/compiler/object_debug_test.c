@@ -264,6 +264,88 @@ static uint64_t object_test_debug_section_symbol(const ObjectView* view, uint64_
     return result;
 }
 
+// The places of .rela.debug_info's records (object_fill_debug, #4353): random columns of unit fields, extra fields and
+// extra addresses, ascending and disjoint within each, are placed by the same counts, which must give every record a
+// place of its own, in offset order.
+static bool object_test_debug_places(ObjectTestTally* tally, uint64_t seed)
+{
+    const uint64_t failures = tally->failures;
+    uint64_t random = seed;
+    for (uint32_t round = 0; round < 64; round += 1)
+    {
+        uint32_t core[16];
+        NativeDebugField fields[16];
+        NativeDebugAddress addresses[16];
+        uint32_t left[3] = {
+            (uint32_t)(object_test_debug_random(&random) % 9),
+            (uint32_t)(object_test_debug_random(&random) % 9),
+            (uint32_t)(object_test_debug_random(&random) % 9),
+        };
+        const uint32_t counts[3] = { left[0], left[1], left[2] };
+        uint32_t next[3] = { 0, 0, 0 };
+        uint64_t cursor = 12;
+        while (left[0] + left[1] + left[2] != 0)
+        {
+            uint32_t pick = (uint32_t)(object_test_debug_random(&random) % 3);
+            while (left[pick] == 0)
+            {
+                pick = (pick + 1) % 3;
+            }
+            cursor += object_test_debug_random(&random) % 4;
+            if (pick == 0)
+            {
+                core[next[0]] = (uint32_t)cursor;
+                next[0] += 1;
+                cursor += 4;
+            }
+            else if (pick == 1)
+            {
+                fields[next[1]] = (NativeDebugField){ .offset = (uint32_t)cursor, .section = 4 };
+                next[1] += 1;
+                cursor += 4;
+            }
+            else
+            {
+                addresses[next[2]] = (NativeDebugAddress){ .offset = (uint32_t)cursor, .symbol = 1, .addend = 0 };
+                next[2] += 1;
+                cursor += 8;
+            }
+            left[pick] -= 1;
+        }
+        const uint64_t total = (uint64_t)counts[0] + counts[1] + counts[2];
+        uint64_t by_place[48];
+        bool used[48] = { false };
+        bool placed = true;
+        for (uint32_t c = 0; placed && c < counts[0]; c += 1)
+        {
+            const uint64_t place = c + object_debug_below_fields(fields, counts[1], core[c]) + object_debug_below_addresses(addresses, counts[2], core[c]);
+            placed = place < total && !used[place];
+            used[place] = true;
+            by_place[place] = core[c];
+        }
+        for (uint32_t f = 0; placed && f < counts[1]; f += 1)
+        {
+            const uint64_t place = f + object_debug_below_core(core, counts[0], fields[f].offset) + object_debug_below_addresses(addresses, counts[2], fields[f].offset);
+            placed = place < total && !used[place];
+            used[place] = true;
+            by_place[place] = fields[f].offset;
+        }
+        for (uint32_t a = 0; placed && a < counts[2]; a += 1)
+        {
+            const uint64_t place = a + object_debug_below_core(core, counts[0], addresses[a].offset) + object_debug_below_fields(fields, counts[1], addresses[a].offset);
+            placed = place < total && !used[place];
+            used[place] = true;
+            by_place[place] = addresses[a].offset;
+        }
+        for (uint64_t p = 1; placed && p < total; p += 1)
+        {
+            placed = by_place[p - 1] < by_place[p];
+        }
+        object_test_expect(tally, placed, "the places of .rela.debug_info's records, in offset order", round);
+    }
+    return tally->failures == failures;
+}
+
 // Checks an object's DWARF, as `view` read it, against the descriptor it was built with (see the file's comment).
 static bool object_test_debug_compare(ObjectTestTally* tally, const ObjectView* view, const Link* link, const ObjectDebug* debug)
 {
@@ -353,6 +435,13 @@ static bool object_test_debug_compare(ObjectTestTally* tally, const ObjectView* 
                        "the section symbols of the sections the fields point into", 0);
     // Each field: an R_X86_64_32 against its section's symbol, with the offset it held.
     const Elf64_Rela* fields = placed ? (const Elf64_Rela*)(view->file + view->sections[relocations[DEBUG_SECTION_INFO]].sh_offset) : 0;
+    // In offset order (#4353): each record of .rela.debug_info is past the one before it.
+    bool ascending = fields != 0;
+    for (uint64_t f = 1; ascending && f < (uint64_t)BUSTER_OBJECT_DEBUG_FIELDS * unit_count; f += 1)
+    {
+        ascending = fields[f - 1].r_offset < fields[f].r_offset;
+    }
+    object_test_expect(tally, ascending, "the DWARF's field relocations in offset order", 0);
     for (uint64_t f = 0; fields != 0 && f < (uint64_t)BUSTER_OBJECT_DEBUG_FIELDS * unit_count; f += 1)
     {
         uint32_t value = 0;
@@ -388,6 +477,7 @@ static bool object_test_debug_compare(ObjectTestTally* tally, const ObjectView* 
         }
         slot_base += 8 + 8ull * count;
     }
+    object_test_debug_places(tally, 0x4353);
     return tally->failures == failures;
 }
 

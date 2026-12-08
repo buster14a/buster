@@ -280,7 +280,7 @@ struct LinkBenchmarkSettings
     // programs' room.
     bool kinds[RUNTIME_KINDS];
     const Runtime* runtimes[RUNTIME_KINDS];
-    // With a shared library's kind, the program that loads one and runs its buster_library_main (dlopen), which cc
+    // With a shared library's kind, the program that loads one and runs its buster_library_main (dlopen), which clang
     // builds in `work`.
     char harness[BUSTER_LINK_BENCHMARK_PATH_BYTES];
     // The directory made under `directory`, and its files: the direct path's output, and what a program run prints, its
@@ -1721,7 +1721,7 @@ static bool link_benchmark_version(const LinkBenchmarkSettings* settings, const 
     return status == 0;
 }
 
-// Builds the harness that loads a shared library (LinkBenchmarkSettings.harness) with cc: whether it did.
+// Builds the harness that loads a shared library (LinkBenchmarkSettings.harness) with clang: whether it did.
 static bool link_benchmark_build_harness(const LinkBenchmarkSettings* settings)
 {
     static const char source[] = "#include <dlfcn.h>\n"
@@ -1744,7 +1744,7 @@ static bool link_benchmark_build_harness(const LinkBenchmarkSettings* settings)
     {
         fclose(file);
     }
-    char* arguments[] = { "cc", "-O1", "-o", (char*)settings->harness, source_path, 0 };
+    char* arguments[] = { "clang", "-O1", "-o", (char*)settings->harness, source_path, 0 };
     int status = -1;
     if (written)
     {
@@ -1906,7 +1906,7 @@ int run_link_benchmark(int argc, char** argv)
     }
     else if (!harnessed)
     {
-        fprintf(stderr, "benchmark-link: cc didn't build the harness that loads a shared library\n");
+        fprintf(stderr, "benchmark-link: clang didn't build the harness that loads a shared library\n");
         result = false;
     }
     else if (!valid)

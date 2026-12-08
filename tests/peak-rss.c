@@ -225,9 +225,45 @@ static uint64_t rss_distance(uint64_t a, uint64_t b)
     return a > b ? a - b : b - a;
 }
 
-static void rss_compare(const RssReport* small, const RssReport* large, size_t padding)
+static uint64_t rss_tolerance(const RssReport* small)
 {
-    const uint64_t tolerance = small->peak / 4 > BUSTER_RSS_TOLERANCE_KIB ? small->peak / 4 : BUSTER_RSS_TOLERANCE_KIB;
+    return small->peak / 4 > BUSTER_RSS_TOLERANCE_KIB ? small->peak / 4 : BUSTER_RSS_TOLERANCE_KIB;
+}
+
+// Both launches as the comparison saw them, printed when it fails so the next occurrence carries its numbers (#4479).
+static void rss_report_print(const char* label, const char* side, const RssReport* report, FILE* stream)
+{
+    fprintf(stream, "%s %s: peak %llu KiB, start %llu KiB, rusage %llu KiB, wait4 %llu KiB\n", label, side,
+            (unsigned long long)report->peak, (unsigned long long)report->start, (unsigned long long)report->rusage,
+            (unsigned long long)report->waited);
+    for (uint32_t s = 0; s < CHECK_STAGE_COUNT; s += 1)
+    {
+        fprintf(stream, "%s %s: stage %s grew %llu KiB\n", label, side, check_stage_names[s],
+                (unsigned long long)report->added[s]);
+    }
+}
+
+// Every comparison reports how far apart the two launches are: the post-exec peak, and the stage whose growth differs most.
+static void rss_distance_print(const char* label, const RssReport* small, const RssReport* large, FILE* stream)
+{
+    uint64_t widest = 0;
+    uint32_t widest_stage = 0;
+    for (uint32_t s = 0; s < CHECK_STAGE_COUNT; s += 1)
+    {
+        const uint64_t distance = rss_distance(small->added[s], large->added[s]);
+        const bool wider = distance > widest;
+        widest = wider ? distance : widest;
+        widest_stage = wider ? s : widest_stage;
+    }
+    fprintf(stream, "launch distance (%s): post-exec peak %llu KiB, widest stage %llu KiB (%s), tolerance %llu KiB\n", label,
+            (unsigned long long)rss_distance(small->peak, large->peak), (unsigned long long)widest,
+            check_stage_names[widest_stage], (unsigned long long)rss_tolerance(small));
+}
+
+static void rss_compare(const char* label, const RssReport* small, const RssReport* large, size_t padding)
+{
+    const uint32_t failures = rss_failures;
+    const uint64_t tolerance = rss_tolerance(small);
     rss_expect(rss_distance(small->peak, large->peak) <= tolerance, "post-exec peaks are independent of launcher size");
     rss_expect(small->peak > small->start && large->peak > large->start, "both launchers retain positive stage attribution");
     rss_expect(large->rusage >= padding / 1024 * 3 / 4 && large->waited >= padding / 1024 * 3 / 4, "rusage and wait4 expose the large pre-exec image");
@@ -235,6 +271,12 @@ static void rss_compare(const RssReport* small, const RssReport* large, size_t p
     for (uint32_t s = 0; s < CHECK_STAGE_COUNT; s += 1)
     {
         rss_expect(rss_distance(small->added[s], large->added[s]) <= tolerance, check_stage_names[s]);
+    }
+    rss_distance_print(label, small, large, stdout);
+    if (rss_failures != failures)
+    {
+        rss_report_print(label, "small", small, stderr);
+        rss_report_print(label, "large", large, stderr);
     }
 }
 
@@ -454,7 +496,7 @@ static void rss_compiler_tests(const char* compiler)
         }
         if (good)
         {
-            rss_compare(&reports[0], &reports[1], padding);
+            rss_compare("compiler", &reports[0], &reports[1], padding);
             rss_expect(rss_same_files(objects[0], objects[1]), "identical objects from both launchers");
             char* const measure[] = { (char*)compiler, "measure-compile", "--runs", "1", "--warmups", "0", "--", "--lanes", "1", "-c", source, NULL };
             char* text = NULL;
@@ -476,6 +518,52 @@ static void rss_compiler_tests(const char* compiler)
     }
 }
 
+// #4479: under ThreadSanitizer one compiler launch's tier0 growth passed the other's by 16 MiB, and nothing printed the gap.
+// The fixture checks the distance line's exact text and the failure report's format from fixed reports, not from a run.
+static void rss_distance_tests(void)
+{
+    RssReport small = { 0 };
+    RssReport large = { 0 };
+    small.peak = 40000;
+    small.start = 4000;
+    small.rusage = 41000;
+    small.waited = 41000;
+    large.peak = 40412;
+    large.start = 4000;
+    large.rusage = 41000;
+    large.waited = 41000;
+    for (uint32_t s = 0; s < CHECK_STAGE_COUNT; s += 1)
+    {
+        small.added[s] = 100;
+        large.added[s] = 100;
+    }
+    large.added[CHECK_STAGE_PARSE] = 150;
+    large.added[CHECK_STAGE_TIER0] = 2212;
+    FILE* stream = tmpfile();
+    rss_expect(stream != NULL, "distance report stream");
+    if (stream != NULL)
+    {
+        rss_distance_print("fresh exec", &small, &large, stream);
+        char* text = rss_text(stream);
+        rss_expect(text != NULL && strcmp(text, "launch distance (fresh exec): post-exec peak 412 KiB, widest stage 2112 KiB (tier0), tolerance 16384 KiB\n") == 0,
+                   "launch distance names the post-exec peak and the widest stage");
+        free(text);
+        fclose(stream);
+    }
+    FILE* dump = tmpfile();
+    rss_expect(dump != NULL, "failure report stream");
+    if (dump != NULL)
+    {
+        rss_report_print("fresh exec", "large", &large, dump);
+        char* text = rss_text(dump);
+        rss_expect(text != NULL && strstr(text, "fresh exec large: peak 40412 KiB, start 4000 KiB, rusage 41000 KiB, wait4 41000 KiB\n") != NULL &&
+                       strstr(text, "fresh exec large: stage tier0 grew 2212 KiB\n") != NULL,
+                   "failure report names each launch's peak and stage growth");
+        free(text);
+        fclose(dump);
+    }
+}
+
 int main(int argc, char** argv)
 {
     int result = 0;
@@ -487,6 +575,7 @@ int main(int argc, char** argv)
     {
         rss_parser_tests();
         rss_failure_tests();
+        rss_distance_tests();
         RssReport reports[2] = { 0 };
         bool good = true;
         const size_t padding = 256 * BUSTER_RSS_MIB;
@@ -501,7 +590,7 @@ int main(int argc, char** argv)
         }
         if (good)
         {
-            rss_compare(&reports[0], &reports[1], padding);
+            rss_compare("fresh exec", &reports[0], &reports[1], padding);
             for (uint32_t p = 0; p < 2; p += 1)
             {
                 rss_expect(reports[p].peak >= 56 * 1024 && reports[p].peak < 96 * 1024, "post-exec peak covers the workload, not the launcher");

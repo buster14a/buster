@@ -89,7 +89,7 @@ static bool foreign_gc_link_test_compile(const char* directory, ForeignTestTally
         snprintf(source, sizeof(source), "%s/%s.s", directory, fixture->name);
         snprintf(object, sizeof(object), "%s/%s.o", directory, fixture->name);
         char* arguments[] = {
-            (char*)"cc",
+            (char*)BUSTER_TEST_CC,
             (char*)"-c",
             (char*)"-Wa,-L",
             source,
@@ -241,7 +241,7 @@ static void foreign_gc_link_test_structure(ForeignTestTally* tally, const Foreig
             if (output->link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
             {
                 after += output->link.atoms.size[atom];
-                frames += executable_eh_frame_walk(&output->link, atom, 0, 0, 0);
+                frames += foreign_test_frame_count(&output->link, atom);
             }
         }
         foreign_test_expect(tally, frames == 2 && after != 0 && after < before, "dead zR/zPLR records disappear and two live FDEs remain", 0);
@@ -351,7 +351,7 @@ static void foreign_gc_link_test_whole_unwind(ForeignTestTally* tally, const For
             uint32_t frames = 0;
             for (AtomId atom = 1; atom < output.link.atoms.count; atom += 1)
             {
-                frames += output.link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME ? executable_eh_frame_walk(&output.link, atom, 0, 0, 0) : 0;
+                frames += output.link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME ? foreign_test_frame_count(&output.link, atom) : 0;
             }
             foreign_test_expect(tally, frames == 4 && foreign_gc_link_test_atom(foreign, &output, "fgc_dead") != 0 &&
                                       foreign_gc_link_test_atom(foreign, &output, "fgc_dead_lsda") != 0 &&
@@ -700,7 +700,7 @@ static void foreign_gc_link_test_undefined(ForeignTestTally* tally, const char* 
                                 uint32_t frames = 0;
                                 for (AtomId atom = 1; atom < output.link.atoms.count; atom += 1)
                                 {
-                                    frames += output.link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME ? executable_eh_frame_walk(&output.link, atom, 0, 0, 0) : 0;
+                                    frames += output.link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME ? foreign_test_frame_count(&output.link, atom) : 0;
                                 }
                                 foreign_test_expect(tally, frames == 0, "dead undefined function does not survive through its FDE", descriptions[mode]);
                                 ForeignTestPath executable;

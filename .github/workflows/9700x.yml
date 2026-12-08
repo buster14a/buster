@@ -20,7 +20,7 @@ on:
         options: [full, backlog, snapshot]
         default: full
       paired_base:
-        description: 'Optional for full dispatch on a trusted PR branch. Compare this revision with the supplied full base SHA.'
+        description: 'Optional for full dispatch on a trusted PR branch, and the coordinator''s for a snapshot or a probe (a backlog run with a base): compare this revision with the supplied full base SHA.'
         type: string
         default: ''
       compiler_portfolio:
@@ -160,7 +160,7 @@ jobs:
           persist-credentials: false
 
       - name: Build the selector and check it against this workflow and the sources
-        # tools/ci/changes.c, built with the runner's cc in about a second: its self-test checks its tables against the
+        # tools/ci/changes.c, built with the runner's clang in about a second: its self-test checks its tables against the
         # workflow (each output a step reads, each MEASURE name, each gated step changed alone) and the sources (each
         # pattern's alternatives and units), and its decisions on fixtures. When it fails, so does this job, and the remaining jobs do not run.
         # So do the hosted rows' shard costs (tools/ci/costs.c, #2031): its self-test, then every row's table in
@@ -176,11 +176,11 @@ jobs:
           flags=(-std=c17 -O2 -Wall -Wextra -Werror)
           compiles=()
           for tool in nightly costs rerun; do
-              cc "${flags[@]}" -fno-strict-aliasing "tools/ci/$tool.c" -o "$RUNNER_TEMP/$tool" &
+              clang "${flags[@]}" -fno-strict-aliasing "tools/ci/$tool.c" -o "$RUNNER_TEMP/$tool" &
               compiles+=("$!")
           done
-          cc "${flags[@]}" -o "$RUNNER_TEMP/changes" tools/ci/changes.c
-          cc "${flags[@]}" -fno-strict-aliasing tools/ci/qualification.c -o "$RUNNER_TEMP/qualification"
+          clang "${flags[@]}" -o "$RUNNER_TEMP/changes" tools/ci/changes.c
+          clang "${flags[@]}" -fno-strict-aliasing tools/ci/qualification.c -o "$RUNNER_TEMP/qualification"
           for pid in "${compiles[@]}"; do wait "$pid"; done
           "$RUNNER_TEMP/changes" --self-test
           "$RUNNER_TEMP/costs" --self-test --root .
@@ -197,9 +197,16 @@ jobs:
           workflow=.github/workflows/9700x.yml
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
               # The candidate's own change, its merge against its base (main or the entry ahead), picks the auxiliary
-              # workflows it calls, by each one's pull_request paths; everything else is the full profile.
+              # workflows it calls, by each one's pull_request paths; everything else is the full profile. The base's
+              # version of each changed file it has, under base/, lets a CMake file's change to comments alone call none.
               git diff --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/files"
-              "$RUNNER_TEMP/changes" --event merge_group --files "$RUNNER_TEMP/files" --workflow "$workflow" --output "$GITHUB_OUTPUT"
+              while IFS= read -r path; do
+                  if git cat-file -e "HEAD^1:$path" 2> /dev/null; then
+                      mkdir -p "$RUNNER_TEMP/base/$(dirname "$path")"
+                      git show "HEAD^1:$path" > "$RUNNER_TEMP/base/$path"
+                  fi
+              done < "$RUNNER_TEMP/files"
+              "$RUNNER_TEMP/changes" --event merge_group --files "$RUNNER_TEMP/files" --base-root "$RUNNER_TEMP/base" --workflow "$workflow" --output "$GITHUB_OUTPUT"
           elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$NIGHTLY" != on ]; then
               "$RUNNER_TEMP/changes" --event push --workflow "$workflow" --output "$GITHUB_OUTPUT"
           else
@@ -283,11 +290,20 @@ jobs:
           PURPOSE: ${{ inputs.purpose }}
         run: |
           base=$(git rev-parse HEAD^1)
-          if [[ "$PURPOSE" == full ]]; then
+          # A full dispatch's base, a snapshot's or a probe's (#4428): the coordinator pairs a snapshot with the latest
+          # earlier state whose comprehensive run completed, so that one run compares the whole span between them, and
+          # where that pair moved it probes the span's states (a backlog run with a base), each paired with the last
+          # state known not to have moved. Without one, a snapshot or backlog run is paired with its first parent.
+          if [[ "$PURPOSE" == full || -n "$REQUESTED_BASE" ]]; then
             [[ "$REQUESTED_BASE" =~ ^[0-9a-f]{40}$ ]]
             # Only build references from protected main on the shared host.
             relation=$(gh api "repos/$GITHUB_REPOSITORY/compare/$REQUESTED_BASE...main" --jq .status)
             [[ "$relation" == ahead || "$relation" == identical ]]
+            if [[ "$PURPOSE" != full ]]; then
+              # An earlier state of the run's own history.
+              relation=$(gh api "repos/$GITHUB_REPOSITORY/compare/$REQUESTED_BASE...$GITHUB_SHA" --jq .status)
+              [[ "$relation" == ahead ]]
+            fi
             base=$REQUESTED_BASE
           fi
           [[ "$base" =~ ^[0-9a-f]{40}$ ]]
@@ -307,6 +323,13 @@ jobs:
             bundle|qualify) mode=$MEASUREMENT_BUNDLE ;;
             auto)
               mode=host
+              # A snapshot's paired base is the previous measured snapshot (#4428), further back than the checkout's
+              # two commits: fetch it, as the bundle's preparation does, or its build.sh reads as missing and the run
+              # silently builds on the host.
+              if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] && ! git cat-file -e "$BASE^{commit}" 2> /dev/null &&
+                 ! git fetch --no-tags --no-recurse-submodules --depth=1 origin "$BASE"; then
+                  echo "::warning::Could not fetch the paired base $BASE; the run builds on the host"
+              fi
               if [[ "$ROLLOUT" == on && ( "$PURPOSE" == backlog || "$PURPOSE" == snapshot ) ]] &&
                  git show HEAD:build.sh | grep BUSTER_SYSROOT > /dev/null &&
                  git show "$BASE:build.sh" | grep BUSTER_SYSROOT > /dev/null; then
@@ -558,9 +581,9 @@ jobs:
     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.evidence.outputs.bundle != 'host' && needs.evidence.result == 'success' && (needs.prepare-hosted-tools.result == 'success' || needs.prepare-hosted-tools.result == 'skipped') && needs.evidence.outputs.hardware == 'admit' }}
     uses: ./.github/workflows/prepare-zen5-bundle.yml
     with:
-      base: ${{ (inputs.purpose != 'backlog' || needs.changes.outputs.checker != 'false' || needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') && needs.evidence.outputs.paired_base || 'none' }}
-      checker: ${{ (inputs.purpose != 'backlog' || needs.changes.outputs.checker != 'false') && needs.evidence.outputs.paired_base != '' }}
-      tier1: ${{ (needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') && needs.evidence.outputs.paired_base != '' }}
+      base: ${{ (inputs.purpose != 'backlog' || inputs.paired_base != '' || needs.changes.outputs.checker != 'false' || needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') && needs.evidence.outputs.paired_base || 'none' }}
+      checker: ${{ (inputs.purpose != 'backlog' || inputs.paired_base != '' || needs.changes.outputs.checker != 'false') && needs.evidence.outputs.paired_base != '' }}
+      tier1: ${{ (inputs.paired_base != '' || needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') && needs.evidence.outputs.paired_base != '' }}
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name || '' }}
 
   benchmark-prepare:
@@ -605,8 +628,8 @@ jobs:
       BUSTER_CAMPAIGN_NATIVE_MODE: ${{ needs.evidence.outputs.native == 'run' && 'full' || needs.evidence.outputs.native }}
       BUSTER_CAMPAIGN_BUNDLE: ${{ needs.evidence.outputs.bundle == 'bundle' && 'yes' || '' }}
       BUSTER_HOST_ARCH: znver5
-      PAIRED_BASE: ${{ (inputs.purpose != 'backlog' || needs.changes.outputs.checker != 'false') && needs.evidence.outputs.paired_base || '' }}
-      PROGRAM_QUALITY_BASE: ${{ (needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') && needs.evidence.outputs.paired_base || '' }}
+      PAIRED_BASE: ${{ (inputs.purpose != 'backlog' || inputs.paired_base != '' || needs.changes.outputs.checker != 'false') && needs.evidence.outputs.paired_base || '' }}
+      PROGRAM_QUALITY_BASE: ${{ (inputs.paired_base != '' || needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') && needs.evidence.outputs.paired_base || '' }}
       # Nothing here reads the executable's debug information (docs/commands/build.md); the inventory's own build.sh
       # calls share the build's tree.
       BUSTER_DEBUG_INFO: '0'
@@ -963,12 +986,14 @@ jobs:
       BUSTER_CAMPAIGN_ID: ${{ needs.benchmark-prepare.outputs.campaign }}
       BUSTER_CAMPAIGN_BLOCK: ${{ matrix.block }}
       BUSTER_CAMPAIGN_SECONDS: ${{ matrix.seconds }}
+      # c077 names a count past its band as a move on the coordinator's dispatches (#4428).
+      MOVE_RECORDED: ${{ github.event_name == 'workflow_dispatch' && (inputs.purpose == 'snapshot' || inputs.purpose == 'backlog') }}
       BUSTER_HOST_ARCH: znver5
       BUSTER_DEBUG_INFO: '0'
       BUSTER_ORACLE_CACHE: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog')) && 'check' || 'use' }}
-      PAIRED_BASE: ${{ (inputs.purpose != 'backlog' || needs.changes.outputs.checker != 'false') && needs.evidence.outputs.paired_base || '' }}
+      PAIRED_BASE: ${{ (inputs.purpose != 'backlog' || inputs.paired_base != '' || needs.changes.outputs.checker != 'false') && needs.evidence.outputs.paired_base || '' }}
       MEASURE: ${{ needs.changes.outputs.measure || 'all' }}
-      PROGRAM_QUALITY_BASE: ${{ (needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') && needs.evidence.outputs.paired_base || '' }}
+      PROGRAM_QUALITY_BASE: ${{ (inputs.paired_base != '' || needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') && needs.evidence.outputs.paired_base || '' }}
       PROGRAM_QUALITY_PROFILE: ${{ (inputs.purpose == 'snapshot' || inputs.purpose == 'full') && 'nightly' || 'targeted' }}
     steps:
       - name: Verify benchmark host
@@ -2595,14 +2620,52 @@ jobs:
         # pull request's or candidate's run reaches the 9700X (#2055, #1430), so this is what tells of a merge that moved
         # the compile: the daily, dispatched and backlog runs' check. A change that means to move the count writes the new
         # one in the file. The last of the measurements, so that a count out of its band costs the run none of them.
+        # On the nightly coordinator's dispatches (a snapshot or a backlog run), a count past its band is a move that the
+        # coverage record names (#4428), `BUSTER_MOVE c077 instructions PERCENT`, not a failed case: the run completes as
+        # a measurement, and the coordinator reads what moved. Only the band's verdict is a move; any other failure
+        # still fails the case. On those dispatches the run's paired base is counted the same way, and the pair's move
+        # past the same band is `BUSTER_MOVE c077 paired-instructions PERCENT`: a snapshot's pair spans the states since
+        # the previous measured snapshot, whatever the file states. A paired run's move is the pair's alone; the file's
+        # verdict stays in the log.
         env:
           BUSTER_CAMPAIGN_CASE: c077
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
           sqlite="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}/sqlite"
           printf '%s  %s\n' 0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d "$sqlite/sqlite3.c" | sha256sum --check
-          taskset -c 2 ./build/compiler measure-compile --runs 3 --instructions-baseline tools/ci/compile-instructions.txt -- \
-            -c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE "-I$sqlite" "$sqlite/sqlite3.c"
+          options=(-c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE "-I$sqlite" "$sqlite/sqlite3.c")
+          status=0
+          taskset -c 2 ./build/compiler measure-compile --runs 3 --instructions-baseline tools/ci/compile-instructions.txt -- "${options[@]}" |
+            tee "$RUNNER_TEMP/c077.txt" || status=$?
+          move=$(sed -n 's/^instructions: the default compile.s median is [0-9]* user instructions, \([+-][0-9]*\.[0-9]*%\) of .*/\1/p' "$RUNNER_TEMP/c077.txt")
+          if [ "$status" -ne 0 ] && [ "${MOVE_RECORDED:-}" = true ] && [[ "$move" =~ ^[+-][0-9]+\.[0-9]+%$ ]] &&
+            [ "$(grep -c FAILED "$RUNNER_TEMP/c077.txt")" -eq 1 ] &&
+            grep -q '^instructions: FAILED (the default compile takes [a-z]* user instructions than the baseline.s band holds' "$RUNNER_TEMP/c077.txt"; then
+            # A paired run's move is its pair's, below: a count the file never restated would otherwise be every later
+            # pair's move too, and cover no span (#4428).
+            if [ -z "${PAIRED_BASE:-}" ]; then
+              printf 'BUSTER_MOVE c077 instructions %s\n' "$move"
+            fi
+            status=0
+          fi
+          if [ "$status" -eq 0 ] && [ "${MOVE_RECORDED:-}" = true ] && [ -n "${PAIRED_BASE:-}" ]; then
+            base="${BUSTER_BENCHMARK_BUILDS:?}/base"
+            test "$(git -C "$base" rev-parse HEAD)" = "$PAIRED_BASE"
+            # The base's own verdict against the file is no concern of this run's: only its count.
+            taskset -c 2 "$base/build/compiler" measure-compile --runs 3 --instructions-baseline tools/ci/compile-instructions.txt -- "${options[@]}" |
+              tee "$RUNNER_TEMP/c077-base.txt" || true
+            counted() { sed -n 's/^instructions: the default compile.s median is \([0-9]*\) user instructions, .*/\1/p' "$1"; }
+            head_count=$(counted "$RUNNER_TEMP/c077.txt")
+            base_count=$(counted "$RUNNER_TEMP/c077-base.txt")
+            [[ "$head_count" =~ ^[1-9][0-9]*$ && "$base_count" =~ ^[1-9][0-9]*$ ]]
+            paired=$(awk -v head="$head_count" -v base="$base_count" 'BEGIN { printf "%+.3f%%", (head - base) * 100 / base }')
+            printf 'paired: %s user instructions against the paired base %s, %s; %s\n' "$head_count" "$PAIRED_BASE" "$base_count" "$paired"
+            delta=$(( head_count > base_count ? head_count - base_count : base_count - head_count ))
+            if (( delta * 200 > base_count )); then
+              printf 'BUSTER_MOVE c077 paired-instructions %s\n' "$paired"
+            fi
+          fi
+          exit "$status"
 
       - name: Seal the block or retain its incomplete outcome
         id: campaign_finish
@@ -2646,11 +2709,12 @@ jobs:
       native: ${{ needs.benchmark-prepare.outputs.native }}
       host: ${{ needs.benchmark-prepare.outputs.host }}
       paired_artifact: ${{ steps.paired_upload.outputs.artifact-id }}
+      moves: ${{ steps.moves.outputs.moves }}
     env:
       BUSTER_CAMPAIGN_ID: ${{ needs.benchmark-prepare.outputs.campaign }}
       BUSTER_CAMPAIGN_PREPARE_RESULT: ${{ needs.benchmark-prepare.result }}
       BUSTER_CAMPAIGN_BLOCKS_RESULT: ${{ needs.benchmark-blocks.result }}
-      PROGRAM_QUALITY_BASE: ${{ (needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') && needs.evidence.outputs.paired_base || '' }}
+      PROGRAM_QUALITY_BASE: ${{ (inputs.paired_base != '' || needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') && needs.evidence.outputs.paired_base || '' }}
       PROGRAM_QUALITY_PROFILE: ${{ (inputs.purpose == 'snapshot' || inputs.purpose == 'full') && 'nightly' || 'targeted' }}
     steps:
       - name: Check out the campaign verifier
@@ -2686,6 +2750,25 @@ jobs:
           name: program-quality-verdict-${{ github.run_attempt }}
           path: ${{ runner.temp }}/program-quality-verdict.json
           if-no-files-found: warn
+
+      - name: Name the measures that moved past their band
+        # #4428: the campaign's moves (its cases' and the paired SQLite checker's), and the generated-program quality
+        # verdict's regression, for the coverage record.
+        id: moves
+        if: always()
+        env:
+          COLLECTED: ${{ steps.campaign_collect.outputs.moves }}
+        run: |
+          moves=$COLLECTED
+          verdict="$RUNNER_TEMP/program-quality-verdict.json"
+          if [ -n "${PROGRAM_QUALITY_BASE:-}" ] && [ -s "$verdict" ] && [ "$(jq -r .verdict "$verdict")" = regression ]; then
+            moves=${moves:+$moves,}c078:program-quality:regression
+          fi
+          printf 'moves=%s\n' "$moves" | tee -a "$GITHUB_OUTPUT"
+          # A move no longer fails the run, so the run's annotations name it.
+          if [ -n "$moves" ]; then
+            printf '::warning title=Moved past their band::%s (#4428: the coverage record names them)\n' "$moves"
+          fi
 
       - name: Retain the campaign coverage and overhead report
         if: always()
@@ -3226,7 +3309,7 @@ jobs:
       - name: Report paired performance coverage
         continue-on-error: true
         env:
-          REQUEST: ${{ needs.benchmarks.result != 'skipped' && needs.evidence.outputs.paired_base != '' && (inputs.purpose != 'backlog' || needs.changes.outputs.checker != 'false') }}
+          REQUEST: ${{ needs.benchmarks.result != 'skipped' && needs.evidence.outputs.paired_base != '' && (inputs.purpose != 'backlog' || inputs.paired_base != '' || needs.changes.outputs.checker != 'false') }}
           BASE: ${{ needs.evidence.outputs.paired_base || github.event.pull_request.base.sha }}
           ARTIFACT: ${{ needs.benchmarks.outputs.paired_artifact }}
         run: |
@@ -3286,6 +3369,11 @@ jobs:
           RECORD_HOST: ${{ needs.benchmarks.outputs.host }}
           RECORD_QUALIFICATION_RESULT: ${{ needs.qualification.result }}
           RECORD_OVERRIDE: ${{ inputs.override }}
+          # The measures that moved past their band (#4428), or none, and the revision a pair's or a probe's paired
+          # measures compared the run with: every one of them did. A plain backlog run names none, whatever its own
+          # gates paired with its first parent, so that the coordinator reads a backlog run with a base as a probe.
+          RECORD_MOVES: ${{ needs.benchmarks.outputs.moves }}
+          RECORD_PAIRED_BASE: ${{ (inputs.purpose != 'backlog' || inputs.paired_base != '') && needs.evidence.outputs.paired_base || '' }}
         run: bash tools/ci/nightly.sh record "$RUNNER_TEMP/coverage-record"
 
       - name: Keep the coverage record

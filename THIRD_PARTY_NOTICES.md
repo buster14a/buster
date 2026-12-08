@@ -17,6 +17,20 @@ the maintainer's confirmation does not purport to grant anyone else's rights.
 
 ## Path and portion inventory
 
+The tape path's reporting variant for #4403 (`c_tape_r.c`, `c_tape_report.c`,
+the `BUSTER_TAPE_REPORT` portions of the tape path's sources and of the
+driver), its tests (`c_tape_report_test.c`) and the runtime fixtures under
+`tests/tape/reports/` are original project material under the default terms.
+Its diagnostic layout follows the project's own renderer
+(`pp_diagnostic_snippet`). `c_tape_report_test_cases.inc` is generated data:
+the standard error of Clang 23.1.4 at LLVM revision
+`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5`, run externally as the diagnostic
+oracle on the project's own case sources, with the cases' directory written
+`$R`; the cases and their generator (`cases.py`, `mk.py`) are in
+buster-performance's `docs/measurements/tape-reports-4403-2026-12-07/checks/`.
+Comments name Clang's functions for the reader; no upstream source was
+consulted, and no upstream implementation or test fixture is imported.
+
 The assembler's signed division/remainder correction for #4310 and the
 preprocessor's extended `__VA_OPT__` recipe lengths for #4311, together with
 their regression fixtures and generated boundary checks, are original project
