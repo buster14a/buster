@@ -692,6 +692,10 @@ struct CheckTier1Lane
     // --tier1-work's count of the emitting body's instructions by part (#4400, c_check_tier1_work.c): its `work` is null
     // without the option.
     CheckTier1Working working;
+    // --tier1-sweeps' halves (BUSTER_CHECK_TIER1_SWEEPS_*, #4410), which the emission sets for each body, and its
+    // prototype's restriction (BUSTER_CHECK_TIER1_SWEEPS_DEBUG_*).
+    uint8_t sweeps;
+    uint64_t sweeps_debug;
 };
 
 // A body's CheckTier1Inline.held byte (#2541 step 2): one the unit stage may hold back, and one whose code waits for the
@@ -805,9 +809,21 @@ struct CheckTier1Counts
     uint32_t vectorize[BUSTER_CHECK_TIER1_VECTORIZE_COUNTS];
     // Loop store motion's (BUSTER_CHECK_TIER1_STORE_MOTION_COUNTS).
     uint32_t store_motion[BUSTER_CHECK_TIER1_STORE_MOTION_COUNTS];
+    // With --tier1-sweeps (#4410): the sweeps' outcome for the body, one plus its Tier1SweepRefusal (1 for a body they
+    // compiled), BUSTER_CHECK_TIER1_SWEEP_OUTCOMES for an error of their own, which the CFG consumer then compiled; 0
+    // for a body they were never given.
+    uint32_t sweep;
 };
 
 #define BUSTER_CHECK_TIER1_OPERATIONS 256
+// --tier1-sweeps' halves (#4410): none, or the back half (tier1_sweep.c) on the functions it takes.
+#define BUSTER_CHECK_TIER1_SWEEPS_NONE 0
+#define BUSTER_CHECK_TIER1_SWEEPS_BACK 1
+// --tier1-sweeps=back:FIRST-LAST:MASK's packing (a prototype's aid): MASK in the low 16 bits, FIRST from bit 16 and
+// LAST from bit 40, each at most BUSTER_CHECK_TIER1_SWEEPS_DEBUG_BODIES, which plain `back` gives LAST.
+#define BUSTER_CHECK_TIER1_SWEEPS_DEBUG_BODIES 0xffffffu
+// The sweeps' outcomes a report counts: Tier1SweepRefusal's, and their own errors last.
+#define BUSTER_CHECK_TIER1_SWEEP_OUTCOMES 16
 typedef struct CheckTier1Report CheckTier1Report;
 struct CheckTier1Report
 {
@@ -865,6 +881,8 @@ struct CheckTier1Report
     uint64_t work[CHECK_TIER1_WORK_COUNT];
     uint64_t work_functions;
     uint64_t work_failed;
+    // --tier1-sweeps' (#4410): the bodies by the sweeps' outcome (CheckTier1Counts.sweep less one).
+    uint64_t sweeps[BUSTER_CHECK_TIER1_SWEEP_OUTCOMES];
 };
 
 // #1059's coverage of the operations a helper may implement, summed over a command's units (--helper-report): each
@@ -1134,6 +1152,10 @@ struct CheckProgramLanes
     uint8_t tier1_schedule;
     // --tier1-passes='s turned passes (BUSTER_CHECK_TIER1_PASS_*, #139's measurement): 0, the default pipeline, by default.
     uint32_t tier1_passes;
+    // --tier1-sweeps' halves (BUSTER_CHECK_TIER1_SWEEPS_*, #4410): none by default; and back's restriction to a range
+    // of bodies with parts of the sweeps turned off (BUSTER_CHECK_TIER1_SWEEPS_DEBUG_*), a prototype's aid.
+    uint8_t tier1_sweeps;
+    uint64_t tier1_sweeps_debug;
     CheckTier1Report tier1_report;
     FILE* tier1_refusals;
     FILE* tier1_function_sizes;
@@ -1311,7 +1333,7 @@ static void check_tier1_print_report(FILE* stream, const CheckTier1Report* repor
 // Prints a line on `stream` for a function Tier 1 refused: its name, `length` bytes at `name`, and its outcome's step and
 // IR operation or error.
 static void check_tier1_print_refusal(FILE* stream, const uint8_t* name, uint32_t length, CheckTier1Outcome outcome);
-static void check_tier1_print_work(FILE* stream, const uint8_t* name, uint32_t length, const char* tier, uint32_t entries, uint32_t records, const CheckTier1Work* work);
+static void check_tier1_print_work(FILE* stream, const uint8_t* name, uint32_t length, const char* tier, uint32_t entries, uint32_t records, uint32_t sweep, const CheckTier1Work* work);
 
 // CLOCK_MONOTONIC, for CheckProgramLanes.timing.
 static uint64_t check_program_lanes_now(void)
@@ -2642,6 +2664,8 @@ static __attribute__((noinline)) CheckTier1Outcome check_program_emit_tier1(Chec
     // The summaries this lane builds live in its lane state's arena of the run (#2541): another lane may read them.
     lane->tier1->summaries = run->tier1_inline != NULL && run->tier1_inline->arenas != NULL ? &run->tier1_inline->arenas[2 * (lane - run->lane_states)] : NULL;
     lane->tier1->schedule = run->lanes->tier1_schedule;
+    lane->tier1->sweeps = run->lanes->tier1_sweeps;
+    lane->tier1->sweeps_debug = run->lanes->tier1_sweeps_debug;
     lane->tier1->passes = run->lanes->tier1_passes;
     lane->tier1->vectorize_volatile = run->vectorize_volatile;
     lane->tier1->symbol_bytes = run->symbol_bytes;
@@ -7670,6 +7694,10 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         {
             lanes->tier1_report.store_motion[k] += compiled ? counts->store_motion[k] : 0;
         }
+        if (compiled && counts->sweep != 0 && counts->sweep <= BUSTER_CHECK_TIER1_SWEEP_OUTCOMES)
+        {
+            lanes->tier1_report.sweeps[counts->sweep - 1] += 1;
+        }
     }
     // --tier1-work (#4400): every body's instructions, a held or dead one's too, whose summary the pipeline still built.
     for (uint32_t b = 0; run.tier1_work != NULL && b < report_end; b += 1)
@@ -7726,7 +7754,8 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         const bool left = dead != NULL && dead[b] != 0;
         const bool compiled = !left && run.tier1_outcomes[b].category == CHECK_TIER1_SUCCESS;
         check_tier1_print_work(lanes->tier1_function_work, name != 0 ? result->link.names.bytes[name] : NULL, name != 0 ? result->link.names.length[name] : 0,
-                               left ? "none" : compiled ? "tier1" : "tier0", run.lowered->functions[b].count, compiled ? run.tier1_counts[b].records : 0, &run.tier1_work[b]);
+                               left ? "none" : compiled ? "tier1" : "tier0", run.lowered->functions[b].count, compiled ? run.tier1_counts[b].records : 0, compiled ? run.tier1_counts[b].sweep : 0,
+                               &run.tier1_work[b]);
     }
     arena_pop_to(scratch, temporary);
     if (timing)

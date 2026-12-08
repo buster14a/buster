@@ -1,4 +1,24 @@
     {
+        .name = "stringized arguments in a table, each asked for after a rising walk past the record boundaries (#4376)",
+        .argument = 5,
+        .expected = 11095,
+        .source_path = "tests/tape/stringify-backward/names.c",
+    },
+    {
+        .name = "aligned typedefs below their types' alignment: sizes, alignments and offsets (#4329)",
+        .argument = 3,
+        .expected = INT64_C(7347426076305725444),
+        .source_path = "tests/tape/aligned-typedef/layout.c",
+        .loud = true,
+    },
+    {
+        .name = "loads and stores through aligned typedefs below their types' alignment (#4329)",
+        .argument = 3,
+        .expected = INT64_C(7505393852796898889),
+        .source_path = "tests/tape/aligned-typedef/access.c",
+        .loud = true,
+    },
+    {
         .name = "packed records with unions of unnamed bit-fields keep their layout (#4349)",
         .argument = 5,
         .expected = INT64_C(5630668941954179),
@@ -15,6 +35,12 @@
         .argument = 5,
         .expected = INT64_C(136376759682178),
         .source_path = "tests/tape/zero-width-unions/runtime.c",
+    },
+    {
+        .name = "float constants just inside each integer bound fold as the host converts them (#4297)",
+        .argument = 5,
+        .expected = -6161608334357309859,
+        .source_path = "tests/tape/float-range/in-range.c",
     },
     {
         .name = "preprocessor addition wraps under -w (#4307)",
@@ -51,6 +77,48 @@
         .argument = 5,
         .expected = 47,
         .source_path = "tests/tape/preprocessor-overflow/shift-unsigned.c",
+    },
+    {
+        .name = "an enum with -1 and UINT32_MAX is 8 bytes, its values kept, in clang's order (#4288)",
+        .argument = 7,
+        .expected = 8111,
+        .source_path = "tests/tape/enum-type/mixed-high-after-negative.c",
+    },
+    {
+        .name = "an enum with UINT32_MAX and -1 is 8 bytes, its values kept, in the other order (#4288)",
+        .argument = 7,
+        .expected = 8111,
+        .source_path = "tests/tape/enum-type/mixed-high-before-negative.c",
+    },
+    {
+        .name = "an enum with -2 and INT_MAX + 1 is 8 bytes; the value kept (#4288)",
+        .argument = 7,
+        .expected = 8110,
+        .source_path = "tests/tape/enum-type/int-max-plus-one.c",
+    },
+    {
+        .name = "an enum with -1 and INT_MAX stays 4 bytes (#4288)",
+        .argument = 7,
+        .expected = 4110,
+        .source_path = "tests/tape/enum-type/int-max-boundary.c",
+    },
+    {
+        .name = "an enum with INT_MIN stays 4 bytes and one below INT_MIN is 8 bytes (#4288)",
+        .argument = 7,
+        .expected = 481100,
+        .source_path = "tests/tape/enum-type/int-min-boundary.c",
+    },
+    {
+        .name = "enumerators take their enum's type once one leaves int, and stay int when all fit (#4288)",
+        .argument = 7,
+        .expected = 1111110,
+        .source_path = "tests/tape/enum-type/enumerator-types.c",
+    },
+    {
+        .name = "an unsigned 8-byte enum's enumerators are unsigned long (#4288)",
+        .argument = 7,
+        .expected = 8110,
+        .source_path = "tests/tape/enum-type/unsigned-long-enumerators.c",
     },
     {
         .name = "preprocessor arithmetic boundaries, unsigned wrap and dead operands stay quiet (#4307)",
@@ -3057,6 +3125,12 @@
           "}\n",
     },
     {
+        .name = "shufflevector's -1 don't-care lanes and an unsigned selector, four-lane and generic (#4298)",
+        .argument = 7,
+        .expected = 98,
+        .source_path = "tests/tape/shufflevector/dont-care.c",
+    },
+    {
         .name = "vectors: GNU vector operators, casts, elements, shufflevector and ia32 builtins of 16, 32 and 64 bytes, through nodebug functions set aside",
         .argument = 7,
         .expected = INT64_C(480750046790),
@@ -3773,6 +3847,191 @@
           "#pragma unroll (4) dropped\n"
           "    s += 9;\n"
           "    return s;\n"
+          "}\n",
+    },
+    {
+        // #4248: #pragma clang loop's licm, vectorize_predicate's assume_safety and vectorize_width's fixed and scalable,
+        // alone and after the count, and a count in hexadecimal, as the full pipeline's table has them; clang is silent.
+        .name = "#pragma clang loop's licm, assume_safety predicates and scalable widths",
+        .argument = 10,
+        .expected = 185,
+        .loud = true,
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long s = 0;\n"
+          "#pragma clang loop licm(disable) vectorize_predicate(assume_safety)\n"
+          "    for (long i = 0; i < x; i++) s += i;\n"
+          "#pragma clang loop vectorize_width(4, scalable) interleave_count(2)\n"
+          "    for (long i = 0; i < x; i++) s += 3 * i;\n"
+          "#pragma clang loop vectorize_width(fixed) unroll_count(0x10)\n"
+          "    while (x > 5) x -= 1;\n"
+          "#pragma clang loop vectorize_width(scalable)\n"
+          "#pragma clang loop vectorize_predicate(disable) licm(disable)\n"
+          "    do { s += x; } while (0);\n"
+          "    return s;\n"
+          "}\n",
+    },
+    {
+        // #4248: a count with a `)` after it and no `(`: clang keeps the count's hint (a loop must follow) and warns.
+        .name = "#pragma unroll's count with a stray parenthesis after it",
+        .argument = 10,
+        .expected = 48,
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long s = 0;\n"
+          "#pragma unroll 4)\n"
+          "    for (long i = 0; i < x; i++) s += i;\n"
+          "#pragma unroll 1)\n"
+          "    while (x > 3) x -= 1;\n"
+          "    return s + x;\n"
+          "}\n",
+    },
+    {
+        // #4248: a #pragma clang assume_nonnull region of objects, a record's member and an array: clang's _Nonnull
+        // pointers change nothing it makes.
+        .name = "#pragma clang assume_nonnull around objects and a record",
+        .argument = 10,
+        .expected = 70,
+        .loud = true,
+        .source =
+          "#pragma clang assume_nonnull begin\n"
+          "long *slot;\n"
+          "struct Pair\n"
+          "{\n"
+          "    long *first;\n"
+          "    long second;\n"
+          "};\n"
+          "static long table[3];\n"
+          "#pragma clang assume_nonnull end\n"
+          "static long local;\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Pair pair = { &local, x };\n"
+          "    slot = pair.first;\n"
+          "    *slot = x * 3;\n"
+          "    table[1] = *slot;\n"
+          "    return local + pair.second + table[1];\n"
+          "}\n",
+    },
+    {
+        // #4248: #pragma GCC poison of a name a macro defined before it expands to, and of one in a group #if 0 skips:
+        // clang reads neither from a file after the pragma, so neither is its error.
+        .name = "#pragma GCC poison of names only earlier macros and skipped groups hold",
+        .argument = 10,
+        .expected = 15,
+        .loud = true,
+        .source =
+          "#define OLD(x) (strange + (x))\n"
+          "#define ID(a) a\n"
+          "static long strange = 5;\n"
+          "#pragma GCC poison strange unused_name\n"
+          "#if 0\n"
+          "strange unused_name\n"
+          "#endif\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return ID(OLD(x));\n"
+          "}\n",
+    },
+    {
+        // #4248: #pragma pack(N) past 1 caps its records' members' alignment, an aligned attribute's too, not a record's
+        // own aligned attribute; a member off its type's alignment makes the record memory's to the ABI (called as its
+        // classes say it travels, as the packed records' program does); pack(0) is none.
+        .name = "#pragma pack of 2, 4, 8, 16 and 0",
+        .argument = 10,
+        .expected = INT64_C(2563783917),
+        .loud = true,
+        .source =
+          "#pragma pack(push, 2)\n"
+          "struct T { char c; long l; short s; int i; char d; };\n"
+          "#pragma pack(4)\n"
+          "struct A { char c; double d; long double e; };\n"
+          "struct B { char c; int i __attribute__((aligned(16))); };\n"
+          "#pragma pack(8)\n"
+          "struct E { char c; long double e; };\n"
+          "#pragma pack(16)\n"
+          "struct G { char c; long double e; };\n"
+          "#pragma pack(pop)\n"
+          "#pragma pack(2)\n"
+          "struct U { char c; struct { long x; } in; union { short s; long l; } u; };\n"
+          "struct P2 { char c; long l; };\n"
+          "struct Q2 { int a; int b; };\n"
+          "struct F2 { float f; double d; };\n"
+          "#pragma pack(0)\n"
+          "struct __attribute__((aligned(16))) C { char c; long l; };\n"
+          "typedef unsigned long long u64;\n"
+          "static long take(struct P2 p)\n"
+          "{\n"
+          "    return p.c + p.l;\n"
+          "}\n"
+          "static long pair(struct Q2 q)\n"
+          "{\n"
+          "    return q.a * 10 + q.b;\n"
+          "}\n"
+          "static struct P2 make(long x)\n"
+          "{\n"
+          "    struct P2 p = { 3, x };\n"
+          "    return p;\n"
+          "}\n"
+          "static struct P2 tilt(struct P2 p, int k)\n"
+          "{\n"
+          "    p.l += p.c + k;\n"
+          "    return p;\n"
+          "}\n"
+          "static struct Q2 sum(struct Q2 q, int k)\n"
+          "{\n"
+          "    q.a += q.b + k;\n"
+          "    return q;\n"
+          "}\n"
+          "static double spread(struct F2 f, int k)\n"
+          "{\n"
+          "    return f.f + f.d * 2 + k;\n"
+          "}\n"
+          "/* The same functions called as the ABI's classes say their arguments and results travel: a record with a member off\n"
+          "   its type's alignment is memory's, one whose members all are keeps their classes. */\n"
+          "typedef void* (*p2_in_memory)(void*, int, long, long, long, long, u64, u64);\n"
+          "typedef u64 (*q2_in_a_register)(u64, int);\n"
+          "typedef double (*f2_in_memory)(int, long, long, long, long, long, u64, u64);\n"
+          "static struct T table[3];\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct T t = { 1, x, 2, 3, 4 };\n"
+          "    struct A a = { 5, 1.5, 2.5L };\n"
+          "    struct U u = { 6, { x }, { .l = x + 1 } };\n"
+          "    struct P2 p = make(x);\n"
+          "    struct Q2 q = { 7, 8 };\n"
+          "\n"
+          "    // The layouts, each a digit or two of a sum no larger than a long.\n"
+          "    unsigned long h = 0;\n"
+          "    const unsigned long layout[] = {\n"
+          "        sizeof(struct T), sizeof(struct A), sizeof(struct B), sizeof(struct E), sizeof(struct G), sizeof(struct U),\n"
+          "        _Alignof(struct T), _Alignof(struct A), _Alignof(struct B), _Alignof(struct E), _Alignof(struct G), _Alignof(struct C),\n"
+          "        _Alignof(struct U), __builtin_offsetof(struct T, l), __builtin_offsetof(struct T, i), __builtin_offsetof(struct T, d),\n"
+          "        __builtin_offsetof(struct U, u),\n"
+          "    };\n"
+          "    for (unsigned i = 0; i < sizeof layout / sizeof layout[0]; i++)\n"
+          "    {\n"
+          "        h = h * 37u + layout[i];\n"
+          "    }\n"
+          "    long r = (long)(h % 1000000007u);\n"
+          "    for (long i = 0; i < 3; i++)\n"
+          "    {\n"
+          "        table[i].l = x * i;\n"
+          "        table[i].i = (int)i;\n"
+          "    }\n"
+          "    t.l += 1;\n"
+          "    long v = t.l + t.s + t.i + t.d + (long)(a.d * 2) + (long)(a.e * 2) + u.in.x + u.u.l + take(p) + pair(q) + table[2].l + table[1].i;\n"
+          "    struct P2 made = { 0, 0 };\n"
+          "    ((p2_in_memory)tilt)(&made, 9, 0, 0, 0, 0, (u64)5 | ((u64)x << 16), 0);\n"
+          "    v = v * 31 + made.l + made.c * 1000;\n"
+          "    v = v * 31 + (long)(((q2_in_a_register)sum)(((u64)6 << 32) | (u64)x, 7) & 0xffffffffu);\n"
+          "    union { struct F2 f; u64 words[2]; } bits = { { 0.5f, 0 } };\n"
+          "    bits.f.d = (double)x;\n"
+          "    v = v * 31 + (long)(((f2_in_memory)spread)(4, 0, 0, 0, 0, 0, bits.words[0], bits.words[1]) * 4);\n"
+          "    v = v * 31 + (long)(spread(bits.f, 3) * 4);\n"
+          "    return r + v * 7;\n"
           "}\n",
     },
     {
@@ -5512,6 +5771,83 @@
           "}\n",
     },
     {
+        // #4248: #pragma clang fp eval_method's double and extended, at file scope and a block's start: promoted
+        // operands, unary operators, conditional arms and constants; a compound assignment's and ++'s own type beside its
+        // promoted floating right operand; a double passed to a variadic function as a long double (a float still as a
+        // double). The value is clang's at -O0, at -O2 -fwrapv and under UBSan.
+        .name = "clang fp eval_method's double and extended evaluation",
+        .argument = 7,
+        .expected = 101827537,
+        .source =
+          "#define TYPE(e, t) _Generic((e), t: 1, default: 0)\n"
+          "static long inspect(int n, ...)\n"
+          "{\n"
+          "    __builtin_va_list ap;\n"
+          "    __builtin_va_start(ap, n);\n"
+          "    double f = __builtin_va_arg(ap, double);\n"
+          "    long double d = __builtin_va_arg(ap, long double);\n"
+          "    __builtin_va_end(ap);\n"
+          "    return (long)(f * 8) + (long)(d - 9007199254740992.0L);\n"
+          "}\n"
+          "#pragma clang fp eval_method(double)\n"
+          "static const double folded = 16777216.0f + 1.0f;\n"
+          "static long by_double(long x)\n"
+          "{\n"
+          "    volatile float a = 16777216.0f, b = 1.0f;\n"
+          "    float c = a, e = a, p = a;\n"
+          "    c += 1;\n"
+          "    e += b;\n"
+          "    float q = p++;\n"
+          "    double s = a + b;\n"
+          "    double neg = -(a + b);\n"
+          "    double arm = x ? a + b : b;\n"
+          "    volatile long big = 16777217;\n"
+          "    volatile float zero = 0.0f;\n"
+          "    float m = 3.0f;\n"
+          "    m *= big;\n"
+          "    int k = 16777217;\n"
+          "    k += zero;\n"
+          "    return (long)(s - 16777216.0) + (long)(c - 16777216.0f) * 2 + (long)(e - 16777216.0f) * 4 + (long)(q - p + 1.0f) * 8 +\n"
+          "           (long)(folded - 16777216.0) * 16 + (neg < -16777216.5) * 32 + (long)(arm - (x ? 16777216.0 : 0.0)) * 64 +\n"
+          "           (TYPE(a + b, double) & TYPE(-a, double) & TYPE(x ? a : b, double) & TYPE(x ? 1 : b, double) & TYPE(1 ? a : 2, double) &\n"
+          "            TYPE((a, b), float) & (sizeof(a * b) == 8)) * 128 + (m == 50331648.0f) * 256 + (k == 16777217) * 512;\n"
+          "}\n"
+          "#pragma clang fp eval_method(extended)\n"
+          "static double fixed(double v)\n"
+          "{\n"
+          "    return v;\n"
+          "}\n"
+          "static long by_extended(long x)\n"
+          "{\n"
+          "    volatile double a = 9007199254740992.0, b = 1.0;\n"
+          "    volatile float f = (float)x / 4.0f;\n"
+          "    double c = a, e = a;\n"
+          "    c += 1;\n"
+          "    e += b;\n"
+          "    long double s = a + b;\n"
+          "    long double t = fixed(a + 1.0) - a;\n"
+          "    long double arm = x ? a + b : a;\n"
+          "    volatile long wide = 9007199254740993;\n"
+          "    double w = 3.0;\n"
+          "    w *= wide;\n"
+          "    return (long)(s - a) + (long)(c - a) * 2 + (long)(e - a) * 4 + (long)t * 8 + (long)(arm - a) * 16 + inspect(2, f, a) * 32 +\n"
+          "           (TYPE(+f, long double) & TYPE(a * b, long double) & TYPE(x ? f : a, long double) & (sizeof(f + f) == 16)) * 4096 +\n"
+          "           (w == 27021597764222976.0) * 8192;\n"
+          "}\n"
+          "#pragma clang fp eval_method(source)\n"
+          "long run(long x)\n"
+          "{\n"
+          "    float g = (float)x;\n"
+          "    long r = TYPE(g + g, float);\n"
+          "    {\n"
+          "#pragma clang fp eval_method(double)\n"
+          "        r += TYPE(g + g, double) * 2;\n"
+          "    }\n"
+          "    r += TYPE(g + g, float) * 4;\n"
+          "    return by_double(x) * 100000 + by_extended(x) * 10 + r;\n"
+          "}\n",
+    },
+    {
         .name = "pragma pack caps explicit member alignment and keeps record alignment",
         .argument = 7,
         .expected = 17,
@@ -6431,6 +6767,48 @@
           "    r += (p != 0) + (p == (long*)0) * 2 + (0 == p) * 4 + (p == c) * 8;\n"
           "    return r * 100 + (long)__builtin_offsetof(struct T, d[1].c[1]) + (long)__builtin_offsetof(struct T, b[2]);\n"
           "}\n",
+    },
+    {
+        .name = "__builtin_prefetch's integer constant expressions stay on the path (#4290)",
+        .argument = 5,
+        .expected = 6,
+        .source_path = "tests/tape/prefetch-operands/valid-controls.c",
+    },
+    {
+        .name = "a compare-exchange of an object with itself as the expected object: a success leaves the desired value (#4294)",
+        .argument = 5,
+        .expected = 81,
+        .source_path = "tests/tape/atomic-compare-exchange/aliased-success.c",
+    },
+    {
+        .name = "a one-byte compare-exchange of an object with itself: a success leaves the desired value (#4294)",
+        .argument = 5,
+        .expected = 81,
+        .source_path = "tests/tape/atomic-compare-exchange/aliased-success-narrow.c",
+    },
+    {
+        .name = "a 16-byte compare-exchange of an object with itself: a success leaves the desired value, through cmpxchg16b (#4294)",
+        .argument = 5,
+        .expected = 81,
+        .source_path = "tests/tape/atomic-compare-exchange/aliased-success-wide.c",
+    },
+    {
+        .name = "a failed compare-exchange writes the object's value to the expected object, and leaves the object (#4294)",
+        .argument = 5,
+        .expected = 6060,
+        .source_path = "tests/tape/atomic-compare-exchange/failure-scalar.c",
+    },
+    {
+        .name = "a 16-byte compare-exchange's failure writes the object's value to the expected object, through cmpxchg16b (#4294)",
+        .argument = 5,
+        .expected = 6060,
+        .source_path = "tests/tape/atomic-compare-exchange/failure-wide.c",
+    },
+    {
+        .name = "a 16-byte compare-exchange's success with a separate expected object leaves that object (#4294)",
+        .argument = 5,
+        .expected = 99051,
+        .source_path = "tests/tape/atomic-compare-exchange/success-distinct-wide.c",
     },
     {
         .name = "a tag redeclared in nested and sibling blocks: each new definition is its block's, and a closed block's binding is restored (#4378)",
