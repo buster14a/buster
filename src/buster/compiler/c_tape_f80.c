@@ -339,8 +339,11 @@ static __attribute__((noinline)) void tape_cc_convert_f80(TapeCC* cc, TapeValue*
         }
         else if (v->kind == TAPE_VALUE_IMM)
         {
+            // (Exact, it folds in the program's environment too; in __builtin_constant_p's argument there, clang's code
+            // for it is a constrained extension, TapeCC.fp_folded.)
             v->imm = tape_cc_f80_constant(cc, tape_cc_imm_long_double(cc, v, from));
             v->flags = 0;
+            cc->fp_folded |= (uint32_t)(cc->fp_query != 0);
         }
         else
         {
@@ -351,6 +354,11 @@ static __attribute__((noinline)) void tape_cc_convert_f80(TapeCC* cc, TapeValue*
     else if (!tape_class_in(to, BUSTER_TAPE_CLASSES_ARITHMETIC))
     {
         tape_cc_bail(cc, "a conversion of a long double to a type that isn't arithmetic");
+    }
+    else if (__builtin_expect(cc->fp_query != 0, 0) && v->kind == TAPE_VALUE_IMM)
+    {
+        // (__builtin_constant_p's argument in the program's environment, #4248: clang folds an exact conversion.)
+        tape_cc_bail(cc, "a long double constant's conversion in __builtin_constant_p's argument under FENV_ACCESS or strict exceptions");
     }
     else if (v->kind == TAPE_VALUE_IMM && !tape_cc_fp_runtime(cc))
     {
@@ -461,6 +469,11 @@ static __attribute__((noinline)) void tape_cc_binary_f80(TapeCC* cc, uint32_t to
     else if (!compare && !arithmetic)
     {
         tape_cc_bail(cc, "an operator that floating operands don't have");
+    }
+    else if (__builtin_expect(cc->fp_query != 0, 0) && a->kind == TAPE_VALUE_IMM && b->kind == TAPE_VALUE_IMM)
+    {
+        // (__builtin_constant_p's argument in the program's environment, #4248: clang folds an exact result.)
+        tape_cc_bail(cc, "a long double operation of constants in __builtin_constant_p's argument under FENV_ACCESS or strict exceptions");
     }
     else if (a->kind == TAPE_VALUE_IMM && b->kind == TAPE_VALUE_IMM && !tape_cc_fp_runtime(cc))
     {

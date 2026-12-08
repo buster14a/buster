@@ -1145,7 +1145,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
     // clang doesn't know or whose name is a macro's macro, __FLT_EVAL_METHOD__ after an evaluation method (clang's
     // error where the method holds), a word after STDC's switch and an option named twice (clang's errors), a pop with
     // nothing pushed and a STDC pragma without its switch (clang's warnings, nothing under -w), and what clang answers by
-    // the environment at run time: a floating constant's truth and __builtin_constant_p.
+    // the environment at run time: a floating constant's truth (outside __builtin_constant_p's argument).
     {
         .name = "a STDC FENV_ACCESS after a statement (clang's error)",
         .source = "long run(long x)\n{\n    x += 1;\n#pragma STDC FENV_ACCESS ON\n    return x;\n}\n",
@@ -1357,10 +1357,55 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "#pragma GCC poison x\n#pragma GCC poison x\nlong run(long y)\n{\n    return y;\n}\n",
         .reason = "poisoned, read from a file after the pragma",
     },
+    // __builtin_constant_p's arguments in the program's floating-point environment that the path doesn't answer as clang
+    // does (#4248): a constant folded in code that isn't kept (sizeof isn't among the live argument's tokens), whose fold
+    // may not be exact; a double product or quotient near the subnormal range; a constant after a comma's left operand
+    // that isn't one, where the argument folded a floating operation (clang's code for it may be a constrained one); a
+    // long double operation or conversion of constants.
     {
-        .name = "__builtin_constant_p under strict exceptions",
-        .source = "#pragma clang fp exceptions(strict)\nlong run(long x)\n{\n    return x + __builtin_constant_p(1.0 / 3.0);\n}\n",
-        .reason = "__builtin_constant_p under FENV_ACCESS",
+        .name = "__builtin_constant_p of a constant folded in code that isn't kept, under strict exceptions",
+        .source = "#pragma clang fp exceptions(strict)\nlong run(long x)\n{\n    return x + __builtin_constant_p(sizeof(x) / 3.0);\n}\n",
+        .reason = "whose fold the path doesn't know exact",
+    },
+    {
+        .name = "__builtin_constant_p of a tiny double product under FENV_ACCESS",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return x + __builtin_constant_p(1e-300 * 0.5);\n}\n",
+        .reason = "a tiny double product",
+    },
+    {
+        .name = "__builtin_constant_p of a folded constant after a comma under FENV_ACCESS",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return x + __builtin_constant_p((x, 1.0 / 2.0));\n}\n",
+        .reason = "whose argument folded a floating operation",
+    },
+    {
+        .name = "__builtin_constant_p of a tiny double quotient under FENV_ACCESS",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return x + __builtin_constant_p(1e-300 / 3.0);\n}\n",
+        .reason = "a tiny double quotient",
+    },
+    {
+        .name = "__builtin_constant_p of a floating constant's conversion after a comma under FENV_ACCESS",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return x + __builtin_constant_p((x, (float)0.5));\n}\n",
+        .reason = "whose argument folded a floating operation",
+    },
+    {
+        .name = "__builtin_constant_p of a floating constant's truth after a comma under FENV_ACCESS",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return x + __builtin_constant_p((x, !0.5));\n}\n",
+        .reason = "whose argument folded a floating operation",
+    },
+    {
+        .name = "__builtin_constant_p of a long double extension after a comma under FENV_ACCESS",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return x + __builtin_constant_p((x, (long double)0.5));\n}\n",
+        .reason = "whose argument folded a floating operation",
+    },
+    {
+        .name = "__builtin_constant_p of a long double operation of constants under FENV_ACCESS",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return x + __builtin_constant_p(1.0L / 4.0L);\n}\n",
+        .reason = "a long double operation of constants",
+    },
+    {
+        .name = "__builtin_constant_p of a long double constant's conversion under FENV_ACCESS",
+        .source = "#pragma STDC FENV_ACCESS ON\nlong run(long x)\n{\n    return x + __builtin_constant_p((double)0.5L);\n}\n",
+        .reason = "a long double constant's conversion",
     },
     {
         .name = "a logical operator's constant operand other than 0 or 1 (-Wconstant-logical-operand)",
@@ -4452,6 +4497,87 @@ static bool tape_test_fp_pragmas(const TapeTestPaths* paths)
     return ok;
 }
 
+// __builtin_constant_p in the program's floating-point environment (#4248): an argument without an effect is compiled
+// into kept code (tape_cc_constant_p_live), so that its operations raise their flags at run time, and answers clang's
+// way, 1 where its evaluator folds the argument (each floating operation exact, a NaN's, an ordered comparison, a cast
+// to an integer or a _Bool), else whether the argument's code is a constant: after a comma's left operand that isn't
+// one, a literal or a nested query's answer. Each query's four bits are its answer and the flags its argument raised
+// (4 inexact, 2 division by zero, 1 invalid); a query outside the environment folds 1.0 / 3.0 again; the strict
+// function's are under float_control(except, on). The run's value is clang's at -O0, at -O2 -fwrapv and under UBSan,
+// with the same environment.
+static bool tape_test_fp_constant_p(const TapeTestPaths* paths)
+{
+    static const char name[] = "__builtin_constant_p in the floating-point environment";
+    static const char source[] =
+        "typedef long (*Environment)(long);\n"
+        "\n"
+        "#define QUERY(e) (environment(0), answer = __builtin_constant_p(e), result = result * 16 + answer * 8 + code(environment(1)))\n"
+        "\n"
+        "static long code(long flags)\n"
+        "{\n"
+        "    return (flags & 1) | (flags >> 1 & 2) | (flags >> 3 & 4);\n"
+        "}\n"
+        "\n"
+        "#pragma float_control(except, on, push)\n"
+        "static long strict(Environment environment, double x)\n"
+        "{\n"
+        "    long result = 0;\n"
+        "    long answer = 0;\n"
+        "    QUERY(x / 3.0 + 1.0 / 4.0);\n"
+        "    QUERY(1.0 / 4.0 + 2.0);\n"
+        "    QUERY((long double)0.1);\n"
+        "    QUERY(x * 0.0 + 0.5);\n"
+        "    return result;\n"
+        "}\n"
+        "#pragma float_control(pop)\n"
+        "\n"
+        "long run(long address)\n"
+        "{\n"
+        "    Environment environment = (Environment)address;\n"
+        "    long result = 0;\n"
+        "    long answer = 0;\n"
+        "    long first = 0;\n"
+        "    {\n"
+        "#pragma STDC FENV_ACCESS ON\n"
+        "        QUERY(1.0 / 2.0 + 0.25);\n"
+        "        QUERY(1.0 / 3.0);\n"
+        "        QUERY((double)0.1f);\n"
+        "        QUERY((float)0.1);\n"
+        "        QUERY((int)1.5);\n"
+        "        QUERY(__builtin_constant_p(1.0 / 3.0));\n"
+        "        QUERY(__builtin_constant_p(1.0 / 3.0) + 1);\n"
+        "        QUERY(0.0 / 0.0);\n"
+        "        QUERY(1.0 / 0.0);\n"
+        "        QUERY((0.0 / 0.0) < 1.0);\n"
+        "        QUERY(0.5 < 1.0 && 0.25 != 0.0);\n"
+        "        QUERY(1e-310 + 1e-310);\n"
+        "        QUERY(0.1f + 0.2f);\n"
+        "        QUERY((float)(1 << 25 | 1));\n"
+        "        QUERY(-(1.0 / 3.0));\n"
+        "        first = result;\n"
+        "        result = 0;\n"
+        "        QUERY((double)(1L << 60 | 1) * 2.0);\n"
+        "        QUERY(0.5f * 0.25f);\n"
+        "        QUERY(1e300 * 1e300);\n"
+        "        QUERY((_Bool)(1.0 / 3.0));\n"
+        "        QUERY(0.1 * 3.0);\n"
+        "        QUERY(0.1 + 0.2);\n"
+        "        QUERY(1e-200 * 1e-200);\n"
+        "        QUERY((answer, 1));\n"
+        "        QUERY((answer, 0.5));\n"
+        "        QUERY((answer, __builtin_constant_p(1.0 / 2.0)));\n"
+        "    }\n"
+        "    QUERY(1.0 / 3.0);\n"
+        "    result = result * 65536 + strict(environment, (double)result);\n"
+        "    return first ^ result << 1;\n"
+        "}\n";
+    uint64_t size = 0;
+    uint8_t* const object = tape_test_write(paths->source, source, sizeof(source) - 1u) ? tape_test_objects(paths, name, &size) : NULL;
+    const bool ok = object != NULL && tape_test_call(object, size, name, (int64_t)(uintptr_t)tape_test_fp_environment, 90283397599466820);
+    free(object);
+    return ok;
+}
+
 #define BUSTER_TAPE_TEST_FUNCTIONS 1500u
 
 // The search directories' lists (#3743, front_directory_list): five directories searched in turn, every one of them
@@ -7215,6 +7341,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         ok = tape_test_narrow_call(&paths);
         ok = tape_test_fp_pragmas(&paths) && ok;
+        ok = tape_test_fp_constant_p(&paths) && ok;
         ok = tape_test_volatile(&paths, cross_check) && ok;
     }
     for (uint32_t i = 0; i < sizeof(tape_test_cases) / sizeof(tape_test_cases[0]) && started; i += 1)

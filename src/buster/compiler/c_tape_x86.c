@@ -725,6 +725,12 @@ struct TapeCC
     // 1 while the innermost constant expression is __builtin_constant_p's argument: its commas are the answer's
     // (TapeCC.unseen), not a constant initializer's (tape_expr_comma).
     uint32_t constant_p;
+    // Nonzero while __builtin_constant_p's argument is compiled into kept code in the program's floating-point
+    // environment (#4248, tape_cc_constant_p_live): a floating operation of constants folds where its result is exact.
+    uint32_t fp_query;
+    // 1 once such an argument folded a floating operation, conversion or truth (tape_fp_exact): clang's code for it is
+    // a constrained operation, whose value isn't a constant (tape_cc_constant_p).
+    uint32_t fp_folded;
     // What the full pipeline's checks ask of an operation's place (#3820): code no path reaches is quiet where a
     // statement after a return or a jump, or a branch a constant condition never takes, is (clang's
     // DiagRuntimeBehavior); a condition's constant, for the statements' reachability (BUSTER_TAPE_CONDITION_*).

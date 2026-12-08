@@ -1212,18 +1212,30 @@ is one test where the code is hot, without a branch inside, and a cold function 
   joins); constant expressions fold in it. A compound assignment promotes its right operand alone and `++` and `--`
   neither (`tape_cc_binary_held`), so `f += 1` adds floats where `f = f + 1` adds doubles; a variadic argument that is a
   double goes as a long double under extended (a float still as a double, clang's default argument promotion after
-  the promotion). After the first such pragma `__FLT_EVAL_METHOD__` is a builtin whose use leaves
+  the promotion). `__builtin_constant_p` there answers as clang's evaluator and code do: an argument whose tokens are
+  constants, local arithmetic objects that are neither const nor volatile, operators but assignments, `++` and `--`,
+  casts to arithmetic types, nested queries and parentheses that aren't a call's (`tape_cc_constant_p_live`) is
+  compiled into kept code (`TapeCC.fp_query`), whose operations raise their flags at run time, and a floating operation
+  of constants folds there where clang's evaluator folds it: an exact result, an ordered comparison, a NaN's result, a
+  cast to an integer or a `_Bool`, a constant's truth (`tape_fp_exact`, `tape_fp_convert_exact`). A constant is 1; after
+  a comma's left operand that isn't one it is clang's code's constant (a literal, a nested query's answer), which the
+  path tells only where nothing in the argument folded a floating operation (`TapeCC.fp_folded`). Any other argument
+  is read into code that isn't kept as elsewhere, and leaves where it would answer 1 (its fold may not be exact).
+  After the first such pragma `__FLT_EVAL_METHOD__` is a builtin whose use leaves
   (`front_flt_eval_refuse`): its expansion where a method holds is clang's error, and the path doesn't tell where the
   pragma's scope ends. What leaves: such a pragma anywhere else, tokens after STDC's switch, an option named twice
   (clang's errors); an evaluation method clang doesn't know or a macro's macro for it, after the unit defined or
   undefined `__FLT_EVAL_METHOD__`, and a conditional of an integer arm and a floating one under extended; maytrap,
   reassociation, reciprocals, precise off, a macro's name among clang fp's or float_control's other words; a pop with
   nothing pushed (`-Wignored-pragmas`) and a STDC pragma without its
-  switch (clang's warning; under `-w` it is dropped), both taken under `-w`; a floating constant's truth and
-  `__builtin_constant_p` in that state (clang answers them by the constant evaluator's rules for the run-time
-  environment); and an intrinsic header's function in a unit where a pragma changed the state. `test-tape`'s program
+  switch (clang's warning; under `-w` it is dropped), both taken under `-w`; a floating constant's truth in that state
+  outside `__builtin_constant_p`'s argument; in that argument, a double product or quotient near the subnormal range
+  (whose exactness the path doesn't read), a long double operation or conversion of constants, a constant after a
+  comma where the argument folded a floating operation, and a constant of an argument read into code that isn't kept;
+  and an intrinsic header's function in a unit where a pragma changed the state. `test-tape`'s program
   (`tape_test_fp_pragmas`) reads the flags each operation raised and the rounding it found through a function of the
-  test's own, against clang's value; another checks each evaluation method's types, values and calls.
+  test's own, against clang's value; another (`tape_test_fp_constant_p`) each query's answer and the flags its argument
+  raised; a third checks each evaluation method's types, values and calls.
 - **`#pragma clang assume_nonnull`** (#4248, `front_pragma_nonnull`): a begin and its end in the main file, at file
   scope, are a `TAPE_PRAGMA_NONNULL` token that sets `TapeCC.nonnull`. Clang makes a region's pointers `_Nonnull`, which
   changes no code; its `-Wnonnull` then speaks of a null passed to such a function's parameter or returned from it,
@@ -1353,7 +1365,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   the full pipeline 0), and a constant after a comma's left operand that isn't a constant or a volatile read the
   code that isn't kept skipped (`TapeCC.unseen`: clang's fold stops there, and the full pipeline then answers 0 for
   a pointer and for an effect). In a type's constant (an array's size, an enumerator's value) it leaves with that
-  reader's reason. `-Wunsequenced` doesn't visit the argument, as clang's check doesn't (`c_tape_sequence.c`).
+  reader's reason. `-Wunsequenced` doesn't visit the argument, as clang's check doesn't (`c_tape_sequence.c`). In the
+  program's floating-point environment an argument without an effect is code that is kept (#4248, "Floating-point
+  pragmas" above).
 - **Unevaluated strings**: clang reads a `_Static_assert`'s message and an attribute's string arguments unevaluated
   (`ParseUnevaluatedStringLiteralExpression`). A numeric escape there (`\x`, octal, `\0`) is its error, and an
   encoding prefix (`L`, `u`, `U`, `u8`) its `-Winvalid-unevaluated-string`; simple escapes and universal character
