@@ -13507,11 +13507,22 @@ static bool check_driver_provisional_check(CheckProgramSelection* provisional, c
 // cache, which hears every event: a node whose bit is clear must be undecided by all of them and fire no event. One line
 // on stderr: the nodes, those whose bit is set and those some form decides or fires an event at; the same of the
 // conditions (the CONDITION nodes and those first operands); and `unsound`, the nodes with a clear bit that a form
-// decided, which fails the compile where it isn't 0.
-static bool check_driver_branch_truth_census(const CheckProgram* program)
+// decided, which fails the compile where it isn't 0. Then `memo`, the questions a fold through one memo of the walks for
+// the whole unit (check_cfg_try_memo, #4414) answers otherwise than the fold without one, which fails it too, and
+// `steps`, the walks' steps those memo questions took (check_cfg_walk_steps): a left-associative chain's must grow with
+// its length, not 64 by 64 an operator.
+static bool check_driver_branch_truth_census(const CheckProgram* program, Arena* scratch)
 {
     const CheckGraph* graph = &program->input->graph;
     const uint32_t count = graph->count;
+    const uint64_t mark = scratch->length;
+    uint8_t* memo = count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count) : NULL;
+    if (memo != NULL)
+    {
+        memset(memo, 0, count);
+    }
+    uint32_t remembered = count != 0 && memo == NULL ? 1u : 0u;
+    uint64_t steps = 0;
     uint32_t kept = 0;
     uint32_t decided = 0;
     uint32_t conditions = 0;
@@ -13527,11 +13538,13 @@ static bool check_driver_branch_truth_census(const CheckProgram* program)
         bool truth = false;
         CheckCfgObserver observer = { 0 };
         const bool own = check_program_branch_fold(program, node, node, &truth);
+        const bool own_truth = truth;
         const bool bare = check_cfg_try(program, node, node, true, &observer) != BUSTER_CHECK_CFG_UNKNOWN;
         const bool enclosed = check_cfg_try(program, node, node, false, &observer) != BUSTER_CHECK_CFG_UNKNOWN;
         const bool found = own || bare || enclosed || observer.count != 0;
         const bool bit = check_program_decidable(program, node);
         const bool operand_found = operand < count && check_program_branch_fold(program, node, operand, &truth);
+        const bool operand_truth = truth;
         const bool operand_bit = operand < count && check_program_decidable(program, operand);
         const bool condition = op == CHECK_OP_CONDITION;
         events += observer.count;
@@ -13541,10 +13554,27 @@ static bool check_driver_branch_truth_census(const CheckProgram* program)
         condition_kept += (condition && bit ? 1 : 0) + (operand_bit ? 1 : 0);
         condition_decided += (condition && own ? 1 : 0) + (operand_found ? 1 : 0);
         unsound += (found && !bit ? 1 : 0) + (operand_found && !operand_bit ? 1 : 0);
+        // The same questions through the unit's memo, as the common warnings ask them, in node order.
+        if (memo != NULL)
+        {
+            bool memo_truth = false;
+            const uint64_t before = check_cfg_walk_steps;
+            const bool own_memo = check_program_branch_fold_memo(program, node, node, memo, &memo_truth);
+            remembered += own_memo != own || (own && memo_truth != own_truth) ? 1u : 0u;
+            if (operand < count)
+            {
+                const bool operand_memo = check_program_branch_fold_memo(program, node, operand, memo, &memo_truth);
+                remembered += operand_memo != operand_found || (operand_found && memo_truth != operand_truth) ? 1u : 0u;
+            }
+            steps += check_cfg_walk_steps - before;
+        }
     }
-    fprintf(stderr, "branch-truth-census\tnodes\t%u\tkept\t%u\tdecided\t%u\tevents\t%u\tconditions\t%u\tkept\t%u\tdecided\t%u\tbits\t%d\tunsound\t%u\n", count, kept, decided,
-            events, conditions, condition_kept, condition_decided, program->decidable != NULL, unsound);
-    return unsound == 0;
+    arena_pop_to(scratch, mark);
+    fprintf(stderr,
+            "branch-truth-census\tnodes\t%u\tkept\t%u\tdecided\t%u\tevents\t%u\tconditions\t%u\tkept\t%u\tdecided\t%u\tbits\t%d\tunsound\t%u\tmemo\t%u\tsteps\t%llu\n",
+            count, kept, decided, events, conditions, condition_kept, condition_decided, program->decidable != NULL, unsound, remembered,
+            (unsigned long long)steps);
+    return unsound == 0 && remembered == 0;
 }
 
 // --selection-census's builtins (#2536's step 2.2c.3, part 2), a line of its own: the exact selection's builtins
@@ -17309,7 +17339,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     {
                         if (command->branch_truth_census && program.status == CHECK_PROGRAM_OK)
                         {
-                            result = check_driver_branch_truth_census(&program) ? result : 1;
+                            result = check_driver_branch_truth_census(&program, scratch) ? result : 1;
                         }
                         // A repaired view keeps complete original statements alone; a prefix keeps its original
                         // lookahead for warnings deferred to its final body's end (CheckCommonView, #2406).
