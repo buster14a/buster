@@ -1935,6 +1935,25 @@ static void asm_operand(AsmParser* parser, uint32_t end, bool branch, X86Operand
     const uint32_t location = parser->tokens[parser->at].start;
     bool immediate = false;
     bool indirect = false;
+    // GCC's Intel output wraps a sized operand in brackets (#4542: `call [QWORD PTR "aSyscall"[rip+56]]`, its call
+    // through a table's member), which GNU as reads as the operand inside them. Read that operand up to the bracket
+    // that closes the first, which must follow it; decorations may come after.
+    uint32_t closer = 0;
+    if (parser->options.intel && parser->at + 2 < end && parser->tokens[parser->at].kind == '[' && asm_is_case(parser, parser->at + 2, "ptr"))
+    {
+        uint32_t depth = 0;
+        for (uint32_t i = parser->at; closer == 0 && i < end; i += 1)
+        {
+            depth += parser->tokens[i].kind == '[';
+            depth -= parser->tokens[i].kind == ']';
+            closer = depth == 0 ? i : 0;
+        }
+    }
+    if (closer != 0)
+    {
+        parser->at += 1;
+        end = closer;
+    }
     if (!parser->options.intel)
     {
         indirect = asm_take(parser, '*');
@@ -2051,6 +2070,10 @@ static void asm_operand(AsmParser* parser, uint32_t end, bool branch, X86Operand
             asm_intel_address(parser, end, operand, &address);
             *expression = asm_combine(parser, *expression, address, '+', location);
         }
+    }
+    if (closer != 0)
+    {
+        asm_expect(parser, ']', "unclosed address");
     }
     if (segment != 0 && operand->kind != X86_OPERAND_MEMORY)
     {
