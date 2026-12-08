@@ -2736,6 +2736,21 @@ static __m512i ir_gather32(const uint32_t* base, __mmask16 lanes, __m512i index)
     return result;
 }
 
+// Bytes by unsigned indices of 3 or more: each lane gathers the four bytes that end with its own, which reads nothing
+// past the array, and keeps the last. The index is signed, so a lane whose four bytes start at 2^31 or later is gathered
+// from the array's upper half. The other lanes are zero.
+static inline __attribute__((always_inline)) __m512i ir_gather_bytes(const uint8_t* base, __mmask16 lanes, __m512i index)
+{
+    const __m512i ending = _mm512_sub_epi32(index, _mm512_set1_epi32(3));
+    const __mmask16 upper = lanes & _mm512_movepi32_mask(ending);
+    __m512i bytes = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes & (__mmask16)~upper, ending, base, 1);
+    if (upper != 0)
+    {
+        bytes = _mm512_mask_i32gather_epi32(bytes, upper, _mm512_xor_si512(ending, _mm512_set1_epi32(INT32_MIN)), base + (UINT64_C(1) << 31), 1);
+    }
+    return _mm512_maskz_srli_epi32(lanes, bytes, 24);
+}
+
 // An opcode table's (BUSTER_IR_OP_TABLE bytes) entries of 16 opcodes, one vpermi2b of its two halves.
 static __m512i ir_lookup_bytes(const uint8_t* table, __m128i op)
 {
@@ -2744,9 +2759,8 @@ static __m512i ir_lookup_bytes(const uint8_t* table, __m128i op)
 
 // The types of one operand column's `valid` lanes, and zero in the others. `low` and `high` hold the 128 types from
 // `base`, which end with the batch's own; `head` and `second` hold the function's first 128, its parameters', its
-// entry's constants' and its first frame slots' addresses'. A value in neither is past the first 128, so the four bytes
-// that end with its type are the column's own: one gather of them for all such lanes, which reads no padding (#3449).
-// The gather's index is signed, so a value from 2^31 + 3 on is gathered from the column's upper half.
+// entry's constants' and its first frame slots' addresses'. A value in neither is past the first 128: one gather of
+// the column's bytes for all such lanes (ir_gather_bytes, #3449).
 static __m512i ir_operand_types(const IrFunction* f, __m512i low, __m512i high, __m512i head, __m512i second, uint32_t base, __m512i value, __mmask16 valid)
 {
     // A function of at most 128 instructions has all its types in the window, from 0.
@@ -2761,14 +2775,7 @@ static __m512i ir_operand_types(const IrFunction* f, __m512i low, __m512i high, 
         const __mmask16 far = outside & ~early;
         if (far != 0)
         {
-            const __m512i ending = _mm512_sub_epi32(value, _mm512_set1_epi32(3));
-            const __mmask16 upper = far & _mm512_movepi32_mask(ending);
-            __m512i bytes = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), far & ~upper, ending, f->type, 1);
-            if (upper != 0)
-            {
-                bytes = _mm512_mask_i32gather_epi32(bytes, upper, _mm512_xor_si512(ending, _mm512_set1_epi32(INT32_MIN)), f->type + (UINT64_C(1) << 31), 1);
-            }
-            result = _mm512_mask_srli_epi32(result, far, bytes, 24);
+            result = _mm512_mask_mov_epi32(result, far, ir_gather_bytes(f->type, far, value));
         }
     }
     return result;
@@ -2940,6 +2947,184 @@ static __mmask16 ir_check_batch(const IrFunction* f, __m512i head, __m512i initi
     return active & (bad | ~proved);
 }
 
+// A function without parameters, or whose calls have no fixed ones, has no array of their types (ir_create), and a
+// masked load of no byte from no address takes a microcode assist: such a load is from these bytes instead.
+static const uint8_t ir_no_types[64];
+
+// The exact check of the `lanes` of the 16 rows from `first`, for the rows no vector form below decides: whether one
+// fails. The batch proved the columns of the `checked` lanes.
+static __attribute__((noinline)) bool ir_check_lanes(const IrFunction* f, uint32_t first, uint32_t lanes, uint32_t checked)
+{
+    bool failed = false;
+    while (!failed && lanes != 0)
+    {
+        const uint32_t lane = (uint32_t)__builtin_ctz(lanes);
+        lanes &= lanes - 1;
+        failed = ir_check_instruction(f, first + lane, ((checked >> lane) & 1) != 0).error != IR_OK;
+    }
+    return failed;
+}
+
+// The first error of rows [first, end), by the exact check of each row and of its place in its block; `block` is the
+// one that holds `first`. It names the error of a chunk in which the vector checks found one: they say only that a
+// row fails.
+static __attribute__((noinline)) IrCheck ir_check_rows_exact(const IrFunction* f, uint32_t first, uint32_t end, uint32_t block)
+{
+    IrCheck check = ir_check(IR_OK, BUSTER_IR_NONE, 0);
+    for (uint32_t i = first; check.error == IR_OK && i < end; i += 1)
+    {
+        check = ir_check_instruction(f, i, false);
+        const bool last = i + 1 == f->block_offsets[block + 1];
+        if (check.error == IR_OK && last != (ir_terminator_table[f->op[i]] != 0))
+        {
+            check = ir_check(IR_ERROR_TERMINATOR, i, 0);
+        }
+        block += last;
+    }
+    return check;
+}
+
+// Whether call `i`, whose columns the batch proved, follows its rule (IR_RULE_CALL): its table entry's fields one by
+// one, and its arguments 16 at a time, each a value of its parameter's type (a variadic call's later arguments have
+// none). Their types come from the 128 that end with the call's own, the function's first 128 (`head` and `second`), or
+// a gather (ir_operand_types). A call that passes or returns an aggregate by value (IrCall.abi) is not proved here: the
+// caller gives it the exact check.
+static inline __attribute__((always_inline)) bool ir_call_proved(const IrFunction* f, __m512i head, __m512i second, uint32_t i)
+{
+    const uint32_t a = f->a[i];
+    const uint32_t b = f->b[i];
+    bool proved = false;
+    if (b < f->call_count)
+    {
+        const IrCall* call = &f->calls[b];
+        const bool indirect = f->op[i] == IR_CALL_INDIRECT;
+        const bool placed = (call->row | call->body) != 0;
+        // An indirect call's a is an operand, which the batch proved a row; a direct call's is a symbol, or 0.
+        const bool pointer = f->type[indirect ? a : 0] == IR_PTR;
+        const bool callee = indirect ? !placed & pointer : placed ? a == 0 : (a != 0) & (a < f->symbol_count);
+        proved = callee & (call->abi == 0) & (call->result_type == f->type[i]) & (f->c[i] == BUSTER_IR_NONE);
+        const uint32_t count = call->argument_count;
+        const uint32_t base = i + 1 > 2 * 64 ? i + 1 - 2 * 64 : 0;
+        const __m512i types_low = base == 0 ? head : _mm512_loadu_si512(f->type + base);
+        const __m512i types_high = base == 0 ? second : _mm512_loadu_si512(f->type + base + 64);
+        const uint8_t* fixed_types = f->call_type_count != 0 ? f->call_types : ir_no_types;
+        __mmask16 failed = 0;
+        for (uint32_t p = 0; p < count; p += BUSTER_IR_VECTOR_COUNT)
+        {
+            const uint32_t remaining = count - p;
+            const __mmask16 held = remaining >= BUSTER_IR_VECTOR_COUNT ? (__mmask16)0xffff : (__mmask16)((1u << remaining) - 1u);
+            const __m512i value = _mm512_maskz_loadu_epi32(held, f->extra + call->argument_first + p);
+            const __mmask16 defined = held & _mm512_cmplt_epu32_mask(value, _mm512_set1_epi32((int)f->instruction_count));
+            // An argument that is no row has no type here, as one whose row has none.
+            const __m512i type = ir_operand_types(f, types_low, types_high, head, second, base, value, defined);
+            const __mmask16 typed = _mm512_cmpneq_epi32_mask(type, _mm512_set1_epi32(IR_VOID)) & _mm512_cmplt_epu32_mask(type, _mm512_set1_epi32(IR_TYPE_COUNT));
+            const uint32_t parameters = call->parameter_count > p ? call->parameter_count - p : 0;
+            const __mmask16 fixed = held & (parameters >= BUSTER_IR_VECTOR_COUNT ? (__mmask16)0xffff : (__mmask16)((1u << parameters) - 1u));
+            const __m512i expected = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(fixed, fixed_types + call->type_first + p));
+            failed |= held & (__mmask16)~(typed & ((__mmask16)~fixed | _mm512_cmpeq_epi32_mask(type, expected)));
+        }
+        proved &= failed == 0;
+    }
+    return proved;
+}
+
+// The batches whose deferred rows are decided together: 512 rows, whose columns stay in the first-level cache from the
+// batches to the deferred rows' pass.
+enum
+{
+    IR_CHUNK_BATCHES = 32,
+};
+
+// The rows a chunk's batches left (#3449): the rules ir_check_batch has no form for, and the rows whose columns it
+// refused. The chunk starts at row `first`; `waiting` lists its batches that left rows, `pending_masks` has each
+// batch's lanes left and `checked_masks` those whose columns it proved. A lifetime marker, a parameter and a float's
+// or bits' cast are decided 16 rows at a time; the chunk's calls go to a list of their rows and are decided after its
+// batches, each with its arguments 16 at a time (ir_call_proved). Any other row, a call with ABI records and a row
+// whose columns the batch refused take the exact check (ir_check_instruction): 0.04% of the rows of sqlite3.c, Lua and
+// musl. `head` and `second` are the function's first 128 types. The result is whether some row fails; the caller
+// then has the exact check name the chunk's first error, so no vector form here orders or names one.
+//
+// Deciding them here, away from the batches, keeps the batch loop free of the rows' unpredictable branches: on the
+// 9700X the rows' check takes 0.875 to 0.922 of its time with the exact check after each batch, in every size bin.
+static __attribute__((noinline)) bool ir_check_deferred(const IrFunction* f, __m512i head, __m512i second, uint32_t first, const uint16_t* pending_masks, const uint16_t* checked_masks, const uint8_t* waiting, uint32_t waiting_count)
+{
+    const __m512i parameters = _mm512_maskz_loadu_epi8((__mmask64)_bzhi_u64(UINT64_MAX, f->parameter_count < 64 ? f->parameter_count : 64), f->parameter_count != 0 ? f->parameter_types : ir_no_types);
+    const __m512i lane_index = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    // Every row of a chunk can be a call, and each batch's are stored as a whole register.
+    uint32_t calls[IR_CHUNK_BATCHES * BUSTER_IR_VECTOR_COUNT + BUSTER_IR_VECTOR_COUNT];
+    uint32_t call_count = 0;
+    bool suspect = false;
+    for (uint32_t w = 0; w < waiting_count; w += 1)
+    {
+        const uint32_t batch = waiting[w];
+        const uint32_t start = first + batch * BUSTER_IR_VECTOR_COUNT;
+        const uint32_t pending = pending_masks[batch];
+        const uint32_t checked = checked_masks[batch];
+        const uint32_t remaining = f->instruction_count - start;
+        const uint32_t count = remaining > BUSTER_IR_VECTOR_COUNT ? BUSTER_IR_VECTOR_COUNT : remaining;
+        const __mmask16 active = (__mmask16)((1u << count) - 1u);
+        const __mmask16 eligible = (__mmask16)(pending & checked);
+        const __m512i op = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(active, f->op + start));
+        const __m512i type = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(active, f->type + start));
+        const __m512i a = _mm512_maskz_loadu_epi32(active, f->a + start);
+        const __m512i b = _mm512_maskz_loadu_epi32(active, f->b + start);
+        const __mmask16 lifetime = eligible & _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_LIFETIME));
+        const __mmask16 parameter = eligible & _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_PARAM));
+        const __mmask16 widen = eligible & _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_FEXT));
+        const __mmask16 narrow = eligible & _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_FTRUNC));
+        const __mmask16 bits = eligible & _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_BITCAST));
+        const __mmask16 casts = widen | narrow | bits;
+        const __mmask16 called = eligible & (_mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_CALL)) | _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_CALL_INDIRECT)));
+        // IR_RULE_SLOT of a lifetime marker: a slot of the function's, and a begin or an end.
+        __mmask16 proved = lifetime & _mm512_cmplt_epu32_mask(a, _mm512_set1_epi32((int)f->slot_count)) & _mm512_cmple_epu32_mask(b, _mm512_set1_epi32(1));
+        // IR_RULE_PARAMETER: the parameter's type, one of the first 64 by a permute, a later one by a gather.
+        const __mmask16 listed = parameter & _mm512_cmplt_epu32_mask(a, _mm512_set1_epi32((int)f->parameter_count));
+        __m512i parameter_type = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutexvar_epi8(_mm512_zextsi128_si512(_mm512_cvtepi32_epi8(a)), parameters)));
+        const __mmask16 later = listed & _mm512_cmpge_epu32_mask(a, _mm512_set1_epi32(64));
+        if (later != 0)
+        {
+            parameter_type = _mm512_mask_mov_epi32(parameter_type, later, ir_gather_bytes(f->parameter_types, later, a));
+        }
+        proved |= listed & _mm512_cmpeq_epi32_mask(parameter_type, type);
+        if (casts != 0)
+        {
+            // IR_RULE_FEXTEND, IR_RULE_FTRUNC and IR_RULE_BITCAST, by the source's type from the batch's window.
+            const uint32_t base = start + count > 2 * 64 ? start + count - 2 * 64 : 0;
+            const __m512i types_low = base == 0 ? head : _mm512_loadu_si512(f->type + base);
+            const __m512i types_high = base == 0 ? second : _mm512_loadu_si512(f->type + base + 64);
+            const __m512i source = ir_operand_types(f, types_low, types_high, head, second, base, a, casts);
+            const __m512i source_bits = ir_type_widths(source);
+            const __m512i result_bits = ir_type_widths(type);
+            const __mmask16 source_float = _mm512_cmpge_epu32_mask(source, _mm512_set1_epi32(IR_F32)) & _mm512_cmple_epu32_mask(source, _mm512_set1_epi32(IR_F80));
+            const __mmask16 source_integer = _mm512_cmpge_epu32_mask(source, _mm512_set1_epi32(IR_I1)) & _mm512_cmple_epu32_mask(source, _mm512_set1_epi32(IR_I128));
+            const __mmask16 result_integer = _mm512_cmpge_epu32_mask(type, _mm512_set1_epi32(IR_I1)) & _mm512_cmple_epu32_mask(type, _mm512_set1_epi32(IR_I128));
+            const __mmask16 source_mask = _mm512_cmpge_epu32_mask(source, _mm512_set1_epi32(IR_M8)) & _mm512_cmple_epu32_mask(source, _mm512_set1_epi32(IR_M64));
+            const __mmask16 result_mask = _mm512_cmpge_epu32_mask(type, _mm512_set1_epi32(IR_M8)) & _mm512_cmple_epu32_mask(type, _mm512_set1_epi32(IR_M64));
+            proved |= widen & source_float & _mm512_cmplt_epu32_mask(source_bits, result_bits);
+            proved |= narrow & source_float & _mm512_cmpgt_epu32_mask(source_bits, result_bits);
+            proved |= bits & _mm512_cmpeq_epi32_mask(source_bits, result_bits) &
+                      ((__mmask16)~(source_mask | result_mask) | _mm512_cmpeq_epi32_mask(source, type) | (source_mask & result_integer) | (source_integer & result_mask));
+        }
+        const __mmask16 decided = lifetime | parameter | casts;
+        suspect |= (decided & (__mmask16)~proved) != 0;
+        _mm512_storeu_si512(calls + call_count, _mm512_maskz_compress_epi32(called, _mm512_add_epi32(_mm512_set1_epi32((int)start), lane_index)));
+        call_count += (uint32_t)__builtin_popcount(called);
+        const uint32_t rest = pending & (uint32_t)(__mmask16)~(decided | called);
+        if (rest != 0)
+        {
+            suspect |= ir_check_lanes(f, start, rest, checked);
+        }
+    }
+    for (uint32_t k = 0; k < call_count; k += 1)
+    {
+        if (!ir_call_proved(f, head, second, calls[k]))
+        {
+            suspect |= ir_check_instruction(f, calls[k], true).error != IR_OK;
+        }
+    }
+    return suspect;
+}
+
 // The verifier's and the derived arrays' hot functions (this one, ir_cfg_validated, ir_check_dominance, ir_verify
 // and ir_uses_validated) stay out of line and start lines of their own, so that where the code before them ends doesn't
 // move their loops within lines, which changed their times between builds of the same code (#786).
@@ -2963,35 +3148,79 @@ static __attribute__((noinline, aligned(64))) IrCheck ir_check_rows(const IrFunc
             initial_high = _mm512_maskz_loadu_epi8(high, f->type + 64);
         }
     }
+    // A function's parameters begin its entry block: those among its first 16 rows, of its first 64 parameters, are
+    // decided here once, beside the first batch, whose lanes left then lose them. A function of a few rows whose one
+    // row left is a parameter would enter ir_check_deferred for it alone (1% of a 32-row function's verification on
+    // the 9700X). Parameters elsewhere are ir_check_deferred's.
+    uint32_t entry_parameters = 0;
+    if (rows != 0)
+    {
+        const uint32_t count = rows < BUSTER_IR_VECTOR_COUNT ? rows : BUSTER_IR_VECTOR_COUNT;
+        const __mmask16 active = (__mmask16)((1u << count) - 1u);
+        const uint32_t listed = f->parameter_count < 64 ? f->parameter_count : 64;
+        const __m512i parameters = _mm512_maskz_loadu_epi8((__mmask64)_bzhi_u64(UINT64_MAX, listed), listed != 0 ? f->parameter_types : ir_no_types);
+        const __m512i a = _mm512_maskz_loadu_epi32(active, f->a);
+        const __mmask16 parameter = active & _mm_cmpeq_epi8_mask(_mm_maskz_loadu_epi8(active, f->op), _mm_set1_epi8(IR_PARAM)) & _mm512_cmplt_epu32_mask(a, _mm512_set1_epi32((int)listed));
+        const __m128i expected = _mm512_castsi512_si128(_mm512_permutexvar_epi8(_mm512_zextsi128_si512(_mm512_cvtepi32_epi8(a)), parameters));
+        entry_parameters = parameter & _mm_cmpeq_epi8_mask(expected, _mm512_castsi512_si128(head));
+    }
+    // The batches go a chunk at a time. Each leaves the lanes it could not prove and those whose columns it proved, and
+    // the chunk's rows left are decided after its batches (ir_check_deferred). The batches that left rows are listed
+    // by their indices: a 512-bit load of the masks, which 16-bit stores have just written, would wait for the stores
+    // to retire (2.6% of a 32-row function's whole verification on the 9700X). A chunk with a failing row, or with a
+    // terminator out of place, has the exact check name its first error.
+    uint16_t pending_masks[IR_CHUNK_BATCHES];
+    uint16_t checked_masks[IR_CHUNK_BATCHES];
+    uint8_t waiting[IR_CHUNK_BATCHES];
     while (check.error == IR_OK && first < f->instruction_count)
     {
-        const uint32_t remaining = f->instruction_count - first;
-        const uint32_t count = remaining > BUSTER_IR_VECTOR_COUNT ? BUSTER_IR_VECTOR_COUNT : remaining;
-        // The batch's rows that end a block: of the next 16 blocks' ends, those within the batch, each its row's bit.
-        // Blocks have rows (ir_check_shape), so at most 16 end in a batch; a loop over them mispredicted its exit at
-        // most batches (#1379).
-        const uint32_t later = f->block_count - block;
-        const __mmask16 held = later >= BUSTER_IR_VECTOR_COUNT ? (__mmask16)0xffff : (__mmask16)((1u << later) - 1u);
-        const __m512i ends = _mm512_maskz_loadu_epi32(held, f->block_offsets + block + 1);
-        const __mmask16 within = held & _mm512_cmple_epu32_mask(ends, _mm512_set1_epi32((int)(first + count)));
-        const __mmask16 expected = (__mmask16)_mm512_mask_reduce_or_epi32(within, _mm512_sllv_epi32(_mm512_set1_epi32(1), _mm512_sub_epi32(ends, _mm512_set1_epi32((int)first + 1))));
-        block += (uint32_t)__builtin_popcount(within);
-        __mmask16 actual = 0;
-        __mmask16 fields_checked = 0;
-        uint32_t pending = ir_check_batch(f, head, initial_high, first, count, &actual, &fields_checked);
-        const uint32_t bad_terms = actual ^ expected;
-        pending |= bad_terms;
-        while (check.error == IR_OK && pending != 0)
+        const uint32_t chunk_first = first;
+        const uint32_t chunk_block = block;
+        uint32_t batches = 0;
+        uint32_t waiting_count = 0;
+        uint32_t bad_terms = 0;
+        while (batches < IR_CHUNK_BATCHES && first < f->instruction_count)
         {
-            const uint32_t lane = (uint32_t)__builtin_ctz(pending);
-            pending &= pending - 1;
-            check = ir_check_instruction(f, first + lane, (fields_checked & (1u << lane)) != 0);
-            if (check.error == IR_OK && (bad_terms & (1u << lane)) != 0)
-            {
-                check = ir_check(IR_ERROR_TERMINATOR, first + lane, 0);
-            }
+            const uint32_t remaining = f->instruction_count - first;
+            const uint32_t count = remaining > BUSTER_IR_VECTOR_COUNT ? BUSTER_IR_VECTOR_COUNT : remaining;
+            // The batch's rows that end a block: of the next 16 blocks' ends, those within the batch, each its row's bit.
+            // Blocks have rows (ir_check_shape), so at most 16 end in a batch; a loop over them mispredicted its exit at
+            // most batches (#1379).
+            const uint32_t later = f->block_count - block;
+            const __mmask16 held = later >= BUSTER_IR_VECTOR_COUNT ? (__mmask16)0xffff : (__mmask16)((1u << later) - 1u);
+            const __m512i ends = _mm512_maskz_loadu_epi32(held, f->block_offsets + block + 1);
+            const __mmask16 within = held & _mm512_cmple_epu32_mask(ends, _mm512_set1_epi32((int)(first + count)));
+            const __mmask16 expected = (__mmask16)_mm512_mask_reduce_or_epi32(within, _mm512_sllv_epi32(_mm512_set1_epi32(1), _mm512_sub_epi32(ends, _mm512_set1_epi32((int)first + 1))));
+            block += (uint32_t)__builtin_popcount(within);
+            __mmask16 actual = 0;
+            __mmask16 fields_checked = 0;
+            const uint32_t pending = ir_check_batch(f, head, initial_high, first, count, &actual, &fields_checked);
+            pending_masks[batches] = (uint16_t)pending;
+            checked_masks[batches] = fields_checked;
+            waiting[waiting_count] = (uint8_t)batches;
+            waiting_count += pending != 0;
+            bad_terms |= (uint32_t)(actual ^ expected);
+            batches += 1;
+            first += count;
         }
-        first += count;
+        // The first chunk's first batch loses the entry's parameters, and its place at the list's head where they
+        // were all it left. This is the chunk's work, not each batch's: within the batches' loop it took the rows'
+        // check 0.3% to 0.9% longer in functions of 128 rows and more.
+        const uint32_t first_pending = pending_masks[0];
+        const uint32_t first_left = first_pending & ~(entry_parameters & checked_masks[0]);
+        const uint32_t emptied = (uint32_t)((first_pending != 0) & (first_left == 0));
+        pending_masks[0] = (uint16_t)first_left;
+        entry_parameters = 0;
+        waiting_count -= emptied;
+        bool suspect = bad_terms != 0;
+        if (waiting_count != 0)
+        {
+            suspect |= ir_check_deferred(f, head, initial_high, chunk_first, pending_masks, checked_masks, waiting + emptied, waiting_count);
+        }
+        if (suspect)
+        {
+            check = ir_check_rows_exact(f, chunk_first, first, chunk_block);
+        }
     }
     if (check.error == IR_OK)
     {
