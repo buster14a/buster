@@ -348,7 +348,11 @@ and IR. The artifact name binds its manifest and both input and output hashes.
 Ninja verifies the local IR and native object before linking. If the helper is
 still pending after 30 seconds, the owner starts local code generation and takes
 the first available result. A mismatched identity also uses local code generation. The
-ordinary compiler build handles whole-unit configurations and reruns.
+ordinary compiler build handles whole-unit configurations and reruns. The helper's artifact
+upload and the owner's helper download—as well as the optional parent-object and diagnostic
+preservation uploads—are non-fatal (`continue-on-error: true`) and bounded to 3 minutes so a
+transient artifact-finalizer outage falls back to local code generation or preserves a passing
+shard's evidence instead of failing the row.
 
 On the first attempt, a vector sanitizer owner and the address and memory checker helpers can reuse compiler
 objects from the nearest passing commit within eight first-parent links. Preparation checks each SHA in order
@@ -445,8 +449,10 @@ fail without one, download the artifact by its name, and
 name (the runtime helper's `find`), serves the product, polled every 2 s for at
 most 3 minutes, not when the run's listing first names it: on 2026-11-22 the
 listing named a finalized product about a second before the lookup served it,
-and the download, which asks once, failed "Artifact not found" (#3301). A failed
-download is asked once more after 30 s; a product neither fetches fails the item.
+and the download, which asks once, failed "Artifact not found" (#3301). Downloads
+through `.github/actions/download-artifact-retry` (shared across products,
+verdicts, hosted handoffs and reports, #4537) retry transient transport errors
+after 10 s and 30 s into an emptied directory before failing the step.
 The install then checks:
 
 1. the archive's SHA-256 against the one its name holds;
@@ -1190,10 +1196,11 @@ on 2026-11-10). It works like this:
   (`nightly.sh stale`, which `nightly stale` decides) cancels the workflow's
   unfinished `merge_group` runs whose branch no longer names their commit and
   whose commit isn't on main. A rebuild starts a candidate, so the runs it
-  replaces go as it starts. The job never gates. A read that fails cancels
-  nothing, and neither does a merged run, which may still be uploading its
-  record. A candidate dropped from the end of the queue has no rebuild behind
-  it, so its run goes on to the end.
+  replaces go as it starts. `.github/workflows/cancel-destroyed-queue.yml` also
+  runs `nightly.sh stale` on `merge_group: [destroyed]` (when `reason != 'merged'`)
+  so a candidate dropped from the end of the queue is cancelled promptly too
+  (#4537). The job never gates, a read that fails cancels nothing, and neither
+  does a merged run, which may still be uploading its record.
 - **Aggregate.** `Integration qualification` runs for a candidate.
   It passes only when the hosted rows, the fuzz campaigns, the policy job and
   the coverage step all succeeded and the 9700X was skipped. There is no
