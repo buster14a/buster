@@ -1151,7 +1151,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   written, as the full pipeline writes it. The rule is wider than
   the checker's: a local struct's array member leaves too, where the full pipeline is silent. An empty statement right after
   a head's `)` leaves (`-Wempty-body`) where the full pipeline warns: an `if` without an `else`, a `switch`, and a
-  `while` or `for` followed by a `{` or an `else`. A loop followed by a statement on its own line, or on the `;`'s line,
+  `while` or `for` followed by a `{`. A loop followed by an `else` is silent in both (its owner is the `if`: musl's
+  `src/time/strptime.c`, line 17, is one, and the path writes it; the full pipeline is silent on it too). A loop followed by
+  a statement on its own line, or on the `;`'s line,
   is written silently here, though the full pipeline warns on the latter and on a statement indented past the loop:
   the path keeps no token lines outside `-g` and no columns, so that is a known gap of #4331, not a checked case. An
   `if` whose `;` stands on its own line leaves though the full pipeline is silent: wider. `sqlite3.c` must stay on the
