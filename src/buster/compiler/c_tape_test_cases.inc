@@ -3605,9 +3605,9 @@
           "}\n",
     },
     {
-        .name = "__PRETTY_FUNCTION__ spelled as clang does (#4345): typedef names, adjusted parameters, va_list, callbacks, a returned pointer to a function or an array, `()`, a typedef shadowed in the body and by a parameter",
+        .name = "__PRETTY_FUNCTION__ spelled as clang does (#4345): typedef names, adjusted parameters and their bounds, va_list, callbacks, a returned pointer to a function or an array, `()`, a typedef shadowed in the body and by a parameter",
         .argument = 6,
-        .expected = INT64_C(149590007268922),
+        .expected = INT64_C(52676199383415),
         .source =
           "typedef int I;\n"
           "typedef void Fn(int);\n"
@@ -3643,6 +3643,7 @@
           "static long kinds(signed char a, long int b, unsigned long long int c, short unsigned d, _Bool e, unsigned u, char** argv, const char* const* names) { return HASH() + a + b + (long)c + d + e + u + (argv != 0) + (names != 0); }\n"
           "static long tags(const struct S* p, enum E e, int z __attribute__((unused))) { return HASH() + p->x + e; }\n"
           "static int (*returns_array(void))[3] { returned += HASH(); return 0; }\n"
+          "static long bounds(int u[2 + 1], const int w[sizeof(int) * 2]) { return HASH() + u[0] + w[0]; }\n"
           "static long shadowed(I x) { typedef long I; I y = x; return HASH() + y; }\n"
           "static long same(I I) { return HASH() + I; }\n"
           "long run(long x)\n"
@@ -3656,7 +3657,7 @@
           "    (void)returns_array();\n"
           "    struct S s = { 2 };\n"
           "    r += (long)qualified(3, s) * 13 + empty() * 17 + kinds(1, 2, 3, 4, 1, 5, 0, 0) * 19 + tags(&s, E1, 0) * 23 + returned * 29;\n"
-          "    r += shadowed(x) * 31 + same((int)x) * 37;\n"
+          "    r += shadowed(x) * 31 + same((int)x) * 37 + bounds(a, m) * 41;\n"
           "    return r & 0xffffffffffffL;\n"
           "}\n",
     },

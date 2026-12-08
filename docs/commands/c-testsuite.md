@@ -204,13 +204,7 @@ offline bundle alike. CI puts it in `build/raddebugger`.
 - The tape path's build must be that path's: each unit's object's `.comment`
   must say "buster tape". A unit the path leaves is another path's, and its
   line says why: `--tape's lnk.c: the tape path left it (FAILED: REASON; the
-  compile exited N)`, the reason `BUSTER_TEST_TAPE_BAILS` gives. The one
-  expected leave is a unit that names `__PRETTY_FUNCTION__` (glibc's `assert`
-  does, in GNU C): its line reads `the tape path left it for
-  __PRETTY_FUNCTION__ (expected: ...)`, and its object is the full pipeline's
-  (#4345). On the RAD Debugger's tree three units leave that way
-  (`radbin_main.c`, `lnk.c`, `raddbg_main.c`), so the good run expects two
-  tape-path objects, two piped compiles and those three leaves.
+  compile exited N)`, the reason `BUSTER_TEST_TAPE_BAILS` gives.
 - Each unit is compiled by `-c --tape-pipe` too (#3743), beside its `--tape`
   compile, and the tape path's object must be the same bytes: `--tape-pipe's
   lnk.c: --tape's object, piped (65 windows)`. `lnk.c` embeds `__TIME__`

@@ -212,9 +212,7 @@ tcl=$(bash tools/ci/tcl-config.sh) || exit $?
 # runners require the pinned Ubuntu development packages (tools/ci/raddebugger-packages.sh); other hosts skip if the
 # packages are missing. Run the tape-only negative cases first, on stand-in trees: the left tree's lnk.c's case range
 # must fail on that unit's own line before any program runs, and so must the fault tree's lnk.c, to which a macro the
-# piped compiles alone define (BUSTER_TEST_PIPE_FAULT) adds a variable. The good run's counts follow the tape path's
-# leaves: glibc's assert names __PRETTY_FUNCTION__ in GNU C, so the path leaves radbin_main.c, lnk.c and raddbg_main.c
-# to the full pipeline (#4345), and only metagen_main.c and raddbg_server_main.c are its objects and piped.
+# piped compiles alone define (BUSTER_TEST_PIPE_FAULT) adds a variable.
 unset CPATH C_INCLUDE_PATH
 bash tools/ci/raddebugger-packages.sh || exit $?
 test -f build/raddebugger/src/raddbg/raddbg_main.c
@@ -250,9 +248,8 @@ if grep -q "^test-raddebugger: run \|Windows program" "$directory/fault.txt"; th
 cat "$directory/good.txt"
 grep -q "^test-raddebugger: Tier 0's programs: built$" "$directory/good.txt"
 grep -q "^test-raddebugger: --tier1's programs: built$" "$directory/good.txt"
-test "$(grep -c "^test-raddebugger: --tape's [a-z_]*\.c: the tape path's object$" "$directory/good.txt")" -eq 2
-test "$(grep -c "^test-raddebugger: --tape's [a-z_]*\.c: the tape path left it for __PRETTY_FUNCTION__ (expected: the full pipeline's object)$" "$directory/good.txt")" -eq 3
-test "$(grep -c "^test-raddebugger: --tape-pipe's [a-z_]*\.c: --tape's object.*, piped (" "$directory/good.txt")" -eq 2
+test "$(grep -c "^test-raddebugger: --tape's [a-z_]*\.c: the tape path's object$" "$directory/good.txt")" -eq 5
+test "$(grep -c "^test-raddebugger: --tape-pipe's [a-z_]*\.c: --tape's object.*, piped (" "$directory/good.txt")" -eq 5
 test "$(grep -c "^test-raddebugger: run .*: every build's outputs are clang -O0's$" "$directory/good.txt")" -eq 8
 grep -q "^test-raddebugger: 8 runs of the RAD Debugger's programs: every build agrees with clang -O0's$" "$directory/good.txt"
 == Test the direct path's executables [8 CPUs]
@@ -356,7 +353,7 @@ if BUSTER_TEST_PIPE_FAULT=BUSTER_PIPE_FAULT "$BUSTER_COMPILER" test-tape --diffe
 grep -q "^test-tape: DIFF .*/fault/object\.c: --tape-pipe isn't the default compile: its object (" "$directory/fault.txt"
 grep -q "^test-tape: DIFF .*/fault/warning\.c: --tape-pipe isn't the default compile: its output, its bail log, its object (" "$directory/fault.txt"
 grep -q "^test-tape: with --tape-pipe: 2 files not the default compile; the same object for 1 of the tape path's 3, 1 of those piped (FAILED)$" "$directory/fault.txt"
-for set in "706 tests" "197 build/c-testsuite/tests/single-exec"; do
+for set in "712 tests" "197 build/c-testsuite/tests/single-exec"; do
     "$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor "${set%% *}" "${set#* }" -- "${corpus[@]}" \
         > "$directory/run.txt" 2>&1 || { cat "$directory/run.txt"; exit 1; }
     cat "$directory/run.txt"
@@ -383,7 +380,7 @@ grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same
 test -f build/c-testsuite/tests/single-exec/00001.c
 corpus=(--predefines "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
     -isystem "$BUSTER_CORPUS/headers/usr/lib/clang/23/include" -isystem "$BUSTER_CORPUS/headers/usr/local/include" -isystem "$BUSTER_CORPUS/headers/usr/include")
-"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 705 --leave-ceiling 1 tests -- "${corpus[@]}"
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 711 --leave-ceiling 1 tests -- "${corpus[@]}"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 197 build/c-testsuite/tests/single-exec -- "${corpus[@]}"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 197 build/c-testsuite/tests/single-exec -- -g --tape "${corpus[@]}"
 musl="$BUSTER_CORPUS/libc/musl"

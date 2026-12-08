@@ -13,18 +13,18 @@
 //
 // clang's PredefinedExpr::ComputeName prints the return type with the name and the parameters' types where a
 // declarator's name goes (TypePrinter's placeholder), each type as written: typedef names kept, a declarator's
-// parentheses kept, a parameter adjusted (an array to a pointer to its element, with the brackets' qualifiers; a function
-// typedef to a pointer to it; va_list, an array of one struct __va_list_tag, to a pointer to that), `(void)` for a
-// prototype without parameters, `()` for a definition without one (before C23), and no storage class, function
-// specifier or attribute: `void (*signal(int, void (*)(int)))(int)`.
+// parentheses kept, a parameter adjusted (an array to a pointer to its element, with the brackets' qualifiers and
+// without its bound; a function typedef to a pointer to it; va_list, an array of one struct __va_list_tag, to a pointer
+// to that), `(void)` for a prototype without parameters, `()` for a definition without one (before C23), and no storage
+// class, function specifier or attribute: `void (*signal(int, void (*)(int)))(int)`.
 //
-// The full pipeline's object is the other one a tape object is held to (c_check_function_name_input.c), so the unit
-// leaves where the two print otherwise, and where this doesn't print as clang does: typeof, _Atomic, an unnamed or
-// defined tag, a typedef of another array type as a parameter (clang prints the element as the typedef wrote it), a
-// parameter declared as a function, an array bound that isn't an integer constant, an attribute in a declarator, one
-// in a parameter but `unused`, one that makes a type (vector_size, mode), parentheses that group nothing, a definition
-// without a prototype declared before (clang prints `()`, the full pipeline the declaration's prototype), and K&R's
-// parameter declarations.
+// The unit leaves, with the reason, where this doesn't print as clang does: typeof, _Atomic, an unnamed or defined tag,
+// a typedef of another array type as a parameter (clang prints the element as the typedef wrote it), a parameter
+// declared as a function, an array bound that isn't an integer constant where it is printed, an attribute in a
+// declarator, one in a parameter but `unused`, one that makes a type (vector_size, mode), parentheses that group
+// nothing, and K&R's parameter declarations. It leaves too where the full pipeline (c_check_function_name_input.c)
+// prints otherwise than clang: a definition without a prototype after a declaration with one, which clang prints `()`
+// and the full pipeline with the declaration's prototype.
 //
 // Scalar, cold and once a function that names it: nothing here runs for a unit without it, and the copy of a
 // definition's tokens (tape_cc_header_take) is the per-definition cost. The call graph has no recursion: a declarator
@@ -48,13 +48,16 @@
 #define BUSTER_TAPE_PRETTY_FUNCTION 3u
 #define BUSTER_TAPE_PRETTY_PAREN 4u
 
+#define BUSTER_TAPE_PRETTY_BOUND_EXPRESSION (UINT32_MAX - 1u) // an array's bound that isn't an int constant
+
 #define BUSTER_TAPE_PRETTY_CONST 1u
 #define BUSTER_TAPE_PRETTY_VOLATILE 2u
 #define BUSTER_TAPE_PRETTY_RESTRICT 4u
 
 // A derivation of a type, from its declarator's name outward: a pointer with its qualifiers, an array with its bound
-// (UINT32_MAX without one) and, a parameter's, the qualifiers in its brackets, a function with its first parameter (a
-// type's index, 0 for none), or a declarator's parentheses.
+// (UINT32_MAX without one, BUSTER_TAPE_PRETTY_BOUND_EXPRESSION for an expression's; a TAPE_INT's fits 31 bits) and, a
+// parameter's, the qualifiers in its brackets, a function with its first parameter (a type's index, 0 for none), or a
+// declarator's parentheses.
 typedef struct TapePrettyDerivation TapePrettyDerivation;
 struct TapePrettyDerivation
 {
@@ -485,6 +488,7 @@ static void tape_pretty_declarator(TapePretty* p, uint32_t type, uint32_t end, u
             const uint8_t k = tape_pretty_kind(p, p->pos, end);
             if (k == TAPE_LBRACKET)
             {
+                const uint32_t open = p->pos;
                 p->pos += 1u;
                 uint8_t qualifiers = 0;
                 uint8_t q = tape_pretty_kind(p, p->pos, end);
@@ -497,7 +501,8 @@ static void tape_pretty_declarator(TapePretty* p, uint32_t type, uint32_t end, u
                 }
                 // An int constant's bound (TAPE_INT's value, decimal, octal, hexadecimal or a character's), printed as
                 // its value; none prints `[]`. Anything else, a VLA's expression among them, clang prints as an
-                // expression or a computed value.
+                // expression or a computed value: it is read past, and leaves where it would be printed
+                // (tape_pretty_type). A parameter's own array has no bound to print: it is a pointer (tape_pretty_adjust).
                 uint32_t bound = UINT32_MAX;
                 const bool bounded = BUSTER_TAPE_KIND_INT(q) && tape_pretty_kind(p, p->pos + 1u, end) == TAPE_RBRACKET;
                 if (bounded)
@@ -505,9 +510,18 @@ static void tape_pretty_declarator(TapePretty* p, uint32_t type, uint32_t end, u
                     bound = p->data[p->pos];
                     p->pos += 1u;
                 }
-                if (tape_pretty_kind(p, p->pos, end) != TAPE_RBRACKET || (bounded && bound == UINT32_MAX))
+                else if (q != TAPE_RBRACKET)
                 {
-                    tape_pretty_fail(p, BUSTER_TAPE_PRETTY_LEAVE_BOUND);
+                    const uint32_t close = tape_pretty_close(p, open, end);
+                    if (close <= end && p->kinds[close - 1u] == TAPE_RBRACKET)
+                    {
+                        bound = BUSTER_TAPE_PRETTY_BOUND_EXPRESSION;
+                        p->pos = close - 1u;
+                    }
+                }
+                if (tape_pretty_kind(p, p->pos, end) != TAPE_RBRACKET)
+                {
+                    tape_pretty_fail(p, BUSTER_TAPE_PRETTY_LEAVE_SHAPE);
                 }
                 p->pos += 1u;
                 tape_pretty_derive(p, t, (TapePrettyDerivation){ .kind = BUSTER_TAPE_PRETTY_ARRAY, .qualifiers = qualifiers, .value = bound });
@@ -898,6 +912,10 @@ static void tape_pretty_type(TapePretty* p, uint32_t root, const char* placehold
             }
             else if (d->kind == BUSTER_TAPE_PRETTY_ARRAY)
             {
+                if (d->value == BUSTER_TAPE_PRETTY_BOUND_EXPRESSION)
+                {
+                    tape_pretty_fail(p, BUSTER_TAPE_PRETTY_LEAVE_BOUND);
+                }
                 tape_pretty_putc(p, '[');
                 if (d->value != UINT32_MAX)
                 {

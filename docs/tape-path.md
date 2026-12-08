@@ -299,9 +299,9 @@ The path is opt-in because of these, each a place to extend it:
 - **Spellings.** `__PRETTY_FUNCTION__` is clang's full signature (`long f(int)`), spelled from the definition's tokens
   with its typedef names (`c_tape_pretty.c`, #4345). A signature it doesn't spell as clang does leaves for the full
   pipeline, with the reason: typeof, `_Atomic`, an unnamed or defined tag, a parameter of an array's typedef or
-  declared as a function, an array bound that isn't an integer constant, parentheses that group nothing, an attribute
-  in a declarator, a `()` definition after a prototype, K&R's parameters. `__func__` and `__FUNCTION__` are the bare
-  name.
+  declared as a function, an array bound that isn't an integer constant where it is printed, parentheses that group
+  nothing, an attribute in a declarator, a `()` definition after a prototype, K&R's parameters. `__func__` and
+  `__FUNCTION__` are the bare name.
 - **Tests in CI.** `test-tape` runs in the correctness inventory, and the tape path is a build of
   [`test-sqlite` and `test-sqlite-testfixture`](commands/c-testsuite.md#sqlites-tests-146): SQLite's CLI tests and
   the Tcl suite's subset on every row, its full permutation nightly. The c-testsuite was run through the path's
