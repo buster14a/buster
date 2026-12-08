@@ -1397,7 +1397,11 @@ static bool node_census_returns_address(const NodeCensusScratch* s, uint32_t roo
         {
             const CheckOp op = graph->ops[node];
             const bool through = op == CHECK_OP_CONVERT || op == CHECK_OP_CAST || op == CHECK_OP_INITIALIZE;
-            const bool both = op == CHECK_OP_CONDITIONAL || op == CHECK_OP_ADD || op == CHECK_OP_SUBTRACT;
+            // An integer sum or difference (a pointer difference, #4342) is not an address: its operands are not followed.
+            const bool arithmetic = op == CHECK_OP_ADD || op == CHECK_OP_SUBTRACT;
+            const bool integer = arithmetic && !node_census_pointer(types, node_view_type(s, node)) &&
+                                 !type_kind_is_array(node_census_kind(types, node_view_type(s, node)));
+            const bool both = op == CHECK_OP_CONDITIONAL || (arithmetic && !integer);
             const uint32_t first = through ? graph->operand0[node] : op == CHECK_OP_COMMA ? graph->operand1[node] :
                                    op == CHECK_OP_CONDITIONAL ? graph->operand1[node] : both ? graph->operand0[node] : BUSTER_CHECK_NONE;
             const uint32_t second = op == CHECK_OP_CONDITIONAL ? graph->operand2[node] : both ? graph->operand1[node] : BUSTER_CHECK_NONE;

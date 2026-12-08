@@ -9625,6 +9625,7 @@ static void check_test_driver_optimize_pragmas(CheckTest* test, const char* clan
 #include "c_check_default_path_driver_test.c"
 #include "c_check_query_bool_driver_test.c"
 #include "c_check_ident_driver_test.c"
+#include "c_check_return_stack_driver_test.c"
 #include "c_check_c23_attributes_driver_test.c"
 #include "c_check_empty_unit_driver_test.c"
 #include "c_check_reserved_macro_driver_test.c"
@@ -11156,6 +11157,10 @@ static int run_checker_driver_tests(int argc, char** argv)
             {
                 .check = check_test_driver_ident,
                 .weight = 37,
+            },
+            {
+                .check = check_test_driver_return_stack,
+                .weight = 12,
             },
             {
                 .check = check_test_driver_c23_attributes,

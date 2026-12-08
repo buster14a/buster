@@ -8347,12 +8347,31 @@ static bool check_common_ternary_condition(const Parser* parser, uint32_t at, ui
     return result;
 }
 
+// Whether the addition or subtraction at `token` yields an integer (#4342), as clang's checkExprLifetime does not follow
+// it: a pointer difference, or an integer sum of a cast address. `&a - 1` and `&a + 1` keep the address, a pointer, and
+// are not one. Only the arithmetic's node is looked up, by its token.
+static bool check_common_integer_arithmetic(const CheckGraph* graph, const CheckStream* stream, const TypeTable* types, uint32_t token)
+{
+    bool result = false;
+    for (uint32_t node = 0; !result && node < graph->count; node += 1)
+    {
+        if ((graph->ops[node] == CHECK_OP_SUBTRACT || graph->ops[node] == CHECK_OP_ADD) && graph->tokens[node] == token)
+        {
+            const TypeId type = type_unqualified(type_strip_aligned(types, check_stream_type(stream, node)));
+            const uint8_t kind = type != 0 ? type_kind(types, type) : BUSTER_TYPE_KIND_VOID;
+            result = !type_kind_is_array(kind) && kind != BUSTER_TYPE_KIND_POINTER;
+        }
+    }
+    return result;
+}
+
 // Whether the address at `token` (an `&`, or an array that decays) is what a return returns: up the tree to the `return`,
 // through what keeps the address (casts, groups, pointer arithmetic, a conditional's arms, a comma's right operand), as
 // clang's checkExprLifetime follows a returned value. A dereference (`*`, `->`, a subscript), a comparison, a logical
 // operator, a call, an assignment or an initializer consumes it, and a comma's left operand and a conditional's
-// condition are not the value.
-static bool check_common_in_return(const Parser* parser, uint32_t token)
+// condition are not the value. A pointer difference (`p - q`) is an integer, so it consumes the address too (#4342).
+static bool check_common_in_return(const CheckGraph* graph, const CheckStream* stream, const TypeTable* types, const Parser* parser,
+                                   uint32_t token)
 {
     bool result = false;
     uint32_t at = token;
@@ -8377,6 +8396,12 @@ static bool check_common_in_return(const Parser* parser, uint32_t token)
         }
         const bool comma = parent_role == PARSE_ROLE_COMMA || (parent_role == PARSE_ROLE_SEPARATOR && check_common_comma_operator(parser, parent));
         if ((comma && at < parent) || (parent_role == PARSE_ROLE_CLOSE_TERNARY && check_common_ternary_condition(parser, at, parent)))
+        {
+            break;
+        }
+        if (parent_role == PARSE_ROLE_ADDITIVE && parent < parser->tokens.count &&
+            (parser->tokens.kinds[parent] == PARSE_KIND_MINUS || parser->tokens.kinds[parent] == PARSE_KIND_PLUS) &&
+            check_common_integer_arithmetic(graph, stream, types, parent))
         {
             break;
         }
@@ -8483,7 +8508,7 @@ static void check_common_return_stack(const Parser* parser, Preprocessor* pp, co
                                !check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_STATIC) &&
                                !check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL);
             // From the address itself (its `&`, or the array that decays), so that what is done to it counts.
-            const bool returned = local && check_common_in_return(parser, graph->tokens[node]);
+            const bool returned = local && check_common_in_return(graph, stream, types, parser, graph->tokens[node]);
             if (returned && unselected == NULL)
             {
                 unselected = check_common_unselected(graph, parser, scratch);
