@@ -1107,6 +1107,7 @@ struct TapeCC
     // ring, its newest at typeof_count - 1.
     TapeTypeof typeofs[BUSTER_TAPE_TYPEOFS];
     uint32_t typeof_count;
+    uint32_t windows;          // the windows tape_cc_refill has moved to: a declaration's tokens still where they were
     // The fixed tables of the fields above (asm labels, forward enums and typedefs, static locals, dotted labels, the
     // target cache, wide offsets, checked calls), here so that a unit that uses none of them writes no page of them:
     // the state's pages it writes are its first fields' and the stacks' (#3820).

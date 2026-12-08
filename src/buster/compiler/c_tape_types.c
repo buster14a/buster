@@ -87,6 +87,7 @@ static __attribute__((noinline)) void tape_cc_refill(TapeCC* cc)
     }
     tape_cc_window(cc);
     cc->pos -= keep;
+    cc->windows += 1;
     if (cc->typeof_count != 0)
     {
         tape_cc_typeof_shift(cc, keep);
@@ -2693,6 +2694,8 @@ typedef enum TapeSpecStep
 } TapeSpecStep;
 
 static __attribute__((noinline, cold)) TapeSpecStep tape_cc_typeof_specifier(TapeCC* cc, TapeSpec* spec, uint32_t kind);
+// The reason it leaves with where the type isn't known: tape_cc_declaration reads it ahead and goes on (c_tape_typeof.c).
+static const char tape_cc_typeof_wanted[] = "typeof of an expression, or __auto_type, where it isn't read ahead (a parameter's or a member's type, a cast's after other specifiers, no initializer)";
 
 // One specifier token, taken into `spec`. An attribute list is left to the caller: a type name inside a constant
 // has none, which keeps the constants an attribute reads from coming back here.

@@ -1439,17 +1439,17 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "typeof of an expression in a member's type",
         .source = "long run(long x)\n{\n    struct { __typeof__(x + 1) m; } s = { x };\n    return s.m;\n}\n",
-        .reason = "typeof of an expression where it isn't read ahead",
+        .reason = "where it isn't read ahead",
     },
     {
         .name = "typeof of an expression after a qualifier in a cast",
         .source = "long run(long x)\n{\n    long y = (const __typeof__(x + 1))x;\n    return y;\n}\n",
-        .reason = "typeof of an expression where it isn't read ahead",
+        .reason = "where it isn't read ahead",
     },
     {
         .name = "typeof of an expression in a parameter's type",
         .source = "static long g;\nstatic long f(__typeof__(g + 1) a)\n{\n    return a;\n}\nlong run(long x)\n{\n    return f(x);\n}\n",
-        .reason = "typeof of an expression where it isn't read ahead",
+        .reason = "where it isn't read ahead",
     },
     {
         .name = "__auto_type with two declarators (clang takes them where both deduce one type)",
@@ -1464,7 +1464,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "__auto_type without an initializer (clang's error)",
         .source = "long run(long x)\n{\n    __auto_type y;\n    y = x;\n    return y;\n}\n",
-        .reason = "__auto_type where its initializer isn't read ahead",
+        .reason = "where it isn't read ahead",
     },
     {
         .name = "an effect in typeof's operand inside sizeof's (wider than clang, which questions sizeof's own operand alone)",

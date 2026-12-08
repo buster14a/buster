@@ -10,9 +10,10 @@
 // (tape_cc_typeof_find), and tape_cc_typeof_specifier takes it there.
 //
 // Two places type ahead:
-//   - a declaration whose first specifier is typeof or __auto_type, at file scope, in a block or in a for statement's
-//     head (tape_cc_typeof_ahead): the statement's code, which the engine never calls, reads the operand with
-//     tape_cc_expr and goes back to the declaration's first token;
+//   - a declaration whose type specifier is typeof or __auto_type, at file scope, in a block or in a for statement's
+//     head: the specifier reader leaves with tape_cc_typeof_wanted, which tape_cc_declaration alone looks for (one
+//     test where the specifiers took the slow reader); tape_cc_typeof_retry, the statement's code, which the engine
+//     never calls, reads the operand with tape_cc_expr and the specifiers again from the declaration's first token;
 //   - inside an expression, a cast's or a compound literal's `(typeof(`, `sizeof(typeof(` and `_Alignof(typeof(`,
 //     and a statement expression's `__auto_type` (tape_cc_typeof_open): a frame of the engine (TAPE_OP_PAREN, token
 //     TAPE_KW_AUTO_TYPE) reads the operand, and its end (tape_cc_typeof_close) records the type and puts the engine
@@ -83,8 +84,7 @@ static __attribute__((noinline, cold)) TapeSpecStep tape_cc_typeof_specifier(Tap
     const bool named = known == NULL && kind == TAPE_KW_TYPEOF && tape_cc_typeof_named(cc);
     if (spec->bits != 0 || (known == NULL && !named))
     {
-        tape_cc_bail(cc, kind == TAPE_KW_AUTO_TYPE ? "__auto_type where its initializer isn't read ahead (after other specifiers, more than one declarator)"
-                                                   : "typeof of an expression where it isn't read ahead (after other specifiers, a parameter's or a member's type)");
+        tape_cc_bail(cc, tape_cc_typeof_wanted);
         step = TAPE_SPEC_END;
     }
     else if (known != NULL)
@@ -124,13 +124,6 @@ static uint32_t tape_cc_typeof_lead(TapeCC* cc)
         ahead += (uint32_t)more;
     }
     return ahead;
-}
-
-// Whether a declaration's type specifier, past what tape_cc_typeof_lead skips, is typeof or __auto_type.
-static __attribute__((noinline, cold)) bool tape_cc_typeof_first(TapeCC* cc)
-{
-    const uint32_t kind = tape_cc_peek(cc, tape_cc_typeof_lead(cc));
-    return kind == TAPE_KW_TYPEOF || kind == TAPE_KW_AUTO_TYPE;
 }
 
 // Whether the typeof at the current token has its type: a name's, or one read ahead.
@@ -236,8 +229,8 @@ static void tape_cc_auto_type_self(TapeCC* cc, uint32_t from, uint32_t name)
 }
 
 // A declaration whose type specifier (past tape_cc_typeof_lead's) is typeof or __auto_type, at the current token, before
-// tape_cc_declaration reads it: its operand or initializer typed (its code not kept), and the current token where
-// it was. A declaration that isn't one of these is left to the specifier reader, which leaves the unit.
+// its specifiers are read again (tape_cc_typeof_retry): its operand or initializer typed (its code not kept), and the
+// current token where it was. A declaration that isn't one of these is left to the specifier reader, which leaves.
 static __attribute__((noinline, cold)) void tape_cc_typeof_ahead(TapeCC* cc)
 {
     uint32_t start;
@@ -403,6 +396,36 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_typeof_close(TapeCC
         state = (flags & BUSTER_TAPE_TYPEOF_STATEMENT) != 0 ? tape_cc_stmt_expr_statements(cc, false) : TAPE_EXPR_OPERAND;
     }
     return state;
+}
+
+// The specifiers of the declaration at statement level being read (tape_cc_declaration), which started at `start` in
+// the window TapeCC.windows counted `window`, left at a typeof or an __auto_type whose type isn't known
+// (tape_cc_typeof_wanted, the current token): its operand or initializer read ahead, and the specifiers read again
+// into `spec`. Whether any were read. Only where nothing but what tape_cc_typeof_lead takes is between the start and
+// that token: the specifiers' own typeof, not a member's or an attribute's, in the same window. Elsewhere, or where the
+// type still isn't known (an __auto_type without an initializer), the reason stays.
+static __attribute__((noinline, cold)) bool tape_cc_typeof_retry(TapeCC* cc, TapeSpec* spec, uint32_t start, uint32_t window)
+{
+    bool specified = false;
+    uint32_t first = cc->pos;
+    bool lead = true;
+    while (first > start && lead)
+    {
+        const uint32_t kind = cc->kinds[first - 1u];
+        lead = kind == TAPE_KW_EXTENSION || (kind >= TAPE_KW_CONST && kind <= TAPE_KW_THREAD_LOCAL && (kind != TAPE_KW_ATOMIC || cc->kinds[first] != TAPE_LPAREN));
+        first -= (uint32_t)lead;
+    }
+    if (first == start && cc->windows == window && (cc->kinds[cc->pos] == TAPE_KW_TYPEOF || cc->kinds[cc->pos] == TAPE_KW_AUTO_TYPE))
+    {
+        cc->bail = NULL;
+        cc->pos = start;
+        tape_cc_typeof_ahead(cc);
+        if (cc->bail == NULL)
+        {
+            specified = tape_cc_specifiers(cc, spec);
+        }
+    }
+    return specified;
 }
 
 #endif
