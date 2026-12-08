@@ -299,7 +299,12 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
         cc->id_main = tape_intern(names, "main", 4);
         cc->id_memset = tape_intern(names, "memset", 6);
         cc->id_c11_alignof = tape_intern(names, "_Alignof", 8);
-        ok = cc->id_va_list != 0 && cc->id_main != 0 && cc->id_memset != 0 && cc->id_c11_alignof != 0;
+        cc->id_file = tape_intern(names, "FILE", 4);
+        cc->id_jmp_buf = tape_intern(names, "jmp_buf", 7);
+        cc->id_sigjmp_buf = tape_intern(names, "sigjmp_buf", 10);
+        cc->id_ucontext_t = tape_intern(names, "ucontext_t", 10);
+        ok = cc->id_va_list != 0 && cc->id_main != 0 && cc->id_memset != 0 && cc->id_c11_alignof != 0 && cc->id_file != 0 && cc->id_jmp_buf != 0 &&
+             cc->id_sigjmp_buf != 0 && cc->id_ucontext_t != 0;
         const uint32_t id_int128 = tape_intern(names, "__int128_t", 10);
         const uint32_t id_uint128 = tape_intern(names, "__uint128_t", 11);
         ok = ok && id_int128 != 0 && id_uint128 != 0;
@@ -566,8 +571,10 @@ static inline const TapeOp* tape_cc_brace_element(TapeCC* cc)
     return earlier;
 }
 
-// The top value stored into the sub-object of `type` at `offset` of the target, and popped.
-static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint64_t offset, const TapeValue* constant)
+// The top value stored into the sub-object of `type` at `offset` of the target, and popped. `listed` is
+// BUSTER_TAPE_LAST_LISTED where the value is a brace's own element (its frame's list written in braces, or a scalar
+// object's braces), 0 otherwise: the conversion's check reads it with the value's shape (#4514).
+static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint64_t offset, const TapeValue* constant, uint32_t listed)
 {
     const TapeValue* const value = target->is_static ? constant : cc->vtop;
     if (BUSTER_TAPE_TYPES_DIFFER(value->type, type))
@@ -587,7 +594,7 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
         {
             // A static object's initializer is checked wherever it is; a local one's where its statement is reached, as
             // clang's, which keeps a brace initializer's warning in an operand a constant skips, `0 && (char){300}`.
-            tape_cc_conversion_check(cc, value, type, cc->last, target->is_static ? BUSTER_TAPE_GATE_NONE : BUSTER_TAPE_GATE_REACHED);
+            tape_cc_conversion_check(cc, value, type, cc->last | listed, target->is_static ? BUSTER_TAPE_GATE_NONE : BUSTER_TAPE_GATE_REACHED);
         }
     }
     if (!target->is_static)
@@ -1398,7 +1405,7 @@ static bool tape_cc_init_label(TapeCC* cc, TapeInitTarget* target, uint32_t type
         cc->label_addresses = true;
         const TapeValue address = { .type = BUSTER_TAPE_T_VOID + 1u, .kind = TAPE_VALUE_ADDR_GLOBAL, .sym = cc->compiled->section_syms[TAPE_SECTION_TEXT] };
         const uint32_t relocs_before = cc->compiled->reloc_counts[TAPE_SECTION_RELRO] + cc->compiled->reloc_counts[target->section];
-        tape_cc_init_store(cc, target, type, offset, &address);
+        tape_cc_init_store(cc, target, type, offset, &address, 0u);
         // (The store may have moved a constant object to .data.rel.ro: the relocation is the last of the section it is in now.)
         const uint32_t count = cc->compiled->reloc_counts[target->section];
         if (cc->bail == NULL && cc->compiled->bail == NULL && count != 0 && cc->compiled->reloc_counts[TAPE_SECTION_RELRO] + count != relocs_before)
@@ -1419,7 +1426,9 @@ static bool tape_cc_init_label(TapeCC* cc, TapeInitTarget* target, uint32_t type
 
 // Write complete runs of 16 int/comma pairs within one static array row. Leave the first unhandled
 // group at its original token for expressions, narrowing diagnostics, designators and excess entries.
-// (An int is a TAPE_INT or a bit pattern's TAPE_INT_PATTERN, the value its data either way.)
+// (An int is a TAPE_INT or a bit pattern's TAPE_INT_PATTERN, the value its data either way.) `cls` is the class whose
+// size the entries have and whose range they are written in quietly (tape_cc_entry_range: unsigned char's for a brace's
+// own signed char element, #4514).
 static __attribute__((noinline)) bool tape_cc_init_integers(TapeCC* cc, TapeInitTarget* target, TapeInitFrame* frame, uint32_t cls, uint64_t offset)
 {
     const uint32_t capacity = frame->count - frame->index;
@@ -2468,13 +2477,13 @@ static __attribute__((noinline)) void tape_cc_init_raw_bytes(TapeCC* cc, TapeIni
                     const TapeValue constant = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = (int64_t)src[i] };
                     if (target->is_static)
                     {
-                        tape_cc_init_store(cc, target, elem_type, elem_offset, &constant);
+                        tape_cc_init_store(cc, target, elem_type, elem_offset, &constant, BUSTER_TAPE_LISTED(f->braced));
                     }
                     else
                     {
                         cc->vtop += 1;
                         *cc->vtop = constant;
-                        tape_cc_init_store(cc, target, elem_type, elem_offset, NULL);
+                        tape_cc_init_store(cc, target, elem_type, elem_offset, NULL, BUSTER_TAPE_LISTED(f->braced));
                     }
                 }
             }
@@ -2617,14 +2626,14 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
             TapeValue constant;
             if (tape_cc_constant(cc, &constant))
             {
-                tape_cc_init_store(cc, target, type, 0, &constant);
+                tape_cc_init_store(cc, target, type, 0, &constant, BUSTER_TAPE_LISTED(braced));
             }
         }
         else
         {
             tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
             BUSTER_TAPE_STREAM_INITIALIZE(cc, target->is_static, target->base, type);
-            tape_cc_init_store(cc, target, type, 0, NULL);
+            tape_cc_init_store(cc, target, type, 0, NULL, BUSTER_TAPE_LISTED(braced));
         }
         cc->brace_base = earlier;
         if (braced)
@@ -2834,7 +2843,9 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                             }
                             else
                             {
-                                // A scalar in braces.
+                                // A scalar in braces. (Its value is no listed one, though clang's conversion is quiet
+                                // in its braces: clang warns of the braces, -Wbraced-scalar-init, which the path doesn't
+                                // say, and a constant that needs the mark leaves with the unit, #4514.)
                                 cc->pos += 1;
                                 const TapeOp* const earlier = tape_cc_brace_element(cc);
                                 if (target->is_static)
@@ -2842,7 +2853,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                                     TapeValue constant;
                                     if (tape_cc_constant(cc, &constant))
                                     {
-                                        tape_cc_init_store(cc, target, sub_type, sub_offset, &constant);
+                                        tape_cc_init_store(cc, target, sub_type, sub_offset, &constant, 0u);
                                     }
                                 }
                                 else
@@ -2851,7 +2862,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                                     tape_cc_expr(cc, BUSTER_TAPE_EXPR_NO_COMMA);
                                     // (A value whose expression had an effect, `(f(), 1)` too: an override can't take it back.)
                                     cc->init_kept += (uint32_t)(tape_cc_init_effects(cc) != effects);
-                                    tape_cc_init_store(cc, target, sub_type, sub_offset, NULL);
+                                    tape_cc_init_store(cc, target, sub_type, sub_offset, NULL, 0u);
                                 }
                                 cc->brace_base = earlier;
                                 (void)tape_cc_accept(cc, TAPE_COMMA);
@@ -2882,7 +2893,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         tape_cc_init_raw_bytes(cc, target, frames, &depth, sub_type, sub_class, sub_offset);
                     }
                     else if (BUSTER_TAPE_KIND_INT(token) && target->is_static && f->is_array && f->count - f->index >= 16u &&
-                             sub_class >= TAPE_CLASS_I8 && sub_class <= TAPE_CLASS_U64 && tape_cc_init_integers(cc, target, f, sub_class, sub_offset))
+                             sub_class >= TAPE_CLASS_I8 && sub_class <= TAPE_CLASS_U64 && tape_cc_init_integers(cc, target, f, tape_cc_entry_range(sub_class, sub_type, f->braced), sub_offset))
                     {
                         // The next token starts the next entry, possibly in the enclosing frame.
                     }
@@ -2895,10 +2906,11 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         // (One unsigned compare: outside [low, high] is past high - low once low is taken away.)
                         if (__builtin_expect((uint64_t)value - (uint64_t)tape_conversion_low[sub_class] > (uint64_t)tape_conversion_high[sub_class] - (uint64_t)tape_conversion_low[sub_class], 0))
                         {
-                            // An int that may not fit the element (#3820); a bit pattern's alone is its shape.
+                            // An int that may not fit the element (#3820); a bit pattern's alone is its shape, and a
+                            // brace's own element is listed (#4514).
                             const TapeValue literal = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = value };
                             const uint32_t shape = negative ? BUSTER_TAPE_LAST_SIGN_BITS : token == TAPE_INT_PATTERN ? BUSTER_TAPE_LAST_BIT_PATTERN : 0u;
-                            tape_cc_conversion_check(cc, &literal, sub_type, shape, BUSTER_TAPE_GATE_NONE);
+                            tape_cc_conversion_check(cc, &literal, sub_type, shape | BUSTER_TAPE_LISTED(f->braced), BUSTER_TAPE_GATE_NONE);
                         }
                         const uint32_t size = tape_class_sizes[sub_class];
                         const int64_t stored = sub_class == TAPE_CLASS_BOOL ? value != 0 : value;
@@ -2974,7 +2986,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                             // with one is logged, since only a list or a value that replaces it would leave clang's
                             // object without it (one that overrides a member of it doesn't).
                             cc->init_kept += effect & (uint32_t)!whole;
-                            tape_cc_init_store(cc, target, sub_type, sub_offset, &constant);
+                            tape_cc_init_store(cc, target, sub_type, sub_offset, &constant, BUSTER_TAPE_LISTED(f->braced));
                             if (whole && effect != 0)
                             {
                                 tape_cc_init_log(cc, &track, sub_offset * 8u, (sub_offset + tape_cc_size(cc, sub_type)) * 8u, BUSTER_TAPE_INIT_RECORD);
@@ -4488,7 +4500,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_compound_next(TapeC
         // As an initializer's entry: a scalar with an effect is what an override can't take back, a record's value with
         // one is logged.
         cc->init_kept += effect & (uint32_t)!whole;
-        tape_cc_init_store(cc, &target, sub_type, sub_offset, &none);
+        tape_cc_init_store(cc, &target, sub_type, sub_offset, &none, BUSTER_TAPE_LISTED(f->braced));
         if (whole && effect != 0)
         {
             tape_cc_init_log(cc, &c->track, sub_offset * 8u, (sub_offset + tape_cc_size(cc, sub_type)) * 8u, BUSTER_TAPE_INIT_RECORD);
@@ -5152,6 +5164,209 @@ static void tape_cc_define_thread(TapeCC* cc, uint32_t sym, uint32_t type, bool 
     }
 }
 
+// A library function's builtin prototype as the path reads clang's descriptor of it (#4383): tape_cc_library_type's
+// answer, and tape_cc_library_declaration's of the whole prototype.
+typedef enum TapeLibraryRead
+{
+    TAPE_LIBRARY_READ,      // the types' handles
+    TAPE_LIBRARY_MISSING,   // a FILE, jmp_buf, sigjmp_buf or ucontext_t that the unit hasn't declared at file scope
+    TAPE_LIBRARY_UNREAD,    // a letter or a type the path doesn't read
+} TapeLibraryRead;
+
+// The most types of a prototype the path reads: the result and seven parameters (the C library's rows have at most five).
+#define BUSTER_TAPE_LIBRARY_TYPES 8u
+
+// The handle of the file-scope typedef of the name `id` (FILE and its kin, which a library prototype names, interned
+// at the generator's start: a piped front grows the table on its own thread, #3743), with `*read` TAPE_LIBRARY_MISSING
+// where the unit hasn't declared one there yet. In a block the name may be a block's own typedef, which clang's builtin
+// doesn't take: there it is unread. (A handle of 0 is void's, not a missing type's.)
+static uint32_t tape_cc_library_typedef(const TapeCC* cc, uint32_t id, TapeLibraryRead* read)
+{
+    const bool bound = cc->bindings[id].kind == TAPE_VALUE_TYPEDEF;
+    *read = cc->scope_depth != 0 ? TAPE_LIBRARY_UNREAD : bound ? TAPE_LIBRARY_READ : TAPE_LIBRARY_MISSING;
+    return bound ? cc->bindings[id].type : 0u;
+}
+
+// One type of a library prototype's descriptor at `text[*at]`, as clang's DecodeTypeFromStr reads the letters of the C
+// library's rows (LP64: z is unsigned long, w is wchar_t's int and p is pid_t's int): its handle, a parameter's adjusted
+// (an array's to a pointer to its element), and `*read` set where it isn't one. Of the qualifiers, a handle keeps const
+// and volatile; restrict is read as a parameter's own (its pointer's last), which compatibility ignores, and elsewhere
+// is unread.
+static uint32_t tape_cc_library_type(const TapeCC* cc, const char* text, uint32_t length, uint32_t* at, bool parameter, TapeLibraryRead* read)
+{
+    uint32_t longs = 0;
+    char sign = 0;
+    uint32_t i = *at;
+    while (i < length && (text[i] == 'L' || text[i] == 'U' || text[i] == 'S'))
+    {
+        longs += text[i] == 'L';
+        sign = text[i] == 'L' ? sign : text[i];
+        i += 1;
+    }
+    const char letter = i < length ? text[i] : 0;
+    const bool plain = longs == 0 && sign == 0;
+    uint32_t type = BUSTER_TAPE_T_UNSUPPORTED;
+    bool valid = true;
+    TapeLibraryRead named = TAPE_LIBRARY_READ;
+    switch (letter)
+    {
+        case 'v': type = BUSTER_TAPE_T_VOID; valid = plain; break;
+        case 'b': type = BUSTER_TAPE_T_BOOL; valid = plain; break;
+        case 'c': type = BUSTER_TAPE_TYPE(sign == 'U' ? TAPE_BASIC_UCHAR : sign == 'S' ? TAPE_BASIC_SCHAR : TAPE_BASIC_CHAR); valid = longs == 0; break;
+        case 's': type = BUSTER_TAPE_TYPE(sign == 'U' ? TAPE_BASIC_USHORT : TAPE_BASIC_SHORT); valid = longs == 0; break;
+        case 'i':
+            type = longs == 0 ? (sign == 'U' ? BUSTER_TAPE_T_UINT : BUSTER_TAPE_T_INT) : longs == 1 ? (sign == 'U' ? BUSTER_TAPE_T_ULONG : BUSTER_TAPE_T_LONG) :
+                                                                                      (sign == 'U' ? BUSTER_TAPE_T_ULLONG : BUSTER_TAPE_T_LLONG);
+            valid = longs <= 2u;
+            break;
+        case 'f': type = BUSTER_TAPE_T_FLOAT; valid = plain; break;
+        case 'd': type = longs == 0 ? BUSTER_TAPE_T_DOUBLE : BUSTER_TAPE_T_LDOUBLE; valid = longs <= 1u && sign == 0; break;
+        case 'z': type = BUSTER_TAPE_T_ULONG; valid = plain; break;
+        case 'w': type = BUSTER_TAPE_T_INT; valid = plain; break;
+        case 'p': type = BUSTER_TAPE_T_INT; valid = plain; break;
+        case 'a': type = BUSTER_TAPE_T_VA_LIST; valid = plain; break;
+        case 'P': type = tape_cc_library_typedef(cc, cc->id_file, &named); valid = plain; break;
+        case 'J':
+            type = tape_cc_library_typedef(cc, sign == 'S' ? cc->id_sigjmp_buf : cc->id_jmp_buf, &named);
+            valid = longs == 0 && sign != 'U';
+            break;
+        case 'K': type = tape_cc_library_typedef(cc, cc->id_ucontext_t, &named); valid = plain; break;
+        default: valid = false; break;
+    }
+    // (A typedef the unit hasn't declared is a missing type; one in a block is unread.)
+    *read = !valid ? TAPE_LIBRARY_UNREAD : named;
+    i += 1;
+    while (*read == TAPE_LIBRARY_READ && i < length && (text[i] == '*' || text[i] == 'C' || text[i] == 'D' || text[i] == 'R'))
+    {
+        const char suffix = text[i];
+        if (suffix == '*')
+        {
+            *read = (type & BUSTER_TAPE_TYPE_DEPTH) == BUSTER_TAPE_TYPE_DEPTH ? TAPE_LIBRARY_UNREAD : TAPE_LIBRARY_READ;
+            type += 1u;
+        }
+        else if (suffix == 'R')
+        {
+            *read = parameter && (type & BUSTER_TAPE_TYPE_DEPTH) != 0 && (i + 1u == length || (text[i + 1u] != '*' && text[i + 1u] != 'C' && text[i + 1u] != 'D'))
+                        ? TAPE_LIBRARY_READ : TAPE_LIBRARY_UNREAD;
+        }
+        else
+        {
+            const uint32_t bits = tape_cc_qualifier_bits(type, suffix == 'C' ? BUSTER_TAPE_QUALIFIER_CONST : BUSTER_TAPE_QUALIFIER_VOLATILE);
+            *read = (bits & ~BUSTER_TAPE_TYPE_QUALIFIERS) != 0 ? TAPE_LIBRARY_UNREAD : TAPE_LIBRARY_READ;
+            type |= bits & BUSTER_TAPE_TYPE_QUALIFIERS;
+        }
+        i += 1;
+    }
+    if (*read == TAPE_LIBRARY_READ && parameter && (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_ARRAY)
+    {
+        // An array parameter is a pointer to its element (jmp_buf's, va_list's), as the path adjusts a declared one.
+        const uint32_t element = cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner | tape_cc_qualifier_bits(cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner, tape_cc_own_qualifiers(type));
+        *read = (element & BUSTER_TAPE_TYPE_DEPTH) == BUSTER_TAPE_TYPE_DEPTH ? TAPE_LIBRARY_UNREAD : TAPE_LIBRARY_READ;
+        type = element + 1u;
+    }
+    // (A parameter of type void alone would be no parameter: no row has one.)
+    *read = *read == TAPE_LIBRARY_READ && parameter && type == BUSTER_TAPE_T_VOID ? TAPE_LIBRARY_UNREAD : *read;
+    *at = i;
+    return type;
+}
+
+// Whether the function type `type`, a declaration's, is compatible with a library prototype's (`types`: its result and
+// `count - 1` parameters, `variadic` after them), as C's rules and clang's have it: a prototype's parameters each
+// compatible (a parameter's own qualifiers don't count), as many and as variadic; a declaration without one (before
+// C23, whose `()` is a prototype of none) compatible where the prototype isn't variadic and the default argument
+// promotions change none of its parameters' types.
+static bool tape_cc_library_compatible(const TapeCC* cc, uint32_t type, const uint32_t* types, uint32_t count, bool variadic)
+{
+    const TapeType* const function = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    const bool unprototyped = (function->flags & BUSTER_TAPE_TYPE_OLD_STYLE) != 0 && !cc->request->c23;
+    bool compatible = (type & BUSTER_TAPE_TYPE_DECORATION) == 0 && function->kind == TAPE_TYPE_FUNCTION && tape_cc_types_compatible(cc, function->inner, types[0]);
+    if (unprototyped)
+    {
+        compatible = compatible && !variadic;
+        for (uint32_t i = 1; i < count && compatible; i += 1)
+        {
+            const uint32_t basic = (types[i] & BUSTER_TAPE_TYPE_DEPTH) == 0 ? types[i] >> BUSTER_TAPE_TYPE_SHIFT : TAPE_BASIC_COUNT;
+            compatible = basic != TAPE_BASIC_BOOL && basic != TAPE_BASIC_CHAR && basic != TAPE_BASIC_SCHAR && basic != TAPE_BASIC_UCHAR &&
+                         basic != TAPE_BASIC_SHORT && basic != TAPE_BASIC_USHORT && basic != TAPE_BASIC_FLOAT;
+        }
+    }
+    else
+    {
+        compatible = compatible && function->count == count - 1u && ((function->flags & BUSTER_TAPE_TYPE_VARIADIC) != 0) == variadic;
+        for (uint32_t i = 0; i < function->count && compatible; i += 1)
+        {
+            compatible = tape_cc_types_compatible(cc, tape_cc_unqualified(cc->params[function->first + i]), tape_cc_unqualified(types[i + 1u]));
+        }
+    }
+    return compatible;
+}
+
+// A first declaration with external linkage (at file scope, or in a block a function's or an extern object's) named
+// `name`, of type `type` and class `cls`, that the full pipeline checks against the library (#4383): a variable named
+// main is clang's -Wmain, unless freestanding; and where the name is a library function that clang makes a builtin of
+// the unit (CTapeRequest.library_prototype), a function of a type its prototype doesn't accept is clang's
+// -Wincompatible-library-redeclaration, and an object its "redefinition as different kind of symbol". clang declares no
+// builtin where the row has no type, or names a type the unit hasn't declared at file scope yet and lets that go (T):
+// those declarations go on. One whose row names such a type without letting it go is clang's -Wbuiltin-requires-header,
+// and one the path can't read leaves too. Under -w only the error leaves (an object, of a row read or not): the
+// warnings are off, and the declaration goes on with its own type, as the full pipeline's does. Whether it left.
+static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, uint32_t name, uint32_t type, uint32_t cls)
+{
+    const CTapeRequest* const request = cc->request;
+    const bool function = cls == TAPE_CLASS_FUNCTION;
+    uint32_t length = 0;
+    bool unchecked = false;
+    const char* const descriptor = name == cc->id_main || request == NULL || request->library_prototype == NULL ? NULL :
+                                   request->library_prototype(request->feature_context, (const uint8_t*)tape_ident_text(cc->tape->names, name),
+                                                              tape_ident_length(cc->tape->names, name), &length, &unchecked);
+    const bool hosted = request == NULL || !request->freestanding;
+    const char* reason = name == cc->id_main && !function && hosted ? "a variable named main with external linkage (-Wmain)" : NULL;
+    // An object of a library function's name is clang's error, which -w keeps (and one whose row the path doesn't read
+    // may be); the rest are warnings, which -w turns off, and the unit stays then, as tape_cc_bail_warning's do.
+    bool error = false;
+    if (descriptor != NULL && length != 0)
+    {
+        uint32_t types[BUSTER_TAPE_LIBRARY_TYPES];
+        uint32_t count = 0;
+        uint32_t at = 0;
+        TapeLibraryRead read = TAPE_LIBRARY_READ;
+        while (read == TAPE_LIBRARY_READ && at < length && descriptor[at] != '.')
+        {
+            const uint32_t decoded = tape_cc_library_type(cc, descriptor, length, &at, count != 0, &read);
+            read = read == TAPE_LIBRARY_READ && count == BUSTER_TAPE_LIBRARY_TYPES ? TAPE_LIBRARY_UNREAD : read;
+            types[count < BUSTER_TAPE_LIBRARY_TYPES ? count : 0u] = decoded;
+            count += 1;
+        }
+        const bool variadic = at < length && descriptor[at] == '.';
+        // (`v.`, a variadic function of no parameters, has no prototype before C23: no C library row is one.)
+        read = read == TAPE_LIBRARY_READ && ((variadic && (at + 1u != length || count == 1u)) || count == 0u) ? TAPE_LIBRARY_UNREAD : read;
+        if (read == TAPE_LIBRARY_MISSING && !unchecked)
+        {
+            reason = "a declaration of a library function whose prototype names a type the unit hasn't declared (-Wbuiltin-requires-header)";
+        }
+        else if (read == TAPE_LIBRARY_UNREAD)
+        {
+            reason = "a declaration of a library function whose builtin prototype the path doesn't read";
+            error = !function;
+        }
+        else if (read == TAPE_LIBRARY_READ && !function)
+        {
+            reason = "an object named as a library function (redefinition as different kind of symbol)";
+            error = true;
+        }
+        else if (read == TAPE_LIBRARY_READ && !tape_cc_library_compatible(cc, type, types, count, variadic))
+        {
+            reason = "a declaration of a library function incompatible with its builtin prototype (-Wincompatible-library-redeclaration)";
+        }
+    }
+    const bool left = reason != NULL && (error || request == NULL || !request->quiet);
+    if (left)
+    {
+        tape_cc_bail(cc, reason);
+    }
+    return left;
+}
+
 // A declaration with _Thread_local (or __thread): objects with linkage at file scope or a block's extern ones, and a
 // function's static ones. Each is bound as TAPE_VALUE_TLS, whose uses compute its address from the thread pointer
 // (tape_cc_operand_ident_slow).
@@ -5171,6 +5386,10 @@ static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* c
             ((declarator.attributes.mode | spec->attributes.mode) != 0) || ((declarator.attributes.flags | spec->attributes.flags) & BUSTER_TAPE_ATTR_RODATA) != 0)
         {
             tape_cc_bail(cc, "a thread-local declaration the path doesn't make");
+        }
+        else if (spec->storage != TAPE_STORAGE_STATIC && cc->globals[name] == 0 && tape_cc_library_declaration(cc, name, type, tape_cc_class(cc, type)))
+        {
+            // A first declaration with external linkage of main's name or a library function's (#4383): it left.
         }
         else
         {
@@ -5910,10 +6129,13 @@ static __attribute__((noinline, cold)) void tape_cc_defer(TapeCC* cc, uint32_t s
 // than int and two char **, whose pointers may be const, are refused. A volatile, which a handle doesn't keep, and a
 // typedef's name, which could hide one, are found in the parameter list's tokens: the last `main (` before the
 // declarator's end. A non-int result needs the full pipeline's diagnostic unless warnings are suppressed in GNU mode.
-static __attribute__((noinline, cold)) void tape_cc_check_main(TapeCC* cc, uint32_t type, bool is_inline)
+static __attribute__((noinline, cold)) void tape_cc_check_main(TapeCC* cc, uint32_t type, bool is_inline, bool is_static)
 {
     const TapeType* const function = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
     const bool warn_return = cc->request->strict_iso || !cc->request->quiet;
+    // Static, variadic and one-parameter mains are clang's -Wmain warnings alone (#4383), which the full pipeline gives
+    // and -w turns off.
+    const bool warned = is_static || (function->flags & BUSTER_TAPE_TYPE_VARIADIC) != 0 || function->count == 1u;
     bool valid = !is_inline && (!warn_return || tape_cc_unqualified(function->inner) == BUSTER_TAPE_T_INT) && function->count <= 3u;
     for (uint32_t i = 0; i < function->count && valid; i += 1)
     {
@@ -5937,6 +6159,10 @@ static __attribute__((noinline, cold)) void tape_cc_check_main(TapeCC* cc, uint3
     if (!valid || !found)
     {
         tape_cc_bail(cc, "a main the full pipeline checks: inline, of another result, or with other parameters");
+    }
+    else if (warned)
+    {
+        tape_cc_bail_warning(cc, "a static, variadic or one-parameter main (-Wmain)");
     }
 }
 
@@ -6116,6 +6342,12 @@ static bool tape_cc_declaration(TapeCC* cc)
         {
             tape_cc_bail(cc, "a file-scope name declared again as another kind of symbol");
         }
+        else if (spec.storage != TAPE_STORAGE_TYPEDEF && spec.storage != TAPE_STORAGE_STATIC && (!local || cls == TAPE_CLASS_FUNCTION || spec.storage == TAPE_STORAGE_EXTERN) &&
+                 cc->globals[name] == 0 && tape_cc_library_declaration(cc, name, type, cls))
+        {
+            // A first declaration with external linkage that the full pipeline checks against the library or as main (#4383):
+            // it left, with its reason.
+        }
         else if (spec.storage == TAPE_STORAGE_TYPEDEF)
         {
             if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & (BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_ALIGNAS)) != 0, 0))
@@ -6180,7 +6412,7 @@ static bool tape_cc_declaration(TapeCC* cc)
         {
             if (__builtin_expect(name == cc->id_main, 0))
             {
-                tape_cc_check_main(cc, type, (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0);
+                tape_cc_check_main(cc, type, (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0, spec.storage == TAPE_STORAGE_STATIC);
             }
             const uint32_t sym = tape_cc_global_symbol(cc, name, type, &spec, &declarator.attributes, true);
             if (cc->bail == NULL)

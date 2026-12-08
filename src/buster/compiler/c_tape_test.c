@@ -437,6 +437,31 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an atomic object's alignment after a layout annotation",
         .loud_too = true,
     },
+    // clang's -Wmain warnings (#4383): each leaves with warnings on, and stays under -w, where the full pipeline is silent.
+    {
+        .name = "a variable named main with external linkage",
+        .source_path = "tests/tape/library-redeclaration/main-object.c",
+        .reason = "a variable named main with external linkage (-Wmain)",
+        .loud = true,
+    },
+    {
+        .name = "a static main (-Wmain)",
+        .source_path = "tests/tape/library-redeclaration/main-static.c",
+        .reason = "a static, variadic or one-parameter main (-Wmain)",
+        .loud = true,
+    },
+    {
+        .name = "a variadic main (-Wmain)",
+        .source_path = "tests/tape/library-redeclaration/main-variadic.c",
+        .reason = "a static, variadic or one-parameter main (-Wmain)",
+        .loud = true,
+    },
+    {
+        .name = "a main with one parameter (-Wmain)",
+        .source_path = "tests/tape/library-redeclaration/main-one-param.c",
+        .reason = "a static, variadic or one-parameter main (-Wmain)",
+        .loud = true,
+    },
     {
         .name = "a nonconstant comma operand in a file-scope initializer",
         .source_path = "tests/tape/constant-initializers/comma-object.c",
@@ -1425,6 +1450,80 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "-Wconstant-conversion",
     },
     {
+        .name = "a decimal constant as wide as a signed char in a list whose braces are elided, which clang's context reads at the list's first element (#4514, -Wconstant-conversion)",
+        .source = "struct S { signed char a, b; };\nstatic struct S s[] = { 1, 226 };\nlong run(long x)\n{\n    return x + s[0].b;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char in an inner array whose braces are elided (#4514, -Wconstant-conversion)",
+        .source = "static signed char t[2][2] = { 1, 226, 3, 4 };\nlong run(long x)\n{\n    return x + t[0][1];\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char member of a member record whose braces are elided (#4514, -Wconstant-conversion)",
+        .source = "struct O { struct I { signed char a; } i; };\nstatic struct O o = { 226 };\nlong run(long x)\n{\n    return x + o.i.a;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char an anonymous record's member takes without braces (#4514, -Wconstant-conversion)",
+        .source = "struct S { struct { signed char x; }; };\nstatic struct S s = { 200 };\nlong run(long x)\n{\n    return x + s.x;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char that a designator of two steps puts in its sub-object (#4514, -Wconstant-conversion)",
+        .source = "struct S { signed char a, b; };\nstatic struct S s[2] = { [1].b = 226 };\nlong run(long x)\n{\n    return x + s[1].b;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char that a member designator gives a record without braces (#4514, -Wconstant-conversion)",
+        .source = "struct O { struct I { signed char c; } in; };\nstatic struct O o = { .in = 226 };\nlong run(long x)\n{\n    return x + o.in.c;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char, a local's element whose record's braces are elided (#4514, -Wconstant-conversion)",
+        .source = "long run(long x)\n{\n    struct S { signed char a, b; } s[] = { x, 226 };\n    return x + s[0].b;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char, a compound literal's element whose record's braces are elided (#4514, -Wconstant-conversion)",
+        .source = "struct S { signed char a, b; };\nlong run(long x)\n{\n    struct S* p = (struct S[]){ 1, 226 };\n    return x + p->b;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char that a comma makes a brace's element, which clang checks at the comma (#4514, -Wconstant-conversion)",
+        .source = "static long g(void)\n{\n    return 1;\n}\nlong run(long x)\n{\n    signed char t[] = { ((g(), 226)) };\n    return x + t[0];\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a short, a brace's own element: only a character type is quiet there (#4514, -Wconstant-conversion)",
+        .source = "static short t[] = { 1, 40000 };\nlong run(long x)\n{\n    return x + t[1];\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant wider than a brace's own signed char element (#4514, -Wconstant-conversion)",
+        .source = "long run(long x)\n{\n    signed char t[] = { 1, 256 };\n    return x + t[1];\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a negative constant wider than a brace's own signed char element (#4514, -Wconstant-conversion)",
+        .source = "static signed char t[] = { 1, -129 };\nlong run(long x)\n{\n    return x + t[1];\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char in a scalar's braces inside a list: clang's conversion is quiet there, but it warns of the braces (-Wbraced-scalar-init), which the path doesn't say (#4514)",
+        .source = "struct S { signed char a; };\nstatic struct S s = { { 200 } };\nlong run(long x)\n{\n    return x + s.a;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a narrowing value inside a group of signed char initializers (256: a brace's own element takes 255 quietly, #4514)",
+        .source = "signed char bytes[] = { 0,1,2,3,4,5,6,7,256,9,10,11,12,13,14,15, };\n",
+    },
+    {
+        .name = "a value as wide as a signed char inside a group of sixteen whose list's braces are elided (-Wconstant-conversion, #4514)",
+        .source = "signed char rows[2][16] = { 0,1,2,3,4,5,6,7,128,9,10,11,12,13,14,15, };\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
         .name = "a decimal constant made a signed char of its width as the eighth argument, the first on the stack (-Wconstant-conversion)",
         .source = "static long f(int a, int b, int c, int d, int e, int g, int h, signed char x)\n{\n    return a + b + c + d + e + g + h + x;\n}\n"
                   "long run(long x)\n{\n    return x + f(1, 2, 3, 4, 5, 6, 7, 226);\n}\n",
@@ -1441,10 +1540,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "static long f(int a, int b, int c, int d, int e, int g, int h, int i, int j, int k, int l, int m, int n, int o, short p, short q)\n{\n    return a + b + c + d + e + g + h + i + j + k + l + m + n + o + p + q;\n}\n"
                   "long run(long x)\n{\n    return x + f(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0x8000, 40000);\n}\n",
         .reason = "-Wconstant-conversion",
-    },
-    {
-        .name = "a narrowing value inside a group of signed char initializers",
-        .source = "signed char bytes[] = { 0,1,2,3,4,5,6,7,128,9,10,11,12,13,14,15, };\n",
     },
     {
         .name = "a narrowing value inside a group of unsigned short initializers",
@@ -4474,6 +4569,33 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    __builtin_constant_p(x);\n    return x;\n}\n",
         .reason = "a statement's value without an effect",
         .loud = true,
+    },
+    // #4485: expressions whose pending operands fill the value stack leave instead of writing past it.
+    {
+        .name = "504 chained assignments to array elements, one operand past the value stack (#4485)",
+        .source_path = "tests/tape/operand-overflow/chain-504.c",
+        .reason = "an expression with too many operands for the path",
+    },
+    {
+        .name = "518 chained assignments to a global reached through the GOT, each dropped operand's register freed (#4485)",
+        .source_path = "tests/tape/operand-overflow/assign-518.c",
+        .reason = "an expression with too many operands for the path",
+        .pic = true,
+    },
+    {
+        .name = "2,000 chained assignments to a global, past both stacks (#4485)",
+        .source_path = "tests/tape/operand-overflow/assign-2000.c",
+        .reason = "an expression with too many operands for the path",
+    },
+    {
+        .name = "a sum nested 600 parentheses deep, past the operator stack (#4485)",
+        .source_path = "tests/tape/operand-overflow/sum-600.c",
+        .reason = "an expression nested too deep for the path",
+    },
+    {
+        .name = "a subscript nested 600 deep, past the value stack (#4485)",
+        .source_path = "tests/tape/operand-overflow/index-600.c",
+        .reason = "an expression with too many operands for the path",
     },
     {
         .name = "always_inline on an object leaves (#4344)",
