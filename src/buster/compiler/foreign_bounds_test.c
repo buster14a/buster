@@ -126,7 +126,7 @@ static bool foreign_bounds_test_compile(const char* directory, ForeignTestTally*
         snprintf(output, sizeof(output), "%s/%.*s_compile.out", directory, stem, fixture->file);
         snprintf(errors, sizeof(errors), "%s/%.*s_compile.err", directory, stem, fixture->file);
         char* compile[] = {
-            (char*)"cc",
+            (char*)BUSTER_TEST_CC,
             (char*)"-c",
             (char*)"-O2",
             (char*)"-fPIE",
@@ -376,7 +376,7 @@ static void foreign_bounds_test_gc(ForeignTestTally* tally, const char* director
             uint32_t frames = 0;
             for (AtomId atom = 1; linked && atom < output.link.atoms.count; atom += 1)
             {
-                frames += output.link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME ? executable_eh_frame_walk(&output.link, atom, 0, 0, 0) : 0;
+                frames += output.link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME ? foreign_test_frame_count(&output.link, atom) : 0;
             }
             foreign_test_expect(tally, frames == 3, "the FDE of a function in a merged code section survives GC, as _start's and fb_gc_run's do", detail);
             ForeignTestPath executable;

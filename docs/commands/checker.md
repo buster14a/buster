@@ -185,7 +185,7 @@ unused-warning fixtures also check exact scope-completion tokens.
   rejected compilation. `--format-matches-only` runs
   `c_check_format_matches_driver_test.c` (#1447): reference contracts,
   declaration visibility, body checking, malformed strings, source locations
-  and warning policy. Both use original runtime fixtures and compare complete
+  and warning policy, and the library's `va_list` printfs (#4491). Both use original runtime fixtures and compare complete
   ordered Clang diagnostics in GNU17/C23 through one and three requested lanes
   and deferred bodies.
   `--hex-escape-recovery-only` runs `c_check_hex_escape_recovery_driver_test.c`
@@ -275,7 +275,13 @@ unused-warning fixtures also check exact scope-completion tokens.
   rule the bit is derived from and each shape it rejects and over
   `tests/checker/cfg-pruning`'s units (their counts frozen), over every unit of
   `tests/driver/warnings` that compiles alone, and over generated units of
-  random conditions (`c_check_branch_truth_driver_test.c`).
+  random conditions (`c_check_branch_truth_driver_test.c`). The census also
+  asks every condition through one memo of the unobserved walks
+  (`check_cfg_try_memo`, #4414), which must answer as the plain walk does
+  (`memo` 0), and prints the memo walks' `steps`: generated chains of `&&` and
+  `||` on both sides of the 64-level depth limit, and a chain of 1,000
+  `a == K` operands that may take 32 steps an operand (about 10 now, some
+  12,000 before the memo).
   `--query-bool-only` runs the original `tests/driver/query_bool_*.c` sources for
   boolean conversions in erased query/type expressions and successful selections
   (#2899). Complete Clang diagnostics cover integer and floating conditions,
@@ -771,6 +777,19 @@ unused-warning fixtures also check exact scope-completion tokens.
   A brace initializer's or a compound literal's element gets `-Warray-bounds` only from an operator above its subscript
   (`-a[5]`, `f(a[5])`, a comma's right operand): clang's CheckArrayAccess of the full expression sees the initializer
   list and doesn't look into it (`check_common_brace_element`, #2252).
+  An argument of a builtin clang type-checks itself (`__builtin_constant_p(a[5])`, `__builtin_isnan`, `__builtin_add_overflow`,
+  `__atomic_load_n(&a[5], 0)`) gets none, as clang's CheckArrayAccess never reaches it (`check_common_self_typed_builtin`,
+  #4346); a comma under such a builtin still does.
+  A constant subscript whose base, past its casts, is no constant array (a pointer, an incomplete, variable or
+  zero-length array, a flexible array member's emulation) gets clang's unbounded `-Warray-bounds` (#4461,
+  `check_common_bounds_unbounded`): only where the element after the indexed one would end past the 64-bit address
+  space, for an unsigned or nonnegative index. A 64-bit `~0` wraps to 0 and stays quiet, a 128-bit one doesn't. Its
+  numbers carry clang 23's digit separators but the element's bits. A cast's array base (`((long *)a)[i]`), whose
+  bound clang scales, stays quiet. Its three filters let such a subscript through: the reach filter
+  (`c_check_common_reach_filter.c`) keeps a pointer's or an unbounded array's subscript whose constant index is 127 or
+  more, `check_common_candidate_bits` decides it exactly, and the node census's quiet rule keeps a pointer's operator
+  whose constant operand is past 126 listed. An index of 126 or less passes the address space only for an element of
+  2^57 bytes or more, which they leave quiet. Both cases' index ranges leave out the index's parentheses, as clang's.
   A statement expression's statements are roots of their own, ahead of its enclosing expression's in node order: the
   arithmetic scan takes each one's whole visit (`check_common_inner_roots`, a `ROOT` frame) where it enters the statement
   expression, so they warn between what the enclosing expression built before it and after it, as clang builds them, a

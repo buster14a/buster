@@ -132,15 +132,17 @@ nothing, since the queue tested it before it landed.
     minutes).
   It never uses the 9700X (`hardware=skip`, reason `merge-group`), and
   SQLite's full Tcl suite stays nightly.
-- **Selector.** `changes --event merge_group --files LIST --workflow
-  .github/workflows/9700x.yml` is its profile: `code`, `measure=all` and
-  `performance`, whatever it changes. LIST is the candidate's own change,
-  `HEAD^1..HEAD`, which picks its `auxiliary` workflows.
+- **Selector.** `changes --event merge_group --files LIST --base-root BASE
+  --workflow .github/workflows/9700x.yml` is its profile: `code`,
+  `measure=all` and `performance`, whatever it changes. LIST is the
+  candidate's own change, `HEAD^1..HEAD`, which picks its `auxiliary`
+  workflows. BASE holds `HEAD^1`'s version of each changed file it has.
 - **Auxiliary workflows.** The candidate calls `build.yml`, `build-pgo.yml`,
   `selfhost.yml` and `tier1-problem.yml` (job `auxiliary-NAME`) where its
   change touches a path in that workflow's `pull_request` list. The selector
-  reads the list from the workflow. A pull request runs them from their own
-  triggers.
+  reads the list from the workflow. A CMake file whose change is to comments
+  alone touches none (`changes_comment_only`; [the CI guide](../ci.md)). A
+  pull request runs them from their own triggers.
 - **Invalidated candidates.** The `stale` job (`bash tools/ci/nightly.sh stale
   DIR`, decided by `nightly stale --run RUN < CANDIDATES`) cancels unfinished
   candidate runs whose branch GitHub deleted or moved and whose commit isn't on
@@ -472,6 +474,26 @@ there at a time, so everything takes one lock:
     passed, each built as the job builds it.
   - The file's count is this job's build's (`BUSTER_HOST_ARCH=znver5`) on this
     host. A toolchain's upgrade moves it, and states it the same way.
+  - On the nightly coordinator's dispatches (a snapshot or a backlog run) a count
+    out of its band doesn't fail the case (#4428): the step prints
+    `BUSTER_MOVE c077 instructions PERCENT`, `campaign.sh collect` gathers it
+    with the paired checker's and program quality's regressions, and the
+    coverage record's `moves` names them. The run completes as a measurement,
+    and the snapshot's report line shows the move. Any other failure of the
+    step still fails it, and every other run's step fails as before.
+  - On those dispatches the step also counts the run's paired base's compile
+    (`base/build/compiler` of the benchmark builds) and prints
+    `BUSTER_MOVE c077 paired-instructions PERCENT` where the pair moved past
+    the same 0.5% band. A snapshot is paired with the previous measured
+    snapshot, so this is the day's move, whatever the file states: a move left
+    unstated shows in the file's band every night but in the pair only once.
+    A paired run's move is therefore the pair's alone: it prints no
+    `instructions` move, and the file's verdict stays in the log. Otherwise a
+    stale file would make every later pair move, and no span would be covered.
+    A probe, a backlog run the coordinator dispatches with a base to bisect a
+    moved pair, counts against that base the same way; the report's `Moves`
+    section names the state each move came from ([the nightly
+    coordinator](../ci.md#the-coordinator-githubworkflowsnightly-backfillyml)).
 - On checker pull requests and applicable merge-queue candidates, plain hosted
   vector shard 2 builds the first parent of the tested merge while shard 1
   builds the merge revision. Shard 2 compiles the same frozen `sqlite3.c` with
@@ -505,7 +527,7 @@ there at a time, so everything takes one lock:
   The placement benchmark takes about 90 s
   (`docs/c-checker.md`, "The per-node machinery").
 - The `changes` job's selector is `tools/ci/changes.c`, with those tables:
-  the job builds it with the hosted runner's `cc`, then `--self-test` checks it
+  the job builds it with the hosted runner's `clang`, then `--self-test` checks it
   before it decides, and fails the job (so that `test` runs everything) when
   its tables and the workflow disagree: an output a step reads that it doesn't
   write, a `MEASURE` name that isn't a benchmark or a benchmark no step runs, a
@@ -542,7 +564,7 @@ there at a time, so everything takes one lock:
   stop installing their configuration's one product (`changes_row_policy`). The
   selector doesn't read the row workflow's steps: a change to that file runs
   the steps it gates on `performance`. Run it
-  locally with `cc -std=c17 -O2 -Wall -Wextra -Werror -o /tmp/changes
+  locally with `clang -std=c17 -O2 -Wall -Wextra -Werror -o /tmp/changes
   tools/ci/changes.c && /tmp/changes --self-test` after changing a gate, a
   benchmark's step, the tables, the rows or the shards. Its oracle policy pins the 9700X
   preparation job's `needs` (`[changes, evidence, test, fuzz, prepare-zen5]`),
@@ -1127,8 +1149,9 @@ manual dispatch interface remains available.
 A trusted author can request a SQLite checker comparison by dispatching
 `9700x.yml` on the PR branch with purpose `full` and `paired_base` set to a
 full commit SHA from protected main. The dispatch measures its resolved head
-SHA. The existing nightly snapshot and checker-selected backlog runs use their
-first parent. The build barrier prepares both revisions and their four checker
+SHA. The nightly snapshot uses the base the coordinator pairs it with, a probe
+its moved span's base (#4428), and a checker-selected backlog run its first
+parent. The build barrier prepares both revisions and their four checker
 placements in the shared CPU budget. The existing host lock covers the native
 capture. The hosted coverage job evaluates the sealed observations.
 

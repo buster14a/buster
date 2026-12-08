@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// #4300 and #4303's linked programs, owned by c_tape_test.c. --cross-check uses Clang's linker for weak-symbol
+// #4300, #4303 and #4329's linked programs, owned by c_tape_test.c. --cross-check uses Clang's linker for weak-symbol
 // resolution and crosses caller/callee objects so a matching pair of tape ABI mistakes cannot hide a failure.
 
 static bool tape_test_linked_command(const char* name, char* const* arguments)
@@ -75,24 +75,32 @@ static bool tape_test_linked(const TapeTestPaths* paths)
         }
     }
     tape_test_pic = false;
-    static const char* const sources[2] = { "tests/tape/linked/va-records-caller.c", "tests/tape/linked/va-records-callee.c" };
-    for (uint32_t i = 0; i < 2u && ok; i += 1)
+    // Record varargs (#4303), and records with members of aligned typedefs' types passed, returned and shared (#4329).
+    static const char* const programs[2][3] = {
+        { "variadic record", "tests/tape/linked/va-records-caller.c", "tests/tape/linked/va-records-callee.c" },
+        { "aligned typedef record", "tests/tape/linked/aligned-typedef-caller.c", "tests/tape/linked/aligned-typedef-callee.c" },
+    };
+    for (uint32_t program = 0; program < 2u && ok; program += 1)
     {
-        ok = tape_test_linked_object(sources[i], tape[i]);
-    }
-    for (uint32_t optimization = 0; optimization < 2u && ok; optimization += 1)
-    {
+        const char* const* const sources = programs[program] + 1;
         for (uint32_t i = 0; i < 2u && ok; i += 1)
         {
-            char* compile[] = { (char*)"clang", (char*)"-c", (char*)(optimization == 0 ? "-O0" : "-O2"), (char*)"-fwrapv", (char*)sources[i], (char*)"-o", oracle[i], NULL };
-            ok = tape_test_linked_command("variadic record oracle", compile);
+            ok = tape_test_linked_object(sources[i], tape[i]);
         }
-        // Each mixed pair, plus the same-compiler controls, must agree with the source's semantic checks.
-        for (uint32_t pair = 0; pair < 4u && ok; pair += 1)
+        for (uint32_t optimization = 0; optimization < 2u && ok; optimization += 1)
         {
-            char* link[] = { (char*)"clang", (char*)"-no-pie", (pair & 1u) != 0 ? oracle[0] : tape[0], (pair & 2u) != 0 ? oracle[1] : tape[1], (char*)"-o", executable, NULL };
-            char* run[] = { executable, NULL };
-            ok = tape_test_linked_command("variadic record link", link) && tape_test_linked_command("variadic record execution", run);
+            for (uint32_t i = 0; i < 2u && ok; i += 1)
+            {
+                char* compile[] = { (char*)"clang", (char*)"-c", (char*)(optimization == 0 ? "-O0" : "-O2"), (char*)"-fwrapv", (char*)sources[i], (char*)"-o", oracle[i], NULL };
+                ok = tape_test_linked_command(programs[program][0], compile);
+            }
+            // Each mixed pair, plus the same-compiler controls, must agree with the source's semantic checks.
+            for (uint32_t pair = 0; pair < 4u && ok; pair += 1)
+            {
+                char* link[] = { (char*)"clang", (char*)"-no-pie", (pair & 1u) != 0 ? oracle[0] : tape[0], (pair & 2u) != 0 ? oracle[1] : tape[1], (char*)"-o", executable, NULL };
+                char* run[] = { executable, NULL };
+                ok = tape_test_linked_command(programs[program][0], link) && tape_test_linked_command(programs[program][0], run);
+            }
         }
     }
     tape_test_quiet = true;
@@ -108,7 +116,7 @@ static bool tape_test_linked(const TapeTestPaths* paths)
     }
     if (ok)
     {
-        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; record varargs matched Clang -O0/-O2 across caller/callee pairs\n");
+        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; record varargs and aligned typedefs' records matched Clang -O0/-O2 across caller/callee pairs\n");
     }
     return ok;
 }

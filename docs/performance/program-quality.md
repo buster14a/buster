@@ -237,7 +237,13 @@ for the exact base and head. The existing result artifact retains the capture,
 and the hosted result comment reports the replayed verdict and completed case
 count. Ordinary PR and merge-queue qualification remains hosted.
 
-The wrapper rejects different compiler build recipe fingerprints. Hosted
+The wrapper compares no compilers built by different recipes
+(`build-benchmarks.sh config-id`). It records such a pair as `incomparable`, the
+request's status, with the reason; it captures nothing and the case succeeds.
+The hosted report then gives the incomplete verdict with that reason. A nightly
+pair spans a day's merges or more (#4428), and recipes changed on 8 of the 14
+days from 24 November to 7 December 2026: a failed case would fail the
+snapshot, which then never becomes the next pair's base (#4476). Hosted
 replay verifies base, candidate and profile against the immutable request.
 Captured Clang runs supply semantic reference data. Clang and TCC timings in the
 legacy nightly cases provide additional context. All new regression verdicts

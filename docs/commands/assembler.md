@@ -36,6 +36,22 @@ requirements. [Command index](README.md).
   line rows, view numbers and LEB128s of distances, constants and view numbers
   in a debug section and an aligned data section (#3429; without
   `--cross-check` their objects give a recorded digest).
+
+GNU as writes some `.sleb128` values of a label difference above zero in ten
+bytes (#4361); buster writes the shortest form, and no compiler output has the
+form. We don't emulate it. The issue's rule (both labels in one frag) is not
+GNU as's rule: probed on GNU as 2.47, two labels with only `nop`s, `.byte`s or
+`addl` between them give the short form, while a `.skip` between them (`.skip 5`,
+`.skip 83`), a `.rept 5000` of `nop`s, or a constant addend (`.Lb-.La-10`, which
+is −5, in ten bytes) do not. A `.rept 100` of `nop`s is short, a `.p2align`,
+`.uleb128` or `jmp` between the labels is short, and a label defined after the
+directive is short. Reproducing that means modelling GNU as's frag capacity and
+its folding order, which would be neither precise nor cheap, and an equivalence
+compare would have to decode both encodings and still shift later offsets. So
+the cross-check keeps to differences at or below zero without an addend
+(`.sleb128 .Ll[min]-.Ll[max]`, `assembler_programs_test.c`), which GNU as writes
+short in every probe here, including `.La-.Lb` across a `.skip`, a `.rept 5000` of
+`nop`s and a zero difference.
   `benchmark-assembler [--external]` reports phases,
   initialization/memory and optionally fresh-process GNU as/Clang comparisons.
   Run these through the shared lock; pin benchmarks to CPU 2. The supported

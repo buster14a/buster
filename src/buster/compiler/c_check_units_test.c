@@ -16,13 +16,13 @@
 //   (check_units_test_synth: 12 units of 30 functions, each calling three of any unit's while a depth lasts, and writing
 //   another unit's global). Each program compiled:
 //   - by clang -O0, whose program's output and exit status are the expected ones (the oracle of what the C means);
-//   - each unit alone with -c, linked by cc: a program that must print and exit as clang's does;
+//   - each unit alone with -c, linked by clang: a program that must print and exit as clang's does;
 //   - all units at once with -c, by --lanes 1, 2, 3 and 8, by default, by 8 with --poison-arenas (the lanes' arenas
 //     overwritten with a pattern between units), and by 8 with --units-memory=1 (#1109: a byte of memory for the units'
 //     estimates, so that no two lanes hold memory at once, which its report must say): each unit's object the same bytes
 //     as alone;
 //   - all units at once into an executable, by --lanes 1, 2, 3 and 8, by default and by 8 with --poison-arenas, by each
-//     path: the same bytes, a program that prints and exits as clang's does, and that defines the same symbols as cc's
+//     path: the same bytes, a program that prints and exits as clang's does, and that defines the same symbols as clang's
 //     link of the units' objects (nm: each named symbol the objects define, but the compiler's .L labels, with its
 //     binding and its kind: code or data);
 //   - all units at once into an executable with -g (#779), by --lanes 1 and 8, by 8 with --poison-arenas and by the
@@ -465,7 +465,7 @@ static void check_units_test_one_program(CheckUnitsTestTally* tally, const char*
     char* expected = check_units_test_read(expected_path, &expected_length);
     snprintf(detail, sizeof(detail), "program %u, %u units, in %s", program, count, directory);
     check_units_test_expect(tally, clang_built && expected_status >= 0 && expected != NULL && expected_length != 0, "clang -O0 builds and runs the program", detail);
-    // Each unit alone with -c, and cc's link of their objects.
+    // Each unit alone with -c, and clang's link of their objects.
     bool alone = true;
     for (uint32_t u = 0; alone && u < count; u += 1)
     {
@@ -477,7 +477,7 @@ static void check_units_test_one_program(CheckUnitsTestTally* tally, const char*
         alone = check_units_test_run(directory, unit_arguments, "/dev/null", errors_path, false) == 0;
     }
     char objects[BUSTER_CHECK_UNITS_TEST_MAX_UNITS][32];
-    char* link_arguments[BUSTER_CHECK_UNITS_TEST_MAX_UNITS + 4] = { "cc", "-o", "reference_objects" };
+    char* link_arguments[BUSTER_CHECK_UNITS_TEST_MAX_UNITS + 4] = { BUSTER_TEST_CC, "-o", "reference_objects" };
     for (uint32_t u = 0; u < count; u += 1)
     {
         snprintf(objects[u], sizeof(objects[u]), "alone_%u.o", u);
@@ -491,7 +491,7 @@ static void check_units_test_one_program(CheckUnitsTestTally* tally, const char*
     char* actual = cc_linked ? check_units_test_read(actual_path, &actual_length) : NULL;
     check_units_test_expect(tally, cc_linked && objects_status == expected_status && actual != NULL && actual_length == expected_length &&
                                        memcmp(actual, expected, expected_length) == 0,
-                            "the units compiled alone, linked by cc, run as clang's program", detail);
+                            "the units compiled alone, linked by clang, run as clang's program", detail);
     free(actual);
     // The program's symbols: those its units' objects define, by name, binding and kind.
     char* object_paths[BUSTER_CHECK_UNITS_TEST_MAX_UNITS];
@@ -504,7 +504,7 @@ static void check_units_test_one_program(CheckUnitsTestTally* tally, const char*
     char* reference_path[] = { "reference_objects" };
     char* reference_symbols = NULL;
     const bool reference_listed = listed && cc_linked && check_units_test_symbols(directory, reference_path, 1, defined, &reference_symbols);
-    check_units_test_expect(tally, reference_listed && strcmp(reference_symbols, defined) == 0, "cc's link defines its objects' symbols", detail);
+    check_units_test_expect(tally, reference_listed && strcmp(reference_symbols, defined) == 0, "clang's link defines its objects' symbols", detail);
     // All units at once with -c: each unit's object as alone, with the lanes' arenas poisoned between units, and with a
     // byte of memory for the units' estimates (#1109), which no two lanes' units then hold at once.
     for (uint32_t c = 0; c <= BUSTER_ARRAY_LENGTH(lane_counts) + 1; c += 1)
@@ -871,7 +871,7 @@ static void check_units_test_diagnostics(CheckUnitsTestTally* tally, const char*
 // with the same command under --no-tape, today's: the same errors' bytes and exit status, the same objects and
 // dependency files written, the dependency files' bytes; the object of a unit the path takes is the one its plain -c
 // writes (the path's own, which test-tape checks) and of a unit it leaves the full pipeline's of that command; and the
-// units the path leaves (BUSTER_TEST_TAPE_BAILS) are those it leaves alone. cc's link of the last run's objects runs
+// units the path leaves (BUSTER_TEST_TAPE_BAILS) are those it leaves alone. clang's link of the last run's objects runs
 // with the status the sources give. The suite's BUSTER_NO_TAPE is unset for the path's runs alone (env -u).
 // A link's units by the tape path (#3817): commands that link, each by today's path (--no-tape) and by the tape path,
 // which must print, exit and leave their outputs alike, their programs run alike, and the units the path leaves and the
@@ -1392,12 +1392,12 @@ static void check_units_test_tape(CheckUnitsTestTally* tally, const char* execut
             check_units_test_expect(tally, listed && lines == left, "the tape path leaves the units of a command that it leaves alone", detail);
         }
     }
-    // The last run's objects, linked by cc.
-    char* link_arguments[] = { "cc", "-o", "linked", "first.o", "warned.o", "ranged.o", "assembled.o", "second.o", "entry.o", NULL };
+    // The last run's objects, linked by clang.
+    char* link_arguments[] = { BUSTER_TEST_CC, "-o", "linked", "first.o", "warned.o", "ranged.o", "assembled.o", "second.o", "entry.o", NULL };
     const bool linked = alone && check_units_test_run(tape_directory, link_arguments, "/dev/null", errors_path, false) == 0;
     char* program[] = { "./linked", NULL };
     const int status = linked ? check_units_test_run(tape_directory, program, "/dev/null", "/dev/null", false) : -1;
-    check_units_test_expect(tally, status == BUSTER_CHECK_UNITS_TEST_TAPE_STATUS, "the tape path's units' objects, linked by cc, run as their sources say", tape_directory);
+    check_units_test_expect(tally, status == BUSTER_CHECK_UNITS_TEST_TAPE_STATUS, "the tape path's units' objects, linked by clang, run as their sources say", tape_directory);
     // -o with -c is refused before any unit compiles, as today.
     char* refused[] = { "env", "-u", "BUSTER_NO_TAPE", (char*)executable, "-c", "-o", "refused.o", names[0], names[4], NULL };
     const int refused_status = alone ? check_units_test_run(tape_directory, refused, "/dev/null", errors_path, false) : -1;

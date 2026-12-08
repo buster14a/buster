@@ -26,6 +26,7 @@
 #: unmeasured Compare the tape path's typed streams with the lowering's [1 CPU]
 #: unmeasured Hold the tape path's generator to the pipe's identifiers [1 CPU]
 #: unmeasured Hold the tape path's -S text to its -c object [4 CPUs]
+#: unmeasured Test c-testsuite's programs with Tier 1's sweeps [4 CPUs]
 #: unmeasured Test Tier 1 floating comparisons' exception flags against Clang under FENV_ACCESS
 #: unmeasured Test unsigned floating truncations' results and exception flags in both tiers
 #: peak 82 Test the early driver feedback corpus
@@ -232,6 +233,7 @@
 58.3 Compile the frozen sqlite3.c and c-testsuite's programs with their warm arenas filled, to the same objects
 114.4 Test c-testsuite's programs end to end [4 CPUs]
 187.2 Test c-testsuite's programs with Tier 1's code [4 CPUs]
+82.8 Test c-testsuite's programs with Tier 1's sweeps [4 CPUs]
 214.5 Test -S of c-testsuite's programs against -c and GNU as
 22.8 Reject unfinished SSA-source runs and preserve normal program exits [4 CPUs]
 54.4 Promote and run random C programs of structured and unstructured control flow [4 CPUs]
