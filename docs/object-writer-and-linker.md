@@ -4873,7 +4873,9 @@ are the later parts.
     GNU ld appends a skipped library's name. The list is read in link order
     (`foreign_list_names`), and in the same pass the followed strong
     references, versioned or not, of a root or placed library place their
-    needed providers after it that it doesn't list, as GNU ld has the list
+    needed providers after it that it doesn't list, and an unversioned
+    reference's provider before the unversioned providers' pass needs it
+    (#4325), as GNU ld has the list
     when a library comes, but not for a reference that a definition before
     the provider satisfies, an object's or a member's or the default export
     of a library GNU ld has by then, which GNU ld binds there, never having
@@ -4886,15 +4888,29 @@ are the later parts.
     are decided after it, in link order, each with the list as the
     libraries before it leave it (`foreign_decide_providers`,
     `foreign_decide_unversioned`): a library followed later may place one
-    before them. A library after the referrer whose name another one has
+    before them. The follows' providers are decided in one sweep in link
+    order, and a provider retained in it has its references followed at
+    once, so that a library they place before a later provider lists its
+    names when the sweep comes to that one, as GNU ld has a library's
+    references when it needs it (#4325). A library after the referrer whose name another one has
     too and that the list names is passed over for a later exporter, eclipsed
     or not, as GNU ld's `on_needed_list` leaves it, and taken only where no
     later library exports the name (`foreign_library_export_at`); one
-    needed, or made needed in the round for an object's reference, is not.
+    needed, or made needed in the round, for an object's reference (a root)
+    or under `--no-as-needed`, is not. One needed only for a library's
+    reference is passed over too, once the list names it (#4325): a library
+    a later round needs for a regular reference, an archive member's that an
+    `--as-needed` library's late references loaded say, may list its name,
+    which GNU ld had on the list when it came to it, and the keep pass then
+    drops it.
     A choice of a library that the list came to name since the referrer was
     followed is stale where it would now move: the list keeps an epoch, a
     library the epoch it came to the list at and a followed library the
-    epoch it was followed at, so only such a choice is read again. The
+    epoch it was followed at, so only such a choice is read again. In the
+    sweep, only those references are read again, at once, so that the
+    later exporter a reference moves to is decided where GNU ld comes to it
+    (`foreign_refollow_stale`); a provider wanted behind the sweep's place
+    waits for the next pass. Elsewhere, the
     libraries whose choice moves are followed again, at most the square of
     the libraries' count a call, the rest at the next round's check or
     after the unversioned providers' pass, where the rounds resume
@@ -4921,19 +4937,28 @@ are the later parts.
     reference whose provider the program doesn't load, or that only a
     shadowed or eclipsed library exports, for an executable only
     (`ForeignCommand.output_shared`), as GNU ld leaves a shared library's to
-    the loader; and not where the `DT_NEEDED` closure of the referrer, or of
-    the library the program loads by the name of one that exports it,
-    through the files GNU ld's `DT_NEEDED` search takes for the names (the
-    first on the line whose file, as the command line gives it or as a `-l`
-    search finds it, or whose soname has the name, `foreign_library_searched`,
-    which the loader opens beside the program), reaches a library off the
-    line (`foreign_exported_offline`), which may export the name, as GNU
-    ld's `DT_NEEDED` search would find it. buster has no such search,
-    so a name off the line that another library lists, a system library,
-    doesn't spare the reference: GNU ld refuses it unless that library
-    happens to export it; and one that the closure reaches spares it even
-    where that library lacks the name or is missing, where GNU ld refuses
-    and the program fails when it calls the name. Lane 0 marks
+    the loader. For an executable it searches as GNU ld's `DT_NEEDED`
+    search does (#4325, `ldelf_after_open`): each `DT_NEEDED` name of a
+    library the program loads, through the files GNU ld takes for the names
+    on the line (the first whose file, as the command line gives it or as a
+    `-l` search finds it, or whose soname has the name, a needed one first,
+    `foreign_library_searched`, which the loader opens beside the program),
+    that no file on the line has is looked for in `-rpath`'s directories
+    (`ForeignCommand.runpath`), without them `LD_RUN_PATH`'s, then
+    `LD_LIBRARY_PATH`'s, the naming library's `DT_RUNPATH` (or `DT_RPATH`),
+    `/etc/ld.so.conf`'s with its includes, and GNU ld's own `SEARCH_DIR`s,
+    never `-L`'s, `$ORIGIN` being the naming library's directory; the first
+    file that reads as a shared library is loaded unless its soname or its
+    identity is an input's, and its own names are searched in turn
+    (`foreign_search_offline`, `Foreign.searched`). A reference that no
+    library the program loads exports is spared only where a library so
+    found exports it; one whose dependency no search finds is refused, as
+    GNU ld refuses it after its warning; and the references of the libraries
+    the search loads, on the line (one `--as-needed` left out) or off it, are
+    checked too, as GNU ld checks them. A library built with `-lm` that lists
+    `libm.so.6` and refers to a name libm lacks is refused; one calling
+    `cos` links. Only a link with such a name searches, once, after the
+    rounds. Lane 0 marks
     the needs, and the members not loaded before and the newly needed
     libraries' objects of references are the next round's objects, in
     position order. A needed library's versioned reference does not establish
@@ -5148,8 +5173,8 @@ it. It writes every kind the direct path writes: static executables (with
   libraries' versioned strong references to the first library that exports
   each at its version (default or not), and keeps an `--as-needed` one for it
   unless the referring library's `DT_NEEDED` names it; after the last round,
-  such a reference that no library exports is refused, unless the library's
-  `DT_NEEDED` names a library the link doesn't have, and then the version
+  such a reference that no library exports is refused, unless a library GNU
+  ld's `DT_NEEDED` search loads exports it (#4325, below), and then the version
   needs of the libraries the program loads, each against the library its
   entry's file names. Unversioned references also retain providers and are
   checked as described below (#2910). The names stay unversioned in the

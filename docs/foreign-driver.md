@@ -186,8 +186,13 @@ lld make of them, where the corpus test below compares it:
   then kept for unless the referring library's `DT_NEEDED` names it, as GNU ld
   keeps it; such a reference that no library exports is refused
   (`FOREIGN_ERROR_LIBRARY_UNDEFINED`, `PATH: undefined reference to
-  'foo@V1'`), unless the library's `DT_NEEDED` names a library the link
-  doesn't have; version needs that don't read are malformed; and the version
+  'foo@V1'`), unless, for an executable, a library that GNU ld's `DT_NEEDED`
+  search loads exports it: a `DT_NEEDED` name no file on the line has is looked
+  for in `-rpath`'s directories, `LD_RUN_PATH`'s without them,
+  `LD_LIBRARY_PATH`'s, the naming library's `DT_RUNPATH` or `DT_RPATH` (with
+  `$ORIGIN`), `/etc/ld.so.conf`'s and GNU ld's own directories, never `-L`'s,
+  and the libraries found are checked alike (#4325); version needs that don't
+  read are malformed; and the version
   needs of the libraries the program loads, the needed ones and those their
   `DT_NEEDED` entries name, must be defined by the library each entry's file
   names, unless it defines no versions or the need is weak

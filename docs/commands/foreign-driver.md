@@ -84,4 +84,11 @@ requirements. [Command index](README.md).
   needing one library and running; and both under
   `--as-needed`, needed in one round, the second's name going to a third
   library, needed beside the first, as both linkers link it. A script names a
-  library by a quoted name with spaces (#4199).
+  library by a quoted name with spaces (#4199). The mixed-driver tests link #4325's cases
+  with buster and with GNU ld 2.42 (`clang -fuse-ld=bfd`) and compare the
+  acceptance, the `DT_NEEDED` entries and every run: a provider decided after a
+  later referrer of its pass is followed, an unversioned reference's provider
+  listing names for the versioned ones, a lister that a later round needs (for
+  an `--as-needed` library's late references or a member's), and GNU ld's
+  `DT_NEEDED` search (`-lm`'s `libm.so.6`, `-rpath`, `DT_RUNPATH` and `$ORIGIN`,
+  a dependency no search finds, a found library's own references).
