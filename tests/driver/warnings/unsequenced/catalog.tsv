@@ -23,3 +23,7 @@ unsequenced-modifications-and-reads-on-every-lane-of-the-scans	unsequenced-lanes
 unsequenced-accesses-by-context	unsequenced-contexts-source.c	19	0	1	-	-	unsequenced accesses by context
 unsequenced-accesses-by-context-in-c23-under-wall-wextra	unsequenced-contexts-source.c	19	0	1	c23	-Wall -Wextra	unsequenced accesses by context in C23 under -Wall -Wextra
 wunsequenced-alone	unsequenced-contexts-source.c	10	0	1	-	-Wno-everything -Wunsequenced	-Wunsequenced alone
+# The first look's shortcut (#4372): each shape here modifies a name the expression mentions again, so the look answers it.
+first-look-shapes-that-warn	unsequenced-first-look-warns-source.c	3	0	0	-	-Wno-everything -Wunsequenced	first-look shapes that still warn
+# Each full expression modifies only names it mentions once, so the look skips it and nothing warns.
+first-look-shapes-that-stay-silent	unsequenced-first-look-silent-source.c	0	0	0	-	-Wno-everything -Wunsequenced	first-look shapes that stay silent

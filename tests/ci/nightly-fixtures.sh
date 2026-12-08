@@ -24,8 +24,10 @@ tool_checks()
     "$binary" --self-test
     "$binary" worker-window < tools/ci/nightly.c > "$binary-worker-current.tsv"
     expect_line "$binary-worker-current.tsv" $'worker-window\t2\t8' 'the source reader recognizes the actual current worker'
+    expect_line "$binary-worker-current.tsv" $'worker-probes\t1' 'and that it measures probes (#4428)'
     printf 'unknown historical source\n' | "$binary" worker-window > "$binary-worker-unknown.tsv"
     expect_line "$binary-worker-unknown.tsv" $'worker-window\t-\t-' 'unrecognized historical source stays unknown'
+    expect_line "$binary-worker-unknown.tsv" $'worker-probes\t0' 'and measures no probes'
 }
 # The build with ASan and UBSan and its checks take 8 s of one CPU. They run beside the tests of the glue below, on
 # another of a hosted runner's four (#3873); the suite shows their output and requires them to have passed before it
@@ -231,8 +233,11 @@ git -C "$history" add -A
 commit_at 1793700500 commit -q -m docs
 docs=$(git -C "$history" rev-parse HEAD)
 echo code > "$history/src/c.c"
-# The later state has the widened window; old commits keep their own worker declarations.
-printf '#define BUSTER_NIGHTLY_WINDOW_START_HOUR 2\n#define BUSTER_NIGHTLY_WINDOW_END_HOUR 8\n' > "$history/tools/ci/nightly.c"
+# The later state has the widened window and measures probes; old commits keep their own worker declarations. Its
+# workflow takes a paired base (#4428), which the earlier states' lack.
+printf '#define BUSTER_NIGHTLY_WINDOW_START_HOUR 2\n#define BUSTER_NIGHTLY_WINDOW_END_HOUR 8\n#define BUSTER_NIGHTLY_WORKER_PROBES 1\n' > "$history/tools/ci/nightly.c"
+mkdir -p "$history/.github/workflows"
+printf 'on:\n  workflow_dispatch:\n    inputs:\n      paired_base:\n        type: string\n' > "$history/.github/workflows/9700x.yml"
 git -C "$history" add -A
 commit_at 1793700600 commit -q -m code
 head=$(git -C "$history" rev-parse HEAD)
@@ -1038,10 +1043,12 @@ GITHUB_RUN_ID=9100 NIGHTLY_NOW=$(madrid '2026-11-03 22:10') run_coordinator "$wo
 expect_line "$work/dry/states.tsv" "state	$epoch	$(git -C "$history" rev-parse "$epoch^1")	1793700100" 'the epoch is the first state'
 expect_line "$work/dry/states.tsv" $'worker-window\t4\t7' 'historical workers retain their 04:00-07:00 declaration'
 expect_line "$work/dry/states.tsv" $'worker-window\t2\t8' 'later workers declare the expanded window'
+expect_line "$work/dry/states.tsv" $'worker-probes\t0' 'historical workers measure no probes'
+expect_line "$work/dry/states.tsv" $'worker-probes\t1' 'later workers declare that they measure probes'
 test "$(find "$work/dry/worker-windows" -name '*.tsv' | wc -l)" -eq 2 || fail 'worker metadata is cached once per source blob'
 expect_no_match "$work/dry/states.tsv" "$inside" 'a merged branch'"'"'s own commits are not states'
 expect_match "$work/dry/report.md" '\| not-required \| 1 \|' 'the documentation change needs nothing'
-expect_match "$work/dry/plan.tsv" "^would-dispatch	snapshot	defer	$head	20261104\.9100\.1\.defer	$head$" 'the dry run would prepare the snapshot'
+expect_match "$work/dry/plan.tsv" "^would-dispatch	snapshot	defer	$head	20261104\.9100\.1\.defer	$head	-$" 'the dry run would prepare the snapshot'
 expect_match "$work/dry/plan.tsv" "^would-dispatch	backlog	defer	$epoch	" 'and the oldest states'"'"' hosted rows'
 expect_line "$work/dry/plan.tsv" $'done\tdry run' 'and does nothing'
 expect_no_match "$fixtures/calls.log" '^workflow run|-X POST|-X DELETE' 'a dry run writes nothing'
@@ -1125,6 +1132,20 @@ expect_match "$fixtures/calls.log" "^workflow run 9700x.yml .*--ref nightly/$hea
 test "$(grep -E -c '^workflow run .*hardware=admit' "$fixtures/calls.log")" -eq 1 || fail 'one hardware run at a time'
 expect_line "$work/window/ledger.tsv" "cycle	2026-11-04	$head	9200	$(madrid '2026-11-03 22:10')" 'the window keeps the prepare job'"'"'s pin'
 expect_line "$GITHUB_OUTPUT" 'continue=closed' 'a window job with time left hands over nothing'
+expect_no_match "$fixtures/calls.log" 'paired_base=' 'with no earlier comprehensive measurement, the snapshot is paired with its first parent'
+# With an earlier state's comprehensive run complete (the previous cycle's snapshot), the snapshot is paired with it
+# (#4428), since its own workflow takes the input.
+mkdir -p "$work/paired-ledger"
+{
+    cat "$work/prepare/ledger.tsv"
+    printf 'run\t880\t1\t%s\tworkflow_dispatch\tsnapshot\t20261103.8800.1.admit\t1793660000\t1793670000\tok\tadmit\tfull\tcomplete\t-\t-\t-\t-\t-\n' "$merge"
+} > "$work/paired-ledger/ledger.tsv"
+(cd "$work/paired-ledger" && zip -q "$fixtures/artifact-92101.zip" ledger.tsv)
+echo '{"artifacts":[{"id":92101,"name":"nightly-ledger-prepare-1","expired":false}]}' > "$fixtures/artifacts-9210.json"
+: > "$fixtures/calls.log"
+GITHUB_RUN_ID=9210 NIGHTLY_NOW=$(madrid '2026-11-04 04:10') NIGHTLY_SNAPSHOT=$head NIGHTLY_PENDING=$prepared run_coordinator "$work/paired" window run
+expect_match "$fixtures/calls.log" "^workflow run 9700x.yml .*--ref nightly/$head -f purpose=snapshot -f hardware=admit .*-f request=20261104\.9210\.100[0-9][0-9]\.admit -f paired_base=$merge$" 'the snapshot is paired with the latest earlier comprehensively measured state'
+expect_match "$work/paired/report.md" '\| awaiting-pair \| 1 \|' 'after that run, the snapshot awaits its pair, not the backlog'
 # The night the clocks go back, the window is 7 hours: longer than one job's 345 minutes, within two.
 autumn=$("$work/nightly" window-times --now 1792886400)
 autumn_length=$(( $(awk -F '\t' '$1 == "deadline" { print $2 }' <<< "$autumn") - $(awk -F '\t' '$1 == "start" { print $2 }' <<< "$autumn") ))
@@ -1504,6 +1525,11 @@ GITHUB_RUN_ID=9800 NIGHTLY_NOW=$(madrid '2026-11-04 07:10') NIGHTLY_PENDING=$non
 expect_match "$fixtures/calls.log" "^workflow run .*--ref nightly/$head -f purpose=backlog -f hardware=admit" 'a later worker can use the added late hour'
 expect_no_match "$fixtures/calls.log" "--ref nightly/($epoch|$merge) .*hardware=admit" 'the old workers are never admitted after their cutoff'
 expect_match "$work/worker-late/ledger.tsv" "^run.*$epoch.*targeted.deferred" 'skipping a closed worker does not mark its coverage complete'
+# The artifact's version 1 ledger is carried forward as version 2: every run row gains its moves and paired base, none
+# (#4428).
+expect_line "$work/worker-late/ledger.tsv" '# buster-nightly-ledger 2' 'a version 1 ledger is carried forward as version 2'
+awk -F '\t' '$1 == "run" && (NF != 18 || $17 != "-" || $18 != "-") { bad = 1 } END { exit bad }' "$work/worker-late/ledger.tsv" ||
+    { cat "$work/worker-late/ledger.tsv" >&2; fail 'a version 1 ledger'"'"'s run rows gain their moves and paired base'; }
 : > "$fixtures/calls.log"
 GITHUB_RUN_ID=9800 NIGHTLY_NOW=$(madrid '2026-11-04 07:36') NIGHTLY_PENDING=$none_pending run_coordinator "$work/worker-cutoff" window run
 expect_no_match "$fixtures/calls.log" '^workflow run .*hardware=admit' 'no new worker bypasses the global bound and 08:00 cutoff'

@@ -75,6 +75,9 @@ _Static_assert(CHECK_CONSTANT_LABEL_DIFFERENCE < 16, "the constant kinds index o
 #define BUSTER_CHECK_CLASS_ENUM 0x02u
 #define BUSTER_CHECK_CLASS_ARRAY 0x04u
 #define BUSTER_CHECK_CLASS_NULLPTR 0x08u
+// A pointer, or an array without a constant bound: a subscript's base whose constant index may pass the address space's
+// last possible element (#4461).
+#define BUSTER_CHECK_CLASS_UNBOUNDED 0x10u
 #define BUSTER_CHECK_CLASS_ALL 0xffu
 
 static const uint8_t check_common_reach_kind_classes[64] =
@@ -83,6 +86,9 @@ static const uint8_t check_common_reach_kind_classes[64] =
     [BUSTER_TYPE_KIND_ENUM] = BUSTER_CHECK_CLASS_ENUM,
     [BUSTER_TYPE_KIND_ARRAY] = BUSTER_CHECK_CLASS_ARRAY,
     [BUSTER_TYPE_KIND_NULLPTR] = BUSTER_CHECK_CLASS_NULLPTR,
+    [BUSTER_TYPE_KIND_POINTER] = BUSTER_CHECK_CLASS_UNBOUNDED,
+    [BUSTER_TYPE_KIND_INCOMPLETE_ARRAY] = BUSTER_CHECK_CLASS_UNBOUNDED,
+    [BUSTER_TYPE_KIND_VARIABLE_ARRAY] = BUSTER_CHECK_CLASS_UNBOUNDED,
     [BUSTER_TYPE_KIND_ALIGNED] = BUSTER_CHECK_CLASS_ALL,
     [BUSTER_TYPE_KIND_QUALIFIED] = BUSTER_CHECK_CLASS_ALL,
 };
@@ -454,7 +460,10 @@ static bool check_common_reach_filter_build(const CheckGraph* graph, const Check
 //   - A call (its second case): each argument's bit comes the same ways, its target the argument's conversion's type,
 //     or, for an unprototyped call, that type's promotion: the narrower of the two answers for both. So: the call is
 //     marked (check_common_reach_arguments).
-//   - A subscript: an integer constant index (check_common_integer_constant) and a base whose type is an array's.
+//   - A subscript: an integer constant index (check_common_integer_constant) and a base whose type is an array's; or a
+//     pointer's, an incomplete or a variable array's (#4461), whose index check_common_bounds_past reads, where the
+//     index's integer, as the stream holds it (a negative one sign-extended), is 127 or more. (An index of 126 or less
+//     passes it only for an element of 2^57 bytes or more, which this leaves quiet, as the node census does.)
 //   - `!`, `&&`, `||`, a condition (check_common_truth_candidate): one of the operands it reads, its own node where it is a
 //     static assertion's, its first and its second, is check_common_bool_candidate's or a floating constant. Its
 //     operands' conversion edges are none of check_common_edges_reach's (check_common_edge_slot), and it has no arguments.
@@ -564,7 +573,12 @@ static void check_common_reach_step(const CheckCommonReachFilter* filter, const 
         const bool subscript = !dereference && index < count &&
                                (((filter->traits[index] & BUSTER_CHECK_TRAIT_INTEGER) != 0 && (classes & BUSTER_CHECK_CLASS_ARRAY) != 0) ||
                                 (operand < count && (filter->traits[operand] & BUSTER_CHECK_TRAIT_INTEGER) != 0 && (reversed & BUSTER_CHECK_CLASS_ARRAY) != 0));
-        kept |= (uint64_t)(subscript || (dereference && (classes & BUSTER_CHECK_CLASS_NULLPTR) != 0) ? 1u : 0u) << lane;
+        TypeId index_type = 0;
+        const bool large = !dereference && index < count && (filter->traits[index] & BUSTER_CHECK_TRAIT_INTEGER) != 0 &&
+                           (classes & BUSTER_CHECK_CLASS_UNBOUNDED) != 0 && check_common_stream_integer(stream, index, &index_type) >= 127;
+        const bool reversed_large = !dereference && operand < count && (filter->traits[operand] & BUSTER_CHECK_TRAIT_INTEGER) != 0 &&
+                                    (reversed & BUSTER_CHECK_CLASS_UNBOUNDED) != 0 && check_common_stream_integer(stream, operand, &index_type) >= 127;
+        kept |= (uint64_t)(subscript || large || reversed_large || (dereference && (classes & BUSTER_CHECK_CLASS_NULLPTR) != 0) ? 1u : 0u) << lane;
     }
     rows &= ~kept;
     memcpy(kept_blocks, &kept, sizeof(kept));

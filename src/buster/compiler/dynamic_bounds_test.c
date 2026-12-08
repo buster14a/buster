@@ -187,9 +187,9 @@ static bool dynamic_test_image_bounds(const ExecutableTestDirectory* directory, 
     snprintf(err, sizeof(err), "%s/image-bounds.err", directory->path);
     const String8 path = executable_test_path(directory, "image-bounds", path_bytes);
     const bool written_source = bind_test_write_file(source_path, dynamic_bounds_source, sizeof(dynamic_bounds_source) - 1);
-    char* compile[] = { "cc", "-O2", "-fPIE", "-c", "-o", object_path, source_path, 0 };
+    char* compile[] = { BUSTER_TEST_CC, "-O2", "-fPIE", "-c", "-o", object_path, source_path, 0 };
     const bool compiled = written_source && object_test_run(compile, out, err) == 0;
-    dynamic_test_expect(&tally, compiled, "cc compiles all twelve references", 0);
+    dynamic_test_expect(&tally, compiled, "clang compiles all twelve references", 0);
     const String8 object = compiled ? object_test_read_file(scratch.arena, object_path) : (String8){ 0 };
     BindTestLink bound = { 0 };
     const bool imported = object.pointer != 0 && bind_test_static_import(&bound, runtime, object);
@@ -232,8 +232,8 @@ static bool dynamic_test_image_bounds(const ExecutableTestDirectory* directory, 
     for (uint32_t l = 0; cross_check && compiled && l < BUSTER_ARRAY_LENGTH(linkers); l += 1)
     {
         snprintf(reference_path, sizeof(reference_path), "%s/image-bounds-reference-%u", directory->path, l);
-        char* gnu[] = { "cc", "-pie", (char*)linkers[l], "-o", reference_path, object_path, 0 };
-        char* lld[] = { "cc", "-O2", "-fPIE", "-DBUSTER_DYNAMIC_BOUNDS_NO_ETEXT_ALIAS=1", "-pie", (char*)linkers[l], "-o", reference_path, source_path, 0 };
+        char* gnu[] = { BUSTER_TEST_CC, "-pie", (char*)linkers[l], "-o", reference_path, object_path, 0 };
+        char* lld[] = { BUSTER_TEST_CC, "-O2", "-fPIE", "-DBUSTER_DYNAMIC_BOUNDS_NO_ETEXT_ALIAS=1", "-pie", (char*)linkers[l], "-o", reference_path, source_path, 0 };
         const bool referenced = object_test_run(l == 0 ? gnu : lld, out, err) == 0;
         dynamic_test_expect(&tally, referenced, linkers[l], l);
         const String8 reference_file = referenced ? object_test_read_file(scratch.arena, reference_path) : (String8){ 0 };

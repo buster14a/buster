@@ -1405,13 +1405,13 @@ sources/leading GNU attribute declaration@e18d6c32	f14b84b8290b8965
 sources/leading numeric alignment declaration@23371e59	f14b84b8290b8965
 sources/leading standard attribute declaration@94c70751	f14b84b8290b8965
 sources/library folds: a builtin clang doesn't fold is no constant@c2acb2a7	5d2fac19fdf7d46f
-sources/library folds: a declaration of another prototype isn't the builtin@dcf9e176	dd97ec1c486c3237
+sources/library folds: a declaration of another prototype isn't the builtin@dcf9e176	50e843650c623c8f
 sources/library folds: a mutable array's string is no constant@fc381d46	ea48e495dcc6ae71
 sources/library folds: a static declaration beside overloads is no builtin@c29b3371	fee00e45e1680a91
 sources/library folds: a static declaration isn't the builtin@357b373f	d6d7d6e4424d5ee1
 sources/library folds: an argument's side effect beside overloads is no constant@0f97f174	c44720b2fba6e9f6
 sources/library folds: an overloadable declaration of the same prototype is no builtin@d9c78841	274019799a23d430
-sources/library folds: another prototype beside overloads is no builtin@0c7808f9	a55abc99f0ae6343
+sources/library folds: another prototype beside overloads is no builtin@0c7808f9	210e8535c44ebd2b
 sources/library folds: comparisons and lengths in constant contexts@98834020	5d35fb397193c205
 sources/library folds: integers and floating values@82f7fc48	a74608b676d487ee
 sources/library folds: ordinary declarations beside overloads in constant contexts@f387ae9c	73c86eb564c384f2
@@ -1931,8 +1931,8 @@ sources/stdc library: a block's declaration and a const parameter@cf2fd2b1	eafde
 sources/stdc library: a pointer's argument@1ebcd2da	76627485ea634c11
 sources/stdc library: a static function is no constant@382af5ff	65471fdfa1228d24
 sources/stdc library: a struct's argument@01e3ea6f	c9ae2e26cc515a71
-sources/stdc library: another prototype's declaration is called@0c8e863c	68e3b69ff7ff7610
-sources/stdc library: another prototype's declaration is no constant@e424a07a	988f23d9a78f21a4
+sources/stdc library: another prototype's declaration is called@0c8e863c	2e285b539e9b4c18
+sources/stdc library: another prototype's declaration is no constant@e424a07a	ee5b9569507b135c
 sources/stdc library: result types and folds@291fc906	8e923ea836df4686
 sources/stdc library: two arguments@5078b32b	1318e4b43896df29
 sources/string subobject bounds are source constants@f1bed688	3b557e370815f3c1

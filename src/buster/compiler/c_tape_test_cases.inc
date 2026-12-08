@@ -11,6 +11,81 @@
         .source_path = "tests/tape/initializer-overrides/string-designated-then-elided.c",
     },
     {
+        .name = "503 chained assignments to array elements, the most the value stack holds (#4485)",
+        .argument = 5,
+        .expected = 633780,
+        .source_path = "tests/tape/operand-overflow/chain-503.c",
+    },
+    {
+        .name = "a variadic list in a local array, with va_end (#4291)",
+        .argument = 5,
+        .expected = 8,
+        .source_path = "tests/tape/variadic-builtins/valid-array.c",
+    },
+    {
+        .name = "a variadic list as a parameter (#4291)",
+        .argument = 5,
+        .expected = 7,
+        .source_path = "tests/tape/variadic-builtins/valid-parameter.c",
+    },
+    {
+        .name = "a variadic list through a typedef, copied (#4291)",
+        .argument = 5,
+        .expected = 58,
+        .source_path = "tests/tape/variadic-builtins/valid-typedef.c",
+    },
+    {
+        .name = "stringized arguments in a table, each asked for after a rising walk past the record boundaries (#4376)",
+        .argument = 5,
+        .expected = 11095,
+        .source_path = "tests/tape/stringify-backward/names.c",
+    },
+    {
+        .name = "aligned typedefs below their types' alignment: sizes, alignments and offsets (#4329)",
+        .argument = 3,
+        .expected = INT64_C(7347426076305725444),
+        .source_path = "tests/tape/aligned-typedef/layout.c",
+        .loud = true,
+    },
+    {
+        .name = "loads and stores through aligned typedefs below their types' alignment (#4329)",
+        .argument = 3,
+        .expected = INT64_C(7505393852796898889),
+        .source_path = "tests/tape/aligned-typedef/access.c",
+        .loud = true,
+    },
+    {
+        .name = "packed records with unions of unnamed bit-fields keep their layout (#4349)",
+        .argument = 5,
+        .expected = INT64_C(5630668941954179),
+        .source_path = "tests/tape/zero-width-unions/packed.c",
+    },
+    {
+        .name = "unions of only unnamed zero-width or narrow bit-fields lay out as clang's (#4349)",
+        .argument = 5,
+        .expected = INT64_C(2451372274607333474),
+        .source_path = "tests/tape/zero-width-unions/layout.c",
+    },
+    {
+        .name = "members beside a union of unnamed zero-width bit-fields keep their values (#4349)",
+        .argument = 5,
+        .expected = INT64_C(136376759682178),
+        .source_path = "tests/tape/zero-width-unions/runtime.c",
+    },
+    {
+        .name = "forms beside #4333's warnings that both paths compile silently, with warnings enabled",
+        .argument = 3,
+        .expected = 4294967352,
+        .source_path = "tests/tape/warnings/quiet-controls.c",
+        .loud = true,
+    },
+    {
+        .name = "float constants just inside each integer bound fold as the host converts them (#4297)",
+        .argument = 5,
+        .expected = -6161608334357309859,
+        .source_path = "tests/tape/float-range/in-range.c",
+    },
+    {
         .name = "preprocessor addition wraps under -w (#4307)",
         .argument = 5,
         .expected = 47,
@@ -47,11 +122,59 @@
         .source_path = "tests/tape/preprocessor-overflow/shift-unsigned.c",
     },
     {
+        .name = "an enum with -1 and UINT32_MAX is 8 bytes, its values kept, in clang's order (#4288)",
+        .argument = 7,
+        .expected = 8111,
+        .source_path = "tests/tape/enum-type/mixed-high-after-negative.c",
+    },
+    {
+        .name = "an enum with UINT32_MAX and -1 is 8 bytes, its values kept, in the other order (#4288)",
+        .argument = 7,
+        .expected = 8111,
+        .source_path = "tests/tape/enum-type/mixed-high-before-negative.c",
+    },
+    {
+        .name = "an enum with -2 and INT_MAX + 1 is 8 bytes; the value kept (#4288)",
+        .argument = 7,
+        .expected = 8110,
+        .source_path = "tests/tape/enum-type/int-max-plus-one.c",
+    },
+    {
+        .name = "an enum with -1 and INT_MAX stays 4 bytes (#4288)",
+        .argument = 7,
+        .expected = 4110,
+        .source_path = "tests/tape/enum-type/int-max-boundary.c",
+    },
+    {
+        .name = "an enum with INT_MIN stays 4 bytes and one below INT_MIN is 8 bytes (#4288)",
+        .argument = 7,
+        .expected = 481100,
+        .source_path = "tests/tape/enum-type/int-min-boundary.c",
+    },
+    {
+        .name = "enumerators take their enum's type once one leaves int, and stay int when all fit (#4288)",
+        .argument = 7,
+        .expected = 1111110,
+        .source_path = "tests/tape/enum-type/enumerator-types.c",
+    },
+    {
+        .name = "an unsigned 8-byte enum's enumerators are unsigned long (#4288)",
+        .argument = 7,
+        .expected = 8110,
+        .source_path = "tests/tape/enum-type/unsigned-long-enumerators.c",
+    },
+    {
         .name = "preprocessor arithmetic boundaries, unsigned wrap and dead operands stay quiet (#4307)",
         .argument = 5,
         .expected = 47,
         .source_path = "tests/tape/preprocessor-overflow/quiet-controls.c",
         .loud = true,
+    },
+    {
+        .name = "a string-literal macro expanded in an argument that another macro stringizes, and the string predefines (#4347)",
+        .argument = 5,
+        .expected = 15,
+        .source_path = "tests/tape/string-macro/stringize-through-macro.c",
     },
     {
         .name = "address spills preserve a pending condition: branches, SETcc, positive, negative and zero displacements",
@@ -2738,6 +2861,57 @@
           "}\n",
     },
     {
+        // A ## with a placemarker operand (#4350): `u(6,)x` and `u(,6)x` keep the white space of their left operand, and a
+        // placemarker on the right takes none, where tape gave the next token a space; `[x ## y]` and `[x ##y]` with x
+        // empty are `[y]`, `[ x ##y]` is `[ y]`, and the right operand's own white space is not the result's. The C
+        // standard's t(x, y, z) example (C23 6.10.5.4) gives { 123, 45, 67, 89, 10, 11, 12, } and t(,,) an empty string.
+        // clang 23.1 gives 800466749 at -O0 and at -O2 with -fwrapv, and under its undefined-behaviour sanitizer.
+        .name = "white space around ## operands with placemarkers (#4350)",
+        .argument = 5,
+        .expected = INT64_C(800466749),
+        .source =
+          "#define STR(x) #x\n"
+          "#define XSTR(x) STR(x)\n"
+          "#define u(a, b) a ## b\n"
+          "#define w(x) [x ## y]\n"
+          "#define v(x, z) [x ## z]\n"
+          "#define w2(x) [x## y]\n"
+          "#define w3(x) [x ##y]\n"
+          "#define w4(x) [ x ##y]\n"
+          "#define t(x, y, z) x ## y ## z\n"
+          "static const char* const strings[] = {\n"
+          "    XSTR(u(6,)x),\n"
+          "    XSTR(u(,6)x),\n"
+          "    XSTR(a u(,6)x),\n"
+          "    XSTR(w()),\n"
+          "    XSTR(v(, b)),\n"
+          "    XSTR(w2()),\n"
+          "    XSTR(w3()),\n"
+          "    XSTR(w4()),\n"
+          "    XSTR(t(1,2,3)),\n"
+          "    XSTR(t(,4,5)),\n"
+          "    XSTR(t(6,,7)),\n"
+          "    XSTR(t(8,9,)),\n"
+          "    XSTR(t(10,,)),\n"
+          "    XSTR(t(,11,)),\n"
+          "    XSTR(t(,,12)),\n"
+          "    XSTR(t(,,)),\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    unsigned long h = (unsigned long)x;\n"
+          "    for (unsigned i = 0; i < sizeof(strings) / sizeof(strings[0]); i += 1)\n"
+          "    {\n"
+          "        for (const char* p = strings[i]; *p != 0; p += 1)\n"
+          "        {\n"
+          "            h = h * 131u + (unsigned char)*p;\n"
+          "        }\n"
+          "        h = h * 7u + i;\n"
+          "    }\n"
+          "    return (long)(h % 1000000007u);\n"
+          "}\n"
+    },
+    {
         // X-macro lists the engine reads (#3743, front_engine_plan and front_plan_use_list): entries of names and
         // numbers, an argument in parentheses, more than 16 tokens, a variadic X; an argument that is a macro's name
         // (the engine's); names of 62, 63 and 64 bytes pasted (front_paste_names takes those of 63 or fewer); pastes
@@ -2992,6 +3166,12 @@
           "    }\n"
           "    return (long)mix(b,(unsigned)x);\n"
           "}\n",
+    },
+    {
+        .name = "shufflevector's -1 don't-care lanes and an unsigned selector, four-lane and generic (#4298)",
+        .argument = 7,
+        .expected = 98,
+        .source_path = "tests/tape/shufflevector/dont-care.c",
     },
     {
         .name = "vectors: GNU vector operators, casts, elements, shufflevector and ia32 builtins of 16, 32 and 64 bytes, through nodebug functions set aside",
@@ -3677,6 +3857,224 @@
           "    long page = sys6(9, 0, 4096, 3, 0x22, -1, 0);    /* mmap: a page of its own */\n"
           "    r = (r * 31 + page % 4096 + (page > 0) * 2 + (sys3(11, page, 4096, 0) == 0) * 4 + (get_tp() != 0) + (get_tp() == get_tp())) % 1000000007;\n"
           "    return r;\n"
+          "}\n",
+    },
+    {
+        // #4248: clang's loop hints but #pragma clang loop, each before its loop, and two it drops (tokens after
+        // them), which need none.
+        .name = "#pragma unroll, nounroll, unroll_and_jam, nounroll_and_jam and GCC unroll",
+        .argument = 10,
+        .expected = 192,
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long s = 0;\n"
+          "#pragma unroll\n"
+          "    for (long i = 0; i < x; i++) s += i;\n"
+          "#pragma unroll 4\n"
+          "    for (long i = 0; i < x; i++) s += 2 * i;\n"
+          "#pragma unroll(8)\n"
+          "    while (x > 100) x -= 1;\n"
+          "#pragma nounroll\n"
+          "    for (long i = 0; i < 3; i++) s += x;\n"
+          "#pragma unroll_and_jam 2\n"
+          "    for (long i = 0; i < 2; i++) s += 1;\n"
+          "#pragma nounroll_and_jam\n"
+          "    for (long i = 0; i < 2; i++) s += 1;\n"
+          "#pragma GCC unroll 4\n"
+          "    do { s += 5; } while (0);\n"
+          "#pragma unroll 0\n"
+          "    for (long i = 0; i < 2; i++) s += 1;\n"
+          "#pragma nounroll 4\n"
+          "    s += 7;\n"
+          "#pragma unroll (4) dropped\n"
+          "    s += 9;\n"
+          "    return s;\n"
+          "}\n",
+    },
+    {
+        // #4248: #pragma clang loop's licm, vectorize_predicate's assume_safety and vectorize_width's fixed and scalable,
+        // alone and after the count, and a count in hexadecimal, as the full pipeline's table has them; clang is silent.
+        .name = "#pragma clang loop's licm, assume_safety predicates and scalable widths",
+        .argument = 10,
+        .expected = 185,
+        .loud = true,
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long s = 0;\n"
+          "#pragma clang loop licm(disable) vectorize_predicate(assume_safety)\n"
+          "    for (long i = 0; i < x; i++) s += i;\n"
+          "#pragma clang loop vectorize_width(4, scalable) interleave_count(2)\n"
+          "    for (long i = 0; i < x; i++) s += 3 * i;\n"
+          "#pragma clang loop vectorize_width(fixed) unroll_count(0x10)\n"
+          "    while (x > 5) x -= 1;\n"
+          "#pragma clang loop vectorize_width(scalable)\n"
+          "#pragma clang loop vectorize_predicate(disable) licm(disable)\n"
+          "    do { s += x; } while (0);\n"
+          "    return s;\n"
+          "}\n",
+    },
+    {
+        // #4248: a count with a `)` after it and no `(`: clang keeps the count's hint (a loop must follow) and warns.
+        .name = "#pragma unroll's count with a stray parenthesis after it",
+        .argument = 10,
+        .expected = 48,
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long s = 0;\n"
+          "#pragma unroll 4)\n"
+          "    for (long i = 0; i < x; i++) s += i;\n"
+          "#pragma unroll 1)\n"
+          "    while (x > 3) x -= 1;\n"
+          "    return s + x;\n"
+          "}\n",
+    },
+    {
+        // #4248: a #pragma clang assume_nonnull region of objects, a record's member and an array: clang's _Nonnull
+        // pointers change nothing it makes.
+        .name = "#pragma clang assume_nonnull around objects and a record",
+        .argument = 10,
+        .expected = 70,
+        .loud = true,
+        .source =
+          "#pragma clang assume_nonnull begin\n"
+          "long *slot;\n"
+          "struct Pair\n"
+          "{\n"
+          "    long *first;\n"
+          "    long second;\n"
+          "};\n"
+          "static long table[3];\n"
+          "#pragma clang assume_nonnull end\n"
+          "static long local;\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Pair pair = { &local, x };\n"
+          "    slot = pair.first;\n"
+          "    *slot = x * 3;\n"
+          "    table[1] = *slot;\n"
+          "    return local + pair.second + table[1];\n"
+          "}\n",
+    },
+    {
+        // #4248: #pragma GCC poison of a name a macro defined before it expands to, and of one in a group #if 0 skips:
+        // clang reads neither from a file after the pragma, so neither is its error.
+        .name = "#pragma GCC poison of names only earlier macros and skipped groups hold",
+        .argument = 10,
+        .expected = 15,
+        .loud = true,
+        .source =
+          "#define OLD(x) (strange + (x))\n"
+          "#define ID(a) a\n"
+          "static long strange = 5;\n"
+          "#pragma GCC poison strange unused_name\n"
+          "#if 0\n"
+          "strange unused_name\n"
+          "#endif\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return ID(OLD(x));\n"
+          "}\n",
+    },
+    {
+        // #4248: #pragma pack(N) past 1 caps its records' members' alignment, an aligned attribute's too, not a record's
+        // own aligned attribute; a member off its type's alignment makes the record memory's to the ABI (called as its
+        // classes say it travels, as the packed records' program does); pack(0) is none.
+        .name = "#pragma pack of 2, 4, 8, 16 and 0",
+        .argument = 10,
+        .expected = INT64_C(2563783917),
+        .loud = true,
+        .source =
+          "#pragma pack(push, 2)\n"
+          "struct T { char c; long l; short s; int i; char d; };\n"
+          "#pragma pack(4)\n"
+          "struct A { char c; double d; long double e; };\n"
+          "struct B { char c; int i __attribute__((aligned(16))); };\n"
+          "#pragma pack(8)\n"
+          "struct E { char c; long double e; };\n"
+          "#pragma pack(16)\n"
+          "struct G { char c; long double e; };\n"
+          "#pragma pack(pop)\n"
+          "#pragma pack(2)\n"
+          "struct U { char c; struct { long x; } in; union { short s; long l; } u; };\n"
+          "struct P2 { char c; long l; };\n"
+          "struct Q2 { int a; int b; };\n"
+          "struct F2 { float f; double d; };\n"
+          "#pragma pack(0)\n"
+          "struct __attribute__((aligned(16))) C { char c; long l; };\n"
+          "typedef unsigned long long u64;\n"
+          "static long take(struct P2 p)\n"
+          "{\n"
+          "    return p.c + p.l;\n"
+          "}\n"
+          "static long pair(struct Q2 q)\n"
+          "{\n"
+          "    return q.a * 10 + q.b;\n"
+          "}\n"
+          "static struct P2 make(long x)\n"
+          "{\n"
+          "    struct P2 p = { 3, x };\n"
+          "    return p;\n"
+          "}\n"
+          "static struct P2 tilt(struct P2 p, int k)\n"
+          "{\n"
+          "    p.l += p.c + k;\n"
+          "    return p;\n"
+          "}\n"
+          "static struct Q2 sum(struct Q2 q, int k)\n"
+          "{\n"
+          "    q.a += q.b + k;\n"
+          "    return q;\n"
+          "}\n"
+          "static double spread(struct F2 f, int k)\n"
+          "{\n"
+          "    return f.f + f.d * 2 + k;\n"
+          "}\n"
+          "/* The same functions called as the ABI's classes say their arguments and results travel: a record with a member off\n"
+          "   its type's alignment is memory's, one whose members all are keeps their classes. */\n"
+          "typedef void* (*p2_in_memory)(void*, int, long, long, long, long, u64, u64);\n"
+          "typedef u64 (*q2_in_a_register)(u64, int);\n"
+          "typedef double (*f2_in_memory)(int, long, long, long, long, long, u64, u64);\n"
+          "static struct T table[3];\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct T t = { 1, x, 2, 3, 4 };\n"
+          "    struct A a = { 5, 1.5, 2.5L };\n"
+          "    struct U u = { 6, { x }, { .l = x + 1 } };\n"
+          "    struct P2 p = make(x);\n"
+          "    struct Q2 q = { 7, 8 };\n"
+          "\n"
+          "    // The layouts, each a digit or two of a sum no larger than a long.\n"
+          "    unsigned long h = 0;\n"
+          "    const unsigned long layout[] = {\n"
+          "        sizeof(struct T), sizeof(struct A), sizeof(struct B), sizeof(struct E), sizeof(struct G), sizeof(struct U),\n"
+          "        _Alignof(struct T), _Alignof(struct A), _Alignof(struct B), _Alignof(struct E), _Alignof(struct G), _Alignof(struct C),\n"
+          "        _Alignof(struct U), __builtin_offsetof(struct T, l), __builtin_offsetof(struct T, i), __builtin_offsetof(struct T, d),\n"
+          "        __builtin_offsetof(struct U, u),\n"
+          "    };\n"
+          "    for (unsigned i = 0; i < sizeof layout / sizeof layout[0]; i++)\n"
+          "    {\n"
+          "        h = h * 37u + layout[i];\n"
+          "    }\n"
+          "    long r = (long)(h % 1000000007u);\n"
+          "    for (long i = 0; i < 3; i++)\n"
+          "    {\n"
+          "        table[i].l = x * i;\n"
+          "        table[i].i = (int)i;\n"
+          "    }\n"
+          "    t.l += 1;\n"
+          "    long v = t.l + t.s + t.i + t.d + (long)(a.d * 2) + (long)(a.e * 2) + u.in.x + u.u.l + take(p) + pair(q) + table[2].l + table[1].i;\n"
+          "    struct P2 made = { 0, 0 };\n"
+          "    ((p2_in_memory)tilt)(&made, 9, 0, 0, 0, 0, (u64)5 | ((u64)x << 16), 0);\n"
+          "    v = v * 31 + made.l + made.c * 1000;\n"
+          "    v = v * 31 + (long)(((q2_in_a_register)sum)(((u64)6 << 32) | (u64)x, 7) & 0xffffffffu);\n"
+          "    union { struct F2 f; u64 words[2]; } bits = { { 0.5f, 0 } };\n"
+          "    bits.f.d = (double)x;\n"
+          "    v = v * 31 + (long)(((f2_in_memory)spread)(4, 0, 0, 0, 0, 0, bits.words[0], bits.words[1]) * 4);\n"
+          "    v = v * 31 + (long)(spread(bits.f, 3) * 4);\n"
+          "    return r + v * 7;\n"
           "}\n",
     },
     {
@@ -5416,6 +5814,83 @@
           "}\n",
     },
     {
+        // #4248: #pragma clang fp eval_method's double and extended, at file scope and a block's start: promoted
+        // operands, unary operators, conditional arms and constants; a compound assignment's and ++'s own type beside its
+        // promoted floating right operand; a double passed to a variadic function as a long double (a float still as a
+        // double). The value is clang's at -O0, at -O2 -fwrapv and under UBSan.
+        .name = "clang fp eval_method's double and extended evaluation",
+        .argument = 7,
+        .expected = 101827537,
+        .source =
+          "#define TYPE(e, t) _Generic((e), t: 1, default: 0)\n"
+          "static long inspect(int n, ...)\n"
+          "{\n"
+          "    __builtin_va_list ap;\n"
+          "    __builtin_va_start(ap, n);\n"
+          "    double f = __builtin_va_arg(ap, double);\n"
+          "    long double d = __builtin_va_arg(ap, long double);\n"
+          "    __builtin_va_end(ap);\n"
+          "    return (long)(f * 8) + (long)(d - 9007199254740992.0L);\n"
+          "}\n"
+          "#pragma clang fp eval_method(double)\n"
+          "static const double folded = 16777216.0f + 1.0f;\n"
+          "static long by_double(long x)\n"
+          "{\n"
+          "    volatile float a = 16777216.0f, b = 1.0f;\n"
+          "    float c = a, e = a, p = a;\n"
+          "    c += 1;\n"
+          "    e += b;\n"
+          "    float q = p++;\n"
+          "    double s = a + b;\n"
+          "    double neg = -(a + b);\n"
+          "    double arm = x ? a + b : b;\n"
+          "    volatile long big = 16777217;\n"
+          "    volatile float zero = 0.0f;\n"
+          "    float m = 3.0f;\n"
+          "    m *= big;\n"
+          "    int k = 16777217;\n"
+          "    k += zero;\n"
+          "    return (long)(s - 16777216.0) + (long)(c - 16777216.0f) * 2 + (long)(e - 16777216.0f) * 4 + (long)(q - p + 1.0f) * 8 +\n"
+          "           (long)(folded - 16777216.0) * 16 + (neg < -16777216.5) * 32 + (long)(arm - (x ? 16777216.0 : 0.0)) * 64 +\n"
+          "           (TYPE(a + b, double) & TYPE(-a, double) & TYPE(x ? a : b, double) & TYPE(x ? 1 : b, double) & TYPE(1 ? a : 2, double) &\n"
+          "            TYPE((a, b), float) & (sizeof(a * b) == 8)) * 128 + (m == 50331648.0f) * 256 + (k == 16777217) * 512;\n"
+          "}\n"
+          "#pragma clang fp eval_method(extended)\n"
+          "static double fixed(double v)\n"
+          "{\n"
+          "    return v;\n"
+          "}\n"
+          "static long by_extended(long x)\n"
+          "{\n"
+          "    volatile double a = 9007199254740992.0, b = 1.0;\n"
+          "    volatile float f = (float)x / 4.0f;\n"
+          "    double c = a, e = a;\n"
+          "    c += 1;\n"
+          "    e += b;\n"
+          "    long double s = a + b;\n"
+          "    long double t = fixed(a + 1.0) - a;\n"
+          "    long double arm = x ? a + b : a;\n"
+          "    volatile long wide = 9007199254740993;\n"
+          "    double w = 3.0;\n"
+          "    w *= wide;\n"
+          "    return (long)(s - a) + (long)(c - a) * 2 + (long)(e - a) * 4 + (long)t * 8 + (long)(arm - a) * 16 + inspect(2, f, a) * 32 +\n"
+          "           (TYPE(+f, long double) & TYPE(a * b, long double) & TYPE(x ? f : a, long double) & (sizeof(f + f) == 16)) * 4096 +\n"
+          "           (w == 27021597764222976.0) * 8192;\n"
+          "}\n"
+          "#pragma clang fp eval_method(source)\n"
+          "long run(long x)\n"
+          "{\n"
+          "    float g = (float)x;\n"
+          "    long r = TYPE(g + g, float);\n"
+          "    {\n"
+          "#pragma clang fp eval_method(double)\n"
+          "        r += TYPE(g + g, double) * 2;\n"
+          "    }\n"
+          "    r += TYPE(g + g, float) * 4;\n"
+          "    return by_double(x) * 100000 + by_extended(x) * 10 + r;\n"
+          "}\n",
+    },
+    {
         .name = "pragma pack caps explicit member alignment and keeps record alignment",
         .argument = 7,
         .expected = 17,
@@ -6335,4 +6810,284 @@
           "    r += (p != 0) + (p == (long*)0) * 2 + (0 == p) * 4 + (p == c) * 8;\n"
           "    return r * 100 + (long)__builtin_offsetof(struct T, d[1].c[1]) + (long)__builtin_offsetof(struct T, b[2]);\n"
           "}\n",
+    },
+    {
+        .name = "hexadecimal, octal and binary constants made a signed type of their width, which clang keeps quiet as bit patterns (-Wconstant-conversion)",
+        .argument = 1,
+        .expected = -794,
+        .source = "static signed char table[] = { 1, 0xe2, 0x90, 2 };\n"
+                  "static short words[] = { 0x8000, 0xffff };\n"
+                  "static long take(signed char c, short s)\n"
+                  "{\n"
+                  "    return c * 3 + s;\n"
+                  "}\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    signed char c = 0xe2;\n"
+                  "    short s = 0x8000;\n"
+                  "    signed char b = 0b10010000;\n"
+                  "    signed char o = (0342);\n"
+                  "    signed char l = 0xe2L;\n"
+                  "    int i = 0x80000000L;\n"
+                  "    s += 0xffff;\n"
+                  "    signed char k = (take(1, 2), 0x90);\n"
+                  "    return x + c + s + b + o + l + k + (i < 0) + table[1] + table[2] + words[0] + words[1] + take(0x90, 0xfffe);\n"
+                  "}\n",
+        .loud = true,
+    },
+    {
+        .name = "bit patterns as stack arguments, the eighth on: as clang, quiet (-Wconstant-conversion)",
+        .argument = 1,
+        .expected = -165067,
+        .source = "static long take(long a, long b, long c, long d, long e, long f, long g, signed char h, short i, signed char j)\n"
+                  "{\n"
+                  "    return a + b + c + d + e + f + g + h * 3 + i * 5 + j * 7;\n"
+                  "}\n"
+                  "static long word(int a, int b, int c, int d, int e, int f, int g, short h)\n"
+                  "{\n"
+                  "    return a - b + c - d + e - f + g + h;\n"
+                  "}\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    return x + take(1, 2, 3, 4, 5, 6, 7, 0xe2, 0x8001, 0x90) + word(1, 2, 3, 4, 5, 6, 7, 0xffff) + take(x, 0, 0, 0, 0, 0, 0, 0x80, 0, 0377);\n"
+                  "}\n",
+    },
+    {
+        .name = "bit patterns a macro gives, object-like or function-like, in parentheses or not, and in #if: as clang, quiet (-Wconstant-conversion)",
+        .argument = 1,
+        .expected = -32336,
+        .source = "#define OBJ 0xe2\n"
+                  "#define PAREN (0x90)\n"
+                  "#define FN(x) x\n"
+                  "#define FNP(x) (x)\n"
+                  "#define WORD 0x8000\n"
+                  "static signed char table[] = { OBJ, FN(0x90), PAREN, FNP(0xff) };\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    signed char a = OBJ;\n"
+                  "    signed char b = PAREN;\n"
+                  "    signed char c = FN(0xe2);\n"
+                  "    signed char d = FNP(0x90);\n"
+                  "    signed char e = FN(OBJ);\n"
+                  "    short f = FN(WORD);\n"
+                  "#if OBJ == 0xe2 && PAREN == 0x90 && WORD == 0x8000\n"
+                  "    long g = 1000;\n"
+                  "#else\n"
+                  "    long g = 0;\n"
+                  "#endif\n"
+                  "    return x + a + b + c + d + e + f + g + table[0] + table[1] + table[2] + table[3];\n"
+                  "}\n",
+    },
+    {
+        .name = "static tables of 16 entries or more whose hexadecimal entries sit at a narrower type's edge (0x80, 0xff): the integer run takes them",
+        .argument = 1,
+        .expected = 92111,
+        .source = "static const unsigned char bytes[] = { 0x80, 0x01, 0xff, 0xe2, 0x90, 0x7f, 0x81, 0x02, 0xc0, 0x03, 0xfe, 0x04, 0x05, 0x80, 0x06, 0xff, 0xaa, 0x55, 0x80, 0x07, 0xff, 0x08, 0x09, 0x0a, 0xb0, 0x0b, 0x0c, 0xd0, 0x0d, 0x0e, 0xf0, 0x0f, 0x10 };\n"
+                  "static const unsigned short halves[] = { 0x8000, 0x0080, 0xffff, 0x00ff, 0x1234, 0x8001, 0x00e2, 0x0001, 0xfffe, 0x0002, 0x0090, 0x0003, 0xc000, 0x0004, 0x00c0, 0x0005, 0x7fff };\n"
+                  "static const short signs[] = { 0x80, 0xff, 0x90, 0xe2, 0x81, 0xc0, 0xfe, 0x7f, 0x80, 0xff, 0x90, 0xe2, 0x81, 0xc0, 0xfe, 0x7f, 0x01 };\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    unsigned long sum = (unsigned long)x;\n"
+                  "    for (unsigned long i = 0; i < sizeof bytes; i += 1)\n"
+                  "    {\n"
+                  "        sum = sum * 3 + bytes[i];\n"
+                  "    }\n"
+                  "    for (unsigned long i = 0; i < sizeof halves / sizeof halves[0]; i += 1)\n"
+                  "    {\n"
+                  "        sum = sum * 5 + halves[i];\n"
+                  "    }\n"
+                  "    for (unsigned long i = 0; i < sizeof signs / sizeof signs[0]; i += 1)\n"
+                  "    {\n"
+                  "        sum = sum * 7 + signs[i];\n"
+                  "    }\n"
+                  "    return (long)(sum % 100003);\n"
+                  "}\n",
+    },
+    {
+        .name = "decimal constants as wide as a brace's own plain or signed char element, which clang keeps quiet (#4514, -Wconstant-conversion): arrays, members, designated sub-lists, a scalar's braces, compound literals, a conditional's arms",
+        .argument = 1,
+        .expected = -264458,
+        .source = "typedef signed char byte;\n"
+                  "struct S\n"
+                  "{\n"
+                  "    signed char a;\n"
+                  "    short b;\n"
+                  "    char c[2];\n"
+                  "};\n"
+                  "static signed char table[] = { 1, 226, 255, -128 };\n"
+                  "static char plain[] = { 200, 2 };\n"
+                  "static struct S one = { 200, 40, { 128, 129 } };\n"
+                  "static struct S rows[] = { { 1, 2, { 3, 255 } }, { 226, 5, { 6, 7 } } };\n"
+                  "static signed char grid[2][2] = { { 1, 226 }, [1] = { [1] = 200 } };\n"
+                  "static struct S named = { .a = 226, .c = { [1] = 130 } };\n"
+                  "static signed char scalar = { 226 };\n"
+                  "static signed char made[] = { 226 + 0, (227), +228, -(-229) };\n"
+                  "enum { E = 230 };\n"
+                  "static byte constants[] = { E, 231L };\n"
+                  "static union { signed char c; int i; } u = { 200 };\n"
+                  "static long sum(const signed char* p, unsigned long n)\n"
+                  "{\n"
+                  "    long s = 0;\n"
+                  "    for (unsigned long i = 0; i < n; i += 1)\n"
+                  "    {\n"
+                  "        s = s * 3 + p[i];\n"
+                  "    }\n"
+                  "    return s;\n"
+                  "}\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    signed char local[] = { (signed char)x, 226 };\n"
+                  "    struct S l = { 200, 1, { 129, 3 } };\n"
+                  "    signed char c = { 226 };\n"
+                  "    signed char* p = (signed char[]){ 1, 226 };\n"
+                  "    signed char arms[] = { x ? 226 : 1, x ? 2 : 255 };\n"
+                  "    struct S* q = (struct S[]){ { 201, 2, { 202, 4 } } };\n"
+                  "    long r = sum(table, 4) + plain[0] + plain[1] + one.a + one.b + one.c[0] + one.c[1];\n"
+                  "    r = r * 7 + rows[0].c[1] + rows[1].a + grid[0][1] + grid[1][1] + named.a + named.c[1] + scalar;\n"
+                  "    r = r * 7 + sum(made, 4) + sum(constants, 2) + u.c;\n"
+                  "    r = r * 7 + sum(local, 2) + l.a + l.c[0] + c + p[1] + sum(arms, 2) + q->a + q->c[0];\n"
+                  "    return r;\n"
+                  "}\n",
+        .loud = true,
+    },
+    {
+        .name = "static signed char tables of 16 entries or more whose decimal entries reach 255 in their own braces (#4514): the integer run takes them",
+        .argument = 1,
+        .expected = -321237,
+        .source = "static const signed char table[40] = { 200, 1, 129, 2, 255, 3, 128, 4, 226, 5, 144, 6, 130, 7, 250, 8, 201, 9, 140, 10,\n"
+                  "                                       11, 160, 12, 170, 13, 180, 14, 190, 15, 210, 16, 220, 17, 230, 18, 240, 19, 245, 20, 254 };\n"
+                  "static const signed char rows[2][20] = { { 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219 },\n"
+                  "                                         { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 255, 128 } };\n"
+                  "static const char plain[17] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 200 };\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    long s = x;\n"
+                  "    for (unsigned long i = 0; i < sizeof table; i += 1)\n"
+                  "    {\n"
+                  "        s = (s * 3 + table[i]) % 1000003;\n"
+                  "    }\n"
+                  "    for (unsigned long i = 0; i < 2; i += 1)\n"
+                  "    {\n"
+                  "        for (unsigned long j = 0; j < 20; j += 1)\n"
+                  "        {\n"
+                  "            s = (s * 5 + rows[i][j]) % 1000003;\n"
+                  "        }\n"
+                  "    }\n"
+                  "    for (unsigned long i = 0; i < sizeof plain; i += 1)\n"
+                  "    {\n"
+                  "        s = (s * 7 + plain[i]) % 1000003;\n"
+                  "    }\n"
+                  "    return s;\n"
+                  "}\n",
+        .loud = true,
+    },
+    {
+        .name = "__builtin_prefetch's integer constant expressions stay on the path (#4290)",
+        .argument = 5,
+        .expected = 6,
+        .source_path = "tests/tape/prefetch-operands/valid-controls.c",
+    },
+    {
+        .name = "a compare-exchange of an object with itself as the expected object: a success leaves the desired value (#4294)",
+        .argument = 5,
+        .expected = 81,
+        .source_path = "tests/tape/atomic-compare-exchange/aliased-success.c",
+    },
+    {
+        .name = "a one-byte compare-exchange of an object with itself: a success leaves the desired value (#4294)",
+        .argument = 5,
+        .expected = 81,
+        .source_path = "tests/tape/atomic-compare-exchange/aliased-success-narrow.c",
+    },
+    {
+        .name = "a 16-byte compare-exchange of an object with itself: a success leaves the desired value, through cmpxchg16b (#4294)",
+        .argument = 5,
+        .expected = 81,
+        .source_path = "tests/tape/atomic-compare-exchange/aliased-success-wide.c",
+    },
+    {
+        .name = "a failed compare-exchange writes the object's value to the expected object, and leaves the object (#4294)",
+        .argument = 5,
+        .expected = 6060,
+        .source_path = "tests/tape/atomic-compare-exchange/failure-scalar.c",
+    },
+    {
+        .name = "a 16-byte compare-exchange's failure writes the object's value to the expected object, through cmpxchg16b (#4294)",
+        .argument = 5,
+        .expected = 6060,
+        .source_path = "tests/tape/atomic-compare-exchange/failure-wide.c",
+    },
+    {
+        .name = "a 16-byte compare-exchange's success with a separate expected object leaves that object (#4294)",
+        .argument = 5,
+        .expected = 99051,
+        .source_path = "tests/tape/atomic-compare-exchange/success-distinct-wide.c",
+    },
+    {
+        .name = "a tag redeclared in nested and sibling blocks: each new definition is its block's, and a closed block's binding is restored (#4378)",
+        .argument = 3,
+        .expected = INT64_C(641814),
+        .source =
+          "struct T { int a; };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = (long)sizeof(struct T);\n"
+          "    {\n"
+          "        struct T { char c; };\n"
+          "        r += (long)sizeof(struct T) * 10;\n"
+          "        {\n"
+          "            struct T { long d; };\n"
+          "            r += (long)sizeof(struct T) * 100;\n"
+          "        }\n"
+          "        r += (long)sizeof(struct T) * 1000;\n"
+          "    }\n"
+          "    r += (long)sizeof(struct T) * 10000;\n"
+          "    {\n"
+          "        struct T { short s, t, u; };\n"
+          "        r += (long)sizeof(struct T) * 100000;\n"
+          "    }\n"
+          "    return r + x * 0;\n"
+          "}\n",
+    },
+    {
+        .name = "a static object's flexible array member initialized, and an automatic one's by an empty list (#4332)",
+        .argument = 17,
+        .expected = 27,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/flexible-static.c",
+    },
+    {
+        .name = "mode attributes clang knows, of types the path doesn't have too (#4332)",
+        .argument = 17,
+        .expected = 25,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/known-modes.c",
+    },
+    {
+        .name = "asm clobbers clang knows (#4332)",
+        .argument = 17,
+        .expected = 18,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/asm-clobbers.c",
+    },
+    {
+        .name = "file-scope names declared again as their own kind, and shadowed in a block (#4332)",
+        .argument = 17,
+        .expected = 41,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/redeclarations.c",
+    },
+    {
+        .name = "__builtin_expect's usual forms: likely, unlikely, comparisons and integers (#4332)",
+        .argument = 17,
+        .expected = 46,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/expect-forms.c",
+    },
+    {
+        .name = "attributes where clang takes them silently stay on the path (#4344)",
+        .argument = 5,
+        .expected = 10,
+        .source_path = "tests/tape/ignored-attributes/accepted.c",
+        .loud = true,
     },

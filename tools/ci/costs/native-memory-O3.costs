@@ -41,6 +41,7 @@
 #: unmeasured Compare the tape path with the full pipeline on tests/'s and c-testsuite's C files [4 CPUs]
 #: unmeasured Hold the tape path's -S text to its -c object [4 CPUs]
 #: unmeasured Compile the frozen sqlite3.c and c-testsuite's programs with their warm arenas filled, to the same objects
+#: unmeasured Test c-testsuite's programs with Tier 1's sweeps [4 CPUs]
 #: unmeasured Test -S of c-testsuite's programs against -c and GNU as
 #: unmeasured Test the caret display against clang
 #: derived Test the semantic driver's diagnostics and emission against clang (part 1 of 16)
@@ -259,6 +260,7 @@
 35.6 Compile the frozen sqlite3.c and c-testsuite's programs with their warm arenas filled, to the same objects
 149.7 Test c-testsuite's programs end to end [4 CPUs]
 516.3 Test c-testsuite's programs with Tier 1's code [4 CPUs]
+142.4 Test c-testsuite's programs with Tier 1's sweeps [4 CPUs]
 35.6 Test -S of c-testsuite's programs against -c and GNU as
 43.7 Reject unfinished SSA-source runs and preserve normal program exits [4 CPUs]
 280.4 Promote and run random C programs of structured and unstructured control flow [4 CPUs]

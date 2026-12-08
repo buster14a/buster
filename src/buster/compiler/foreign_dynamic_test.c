@@ -116,7 +116,7 @@ static bool foreign_dynamic_test_compile(const char* directory, ForeignTestTally
         snprintf(output, sizeof(output), "%s/%.*s_compile.out", directory, stem, fixture->file);
         snprintf(errors, sizeof(errors), "%s/%.*s_compile.err", directory, stem, fixture->file);
         char* compile[] = {
-            (char*)"cc",
+            (char*)BUSTER_TEST_CC,
             (char*)"-c",
             (char*)"-O1",
             (char*)"-fPIC",
@@ -138,7 +138,7 @@ static bool foreign_dynamic_test_compile(const char* directory, ForeignTestTally
             snprintf(errors, sizeof(errors), "%s/%.*s_link.err", directory, stem, fixture->file);
             made = fixture->version == 0 || foreign_test_write(script, fixture->version, strlen(fixture->version));
             char* link[] = {
-                (char*)"cc",
+                (char*)BUSTER_TEST_CC,
                 (char*)"-shared",
                 (char*)"-nostdlib",
                 soname,
