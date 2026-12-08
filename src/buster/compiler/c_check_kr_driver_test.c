@@ -84,6 +84,13 @@ static void check_test_driver_kr_policy(CheckTest* test, const char* clang, cons
         { "static int abs(a)int a;{return a;}\n", NULL, NULL, false, 1, 0 },
         { "int abs(a)int a;{return a;}\n", "-fno-builtin", NULL, false, 1, 0 },
         { "int abs(a)int a;{return a;}\n", "-ffreestanding", NULL, false, 1, 0 },
+        // #4533: a K&R redefinition of a K&R definition keeps its own warning after the redefinition's error, and gives the
+        // first definition the declaration form's, under each policy; a library builtin's first, merged definition gets only
+        // the latter.
+        { "int f(a)int a;{return a;}\nint f(a)int a;{return a;}\n", NULL, NULL, false, 3, 1 },
+        { "int f(a)int a;{return a;}\nint f(a)int a;{return a;}\n", "-Werror=deprecated-non-prototype", NULL, false, 0, 4 },
+        { "int abs(a)int a;{return a;}\nint abs(a)int a;{return a;}\n", NULL, NULL, false, 2, 1 },
+        { "int abs(a)int a;{return a;}\nint abs(a)int a;{return a;}\n", "-Werror", NULL, false, 0, 3 },
         // #992: the body warnings of a K&R definition precede its deprecated-non-prototype warning, which the
         // same boundary's -Wreturn-type follows.
         { "int f(a)int a;{int x={{1}};return x+a;}\n", NULL, NULL, false, 2, 0 },

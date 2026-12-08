@@ -6108,13 +6108,17 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                   (sequence >= input->report_count + stream_reports && extra_index < extra_count && extra[extra_index].repeated);
             const bool parameter_correction = sequence >= input->report_count + stream_reports && extra_index < extra_count &&
                                               extra[extra_index].parameter_correction;
+            // A K&R definition's warning completes after its body, and is no report's of its name: a redefinition's error
+            // there keeps it, as clang's ActOnFinishFunctionBody gives it after ActOnStartOfFunctionDef's error (#4533).
+            const bool kr_definition = sequence >= kr_offset64 && sequence < call_offset64 &&
+                                       input->kr_diagnostics[sequence - (uint32_t)kr_offset64].warning == CHECK_WARNING_KR_DEFINITION;
             // A typo's correction (#1447) is not its token's error but a name's: the expression it recovers to keeps its own
             // error at that token, as clang's does (`static int s = countr;`'s non-constant one), once.
             const uint32_t last = first_count != 0 ? (uint32_t)firsts[first_count - 1] : BUSTER_CHECK_NONE;
             const uint32_t last_extra = last - input->report_count - stream_reports;
             const bool corrected = (last < input->report_count && input->reports[last].message == CHECK_INPUT_UNDECLARED_CORRECTED) ||
                                    (last_extra < extra_count && extra[last_extra].corrected);
-            if (first_count == 0 || (firsts[first_count - 1] >> 32) != (firsts[i] >> 32) || repeated || corrected)
+            if (first_count == 0 || (firsts[first_count - 1] >> 32) != (firsts[i] >> 32) || repeated || corrected || kr_definition)
             {
                 const uint64_t key = firsts[i];
                 uint32_t at = first_count;
