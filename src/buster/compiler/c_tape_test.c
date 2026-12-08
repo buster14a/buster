@@ -7252,6 +7252,94 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
     return ok;
 }
 
+// -fno-builtin and -fno-builtin-NAME (#4251): the path takes the command, and a library function's name is a builtin's
+// only where the unit's builtins have it, as clang's are: -Wabsolute-value, a library printf's -Wformat and a const
+// function's unused value are clang's of a builtin's declaration alone, and exit returns but as a builtin. Each unit
+// leaves the path for the reason given, or is written by it; a run's result is the unit's __has_builtin answers. (The
+// full pipeline's diagnostics of the units that leave aren't shown.)
+static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
+{
+#define BUSTER_TAPE_TEST_ABS "int abs(int);\nint f(unsigned u) { return abs(u); }\n"
+#define BUSTER_TAPE_TEST_PRINTF "int printf(const char*, ...);\nint f(double d) { return printf(\"%d\", d); }\n"
+#define BUSTER_TAPE_TEST_CONST "int abs(int);\nvoid f(int x) { abs(x); }\n"
+#define BUSTER_TAPE_TEST_EXIT "void exit(int);\nint f(void) { exit(1); }\n"
+#define BUSTER_TAPE_TEST_HAS "long run(long x) { return x + 10 * __has_builtin(abs) + 100 * __has_builtin(strlen) + 1000 * __has_builtin(__builtin_abs); }\n"
+    static const struct
+    {
+        const char* name;
+        const char* option;
+        const char* source;
+        const char* reason;
+        int64_t result;
+    } cases[] = {
+        { "abs of an unsigned value", NULL, BUSTER_TAPE_TEST_ABS, "-Wabsolute-value", 0 },
+        { "the same with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_ABS, NULL, 0 },
+        { "the same with -fno-builtin-abs", "-fno-builtin-abs", BUSTER_TAPE_TEST_ABS, NULL, 0 },
+        { "the same with -fno-builtin-labs", "-fno-builtin-labs", BUSTER_TAPE_TEST_ABS, "-Wabsolute-value", 0 },
+        { "a printf's double for %d", NULL, BUSTER_TAPE_TEST_PRINTF, "-Wformat", 0 },
+        { "the same with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_PRINTF, NULL, 0 },
+        { "the same with -fno-builtin-printf", "-fno-builtin-printf", BUSTER_TAPE_TEST_PRINTF, NULL, 0 },
+        { "the same with -fno-builtin-abs", "-fno-builtin-abs", BUSTER_TAPE_TEST_PRINTF, "-Wformat", 0 },
+        { "abs's unused value", NULL, BUSTER_TAPE_TEST_CONST, "-Wunused-value", 0 },
+        { "the same with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_CONST, NULL, 0 },
+        { "exit at a function's end", NULL, BUSTER_TAPE_TEST_EXIT, NULL, 0 },
+        { "the same with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_EXIT, "-Wreturn-type", 0 },
+        { "the same with -fno-builtin-exit", "-fno-builtin-exit", BUSTER_TAPE_TEST_EXIT, "-Wreturn-type", 0 },
+        { "__has_builtin of library names", NULL, BUSTER_TAPE_TEST_HAS, NULL, 1115 },
+        { "the same with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_HAS, NULL, 1005 },
+        { "the same with -fno-builtin-abs", "-fno-builtin-abs", BUSTER_TAPE_TEST_HAS, NULL, 1105 },
+    };
+#undef BUSTER_TAPE_TEST_ABS
+#undef BUSTER_TAPE_TEST_PRINTF
+#undef BUSTER_TAPE_TEST_CONST
+#undef BUSTER_TAPE_TEST_EXIT
+#undef BUSTER_TAPE_TEST_HAS
+    bool ok = true;
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)(cases[i].option != NULL ? cases[i].option : "-O0"), paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        int status = -1;
+        if (tape_test_write(paths->source, cases[i].source, strlen(cases[i].source)))
+        {
+            fflush(stderr);
+            const int saved = dup(2);
+            const int quiet = open("/dev/null", O_WRONLY);
+            if (saved >= 0 && quiet >= 0 && dup2(quiet, 2) == 2)
+            {
+                status = tape_test_driver(arguments, 6, tape_log);
+                (void)dup2(saved, 2);
+            }
+            if (saved >= 0)
+            {
+                close(saved);
+            }
+            if (quiet >= 0)
+            {
+                close(quiet);
+            }
+        }
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, cases[i].reason, &has_reason);
+        bool passed = cases[i].reason == NULL ? status == 0 && by_tape && lines == 0 : !by_tape && lines == 1u && has_reason;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: -fno-builtin, %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].name, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, has_reason ? "" : " (not the expected one)");
+        }
+        else if (cases[i].result != 0)
+        {
+            passed = tape_test_call(object, size, cases[i].name, 5, cases[i].result);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
 // #4196: a volatile object is accessed once, at its own width, wherever its value is taken (C17 6.7.3p7): discarded,
 // narrowed, tested, passed, an operand of `!`, `?:`, `,`, `&&`, `||` or a statement expression, a member, a
 // bit-field. A program's result can't tell (a narrower read gives the same one), so the test counts its accesses.
@@ -9446,6 +9534,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         (void)unlink(rule);
         driver = driver && tape_test_popcount_target(&paths, tape_log);
         driver = driver && tape_test_target_features(&paths, tape_log);
+        driver = driver && tape_test_no_builtin(&paths, tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);

@@ -35,7 +35,8 @@ typedef enum CTapeQuery
     // that are const or pure (abs, isalpha, ...), whose discarded call the full pipeline warns of.
     C_TAPE_QUERY_PURE_LIBRARY_FUNCTION,
     // The same, with its marks (#3820): BUSTER_C_TAPE_LIBRARY_PURE where the builtin is const or pure, and
-    // BUSTER_C_TAPE_LIBRARY_NORETURN where it doesn't return (abort, exit), whose call ends what follows it.
+    // BUSTER_C_TAPE_LIBRARY_NORETURN where it doesn't return (abort, exit), whose call ends what follows it; 0 for a
+    // name that isn't a library builtin of the unit, BUSTER_C_TAPE_LIBRARY_BUILTIN in the answer for one that is.
     C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS,
     // The features (#3820) of a function whose target attribute's string is `name` (NULL: of one
     // without, the unit's), as code generation's check of target features reads them (check_target_feature_text_map):
@@ -74,6 +75,9 @@ typedef enum CTapeQuery
 // A printf or scanf of the library, its format checked (#3820): its kind (BUSTER_TAPE_FORMAT_*, c_tape_expr.c) from bit
 // 4, its format's argument index from bit 8.
 #define BUSTER_C_TAPE_LIBRARY_FORMAT 4u
+// Set in every answer of a name that is one of the unit's library builtins (pp_library_builtin: not under -fno-builtin,
+// nor of a name -fno-builtin-NAME names, #4251), with or without the marks above.
+#define BUSTER_C_TAPE_LIBRARY_BUILTIN 8u
 
 // A file the unit read, for -MD and its kin (#3592): its path as the include search spelled it, whether the rule lists
 // it (the main file's record is read but not listed, as the full pipeline's pp_dependencies has it) and whether every
