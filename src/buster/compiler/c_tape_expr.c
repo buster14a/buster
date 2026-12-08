@@ -5458,14 +5458,12 @@ static uint32_t tape_cc_type_name(TapeCC* cc)
     return declarator.type;
 }
 
-// __func__: the name of the function being compiled (tape_cc_function's caller leaves it in pending_name), as a string
-// literal's array in .rodata.str1.1.
-static __attribute__((noinline, cold)) void tape_cc_function_name_operand(TapeCC* cc, TapeValue* out)
+// A function's name as a string literal's array in .rodata.str1.1: __func__'s, the name of the function being compiled
+// (tape_cc_function's caller leaves it in pending_name), and __PRETTY_FUNCTION__'s, its signature (c_tape_pretty.c).
+static __attribute__((noinline, cold)) void tape_cc_name_operand(TapeCC* cc, const char* text, uint32_t length, TapeValue* out)
 {
     TapeCompiled* const compiled = cc->compiled;
     TapeSectionBytes* const section = compiled->sections + TAPE_SECTION_STRINGS;
-    const char* const text = tape_ident_text(cc->tape->names, cc->pending_name);
-    const uint32_t length = tape_ident_length(cc->tape->names, cc->pending_name);
     const uint64_t start = section->used;
     if (start + length + 1u > section->capacity)
     {
@@ -5481,6 +5479,9 @@ static __attribute__((noinline, cold)) void tape_cc_function_name_operand(TapeCC
         *out = (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .disp = (int32_t)start, .sym = compiled->section_syms[TAPE_SECTION_STRINGS] };
     }
 }
+
+// __PRETTY_FUNCTION__'s signature, spelled from the definition's tokens (#4345).
+#include "buster/compiler/c_tape_pretty.c"
 
 // A thread-local object's binding made its address: its offset from the thread pointer, from the GOT (initial-exec,
 // which a linker relaxes to the offset itself in an executable), plus the thread pointer.
@@ -5708,16 +5709,20 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             state = TAPE_EXPR_OPERAND;
             break;
         case TAPE_KW_FUNC_NAME:
-            // The function's name, a string literal of its own. (__PRETTY_FUNCTION__ too, as GCC spells it in C: clang's
-            // spells the function's type with it, `long f(int)`, which only an assertion's message shows.)
+            // The function's name, a string literal of its own; __PRETTY_FUNCTION__'s is the function's signature as
+            // clang spells it (`long f(int)`, #4345).
             if (cc->scope_depth == 0)
             {
                 tape_cc_bail(cc, "__func__ outside a function");
                 *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
             }
+            else if (cc->data[cc->pos] == cc->id_pretty_function)
+            {
+                tape_cc_pretty_function_operand(cc, v);
+            }
             else
             {
-                tape_cc_function_name_operand(cc, v);
+                tape_cc_name_operand(cc, tape_ident_text(cc->tape->names, cc->pending_name), tape_ident_length(cc->tape->names, cc->pending_name), v);
             }
             cc->vtop = v;
             cc->pos += 1;

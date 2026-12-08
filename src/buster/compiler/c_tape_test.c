@@ -4016,6 +4016,36 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a declaration without a name",
     },
     {
+        .name = "__PRETTY_FUNCTION__ of a parameter of an array's typedef (#4345: clang spells the element as the typedef wrote it)",
+        .source = "typedef long A[4];\nstatic long f1(A a)\n{\n    return (long)sizeof __PRETTY_FUNCTION__ + a[0];\n}\nlong run(long x)\n{\n    long v[4] = { x, 0, 0, 0 };\n    return f1(v);\n}\n",
+        .reason = "__PRETTY_FUNCTION__ of a signature with a typedef of an array type",
+    },
+    {
+        .name = "__PRETTY_FUNCTION__ of a typeof parameter (#4345)",
+        .source = "static long g;\nstatic long f2(__typeof__(g) a)\n{\n    return (long)sizeof __PRETTY_FUNCTION__ + a;\n}\nlong run(long x)\n{\n    return f2(x);\n}\n",
+        .reason = "__PRETTY_FUNCTION__ of a signature with a specifier the path doesn't spell",
+    },
+    {
+        .name = "__PRETTY_FUNCTION__ of a definition without a prototype after a declaration with one (#4345: clang prints `()`)",
+        .source = "static long f3(void);\nstatic long f3()\n{\n    return (long)sizeof __PRETTY_FUNCTION__;\n}\nlong run(long x)\n{\n    return f3() + x;\n}\n",
+        .reason = "__PRETTY_FUNCTION__ of a definition without a prototype declared before it",
+    },
+    {
+        .name = "__PRETTY_FUNCTION__ of a parameter's name in parentheses (#4345)",
+        .source = "static long f4(long (y))\n{\n    return (long)sizeof __PRETTY_FUNCTION__ + y;\n}\nlong run(long x)\n{\n    return f4(x);\n}\n",
+        .reason = "__PRETTY_FUNCTION__ of a signature with parentheses that group nothing",
+    },
+    {
+        .name = "__PRETTY_FUNCTION__ of a parameter whose array bound is an expression (#4345: clang prints its value)",
+        .source = "static long f5(long (*p)[2 + 1])\n{\n    return (long)sizeof __PRETTY_FUNCTION__ + (p != 0);\n}\nlong run(long x)\n{\n    return f5(0) + x;\n}\n",
+        .reason = "__PRETTY_FUNCTION__ of a signature with an array bound that isn't an integer constant",
+    },
+    {
+        .name = "__PRETTY_FUNCTION__ in a K&R definition (#4345: the path leaves an identifier list)",
+        .source = "long f5(a, b)\nlong a;\nint b;\n{\n    return a + b + (long)sizeof __PRETTY_FUNCTION__;\n}\nlong run(long x)\n{\n    return f5(x, 1);\n}\n",
+        .reason = "a parameter without a type",
+    },
+    {
         .name = "a prototype's parameter named __func__ (clang's error: a keyword)",
         .source = "long f(long __func__);\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "a parameter without a type",
