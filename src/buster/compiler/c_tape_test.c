@@ -840,6 +840,30 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
+        .name = "a quiet comparison builtin of an int leaves (#4253)",
+        .source_path = "tests/tape/machine-builtins/compare-int.c",
+        .reason = "a quiet comparison builtin of something but two floats or doubles",
+        .loud_too = true,
+    },
+    {
+        .name = "__builtin_frame_address of a variable level leaves (#4253)",
+        .source_path = "tests/tape/machine-builtins/frame-variable.c",
+        .reason = "a machine builtin's arguments the path doesn't take",
+        .loud_too = true,
+    },
+    {
+        .name = "__builtin_frame_address of a caller's frame leaves (#4253)",
+        .source_path = "tests/tape/machine-builtins/frame-caller.c",
+        .reason = "a machine builtin's arguments the path doesn't take",
+        .loud_too = true,
+    },
+    {
+        .name = "a quiet comparison builtin's unused value is -Wunused-value (#4253)",
+        .source_path = "tests/tape/machine-builtins/compare-unused.c",
+        .reason = "a statement's value without an effect",
+        .loud = true,
+    },
+    {
         .name = "memcpy of four bytes into a two-byte array leaves (#4293)",
         .source_path = "tests/tape/fortify/memcpy.c",
         .reason = "a memory or string function's length past its destination's object",

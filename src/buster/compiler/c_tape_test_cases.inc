@@ -7327,3 +7327,17 @@
         .source_path = "tests/tape/ignored-attributes/accepted.c",
         .loud = true,
     },
+    {
+        .name = "quiet comparison builtins of floats and doubles over zeros, infinities and NaNs, as values and conditions, their operands evaluated once in order (#4253)",
+        .argument = 7,
+        .expected = INT64_C(1203397079216252146),
+        .loud = true,
+        .source_path = "tests/tape/machine-builtins/compare.c",
+    },
+    {
+        .name = "__builtin_frame_address of levels 0 to 2, __builtin_return_address(0) and __builtin_thread_pointer (#4253)",
+        .argument = 7,
+        .expected = INT64_C(3389859480671907207),
+        .loud = true,
+        .source_path = "tests/tape/machine-builtins/frames.c",
+    },
