@@ -25,7 +25,8 @@
 //      lanes need, and the next round parses the members and the libraries' references: a frontier walk in rounds,
 //      until a round loads nothing.
 //   5. COMDAT groups and the winners (foreign_groups, foreign_winners): each signature's group earliest by position
-//      kept, the others' sections discarded; then each name's winner, its id, and each symbol's name id.
+//      kept, the others' sections discarded, with the SHF_LINK_ORDER sections that link to them; then each name's
+//      winner, its id, and each symbol's name id.
 //
 // Positions: an input's place in link order (scripts' inputs where the script is), and an archive member's at its
 // archive's place, in member order (foreign_position). Every comparison of definitions goes by position, so ties go to
@@ -92,7 +93,8 @@
 //     foreign_library_mentioned, foreign_retain_providers, foreign_retain_unversioned, foreign_keep_libraries,
 //     foreign_decide_providers, foreign_decide_unversioned, foreign_loaded_exports, foreign_exported_offline and
 //     foreign_check_versions.
-//   - COMDAT groups and the winners: foreign_groups, foreign_win and foreign_winners.
+//   - COMDAT groups and the winners: foreign_link_order_lanes, foreign_discard_link_orders, foreign_groups, foreign_win and
+//     foreign_winners.
 //   - Running: foreign_lane_main, foreign_run, foreign_release and the accessors.
 
 #include <stdint.h>
@@ -404,6 +406,9 @@ struct ForeignObject
     // The existing symbol-reading pass marks excluded definitions, preserving their archive-selection position.
     uint32_t excluded_section;
     bool excluded_allocated;
+    // The first allocated SHF_LINK_ORDER section with a section in sh_link that isn't excluded, or 0 for none: only an
+    // object with one is read again for the sections' links (foreign_groups' discards and foreign_link_orders).
+    uint32_t link_order_section;
     // What each section's name matches of the importer's patterns (ImportNameMatches), from the vector header pass,
     // which reads the names for the LTO sections' anyway: the conversion's section pass then reads none. 0 from the
     // exact pass.
@@ -2238,6 +2243,7 @@ static ImportResult foreign_headers_exact(ForeignObject* object, Arena* arena)
     object->lto_section = 0;
     object->excluded_section = 0;
     object->excluded_allocated = false;
+    object->link_order_section = 0;
     object->name_matches = 0;
     ImportResult result = import_elf(&object->elf, object->bytes, ET_REL);
     if (result.error == IMPORT_ERROR_NONE)
@@ -2258,6 +2264,8 @@ static ImportResult foreign_headers_exact(ForeignObject* object, Arena* arena)
         const bool excluded = (header.sh_flags & SHF_EXCLUDE) != 0;
         object->excluded_section = object->excluded_section == 0 && excluded ? index : object->excluded_section;
         object->excluded_allocated = object->excluded_allocated || (excluded && (header.sh_flags & SHF_ALLOC) != 0);
+        const bool link_order = (header.sh_flags & (SHF_ALLOC | SHF_LINK_ORDER | SHF_EXCLUDE)) == (SHF_ALLOC | SHF_LINK_ORDER) && header.sh_link != SHN_UNDEF;
+        object->link_order_section = object->link_order_section == 0 && link_order ? index : object->link_order_section;
         if (object->lto_section == 0)
         {
             String8 name = { 0 };
@@ -2349,6 +2357,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
     object->lto_section = 0;
     object->excluded_section = 0;
     object->excluded_allocated = false;
+    object->link_order_section = 0;
     object->name_matches = 0;
     const ImportResult opened = import_elf_header(&object->elf, object->bytes, ET_REL, &names);
     const bool header = opened.error == IMPORT_ERROR_NONE;
@@ -2435,6 +2444,10 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         const uint32_t excluded = active & import_lanes_have(words[1], SHF_EXCLUDE);
         object->excluded_section = object->excluded_section == 0 && excluded != 0 ? first + (uint32_t)__builtin_ctz(excluded) : object->excluded_section;
         object->excluded_allocated = object->excluded_allocated || (excluded & import_lanes_have(words[1], SHF_ALLOC)) != 0;
+        // sh_link is the low half of words[5].
+        const uint32_t link_order = active & ~excluded & import_lanes_have(words[1], SHF_ALLOC) & import_lanes_have(words[1], SHF_LINK_ORDER) &
+                                    _mm512_test_epi64_mask(words[5], _mm512_set1_epi64(UINT32_MAX));
+        object->link_order_section = object->link_order_section == 0 && link_order != 0 ? first + (uint32_t)__builtin_ctz(link_order) : object->link_order_section;
         const __m512i offset = words[3];
         const __m512i size = words[4];
         const uint32_t nobits = import_lanes_equal(type, SHT_NOBITS);
@@ -5017,6 +5030,43 @@ static const ForeignRound* foreign_group_round(const Foreign* foreign, uint32_t 
     return &foreign->rounds[low];
 }
 
+// Eight section headers of `elf` from `first`, by lane: the ones that are allocated SHF_LINK_ORDER sections, not
+// excluded, whose sh_link names a section of the table (the mask), and each one's sh_link (`links`). The header table
+// is inside the file (import_elf_header checked it), so the gathers read only its rows.
+static uint32_t foreign_link_order_lanes(const ImportElf* elf, uint32_t first, __m512i* links)
+{
+    const uint32_t count = elf->section_count;
+    const __mmask8 lanes = first < count ? (__mmask8)_bzhi_u32(0xff, count - first < 8 ? count - first : 8) : 0;
+    const char* table = elf->bytes.pointer + elf->section_offset;
+    const __m512i rows = _mm512_mullo_epi64(_mm512_add_epi64(_mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0), _mm512_set1_epi64(first)), _mm512_set1_epi64(sizeof(Elf64_Shdr)));
+    const __m512i flags = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), lanes, _mm512_add_epi64(rows, _mm512_set1_epi64(offsetof(Elf64_Shdr, sh_flags))), table, 1);
+    const __m512i words = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), lanes, _mm512_add_epi64(rows, _mm512_set1_epi64(offsetof(Elf64_Shdr, sh_link))), table, 1);
+    const __m512i link = _mm512_and_si512(words, _mm512_set1_epi64(UINT32_MAX));
+    const __mmask8 ordered = _mm512_mask_cmpeq_epi64_mask(lanes, _mm512_and_si512(flags, _mm512_set1_epi64(SHF_ALLOC | SHF_LINK_ORDER | SHF_EXCLUDE)),
+                                                          _mm512_set1_epi64(SHF_ALLOC | SHF_LINK_ORDER));
+    *links = link;
+    return ordered & _mm512_test_epi64_mask(link, link) & _mm512_cmplt_epu64_mask(link, _mm512_set1_epi64(count));
+}
+
+// A COMDAT group's discarded copy takes the SHF_LINK_ORDER sections outside it that link to its sections with it, as
+// GNU ld discards them (lld refuses such a link): metadata of a function that isn't in the output. Before the
+// winners, so that a definition in such a section is one in a discarded section. One pass in section order.
+static void foreign_discard_link_orders(ForeignObject* object)
+{
+    for (uint32_t first = object->link_order_section; object->discarded != 0 && first < object->elf.section_count; first += 8)
+    {
+        __m512i links;
+        uint64_t link_lanes[8];
+        uint32_t ordered = foreign_link_order_lanes(&object->elf, first, &links);
+        _mm512_storeu_si512(link_lanes, links);
+        for (; ordered != 0; ordered &= ordered - 1)
+        {
+            const uint32_t lane = (uint32_t)__builtin_ctz(ordered);
+            object->discarded[first + lane] = object->discarded[first + lane] | object->discarded[link_lanes[lane]];
+        }
+    }
+}
+
 static void foreign_groups(Foreign* foreign, ForeignLane* lane)
 {
     uint64_t start = foreign_now();
@@ -5061,6 +5111,10 @@ static void foreign_groups(Foreign* foreign, ForeignLane* lane)
                     foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0));
                 }
             }
+        }
+        if (object->link_order_section != 0)
+        {
+            foreign_discard_link_orders(object);
         }
         foreign->discarding[id] = object->discarded != 0 ? 1 : 0;
     }

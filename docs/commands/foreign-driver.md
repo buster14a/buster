@@ -85,3 +85,9 @@ requirements. [Command index](README.md).
   `--as-needed`, needed in one round, the second's name going to a third
   library, needed beside the first, as both linkers link it. A script names a
   library by a quoted name with spaces (#4199).
+  `SHF_LINK_ORDER` sections (#4305) are ordered by their linked sections'
+  addresses, and kept by section GC exactly when those are, as lld keeps them;
+  `foreign_link_order_test.c` (`tests/foreign/link-order`) links the issue's
+  reproducers and its own tables as static executables, static PIEs and shared
+  libraries, with and without GC, on both paths and one and three lanes, and
+  with `--cross-check` against GNU ld and lld.
