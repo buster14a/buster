@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // #4408's regressions, included by tier1_emit_test.c: a join's phis' operands, which tier1_emit_cfg_problem and
-// tier1_cfg_from_ir take in one pass over each phi's pairs through the join's position table (tier1_cfg_ir_join_enter)
+// tier1_cfg_from_ir take in one pass over each phi's pairs through the join's position table (tier1_cfg_join_enter)
 // where they scanned every pair for each predecessor.
 //
 // - The table itself, on a row that names a block twice and the added entry, against the operands' definition: each
@@ -45,8 +45,8 @@ static void tier1_join_pairs_table_tests(Tier1EmitTest* test)
         function.type[0] = IR_I64;
         function.a[0] = 0;
         function.b[0] = BUSTER_ARRAY_LENGTH(pairs) / 2;
-        tier1_cfg_ir_join_enter(row, width, added, sizes.block_count, slots, firsts);
-        tier1_cfg_ir_phi_incoming(&function, 0, slots, firsts, width, incoming);
+        tier1_cfg_join_enter(row, width, added, sizes.block_count, slots, firsts);
+        tier1_cfg_join_incoming(pairs, BUSTER_ARRAY_LENGTH(pairs) / 2, sizes.block_count, slots, firsts, width, incoming);
         bool matches = true;
         for (uint32_t j = 0; j < width; j += 1)
         {
@@ -61,7 +61,7 @@ static void tier1_join_pairs_table_tests(Tier1EmitTest* test)
         }
         tier1_emit_test_expect(test, matches, "the join table gives each predecessor its last pair, a repeated one its first's, and the added entry none");
         tier1_emit_test_expect(test, incoming[0] == 30 && incoming[1] == BUSTER_IR_NONE && incoming[2] == 11 && incoming[3] == 30 && incoming[4] == BUSTER_IR_NONE, "the join table's operands are the fixed ones");
-        tier1_cfg_ir_join_leave(row, width, added, sizes.block_count, slots);
+        tier1_cfg_join_leave(row, width, added, sizes.block_count, slots);
         bool clear = true;
         for (uint32_t b = 0; b < sizes.block_count; b += 1)
         {

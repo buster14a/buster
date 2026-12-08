@@ -213,7 +213,7 @@ predecessor search at large joins without changing phi operand associations.
 
 A join's phi operands, in `tier1_emit_cfg_problem` and `tier1_cfg_from_ir`,
 come from one pass over each phi's pairs through the join's position table
-(`tier1_cfg_ir_join_enter`, #4408): each IR block of the predecessor row maps
+(`tier1_cfg_join_enter`, #4408): each IR block of the predecessor row maps
 to its first index, so a join of P predecessors and K phis reads K·P pairs,
 not K·P², and a block the row names twice takes the same operand at both.
 `test-tier1-emit` checks the table against the operands' definition (the last
