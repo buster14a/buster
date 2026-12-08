@@ -522,7 +522,7 @@ static void check_debug_values_test(CheckDebugTestTally* tally, const char* dire
         char program[PATH_MAX];
         snprintf(program, sizeof(program), "%s/dbg_values_link_%u", directory, l);
         snprintf(errors, sizeof(errors), "%s.err", program);
-        char* arguments[] = { (char*)"cc", (char*)(l == 0 ? "-fuse-ld=bfd" : "-fuse-ld=lld"), (char*)"-o", program, object, 0 };
+        char* arguments[] = { (char*)BUSTER_TEST_CC, (char*)(l == 0 ? "-fuse-ld=bfd" : "-fuse-ld=lld"), (char*)"-o", program, object, 0 };
         const bool linked = l == 2 ? check_debug_test_link_foreign(object, program, errors, arena) : object_test_run(arguments, "/dev/null", errors) == 0;
         check_debug_test_expect(tally, linked, "the value object links through bfd, lld and link-foreign", errors);
         if (linked)

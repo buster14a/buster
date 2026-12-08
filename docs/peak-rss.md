@@ -101,6 +101,13 @@ guard-page tails, missing/truncated/oversized fields and overflow. Descriptor
 limits inject a real failed procfs open at startup and mid-report, followed by
 recovery; the report must retain explicit unavailability.
 
+Each comparison also prints one `launch distance` line on stdout (#4479): the
+post-exec peak distance between the two launches, the widest per-stage distance
+with its stage name, and the tolerance it was checked against. The tolerance,
+not the line, decides pass or fail, and it is the same in every build. A failed
+comparison also prints both launches' peak, start, `rusage`, `wait4` and each
+stage's growth to stderr.
+
 ## Basis
 
 The implementation and fixtures are original; no kernel implementation is

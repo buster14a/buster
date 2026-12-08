@@ -820,12 +820,110 @@ static uint8_t check_cfg_leaf(const CheckProgram* program, uint32_t context, uin
     return result;
 }
 
+// The steps the walks below have taken on this thread (each turn of check_cfg_try_memo's and check_cfg_branches' loops),
+// which --branch-truth-census reads around its memo's questions (check_driver_branch_truth_census).
+static _Thread_local uint64_t check_cfg_walk_steps;
+
+// The unobserved walks' memo (#4414), a byte a node that its caller owns, zeroed, for as long as the program's columns
+// stand. A logical operator's own walk goes BUSTER_CHECK_CFG_DEPTH levels down its left spine, and the branches' walk
+// asks that of each level's operator again, so a left-associative chain of comparisons (`a == 0 || a == 1 || ...`),
+// whose every prefix the common warnings ask (check_common_operand_mask), cost 64 by 64 leaves an operator. The memo
+// keeps what doesn't depend on the depth a walk reached it at:
+//
+// - BUSTER_CHECK_CFG_MEMO_TRY: 1 plus check_cfg_try's answer for the node bare, asked from the top of a walk of its own
+//   (64 levels below it) or, for a node that isn't a logical operator, anywhere (check_cfg_leaf's, which has no depth).
+//   A logical operator reached inside another's walk has fewer levels left, so it is asked again there; its leaves
+//   and checkIncorrectLogicOperator's answers below come from the memo, so that walk is 64 cheap steps.
+// - BUSTER_CHECK_CFG_MEMO_ACCESS: whether that answer's context reads the floating-point environment (FENV_ACCESS),
+//   the one thing of the context the evaluator's fold reads (check_program_runtime_truth): another context asks again.
+// - BUSTER_CHECK_CFG_MEMO_LOGIC: 1 plus check_cfg_logic's answer, which reads the node alone.
+// - BUSTER_CHECK_CFG_MEMO_UNDECIDED: a logical operator whose answer, walked bare, is unknown however many levels are
+//   left below it. A walk that reaches it stops there. Past the depth limit it is unknown anyway; above it, it is its
+//   map of its left operand's answer and its right's, which is unknown where the left operand is a leaf whose answer
+//   gives unknown, or is itself undecided and the map gives unknown of unknown. Its right operand is a leaf (no walk
+//   below it, so no depth): a walk sets the bit when it finishes the operator so.
+// - BUSTER_CHECK_CFG_MEMO_KEPT: a logical operator whose branches (check_cfg_branches) keep both edges however many
+//   levels are left below it, by the same recurrence: its right operand isn't a logical operator, whose part (its own
+//   tryEvaluateBool, or the operator's) has no depth, and its left one is either the same (its part is its fresh walk's
+//   answer) or kept too, with both of the parts that the left one can give at a depth, kept and its fresh walk's, kept
+//   with the right's.
+//
+// Both bits, like BUSTER_CHECK_CFG_MEMO_TRY, hold for the context's BUSTER_CHECK_CFG_MEMO_ACCESS, and a write under the
+// other clears them. Observed walks keep no memo: their order and events are clang's (check_common_cfg_tautologies).
+// The answers are the walks' own, the depth limit's unknowns included; only their repetition goes. A chain asked from
+// its first operator up (check_common_evaluated_tree's order) then costs a few steps an operator, its leaves once; asked
+// from the top down, two walks of 64 cheap steps an operator (its branches' and its own) until the bits are there.
+#define BUSTER_CHECK_CFG_MEMO_TRY 0x03u
+#define BUSTER_CHECK_CFG_MEMO_ACCESS 0x04u
+#define BUSTER_CHECK_CFG_MEMO_LOGIC_SHIFT 3u
+#define BUSTER_CHECK_CFG_MEMO_LOGIC (0x03u << BUSTER_CHECK_CFG_MEMO_LOGIC_SHIFT)
+#define BUSTER_CHECK_CFG_MEMO_UNDECIDED 0x20u
+#define BUSTER_CHECK_CFG_MEMO_KEPT 0x40u
+// What BUSTER_CHECK_CFG_MEMO_ACCESS qualifies.
+#define BUSTER_CHECK_CFG_MEMO_CONTEXTUAL (BUSTER_CHECK_CFG_MEMO_TRY | BUSTER_CHECK_CFG_MEMO_ACCESS | BUSTER_CHECK_CFG_MEMO_UNDECIDED | BUSTER_CHECK_CFG_MEMO_KEPT)
+
+// Whether a node's memo has `bits` (of BUSTER_CHECK_CFG_MEMO_CONTEXTUAL's) under `access`.
+static bool check_cfg_memo_has(const uint8_t* memo, uint32_t node, uint8_t access, uint8_t bits)
+{
+    const uint8_t entry = memo[node];
+    return (entry & bits) != 0 && (entry & BUSTER_CHECK_CFG_MEMO_ACCESS) == access;
+}
+
+// A node's memo's BUSTER_CHECK_CFG_MEMO_TRY answer under `access`, or BUSTER_CHECK_CFG_MEMO_TRY's 0 for none.
+static uint8_t check_cfg_memo_try(const uint8_t* memo, uint32_t node, uint8_t access)
+{
+    const uint8_t entry = memo[node];
+    return (entry & BUSTER_CHECK_CFG_MEMO_ACCESS) == access ? (uint8_t)(entry & BUSTER_CHECK_CFG_MEMO_TRY) : 0u;
+}
+
+// Writes `value` into a node's memo's `field` (of BUSTER_CHECK_CFG_MEMO_CONTEXTUAL's) under `access`: an entry under the
+// other access loses its contextual bits first.
+static void check_cfg_memo_put(uint8_t* memo, uint32_t node, uint8_t access, uint8_t field, uint8_t value)
+{
+    const uint8_t entry = memo[node];
+    const uint8_t kept = (entry & BUSTER_CHECK_CFG_MEMO_ACCESS) == access ? entry : (uint8_t)(entry & ~BUSTER_CHECK_CFG_MEMO_CONTEXTUAL);
+    memo[node] = (uint8_t)((kept & ~field) | access | value);
+}
+
+// The memo's BUSTER_CHECK_CFG_MEMO_ACCESS of a walk at `context`.
+static uint8_t check_cfg_memo_access(const CheckProgram* program, uint32_t context)
+{
+    const CheckGraph* graph = &program->input->graph;
+    const bool access = graph->fp_environments != NULL && context < graph->count && (graph->fp_environments[context] & BUSTER_CHECK_FP_ENV_ACCESS) != 0;
+    return access ? (uint8_t)BUSTER_CHECK_CFG_MEMO_ACCESS : 0u;
+}
+
+// A bare node's check_cfg_leaf, unobserved, through the memo where there is one (`access` its context's).
+static uint8_t check_cfg_remembered_leaf(const CheckProgram* program, uint32_t context, uint32_t node, uint8_t* memo, uint8_t access)
+{
+    const uint8_t known = memo != NULL ? check_cfg_memo_try(memo, node, access) : 0u;
+    const uint8_t result = known != 0 ? (uint8_t)(known - 1) : check_cfg_leaf(program, context, node, true, NULL);
+    if (memo != NULL && known == 0)
+    {
+        check_cfg_memo_put(memo, node, access, BUSTER_CHECK_CFG_MEMO_TRY, (uint8_t)(result + 1));
+    }
+    return result;
+}
+
+// check_cfg_logic, unobserved, through the memo where there is one.
+static uint8_t check_cfg_remembered_logic(const CheckProgram* program, uint32_t node, uint8_t* memo)
+{
+    const uint8_t entry = memo != NULL ? memo[node] : 0u;
+    const uint8_t known = (uint8_t)((entry & BUSTER_CHECK_CFG_MEMO_LOGIC) >> BUSTER_CHECK_CFG_MEMO_LOGIC_SHIFT);
+    const uint8_t result = known != 0 ? (uint8_t)(known - 1) : check_cfg_logic(program, node, NULL);
+    if (memo != NULL && known == 0)
+    {
+        memo[node] = (uint8_t)(entry | ((result + 1) << BUSTER_CHECK_CFG_MEMO_LOGIC_SHIFT));
+    }
+    return result;
+}
+
 // clang's CFGBuilder::tryEvaluateBool of node `node` (`bare` false where parentheses enclose it: a ParenExpr), the
 // statement at `context`: a logical operator's by its operands' (each its own tryEvaluateBool, parenthesized or not), a
 // known one that decides, or both known; where neither is known, checkIncorrectLogicOperator's; any other node's
 // check_cfg_leaf's. 1, 0 or BUSTER_CHECK_CFG_UNKNOWN. A logical operator's is cached where it is observed, as clang caches
-// it, so that its event comes once a build.
-static uint8_t check_cfg_try(const CheckProgram* program, uint32_t context, uint32_t node, bool bare, CheckCfgObserver* observer)
+// it, so that its event comes once a build; an unobserved walk keeps the answers `memo` may (null for none) keep.
+static uint8_t check_cfg_try_memo(const CheckProgram* program, uint32_t context, uint32_t node, bool bare, CheckCfgObserver* observer, uint8_t* memo)
 {
     const CheckGraph* graph = &program->input->graph;
     uint32_t nodes[BUSTER_CHECK_CFG_DEPTH];
@@ -833,13 +931,20 @@ static uint8_t check_cfg_try(const CheckProgram* program, uint32_t context, uint
     uint8_t lefts[BUSTER_CHECK_CFG_DEPTH];
     bool bares[BUSTER_CHECK_CFG_DEPTH];
     uint8_t* cache = observer != NULL ? observer->cache : NULL;
-    uint32_t top = 1;
+    uint8_t* const remembered = observer == NULL ? memo : NULL;
+    const uint8_t access = remembered != NULL ? check_cfg_memo_access(program, context) : 0u;
+    // The node's own answer, kept from the top of a walk of its own.
+    const bool own = remembered != NULL && bare && node < graph->count;
+    const uint8_t known = own ? check_cfg_memo_try(remembered, node, access) : 0u;
+    const bool hit = known != 0;
+    uint32_t top = hit ? 0u : 1u;
     nodes[0] = node;
     phases[0] = 0;
     bares[0] = bare;
-    uint8_t result = BUSTER_CHECK_CFG_UNKNOWN;
+    uint8_t result = hit ? (uint8_t)(known - 1) : BUSTER_CHECK_CFG_UNKNOWN;
     while (top != 0)
     {
+        check_cfg_walk_steps += 1;
         const uint32_t frame = top - 1;
         const uint32_t at = nodes[frame];
         const bool either = at < graph->count && graph->ops[at] == CHECK_OP_LOGICAL_OR;
@@ -849,6 +954,11 @@ static uint8_t check_cfg_try(const CheckProgram* program, uint32_t context, uint
             if (logical && cache != NULL && cache[at] != 0)
             {
                 result = (uint8_t)(cache[at] - 1);
+                top -= 1;
+            }
+            else if (logical && remembered != NULL && check_cfg_memo_has(remembered, at, access, BUSTER_CHECK_CFG_MEMO_UNDECIDED))
+            {
+                result = BUSTER_CHECK_CFG_UNKNOWN;
                 top -= 1;
             }
             else if (logical && top < BUSTER_CHECK_CFG_DEPTH)
@@ -862,7 +972,10 @@ static uint8_t check_cfg_try(const CheckProgram* program, uint32_t context, uint
             }
             else
             {
-                result = logical ? BUSTER_CHECK_CFG_UNKNOWN : check_cfg_leaf(program, context, at, bares[frame], observer);
+                const bool leaf_remembered = remembered != NULL && bares[frame];
+                result = logical          ? BUSTER_CHECK_CFG_UNKNOWN :
+                         leaf_remembered ? check_cfg_remembered_leaf(program, context, at, remembered, access) :
+                                           check_cfg_leaf(program, context, at, bares[frame], observer);
                 top -= 1;
             }
         }
@@ -902,35 +1015,73 @@ static uint8_t check_cfg_try(const CheckProgram* program, uint32_t context, uint
             }
             else
             {
-                result = check_cfg_logic(program, at, observer);
+                result = remembered != NULL ? check_cfg_remembered_logic(program, at, remembered) : check_cfg_logic(program, at, observer);
             }
             if (cache != NULL)
             {
                 cache[at] = (uint8_t)(result + 1);
             }
+            if (remembered != NULL && result == BUSTER_CHECK_CFG_UNKNOWN)
+            {
+                // Unknown at every depth: a leaf on the right, and on the left a leaf or an operator undecided too.
+                const uint32_t left_operand = graph->operand0[at];
+                const uint32_t right_operand = graph->operand1[at];
+                const bool left_walked = check_cfg_logical(program, left_operand) && !check_cfg_parenthesized(program, left_operand);
+                const bool right_walked = check_cfg_logical(program, right_operand) && !check_cfg_parenthesized(program, right_operand);
+                const bool left_undecided = !left_walked || check_cfg_memo_has(remembered, left_operand, access, BUSTER_CHECK_CFG_MEMO_UNDECIDED);
+                if (!right_walked && left_undecided)
+                {
+                    check_cfg_memo_put(remembered, at, access, BUSTER_CHECK_CFG_MEMO_UNDECIDED, BUSTER_CHECK_CFG_MEMO_UNDECIDED);
+                }
+            }
             top -= 1;
         }
     }
+    if (own && !hit)
+    {
+        check_cfg_memo_put(remembered, node, access, BUSTER_CHECK_CFG_MEMO_TRY, (uint8_t)(result + 1));
+    }
     return result;
+}
+
+static uint8_t check_cfg_try(const CheckProgram* program, uint32_t context, uint32_t node, bool bare, CheckCfgObserver* observer)
+{
+    return check_cfg_try_memo(program, context, node, bare, observer, NULL);
 }
 
 // Which branches of a logical operator clang's CFG builder keeps (VisitLogicalOperator), bit 0 the true one's and bit 1
 // the false one's: a block for each operand that isn't a logical operator itself (past its parentheses), whose edges its
 // tryEvaluateBool prunes, the right operand's by the operator's own where its own is unknown. Unobserved (the order of
-// its calls is check_common_cfg_tautologies').
-static uint8_t check_cfg_branches(const CheckProgram* program, uint32_t context, uint32_t node)
+// its calls is check_common_cfg_tautologies'); `memo` keeps its walks' answers (check_cfg_try_memo), null for none.
+// The branches a logical operator keeps of its left operand's (`left`) and its right's (`right`).
+static uint8_t check_cfg_branch_pair(bool either, uint8_t left, uint8_t right)
+{
+    const bool left_true = (left & 1) != 0;
+    const bool left_false = (left & 2) != 0;
+    const bool right_true = (right & 1) != 0;
+    const bool right_false = (right & 2) != 0;
+    const bool can_true = either ? left_true || (left_false && right_true) : left_true && right_true;
+    const bool can_false = either ? left_false && right_false : left_false || (left_true && right_false);
+    return (uint8_t)((can_true ? 1u : 0u) | (can_false ? 2u : 0u));
+}
+
+static uint8_t check_cfg_branches(const CheckProgram* program, uint32_t context, uint32_t node, uint8_t* memo)
 {
     const CheckGraph* graph = &program->input->graph;
     uint32_t nodes[BUSTER_CHECK_CFG_DEPTH];
     uint8_t phases[BUSTER_CHECK_CFG_DEPTH];
     uint8_t lefts[BUSTER_CHECK_CFG_DEPTH];
-    uint32_t top = 1;
+    const uint8_t access = memo != NULL ? check_cfg_memo_access(program, context) : 0u;
+    // An operator whose branches are both kept at every depth answers so at once.
+    const bool kept = memo != NULL && node < graph->count && check_cfg_memo_has(memo, node, access, BUSTER_CHECK_CFG_MEMO_KEPT);
+    uint32_t top = kept ? 0u : 1u;
     nodes[0] = node;
     phases[0] = 0;
     uint8_t result = 3;
     bool returned = false;
     while (top != 0)
     {
+        check_cfg_walk_steps += 1;
         const uint32_t frame = top - 1;
         const uint32_t at = nodes[frame];
         const bool either = graph->ops[at] == CHECK_OP_LOGICAL_OR;
@@ -940,19 +1091,25 @@ static uint8_t check_cfg_branches(const CheckProgram* program, uint32_t context,
             // The next operand: a logical operator of its own, or a block whose value prunes its edges.
             const bool right = phases[frame] != 0;
             const uint32_t operand = right ? graph->operand1[at] : graph->operand0[at];
-            pushed = check_cfg_logical(program, operand) && top < BUSTER_CHECK_CFG_DEPTH;
+            const bool walked = check_cfg_logical(program, operand) && top < BUSTER_CHECK_CFG_DEPTH;
+            const bool both = walked && memo != NULL && check_cfg_memo_has(memo, operand, access, BUSTER_CHECK_CFG_MEMO_KEPT);
+            pushed = walked && !both;
             if (pushed)
             {
                 nodes[top] = operand;
                 phases[top] = 0;
                 top += 1;
             }
+            else if (both)
+            {
+                result = 3;
+            }
             else
             {
-                uint8_t value = operand < graph->count ? check_cfg_try(program, context, operand, true, NULL) : BUSTER_CHECK_CFG_UNKNOWN;
+                uint8_t value = operand < graph->count ? check_cfg_try_memo(program, context, operand, true, NULL, memo) : BUSTER_CHECK_CFG_UNKNOWN;
                 if (value == BUSTER_CHECK_CFG_UNKNOWN && right)
                 {
-                    value = check_cfg_try(program, context, at, true, NULL);
+                    value = check_cfg_try_memo(program, context, at, true, NULL, memo);
                 }
                 result = value == 1 ? 1u : value == 0 ? 2u : 3u;
             }
@@ -967,13 +1124,21 @@ static uint8_t check_cfg_branches(const CheckProgram* program, uint32_t context,
             }
             else
             {
-                const bool left_true = (lefts[frame] & 1) != 0;
-                const bool left_false = (lefts[frame] & 2) != 0;
-                const bool right_true = (result & 1) != 0;
-                const bool right_false = (result & 2) != 0;
-                const bool can_true = either ? left_true || (left_false && right_true) : left_true && right_true;
-                const bool can_false = either ? left_false && right_false : left_false || (left_true && right_false);
-                result = (uint8_t)((can_true ? 1u : 0u) | (can_false ? 2u : 0u));
+                const uint8_t right = result;
+                result = check_cfg_branch_pair(either, lefts[frame], right);
+                if (memo != NULL && result == 3 && !check_cfg_logical(program, graph->operand1[at]))
+                {
+                    // Both kept at every depth: a leaf on the left (whose part has no depth), or an operator kept at
+                    // every depth whose fresh walk's part keeps both too.
+                    const uint32_t left = graph->operand0[at];
+                    const uint8_t fresh = check_cfg_logical(program, left) && check_cfg_memo_has(memo, left, access, BUSTER_CHECK_CFG_MEMO_KEPT) ?
+                                          check_cfg_memo_try(memo, left, access) : 0u;
+                    const uint8_t part = fresh == 2 ? 1u : fresh == 1 ? 2u : 3u;
+                    if (!check_cfg_logical(program, left) || (fresh != 0 && check_cfg_branch_pair(either, part, right) == 3))
+                    {
+                        check_cfg_memo_put(memo, at, access, BUSTER_CHECK_CFG_MEMO_KEPT, BUSTER_CHECK_CFG_MEMO_KEPT);
+                    }
+                }
                 top -= 1;
                 returned = top != 0;
             }
@@ -1606,8 +1771,9 @@ static inline __attribute__((always_inline)) bool check_program_decidable(const 
 // (check_cfg_branches); a logical operator's other first operand is its tryEvaluateBool past its parentheses, and any
 // other condition its tryEvaluateBool as written, whose parentheses stop the heuristics (`if ((x * 0))`). A do
 // statement's condition is its tryEvaluateBool as written, a logical operator's too (VisitDoStmt), and GNU's `a ?: b`'s
-// its evaluator's alone. check_program_branch_truth asks it where the condition's bit says a rule may decide it.
-static bool check_program_branch_fold(const CheckProgram* program, uint32_t node, uint32_t condition, bool* truth)
+// its evaluator's alone. check_program_branch_truth asks it where the condition's bit says a rule may decide it. `memo`
+// keeps the walks' answers across a caller's questions (check_cfg_try_memo), null for none.
+static bool check_program_branch_fold_memo(const CheckProgram* program, uint32_t node, uint32_t condition, uint8_t* memo, bool* truth)
 {
     const CheckGraph* graph = &program->input->graph;
     const CheckOp op = node < graph->count ? graph->ops[node] : CHECK_OP_COUNT;
@@ -1625,19 +1791,32 @@ static bool check_program_branch_fold(const CheckProgram* program, uint32_t node
     }
     else if (expression < graph->count && !whole && check_cfg_logical(program, expression))
     {
-        branches = check_cfg_branches(program, node, expression);
+        branches = check_cfg_branches(program, node, expression, memo);
     }
     else if (expression < graph->count)
     {
-        const uint8_t value = check_cfg_try(program, node, expression, operand || !check_cfg_parenthesized(program, expression), NULL);
+        const uint8_t value = check_cfg_try_memo(program, node, expression, operand || !check_cfg_parenthesized(program, expression), NULL, memo);
         branches = value == 1 ? 1u : value == 0 ? 2u : 3u;
     }
     *truth = branches == 1;
     return branches == 1 || branches == 2;
 }
 
-static inline __attribute__((always_inline)) bool check_program_branch_truth(const CheckProgram* program, uint32_t node, uint32_t condition, bool* truth)
+static bool check_program_branch_fold(const CheckProgram* program, uint32_t node, uint32_t condition, bool* truth)
+{
+    return check_program_branch_fold_memo(program, node, condition, NULL, truth);
+}
+
+// check_program_branch_truth with a memo of the walks' answers (check_cfg_try_memo), which a caller that asks many
+// conditions of one program keeps: its bytes a node, zeroed before the first question.
+static inline __attribute__((always_inline)) bool check_program_branch_truth_memo(const CheckProgram* program, uint8_t* memo, uint32_t node, uint32_t condition,
+                                                                                  bool* truth)
 {
     *truth = false;
-    return check_program_decidable(program, condition) && check_program_branch_fold(program, node, condition, truth);
+    return check_program_decidable(program, condition) && check_program_branch_fold_memo(program, node, condition, memo, truth);
+}
+
+static inline __attribute__((always_inline)) bool check_program_branch_truth(const CheckProgram* program, uint32_t node, uint32_t condition, bool* truth)
+{
+    return check_program_branch_truth_memo(program, NULL, node, condition, truth);
 }

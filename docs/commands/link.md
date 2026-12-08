@@ -92,8 +92,8 @@ class's section, with a label at each symbol and a `.reloc` for each fixup, so
 GNU as's object of a unit is a reference for the object writer's. To check
 the programs with real toolchains, assemble every unit, then link each
 program, run it and compare what it prints (the `static-*` directories with
-`-static -e _start`, the `libc-*` ones through `cc`, and the `shared-*` ones
-with `cc -shared`, each loaded by a program that calls its
+`-static -e _start`, the `libc-*` ones through `clang`, and the `shared-*` ones
+with `clang -shared`, each loaded by a program that calls its
 `buster_library_main` with `main`'s arguments, as test-object-writer's
 harness does):
 
@@ -104,16 +104,16 @@ for d in build/programs/static-*; do
     ld.bfd -static -e _start -o $d/program $d/unit_*.o && $d/program | cmp - $d/expected
 done
 for d in build/programs/libc-*; do
-    cc -o $d/program $d/unit_*.o && $d/program | cmp - $d/expected
+    clang -o $d/program $d/unit_*.o && $d/program | cmp - $d/expected
 done
 for d in build/programs/shared-*; do
-    cc -shared -o $d/library.so $d/unit_*.o && ./harness $d/library.so | cmp - $d/expected
+    clang -shared -o $d/library.so $d/unit_*.o && ./harness $d/library.so | cmp - $d/expected
 done
 ```
 
 The same with `ld.lld`, `mold` or, for the `*-no-sizes` sets, `wild` for
 `ld.bfd`, and with `-fuse-ld=lld`, `mold` or `wild` and `-no-pie` or `-static`
-for `cc`. On the 9700X, GNU ld 2.47, lld 23.1.1 and mold 3.0.0 linked every
+for `clang`. On the 9700X, GNU ld 2.47, lld 23.1.1 and mold 3.0.0 linked every
 set and wild 0.10.0 the `*-no-sizes` ones, 37 links per seed, for seeds 1, 2,
 3, 7, 99 and 1,000, and for seed 5 with 100,000 workers; every program printed
 what its model predicts. GNU ld and lld (with `-z norelro`) also start the TLS

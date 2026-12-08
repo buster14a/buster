@@ -63,6 +63,14 @@ static __attribute__((noinline)) void tape_cc_refill(TapeCC* cc)
     Tape* const tape = cc->tape;
     const uint32_t held = cc->hold < cc->pos ? cc->hold : cc->pos;
     const uint32_t keep = cc->seq_start < held ? cc->seq_start : held;
+    // Whether the first token kept stands at a block's start (tape_cc_block_start): the token before it a `{`, past
+    // the pragmas clang reads there; with none before, as the window's first token stood.
+    uint32_t back = keep;
+    while (back != 0 && (tape->kinds[back - 1u] == TAPE_PRAGMA_FP || tape->kinds[back - 1u] == TAPE_PRAGMA_PACK))
+    {
+        back -= 1;
+    }
+    cc->window_block_start = back != 0 ? tape->kinds[back - 1u] == TAPE_LBRACE : cc->window_block_start;
     // The braces open before the next window: before the first token this one keeps.
     cc->window_scan.depth = tape_cc_scan_depth(&cc->window_scan, tape->kinds, keep);
     if (tape->pipe != NULL)
@@ -333,6 +341,11 @@ static inline uint32_t tape_cc_qualify(TapeCC* cc, uint32_t type, uint32_t quali
 static uint32_t tape_cc_type_new(TapeCC* cc, TapeType record, uint32_t cls)
 {
     uint32_t type = BUSTER_TAPE_T_UNSUPPORTED;
+    if (__builtin_expect(cls == TAPE_CLASS_FUNCTION && cc->nonnull, 0))
+    {
+        // clang takes its simple pointers as _Nonnull: -Wnonnull's warnings read them (front_pragma_nonnull, #4248).
+        tape_cc_bail(cc, "a function's type inside a #pragma clang assume_nonnull region");
+    }
     // (Below the enums' entries, BUSTER_TAPE_ENUM_FIRST up: one compare with a constant, as the table's size was.)
     if (cc->type_count < BUSTER_TAPE_ENUM_FIRST)
     {
@@ -655,6 +668,46 @@ static inline uint32_t tape_cc_unenum(const TapeCC* cc, uint32_t type)
     return (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && type >= BUSTER_TAPE_ENUM_HANDLE ? cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner | (type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS) : type;
 }
 
+// Whether a type (a pointer isn't) is an aligned view (tape_cc_aligned_view) or an array of one.
+static inline bool tape_cc_is_aligned_view(const TapeCC* cc, uint32_t type)
+{
+    return (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].marks & BUSTER_TAPE_MARK_ALIGNED_VIEW) != 0;
+}
+
+// The scalar type an aligned view of a scalar is, with the handle's qualifiers; any other type as it is.
+static inline uint32_t tape_cc_unview(const TapeCC* cc, uint32_t type)
+{
+    const TapeType* const entry = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    const bool view = (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && (entry->marks & BUSTER_TAPE_MARK_ALIGNED_VIEW) != 0 && entry->kind == TAPE_TYPE_BASIC;
+    return view ? entry->inner | (type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS) : type;
+}
+
+// The alignment of an aligned view's original type, through an array of views too (#4329): the one clang gives an
+// object of the view's type (its global's, a local's slot), and the one a member's offset is a multiple of or makes
+// its record memory's, as clang classes records by their members' canonical types. Any other type's own alignment.
+static __attribute__((noinline, cold)) uint32_t tape_cc_view_natural_align(const TapeCC* cc, uint32_t type)
+{
+    while (tape_cc_class(cc, type) == TAPE_CLASS_ARRAY)
+    {
+        type = cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner;
+    }
+    const TapeType* const entry = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    uint32_t natural = tape_cc_align(cc, type);
+    if (tape_cc_is_aligned_view(cc, type) && entry->kind == TAPE_TYPE_BASIC)
+    {
+        natural = tape_cc_align(cc, entry->inner);
+    }
+    else if (tape_cc_is_aligned_view(cc, type) && entry->kind == TAPE_TYPE_VECTOR)
+    {
+        natural = entry->size < 64u ? entry->size : 64u;
+    }
+    else if (tape_cc_is_aligned_view(cc, type))
+    {
+        natural = cc->types[entry->inner].align;
+    }
+    return natural;
+}
+
 static uint32_t tape_cc_pointer_to(TapeCC* cc, uint32_t type)
 {
     uint32_t result = type + 1u;
@@ -695,7 +748,8 @@ static uint32_t tape_cc_array_of(TapeCC* cc, uint32_t element, uint64_t count, b
     else
     {
         type = tape_cc_type_new(cc, (TapeType){ .kind = TAPE_TYPE_ARRAY, .flags = (uint8_t)(flexible ? BUSTER_TAPE_TYPE_FLEXIBLE : BUSTER_TAPE_TYPE_COMPLETE), .abi = BUSTER_TAPE_ABI_MEMORY,
-                                                .size = (uint32_t)(element_size * count), .align = element_align, .inner = element, .count = (uint32_t)count },
+                                                .marks = (uint8_t)(tape_cc_is_aligned_view(cc, element) ? BUSTER_TAPE_MARK_ALIGNED_VIEW : 0u), .size = (uint32_t)(element_size * count),
+                                                .align = element_align, .inner = element, .count = (uint32_t)count },
                                 element_class == TAPE_CLASS_UNSUPPORTED ? (uint32_t)TAPE_CLASS_UNSUPPORTED : (uint32_t)TAPE_CLASS_ARRAY);
     }
     return type;
@@ -776,6 +830,14 @@ static bool tape_cc_types_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
                     }
                     same = true;
                 }
+                else if (difference == 0 && tx->kind == TAPE_TYPE_BASIC && ty->kind == TAPE_TYPE_BASIC && ((tx->marks | ty->marks) & BUSTER_TAPE_MARK_ALIGNED_VIEW) != 0)
+                {
+                    // A typedef's alignment isn't part of its type (#4329): an aligned view is its scalar's type, at
+                    // any depth of pointers (the decorations are the same).
+                    const uint32_t bx = (tx->marks & BUSTER_TAPE_MARK_ALIGNED_VIEW) != 0 ? tx->inner >> BUSTER_TAPE_TYPE_SHIFT : x >> BUSTER_TAPE_TYPE_SHIFT;
+                    const uint32_t by = (ty->marks & BUSTER_TAPE_MARK_ALIGNED_VIEW) != 0 ? ty->inner >> BUSTER_TAPE_TYPE_SHIFT : y >> BUSTER_TAPE_TYPE_SHIFT;
+                    same = bx == by;
+                }
                 else if (difference == 0 && tx->kind == TAPE_TYPE_BASIC && ty->kind == TAPE_TYPE_BASIC && ((x < BUSTER_TAPE_ENUM_HANDLE) != (y < BUSTER_TAPE_ENUM_HANDLE)))
                 {
                     // An enum is compatible with its integer type (C11 6.7.2.2), and no two enums are (#3820).
@@ -835,16 +897,19 @@ static inline void tape_cc_bind(TapeCC* cc, uint32_t ident, TapeValue value)
 
 static void tape_cc_bind_tag(TapeCC* cc, uint32_t ident, uint32_t type)
 {
+    // The binding's undo index plus 1 (0 at file scope): a scope holds the binding when this reaches its mark.
+    uint32_t made = 0;
     if (cc->scope_depth != 0)
     {
         if (cc->undo_count < cc->undo_capacity)
         {
-            cc->undo[cc->undo_count] = (TapeUndo){ .ident = ident | 0x80000000u, .tag = cc->tags[ident] };
+            cc->undo[cc->undo_count] = (TapeUndo){ .ident = ident | 0x80000000u, .tag = cc->tags[ident], .tag_mark = cc->tag_marks[ident] };
 #if BUSTER_TAPE_DWARF
             // (The enum the tag named before goes with it: a tag's undo record has no value of its own.)
             cc->undo[cc->undo_count].value.sym = tape_dwarf_tag_enum(cc->dwarf, ident);
 #endif
             cc->undo_count += 1;
+            made = cc->undo_count;
         }
         else
         {
@@ -852,6 +917,7 @@ static void tape_cc_bind_tag(TapeCC* cc, uint32_t ident, uint32_t type)
         }
     }
     cc->tags[ident] = type;
+    cc->tag_marks[ident] = made;
 #if BUSTER_TAPE_DWARF
     tape_dwarf_tag_enum_set(cc->dwarf, ident, 0);
 #endif
@@ -867,6 +933,7 @@ static void tape_cc_scope_close(TapeCC* cc, uint32_t mark)
         if ((undo->ident & 0x80000000u) != 0)
         {
             cc->tags[undo->ident & 0x7fffffffu] = undo->tag;
+            cc->tag_marks[undo->ident & 0x7fffffffu] = undo->tag_mark;
 #if BUSTER_TAPE_DWARF
             tape_dwarf_tag_enum_set(cc->dwarf, undo->ident & 0x7fffffffu, undo->value.sym);
 #endif
@@ -1107,33 +1174,40 @@ static __attribute__((noinline, cold)) void tape_cc_member_set_offset(TapeCC* cc
 #define BUSTER_TAPE_ATTR_FLATTEN    0x80000u //   at (BUSTER_TAPE_TARGET_*, #3820)
 #define BUSTER_TAPE_ATTR_CLEANUP    0x100000u // cleanup(f): an automatic variable's (c_tape_cleanup.c, #3817)
 #define BUSTER_TAPE_ATTR_CLEANUP_TAKEN 0x200000u // the specifiers' cleanup was placed at their first variable
-// What a declaration's attributes ask of the declaration itself (tape_cc_attribute_subject, #4351): hot and cold, which
-// clang refuses together; an attribute only a function takes (error, warning, flatten, hot, cold, alloc_size,
-// alloc_align, format_arg); unavailable, whose use is clang's error where the path asks only a function's call; and
-// indices the function's parameters must answer (TapeAttributes.integer_params and string_params, a format's data).
-#define BUSTER_TAPE_ATTR_HOT        0x400000u
-#define BUSTER_TAPE_ATTR_COLD       0x800000u
-#define BUSTER_TAPE_ATTR_FUNCTION_ONLY 0x1000000u
-#define BUSTER_TAPE_ATTR_UNAVAILABLE 0x2000000u
-#define BUSTER_TAPE_ATTR_PARAMETERS 0x4000000u
-#define BUSTER_TAPE_ATTR_FORMAT_DATA 0x8000000u
-#define BUSTER_TAPE_ATTR_NO_SANITIZE 0x10000000u // no_sanitize: a variable's is clang's warning but for some (wider: any)
-#define BUSTER_TAPE_ATTR_SUBJECT (BUSTER_TAPE_ATTR_HOT | BUSTER_TAPE_ATTR_COLD | BUSTER_TAPE_ATTR_FUNCTION_ONLY | BUSTER_TAPE_ATTR_UNAVAILABLE | \
-                                  BUSTER_TAPE_ATTR_PARAMETERS | BUSTER_TAPE_ATTR_FORMAT_DATA | BUSTER_TAPE_ATTR_NO_SANITIZE)
+// The attributes clang takes on some declarations alone and ignores elsewhere with -Wignored-attributes (#4344,
+// tape_cc_attribute_subject): a function's alone (noinline, cold, hot, leaf, returns_twice, no_instrument_function,
+// nonnull, and malloc and artificial, which also look at the function), a function's or a pointer to one's (nothrow,
+// format), and a character array's (nonstring).
+#define BUSTER_TAPE_ATTR_FUNCTION   0x400000u
+#define BUSTER_TAPE_ATTR_FUNCTION_LIKE 0x800000u
+#define BUSTER_TAPE_ATTR_MALLOC     0x1000000u // a function's result must be a pointer
+#define BUSTER_TAPE_ATTR_ARTIFICIAL 0x2000000u // the function must be inline
+#define BUSTER_TAPE_ATTR_NONSTRING  0x4000000u
+// What a declaration's attributes ask of the declaration itself that clang refuses otherwise (tape_cc_attribute_refusals,
+// #4351): hot beside cold; error, warning, alloc_size, alloc_align and format_arg on anything but a function;
+// unavailable there too, whose use is clang's error where the path asks only a function's call; and the parameters
+// alloc_size, alloc_align and format_arg name (TapeAttributes.integer_params and string_params).
+#define BUSTER_TAPE_ATTR_HOT        0x8000000u
+#define BUSTER_TAPE_ATTR_COLD       0x10000000u
+#define BUSTER_TAPE_ATTR_FUNCTION_ALONE 0x20000000u
+#define BUSTER_TAPE_ATTR_UNAVAILABLE 0x40000000u
+#define BUSTER_TAPE_ATTR_PARAMETERS 0x80000000u
+#define BUSTER_TAPE_ATTR_REFUSED (BUSTER_TAPE_ATTR_HOT | BUSTER_TAPE_ATTR_COLD | BUSTER_TAPE_ATTR_FUNCTION_ALONE | BUSTER_TAPE_ATTR_UNAVAILABLE | \
+                                  BUSTER_TAPE_ATTR_PARAMETERS)
 _Static_assert((BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_HIDDEN | BUSTER_TAPE_ATTR_PROTECTED |
                 BUSTER_TAPE_ATTR_USED | BUSTER_TAPE_ATTR_MODE | BUSTER_TAPE_ATTR_NORETURN_SPEC | BUSTER_TAPE_ATTR_NODEBUG | BUSTER_TAPE_ATTR_RODATA |
                 BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_ALIGNAS |
                 BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_DECLARATION | BUSTER_TAPE_ATTR_TARGET | BUSTER_TAPE_ATTR_VISIBILITY |
                 BUSTER_TAPE_ATTR_ALWAYS_INLINE | BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_CLEANUP | BUSTER_TAPE_ATTR_CLEANUP_TAKEN |
-                BUSTER_TAPE_ATTR_HOT | BUSTER_TAPE_ATTR_COLD | BUSTER_TAPE_ATTR_FUNCTION_ONLY | BUSTER_TAPE_ATTR_UNAVAILABLE | BUSTER_TAPE_ATTR_PARAMETERS |
-                BUSTER_TAPE_ATTR_FORMAT_DATA | BUSTER_TAPE_ATTR_NO_SANITIZE) ==
+                BUSTER_TAPE_ATTR_FUNCTION | BUSTER_TAPE_ATTR_FUNCTION_LIKE | BUSTER_TAPE_ATTR_MALLOC | BUSTER_TAPE_ATTR_ARTIFICIAL | BUSTER_TAPE_ATTR_NONSTRING |
+                BUSTER_TAPE_ATTR_HOT | BUSTER_TAPE_ATTR_COLD | BUSTER_TAPE_ATTR_FUNCTION_ALONE | BUSTER_TAPE_ATTR_UNAVAILABLE | BUSTER_TAPE_ATTR_PARAMETERS) ==
                    (BUSTER_TAPE_ATTR_PACKED + BUSTER_TAPE_ATTR_NORETURN + BUSTER_TAPE_ATTR_WEAK + BUSTER_TAPE_ATTR_HIDDEN +
                     BUSTER_TAPE_ATTR_PROTECTED + BUSTER_TAPE_ATTR_USED + BUSTER_TAPE_ATTR_MODE + BUSTER_TAPE_ATTR_NORETURN_SPEC +
                     BUSTER_TAPE_ATTR_NODEBUG + BUSTER_TAPE_ATTR_RODATA + BUSTER_TAPE_ATTR_TRANSPARENT + BUSTER_TAPE_ATTR_PURE + BUSTER_TAPE_ATTR_MUST_USE +
                     BUSTER_TAPE_ATTR_ALIGNAS + BUSTER_TAPE_ATTR_DEPRECATED + BUSTER_TAPE_ATTR_DECLARATION + BUSTER_TAPE_ATTR_TARGET + BUSTER_TAPE_ATTR_VISIBILITY +
                     BUSTER_TAPE_ATTR_ALWAYS_INLINE + BUSTER_TAPE_ATTR_FLATTEN + BUSTER_TAPE_ATTR_CLEANUP + BUSTER_TAPE_ATTR_CLEANUP_TAKEN +
-                    BUSTER_TAPE_ATTR_HOT + BUSTER_TAPE_ATTR_COLD + BUSTER_TAPE_ATTR_FUNCTION_ONLY + BUSTER_TAPE_ATTR_UNAVAILABLE + BUSTER_TAPE_ATTR_PARAMETERS +
-                    BUSTER_TAPE_ATTR_FORMAT_DATA + BUSTER_TAPE_ATTR_NO_SANITIZE),
+                    BUSTER_TAPE_ATTR_FUNCTION + BUSTER_TAPE_ATTR_FUNCTION_LIKE + BUSTER_TAPE_ATTR_MALLOC + BUSTER_TAPE_ATTR_ARTIFICIAL + BUSTER_TAPE_ATTR_NONSTRING +
+                    BUSTER_TAPE_ATTR_HOT + BUSTER_TAPE_ATTR_COLD + BUSTER_TAPE_ATTR_FUNCTION_ALONE + BUSTER_TAPE_ATTR_UNAVAILABLE + BUSTER_TAPE_ATTR_PARAMETERS),
                "each attribute flag has a bit of its own (two branches once gave two of them one)");
 
 // TapeAttributes.mode's bits for a vector_size attribute and a transparent_union one, so that a declaration's one test
@@ -1154,6 +1228,8 @@ struct TapeAttributes
     uint32_t format;           // 0, or a format attribute's kind | its string's index << 8 | first data argument's << 16
                                // (0xff: none), the indices from 0 (#3820)
     uint32_t nonnull;          // the parameters a nonnull attribute names, a bit each from 0 (all: every pointer's), #3820
+    uint32_t format_args;      // 0, or a format attribute's string index | its first data argument's << 16, as written,
+                               // any archetype's: the declared function's parameters must have them (#4343)
     uint32_t target;           // 0, or a target attribute's features as the driver read its string (BUSTER_TAPE_TARGET_FEATURES)
     uint32_t target_string;    // and that string's index (Tape.strings) from 1
     uint32_t integer_params;   // the parameters alloc_size and alloc_align name, a bit each from 0: integers (#4351)
@@ -1185,12 +1261,17 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_ALWAYS_INLINE,
     TAPE_ATTRIBUTE_FLATTEN,
     TAPE_ATTRIBUTE_CLEANUP,
+    TAPE_ATTRIBUTE_FUNCTION,   // ignored, but a function's alone (BUSTER_TAPE_ATTR_FUNCTION, #4344)
+    TAPE_ATTRIBUTE_NOTHROW,
+    TAPE_ATTRIBUTE_MALLOC,
+    TAPE_ATTRIBUTE_ARTIFICIAL,
+    TAPE_ATTRIBUTE_NONSTRING,
     TAPE_ATTRIBUTE_TYPE,       // a type's attribute the path has nothing to do for (may_alias, cdecl), #3820
     // (#4351: attributes whose arguments or subject clang checks, each ignored otherwise.)
-    TAPE_ATTRIBUTE_BARE,       // one that takes no arguments (unused, noinline, ...)
-    TAPE_ATTRIBUTE_HOT,
+    TAPE_ATTRIBUTE_BARE,       // one that takes no arguments (unused, maybe_unused, noescape, ...)
+    TAPE_ATTRIBUTE_HOT,        // hot and cold: a function's alone (BUSTER_TAPE_ATTR_FUNCTION), and not together
     TAPE_ATTRIBUTE_COLD,
-    TAPE_ATTRIBUTE_FUNCTION,   // a function's alone, its arguments not read (error, warning)
+    TAPE_ATTRIBUTE_DIAGNOSE,   // error and warning: a function's alone, clang's error elsewhere; their strings not read
     TAPE_ATTRIBUTE_ALLOC_SIZE,
     TAPE_ATTRIBUTE_ALLOC_ALIGN,
     TAPE_ATTRIBUTE_FORMAT_ARG,
@@ -1220,35 +1301,35 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "used", TAPE_ATTRIBUTE_USED },
     { "mode", TAPE_ATTRIBUTE_MODE },
     { "fallthrough", TAPE_ATTRIBUTE_FALLTHROUGH },
-    { "nothrow", TAPE_ATTRIBUTE_BARE },
+    { "nothrow", TAPE_ATTRIBUTE_NOTHROW },
     { "nonnull", TAPE_ATTRIBUTE_NONNULL },
     { "const", TAPE_ATTRIBUTE_PURE },
     { "pure", TAPE_ATTRIBUTE_PURE },
-    { "malloc", TAPE_ATTRIBUTE_IGNORE },
+    { "malloc", TAPE_ATTRIBUTE_MALLOC },
     { "format", TAPE_ATTRIBUTE_FORMAT },
     { "format_arg", TAPE_ATTRIBUTE_FORMAT_ARG },
     { "warn_unused_result", TAPE_ATTRIBUTE_MUST_USE },
     { "deprecated", TAPE_ATTRIBUTE_DEPRECATED },
     { "unused", TAPE_ATTRIBUTE_BARE },
-    { "noinline", TAPE_ATTRIBUTE_BARE },
+    { "noinline", TAPE_ATTRIBUTE_FUNCTION },
     { "always_inline", TAPE_ATTRIBUTE_ALWAYS_INLINE },
     { "cold", TAPE_ATTRIBUTE_COLD },
     { "hot", TAPE_ATTRIBUTE_HOT },
-    { "leaf", TAPE_ATTRIBUTE_BARE },
+    { "leaf", TAPE_ATTRIBUTE_FUNCTION },
     { "alloc_size", TAPE_ATTRIBUTE_ALLOC_SIZE },
     { "alloc_align", TAPE_ATTRIBUTE_ALLOC_ALIGN },
     { "returns_nonnull", TAPE_ATTRIBUTE_BARE },
-    { "returns_twice", TAPE_ATTRIBUTE_BARE },
+    { "returns_twice", TAPE_ATTRIBUTE_FUNCTION },
     { "sentinel", TAPE_ATTRIBUTE_SENTINEL },
-    { "artificial", TAPE_ATTRIBUTE_BARE },
+    { "artificial", TAPE_ATTRIBUTE_ARTIFICIAL },
     { "no_sanitize_thread", TAPE_ATTRIBUTE_BARE },
     { "no_sanitize_address", TAPE_ATTRIBUTE_BARE },
     { "no_sanitize", TAPE_ATTRIBUTE_NO_SANITIZE },
-    { "no_instrument_function", TAPE_ATTRIBUTE_BARE },
-    { "nonstring", TAPE_ATTRIBUTE_BARE },
+    { "no_instrument_function", TAPE_ATTRIBUTE_FUNCTION },
+    { "nonstring", TAPE_ATTRIBUTE_NONSTRING },
     { "may_alias", TAPE_ATTRIBUTE_TYPE },
-    { "warning", TAPE_ATTRIBUTE_FUNCTION },
-    { "error", TAPE_ATTRIBUTE_FUNCTION },
+    { "warning", TAPE_ATTRIBUTE_DIAGNOSE },
+    { "error", TAPE_ATTRIBUTE_DIAGNOSE },
     { "noescape", TAPE_ATTRIBUTE_BARE },
     { "nodiscard", TAPE_ATTRIBUTE_IGNORE },
     { "maybe_unused", TAPE_ATTRIBUTE_BARE },
@@ -1318,11 +1399,11 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attr_lookup(const TapeCC
                 if (len == 7u && memcmp(name, "aligned", 7u) == 0) { action = TAPE_ATTRIBUTE_ALIGNED; }
                 else if (len == 13u && memcmp(name, "always_inline", 13u) == 0) { action = TAPE_ATTRIBUTE_ALWAYS_INLINE; }
                 else if (len == 10u && memcmp(name, "alloc_size", 10u) == 0) { action = TAPE_ATTRIBUTE_ALLOC_SIZE; }
-                else if (len == 10u && memcmp(name, "artificial", 10u) == 0) { action = TAPE_ATTRIBUTE_BARE; }
+                else if (len == 10u && memcmp(name, "artificial", 10u) == 0) { action = TAPE_ATTRIBUTE_ARTIFICIAL; }
                 else if (len == 11u && memcmp(name, "alloc_align", 11u) == 0) { action = TAPE_ATTRIBUTE_ALLOC_ALIGN; }
                 else if (len == 11u && memcmp(name, "align_value", 11u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
-                else if (len == 5u && memcmp(name, "alias", 5u) == 0) { action = TAPE_ATTRIBUTE_ALIAS; }
                 else if (len == 6u && memcmp(name, "access", 6u) == 0) { action = TAPE_ATTRIBUTE_UNKNOWN; }
+                else if (len == 5u && memcmp(name, "alias", 5u) == 0) { action = TAPE_ATTRIBUTE_ALIAS; }
                 break;
             case 'c':
                 if (len == 5u && memcmp(name, "const", 5u) == 0) { action = TAPE_ATTRIBUTE_PURE; }
@@ -1334,7 +1415,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attr_lookup(const TapeCC
                 if (len == 10u && memcmp(name, "deprecated", 10u) == 0) { action = TAPE_ATTRIBUTE_DEPRECATED; }
                 break;
             case 'e':
-                if (len == 5u && memcmp(name, "error", 5u) == 0) { action = TAPE_ATTRIBUTE_FUNCTION; }
+                if (len == 5u && memcmp(name, "error", 5u) == 0) { action = TAPE_ATTRIBUTE_DIAGNOSE; }
                 break;
             case 'f':
                 if (len == 6u && memcmp(name, "format", 6u) == 0) { action = TAPE_ATTRIBUTE_FORMAT; }
@@ -1346,27 +1427,28 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attr_lookup(const TapeCC
                 if (len == 3u && memcmp(name, "hot", 3u) == 0) { action = TAPE_ATTRIBUTE_HOT; }
                 break;
             case 'l':
-                if (len == 4u && memcmp(name, "leaf", 4u) == 0) { action = TAPE_ATTRIBUTE_BARE; }
+                if (len == 4u && memcmp(name, "leaf", 4u) == 0) { action = TAPE_ATTRIBUTE_FUNCTION; }
                 break;
             case 'm':
-                if (len == 6u && memcmp(name, "malloc", 6u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
+                if (len == 6u && memcmp(name, "malloc", 6u) == 0) { action = TAPE_ATTRIBUTE_MALLOC; }
                 else if (len == 4u && memcmp(name, "mode", 4u) == 0) { action = TAPE_ATTRIBUTE_MODE; }
                 else if (len == 9u && memcmp(name, "may_alias", 9u) == 0) { action = TAPE_ATTRIBUTE_TYPE; }
                 else if (len == 12u && memcmp(name, "maybe_unused", 12u) == 0) { action = TAPE_ATTRIBUTE_BARE; }
                 else if (len == 16u && memcmp(name, "min_vector_width", 16u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
                 break;
             case 'n':
-                if (len == 7u && memcmp(name, "nothrow", 7u) == 0) { action = TAPE_ATTRIBUTE_BARE; }
+                if (len == 7u && memcmp(name, "nothrow", 7u) == 0) { action = TAPE_ATTRIBUTE_NOTHROW; }
                 else if (len == 7u && memcmp(name, "nonnull", 7u) == 0) { action = TAPE_ATTRIBUTE_NONNULL; }
                 else if (len == 7u && memcmp(name, "nodebug", 7u) == 0) { action = TAPE_ATTRIBUTE_NODEBUG; }
                 else if (len == 8u && memcmp(name, "noreturn", 8u) == 0) { action = TAPE_ATTRIBUTE_NORETURN; }
-                else if (len == 8u && (memcmp(name, "noinline", 8u) == 0 || memcmp(name, "noescape", 8u) == 0)) { action = TAPE_ATTRIBUTE_BARE; }
-                else if (len == 9u && memcmp(name, "nonstring", 9u) == 0) { action = TAPE_ATTRIBUTE_BARE; }
+                else if (len == 8u && memcmp(name, "noinline", 8u) == 0) { action = TAPE_ATTRIBUTE_FUNCTION; }
+                else if (len == 8u && memcmp(name, "noescape", 8u) == 0) { action = TAPE_ATTRIBUTE_BARE; }
+                else if (len == 9u && memcmp(name, "nonstring", 9u) == 0) { action = TAPE_ATTRIBUTE_NONSTRING; }
                 else if (len == 9u && memcmp(name, "nodiscard", 9u) == 0) { action = TAPE_ATTRIBUTE_IGNORE; }
                 else if (len == 11u && memcmp(name, "no_sanitize", 11u) == 0) { action = TAPE_ATTRIBUTE_NO_SANITIZE; }
                 else if (len == 18u && memcmp(name, "no_sanitize_thread", 18u) == 0) { action = TAPE_ATTRIBUTE_BARE; }
                 else if (len == 19u && memcmp(name, "no_sanitize_address", 19u) == 0) { action = TAPE_ATTRIBUTE_BARE; }
-                else if (len == 22u && memcmp(name, "no_instrument_function", 22u) == 0) { action = TAPE_ATTRIBUTE_BARE; }
+                else if (len == 22u && memcmp(name, "no_instrument_function", 22u) == 0) { action = TAPE_ATTRIBUTE_FUNCTION; }
                 break;
             case 'o':
                 if (len == 8u && memcmp(name, "optimize", 8u) == 0) { action = TAPE_ATTRIBUTE_UNKNOWN; }
@@ -1377,7 +1459,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attr_lookup(const TapeCC
                 break;
             case 'r':
                 if (len == 15u && memcmp(name, "returns_nonnull", 15u) == 0) { action = TAPE_ATTRIBUTE_BARE; }
-                else if (len == 13u && memcmp(name, "returns_twice", 13u) == 0) { action = TAPE_ATTRIBUTE_BARE; }
+                else if (len == 13u && memcmp(name, "returns_twice", 13u) == 0) { action = TAPE_ATTRIBUTE_FUNCTION; }
                 break;
             case 's':
                 if (len == 7u && memcmp(name, "section", 7u) == 0) { action = TAPE_ATTRIBUTE_SECTION; }
@@ -1399,7 +1481,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attr_lookup(const TapeCC
             case 'w':
                 if (len == 4u && memcmp(name, "weak", 4u) == 0) { action = TAPE_ATTRIBUTE_WEAK; }
                 else if (len == 18u && memcmp(name, "warn_unused_result", 18u) == 0) { action = TAPE_ATTRIBUTE_MUST_USE; }
-                else if (len == 7u && memcmp(name, "warning", 7u) == 0) { action = TAPE_ATTRIBUTE_FUNCTION; }
+                else if (len == 7u && memcmp(name, "warning", 7u) == 0) { action = TAPE_ATTRIBUTE_DIAGNOSE; }
                 break;
             default:
                 break;
@@ -1430,12 +1512,52 @@ static inline uint32_t tape_cc_attr_action(const TapeCC* cc, uint32_t ident)
     return action;
 }
 
-static __attribute__((noinline, cold)) uint8_t tape_cc_mode_size(const TapeCC* cc, uint32_t ident)
+// Whether clang knows a mode's name, without its keyword's underscores (parseModeAttrArg, as c_check_attribute.c's
+// check_input_mode_vector and check_input_mode_width read it): a vector prefix (V, a power of two, then a name of two
+// letters or more) aside, a width's letter and I, F or C, or word, byte, pointer or unwind_word. An unknown one is
+// clang's error (#4332).
+static __attribute__((noinline, cold)) bool tape_cc_mode_known(const char* name, uint32_t len)
+{
+    if (len >= 4u && name[0] == 'V')
+    {
+        uint32_t position = 1;
+        uint64_t count = 0;
+        bool overflow = false;
+        while (position + 1u <= len - 1u && name[position] >= '0' && name[position] <= '9')
+        {
+            const uint32_t digit = (uint32_t)(name[position] - '0');
+            overflow = overflow || count > (UINT64_MAX - digit) / 10u;
+            count = overflow ? 0u : count * 10u + digit;
+            position += 1;
+        }
+        if (position > 1u && !overflow && count != 0 && (count & (count - 1u)) == 0)
+        {
+            name += position;
+            len -= position;
+        }
+    }
+    bool known = false;
+    if (len == 2u)
+    {
+        const char first = name[0];
+        const char second = name[1];
+        const bool sized = first == 'Q' || first == 'H' || first == 'S' || first == 'D' || first == 'X' || first == 'T' || ((first == 'K' || first == 'I') && second != 'I');
+        known = sized && (second == 'F' || second == 'C' || second == 'I');
+    }
+    else
+    {
+        known = (len == 4u && (memcmp(name, "word", 4u) == 0 || memcmp(name, "byte", 4u) == 0)) || (len == 7u && memcmp(name, "pointer", 7u) == 0) ||
+                (len == 11u && memcmp(name, "unwind_word", 11u) == 0);
+    }
+    return known;
+}
+
+static __attribute__((noinline, cold)) uint8_t tape_cc_mode_size(TapeCC* cc, uint32_t ident)
 {
     uint8_t size = 0xffu;
     const char* name = tape_ident_text(cc->tape->names, ident);
     uint32_t len = tape_ident_length(cc->tape->names, ident);
-    if (len > 4u && name[0] == '_' && name[1] == '_' && name[len - 2u] == '_' && name[len - 1u] == '_')
+    if (len >= 4u && name[0] == '_' && name[1] == '_' && name[len - 2u] == '_' && name[len - 1u] == '_')
     {
         name += 2u;
         len -= 4u;
@@ -1446,6 +1568,10 @@ static __attribute__((noinline, cold)) uint8_t tape_cc_mode_size(const TapeCC* c
         {
             size = tape_mode_names[i].size;
         }
+    }
+    if (size == 0xffu && !tape_cc_mode_known(name, len))
+    {
+        tape_cc_bail(cc, "an unknown machine mode");
     }
     return size;
 }
@@ -1551,7 +1677,13 @@ static __attribute__((noinline, cold)) void tape_cc_alignas(TapeCC* cc, TapeAttr
     int64_t value = 0;
     if (tape_cc_starts_type_at(cc, 0))
     {
-        value = tape_cc_align(cc, tape_cc_simple_type_name(cc));
+        // (An incomplete type's alignment, void's or a function's, is clang's error, #4343.)
+        const uint32_t type = tape_cc_simple_type_name(cc);
+        if (!tape_cc_type_complete(cc, type) || (BUSTER_TAPE_CLASS_BIT(tape_cc_class(cc, type)) & (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_VOID) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_FUNCTION))) != 0)
+        {
+            tape_cc_bail(cc, "an _Alignas of an incomplete type");
+        }
+        value = tape_cc_align(cc, type);
     }
     else
     {
@@ -1619,12 +1751,17 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_format(TapeCC* cc,
         const char* const word = trimmed != length ? text + 2 : text;
         const bool printf = (trimmed == 6u && memcmp(word, "printf", 6) == 0) || (trimmed == 10u && memcmp(word, "gnu_printf", 10) == 0);
         const bool scanf = (trimmed == 5u && memcmp(word, "scanf", 5) == 0) || (trimmed == 9u && memcmp(word, "gnu_scanf", 9) == 0);
-        // (The other archetypes clang knows on Linux; one it doesn't is ignored with -Wignored-attributes, #4351.)
-        const bool other = (trimmed == 8u && memcmp(word, "strftime", 8) == 0) ||
-                           (trimmed == 7u && (memcmp(word, "strfmon", 7) == 0 || memcmp(word, "printf0", 7) == 0 || memcmp(word, "kprintf", 7) == 0)) ||
-                           (trimmed == 6u && memcmp(word, "syslog", 6) == 0) || (trimmed == 11u && memcmp(word, "gnu_strfmon", 11) == 0) ||
-                           (trimmed == 12u && memcmp(word, "gnu_strftime", 12) == 0) || (trimmed == 15u && memcmp(word, "freebsd_kprintf", 15) == 0);
-        if (!printf && !scanf && !other)
+        // Another archetype clang knows is kept unchecked; one it doesn't is ignored with -Wignored-attributes
+        // (#4344): clang's getFormatAttrKind's names, as the full pipeline's c_check_attribute.c lists them.
+        static const char* const known[] = { "NSString", "CFString", "printf0", "strfmon", "gnu_strfmon", "cmn_err", "vcmn_err", "zcmn_err",
+                                             "kprintf", "syslog", "freebsd_kprintf", "os_trace", "os_log", "strftime", "gnu_strftime",
+                                             "gcc_diag", "gcc_cdiag", "gcc_cxxdiag", "gcc_tdiag" };
+        bool recognized = printf || scanf;
+        for (uint32_t k = 0; k < sizeof(known) / sizeof(known[0]) && !recognized; k += 1)
+        {
+            recognized = strlen(known[k]) == trimmed && memcmp(known[k], word, trimmed) == 0;
+        }
+        if (!recognized)
         {
             tape_cc_bail_warning(cc, "a format attribute's archetype clang doesn't know (-Wignored-attributes)");
         }
@@ -1634,8 +1771,11 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_format(TapeCC* cc,
         tape_cc_expect(cc, TAPE_COMMA, "expected , in a format attribute");
         const int64_t first = tape_cc_const_int_value(cc);
         tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a format attribute");
-        // Data arguments want a variadic function: GCC's, which clang warns of (-Wgcc-compat, tape_cc_attribute_subject).
-        attributes->flags |= first != 0 ? BUSTER_TAPE_ATTR_FORMAT_DATA : 0u;
+        if (index < 1 || index > 0xffff || first < 0 || first > 0xffff)
+        {
+            tape_cc_bail(cc, "a format attribute's index out of bounds");
+        }
+        attributes->format_args = (uint32_t)(index & 0xffff) | ((uint32_t)(first & 0xffff) << 16);
         if ((printf || scanf) && index >= 1 && index <= 64 && first >= 0 && first <= 64 && (first == 0 || first > index))
         {
             const uint32_t kind = printf ? (first == 0 ? BUSTER_TAPE_FORMAT_VPRINTF : BUSTER_TAPE_FORMAT_PRINTF) : (first == 0 ? BUSTER_TAPE_FORMAT_VSCANF : BUSTER_TAPE_FORMAT_SCANF);
@@ -1646,7 +1786,7 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_format(TapeCC* cc,
 
 // alloc_size(i[, j]), alloc_align(i) and format_arg(i), at the open parenthesis when `arguments` (#4351): their
 // parameters' indices, from 1, which the declaration's function must have, of an integer type for the first two and a
-// pointer to a character for format_arg (tape_cc_attribute_subject). Too few or too many indices, or one past 32,
+// pointer to a character for format_arg (tape_cc_attribute_refusals). Too few or too many indices, or one past 32,
 // is clang's error or one the path doesn't keep: the unit leaves.
 static __attribute__((noinline, cold)) void tape_cc_attribute_indices(TapeCC* cc, TapeAttributes* attributes, bool arguments, uint32_t action)
 {
@@ -1668,7 +1808,7 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_indices(TapeCC* cc
     {
         tape_cc_bail(cc, "an alloc_size, alloc_align or format_arg attribute's parameters clang refuses");
     }
-    attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION_ONLY | BUSTER_TAPE_ATTR_PARAMETERS;
+    attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION_ALONE | BUSTER_TAPE_ATTR_PARAMETERS;
     attributes->integer_params |= action == TAPE_ATTRIBUTE_FORMAT_ARG ? 0u : bits;
     attributes->string_params |= action == TAPE_ATTRIBUTE_FORMAT_ARG ? bits : 0u;
 }
@@ -1828,8 +1968,8 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                 }
                 else
                 {
-                    // An attribute's name is an identifier or a keyword (const, which is pure's to the path's calls:
-                    // a discarded call of one is -Wunused-value's, #4351).
+                    // An attribute's name is an identifier or a keyword (const).
+                    // (`const` is the keyword's spelling of `__const__`, a function's alone, #4344.)
                     uint32_t action = name_kind == TAPE_KW_CONST ? (uint32_t)TAPE_ATTRIBUTE_PURE : UINT32_MAX;
                     if (name_kind == TAPE_IDENT)
                     {
@@ -1851,14 +1991,18 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         // decides it here, as it is read, where a window's end can't hide it.
                         switch (action)
                         {
-                            case TAPE_ATTRIBUTE_PACKED: attributes->flags |= BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_DECLARATION; cc->declared_alignment = 1; break;
+                            case TAPE_ATTRIBUTE_PACKED:
+                                // (packed takes no arguments: clang's error, #4343.)
+                                if (arguments)
+                                {
+                                    tape_cc_bail(cc, "a packed attribute with arguments");
+                                }
+                                attributes->flags |= BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_DECLARATION;
+                                cc->declared_alignment = 1;
+                                break;
                             case TAPE_ATTRIBUTE_TARGET: attributes->flags |= BUSTER_TAPE_ATTR_TARGET | BUSTER_TAPE_ATTR_DECLARATION; break;
                             case TAPE_ATTRIBUTE_ALWAYS_INLINE: attributes->flags |= BUSTER_TAPE_ATTR_ALWAYS_INLINE | BUSTER_TAPE_ATTR_DECLARATION; break;
-                            case TAPE_ATTRIBUTE_FLATTEN: attributes->flags |= BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_FUNCTION_ONLY | BUSTER_TAPE_ATTR_DECLARATION; break;
-                            case TAPE_ATTRIBUTE_HOT: attributes->flags |= BUSTER_TAPE_ATTR_HOT | BUSTER_TAPE_ATTR_FUNCTION_ONLY | BUSTER_TAPE_ATTR_DECLARATION; break;
-                            case TAPE_ATTRIBUTE_COLD: attributes->flags |= BUSTER_TAPE_ATTR_COLD | BUSTER_TAPE_ATTR_FUNCTION_ONLY | BUSTER_TAPE_ATTR_DECLARATION; break;
-                            case TAPE_ATTRIBUTE_FUNCTION: attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION_ONLY | BUSTER_TAPE_ATTR_DECLARATION; break;
-                            case TAPE_ATTRIBUTE_UNAVAILABLE: attributes->flags |= BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_UNAVAILABLE | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            case TAPE_ATTRIBUTE_FLATTEN: attributes->flags |= BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_DECLARATION; break;
                             case TAPE_ATTRIBUTE_NORETURN: attributes->flags |= BUSTER_TAPE_ATTR_NORETURN; break;
                             case TAPE_ATTRIBUTE_PURE: attributes->flags |= BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_DECLARATION; break;
                             case TAPE_ATTRIBUTE_MUST_USE: attributes->flags |= BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_DECLARATION; break;
@@ -1883,6 +2027,19 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                                 attributes->flags |= BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DECLARATION;
                                 attributes->mode |= BUSTER_TAPE_MODE_TRANSPARENT;
                                 break;
+                            case TAPE_ATTRIBUTE_FUNCTION: attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            case TAPE_ATTRIBUTE_HOT: attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION | BUSTER_TAPE_ATTR_HOT | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            case TAPE_ATTRIBUTE_COLD: attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION | BUSTER_TAPE_ATTR_COLD | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            case TAPE_ATTRIBUTE_DIAGNOSE: attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION_ALONE | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            // (no_sanitize is a global variable's too, for some sanitizers: wider, it leaves there.)
+                            case TAPE_ATTRIBUTE_NO_SANITIZE: attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            case TAPE_ATTRIBUTE_UNAVAILABLE: attributes->flags |= BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_UNAVAILABLE | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            case TAPE_ATTRIBUTE_NONNULL: attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            case TAPE_ATTRIBUTE_MALLOC: attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION | BUSTER_TAPE_ATTR_MALLOC | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            case TAPE_ATTRIBUTE_ARTIFICIAL: attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION | BUSTER_TAPE_ATTR_ARTIFICIAL | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            case TAPE_ATTRIBUTE_NOTHROW: attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION_LIKE | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            case TAPE_ATTRIBUTE_FORMAT: attributes->flags |= BUSTER_TAPE_ATTR_FUNCTION_LIKE | BUSTER_TAPE_ATTR_DECLARATION; break;
+                            case TAPE_ATTRIBUTE_NONSTRING: attributes->flags |= BUSTER_TAPE_ATTR_NONSTRING | BUSTER_TAPE_ATTR_DECLARATION; break;
                             case TAPE_ATTRIBUTE_VECTOR_SIZE: break;
                             case TAPE_ATTRIBUTE_TYPE: break;
                             default: attributes->flags |= BUSTER_TAPE_ATTR_DECLARATION; break;
@@ -1941,7 +2098,6 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         }
                         else if (action == TAPE_ATTRIBUTE_NO_SANITIZE)
                         {
-                            attributes->flags |= BUSTER_TAPE_ATTR_NO_SANITIZE;
                             tape_cc_attribute_no_sanitize(cc, arguments);
                         }
                         else if (action == TAPE_ATTRIBUTE_UNKNOWN)
@@ -1954,8 +2110,9 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                                 tape_cc_skip_parens(cc);
                             }
                         }
-                        else if (__builtin_expect(arguments, 0) && (action == TAPE_ATTRIBUTE_BARE || action == TAPE_ATTRIBUTE_HOT || action == TAPE_ATTRIBUTE_COLD ||
-                                                                    action == TAPE_ATTRIBUTE_FLATTEN))
+                        else if (__builtin_expect(arguments, 0) && (action == TAPE_ATTRIBUTE_BARE || action == TAPE_ATTRIBUTE_FUNCTION || action == TAPE_ATTRIBUTE_HOT ||
+                                                                    action == TAPE_ATTRIBUTE_COLD || action == TAPE_ATTRIBUTE_FLATTEN || action == TAPE_ATTRIBUTE_NOTHROW ||
+                                                                    action == TAPE_ATTRIBUTE_ARTIFICIAL || action == TAPE_ATTRIBUTE_NONSTRING))
                         {
                             // An attribute that takes no arguments given some: clang's error (#4351).
                             tape_cc_bail(cc, "arguments to an attribute that takes none");
@@ -2099,8 +2256,188 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
     }
 }
 
+// What a declaration declares, for the attributes clang takes on some kinds alone (tape_cc_attribute_subject).
+typedef enum TapeSubject
+{
+    TAPE_SUBJECT_FUNCTION,     // a function's declaration (not a typedef of a function's type)
+    TAPE_SUBJECT_OBJECT,       // an object with static storage that the declaration may define
+    TAPE_SUBJECT_EXTERN,       // an extern object's declaration, which defines nothing
+    TAPE_SUBJECT_AUTOMATIC,    // a block's automatic object, a member or a parameter
+    TAPE_SUBJECT_TYPEDEF,
+} TapeSubject;
+
+// The flags that may ask tape_cc_attribute_subject anything of a declaration that isn't a function's; a function's
+// asks for BUSTER_TAPE_ATTR_FUNCTION_ASKED alone.
+#define BUSTER_TAPE_ATTR_SUBJECT (BUSTER_TAPE_ATTR_FUNCTION | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_ALWAYS_INLINE | BUSTER_TAPE_ATTR_FLATTEN | \
+                                  BUSTER_TAPE_ATTR_FUNCTION_LIKE | BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_NONSTRING | BUSTER_TAPE_ATTR_USED | \
+                                  BUSTER_TAPE_ATTR_DEPRECATED)
+#define BUSTER_TAPE_ATTR_FUNCTION_ASKED (BUSTER_TAPE_ATTR_MALLOC | BUSTER_TAPE_ATTR_ARTIFICIAL | BUSTER_TAPE_ATTR_NONSTRING)
+
+// An attribute clang ignores on what this declaration declares, with -Wignored-attributes (#4344), or a deprecated
+// declaration other than a function's (-Wdeprecated-declarations): `flags` its attributes', `type` the declared type.
+// clang's rule where the path holds what it reads, and wider where it doesn't:
+// - noinline, cold, hot, leaf, returns_twice, no_instrument_function, const, pure, always_inline, malloc, artificial
+//   and nonnull are a function's alone (flatten's elsewhere is clang's error). malloc asks for a pointer result and
+//   artificial for an inline function. (nonnull is wider: clang takes it on a pointer to a function with a pointer
+//   parameter.)
+// - nothrow, format and noreturn are a function's or a pointer to one's (noreturn wider: clang takes it deeper too).
+// - nonstring is a character array's or a pointer to a character's.
+// - used is a function's or an object's with static storage that the declaration may define.
+// - deprecated leaves wherever it isn't a function's: clang speaks where the name is used, which the path doesn't
+//   follow for objects, types, tags, members and parameters (wider: an unused one leaves too). A function's use is
+//   asked at its call and its decay (BUSTER_TAPE_CALL_DEPRECATED).
+static __attribute__((noinline, cold)) void tape_cc_attribute_subject(TapeCC* cc, uint32_t flags, uint32_t type, TapeSubject subject, bool inline_function)
+{
+    const uint32_t cls = tape_cc_class(cc, type);
+    const bool function = subject == TAPE_SUBJECT_FUNCTION;
+    const bool function_pointer = cls == TAPE_CLASS_FUNCTION || (cls == TAPE_CLASS_PTR && tape_cc_class(cc, tape_cc_pointee(cc, type)) == TAPE_CLASS_FUNCTION);
+    uint32_t element = type;
+    while (tape_cc_class(cc, element) == TAPE_CLASS_ARRAY)
+    {
+        element = cc->types[element >> BUSTER_TAPE_TYPE_SHIFT].inner;
+    }
+    const uint32_t character = cls == TAPE_CLASS_PTR ? tape_cc_class(cc, tape_cc_pointee(cc, type)) : element != type ? tape_cc_class(cc, element) : TAPE_CLASS_UNSUPPORTED;
+    const bool string = character == TAPE_CLASS_I8 || character == TAPE_CLASS_U8;
+    if (function)
+    {
+        const uint32_t result = cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner;
+        if ((flags & BUSTER_TAPE_ATTR_MALLOC) != 0 && tape_cc_class(cc, result) != TAPE_CLASS_PTR)
+        {
+            tape_cc_bail_warning(cc, "a malloc attribute on a function whose result isn't a pointer (-Wignored-attributes)");
+        }
+        if ((flags & BUSTER_TAPE_ATTR_ARTIFICIAL) != 0 && !inline_function)
+        {
+            tape_cc_bail_warning(cc, "an artificial attribute on a function that isn't inline (-Wignored-attributes)");
+        }
+        if ((flags & BUSTER_TAPE_ATTR_NONSTRING) != 0)
+        {
+            tape_cc_bail_warning(cc, "a nonstring attribute on a function (-Wignored-attributes)");
+        }
+    }
+    else
+    {
+        if ((flags & BUSTER_TAPE_ATTR_FLATTEN) != 0)
+        {
+            tape_cc_bail(cc, "a flatten attribute on something that isn't a function");
+        }
+        if ((flags & (BUSTER_TAPE_ATTR_FUNCTION | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_ALWAYS_INLINE)) != 0)
+        {
+            tape_cc_bail_warning(cc, "a function's attribute on something that isn't a function (-Wignored-attributes)");
+        }
+        if ((flags & (BUSTER_TAPE_ATTR_FUNCTION_LIKE | BUSTER_TAPE_ATTR_NORETURN)) != 0 && !function_pointer)
+        {
+            tape_cc_bail_warning(cc, "a function's or a function pointer's attribute on something else (-Wignored-attributes)");
+        }
+        if ((flags & BUSTER_TAPE_ATTR_NONSTRING) != 0 && !string)
+        {
+            tape_cc_bail_warning(cc, "a nonstring attribute on something that isn't a character array (-Wignored-attributes)");
+        }
+        if ((flags & BUSTER_TAPE_ATTR_USED) != 0 && subject != TAPE_SUBJECT_OBJECT)
+        {
+            tape_cc_bail_warning(cc, "a used attribute on something without static storage, or on a declaration that defines nothing (-Wignored-attributes)");
+        }
+        if ((flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0)
+        {
+            tape_cc_bail_warning(cc, "a deprecated declaration that isn't a function's (-Wdeprecated-declarations)");
+        }
+    }
+}
+
+// A record's own attributes, after its keyword or its body, that the path doesn't take. transparent_union said of
+// the union itself makes every use of it by value pass as its first member: the path has that for a typedef's name
+// alone (tape_cc_declaration). A deprecated tag leaves where it is declared (#4344): clang speaks where it is used,
+// which the path doesn't follow (wider). A mode, which clang refuses there, and what only a declaration takes (hot,
+// cold, error, warning, flatten, alloc_size, alloc_align, format_arg, unavailable) leave too (#4351).
+static __attribute__((noinline, cold)) void tape_cc_record_attributes(TapeCC* cc, const TapeAttributes* attributes)
+{
+    const uint32_t flags = attributes->flags;
+    if (((attributes->mode & 0xffu) | (flags & (BUSTER_TAPE_ATTR_REFUSED | BUSTER_TAPE_ATTR_FLATTEN))) != 0)
+    {
+        tape_cc_bail(cc, "a record with a mode attribute or one only a declaration takes");
+    }
+    if ((flags & BUSTER_TAPE_ATTR_TRANSPARENT) != 0)
+    {
+        tape_cc_bail(cc, "a transparent_union attribute on a union's definition");
+    }
+    if ((flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0)
+    {
+        tape_cc_bail_warning(cc, "a deprecated tag (-Wdeprecated-declarations)");
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Declaration specifiers.
+
+// _Atomic(type name)'s operand, after its `(`, read to the `)` that matches it (#4343). The operand may not be void,
+// an incomplete type, an array, a function or a qualified type: clang's errors. It is read from its tokens (the
+// specifiers' reader can't read a type name inside its own list): keywords, qualifiers, `*`, a typedef's name and a
+// tag. Any other token (a declarator's parentheses or brackets, an attribute) leaves the unit, wider than clang.
+static __attribute__((noinline, cold)) void tape_cc_atomic_type_name(TapeCC* cc)
+{
+    uint32_t depth = 1;
+    uint32_t stars = 0;
+    bool qualified = false;    // a qualifier since the last `*` (or with none): the operand's own
+    bool unfit = false;        // void, an incomplete type, an array, a function or a qualified typedef, as the base
+    bool unread = false;
+    bool tagged = false;       // the token before was struct, union or enum
+    while (depth != 0)
+    {
+        const uint32_t kind = tape_cc_peek(cc, 0);
+        if (kind == TAPE_EOF)
+        {
+            tape_cc_bail(cc, "the unit ends inside parentheses");
+            depth = 0;
+        }
+        else if (kind == TAPE_RPAREN && depth == 1u)
+        {
+            depth = 0;
+            cc->pos += 1;
+        }
+        else
+        {
+            if (kind == TAPE_IDENT && tagged)
+            {
+                const uint32_t tag = cc->tags[cc->data[cc->pos]];
+                unfit |= tag == 0 || !tape_cc_type_complete(cc, tag);
+            }
+            else if (kind == TAPE_IDENT)
+            {
+                const TapeValue* const binding = cc->bindings + cc->data[cc->pos];
+                const uint32_t type = binding->type;
+                const uint32_t cls = binding->kind == TAPE_VALUE_TYPEDEF ? tape_cc_class(cc, type) : TAPE_CLASS_UNSUPPORTED;
+                unread |= binding->kind != TAPE_VALUE_TYPEDEF;
+                unfit |= !tape_cc_type_complete(cc, type) || tape_cc_own_qualifiers(type) != 0 || (binding->flags >> 7) != 0 ||
+                         (BUSTER_TAPE_CLASS_BIT(cls) & (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_VOID) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_ARRAY) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_FUNCTION))) != 0;
+            }
+            else if (kind == TAPE_STAR)
+            {
+                stars += 1;
+                qualified = false;
+            }
+            else if (kind == TAPE_KW_CONST || kind == TAPE_KW_VOLATILE || kind == TAPE_KW_RESTRICT)
+            {
+                qualified = true;
+            }
+            else
+            {
+                unfit |= kind == TAPE_KW_VOID;
+                unread |= !((kind >= TAPE_KW_VOID && kind <= TAPE_KW_INT128) || kind == TAPE_KW_STRUCT || kind == TAPE_KW_UNION || kind == TAPE_KW_ENUM);
+            }
+            tagged = kind == TAPE_KW_STRUCT || kind == TAPE_KW_UNION || kind == TAPE_KW_ENUM;
+            depth += kind == TAPE_LPAREN;
+            depth -= kind == TAPE_RPAREN;
+            if (kind == TAPE_STRING)
+            {
+                tape_cc_unevaluated_string(cc);
+            }
+            cc->pos += 1;
+        }
+    }
+    if (unread || qualified || (stars == 0 && unfit))
+    {
+        tape_cc_bail(cc, "an _Atomic of a type it doesn't apply to, or one the path doesn't read");
+    }
+}
 
 #define BUSTER_TAPE_SPEC_VOID      0x0001u
 #define BUSTER_TAPE_SPEC_CHAR      0x0002u
@@ -2116,6 +2453,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
 #define BUSTER_TAPE_SPEC_OTHER     0x0800u // a typedef's, a record's, an enum's or a refused type: TapeSpec.type has it
 #define BUSTER_TAPE_SPEC_REFUSED   0x1000u // _Complex, _Atomic, _Float16 and __bf16: no layout on Tape
 #define BUSTER_TAPE_SPEC_INT128    0x2000u
+#define BUSTER_TAPE_SPEC_ATOMIC    0x4000u // _Atomic as a qualifier, with BUSTER_TAPE_SPEC_REFUSED (#4343)
 
 #define BUSTER_TAPE_SPEC_CONST     0x01u
 #define BUSTER_TAPE_SPEC_INLINE    0x02u
@@ -2184,6 +2522,11 @@ static uint32_t tape_cc_spec_type(TapeCC* cc, const TapeSpec* spec)
     if ((bits & BUSTER_TAPE_SPEC_REFUSED) != 0)
     {
         type = BUSTER_TAPE_T_UNKNOWN_LAYOUT;
+        // _Atomic as a qualifier of void or of an incomplete record is clang's error (#4343).
+        if (__builtin_expect((bits & BUSTER_TAPE_SPEC_ATOMIC) != 0 && ((bits & BUSTER_TAPE_SPEC_VOID) != 0 || ((bits & BUSTER_TAPE_SPEC_OTHER) != 0 && !tape_cc_type_complete(cc, spec->type))), 0))
+        {
+            tape_cc_bail(cc, "an _Atomic of a type it doesn't apply to, or one the path doesn't read");
+        }
     }
     else if ((bits & BUSTER_TAPE_SPEC_OTHER) != 0)
     {
@@ -2289,7 +2632,11 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
             if (kind == TAPE_KW_ATOMIC && tape_cc_peek(cc, 0) == TAPE_LPAREN)
             {
                 cc->pos += 1;
-                tape_cc_skip_parens(cc);
+                tape_cc_atomic_type_name(cc);
+            }
+            else if (kind == TAPE_KW_ATOMIC)
+            {
+                spec->bits |= BUSTER_TAPE_SPEC_ATOMIC;
             }
             break;
         case TAPE_KW_CONST: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_CONST) != 0); spec->flags |= BUSTER_TAPE_SPEC_CONST; cc->pos += 1; break;
@@ -2303,7 +2650,16 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
             cc->pos += 1;
             break;
         case TAPE_KW_THREAD_LOCAL: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_THREAD) != 0); spec->flags |= BUSTER_TAPE_SPEC_THREAD; cc->pos += 1; break;
-        case TAPE_KW_TYPEDEF: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_TYPEDEF; cc->pos += 1; break;
+        case TAPE_KW_TYPEDEF:
+            BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0);
+            spec->storage = TAPE_STORAGE_TYPEDEF;
+            if (__builtin_expect(cc->nonnull, 0))
+            {
+                // (A typedef's simple pointer: clang's rules for the uses of its name are not the path's, #4248.)
+                tape_cc_bail(cc, "a typedef inside a #pragma clang assume_nonnull region");
+            }
+            cc->pos += 1;
+            break;
         case TAPE_KW_EXTERN: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_EXTERN; cc->pos += 1; break;
         case TAPE_KW_STATIC: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_STATIC; cc->pos += 1; break;
         case TAPE_KW_AUTO: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_AUTO; cc->pos += 1; break;
@@ -2394,13 +2750,9 @@ static uint32_t tape_cc_record_tag(TapeCC* cc, uint32_t tag, bool is_union, bool
     bool fresh = type == 0;
     if (!fresh && declares && cc->scope_depth != 0)
     {
-        // The tag's binding in this very scope is found among the scope's undo records; an outer one is shadowed.
-        fresh = true;
-        const uint32_t mark = cc->controls[cc->control_count - 1u].undo_mark;
-        for (uint32_t i = mark; i < cc->undo_count && fresh; i += 1)
-        {
-            fresh = cc->undo[i].ident != (tag | 0x80000000u);
-        }
+        // The tag's binding is this scope's when it was made at or after the scope's undo mark; an outer one is shadowed.
+        const uint32_t made = cc->tag_marks[tag];
+        fresh = made == 0u || made - 1u < cc->controls[cc->control_count - 1u].undo_mark;
     }
     if (fresh)
     {
@@ -3012,7 +3364,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_simple_arrays(TapeCC* cc
     uint32_t suffixes = 0;
     while (tape_cc_peek(cc, 0) == TAPE_LBRACKET && cc->bail == NULL)
     {
-        if (suffixes == 8u || tape_cc_peek(cc, 1) != TAPE_INT || tape_cc_peek(cc, 2) != TAPE_RBRACKET || cc->data[cc->pos + 1u] == 0)
+        if (suffixes == 8u || !BUSTER_TAPE_KIND_INT(tape_cc_peek(cc, 1)) || tape_cc_peek(cc, 2) != TAPE_RBRACKET || cc->data[cc->pos + 1u] == 0)
         {
             tape_cc_bail(cc, "an array's size inside a type's constant that isn't a literal");
         }
@@ -3111,7 +3463,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_simple_object_cast(TapeC
     const uint32_t cast = tape_cc_simple_type_name(cc);
     tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a cast's type");
     const uint32_t first = tape_cc_peek(cc, 0);
-    if (first == TAPE_IDENT || first == TAPE_INT || first == TAPE_NUMBER)
+    if (first == TAPE_IDENT || BUSTER_TAPE_KIND_INT(first) || first == TAPE_NUMBER)
     {
         cc->pos += 1;
         bool postfix = true;
@@ -3335,7 +3687,7 @@ static int64_t tape_cc_offsetof(TapeCC* cc, uint32_t type, uint32_t* variable, u
             cc->pos += 1;
             int64_t index = 0;
             bool named = false;
-            if (tape_cc_peek(cc, 0) == TAPE_INT)
+            if (BUSTER_TAPE_KIND_INT(tape_cc_peek(cc, 0)))
             {
                 index = (int64_t)cc->data[cc->pos];
                 cc->pos += 1;
@@ -3408,6 +3760,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
             switch (kind)
             {
                 case TAPE_INT:
+                case TAPE_INT_PATTERN:
                     values[vcount++] = (TapeConst){ .value = (int64_t)cc->data[cc->pos] };
                     cc->pos += 1;
                     operand = false;
@@ -3556,6 +3909,8 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                         }
                         else if (top.token == TAPE_MINUS)
                         {
+                            // -INT_MIN or -LLONG_MIN overflows (-Winteger-overflow, #4333).
+                            v.questioned |= (uint8_t)(v.is_unsigned == 0 && v.value == (v.is_wide != 0 ? INT64_MIN : INT32_MIN));
                             v.value = (int64_t)(0u - (uint64_t)v.value);
                         }
                         else if (top.token == TAPE_TILDE)
@@ -3865,15 +4220,22 @@ static inline bool tape_cc_plain_declarator(TapeCC* cc, uint32_t base, uint32_t*
 }
 
 // A parameter's storage class: register alone (the function's own parameter's is marked for its binding,
-// tape_cc_function, whose address can't be taken); another leaves the unit (#3820). False where it left.
+// tape_cc_function, whose address can't be taken); another, _Thread_local or inline leaves the unit (#3820, #4343).
+// False where it left.
 static __attribute__((noinline, cold)) bool tape_cc_register_param(TapeCC* cc, const TapeSpec* spec, bool own, uint32_t index)
 {
-    const bool ok = spec->storage == TAPE_STORAGE_REGISTER;
-    if (!ok)
+    // (_Alignas on a parameter is clang's error, #4332: the one test that finds a storage class finds it too.)
+    const bool aligned = (spec->attributes.flags & BUSTER_TAPE_ATTR_ALIGNAS) != 0;
+    const bool ok = (spec->storage == TAPE_STORAGE_NONE || spec->storage == TAPE_STORAGE_REGISTER) && (spec->flags & (BUSTER_TAPE_SPEC_THREAD | BUSTER_TAPE_SPEC_INLINE)) == 0 && !aligned;
+    if (aligned)
     {
-        tape_cc_bail(cc, "a parameter with a storage class other than register");
+        tape_cc_bail(cc, "_Alignas on a function parameter");
     }
-    else if (own && index < 32u)
+    else if (!ok)
+    {
+        tape_cc_bail(cc, "a parameter with a storage class other than register, _Thread_local or inline");
+    }
+    else if (own && index < 32u && spec->storage == TAPE_STORAGE_REGISTER)
     {
         cc->register_params |= UINT32_C(1) << index;
     }
@@ -4019,17 +4381,23 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
             else
             {
                 TapeSpec spec;
-#if BUSTER_TAPE_DWARF
                 const bool typed = tape_cc_specifiers_basic(cc, &spec);
+#if BUSTER_TAPE_DWARF
                 dw->declarator_base = typed ? spec.dtype : 0u;
-                if (!typed)
-#else
-                if (!tape_cc_specifiers_basic(cc, &spec))
 #endif
+                // A parameter's specifiers' attribute that clang takes on another kind of declaration alone, or a
+                // deprecated parameter (#4344), asked of its specifiers' type (wider where its declarator makes it a
+                // function's pointer or a character array).
+                if (__builtin_expect(typed && (spec.attributes.flags & BUSTER_TAPE_ATTR_SUBJECT) != 0, 0))
+                {
+                    tape_cc_attribute_subject(cc, spec.attributes.flags, spec.type, TAPE_SUBJECT_AUTOMATIC, false);
+                }
+                if (!typed)
                 {
                     tape_cc_bail(cc, "a parameter without a type (an identifier list or a syntax error)");
                 }
-                else if (__builtin_expect(spec.storage != TAPE_STORAGE_NONE, 0) && !tape_cc_register_param(cc, &spec, f->names_wanted != 0 && depth == 0, staged - f->param_base))
+                else if (__builtin_expect((uint32_t)spec.storage | (spec.flags & (BUSTER_TAPE_SPEC_THREAD | BUSTER_TAPE_SPEC_INLINE)) | (spec.attributes.flags & BUSTER_TAPE_ATTR_ALIGNAS), 0) &&
+                         !tape_cc_register_param(cc, &spec, f->names_wanted != 0 && depth == 0, staged - f->param_base))
                 {
                 }
                 else if (staged < BUSTER_TAPE_DECLARATOR_PARAMS && tape_cc_plain_declarator(cc, spec.type, &staged_types[staged], &staged_names[staged], &own_const))
@@ -4343,6 +4711,12 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
             else
             {
                 // A parameter: arrays and functions become pointers (the definition's own array is marked, #3820).
+                // Its declarator's attribute that clang takes on another kind of declaration alone, or a deprecated
+                // parameter, leaves (#4344).
+                if (__builtin_expect((f->attributes.flags & BUSTER_TAPE_ATTR_SUBJECT) != 0, 0))
+                {
+                    tape_cc_attribute_subject(cc, f->attributes.flags, type, TAPE_SUBJECT_AUTOMATIC, false);
+                }
                 const uint32_t cls = tape_cc_class(cc, type);
 #if BUSTER_TAPE_DWARF
                 const uint32_t declared = type;
@@ -4741,6 +5115,7 @@ struct TapeRecordFrame
     uint32_t declared_align;   // the record's alignment attribute before the tag
     uint8_t is_union;
     uint8_t packed;
+    uint8_t max_align;         // #pragma pack's cap on its members' alignment past 1 (2 to 16), or 0 (#4248)
     uint8_t abi;
     uint8_t memory;            // it can't be passed in registers whatever its size
     uint8_t qualified;         // its const fields so far (BUSTER_TAPE_RECORD_CONST_*)
@@ -5168,7 +5543,7 @@ static __attribute__((noinline, cold)) void tape_cc_record_pack_after(TapeCC* cc
             continue;
         }
         const uint32_t cls = tape_cc_class(cc, type);
-        if (cls == TAPE_CLASS_UNSUPPORTED || (offset & (tape_cc_align(cc, type) - 1u)) != 0 || !tape_cc_abi_merge(cc, &frame->abi, type, offset))
+        if (cls == TAPE_CLASS_UNSUPPORTED || (offset & (tape_cc_view_natural_align(cc, type) - 1u)) != 0 || !tape_cc_abi_merge(cc, &frame->abi, type, offset))
         {
             frame->memory = 1;
         }
@@ -5231,6 +5606,50 @@ static void tape_cc_members_flatten(TapeCC* cc, uint32_t record, uint32_t anonym
             }
         }
     }
+}
+
+// A typedef's aligned(N) below its type's alignment (#4329): clang lowers the alignment for the typedef's name (on a
+// declaration only `packed` lowers it), so that a member of it is laid out at a multiple of N and `_Alignof` is N, as
+// xxHash's unaligned reads and the intrinsics headers' __m128_u family declare. The name is given a view of the type:
+// its copy, of the same kind, class, size and members, with the smaller alignment, marked BUSTER_TAPE_MARK_ALIGNED_VIEW,
+// `inner` the original (a scalar's unqualified handle, a record's first index; a vector's stays its element). Loads
+// and stores go by the class, and every one the path makes is unaligned already (a plain move, movdqu and vmovdqu).
+// tape_cc_types_compatible takes the view as its type, and tape_cc_view_natural_align gives what clang still takes
+// from the original: an object's alignment and a record's memory class. A pointer's (it has no entry of its own),
+// an enum's, a bool's, a long double's or a 128-bit integer's, and an incomplete type's leave.
+static __attribute__((noinline, cold)) uint32_t tape_cc_aligned_view(TapeCC* cc, uint32_t type, uint32_t align)
+{
+    const uint32_t cls = tape_cc_class(cc, type);
+    const uint32_t base = type >> BUSTER_TAPE_TYPE_SHIFT;
+    TapeType copy = cc->types[base];
+    const bool scalar = copy.kind == TAPE_TYPE_BASIC && tape_class_in(cls, BUSTER_TAPE_CLASSES_ARITHMETIC) && cls != TAPE_CLASS_BOOL && type < BUSTER_TAPE_ENUM_HANDLE;
+    const bool record = (copy.kind == TAPE_TYPE_STRUCT || copy.kind == TAPE_TYPE_UNION) && cls == TAPE_CLASS_RECORD;
+    const bool vector = copy.kind == TAPE_TYPE_VECTOR && cls == TAPE_CLASS_RECORD;
+    uint32_t view = BUSTER_TAPE_T_UNSUPPORTED;
+    if ((type & BUSTER_TAPE_TYPE_DEPTH) != 0 || !tape_cc_type_complete(cc, type) || !(scalar || record || vector))
+    {
+        tape_cc_bail(cc, "a typedef that lowers the alignment of a pointer, an enum or a type the path keeps no view of");
+    }
+    else
+    {
+        if (record)
+        {
+            copy.inner = tape_record_origin(&copy, base);
+        }
+        else if (scalar && (copy.marks & BUSTER_TAPE_MARK_ALIGNED_VIEW) == 0)
+        {
+            copy.inner = tape_cc_unqualified(type);
+        }
+        copy.align = align;
+        copy.marks |= BUSTER_TAPE_MARK_ALIGNED_VIEW;
+        view = tape_cc_type_new(cc, copy, cls);
+        if (record && view != BUSTER_TAPE_T_UNSUPPORTED)
+        {
+            tape_cc_members_flatten(cc, view >> BUSTER_TAPE_TYPE_SHIFT, type, 0, (cc->types[base].flags & BUSTER_TAPE_TYPE_PACKED) != 0);
+        }
+        view |= type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS;
+    }
+    return view;
 }
 
 // An enum's tag that isn't one defined enum's (#3820). At file scope, a tag no type has yet, without a body, declares
@@ -5354,19 +5773,49 @@ static __attribute__((noinline)) void tape_cc_enum_value(TapeCC* cc, int64_t val
     }
 }
 
-// An enum's body after its `{`: its enumerators bound, the `}` taken. Returns the enum's type.
-static uint32_t tape_cc_enum_body(TapeCC* cc)
+// The bits a value needs as an unsigned magnitude (0 for 0).
+static inline uint32_t tape_cc_magnitude_bits(uint64_t magnitude)
+{
+    return magnitude == 0 ? 0u : 64u - (uint32_t)__builtin_clzll(magnitude);
+}
+
+// An enum's integer type without a fixed one, from its least and greatest enumerator values (both include 0), as clang
+// picks it (C23 6.7.2.2 and GNU): with a negative value, a signed type holding every value, the magnitude of the
+// greatest value taking one more bit; without, the unsigned type that holds the greatest value. int and unsigned int
+// are the 32-bit ones, long the 64-bit.
+static uint32_t tape_cc_enum_underlying(int64_t lowest, int64_t greatest)
+{
+    const uint32_t positive_bits = tape_cc_magnitude_bits((uint64_t)greatest);
+    uint32_t type = positive_bits <= 32u ? BUSTER_TAPE_T_UINT : BUSTER_TAPE_T_ULONG;
+    if (lowest < 0)
+    {
+        const uint32_t negative_bits = tape_cc_magnitude_bits((uint64_t)(-(lowest + 1))) + 1u;
+        const uint32_t bits = positive_bits + 1u > negative_bits ? positive_bits + 1u : negative_bits;
+        type = bits <= 32u ? BUSTER_TAPE_T_INT : BUSTER_TAPE_T_LONG;
+    }
+    return type;
+}
+
+// An enum's body after its `{`: its enumerators bound, the `}` taken. Returns the enum's type. `*out_of_int` says whether
+// an enumerator leaves int, so that every enumerator takes the enum's type (clang's rule).
+static uint32_t tape_cc_enum_body(TapeCC* cc, bool* out_of_int)
 {
     int64_t next = 0;
-    bool any_negative = false;
-    bool any_wide = false;
+    int64_t lowest = 0;
+    int64_t greatest = 0;
     bool implicit_past = false;
+    bool any = false;
     bool running = true;
     while (running)
     {
         const uint32_t kind = tape_cc_peek(cc, 0);
         if (kind == TAPE_RBRACE)
         {
+            // An enum without an enumerator is clang's error (#4332).
+            if (__builtin_expect(!any, 0))
+            {
+                tape_cc_bail(cc, "an enum without an enumerator");
+            }
             cc->pos += 1;
             running = false;
         }
@@ -5379,6 +5828,7 @@ static uint32_t tape_cc_enum_body(TapeCC* cc)
         {
             const uint32_t ident = cc->data[cc->pos];
             cc->pos += 1;
+            any = true;
             TapeAttributes ignored = { 0 };
             tape_cc_attributes(cc, &ignored);
             // A name a file-scope declaration already has, an enumerator's among them, or a mode on an enumerator:
@@ -5402,11 +5852,12 @@ static uint32_t tape_cc_enum_body(TapeCC* cc)
             {
                 tape_cc_bail(cc, "an enumerator past INT64_MAX");
             }
-            any_negative = any_negative || next < 0;
-            any_wide = any_wide || next > 0xffffffffll || next < -0x80000000ll;
-            // An enumerator is an int where its value fits one: its enum's enumerators' int (TapeCC.enum_constant).
-            const uint32_t type = next >= -0x80000000ll && next <= 0x7fffffffll ? (cc->enum_constant != 0 ? cc->enum_constant : BUSTER_TAPE_T_INT)
-                                                                               : (next >= 0 && next <= 0xffffffffll ? BUSTER_TAPE_T_UINT : BUSTER_TAPE_T_LONG);
+            lowest = next < lowest ? next : lowest;
+            greatest = next > greatest ? next : greatest;
+            *out_of_int = *out_of_int || next < -0x80000000ll || next > 0x7fffffffll;
+            // An enumerator's type is its enum's enumerators' type (TapeCC.enum_constant), which tape_cc_enum_retype
+            // gives the enum's integer type once the body is read when a value leaves int.
+            const uint32_t type = cc->enum_constant != 0 ? cc->enum_constant : BUSTER_TAPE_T_INT;
             tape_cc_bind(cc, ident, (TapeValue){ .type = type, .kind = TAPE_VALUE_IMM, .imm = next });
             // (Each enum's values together, for -Wswitch: tape_cc_switch_enum_check.)
             if (cc->enum_constant != 0)
@@ -5425,7 +5876,7 @@ static uint32_t tape_cc_enum_body(TapeCC* cc)
             }
         }
     }
-    return any_wide ? (any_negative ? BUSTER_TAPE_T_LONG : BUSTER_TAPE_T_ULONG) : (any_negative ? BUSTER_TAPE_T_INT : BUSTER_TAPE_T_UINT);
+    return tape_cc_enum_underlying(lowest, greatest);
 }
 
 // For a packed enum the enumerators may select a char or short. Use signed types if any is negative.
@@ -5449,27 +5900,30 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_packed_enum_type(const i
     return BUSTER_TAPE_TYPE(min < 0 ? signed_type : unsigned_type);
 }
 
-// A record's own attributes, after its keyword or its body (#4351): a mode, which clang refuses there, and what only a
-// declaration takes (a function's attribute, hot or cold, unavailable, which a use of the record would answer).
-static inline void tape_cc_record_attributes(TapeCC* cc, const TapeAttributes* attributes)
-{
-    if (__builtin_expect(((attributes->mode & 0xffu) | (attributes->flags & BUSTER_TAPE_ATTR_SUBJECT)) != 0, 0))
-    {
-        tape_cc_bail(cc, "a record with a mode attribute or one only a declaration takes");
-    }
-}
-
 // An enum's body and its types (BUSTER_TAPE_ENUM_FIRST up), out of tape_cc_specifiers' code (#3820): its enumerators'
 // int, then its own, a copy of the integer type its values give it (`*underlying`). Its enumerators' values follow
 // (`first` of its enumerators' entry, their count its own entry's), and its tag names it. (Inside tape_cc_specifiers,
 // with the body inlined into it, the enums' types cost every declaration's compile on the 9700X.)
+// An enum's enumerators take the enum's integer type once one of them leaves int (clang's rule, #4288): the copy of int
+// the enumerators' entry is becomes a copy of `base`, keeping the enum's identity.
+static __attribute__((noinline, cold)) void tape_cc_enum_retype(TapeCC* cc, uint32_t constant, uint32_t base)
+{
+    TapeType* const entry = cc->types + (constant >> BUSTER_TAPE_TYPE_SHIFT);
+    const uint32_t identity = entry->count;
+    *entry = cc->types[base >> BUSTER_TAPE_TYPE_SHIFT];
+    entry->inner = tape_cc_unqualified(base);
+    entry->count = identity;
+    cc->type_classes[constant >> BUSTER_TAPE_TYPE_SHIFT] = cc->type_classes[base >> BUSTER_TAPE_TYPE_SHIFT];
+}
+
 static __attribute__((noinline)) uint32_t tape_cc_enum_definition(TapeCC* cc, uint32_t tag, TapeAttributes* attributes, uint32_t* underlying)
 {
     const uint32_t outer_constant = cc->enum_constant;
     const uint32_t constant = tape_cc_enum_type_new(cc, BUSTER_TAPE_T_INT, 0);
     const uint32_t first = cc->enum_value_count;
+    bool out_of_int = false;
     cc->enum_constant = constant;
-    *underlying = tape_cc_enum_body(cc);
+    *underlying = tape_cc_enum_body(cc, &out_of_int);
     cc->enum_constant = outer_constant;
     tape_cc_attributes(cc, attributes);
     if (attributes->mode != 0)
@@ -5480,6 +5934,10 @@ static __attribute__((noinline)) uint32_t tape_cc_enum_definition(TapeCC* cc, ui
     if ((attributes->flags & BUSTER_TAPE_ATTR_PACKED) != 0 && count != 0 && cc->bail == NULL)
     {
         *underlying = tape_cc_packed_enum_type(cc->enum_values + first, count);
+    }
+    if (out_of_int && constant >= BUSTER_TAPE_ENUM_HANDLE)
+    {
+        tape_cc_enum_retype(cc, constant, *underlying);
     }
     const uint32_t type = tape_cc_enum_type_new(cc, *underlying, constant >> BUSTER_TAPE_TYPE_SHIFT);
     if (constant >= BUSTER_TAPE_ENUM_HANDLE && type >= BUSTER_TAPE_ENUM_HANDLE)
@@ -5632,6 +6090,10 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
             spec.flags |= (uint8_t)(tag != 0 ? BUSTER_TAPE_SPEC_TAGGED : BUSTER_TAPE_SPEC_ENUMERATORS);
             spec.bits |= BUSTER_TAPE_SPEC_OTHER;
             spec.type = type;
+            if (__builtin_expect((attributes.flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0, 0))
+            {
+                tape_cc_bail_warning(cc, "a deprecated tag (-Wdeprecated-declarations)");
+            }
         }
         else if (step == TAPE_SPEC_RECORD)
         {
@@ -5643,12 +6105,9 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
             any = true;
             TapeAttributes attributes = { 0 };
             tape_cc_attributes(cc, &attributes);
-            tape_cc_record_attributes(cc, &attributes);
-            if ((attributes.flags & BUSTER_TAPE_ATTR_TRANSPARENT) != 0)
+            if (__builtin_expect(((attributes.flags & (BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_REFUSED | BUSTER_TAPE_ATTR_FLATTEN)) | (attributes.mode & 0xffu)) != 0, 0))
             {
-                // Said of the union itself, every use of it by value passes as its first member: the path has that for
-                // a typedef's name alone (tape_cc_declaration).
-                tape_cc_bail(cc, "a transparent_union attribute on a union's definition");
+                tape_cc_record_attributes(cc, &attributes);
             }
             uint32_t tag = 0;
             if (tape_cc_peek(cc, 0) == TAPE_IDENT)
@@ -5697,6 +6156,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                     f->declared_align = attributes.aligned;
                     f->is_union = (uint8_t)is_union;
                     f->packed = (uint8_t)((attributes.flags & BUSTER_TAPE_ATTR_PACKED) != 0 || cc->pack == 1u);
+                    f->max_align = (uint8_t)(cc->pack > 1u ? cc->pack : 0u);
                     f->outer = spec;
                     depth += 1;
                     memset(&spec, 0, sizeof(spec));
@@ -5729,13 +6189,16 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 cc->pos += 1;
                 TapeAttributes attributes = { 0 };
                 tape_cc_attributes(cc, &attributes);
-                tape_cc_record_attributes(cc, &attributes);
-                if ((attributes.flags & BUSTER_TAPE_ATTR_TRANSPARENT) != 0)
+                if (__builtin_expect(((attributes.flags & (BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_REFUSED | BUSTER_TAPE_ATTR_FLATTEN)) | (attributes.mode & 0xffu)) != 0, 0))
                 {
-                    tape_cc_bail(cc, "a transparent_union attribute on a union's definition");
+                    tape_cc_record_attributes(cc, &attributes);
                 }
                 if ((attributes.flags & BUSTER_TAPE_ATTR_PACKED) != 0 && !f->packed)
                 {
+                    if (f->max_align != 0)
+                    {
+                        tape_cc_bail(cc, "a packed attribute after a record's members under #pragma pack");
+                    }
                     tape_cc_record_pack_after(cc, f, stage + f->stage_base, stage_alignments + f->stage_base, staged - f->stage_base);
                 }
                 const uint32_t declared_align = attributes.aligned > f->declared_align ? attributes.aligned : f->declared_align;
@@ -5797,7 +6260,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 {
                     // Memory's by a member: by a long double, perhaps, which the ABI doesn't class so, or a __float128.
                     uint8_t x87_flags = 0;
-                    record->abi = tape_cc_record_x87(cc, cc->members + record->first, record->count, f->packed != 0, &x87_flags);
+                    record->abi = tape_cc_record_x87(cc, cc->members + record->first, record->count, f->packed != 0 || f->max_align != 0, &x87_flags);
                     record->flags |= x87_flags;
                 }
                 staged = f->stage_base;
@@ -5825,6 +6288,11 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
             }
             else
             {
+                // A member has no storage class, _Thread_local or function specifier: clang's errors (#4343).
+                if (__builtin_expect(spec.storage != TAPE_STORAGE_NONE || (spec.flags & BUSTER_TAPE_SPEC_THREAD) != 0 || tape_cc_function_specified(&spec), 0))
+                {
+                    tape_cc_bail(cc, "a member with a storage class or a function specifier");
+                }
                 // The member declaration's declarators. A const member's handle is const, as a declaration's is
                 // (tape_cc_specifiers_end): an assignment of it, and a pointer's conversion dropping its pointee's
                 // const, are checked by it (#3820).
@@ -5882,16 +6350,36 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                     {
                         align = wanted;
                     }
+                    // #pragma pack(N) caps the alignment, an aligned attribute's too, as clang's MaxFieldAlignment does
+                    // (#4248); no warning reads such a member, so it keeps its type. Its bit-fields leave.
+                    if (__builtin_expect(f->max_align != 0, 0))
+                    {
+                        align = align > f->max_align ? f->max_align : align;
+                        if (tape_cc_peek(cc, 0) == TAPE_COLON)
+                        {
+                            tape_cc_bail(cc, "a bit-field in a record #pragma pack lays out with a packing but 1");
+                        }
+                    }
                     // A packed member's alignment is 1, or its aligned attribute's (#3820); its slot, as a packed record's
                     // members' are, is its packed view (tape_cc_packed_view). A packed bit-field or anonymous record leaves.
                     bool packed_member = f->packed != 0;
-                    if (((declarator.attributes.flags | spec.attributes.flags) & BUSTER_TAPE_ATTR_PACKED) != 0)
+                    const uint32_t member_flags = declarator.attributes.flags | spec.attributes.flags;
+                    if (__builtin_expect((member_flags & (BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_SUBJECT)) != 0, 0))
                     {
-                        align = wanted > 1u ? wanted : 1u;
-                        packed_member = true;
-                        if (tape_cc_peek(cc, 0) == TAPE_COLON || declarator.name == 0)
+                        // (An attribute clang takes on another kind of declaration alone, or a deprecated member,
+                        // #4344: one test with packed's.)
+                        if ((member_flags & BUSTER_TAPE_ATTR_SUBJECT) != 0)
                         {
-                            tape_cc_bail(cc, "a packed bit-field or anonymous member");
+                            tape_cc_attribute_subject(cc, member_flags, type, TAPE_SUBJECT_AUTOMATIC, false);
+                        }
+                        if ((member_flags & BUSTER_TAPE_ATTR_PACKED) != 0)
+                        {
+                            align = wanted > 1u ? wanted : 1u;
+                            packed_member = true;
+                            if (tape_cc_peek(cc, 0) == TAPE_COLON || declarator.name == 0)
+                            {
+                                tape_cc_bail(cc, "a packed bit-field or anonymous member");
+                            }
                         }
                     }
                     uint32_t offset = 0;
@@ -5900,10 +6388,20 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                         f->has_bitfield = 1;
                         const int64_t width = tape_cc_const_int_value(cc);
                         const uint32_t unit = tape_cc_size(cc, type);
+                        // A _Bool's width is one bit (#4332).
+                        const int64_t widest = cls == TAPE_CLASS_BOOL ? 1 : (int64_t)unit * 8;
                         // (A named bit-field of no width is clang's error, #3820.)
-                        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || width < 0 || width > (int64_t)unit * 8 || (width == 0 && declarator.name != 0))
+                        // (A bit-field of an aligned view's type is laid out by the view's alignment, #4329, which the
+                        // path's storage units don't take.)
+                        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || width < 0 || width > widest || (width == 0 && declarator.name != 0) ||
+                            tape_cc_is_aligned_view(cc, type))
                         {
-                            tape_cc_bail(cc, "a bit-field the path doesn't lay out, or a named one of no width");
+                            tape_cc_bail(cc, "a bit-field the path doesn't lay out, a named one of no width, or one of an aligned typedef's type");
+                        }
+                        else if (((declarator.attributes.flags | spec.attributes.flags) & BUSTER_TAPE_ATTR_ALIGNAS) != 0)
+                        {
+                            // _Alignas on a bit-field is clang's error (#4332).
+                            tape_cc_bail(cc, "_Alignas on a bit-field");
                         }
                         else if (f->packed)
                         {
@@ -5916,9 +6414,13 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                         }
                         else if (f->is_union)
                         {
-                            if (unit > f->size)
+                            // A union's member is at its start and is as long as the bytes its bits cover, as clang
+                            // lays it out (#4349): an unnamed field gives its width's bytes, so `int : 0` none, and no
+                            // alignment. A named one keeps its type's unit, which is also its alignment.
+                            const uint32_t bytes = declarator.name != 0 ? unit : (uint32_t)((width + 7) / 8);
+                            if (bytes > f->size)
                             {
-                                f->size = unit;
+                                f->size = bytes;
                             }
                             if (width != 0 && declarator.name != 0)
                             {
@@ -6003,10 +6505,13 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                         {
                             f->align = align;
                         }
-                        // (A packed record is memory's where a member isn't at a multiple of its type's alignment,
-                        // as clang classes it; one whose members all are keeps their classes. A long double makes
-                        // its record memory's here: tape_cc_record_x87 looks again at the record's end.)
-                        if (cls == TAPE_CLASS_UNSUPPORTED || (packed_member && (offset & (tape_cc_align(cc, type) - 1u)) != 0) || !tape_cc_abi_merge(cc, &f->abi, type, offset))
+                        // (A packed record, or one #pragma pack(N) lays out, is memory's where a member isn't at a
+                        // multiple of its type's alignment, as clang classes it; one whose members all are keeps their
+                        // classes. So is one with a member of an aligned view's type off its original's alignment,
+                        // #4329. A long double makes its record memory's here: tape_cc_record_x87 looks again at the
+                        // record's end.)
+                        const bool off_view = __builtin_expect(tape_cc_is_aligned_view(cc, type), 0) && (offset & (tape_cc_view_natural_align(cc, type) - 1u)) != 0;
+                        if (cls == TAPE_CLASS_UNSUPPORTED || ((packed_member || f->max_align != 0) && (offset & (tape_cc_align(cc, type) - 1u)) != 0) || off_view || !tape_cc_abi_merge(cc, &f->abi, type, offset))
                         {
                             f->memory = 1;
                         }

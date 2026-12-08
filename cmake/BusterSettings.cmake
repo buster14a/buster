@@ -90,6 +90,7 @@ set(BUSTER_SOURCES
     src/buster/compiler/main_unit_backend.c
     src/buster/compiler/c_tape.c
     src/buster/compiler/c_tape_g.c
+    src/buster/compiler/c_tape_r.c
     src/buster/compiler/c_tape_stream.c
     src/buster/compiler/c_lexer_benchmark.c
     src/buster/compiler/x86_64_encoder_benchmark.c
@@ -132,7 +133,7 @@ set(BUSTER_SOURCES
 set(BUSTER_COMPILE_ORDER
     main_unit_checker.c main_unit_backend.c main_unit_frontend.c main_unit_executable.c main_unit_dynamic.c
     main_unit_link.c c_parser_benchmark.c main.c main_unit_x86.c main_unit_types.c main_unit_check_builtins.c
-    c_tape.c c_tape_g.c c_tape_stream.c c_files_benchmark.c c_preprocessor_benchmark.c link_benchmark.c executable_benchmark.c
+    c_tape.c c_tape_g.c c_tape_r.c c_tape_stream.c c_files_benchmark.c c_preprocessor_benchmark.c link_benchmark.c executable_benchmark.c
     main_unit_assembler.c foreign_benchmark.c tier0_benchmark.c snapshot_benchmark.c x86_64_encoder_benchmark.c
     bind_benchmark.c c_refine_benchmark.c c_checker_benchmark.c import_benchmark.c tier1_select_benchmark.c
     c_lexer_benchmark.c branch_sizing_benchmark.c object_writer_benchmark.c x86_64_disassembler_benchmark.c
@@ -611,9 +612,11 @@ set(BUSTER_LINE_TABLES_CODEGEN -mllvm -experimental-debug-variable-locations=fal
 # The units of their own that the Develop configuration leaves out of its executable (#2559's step 2), built on demand
 # by Release and Debug: the benchmark units whose only entry is a benchmark command's run_* function and that no test
 # runs, which BusterDevelopAbsent.cmake's stand-ins replace in Develop. test-preprocessor's location option runs
-# benchmark-preprocessor (c_preprocessor_benchmark.c), and takes Develop's stand-in as it takes a scalar build's refusal:
-# the unit was Develop's longest compile (7.4 s on the 9700X, #2624). Develop builds the others: floors_benchmark.c also
-# holds test-floors-input's tests, and tier1_model_measure.c and the two test units serve the correctness inventory.
+# benchmark-preprocessor (c_preprocessor_benchmark.c), and takes Develop's stand-in as it takes a scalar build's
+# refusal: the unit was Develop's longest compile (7.4 s on the 9700X, #2624). test-executable runs benchmark-executable
+# --only references (executable_benchmark.c) and takes its stand-in likewise (#4481). Develop builds the others:
+# floors_benchmark.c also holds test-floors-input's tests, and tier1_model_measure.c and the two test units serve the
+# correctness inventory.
 set(BUSTER_DEVELOP_ON_DEMAND
     c_lexer_benchmark.c x86_64_encoder_benchmark.c lane_benchmark.c dataflow_benchmark.c dominators_benchmark.c
     tier1_allocate_benchmark.c object_writer_benchmark.c executable_benchmark.c import_benchmark.c

@@ -1533,7 +1533,7 @@ static void dynamic_test_variants(DynamicTestTally* tally, Link* link, const Bin
 //
 // With --cross-check, two views of the unwind tables from outside: lld's, whose .eh_frame_hdr must index the same
 // functions with the same ranges (dynamic_test_fdes, by the functions' names); and libgcc's unwinder's, in each program
-// run again with a library preloaded (dynamic_test_unwinder_source, built by cc), whose write, on its first call,
+// run again with a library preloaded (dynamic_test_unwinder_source, built by clang), whose write, on its first call,
 // walks the stack with _Unwind_Backtrace as an exception or a profiler would, and reports how the walk ended and each
 // frame's address less the executable's load address (0 for the frame past the outermost, which libgcc reports with
 // address 0), into the file BUSTER_UNWIND_REPORT names, before it writes what write would. libgcc finds each frame's
@@ -1742,7 +1742,7 @@ static const char dynamic_test_unwinder_source[] = "#define _GNU_SOURCE\n"
                                                    "    return syscall(SYS_write, file, bytes, count);\n"
                                                    "}\n";
 
-// Writes the preloaded library's source into `directory` and builds it with cc, into `library` (BUSTER_EXECUTABLE_TEST
+// Writes the preloaded library's source into `directory` and builds it with clang, into `library` (BUSTER_EXECUTABLE_TEST
 // _PATH_BYTES of room): whether it was built.
 static bool dynamic_test_build_unwinder(const char* directory, char* library)
 {
@@ -1756,7 +1756,7 @@ static bool dynamic_test_build_unwinder(const char* directory, char* library)
     FILE* file = fopen(source, "w");
     bool result = file != 0 && fwrite(dynamic_test_unwinder_source, 1, sizeof(dynamic_test_unwinder_source) - 1, file) == sizeof(dynamic_test_unwinder_source) - 1;
     result = file != 0 && fclose(file) == 0 && result;
-    char* arguments[] = { "cc", "-shared", "-fPIC", "-O1", "-o", library, source, "-lgcc_s", 0 };
+    char* arguments[] = { BUSTER_TEST_CC, "-shared", "-fPIC", "-O1", "-o", library, source, "-lgcc_s", 0 };
     result = result && object_test_run(arguments, output_path, error_path) == 0;
     unlink(source);
     unlink(output_path);
@@ -2633,7 +2633,7 @@ static bool dynamic_test_programs(const ExecutableTestDirectory* directory, cons
     options[BUSTER_LINK_TEST_PROGRAMS].functions = functions;
     char unwinder[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
     const bool unwinder_built = cross_check && dynamic_test_build_unwinder(directory->path, unwinder);
-    dynamic_test_expect(&tally, !cross_check || unwinder_built, "cc builds the unwinder", 0);
+    dynamic_test_expect(&tally, !cross_check || unwinder_built, "clang builds the unwinder", 0);
     for (uint32_t i = 0; i < BUSTER_DYNAMIC_TEST_PROGRAMS; i += 1)
     {
         const bool workers = i == BUSTER_LINK_TEST_PROGRAMS;
@@ -3610,7 +3610,7 @@ static bool dynamic_test_shared(const ExecutableTestDirectory* directory, const 
     };
     char harness[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
     const bool harnessed = object_test_harness(directory->path, harness, sizeof(harness), directory->keep);
-    dynamic_test_expect(&tally, harnessed, "cc builds the harness", 0);
+    dynamic_test_expect(&tally, harnessed, "clang builds the harness", 0);
     LinkProgramOptions options[BUSTER_LINK_TEST_SHARED_PROGRAMS + 1];
     link_test_shared_options(options, seed, functions);
     options[BUSTER_LINK_TEST_SHARED_PROGRAMS] = options[0];
@@ -3686,7 +3686,7 @@ struct DynamicTestSharedSource
     bool lld_refuses;
     bool unwinder;
     // A section __start_ or __stop_ bound: the objects the writer makes for the cross-check keep no named sections, so
-    // lld's link of them has nowhere to define the names (the fixture's own object, which cc links, has them).
+    // lld's link of them has nowhere to define the names (the fixture's own object, which clang links, has them).
     bool no_cross_check;
 };
 
@@ -3733,7 +3733,7 @@ static const DynamicTestSharedSource dynamic_test_shared_sources[] = {
         .pic = "-fPIC",
     },
     {
-        // The 128-bit integers' division, remainder and conversions, which cc's code calls libgcc.a's functions for
+        // The 128-bit integers' division, remainder and conversions, which clang's code calls libgcc.a's functions for
         // (__udivti3, __umodti3, __divti3, __modti3, __floatuntidf, __fixunsdfti, __floattixf): their members join the
         // library, their definitions hidden.
         .name = "libgcc",
@@ -3755,7 +3755,7 @@ static const DynamicTestSharedSource dynamic_test_shared_sources[] = {
     },
     {
         // The unwinder, libgcc_s.so.1's (#489): a walk of the stack from the library's own code, which the library
-        // needs libgcc_s.so.1 for (its DT_NEEDED entry and version need), as cc -shared links it: the program that
+        // needs libgcc_s.so.1 for (its DT_NEEDED entry and version need), as clang -shared links it: the program that
         // loads it doesn't.
         .name = "unwinder",
         .source = "#include <unwind.h>\n"
@@ -4001,10 +4001,10 @@ static bool dynamic_test_checks_hold(const char* program, const char* library)
     return ran && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-// The compiled libraries (dynamic_test_shared_sources): each compiled by cc with -fPIC, imported as the program, bound
+// The compiled libraries (dynamic_test_shared_sources): each compiled by clang with -fPIC, imported as the program, bound
 // against the shared library's runtime and written by every lane count, read back by the structure's rules, and
-// loaded by the program (dynamic_test_shared_program, which cc builds with -rdynamic), whose checks of preemption must
-// hold. With `cross_check`, lld links the same object with cc -shared, whose library must pass the same checks, and the
+// loaded by the program (dynamic_test_shared_program, which clang builds with -rdynamic), whose checks of preemption must
+// hold. With `cross_check`, lld links the same object with clang -shared, whose library must pass the same checks, and the
 // bound link's objects as dynamic_test_against_lld compares.
 // The first of dynamic_test_shared_sources from `s` that this system can load: one that needs libgcc_s.so.1 only where
 // `runtime` has it.
@@ -4038,9 +4038,9 @@ static bool dynamic_test_shared_compiled(const ExecutableTestDirectory* director
     {
         fclose(program_file);
     }
-    char* build[] = { "cc", "-O1", "-rdynamic", "-o", program, program_source, 0 };
+    char* build[] = { BUSTER_TEST_CC, "-O1", "-rdynamic", "-o", program, program_source, 0 };
     const bool built = program_written && object_test_run(build, out, err) == 0;
-    dynamic_test_expect(&tally, built, "cc builds the program that loads the libraries", 0);
+    dynamic_test_expect(&tally, built, "clang builds the program that loads the libraries", 0);
     for (uint32_t s = dynamic_test_shared_next(0, runtime); built && s < BUSTER_ARRAY_LENGTH(dynamic_test_shared_sources); s = dynamic_test_shared_next(s + 1, runtime))
     {
         const DynamicTestSharedSource* library = &dynamic_test_shared_sources[s];
@@ -4073,7 +4073,7 @@ static bool dynamic_test_shared_compiled(const ExecutableTestDirectory* director
         {
             fclose(file);
         }
-        char* compile[] = { "cc", "-O2", "-fsemantic-interposition", "-mtls-dialect=gnu", (char*)library->pic, "-c", "-o", object_path, source_path, (char*)library->option, 0 };
+        char* compile[] = { BUSTER_TEST_CC, "-O2", "-fsemantic-interposition", "-mtls-dialect=gnu", (char*)library->pic, "-c", "-o", object_path, source_path, (char*)library->option, 0 };
         const bool compiled = written && object_test_run(compile, out, err) == 0;
         dynamic_test_expect(&tally, compiled, library->name, s);
         const String8 object = compiled ? object_test_read_file(scratch.arena, object_path) : (String8){ 0 };
@@ -4115,7 +4115,7 @@ static bool dynamic_test_shared_compiled(const ExecutableTestDirectory* director
         }
         if (bound_ok && cross_check && !library->no_cross_check)
         {
-            char* lld[] = { "cc", "-shared", "-fuse-ld=lld", "-o", lld_path, object_path, 0 };
+            char* lld[] = { BUSTER_TEST_CC, "-shared", "-fuse-ld=lld", "-o", lld_path, object_path, 0 };
             const bool lld_linked = object_test_run(lld, out, err) == 0;
             dynamic_test_expect(&tally, lld_linked == !library->lld_refuses, "lld links it or refuses it alike", s);
             dynamic_test_expect(&tally, !lld_linked || dynamic_test_checks_hold(program, lld_path), "lld's library passes the same checks", s);
@@ -4154,7 +4154,7 @@ static bool dynamic_test_shared_compiled(const ExecutableTestDirectory* director
 // ---------------------------------------------------------------------------------------------------------------------
 // libgcc_s.so.1
 //
-// Code that needs libgcc_s.so.1 (#489), which GCC's driver names as needed, compiled by cc, imported as the program,
+// Code that needs libgcc_s.so.1 (#489), which GCC's driver names as needed, compiled by clang, imported as the program,
 // bound and written by every lane count, read back by the structure's rules (DT_NEEDED libgcc_s.so.1 before libc.so.6,
 // and its version need, for the imports binding made of its names), and run: against a dynamic PIE's runtime, a program
 // whose main walks its stack with _Unwind_Backtrace, exiting with status 0; against a shared library's, test-bind's
@@ -4206,10 +4206,10 @@ static bool dynamic_test_libgcc_s(const ExecutableTestDirectory* directory, cons
     snprintf(harness, sizeof(harness), "%s/unwinder-harness", directory->path);
     snprintf(out, sizeof(out), "%s/unwinder.out", directory->path);
     snprintf(err, sizeof(err), "%s/unwinder.err", directory->path);
-    char* build_harness[] = { "cc", "-O2", "-o", harness, harness_source, 0 };
+    char* build_harness[] = { BUSTER_TEST_CC, "-O2", "-o", harness, harness_source, 0 };
     const bool harnessed = !library || (bind_test_write_file(harness_source, bind_test_split_harness, sizeof(bind_test_split_harness) - 1) &&
                                         object_test_run(build_harness, out, err) == 0);
-    dynamic_test_expect(&tally, harnessed, "cc builds the harness", 0);
+    dynamic_test_expect(&tally, harnessed, "clang builds the harness", 0);
     // Without libgcc_s.so.1 on this system, binding must refuse each: the backtrace PIE's unwinder (_Unwind_GetIP or
     // _Unwind_Backtrace) as a name nothing defines, and split-stack code, the PIE's and the library's, as morestack.o's
     // reference to _Unwind_Resume (BIND_ERROR_MEMBER_UNDEFINED, bind_test_split_refused).
@@ -4231,7 +4231,7 @@ static bool dynamic_test_libgcc_s(const ExecutableTestDirectory* directory, cons
         const bool written_source = bind_test_write_file(source_path, programs[p].source, strlen(programs[p].source));
         // Without -fcf-protection's endbr64, as test-bind compiles split-stack code.
         char* compile[] = {
-            "cc",
+            BUSTER_TEST_CC,
             "-O2",
             "-fcf-protection=none",
             library ? "-fPIC" : "-fPIE",
@@ -4329,7 +4329,7 @@ static bool dynamic_test_libgcc_s(const ExecutableTestDirectory* directory, cons
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
 // #1122: __start_ and __stop_ of a section of C identifier atoms, and a weak reference to a missing one, in a dynamic
-// PIE compiled by cc, imported, bound and written here: its checks must hold, as cc's own PIE's do.
+// PIE compiled by clang, imported, bound and written here: its checks must hold, as clang's own PIE's do.
 static const char dynamic_test_section_bounds_source[] =
     "struct entry { long value; const char* name; };\n"
     "__attribute__((section(\"bst_sec\"), aligned(16))) struct entry e0 = { 11, \"a\" };\n"
@@ -4363,16 +4363,16 @@ static bool dynamic_test_section_bounds(const ExecutableTestDirectory* directory
     char err[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
     snprintf(source_path, sizeof(source_path), "%s/section-bounds.c", directory->path);
     snprintf(object_path, sizeof(object_path), "%s/section-bounds.o", directory->path);
-    snprintf(reference_path, sizeof(reference_path), "%s/section-bounds-cc", directory->path);
+    snprintf(reference_path, sizeof(reference_path), "%s/section-bounds-clang", directory->path);
     snprintf(out, sizeof(out), "%s/section-bounds.out", directory->path);
     snprintf(err, sizeof(err), "%s/section-bounds.err", directory->path);
     const bool written = bind_test_write_file(source_path, dynamic_test_section_bounds_source, sizeof(dynamic_test_section_bounds_source) - 1);
-    char* compile[] = { "cc", "-O2", "-fPIE", "-c", "-o", object_path, source_path, 0 };
+    char* compile[] = { BUSTER_TEST_CC, "-O2", "-fPIE", "-c", "-o", object_path, source_path, 0 };
     const bool compiled = written && object_test_run(compile, out, err) == 0;
-    dynamic_test_expect(&tally, compiled, "cc compiles the fixture", 0);
-    char* reference[] = { "cc", "-pie", "-o", reference_path, object_path, 0 };
+    dynamic_test_expect(&tally, compiled, "clang compiles the fixture", 0);
+    char* reference[] = { BUSTER_TEST_CC, "-pie", "-o", reference_path, object_path, 0 };
     const bool referenced = compiled && object_test_run(reference, out, err) == 0 && executable_test_runs(reference_path, (const uint8_t*)"", 0);
-    dynamic_test_expect(&tally, referenced, "cc's PIE runs its checks", 0);
+    dynamic_test_expect(&tally, referenced, "clang's PIE runs its checks", 0);
     const String8 object = compiled ? object_test_read_file(scratch.arena, object_path) : (String8){ 0 };
     BindTestLink bound;
     const bool imported = object.pointer != 0 && bind_test_static_import(&bound, runtime, object);
@@ -4412,7 +4412,7 @@ static bool dynamic_test_section_bounds(const ExecutableTestDirectory* directory
 // Assembly with each general- and local-dynamic sequence, through the PLT and through the GOT (test-static's "tls"
 // program's), and general-dynamic accesses to libc.so.6's errno (an import, at GLIBC_PRIVATE), which relax to
 // initial-exec through its GOT slot, after main sets errno to 11 through __errno_location: 7 + 7 + 5 + 7 + 5 + 11 + 11,
-// status 53. Assembled by cc, imported as the program, bound, written by every lane count,
+// status 53. Assembled by clang, imported as the program, bound, written by every lane count,
 // read back by the structure's rules (dynamic_test_tls among them: every access relaxed, and errno's to initial-exec),
 // compared with lld's link with `cross_check`, and run.
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
@@ -4495,7 +4495,7 @@ static const char dynamic_test_tls_direct_source[] = "    .section .tdata,\"awT\
                                                      "    .size main, .-main\n"
                                                      "    .section .note.GNU-stack,\"\",@progbits\n";
 
-// Assembles `source` with cc as `name`.s in the test's directory, imports the object as the program and binds it
+// Assembles `source` with clang as `name`.s in the test's directory, imports the object as the program and binds it
 // against `runtime` (the object's bytes on `arena`, the files removed but with --keep), expecting link_check to give
 // `expected`: whether it bound and link_check passed it, with *imported whether `bound` holds a link to end.
 static bool dynamic_test_assemble(DynamicTestTally* tally, const ExecutableTestDirectory* directory, const Runtime* runtime, const char* name, const char* source,
@@ -4509,9 +4509,9 @@ static bool dynamic_test_assemble(DynamicTestTally* tally, const ExecutableTestD
     snprintf(object_path, sizeof(object_path), "%s/%s.o", directory->path, name);
     snprintf(out, sizeof(out), "%s/%s.out", directory->path, name);
     snprintf(err, sizeof(err), "%s/%s.err", directory->path, name);
-    char* assemble[] = { "cc", "-c", "-o", object_path, source_path, 0 };
+    char* assemble[] = { BUSTER_TEST_CC, "-c", "-o", object_path, source_path, 0 };
     const bool assembled = bind_test_write_file(source_path, source, strlen(source)) && object_test_run(assemble, out, err) == 0;
-    dynamic_test_expect(tally, assembled, "cc assembles it", 0);
+    dynamic_test_expect(tally, assembled, "clang assembles it", 0);
     const String8 object = assembled ? object_test_read_file(arena, object_path) : (String8){ 0 };
     *imported = object.pointer != 0 && bind_test_static_import(bound, runtime, object);
     const bool begun = *imported && bind_begin(&bound->bind, &bound->link, runtime, &bound->bytes, 1, &bound->arena);

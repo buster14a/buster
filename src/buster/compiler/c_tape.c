@@ -11,6 +11,8 @@
 //
 // c_tape_g.c is this unit again with BUSTER_TAPE_DWARF set: the path with its debug information's hooks compiled in,
 // whose entry is c_tape_try_compile_g. This unit, which every compile without -g runs, has none of them.
+// c_tape_r.c is it again with BUSTER_TAPE_REPORT set (#4403): the reporting variant, whose entry is
+// c_tape_try_compile_r, for a unit this one left for a warning that one says.
 
 #define _GNU_SOURCE
 
@@ -63,6 +65,8 @@ static bool c_tape_default_output_path(const char* input_path, char* buffer, siz
 // not depend on where its tokens fall in the windows.
 #if BUSTER_TAPE_DWARF
 int c_tape_compile_g(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
+#elif BUSTER_TAPE_REPORT
+int c_tape_compile_r(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
 #else
 static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
 #endif
@@ -101,13 +105,17 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
             // on two CPUs (before the first, where a test asks). On single-threaded compiles, prime the first window
             // before reserving generator/ELF tables so unity builds whose tiny root file #includes megabytes of
             // headers/code promote arena.huge before .text/.rodata/bindings are allocated (#3743).
-            Tape* const view = request->tape_pipe ? tape_pipe_open(&tape, &arena, request->tape_pipe_thread) : NULL;
+            // (The reporting variant reads each token's place beside it, which the pipe's windows don't carry: it
+            // stays on one thread.)
+            Tape* const view = request->tape_pipe && !BUSTER_TAPE_REPORT ? tape_pipe_open(&tape, &arena, request->tape_pipe_thread) : NULL;
             if (view == NULL)
             {
                 (void)tape_refill(&tape, 0);
             }
             TapeCompiled compiled;
             bool compiled_ok = (view != NULL || tape.bail == NULL) && tape_cc_compile(view != NULL ? view : &tape, &arena, request, &compiled);
+            // Whether it left for a warning the reporting variant says (#4403): the generator's word, on its own tape.
+            tape.bail_reportable = !compiled_ok && (view != NULL ? view : &tape)->bail_reportable;
             if (view != NULL)
             {
                 tape_pipe_close(view, request->out_pipe_windows);
@@ -158,6 +166,10 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
         {
             *request->out_bail_reason = bail;
         }
+        if (status == 1 && request->out_bail_reportable != NULL)
+        {
+            *request->out_bail_reportable = tape.bail_reportable;
+        }
         if (request->release || status != 0)
         {
             tape_arena_destroy(&arena);
@@ -170,6 +182,11 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
 int c_tape_try_compile_g(const CTapeRequest* request)
 {
     return c_tape_compile_g(request, 0, 0);
+}
+#elif BUSTER_TAPE_REPORT
+int c_tape_try_compile_r(const CTapeRequest* request)
+{
+    return c_tape_compile_r(request, 0, 0);
 }
 #else
 int c_tape_try_compile(const CTapeRequest* request)

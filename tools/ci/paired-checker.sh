@@ -59,7 +59,14 @@ jq -n --arg id "paired-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --arg date "$(date -u
      extensions:{paired:{plan_sha256:$plan,toolchain:$toolchain,corpus:$corpus,host:$host,harness:$harness,recipe:$recipe,
        host_label:$host_label,build_config:{main:$base_config,head:$head_config},
        main:{source:$base,binaries:$a},head:{source:$head,binaries:$b},"main-again":{source:$base,binaries:$a}}}}' > "$manifest"
-[[ "$base_config" == "$head_config" ]] || { echo "incompatible build recipes" >&2; exit 1; }
+if [[ "$base_config" != "$head_config" ]]; then
+    # Builds of different recipes are not this comparison's. A nightly pair spans a day's merges or more (#4428), and
+    # most days change a recipe: the pair is recorded as incomparable, without observations, and the block goes on. A
+    # failed case would fail the snapshot, which would then never become the next pair's base (#4476).
+    printf 'BUSTER_PAIRED_INCOMPARABLE %s %s\n' "$base_config" "$head_config"
+    echo 'paired-checker: incompatible build recipes; the pair is recorded as incomparable' >&2
+    exit 0
+fi
 status=complete
 rounds=$(jq -er .rounds "$plan")
 copies=$(jq -er .copies "$plan")
