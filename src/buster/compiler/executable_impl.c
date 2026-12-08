@@ -1367,6 +1367,9 @@ struct ExecutableSectionGroups
     uint32_t count;
 };
 
+// The names the linker defines (executable_linker_names).
+#define BUSTER_EXECUTABLE_LINKER_NAMES 20
+
 typedef struct ExecutableLayout ExecutableLayout;
 struct ExecutableLayout
 {
@@ -1399,6 +1402,9 @@ struct ExecutableLayout
     // What a file offset in the bucket's section is past its address there.
     uint64_t bucket_delta[BUSTER_EXECUTABLE_BUCKETS];
     const ExecutableSectionGroups* bound_sections;
+    // Each of the linker's names' image offset, by its index among them: all 20 computed once a link, after the layout
+    // (executable_linker_values), and each name's lookup takes its own (executable_linker_value).
+    uint64_t linker_values[BUSTER_EXECUTABLE_LINKER_NAMES];
     // The note sections' names, by section from EXECUTABLE_SECTION_NOTE (ExecutableShared.note_names).
     String8 note_names[BUSTER_EXECUTABLE_ALIGNMENTS];
     // Where the prioritized init and fini array atoms start, by executable_array_index: their class's start in its
@@ -2887,14 +2893,14 @@ static bool executable_is_tls(const Link* link, SymbolId symbol)
     return atom != 0 ? link_class_is_tls(link->atoms.class[atom]) : (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS;
 }
 
-// The names the linker defines (BUSTER_LINK_SOURCE_LINKER), each one's image offset in `values` (by its index here),
-// as GNU ld defines them: the init and fini arrays' bounds and the GOT's _GLOBAL_OFFSET_TABLE_ (step 4's
-// executables have them, and a dynamic PIE); .dynamic's address (_DYNAMIC), which binding gives the PIEs; and, which
-// binding gives every executable with the C runtime (runtime_linker_names), including a dynamic PIE, the ELF header's
-// address and the image's start, the preinit array's bounds (where .init_array starts: there is no .preinit_array), the
-// text's end (the RX segment's), the end of the sections with bytes in the file (lld's _edata) and .bss's start, and
-// the image's end; and a static executable alone, .rela.iplt's IRELATIVE relocations' bounds. Each name is a row of 32
-// bytes, zeros after it, which a symbol's name is compared with whole (executable_linker_index).
+// The names the linker defines (BUSTER_LINK_SOURCE_LINKER), each one's image offset in the layout's linker_values (by
+// its index here), as GNU ld defines them: the init and fini arrays' bounds and the GOT's _GLOBAL_OFFSET_TABLE_ (step
+// 4's executables have them, and a dynamic PIE); .dynamic's address (_DYNAMIC), which binding gives the PIEs; and,
+// which binding gives every executable with the C runtime (runtime_linker_names), including a dynamic PIE, the ELF
+// header's address and the image's start, the preinit array's bounds (where .init_array starts: there is no
+// .preinit_array), the text's end (the RX segment's), the end of the sections with bytes in the file (lld's _edata) and
+// .bss's start, and the image's end; and a static executable alone, .rela.iplt's IRELATIVE relocations' bounds. Each
+// name is a row of 32 bytes, zeros after it, which a symbol's name is compared with whole (executable_linker_index).
 #define BUSTER_EXECUTABLE_LINKER_NAME_BYTES 32
 static const char executable_linker_names[][BUSTER_EXECUTABLE_LINKER_NAME_BYTES] = {
     "_GLOBAL_OFFSET_TABLE_",
@@ -2918,8 +2924,10 @@ static const char executable_linker_names[][BUSTER_EXECUTABLE_LINKER_NAME_BYTES]
     "_end",
     "end",
 };
+_Static_assert(BUSTER_ARRAY_LENGTH(executable_linker_names) == BUSTER_EXECUTABLE_LINKER_NAMES, "the layout's room for the names' values");
 
-static void executable_linker_values(const ExecutableLayout* layout, uint64_t* values)
+// The linker's names' values, in the layout's linker_values: once a link, after its layout, all 20 together.
+static void executable_linker_values(ExecutableLayout* layout)
 {
     const ExecutableSectionLayout* init = &layout->sections[EXECUTABLE_SECTION_INIT_ARRAY];
     const ExecutableSectionLayout* fini = &layout->sections[EXECUTABLE_SECTION_FINI_ARRAY];
@@ -2956,7 +2964,7 @@ static void executable_linker_values(const ExecutableLayout* layout, uint64_t* v
         layout->image_size,
     };
     _Static_assert(BUSTER_ARRAY_LENGTH(computed) == BUSTER_ARRAY_LENGTH(executable_linker_names), "a value per name");
-    memcpy(values, computed, sizeof(computed));
+    memcpy(layout->linker_values, computed, sizeof(computed));
 }
 
 // The index of `symbol` among executable_linker_names, or their count: a linker-defined symbol's name. The name's
@@ -3413,9 +3421,7 @@ static bool executable_linker_value(const Link* link, const ExecutableLayout* la
         found = index < BUSTER_ARRAY_LENGTH(executable_linker_names);
         if (found)
         {
-            uint64_t values[BUSTER_ARRAY_LENGTH(executable_linker_names)];
-            executable_linker_values(layout, values);
-            *value = values[index];
+            *value = layout->linker_values[index];
         }
     }
     return found;
@@ -5609,8 +5615,11 @@ static inline __attribute__((always_inline)) int64_t executable_slot_value(const
 // `kinds` has four masks of the block's lanes, 16 bits each from the lowest:
 //   - The rare ones: the symbols without an atom that are neither absolute nor weak and defined nowhere. One of the
 //     linker's own names is looked up (executable_linker_value), and gets its reference and its GOT slot, as the
-//     block's others have theirs: the names' references are a vector's lanes, stored once after the lookups. Any other
-//     has no reference: undefined and not weak, a name the linker doesn't define, or a source this writer can't place.
+//     block's others have theirs: the names' references are a vector's lanes, stored once after the lookups. A name's
+//     value is a load from the layout's by its index: a gather of the block's names' values by their indices, after
+//     the lookups, read 1.17 times as long with one name a block on the 9700X and 1.00 with four, and the static links
+//     of hello and the sqlite3 shell have one to four in a block (#4482). Any other has no reference: undefined and not
+//     weak, a name the linker doesn't define, or a source this writer can't place.
 //   - The absolute symbols farther than int32 from the base, which have none either.
 //   - The rare ones with a GOT slot, and the block's thread-local symbols, for the names' slots.
 // The block's first symbol without a reference fails the link, with its error.
@@ -8051,6 +8060,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     if (laid_out)
     {
         layout->bound_sections = &shared->bound_sections;
+        executable_linker_values(layout);
         // The IFUNCs' stubs' slots, after the GOT kinds'.
         layout->stub_slot = shared->ifuncs ? got_slots + 1 : 0;
         layout->tlsgd_slot = got_slots + 1;
