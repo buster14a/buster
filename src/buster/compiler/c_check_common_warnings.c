@@ -11140,9 +11140,26 @@ static void check_common_graph_warnings(const Parser* parser, Preprocessor* pp, 
 // A printf-family call's format string: its name decides the format argument, and a literal's bytes decide each
 // conversion's expected type.
 // Only infer a plain library name's format where the unit keeps it a builtin. Explicit __builtin_ spellings
-// remain builtins under the same options; dprintf, absent from the builtin catalog, needs an explicit attribute.
-static uint32_t check_common_format_index(String8 name, const PPOptions* options)
+// remain builtins under the same options; dprintf and vdprintf, absent from the builtin catalog, need an explicit
+// attribute. The v forms take a va_list (#4491, clang's 'P' builtins): their literal is checked, no argument is.
+static uint32_t check_common_format_index(String8 name, const PPOptions* options, bool* list_arguments)
 {
+    static const struct
+    {
+        const char* name;
+        uint8_t length;
+        uint8_t index;
+        bool list_arguments;
+    } formats[] = {
+        { "printf", 6, 0, false },
+        { "fprintf", 7, 1, false },
+        { "sprintf", 7, 1, false },
+        { "snprintf", 8, 2, false },
+        { "vprintf", 7, 0, true },
+        { "vfprintf", 8, 1, true },
+        { "vsprintf", 8, 1, true },
+        { "vsnprintf", 9, 2, true },
+    };
     const bool explicit_builtin = name.length > 10 && memcmp(name.pointer, "__builtin_", 10) == 0;
     if (explicit_builtin)
     {
@@ -11150,14 +11167,18 @@ static uint32_t check_common_format_index(String8 name, const PPOptions* options
         name.length -= 10;
     }
     uint32_t result = UINT32_MAX;
-    if (name.length == 6 && memcmp(name.pointer, "printf", 6) == 0) result = 0;
-    else if (name.length == 7 && memcmp(name.pointer, "fprintf", 7) == 0) result = 1;
-    else if (name.length == 7 && memcmp(name.pointer, "sprintf", 7) == 0) result = 1;
-    else if (name.length == 8 && memcmp(name.pointer, "snprintf", 8) == 0) result = 2;
+    bool takes_list = false;
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(formats); i += 1)
+    {
+        const bool named = name.length == formats[i].length && memcmp(name.pointer, formats[i].name, formats[i].length) == 0;
+        result = named ? formats[i].index : result;
+        takes_list = named ? formats[i].list_arguments : takes_list;
+    }
     if (result != UINT32_MAX && !explicit_builtin && !pp_library_builtin(options, (const uint8_t*)name.pointer, (uint32_t)name.length))
     {
         result = UINT32_MAX;
     }
+    *list_arguments = result != UINT32_MAX && takes_list;
     return result;
 }
 
@@ -11873,8 +11894,9 @@ static void check_common_format(const Parser* parser, Preprocessor* pp, const Ch
         {
             // Clang compares every format_matches reference before ordinary printf argument checking, even when
             // the format attribute was written first. After the final contract, run the existing call check once.
-            format_index = function_callee ? check_common_format_index(name, &pp->options) : UINT32_MAX;
-            first_argument = format_index != UINT32_MAX ? format_index + 1 : UINT32_MAX;
+            bool list_arguments = false;
+            format_index = function_callee ? check_common_format_index(name, &pp->options, &list_arguments) : UINT32_MAX;
+            first_argument = format_index != UINT32_MAX && !list_arguments ? format_index + 1 : UINT32_MAX;
             if (format_index == UINT32_MAX && definition < input->token_count)
             {
                 const bool found = check_common_format_attribute(parser, pp, attributes, &format_index, &first_argument, &matches, 0, false);
