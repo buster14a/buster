@@ -995,7 +995,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   declarations it took with the units written since, 673 until the units written since then took 33, 706 until #4351's
   attribute units, 709 after them, 711 with #4377's atomic-alignment units `void-pointer-cast.c` and
   `cas16-aligned-list.c`, in 5,715 files, and 713 with #4345's two, its `tests/tape/pretty-function/signatures.c`
-  among them, 725 with 11 of #4293's writing fortify fixtures, and 766 now, with #4250's 41 `tests/tape/wall/` units,
+  among them, 725 with 11 of #4293's writing fortify fixtures, and 767 now, with #4250's 41 `tests/tape/wall/` units,
   which say nothing without -Wall) and c-testsuite's programs at 0 and 197: since step 1's checks
   (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
@@ -1023,7 +1023,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 765 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4250's `tests/tape/wall/` units; an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 766 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4250's `tests/tape/wall/` units; an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
   and 197 (with `-g --tape` too; 198 until #4383's `00025.c` left, as above), musl's `src/` at 0 and 1,372 with its
   build's options (1,153 silent units and the 219 whose `-S` says what their `-c` says, #4403), and SQLite's
@@ -1958,11 +1958,11 @@ Where the variant writes a unit, its object is the plain unit's, byte for byte: 
 at the path's window sizes and the tests' (`the -Wall variant wrote N of its M compiles, each the plain unit's
 object`), and sqlite3.c's and Lua's 34 files' objects are the plain ones. The correctness row ("Compare the tape path
 with the full pipeline on tests/'s and c-testsuite's C files") runs the differential again with `-Wall`: `tests/` at 0
-and 653, c-testsuite's programs at 0 and 181, musl's `src/` with its build's options at 0 and 1,140.
+and 654, c-testsuite's programs at 0 and 181, musl's `src/` with its build's options at 0 and 1,140.
 `tests/tape/wall/` has, for each family, a unit the variant leaves and one it writes.
 
 ```sh
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 653 tests -- "${H[@]}" -Wall
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 654 tests -- "${H[@]}" -Wall
 ```
 
 What -Wall costs and gains, and the counts of the corpora it takes, are in [the design](../tape-path.md#-wall-4250).
