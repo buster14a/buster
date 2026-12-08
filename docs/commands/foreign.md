@@ -159,7 +159,8 @@ and every COMDAT group's fate.
 - page edges: inputs given in memory (`ForeignArgument.bytes`) ending at a
   `PROT_NONE` page: every prefix of an object and of an archive, and the object
   with each byte set to 0, 0xff and a random value, and after a whole object a
-  prefix of one up to its first section header and one whose `e_shoff` and
+  `--whole-archive` member that is a prefix of one up to its first section
+  header, and an object whose `e_shoff` and
   `e_shnum` put its table across or past its end (the header pass reads the
   next object's while it reads one, #4393), each resolved by both paths
   alike or refused alike; a read past the end faults;
