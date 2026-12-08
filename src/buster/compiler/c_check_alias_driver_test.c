@@ -4,7 +4,7 @@
 // GNU's alias, ifunc and weakref attributes in -c's objects and the direct path's executables (#147), on an original
 // fixture, against clang's: each symbol's type, binding, visibility and whether it is defined, read from both objects;
 // each alias and ifunc at its definition's section, value and size in both; both checker paths' objects the same bytes,
-// linked by cc with a unit that defines a name only a weakref and an ordinary reference refer to, alone and with
+// linked by clang with a unit that defines a name only a weakref and an ordinary reference refer to, alone and with
 // another object's strong definitions of a weak alias's name and of names only weakrefs refer to, and the direct path's
 // executables of both paths (the same bytes), which must print what clang's build prints. Then the errors clang's code
 // generation reports at -c (and Sema's at -fsyntax-only), each line of ours (place, message and notes) clang's. And GNU's

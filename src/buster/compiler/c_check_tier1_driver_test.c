@@ -1958,13 +1958,13 @@ static void check_test_driver_tier1_rematerialization(CheckTest* test, const cha
             char linked[512];
             snprintf(output, sizeof(output), "%s/tier1-remat-%u-%u", directory, rematerialize, path);
             snprintf(object, sizeof(object), "%s/tier1-remat-%u-%u.o", directory, rematerialize, path);
-            snprintf(linked, sizeof(linked), "%s/tier1-remat-%u-%u-cc", directory, rematerialize, path);
-            // The executable by the direct path, and the object, which cc links.
+            snprintf(linked, sizeof(linked), "%s/tier1-remat-%u-%u-clang", directory, rematerialize, path);
+            // The executable by the direct path, and the object, which clang links.
             CheckTestTier1Build object_build;
             const bool built = check_test_tier1_build(executable, source, "tier1_remat", output, rematerialize != 0, path != 0, false, false, NULL, &builds[rematerialize][path]);
             const bool compiled = check_test_tier1_build(executable, source, "tier1_remat", object, rematerialize != 0, path != 0, true, false, NULL, &object_build);
             check_test_expect(test, built && compiled, "the fixture compiles by --tier1, its function Tier 1's");
-            char* cc_arguments[] = { "cc", "-o", linked, object, NULL };
+            char* cc_arguments[] = { BUSTER_TEST_CC, "-o", linked, object, NULL };
             char* cc_text = NULL;
             const bool cc_linked = compiled && check_test_driver_spawn(cc_arguments, &cc_text) == 0;
             free(cc_text);
@@ -1972,7 +1972,7 @@ static void check_test_driver_tier1_rematerialization(CheckTest* test, const cha
             char from_object[256] = { 0 };
             check_test_expect(test, built && check_test_driver_capture(output, actual, sizeof(actual)) && strcmp(actual, expected) == 0, "the executable prints clang's build's output");
             check_test_expect(test, cc_linked && check_test_driver_capture(linked, from_object, sizeof(from_object)) && strcmp(from_object, expected) == 0,
-                              "the object, linked by cc, prints clang's build's output");
+                              "the object, linked by clang, prints clang's build's output");
             const bool decoded = compiled && check_test_tier1_code(test, object, &addresses[rematerialize][path], &zeroing[rematerialize][path]);
             check_test_expect(test, !decoded || (rematerialize != 0 ? addresses[rematerialize][path] != 0 : addresses[rematerialize][path] == 0),
                               rematerialize != 0 ? "the loop recomputes addresses from rip and the frame" : "without rematerialization the loop computes no address");
@@ -2076,7 +2076,7 @@ static void check_test_driver_tier1_frame_scopes(CheckTest* test, const char* cl
 }
 
 // #3149's fixture (check_test_tier1_frame_source), compiled by --tier1 --verify with and without rematerialization, into
-// an executable and into an object that cc links: each prints clang's build's output, and every function's code is
+// an executable and into an object that clang links: each prints clang's build's output, and every function's code is
 // certified. With rematerialization each function under test recomputes its array's address at rsp by rsp's register
 // copy, 3 bytes, where a lea from rsp takes 4, and has no more `lea r64, [rsp]`s than without it (its definitions'
 // own); without it, it has no register copy of rsp.
@@ -2117,7 +2117,7 @@ static void check_test_driver_tier1_frame(CheckTest* test, const char* clang, co
         char linked[512];
         snprintf(output, sizeof(output), "%s/tier1-frame-%u", directory, rematerialize);
         snprintf(object, sizeof(object), "%s/tier1-frame-%u.o", directory, rematerialize);
-        snprintf(linked, sizeof(linked), "%s/tier1-frame-%u-cc", directory, rematerialize);
+        snprintf(linked, sizeof(linked), "%s/tier1-frame-%u-clang", directory, rematerialize);
         CheckTestTier1Build object_build;
         const bool built = check_test_tier1_build(executable, source, "", output, rematerialize != 0, false, false, false, NULL, &builds[rematerialize]);
         const bool compiled = check_test_tier1_build(executable, source, "", object, rematerialize != 0, false, true, false, NULL, &object_build);
@@ -2126,7 +2126,7 @@ static void check_test_driver_tier1_frame(CheckTest* test, const char* clang, co
                                     object_build.code_uncertified == 0,
                           "every function of the frame-address fixture has its code certified");
         char* cc_arguments[] = {
-            "cc",
+            BUSTER_TEST_CC,
             "-o",
             linked,
             object,
@@ -2139,7 +2139,7 @@ static void check_test_driver_tier1_frame(CheckTest* test, const char* clang, co
         char from_object[512] = { 0 };
         check_test_expect(test, built && check_test_driver_capture(output, actual, sizeof(actual)) && strcmp(actual, expected) == 0, "the frame-address fixture's executable prints clang's build's output");
         check_test_expect(test, cc_linked && check_test_driver_capture(linked, from_object, sizeof(from_object)) && strcmp(from_object, expected) == 0,
-                          "the frame-address fixture's object, linked by cc, prints clang's build's output");
+                          "the frame-address fixture's object, linked by clang, prints clang's build's output");
         for (uint32_t f = 0; compiled && f < BUSTER_ARRAY_LENGTH(names); f += 1)
         {
             check_test_expect(test, check_test_tier1_frame_copies(object, names[f], &copies[rematerialize][f], &leas[rematerialize][f]), "each function of the frame-address fixture decodes");

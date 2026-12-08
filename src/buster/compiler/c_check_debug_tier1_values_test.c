@@ -661,7 +661,7 @@ static void check_debug_tier1_values_test(CheckDebugTestTally* tally, const char
         char errors[PATH_MAX + 24];
         snprintf(program, sizeof(program), "%s/dbg_t1_values_link_%u", directory, linker);
         snprintf(errors, sizeof(errors), "%s.err", program);
-        char* arguments[] = { (char*)"cc", (char*)(linker == 0 ? "-fuse-ld=bfd" : "-fuse-ld=lld"), (char*)"-o", program, object, NULL };
+        char* arguments[] = { (char*)BUSTER_TEST_CC, (char*)(linker == 0 ? "-fuse-ld=bfd" : "-fuse-ld=lld"), (char*)"-o", program, object, NULL };
         const bool linked = linker == 2 ? check_debug_test_link_foreign(object, program, errors, arena) : object_test_run(arguments, "/dev/null", errors) == 0;
         check_debug_test_expect(tally, linked, "the optimized value object links through bfd, lld and link-foreign", errors);
         if (linked)
@@ -970,7 +970,7 @@ static void check_debug_tier1_inline_test(CheckDebugTestTally* tally, const char
     check_debug_test_expect(tally, verification.pointer != NULL && strstr(verification.pointer, "No errors.") != NULL,
                             "a -c -g object with dead callees passes llvm-dwarfdump --verify", report);
     snprintf(errors, sizeof(errors), "%s.err", linked);
-    char* link[] = { (char*)"cc", (char*)"-o", linked, object, NULL };
+    char* link[] = { (char*)BUSTER_TEST_CC, (char*)"-o", linked, object, NULL };
     const bool joined = compiled && object_test_run(link, "/dev/null", errors) == 0;
     check_debug_test_expect(tally, joined, "the inline-instance object links", errors);
     snprintf(report, sizeof(report), "%s.t1-gdb", linked);
@@ -1179,7 +1179,7 @@ static void check_debug_tier1_header_test(CheckDebugTestTally* tally, const char
     snprintf(linked, sizeof(linked), "%s/dbg_t1h_linked", directory);
     snprintf(errors, sizeof(errors), "%s.err", linked);
     const bool compiled = written && check_debug_tier1_values_compile(tally, source, NULL, object, variants, "1", true, true, arena);
-    char* link[] = { (char*)"cc", (char*)"-o", linked, object, NULL };
+    char* link[] = { (char*)BUSTER_TEST_CC, (char*)"-o", linked, object, NULL };
     const bool joined = compiled && object_test_run(link, "/dev/null", errors) == 0;
     check_debug_test_expect(tally, joined, "the header-callee object links", errors);
     if (joined)
@@ -1298,7 +1298,7 @@ static void check_debug_tier1_loop_test(CheckDebugTestTally* tally, const char* 
     snprintf(linked, sizeof(linked), "%s/dbg_t1l_linked", directory);
     snprintf(errors, sizeof(errors), "%s.err", linked);
     const bool compiled = written && check_debug_tier1_values_compile(tally, source, NULL, object, variants, "1", true, true, arena);
-    char* link[] = { (char*)"cc", (char*)"-o", linked, object, NULL };
+    char* link[] = { (char*)BUSTER_TEST_CC, (char*)"-o", linked, object, NULL };
     const bool joined = compiled && object_test_run(link, "/dev/null", errors) == 0;
     check_debug_test_expect(tally, joined, "the expanded-loop object links", errors);
     if (joined)

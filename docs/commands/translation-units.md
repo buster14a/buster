@@ -109,7 +109,7 @@ N captured, N dropped, N starts from one`.
 generated programs of 2 to 7 units and one of synth's shape (12 units of 30
 functions), each of whose executables, by `--lanes` 1, 2, 3 and 8, by default
 and by 8 with `--poison-arenas`, and by each path, is the same bytes, runs as
-`clang -O0`'s build does, and defines the symbols `cc`'s link of the units'
+`clang -O0`'s build does, and defines the symbols `clang`'s link of the units'
 objects defines, and each of whose units' `-c` objects is the unit's alone
 (by `--lanes` 1, 2, 3 and 8, by default, by 8 poisoned, and by 8 with
 `--units-memory=1`, whose report must say that at most one lane held memory at
@@ -130,7 +130,7 @@ and by `--lanes` 1, 2, 3 and 8, with `-MD` every other time, each run against
 the same command with `--no-tape`: the same standard error and exit status,
 the same dependency files, each taken unit's object its plain `-c`'s and each
 left unit's today's command's, the units left, by `BUSTER_TEST_TAPE_BAILS`,
-those the path leaves alone, and `cc`'s link of the objects running as the
+those the path leaves alone, and `clang`'s link of the objects running as the
 sources say; and the path's links: commands that link units the path takes,
 units it leaves, both, an assembly file with them, one unit alone, an
 undefined reference, one in a function nothing calls (which only the path's

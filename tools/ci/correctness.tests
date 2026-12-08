@@ -15,7 +15,7 @@ bash tests/work-contracts/run.sh
 == Test runtime fixture roots and catalog contracts [1 CPU]
 # #3629: the same executable consumes private data trees outside the checkout. Mutations must fail, restorations
 # and added cases must pass, and catalogs must preserve required structural coverage without compiled case totals.
-cc -std=c17 -O2 -Wall -Wextra -Werror tools/ci/runtime-fixtures.c -o build/runtime-fixtures
+clang -std=c17 -O2 -Wall -Wextra -Werror tools/ci/runtime-fixtures.c -o build/runtime-fixtures
 build/runtime-fixtures "$BUSTER_COMPILER" "$(command -v clang)" "$PWD"
 == Check unity fixture ownership without rebuilding
 # The existing compiler's dependency graph keeps private fixtures, arbitrary nested includes and test headers in
@@ -24,7 +24,7 @@ build/runtime-fixtures "$BUSTER_COMPILER" "$(command -v clang)" "$PWD"
 # It reads the build's tree. A verified shared product, including a Zen 5 measurement bundle, carries the result
 # from its producer's build tree. BUSTER_PRODUCT points to that installed record.
 if [ -z "${BUSTER_PRODUCT:-}" ]; then
-cc -std=c17 -O2 -Wall -Wextra -Werror -o build/build-regression tools/ci/build_regression.c
+clang -std=c17 -O2 -Wall -Wextra -Werror -o build/build-regression tools/ci/build_regression.c
 build/build-regression --ownership-only "$BUSTER_COMPILER"
 else
 test "$(head -n 1 "$BUSTER_PRODUCT/provenance/ownership")" = passed
@@ -48,7 +48,7 @@ fi
 "$BUSTER_COMPILER" test-calling-convention --cross-check
 == Test the static executables with libc [8 CPUs]
 # Each program bound against the system's static runtime and written as a static executable by 1, 2, 3 and 8
-# lanes and by the writer's exact twins must be the same file, run as cc -static's link of the same object
+# lanes and by the writer's exact twins must be the same file, run as clang -static's link of the same object
 # does, and with --cross-check as lld's does, with as many IRELATIVE relocations and the same TLS segment's
 # alignment and init and fini arrays' sizes.
 "$BUSTER_COMPILER" test-static --cross-check
@@ -397,7 +397,7 @@ musl="$BUSTER_CORPUS/libc/musl"
 "$BUSTER_COMPILER" test-check-units --corpus tests/units/root-image/errors --option --lanes --option 1
 == Test the driver's commands of several source files [8 CPUs]
 # #152: generated programs of several units, and one of synth's shape, compiled by one command into executables
-# that run as clang's builds of them do and define what cc's links of their units' objects do, at every lane count
+# that run as clang's builds of them do and define what clang's links of their units' objects do, at every lane count
 # and by both paths; each unit's -c object its own alone; diagnostics in the command line's order; refusals; and
 # lanes that don't start.
 # #153: changed IDs in the poisoned/debug output comparisons, canonical fatal-prefix diagnostics at 1/2/3/8 lanes
@@ -443,7 +443,7 @@ test "$compiled" -ge 200
 == Test c-testsuite's programs end to end [4 CPUs]
 # #145: each program checked, lowered, compiled by Tier 0 and linked by the direct path, by the vector paths and
 # the scalar twins, these with the identifiers' ids in another order (#153's --id-order), into the same bytes,
-# then run; --cross-check also writes each as an object that cc links, whose functions and objects must be
+# then run; --cross-check also writes each as an object that clang links, whose functions and objects must be
 # clang -O0 -c's (#129). The declared subset must pass. A worker per CPU of the heading's.
 "$BUSTER_COMPILER" test-c-testsuite --cross-check --clang clang --jobs "$BUSTER_PARALLEL_CPUS" --subset tests/c-testsuite/subset.txt build/c-testsuite
 == Test c-testsuite's programs with Tier 1's code [4 CPUs]
@@ -908,7 +908,7 @@ musl="$corpus/libc/musl"
   "$musl"/src/*/*.c "$musl"/src/*/x86_64/*.c
 == Test the object writer
 # --cross-check also lists every object with readelf and llvm-readobj, compares it with GNU as's object of the
-# same unit, and links the test programs with GNU ld, lld, mold and wild (through cc for those that call libc)
+# same unit, and links the test programs with GNU ld, lld, mold and wild (through clang for those that call libc)
 # and runs them.
 "$BUSTER_COMPILER" test-object-writer --cross-check
 == Test the oracle cache

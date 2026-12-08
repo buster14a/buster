@@ -13,7 +13,7 @@ requirements. [Command index](README.md).
   c-testsuite's single-exec programs by the direct path, by both paths, the
   scalar one with its identifiers' ids in another order (#153's `--id-order`),
   into the same bytes, and runs it against its expected output;
-  `--cross-check` also links its `-c` object with `cc`, and compares the
+  `--cross-check` also links its `-c` object with `clang`, and compares the
   functions and objects it defines with `clang -O0 -c`'s (#129,
   `c_lowering_symbols.c`); with `--tier1`, clang's may also have local
   functions that inlining left without code (#2541 step 2), as many as the
@@ -32,7 +32,7 @@ requirements. [Command index](README.md).
   `measure-tier1-programs` measures SQLite and Lua, which the cross-check's
   object, whose callers hold their inlined callees' bodies, can't give (it
   measured 62,350 bytes against 45,748 at `d876a5e0`, 48,365 against 47,293
-  without inlining). That object must link with `cc` and run as the
+  without inlining). That object must link with `clang` and run as the
   cross-check's does; its report is read against it and the symbol
   comparison's Clang object. The cross-check's own object keeps the driver's
   inlining. Unpaired counts and bytes show the portion

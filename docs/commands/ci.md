@@ -527,7 +527,7 @@ there at a time, so everything takes one lock:
   The placement benchmark takes about 90 s
   (`docs/c-checker.md`, "The per-node machinery").
 - The `changes` job's selector is `tools/ci/changes.c`, with those tables:
-  the job builds it with the hosted runner's `cc`, then `--self-test` checks it
+  the job builds it with the hosted runner's `clang`, then `--self-test` checks it
   before it decides, and fails the job (so that `test` runs everything) when
   its tables and the workflow disagree: an output a step reads that it doesn't
   write, a `MEASURE` name that isn't a benchmark or a benchmark no step runs, a
@@ -564,7 +564,7 @@ there at a time, so everything takes one lock:
   stop installing their configuration's one product (`changes_row_policy`). The
   selector doesn't read the row workflow's steps: a change to that file runs
   the steps it gates on `performance`. Run it
-  locally with `cc -std=c17 -O2 -Wall -Wextra -Werror -o /tmp/changes
+  locally with `clang -std=c17 -O2 -Wall -Wextra -Werror -o /tmp/changes
   tools/ci/changes.c && /tmp/changes --self-test` after changing a gate, a
   benchmark's step, the tables, the rows or the shards. Its oracle policy pins the 9700X
   preparation job's `needs` (`[changes, evidence, test, fuzz, prepare-zen5]`),

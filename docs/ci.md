@@ -46,7 +46,7 @@ run with a child's. It alone runs it (the owner's choice on 2026-11-23,
 #2071), on every merge-queue candidate, nightly run and full dispatch. The
 vector row's plain configuration, a pull request's row, runs those commands
 in-process and served alone, as the sanitizer configurations do.
-The installer runs only on disposable hosted runners. GCC remains the `cc`
+The installer runs only on disposable hosted runners. GCC remains an explicit
 oracle for fixtures that require GNU C extensions.
 
 The build pins `-fno-stack-protector` (#916). A distribution's Clang can

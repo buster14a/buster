@@ -226,7 +226,7 @@ static bool foreign_order_test_compile(const char* directory, ForeignTestTally* 
             written = fclose(file) == 0 && written;
         }
         char* arguments[] = {
-            (char*)"cc", (char*)"-O1", (char*)"-fPIC", (char*)"-fno-asynchronous-unwind-tables", (char*)"-fno-unwind-tables",
+            (char*)BUSTER_TEST_CC, (char*)"-O1", (char*)"-fPIC", (char*)"-fno-asynchronous-unwind-tables", (char*)"-fno-unwind-tables",
             (char*)(fixture == 3 ? "-shared" : "-c"), (char*)"-nostdlib", source, (char*)"-o", object, 0,
         };
         const bool compiled = written && object_test_run(arguments, output, errors) == 0;
@@ -260,7 +260,7 @@ static bool foreign_order_test_compile(const char* directory, ForeignTestTally* 
                                     ".section fo_beta,\"aw\",@progbits\n.quad 29\n.section .note.GNU-stack,\"\",@progbits\n") > 0 && written;
             written = fclose(file) == 0 && written;
         }
-        char* arguments[] = { (char*)"cc", (char*)"-c", (char*)"-Wa,-mrelax-relocations=no", source, (char*)"-o", object, 0 };
+        char* arguments[] = { (char*)BUSTER_TEST_CC, (char*)"-c", (char*)"-Wa,-mrelax-relocations=no", source, (char*)"-o", object, 0 };
         const bool compiled = written && object_test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, compiled, "compile original foreign-order entry fixture", source);
         result = compiled && result;

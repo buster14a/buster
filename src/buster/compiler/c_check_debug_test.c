@@ -23,7 +23,7 @@
 //   functions lowered with the entries' source tokens and without them, by both unit ABI batches: the same typed
 //   functions, each entry's token alike by both batches and the function's own, and each call's its callee's.
 // - A unit whose selection keeps no function: emitted with source rows into an empty set, a unit of no functions, by
-//   both paths alike; with --cross-check, linked with -g against a shared library holding its main (cc), into an
+//   both paths alike; with --cross-check, linked with -g against a shared library holding its main (clang), into an
 //   executable that runs, whose DWARF llvm-dwarfdump --verify takes.
 // - Options that fail before they're parsed (a -l without its name), on a link with -g: the usage message, and status 1.
 // - The driver, with --cross-check (gdb and llvm-dwarfdump): the fixture linked with -g by each path into the same
@@ -39,7 +39,7 @@
 //   refuses the weak attribute, before #758, the run says so and leaves the third unit out).
 // - Objects, with --cross-check (#395's -c -g): the fixture's object by each path into the same bytes, whose five DWARF
 //   sections are the -g executable's but at their relocations' fields (zero in the object), and which llvm-dwarfdump
-//   --verify finds no error in; linked by cc through GNU ld and through lld, and by link-foreign from GCC's driver's
+//   --verify finds no error in; linked by clang through GNU ld and through lld, and by link-foreign from GCC's driver's
 //   line, into programs that run, whose DWARF llvm-dwarfdump and gdb read as they read the -g executable's.
 // - Unwind tables, with --cross-check: c_check_unwind_test.c's.
 
@@ -951,7 +951,7 @@ static void check_debug_test_empty(CheckDebugTestTally* tally, const char* direc
     check_debug_test_expect(tally, same, "the empty unit's sections are the same bytes by both paths", path);
 }
 
-// The driver's link with -g of a unit whose selection keeps no function, its main a shared library's (built with cc):
+// The driver's link with -g of a unit whose selection keeps no function, its main a shared library's (built with clang):
 // by each path into the same bytes, which run, with DWARF llvm-dwarfdump --verify finds no error in.
 static void check_debug_test_library_main(CheckDebugTestTally* tally, const char* directory, Arena* arena)
 {
@@ -968,9 +968,9 @@ static void check_debug_test_library_main(CheckDebugTestTally* tally, const char
     snprintf(search, sizeof(search), "-L%s", directory);
     snprintf(environment, sizeof(environment), "LD_LIBRARY_PATH=%s", directory);
     static const char text[] = "int main(void)\n{\n    return 0;\n}\n";
-    char* compile[] = { (char*)"cc", (char*)"-shared", (char*)"-fPIC", (char*)"-o", library, library_source, 0 };
+    char* compile[] = { (char*)BUSTER_TEST_CC, (char*)"-shared", (char*)"-fPIC", (char*)"-o", library, library_source, 0 };
     const bool made = foreign_test_write(library_source, text, sizeof(text) - 1) && object_test_run(compile, "/dev/null", library_errors) == 0;
-    check_debug_test_expect(tally, made, "cc builds a shared library whose main the unit without functions takes", library_errors);
+    check_debug_test_expect(tally, made, "clang builds a shared library whose main the unit without functions takes", library_errors);
     String8 files[2] = { 0 };
     char outputs[2][PATH_MAX];
     for (uint32_t path = 0; made && path < 2; path += 1)
@@ -1336,7 +1336,7 @@ static bool check_debug_test_link_foreign(const char* object, const char* progra
     return linked;
 }
 
-// The driver with -c -g (#395), by each path, and what llvm-dwarfdump and gdb read of its object linked by cc, through
+// The driver with -c -g (#395), by each path, and what llvm-dwarfdump and gdb read of its object linked by clang, through
 // GNU ld and lld, and by link-foreign, from GCC's driver's line: the unit -g's executable has (check_debug_test_driver
 // made it, dbg_rows), relocated, in programs that run and read alike.
 static void check_debug_test_objects(CheckDebugTestTally* tally, const char* directory, Arena* arena)
@@ -1370,7 +1370,7 @@ static void check_debug_test_objects(CheckDebugTestTally* tally, const char* dir
     object_test_run(verify, report, "/dev/null");
     const String8 verified = foreign_test_read(arena, report);
     check_debug_test_expect(tally, verified.pointer != 0 && strstr(verified.pointer, "No errors.") != 0, "llvm-dwarfdump --verify finds no error in the object", report);
-    // cc through GNU ld and lld, then link-foreign.
+    // clang through GNU ld and lld, then link-foreign.
     static const char* const linkers[] = { "-fuse-ld=bfd", "-fuse-ld=lld" };
     for (uint32_t l = 0; files[0].pointer != 0 && l < BUSTER_ARRAY_LENGTH(linkers) + 1; l += 1)
     {
@@ -1381,14 +1381,14 @@ static void check_debug_test_objects(CheckDebugTestTally* tally, const char* dir
         bool linked = false;
         if (l < BUSTER_ARRAY_LENGTH(linkers))
         {
-            char* arguments[] = { (char*)"cc", (char*)linkers[l], (char*)"-o", program, objects[0], 0 };
+            char* arguments[] = { (char*)BUSTER_TEST_CC, (char*)linkers[l], (char*)"-o", program, objects[0], 0 };
             linked = object_test_run(arguments, "/dev/null", errors) == 0;
         }
         else
         {
             linked = check_debug_test_link_foreign(objects[0], program, errors, arena);
         }
-        check_debug_test_expect(tally, linked, l == 0 ? "cc links the object through GNU ld" : l == 1 ? "cc links the object through lld" : "link-foreign links the object", errors);
+        check_debug_test_expect(tally, linked, l == 0 ? "clang links the object through GNU ld" : l == 1 ? "clang links the object through lld" : "link-foreign links the object", errors);
         char* run[] = { program, 0 };
         check_debug_test_expect(tally, linked && object_test_run(run, "/dev/null", "/dev/null") == 0, "the linked fixture runs and returns 0", program);
         if (linked)

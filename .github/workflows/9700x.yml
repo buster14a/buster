@@ -160,7 +160,7 @@ jobs:
           persist-credentials: false
 
       - name: Build the selector and check it against this workflow and the sources
-        # tools/ci/changes.c, built with the runner's cc in about a second: its self-test checks its tables against the
+        # tools/ci/changes.c, built with the runner's clang in about a second: its self-test checks its tables against the
         # workflow (each output a step reads, each MEASURE name, each gated step changed alone) and the sources (each
         # pattern's alternatives and units), and its decisions on fixtures. When it fails, so does this job, and the remaining jobs do not run.
         # So do the hosted rows' shard costs (tools/ci/costs.c, #2031): its self-test, then every row's table in
@@ -176,11 +176,11 @@ jobs:
           flags=(-std=c17 -O2 -Wall -Wextra -Werror)
           compiles=()
           for tool in nightly costs rerun; do
-              cc "${flags[@]}" -fno-strict-aliasing "tools/ci/$tool.c" -o "$RUNNER_TEMP/$tool" &
+              clang "${flags[@]}" -fno-strict-aliasing "tools/ci/$tool.c" -o "$RUNNER_TEMP/$tool" &
               compiles+=("$!")
           done
-          cc "${flags[@]}" -o "$RUNNER_TEMP/changes" tools/ci/changes.c
-          cc "${flags[@]}" -fno-strict-aliasing tools/ci/qualification.c -o "$RUNNER_TEMP/qualification"
+          clang "${flags[@]}" -o "$RUNNER_TEMP/changes" tools/ci/changes.c
+          clang "${flags[@]}" -fno-strict-aliasing tools/ci/qualification.c -o "$RUNNER_TEMP/qualification"
           for pid in "${compiles[@]}"; do wait "$pid"; done
           "$RUNNER_TEMP/changes" --self-test
           "$RUNNER_TEMP/costs" --self-test --root .

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // The 9700X workflow's selector: what a pull request's job runs on the 9700X, from the files the merge changes and the
-// workflow's steps it changes. The `changes` job (.github/workflows/9700x.yml) builds it with the hosted runner's cc,
+// workflow's steps it changes. The `changes` job (.github/workflows/9700x.yml) builds it with the hosted runner's clang,
 // checks it (--self-test) and runs it:
 //
 //   changes --event pull_request --files LIST --base-workflow BASE.yml --workflow HEAD.yml [--root DIR] [--output FILE]
