@@ -108,14 +108,25 @@ static uint32_t check_data_declared_index(const CheckDataPrepared* prepared, uin
 // A declared object's alignment past its type's, its log2 (CheckDataObject.alignment_log2): its declarations' largest
 // alignment attribute's (`attribute`, its log2 plus 1, 0 for none), or without one at least 16 bytes for an array of 16
 // bytes or more, as the x86-64 psABI and clang align a global array (type_large_array, #978); a compound literal its
-// type's alone.
+// type's alone. Any other takes at least its element type's natural alignment, past every aligned typedef and array:
+// an aligned typedef that lowers its type's alignment lowers only what an access through it assumes, and clang places
+// the object, as another unit declaring it with the plain type assumes, at the natural one (#4484, as the tape path's
+// tape_cc_object_align).
 static uint8_t check_data_declared_alignment(const CheckInput* input, const TypeTable* types, uint32_t object, TypeId type, uint8_t attribute)
 {
+    const bool compound = check_input_bit(input->declaration_bits, object - 1, BUSTER_CHECK_BITS_COMPOUND);
     uint8_t result = attribute != 0 ? (uint8_t)(attribute - 1) : 0;
-    if (attribute == 0 && !check_input_bit(input->declaration_bits, object - 1, BUSTER_CHECK_BITS_COMPOUND) && type_large_array(types, type))
+    if (attribute == 0 && !compound && type_large_array(types, type))
     {
         result = 4;
     }
+    TypeId element = type_strip_aligned(types, type);
+    while (type_kind_is_array(type_kind(types, element)))
+    {
+        element = type_strip_aligned(types, type_element(types, element));
+    }
+    const uint32_t natural = compound ? 0 : type_alignment_log2(types, element);
+    result = natural > result ? (uint8_t)natural : result;
     return result;
 }
 
