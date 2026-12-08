@@ -363,14 +363,37 @@ static inline void tape_cc_spill_before_branch(TapeCC* cc)
     }
 }
 
+// An operator that finds either stack full (#4485): the unit leaves, the operator is dropped, and so is the value
+// above the value stack's limit, which the dropped operator would have consumed. A bail doesn't stop the expression,
+// whose operands go on being pushed unchecked (tape_expr_push_ident), so this keeps the value stack at most one past
+// the limit, under the margin a reduction's scratch slots take; a dropped operand leaves no operator without its own.
+// The value is discarded, not just popped: an element's address left in a register would hold it for good, and with
+// every temporary held the allocator would hand out one a pending operand has.
+static __attribute__((noinline, cold)) void tape_cc_push_op_full(TapeCC* cc)
+{
+    TapeValue* const limit = cc->values + BUSTER_TAPE_VALUE_STACK - 8u;
+    if (cc->vtop >= limit)
+    {
+        tape_cc_bail(cc, "an expression with too many operands for the path");
+        BUSTER_TAPE_STREAM_DISCARD(cc, cc->vtop);
+        tape_cc_discard(cc, cc->vtop);
+        cc->vtop -= 1;
+    }
+    else
+    {
+        tape_cc_bail(cc, "an expression nested too deep for the path");
+    }
+}
+
 static inline void tape_cc_push_op(TapeCC* cc, TapeOp op)
 {
     // The operand after an operator, or an expression's first, starts with no operation of its own (#3820).
     cc->last = 0;
     TapeOp* const top = cc->otop + 1;
-    if (__builtin_expect(top >= cc->ops + BUSTER_TAPE_OP_STACK - 1u, 0))
+    // The operand an operator waits for comes next: the value stack must have room for it and a reduction's scratch.
+    if (__builtin_expect(top >= cc->ops + BUSTER_TAPE_OP_STACK - 1u || cc->vtop >= cc->values + BUSTER_TAPE_VALUE_STACK - 8u, 0))
     {
-        tape_cc_bail(cc, "an expression nested too deep for the path");
+        tape_cc_push_op_full(cc);
     }
     else
     {
@@ -1298,11 +1321,15 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
     const TapeObjSym* const symbol = compiled->syms + sym;
     uint32_t calls = compiled->sym_calls[sym] | BUSTER_TAPE_CALL_ASKED;
     const CTapeRequest* const request = cc->request;
+    // Whether the name is one of the unit's library builtins: the driver's answer where it gives one (none under
+    // -fno-builtin, nor of a name -fno-builtin-NAME names, #4251), else every name below is taken for one.
+    bool library = true;
     if ((symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) == 0 && symbol->ident != 0 && symbol->name == 0 && request != NULL &&
         request->feature_query != NULL)
     {
         const uint32_t marks = request->feature_query(request->feature_context, C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS,
                                                       (const uint8_t*)tape_ident_text(cc->tape->names, symbol->ident), tape_ident_length(cc->tape->names, symbol->ident));
+        library = (marks & BUSTER_C_TAPE_LIBRARY_BUILTIN) != 0;
         calls |= ((marks & BUSTER_C_TAPE_LIBRARY_PURE) != 0 ? BUSTER_TAPE_CALL_PURE : 0u) | ((marks & BUSTER_C_TAPE_LIBRARY_NORETURN) != 0 ? BUSTER_TAPE_CALL_NORETURN : 0u);
         // (A declared format attribute keeps its mark; a nonnull-only record of glibc's fprintf, vfprintf or fscanf
         // doesn't hide the library's, #4382.)
@@ -1316,9 +1343,10 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
             calls |= BUSTER_TAPE_CALL_FORMAT;
         }
     }
-    if ((symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) == 0 && symbol->ident != 0 && symbol->name == 0)
+    if ((symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) == 0 && symbol->ident != 0 && symbol->name == 0 && library)
     {
-        // The library's absolute value functions, by their names (#3820).
+        // The library's absolute value functions, by their names (#3820), where they are builtins: clang's
+        // -Wabsolute-value asks the declaration's builtin.
         static const char* const absolutes[] = { "abs", "labs", "llabs", "fabs", "fabsf", "fabsl" };
         const char* const text = tape_ident_text(cc->tape->names, symbol->ident);
         const uint32_t length = tape_ident_length(cc->tape->names, symbol->ident);
@@ -3621,6 +3649,17 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
 // ---------------------------------------------------------------------------------------------------------------------
 // Operators.
 
+// A conditional's arm that is a local's address (a pointer's ADDR_LOCAL, or an array object that decays to one). The
+// join keeps no kind for such an arm, so the arm sets cc->stack_arm where it is seen, before it is loaded into a
+// register; a return of a pointer that reads it refuses (-Wreturn-stack-address, #4331), a conditional that isn't
+// returned doesn't.
+static __attribute__((noinline)) bool tape_cc_stack_arm(TapeCC* cc, const TapeValue* v)
+{
+    const uint32_t cls = tape_cc_class(cc, v->type);
+
+    return (cls == TAPE_CLASS_PTR && v->kind == TAPE_VALUE_ADDR_LOCAL) || (cls == TAPE_CLASS_ARRAY && v->kind == TAPE_VALUE_LOCAL);
+}
+
 // A conditional whose condition is a constant: the arm that is its value, `v`, converted to the type the two arms
 // make together (`(0 ? 1u : i)` is an unsigned int, `(1 ? f : 3)` a float, `(1 ? 1 : (__int128)0)` an __int128). The
 // other arm's code isn't kept; its decayed type, class and whether it was a null pointer constant are, and the arms
@@ -4001,6 +4040,13 @@ static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32
         // (An operand a cast made is another expression to clang, even where the cast ends at the object's type.)
         tape_cc_bail_warning(cc, "a comparison of an object with itself (-Wtautological-compare)");
     }
+    // Two arrays compared, as objects rather than their addresses: clang's array comparison (#4331), whatever their
+    // identity. A string literal's is -Wstring-compare's, and the operands are the top two values, not yet decayed.
+    if (__builtin_expect(tape_cc_class(cc, a->type) == TAPE_CLASS_ARRAY && tape_cc_class(cc, b->type) == TAPE_CLASS_ARRAY, 0) &&
+        !tape_cc_string_address(cc, a) && !tape_cc_string_address(cc, b))
+    {
+        tape_cc_bail_warning(cc, "a comparison of two arrays (-Wtautological-compare)");
+    }
     if (__builtin_expect(((left | right) & (BUSTER_TAPE_LAST_FROM_FLOAT | BUSTER_TAPE_LAST_FROM_DOUBLE)) != 0, 0) && (token == TAPE_EQ || token == TAPE_NE))
     {
         tape_cc_float_cast_compare(cc, a, b, left);
@@ -4283,6 +4329,10 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                 TapeValue* const x = cc->vtop - 1;
                 TapeValue* const y = cc->vtop;
                 const uint32_t xr = op.c & 0xffu;
+                if (__builtin_expect(tape_cc_stack_arm(cc, y), 0))
+                {
+                    cc->stack_arm = true;
+                }
                 const uint32_t cx = (op.c >> 8) & 0xffu;
                 const uint32_t x_type = x->type;
                 uint32_t cy = tape_cc_decay(cc, y);
@@ -4673,10 +4723,11 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_close_paren
                 const uint32_t equality = ((last >> 10) | (last >> 11)) & 1u & ~(flags >> 1);
                 cc->last = (last & BUSTER_TAPE_LAST_THROUGH_PARENS & ~((flags & BUSTER_TAPE_OP_COMMA) * BUSTER_TAPE_LAST_SIGN_BITS)) | (equality * BUSTER_TAPE_LAST_PAREN_EQ);
             }
-            // A comma at their level makes the value no object (#3820).
+            // A comma at their level makes the value no object (#3820), and marks it a comma's (#4514).
             if (__builtin_expect((cc->otop->flags & BUSTER_TAPE_OP_COMMA) != 0, 0))
             {
                 tape_cc_comma_value(cc, cc->vtop);
+                cc->last |= BUSTER_TAPE_LAST_COMMA;
             }
             cc->otop -= 1;
             state = TAPE_EXPR_OPERATOR;
@@ -4987,6 +5038,10 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
         else
         {
             // The first arm's value into the register the result will have; a jump over the second arm.
+            if (__builtin_expect(tape_cc_stack_arm(cc, x), 0))
+            {
+                cc->stack_arm = true;
+            }
             const uint32_t cls = tape_cc_decay(cc, x);
             // Its constant's summary, for the result's conversions (#3820).
             const uint32_t arms = __builtin_expect(BUSTER_TAPE_CONVERSION_SUSPECT(x, cls, TAPE_CLASS_VOID, 0u), 0) ? tape_cc_arm_summary(cc, x, cls) : 0u;
@@ -5106,6 +5161,25 @@ static __attribute__((noinline, cold)) void tape_cc_bounds_check(TapeCC* cc, con
         {
             tape_cc_bail_warning(cc, "a constant subscript outside its array (-Warray-bounds)");
         }
+    }
+}
+
+// Clang's -Warray-bounds for a constant subscript of a pointer, or of an array without a bound the check reads (an
+// incomplete, a zero-length one, a flexible array member's emulation), which the full pipeline gives
+// (check_common_bounds_unbounded, #4461): the next element's end past the 64-bit address space, where the index is
+// unsigned or not negative. tape_cc_index calls it where (index + 1) * size passes 64 bits, the index's `cls` before a
+// 128-bit one's narrowing (`wide`), whose value past 64 bits left already. Wider than clang, as tape_cc_bounds_check
+// is: the full pipeline decides the operands it doesn't check (a cast's, a condition's, an initializer list's) and a
+// cast's array base, whose bound it scales.
+static __attribute__((noinline, cold)) void tape_cc_bounds_pointer(TapeCC* cc, const TapeValue* index, uint32_t cls, bool wide, uint64_t size)
+{
+    const uint32_t bits = tape_class_sizes[cls] * 8u;
+    const uint64_t value = (uint64_t)index->imm & (bits < 64u && !wide ? (UINT64_C(1) << bits) - 1u : UINT64_MAX);
+    const bool negative = tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) && index->imm < 0;
+    const unsigned __int128 next = wide ? (unsigned __int128)value + 1u : (unsigned __int128)(uint64_t)(value + 1u);
+    if (!negative && ((next * size) >> 64) != 0 && tape_cc_diagnosed(cc))
+    {
+        tape_cc_bail_warning(cc, "a constant subscript past a pointer's last possible element (-Warray-bounds)");
     }
 }
 
@@ -5421,10 +5495,11 @@ static __attribute__((noinline, cold)) void tape_cc_offsetof_variable(TapeCC* cc
 // An identifier `ident` whose binding isn't a constant, a local or a global of this module. `called`: its `(` follows.
 static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, TapeValue* v, uint32_t ident, bool called)
 {
+    // An operand comes after an operator's push, which bounds the stack (tape_cc_push_op): `v` is at most the limit,
+    // inside the stack, and is kept, so that the operators waiting under it each still find their operands (#4485).
     if (v >= cc->values + BUSTER_TAPE_VALUE_STACK - 8u)
     {
         tape_cc_bail(cc, "an expression with too many operands for the path");
-        cc->vtop = cc->values + 8;
     }
     switch (v->kind)
     {
@@ -5548,7 +5623,11 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
     TapeValue* const v = cc->vtop + 1;
     if (v >= cc->values + BUSTER_TAPE_VALUE_STACK - 8u)
     {
+        // `v` is inside the stack (tape_cc_push_op bounds it), and the operator waiting for it still finds an operand
+        // when the expression ends here: a reduction one short would read under the stack (#4485).
         tape_cc_bail(cc, "an expression with too many operands for the path");
+        *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+        cc->vtop = v;
         return TAPE_EXPR_END;
     }
     switch (kind)
@@ -6230,8 +6309,8 @@ static __attribute__((noinline)) void tape_cc_pairs_of(const uint8_t* kinds, uin
 static inline __attribute__((always_inline)) void tape_expr_push_ident(TapeCC* cc, uint32_t ident, bool called)
 {
     // The binding's 16 bytes moved whole: a copy by fields would store them in pieces that a later load of the
-    // payload spans, which waits for the stores to retire. The stack's depth is bounded by the operators' (every
-    // operand but a call's arguments, counted at their commas, comes after one).
+    // payload spans, which waits for the stores to retire. The stack's depth is bounded at the operators' pushes
+    // (tape_cc_push_op): every operand but a call's arguments, counted at their commas, comes after one.
     TapeValue* const v = cc->vtop + 1;
     const TapeValue* const binding = cc->bindings + ident;
     const __m128i raw = _mm_loadu_si128((const __m128i*)binding);

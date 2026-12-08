@@ -336,7 +336,7 @@ static bool foreign_driver_test_compile(ForeignTestTally* tally, const char* dir
         snprintf(output, sizeof(output), "%s/%s_compile.out", directory, fixture->name);
         snprintf(errors, sizeof(errors), "%s/%s_compile.err", directory, fixture->name);
         char* arguments[] = {
-            (char*)"cc",
+            (char*)BUSTER_TEST_CC,
             (char*)"-c",
             (char*)"-fPIC",
             source,
@@ -390,7 +390,7 @@ static bool foreign_driver_test_compile(ForeignTestTally* tally, const char* dir
         snprintf(output, sizeof(output), "%s/fdriver_dso_%u.out", directory, d);
         snprintf(errors, sizeof(errors), "%s/fdriver_dso_%u.err", directory, d);
         char* arguments[] = {
-            (char*)"cc",
+            (char*)BUSTER_TEST_CC,
             (char*)"-shared",
             (char*)"-nostdlib",
             soname,
@@ -412,7 +412,7 @@ static bool foreign_driver_test_compile(ForeignTestTally* tally, const char* dir
         snprintf(output, sizeof(output), "%s/fdriver_clash_%u.out", directory, k);
         snprintf(errors, sizeof(errors), "%s/fdriver_clash_%u.err", directory, k);
         char* arguments[] = {
-            (char*)"cc",
+            (char*)BUSTER_TEST_CC,
             (char*)"-shared",
             (char*)"-nostdlib",
             (char*)"-Wl,-soname,libfdriver_clash.so",
@@ -1871,7 +1871,7 @@ static bool foreign_driver_test_large(ForeignTestTally* tally, const char* direc
     snprintf(output, sizeof(output), "%s/fdriver_large_compile.out", directory);
     snprintf(errors, sizeof(errors), "%s/fdriver_large_compile.err", directory);
     char* arguments[] = {
-        (char*)"cc",
+        (char*)BUSTER_TEST_CC,
         (char*)"-c",
         (char*)"-fPIC",
         source,
@@ -2114,7 +2114,7 @@ static void foreign_driver_test_threads(ForeignTestTally* tally, const char* dir
     snprintf(output, sizeof(output), "%s/fdriver_threads.out", directory);
     snprintf(errors, sizeof(errors), "%s/fdriver_threads.err", directory);
     char* compile[] = {
-        (char*)"cc",
+        (char*)BUSTER_TEST_CC,
         (char*)"-shared",
         (char*)"-fPIC",
         (char*)"-O1",
@@ -2711,7 +2711,7 @@ static void foreign_driver_test_tls_definition(ForeignTestTally* tally, const ch
             snprintf(output, sizeof(output), "%s/%s_%u_compile.out", directory, sources[f].name, debug);
             snprintf(errors, sizeof(errors), "%s/%s_%u_compile.err", directory, sources[f].name, debug);
             char* arguments[] = {
-                (char*)"cc",
+                (char*)BUSTER_TEST_CC,
                 (char*)"-c",
                 (char*)"-fPIC",
                 (char*)"-fno-stack-protector",

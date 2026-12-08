@@ -27,5 +27,9 @@ long run(long value)
     result += (long)sizeof(array[5]);
     result += &array[3] == array + 3;
     result += elements[1] - elements[0] == 4;
+    // A pointer's subscripts clang's -Warray-bounds leaves (#4461): a 64-bit ~0 wraps, a byte's element, a negative index.
+    const int* const second = array + 1;
+    const char* const bytes = (const char*)&array[2];
+    result += second[0xffffffffffffffffUL] - array[0] + bytes[-sizeof(int)] - 7 + second[-1] - 6;
     return result;
 }

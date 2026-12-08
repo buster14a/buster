@@ -3,7 +3,7 @@
 //
 // GNU's constructor, destructor and weak attributes in -c's objects and the direct path's executables (#147), on an
 // original fixture, against clang's: each symbol's binding (check_test_visibility_symbol's reader of the objects), the
-// programs' output (the constructors' order before main and the destructors' after it) from cc's links of clang's object
+// programs' output (the constructors' order before main and the destructors' after it) from clang's links of the object
 // and both checker paths' objects, which must be the same bytes, and from the direct path's executables of both paths;
 // and the same links with a strong definition in another object, which the weak definitions must give way to; and the
 // prioritized entries' sections in clang's order, by priority. Include after c_check_visibility_driver_test.c and the

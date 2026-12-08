@@ -427,6 +427,31 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "an atomic object's alignment after a layout annotation",
         .loud_too = true,
     },
+    // clang's -Wmain warnings (#4383): each leaves with warnings on, and stays under -w, where the full pipeline is silent.
+    {
+        .name = "a variable named main with external linkage",
+        .source_path = "tests/tape/library-redeclaration/main-object.c",
+        .reason = "a variable named main with external linkage (-Wmain)",
+        .loud = true,
+    },
+    {
+        .name = "a static main (-Wmain)",
+        .source_path = "tests/tape/library-redeclaration/main-static.c",
+        .reason = "a static, variadic or one-parameter main (-Wmain)",
+        .loud = true,
+    },
+    {
+        .name = "a variadic main (-Wmain)",
+        .source_path = "tests/tape/library-redeclaration/main-variadic.c",
+        .reason = "a static, variadic or one-parameter main (-Wmain)",
+        .loud = true,
+    },
+    {
+        .name = "a main with one parameter (-Wmain)",
+        .source_path = "tests/tape/library-redeclaration/main-one-param.c",
+        .reason = "a static, variadic or one-parameter main (-Wmain)",
+        .loud = true,
+    },
     {
         .name = "a nonconstant comma operand in a file-scope initializer",
         .source_path = "tests/tape/constant-initializers/comma-object.c",
@@ -905,6 +930,138 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "the address of a parameter returned (-Wreturn-stack-address)",
+        .source_path = "tests/tape/strictness-4331/return-parameter-address.c",
+        .reason = "-Wreturn-stack-address",
+        .loud = true,
+    },
+    {
+        .name = "an array's decay returned (-Wreturn-stack-address)",
+        .source_path = "tests/tape/strictness-4331/return-array-decay.c",
+        .reason = "-Wreturn-stack-address",
+        .loud = true,
+    },
+    {
+        .name = "a compound literal's address returned (-Wreturn-stack-address)",
+        .source_path = "tests/tape/strictness-4331/return-compound-literal.c",
+        .reason = "-Wreturn-stack-address",
+        .loud = true,
+    },
+    {
+        .name = "a cast of a local's address returned (-Wreturn-stack-address)",
+        .source_path = "tests/tape/strictness-4331/return-cast-address.c",
+        .reason = "-Wreturn-stack-address",
+        .loud = true,
+    },
+    {
+        .name = "a conditional's local address returned (-Wreturn-stack-address)",
+        .source_path = "tests/tape/strictness-4331/return-conditional-address.c",
+        .reason = "-Wreturn-stack-address",
+        .loud = true,
+    },
+    {
+        .name = "a statement expression's local address returned (-Wreturn-stack-address)",
+        .source_path = "tests/tape/strictness-4331/return-statement-expression-address.c",
+        .reason = "-Wreturn-stack-address",
+        .loud = true,
+    },
+    {
+        .name = "a local string array returned (-Wreturn-stack-address)",
+        .source_path = "tests/tape/strictness-4331/return-string-array.c",
+        .reason = "-Wreturn-stack-address",
+        .loud = true,
+    },
+    {
+        .name = "an if's empty body (-Wempty-body)",
+        .source_path = "tests/tape/strictness-4331/empty-if-body.c",
+        .reason = "-Wempty-body",
+        .loud = true,
+    },
+    {
+        .name = "an if's parenthesized empty body (-Wempty-body)",
+        .source_path = "tests/tape/strictness-4331/empty-if-parenthesized-body.c",
+        .reason = "-Wempty-body",
+        .loud = true,
+    },
+    {
+        .name = "a while's empty body before a block (-Wempty-body)",
+        .source_path = "tests/tape/strictness-4331/empty-while-before-block.c",
+        .reason = "-Wempty-body",
+        .loud = true,
+    },
+    {
+        .name = "an if's empty body on its own line (-Wempty-body, wider than the full pipeline)",
+        .source_path = "tests/tape/strictness-4331/empty-if-own-line-body.c",
+        .reason = "-Wempty-body",
+        .loud = true,
+    },
+    {
+        .name = "a switch's empty body (-Wempty-body)",
+        .source_path = "tests/tape/strictness-4331/empty-switch-body.c",
+        .reason = "-Wempty-body",
+        .loud = true,
+    },
+    {
+        .name = "a switch's empty body before an else (-Wempty-body)",
+        .source_path = "tests/tape/strictness-4331/empty-switch-body-before-else.c",
+        .reason = "-Wempty-body",
+        .loud = true,
+    },
+    {
+        .name = "a statement expression's if without an else and an empty body (-Wempty-body)",
+        .source_path = "tests/tape/strictness-4331/empty-if-statement-expression-body.c",
+        .reason = "-Wempty-body",
+        .loud = true,
+    },
+    {
+        .name = "char * compared with unsigned char * (-Wcompare-distinct-pointer-types)",
+        .source_path = "tests/tape/strictness-4331/compare-distinct-pointer-types.c",
+        .reason = "-Wcompare-distinct-pointer-types",
+        .loud = true,
+    },
+    {
+        .name = "struct pointers of distinct types compared (-Wcompare-distinct-pointer-types)",
+        .source_path = "tests/tape/strictness-4331/compare-distinct-struct-pointers.c",
+        .reason = "-Wcompare-distinct-pointer-types",
+        .loud = true,
+    },
+    {
+        .name = "function pointers with distinct results compared (-Wcompare-distinct-pointer-types)",
+        .source_path = "tests/tape/strictness-4331/compare-distinct-function-pointers.c",
+        .reason = "-Wcompare-distinct-pointer-types",
+        .loud = true,
+    },
+    {
+        .name = "void * compared relationally with an int pointer (-Wcompare-distinct-pointer-types)",
+        .source_path = "tests/tape/strictness-4331/compare-void-pointer-relational.c",
+        .reason = "-Wcompare-distinct-pointer-types",
+        .loud = true,
+    },
+    {
+        .name = "pointers to arrays of distinct lengths compared (-Wcompare-distinct-pointer-types)",
+        .source_path = "tests/tape/strictness-4331/compare-distinct-array-pointers.c",
+        .reason = "-Wcompare-distinct-pointer-types",
+        .loud = true,
+    },
+    {
+        .name = "two local arrays compared for equality (-Wtautological-compare)",
+        .source_path = "tests/tape/strictness-4331/compare-local-arrays.c",
+        .reason = "-Wtautological-compare",
+        .loud = true,
+    },
+    {
+        .name = "two file-scope arrays compared for equality (-Wtautological-compare)",
+        .source_path = "tests/tape/strictness-4331/compare-file-scope-arrays.c",
+        .reason = "-Wtautological-compare",
+        .loud = true,
+    },
+    {
+        .name = "two local arrays compared relationally (-Wtautological-compare)",
+        .source_path = "tests/tape/strictness-4331/compare-local-arrays-relational.c",
+        .reason = "-Wtautological-compare",
+        .loud = true,
+    },
+    {
         .name = "a pointer to a vector of other elements (-Wincompatible-pointer-types, an error -w keeps)",
         .source = "typedef long long v2 __attribute__((vector_size(16)));\ntypedef int v4 __attribute__((vector_size(16)));\nstatic long first(const v2* p)\n{\n    return (*p)[0];\n}\n"
                   "long run(long x)\n{\n    v4 a = { (int)x, 1, 2, 3 };\n    return first(&a);\n}\n",
@@ -1283,6 +1440,80 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "-Wconstant-conversion",
     },
     {
+        .name = "a decimal constant as wide as a signed char in a list whose braces are elided, which clang's context reads at the list's first element (#4514, -Wconstant-conversion)",
+        .source = "struct S { signed char a, b; };\nstatic struct S s[] = { 1, 226 };\nlong run(long x)\n{\n    return x + s[0].b;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char in an inner array whose braces are elided (#4514, -Wconstant-conversion)",
+        .source = "static signed char t[2][2] = { 1, 226, 3, 4 };\nlong run(long x)\n{\n    return x + t[0][1];\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char member of a member record whose braces are elided (#4514, -Wconstant-conversion)",
+        .source = "struct O { struct I { signed char a; } i; };\nstatic struct O o = { 226 };\nlong run(long x)\n{\n    return x + o.i.a;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char an anonymous record's member takes without braces (#4514, -Wconstant-conversion)",
+        .source = "struct S { struct { signed char x; }; };\nstatic struct S s = { 200 };\nlong run(long x)\n{\n    return x + s.x;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char that a designator of two steps puts in its sub-object (#4514, -Wconstant-conversion)",
+        .source = "struct S { signed char a, b; };\nstatic struct S s[2] = { [1].b = 226 };\nlong run(long x)\n{\n    return x + s[1].b;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char that a member designator gives a record without braces (#4514, -Wconstant-conversion)",
+        .source = "struct O { struct I { signed char c; } in; };\nstatic struct O o = { .in = 226 };\nlong run(long x)\n{\n    return x + o.in.c;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char, a local's element whose record's braces are elided (#4514, -Wconstant-conversion)",
+        .source = "long run(long x)\n{\n    struct S { signed char a, b; } s[] = { x, 226 };\n    return x + s[0].b;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char, a compound literal's element whose record's braces are elided (#4514, -Wconstant-conversion)",
+        .source = "struct S { signed char a, b; };\nlong run(long x)\n{\n    struct S* p = (struct S[]){ 1, 226 };\n    return x + p->b;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char that a comma makes a brace's element, which clang checks at the comma (#4514, -Wconstant-conversion)",
+        .source = "static long g(void)\n{\n    return 1;\n}\nlong run(long x)\n{\n    signed char t[] = { ((g(), 226)) };\n    return x + t[0];\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a short, a brace's own element: only a character type is quiet there (#4514, -Wconstant-conversion)",
+        .source = "static short t[] = { 1, 40000 };\nlong run(long x)\n{\n    return x + t[1];\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant wider than a brace's own signed char element (#4514, -Wconstant-conversion)",
+        .source = "long run(long x)\n{\n    signed char t[] = { 1, 256 };\n    return x + t[1];\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a negative constant wider than a brace's own signed char element (#4514, -Wconstant-conversion)",
+        .source = "static signed char t[] = { 1, -129 };\nlong run(long x)\n{\n    return x + t[1];\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a decimal constant as wide as a signed char in a scalar's braces inside a list: clang's conversion is quiet there, but it warns of the braces (-Wbraced-scalar-init), which the path doesn't say (#4514)",
+        .source = "struct S { signed char a; };\nstatic struct S s = { { 200 } };\nlong run(long x)\n{\n    return x + s.a;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a narrowing value inside a group of signed char initializers (256: a brace's own element takes 255 quietly, #4514)",
+        .source = "signed char bytes[] = { 0,1,2,3,4,5,6,7,256,9,10,11,12,13,14,15, };\n",
+    },
+    {
+        .name = "a value as wide as a signed char inside a group of sixteen whose list's braces are elided (-Wconstant-conversion, #4514)",
+        .source = "signed char rows[2][16] = { 0,1,2,3,4,5,6,7,128,9,10,11,12,13,14,15, };\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
         .name = "a decimal constant made a signed char of its width as the eighth argument, the first on the stack (-Wconstant-conversion)",
         .source = "static long f(int a, int b, int c, int d, int e, int g, int h, signed char x)\n{\n    return a + b + c + d + e + g + h + x;\n}\n"
                   "long run(long x)\n{\n    return x + f(1, 2, 3, 4, 5, 6, 7, 226);\n}\n",
@@ -1299,10 +1530,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "static long f(int a, int b, int c, int d, int e, int g, int h, int i, int j, int k, int l, int m, int n, int o, short p, short q)\n{\n    return a + b + c + d + e + g + h + i + j + k + l + m + n + o + p + q;\n}\n"
                   "long run(long x)\n{\n    return x + f(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0x8000, 40000);\n}\n",
         .reason = "-Wconstant-conversion",
-    },
-    {
-        .name = "a narrowing value inside a group of signed char initializers",
-        .source = "signed char bytes[] = { 0,1,2,3,4,5,6,7,128,9,10,11,12,13,14,15, };\n",
     },
     {
         .name = "a narrowing value inside a group of unsigned short initializers",
@@ -4333,6 +4560,33 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a statement's value without an effect",
         .loud = true,
     },
+    // #4485: expressions whose pending operands fill the value stack leave instead of writing past it.
+    {
+        .name = "504 chained assignments to array elements, one operand past the value stack (#4485)",
+        .source_path = "tests/tape/operand-overflow/chain-504.c",
+        .reason = "an expression with too many operands for the path",
+    },
+    {
+        .name = "518 chained assignments to a global reached through the GOT, each dropped operand's register freed (#4485)",
+        .source_path = "tests/tape/operand-overflow/assign-518.c",
+        .reason = "an expression with too many operands for the path",
+        .pic = true,
+    },
+    {
+        .name = "2,000 chained assignments to a global, past both stacks (#4485)",
+        .source_path = "tests/tape/operand-overflow/assign-2000.c",
+        .reason = "an expression with too many operands for the path",
+    },
+    {
+        .name = "a sum nested 600 parentheses deep, past the operator stack (#4485)",
+        .source_path = "tests/tape/operand-overflow/sum-600.c",
+        .reason = "an expression nested too deep for the path",
+    },
+    {
+        .name = "a subscript nested 600 deep, past the value stack (#4485)",
+        .source_path = "tests/tape/operand-overflow/index-600.c",
+        .reason = "an expression with too many operands for the path",
+    },
     {
         .name = "always_inline on an object leaves (#4344)",
         .source_path = "tests/tape/ignored-attributes/object-always-inline.c",
@@ -7282,6 +7536,94 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
     return ok;
 }
 
+// -fno-builtin and -fno-builtin-NAME (#4251): the path takes the command, and a library function's name is a builtin's
+// only where the unit's builtins have it, as clang's are: -Wabsolute-value, a library printf's -Wformat and a const
+// function's unused value are clang's of a builtin's declaration alone, and exit returns but as a builtin. Each unit
+// leaves the path for the reason given, or is written by it; a run's result is the unit's __has_builtin answers. (The
+// full pipeline's diagnostics of the units that leave aren't shown.)
+static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
+{
+#define BUSTER_TAPE_TEST_ABS "int abs(int);\nint f(unsigned u) { return abs(u); }\n"
+#define BUSTER_TAPE_TEST_PRINTF "int printf(const char*, ...);\nint f(double d) { return printf(\"%d\", d); }\n"
+#define BUSTER_TAPE_TEST_CONST "int abs(int);\nvoid f(int x) { abs(x); }\n"
+#define BUSTER_TAPE_TEST_EXIT "void exit(int);\nint f(void) { exit(1); }\n"
+#define BUSTER_TAPE_TEST_HAS "long run(long x) { return x + 10 * __has_builtin(abs) + 100 * __has_builtin(strlen) + 1000 * __has_builtin(__builtin_abs); }\n"
+    static const struct
+    {
+        const char* name;
+        const char* option;
+        const char* source;
+        const char* reason;
+        int64_t result;
+    } cases[] = {
+        { "abs of an unsigned value", NULL, BUSTER_TAPE_TEST_ABS, "-Wabsolute-value", 0 },
+        { "the same with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_ABS, NULL, 0 },
+        { "the same with -fno-builtin-abs", "-fno-builtin-abs", BUSTER_TAPE_TEST_ABS, NULL, 0 },
+        { "the same with -fno-builtin-labs", "-fno-builtin-labs", BUSTER_TAPE_TEST_ABS, "-Wabsolute-value", 0 },
+        { "a printf's double for %d", NULL, BUSTER_TAPE_TEST_PRINTF, "-Wformat", 0 },
+        { "the same with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_PRINTF, NULL, 0 },
+        { "the same with -fno-builtin-printf", "-fno-builtin-printf", BUSTER_TAPE_TEST_PRINTF, NULL, 0 },
+        { "the same with -fno-builtin-abs", "-fno-builtin-abs", BUSTER_TAPE_TEST_PRINTF, "-Wformat", 0 },
+        { "abs's unused value", NULL, BUSTER_TAPE_TEST_CONST, "-Wunused-value", 0 },
+        { "the same with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_CONST, NULL, 0 },
+        { "exit at a function's end", NULL, BUSTER_TAPE_TEST_EXIT, NULL, 0 },
+        { "the same with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_EXIT, "-Wreturn-type", 0 },
+        { "the same with -fno-builtin-exit", "-fno-builtin-exit", BUSTER_TAPE_TEST_EXIT, "-Wreturn-type", 0 },
+        { "__has_builtin of library names", NULL, BUSTER_TAPE_TEST_HAS, NULL, 1115 },
+        { "the same with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_HAS, NULL, 1005 },
+        { "the same with -fno-builtin-abs", "-fno-builtin-abs", BUSTER_TAPE_TEST_HAS, NULL, 1105 },
+    };
+#undef BUSTER_TAPE_TEST_ABS
+#undef BUSTER_TAPE_TEST_PRINTF
+#undef BUSTER_TAPE_TEST_CONST
+#undef BUSTER_TAPE_TEST_EXIT
+#undef BUSTER_TAPE_TEST_HAS
+    bool ok = true;
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)(cases[i].option != NULL ? cases[i].option : "-O0"), paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        int status = -1;
+        if (tape_test_write(paths->source, cases[i].source, strlen(cases[i].source)))
+        {
+            fflush(stderr);
+            const int saved = dup(2);
+            const int quiet = open("/dev/null", O_WRONLY);
+            if (saved >= 0 && quiet >= 0 && dup2(quiet, 2) == 2)
+            {
+                status = tape_test_driver(arguments, 6, tape_log);
+                (void)dup2(saved, 2);
+            }
+            if (saved >= 0)
+            {
+                close(saved);
+            }
+            if (quiet >= 0)
+            {
+                close(quiet);
+            }
+        }
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, cases[i].reason, &has_reason);
+        bool passed = cases[i].reason == NULL ? status == 0 && by_tape && lines == 0 : !by_tape && lines == 1u && has_reason;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: -fno-builtin, %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].name, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, has_reason ? "" : " (not the expected one)");
+        }
+        else if (cases[i].result != 0)
+        {
+            passed = tape_test_call(object, size, cases[i].name, 5, cases[i].result);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
 // #4196: a volatile object is accessed once, at its own width, wherever its value is taken (C17 6.7.3p7): discarded,
 // narrowed, tested, passed, an operand of `!`, `?:`, `,`, `&&`, `||` or a statement expression, a member, a
 // bit-field. A program's result can't tell (a narrower read gives the same one), so the test counts its accesses.
@@ -9476,6 +9818,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         (void)unlink(rule);
         driver = driver && tape_test_popcount_target(&paths, tape_log);
         driver = driver && tape_test_target_features(&paths, tape_log);
+        driver = driver && tape_test_no_builtin(&paths, tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);

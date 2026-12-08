@@ -162,7 +162,7 @@ static void asm_test_group_link(AsmTest* test, const char* directory)
     }
     for (uint32_t i = 0; okay && i < 2; i += 1)
     {
-        char* arguments[] = {"cc", source, objects[i], objects[1 - i], i == 0 ? "-DEXPECT=42" : "-DEXPECT=99", "-o", program, 0};
+        char* arguments[] = {BUSTER_TEST_CC, source, objects[i], objects[1 - i], i == 0 ? "-DEXPECT=42" : "-DEXPECT=99", "-o", program, 0};
         unlink(program);
         okay = asm_test_tool(arguments, program, output, errors) == 0;
         char* run[] = {program, 0};

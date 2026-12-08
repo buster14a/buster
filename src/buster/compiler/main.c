@@ -124,6 +124,10 @@
 #define BUSTER_S8_INIT(strlit) {.pointer = (char*)(strlit), .length = BUSTER_COMPILE_TIME_STRING_LENGTH(strlit)}
 #define BUSTER_S8(strlit) ((String8)BUSTER_S8_INIT(strlit))
 
+// The compiler driver the tests run as their reference: clang, which also builds this compiler, rather than the system's
+// cc, which GNU/Linux usually makes GCC. A test that would spell "cc" names this instead.
+#define BUSTER_TEST_CC "clang"
+
 // OS-dependent includes
 #include <time.h>
 #include <unistd.h>

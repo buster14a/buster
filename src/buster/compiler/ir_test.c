@@ -472,8 +472,22 @@ static void ir_test_uncommon_rules(IrTestTally* tally, Arena* memory, Arena* scr
         if (whole.error == IR_OK)
         {
             ir_test_broken(tally, &function, scratch, &function.type[3], 1, IR_I32, 3, "a parameter of another type was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[5], 4, 70, 5, "an entry's parameter past the function's was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[7], 4, 64, 7, "an entry's parameter past the first 64 took the first one's type");
+            ir_test_broken(tally, &function, scratch, &function.b[4], 4, 0, 4, "an entry's parameter with a second field was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[15], 4, 71, 15, "the entry's 16th row, a parameter past the function's, was accepted");
+            ir_test_broken(tally, &function, scratch, &function.type[16], 1, IR_I32, 16, "the 17th row, a parameter of another type, was accepted");
             ir_test_broken(tally, &function, scratch, &function.type[65], 1, IR_I64, 65, "a parameter past the first 64 took an earlier one's type");
             ir_test_broken(tally, &function, scratch, &function.a[67], 4, 70, 67, "a parameter past the function's was accepted");
+            // The same where the bytes after the parameters' types hold the row's own: no type is read there.
+            uint8_t padded_types[72];
+            memcpy(padded_types, function.parameter_types, 70);
+            padded_types[70] = IR_I32;
+            padded_types[71] = IR_I32;
+            uint8_t* const parameter_types = function.parameter_types;
+            function.parameter_types = padded_types;
+            ir_test_broken(tally, &function, scratch, &function.a[67], 4, 70, 67, "a parameter past the function's took the type of the byte after the last");
+            function.parameter_types = parameter_types;
             ir_test_broken(tally, &function, scratch, &function.type[73], 1, IR_F64, 73, "a float's truncation to its own width was accepted");
             ir_test_broken(tally, &function, scratch, &function.type[74], 1, IR_F32, 74, "a float's extension to its own width was accepted");
             ir_test_broken(tally, &function, scratch, &function.a[73], 4, 70, 73, "a pointer's truncation to a float was accepted");
@@ -520,11 +534,335 @@ static void ir_test_uncommon_rules(IrTestTally* tally, Arena* memory, Arena* scr
             function.type[96] = IR_TYPE_COUNT;
             ir_test_broken(tally, &function, scratch, &function.extra[20 + 19], 4, 96, 89, "a call argument of a type past the last was accepted");
             function.type[96] = IR_VOID;
+            // The call with ABI records, with no result in memory: it has no c, and its arguments' records still hold.
+            function.abi_calls[0].result_size = 0;
+            function.c[90] = none;
+            ir_test_expect(tally, ir_verify(&function, scratch, NULL).error == IR_OK, "a call with ABI records and no result in memory was refused");
+            ir_test_broken(tally, &function, scratch, &function.extra[40 + 17], 4, 71, 90, "an integer passed in memory, by a call with no result in memory, was accepted");
+            function.abi_calls[0].result_size = 12;
+            function.c[90] = 70;
+            // An integer passed in memory, at each of the call's first 17 arguments: their records' sizes are read 16 at
+            // a time, each from its place in three vectors (ir_passed_sizes). Then with the records' locations zero, so
+            // that a size read from another record's dwords is none; and as the last argument of a call of 1 to 17,
+            // whose record is the last dword the vectors' masks keep.
+            for (uint32_t k = 0; k < 17; k += 1)
+            {
+                ir_test_broken(tally, &function, scratch, &function.passed[k].size, 4, 16, 90, "an integer passed in memory, by its record alone, was accepted");
+            }
+            for (uint32_t k = 0; k < 18; k += 1)
+            {
+                function.passed[k].location.kind = 0;
+            }
+            for (uint32_t k = 0; k < 17; k += 1)
+            {
+                ir_test_broken(tally, &function, scratch, &function.passed[k].size, 4, 16, 90, "an integer passed in memory, among records without locations, was accepted");
+                function.calls[2].argument_count = k + 1;
+                ir_test_broken(tally, &function, scratch, &function.passed[k].size, 4, 16, 90, "an integer passed in memory, a call's last argument, was accepted");
+                function.calls[2].argument_count = 18;
+            }
+            for (uint32_t k = 0; k < 18; k += 1)
+            {
+                function.passed[k].location.kind = k < 17 ? BUSTER_ABI_LOCATION_REGISTERS : BUSTER_ABI_LOCATION_STACK;
+            }
             ir_test_expect(tally, ir_verify(&function, scratch, NULL).error == IR_OK, "the uncommon rules' fixture was restored");
         }
     }
     arena_pop_to(memory, mark);
     ir_test_expect(tally, scratch->length == scratch_mark, "the uncommon rules' verification retained scratch");
+}
+
+// A break of the deferred chunks' fixture beside another that stays in place: `other` takes `other_value` while `field`
+// is broken, and the verifier must report `row`, the first of the two errors.
+static void ir_test_broken_pair(IrTestTally* tally, const IrFunction* function, Arena* scratch, uint8_t* other, uint8_t other_value, void* field, uint32_t bytes, uint32_t value, uint32_t row, const char* message)
+{
+    const uint8_t saved = *other;
+    *other = other_value;
+    ir_test_broken(tally, function, scratch, field, bytes, value, row, message);
+    *other = saved;
+}
+
+// #3449: the rows the batches leave are decided a chunk of 32 batches at a time, after its batches (ir_check_deferred),
+// and its calls after those rows. A function of three chunks and three blocks has a group of such rows in each chunk,
+// across both chunk boundaries and in the last, short batch: a lifetime marker, a float's casts, bits' casts to and from
+// a mask, a fence (a row of the exact check's), and a direct, an indirect and a variadic call of 17 arguments, whose
+// values are rows of the first 128, of the call's window and of neither; a body call and a parameter stand beside
+// them. The function verifies; then each rule is broken in each group, and the verifier must report that row, the
+// batches as the exact check does. Two errors in a chunk, of a deferred row and of a row the batch refuses or a
+// terminator out of place, in either order, give the first; and a chunk of 512 calls fills the list of its calls.
+// Every break stands where no other row of its chunk fails a vector form: a form that wrongly refuses a row only sends
+// its chunk to the exact check, which would name the break's row all the same. The entry's parameter (the first batch's,
+// decided beside it) stands with a lifetime marker, which the first batch still leaves.
+// Outside the frozen corpus's digest.
+static void ir_test_deferred_chunks(IrTestTally* tally, Arena* memory, Arena* scratch)
+{
+    enum
+    {
+        GROUPS = 6,
+        GROUP_EXTRA = 20,
+        GROUP_CALLS = 3,
+        BODY_CALL = GROUPS * GROUP_CALLS,
+        FIXED_CALL = BODY_CALL + 1,
+        FIXED_EXTRA = GROUPS * GROUP_EXTRA,
+        FIXED_TYPES = GROUPS * 4,
+        FAR_POINTER = 130,
+    };
+    const uint64_t mark = memory->length;
+    const uint64_t scratch_mark = scratch->length;
+    const uint32_t rows = 1100;
+    const uint32_t group_rows[GROUPS] = { 140, 300, 505, 700, 1017, 1087 };
+    const IrSizes sizes = {
+        .instruction_count = rows,
+        .block_count = 3,
+        .extra_count = FIXED_EXTRA + 17,
+        .constant_count = 2,
+        .slot_count = 2,
+        .call_count = FIXED_CALL + 1,
+        .call_type_count = FIXED_TYPES + 17,
+        .parameter_count = 66,
+        .asm_body_count = 1,
+    };
+    IrFunction function = { 0 };
+    const bool created = ir_create(memory, &sizes, &function) == IR_OK;
+    ir_test_expect(tally, created, "the deferred chunks' fixture could not be created");
+    if (created)
+    {
+        const uint32_t none = BUSTER_IR_NONE;
+        function.result_type = IR_I64;
+        function.symbol_count = 2;
+        function.constants[0].low = 1;
+        function.block_offsets[1] = 520;
+        function.block_offsets[2] = 1040;
+        function.block_offsets[3] = rows;
+        for (uint32_t parameter = 0; parameter < 66; parameter += 1)
+        {
+            function.parameter_types[parameter] = parameter == 0 ? IR_I64 : parameter == 1 ? IR_F64 : IR_I32;
+        }
+        for (uint32_t slot = 0; slot < 2; slot += 1)
+        {
+            function.slots[slot] = (IrSlot){
+                .size = 8,
+                .alignment = 8,
+                .type = IR_I64,
+                .flags = BUSTER_IR_SLOT_ADDRESS_TAKEN,
+            };
+        }
+        for (uint32_t row = 0; row < rows; row += 1)
+        {
+            ir_test_instruction(&function, row, IR_COPY, IR_I64, 0, none, none);
+        }
+        ir_test_instruction(&function, 0, IR_CONST, IR_I64, 0, none, none);
+        ir_test_instruction(&function, 1, IR_CONST, IR_F64, 1, none, none);
+        ir_test_instruction(&function, 2, IR_SYMBOL_ADDR, IR_PTR, 1, none, none);
+        ir_test_instruction(&function, 3, IR_PARAM, IR_I64, 0, none, none);
+        ir_test_instruction(&function, 4, IR_CONST, IR_F32, 1, none, none);
+        ir_test_instruction(&function, 6, IR_CONST, IR_I32, 1, none, none);
+        // A lifetime marker beside the entry's parameter: the first batch keeps a row when the parameter leaves it.
+        ir_test_instruction(&function, 7, IR_LIFETIME, IR_VOID, 0, 0, none);
+        ir_test_instruction(&function, 8, IR_FEXT, IR_F64, 4, none, none);
+        ir_test_instruction(&function, FAR_POINTER, IR_SYMBOL_ADDR, IR_PTR, 1, none, none);
+        ir_test_instruction(&function, 519, IR_BR, IR_VOID, 1, none, none);
+        ir_test_instruction(&function, 1039, IR_BR, IR_VOID, 2, none, none);
+        ir_test_instruction(&function, rows - 1, IR_RET, IR_VOID, 0, none, none);
+        function.calls[BODY_CALL] = (IrCall){
+            .result_type = IR_VOID,
+            .body = 1,
+        };
+        ir_test_instruction(&function, 600, IR_CALL, IR_VOID, 0, BODY_CALL, none);
+        ir_test_instruction(&function, 601, IR_PARAM, IR_I64, 0, none, none);
+        // A call of 17 fixed arguments, the last a pointer, and the one parameter past the first 64 of its chunk.
+        function.calls[FIXED_CALL] = (IrCall){
+            .argument_first = FIXED_EXTRA,
+            .argument_count = 17,
+            .type_first = FIXED_TYPES,
+            .parameter_count = 17,
+            .result_type = IR_I64,
+        };
+        for (uint32_t k = 0; k < 17; k += 1)
+        {
+            function.call_types[FIXED_TYPES + k] = k < 16 ? IR_I64 : IR_PTR;
+            function.extra[FIXED_EXTRA + k] = k < 16 ? 0 : FAR_POINTER;
+        }
+        ir_test_instruction(&function, 602, IR_CALL, IR_I64, 1, FIXED_CALL, none);
+        ir_test_instruction(&function, 603, IR_PARAM, IR_I32, 64, none, none);
+        for (uint32_t g = 0; g < GROUPS; g += 1)
+        {
+            const uint32_t p = group_rows[g];
+            const uint32_t call = g * GROUP_CALLS;
+            const uint32_t extra = g * GROUP_EXTRA;
+            // A float of the first 128 rows for the first group's extension, and of an earlier group's rows, in neither
+            // window, for the others'.
+            const uint32_t narrow_float = g == 0 ? 4 : group_rows[g - 1] + 2;
+            ir_test_instruction(&function, p + 0, IR_CONST, IR_F64, 1, none, none);
+            ir_test_instruction(&function, p + 1, IR_LIFETIME, IR_VOID, g & 1, g & 1, none);
+            ir_test_instruction(&function, p + 2, IR_FTRUNC, IR_F32, p + 0, none, none);
+            ir_test_instruction(&function, p + 3, IR_FEXT, IR_F64, narrow_float, none, none);
+            ir_test_instruction(&function, p + 4, IR_BITCAST, IR_I64, p + 0, none, none);
+            ir_test_instruction(&function, p + 5, IR_CALL, IR_I64, 1, call + 0, none);
+            ir_test_instruction(&function, p + 6, IR_CALL_INDIRECT, IR_VOID, 2, call + 1, none);
+            ir_test_instruction(&function, p + 7, IR_CALL, IR_I64, 1, call + 2, none);
+            ir_test_instruction(&function, p + 8, IR_FENCE, IR_VOID, BUSTER_IR_FENCE_SEQ_CST, none, none);
+            ir_test_instruction(&function, p + 9, IR_BITCAST, IR_M64, 0, none, none);
+            ir_test_instruction(&function, p + 10, IR_BITCAST, IR_I64, p + 9, none, none);
+            function.calls[call + 0] = (IrCall){
+                .argument_first = extra,
+                .argument_count = 3,
+                .type_first = g * 4,
+                .parameter_count = 3,
+                .result_type = IR_I64,
+            };
+            function.calls[call + 1] = (IrCall){
+                .argument_first = extra + 3,
+                .type_first = g * 4 + 3,
+                .result_type = IR_VOID,
+            };
+            function.calls[call + 2] = (IrCall){
+                .argument_first = extra + 3,
+                .argument_count = 17,
+                .type_first = g * 4 + 3,
+                .parameter_count = 1,
+                .result_type = IR_I64,
+                .variadic = true,
+            };
+            function.call_types[g * 4 + 0] = IR_I64;
+            function.call_types[g * 4 + 1] = IR_F64;
+            function.call_types[g * 4 + 2] = IR_PTR;
+            function.call_types[g * 4 + 3] = IR_I64;
+            function.extra[extra + 0] = 0;
+            function.extra[extra + 1] = p + 0;
+            function.extra[extra + 2] = FAR_POINTER;
+            function.extra[extra + 3] = 0;
+            const uint32_t variadic[4] = { p + 0, FAR_POINTER, 3, p + 4 };
+            for (uint32_t k = 1; k < 17; k += 1)
+            {
+                function.extra[extra + 3 + k] = variadic[k & 3];
+            }
+        }
+        const IrCheck whole = ir_verify(&function, scratch, NULL);
+        ir_test_expect(tally, whole.error == IR_OK, "the deferred chunks' fixture was refused");
+        const IrCheck batched = ir_check_rows(&function);
+        ir_test_expect(tally, batched.error == IR_OK && ir_test_scalar_rows(&function).error == IR_OK, "the deferred chunks' rows were refused");
+        for (uint32_t g = 0; whole.error == IR_OK && g < GROUPS; g += 1)
+        {
+            const uint32_t p = group_rows[g];
+            const uint32_t call = g * GROUP_CALLS;
+            const uint32_t extra = g * GROUP_EXTRA;
+            ir_test_broken(tally, &function, scratch, &function.a[p + 1], 4, 2, p + 1, "a chunk's lifetime of a slot past the function's was accepted");
+            ir_test_broken(tally, &function, scratch, &function.b[p + 1], 4, 2, p + 1, "a chunk's lifetime marker that neither begins nor ends was accepted");
+            ir_test_broken(tally, &function, scratch, &function.c[p + 1], 4, 0, p + 1, "a chunk's lifetime marker with a third field was accepted");
+            ir_test_broken(tally, &function, scratch, &function.type[p + 2], 1, IR_F64, p + 2, "a chunk's truncation of a float to its own width was accepted");
+            ir_test_broken(tally, &function, scratch, &function.b[p + 2], 4, 0, p + 2, "a chunk's truncation with a second field was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[p + 2], 4, 0, p + 2, "a chunk's truncation of an integer to a float was accepted");
+            ir_test_broken(tally, &function, scratch, &function.type[p + 3], 1, IR_F32, p + 3, "a chunk's extension of a float to its own width was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[p + 3], 4, FAR_POINTER, p + 3, "a chunk's extension of a pointer to a float was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[p + 3], 4, 6, p + 3, "a chunk's extension of a narrower integer to a float was accepted");
+            ir_test_broken(tally, &function, scratch, &function.type[p + 4], 1, IR_I32, p + 4, "a chunk's cast of bits to another width was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[p + 9], 4, p + 0, p + 9, "a chunk's cast of a float to a mask was accepted");
+            ir_test_broken(tally, &function, scratch, &function.type[p + 10], 1, IR_F64, p + 10, "a chunk's cast of a mask to a float was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[p + 8], 4, 0x10, p + 8, "a chunk's fence with other bits was accepted");
+            ir_test_broken(tally, &function, scratch, &function.b[p + 5], 4, FIXED_CALL + 1, p + 5, "a call past the function's calls was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[p + 5], 4, 0, p + 5, "a direct call of no symbol was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[p + 5], 4, 2, p + 5, "a direct call of a symbol past the function's was accepted");
+            ir_test_broken(tally, &function, scratch, &function.b[p + 5], 4, BODY_CALL, p + 5, "a body call of a symbol was accepted");
+            ir_test_broken(tally, &function, scratch, &function.calls[call + 0].result_type, 1, IR_I32, p + 5, "a chunk's call whose result is of another type was accepted");
+            ir_test_broken(tally, &function, scratch, &function.c[p + 5], 4, 2, p + 5, "a chunk's call with a result address and no result in memory was accepted");
+            ir_test_broken(tally, &function, scratch, &function.extra[extra + 0], 4, 1, p + 5, "a call's argument from the first rows, of another type, was accepted");
+            ir_test_broken(tally, &function, scratch, &function.extra[extra + 1], 4, p + 4, p + 5, "a call's argument from its window, of another type, was accepted");
+            ir_test_broken(tally, &function, scratch, &function.extra[extra + 2], 4, FAR_POINTER + 1, p + 5, "a call's argument from before its window, of another type, was accepted");
+            ir_test_broken(tally, &function, scratch, &function.extra[extra + 2], 4, p + 9, p + 5, "a call's argument from a later row, of another type, was accepted");
+            ir_test_broken(tally, &function, scratch, &function.extra[extra + 1], 4, p - 1, p + 5, "a call's argument of another type, the row after it of the parameter's, was accepted");
+            ir_test_broken(tally, &function, scratch, &function.extra[extra + 2], 4, rows, p + 5, "a call's argument past the function was accepted");
+            ir_test_broken(tally, &function, scratch, &function.extra[extra + 2], 4, none, p + 5, "a call's argument that is no value was accepted");
+            ir_test_broken(tally, &function, scratch, &function.flags[p + 5], 1, 1, p + 5, "a chunk's call with a flag was accepted");
+            ir_test_broken(tally, &function, scratch, &function.call_types[g * 4 + 2], 1, IR_I64, p + 5, "a call's pointer for an integer parameter was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[p + 6], 4, 0, p + 6, "a chunk's indirect call of an integer was accepted");
+            ir_test_broken(tally, &function, scratch, &function.b[p + 6], 4, BODY_CALL, p + 6, "an indirect body call was accepted");
+            ir_test_broken(tally, &function, scratch, &function.type[p + 6], 1, IR_I64, p + 6, "an indirect call whose result is of another type was accepted");
+            ir_test_broken(tally, &function, scratch, &function.extra[extra + 3], 4, p + 0, p + 7, "a variadic call's fixed argument of another type was accepted");
+            ir_test_broken(tally, &function, scratch, &function.extra[extra + 3 + 15], 4, p + 1, p + 7, "a variadic call's 16th argument without a type was accepted");
+            ir_test_broken(tally, &function, scratch, &function.extra[extra + 3 + 16], 4, p + 8, p + 7, "a variadic call's 17th argument without a type was accepted");
+            ir_test_broken(tally, &function, scratch, &function.extra[extra + 3 + 16], 4, rows, p + 7, "a variadic call's 17th argument past the function was accepted");
+            // Two errors in one chunk: a deferred row's, and before or after it a row's whose type the batch refuses.
+            ir_test_broken_pair(tally, &function, scratch, &function.type[p - 3], IR_F64, &function.a[p + 1], 4, 2, p - 3, "a deferred row's error came before an earlier row's");
+            ir_test_broken_pair(tally, &function, scratch, &function.type[p + 11], IR_F64, &function.a[p + 1], 4, 2, p + 1, "a later row's error came before a deferred row's");
+            ir_test_broken_pair(tally, &function, scratch, &function.type[p - 3], IR_F64, &function.extra[extra + 2], 4, rows, p - 3, "a call's error came before an earlier row's");
+            ir_test_broken_pair(tally, &function, scratch, &function.type[p + 11], IR_F64, &function.extra[extra + 2], 4, rows, p + 5, "a later row's error came before a call's");
+            ir_test_broken_pair(tally, &function, scratch, &function.type[p + 1], IR_I64, &function.extra[extra + 3 + 16], 4, rows, p + 1, "a call's error came before an earlier deferred row's");
+            // A terminator out of place (the fence's row, a return of row 5) before and after a deferred row's error.
+            ir_test_broken(tally, &function, scratch, &function.op[p + 8], 1, IR_RET, p + 8, "a return within a block, beside deferred rows, was accepted");
+            ir_test_broken_pair(tally, &function, scratch, &function.op[p + 8], IR_RET, &function.a[p + 9], 4, p + 0, p + 8, "a deferred row's error came before an earlier terminator out of place");
+            ir_test_broken_pair(tally, &function, scratch, &function.op[p + 8], IR_RET, &function.b[p + 5], 4, FIXED_CALL + 1, p + 5, "a later terminator out of place came before a call's error");
+            // An argument whose row, in a later chunk, has a type past the last: the call's error is the first.
+            if (p + 7 < 512)
+            {
+                ir_test_broken_pair(tally, &function, scratch, &function.type[800], IR_TYPE_COUNT, &function.extra[extra + 3 + 16], 4, 800, p + 7, "a call's argument of a type past the last, its row in a later chunk, was accepted");
+            }
+        }
+        if (whole.error == IR_OK)
+        {
+            ir_test_broken(tally, &function, scratch, &function.a[3], 4, 128, 3, "the entry's parameter past the function's, beside a lifetime marker, was accepted");
+            ir_test_broken(tally, &function, scratch, &function.type[3], 1, IR_I32, 3, "the entry's parameter of another type, beside a lifetime marker, was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[7], 4, 2, 7, "a lifetime of a slot past the function's, beside the entry's parameter, was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[8], 4, 1, 8, "an entry's extension of a float to its own width, its source's index a parameter's of that type, was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[600], 4, 1, 600, "a body call of a symbol, beside no other call, was accepted");
+            ir_test_broken(tally, &function, scratch, &function.a[601], 4, 128, 601, "a chunk's parameter past the function's, the first one's index in its low bits, was accepted");
+            ir_test_broken(tally, &function, scratch, &function.b[601], 4, 0, 601, "a chunk's parameter with a second field was accepted");
+            ir_test_broken(tally, &function, scratch, &function.type[603], 1, IR_I64, 603, "a parameter past the first 64, alone in its chunk, took the first one's type");
+            ir_test_broken(tally, &function, scratch, &function.extra[FIXED_EXTRA + 16], 4, 0, 602, "a chunk's call's 17th fixed argument took the first parameter's type");
+            ir_test_broken(tally, &function, scratch, &function.type[601], 1, IR_I32, 601, "a chunk's parameter of another type was accepted");
+            // A block whose last row is no terminator (a fence of the order its branch's target names), in two chunks.
+            ir_test_broken(tally, &function, scratch, &function.op[519], 1, IR_FENCE, 519, "a block of the second chunk without a terminator was accepted");
+            ir_test_broken(tally, &function, scratch, &function.op[1039], 1, IR_FENCE, 1039, "a block of the third chunk without a terminator was accepted");
+            // An error in each of two chunks: the first chunk's.
+            ir_test_broken_pair(tally, &function, scratch, &function.type[group_rows[3] + 1], IR_I64, &function.a[group_rows[0] + 1], 4, 2, group_rows[0] + 1, "a later chunk's error came before an earlier chunk's");
+            ir_test_expect(tally, ir_verify(&function, scratch, NULL).error == IR_OK, "the deferred chunks' fixture was restored");
+        }
+    }
+    arena_pop_to(memory, mark);
+    // A function of calls: its second chunk has calls alone, which fill the list of a chunk's calls, and its last batch
+    // is short. The third chunk's one cast is of a float of the first rows: an integer of its window, at the place there
+    // that the float has among the first rows, is no float.
+    const uint32_t call_rows = 1542;
+    const IrSizes call_sizes = {
+        .instruction_count = call_rows,
+        .block_count = 1,
+        .constant_count = 2,
+        .call_count = 1,
+    };
+    IrFunction calls = { 0 };
+    const bool calls_created = ir_create(memory, &call_sizes, &calls) == IR_OK;
+    ir_test_expect(tally, calls_created, "the calls' fixture could not be created");
+    if (calls_created)
+    {
+        const uint32_t none = BUSTER_IR_NONE;
+        calls.result_type = IR_VOID;
+        calls.symbol_count = 2;
+        calls.block_offsets[1] = call_rows;
+        calls.calls[0] = (IrCall){
+            .result_type = IR_VOID,
+        };
+        for (uint32_t row = 0; row + 1 < call_rows; row += 1)
+        {
+            ir_test_instruction(&calls, row, IR_CALL, IR_VOID, 1, 0, none);
+        }
+        ir_test_instruction(&calls, 1, IR_CONST, IR_F64, 1, none, none);
+        ir_test_instruction(&calls, 1089, IR_CONST, IR_I64, 0, none, none);
+        ir_test_instruction(&calls, 1200, IR_FTRUNC, IR_F32, 1, none, none);
+        ir_test_instruction(&calls, call_rows - 1, IR_RET, IR_VOID, none, none, none);
+        const IrCheck whole = ir_verify(&calls, scratch, NULL);
+        ir_test_expect(tally, whole.error == IR_OK, "the calls' fixture was refused");
+        const uint32_t broken[] = { 0, 15, 16, 511, 512, 527, 1007, 1008, 1023, 1024, 1540 };
+        for (uint32_t k = 0; whole.error == IR_OK && k < sizeof(broken) / sizeof(broken[0]); k += 1)
+        {
+            ir_test_broken(tally, &calls, scratch, &calls.b[broken[k]], 4, 1, broken[k], "a call past the calls, in a chunk of calls, was accepted");
+            ir_test_broken(tally, &calls, scratch, &calls.a[broken[k]], 4, 2, broken[k], "a call of a symbol past the function's, in a chunk of calls, was accepted");
+        }
+        if (whole.error == IR_OK)
+        {
+            ir_test_broken(tally, &calls, scratch, &calls.a[1200], 4, 1089, 1200, "a truncation of an integer of its window, as a float of the first rows, was accepted");
+        }
+    }
+    arena_pop_to(memory, mark);
+    ir_test_expect(tally, scratch->length == scratch_mark, "the deferred chunks' verification retained scratch");
 }
 
 // #1379, #3449: a phi's incoming values and a call's operands are in the extra array, which the dominance batches read
@@ -3650,6 +3988,7 @@ static int run_ir_tests(int argc, char** argv)
             ir_test_far_operands(&tally);
             ir_test_dominance_stream(&tally, &memory, &scratch);
             ir_test_uncommon_rules(&tally, &memory, &scratch);
+            ir_test_deferred_chunks(&tally, &memory, &scratch);
             const uint32_t argument_counts[] = { 1, 2, 15, 16, 17, 33 };
             for (uint32_t k = 0; k < sizeof(argument_counts) / sizeof(argument_counts[0]); k += 1)
             {

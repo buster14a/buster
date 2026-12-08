@@ -89,7 +89,7 @@ static bool foreign_gc_link_test_compile(const char* directory, ForeignTestTally
         snprintf(source, sizeof(source), "%s/%s.s", directory, fixture->name);
         snprintf(object, sizeof(object), "%s/%s.o", directory, fixture->name);
         char* arguments[] = {
-            (char*)"cc",
+            (char*)BUSTER_TEST_CC,
             (char*)"-c",
             (char*)"-Wa,-L",
             source,

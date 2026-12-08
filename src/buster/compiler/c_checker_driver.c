@@ -252,6 +252,7 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_BUILTIN_CONFLICT: result = "conflicting types for builtin function"; break;
         case CHECK_INPUT_BUILTIN_DEFINITION: result = "definition of builtin function"; break;
         case CHECK_INPUT_BUILTIN_REDECLARE: result = "cannot redeclare builtin function"; break;
+        case CHECK_INPUT_LIBRARY_KIND_REDEFINITION: result = "redefinition as different kind of symbol"; break;
         case CHECK_INPUT_ATTRIBUTE_OUT_OF_BOUNDS: result = "attribute parameter is out of bounds"; break;
         case CHECK_INPUT_ATTRIBUTE_TYPES: result = "attribute cannot be applied to types"; break;
         case CHECK_INPUT_ATTRIBUTE_LIST_PLACE: result = "an attribute list cannot appear here"; break;
@@ -1311,6 +1312,7 @@ static uint32_t check_driver_warning_position(const Parser* parser, const Prepro
 }
 
 static uint32_t check_driver_callee_declaration(const CheckInput* input, uint32_t use);
+static CBuiltinLibraryNamed check_driver_library_named(Preprocessor* pp, const TypeTable* types, const CheckInput* input, Arena* scratch);
 
 #include "c_check_warning_render.c"
 #include "c_check_semantic_diagnostic.c"
@@ -4142,7 +4144,6 @@ static bool check_driver_size_sugar(const Parser* parser, Preprocessor* pp, cons
 // A function designator of an implicitly declared library builtin, or its address (#1447 item 10), as clang prints it:
 // its prototype with size_t's __size_t and FILE's and ucontext_t's typedefs, and its a.k.a. without them
 // (`'void *(__size_t)' (aka 'void *(unsigned long)')`, `'__size_t (*)(const char *)' (aka ...)`); empty for another.
-static CBuiltinLibraryNamed check_driver_library_named(Preprocessor* pp, const TypeTable* types, const CheckInput* input, Arena* scratch);
 static String8 check_driver_library_designator(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream, const TypeTable* types,
                                                uint32_t node, TypeId value, Arena* scratch)
 {
@@ -7133,6 +7134,18 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                                         kind == CHECK_INPUT_BUILTIN_REDECLARE ? "cannot redeclare builtin function '%.*s'" : "conflicting types for '%.*s'",
                                                         (int)intern_length(pp->table, name), (const char*)intern_bytes(pp->table, name));
                             arena_pop_to(scratch, type_mark);
+                        }
+                        else if (phase == 0 && kind == CHECK_INPUT_LIBRARY_KIND_REDEFINITION && token < count)
+                        {
+                            // An object named as a library function (check_input_library_first_declaration): clang's error, with its
+                            // two notes at the name: the library's builtin declaration is an unguarded header's, and is the previous definition.
+                            const uint32_t name = parser->tokens.names[token];
+                            const PPOutputDiagnosticNote notes[2] = {
+                                { .token = source, .message = "unguarded header; consider using #ifdef guards or #pragma once" },
+                                { .token = source, .message = "previous definition is here" },
+                            };
+                            pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, notes, 2u, "redefinition of '%.*s' as different kind of symbol",
+                                                        (int)intern_length(pp->table, name), (const char*)intern_bytes(pp->table, name));
                         }
                         else if (phase == 0 && kind == CHECK_INPUT_BUILTIN_DEFINITION && token < count)
                         {
@@ -18112,6 +18125,27 @@ static bool check_driver_tape_target_covers(void* context, const uint8_t* caller
     return covers;
 }
 
+// The tape path's library functions (#4383, CTapeRequest.library_prototype): the catalogue's row of the name with
+// attribute f where the unit's language and options enable it, as the full pipeline's check of a declaration of the name
+// finds it (check_input_library_first_declaration). The catalogue's filter answers most names, and its exact table the
+// rest (built here where the executable isn't baked).
+static const char* check_driver_tape_library_prototype(void* context, const uint8_t* name, uint32_t length, uint32_t* descriptor_length, bool* unchecked)
+{
+    const PPOptions* options = (const PPOptions*)context;
+    bool candidate = false;
+    if (length != 0)
+    {
+        const uint32_t hash = builtin_intrinsic_filter_hash(builtin_intrinsic_filter_key((const char*)name, length));
+        candidate = ((builtin_intrinsic_filter_bits[hash / 64] >> (hash % 64)) & 1) != 0;
+    }
+    const bool table = candidate && (builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize());
+    const BuiltinIntrinsicInfo* info = table ? builtin_intrinsic_table_lookup((const char*)name, length) : NULL;
+    const bool library = info != NULL && memchr(info->attributes, 'f', info->attributes_length) != NULL && check_input_library_enabled(info, options);
+    *descriptor_length = library ? info->encoding_length : 0u;
+    *unchecked = library && memchr(info->attributes, 'T', info->attributes_length) != NULL;
+    return library ? info->encoding : NULL;
+}
+
 // The tape path's builtin feature queries (#3577), answered as the full pipeline answers them (pp_builtin_value): the
 // name as pp_feature_name reads it (an attribute's, feature's or extension's without "__" around it, 200 bytes at
 // most), the options' tables (pp_feature), and in clang's mode the target's builtins.
@@ -18171,7 +18205,9 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
                 i = k;
             }
         }
-        result = info != NULL && marks != 0 && pp_library_builtin(options, name, length) ? marks : 0u;
+        // (A name the builtins' table doesn't know is no library builtin, and isn't looked up again: most of a unit's
+        // external functions, #4251.)
+        result = info != NULL && pp_library_builtin(options, name, length) ? marks | BUSTER_C_TAPE_LIBRARY_BUILTIN : 0u;
     }
     else if (query == C_TAPE_QUERY_HAS_WARNING)
     {
@@ -18409,10 +18445,12 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
         .trigraphs = options->trigraphs,
         .raw_strings = (uint8_t)(((raw_strings & C_TOKENIZER_RAW_STRINGS) != 0 ? 1u : 0u) + ((raw_strings & C_TOKENIZER_UTF_RAW_STRINGS) != 0 ? 1u : 0u)),
         .quiet = quiet || options->suppress_warnings,
+        .freestanding = options->freestanding,
         .avoid_huge_pages = arena_pages_busy,
         .feature_query = check_driver_tape_feature,
         // (The callbacks read the options: check_driver_tape_feature, check_driver_tape_target_covers.)
         .feature_context = (void*)(uintptr_t)options,
+        .library_prototype = check_driver_tape_library_prototype,
         .target_covers = check_driver_tape_target_covers,
     };
     return request;
@@ -19611,8 +19649,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !node_bodies &&
             !node_window && !node_window_constants && !node_window_assignments && !default_path_checked &&
             attested_memo == NULL && command_attested != CHECK_ATTESTED_MODE_VERIFY &&
-            !options.dependencies.only && !options.show_includes && !options.no_builtin &&
-            options.no_builtin_function_count == 0 && !options.no_external_files && !options.assembly &&
+            !options.dependencies.only && !options.show_includes && !options.no_external_files && !options.assembly &&
             !options.system_header_warnings && check_driver_tape_warnings(&options) &&
             !command.warning_errors && command.return_error == 0 && !id_ordered &&
             !worker_budget_seen && !worker_budget.dry_run &&

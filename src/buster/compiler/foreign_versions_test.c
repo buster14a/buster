@@ -3,7 +3,7 @@
 //
 // test-foreign's check of the shared libraries' versions (#1590, ForeignCommand.library_versions, "Shared libraries'
 // versions" in foreign.c), on the resolution alone, by both paths and on 1, 2, 3 and 8 lanes, which must decide alike.
-// cc builds the libraries with version scripts and without the C runtime: libA, whose foo is foo@V1 of libB.so (built
+// clang builds the libraries with version scripts and without the C runtime: libA, whose foo is foo@V1 of libB.so (built
 // against a libB of foo@@V1); libBs of foo@V1 alone (not its name's default) and of foo@@V2 alone; a libC of foo@@V1;
 // and a library of another name, copied 40 times. Each line is fv_main.o, which calls libA's a_func, then the libraries
 // under --as-needed, libA first and libB last:
@@ -85,7 +85,7 @@ static bool foreign_versions_test_build(const char* directory, ForeignTestTally*
         snprintf(path, sizeof(path), "-Wl,--version-script=%s", script);
         char* arguments[16];
         uint32_t count = 0;
-        arguments[count++] = (char*)"cc";
+        arguments[count++] = (char*)BUSTER_TEST_CC;
         arguments[count++] = (char*)"-shared";
         arguments[count++] = (char*)"-fPIC";
         arguments[count++] = (char*)"-nostdlib";
@@ -142,7 +142,7 @@ static bool foreign_versions_test_build(const char* directory, ForeignTestTally*
         FILE* file = fopen(source, "w");
         bool written = file != 0 && fputs(objects[o][1], file) >= 0;
         written = file != 0 && fclose(file) == 0 && written;
-        char* arguments[] = { (char*)"cc", (char*)"-c", (char*)"-fPIC", source, (char*)"-o", object, 0 };
+        char* arguments[] = { (char*)BUSTER_TEST_CC, (char*)"-c", (char*)"-fPIC", source, (char*)"-o", object, 0 };
         result = written && object_test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, result, "compile the program's object", source);
     }
