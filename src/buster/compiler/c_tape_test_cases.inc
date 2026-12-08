@@ -5711,6 +5711,83 @@
           "}\n",
     },
     {
+        // #4248: #pragma clang fp eval_method's double and extended, at file scope and a block's start: promoted
+        // operands, unary operators, conditional arms and constants; a compound assignment's and ++'s own type beside its
+        // promoted floating right operand; a double passed to a variadic function as a long double (a float still as a
+        // double). The value is clang's at -O0, at -O2 -fwrapv and under UBSan.
+        .name = "clang fp eval_method's double and extended evaluation",
+        .argument = 7,
+        .expected = 101827537,
+        .source =
+          "#define TYPE(e, t) _Generic((e), t: 1, default: 0)\n"
+          "static long inspect(int n, ...)\n"
+          "{\n"
+          "    __builtin_va_list ap;\n"
+          "    __builtin_va_start(ap, n);\n"
+          "    double f = __builtin_va_arg(ap, double);\n"
+          "    long double d = __builtin_va_arg(ap, long double);\n"
+          "    __builtin_va_end(ap);\n"
+          "    return (long)(f * 8) + (long)(d - 9007199254740992.0L);\n"
+          "}\n"
+          "#pragma clang fp eval_method(double)\n"
+          "static const double folded = 16777216.0f + 1.0f;\n"
+          "static long by_double(long x)\n"
+          "{\n"
+          "    volatile float a = 16777216.0f, b = 1.0f;\n"
+          "    float c = a, e = a, p = a;\n"
+          "    c += 1;\n"
+          "    e += b;\n"
+          "    float q = p++;\n"
+          "    double s = a + b;\n"
+          "    double neg = -(a + b);\n"
+          "    double arm = x ? a + b : b;\n"
+          "    volatile long big = 16777217;\n"
+          "    volatile float zero = 0.0f;\n"
+          "    float m = 3.0f;\n"
+          "    m *= big;\n"
+          "    int k = 16777217;\n"
+          "    k += zero;\n"
+          "    return (long)(s - 16777216.0) + (long)(c - 16777216.0f) * 2 + (long)(e - 16777216.0f) * 4 + (long)(q - p + 1.0f) * 8 +\n"
+          "           (long)(folded - 16777216.0) * 16 + (neg < -16777216.5) * 32 + (long)(arm - (x ? 16777216.0 : 0.0)) * 64 +\n"
+          "           (TYPE(a + b, double) & TYPE(-a, double) & TYPE(x ? a : b, double) & TYPE(x ? 1 : b, double) & TYPE(1 ? a : 2, double) &\n"
+          "            TYPE((a, b), float) & (sizeof(a * b) == 8)) * 128 + (m == 50331648.0f) * 256 + (k == 16777217) * 512;\n"
+          "}\n"
+          "#pragma clang fp eval_method(extended)\n"
+          "static double fixed(double v)\n"
+          "{\n"
+          "    return v;\n"
+          "}\n"
+          "static long by_extended(long x)\n"
+          "{\n"
+          "    volatile double a = 9007199254740992.0, b = 1.0;\n"
+          "    volatile float f = (float)x / 4.0f;\n"
+          "    double c = a, e = a;\n"
+          "    c += 1;\n"
+          "    e += b;\n"
+          "    long double s = a + b;\n"
+          "    long double t = fixed(a + 1.0) - a;\n"
+          "    long double arm = x ? a + b : a;\n"
+          "    volatile long wide = 9007199254740993;\n"
+          "    double w = 3.0;\n"
+          "    w *= wide;\n"
+          "    return (long)(s - a) + (long)(c - a) * 2 + (long)(e - a) * 4 + (long)t * 8 + (long)(arm - a) * 16 + inspect(2, f, a) * 32 +\n"
+          "           (TYPE(+f, long double) & TYPE(a * b, long double) & TYPE(x ? f : a, long double) & (sizeof(f + f) == 16)) * 4096 +\n"
+          "           (w == 27021597764222976.0) * 8192;\n"
+          "}\n"
+          "#pragma clang fp eval_method(source)\n"
+          "long run(long x)\n"
+          "{\n"
+          "    float g = (float)x;\n"
+          "    long r = TYPE(g + g, float);\n"
+          "    {\n"
+          "#pragma clang fp eval_method(double)\n"
+          "        r += TYPE(g + g, double) * 2;\n"
+          "    }\n"
+          "    r += TYPE(g + g, float) * 4;\n"
+          "    return by_double(x) * 100000 + by_extended(x) * 10 + r;\n"
+          "}\n",
+    },
+    {
         .name = "pragma pack caps explicit member alignment and keeps record alignment",
         .argument = 7,
         .expected = 17,

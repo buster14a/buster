@@ -1204,14 +1204,26 @@ is one test where the code is hot, without a branch inside, and a cold function 
   compares `<`, `<=`, `>` and `>=` with the signaling `comisd` and `fcomip` (`==` and `!=` stay quiet). A static
   function deferred to the unit's end is compiled in its definition's state (`TapeDeferred.fp`). Contraction, the
   complex range and precise on change nothing the path writes: it never contracts (#4451), and its complex arithmetic
-  keeps the full range. What leaves: such a pragma anywhere else, tokens after STDC's switch, an option named twice
-  (clang's errors); an evaluation method, maytrap, reassociation, reciprocals, precise off, a macro's name among
-  clang fp's or float_control's words; a pop with nothing pushed (`-Wignored-pragmas`) and a STDC pragma without its
+  keeps the full range. `clang fp eval_method` (source, double or extended; an object-like macro whose body is one of
+  those names gives it, as clang expands the word) sets the state's evaluation method (`tape_cc_fp_eval`), as clang's
+  `UsualUnaryConversions` applies it: a float operand of an arithmetic operator, a comparison, a unary `+` or `-` or a
+  conditional's arm is promoted to a double, or a float or a double to a long double, and the result has that type
+  (`tape_cc_binary_float`'s class, `tape_cc_binary_f80`, `tape_cc_unary_evaluated`, `tape_cc_arm_evaluated` and the
+  joins); constant expressions fold in it. A compound assignment promotes its right operand alone and `++` and `--`
+  neither (`tape_cc_binary_held`), so `f += 1` adds floats where `f = f + 1` adds doubles; a variadic argument that is a
+  double goes as a long double under extended (a float still as a double, clang's default argument promotion after
+  the promotion). After the first such pragma `__FLT_EVAL_METHOD__` is a builtin whose use leaves
+  (`front_flt_eval_refuse`): its expansion where a method holds is clang's error, and the path doesn't tell where the
+  pragma's scope ends. What leaves: such a pragma anywhere else, tokens after STDC's switch, an option named twice
+  (clang's errors); an evaluation method clang doesn't know or a macro's macro for it, after the unit defined or
+  undefined `__FLT_EVAL_METHOD__`, and a conditional of an integer arm and a floating one under extended; maytrap,
+  reassociation, reciprocals, precise off, a macro's name among clang fp's or float_control's other words; a pop with
+  nothing pushed (`-Wignored-pragmas`) and a STDC pragma without its
   switch (clang's warning; under `-w` it is dropped), both taken under `-w`; a floating constant's truth and
   `__builtin_constant_p` in that state (clang answers them by the constant evaluator's rules for the run-time
   environment); and an intrinsic header's function in a unit where a pragma changed the state. `test-tape`'s program
   (`tape_test_fp_pragmas`) reads the flags each operation raised and the rounding it found through a function of the
-  test's own, against clang's value.
+  test's own, against clang's value; another checks each evaluation method's types, values and calls.
 - **`#pragma clang assume_nonnull`** (#4248, `front_pragma_nonnull`): a begin and its end in the main file, at file
   scope, are a `TAPE_PRAGMA_NONNULL` token that sets `TapeCC.nonnull`. Clang makes a region's pointers `_Nonnull`, which
   changes no code; its `-Wnonnull` then speaks of a null passed to such a function's parameter or returned from it,

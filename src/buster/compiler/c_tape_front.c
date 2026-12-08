@@ -9102,10 +9102,51 @@ static __attribute__((noinline, cold)) void front_pragma_nonnull(TapeFront* F, c
 // arithmetic would keep the full range, as the full pipeline's does): their token is for the place's check alone.
 // STDC's operand is read unexpanded (clang's LexOnOffSwitch), and a word other than the three, or none, drops the pragma
 // with a warning clang gives by default ("expected 'ON' or 'OFF' or 'DEFAULT'"): no token under -w, else the unit
-// leaves. clang fp's and float_control's words are read
-// expanded, so a name a macro has leaves. So does every other form: an evaluation method (whose promotions the path
-// doesn't make), maytrap exceptions, reassociation, reciprocals, precise off, tokens after STDC's word, and what clang
-// refuses.
+// leaves. clang fp's and float_control's words are read expanded, so a name a macro has leaves, but for eval_method's
+// (source, double or extended, #4248), where an object-like macro whose body is one name gives that name. So does every
+// other form: maytrap exceptions, reassociation, reciprocals, precise off, tokens after STDC's word, an option twice,
+// and what clang refuses. After an evaluation method, __FLT_EVAL_METHOD__ is a builtin whose use leaves
+// (front_flt_eval_refuse): its expansion where the method changed is clang's error.
+
+// The name a word of a pragma is once expanded: itself where no macro has it; an object-like macro's one name; 0 for
+// anything else.
+static __attribute__((noinline, cold)) uint32_t front_pragma_word(TapeFront* F, uint32_t id)
+{
+    uint32_t word = id;
+    const uint32_t m = front_macro_use(F, id);
+    if (m != 0)
+    {
+        const FrontMacro* const macro = F->macros + m;
+        const bool plain = (macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN | BUSTER_FRONT_MACRO_LAZY)) == 0 && macro->body_count == 1u &&
+                           front_kind_is_name(F->body_kinds[macro->body]);
+        word = plain && front_macro_of(F, F->body_data[macro->body]) == 0 ? F->body_data[macro->body] : 0u;
+    }
+    return word;
+}
+
+// __FLT_EVAL_METHOD__ after #pragma clang fp eval_method: a builtin whose use leaves, as its expansion in a scope with
+// the pragma is clang's error (err_illegal_use_of_flt_eval_macro), and the full pipeline's. Wider than clang, which
+// expands it again past the end of a block that held the pragma. One the unit defined or undefined itself leaves here;
+// an earlier pragma's builtin stays.
+static __attribute__((noinline, cold)) void front_flt_eval_refuse(TapeFront* F)
+{
+    const uint32_t id = tape_intern(&F->tape->idents, "__FLT_EVAL_METHOD__", 19u);
+    const uint32_t m = id != 0 ? front_macro_of(F, id) : 0u;
+    const FrontMacro* const macro = F->macros + m;
+    const bool refused = m != 0 && macro->flags == BUSTER_FRONT_MACRO_BUILTIN && macro->body == FRONT_BUILTIN_UNSUPPORTED;
+    // Made a macro already: by a use, or by the unit's #define or #undef.
+    if (!refused && F->predef_flt_eval == UINT32_MAX &&
+        (m == 0 || (macro->flags & ~BUSTER_FRONT_MACRO_SIMPLE) != 0 || macro->body_count != 1u || F->body_kinds[macro->body] != TAPE_INT))
+    {
+        front_bail(F, "an evaluation method's #pragma after the unit defined or undefined __FLT_EVAL_METHOD__");
+    }
+    F->predef_flt_eval = UINT32_MAX;
+    if (!refused && !F->bailed && (id == 0 || !front_builtin_add(F, "__FLT_EVAL_METHOD__", FRONT_BUILTIN_UNSUPPORTED)))
+    {
+        front_bail(F, "__FLT_EVAL_METHOD__'s builtin");
+    }
+}
+
 static __attribute__((noinline, cold)) void front_pragma_fp(TapeFront* F, const FrontSink* sink, const char* first, const char* second)
 {
     const TapeIdents* const idents = &F->tape->idents;
@@ -9130,19 +9171,26 @@ static __attribute__((noinline, cold)) void front_pragma_fp(TapeFront* F, const 
         for (uint32_t i = 2; ok && i < n; i += 4)
         {
             const bool shaped = front_kind_is_name(sink->kinds[i]) && sink->kinds[i + 1u] == TAPE_LPAREN && front_kind_is_name(sink->kinds[i + 2u]) &&
-                                sink->kinds[i + 3u] == TAPE_RPAREN && front_macro_of(F, sink->data[i]) == 0 && front_macro_of(F, sink->data[i + 2u]) == 0;
+                                sink->kinds[i + 3u] == TAPE_RPAREN && front_macro_of(F, sink->data[i]) == 0;
             const char* const option = shaped ? tape_ident_text(idents, sink->data[i]) : "";
-            const char* const value = shaped ? tape_ident_text(idents, sink->data[i + 2u]) : "";
+            const bool evaluation = strcmp(option, "eval_method") == 0;
+            // (An evaluation method's word may be a macro's; any other option's leaves.)
+            const uint32_t word = !shaped ? 0u : (evaluation ? front_pragma_word(F, sink->data[i + 2u]) : (front_macro_of(F, sink->data[i + 2u]) == 0 ? sink->data[i + 2u] : 0u));
+            const char* const value = word != 0 ? tape_ident_text(idents, word) : "";
             const bool contract = strcmp(option, "contract") == 0;
             const bool exceptions = strcmp(option, "exceptions") == 0;
             const bool relaxation = strcmp(option, "reassociate") == 0 || strcmp(option, "reciprocal") == 0;
-            const uint32_t bit = contract ? 1u : (exceptions ? 2u : (strcmp(option, "reassociate") == 0 ? 4u : 8u));
+            const uint32_t bit = contract ? 1u : (exceptions ? 2u : (evaluation ? 16u : (strcmp(option, "reassociate") == 0 ? 4u : 8u)));
             const bool strict = strcmp(value, "strict") == 0;
+            const bool wide = strcmp(value, "double") == 0;
+            const bool extended = strcmp(value, "extended") == 0;
             ok = (contract && (strcmp(value, "on") == 0 || strcmp(value, "off") == 0 || strcmp(value, "fast") == 0)) ||
-                 (exceptions && (strict || strcmp(value, "ignore") == 0)) || (relaxation && strcmp(value, "off") == 0);
+                 (exceptions && (strict || strcmp(value, "ignore") == 0)) || (relaxation && strcmp(value, "off") == 0) ||
+                 (evaluation && (wide || extended || strcmp(value, "source") == 0));
             ok = ok && (seen & bit) == 0;
             seen |= bit;
             data |= exceptions ? BUSTER_TAPE_FP_SET_STRICT | (strict ? BUSTER_TAPE_FP_STRICT : 0u) : 0u;
+            data |= evaluation ? BUSTER_TAPE_FP_SET_EVAL | (wide ? BUSTER_TAPE_FP_EVAL_DOUBLE : 0u) | (extended ? BUSTER_TAPE_FP_EVAL_EXTENDED : 0u) : 0u;
         }
     }
     else
@@ -9168,7 +9216,7 @@ static __attribute__((noinline, cold)) void front_pragma_fp(TapeFront* F, const 
     }
     if (!ok)
     {
-        front_bail(F, "a floating-point #pragma the path doesn't take (an evaluation method, maytrap, reassociation, reciprocals, precise off, a macro's name, or an error)");
+        front_bail(F, "a floating-point #pragma the path doesn't take (maytrap, reassociation, reciprocals, precise off, a macro's name, an option twice, or an error)");
     }
     else if (dropped && !F->request->quiet)
     {
@@ -9176,6 +9224,10 @@ static __attribute__((noinline, cold)) void front_pragma_fp(TapeFront* F, const 
     }
     else if (!dropped)
     {
+        if ((data & BUSTER_TAPE_FP_SET_EVAL) != 0)
+        {
+            front_flt_eval_refuse(F);
+        }
         const FrontTok tok = { .kind = TAPE_PRAGMA_FP, .data = data };
         front_emit(F, &tok);
     }

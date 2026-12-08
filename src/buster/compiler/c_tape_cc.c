@@ -6424,6 +6424,7 @@ static __attribute__((noinline, cold)) void tape_cc_pragma_fp(TapeCC* cc, bool f
         }
         state = (data & BUSTER_TAPE_FP_SET_ENV) != 0 ? (state & ~BUSTER_TAPE_FP_ENV) | (data & BUSTER_TAPE_FP_ENV) : state;
         state = (data & BUSTER_TAPE_FP_SET_STRICT) != 0 ? (state & ~BUSTER_TAPE_FP_STRICT) | (data & BUSTER_TAPE_FP_STRICT) : state;
+        state = (data & BUSTER_TAPE_FP_SET_EVAL) != 0 ? (state & ~BUSTER_TAPE_FP_EVAL) | (data & BUSTER_TAPE_FP_EVAL) : state;
         if (state != old)
         {
             tape_cc_bind(cc, BUSTER_TAPE_FP_SLOT, (TapeValue){ .kind = TAPE_VALUE_NONE, .imm = state });

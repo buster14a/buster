@@ -209,8 +209,9 @@ _Static_assert(TAPE_STAR_ASSIGN - TAPE_STAR == TAPE_PIPE_ASSIGN - TAPE_PIPE, "th
 
 // A TAPE_PRAGMA_FP token's data (#4248): what the pragma sets. The environment's access (FENV_ACCESS) and the exceptions'
 // strictness (clang fp exceptions, float_control except) each with a bit that says it is set and one with its value;
+// the evaluation method (clang fp eval_method: double or extended, neither for source) with a bit that says it is set;
 // float_control's push and pop. A pragma of none of these (contraction, the complex range, precise on) is a token for
-// its place alone. The generator's state (tape_cc_fp_runtime) keeps the two values' bits.
+// its place alone. The generator's state (tape_cc_fp_runtime, tape_cc_fp_eval) keeps the values' bits, in a byte.
 // A TAPE_PRAGMA_VISIBILITY token's data (#4248): the visibility pushed (internal is hidden's in the object, as clang
 // writes it), 0 for a pop.
 #define BUSTER_TAPE_VISIBILITY_DEFAULT 1u
@@ -223,6 +224,10 @@ _Static_assert(TAPE_STAR_ASSIGN - TAPE_STAR == TAPE_PIPE_ASSIGN - TAPE_PIPE, "th
 #define BUSTER_TAPE_FP_STRICT 0x08u
 #define BUSTER_TAPE_FP_PUSH 0x10u
 #define BUSTER_TAPE_FP_POP 0x20u
+#define BUSTER_TAPE_FP_EVAL_DOUBLE 0x40u
+#define BUSTER_TAPE_FP_EVAL_EXTENDED 0x80u
+#define BUSTER_TAPE_FP_EVAL (BUSTER_TAPE_FP_EVAL_DOUBLE | BUSTER_TAPE_FP_EVAL_EXTENDED)
+#define BUSTER_TAPE_FP_SET_EVAL 0x100u
 
 // A kind's spelling, for dumps and tests (a keyword's first spelling; a class's name in angle brackets).
 static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {

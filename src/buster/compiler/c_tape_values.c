@@ -253,7 +253,19 @@ static inline int64_t tape_imm_normalize(uint32_t cls, int64_t value)
 // comparison is a signaling one (comis, fcomi), as clang's strict comparison is; a floating constant's truth leaves.
 static inline bool tape_cc_fp_runtime(const TapeCC* cc)
 {
-    return __builtin_expect(cc->bindings[BUSTER_TAPE_FP_SLOT].imm != 0, 0) && cc->constant == 0;
+    return __builtin_expect((cc->bindings[BUSTER_TAPE_FP_SLOT].imm & (BUSTER_TAPE_FP_ENV | BUSTER_TAPE_FP_STRICT)) != 0, 0) && cc->constant == 0;
+}
+
+// The class #pragma clang fp eval_method evaluates a floating operation in (#4248, tape_cc_pragma_fp's state): 0 for
+// the source's (each operation in its operands' type), TAPE_CLASS_F64 for double's (a float's as a double's) or
+// TAPE_CLASS_F80 for extended's (a float's and a double's as a long double's). As clang's Sema has it, the operands of
+// an arithmetic operator, a comparison, a unary + or -, a conditional's arms and a compound assignment's right operand
+// are promoted to it, its type is the result's, and a variadic argument that is a double is then passed as a long
+// double (a float still as a double); ++, --, an assignment, a cast and a call's argument for a parameter aren't. Constant expressions too.
+static inline uint32_t tape_cc_fp_eval(const TapeCC* cc)
+{
+    const uint32_t state = (uint32_t)cc->bindings[BUSTER_TAPE_FP_SLOT].imm;
+    return (state & BUSTER_TAPE_FP_EVAL_EXTENDED) != 0 ? TAPE_CLASS_F80 : ((state & BUSTER_TAPE_FP_EVAL_DOUBLE) != 0 ? TAPE_CLASS_F64 : 0u);
 }
 
 static inline double tape_imm_double(int64_t bits)
@@ -2610,7 +2622,8 @@ static const uint8_t tape_token_swapped[TAPE_KIND_COUNT] = {
 
 static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb)
 {
-    const uint32_t cls = ca == TAPE_CLASS_F64 || cb == TAPE_CLASS_F64 ? TAPE_CLASS_F64 : TAPE_CLASS_F32;
+    // (A double's under #pragma clang fp eval_method(double), tape_cc_fp_eval.)
+    const uint32_t cls = ca == TAPE_CLASS_F64 || cb == TAPE_CLASS_F64 || tape_cc_fp_eval(cc) != 0 ? TAPE_CLASS_F64 : TAPE_CLASS_F32;
     const uint32_t type = tape_class_types[cls];
     const bool compare = token >= TAPE_LT && token <= TAPE_NE;
     // A float compared for equality with a double constant a float can't hold exactly: always false (always true for
@@ -4033,7 +4046,15 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
         }
         else if (tape_class_in(ca, BUSTER_TAPE_CLASSES_SCALAR) && tape_class_in(cb, BUSTER_TAPE_CLASSES_SCALAR))
         {
-            tape_cc_binary_float(cc, token, a, b, ca, cb);
+            // (#pragma clang fp eval_method(extended): a long double's operation, tape_cc_fp_eval.)
+            if (__builtin_expect(tape_cc_fp_eval(cc) == TAPE_CLASS_F80, 0))
+            {
+                tape_cc_binary_f80(cc, token, a, b, ca, cb);
+            }
+            else
+            {
+                tape_cc_binary_float(cc, token, a, b, ca, cb);
+            }
         }
         else if (!tape_cc_vector_binary(cc, token, a, b))
         {
@@ -4196,7 +4217,72 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
     }
 }
 
+// tape_cc_binary for a compound assignment, ++ and -- under #pragma clang fp eval_method (#4248, tape_cc_fp_eval). Clang
+// promotes only a compound assignment's right operand, where it is floating (its usual arithmetic conversions for a
+// compound assignment), and neither operand of ++ or --: the operation's left operand keeps its type, so `f += 1` adds
+// floats where `f = f + 1` adds doubles. The method is set aside for the operation, its right operand promoted first.
+static __attribute__((noinline, cold)) void tape_cc_binary_held(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b)
+{
+    TapeValue* const slot = cc->bindings + BUSTER_TAPE_FP_SLOT;
+    const int64_t state = slot->imm;
+    const uint32_t eval = tape_cc_fp_eval(cc);
+    const uint32_t cb = tape_cc_class(cc, b->type);
+    if (tape_class_in(cb, BUSTER_TAPE_CLASSES_FLOAT) && eval > cb)
+    {
+        if (b->kind == TAPE_VALUE_FLAGS)
+        {
+            tape_cc_flags_to_reg(cc, b);
+        }
+        tape_cc_convert(cc, b, cb, eval == TAPE_CLASS_F80 ? BUSTER_TAPE_T_LDOUBLE : BUSTER_TAPE_T_DOUBLE);
+    }
+    slot->imm = state & ~(int64_t)BUSTER_TAPE_FP_EVAL;
+    tape_cc_binary(cc, token, a, b);
+    slot->imm = state;
+}
+
 // A unary operator on the top value: - ~ ! +.
+// -v of a float or a double: a constant's sign changed, or the sign bit flipped by an xor with it, made in another
+// register.
+static void tape_cc_float_negate(TapeCC* cc, TapeValue* v, uint32_t cls)
+{
+    if (v->kind == TAPE_VALUE_IMM)
+    {
+        v->imm = tape_double_imm(-tape_imm_double(v->imm));
+    }
+    else
+    {
+        tape_cc_to_xmm(cc, v, cls);
+        const uint32_t sign = tape_cc_xmm_alloc(cc);
+        tape_x_mov_ri(cc, TAPE_R11, cls == TAPE_CLASS_F32 ? 0x80000000ll : INT64_MIN, true);
+        tape_x_rr(cc, 0x6e | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_66 | BUSTER_TAPE_X_W, sign, TAPE_R11);
+        tape_x_rr(cc, 0x57 | BUSTER_TAPE_X_0F, v->reg, sign);
+        cc->xmm_free |= 1u << sign;
+    }
+}
+
+// A unary operator's float or double operand that #pragma clang fp eval_method promotes (#4248, tape_cc_fp_eval): +
+// and - of the value converted to a double, or to a long double, whose type is the result's.
+static __attribute__((noinline, cold)) void tape_cc_unary_evaluated(TapeCC* cc, uint32_t token, TapeValue* v, uint32_t cls)
+{
+    const uint32_t eval = tape_cc_fp_eval(cc);
+    if (token != TAPE_MINUS && token != TAPE_PLUS)
+    {
+        tape_cc_bail(cc, "~ of a floating value");
+    }
+    else
+    {
+        tape_cc_convert(cc, v, cls, eval == TAPE_CLASS_F80 ? BUSTER_TAPE_T_LDOUBLE : BUSTER_TAPE_T_DOUBLE);
+        if (token == TAPE_MINUS && eval == TAPE_CLASS_F80)
+        {
+            tape_cc_f80_negate(cc, v);
+        }
+        else if (token == TAPE_MINUS)
+        {
+            tape_cc_float_negate(cc, v, eval);
+        }
+    }
+}
+
 static void tape_cc_unary(TapeCC* cc, uint32_t token, TapeValue* v)
 {
     const uint32_t cls = tape_cc_decay(cc, v);
@@ -4220,24 +4306,15 @@ static void tape_cc_unary(TapeCC* cc, uint32_t token, TapeValue* v)
             v->reg ^= 1u;
         }
     }
+    else if (__builtin_expect(tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT) && tape_cc_fp_eval(cc) > cls, 0))
+    {
+        tape_cc_unary_evaluated(cc, token, v, cls);
+    }
     else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT))
     {
         if (token == TAPE_MINUS)
         {
-            if (v->kind == TAPE_VALUE_IMM)
-            {
-                v->imm = tape_double_imm(-tape_imm_double(v->imm));
-            }
-            else
-            {
-                // The sign bit flipped by an xor with it, made in another register.
-                tape_cc_to_xmm(cc, v, cls);
-                const uint32_t sign = tape_cc_xmm_alloc(cc);
-                tape_x_mov_ri(cc, TAPE_R11, cls == TAPE_CLASS_F32 ? 0x80000000ll : INT64_MIN, true);
-                tape_x_rr(cc, 0x6e | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_66 | BUSTER_TAPE_X_W, sign, TAPE_R11);
-                tape_x_rr(cc, 0x57 | BUSTER_TAPE_X_0F, v->reg, sign);
-                cc->xmm_free |= 1u << sign;
-            }
+            tape_cc_float_negate(cc, v, cls);
         }
         else if (token != TAPE_PLUS)
         {

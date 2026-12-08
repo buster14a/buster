@@ -1141,10 +1141,11 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "#pragma",
     },
     // The floating-point pragmas' forms the path leaves (#4248): one after a statement or a float_control push inside a
-    // function (clang's errors), what the path doesn't make (an evaluation method, maytrap, reassociation, precise off),
-    // a word after STDC's switch and an option named twice (clang's errors), a pop with nothing pushed and a STDC pragma
-    // without its switch (clang's warnings, nothing under -w), and what clang answers by the environment at run time: a
-    // floating constant's truth and __builtin_constant_p.
+    // function (clang's errors), what the path doesn't make (maytrap, reassociation, precise off), an evaluation method
+    // clang doesn't know or whose name is a macro's macro, __FLT_EVAL_METHOD__ after an evaluation method (clang's
+    // error where the method holds), a word after STDC's switch and an option named twice (clang's errors), a pop with
+    // nothing pushed and a STDC pragma without its switch (clang's warnings, nothing under -w), and what clang answers by
+    // the environment at run time: a floating constant's truth and __builtin_constant_p.
     {
         .name = "a STDC FENV_ACCESS after a statement (clang's error)",
         .source = "long run(long x)\n{\n    x += 1;\n#pragma STDC FENV_ACCESS ON\n    return x;\n}\n",
@@ -1161,9 +1162,34 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "isn't at file scope or a block's start",
     },
     {
-        .name = "a clang fp evaluation method",
-        .source = "#pragma clang fp eval_method(double)\nlong run(long x)\n{\n    float f = (float)x;\n    return (long)(f * 3.0f);\n}\n",
+        .name = "__FLT_EVAL_METHOD__ after a clang fp evaluation method (clang's error)",
+        .source = "#pragma clang fp eval_method(double)\nlong run(long x)\n{\n    return x + __FLT_EVAL_METHOD__;\n}\n",
+        .reason = "a builtin macro the front doesn't expand",
+    },
+    {
+        .name = "__FLT_EVAL_METHOD__ past the end of a block that held an evaluation method",
+        .source = "long run(long x)\n{\n    {\n#pragma clang fp eval_method(extended)\n        x += 1;\n    }\n    return x + __FLT_EVAL_METHOD__;\n}\n",
+        .reason = "a builtin macro the front doesn't expand",
+    },
+    {
+        .name = "an evaluation method after the unit undefined __FLT_EVAL_METHOD__",
+        .source = "#undef __FLT_EVAL_METHOD__\n#pragma clang fp eval_method(double)\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "__FLT_EVAL_METHOD__",
+    },
+    {
+        .name = "a clang fp evaluation method clang doesn't know (clang's error)",
+        .source = "#pragma clang fp eval_method(fast)\nlong run(long x)\n{\n    float f = (float)x;\n    return (long)(f * 3.0f);\n}\n",
         .reason = "floating-point #pragma the path doesn't take",
+    },
+    {
+        .name = "a clang fp evaluation method named by a macro of a macro",
+        .source = "#define WIDE double\n#define METHOD WIDE\n#pragma clang fp eval_method(METHOD)\nlong run(long x)\n{\n    float f = (float)x;\n    return (long)(f * 3.0f);\n}\n",
+        .reason = "floating-point #pragma the path doesn't take",
+    },
+    {
+        .name = "a conditional of an integer and a float under eval_method(extended)",
+        .source = "#pragma clang fp eval_method(extended)\nlong run(long x)\n{\n    float f = 0.5f;\n    return (long)(x > 1 ? (int)x : f);\n}\n",
+        .reason = "a conditional of an integer and a floating arm",
     },
     {
         .name = "clang fp's maytrap exceptions",
