@@ -6471,6 +6471,32 @@
         .loud = true,
     },
     {
+        .name = "bit patterns a macro gives, object-like or function-like, in parentheses or not, and in #if: as clang, quiet (-Wconstant-conversion)",
+        .argument = 1,
+        .expected = -32336,
+        .source = "#define OBJ 0xe2\n"
+                  "#define PAREN (0x90)\n"
+                  "#define FN(x) x\n"
+                  "#define FNP(x) (x)\n"
+                  "#define WORD 0x8000\n"
+                  "static signed char table[] = { OBJ, FN(0x90), PAREN, FNP(0xff) };\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    signed char a = OBJ;\n"
+                  "    signed char b = PAREN;\n"
+                  "    signed char c = FN(0xe2);\n"
+                  "    signed char d = FNP(0x90);\n"
+                  "    signed char e = FN(OBJ);\n"
+                  "    short f = FN(WORD);\n"
+                  "#if OBJ == 0xe2 && PAREN == 0x90 && WORD == 0x8000\n"
+                  "    long g = 1000;\n"
+                  "#else\n"
+                  "    long g = 0;\n"
+                  "#endif\n"
+                  "    return x + a + b + c + d + e + f + g + table[0] + table[1] + table[2] + table[3];\n"
+                  "}\n",
+    },
+    {
         .name = "static tables of 16 entries or more whose hexadecimal entries sit at a narrower type's edge (0x80, 0xff): the integer run takes them",
         .argument = 1,
         .expected = 92111,

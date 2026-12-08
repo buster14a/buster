@@ -5179,6 +5179,13 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             cc->pos += 1;
             break;
         }
+        case TAPE_INT_PATTERN:
+            // An int as TAPE_INT's, whose spelling is a bit pattern's (BUSTER_TAPE_NUMBER_BIT_PATTERN).
+            *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = (int64_t)cc->data[cc->pos] };
+            cc->last = BUSTER_TAPE_LAST_BIT_PATTERN;
+            cc->vtop = v;
+            cc->pos += 1;
+            break;
         case TAPE_STRING:
             tape_cc_string_operand(cc, v, true);
             cc->vtop = v;
@@ -5693,6 +5700,7 @@ static const uint8_t tape_expr_leads[256] = {
     [TAPE_RPAREN] = BUSTER_TAPE_LEAD_SINGLE + 3,
     [TAPE_EOF] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_NUMBER] = BUSTER_TAPE_LEAD_SINGLE + 4,
+    [TAPE_INT_PATTERN] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_STRING] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_LBRACKET] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_RBRACKET] = BUSTER_TAPE_LEAD_SINGLE + 4,

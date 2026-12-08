@@ -2983,7 +2983,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_simple_arrays(TapeCC* cc
     uint32_t suffixes = 0;
     while (tape_cc_peek(cc, 0) == TAPE_LBRACKET && cc->bail == NULL)
     {
-        if (suffixes == 8u || tape_cc_peek(cc, 1) != TAPE_INT || tape_cc_peek(cc, 2) != TAPE_RBRACKET || cc->data[cc->pos + 1u] == 0)
+        if (suffixes == 8u || !BUSTER_TAPE_KIND_INT(tape_cc_peek(cc, 1)) || tape_cc_peek(cc, 2) != TAPE_RBRACKET || cc->data[cc->pos + 1u] == 0)
         {
             tape_cc_bail(cc, "an array's size inside a type's constant that isn't a literal");
         }
@@ -3082,7 +3082,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_simple_object_cast(TapeC
     const uint32_t cast = tape_cc_simple_type_name(cc);
     tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a cast's type");
     const uint32_t first = tape_cc_peek(cc, 0);
-    if (first == TAPE_IDENT || first == TAPE_INT || first == TAPE_NUMBER)
+    if (first == TAPE_IDENT || BUSTER_TAPE_KIND_INT(first) || first == TAPE_NUMBER)
     {
         cc->pos += 1;
         bool postfix = true;
@@ -3306,7 +3306,7 @@ static int64_t tape_cc_offsetof(TapeCC* cc, uint32_t type, uint32_t* variable, u
             cc->pos += 1;
             int64_t index = 0;
             bool named = false;
-            if (tape_cc_peek(cc, 0) == TAPE_INT)
+            if (BUSTER_TAPE_KIND_INT(tape_cc_peek(cc, 0)))
             {
                 index = (int64_t)cc->data[cc->pos];
                 cc->pos += 1;
@@ -3379,6 +3379,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
             switch (kind)
             {
                 case TAPE_INT:
+                case TAPE_INT_PATTERN:
                     values[vcount++] = (TapeConst){ .value = (int64_t)cc->data[cc->pos] };
                     cc->pos += 1;
                     operand = false;

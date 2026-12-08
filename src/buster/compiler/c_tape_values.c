@@ -94,8 +94,8 @@ _Static_assert(BUSTER_TAPE_LAST_MODIFIED == 1u << BUSTER_TAPE_LAST_MODIFIED_SHIF
 // clang's -Waddress-of-packed-member wherever the address is an operator's operand, but a cast's to an integer or to
 // a pointer to bytes or void, or is converted to a pointer type the member's isn't (which its packed view leaves for).
 #define BUSTER_TAPE_LAST_PACKED 0x400000u
-// An integer constant written in hexadecimal, octal or binary (BUSTER_TAPE_NUMBER_BIT_PATTERN), through parentheses and
-// a comma's right operand but no operator: its conversion to a signed type of as many bits as it needs is quiet, as
+// An integer constant written in hexadecimal, octal or binary (BUSTER_TAPE_NUMBER_BIT_PATTERN, a TAPE_INT_PATTERN token
+// or a number marked so), through parentheses and a comma's right operand but no operator: its conversion to a signed type of as many bits as it needs is quiet, as
 // clang's is (tape_cc_conversion_check).
 #define BUSTER_TAPE_LAST_BIT_PATTERN 0x800000u
 // Whether a statement's condition (an if's, a while's, a do's, a for's) is a plain assignment, or an == in parentheses
