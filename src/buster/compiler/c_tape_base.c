@@ -931,8 +931,12 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
                 // in its own slot is as unpredictable). The id is read by a masked load, whose mask is off for a slot at
                 // or past the frontier (empty, its cold line not read), for the name's own slot and after a wrap: each
                 // reads as 0, open, and the probe has one branch a slot.
+                // The pair's two slots before any branch, as lookups take them: the home's second slot when its first
+                // is taken (a pair is in one region).
                 uint32_t region = at >> shift;
                 uint32_t id = (uint32_t)_mm_cvtsi128_si32(_mm_maskz_loadu_epi32((__mmask8)((at < frontier[region]) & (at != self)), &slots[at].id));
+                at += id != 0 ? 1u : 0u;
+                id = (uint32_t)_mm_cvtsi128_si32(_mm_maskz_loadu_epi32((__mmask8)((at < frontier[region]) & (at != self)), &slots[at].id));
                 bool wraps = false;
                 while (id != 0)
                 {
