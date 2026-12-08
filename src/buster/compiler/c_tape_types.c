@@ -2478,9 +2478,7 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
             }
             if (kind == TAPE_KW_ATOMIC && tape_cc_peek(cc, 0) == TAPE_LPAREN)
             {
-                // The operand's type isn't read here, and clang refuses an array, a function or an incomplete one
-                // as _Atomic's (#4330), so the unit leaves whatever the type is.
-                tape_cc_bail(cc, "_Atomic with a parenthesized type name");
+                // tape_cc_atomic_type_name leaves an array, function or incomplete operand (#4330) as it leaves the rest.
                 cc->pos += 1;
                 tape_cc_atomic_type_name(cc);
             }

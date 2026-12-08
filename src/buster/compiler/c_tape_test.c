@@ -1400,7 +1400,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "an atomic pointer member through a typedef",
         .source = "typedef _Atomic(char *) P;\nstruct S { char c; P value; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
-        .reason = "_Atomic with a parenthesized type name",
+        .reason = "a member of a type that has no objects",
     },
     {
         .name = "a _Float16 member of unknown layout",
