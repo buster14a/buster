@@ -4477,21 +4477,38 @@ static TapeExprState tape_cc_compound_elements(TapeCC* cc)
 }
 
 // Whether an object of `type` asks -fstack-protector (not -strong) for a protector: an array of bytes of 8 or more,
-// directly or in a record, as clang's ContainsProtectableArray reads it on Linux.
-static bool tape_cc_guard_bytes(const TapeCC* cc, uint32_t type, uint32_t depth)
+// directly or in a record, as clang's ContainsProtectableArray reads it on Linux. The records' members are a worklist
+// (no recursion, the call graph's rule), at most BUSTER_TAPE_GUARD_TYPES of them looked at: a record past them asks.
+#define BUSTER_TAPE_GUARD_TYPES 64u
+static bool tape_cc_guard_bytes(const TapeCC* cc, uint32_t type)
 {
-    const TapeType* const t = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
-    const uint32_t cls = tape_cc_class(cc, type);
+    uint32_t pending[BUSTER_TAPE_GUARD_TYPES];
+    uint32_t count = 1;
+    uint32_t seen = 0;
+    pending[0] = type;
     bool result = false;
-    if (cls == TAPE_CLASS_ARRAY)
+    while (count != 0 && !result)
     {
-        result = tape_cc_size(cc, t->inner) == 1u && tape_cc_class(cc, t->inner) != TAPE_CLASS_ARRAY && t->size >= 8u;
-    }
-    else if (cls == TAPE_CLASS_RECORD && depth < 8u)
-    {
-        for (uint32_t m = 0; m < t->count && !result; m += 1)
+        count -= 1;
+        const uint32_t next = pending[count];
+        const TapeType* const t = cc->types + (next >> BUSTER_TAPE_TYPE_SHIFT);
+        const uint32_t cls = tape_cc_class(cc, next);
+        if (cls == TAPE_CLASS_ARRAY)
         {
-            result = tape_cc_guard_bytes(cc, cc->members[t->first + m].type, depth + 1u);
+            result = tape_cc_size(cc, t->inner) == 1u && tape_cc_class(cc, t->inner) != TAPE_CLASS_ARRAY && t->size >= 8u;
+        }
+        else if (cls == TAPE_CLASS_RECORD)
+        {
+            for (uint32_t m = 0; m < t->count && !result; m += 1)
+            {
+                seen += 1;
+                result = seen > BUSTER_TAPE_GUARD_TYPES || count >= BUSTER_TAPE_GUARD_TYPES;
+                if (!result)
+                {
+                    pending[count] = cc->members[t->first + m].type;
+                    count += 1;
+                }
+            }
         }
     }
     return result;
@@ -4501,7 +4518,7 @@ static bool tape_cc_guard_bytes(const TapeCC* cc, uint32_t type, uint32_t depth)
 static __attribute__((noinline, cold)) void tape_cc_guard_object(TapeCC* cc, uint32_t type)
 {
     const uint32_t cls = tape_cc_class(cc, type);
-    cc->guard |= cc->stack_protector >= 2u ? cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_RECORD : tape_cc_guard_bytes(cc, type, 0);
+    cc->guard |= cc->stack_protector >= 2u ? cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_RECORD : tape_cc_guard_bytes(cc, type);
 }
 
 // A compound literal of `type` at `(T){`, the current token its `{`: its object is a new block slot, or the statement
