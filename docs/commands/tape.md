@@ -983,10 +983,10 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write printing what the full pipeline prints; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 706 (673 until the merge of main at 1471b8595 into #4420 took 33 more, 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
+  files") holds `tests/` at 0 and 706 (567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
   pragmas and the fixtures merged meanwhile took 39, 639 until #4248's pack, eval_method, `__builtin_constant_p` and
   weak alias forms took 12, 651 before #4403's two said units, 653 until #4383, whose catalog's silent library
-  declarations it took with the units written since) and c-testsuite's programs at 0 and 197: since step 1's checks
+  declarations it took with the units written since, 673 until the units written since then took 33) and c-testsuite's programs at 0 and 197: since step 1's checks
   (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
@@ -1209,7 +1209,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   string literal's, not a weak symbol's), and a string literal compared or added to.
 - **Precedence** (`TapeCC.last`'s shapes): `-Wparentheses`' bitwise and comparison mix and its assignment as a
   condition, `-Wshift-op-parentheses`, `-Wlogical-not-parentheses`, `-Wparentheses-equality` (unless a macro's
-  body wrote the parenthesis, which the front marks) and clang 23's chained comparison error. A unit left for
+  body wrote the parenthesis, which the front marks), clang 23's chained comparison error, and a conditional whose
+  condition is an unparenthesized `* / % + - << >> & |` with a right operand that is a truth, a `_Bool` or a pointer
+  (`-Wparentheses`, `-Wbitwise-conditional-parentheses`, #4422: the condition's last operator, as `?` arrives, and
+  in a constant expression `TapeConst.truth`; fixtures under `tests/tape/conditional-precedence/`). A unit left for
   `-Wshift-op-parentheses` alone is the reporting variant's ([What the path says](#what-the-path-says-4403)).
 - **Comparisons and truths clang knows**: a comparison with a constant outside its operand's promoted range
   (`-Wtautological-constant-out-of-range-compare`, with clang's mixed-signedness hole for `==` and `!=`), an object
@@ -1836,6 +1839,15 @@ list replaces its whole sub-object, which the path's entries didn't write: the r
 the earlier entries (`tape_cc_init_zero_stale`), in a static object's bytes, or with stores at the walk's end for a
 local's or a compound literal's (`int a[1][2] = { [0] = {1, 2}, [0] = {3} }` leaves `a[0][1]` zero). A string
 literal replaces its whole array: its static bytes past the string are written zero too (`tape_cc_init_string`).
+A brace-elided entry that reaches a string-initialized array leaves it zeroed, as clang's rebuilt array is
+  (`{ .str = "aaa", .c = 1, 'X' }`, #4366: `88 0 0 0 0 0`, not `88 97 97 0 0 0`; likewise a designator that partly
+  overrode the string first, `.t = "xz", .t[1] = 127, .l = 7, -128`). The walk's hull of its string arrays
+  (`TapeInitTrack.string_low/string_high`, `tape_cc_init_string`) is checked where a cursor descent enters an
+  aggregate (`tape_cc_init_in_string`); when the hull is exactly that array, `tape_cc_init_string_rebuild` zeroes it and
+  the walk goes on into it, and otherwise (several strings, or part of one) the path leaves. A designator's descent
+  isn't checked, so `{ .str = "aaa", .str[0] = 'X', 'Y' }` (clang keeps the other bytes) stays on the path. Runtime
+  cases: `c_tape_test_cases.inc` (the `tests/tape/initializer-overrides/` fixtures, clang's results); the
+  `print-*.c` drivers there are clang's outputs for the same objects.
 
 It leaves, under `-w` as without it, where the path can't take back what it wrote:
 
@@ -1850,7 +1862,7 @@ It leaves, under `-w` as without it, where the path can't take back what it wrot
   Debugger's `arena_alloc(...)` reads its defaults from globals in a compound literal and then takes the caller's;
 - a walk that designated a union's member, where an override drops the other member's bytes (wider: any override in
   that walk);
-- a replacing list that leaves part of a byte of a local's bit-field.
+- a replacing list that leaves part of a byte of a local's bit-field;
 
 `test-tape`'s refusals hold each, with and without `-w` (a refusal's `quiet_reason`); its programs hold the
 overrides the path takes, static and local, nested and partial, loads and constants a later entry overrides in the

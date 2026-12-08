@@ -1,0 +1,10 @@
+buster-fixtures v2 checker-warnings
+# ID	FILE	WARNINGS	ERRORS	NOTES	FLAGS	OPTIONS	NAME
+# A pointer difference (#4342) is an integer: clang prints nothing for any of these, under -Werror included.
+return-stack-difference-default	difference-source.c	0	0	0	-	-	returned pointer differences
+return-stack-difference-werror	difference-source.c	0	0	0	-	-Werror	returned pointer differences under -Werror
+return-stack-difference-wall-wextra	difference-source.c	0	0	0	-	-Wall -Wextra	returned pointer differences under -Wall -Wextra
+# An address of a local that the returned value still is warns, as clang does, and -Werror makes it an error.
+return-stack-address-default	address-source.c	6	0	0	-	-	returned addresses of locals
+return-stack-address-werror	address-source.c	0	6	0	-	-Werror	returned addresses of locals under -Werror
+return-stack-address-wno-return-stack-address	address-source.c	0	0	0	-	-Wno-return-stack-address	returned addresses with -Wno-return-stack-address
