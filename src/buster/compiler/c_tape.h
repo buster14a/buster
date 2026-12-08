@@ -141,6 +141,8 @@ struct CTapeRequest
     uint8_t stack_protector;         // -fstack-protector (#4251): 0 none, 1 -fstack-protector's, 2 -strong's, 3 -all's; a
                                      // function that asks for one keeps the canary below its saves and checks it at each
                                      // return, calling __stack_chk_fail where it changed
+    bool stack_clash;                // -fstack-clash-protection (#4251): a frame of a page or more is grown a page at a
+                                     // time, each page written
     bool c23;
     bool strict_iso;                 // -std=cNN without GNU's extensions: `, ## __VA_ARGS__` and main as clang has them there
     bool no_gnu_keywords;            // asm, and typeof before C23, are identifiers (-std=cNN, -fno-gnu-keywords, -fno-asm)

@@ -879,6 +879,7 @@ struct TapeCC
     const char* bail;
     bool pic;
     bool cf_branch;            // -fcf-protection=branch (#4251): endbr64 at every function's entry (CTapeRequest.cf_protection)
+    bool stack_clash;          // CTapeRequest.stack_clash: a frame of a page or more is probed (tape_cc_probe_frame, #4251)
     // The stack protector (#4251, CTapeRequest.stack_protector): its kind, whether the function compiled asks for one,
     // where its prologue's store is and its returns' checks are (their count, past which the function leaves), the
     // canary's slot, and __stack_chk_fail's name and symbol.

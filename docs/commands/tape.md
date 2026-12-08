@@ -157,6 +157,12 @@ declaration order, so a scalar declared before an array lies between them; and a
 `test-tape`'s `tape_test_stack_protector` reads which functions each mode guards and runs them (its loader's
 `__stack_chk_fail` a `ud2`); with `--cross-check` a program linked by clang aborts on an overrun.
 
+`-fstack-clash-protection` is the path's (#4251): a function whose frame is a page (4,096 bytes) or more, known at its
+end, has its prologue's `sub rsp` made a jump to a probe after its last return (`tape_cc_probe_frame`), which grows the
+frame a page at a time, writing each, then the rest, and jumps back, as the full pipeline's loop does (clang unrolls a
+frame of a few pages, and starts past 4,096). `test-tape`'s `tape_test_stack_clash` reads which functions probe and runs
+frames of 20,000 and 200,000 bytes.
+
 A `-c` of several inputs sends each of its C source files to the path on the
 lane that takes the unit (#3817's step 2, [the driver's
 paths](driver.md#a-plain--cs-paths-3820)): a unit's object is its plain `-c`'s,

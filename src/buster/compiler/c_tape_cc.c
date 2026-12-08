@@ -148,6 +148,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
     cc->cf_branch = request != NULL && (request->cf_protection & 1u) != 0;
     compiled->cf_protection = request != NULL ? (uint8_t)(request->cf_protection & 3u) : 0u;
     cc->stack_protector = request != NULL ? request->stack_protector : 0u;
+    cc->stack_clash = request != NULL && request->stack_clash;
     // -fpatchable-function-entry (#4251): what goes before a function's push rbp, its FDE's first advance's.
     compiled->patchable_count = request != NULL ? request->patchable_count : 0u;
     compiled->patchable_offset = request != NULL ? request->patchable_offset : 0u;
@@ -9197,6 +9198,47 @@ static __attribute__((noinline, cold)) void tape_cc_nops(TapeCC* cc, uint32_t co
     }
 }
 
+// -fstack-clash-protection (#4251): a frame of `frame` bytes, a page or more, grown a page at a time with each page
+// written before the next, as the full pipeline's probe does, where the prologue's `sub rsp, frame` was: that
+// instruction becomes a jump to the probe, here after the function's last return, which jumps back past it. r11 is no
+// argument's; the CFA is rbp's by then, so the probe needs no unwind rule of its own.
+static __attribute__((noinline, cold)) void tape_cc_probe_frame(TapeCC* cc, uint32_t frame)
+{
+    uint8_t* const sub = cc->text + cc->frame_patch - 3u;
+    const uint32_t back = cc->frame_patch + 4u;
+    uint8_t* p = cc->cp;
+    const uint32_t probe = (uint32_t)(p - cc->text);
+    const uint32_t pages = frame & ~UINT32_C(4095);
+    const uint32_t rest = frame & UINT32_C(4095);
+    // mov r11, rsp; sub r11, pages
+    p[0] = 0x49;
+    p[1] = 0x89;
+    p[2] = 0xe3;
+    p[3] = 0x49;
+    p[4] = 0x81;
+    p[5] = 0xeb;
+    memcpy(p + 6, &pages, 4);
+    // loop: sub rsp, 4096; mov qword [rsp], 0; cmp rsp, r11; jne loop
+    static const uint8_t page[19] = { 0x48, 0x81, 0xec, 0x00, 0x10, 0x00, 0x00, 0x48, 0xc7, 0x04, 0x24, 0x00, 0x00, 0x00, 0x00, 0x4c, 0x39, 0xdc, 0x75 };
+    memcpy(p + 10, page, sizeof(page));
+    p[29] = (uint8_t)(int8_t)-(int8_t)(sizeof(page) + 1u);
+    // sub rsp, rest; jmp back
+    p[30] = 0x48;
+    p[31] = 0x81;
+    p[32] = 0xec;
+    memcpy(p + 33, &rest, 4);
+    p[37] = 0xe9;
+    const int32_t home = (int32_t)back - (int32_t)(probe + 42u);
+    memcpy(p + 38, &home, 4);
+    cc->cp = p + 42;
+    // The prologue's sub: jmp probe, and a two-byte nop.
+    const int32_t there = (int32_t)probe - (int32_t)(cc->frame_patch - 3u + 5u);
+    sub[0] = 0xe9;
+    memcpy(sub + 1, &there, 4);
+    sub[5] = 0x66;
+    sub[6] = 0x90;
+}
+
 // The function's end where its declarations took fewer homes than the census chose: the prologue's saves and each
 // return's restores cut to those taken (a nop after the saves, int3s after a return's `ret`). Past
 // BUSTER_TAPE_HOME_RETURNS returns every one chosen stays saved. The homes saved.
@@ -9912,6 +9954,10 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     // (The saves took the frame's first 8 bytes a home.)
     const uint32_t frame = (((uint32_t)cc->frame_max + cc->out_args_max + 15u) & ~15u) - 8u * homes;
     memcpy(cc->text + cc->frame_patch, &frame, 4);
+    if (__builtin_expect(cc->stack_clash && frame >= 4096u, 0))
+    {
+        tape_cc_probe_frame(cc, frame);
+    }
     for (uint32_t i = 0; i < cc->label_count; i += 1)
     {
         if (cc->labels[i].offset == 0)

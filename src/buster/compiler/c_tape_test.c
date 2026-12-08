@@ -8769,6 +8769,69 @@ static bool tape_test_stack_protector(TapeTestPaths* paths, const char* tape_log
     return ok;
 }
 
+// -fstack-clash-protection (#4251): the path takes the command, and a function whose frame is a page or more grows it a
+// page at a time, writing each (mov qword [rsp], 0), as the full pipeline's probe does; a smaller frame is the
+// prologue's sub alone. Each object runs, its frames of 20,000 and 200,000 bytes written through.
+static bool tape_test_stack_clash(TapeTestPaths* paths, const char* tape_log)
+{
+    static const char source[] =
+        "static long small(long i) { char b[4000]; b[i] = 1; return b[i]; }\n"
+        "static long big(long i) { char b[20000]; for (int k = 0; k < 20000; k += 1) b[k] = (char)k; return b[i]; }\n"
+        "static long huge(long i) { char b[200000]; b[i] = 3; return b[i] + big(i); }\n"
+        "long run(long x) { return small(x) + huge(x); }\n";
+    static const char* const functions[] = { "small", "big", "huge", "run" };
+    static const struct
+    {
+        const char* option;
+        const char* probed;    // a letter a function, functions[]'s order: p probed, - not
+    } cases[] = {
+        { "-fstack-clash-protection", "-pp-" },
+        { "-fno-stack-clash-protection", "----" },
+    };
+    static const uint8_t write_page[8] = { 0x48, 0xc7, 0x04, 0x24, 0, 0, 0, 0 };
+    bool ok = tape_test_write(paths->source, source, sizeof(source) - 1);
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)cases[i].option, paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, 6, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        bool passed = status == 0 && by_tape && lines == 0;
+        char seen[sizeof(functions) / sizeof(functions[0]) + 1];
+        memset(seen, 0, sizeof(seen));
+        for (uint32_t f = 0; passed && f < sizeof(functions) / sizeof(functions[0]); f += 1)
+        {
+            Elf64_Sym symbol;
+            Elf64_Ehdr header;
+            Elf64_Shdr text;
+            memset(&text, 0, sizeof(text));
+            memcpy(&header, object, sizeof(header));
+            const bool found = tape_test_function_symbol(object, size, functions[f], &symbol) && symbol.st_shndx < header.e_shnum;
+            if (found)
+            {
+                memcpy(&text, object + header.e_shoff + symbol.st_shndx * sizeof(Elf64_Shdr), sizeof(text));
+            }
+            const bool readable = found && text.sh_offset + symbol.st_value + symbol.st_size <= size;
+            seen[f] = !readable ? '?' : memmem(object + text.sh_offset + symbol.st_value, (size_t)symbol.st_size, write_page, sizeof(write_page)) != NULL ? 'p' : '-';
+        }
+        passed = passed && strcmp(seen, cases[i].probed) == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: %s: status %d, the object %s, %u lines of the tape path's reasons, probed %s (expected %s)\n", cases[i].option, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, seen, cases[i].probed);
+        }
+        // run(5): 1 + 3 + 5.
+        passed = passed && tape_test_call(object, size, cases[i].option, 5, 9);
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
 // #4196: a volatile object is accessed once, at its own width, wherever its value is taken (C17 6.7.3p7): discarded,
 // narrowed, tested, passed, an operand of `!`, `?:`, `,`, `&&`, `||` or a statement expression, a member, a
 // bit-field. A program's result can't tell (a narrower read gives the same one), so the test counts its accesses.
@@ -10970,6 +11033,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_cf_protection(&paths, tape_log);
         driver = driver && tape_test_patchable(&paths, tape_log);
         driver = driver && tape_test_stack_protector(&paths, tape_log, cross_check);
+        driver = driver && tape_test_stack_clash(&paths, tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);
