@@ -236,10 +236,33 @@ says to leave it:
   references): atoms of every class a static executable takes, in runs of
   random lengths so that blocks change bucket at every lane, of sizes from 0,
   zero-fill ones among them, aligned up to a page; symbols in half of them,
-  thread-local or not, weak ones defined nowhere, GOT slots for some, and a
-  table pointing at every one; every other link's atom table no larger than
-  its atoms, past the class gather's limit. Each is written by every lane
-  count into the same file, which runs;
+  thread-local or not, weak ones defined nowhere, absolute ones, four of the
+  linker's names, GOT slots for some, and a table pointing at every one;
+  every other link's atom table no larger than its atoms, whose last three
+  (each with a symbol) are past the class gather's limit. Each is written by
+  every lane count into the same file, which runs, and whose table and GOT
+  slots must hold what each symbol means: its atom's address plus its value,
+  a thread-local's offset from the TLS segment's end, an absolute value, 0, or
+  the name's address read from the file's headers. Then 80 links of two to
+  eight atoms' tables, whose first atoms' classes (thread-local or not, in
+  every pair) no gather reads; a link whose symbols past 2 GiB share a block
+  with a weak one defined nowhere, their GOT slots holding addresses no
+  reference does; a PC32 to an absolute symbol near the top of the
+  references' reach and to one below address 0, refused for the addend that
+  passes it though the image is small; and three symbols without a reference
+  in one block (defined nowhere, an absolute one too far, a name the linker
+  doesn't have) in each of their six orders, refused for the first one alike
+  by every lane count; a shared library's absolute definition, whose GOT slot
+  stays 0 for the loader to fill, and a call to one, refused; a
+  `__tls_get_addr` defined as an absolute symbol (in a static executable and
+  in a dynamic PIE) or in a thread-local atom, which has its value as any
+  other symbol does; a thread-local reference to `_end` in a static
+  executable and in a shared library, whose GOT slot holds the name's
+  reference as a thread-local's (plus the library's TLS block's size); and
+  each of the linker's 20 names matched to its own
+  row (`executable_linker_index`), with six names near it (a byte changed, a
+  byte more, a byte fewer, a zero byte more, and 32 and 40 bytes that start
+  as it does) matched to none;
 - the patch kernel: the fast path against the checked one, on random fixups
   of every kind with wide addends, at every count from 0 to 199 from four
   starts, with the kind column ending at a `PROT_NONE` page.
@@ -532,7 +555,7 @@ it with `--cross-check`.
 ## Direct executable benchmark
 
 `./build/compiler benchmark-executable [--directory PATH] [--functions LIST]
-[--lanes N] [--seed N] [--only kernels|hash|links|dynamic|static|static-pie|shared]
+[--lanes N] [--seed N] [--only kernels|hash|unwind|references|links|dynamic|static|static-pie|shared]
 [--tls control|general|local|imported] [--after-scalar MS]` (about
 6 s)
 reports medians of:
@@ -558,7 +581,14 @@ reports medians of:
   FDEs, which the vector path counts; and the walk's, a C++ object's two CIEs
   with half or a sixteenth of the FDEs with an LSDA, a library member's CIE
   with a personality, every FDE or two in three with an LSDA's fixup, and an
-  assembly member's two CIEs;
+  assembly member's two CIEs. `--only references` runs the symbols'
+  references and GOT slots (`executable_resolve_symbols`) over 4,096 symbols
+  made by hand, by the nanoseconds a block of 16: blocks of symbols in atoms,
+  and blocks in which 1, 2, 3, 4, 8 or 16 symbols are something else (in a
+  thread-local atom, weak and defined nowhere, absolute, an IFUNC, one of the
+  linker's names, or a static runtime's mix of these), in every block or in
+  one of four, with the sum of what the pass wrote, for two builds' rows to
+  agree on;
 - the same sizes as programs that call libc, bound against the system's
   runtime and written as dynamic PIEs the same way, with their dynamic
   symbols, relocations, RELR words and stubs (`--only dynamic` runs these
