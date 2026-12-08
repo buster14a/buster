@@ -42,6 +42,9 @@ struct X86Operand
     // A memory operand's address size by its general registers: 0 for none (an absolute address), 8 for 64-bit ones and
     // RIP, 4 for 32-bit ones and EIP, which the assembler encodes with a 67 (#2339). The matcher ignores it.
     uint8_t address_size;
+    // A memory operand's ES, CS or DS override, which 64-bit mode's forms don't have: the prefix byte (26, 2E or 3E) the
+    // assembler writes before the instruction, or 0 for none (#4544). The matcher ignores it.
+    uint8_t prefix;
     bool symbolic;
 };
 

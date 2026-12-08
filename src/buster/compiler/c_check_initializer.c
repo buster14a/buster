@@ -102,6 +102,10 @@ struct CheckInitPart
     uint32_t overload_candidate;
     uint64_t bit_offset;
     uint32_t bit_width;
+    // Whether the part's own list is braces written in the source (#4529), not an elided brace's or a multi-level
+    // designator's implicit list: clang's AnalyzeImplicitConversions checks such an element at the list's `{`, where
+    // isSameWidthConstantConversion exempts a character target (check_common_conversion_leaf).
+    bool listed;
     const uint8_t* bytes;
     uint64_t byte_count;
     CheckValue value;
@@ -394,6 +398,11 @@ struct CheckInitWalker
     bool defer_constants;
     bool flexible_storage;
     bool ignore_excess;
+    // An #embed resource's byte that converts to an element other than a byte (#4374): the value of its list item's
+    // node `embed_node` while `embed_active` (check_init_constant_value), one element at a time.
+    bool embed_active;
+    uint8_t embed_byte;
+    uint32_t embed_node;
     Arena* output;
     Arena* scratch;
     CheckInitializer* result;
@@ -853,6 +862,7 @@ static void check_init_append(CheckInitWalker* walker, const CheckInitPart* part
                 walker->result->parts = slot;
             }
             *slot = *part;
+            slot->listed = walker->frames != NULL && walker->depth != 0 && walker->frames[walker->depth - 1].braced;
             walker->result->count += 1;
             const uint8_t value_kind = part->kind == CHECK_INIT_VALUE && walker->stream != NULL && part->node < walker->stream->count ?
                                        check_action_kind(walker->types, check_stream_type(walker->stream, part->node)) : BUSTER_TYPE_KIND_VOID;
@@ -3821,7 +3831,7 @@ static bool check_init_walk(CheckInitWalker* walker, TypeId type, uint32_t begin
                         }
                         else
                         {
-                            const bool excess_embed = check_init_embed(walker, embed, embed_length, token);
+                            const bool excess_embed = check_init_embed(walker, embed, embed_length, token, stop, node);
                             token = excess_embed ? check_init_excess_end(walker->parser, stop, end) : stop;
                             after_value = true;
                         }
