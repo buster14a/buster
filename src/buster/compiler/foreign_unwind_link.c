@@ -230,11 +230,14 @@ static ImportResult foreign_link_unwind_references(const ForeignLink* output, co
         const uint64_t index = ELF64_R_SYM(relocation.r_info);
         const SymbolId target = index < object->symbol_count ? object->symbols[index] : 0;
         const AtomId atom = link->symbols.atom[target];
-        const uint32_t owner = link->atoms.unit[atom];
         bool changed = false;
-        for (const ForeignLinkUnwind* frame = owner < foreign->object_count ? output->unwind[owner] : 0; frame != 0 && !changed; frame = frame->next)
+        if (link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
         {
-            changed = output->objects[owner].section_atoms[frame->section] == atom && frame->plan.bytes.length != frame->plan.old_length;
+            const uint32_t owner = link->atoms.unit[atom];
+            for (const ForeignLinkUnwind* frame = owner < foreign->object_count ? output->unwind[owner] : 0; frame != 0 && !changed; frame = frame->next)
+            {
+                changed = output->objects[owner].section_atoms[frame->section] == atom && frame->plan.bytes.length != frame->plan.old_length;
+            }
         }
         if (changed)
         {

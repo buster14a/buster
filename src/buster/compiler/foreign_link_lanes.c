@@ -41,6 +41,27 @@ static Link foreign_link_view(const Link* link)
     return *link;
 }
 
+#define BUSTER_FOREIGN_RELOC_SLICE_MIN 16384
+
+typedef struct ForeignRelocTask ForeignRelocTask;
+struct ForeignRelocTask
+{
+    uint32_t object;
+    uint32_t reloc_begin;
+    uint32_t reloc_end;
+    uint32_t slice_index;
+    uint32_t slice_total;
+    uint64_t entry_begin;
+    uint64_t entry_end;
+    uint64_t fixup_begin;
+    uint64_t fixup_count;
+    uint64_t wide_begin;
+    uint64_t wide_count;
+    uint64_t first_offset;
+    uint64_t last_end;
+    bool slice_failed;
+};
+
 // What the conversion's lanes share: the steps' state (lane 0's, between syncs), and the passes'.
 typedef struct ForeignLinkLanes ForeignLinkLanes;
 struct ForeignLinkLanes
@@ -56,14 +77,7 @@ struct ForeignLinkLanes
     uint64_t name_base[BUSTER_LANE_MAX_COUNT];
     uint64_t symbol_base[BUSTER_LANE_MAX_COUNT];
     uint64_t atom_base[BUSTER_LANE_MAX_COUNT];
-    // Each object's fixups and relocation entries, then their bases (object_count + 1 each).
-    uint64_t* fixups;
-    uint64_t* entries;
-    // The objects' pass (foreign_link_objects_lanes): each lane's room in the link's tables, where its records start
-    // (in that room first, then after the lanes' before it), how many it added, how far lane 0 moved them down, and
-    // whether it leaves the objects to the calling thread's pass.
-    // What the objects cost that pass, as lane_range_by_cost splits them: for each place in the link's order, the
-    // sections and local symbols of the objects up to it.
+    // The objects' pass (foreign_link_objects_lanes): each lane's cost, room, base, added/moved counts, and refusal flags.
     uint64_t* object_costs;
     LinkCapacity object_room[BUSTER_LANE_MAX_COUNT];
     LinkCapacity object_base[BUSTER_LANE_MAX_COUNT];
@@ -72,11 +86,18 @@ struct ForeignLinkLanes
     bool object_refused[BUSTER_LANE_MAX_COUNT];
     bool object_named[BUSTER_LANE_MAX_COUNT];
     bool objects_serial;
-    // The unwind plans' pass (foreign_link_unwind_lanes): the bytes each lane's frames take in the link's arena, where
-    // they go, and each lane's first failure.
+    // The unwind plans' pass (foreign_link_unwind_lanes): prefix costs, the bytes each lane's frames take in the link's
+    // arena, where they go, and each lane's first failure.
+    uint64_t* unwind_costs;
     uint64_t unwind_bytes[BUSTER_LANE_MAX_COUNT];
     uint8_t* unwind_base[BUSTER_LANE_MAX_COUNT];
     ForeignLinkResult unwind_failure[BUSTER_LANE_MAX_COUNT];
+    // Cost-balanced and slice-sharded relocation tasks (foreign_link_relocations_lanes).
+    ForeignRelocTask* reloc_tasks;
+    uint64_t* reloc_costs;
+    uint32_t reloc_task_count;
+    uint64_t reloc_fixup_end;
+    uint64_t reloc_wide_end;
     // For each undefined symbol, the ordinal of its first typed reference.
     uint32_t* first_typed;
     // The debug sections' plan, when the output keeps them (foreign_debug.c).
@@ -226,87 +247,360 @@ static void foreign_link_maps_lanes(ForeignLinkLanes* state)
     lane_sync();
 }
 
-// An object's fixups and relocation entries, as foreign_link_relocations imports them: its relocation sections' with an
-// atom (but the bound ones, which foreign_link_bounds_relocations imports), every entry but R_X86_64_NONE's a fixup.
-static void foreign_link_count_relocations(const ForeignLink* output, const Foreign* foreign, uint32_t id, uint64_t* fixups, uint64_t* entries)
+static bool foreign_link_reloc_splittable(const ForeignLink* output, const ForeignObject* input, uint32_t id, uint32_t section, const uint8_t* duplicate, uint32_t lanes,
+                                          uint32_t* slices_out, uint64_t* entries_out)
 {
-    const ForeignObject* input = &foreign->objects[id];
-    const ImportObject* object = &output->objects[id];
-    uint64_t counted = 0;
-    uint64_t total = 0;
-    for (uint32_t i = 0; input->library == 0 && i < input->relocation_count; i += 1)
+    const Elf64_Shdr header = import_section_header(&input->elf, section);
+    const uint64_t entries = header.sh_size / sizeof(Elf64_Rela);
+    const AtomId atom = header.sh_info < input->elf.section_count ? output->objects[id].section_atoms[header.sh_info] : 0;
+    const bool ok = atom != 0 && output->link.atoms.unit[atom] != BUSTER_LINK_UNIT_SHARED && foreign_link_unwind(output, id, header.sh_info) == 0 &&
+                    entries >= BUSTER_FOREIGN_RELOC_SLICE_MIN && (header.sh_entsize == sizeof(Elf64_Rela) || header.sh_entsize == 0) &&
+                    entries * sizeof(Elf64_Rela) == header.sh_size && input->symbols.section != 0 && header.sh_link == input->symbols.section &&
+                    output->link.atoms.bytes[atom] != 0 && duplicate[header.sh_info] <= 1;
+    if (ok)
     {
-        const Elf64_Shdr header = import_section_header(&input->elf, input->relocations[i]);
-        const AtomId atom = object->section_atoms[header.sh_info];
-        const bool ordinary = atom != 0 && output->link.atoms.unit[atom] != BUSTER_LINK_UNIT_SHARED;
-        const String8 bytes = ordinary ? foreign_link_relocation_bytes(output, input, id, &header) : (String8){ 0 };
-        const uint64_t count = bytes.length / sizeof(Elf64_Rela);
-        for (uint64_t r = 0; r < count; r += 1)
-        {
-            Elf64_Rela relocation;
-            memcpy(&relocation, bytes.pointer + r * sizeof(Elf64_Rela), sizeof(relocation));
-            counted += ELF64_R_TYPE(relocation.r_info) != R_X86_64_NONE ? 1 : 0;
-        }
-        total += count;
+        const uint64_t split = entries / BUSTER_FOREIGN_RELOC_SLICE_MIN;
+        *slices_out = split > lanes ? lanes : (uint32_t)split;
+        *entries_out = entries;
     }
-    *fixups = counted;
-    *entries = total;
+    return ok;
+}
+
+static bool foreign_link_build_reloc_tasks(ForeignLinkLanes* state, uint32_t lanes)
+{
+    ForeignLinkBuild* build = state->build;
+    ForeignLink* output = build->output;
+    const Foreign* foreign = build->foreign;
+    const uint32_t objects = foreign->object_count;
+    uint64_t total_reloc_bytes = 0;
+    uint64_t max_reloc_bytes = 0;
+    uint32_t object_tasks = 0;
+    for (uint32_t id = 1; id < objects; id += 1)
+    {
+        const ForeignObject* input = &foreign->objects[id];
+        if (input->library == 0)
+        {
+            const uint64_t bytes = input->relocation_bytes;
+            total_reloc_bytes += bytes;
+            if (bytes > max_reloc_bytes)
+            {
+                max_reloc_bytes = bytes;
+            }
+            object_tasks += 1;
+        }
+    }
+    const uint64_t slice_bytes = (uint64_t)BUSTER_FOREIGN_RELOC_SLICE_MIN * sizeof(Elf64_Rela);
+    const uint64_t share = total_reloc_bytes / ((uint64_t)lanes * 2);
+    const uint64_t split_threshold = share > slice_bytes ? share : slice_bytes;
+    bool memory_ok = true;
+    uint32_t task_count = 0;
+    if (max_reloc_bytes <= split_threshold)
+    {
+        state->reloc_task_count = object_tasks;
+        state->reloc_tasks = object_tasks != 0 ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, ForeignRelocTask, object_tasks) : 0;
+        state->reloc_costs = object_tasks != 0 ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint64_t, object_tasks) : 0;
+        memory_ok = object_tasks == 0 || (state->reloc_tasks != 0 && state->reloc_costs != 0);
+        if (memory_ok && object_tasks != 0)
+        {
+            uint32_t at = 0;
+            uint64_t cost_sum = 0;
+            for (uint32_t id = 1; id < objects; id += 1)
+            {
+                const ForeignObject* input = &foreign->objects[id];
+                if (input->library != 0)
+                {
+                    continue;
+                }
+                state->reloc_tasks[at] = (ForeignRelocTask){
+                    .object = id,
+                    .reloc_begin = 0,
+                    .reloc_end = input->relocation_count,
+                };
+                cost_sum += input->relocation_bytes / sizeof(Elf64_Rela) + 1;
+                state->reloc_costs[at] = cost_sum;
+                at += 1;
+            }
+        }
+    }
+    else
+    {
+        for (uint32_t pass = 0; memory_ok && pass < 2; pass += 1)
+        {
+            uint32_t at = 0;
+            uint64_t cost_sum = 0;
+            for (uint32_t id = 1; memory_ok && id < objects; id += 1)
+            {
+                const ForeignObject* input = &foreign->objects[id];
+                if (input->library != 0)
+                {
+                    continue;
+                }
+                if (input->relocation_bytes <= split_threshold)
+                {
+                    if (pass == 1)
+                    {
+                        state->reloc_tasks[at] = (ForeignRelocTask){
+                            .object = id,
+                            .reloc_begin = 0,
+                            .reloc_end = input->relocation_count,
+                        };
+                        cost_sum += input->relocation_bytes / sizeof(Elf64_Rela) + 1;
+                        state->reloc_costs[at] = cost_sum;
+                    }
+                    at += 1;
+                }
+                else
+                {
+                    Scratch scratch = scratch_begin(build->scratch.arena);
+                    uint8_t* duplicate = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, (uint64_t)input->elf.section_count + 1);
+                    if (duplicate == 0)
+                    {
+                        memory_ok = false;
+                    }
+                    else
+                    {
+                        memset(duplicate, 0, input->elf.section_count);
+                        for (uint32_t r = 0; r < input->relocation_count; r += 1)
+                        {
+                            const Elf64_Shdr header = import_section_header(&input->elf, input->relocations[r]);
+                            if (header.sh_info < input->elf.section_count && duplicate[header.sh_info] < 2)
+                            {
+                                duplicate[header.sh_info] += 1;
+                            }
+                        }
+                        uint32_t run_begin = 0;
+                        uint64_t run_entries = 0;
+                        for (uint32_t r = 0; r < input->relocation_count; r += 1)
+                        {
+                            const uint32_t section = input->relocations[r];
+                            uint32_t slices = 0;
+                            uint64_t entries = 0;
+                            if (foreign_link_reloc_splittable(output, input, id, section, duplicate, lanes, &slices, &entries) && slices > 1)
+                            {
+                                if (r > run_begin)
+                                {
+                                    if (pass == 1)
+                                    {
+                                        state->reloc_tasks[at] = (ForeignRelocTask){
+                                            .object = id,
+                                            .reloc_begin = run_begin,
+                                            .reloc_end = r,
+                                        };
+                                        cost_sum += run_entries + 1;
+                                        state->reloc_costs[at] = cost_sum;
+                                    }
+                                    at += 1;
+                                }
+                                for (uint32_t s = 0; s < slices; s += 1)
+                                {
+                                    const uint64_t entry_begin = (entries * s) / slices;
+                                    const uint64_t entry_end = (entries * (s + 1)) / slices;
+                                    if (pass == 1)
+                                    {
+                                        state->reloc_tasks[at] = (ForeignRelocTask){
+                                            .object = id,
+                                            .reloc_begin = r,
+                                            .reloc_end = r + 1,
+                                            .slice_index = s,
+                                            .slice_total = slices,
+                                            .entry_begin = entry_begin,
+                                            .entry_end = entry_end,
+                                        };
+                                        cost_sum += (entry_end - entry_begin) + 1;
+                                        state->reloc_costs[at] = cost_sum;
+                                    }
+                                    at += 1;
+                                }
+                                run_begin = r + 1;
+                                run_entries = 0;
+                            }
+                            else
+                            {
+                                run_entries += import_section_header(&input->elf, section).sh_size / sizeof(Elf64_Rela);
+                            }
+                        }
+                        if (run_begin < input->relocation_count)
+                        {
+                            if (pass == 1)
+                            {
+                                state->reloc_tasks[at] = (ForeignRelocTask){
+                                    .object = id,
+                                    .reloc_begin = run_begin,
+                                    .reloc_end = input->relocation_count,
+                                };
+                                cost_sum += run_entries + 1;
+                                state->reloc_costs[at] = cost_sum;
+                            }
+                            at += 1;
+                        }
+                    }
+                    scratch_end(scratch);
+                }
+            }
+            if (pass == 0 && memory_ok)
+            {
+                task_count = at;
+                state->reloc_task_count = task_count;
+                state->reloc_tasks = task_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, ForeignRelocTask, task_count) : 0;
+                state->reloc_costs = task_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint64_t, task_count) : 0;
+                memory_ok = task_count == 0 || (state->reloc_tasks != 0 && state->reloc_costs != 0);
+            }
+        }
+    }
+    return memory_ok;
 }
 
 // The relocations on lanes (see the file's comment). Every lane calls it; lane 0 sets build->result.
 static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
 {
     const uint32_t lane = lane_index();
+    const uint32_t lanes = lane_count();
     ForeignLinkBuild* build = state->build;
     ForeignLink* output = build->output;
     const Foreign* foreign = build->foreign;
-    const uint32_t objects = foreign->object_count;
-    const Range64 range = lane_range(objects > 1 ? objects - 1 : 0);
-    for (uint64_t at = range.begin; at < range.end; at += 1)
+    if (lane == 0 && !foreign_link_build_reloc_tasks(state, lanes))
     {
-        const uint32_t id = (uint32_t)at + 1;
-        foreign_link_count_relocations(output, foreign, id, &state->fixups[id], &state->entries[id]);
-    }
-    lane_sync();
-    if (lane == 0)
-    {
-        // Each object's fixups after the objects before it, from the link's count, and its wide addends' room likewise.
-        uint64_t fixup_at = output->link.fixups.count;
-        uint64_t wide_at = output->link.fixups.wide_count;
-        for (uint32_t id = 1; id < objects; id += 1)
-        {
-            const uint64_t fixups = state->fixups[id];
-            const uint64_t entries = state->entries[id];
-            state->fixups[id] = fixup_at;
-            state->entries[id] = wide_at;
-            fixup_at += fixups;
-            wide_at += entries;
-        }
-        state->fixups[objects] = fixup_at;
-        state->entries[objects] = wide_at;
-        build->result.error = fixup_at > output->link.fixups.capacity || wide_at > output->link.fixups.wide_capacity ? FOREIGN_LINK_ERROR_CAPACITY : FOREIGN_LINK_ERROR_NONE;
+        build->result.error = FOREIGN_LINK_ERROR_MEMORY;
     }
     if (foreign_link_lanes_proceed(state))
     {
+        const Range64 range = state->reloc_task_count != 0 ? lane_range_by_cost(state->reloc_costs, state->reloc_task_count) : (Range64){ 0 };
+        for (uint64_t t = range.begin; t < range.end; t += 1)
+        {
+            ForeignRelocTask* task = &state->reloc_tasks[t];
+            const ForeignObject* input = &foreign->objects[task->object];
+            const ImportObject* object = &output->objects[task->object];
+            if (task->slice_total > 1)
+            {
+                const Elf64_Shdr header = import_section_header(&input->elf, input->relocations[task->reloc_begin]);
+                const String8 all = import_section_bytes(&input->elf, &header);
+                const String8 slice = {
+                    .pointer = all.pointer + task->entry_begin * sizeof(Elf64_Rela),
+                    .length = (task->entry_end - task->entry_begin) * sizeof(Elf64_Rela),
+                };
+                foreign_link_count_rela_bytes(slice, foreign->path, &task->fixup_count, &task->wide_count);
+            }
+            else
+            {
+                uint64_t fixups = 0;
+                uint64_t entries = 0;
+                for (uint32_t r = task->reloc_begin; r < task->reloc_end; r += 1)
+                {
+                    const Elf64_Shdr header = import_section_header(&input->elf, input->relocations[r]);
+                    const AtomId atom = object->section_atoms[header.sh_info];
+                    if (atom != 0 && output->link.atoms.unit[atom] != BUSTER_LINK_UNIT_SHARED)
+                    {
+                        uint64_t section_fixups = 0;
+                        uint64_t section_entries = 0;
+                        foreign_link_count_rela_bytes(foreign_link_relocation_bytes(output, input, task->object, &header), foreign->path, &section_fixups, &section_entries);
+                        fixups += section_fixups;
+                        entries += section_entries;
+                    }
+                }
+                task->fixup_count = fixups;
+                task->wide_count = entries;
+            }
+        }
+    }
+    lane_sync();
+    if (lane == 0 && build->result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        uint64_t fixup_at = 1;
+        uint64_t wide_at = 1;
+        for (uint32_t t = 0; t < state->reloc_task_count; t += 1)
+        {
+            state->reloc_tasks[t].fixup_begin = fixup_at;
+            state->reloc_tasks[t].wide_begin = wide_at;
+            fixup_at += state->reloc_tasks[t].fixup_count;
+            wide_at += state->reloc_tasks[t].wide_count;
+        }
+        state->reloc_fixup_end = fixup_at;
+        state->reloc_wide_end = wide_at;
+        const uint64_t bound_entries = foreign_link_bound_relocation_entries(output, foreign, &build->bounds);
+        const uint64_t total_fixups = (fixup_at - 1) + bound_entries;
+        const uint64_t total_wide = (wide_at - 1) + bound_entries;
+        if (total_fixups >= UINT32_MAX || total_wide >= UINT32_MAX)
+        {
+            build->result.error = FOREIGN_LINK_ERROR_CAPACITY;
+        }
+        else if (!link_reserve_fixups(&output->link, build->arena, (uint32_t)total_fixups, (uint32_t)total_wide))
+        {
+            build->result.error = FOREIGN_LINK_ERROR_MEMORY;
+        }
+    }
+    if (foreign_link_lanes_proceed(state))
+    {
+        const Range64 range = state->reloc_task_count != 0 ? lane_range_by_cost(state->reloc_costs, state->reloc_task_count) : (Range64){ 0 };
         ForeignLink view_output = *output;
         Link* view = &view_output.link;
         uint32_t failed_at = UINT32_MAX;
         ImportResult failure = { 0 };
+        const __m512i kinds = import_kind_table();
         Scratch scratch = scratch_begin(0);
-        for (uint64_t at = range.begin; failed_at == UINT32_MAX && at < range.end; at += 1)
+        for (uint64_t t = range.begin; failed_at == UINT32_MAX && t < range.end; t += 1)
         {
-            const uint32_t id = (uint32_t)at + 1;
-            view->fixups.count = (uint32_t)state->fixups[id];
-            view->fixups.capacity = (uint32_t)state->fixups[id + 1];
-            view->fixups.wide_count = (uint32_t)state->entries[id];
-            view->fixups.wide_capacity = (uint32_t)state->entries[id + 1];
-            view->error = LINK_ERROR_NONE;
-            const ImportResult imported = foreign->objects[id].library == 0 ? foreign_link_relocations(&view_output, foreign, id, foreign->path, scratch.arena) : (ImportResult){ 0 };
-            const bool placed = imported.error != IMPORT_ERROR_NONE || view->fixups.count == view->fixups.capacity;
-            if (imported.error != IMPORT_ERROR_NONE || !placed)
+            ForeignRelocTask* task = &state->reloc_tasks[t];
+            if (task->slice_total > 1)
             {
-                failed_at = id;
-                failure = imported.error != IMPORT_ERROR_NONE ? imported : import_fail(IMPORT_ERROR_LINK, 0);
+                const ForeignObject* input = &foreign->objects[task->object];
+                const ImportObject* object = &output->objects[task->object];
+                const uint32_t section = input->relocations[task->reloc_begin];
+                const Elf64_Shdr header = import_section_header(&input->elf, section);
+                const AtomId atom = object->section_atoms[header.sh_info];
+                const String8 all = import_section_bytes(&input->elf, &header);
+                const uint64_t slice_count = task->entry_end - task->entry_begin;
+                const String8 slice = {
+                    .pointer = all.pointer + task->entry_begin * sizeof(Elf64_Rela),
+                    .length = slice_count * sizeof(Elf64_Rela),
+                };
+                const ImportResult unwound = output->unwind != 0 ? foreign_link_unwind_references(output, foreign, task->object, section, slice) : (ImportResult){ 0 };
+                if (unwound.error == IMPORT_ERROR_NONE && atom != 0 && output->link.atoms.bytes[atom] != 0)
+                {
+                    const ImportFixupColumns columns = {
+                        .offset = output->link.fixups.offset + task->fixup_begin,
+                        .target = output->link.fixups.target + task->fixup_begin,
+                        .addend = output->link.fixups.addend + task->fixup_begin,
+                        .kind = output->link.fixups.kind + task->fixup_begin,
+                        .wide_addends = output->link.fixups.wide_addends + task->wide_begin,
+                        .wide_base = (uint32_t)task->wide_begin,
+                    };
+                    const ImportVectorFixups stored = import_vector_fixups(&columns, slice.pointer, slice_count, output->link.atoms.size[atom],
+                                                                           output->link.atoms.bytes[atom], object->symbols, input->symbols.count, 0, kinds);
+                    if (stored.failed == 0 && stored.unordered == 0 && stored.missing == 0 && stored.added == task->fixup_count && stored.wide <= task->wide_count)
+                    {
+                        if (stored.added != 0)
+                        {
+                            task->first_offset = output->link.fixups.offset[task->fixup_begin];
+                            const uint64_t last_idx = task->fixup_begin + stored.added - 1;
+                            const uint8_t last_kind = output->link.fixups.kind[last_idx] & BUSTER_LINK_FIXUP_KIND;
+                            task->last_end = (uint64_t)output->link.fixups.offset[last_idx] + link_fixup_kinds[last_kind].width;
+                        }
+                    }
+                    else
+                    {
+                        task->slice_failed = true;
+                    }
+                }
+                else
+                {
+                    task->slice_failed = true;
+                }
+            }
+            else
+            {
+                view->fixups.count = (uint32_t)task->fixup_begin;
+                view->fixups.capacity = (uint32_t)(task->fixup_begin + task->fixup_count);
+                view->fixups.wide_count = (uint32_t)task->wide_begin;
+                view->fixups.wide_capacity = (uint32_t)(task->wide_begin + task->wide_count);
+                view->error = LINK_ERROR_NONE;
+                const ImportResult imported = foreign_link_relocations_range(&view_output, foreign, task->object, task->reloc_begin, task->reloc_end, foreign->path,
+                                                                             scratch.arena);
+                const bool placed = imported.error != IMPORT_ERROR_NONE || view->fixups.count == view->fixups.capacity;
+                if (imported.error != IMPORT_ERROR_NONE || !placed)
+                {
+                    failed_at = task->object;
+                    failure = imported.error != IMPORT_ERROR_NONE ? imported : import_fail(IMPORT_ERROR_LINK, 0);
+                }
             }
         }
         scratch_end(scratch);
@@ -317,30 +611,87 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
     if (lane == 0 && build->result.error == FOREIGN_LINK_ERROR_NONE)
     {
         uint32_t first = UINT32_MAX;
-        for (uint32_t other = 0; other < lane_count(); other += 1)
+        ImportResult first_failure = { 0 };
+        for (uint32_t other = 0; other < lanes; other += 1)
         {
             if (state->failed_at[other] < first)
             {
                 first = state->failed_at[other];
-                build->result.import = state->import_failure[other];
+                first_failure = state->import_failure[other];
             }
         }
+        Scratch scratch = scratch_begin(0);
+        for (uint32_t t = 0; t < state->reloc_task_count; t += 1)
+        {
+            const ForeignRelocTask* base_task = &state->reloc_tasks[t];
+            if (base_task->slice_total > 1 && base_task->slice_index == 0)
+            {
+                const uint32_t slices = base_task->slice_total;
+                const uint32_t obj_id = base_task->object;
+                bool need_serial = false;
+                uint64_t prev_end = 0;
+                uint64_t section_fixups = 0;
+                uint64_t section_wide = 0;
+                for (uint32_t s = 0; s < slices; s += 1)
+                {
+                    const ForeignRelocTask* slice = &state->reloc_tasks[t + s];
+                    need_serial = need_serial || slice->slice_failed;
+                    if (!need_serial && slice->fixup_count != 0)
+                    {
+                        need_serial = slice->first_offset < prev_end;
+                        prev_end = slice->last_end;
+                    }
+                    section_fixups += slice->fixup_count;
+                    section_wide += slice->wide_count;
+                }
+                const ForeignObject* input = &foreign->objects[obj_id];
+                const Elf64_Shdr header = import_section_header(&input->elf, input->relocations[base_task->reloc_begin]);
+                const AtomId atom = output->objects[obj_id].section_atoms[header.sh_info];
+                if (!need_serial && output->link.atoms.fixup_count[atom] == 0)
+                {
+                    if (section_fixups != 0)
+                    {
+                        output->link.atoms.fixup_begin[atom] = (FixupId)base_task->fixup_begin;
+                        output->link.atoms.fixup_count[atom] = (uint32_t)section_fixups;
+                    }
+                }
+                else if (obj_id < first)
+                {
+                    ForeignLink view_output = *output;
+                    Link* view = &view_output.link;
+                    view->fixups.count = (uint32_t)base_task->fixup_begin;
+                    view->fixups.capacity = (uint32_t)(base_task->fixup_begin + section_fixups);
+                    view->fixups.wide_count = (uint32_t)base_task->wide_begin;
+                    view->fixups.wide_capacity = (uint32_t)(base_task->wide_begin + section_wide);
+                    view->error = LINK_ERROR_NONE;
+                    const ImportResult imported = foreign_link_relocations_range(&view_output, foreign, obj_id, base_task->reloc_begin, base_task->reloc_begin + 1,
+                                                                                 foreign->path, scratch.arena);
+                    const bool placed = imported.error != IMPORT_ERROR_NONE || view->fixups.count == view->fixups.capacity;
+                    if (imported.error != IMPORT_ERROR_NONE || !placed)
+                    {
+                        first = obj_id;
+                        first_failure = imported.error != IMPORT_ERROR_NONE ? imported : import_fail(IMPORT_ERROR_LINK, 0);
+                    }
+                }
+            }
+        }
+        scratch_end(scratch);
         if (first != UINT32_MAX)
         {
             build->result.error = FOREIGN_LINK_ERROR_IMPORT;
+            build->result.import = first_failure;
             build->result.object = first;
         }
         else
         {
-            output->link.fixups.count = (uint32_t)state->fixups[objects];
-            output->link.fixups.wide_count = (uint32_t)state->entries[objects];
+            output->link.fixups.count = (uint32_t)state->reloc_fixup_end;
+            output->link.fixups.wide_count = (uint32_t)state->reloc_wide_end;
         }
     }
 }
 
-// A lane's room in the link's tables for objects [begin, end) of the order: what foreign_link_capacity counts for
-// them, an object's sections but its first for its atoms and all of them for its priorities, and its local symbols for
-// its symbols and their names.
+// A lane's room in the link's tables for objects [begin, end) of the order: kept alloc sections and array priorities
+// (plus one sentinel slot per lane), and its local symbols for its symbols and their names.
 static LinkCapacity foreign_link_objects_room(const Foreign* foreign, const uint32_t* order, uint64_t begin, uint64_t end)
 {
     LinkCapacity room = { 0 };
@@ -349,12 +700,14 @@ static LinkCapacity foreign_link_objects_room(const Foreign* foreign, const uint
         const ForeignObject* input = &foreign->objects[order[at]];
         if (order[at] != 0 && input->library == 0)
         {
-            room.atoms += input->elf.section_count != 0 ? input->elf.section_count - 1 : 0;
-            room.priorities += input->elf.section_count;
+            const uint32_t kept_alloc = input->alloc_section_count >= input->discarded_alloc_count ? input->alloc_section_count - input->discarded_alloc_count : 0;
+            room.atoms += kept_alloc;
+            room.priorities += input->priority_section_count;
             room.symbols += input->first_global;
             room.names += input->first_global;
         }
     }
+    room.priorities += 1;
     return room;
 }
 
@@ -374,8 +727,8 @@ static void foreign_link_objects_lanes(ForeignLinkLanes* state)
     {
         // Each lane's room after the rooms of the lanes before it, which foreign_link_capacity counted in full, and
         // every object's maps in one push. A priority's check reads the entry before it (link_add_priority): the one
-        // before a room is the last of the room before, which that lane never fills (it has an entry for each
-        // object's first section, which has no priority), so it is cleared here and no lane writes it.
+        // before a room is the last of the room before, which that lane never fills (each room keeps a trailing
+        // sentinel entry), so it is cleared here and no lane writes it.
         Link* link = &output->link;
         LinkCapacity at = {
             .names = link->names.count,
@@ -536,7 +889,7 @@ static void foreign_link_unwind_lanes(ForeignLinkLanes* state)
     ForeignLink* output = build->output;
     const Foreign* foreign = build->foreign;
     const uint32_t objects = foreign->object_count;
-    const Range64 range = lane_range(objects > 1 ? objects - 1 : 0);
+    const Range64 range = objects > 1 ? lane_range_by_cost(state->unwind_costs, objects - 1) : (Range64){ 0 };
     Scratch scratch = scratch_begin(0);
     ForeignLinkUnwind** lists = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ForeignLinkUnwind*, range.end - range.begin + 1);
     ForeignLinkResult failure = { .error = lists != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY };
@@ -613,16 +966,28 @@ static void foreign_link_lane(void* argument)
     {
         foreign_link_build_start(build);
         // The objects' costs, by which the lanes share them: an object's sections and local symbols are what its
-        // import reads.
+        // import reads. Also build unwind costs for COMDAT/excluded unwind pruning.
         const Foreign* foreign = build->foreign;
-        state->object_costs = build->result.error == FOREIGN_LINK_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint64_t, (uint64_t)foreign->object_count + 1) : 0;
-        build->result.error = build->result.error == FOREIGN_LINK_ERROR_NONE && state->object_costs == 0 ? FOREIGN_LINK_ERROR_MEMORY : build->result.error;
+        const uint32_t object_count = foreign->object_count;
+        const uint32_t unwind_count = object_count > 1 ? object_count - 1 : 0;
+        state->object_costs = build->result.error == FOREIGN_LINK_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint64_t, (uint64_t)object_count + 1) : 0;
+        state->unwind_costs = build->result.error == FOREIGN_LINK_ERROR_NONE && unwind_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint64_t, unwind_count) : 0;
+        const bool costs_ok = state->object_costs != 0 && (unwind_count == 0 || state->unwind_costs != 0);
+        build->result.error = build->result.error == FOREIGN_LINK_ERROR_NONE && !costs_ok ? FOREIGN_LINK_ERROR_MEMORY : build->result.error;
         uint64_t cost = 0;
-        for (uint32_t at = 0; state->object_costs != 0 && at < foreign->object_count; at += 1)
+        for (uint32_t at = 0; costs_ok && at < object_count; at += 1)
         {
             const ForeignObject* input = &foreign->objects[build->order[at]];
             cost += build->order[at] != 0 && input->library == 0 ? (uint64_t)input->elf.section_count + input->first_global : 0;
             state->object_costs[at] = cost;
+        }
+        uint64_t unwind_cost = 0;
+        for (uint32_t at = 0; costs_ok && at < unwind_count; at += 1)
+        {
+            const ForeignObject* input = &foreign->objects[at + 1];
+            const bool prune = input->library == 0 && (input->discarded != 0 || input->excluded_allocated);
+            unwind_cost += prune ? input->relocation_bytes + 64 : 0;
+            state->unwind_costs[at] = unwind_cost;
         }
     }
     if (foreign_link_lanes_proceed(state))
@@ -639,10 +1004,8 @@ static void foreign_link_lane(void* argument)
         // The passes' shared columns, in the scratch of the steps.
         const Foreign* foreign = build->foreign;
         state->decisions = build->result.error == FOREIGN_LINK_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, ForeignLinkName, foreign->names.count + 1) : 0;
-        state->fixups = build->result.error == FOREIGN_LINK_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint64_t, (uint64_t)foreign->object_count + 1) : 0;
-        state->entries = build->result.error == FOREIGN_LINK_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint64_t, (uint64_t)foreign->object_count + 1) : 0;
         state->first_typed = build->result.error == FOREIGN_LINK_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint32_t, (uint64_t)build->output->link.symbols.capacity + 1) : 0;
-        const bool allocated = state->decisions != 0 && state->fixups != 0 && state->entries != 0 && state->first_typed != 0;
+        const bool allocated = state->decisions != 0 && state->first_typed != 0;
         build->result.error = build->result.error == FOREIGN_LINK_ERROR_NONE && !allocated ? FOREIGN_LINK_ERROR_MEMORY : build->result.error;
         build->ends[FOREIGN_LINK_PHASE_SECTIONS] = foreign_now();
     }
@@ -705,6 +1068,11 @@ static void foreign_link_lane(void* argument)
     {
         build->result = foreign_debug_first_failure(state->debug_plan.stream_results, state->debug_plan.stream_count);
     }
+    if (foreign_link_lanes_proceed(state) && state->debug)
+    {
+        foreign_debug_resolve_lanes(&state->debug_plan, build->output, build->foreign, !build->options.concatenate_debug_strings);
+    }
+    lane_sync();
     if (foreign_link_lanes_proceed(state) && state->debug)
     {
         foreign_debug_check_lanes(&state->debug_plan, build->foreign);

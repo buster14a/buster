@@ -822,7 +822,7 @@ static ForeignLinkResult foreign_debug_plan(ForeignDebugPlan* plan, const Foreig
                 plan->relocation_count += 1;
             }
         }
-        if (plan->meanings[id] != 0 && result.error == FOREIGN_LINK_ERROR_NONE)
+        if (!for_lanes && plan->meanings[id] != 0 && result.error == FOREIGN_LINK_ERROR_NONE)
         {
             foreign_debug_resolve(input, &output->objects[id], plan->bases[id], merge ? plan->string_maps[id] : 0, plan->meanings[id]);
         }
@@ -1041,6 +1041,19 @@ static void foreign_debug_inflate_lanes(ForeignDebugPlan* plan, const Foreign* f
     for (uint64_t taken = lane_take(plan->stream_count); taken < plan->stream_count; taken = lane_take(plan->stream_count))
     {
         foreign_debug_inflate(plan, foreign, plan->stream_order[taken]);
+    }
+}
+
+// Each lane resolves symbol meanings for objects that carry debug relocations before check_lanes runs.
+static void foreign_debug_resolve_lanes(ForeignDebugPlan* plan, const ForeignLink* output, const Foreign* foreign, bool merge)
+{
+    const uint32_t object_count = foreign->object_count;
+    for (uint64_t id = lane_take(object_count); id < object_count; id = lane_take(object_count))
+    {
+        if (plan->meanings[id] != 0)
+        {
+            foreign_debug_resolve(&foreign->objects[id], &output->objects[id], plan->bases[id], merge ? plan->string_maps[id] : 0, plan->meanings[id]);
+        }
     }
 }
 

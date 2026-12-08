@@ -570,6 +570,8 @@ static __attribute__((unused)) uint64_t link_capacity_bytes(LinkCapacity capacit
 // Returns false, with LINK_ERROR_FULL and every table without room, if the arena can't hold them or a capacity is
 // UINT32_MAX (ids are 32-bit); the arena is then as it was.
 static __attribute__((unused)) bool link_initialize(Link* link, Arena* arena, Arena* name_arena, LinkCapacity capacity);
+static __attribute__((unused)) bool link_initialize_deferred(Link* link, Arena* arena, Arena* name_arena, LinkCapacity capacity, bool defer_fixups);
+static __attribute__((unused)) bool link_reserve_fixups(Link* link, Arena* arena, uint32_t fixups, uint32_t wide_addends);
 // A copy of the name, with its hash: its id, or 0 if the table or the name arena is full or the name is empty.
 static __attribute__((unused)) NameId link_add_name(Link* link, const uint8_t* bytes, uint32_t length);
 // The same with the name's hash given, which the caller computed with link_hash or link_hash_names.
@@ -995,7 +997,35 @@ static void* link_push_column(Arena* arena, uint32_t records, uint64_t element_b
     return result;
 }
 
-static bool link_initialize(Link* link, Arena* arena, Arena* name_arena, LinkCapacity capacity)
+static bool link_reserve_fixups(Link* link, Arena* arena, uint32_t fixups, uint32_t wide_addends)
+{
+    const uint64_t saved = arena != 0 ? arena->length : 0;
+    bool fits = arena != 0 && fixups < UINT32_MAX && wide_addends < UINT32_MAX;
+    if (fits)
+    {
+        const uint32_t fixup_slots = fixups + 1;
+        const uint32_t wide_slots = wide_addends + 1;
+        link->fixups.offset = link_push_column(arena, fixup_slots, sizeof(*link->fixups.offset), &fits);
+        link->fixups.target = link_push_column(arena, fixup_slots, sizeof(*link->fixups.target), &fits);
+        link->fixups.addend = link_push_column(arena, fixup_slots, sizeof(*link->fixups.addend), &fits);
+        link->fixups.kind = link_push_column(arena, fixup_slots, sizeof(*link->fixups.kind), &fits);
+        link->fixups.wide_addends = link_push_column(arena, wide_slots, sizeof(*link->fixups.wide_addends), &fits);
+        if (fits)
+        {
+            link->fixups.count = 1;
+            link->fixups.capacity = fixup_slots;
+            link->fixups.wide_count = 1;
+            link->fixups.wide_capacity = wide_slots;
+        }
+    }
+    if (!fits && arena != 0)
+    {
+        arena_pop_to(arena, saved);
+    }
+    return fits;
+}
+
+static bool link_initialize_deferred(Link* link, Arena* arena, Arena* name_arena, LinkCapacity capacity, bool defer_fixups)
 {
     const uint64_t length = arena->length;
     Link result = {
@@ -1034,11 +1064,14 @@ static bool link_initialize(Link* link, Arena* arena, Arena* name_arena, LinkCap
         result.symbols.dynamic_index = link_push_column(arena, symbols, sizeof(*result.symbols.dynamic_index), &fits);
         result.symbols.version = link_push_column(arena, symbols, sizeof(*result.symbols.version), &fits);
         result.symbols.reference = link_push_column(arena, symbols, sizeof(*result.symbols.reference), &fits);
-        result.fixups.offset = link_push_column(arena, fixups, sizeof(*result.fixups.offset), &fits);
-        result.fixups.target = link_push_column(arena, fixups, sizeof(*result.fixups.target), &fits);
-        result.fixups.addend = link_push_column(arena, fixups, sizeof(*result.fixups.addend), &fits);
-        result.fixups.kind = link_push_column(arena, fixups, sizeof(*result.fixups.kind), &fits);
-        result.fixups.wide_addends = link_push_column(arena, wide_addends, sizeof(*result.fixups.wide_addends), &fits);
+        if (!defer_fixups)
+        {
+            result.fixups.offset = link_push_column(arena, fixups, sizeof(*result.fixups.offset), &fits);
+            result.fixups.target = link_push_column(arena, fixups, sizeof(*result.fixups.target), &fits);
+            result.fixups.addend = link_push_column(arena, fixups, sizeof(*result.fixups.addend), &fits);
+            result.fixups.kind = link_push_column(arena, fixups, sizeof(*result.fixups.kind), &fits);
+            result.fixups.wide_addends = link_push_column(arena, wide_addends, sizeof(*result.fixups.wide_addends), &fits);
+        }
         result.priorities.atom = link_push_column(arena, priorities, sizeof(*result.priorities.atom), &fits);
         result.priorities.priority = link_push_column(arena, priorities, sizeof(*result.priorities.priority), &fits);
         if (fits)
@@ -1050,9 +1083,9 @@ static bool link_initialize(Link* link, Arena* arena, Arena* name_arena, LinkCap
             result.symbols.count = 1;
             result.symbols.capacity = symbols;
             result.fixups.count = 1;
-            result.fixups.capacity = fixups;
+            result.fixups.capacity = defer_fixups ? 1 : fixups;
             result.fixups.wide_count = 1;
-            result.fixups.wide_capacity = wide_addends;
+            result.fixups.wide_capacity = defer_fixups ? 1 : wide_addends;
             result.priorities.count = 1;
             result.priorities.capacity = priorities;
         }
@@ -1067,6 +1100,11 @@ static bool link_initialize(Link* link, Arena* arena, Arena* name_arena, LinkCap
     }
     *link = result;
     return fits;
+}
+
+static bool link_initialize(Link* link, Arena* arena, Arena* name_arena, LinkCapacity capacity)
+{
+    return link_initialize_deferred(link, arena, name_arena, capacity, false);
 }
 
 // Whether atoms of the class have no bytes.

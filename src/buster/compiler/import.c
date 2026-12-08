@@ -1876,38 +1876,41 @@ static bool import_vector_sections(Link* link, const ImportElf* elf, uint32_t un
             kept &= active;
             atom_count = (uint32_t)__builtin_popcount(kept);
         }
-        const uint32_t at = atoms->count;
-        const __m512i bytes = _mm512_maskz_add_epi64((__mmask8)(kept & ~zero_fill & _mm512_test_epi64_mask(size, size)), file_base, offset);
-        import_store8(atoms->class + at, _mm512_maskz_compress_epi64((__mmask8)kept, class), atom_count);
-        import_store8(atoms->alignment_log2 + at, _mm512_maskz_compress_epi64((__mmask8)kept, alignment_log2), atom_count);
-        import_store32(atoms->unit + at, _mm512_set1_epi64(unit), atom_count);
-        import_store64(atoms->size + at, _mm512_maskz_compress_epi64((__mmask8)kept, size), atom_count);
-        import_store64(atoms->bytes + at, _mm512_maskz_compress_epi64((__mmask8)kept, bytes), atom_count);
-        import_store32(atoms->fixup_begin + at, zero, atom_count);
-        import_store32(atoms->fixup_count + at, zero, atom_count);
-        import_store64(atoms->address + at, zero, atom_count);
-        import_store32(object->section_atoms + first, _mm512_maskz_expand_epi64((__mmask8)kept, _mm512_add_epi64(lane_index, _mm512_set1_epi64(at))), n);
-        atoms->count += atom_count;
-        // The names the atoms keep (import_section_name_is_kept) and the arrays' priorities, a section at a time, in
-        // the sections' order: there are a few in an object, where a section a function has thousands of the others.
-        // An atom without a name has none.
-        import_clear_strings(atoms->section + at, atom_count);
-        const uint32_t named_atoms = kept & (~matches[IMPORT_PATTERN_DOT] | matches[IMPORT_PATTERN_NOTE]);
-        for (uint32_t rare = named_atoms | (kept & prioritized); rare != 0; rare &= rare - 1)
+        if (atom_count != 0)
         {
-            const uint32_t lane = (uint32_t)__builtin_ctz(rare);
-            const Elf64_Shdr header = import_section_header(elf, first + lane);
-            String8 name = { 0 };
-            const AtomId atom = at + (AtomId)__builtin_popcount(kept & ((1u << lane) - 1));
-            bool taken = import_section_name(elf, &header, &name) && ((named_atoms >> lane & 1) == 0 || link_set_atom_section(link, atom, name));
-            taken = taken && ((prioritized >> lane & 1) == 0 || link_add_priority(link, atom, priorities[lane]));
-            if (!taken)
+            const uint32_t at = atoms->count;
+            const __m512i bytes = _mm512_maskz_add_epi64((__mmask8)(kept & ~zero_fill & _mm512_test_epi64_mask(size, size)), file_base, offset);
+            import_store8(atoms->class + at, _mm512_maskz_compress_epi64((__mmask8)kept, class), atom_count);
+            import_store8(atoms->alignment_log2 + at, _mm512_maskz_compress_epi64((__mmask8)kept, alignment_log2), atom_count);
+            import_store32(atoms->unit + at, _mm512_set1_epi64(unit), atom_count);
+            import_store64(atoms->size + at, _mm512_maskz_compress_epi64((__mmask8)kept, size), atom_count);
+            import_store64(atoms->bytes + at, _mm512_maskz_compress_epi64((__mmask8)kept, bytes), atom_count);
+            import_store32(atoms->fixup_begin + at, zero, atom_count);
+            import_store32(atoms->fixup_count + at, zero, atom_count);
+            import_store64(atoms->address + at, zero, atom_count);
+            import_store32(object->section_atoms + first, _mm512_maskz_expand_epi64((__mmask8)kept, _mm512_add_epi64(lane_index, _mm512_set1_epi64(at))), n);
+            atoms->count += atom_count;
+            // The names the atoms keep (import_section_name_is_kept) and the arrays' priorities, a section at a time, in
+            // the sections' order: there are a few in an object, where a section a function has thousands of the others.
+            // An atom without a name has none.
+            import_clear_strings(atoms->section + at, atom_count);
+            const uint32_t named_atoms = kept & (~matches[IMPORT_PATTERN_DOT] | matches[IMPORT_PATTERN_NOTE]);
+            for (uint32_t rare = named_atoms | (kept & prioritized); rare != 0; rare &= rare - 1)
             {
-                // The sections before it stay, and their atoms.
-                stop = lane;
-                active &= _bzhi_u32(0xff, stop);
-                atoms->count = atom;
-                rare = 1u << lane;
+                const uint32_t lane = (uint32_t)__builtin_ctz(rare);
+                const Elf64_Shdr header = import_section_header(elf, first + lane);
+                String8 name = { 0 };
+                const AtomId atom = at + (AtomId)__builtin_popcount(kept & ((1u << lane) - 1));
+                bool taken = import_section_name(elf, &header, &name) && ((named_atoms >> lane & 1) == 0 || link_set_atom_section(link, atom, name));
+                taken = taken && ((prioritized >> lane & 1) == 0 || link_add_priority(link, atom, priorities[lane]));
+                if (!taken)
+                {
+                    // The sections before it stay, and their atoms.
+                    stop = lane;
+                    active &= _bzhi_u32(0xff, stop);
+                    atoms->count = atom;
+                    rare = 1u << lane;
+                }
             }
         }
         if (stop != BUSTER_IMPORT_BATCH)
@@ -1915,25 +1918,28 @@ static bool import_vector_sections(Link* link, const ImportElf* elf, uint32_t un
             *refusal = import_vector_section_refusal(elf, first + stop, (malformed >> stop & 1) != 0, (classless >> stop & 1) != 0);
             result = false;
         }
-        found->grouped = found->grouped || (active & (group | import_lanes_have(flags, SHF_GROUP))) != 0;
         const uint32_t executable_stack = active & matches[IMPORT_PATTERN_GNU_STACK] & import_lanes_have(flags, SHF_EXECINSTR);
         if (object->executable_stack_section == 0 && executable_stack != 0)
         {
             object->executable_stack_section = first + (uint32_t)__builtin_ctz(executable_stack);
         }
-        const __m512i index = _mm512_add_epi64(lane_index, _mm512_set1_epi64(first));
-        const uint32_t symbol_tables = active & import_lanes_equal(type, SHT_SYMTAB);
-        const uint32_t extended = active & import_lanes_equal(type, SHT_SYMTAB_SHNDX);
-        const uint32_t relocations = active & import_lanes_equal(type, SHT_RELA);
-        const uint32_t symbol_table_count = (uint32_t)__builtin_popcount(symbol_tables);
-        const uint32_t extended_count = (uint32_t)__builtin_popcount(extended);
-        const uint32_t relocation_count = (uint32_t)__builtin_popcount(relocations);
-        import_store32_batch(found->symbol_tables + found->symbol_table_count, _mm512_maskz_compress_epi64((__mmask8)symbol_tables, index));
-        import_store32_batch(found->extended + found->extended_count, _mm512_maskz_compress_epi64((__mmask8)extended, index));
-        import_store32_batch(found->relocations + found->relocation_count, _mm512_maskz_compress_epi64((__mmask8)relocations, index));
-        found->symbol_table_count += symbol_table_count;
-        found->extended_count += extended_count;
-        found->relocation_count += relocation_count;
+        if (found != 0)
+        {
+            found->grouped = found->grouped || (active & (group | import_lanes_have(flags, SHF_GROUP))) != 0;
+            const __m512i index = _mm512_add_epi64(lane_index, _mm512_set1_epi64(first));
+            const uint32_t symbol_tables = active & import_lanes_equal(type, SHT_SYMTAB);
+            const uint32_t extended = active & import_lanes_equal(type, SHT_SYMTAB_SHNDX);
+            const uint32_t relocations = active & import_lanes_equal(type, SHT_RELA);
+            const uint32_t symbol_table_count = (uint32_t)__builtin_popcount(symbol_tables);
+            const uint32_t extended_count = (uint32_t)__builtin_popcount(extended);
+            const uint32_t relocation_count = (uint32_t)__builtin_popcount(relocations);
+            import_store32_batch(found->symbol_tables + found->symbol_table_count, _mm512_maskz_compress_epi64((__mmask8)symbol_tables, index));
+            import_store32_batch(found->extended + found->extended_count, _mm512_maskz_compress_epi64((__mmask8)extended, index));
+            import_store32_batch(found->relocations + found->relocation_count, _mm512_maskz_compress_epi64((__mmask8)relocations, index));
+            found->symbol_table_count += symbol_table_count;
+            found->extended_count += extended_count;
+            found->relocation_count += relocation_count;
+        }
     }
     return result;
 }

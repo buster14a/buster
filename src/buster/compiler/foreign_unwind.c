@@ -339,6 +339,8 @@ static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input,
         result.error = states == 0 || owners == 0 || widths == 0 ? FOREIGN_UNWIND_ERROR_MEMORY : FOREIGN_UNWIND_ERROR_NONE;
     }
     offset = 0;
+    uint64_t last_cie_offset = UINT64_MAX;
+    uint32_t last_cie_index = UINT32_MAX;
     for (uint32_t r = 0; result.error == FOREIGN_UNWIND_ERROR_NONE && r < built.record_count; r += 1)
     {
         const uint32_t length = executable_load32(bytes + offset);
@@ -358,13 +360,19 @@ static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input,
         if (record->kind == FOREIGN_UNWIND_CIE)
         {
             result.error = foreign_unwind_cie(bytes, record, &states[r]);
+            last_cie_offset = offset;
+            last_cie_index = r;
         }
         else if (record->kind == FOREIGN_UNWIND_FDE)
         {
             const uint64_t cie = offset + 4 >= id ? offset + 4 - id : UINT64_MAX;
-            ForeignUnwind prefix = built;
-            prefix.record_count = r;
-            const uint32_t parent = foreign_unwind_record_at(&prefix, cie);
+            uint32_t parent = last_cie_index;
+            if (cie != last_cie_offset || last_cie_index >= r)
+            {
+                ForeignUnwind prefix = built;
+                prefix.record_count = r;
+                parent = foreign_unwind_record_at(&prefix, cie);
+            }
             valid = parent < r && built.records[parent].old_offset == cie && built.records[parent].kind == FOREIGN_UNWIND_CIE && length >= 13;
             if (valid)
             {
@@ -393,10 +401,14 @@ static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input,
     // Search across larger gaps so a sparse or reversed table cannot make its first field walk every record.
     uint32_t record_cursor = 0;
     uint64_t previous_offset = 0;
+    uint64_t previous_end_inline = 0;
     bool ordered = true;
+    bool disjoint_inline = true;
     for (uint64_t first = 0; result.error == FOREIGN_UNWIND_ERROR_NONE && first < input->relocation_count; first += BUSTER_IMPORT_BATCH)
     {
         const uint32_t n = input->relocation_count - first < BUSTER_IMPORT_BATCH ? (uint32_t)(input->relocation_count - first) : BUSTER_IMPORT_BATCH;
+        uint64_t batch_offsets[BUSTER_IMPORT_BATCH];
+        uint64_t batch_infos[BUSTER_IMPORT_BATCH];
         if (path == FOREIGN_PATH_VECTOR)
         {
             __m512i words[3];
@@ -408,36 +420,50 @@ static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input,
             __m512i sizes = _mm512_mask_mov_epi64(_mm512_set1_epi64(-1), four, _mm512_set1_epi64(4));
             sizes = _mm512_mask_mov_epi64(sizes, _mm512_cmpeq_epi64_mask(types, _mm512_set1_epi64(R_X86_64_64)), _mm512_set1_epi64(8));
             sizes = _mm512_mask_mov_epi64(sizes, _mm512_cmpeq_epi64_mask(types, _mm512_setzero_si512()), _mm512_setzero_si512());
+            _mm512_storeu_si512(batch_offsets, words[0]);
+            _mm512_storeu_si512(batch_infos, words[1]);
             import_store64(widths + first, sizes, n);
         }
         for (uint32_t lane = 0; result.error == FOREIGN_UNWIND_ERROR_NONE && lane < n; lane += 1)
         {
             const uint32_t i = (uint32_t)first + lane;
-            const Elf64_Rela relocation = foreign_unwind_relocation(input, i);
-            const uint32_t type = ELF64_R_TYPE(relocation.r_info);
-            if (path == FOREIGN_PATH_EXACT)
+            uint64_t r_offset;
+            uint64_t r_info;
+            if (path == FOREIGN_PATH_VECTOR)
             {
-                widths[i] = type == R_X86_64_NONE ? 0 : type == R_X86_64_64 ? 8 : type == R_X86_64_PC32 || type == R_X86_64_32 || type == R_X86_64_32S ? 4 : UINT64_MAX;
+                r_offset = batch_offsets[lane];
+                r_info = batch_infos[lane];
             }
+            else
+            {
+                const Elf64_Rela relocation = foreign_unwind_relocation(input, i);
+                r_offset = relocation.r_offset;
+                r_info = relocation.r_info;
+                const uint32_t exact_type = ELF64_R_TYPE(r_info);
+                widths[i] = exact_type == R_X86_64_NONE ? 0 : exact_type == R_X86_64_64 ? 8 : exact_type == R_X86_64_PC32 || exact_type == R_X86_64_32 || exact_type == R_X86_64_32S ? 4 : UINT64_MAX;
+            }
+            const uint32_t type = ELF64_R_TYPE(r_info);
             owners[i] = UINT32_MAX;
             if (widths[i] != 0)
             {
-                const bool advance = ordered && foreign_unwind_past_record(&built, record_cursor, relocation.r_offset);
+                const bool advance = ordered && foreign_unwind_past_record(&built, record_cursor, r_offset);
                 if (advance)
                 {
                     record_cursor += 1;
                 }
                 else
                 {
-                    ordered = ordered && previous_offset <= relocation.r_offset;
+                    ordered = ordered && previous_offset <= r_offset;
                 }
-                previous_offset = relocation.r_offset;
-                if (!ordered || (advance && foreign_unwind_past_record(&built, record_cursor, relocation.r_offset)))
+                previous_offset = r_offset;
+                disjoint_inline = disjoint_inline && r_offset >= previous_end_inline;
+                previous_end_inline = r_offset + (widths[i] != UINT64_MAX ? widths[i] : 0);
+                if (!ordered || (advance && foreign_unwind_past_record(&built, record_cursor, r_offset)))
                 {
-                    record_cursor = foreign_unwind_record_at(&built, relocation.r_offset);
+                    record_cursor = foreign_unwind_record_at(&built, r_offset);
                 }
                 const uint32_t r = record_cursor;
-                const uint64_t symbol = ELF64_R_SYM(relocation.r_info);
+                const uint64_t symbol = ELF64_R_SYM(r_info);
                 if (widths[i] == UINT64_MAX)
                 {
                     result.error = FOREIGN_UNWIND_ERROR_UNSUPPORTED;
@@ -450,10 +476,10 @@ static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input,
                 {
                     ForeignUnwindRecord* record = &built.records[r];
                     ForeignUnwindState* state = &states[r];
-                    const bool pc = record->kind == FOREIGN_UNWIND_FDE && relocation.r_offset == record->old_offset + 8;
-                    const bool auxiliary = relocation.r_offset == state->auxiliary && widths[i] == state->auxiliary_width;
-                    const bool instruction = relocation.r_offset >= state->instructions && record->kind != FOREIGN_UNWIND_TERMINATOR;
-                    valid = widths[i] <= record->old_offset + record->length - relocation.r_offset && (pc || auxiliary || instruction);
+                    const bool pc = record->kind == FOREIGN_UNWIND_FDE && r_offset == record->old_offset + 8;
+                    const bool auxiliary = r_offset == state->auxiliary && widths[i] == state->auxiliary_width;
+                    const bool instruction = r_offset >= state->instructions && record->kind != FOREIGN_UNWIND_TERMINATOR;
+                    valid = widths[i] <= record->old_offset + record->length - r_offset && (pc || auxiliary || instruction);
                     if (valid && auxiliary)
                     {
                         const uint32_t expected = (state->auxiliary_encoding & 0x70) == 0x10 ? R_X86_64_PC32 : state->auxiliary_width == 8 ? R_X86_64_64 :
@@ -480,13 +506,13 @@ static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input,
                 }
                 if (result.error != FOREIGN_UNWIND_ERROR_NONE)
                 {
-                    result.offset = relocation.r_offset;
+                    result.offset = r_offset;
                     result.relocation = i + 1;
                 }
             }
         }
     }
-    if (result.error == FOREIGN_UNWIND_ERROR_NONE)
+    if (result.error == FOREIGN_UNWIND_ERROR_NONE && (!ordered || !disjoint_inline))
     {
         const uint32_t* sorted = 0;
         if (!ordered)
@@ -561,16 +587,20 @@ static ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input,
     }
     for (uint32_t i = 0; result.error == FOREIGN_UNWIND_ERROR_NONE && i < input->relocation_count; i += 1)
     {
-        if (owners[i] != UINT32_MAX && states[owners[i]].kept)
+        const uint32_t owner = owners[i];
+        if (owner != UINT32_MAX && states[owner].kept)
         {
-            const Elf64_Rela relocation = foreign_unwind_relocation(input, i);
-            const Elf64_Sym symbol = import_symbol(input->symbols, (uint32_t)ELF64_R_SYM(relocation.r_info));
-            uint32_t section = 0;
-            const bool indexed = import_symbol_section(input->symbols, (uint32_t)ELF64_R_SYM(relocation.r_info), &symbol, &section);
-            const bool ordinary = section != SHN_UNDEF && section < input->section_count && (section < SHN_LORESERVE || symbol.st_shndx == SHN_XINDEX);
-            if (!indexed || (ELF64_ST_BIND(symbol.st_info) == STB_LOCAL && ordinary && input->sections[section] == 0))
+            if (states[owner].pc != i + 1)
             {
-                result = foreign_unwind_fail(FOREIGN_UNWIND_ERROR_UNSUPPORTED, relocation.r_offset, i + 1);
+                const Elf64_Rela relocation = foreign_unwind_relocation(input, i);
+                const Elf64_Sym symbol = import_symbol(input->symbols, (uint32_t)ELF64_R_SYM(relocation.r_info));
+                uint32_t section = 0;
+                const bool indexed = import_symbol_section(input->symbols, (uint32_t)ELF64_R_SYM(relocation.r_info), &symbol, &section);
+                const bool ordinary = section != SHN_UNDEF && section < input->section_count && (section < SHN_LORESERVE || symbol.st_shndx == SHN_XINDEX);
+                if (!indexed || (ELF64_ST_BIND(symbol.st_info) == STB_LOCAL && ordinary && input->sections[section] == 0))
+                {
+                    result = foreign_unwind_fail(FOREIGN_UNWIND_ERROR_UNSUPPORTED, relocation.r_offset, i + 1);
+                }
             }
             built.relocation_count += 1;
         }
