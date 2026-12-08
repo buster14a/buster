@@ -23,7 +23,8 @@
 //   the scratch (it can't be a write mask).
 // - Slot widths by type (tier1_cfg_ir_width), so that a phi web's spilled values share a slot as Tier 1's do (#1216).
 //
-// This is test and measurement tooling outside the compile path, with no vector path of its own.
+// This is test and measurement tooling outside the compile path, with no vector path of its own, but for the joins'
+// position table (tier1_cfg_ir_join_enter), which tier1_emit_cfg_problem's phis share (#4408).
 
 #define BUSTER_TIER1_CFG_IR_GPR_REGISTERS 0xf7efu
 #define BUSTER_TIER1_CFG_IR_GPR_SCRATCH 11
@@ -58,6 +59,66 @@ struct Tier1CfgIrProblem
     // 1 where the model added an entry before the IR's.
     uint32_t added_entry;
 };
+
+// A join's position table (#4408), which turns its phis' (predecessor, value) pairs into operands in its predecessor
+// row's order with one pass over each phi's pairs, where a scan of every pair for each predecessor read K·P² pairs at a
+// join of P predecessors and K phis. `slots` has an entry per IR block, 0 but while a join is entered:
+// tier1_cfg_ir_join_enter sets each block of the row `predecessors[0, width)` (IR blocks plus `added`; an entry naming
+// no IR block, the added entry, names none) to one past the first index naming it, and `firsts[j]` to that first index
+// of the block row j names, so that a block the row names twice (two edges from one block) takes its operand once.
+static void tier1_cfg_ir_join_enter(const uint32_t* predecessors, uint32_t width, uint32_t added, uint32_t block_count, uint32_t* slots, uint32_t* firsts)
+{
+    for (uint32_t j = 0; j < width; j += 1)
+    {
+        const uint32_t source = predecessors[j] - added;
+        const uint32_t slot = source < block_count ? slots[source] : 0;
+        const uint32_t first = slot != 0 ? slot - 1 : j;
+        firsts[j] = first;
+        if (source < block_count)
+        {
+            slots[source] = first + 1;
+        }
+    }
+}
+
+// Clears the row's entries of `slots` (tier1_cfg_ir_join_enter), for the next join.
+static void tier1_cfg_ir_join_leave(const uint32_t* predecessors, uint32_t width, uint32_t added, uint32_t block_count, uint32_t* slots)
+{
+    for (uint32_t j = 0; j < width; j += 1)
+    {
+        const uint32_t source = predecessors[j] - added;
+        if (source < block_count)
+        {
+            slots[source] = 0;
+        }
+    }
+}
+
+// Phi `node`'s incoming instruction along each predecessor of the entered join (tier1_cfg_ir_join_enter), into
+// `incoming[0, width)`: the value of its last pair from that predecessor, as the scan that read every pair for each
+// predecessor kept, or BUSTER_IR_NONE where it has none. A pair from a block the row doesn't name is no operand.
+static void tier1_cfg_ir_phi_incoming(const IrFunction* function, uint32_t node, const uint32_t* slots, const uint32_t* firsts, uint32_t width, uint32_t* incoming)
+{
+    for (uint32_t j = 0; j < width; j += 1)
+    {
+        incoming[j] = BUSTER_IR_NONE;
+    }
+    const uint32_t* pairs = function->extra + function->a[node];
+    for (uint32_t pair = 0; pair < function->b[node]; pair += 1)
+    {
+        const uint32_t source = pairs[2 * (uint64_t)pair];
+        const uint32_t slot = source < function->block_count ? slots[source] : 0;
+        if (slot != 0)
+        {
+            incoming[slot - 1] = pairs[2 * (uint64_t)pair + 1];
+        }
+    }
+    // A repeated predecessor's operand is its first index's, which precedes it.
+    for (uint32_t j = 0; j < width; j += 1)
+    {
+        incoming[j] = incoming[firsts[j]];
+    }
+}
 
 // An IR type's class: the allocator's (general, vector, mask), BUSTER_TIER1_CFG_IR_NO_VALUE, or
 // BUSTER_TIER1_CFG_IR_NO_CLASS for a type the model has none for.
@@ -240,7 +301,14 @@ static Tier1CfgIrStatus tier1_cfg_from_ir(const IrFunction* function, Arena* are
     uint32_t* fixed_ends = ready ? arena_push_array(arena, (uint64_t)fixed_count + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
     uint32_t* fixed_registers = ready ? arena_push_array(arena, (uint64_t)fixed_count + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
     uint8_t* fixed_classes = ready ? arena_push(arena, (uint64_t)fixed_count + 1, 1) : 0;
-    ready = ready && classes != 0 && allowed != 0 && definitions != 0 && rematerializable != 0 && slot_widths != 0 && use_offsets != 0 && use_positions != 0 && use_required != 0 && successor_offsets != 0 && successors != 0 && predecessor_offsets != 0 && predecessors != 0 && phi_offsets != 0 && phi_values != 0 && phi_operand_offsets != 0 && phi_operands != 0 && fixed_starts != 0 && fixed_ends != 0 && fixed_registers != 0 && fixed_classes != 0;
+    // The joins' position table (tier1_cfg_ir_join_enter): an entry per IR block, cleared, and one per edge.
+    uint32_t* join_slots = ready ? arena_push_array(scratch, (uint64_t)function->block_count + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    uint32_t* join_firsts = ready ? arena_push_array(scratch, (uint64_t)edges + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    if (join_slots != 0)
+    {
+        memset(join_slots, 0, ((uint64_t)function->block_count + 1) * sizeof(uint32_t));
+    }
+    ready = ready && join_slots != 0 && join_firsts != 0 && classes != 0 && allowed != 0 && definitions != 0 && rematerializable != 0 && slot_widths != 0 && use_offsets != 0 && use_positions != 0 && use_required != 0 && successor_offsets != 0 && successors != 0 && predecessor_offsets != 0 && predecessors != 0 && phi_offsets != 0 && phi_values != 0 && phi_operand_offsets != 0 && phi_operands != 0 && fixed_starts != 0 && fixed_ends != 0 && fixed_registers != 0 && fixed_classes != 0;
     status = ready || status != TIER1_CFG_IR_OK ? status : TIER1_CFG_IR_MEMORY;
     if (ready)
     {
@@ -322,36 +390,34 @@ static Tier1CfgIrStatus tier1_cfg_from_ir(const IrFunction* function, Arena* are
             }
         }
         predecessor_offsets[blocks] = edge;
-        // Phis, each operand in its block's predecessor order: the IR's pairs name each predecessor once.
+        // Phis, each operand in its block's predecessor order: the IR's pairs name each predecessor once. One pass over
+        // each phi's pairs through the join's position table (#4408, tier1_cfg_ir_join_enter).
         uint32_t phi = 0;
         uint32_t operand = 0;
         phi_offsets[0] = 0;
         for (uint32_t b = 0; b < function->block_count; b += 1)
         {
             phi_offsets[b + added] = phi;
+            const uint32_t* row = cfg.predecessors + cfg.predecessor_offsets[b];
+            const uint32_t width = cfg.predecessor_offsets[b + 1] - cfg.predecessor_offsets[b];
+            tier1_cfg_ir_join_enter(row, width, 0, function->block_count, join_slots, join_firsts);
             for (uint32_t i = function->block_offsets[b]; i < function->block_offsets[b + 1] && function->op[i] == IR_PHI; i += 1)
             {
                 if (values[i] != BUSTER_TIER1_CFG_NONE)
                 {
                     phi_values[phi] = values[i];
                     phi_operand_offsets[phi] = operand;
-                    for (uint32_t e = cfg.predecessor_offsets[b]; e < cfg.predecessor_offsets[b + 1]; e += 1)
+                    uint32_t* operands = phi_operands + operand;
+                    tier1_cfg_ir_phi_incoming(function, i, join_slots, join_firsts, width, operands);
+                    for (uint32_t j = 0; j < width; j += 1)
                     {
-                        uint32_t incoming = BUSTER_TIER1_CFG_NONE;
-                        // As in ir_interpreter_enter_block's scan: the vector form loads words past the phi's pairs, which
-                        // no value uses, and MSan's model charges the whole loaded vector. The loop is short; keep it scalar.
-#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
-                        for (uint32_t pair = 0; pair < function->b[i]; pair += 1)
-                        {
-                            const uint32_t* entry = function->extra + function->a[i] + (uint64_t)pair * 2;
-                            incoming = entry[0] == cfg.predecessors[e] ? entry[1] : incoming;
-                        }
-                        phi_operands[operand] = incoming != BUSTER_TIER1_CFG_NONE ? values[incoming] : BUSTER_TIER1_CFG_NONE;
-                        operand += 1;
+                        operands[j] = operands[j] != BUSTER_IR_NONE ? values[operands[j]] : BUSTER_TIER1_CFG_NONE;
                     }
+                    operand += width;
                     phi += 1;
                 }
             }
+            tier1_cfg_ir_join_leave(row, width, 0, function->block_count, join_slots);
         }
         phi_offsets[blocks] = phi;
         phi_operand_offsets[phi] = operand;
