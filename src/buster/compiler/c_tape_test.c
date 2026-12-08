@@ -990,6 +990,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud_too = true,
     },
     {
+        .name = "an enumerator's name declared again as a _Thread_local object (#4520)",
+        .source_path = "tests/tape/invalid-units/enumerator-thread-object.c",
+        .reason = "another kind of symbol",
+        .loud_too = true,
+    },
+    {
+        .name = "a typedef's name declared again as a _Thread_local object (#4520)",
+        .source_path = "tests/tape/invalid-units/typedef-thread-object.c",
+        .reason = "another kind of symbol",
+        .loud_too = true,
+    },
+    {
         .name = "a block's function declared static (#4332)",
         .source_path = "tests/tape/invalid-units/block-static-function.c",
         .reason = "static on a block's",
