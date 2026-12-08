@@ -1104,12 +1104,25 @@ and `crtn.o`. No name binds to a shared library.
   loaded are compressed onto the round's list, which is marked after the
   round, a byte per member; the marks, 64 at a time, less the members needed
   already, are the next frontier's word. A name the program defines that a
-  member defines too must not load the member: the closure compares each
-  batch's references with up to 16 such names in registers, and with more
-  leaves the walk to a queue of members (`bind_closure_queue`), each
-  reference tested against the link's symbols and the members needed so far,
-  one at a time. The generated programs define none. #2924 deleted the exact
-  twin, which took every closure through the queue
+  member defines too must not load the member. Each such name sets its byte
+  in the names' rows (`Bind.blocked`, 64 names a row, cleared only by a link
+  that has one), and the rows, every sixteenth over one another, are a
+  filter of 1,024 bits in two registers: a batch's 16 references pick their
+  words by a permute and their bits by a rotate, and a lane that passes is
+  checked against its name's byte, one load. A link without such a name
+  tests nothing: the generated programs define none, and of the 2,856 C
+  files under `tests/` that compile alone, 6 define one (`read`, `error`,
+  `select`, `_Unwind_Backtrace`) and none more. Until #3453's last piece the
+  closure compared each batch with up to 16 such names in registers, and
+  with more left the walk to a queue of members, each reference tested
+  against the link's symbols and the members needed so far, one at a time.
+  On the 9700X the filter takes 0.93 to 0.99 of that closure's time with one
+  such name, 0.62 to 0.74 with 16, 0.65 to 0.79 with 17 to 64, where the
+  queue was, and 0.83 to 0.89 with 1,024; a link with none takes 0.93 to
+  0.99
+  ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/bind-closure-blocked-3453-2026-12-08)).
+  #2924 had deleted the exact twin, which took every closure through such a
+  queue
   ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/scalar-paths-removal-2924-2026-11-17/c-linker-bind));
   the tables below that name an exact path are dated measurements of it.
 - **COMDAT groups:** the first group of each signature in link order joins. A
@@ -1682,20 +1695,35 @@ one lane of the 9700X; the links whose blocks are runs keep their vectors
 The count no longer saves each atom's bucket and padding for a one-lane
 static link's placement to read back: classifying the block again costs
 less than storing and loading them did.
-Then each symbol's reference, 16 at a time: a block's symbols in atoms that
-aren't thread-local gather their atoms' classes and addresses
-(`executable_resolve_plain`), and its others (undefined, thread-local, an
-IFUNC) go one at a time after them, out of line (`executable_resolve_others`,
-`executable_reference`). Until #3454 a block with one such symbol went one at a
-time whole: a static `sqlite3` shell sent 928 of its 10,873 symbols that way,
-in 58 of its 680 blocks, and now sends 123. That took the symbols' phase of
-`benchmark-executable`'s static executables of 1 to 2,000 workers from 4.2, 4.2
-and 6.0 us to 3.5, 3.6 and 5.0 on the 9700X, and that of 180,000 workers with a
-TLS probe each from 1.14 ms to 1.09; no link's rose
-([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/executable-references-3454-2026-12-06)).
-The others' loop is out of line because its calls, in the blocks' loop, cost
-that loop the registers of its vector constants: 1.2 to 1.5% of the phase for a
-shared library of 180,000 workers.
+Then each symbol's reference, 16 at a time (`executable_resolve_symbols`): a
+block of symbols in atoms that aren't thread-local, with no IFUNC, gathers its
+atoms' classes and addresses (`executable_resolve_plain`). A block with any
+other symbol gets every lane's reference by masks of what its symbols are
+(`executable_resolve_mixed`): a thread-local one's offset from the TLS block's
+end, an absolute one's value less the base, address 0 for a weak one defined
+nowhere, the stub's for an IFUNC or a preemptible definition, the sources and
+flags read for the lanes without an atom alone. What is left goes out of
+line after the block's body (`executable_resolve_rare`): one of the linker's
+20 names, found by ten compares of its first 32 bytes with two names' each
+(`executable_linker_index`), or a symbol that fails the link. Until #3454 a
+block with one such symbol went one at a time whole (a static `sqlite3` shell
+sent 928 of its 10,873 symbols that way, in 58 of its 680 blocks), and then
+its other symbols alone did (123 of them), through `executable_reference`,
+which is gone. On the 9700X (`benchmark-executable --only references`) a
+block with one thread-local symbol among 15 plain ones takes 14.2 ns for the
+loop's 19.1 and a block of 16 of them 14.5 for 45.5; with one absolute symbol
+16.3 for 19.0, one weak symbol defined nowhere 16.0 for 18.6, one IFUNC 14.2
+for 18.5, and one of the linker's names 38.5 for 57.5 (16 names: 307 for
+608); a block of plain symbols alone 11.4 for 11.7. The symbols' phase of
+`benchmark-executable`'s static executables of 1 to 2,000 workers went from
+3.5, 3.5 and 4.9 us to 3.1, 3.1 and 4.4, and that of 180,000 workers with a
+TLS probe each from 1.08 ms to 0.57; no link's rose
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/executable-references-3454-2026-12-08)).
+The blocks' loop is a function of its own, with the plain block's branch
+marked as the expected one: the plain block's instructions are the same
+wherever the loop is, but with the loop in `executable_resolve`'s body, or
+without the mark, the symbols' phase of a shared library of 180,000 workers
+read 6 to 10% above main's, and reads 0.98 of it so.
 On `benchmark-executable`'s 180,000 workers (185,457 atoms and 182,728
 symbols), linked as a dynamic PIE by `benchmark-link --functions 180000` on
 one lane, the blocks took the count from 1.51 to 1.34 ms, the layout from 0.39 to
@@ -3478,15 +3506,24 @@ Three passes (each had an exact twin until #2924 deleted them):
   fixups must all be `PC32`s of an addend in the column, and the last must end
   at the atom's end or its terminator's start. An atom laid out otherwise
   (other CIEs or fixups among its records, a CIE with a personality) goes to
-  the walk, record by record.
+  the walk, record by record, which also leaves which of the atom's fixups
+  are its FDEs' `pc_begin`s: a byte a fixup, zeroed 64 at a time before the
+  walk and set by a store an FDE.
 - **The table, once every symbol's reference is known**, in the dynamic
   phase (a static executable now has one too): each lane writes its share's
-  entries, in `.eh_frame`'s order, from the lanes' counts before it. For an
-  atom the vector path read, they come from its fixups' columns alone, 16 at
-  a time: each initial location its target's reference plus its addend, each
-  FDE its field's address less 8, both from the header, the first checked in
-  64 bits against int32's range and the two interleaved by `vpermt2d`. An
-  atom the walk read is walked again.
+  entries, in `.eh_frame`'s order, from the lanes' counts before it. Every
+  atom's come from its fixups' columns alone, 16 fixups at a time: each
+  initial location its target's reference plus its addend, each FDE its
+  field's address less 8, both from the header, the first checked in 64 bits
+  against int32's range and the two interleaved by `vpermt2d`. An atom the
+  vector path read has no other fixup; one the walk read has its
+  personality's and its LSDAs' among them, so each group's offsets, targets
+  and addends are first compressed by a mask of the walk's 16 bytes
+  (`vptestmb`, `vpcompressd`), and a wide addend among them gathered. The
+  targets' references are loaded one by one into a register's lanes
+  (`vpinsrd`), four at a time, as many fours as the group has: stored to the
+  stack a lane at a time and loaded together, the 64-byte load waited for
+  its stores to commit.
 - **The sort**, on lane 0 before it opens the output: a check that the
   entries are sorted, 16 at a time (the initial locations are the even words
   of two vectors, a `vpermt2d` away, compared with themselves shifted by one,
@@ -3523,7 +3560,31 @@ phase's, and the sorted check is in the open's):
 The passes on their own (`benchmark-executable`'s rows, one lane, over the
 180,000 workers' 180,010 FDEs in 900 atoms, which stay in L3 from one run to
 the next), per FDE: the count 0.70 ns by the vector path and 2.09 by the walk;
-the entries 1.00 and 3.14; the sorted check 0.073, and the sort 3.40.
+the entries 1.00 and 3.14; the sorted check 0.073, and the sort 3.40. Since
+#3454 the walk writes no entries: these atoms' count takes 0.64 ns and their
+entries 0.87, where main's took 0.65 and 1.00 the same day (2,000 workers:
+0.61 and 0.73, from 0.61 and 0.92).
+
+An atom that isn't one CIE and its FDEs, as a C++ object's with handlers is
+and 11 of a static hello world's 396 (`benchmark-executable --only unwind`: atoms made by
+hand in the shapes objects have, 1 to 1,024 FDEs each, five placements of the
+benchmark's code;
+[record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/executable-eh-frame-3454-2026-12-08)):
+
+- **Its entries are the vector pass's.** The count and then the entries take
+  0.60 to 0.90 of what the walk's two passes took, at every size and shape:
+  two CIEs and two FDEs an atom 18.9 → 15.3 ns an FDE, and 1,024 FDEs 3.37 →
+  2.02. An atom of one CIE and its FDEs takes 0.86 to 0.91 of main's, for the
+  references loaded into registers.
+- **Its count is still the walk's**, 12 to 13 ns an FDE at two FDEs an atom
+  and 1.35 to 1.59 at 1,024, which is 1.4 to 7.2% more than before it left
+  marks. Five vector forms of that count were measured against it. The best
+  takes 0.30 to 0.63 of the walk's time at 1,024 FDEs an atom and 1.66 to 1.87
+  times at two FDEs of two CIEs (a C++ object's atoms at `-O2` had 4 to 10):
+  it retires fewer instructions in more cycles, a small atom's read being one
+  chain from the fixups to the candidates' heads, the compares, a mask and a
+  stop at the second CIE, where the walk's is two lengths. So the walk stays
+  for the count; #4477 has what a vector form would need.
 
 - **Most of the cost is the bytes.** `.eh_frame` and its header are 10.1 MB
   of the largest program's 45.6 MB, 56 bytes a function (48 of FDE and 8 of

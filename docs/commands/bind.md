@@ -230,9 +230,12 @@ Then the same against the static runtime (`runtime_import_static`):
   join); a weak absolute definition of `data_start` (crt1.o's weak one, first
   in link order, takes its place, at `__data_start`'s, as GNU ld and lld
   bind it); a reference to a name a member defines absolutely; and weak
-  definitions of 4 and of 24 names the members refer to (none thread-local),
-  which the closure compares with, or past 16 leaves to its queue
-  (`bind_closure_queue`);
+  definitions of 4, 16, 17, 24, 64 and 256 names the members refer to (none
+  thread-local), and of 16 of them with 480 names of members the link doesn't
+  load, which the closure tests each batch of references against: a filter
+  of 1,024 bits in two registers, then the names' bytes for the lanes it
+  passes (the 480 set bits of the filter and leave the closure its size, so
+  references to other names pass it);
 - with `--cross-check`: each static program's own objects linked by
   `cc -static` with GNU ld (its `--trace` given twice) and with lld
   (`--why-extract`), which must load the members that joined and no others,
@@ -299,7 +302,7 @@ removed at the end unless `--keep`. The 9700X job's test step runs it with
 
 ## Bind benchmark
 
-`./build/compiler benchmark-bind [--functions LIST] [--discards LIST] [--seed N]` binds
+`./build/compiler benchmark-bind [--functions LIST] [--discards LIST] [--blocked LIST] [--seed N]` binds
 generated programs that call libc, of 1, 64, 2,000 and 102,400 workers by
 default (`--functions` takes a list), 200 workers per unit as synth's
 translation units have, against the dynamic PIE's runtime, a
@@ -319,7 +322,14 @@ each discarding its first atom and every eighth after it
 their pages and its names 1,344, where the runtime's start at their pages':
 at the same offsets, a load from the runtime and the store to the link
 before it shared their addresses' low 12 bits, and a row ran a quarter
-slower by where a build had placed the code or by the run. Run it under the
+slower by where a build had placed the code or by the run. Then, for each
+static runtime, the closure of a link of main and weak definitions of names
+that members define too, per closure (`bind_benchmark_blocked`): none, then
+1, 2, 4, 8, 16, 17, 24, 32, 64, 256 and 1,024 by default (`--blocked` takes a
+list) of the names that the members of a link of main alone refer to, whose
+references then load nothing (the closure shrinks: 256 leave one member),
+and of names of members that link doesn't load and its members don't refer
+to, which leave the closure its 442 members. Run it under the
 9700X's lock with `taskset -c 2`; the design's "Step 5's phases,
 data-parallel", "Static links, as built" and "Libraries named with `-l`" have
 the numbers. The

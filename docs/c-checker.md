@@ -6382,6 +6382,14 @@ decision use the same command-line and source-pragma severity policy: global
 `-Werror` promotes excess warnings, and suppression or a scoped warning mapping
 can keep a declaration accepted where Clang accepts it.
 
+A designator after a braced string literal that filled a `char` array, as in
+`char a[8] = { "abcdef", [2] = 81 };`, is an excess element (#4365). The string
+keeps its bytes, the designated value is skipped, and the warning reads `excess
+elements in char array initializer` at the designator, as Clang's does. The
+global, local and nested forms agree, and the tape path keeps the string too.
+The fixtures are `tests/checker/designator-recovery/string-designators.c` and
+`tests/checker/programs/string-designator-excess`.
+
 The rejected-comma pass uses those completion tokens to publish all of the
 initializer's comma warnings after its conversion errors, including commas in
 accepted siblings. A compound literal's own initializer also gets this recovery.

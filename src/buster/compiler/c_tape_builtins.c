@@ -265,6 +265,21 @@ static TapeValue tape_cc_builtin_classify(TapeCC* cc, uint32_t id, TapeValue* ar
 // ---------------------------------------------------------------------------------------------------------------------
 // Fences.
 
+// A memory order's int value (#4295): an integer constant in int's range, which the builtin's int parameter takes as it
+// is. The constant's bits are its own type's, so a floating one (5.0) must not be read as its integer value: clang
+// converts it, and the path leaves such an order for the full pipeline, as a fence's.
+static bool tape_cc_order_int(TapeCC* cc, TapeValue* order, int32_t* value)
+{
+    const uint32_t cls = tape_cc_decay(cc, order);
+    bool ok = order->kind == TAPE_VALUE_IMM && tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER);
+    if (ok)
+    {
+        ok = tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) ? order->imm == (int64_t)(int32_t)order->imm : (uint64_t)order->imm <= INT32_MAX;
+    }
+    *value = ok ? (int32_t)order->imm : 0;
+    return ok;
+}
+
 // An order is an int: a constant one clang converts without a word fits one. Only a thread fence of sequential
 // consistency (5) is an instruction on x86, mfence, as clang's; one of an order known only when it runs is its fence
 // for each order clang's switch picks, of which mfence is the strongest, taken whatever the order.
