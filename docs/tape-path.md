@@ -296,8 +296,12 @@ The path is opt-in because of these, each a place to extend it:
   compiled with any `-W` option but `-w` goes to the full pipeline without trying this one
   (`check_driver_tape_warnings`). `-g` it takes with `--tape`: [Debug information](#debug-information-3743). `-S`
   of one C file it takes since #3817's step 2, printing its object: [-S](#-s-3817s-step-2).
-- **Spellings.** `__PRETTY_FUNCTION__` is the function's name, as GCC spells it in C; clang's has the function's
-  type too (`long f(int)`), which an assertion's message shows.
+- **Spellings.** `__PRETTY_FUNCTION__` is clang's full signature (`long f(int)`), spelled from the definition's tokens
+  with its typedef names (`c_tape_pretty.c`, #4345). A signature it doesn't spell as clang does leaves for the full
+  pipeline, with the reason: typeof, `_Atomic`, an unnamed or defined tag, a parameter of an array's typedef or
+  declared as a function, an array bound that isn't an integer constant where it is printed, parentheses that group
+  nothing, an attribute in a declarator, a `()` definition after a prototype, K&R's parameters. `__func__` and
+  `__FUNCTION__` are the bare name.
 - **Tests in CI.** `test-tape` runs in the correctness inventory, and the tape path is a build of
   [`test-sqlite` and `test-sqlite-testfixture`](commands/c-testsuite.md#sqlites-tests-146): SQLite's CLI tests and
   the Tcl suite's subset on every row, its full permutation nightly. The c-testsuite was run through the path's

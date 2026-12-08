@@ -842,6 +842,9 @@ struct TapeCC
     TapeMemberBucket* member_buckets;       // a power of two of 4-way cache-line buckets, half full at most
     TapeMemberBucket* member_buckets_other; // its other span, so that what a unit touches stays as small as its members
     TapeMemberBucket* member_buckets_spare; // full span backing a compact initial member_buckets if it ever grows (#3743)
+    uint32_t* member_indexes;               // per way of member_buckets: the member's index in its record (#4387), a designator's
+    uint32_t* member_indexes_other;         // the same spans as member_buckets_other and member_buckets_spare
+    uint32_t* member_indexes_spare;
     uint32_t member_buckets_other_used;
     uint32_t member_bucket_mask;
     uint32_t member_slot_count;
@@ -851,6 +854,16 @@ struct TapeCC
     uint32_t param_capacity;
     uint32_t* param_names;     // the last parsed function declarator's parameter names
     uint32_t param_name_count;
+
+    // A function definition's tokens before its body, for __PRETTY_FUNCTION__ (c_tape_pretty.c): tape_cc_compile holds
+    // a file-scope declaration's tokens from its first (header_held) and tape_cc_header_take copies them.
+    uint8_t* header_kinds;
+    uint32_t* header_data;
+    uint32_t header_count;
+    const char* header_missing; // why the function being compiled has no tokens kept, NULL where it has
+    uint8_t header_held;
+    uint8_t header_declared;    // the definition's name was declared before it
+    uint8_t pretty_ready;       // the function being compiled has its __PRETTY_FUNCTION__ spelled (TapeCC.pretty)
 
     uint8_t* replay_kinds;     // tokens set aside to compile later (a for statement's third expression)
     uint32_t* replay_data;
@@ -982,6 +995,7 @@ struct TapeCC
     uint32_t id_trap;
     uint32_t id_main;
     uint32_t id_c11_alignof;   // _Alignof's spelling, which a keyword's token data is
+    uint32_t id_pretty_function;   // __PRETTY_FUNCTION__'s spelling, the same way (#4345)
     uint32_t id_memcpy;
     uint32_t id_memset;
     // The typedefs a library prototype names (#4383), interned before a piped front starts: the generator reads their
@@ -1081,6 +1095,7 @@ struct TapeCC
     uint32_t format_marks[BUSTER_TAPE_CALL_TABLE];
     uint32_t format_nonnull[BUSTER_TAPE_CALL_TABLE];
     struct TapeCleanups* cleanups; // the cleanup attribute's state, from a unit's first one (c_tape_cleanup.c)
+    struct TapePretty* pretty;     // __PRETTY_FUNCTION__'s printer, from a unit's first one (c_tape_pretty.c)
 #if BUSTER_TAPE_DWARF
     // -g's (c_tape_dwarf.c). Beside kinds and data: each token's line and file, the window's or a set-aside run's.
     const uint32_t* lines;

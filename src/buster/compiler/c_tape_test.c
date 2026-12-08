@@ -453,6 +453,54 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "an atomic fetch_and on a pointer object (#4377)",
+        .source_path = "tests/tape/atomic-typing/fetch-and-pointer.c",
+        .reason = "a bitwise one on a pointer",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic fetch_or on a pointer object (#4377)",
+        .source_path = "tests/tape/atomic-typing/fetch-or-pointer.c",
+        .reason = "a bitwise one on a pointer",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic fetch_add of a string literal to an int (#4377)",
+        .source_path = "tests/tape/atomic-typing/fetch-add-string.c",
+        .reason = "an atomic builtin the path doesn't make",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic exchange of an integer into a pointer object (#4377)",
+        .source_path = "tests/tape/atomic-typing/exchange-integer-into-pointer.c",
+        .reason = "an atomic builtin on an object the path doesn't make",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic exchange of a long pointer into a pointer object (#4377)",
+        .source_path = "tests/tape/atomic-typing/exchange-long-pointer-into-pointer.c",
+        .reason = "an atomic builtin on an object the path doesn't make",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic store of a null pointer into an int (#4377)",
+        .source_path = "tests/tape/atomic-typing/store-pointer-into-integer.c",
+        .reason = "an atomic store of a value that isn't an integer, or a pointer of another type",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic store of an integer into a pointer object (#4377)",
+        .source_path = "tests/tape/atomic-typing/store-integer-into-pointer.c",
+        .reason = "an atomic store of a value that isn't an integer, or a pointer of another type",
+        .loud_too = true,
+    },
+    {
+        .name = "an atomic fetch_add of an int through a wider pointer cast (#4377)",
+        .source_path = "tests/tape/atomic-typing/fetch-add-cast-wider.c",
+        .reason = "an atomic object's alignment after a layout annotation",
+        .loud_too = true,
+    },
+    {
         .name = "a nonconstant comma operand in a file-scope initializer",
         .source_path = "tests/tape/constant-initializers/comma-object.c",
         .reason = "a comma operator in a constant initializer",
@@ -3966,6 +4014,36 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "an object named __PRETTY_FUNCTION__ at file scope (clang's error: a keyword)",
         .source = "long __PRETTY_FUNCTION__;\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "a declaration without a name",
+    },
+    {
+        .name = "__PRETTY_FUNCTION__ of a parameter of an array's typedef (#4345: clang spells the element as the typedef wrote it)",
+        .source = "typedef long A[4];\nstatic long f1(A a)\n{\n    return (long)sizeof __PRETTY_FUNCTION__ + a[0];\n}\nlong run(long x)\n{\n    long v[4] = { x, 0, 0, 0 };\n    return f1(v);\n}\n",
+        .reason = "__PRETTY_FUNCTION__ of a signature with a typedef of an array type",
+    },
+    {
+        .name = "__PRETTY_FUNCTION__ of a typeof parameter (#4345)",
+        .source = "static long g;\nstatic long f2(__typeof__(g) a)\n{\n    return (long)sizeof __PRETTY_FUNCTION__ + a;\n}\nlong run(long x)\n{\n    return f2(x);\n}\n",
+        .reason = "__PRETTY_FUNCTION__ of a signature with a specifier the path doesn't spell",
+    },
+    {
+        .name = "__PRETTY_FUNCTION__ of a definition without a prototype after a declaration with one (#4345: clang prints `()`)",
+        .source = "static long f3(void);\nstatic long f3()\n{\n    return (long)sizeof __PRETTY_FUNCTION__;\n}\nlong run(long x)\n{\n    return f3() + x;\n}\n",
+        .reason = "__PRETTY_FUNCTION__ of a definition without a prototype declared before it",
+    },
+    {
+        .name = "__PRETTY_FUNCTION__ of a parameter's name in parentheses (#4345)",
+        .source = "static long f4(long (y))\n{\n    return (long)sizeof __PRETTY_FUNCTION__ + y;\n}\nlong run(long x)\n{\n    return f4(x);\n}\n",
+        .reason = "__PRETTY_FUNCTION__ of a signature with parentheses that group nothing",
+    },
+    {
+        .name = "__PRETTY_FUNCTION__ of a parameter whose array bound is an expression (#4345: clang prints its value)",
+        .source = "static long f5(long (*p)[2 + 1])\n{\n    return (long)sizeof __PRETTY_FUNCTION__ + (p != 0);\n}\nlong run(long x)\n{\n    return f5(0) + x;\n}\n",
+        .reason = "__PRETTY_FUNCTION__ of a signature with an array bound that isn't an integer constant",
+    },
+    {
+        .name = "__PRETTY_FUNCTION__ in a K&R definition (#4345: the path leaves an identifier list)",
+        .source = "long f5(a, b)\nlong a;\nint b;\n{\n    return a + b + (long)sizeof __PRETTY_FUNCTION__;\n}\nlong run(long x)\n{\n    return f5(x, 1);\n}\n",
+        .reason = "a parameter without a type",
     },
     {
         .name = "a prototype's parameter named __func__ (clang's error: a keyword)",

@@ -178,18 +178,32 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
         cc->member_buckets = (TapeMemberBucket*)tape_arena_bump(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_FIRST * sizeof(TapeMemberBucket), 64u);
         cc->member_buckets_other = (TapeMemberBucket*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket));
         cc->member_buckets_spare = (TapeMemberBucket*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket));
+        cc->member_indexes = (uint32_t*)tape_arena_bump(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_FIRST * 4u * 4u, 64u);
+        cc->member_indexes_other = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u);
+        cc->member_indexes_spare = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u);
     }
     else
     {
         cc->member_buckets = (TapeMemberBucket*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket));
         cc->member_buckets_other = (TapeMemberBucket*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * sizeof(TapeMemberBucket));
         cc->member_buckets_spare = NULL;
+        cc->member_indexes = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u);
+        cc->member_indexes_other = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_BUCKETS_MAX * 4u * 4u);
+        cc->member_indexes_spare = NULL;
     }
     cc->member_bucket_mask = BUSTER_TAPE_MEMBER_BUCKETS_FIRST - 1u;
     cc->params = compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)param_cap * 4u, 64u)
                          : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_PARAMS_MAX * 4u);
     cc->param_capacity = param_cap;
     cc->param_names = (uint32_t*)tape_arena_bump(arena, BUSTER_TAPE_PARAM_NAMES * 4u, 64u);
+    cc->header_kinds = (uint8_t*)tape_arena_bump(arena, BUSTER_TAPE_PRETTY_HEADER, 64u);
+    cc->header_data = (uint32_t*)tape_arena_bump(arena, BUSTER_TAPE_PRETTY_HEADER * 4u, 64u);
+    cc->header_count = 0;
+    cc->header_missing = BUSTER_TAPE_PRETTY_LEAVE_SHAPE;
+    cc->header_held = 0;
+    cc->header_declared = 0;
+    cc->pretty_ready = 0;
+    cc->pretty = NULL;
     cc->undo = compact ? (TapeUndo*)tape_arena_bump(arena, (uint64_t)undo_cap * sizeof(TapeUndo), 64u)
                        : (TapeUndo*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_UNDO_MAX * sizeof(TapeUndo));
     cc->undo_capacity = undo_cap;
@@ -226,8 +240,8 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
     cc->census_params = (uint32_t*)tape_arena_bump(arena, ((uint64_t)BUSTER_TAPE_PARAM_NAMES + 16u) * 4u, 64u);
     const bool scanned = tape_cc_scan_init(&cc->window_scan, arena, BUSTER_TAPE_WINDOW_PAIRS_MAX);
     cc->scan = &cc->window_scan;
-    bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->tag_marks != NULL && cc->attribute_actions != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_buckets != NULL && cc->member_buckets_other != NULL && (!compact || cc->member_buckets_spare != NULL) &&
-              cc->params != NULL && cc->param_names != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->label_indices != NULL && cc->label_refs != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL &&
+    bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->tag_marks != NULL && cc->attribute_actions != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_buckets != NULL && cc->member_buckets_other != NULL && (!compact || cc->member_buckets_spare != NULL) && cc->member_indexes != NULL && cc->member_indexes_other != NULL && (!compact || cc->member_indexes_spare != NULL) &&
+              cc->params != NULL && cc->param_names != NULL && cc->header_kinds != NULL && cc->header_data != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->label_indices != NULL && cc->label_refs != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL &&
               cc->f80_values != NULL && cc->sym_targets != NULL && cc->census != NULL && cc->census_params != NULL && scanned;
 #if BUSTER_TAPE_DWARF
     _Static_assert(BUSTER_TAPE_DWARF_PARAM_PLACES >= BUSTER_TAPE_PARAM_NAMES && BUSTER_TAPE_DWARF_PARAM_PLACES >= BUSTER_TAPE_DECLARATOR_PARAMS, "a place for each parameter's name");
@@ -299,12 +313,13 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
         cc->id_main = tape_intern(names, "main", 4);
         cc->id_memset = tape_intern(names, "memset", 6);
         cc->id_c11_alignof = tape_intern(names, "_Alignof", 8);
+        cc->id_pretty_function = tape_intern(names, "__PRETTY_FUNCTION__", 19);
         cc->id_file = tape_intern(names, "FILE", 4);
         cc->id_jmp_buf = tape_intern(names, "jmp_buf", 7);
         cc->id_sigjmp_buf = tape_intern(names, "sigjmp_buf", 10);
         cc->id_ucontext_t = tape_intern(names, "ucontext_t", 10);
-        ok = cc->id_va_list != 0 && cc->id_main != 0 && cc->id_memset != 0 && cc->id_c11_alignof != 0 && cc->id_file != 0 && cc->id_jmp_buf != 0 &&
-             cc->id_sigjmp_buf != 0 && cc->id_ucontext_t != 0;
+        ok = cc->id_va_list != 0 && cc->id_main != 0 && cc->id_memset != 0 && cc->id_c11_alignof != 0 && cc->id_pretty_function != 0 &&
+             cc->id_file != 0 && cc->id_jmp_buf != 0 && cc->id_sigjmp_buf != 0 && cc->id_ucontext_t != 0;
         const uint32_t id_int128 = tape_intern(names, "__int128_t", 10);
         const uint32_t id_uint128 = tape_intern(names, "__uint128_t", 11);
         ok = ok && id_int128 != 0 && id_uint128 != 0;
@@ -936,24 +951,9 @@ static void tape_cc_init_designate(TapeCC* cc, TapeInitFrame* frames, uint32_t* 
     {
         TapeInitFrame* const f = frames + *depth - 1u;
         const TapeType* const record = cc->types + (f->type >> BUSTER_TAPE_TYPE_SHIFT);
-        const uint64_t slot = f->is_array ? 0u : tape_cc_member_find(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, name);
-        uint32_t index = record->count;
-        if (slot != 0)
-        {
-            // The direct member that is it, or else the anonymous record that holds it.
-            for (uint32_t m = 0; m < record->count && index == record->count; m += 1)
-            {
-                index = cc->members[record->first + m].name == name ? m : index;
-            }
-            for (uint32_t m = 0; m < record->count && index == record->count; m += 1)
-            {
-                const TapeMember* const member = cc->members + record->first + m;
-                if (member->name == 0 && tape_cc_class(cc, member->type) == TAPE_CLASS_RECORD && tape_cc_member_find(cc, member->type >> BUSTER_TAPE_TYPE_SHIFT, name) != 0)
-                {
-                    index = m;
-                }
-            }
-        }
+        // The member's index, from the member table: its own, or the anonymous member that holds it (#4387).
+        const uint32_t found = f->is_array ? UINT32_MAX : tape_cc_member_index_of(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, name);
+        const uint32_t index = found != UINT32_MAX ? found : record->count;
         if (index == record->count)
         {
             tape_cc_bail(cc, "a member designator that names no member");
@@ -6250,6 +6250,36 @@ static inline bool tape_cc_kind_changes(TapeValueKind bound, bool is_typedef)
     return (uint32_t)(bound == TAPE_VALUE_IMM) | (uint32_t)(is_typedef ? object : typedef_bound);
 }
 
+// A file-scope declaration's first declarator read. Where a body follows, the tokens from the declaration's first,
+// held since tape_cc_compile began it (cc->hold), are the definition's for __PRETTY_FUNCTION__ (c_tape_pretty.c);
+// either way the window lets them go here, before an initializer or the next declarator, as a definition's body is
+// compiled after the declaration returns.
+static void tape_cc_header_take(TapeCC* cc, uint32_t name)
+{
+    cc->header_held = 0;
+    cc->pretty_ready = 0;
+    cc->header_missing = BUSTER_TAPE_PRETTY_LEAVE_SHAPE;
+    if (tape_cc_peek(cc, 0) == TAPE_LBRACE)
+    {
+        // (Read after the peek, which may have moved the window.)
+        const uint32_t first = cc->hold;
+        const uint32_t count = cc->pos - first;
+        cc->header_declared = (uint8_t)(cc->bindings[name].kind != TAPE_VALUE_NONE);
+        if (count > BUSTER_TAPE_PRETTY_HEADER)
+        {
+            cc->header_missing = BUSTER_TAPE_PRETTY_LEAVE_SIZE;
+        }
+        else
+        {
+            memcpy(cc->header_kinds, cc->kinds + first, count);
+            memcpy(cc->header_data, cc->data + first, (size_t)count * 4u);
+            cc->header_count = count;
+            cc->header_missing = NULL;
+        }
+    }
+    cc->hold = UINT32_MAX;
+}
+
 // Whether a type is a pointer to a character, as format_arg's parameter and result must be (#4351).
 static bool tape_cc_character_pointer(const TapeCC* cc, uint32_t type)
 {
@@ -6340,6 +6370,10 @@ static bool tape_cc_declaration(TapeCC* cc)
         TapeDeclarator declarator;
         const uint32_t star_arrays = cc->star_arrays;
         tape_cc_declarator(cc, spec.type, &declarator);
+        if (cc->header_held != 0)
+        {
+            tape_cc_header_take(cc, declarator.name);
+        }
         const uint32_t name = declarator.name;
         uint32_t type = declarator.type;
         // A pointer const itself, by its declarator or by its specifiers' typedef (`const IP p`), says so on its
@@ -6494,7 +6528,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                 copy.size = (copy.size + wanted_align - 1u) & ~(wanted_align - 1u);
                 copy.abi = copy.size > 16u ? BUSTER_TAPE_ABI_MEMORY : copy.abi;
                 const uint32_t aligned = tape_cc_type_new(cc, copy, TAPE_CLASS_RECORD);
-                tape_cc_members_flatten(cc, aligned >> BUSTER_TAPE_TYPE_SHIFT, type, 0, (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_PACKED) != 0);
+                tape_cc_members_flatten(cc, aligned >> BUSTER_TAPE_TYPE_SHIFT, type, 0, (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_PACKED) != 0, UINT32_MAX);
                 type = aligned | (type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS);
             }
             else if (wanted_align > tape_cc_align(cc, type) && cls != TAPE_CLASS_UNSUPPORTED)
@@ -9683,6 +9717,8 @@ static void tape_cc_deferred_compile(TapeCC* cc, const TapeDeferred* deferred)
     cc->param_name_count = deferred->name_count;
     cc->pending_name = deferred->name;
     cc->pending_sym = deferred->sym;
+    cc->header_missing = BUSTER_TAPE_PRETTY_LEAVE_DEFERRED;
+    cc->pretty_ready = 0;
     // The floating-point pragmas' state is the definition's, not the unit's end's (#4248).
     const TapeValue fp = cc->bindings[BUSTER_TAPE_FP_SLOT];
     cc->bindings[BUSTER_TAPE_FP_SLOT].imm = deferred->fp;
@@ -9728,6 +9764,18 @@ static __attribute__((noinline, cold)) void tape_cc_deferred_run(TapeCC* cc)
             }
         }
     }
+}
+
+// A file-scope declaration, its tokens held from its first until its first declarator is read (tape_cc_header_take) or
+// it ends. Nothing else holds at file scope.
+static bool tape_cc_file_declaration(TapeCC* cc)
+{
+    cc->hold = cc->pos;
+    cc->header_held = 1;
+    const bool declared = tape_cc_declaration(cc);
+    cc->hold = UINT32_MAX;
+    cc->header_held = 0;
+    return declared;
 }
 
 static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* request, TapeCompiled* compiled)
@@ -9799,7 +9847,7 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* re
             {
                 tape_cc_bail(cc, "assembly at file scope");
             }
-            else if (!tape_cc_declaration(cc))
+            else if (!tape_cc_file_declaration(cc))
             {
                 if (kind == TAPE_PRAGMA_PACK)
                 {
