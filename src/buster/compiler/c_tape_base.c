@@ -720,9 +720,10 @@ static inline __mmask8 tape_lanes8(uint32_t left)
 }
 
 // A name's first 32 bytes, zero past its end (bytes past it aren't read). The first 16 are its key, the slot's.
+// _bzhi_u32 takes its index's low byte alone: a name of 256 or 4,096 bytes read none (#4375, as #4219).
 static inline __m256i tape_ident_first32(const uint8_t* text, uint32_t length)
 {
-    return _mm256_maskz_loadu_epi8((__mmask32)_bzhi_u32(UINT32_MAX, length), text);
+    return _mm256_maskz_loadu_epi8((__mmask32)_bzhi_u32(UINT32_MAX, length < 32u ? length : 32u), text);
 }
 
 // Fold bytes 0..15 with bytes 16..31 by xor (for len <= 16 this is bytes 0..15 unchanged).
@@ -736,6 +737,33 @@ static inline __m128i tape_ident_fold(__m256i first32)
 static inline uint32_t tape_ident_hash(__m128i folded, uint32_t length)
 {
     return (uint32_t)_mm_crc32_u64(_mm_crc32_u64(length, (uint64_t)_mm_cvtsi128_si64(folded)), (uint64_t)_mm_extract_epi64(folded, 1));
+}
+
+// `folded` with a name's bytes past its first 32 xored in, 64 bytes a masked load folded to 16 (names of 32 bytes or
+// fewer read nothing more). Without them, names that shared their first 32 bytes and their length all hashed alike and
+// every lookup of one walked the chain of all of them: quadratic in generated code's numbered names (#4375).
+static inline __m128i tape_ident_fold_tail(__m128i folded, const uint8_t* text, uint32_t length)
+{
+    for (uint32_t at = 32; at < length; at += 64u)
+    {
+        const uint32_t left = length - at;
+        const __m512i v = _mm512_maskz_loadu_epi8(left < 64u ? _bzhi_u64(~UINT64_C(0), left) : ~UINT64_C(0), text + at);
+        const __m256i half = _mm256_xor_si256(_mm512_castsi512_si256(v), _mm512_extracti64x4_epi64(v, 1));
+        folded = _mm_xor_si128(folded, _mm_xor_si128(_mm256_castsi256_si128(half), _mm256_extracti128_si256(half, 1)));
+    }
+    return folded;
+}
+
+// The hash of a whole name, given its first 32 bytes (tape_ident_first32): every site that hashes a name into the
+// identifier table, or a table or filter keyed by the same hash, uses this one.
+static inline uint32_t tape_ident_name_hash(__m256i first32, const uint8_t* text, uint32_t length)
+{
+    __m128i folded = tape_ident_fold(first32);
+    if (__builtin_expect(length > 32u, 0))
+    {
+        folded = tape_ident_fold_tail(folded, text, length);
+    }
+    return tape_ident_hash(folded, length);
 }
 
 #define BUSTER_TAPE_MADV_POPULATE_WRITE 23 // MADV_POPULATE_WRITE (Linux 5.14), which older headers don't name
@@ -811,9 +839,9 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
             {
                 const uint32_t k = _tzcnt_u32(names);
                 const uint32_t length = block[k].length;
-                const __mmask16 rest = (__mmask16)_bzhi_u32(0xffffu, length > 16u ? length - 16u : 0u);
+                const __mmask16 rest = (__mmask16)_bzhi_u32(0xffffu, length > 32u ? 16u : length > 16u ? length - 16u : 0u);
                 const __m128i folded = _mm_xor_si128(_mm_loadu_si128((const __m128i*)block[k].name), _mm_maskz_loadu_epi8(rest, idents->bytes + block[k].text + 16u));
-                hashes[k] = tape_ident_hash(folded, length);
+                hashes[k] = tape_ident_hash(length > 32u ? tape_ident_fold_tail(folded, idents->bytes + block[k].text, length) : folded, length);
             }
             for (uint32_t names = occupied; names != 0; names &= names - 1u)
             {
@@ -930,7 +958,7 @@ static inline __attribute__((always_inline)) TapeSlot* tape_intern_slot(TapeIden
 {
     const __m256i first32 = tape_ident_first32(text, length);
     const __m128i key = _mm256_castsi256_si128(first32);
-    const uint32_t at = tape_ident_hash(tape_ident_fold(first32), length) & idents->mask & ~1u;
+    const uint32_t at = tape_ident_name_hash(first32, text, length) & idents->mask & ~1u;
     TapeSlot* const pair = idents->slots + at;
     const uint32_t d0 = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
     const uint32_t d1 = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
@@ -990,7 +1018,7 @@ static inline __attribute__((always_inline)) const TapeSlot* tape_ident_find_slo
         const __m256i first32 = tape_ident_first32(text, length);
         const __m128i key = _mm256_castsi256_si128(first32);
         const uint32_t mask = idents->mask;
-        const uint32_t at = tape_ident_hash(tape_ident_fold(first32), length) & mask & ~1u;
+        const uint32_t at = tape_ident_name_hash(first32, text, length) & mask & ~1u;
         const TapeSlot* const pair = idents->slots + at;
         const uint32_t d0 = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
         const uint32_t d1 = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
@@ -1090,7 +1118,7 @@ static bool tape_idents_keywords(TapeIdents* idents, bool gnu, bool c23)
             const __m256i v = tape_ident_first32((const uint8_t*)kw->text, kw->length);
             const __m128i c = _mm256_castsi256_si128(v);
             keys[j] = c;
-            const uint32_t h = tape_ident_hash(_mm_xor_si128(c, _mm256_extracti128_si256(v, 1)), kw->length);
+            const uint32_t h = tape_ident_name_hash(v, (const uint8_t*)kw->text, kw->length);
             hashes[j] = h;
             _mm_prefetch((const char*)(slots + (h & pmask)), _MM_HINT_T0);
         }
