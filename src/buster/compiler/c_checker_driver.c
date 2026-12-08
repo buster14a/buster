@@ -18143,6 +18143,11 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
         }
         result = pp_library_builtin(options, name, length) ? marks | BUSTER_C_TAPE_LIBRARY_BUILTIN : 0u;
     }
+    else if (query == C_TAPE_QUERY_HAS_WARNING)
+    {
+        // The tape path's (#4333): a #pragma clang diagnostic's group, as pp_pragma_diagnostic looks it up.
+        result = pp_feature(options, PP_BUILTIN_HAS_WARNING, name, length) != 0;
+    }
     else if (query == C_TAPE_QUERY_TARGET_FEATURES)
     {
         // The tape path's (#3820): a function's feature map, its target attribute's (predefines_apply over its arch= CPU

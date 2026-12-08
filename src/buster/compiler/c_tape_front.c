@@ -1843,14 +1843,20 @@ static __attribute__((noinline)) const uint8_t* front_number(TapeFront* F, const
                 type = longs == 1 ? TAPE_NUMBER_ULONG : TAPE_NUMBER_ULLONG;
             }
         }
+        // A hexadecimal, octal or binary constant is a bit pattern (BUSTER_TAPE_NUMBER_BIT_PATTERN): an int of one at a
+        // narrower type's edge is a TAPE_INT_PATTERN, a long's or a long long's number says so. Only a signed one's mark
+        // is read, and an unsigned one keeps its spelling's offset, which a directive's evaluation reads
+        // (front_evaluate_unsigned). (A 0 is none: `p = 0L` is a null pointer constant, which no mark may make one an
+        // operation made.)
+        const bool pattern = base != 10u && value != 0 && (type == TAPE_NUMBER_INT || type == TAPE_NUMBER_LONG || type == TAPE_NUMBER_LLONG);
         if (ok && type == TAPE_NUMBER_INT)
         {
-            kind = TAPE_INT;
+            kind = pattern && BUSTER_TAPE_BIT_PATTERN_EDGE(value) ? TAPE_INT_PATTERN : TAPE_INT;
             data = (uint32_t)value;
         }
         else if (ok)
         {
-            data = front_number_add(F, value, type, (uint32_t)(q - F->text));
+            data = front_number_add(F, value, type, pattern ? BUSTER_TAPE_NUMBER_BIT_PATTERN : (uint32_t)(q - F->text));
         }
     }
     *out_kind = ok ? (uint8_t)kind : TAPE_FRONT_UNTAKEN;
@@ -2108,13 +2114,15 @@ static inline bool front_hex_int(const uint8_t* text, uint32_t length, uint32_t*
 static __attribute__((noinline)) uint8_t front_lex_number(TapeFront* F, const uint8_t* q, uint32_t length, uint32_t* data)
 {
     uint8_t kind = TAPE_INT;
-    if (!(length >= 3u && length <= 10u && q[0] == '0' && (q[1] | 0x20u) == 'x' && front_hex_int(q + 2, length - 2u, data)))
+    if (length >= 3u && length <= 10u && q[0] == '0' && (q[1] | 0x20u) == 'x' && front_hex_int(q + 2, length - 2u, data))
     {
-        if (front_number(F, q, &kind, data) != q + length)
-        {
-            kind = TAPE_FRONT_UNTAKEN;
-            *data = (uint32_t)(q - F->text);
-        }
+        // (A bit pattern at a narrower type's edge: front_number's kind for it.)
+        kind = BUSTER_TAPE_BIT_PATTERN_EDGE(*data) ? TAPE_INT_PATTERN : TAPE_INT;
+    }
+    else if (front_number(F, q, &kind, data) != q + length)
+    {
+        kind = TAPE_FRONT_UNTAKEN;
+        *data = (uint32_t)(q - F->text);
     }
     return kind;
 }
@@ -2173,6 +2181,11 @@ static __attribute__((noinline)) uint8_t front_lex_numbers(TapeFront* F, uint8_t
         hex = _mm512_maddubs_epi16(hex, _mm512_set1_epi16(0x0110));
         hex = _mm512_madd_epi16(hex, _mm512_set1_epi32(0x00010100));
         hex = _mm512_add_epi64(_mm512_slli_epi64(_mm512_and_si512(hex, _mm512_set1_epi64(0xffffffff)), 16), _mm512_srli_epi64(hex, 32));
+        // One at a narrower type's edge, 0x80 to 0xff or 0x8000 to 0xffff, is a bit pattern's TAPE_INT_PATTERN
+        // (BUSTER_TAPE_BIT_PATTERN_EDGE).
+        const __m512i hex_value = _mm512_and_si512(hex, _mm512_set1_epi64(0xffffffff));
+        const __mmask8 hex_edge = hexadecimal & (_mm512_cmpeq_epi64_mask(_mm512_srli_epi64(hex_value, 7), _mm512_set1_epi64(1)) |
+                                                 _mm512_cmpeq_epi64_mask(_mm512_srli_epi64(hex_value, 15), _mm512_set1_epi64(1)));
         const __mmask8 taken = decimal | hexadecimal;
         uint32_t values[8];
         _mm256_storeu_si256((__m256i*)values, _mm512_cvtepi64_epi32(_mm512_mask_blend_epi64(hexadecimal, value, hex)));
@@ -2181,7 +2194,7 @@ static __attribute__((noinline)) uint8_t front_lex_numbers(TapeFront* F, uint8_t
             const uint32_t index = tokens[k + j];
             if (((taken >> j) & 1u) != 0)
             {
-                kinds[index] = TAPE_INT;
+                kinds[index] = ((hex_edge >> j) & 1u) != 0 ? TAPE_INT_PATTERN : TAPE_INT;
                 data[index] = values[j];
             }
             else if (!F->bailed)
@@ -2701,7 +2714,7 @@ static __attribute__((noinline)) uint8_t front_lex_names_text(TapeFront* F, Fron
             const __m256i v = tape_ident_first32(text + s, l);
             const __m128i key = _mm256_castsi256_si128(v);
             tile_keys[j] = key;
-            const uint32_t h = tape_ident_hash(_mm_xor_si128(key, _mm256_extracti128_si256(v, 1)), l);
+            const uint32_t h = tape_ident_name_hash(v, text + s, l);
             tile_hashes[j] = h;
             _mm_prefetch((const char*)(slots + (h & pmask)), _MM_HINT_T0);
         }
@@ -2756,7 +2769,7 @@ static __attribute__((noinline)) void front_lex_names_line(TapeFront* F, FrontSi
         const uint8_t* const q = text + s;
         const __m256i first32 = tape_ident_first32(q, length);
         const __m128i key = _mm256_castsi256_si128(first32);
-        const uint32_t hash = tape_ident_hash(tape_ident_fold(first32), length);
+        const uint32_t hash = tape_ident_name_hash(first32, q, length);
         const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
         const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
         const uint32_t differs_second = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
@@ -3670,7 +3683,7 @@ static inline __attribute__((always_inline)) void front_macro_bloom_add_id(TapeF
 {
     const TapeIdents* const idents = &F->tape->idents;
     const TapeIdentMeta* const m = idents->slots + idents->slot_of[id];
-    const uint32_t h = tape_ident_hash(tape_ident_fold(tape_ident_first32(idents->bytes + m->text, m->length)), m->length);
+    const uint32_t h = tape_ident_name_hash(tape_ident_first32(idents->bytes + m->text, m->length), idents->bytes + m->text, m->length);
     front_macro_bloom_set(F, h);
 }
 
@@ -4058,7 +4071,7 @@ static void front_macro_simplify(TapeFront* F, uint32_t m)
         const uint32_t data = F->body_data[macro->body];
         const bool name = front_kind_is_name(kind);
         // Not a parenthesis or a comma: an invocation's reading counts those as written, in the raw tokens too.
-        const bool constant = kind == TAPE_INT || kind == TAPE_NUMBER || kind == TAPE_STRING ||
+        const bool constant = BUSTER_TAPE_KIND_INT(kind) || kind == TAPE_NUMBER || kind == TAPE_STRING ||
                               (kind >= TAPE_LPAREN && kind < TAPE_KW_FIRST && kind != TAPE_LPAREN && kind != TAPE_RPAREN && kind != TAPE_COMMA);
         if (constant || (name && (data == id || front_macro_of(F, data) == 0)))
         {
@@ -5041,7 +5054,7 @@ static __attribute__((noinline)) bool front_define_lazy_batch(TapeFront* F, Fron
             {
                 const __m256i v = tape_ident_first32(b_name[j], b_len[j]);
                 const __m128i k0 = _mm256_castsi256_si128(v);
-                const uint32_t h = tape_ident_hash(_mm_xor_si128(k0, _mm256_extracti128_si256(v, 1)), b_len[j]);
+                const uint32_t h = tape_ident_name_hash(v, b_name[j], b_len[j]);
                 b_key[j] = k0;
                 b_hash[j] = h;
                 _mm_prefetch((const char*)(slots + (h & pmask)), _MM_HINT_T0);
@@ -6930,7 +6943,9 @@ static bool front_evaluate_unsigned(const TapeFront* F, TapeNumber number)
 {
     const bool unsigned_type = number.type == TAPE_NUMBER_UINT || number.type == TAPE_NUMBER_ULONG || number.type == TAPE_NUMBER_ULLONG;
     bool result = unsigned_type;
-    if (__builtin_expect(number.type == TAPE_NUMBER_UINT && number.bits > UINT64_C(0x7fffffff) && number.text != BUSTER_TAPE_NUMBER_NULL_CHAR, 0))
+    if (__builtin_expect(number.type == TAPE_NUMBER_UINT && number.bits > UINT64_C(0x7fffffff) && number.text != BUSTER_TAPE_NUMBER_NULL_CHAR &&
+                             number.text != BUSTER_TAPE_NUMBER_BIT_PATTERN,
+                         0))
     {
         const uint8_t* const q = F->text + number.text;
         const uint8_t* const end = front_is_digit(*q) ? front_number_end(F, q) : q;
@@ -6966,7 +6981,7 @@ static bool front_evaluate(TapeFront* F, const FrontTok* toks, uint32_t count, b
         }
         else if (operand)
         {
-            if (tok.kind == TAPE_INT)
+            if (BUSTER_TAPE_KIND_INT(tok.kind))
             {
                 values[value_count] = (FrontValue){ .bits = tok.data, .is_unsigned = false };
                 value_count += 1;
@@ -7262,7 +7277,7 @@ static bool front_condition_resolve_id(TapeFront* F, uint32_t id, uint32_t spell
             {
                 const uint8_t bk = F->body_kinds[macro->body];
                 const uint32_t bd = F->body_data[macro->body];
-                if (bk == TAPE_INT || bk == TAPE_NUMBER)
+                if (BUSTER_TAPE_KIND_INT(bk) || bk == TAPE_NUMBER)
                 {
                     *tok = (FrontTok){ .data = bd, .spell = spell, .kind = bk, .flags = 0 };
                     resolving = false;
@@ -7310,7 +7325,7 @@ static inline bool front_condition_name(TapeFront* F, const uint8_t* q, const ui
         {
             FrontTok tok = { 0 };
             ok = front_condition_resolve_id(F, id, (uint32_t)(q - F->text), 0, &tok);
-            if (ok && tok.kind == TAPE_INT)
+            if (ok && BUSTER_TAPE_KIND_INT(tok.kind))
             {
                 result = (int64_t)tok.data;
             }
@@ -7536,7 +7551,7 @@ static bool front_condition_expand_name(TapeFront* F, const uint8_t* q, const ui
                     {
                         const uint8_t bk = F->body_kinds[b + k];
                         const uint32_t bd = F->body_data[b + k];
-                        if (bk == TAPE_INT || bk == TAPE_NUMBER || front_condition_kind_punct(bk))
+                        if (BUSTER_TAPE_KIND_INT(bk) || bk == TAPE_NUMBER || front_condition_kind_punct(bk))
                         {
                             toks[count] = (FrontTok){ .data = bd, .spell = spell, .kind = bk, .flags = 0 };
                             count += 1u;
@@ -7704,7 +7719,7 @@ static bool front_condition_expand_name(TapeFront* F, const uint8_t* q, const ui
                                     toks[count] = args[bd];
                                     count += 1u;
                                 }
-                                else if (bk == TAPE_INT || bk == TAPE_NUMBER || front_condition_kind_punct(bk))
+                                else if (BUSTER_TAPE_KIND_INT(bk) || bk == TAPE_NUMBER || front_condition_kind_punct(bk))
                                 {
                                     toks[count] = (FrontTok){ .data = bd, .spell = spell, .kind = bk, .flags = 0 };
                                     count += 1u;
@@ -8934,11 +8949,11 @@ static __attribute__((noinline, cold)) void front_pragma_pack(TapeFront* F, cons
     // The packing the line names: after `(`, or after `push ,`; UINT32_MAX for none named.
     uint32_t value = UINT32_MAX;
     bool ok = n >= 3 && sink->kinds[1] == TAPE_LPAREN && sink->kinds[n - 1u] == TAPE_RPAREN;
-    if (ok && n == 4 && sink->kinds[2] == TAPE_INT)
+    if (ok && n == 4 && BUSTER_TAPE_KIND_INT(sink->kinds[2]))
     {
         value = sink->data[2];
     }
-    else if (ok && n == 6 && push && sink->kinds[3] == TAPE_COMMA && sink->kinds[4] == TAPE_INT)
+    else if (ok && n == 6 && push && sink->kinds[3] == TAPE_COMMA && BUSTER_TAPE_KIND_INT(sink->kinds[4]))
     {
         value = sink->data[4];
     }
@@ -9011,9 +9026,9 @@ static __attribute__((noinline, cold)) void front_pragma_unroll(TapeFront* F, co
     const uint32_t n = sink->count;
     const uint32_t rest = n - start;
     const uint32_t shift = jam ? 9u : 6u;
-    const bool parenthesized = counted && rest >= 3 && sink->kinds[start] == TAPE_LPAREN && sink->kinds[start + 1u] == TAPE_INT && sink->kinds[start + 2u] == TAPE_RPAREN;
-    const bool stray = counted && rest == 2 && sink->kinds[start] == TAPE_INT && sink->kinds[start + 1u] == TAPE_RPAREN;
-    const bool plain = counted && (rest == 1 || stray) && sink->kinds[start] == TAPE_INT;
+    const bool parenthesized = counted && rest >= 3 && sink->kinds[start] == TAPE_LPAREN && BUSTER_TAPE_KIND_INT(sink->kinds[start + 1u]) && sink->kinds[start + 2u] == TAPE_RPAREN;
+    const bool stray = counted && rest == 2 && BUSTER_TAPE_KIND_INT(sink->kinds[start]) && sink->kinds[start + 1u] == TAPE_RPAREN;
+    const bool plain = counted && (rest == 1 || stray) && BUSTER_TAPE_KIND_INT(sink->kinds[start]);
     const bool dropped = (!counted && rest != 0) || (parenthesized && rest > 3);
     const bool warned = dropped || stray;
     const uint32_t value = plain ? sink->data[start] : parenthesized ? sink->data[start + 1u] : 0u;
@@ -9294,7 +9309,16 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     const char* const second = n >= 2 && front_kind_is_name(sink->kinds[1]) ? tape_ident_text(idents, sink->data[1]) : "";
     const bool compiler = strcmp(first, "GCC") == 0 || strcmp(first, "clang") == 0;
     const bool push = strcmp(first, "push_macro") == 0;
-    if (strcmp(first, "once") == 0 && n == 1)
+    if (strcmp(first, "once") == 0 && n == 1 && file->info == F->files[0].info)
+    {
+        // In the main file, the bottom of the stack: -Wpragma-once-outside-header (#4333). The full pipeline marks no
+        // main file as read once, so a quiet unit marks nothing either.
+        if (!F->request->quiet)
+        {
+            front_bail(F, "#pragma once in the main file (-Wpragma-once-outside-header)");
+        }
+    }
+    else if (strcmp(first, "once") == 0 && n == 1)
     {
         if (F->infos[file->info].once == 0 && front_reserve(F, &F->once_infos, &F->once_capacity, F->once_count, (uint64_t)F->once_count + 1u, sizeof(uint32_t), 0))
         {
@@ -9327,7 +9351,16 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
         else if (n == 4 && level && sink->kinds[3] == TAPE_STRING && F->tape->strings[sink->data[3]].length > 2 &&
                  memcmp(F->tape->string_bytes + F->tape->strings[sink->data[3]].offset, "-W", 2) == 0)
         {
-            // A group's name isn't checked: an unknown one is clang's warning, which this path doesn't give.
+            // An unknown group is -Wunknown-warning-option's (#4333): the full pipeline's catalog answers (__has_warning's
+            // query), as pp_pragma_diagnostic reads it, -Weverything known beside it. Without the query, none is known.
+            const TapeString group = F->tape->strings[sink->data[3]];
+            const uint8_t* const name = F->tape->string_bytes + group.offset;
+            const bool everything = group.length == 12u && memcmp(name, "-Weverything", 12) == 0;
+            if (!F->request->quiet && !everything &&
+                (F->request->feature_query == NULL || F->request->feature_query(F->request->feature_context, C_TAPE_QUERY_HAS_WARNING, name, group.length) == 0))
+            {
+                front_bail(F, "a #pragma clang diagnostic of a warning group the full pipeline doesn't know (-Wunknown-warning-option)");
+            }
         }
         else
         {
@@ -9364,12 +9397,12 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
             const bool opened = found != UINT32_MAX && i + 3u < n && sink->kinds[i + 1u] == TAPE_LPAREN;
             const bool named = opened && front_kind_is_name(sink->kinds[i + 2u]);
             // vectorize_width's `fixed` or `scalable`, alone or after the count: a name no macro has.
-            const uint32_t at = i + 2u + (uint32_t)(opened && sink->kinds[i + 2u] == TAPE_INT && sink->kinds[i + 3u] == TAPE_COMMA) * 2u;
+            const uint32_t at = i + 2u + (uint32_t)(opened && BUSTER_TAPE_KIND_INT(sink->kinds[i + 2u]) && sink->kinds[i + 3u] == TAPE_COMMA) * 2u;
             const char* const kind_word = width && at + 1u < n && front_kind_is_name(sink->kinds[at]) && front_macro_of(F, sink->data[at]) == 0 ? tape_ident_text(idents, sink->data[at]) : "";
             const bool scalable = strcmp(kind_word, "fixed") == 0 || strcmp(kind_word, "scalable") == 0;
             const bool paired = scalable && at != i + 2u && sink->kinds[at + 1u] == TAPE_RPAREN;
             const uint32_t length = paired ? 6u : 4u;
-            ok = opened && (paired || ((named || sink->kinds[i + 2u] == TAPE_INT) && sink->kinds[i + 3u] == TAPE_RPAREN));
+            ok = opened && (paired || ((named || BUSTER_TAPE_KIND_INT(sink->kinds[i + 2u])) && sink->kinds[i + 3u] == TAPE_RPAREN));
             if (ok)
             {
                 uint32_t word = 0;
@@ -9380,7 +9413,7 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
                 }
                 const uint32_t c = categories[found];
                 const bool count = counted[found] != 0;
-                ok = count ? (sink->kinds[i + 2u] == TAPE_INT && sink->data[i + 2u] != 0) || (named && scalable) : (word & words[found]) != 0;
+                ok = count ? (BUSTER_TAPE_KIND_INT(sink->kinds[i + 2u]) && sink->data[i + 2u] != 0) || (named && scalable) : (word & words[found]) != 0;
                 const uint32_t bits = count ? 2u << (3u * c) : ((1u | (word == 2u ? 4u : 0u)) << (3u * c));
                 mask = tape_loop_hints_combine(mask, bits, &refused);
             }
@@ -11239,17 +11272,21 @@ static bool front_raw_hex_context(const TapeFront* F, const Tape* tape, bool* ne
     {
         ok = true;
     }
-    else if ((n >= 2u && ((k[n - 1u] == TAPE_COMMA && k[n - 2u] == TAPE_INT) || (k[n - 1u] == TAPE_INT && k[n - 2u] == TAPE_COMMA))) ||
-             (n == 1u && F->in_raw_hex_init && ((F->in_raw_hex_need_comma && k[0] == TAPE_COMMA) || (!F->in_raw_hex_need_comma && k[0] == TAPE_INT))))
+    else if ((n >= 2u && ((k[n - 1u] == TAPE_COMMA && BUSTER_TAPE_KIND_INT(k[n - 2u])) || (BUSTER_TAPE_KIND_INT(k[n - 1u]) && k[n - 2u] == TAPE_COMMA))) ||
+             (n == 1u && F->in_raw_hex_init && ((F->in_raw_hex_need_comma && k[0] == TAPE_COMMA) || (!F->in_raw_hex_need_comma && BUSTER_TAPE_KIND_INT(k[0])))))
     {
-        const bool trailing_int = k[n - 1u] == TAPE_INT;
+        const bool trailing_int = BUSTER_TAPE_KIND_INT(k[n - 1u]);
         uint32_t j = trailing_int ? n - 1u : n;
+        // (Sixteen tokens at a time where they are all int and comma pairs, a bit pattern's TAPE_INT_PATTERN among
+        // the ints.)
         const __m128i pairs = _mm_set1_epi16(TAPE_INT | (TAPE_COMMA << 8));
-        while (j >= 16u && _mm_cmpeq_epi8_mask(_mm_loadu_si128((const __m128i*)(k + j - 16u)), pairs) == 0xffffu)
+        const __m128i pattern_pairs = _mm_set1_epi16(TAPE_INT_PATTERN | (TAPE_COMMA << 8));
+        while (j >= 16u && (_mm_cmpeq_epi8_mask(_mm_loadu_si128((const __m128i*)(k + j - 16u)), pairs) |
+                            _mm_cmpeq_epi8_mask(_mm_loadu_si128((const __m128i*)(k + j - 16u)), pattern_pairs)) == 0xffffu)
         {
             j -= 16u;
         }
-        while (j >= 2u && k[j - 1u] == TAPE_COMMA && k[j - 2u] == TAPE_INT)
+        while (j >= 2u && k[j - 1u] == TAPE_COMMA && BUSTER_TAPE_KIND_INT(k[j - 2u]))
         {
             j -= 2u;
         }
@@ -12041,7 +12078,7 @@ static __attribute__((noinline)) bool front_try_raw_static_fns(TapeFront* F, Fro
                     {
                         front_macro_bloom_sync(F);
                     }
-                    const uint32_t name_hash = tape_ident_hash(tape_ident_fold(tape_ident_first32(name_start, name_len)), name_len);
+                    const uint32_t name_hash = tape_ident_name_hash(tape_ident_first32(name_start, name_len), name_start, name_len);
                     bool name_ok = tape->raw_funcs_count < tape->raw_funcs_capacity;
                     if (name_ok && (F->macro_bloom == NULL || front_macro_bloom_may_have(F, name_hash)))
                     {
@@ -13771,8 +13808,8 @@ static __attribute__((noinline)) void front_window_fill(TapeFront* F, uint32_t k
         const uint8_t lk = tape->kinds[tape->count - 1u];
         const bool may_hex_ctx = F->in_raw_hex_init || lk == TAPE_RAW_BYTES ||
                                  (tape->count >= 2u && ((lk == TAPE_LBRACE && tape->kinds[tape->count - 2u] == TAPE_ASSIGN) ||
-                                                        (lk == TAPE_COMMA && tape->kinds[tape->count - 2u] == TAPE_INT) ||
-                                                        (lk == TAPE_INT && tape->kinds[tape->count - 2u] == TAPE_COMMA)));
+                                                        (lk == TAPE_COMMA && BUSTER_TAPE_KIND_INT(tape->kinds[tape->count - 2u])) ||
+                                                        (BUSTER_TAPE_KIND_INT(tape->kinds[tape->count - 1u]) && tape->kinds[tape->count - 2u] == TAPE_COMMA)));
         if (__builtin_expect(may_hex_ctx, 0))
         {
             bool need_comma = false;
@@ -13797,8 +13834,8 @@ static uint32_t tape_refill(Tape* tape, uint32_t keep)
         const uint8_t lk = tape->kinds[from - 1u];
         const bool may_hex_ctx = F->in_raw_hex_init || lk == TAPE_RAW_BYTES ||
                                  (from >= 2u && ((lk == TAPE_LBRACE && tape->kinds[from - 2u] == TAPE_ASSIGN) ||
-                                                 (lk == TAPE_COMMA && tape->kinds[from - 2u] == TAPE_INT) ||
-                                                 (lk == TAPE_INT && tape->kinds[from - 2u] == TAPE_COMMA)));
+                                                 (lk == TAPE_COMMA && BUSTER_TAPE_KIND_INT(tape->kinds[from - 2u])) ||
+                                                 (BUSTER_TAPE_KIND_INT(tape->kinds[from - 1u]) && tape->kinds[from - 2u] == TAPE_COMMA)));
         if (__builtin_expect(may_hex_ctx, 0))
         {
             Tape prefix = *tape;
