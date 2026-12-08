@@ -7867,6 +7867,85 @@ static bool tape_test_volatile(const TapeTestPaths* paths, bool cross_check)
 #include "buster/compiler/c_tape_static_address_test.c"
 #include "buster/compiler/c_tape_linked_test.c"
 
+// Families of names that share their first 32 bytes and their length and differ past them: at the end (generated
+// code's numbered names), in the middle, past 96 bytes (the hash's second 64-byte step) and near the longest name the
+// table takes; and names of 256 bytes that differ in their first 6, whose first 32 bytes were read as none (_bzhi_u32
+// reads its index's low byte alone), so that all of them were one name. Each must spread over the table: before #4375 a family hashed to one place, every lookup of one of its
+// names walked the chain of all of them (a family of 2,000 names displaced its last by 2,000 slots), and the table's
+// growth must place the names where a lookup looks for them.
+#define BUSTER_TAPE_TEST_HASH_FAMILIES 5u
+#define BUSTER_TAPE_TEST_HASH_DISPLACEMENT 256u
+
+static bool tape_test_ident_hash(void)
+{
+    static const uint32_t lengths[BUSTER_TAPE_TEST_HASH_FAMILIES] = {64, 100, 200, BUSTER_TAPE_IDENT_LENGTH_MAX, 256};
+    static const uint32_t number_at[BUSTER_TAPE_TEST_HASH_FAMILIES] = {58, 40, 150, 4000, 0};
+    static const uint32_t counts[BUSTER_TAPE_TEST_HASH_FAMILIES] = {2000, 2000, 2000, 64, 64};
+    TapeArena arena;
+    TapeIdents table;
+    uint8_t* const name = (uint8_t*)malloc(BUSTER_TAPE_IDENT_LENGTH_MAX);
+    bool ok = name != NULL && tape_arena_init(&arena, UINT64_C(1) << 30);
+    const bool arena_made = ok;
+    ok = ok && tape_idents_init(&table, &arena, 1024, NULL, false);
+    uint32_t worst = 0;
+    uint32_t names = 0;
+    for (uint32_t pass = 0; pass < 2u && ok; pass += 1u)
+    {
+        uint32_t id = 0;
+        for (uint32_t family = 0; family < BUSTER_TAPE_TEST_HASH_FAMILIES && ok; family += 1u)
+        {
+            const uint32_t length = lengths[family];
+            for (uint32_t i = 0; i < length; i += 1u)
+            {
+                name[i] = (uint8_t)('a' + (i + family) % 26u);
+            }
+            for (uint32_t n = 0; n < counts[family] && ok; n += 1u)
+            {
+                char digits[8];
+                (void)snprintf(digits, sizeof(digits), "%06u", n);
+                memcpy(name + number_at[family], digits, 6);
+                id += 1u;
+                // The first pass interns each name, the second (after every growth) finds it where it was placed.
+                const uint32_t got = pass == 0u ? tape_intern_id(&table, name, length) : tape_ident_find(&table, name, length);
+                const uint32_t again = tape_intern_id(&table, name, length);
+                if (got != id || again != id)
+                {
+                    fprintf(stderr, "test-tape: identifier hash: name %u of %u bytes (family %u) was given id %u, then %u, not %u\n", n, length, family, got, again, id);
+                    ok = false;
+                }
+                else if (pass == 1u)
+                {
+                    const uint32_t home = tape_ident_name_hash(tape_ident_first32(name, length), name, length) & table.mask & ~1u;
+                    const uint32_t displacement = (table.slot_of[id] - home) & table.mask;
+                    worst = displacement > worst ? displacement : worst;
+                }
+            }
+        }
+        names = id;
+    }
+    if (ok && (table.count != names || table.capacity <= 1024u))
+    {
+        fprintf(stderr, "test-tape: identifier hash: %u names made %u ids in a table of %u slots\n", names, table.count, table.capacity);
+        ok = false;
+    }
+    if (ok && worst > BUSTER_TAPE_TEST_HASH_DISPLACEMENT)
+    {
+        fprintf(stderr, "test-tape: identifier hash: a name sharing its first 32 bytes and length with others sat %u slots past its hash's (at most %u): the bytes past 32 aren't hashed (#4375)\n", worst,
+                BUSTER_TAPE_TEST_HASH_DISPLACEMENT);
+        ok = false;
+    }
+    if (arena_made)
+    {
+        tape_arena_destroy(&arena);
+    }
+    free(name);
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: the identifier table's hash of long names failed\n");
+    }
+    return ok;
+}
+
 static int run_c_tape_unit_tests(int argc, char** argv)
 {
     bool ok = true;
@@ -7897,7 +7976,8 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     const bool started = ok;
     if (started)
     {
-        ok = tape_test_narrow_call(&paths);
+        ok = tape_test_ident_hash();
+        ok = tape_test_narrow_call(&paths) && ok;
         ok = tape_test_fp_pragmas(&paths) && ok;
         ok = tape_test_fp_constant_p(&paths) && ok;
         ok = tape_test_volatile(&paths, cross_check) && ok;

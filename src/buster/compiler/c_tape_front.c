@@ -2714,7 +2714,7 @@ static __attribute__((noinline)) uint8_t front_lex_names_text(TapeFront* F, Fron
             const __m256i v = tape_ident_first32(text + s, l);
             const __m128i key = _mm256_castsi256_si128(v);
             tile_keys[j] = key;
-            const uint32_t h = tape_ident_hash(_mm_xor_si128(key, _mm256_extracti128_si256(v, 1)), l);
+            const uint32_t h = tape_ident_name_hash(v, text + s, l);
             tile_hashes[j] = h;
             _mm_prefetch((const char*)(slots + (h & pmask)), _MM_HINT_T0);
         }
@@ -2769,7 +2769,7 @@ static __attribute__((noinline)) void front_lex_names_line(TapeFront* F, FrontSi
         const uint8_t* const q = text + s;
         const __m256i first32 = tape_ident_first32(q, length);
         const __m128i key = _mm256_castsi256_si128(first32);
-        const uint32_t hash = tape_ident_hash(tape_ident_fold(first32), length);
+        const uint32_t hash = tape_ident_name_hash(first32, q, length);
         const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
         const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
         const uint32_t differs_second = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
@@ -3683,7 +3683,7 @@ static inline __attribute__((always_inline)) void front_macro_bloom_add_id(TapeF
 {
     const TapeIdents* const idents = &F->tape->idents;
     const TapeIdentMeta* const m = idents->slots + idents->slot_of[id];
-    const uint32_t h = tape_ident_hash(tape_ident_fold(tape_ident_first32(idents->bytes + m->text, m->length)), m->length);
+    const uint32_t h = tape_ident_name_hash(tape_ident_first32(idents->bytes + m->text, m->length), idents->bytes + m->text, m->length);
     front_macro_bloom_set(F, h);
 }
 
@@ -5054,7 +5054,7 @@ static __attribute__((noinline)) bool front_define_lazy_batch(TapeFront* F, Fron
             {
                 const __m256i v = tape_ident_first32(b_name[j], b_len[j]);
                 const __m128i k0 = _mm256_castsi256_si128(v);
-                const uint32_t h = tape_ident_hash(_mm_xor_si128(k0, _mm256_extracti128_si256(v, 1)), b_len[j]);
+                const uint32_t h = tape_ident_name_hash(v, b_name[j], b_len[j]);
                 b_key[j] = k0;
                 b_hash[j] = h;
                 _mm_prefetch((const char*)(slots + (h & pmask)), _MM_HINT_T0);
@@ -12078,7 +12078,7 @@ static __attribute__((noinline)) bool front_try_raw_static_fns(TapeFront* F, Fro
                     {
                         front_macro_bloom_sync(F);
                     }
-                    const uint32_t name_hash = tape_ident_hash(tape_ident_fold(tape_ident_first32(name_start, name_len)), name_len);
+                    const uint32_t name_hash = tape_ident_name_hash(tape_ident_first32(name_start, name_len), name_start, name_len);
                     bool name_ok = tape->raw_funcs_count < tape->raw_funcs_capacity;
                     if (name_ok && (F->macro_bloom == NULL || front_macro_bloom_may_have(F, name_hash)))
                     {

@@ -5623,7 +5623,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_find_raw_func(const Tape
     {
         const uint8_t* const text = (const uint8_t*)tape_ident_text(tape->names, ident);
         const uint32_t len = tape_ident_length(tape->names, ident);
-        const uint32_t h = tape_ident_hash(tape_ident_fold(tape_ident_first32(text, len)), len);
+        const uint32_t h = tape_ident_name_hash(tape_ident_first32(text, len), text, len);
         uint32_t slot = h & (BUSTER_TAPE_RAW_FUNC_SLOTS - 1u);
         const TapeRawFuncSlot* const tbl = tape->raw_func_table;
         bool probing = true;
