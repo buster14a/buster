@@ -18141,7 +18141,7 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
                 i = k;
             }
         }
-        result = info != NULL && marks != 0 && pp_library_builtin(options, name, length) ? marks : 0u;
+        result = pp_library_builtin(options, name, length) ? marks | BUSTER_C_TAPE_LIBRARY_BUILTIN : 0u;
     }
     else if (query == C_TAPE_QUERY_TARGET_FEATURES)
     {
@@ -19547,8 +19547,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !node_bodies &&
             !node_window && !node_window_constants && !node_window_assignments && !default_path_checked &&
             attested_memo == NULL && command_attested != CHECK_ATTESTED_MODE_VERIFY &&
-            !options.dependencies.only && !options.show_includes && !options.no_builtin &&
-            options.no_builtin_function_count == 0 && !options.no_external_files && !options.assembly &&
+            !options.dependencies.only && !options.show_includes && !options.no_external_files && !options.assembly &&
             !options.system_header_warnings && check_driver_tape_warnings(&options) &&
             !command.warning_errors && command.return_error == 0 && !id_ordered &&
             !worker_budget_seen && !worker_budget.dry_run &&

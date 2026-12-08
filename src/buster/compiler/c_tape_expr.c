@@ -1277,11 +1277,15 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
     const TapeObjSym* const symbol = compiled->syms + sym;
     uint32_t calls = compiled->sym_calls[sym] | BUSTER_TAPE_CALL_ASKED;
     const CTapeRequest* const request = cc->request;
+    // Whether the name is one of the unit's library builtins: the driver's answer where it gives one (none under
+    // -fno-builtin, nor of a name -fno-builtin-NAME names, #4251), else every name below is taken for one.
+    bool library = true;
     if ((symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) == 0 && symbol->ident != 0 && symbol->name == 0 && request != NULL &&
         request->feature_query != NULL)
     {
         const uint32_t marks = request->feature_query(request->feature_context, C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS,
                                                       (const uint8_t*)tape_ident_text(cc->tape->names, symbol->ident), tape_ident_length(cc->tape->names, symbol->ident));
+        library = (marks & BUSTER_C_TAPE_LIBRARY_BUILTIN) != 0;
         calls |= ((marks & BUSTER_C_TAPE_LIBRARY_PURE) != 0 ? BUSTER_TAPE_CALL_PURE : 0u) | ((marks & BUSTER_C_TAPE_LIBRARY_NORETURN) != 0 ? BUSTER_TAPE_CALL_NORETURN : 0u);
         // (A declared format attribute keeps its mark; a nonnull-only record of glibc's fprintf, vfprintf or fscanf
         // doesn't hide the library's, #4382.)
@@ -1295,9 +1299,10 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
             calls |= BUSTER_TAPE_CALL_FORMAT;
         }
     }
-    if ((symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) == 0 && symbol->ident != 0 && symbol->name == 0)
+    if ((symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) == 0 && symbol->ident != 0 && symbol->name == 0 && library)
     {
-        // The library's absolute value functions, by their names (#3820).
+        // The library's absolute value functions, by their names (#3820), where they are builtins: clang's
+        // -Wabsolute-value asks the declaration's builtin.
         static const char* const absolutes[] = { "abs", "labs", "llabs", "fabs", "fabsf", "fabsl" };
         const char* const text = tape_ident_text(cc->tape->names, symbol->ident);
         const uint32_t length = tape_ident_length(cc->tape->names, symbol->ident);

@@ -674,6 +674,15 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   is past its caller's and one that isn't, and a target string clang ignores
   with and without `-w`. A unit the features allow is the path's object; one
   they don't names its reason in the path's log and isn't.
+- **`-fno-builtin`** (#4251, `tape_test_no_builtin`). Sixteen units by the
+  driver, plain and with `-fno-builtin` or `-fno-builtin-NAME`: `abs` of an
+  unsigned value (`-Wabsolute-value`), a library `printf`'s `double` for
+  `%d` (`-Wformat`), `abs`'s unused value (a const builtin's
+  `-Wunused-value`) and `exit` at a non-void function's end (`-Wreturn-type`
+  once it isn't the noreturn builtin), each as clang 23 takes it: the unit
+  leaves for the reason where clang warns and is the path's object where it
+  doesn't. Three run their `__has_builtin` answers of `abs`, `strlen` and
+  `__builtin_abs`.
 - **Refusals.** 546 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
@@ -1661,6 +1670,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Absolute value functions** (`-Wabsolute-value`): abs, labs, llabs, fabs, fabsf and fabsl, by their names when
   `tape_cc_call_ask` first sees an external symbol (`BUSTER_TAPE_CALL_ABS`), ride the format check's mark: an
   argument of an unsigned type (`_Bool`, an unsigned char), of the other kind, or wider than the parameter, leaves.
+  Only a name that is a library builtin of the unit is marked (the driver's `BUSTER_C_TAPE_LIBRARY_BUILTIN`, from
+  `pp_library_builtin`): under `-fno-builtin` or `-fno-builtin-abs` clang doesn't warn, and the path takes such
+  commands (#4251), whose library marks (const, pure, noreturn, a `printf`'s format) the same answer drops.
 - **A statement expression's value** is no literal (`TapeCC.last` takes the cast's mark at its end): its 0 made a
   pointer leaves, as clang's `-Wint-conversion` error.
 - **Not placed:** a comma's value as an object (`&(f(), x)`, `(f(), x) = 1`). Each placement measured on the
