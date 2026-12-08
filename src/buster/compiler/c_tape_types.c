@@ -2878,6 +2878,12 @@ static bool tape_cc_specifiers_constant(TapeCC* cc, TapeSpec* spec)
 // alignment. Operands are integer constants, enumerators, sizeof and _Alignof of a type name (specifiers and
 // pointers) or of a named object with members and elements, __builtin_offsetof, and casts to integer types.
 
+// The binary operators whose condition clang questions (#4422, its DiagnoseConditionalPrecedence): * / % + - << >> & |
+// (not ^), each a bit of its token's place from TAPE_STAR.
+#define BUSTER_TAPE_CONDITIONAL_PRECEDENCE ((1u << (TAPE_STAR - TAPE_STAR)) | (1u << (TAPE_SLASH - TAPE_STAR)) | (1u << (TAPE_PERCENT - TAPE_STAR)) | \
+                                            (1u << (TAPE_PLUS - TAPE_STAR)) | (1u << (TAPE_MINUS - TAPE_STAR)) | (1u << (TAPE_SHL - TAPE_STAR)) | \
+                                            (1u << (TAPE_SHR - TAPE_STAR)) | (1u << (TAPE_AMP - TAPE_STAR)) | (1u << (TAPE_PIPE - TAPE_STAR)))
+
 typedef struct TapeConst TapeConst;
 struct TapeConst
 {
@@ -2888,7 +2894,13 @@ struct TapeConst
     // unit leaves where the expression's value has one. A short-circuited operand's and an unselected arm's don't count.
     uint8_t questioned;
     uint8_t made;              // the operator that made it, 0 for a primary or parentheses (tape_const_precedence)
+    // Whether clang may take the value for a truth (BUSTER_TAPE_CONST_TRUTH: a comparison's, a logical operator's, a
+    // `!`'s, through parentheses, or a cast to _Bool), and whether an operator a conditional's condition can't be without
+    // clang's question made it (BUSTER_TAPE_CONST_QUESTIONED_CONDITION, #4422: tape_cc_conditional_precedence's).
+    uint8_t truth;
 };
+#define BUSTER_TAPE_CONST_TRUTH 1u
+#define BUSTER_TAPE_CONST_QUESTIONED_CONDITION 2u
 
 typedef struct TapeConstOp TapeConstOp;
 struct TapeConstOp
@@ -3707,6 +3719,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                             v = (TapeConst){ .value = v.value == 0, .questioned = v.questioned };
                         }
                         v.made = (uint8_t)(top.token == TAPE_BANG ? TAPE_BANG : 0u);
+                        v.truth = (uint8_t)(top.token == TAPE_BANG || (top.token == TAPE_LPAREN && top.cast_size == 9u) ? BUSTER_TAPE_CONST_TRUTH : 0u);
                         values[vcount - 1u] = tape_const_normalize(v);
                     }
                     else if (top.token == TAPE_COLON)
@@ -3721,6 +3734,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                         chosen = tape_const_normalize(chosen);
                         chosen.questioned |= values[vcount - 3u].questioned;
                         chosen.made = 0;
+                        chosen.truth = 0;
                         vcount -= 2;
                         values[vcount - 1u] = chosen;
                     }
@@ -3742,9 +3756,16 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                         {
                             tape_cc_bail(cc, "a constant's operator precedence clang questions (-Wparentheses and its kin)");
                         }
+                        // A comparison's or a logical operator's value is a truth; one of the operators a condition
+                        // can't be unquestioned, over a right operand that is, makes one clang questions at a `?`.
+                        const uint32_t at = top.token - TAPE_STAR;
+                        const bool logical = top.token >= TAPE_LT && top.token <= TAPE_PIPEPIPE;
+                        const bool conditional = at < 16u && ((BUSTER_TAPE_CONDITIONAL_PRECEDENCE >> at) & 1u) != 0 &&
+                                                 (values[vcount - 1u].truth & BUSTER_TAPE_CONST_TRUTH) != 0;
                         values[vcount - 2u] = tape_const_binary(top.token, values[vcount - 2u], values[vcount - 1u]);
                         values[vcount - 2u].questioned |= (uint8_t)(questioned != BUSTER_TAPE_QUESTION_NONE);
                         values[vcount - 2u].made = (uint8_t)top.token;
+                        values[vcount - 2u].truth = (uint8_t)((logical ? BUSTER_TAPE_CONST_TRUTH : 0u) | (conditional ? BUSTER_TAPE_CONST_QUESTIONED_CONDITION : 0u));
                         vcount -= 1;
                     }
                 }
@@ -3756,10 +3777,16 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                 if (vcount != 0)
                 {
                     values[vcount - 1u].made = 0;
+                    values[vcount - 1u].truth &= BUSTER_TAPE_CONST_TRUTH;
                 }
             }
             else if (kind == TAPE_QUESTION)
             {
+                // A condition clang questions (#4422, tape_cc_conditional_precedence).
+                if (__builtin_expect(vcount != 0 && (values[vcount - 1u].truth & BUSTER_TAPE_CONST_QUESTIONED_CONDITION) != 0, 0))
+                {
+                    tape_cc_bail_warning(cc, "a constant conditional's condition whose operator's precedence clang questions (-Wparentheses, -Wbitwise-conditional-parentheses)");
+                }
                 ops[ocount++] = (TapeConstOp){ .token = TAPE_QUESTION, .prec = 3 };
                 cc->pos += 1;
                 operand = true;

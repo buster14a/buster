@@ -409,6 +409,7 @@ static const uint8_t node_census_warning_classes[CHECK_WARNING_ID_COUNT] = {
     [CHECK_WARNING_ID_MEMSET_TRANSPOSED_ARGS] = NODE_CENSUS_WARNING_OUTSIDE,
     [CHECK_WARNING_ID_POINTER_COMPARE] = NODE_CENSUS_WARNING_OUTSIDE,
     [CHECK_WARNING_ID_XOR_USED_AS_POW] = NODE_CENSUS_WARNING_OUTSIDE,
+    [CHECK_WARNING_ID_BITWISE_CONDITIONAL_PARENTHESES] = NODE_CENSUS_WARNING_TESTED,
 };
 
 // Which of the warnings the silence tests stand for the unit enables anywhere (check_common_enabled): the actions' warning
@@ -455,6 +456,8 @@ struct NodeCensusPolicy
     bool parentheses;
     bool logical_not;
     bool shift_parentheses;
+    // -Wbitwise-conditional-parentheses (#4422); -Wparentheses' half of the rule is `parentheses`.
+    bool bitwise_conditional;
     bool chained;
     bool int_in_bool;
     bool unused_value;
@@ -740,6 +743,7 @@ static NodeCensusPolicy node_census_policy(const Preprocessor* pp, const CheckIn
     policy.parentheses = check_common_enabled(pp, input, CHECK_WARNING_ID_PARENTHESES, false);
     policy.logical_not = check_common_enabled(pp, input, CHECK_WARNING_ID_LOGICAL_NOT_PARENTHESES, false);
     policy.shift_parentheses = check_common_enabled(pp, input, CHECK_WARNING_ID_SHIFT_OP_PARENTHESES, false);
+    policy.bitwise_conditional = check_common_enabled(pp, input, CHECK_WARNING_ID_BITWISE_CONDITIONAL_PARENTHESES, false);
     policy.chained = check_common_enabled(pp, input, CHECK_WARNING_ID_CHAINED_COMPARISON, false);
     policy.int_in_bool = check_common_enabled(pp, input, CHECK_WARNING_ID_INT_IN_BOOL_CONTEXT, true);
     policy.unused_value = check_common_enabled(pp, input, CHECK_WARNING_ID_UNUSED_VALUE, false);
@@ -2556,6 +2560,22 @@ static uint64_t node_census_node(NodeCensusScratch* s, uint32_t node, uint32_t r
     {
         const uint32_t operand = i == 0 ? a : b;
         parentheses |= operand < graph->count && node_census_comparison(graph->ops[operand]) && node_census_unparenthesized(parser, graph->tokens[operand], token);
+    }
+    // A conditional whose condition is an arithmetic or bitwise operator with a right operand that looks like a truth
+    // (#4422, check_common_conditional_precedence). The conditional's token is its `?` or its `:`.
+    if (op == CHECK_OP_CONDITIONAL && (policy->parentheses || policy->bitwise_conditional) && token < count)
+    {
+        const uint32_t colon = role == PARSE_ROLE_OPEN_TERNARY ? check_common_parent(parser, token) : token;
+        uint32_t question = BUSTER_CHECK_NONE;
+        uint32_t right = BUSTER_CHECK_NONE;
+        const uint32_t condition = check_common_conditional_condition(parser, colon, &question, &right);
+        const uint32_t inner = condition < count ? check_common_inside_groups(parser, right) : BUSTER_CHECK_NONE;
+        const uint32_t mapped = inner < count && inner < input->token_count && input->token_nodes != NULL ? input->token_nodes[inner] : BUSTER_CHECK_NONE;
+        const uint32_t operand = mapped < graph->count ? mapped : BUSTER_CHECK_NONE;
+        const uint8_t condition_role = condition < count ? parser->tree.roles[condition] : PARSE_ROLE_NONE;
+        const bool bitwise = condition_role == PARSE_ROLE_BITWISE_AND || condition_role == PARSE_ROLE_BITWISE_OR;
+        parentheses |= inner < count && (bitwise ? policy->bitwise_conditional : policy->parentheses) &&
+                       check_common_looks_boolean(parser, types, inner, operand, operand != BUSTER_CHECK_NONE ? node_view_type(s, operand) : 0);
     }
     // A truth context matters to a left shift and a product alone.
     const bool truth = (op == CHECK_OP_SHIFT_LEFT || op == CHECK_OP_MULTIPLY) && node_census_truth(s, node, context == NODE_CENSUS_ROOT_CONDITION);

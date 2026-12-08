@@ -1,0 +1,10 @@
+buster-fixtures v2 checker-warnings
+# ID	FILE	WARNINGS	ERRORS	NOTES	FLAGS	OPTIONS	NAME
+# A conditional whose condition is an unparenthesized * / % + - << >> (-Wparentheses) or & | (-Wbitwise-conditional-parentheses)
+# with a right operand that looks like a truth: a comparison, a logical operator, a `!`, through parentheses, a _Bool or a
+# pointer; not ^, unary + or -, a cast to another type, an assignment, an array, a parenthesized condition or a GNU `?:` (#4422).
+conditionals	conditionals.c	18	0	36	-	-	conditionals
+# Through a macro, in constant contexts, in an unevaluated operand; and each group turned off.
+conditionals-in-other-places	conditionals-in-other-places.c	8	0	19	-	-	conditionals in other places
+conditionals-without-bitwise	conditionals-in-other-places.c	6	0	15	-	-Wno-bitwise-conditional-parentheses	conditionals without the bitwise group
+conditionals-without-parentheses	conditionals-in-other-places.c	0	0	0	-	-Wno-parentheses	conditionals without -Wparentheses

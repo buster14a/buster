@@ -329,6 +329,8 @@ enum
     CHECK_WARNING_ID_MEMSET_TRANSPOSED_ARGS,
     CHECK_WARNING_ID_POINTER_COMPARE,
     CHECK_WARNING_ID_XOR_USED_AS_POW,
+    // A conditional whose condition is an unparenthesized `&` or `|` with a right operand that looks like a truth (#4422).
+    CHECK_WARNING_ID_BITWISE_CONDITIONAL_PARENTHESES,
     CHECK_WARNING_ID_COUNT,
 };
 

@@ -1153,7 +1153,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   string literal's, not a weak symbol's), and a string literal compared or added to.
 - **Precedence** (`TapeCC.last`'s shapes): `-Wparentheses`' bitwise and comparison mix and its assignment as a
   condition, `-Wshift-op-parentheses`, `-Wlogical-not-parentheses`, `-Wparentheses-equality` (unless a macro's
-  body wrote the parenthesis, which the front marks) and clang 23's chained comparison error.
+  body wrote the parenthesis, which the front marks), clang 23's chained comparison error, and a conditional whose
+  condition is an unparenthesized `* / % + - << >> & |` with a right operand that is a truth, a `_Bool` or a pointer
+  (`-Wparentheses`, `-Wbitwise-conditional-parentheses`, #4422: the condition's last operator, as `?` arrives, and
+  in a constant expression `TapeConst.truth`; fixtures under `tests/tape/conditional-precedence/`).
 - **Comparisons and truths clang knows**: a comparison with a constant outside its operand's promoted range
   (`-Wtautological-constant-out-of-range-compare`, with clang's mixed-signedness hole for `==` and `!=`), an object
   compared with itself (not yet a subscript's element or a member through a pointer), and a conditional of nonzero
