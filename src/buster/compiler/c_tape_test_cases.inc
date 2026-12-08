@@ -152,6 +152,13 @@
         .source_path = "tests/tape/enum-type/unsigned-long-enumerators.c",
     },
     {
+        .name = "conditions clang doesn't question: parenthesized, ^, a negated truth, a cast, under && (#4422)",
+        .argument = 3,
+        .expected = 733333,
+        .source_path = "tests/tape/conditional-precedence/quiet.c",
+        .loud = true,
+    },
+    {
         .name = "preprocessor arithmetic boundaries, unsigned wrap and dead operands stay quiet (#4307)",
         .argument = 5,
         .expected = 47,
