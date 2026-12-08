@@ -2,3 +2,8 @@ buster-fixtures v1 checker-warnings
 merge.c	11	0	8	deprecated non-prototype declarations and their conflicting prototypes
 incompatible.c	2	3	5	prototype warnings precede type conflict errors in either declaration order
 static-builtins.c	2	0	2	static functions named like library and compiler builtins still warn
+library-builtin-merge.c	0	0	0	K&R definitions of library builtins that clang merges with the builtin declaration
+library-builtin-block-extern.c	0	0	0	a block-scope extern declaration before a library builtin definition does not change the file-scope merge
+library-builtin-after-call.c	0	1	1	a call before a library builtin definition creates the implicit declaration the definition merges with
+library-builtin-written-prototype.c	1	0	0	a written file-scope prototype before a library builtin definition keeps its deprecated warning
+library-builtin-static.c	1	0	0	a static library-named definition keeps its deprecated warning
