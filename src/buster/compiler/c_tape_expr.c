@@ -2660,6 +2660,7 @@ static __attribute__((noinline, cold)) bool tape_cc_prefetch_token(uint32_t kind
     switch (kind)
     {
         case TAPE_INT:
+        case TAPE_INT_PATTERN:
         case TAPE_LPAREN:
         case TAPE_RPAREN:
         case TAPE_TILDE:
@@ -2693,10 +2694,10 @@ static __attribute__((noinline, cold)) bool tape_cc_prefetch_token(uint32_t kind
             ok = true;
             break;
         case TAPE_STAR:
-            ok = previous == TAPE_INT || previous == TAPE_RPAREN || previous == TAPE_STAR || (previous >= TAPE_KW_VOID && previous <= TAPE_KW_BOOL);
+            ok = BUSTER_TAPE_KIND_INT(previous) || previous == TAPE_RPAREN || previous == TAPE_STAR || (previous >= TAPE_KW_VOID && previous <= TAPE_KW_BOOL);
             break;
         case TAPE_AMP:
-            ok = previous == TAPE_INT || previous == TAPE_RPAREN;
+            ok = BUSTER_TAPE_KIND_INT(previous) || previous == TAPE_RPAREN;
             break;
         default:
             break;
