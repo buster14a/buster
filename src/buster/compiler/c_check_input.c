@@ -15847,8 +15847,11 @@ static __attribute__((noinline)) void check_input_library_first_declaration(Chec
         reader->output->resource |= decoded.types.status == BUILTIN_INTRINSIC_TYPES_CAPACITY;
     }
     const bool builtin = library && decoded.types.status == BUILTIN_INTRINSIC_TYPES_SUCCESS;
-    // The type the decoding stopped at, as an implicit declaration's header warning reads it (check_input_implicit_function).
-    const bool header = library && memchr(info->attributes, 'T', info->attributes_length) == NULL &&
+    // The type the decoding stopped at, as an implicit declaration's header warning reads it (check_input_implicit_function),
+    // which gives an implicit declaration's own warning: this one is a written declaration's.
+    const uint8_t* flags = reader->output->function_flags;
+    const bool written = kind == C_BINDING_OBJECT || flags == NULL || (flags[token] & CHECK_INPUT_FUNCTION_IMPLICIT) == 0;
+    const bool header = library && written && memchr(info->attributes, 'T', info->attributes_length) == NULL &&
                         decoded.types.status == BUILTIN_INTRINSIC_TYPES_UNSUPPORTED &&
                         (decoded.types.unsupported & BUSTER_INTRINSIC_TYPE_UNSUPPORTED_CONTEXT) != 0 &&
                         decoded.types.error_offset < info->encoding_length && info->encoding[decoded.types.error_offset] == 'P';
