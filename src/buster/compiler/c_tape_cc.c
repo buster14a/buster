@@ -143,6 +143,8 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
     cc->compiled = compiled;
     cc->request = request;
     cc->pic = request != NULL && request->pic;
+    compiled->common = request != NULL && request->common;
+    compiled->default_visibility = request != NULL ? request->default_visibility : 0u;
     cc->unsigned_char = request != NULL && request->unsigned_char;
     cc->brace_base = NULL;
     const bool compact = compact_tokens != 0 && arena->small_base != NULL;

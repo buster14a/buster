@@ -115,6 +115,15 @@ compiles both ways, with and without `-MD`, against the full pipeline's rules, a
 ./build/compiler -c file.c -o - | llvm-objdump -d -
 ```
 
+`-fcommon` and `-fvisibility=` (`-fvisibility-ms-compat` too) are the path's (#4251), whose symbols are clang's. With
+`-fcommon` a tentative definition of external linkage that nothing initializes is a common symbol at the unit's end
+(`tape_object_finish`), its alignment its value, but a static, weak or thread-local one's or one in a named section;
+an alias of one leaves, clang's error. With `-fvisibility=` a definition of external linkage without a visibility of
+its own (an attribute's or `#pragma GCC visibility`'s) takes the option's, its common symbol's too; a declaration
+keeps the default. `-S` prints a common symbol as `.comm` (`c_tape_assembly.c`). `test-tape`'s
+`tape_test_layout_options` reads each symbol's section and visibility under six combinations and runs each program;
+its loader places common symbols and relaxes `REX_GOTPCRELX` loads, as a link does.
+
 A `-c` of several inputs sends each of its C source files to the path on the
 lane that takes the unit (#3817's step 2, [the driver's
 paths](driver.md#a-plain--cs-paths-3820)): a unit's object is its plain `-c`'s,

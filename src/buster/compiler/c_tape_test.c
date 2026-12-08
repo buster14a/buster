@@ -5263,6 +5263,24 @@ static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram
         }
         ok = ok && symtab != 0 && sections[symtab].sh_entsize == sizeof(Elf64_Sym) && sections[symtab].sh_link < header.e_shnum && total != 0;
     }
+    // The common symbols (-fcommon, #4251), placed after the others as a link places them: at their alignment (their
+    // value), each its own zeros.
+    const uint64_t symbol_total = ok ? sections[symtab].sh_size / sizeof(Elf64_Sym) : 0;
+    uint64_t* const common = ok ? calloc(symbol_total + 1u, sizeof(uint64_t)) : NULL;
+    ok = ok && common != NULL && sections[symtab].sh_offset <= size && sections[symtab].sh_size <= size - sections[symtab].sh_offset;
+    for (uint64_t k = 1; ok && k < symbol_total; k += 1)
+    {
+        Elf64_Sym symbol;
+        memcpy(&symbol, object + sections[symtab].sh_offset + k * sizeof(Elf64_Sym), sizeof(symbol));
+        if (symbol.st_shndx == SHN_COMMON)
+        {
+            const uint64_t align = symbol.st_value != 0 ? symbol.st_value : 1u;
+            ok = (align & (align - 1u)) == 0 && align <= 4096u && symbol.st_size < (UINT64_C(1) << 30);
+            total = (total + align - 1u) & ~(align - 1u);
+            common[k] = total;
+            total += symbol.st_size;
+        }
+    }
     if (!ok)
     {
         *why = "the object is not a relocatable ELF file the loader reads";
@@ -5306,7 +5324,7 @@ static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram
                 if (ok)
                 {
                     memcpy(&symbol, object + symbols->sh_offset + symbol_index * sizeof(Elf64_Sym), sizeof(symbol));
-                    ok = symbol.st_shndx != SHN_UNDEF && symbol.st_shndx < header.e_shnum && (sections[symbol.st_shndx].sh_flags & SHF_ALLOC) != 0;
+                    ok = symbol.st_shndx == SHN_COMMON || (symbol.st_shndx != SHN_UNDEF && symbol.st_shndx < header.e_shnum && (sections[symbol.st_shndx].sh_flags & SHF_ALLOC) != 0);
                 }
                 if (!ok)
                 {
@@ -5314,7 +5332,8 @@ static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram
                 }
                 else
                 {
-                    const uint64_t target = (uint64_t)(uintptr_t)base + address[symbol.st_shndx] + symbol.st_value + (uint64_t)rela.r_addend;
+                    const uint64_t place_of = symbol.st_shndx == SHN_COMMON ? common[symbol_index] : address[symbol.st_shndx] + symbol.st_value;
+                    const uint64_t target = (uint64_t)(uintptr_t)base + place_of + (uint64_t)rela.r_addend;
                     uint8_t* const place = base + address[section->sh_info] + rela.r_offset;
                     const uint64_t relative = target - (uint64_t)(uintptr_t)place;
                     switch (ELF64_R_TYPE(rela.r_info))
@@ -5334,6 +5353,19 @@ static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram
                             const int32_t field = (int32_t)(uint32_t)relative;
                             ok = (uint64_t)(int64_t)field == relative;
                             memcpy(place, &field, 4);
+                            break;
+                        }
+                        case R_X86_64_REX_GOTPCRELX:
+                        {
+                            // A load of the symbol's address from its GOT slot, relaxed as a link relaxes it: the
+                            // address itself (mov becomes lea), the symbol being the program's (#4251's globals).
+                            const int32_t field = (int32_t)(uint32_t)relative;
+                            ok = rela.r_offset >= 2u && place[-2] == 0x8b && (uint64_t)(int64_t)field == relative;
+                            if (ok)
+                            {
+                                place[-2] = 0x8d;
+                                memcpy(place, &field, 4);
+                            }
                             break;
                         }
                         default:
@@ -5378,6 +5410,7 @@ static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram
             memcpy(&program->run, &entry_address, sizeof(entry_address));
         }
     }
+    free(common);
     return ok;
 }
 
@@ -7399,6 +7432,29 @@ static int tape_test_driver(char* const* arguments, int count, const char* tape_
     return status;
 }
 
+// tape_test_driver with standard error to /dev/null: a command whose diagnostics the test doesn't show.
+static int tape_test_driver_quiet(char* const* arguments, int count, const char* tape_log)
+{
+    int status = -1;
+    fflush(stderr);
+    const int saved = dup(2);
+    const int quiet = open("/dev/null", O_WRONLY);
+    if (saved >= 0 && quiet >= 0 && dup2(quiet, 2) == 2)
+    {
+        status = tape_test_driver(arguments, count, tape_log);
+        (void)dup2(saved, 2);
+    }
+    if (saved >= 0)
+    {
+        close(saved);
+    }
+    if (quiet >= 0)
+    {
+        close(quiet);
+    }
+    return status;
+}
+
 // Match Clang's placement of standalone arrays, including completed array types: a plain -c's object, the path's.
 static bool tape_test_array_alignment(TapeTestPaths* paths, const char* tape_log)
 {
@@ -8257,6 +8313,135 @@ static bool tape_test_standard_streams(const char* tape_log)
     (void)unlink(captured);
     (void)unlink(default_object);
     (void)rmdir(directory);
+    return ok;
+}
+
+// -fcommon and -fvisibility= (#4251): the path takes the commands and its symbols are clang's. With -fcommon a
+// tentative definition of external linkage is a common symbol, its alignment its value (an array of 40 bytes 16's, an
+// aligned one its attribute's), but a static one, a weak one, a thread-local one and one an initializer defines later.
+// With -fvisibility= a definition of external linkage without a visibility of its own takes the option's (its common
+// symbol too); a declaration keeps the default. Each object runs (the loader places the common symbols, zeroed),
+// with -fPIC too.
+static bool tape_test_layout_options(TapeTestPaths* paths, const char* tape_log)
+{
+    static const char source[] =
+        "int plain;\n"
+        "int sized[10];\n"
+        "__attribute__((aligned(32))) int wide;\n"
+        "static int own;\n"
+        "__attribute__((weak)) int weak_one;\n"
+        "__thread int per_thread;\n"
+        "int later;\n"
+        "int later = 5;\n"
+        "__attribute__((visibility(\"default\"))) int shown;\n"
+        "__attribute__((visibility(\"hidden\"))) int concealed;\n"
+        "extern int outside;\n"
+        "int *where(void) { return &outside; }\n"
+        "long run(long x) { plain = (int)x; sized[9] = 2; wide = 3; own = 4; weak_one = 5; per_thread = 0; return plain + sized[9] + wide + own + weak_one + later + shown + concealed; }\n";
+    // Each symbol's section (C: common, D: a section of the object's, U: undefined) and visibility (d, h, p).
+    static const struct
+    {
+        const char* name;
+        uint32_t type;
+    } symbols[] = {
+        { "plain", STT_OBJECT }, { "sized", STT_OBJECT }, { "wide", STT_OBJECT }, { "own", STT_OBJECT }, { "weak_one", STT_OBJECT },
+        { "per_thread", STT_TLS }, { "later", STT_OBJECT }, { "shown", STT_OBJECT }, { "concealed", STT_OBJECT }, { "outside", STT_NOTYPE },
+        { "where", STT_FUNC }, { "run", STT_FUNC },
+    };
+    static const struct
+    {
+        const char* name;
+        const char* options[3];
+        const char* expected;   // a section letter and a visibility letter, symbols[]'s order
+    } cases[] = {
+        { "no option", { NULL }, "DdDdDdDdDdDdDdDdDhUdDdDd" },
+        { "-fcommon", { "-fcommon", NULL }, "CdCdCdDdDdDdDdCdChUdDdDd" },
+        { "-fvisibility=hidden", { "-fvisibility=hidden", NULL }, "DhDhDhDdDhDhDhDdDhUdDhDh" },
+        { "-fvisibility=protected -fcommon", { "-fvisibility=protected", "-fcommon", NULL }, "CpCpCpDdDpDpDpCdChUdDpDp" },
+        { "-fvisibility-ms-compat -fcommon -fPIC", { "-fvisibility-ms-compat", "-fcommon", "-fPIC" }, "ChChChDdDhDhDhCdChUdDhDh" },
+        { "-fcommon -fno-common", { "-fcommon", "-fno-common", NULL }, "DdDdDdDdDdDdDdDdDhUdDdDd" },
+    };
+    bool ok = tape_test_write(paths->source, source, sizeof(source) - 1);
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[10] = { (char*)"buster", (char*)"-c" };
+        int count = 2;
+        for (uint32_t o = 0; o < 3 && cases[i].options[o] != NULL; o += 1)
+        {
+            arguments[count++] = (char*)cases[i].options[o];
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, count, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        bool passed = status == 0 && by_tape && lines == 0;
+        char seen[2 * sizeof(symbols) / sizeof(symbols[0]) + 1];
+        memset(seen, 0, sizeof(seen));
+        for (uint32_t k = 0; passed && k < sizeof(symbols) / sizeof(symbols[0]); k += 1)
+        {
+            Elf64_Sym symbol;
+            const bool found = tape_test_typed_symbol(object, size, symbols[k].name, symbols[k].type, &symbol);
+            const uint8_t visibility = ELF64_ST_VISIBILITY(symbol.st_other);
+            seen[2 * k] = !found ? '?' : symbol.st_shndx == SHN_COMMON ? 'C' : symbol.st_shndx == SHN_UNDEF ? 'U' : 'D';
+            seen[2 * k + 1] = !found ? '?' : visibility == STV_HIDDEN ? 'h' : visibility == STV_PROTECTED ? 'p' : visibility == STV_DEFAULT ? 'd' : 'i';
+            // A common symbol's size and alignment: clang's.
+            const bool common_right = symbol.st_shndx != SHN_COMMON || (k == 1 ? symbol.st_size == 40 && symbol.st_value == 16 : k == 2 ? symbol.st_size == 4 && symbol.st_value == 32 :
+                                                                                                                                    symbol.st_size == 4 && symbol.st_value == 4);
+            seen[2 * k] = common_right ? seen[2 * k] : '!';
+        }
+        passed = passed && strcmp(seen, cases[i].expected) == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: layout options, %s: status %d, the object %s, %u lines of the tape path's reasons, symbols %s (expected %s)\n", cases[i].name, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, seen, cases[i].expected);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    // The program without the undefined name and the thread-local object, which the loader doesn't take: 5 + 2 + 3 + 4 + 5
+    // + 5, its common symbols zeros but the ones it writes.
+    static const char program[] =
+        "int plain;\nint sized[10];\n__attribute__((aligned(32))) int wide;\nstatic int own;\n__attribute__((weak)) int weak_one;\nint later;\nint later = 5;\n"
+        "int zero_common[3];\n"
+        "long run(long x) { plain = (int)x; sized[9] = 2; wide = 3; own = 4; weak_one = 5; return plain + sized[9] + wide + own + weak_one + later + zero_common[2] + "
+        "(((unsigned long)&wide & 31) == 0 ? 0 : 1000) + (((unsigned long)sized & 15) == 0 ? 0 : 2000); }\n";
+    ok = ok && tape_test_write(paths->source, program, sizeof(program) - 1);
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[10] = { (char*)"buster", (char*)"-c" };
+        int count = 2;
+        for (uint32_t o = 0; o < 3 && cases[i].options[o] != NULL; o += 1)
+        {
+            arguments[count++] = (char*)cases[i].options[o];
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, count, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        bool passed = status == 0 && by_tape && lines == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: layout options, the program with %s: status %d, the object %s, %u lines of the tape path's reasons\n", cases[i].name, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+        }
+        passed = passed && tape_test_call(object, size, cases[i].name, 5, 24);
+        free(object);
+        ok = ok && passed;
+    }
     return ok;
 }
 
@@ -10457,6 +10642,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_no_builtin(&paths, tape_log);
         driver = driver && tape_test_gate_options(&paths, tape_log);
         driver = driver && tape_test_standard_streams(tape_log);
+        driver = driver && tape_test_layout_options(&paths, tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);

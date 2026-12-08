@@ -238,8 +238,12 @@ static bool tape_assembly_read(TapeAssembly* assembly, Arena* scratch)
         // A symbol the writer prints: a name of its own on one line, not a local label's (which the assembler would keep
         // out of the symbol table), and one symbol's alone.
         ok = ok && (!own || (length != 0 && length < UINT32_MAX && !(length >= prefix && name[0] == '.' && name[1] == 'L') && memchr(name, '\n', length) == NULL));
-        ok = ok && type != STT_FILE && type != STT_COMMON && (symbol->st_shndx < SHN_LORESERVE || type == STT_SECTION);
-        ok = ok && (symbol->st_shndx == SHN_UNDEF || symbol->st_shndx < assembly->section_count);
+        // (A common symbol, -fcommon's (#4251), is an object's that `.comm` makes: of the global binding, its alignment
+        // a power of two.)
+        const bool common = symbol->st_shndx == SHN_COMMON && type == STT_OBJECT && ELF64_ST_BIND(symbol->st_info) == STB_GLOBAL && symbol->st_value != 0 &&
+                            (symbol->st_value & (symbol->st_value - 1u)) == 0 && symbol->st_value <= UINT32_MAX;
+        ok = ok && type != STT_FILE && type != STT_COMMON && (symbol->st_shndx < SHN_LORESERVE || type == STT_SECTION || common);
+        ok = ok && (symbol->st_shndx == SHN_UNDEF || symbol->st_shndx < assembly->section_count || common);
         ok = ok && (s == 0 || ELF64_ST_BIND(symbol->st_info) == STB_LOCAL || ELF64_ST_BIND(symbol->st_info) == STB_GLOBAL || ELF64_ST_BIND(symbol->st_info) == STB_WEAK);
         assembly->reason = ok ? NULL : "a symbol the -S writer doesn't print (a local label's name, one with a line break, a file's, a common or absolute one)";
         if (ok && own)
@@ -275,7 +279,7 @@ static bool tape_assembly_read(TapeAssembly* assembly, Arena* scratch)
         for (uint32_t s = 1; s < count; s += 1)
         {
             const Elf64_Sym* symbol = assembly->symbols + s;
-            if (symbol->st_shndx != SHN_UNDEF && ELF64_ST_TYPE(symbol->st_info) != STT_SECTION)
+            if (symbol->st_shndx != SHN_UNDEF && symbol->st_shndx != SHN_COMMON && ELF64_ST_TYPE(symbol->st_info) != STT_SECTION)
             {
                 places[defined] = (TapeAssemblyPlace){ .value = symbol->st_value, .section = symbol->st_shndx, .symbol = s };
                 defined += 1;
@@ -1391,10 +1395,27 @@ static __attribute__((unused)) AssemblyResult tape_assembly_print(const uint8_t*
         arena_pop_to(scratch, section_scratch);
     }
     // The symbols the unit names without defining them: their binding (and that it names them at all), visibility and
-    // type.
+    // type. Then its common symbols (-fcommon, #4251): `.comm` with their size and alignment, and their visibility.
     for (uint32_t s = 1; ok && !text.full && s < assembly.symbol_count; s += 1)
     {
         const Elf64_Sym* symbol = assembly.symbols + s;
+        if (symbol->st_shndx == SHN_COMMON)
+        {
+            const uint8_t visibility = ELF64_ST_VISIBILITY(symbol->st_other);
+            BUSTER_ASSEMBLY_LITERAL(&text, "\t.type ");
+            assembly_name(&text, &assembly.link, &assembly.names, s);
+            BUSTER_ASSEMBLY_LITERAL(&text, ", @object\n\t.comm ");
+            assembly_name(&text, &assembly.link, &assembly.names, s);
+            char numbers[48];
+            const int length = snprintf(numbers, sizeof(numbers), ", %llu, %llu\n", (unsigned long long)symbol->st_size, (unsigned long long)symbol->st_value);
+            assembly_append(&text, length > 0 && (size_t)length < sizeof(numbers) ? numbers : "\n");
+            if (visibility != STV_DEFAULT)
+            {
+                assembly_append(&text, visibility == STV_HIDDEN ? "\t.hidden " : visibility == STV_PROTECTED ? "\t.protected " : "\t.internal ");
+                assembly_name(&text, &assembly.link, &assembly.names, s);
+                BUSTER_ASSEMBLY_LITERAL(&text, "\n");
+            }
+        }
         if (symbol->st_shndx == SHN_UNDEF)
         {
             const uint8_t bind = ELF64_ST_BIND(symbol->st_info);

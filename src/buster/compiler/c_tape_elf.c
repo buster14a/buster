@@ -41,6 +41,10 @@ typedef enum TapeSection
     TAPE_SECTION_COUNT
 } TapeSection;
 
+// A common symbol's (-fcommon, #4251): no section of the object's, SHN_COMMON, its alignment as its value. Past every
+// section's index, it names no section's bytes, relocations or symbol (DWARF's addresses take the symbol itself).
+#define BUSTER_TAPE_SECTION_COMMON TAPE_SECTION_COUNT
+
 typedef struct TapeSectionBytes TapeSectionBytes;
 struct TapeSectionBytes
 {
@@ -194,6 +198,8 @@ struct TapeCompiled
     const TapeIdents* identifiers; // Tape.names: the unit's identifiers (c_tape.c poisons `idents`)
     TapeArena* arena;
     bool unwind_tables;
+    bool common;               // CTapeRequest.common: the tentative objects that stay so are common symbols
+    uint8_t default_visibility; // CTapeRequest.default_visibility, of the definitions without one of their own
     const char* bail;          // the object's own reason for giving up, or NULL
     struct TapeElfImage* image; // the file, laid out by tape_object_finish
     bool tls;                  // the unit names a thread-local object: its symbols are STT_TLS, and the file has
@@ -586,15 +592,19 @@ static bool tape_object_finish(TapeCompiled* compiled)
     // rounded up to the largest alignment the tape accepts. NOBITS has no backing allocation.
     TapeSectionBytes* const bss = compiled->sections + TAPE_SECTION_BSS;
     bss->capacity = BUSTER_TAPE_DATA_MAX + ((bss->used + 4095u) & ~UINT64_C(4095));
-    // Tentative objects that stayed so are .bss.
+    // Tentative objects that stayed so are .bss; with -fcommon (#4251) those of external linkage are common symbols, as
+    // clang makes them, but a weak one's, a thread-local one's and one in a named section (the attributes common and
+    // nocommon leave the unit before this).
     for (uint32_t i = 1; i < sym_count; i += 1)
     {
         TapeObjSym* const sym = syms + i;
         if ((sym->flags & (BUSTER_TAPE_SYM_TENTATIVE | BUSTER_TAPE_SYM_DEFINED)) == BUSTER_TAPE_SYM_TENTATIVE)
         {
-            const uint64_t at = tape_object_reserve(compiled, TAPE_SECTION_BSS, sym->size, sym->align != 0 ? sym->align : 1u);
-            sym->value = at;
-            sym->section = TAPE_SECTION_BSS;
+            const uint32_t align = sym->align != 0 ? sym->align : 1u;
+            const bool common = compiled->common && (sym->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_WEAK)) == 0 && sym->tls == 0 &&
+                                (sym->extra_flags & BUSTER_TAPE_SYM_NAMED_SECTION) == 0;
+            sym->value = common ? align : tape_object_reserve(compiled, TAPE_SECTION_BSS, sym->size, align);
+            sym->section = common ? (uint8_t)BUSTER_TAPE_SECTION_COMMON : (uint8_t)TAPE_SECTION_BSS;
             sym->flags |= BUSTER_TAPE_SYM_DEFINED;
         }
     }
@@ -615,9 +625,9 @@ static bool tape_object_finish(TapeCompiled* compiled)
                 target = strcmp(name, wanted) == 0 ? sym : NULL;
             }
         }
-        if (target == NULL || (alias->flags & BUSTER_TAPE_SYM_DEFINED) != 0)
+        if (target == NULL || (alias->flags & BUSTER_TAPE_SYM_DEFINED) != 0 || target->section == BUSTER_TAPE_SECTION_COMMON)
         {
-            compiled->bail = "an alias of a name the unit doesn't define, or a defined name's";
+            compiled->bail = "an alias of a name the unit doesn't define (a common symbol's among them), or a defined name's";
         }
         else if (((target->flags ^ alias->flags) & BUSTER_TAPE_SYM_FUNCTION) != 0)
         {
@@ -739,8 +749,15 @@ static bool tape_object_finish(TapeCompiled* compiled)
                     }
                     const uint8_t bind = local ? STB_LOCAL : ((sym->flags & BUSTER_TAPE_SYM_WEAK) != 0 ? STB_WEAK : STB_GLOBAL);
                     out->st_info = (uint8_t)((bind << 4) | type);
-                    out->st_other = (sym->flags & BUSTER_TAPE_SYM_HIDDEN) != 0 ? STV_HIDDEN : (sym->extra_flags & BUSTER_TAPE_SYM_PROTECTED) != 0 ? STV_PROTECTED : STV_DEFAULT;
-                    out->st_shndx = defined ? tape_elf_of_section[sym->section] : SHN_UNDEF;
+                    // -fvisibility= (#4251): a definition of external linkage without a visibility of its own takes the
+                    // command line's; a declaration keeps the default.
+                    const uint8_t implied = defined && !local && (sym->flags & BUSTER_TAPE_SYM_SECTION) == 0 && (sym->extra_flags & BUSTER_TAPE_SYM_VISIBLE) == 0 ?
+                                                compiled->default_visibility : 0u;
+                    out->st_other = (sym->flags & BUSTER_TAPE_SYM_HIDDEN) != 0 || implied == 1u              ? STV_HIDDEN :
+                                    (sym->extra_flags & BUSTER_TAPE_SYM_PROTECTED) != 0 || implied == 2u     ? STV_PROTECTED :
+                                                                                                                 STV_DEFAULT;
+                    const bool common = defined && sym->section == BUSTER_TAPE_SECTION_COMMON;
+                    out->st_shndx = common ? SHN_COMMON : defined ? tape_elf_of_section[sym->section] : SHN_UNDEF;
                     out->st_value = defined ? sym->value : 0;
                     out->st_size = defined ? sym->size : 0;
                     number[i] = elf_sym_count;

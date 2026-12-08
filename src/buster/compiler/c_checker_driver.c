@@ -18448,6 +18448,8 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
         .pic = options->predefines.pic != BUSTER_PREDEFINES_PIC_OFF,
         .unwind_tables = unwind_tables,
         .unsigned_char = options->predefines.char_unsigned,
+        .common = options->predefines.common,
+        .default_visibility = predefines_default_visibility(&options->predefines),
         .c23 = options->language.standard >= 2023,
         .strict_iso = !options->language.gnu,
         .no_gnu_keywords = !c_language_gnu_keywords(options->language),
@@ -19670,8 +19672,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !lanes->tier0_no_inline && !lanes->tier0_no_hold && !lanes->tier0_inline_shapes &&
             lanes->helper_forms == 0 && getenv("BUSTER_TEST_NODE_BODIES") == NULL &&
             !selection_census && !branch_truth_census && !provisional_selection && !windowed_loop && !shared_parts && !helper_report &&
-            !options.predefines.common &&
-            predefines_default_visibility(&options.predefines) == BUSTER_PREDEFINES_VISIBILITY_DEFAULT &&
             predefines_stack_guard(&options.predefines) == BUSTER_PREDEFINES_SSP_OFF &&
             !predefines_stack_clash(&options.predefines) &&
             options.predefines.patchable_function_entry == NULL &&

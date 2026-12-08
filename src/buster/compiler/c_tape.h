@@ -125,6 +125,11 @@ struct CTapeRequest
     bool popcnt;                     // the selected output target permits POPCNT
     bool unwind_tables;
     bool unsigned_char;
+    bool common;                     // -fcommon (#4251): a tentative definition of external linkage nothing initializes,
+                                     // not weak, thread-local or in a named section, is a common symbol (SHN_COMMON)
+    uint8_t default_visibility;      // -fvisibility= (#4251): 0 default, 1 hidden (internal's too), 2 protected, as
+                                     // predefines_default_visibility; a definition of external linkage without a
+                                     // visibility of its own (an attribute's or a pragma's) takes it
     bool c23;
     bool strict_iso;                 // -std=cNN without GNU's extensions: `, ## __VA_ARGS__` and main as clang has them there
     bool no_gnu_keywords;            // asm, and typeof before C23, are identifiers (-std=cNN, -fno-gnu-keywords, -fno-asm)
