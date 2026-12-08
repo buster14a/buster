@@ -50,15 +50,12 @@ struct ForeignLinkLanes
     // Each lane's range's counts and first failure, then its bases.
     uint64_t kept[BUSTER_LANE_MAX_COUNT];
     uint64_t commons[BUSTER_LANE_MAX_COUNT];
-    uint64_t name_bytes[BUSTER_LANE_MAX_COUNT];
     uint32_t failed_at[BUSTER_LANE_MAX_COUNT];
     ForeignLinkError failure[BUSTER_LANE_MAX_COUNT];
     ImportResult import_failure[BUSTER_LANE_MAX_COUNT];
-    uint8_t* bytes;
     uint64_t name_base[BUSTER_LANE_MAX_COUNT];
     uint64_t symbol_base[BUSTER_LANE_MAX_COUNT];
     uint64_t atom_base[BUSTER_LANE_MAX_COUNT];
-    uint64_t byte_base[BUSTER_LANE_MAX_COUNT];
     // Each object's fixups and relocation entries, then their bases (object_count + 1 each).
     uint64_t* fixups;
     uint64_t* entries;
@@ -108,7 +105,6 @@ static void foreign_link_names_lanes(ForeignLinkLanes* state)
     const Range64 range = lane_range(names->count);
     uint64_t kept = 0;
     uint64_t commons = 0;
-    uint64_t bytes = 0;
     uint32_t failed_at = UINT32_MAX;
     ForeignLinkError failure = FOREIGN_LINK_ERROR_NONE;
     for (uint64_t at = range.begin; failed_at == UINT32_MAX && at < range.end; at += 1)
@@ -118,22 +114,19 @@ static void foreign_link_names_lanes(ForeignLinkLanes* state)
         state->decisions[name] = decision;
         kept += decision.kept ? 1 : 0;
         commons += decision.kept && decision.common_class != 0 ? 1 : 0;
-        bytes += decision.kept ? (uint64_t)names->length[name] + 1 : 0;
         failed_at = decision.error != FOREIGN_LINK_ERROR_NONE ? (uint32_t)at : failed_at;
         failure = decision.error;
     }
     state->kept[lane] = kept;
     state->commons[lane] = commons;
-    state->name_bytes[lane] = bytes;
     state->failed_at[lane] = failed_at;
     state->failure[lane] = failure;
     lane_sync();
     if (lane == 0)
     {
         // The first failure in name order, else each lane's place: its names, symbols and common atoms after the lanes
-        // before it, and its names' bytes in one push.
+        // before it. Global names borrow mapped input bytes without copying into name_arena (#4273).
         uint32_t first = UINT32_MAX;
-        uint64_t total_bytes = 0;
         uint64_t name_at = output->link.names.count;
         uint64_t symbol_at = output->link.symbols.count;
         uint64_t atom_at = output->link.atoms.count;
@@ -150,25 +143,17 @@ static void foreign_link_names_lanes(ForeignLinkLanes* state)
             state->name_base[other] = name_at;
             state->symbol_base[other] = symbol_at;
             state->atom_base[other] = atom_at;
-            state->byte_base[other] = total_bytes;
             name_at += state->kept[other];
             symbol_at += state->kept[other];
             atom_at += state->commons[other];
-            total_bytes += state->name_bytes[other];
         }
         const bool fits = name_at <= output->link.names.capacity && symbol_at <= output->link.symbols.capacity && atom_at <= output->link.atoms.capacity;
-        state->bytes = first == UINT32_MAX && fits ? arena_push(output->link.name_arena, total_bytes + 1, 1) : 0;
-        build->result.error = first == UINT32_MAX && state->bytes == 0 ? FOREIGN_LINK_ERROR_LINK : build->result.error;
+        build->result.error = first == UINT32_MAX && !fits ? FOREIGN_LINK_ERROR_LINK : build->result.error;
     }
     if (foreign_link_lanes_proceed(state))
     {
-        Arena slice = {
-            .base = state->bytes + state->byte_base[lane],
-            .length = 0,
-            .capacity = state->name_bytes[lane],
-        };
         Link view = foreign_link_view(&output->link);
-        view.name_arena = &slice;
+        view.name_arena = 0;
         view.names.count = (uint32_t)state->name_base[lane];
         view.names.capacity = (uint32_t)(state->name_base[lane] + state->kept[lane]);
         view.symbols.count = (uint32_t)state->symbol_base[lane];

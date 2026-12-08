@@ -528,10 +528,12 @@ static ForeignLinkName foreign_link_decide_name(const ForeignLink* output, const
     }
     else if (defined)
     {
-        const uint32_t winner = names->symbol[name];
-        object_id = foreign_symbol_object(foreign, winner);
-        const ForeignObject* object = &foreign->objects[object_id];
-        Elf64_Sym symbol = import_symbol(&object->symbols, object->first_global + (winner - object->global_begin));
+        object_id = names->winner_object[name];
+        const uint32_t section = names->winner_section[name];
+        Elf64_Sym symbol = {
+            .st_info = names->winner_info[name],
+            .st_other = names->winner_other[name],
+        };
         // The resolver ranks GNU_UNIQUE with weak definitions; the executable keeps the winner's binding, as GNU ld,
         // lld and mold do.
         const bool unique = ELF64_ST_BIND(symbol.st_info) == STB_GNU_UNIQUE;
@@ -543,10 +545,8 @@ static ForeignLinkName foreign_link_decide_name(const ForeignLink* output, const
         {
             symbol.st_info = ELF64_ST_INFO(ELF64_ST_BIND(symbol.st_info), STT_OBJECT);
         }
-        const ForeignRound* round = foreign_symbol_round(foreign, winner);
-        const uint32_t section = round->symbols.section[winner - round->first_symbol];
-        value = symbol.st_value;
-        size = symbol.st_size;
+        value = names->winner_value[name];
+        size = names->winner_size[name];
         source = BUSTER_LINK_SOURCE_FOREIGN_OBJECT;
         const bool known = import_symbol_flags(&symbol, &flags);
         flags = unique ? (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_BINDING) | BUSTER_LINK_SYMBOL_UNIQUE) : flags;
@@ -655,14 +655,16 @@ static ForeignLinkName foreign_link_decide_name(const ForeignLink* output, const
     return result;
 }
 
-// Name `name`'s symbol, as foreign_link_decide_name decided it: a common symbol's atom first, then its name and its
-// symbol, into output->names. Returns FOREIGN_LINK_ERROR_LINK if the link refuses one.
+// Name `name`'s symbol, as foreign_link_decide_name decided it: a common symbol's atom first, then its borrowed name
+// and its symbol, into output->names. Returns FOREIGN_LINK_ERROR_LINK if the link refuses one.
 static ForeignLinkError foreign_link_add_name(Link* link, ForeignLink* output, const Foreign* foreign, uint32_t name, const ForeignLinkName* decision)
 {
     const ForeignNames* names = &foreign->names;
     const AtomId atom = decision->common_class != 0 ? link_add_atom(link, decision->common_class, decision->common_alignment, decision->size, 0, decision->object) :
                                                      decision->atom;
-    const NameId named = decision->common_class == 0 || atom != 0 ? link_add_name_hashed(link, names->bytes[name], names->length[name], names->hash[name]) : 0;
+    const NameId named = decision->common_class == 0 || atom != 0 ?
+                             link_add_name_borrowed_hashed(link, names->bytes[name], names->length[name], names->hash[name]) :
+                             0;
     output->names[name] = named != 0 ? link_add_symbol(link, named, atom, decision->value, decision->size, decision->flags, decision->source) : 0;
     if (output->names[name] != 0)
     {

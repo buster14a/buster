@@ -1281,6 +1281,123 @@ static ImportResult import_object_groups(const ImportElf* elf, const ImportSymbo
     return result;
 }
 
+// Extracts and validates COMDAT groups using precollected SHT_GROUP section indices and SHF_GROUP bitset, avoiding
+// repeated section-header scans, and checks orphan SHF_GROUP flags 64 bytes (512 sections) at a time with AVX-512.
+static __attribute__((unused)) ImportResult import_vector_groups(const ImportElf* elf, const ImportSymbols* symbols,
+                                                                 const uint32_t* group_headers, uint32_t group_count,
+                                                                 uint64_t member_words, const uint8_t* shf_group_bits,
+                                                                 ImportObject* object, Arena* arena)
+{
+    ImportResult result = { 0 };
+    const uint32_t count = elf->section_count;
+    const uint64_t shf_group_bytes = ((uint64_t)count + 7) / 8;
+    object->groups = BUSTER_ARENA_PUSH_ARRAY(arena, ImportGroup, group_count);
+    object->group_sections = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, member_words);
+    object->group_count = 0;
+    Scratch scratch = scratch_begin(arena);
+    uint8_t* grouped_bits = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, shf_group_bytes);
+    if ((group_count != 0 && object->groups == 0) || (member_words != 0 && object->group_sections == 0) || grouped_bits == 0)
+    {
+        result = import_fail(IMPORT_ERROR_MEMORY, 0);
+    }
+    else
+    {
+        memset(grouped_bits, 0, shf_group_bytes);
+    }
+    uint32_t placed = 0;
+    for (uint32_t g = 0; result.error == IMPORT_ERROR_NONE && g < group_count; g += 1)
+    {
+        const uint32_t index = group_headers[g];
+        const Elf64_Shdr header = import_section_header(elf, index);
+        const uint64_t header_offset = elf->section_offset + (uint64_t)index * sizeof(Elf64_Shdr);
+        const String8 contents = import_section_bytes(elf, &header);
+        const uint64_t words = contents.length / sizeof(uint32_t);
+        const bool linked = symbols->section != 0 && header.sh_link == symbols->section && header.sh_info != 0 && header.sh_info < symbols->count;
+        uint32_t flags = 0;
+        if (contents.length >= sizeof(uint32_t))
+        {
+            memcpy(&flags, contents.pointer, sizeof(flags));
+        }
+        String8 signature = { 0 };
+        if (linked)
+        {
+            const Elf64_Sym symbol = import_symbol(symbols, header.sh_info);
+            uint32_t section = 0;
+            const bool section_symbol = ELF64_ST_TYPE(symbol.st_info) == STT_SECTION;
+            const bool indexed = import_symbol_section(symbols, header.sh_info, &symbol, &section);
+            if (section_symbol && indexed && section != 0 && section < count)
+            {
+                const Elf64_Shdr named = import_section_header(elf, section);
+                import_section_name(elf, &named, &signature);
+            }
+            else if (!section_symbol)
+            {
+                import_string(symbols->names, symbol.st_name, &signature);
+            }
+        }
+        if (!linked || contents.length % sizeof(uint32_t) != 0 || words == 0 || signature.length == 0)
+        {
+            result = import_fail(IMPORT_ERROR_BOUNDS, header_offset);
+        }
+        else if (flags != GRP_COMDAT)
+        {
+            result = import_fail(IMPORT_ERROR_UNSUPPORTED, header_offset);
+            result.type = header.sh_type;
+        }
+        ImportGroup* group = result.error == IMPORT_ERROR_NONE ? &object->groups[object->group_count] : 0;
+        if (group != 0)
+        {
+            *group = (ImportGroup){
+                .signature = signature,
+                .first = placed,
+                .count = 0,
+            };
+            object->group_count += 1;
+        }
+        for (uint64_t w = 1; result.error == IMPORT_ERROR_NONE && w < words; w += 1)
+        {
+            uint32_t member = 0;
+            memcpy(&member, contents.pointer + w * sizeof(uint32_t), sizeof(member));
+            const uint32_t byte_index = member >> 3;
+            const uint8_t bit = (uint8_t)(1u << (member & 7));
+            const bool valid = member != 0 && member < count && member != index && (grouped_bits[byte_index] & bit) == 0 &&
+                               shf_group_bits != 0 && (shf_group_bits[byte_index] & bit) != 0;
+            if (!valid)
+            {
+                result = import_fail(IMPORT_ERROR_BOUNDS, header_offset);
+            }
+            else
+            {
+                grouped_bits[byte_index] |= bit;
+                object->group_sections[placed] = member;
+                placed += 1;
+                group->count += 1;
+            }
+        }
+        result.section = result.error != IMPORT_ERROR_NONE ? index : 0;
+    }
+    for (uint64_t base = 0; result.error == IMPORT_ERROR_NONE && shf_group_bits != 0 && base < shf_group_bytes; base += 64)
+    {
+        const uint64_t remaining = shf_group_bytes - base;
+        const uint32_t take = remaining < 64 ? (uint32_t)remaining : 64;
+        const __mmask64 mask = _bzhi_u64(~0ull, take);
+        const __m512i flagged = _mm512_maskz_loadu_epi8(mask, shf_group_bits + base);
+        const __m512i grouped = _mm512_maskz_loadu_epi8(mask, grouped_bits + base);
+        const __m512i orphans = _mm512_andnot_si512(grouped, flagged);
+        const uint64_t bad = _mm512_mask_test_epi8_mask(mask, orphans, orphans);
+        if (bad != 0)
+        {
+            const uint64_t byte_index = base + _tzcnt_u64(bad);
+            const uint32_t bit = (uint32_t)__builtin_ctz((uint32_t)(shf_group_bits[byte_index] & ~grouped_bits[byte_index]));
+            const uint32_t orphan = (uint32_t)(byte_index * 8 + bit);
+            result = import_fail(IMPORT_ERROR_BOUNDS, elf->section_offset + (uint64_t)orphan * sizeof(Elf64_Shdr));
+            result.section = orphan;
+        }
+    }
+    scratch_end(scratch);
+    return result;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Objects, eight records at a time
 //
@@ -1472,10 +1589,26 @@ static uint64_t import_name_length(String8 table, uint64_t offset)
     const __m512i row = _mm512_maskz_loadu_epi8(loaded, table.pointer + offset);
     const uint64_t nuls = _mm512_mask_testn_epi8_mask(loaded, row, row);
     uint64_t result = _tzcnt_u64(nuls);
-    if (nuls == 0)
+    if (nuls == 0 && remaining > 64)
     {
-        const char* end = memchr(table.pointer + offset + 64, 0, remaining - 64);
-        result = (uint64_t)(end - (table.pointer + offset));
+        const uint64_t more = remaining - 64;
+        const __mmask64 second_loaded = _bzhi_u64(~0ull, (uint32_t)(more < 64 ? more : 64));
+        const __m512i second = _mm512_maskz_loadu_epi8(second_loaded, table.pointer + offset + 64);
+        const uint64_t second_nuls = _mm512_mask_testn_epi8_mask(second_loaded, second, second);
+        result = 64 + _tzcnt_u64(second_nuls);
+        if (second_nuls == 0 && remaining > 128)
+        {
+            const char* end = memchr(table.pointer + offset + 128, 0, remaining - 128);
+            result = end != 0 ? (uint64_t)(end - (table.pointer + offset)) : remaining;
+        }
+        else if (second_nuls == 0)
+        {
+            result = remaining;
+        }
+    }
+    else if (nuls == 0)
+    {
+        result = remaining;
     }
     return result;
 }

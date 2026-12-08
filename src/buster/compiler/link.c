@@ -574,6 +574,8 @@ static __attribute__((unused)) bool link_initialize(Link* link, Arena* arena, Ar
 static __attribute__((unused)) NameId link_add_name(Link* link, const uint8_t* bytes, uint32_t length);
 // The same with the name's hash given, which the caller computed with link_hash or link_hash_names.
 static __attribute__((unused)) NameId link_add_name_hashed(Link* link, const uint8_t* bytes, uint32_t length, uint64_t hash);
+// Registers a NUL-terminated borrowed name pointer without copying bytes into name_arena (#4273).
+static __attribute__((unused)) NameId link_add_name_borrowed_hashed(Link* link, const uint8_t* bytes, uint32_t length, uint64_t hash);
 // link_add_name_hashed for each of `count` names in order, the ones before the first it would fail at (which it fails as
 // it would), their bytes copied with one push: how many it added, the first's id the table's count before.
 static __attribute__((unused)) uint32_t link_add_names(Link* link, const uint8_t* const* names, const uint32_t* lengths, const uint64_t* hashes, uint32_t count);
@@ -766,7 +768,7 @@ static __m512i link_hash_word_counts(__m512i lengths)
 // The hashes of eight names of up to 64 bytes, rows[lane] holding a name's bytes and zeros past its length: the rows
 // transposed so that a vector holds word j of the eight names, then the words mixed in lane by lane while a lane's name
 // has them. Each lane's hash is link_hash's for its name; a longer name's is not, and is the caller's to replace.
-static __m512i link_hash_rows(const __m512i* rows, __m512i lengths)
+static __attribute__((unused)) __m512i link_hash_rows(const __m512i* rows, __m512i lengths)
 {
     __m512i words[BUSTER_LINK_HASH_BATCH];
     link_transpose_words(rows, words);
@@ -774,38 +776,71 @@ static __m512i link_hash_rows(const __m512i* rows, __m512i lengths)
     return link_hash_finish_vector(link_hash_mix(seeded, words, link_hash_word_counts(lengths), 0));
 }
 
-// Each batch of eight: each name's first 64 bytes in a masked load (none past its length is read, so a name may end at
-// a page's end), hashed by link_hash_rows; the last batch's missing lanes are empty names, whose hashes aren't stored.
-// A name past 64 bytes goes to link_hash. A missing lane's row is zero without a load: a load that keeps no byte still
-// has an address, and from address 0 it takes Zen 5's fault-suppressing path, hundreds of cycles
-// (docs/commands/import.md).
-static void link_hash_names(const uint8_t* const* names, const uint32_t* lengths, uint64_t count, uint64_t* hashes)
+// Mixes remaining 64-byte chunks beyond byte 64 across up to `batch` active lanes without reading past lengths[lane].
+static __m512i link_hash_batch_tail(__m512i hash, __m512i word_counts, uint64_t max_words, const uint8_t* const* names, const uint32_t* lengths, uint32_t batch)
 {
-    for (uint64_t i = 0; i < count; i += BUSTER_LINK_HASH_BATCH)
+    for (uint64_t word_offset = BUSTER_LINK_HASH_BATCH, offset = BUSTER_LINK_HASH_VECTOR_BYTES; word_offset < max_words;
+         word_offset += BUSTER_LINK_HASH_BATCH, offset += BUSTER_LINK_HASH_VECTOR_BYTES)
     {
-        const uint32_t batch = count - i < BUSTER_LINK_HASH_BATCH ? (uint32_t)(count - i) : BUSTER_LINK_HASH_BATCH;
         __m512i rows[BUSTER_LINK_HASH_BATCH];
-        uint32_t long_names = 0;
         for (uint32_t lane = 0; lane < batch; lane += 1)
         {
-            const uint32_t length = lengths[i + lane];
-            const uint64_t loaded = length < BUSTER_LINK_HASH_VECTOR_BYTES ? length : BUSTER_LINK_HASH_VECTOR_BYTES;
-            rows[lane] = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, (uint32_t)loaded), names[i + lane]);
-            long_names |= (length > BUSTER_LINK_HASH_VECTOR_BYTES ? 1u : 0u) << lane;
+            const uint32_t length = lengths[lane];
+            const uint64_t remaining = length > offset ? length - offset : 0;
+            const uint64_t loaded = remaining < BUSTER_LINK_HASH_VECTOR_BYTES ? remaining : BUSTER_LINK_HASH_VECTOR_BYTES;
+            rows[lane] = loaded != 0 ? _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, (uint32_t)loaded), names[lane] + offset) : _mm512_setzero_si512();
         }
         for (uint32_t lane = batch; lane < BUSTER_LINK_HASH_BATCH; lane += 1)
         {
             rows[lane] = _mm512_setzero_si512();
         }
-        const __m512i length_vector = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32((__mmask8)_bzhi_u32(0xff, batch), lengths + i));
-        _mm512_mask_storeu_epi64(hashes + i, (__mmask8)_bzhi_u32(0xff, batch), link_hash_rows(rows, length_vector));
-        for (uint32_t lane = 0; long_names != 0 && lane < batch; lane += 1)
-        {
-            if ((long_names >> lane & 1) != 0)
-            {
-                hashes[i + lane] = link_hash(names[i + lane], lengths[i + lane]);
-            }
-        }
+        __m512i words[BUSTER_LINK_HASH_BATCH];
+        link_transpose_words(rows, words);
+        hash = link_hash_mix(hash, words, word_counts, word_offset);
+    }
+    return link_hash_finish_vector(hash);
+}
+
+// Hashes up to `batch` names starting from preloaded chunk-0 `rows` and continues with 64-byte SIMD tail chunks if any
+// name exceeds 64 bytes.
+static __m512i link_hash_batch_rows(const __m512i* rows, __m512i lengths, const uint8_t* const* names, const uint32_t* scalar_lengths, uint32_t batch)
+{
+    __m512i words[BUSTER_LINK_HASH_BATCH];
+    link_transpose_words(rows, words);
+    const __m512i word_counts = link_hash_word_counts(lengths);
+    const uint64_t max_words = _mm512_reduce_max_epu64(word_counts);
+    const __m512i seeded = _mm512_xor_si512(_mm512_set1_epi64((long long)BUSTER_LINK_HASH_SEED), lengths);
+    const __m512i mixed = link_hash_mix(seeded, words, word_counts, 0);
+    return max_words <= BUSTER_LINK_HASH_BATCH ? link_hash_finish_vector(mixed) :
+                                                 link_hash_batch_tail(mixed, word_counts, max_words, names, scalar_lengths, batch);
+}
+
+// Hashes 1 to 8 arbitrary-length names eight lanes at a time in 64-byte SIMD chunks without scalar fallback.
+static __m512i link_hash_batch(const uint8_t* const* names, const uint32_t* lengths, uint32_t batch)
+{
+    __m512i rows[BUSTER_LINK_HASH_BATCH];
+    for (uint32_t lane = 0; lane < batch; lane += 1)
+    {
+        const uint32_t length = lengths[lane];
+        const uint64_t loaded = length < BUSTER_LINK_HASH_VECTOR_BYTES ? length : BUSTER_LINK_HASH_VECTOR_BYTES;
+        rows[lane] = loaded != 0 ? _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, (uint32_t)loaded), names[lane]) : _mm512_setzero_si512();
+    }
+    for (uint32_t lane = batch; lane < BUSTER_LINK_HASH_BATCH; lane += 1)
+    {
+        rows[lane] = _mm512_setzero_si512();
+    }
+    const __m512i length_vector = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32((__mmask8)_bzhi_u32(0xff, batch), lengths));
+    return link_hash_batch_rows(rows, length_vector, names, lengths, batch);
+}
+
+// Each batch of eight: eight names hashed at a time in 64-byte SIMD chunks across all lengths, without touching bytes
+// past each name's length or loading when zero bytes remain (avoiding Zen 5 fault-suppression stalls on null pointers).
+static void link_hash_names(const uint8_t* const* names, const uint32_t* lengths, uint64_t count, uint64_t* hashes)
+{
+    for (uint64_t i = 0; i < count; i += BUSTER_LINK_HASH_BATCH)
+    {
+        const uint32_t batch = count - i < BUSTER_LINK_HASH_BATCH ? (uint32_t)(count - i) : BUSTER_LINK_HASH_BATCH;
+        _mm512_mask_storeu_epi64(hashes + i, (__mmask8)_bzhi_u32(0xff, batch), link_hash_batch(names + i, lengths + i, batch));
     }
 }
 
@@ -843,6 +878,29 @@ static NameId link_add_name_hashed(Link* link, const uint8_t* bytes, uint32_t le
             names->hash[result] = hash;
             names->count += 1;
         }
+    }
+    return result;
+}
+
+static NameId link_add_name_borrowed_hashed(Link* link, const uint8_t* bytes, uint32_t length, uint64_t hash)
+{
+    LinkNames* names = &link->names;
+    NameId result = 0;
+    if (names->count == names->capacity)
+    {
+        link_fail(link, LINK_ERROR_FULL);
+    }
+    else if (length == 0 || bytes == 0)
+    {
+        link_fail(link, LINK_ERROR_RECORD);
+    }
+    else
+    {
+        result = names->count;
+        names->bytes[result] = bytes;
+        names->length[result] = length;
+        names->hash[result] = hash;
+        names->count += 1;
     }
     return result;
 }
