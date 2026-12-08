@@ -16,8 +16,9 @@
 //
 // None of these calls itself or each other in a cycle: nesting (records in records, parameter lists in declarators)
 // is kept on explicit stacks. A type's own constant expressions (an array's size, a bit-field's width, an
-// enumerator's value) are read by tape_cc_const_int, which reads types by tape_cc_specifiers_basic alone; so a
-// record defined inside such an expression, or an array type inside a sizeof inside an array's size, leaves the path.
+// enumerator's value) are folded by tape_cc_const_fold, which reads types by tape_cc_specifiers_basic alone. What it
+// doesn't read, tape_cc_const_int reads again by the expression's engine (c_tape_constants.c, #4244): the one cycle,
+// bounded, and never while a record's body is open.
 
 #ifndef BUSTER_C_TAPE_TYPES_C
 #define BUSTER_C_TAPE_TYPES_C
@@ -776,7 +777,7 @@ static inline uint32_t tape_record_origin(const TapeType* record, uint32_t index
 #define BUSTER_TAPE_COMPATIBLE_PAIRS 32u
 #define BUSTER_TAPE_SIMPLE_PARAMS 16u   // a function pointer's parameters inside a type's constant (#3820)
 
-static bool tape_cc_types_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
+static bool tape_cc_types_compatible_as(const TapeCC* cc, uint32_t a, uint32_t b, bool unprototyped)
 {
     uint32_t xs[BUSTER_TAPE_COMPATIBLE_PAIRS];
     uint32_t ys[BUSTER_TAPE_COMPATIBLE_PAIRS];
@@ -830,6 +831,29 @@ static bool tape_cc_types_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
                     }
                     same = true;
                 }
+                else if (unprototyped && difference == 0 && tx->kind == TAPE_TYPE_FUNCTION && ty->kind == TAPE_TYPE_FUNCTION && ((tx->flags ^ ty->flags) & BUSTER_TAPE_TYPE_OLD_STYLE) != 0)
+                {
+                    // A function without a prototype and one with (C11 6.7.6.3p15): compatible where the results are,
+                    // the prototype isn't variadic and default promotions change none of its parameters (#4244). Asked
+                    // by _Generic alone (tape_cc_types_compatible_c); elsewhere the two stay apart, as a typedef's
+                    // redefinition must keep its type.
+                    const TapeType* const old = (tx->flags & BUSTER_TAPE_TYPE_OLD_STYLE) != 0 ? tx : ty;
+                    const TapeType* const prototype = old == tx ? ty : tx;
+                    bool promoted = old->count == 0 && (prototype->flags & BUSTER_TAPE_TYPE_VARIADIC) == 0;
+                    for (uint32_t i = 0; i < prototype->count && promoted; i += 1)
+                    {
+                        const uint32_t cls = tape_cc_class(cc, cc->params[prototype->first + i]);
+                        promoted = (BUSTER_TAPE_CLASS_BIT(cls) & (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) |
+                                                                  BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F32))) == 0;
+                    }
+                    if (promoted)
+                    {
+                        xs[pending] = tx->inner;
+                        ys[pending] = ty->inner;
+                        pending += 1;
+                        same = true;
+                    }
+                }
                 else if (difference == 0 && tx->kind == TAPE_TYPE_BASIC && ty->kind == TAPE_TYPE_BASIC && ((tx->marks | ty->marks) & BUSTER_TAPE_MARK_ALIGNED_VIEW) != 0)
                 {
                     // A typedef's alignment isn't part of its type (#4329): an aligned view is its scalar's type, at
@@ -859,6 +883,17 @@ static bool tape_cc_types_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
         }
     }
     return same;
+}
+
+static inline bool tape_cc_types_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
+{
+    return tape_cc_types_compatible_as(cc, a, b, false);
+}
+
+// C's compatibility with functions without prototypes, for _Generic's associations and its choice.
+static bool tape_cc_types_compatible_c(const TapeCC* cc, uint32_t a, uint32_t b)
+{
+    return tape_cc_types_compatible_as(cc, a, b, true);
 }
 
 // The integer type of a class, for conversions' results.
@@ -1437,6 +1472,7 @@ static const TapeModeName tape_mode_names[] = {
 _Static_assert(BUSTER_TAPE_ATTRIBUTE_NAMES * 2u <= 128u, "TapeCC.attribute_ids holds both spellings of each");
 
 static int64_t tape_cc_constant_int(TapeCC* cc);
+static __attribute__((noinline, cold)) void tape_cc_const_unread(TapeCC* cc, const char* reason);
 static int64_t tape_cc_const_int_value(TapeCC* cc);
 static __attribute__((noinline, cold)) void tape_cc_attribute_cleanup(TapeCC* cc, TapeAttributes* attributes, bool arguments);
 static uint32_t tape_cc_simple_type_name(TapeCC* cc);
@@ -3179,7 +3215,7 @@ static bool tape_cc_specifiers_constant(TapeCC* cc, TapeSpec* spec)
     memset(spec, 0, sizeof(*spec));
     if (tape_cc_specifiers_run(cc, spec))
     {
-        tape_cc_bail(cc, "an attribute in a type name inside a type's constant");
+        tape_cc_const_unread(cc, "an attribute in a type name inside a type's constant");
     }
     return tape_cc_specifiers_end(cc, spec);
 }
@@ -3415,7 +3451,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_simple_function_pointer(
             }
             else if (count == BUSTER_TAPE_SIMPLE_PARAMS || !tape_cc_starts_type_at(cc, 0))
             {
-                tape_cc_bail(cc, "a function pointer's parameter inside a type's constant the path doesn't read");
+                tape_cc_const_unread(cc, "a function pointer's parameter inside a type's constant the path doesn't read");
                 reading = false;
             }
             else
@@ -3474,7 +3510,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_simple_arrays(TapeCC* cc
     {
         if (suffixes == 8u || !BUSTER_TAPE_KIND_INT(tape_cc_peek(cc, 1)) || tape_cc_peek(cc, 2) != TAPE_RBRACKET || cc->data[cc->pos + 1u] == 0)
         {
-            tape_cc_bail(cc, "an array's size inside a type's constant that isn't a literal");
+            tape_cc_const_unread(cc, "an array's size inside a type's constant that isn't a literal");
         }
         else
         {
@@ -3535,7 +3571,7 @@ static uint32_t tape_cc_simple_type_name(TapeCC* cc)
     }
     if (tape_cc_peek(cc, 0) != TAPE_RPAREN && tape_cc_peek(cc, 0) != TAPE_COMMA)
     {
-        tape_cc_bail(cc, "a type name inside a type's constant that is more than specifiers and pointers");
+        tape_cc_const_unread(cc, "a type name inside a type's constant that is more than specifiers and pointers");
     }
     return type;
 }
@@ -3598,7 +3634,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_simple_object_cast(TapeC
     }
     else
     {
-        tape_cc_bail(cc, "sizeof of a cast inside a type's constant whose operand the path doesn't pass over");
+        tape_cc_const_unread(cc, "sizeof of a cast inside a type's constant whose operand the path doesn't pass over");
     }
     return cast;
 }
@@ -3663,6 +3699,11 @@ static uint32_t tape_cc_simple_object_type(TapeCC* cc)
     {
         type = cast;
     }
+    else if (tape_cc_peek(cc, 0) == TAPE_STRING && stars == 0 && (cc->tape->strings[cc->data[cc->pos]].prefix != 0 || tape_cc_peek(cc, 1) == TAPE_STRING))
+    {
+        // A wide literal's elements, or literals that join: the engine's (c_tape_constants.c).
+        tape_cc_const_unread(cc, "sizeof of a wide or joined string literal inside a type's constant");
+    }
     else if (tape_cc_peek(cc, 0) == TAPE_STRING && stars == 0)
     {
         const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
@@ -3671,7 +3712,7 @@ static uint32_t tape_cc_simple_object_type(TapeCC* cc)
     }
     else if (tape_cc_peek(cc, 0) != TAPE_IDENT)
     {
-        tape_cc_bail(cc, "sizeof of an expression inside a type's constant that isn't a named object");
+        tape_cc_const_unread(cc, "sizeof of an expression inside a type's constant that isn't a named object");
     }
     else
     {
@@ -3681,7 +3722,7 @@ static uint32_t tape_cc_simple_object_type(TapeCC* cc)
         if (binding_kind != TAPE_VALUE_LOCAL && binding_kind != TAPE_VALUE_GLOBAL && binding_kind != TAPE_VALUE_GLOBAL_GOT && binding_kind != TAPE_VALUE_TLS &&
             binding_kind != TAPE_VALUE_IMM)
         {
-            tape_cc_bail(cc, "sizeof of a name that isn't an object, inside a type's constant");
+            tape_cc_const_unread(cc, "sizeof of a name that isn't an object, inside a type's constant");
         }
         type = binding->type;
         cc->pos += 1;
@@ -3752,7 +3793,7 @@ static uint32_t tape_cc_simple_object_type(TapeCC* cc)
     }
     if (parens != 0)
     {
-        tape_cc_bail(cc, "sizeof of an expression the path doesn't type inside a type's constant");
+        tape_cc_const_unread(cc, "sizeof of an expression the path doesn't type inside a type's constant");
     }
     return type;
 }
@@ -3843,7 +3884,7 @@ static int64_t tape_cc_offsetof(TapeCC* cc, uint32_t type, uint32_t* variable, u
     return offset;
 }
 
-static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
+static bool tape_cc_const_fold(TapeCC* cc, TapeConst* result)
 {
     TapeConst values[BUSTER_TAPE_CONST_STACK];
     TapeConstOp ops[BUSTER_TAPE_CONST_STACK];
@@ -3878,7 +3919,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                     const TapeNumber* const number = cc->tape->numbers + cc->data[cc->pos];
                     if (number->type > TAPE_NUMBER_ULLONG)
                     {
-                        tape_cc_bail(cc, "a floating constant inside a type's constant");
+                        tape_cc_const_unread(cc, "a floating constant inside a type's constant");
                         ok = false;
                     }
                     else
@@ -3894,7 +3935,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                     const TapeValue* const binding = cc->bindings + cc->data[cc->pos];
                     if (binding->kind != TAPE_VALUE_IMM)
                     {
-                        tape_cc_bail(cc, "a name that isn't a constant inside a type's constant");
+                        tape_cc_const_unread(cc, "a name that isn't a constant inside a type's constant");
                         ok = false;
                     }
                     else
@@ -3918,7 +3959,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                         const uint32_t cls = tape_cc_class(cc, type);
                         if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_GP))
                         {
-                            tape_cc_bail(cc, "a cast to a type that isn't an integer's inside a type's constant");
+                            tape_cc_const_unread(cc, "a cast to a type that isn't an integer's inside a type's constant");
                             ok = false;
                         }
                         ops[ocount++] = (TapeConstOp){ .token = TAPE_LPAREN, .prec = BUSTER_TAPE_PREC_UNARY, .unary = 1, .cast_unsigned = (uint8_t)!tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED),
@@ -3957,7 +3998,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                     const uint32_t cls = tape_cc_class(cc, type);
                     if (!tape_cc_type_complete(cc, type) || cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_FUNCTION || cls == TAPE_CLASS_BITFIELD)
                     {
-                        tape_cc_bail(cc, "sizeof of a type that has no size here");
+                        tape_cc_const_unread(cc, "sizeof of a type that has no size here");
                         ok = false;
                     }
                     values[vcount++] = (TapeConst){ .value = kind == TAPE_KW_SIZEOF ? tape_cc_size(cc, type) : tape_cc_align(cc, type), .is_unsigned = 1, .is_wide = 1 };
@@ -3974,7 +4015,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                     break;
                 }
                 default:
-                    tape_cc_bail(cc, "an operand the path doesn't read inside a type's constant");
+                    tape_cc_const_unread(cc, "an operand the path doesn't read inside a type's constant");
                     ok = false;
                     break;
             }
@@ -4134,6 +4175,27 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
     }
     *result = ok ? values[0] : (TapeConst){ 0 };
     return ok;
+}
+
+static __attribute__((noinline, cold)) bool tape_cc_const_engine(TapeCC* cc, uint32_t start, TapeConst* result);
+
+// An integer constant expression inside a type, at the current token: folded here, or, where the folder meets what it
+// doesn't read, read again by the expression's engine (c_tape_constants.c). The tokens from its first are held for that.
+static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
+{
+    const uint32_t hold = cc->hold;
+    const uint32_t held = hold < cc->pos ? hold : cc->pos;
+    const uint32_t start = cc->pos - held;
+    cc->hold = held;
+    const bool bailing = cc->bail != NULL;
+    bool read = tape_cc_const_fold(cc, result);
+    if (__builtin_expect(!read && !bailing && cc->bail == cc->const_unread, 0))
+    {
+        read = tape_cc_const_engine(cc, cc->hold + start, result);
+    }
+    const uint32_t moved = held - cc->hold;
+    cc->hold = hold == UINT32_MAX ? UINT32_MAX : hold - moved;
+    return read;
 }
 
 static int64_t tape_cc_const_int_value(TapeCC* cc)
@@ -4487,6 +4549,12 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
             }
             else if (kind == TAPE_COMMA)
             {
+                // (One after the list's `(` or after another comma, `f(, int)` or `f(int, , int)`, is clang's error. A
+                // window that starts at it doesn't say.)
+                if (__builtin_expect(cc->pos != 0 && (cc->kinds[cc->pos - 1u] == TAPE_COMMA || cc->kinds[cc->pos - 1u] == TAPE_LPAREN), 0))
+                {
+                    tape_cc_bail(cc, "a parameter list's comma without a parameter before it");
+                }
                 cc->pos += 1;
             }
             else if (kind == TAPE_ELLIPSIS)
@@ -5969,7 +6037,12 @@ static uint32_t tape_cc_enum_body(TapeCC* cc, bool* out_of_int)
             if (tape_cc_accept(cc, TAPE_ASSIGN))
             {
                 TapeConst value;
+                // (While an enumerator before has left int, the enumerators have types of their own until the body
+                // ends, which the path doesn't give them: the engine, which types them, leaves then, c_tape_constants.c.)
+                const uint32_t past_int = cc->enum_past_int;
+                cc->enum_past_int = (uint32_t)*out_of_int;
                 (void)tape_cc_const_int(cc, &value);
+                cc->enum_past_int = past_int;
                 next = value.value;
                 if (value.is_unsigned && next < 0)
                 {
@@ -6287,6 +6360,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                     f->max_align = (uint8_t)(cc->pack > 1u ? cc->pack : 0u);
                     f->outer = spec;
                     depth += 1;
+                    cc->record_bodies += 1;
                     memset(&spec, 0, sizeof(spec));
                     // (Nothing taken yet for the body's first member, as after each member's `;`.)
                     any = false;
@@ -6398,6 +6472,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 spec.flags = (uint8_t)((spec.flags & ~(BUSTER_TAPE_SPEC_TAGGED | BUSTER_TAPE_SPEC_ENUMERATORS)) | (cc->types[f->type >> BUSTER_TAPE_TYPE_SHIFT].tag != 0 ? BUSTER_TAPE_SPEC_TAGGED : 0u));
                 any = true;
                 depth -= 1;
+                cc->record_bodies -= 1;
             }
             else if (tape_cc_peek(cc, 0) == TAPE_SEMI && !any)
             {

@@ -7327,3 +7327,10 @@
         .source_path = "tests/tape/ignored-attributes/accepted.c",
         .loud = true,
     },
+    {
+        .name = "types' constants the folder leaves to the expression's engine: _Generic, declarators, strings, functions (#4244)",
+        .argument = 5,
+        .expected = 215185713,
+        .source_path = "tests/tape/type-constants/engine.c",
+        .loud = true,
+    },

@@ -504,6 +504,8 @@ static int64_t tape_cc_constant_int(TapeCC* cc)
     return result;
 }
 
+#include "buster/compiler/c_tape_constants.c"
+
 // What an initializer fills: a local at [rbp + base] (or its home's register, #3820), an aligned local through the
 // address in that slot, or a static object at `offset` of a section.
 typedef struct TapeInitTarget TapeInitTarget;

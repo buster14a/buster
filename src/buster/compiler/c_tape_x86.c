@@ -723,6 +723,12 @@ struct TapeCC
     uint32_t live_gp;          // and the registers free there
     uint32_t live_xmm;
     uint32_t constant;         // nesting of constant expressions: a GOT object's name stays its symbol
+    // A type's constant the folder doesn't read (c_tape_constants.c, #4244): the reason it gave, which the expression's
+    // engine may take back by reading the constant again; the engine's readings open from types; records' bodies open.
+    const char* const_unread;
+    uint32_t const_engines;
+    uint32_t record_bodies;
+    uint32_t enum_past_int;    // an enum's body is open whose enumerators so far have left int
     // What code that isn't kept did that its bytes don't show (#4122): a volatile object's read it skipped, a comma's
     // left operand that isn't a constant. __builtin_constant_p's argument starts it at 0 (tape_cc_constant_p).
     uint32_t unseen;
