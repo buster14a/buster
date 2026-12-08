@@ -6377,7 +6377,17 @@ static bool tape_cc_declaration(TapeCC* cc)
     {
         TapeDeclarator declarator;
         const uint32_t star_arrays = cc->star_arrays;
+        cc->array_declaration = 1;
         tape_cc_declarator(cc, spec.type, &declarator);
+        cc->array_declaration = 0;
+        // Its outermost array's size the folder didn't read, read now by the engine (c_tape_constants.c).
+        if (__builtin_expect(cc->const_pending != 0, 0))
+        {
+            declarator.type = tape_cc_const_resolve(cc, declarator.type);
+#if BUSTER_TAPE_DWARF
+            declarator.dtype = declarator.type;
+#endif
+        }
         if (cc->header_held != 0)
         {
             tape_cc_header_take(cc, declarator.name);

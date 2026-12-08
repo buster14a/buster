@@ -4231,9 +4231,13 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a floating constant inside a type's constant",
     },
     {
-        .name = "a floating sum cast to int as a type name's array size in a static initializer (#4244)",
-        .source = "long s = 1 + sizeof(int[(int)(1.0 + 2)]);\nlong run(long x)\n{\n    return x + s;\n}\n",
+        .name = "a floating sum cast to int as a file-scope array's size, no integer constant (#4244)",
+        .source = "static char a[(int)(1.0 + 2)];\nlong run(long x)\n{\n    return x + (long)sizeof a;\n}\n",
         .reason = "a floating constant inside a type's constant",
+    },
+    {
+        .name = "a zero array bound in a type name in an enumerator",
+        .source = "enum { A = sizeof(int[0]) + 1 };\nlong run(long x)\n{\n    return x + A;\n}\n",
     },
     {
         .name = "an enumerator's _Generic of one before it that left int, whose type clang gives it until the body ends (#4244)",
@@ -4241,12 +4245,12 @@ static const TapeTestRefusal tape_test_refusals[] = {
     },
     {
         .name = "a _Generic whose associations are compatible through a function without a prototype (#4244)",
-        .source = "enum { N = _Generic(0, int (*)(): 1, int (*)(double): 2, default: 0) };\nlong run(long x)\n{\n    return x + N;\n}\n",
+        .source = "static char n[_Generic(0, int (*)(): 1, int (*)(double): 2, default: 0)];\nlong run(long x)\n{\n    return x + (long)sizeof n;\n}\n",
         .reason = "a _Generic association's type",
     },
     {
-        .name = "a function pointer's parameter list with two commas in a row, in a type's constant (#4244)",
-        .source = "enum { N = sizeof(int (*)(int, , int)) };\nlong run(long x)\n{\n    return x + N;\n}\n",
+        .name = "a function pointer's parameter list with two commas in a row, in an array's size (#4244)",
+        .source = "static char n[sizeof(int (*)(int, , int))];\nlong run(long x)\n{\n    return x + (long)sizeof n;\n}\n",
         .reason = "a parameter list's comma without a parameter before it",
     },
     {
