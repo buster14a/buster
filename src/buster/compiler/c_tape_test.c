@@ -7974,6 +7974,8 @@ static bool tape_test_library_builtins(TapeTestPaths* paths, const char* tape_lo
         int64_t result;
     } cases[] = {
         { "tests/tape/library-builtins/calls.c", NULL, INT64_C(2983776400295112766) },
+        { "tests/tape/library-builtins/file.c", NULL, 0 },
+        { "tests/tape/library-builtins/file-format.c", "-Wformat", 0 },
         { "tests/tape/library-builtins/declared-after.c", "a library function declared after its builtin's call", 0 },
         { "tests/tape/library-builtins/comparison.c", "a name that isn't declared", 0 },
         { "tests/tape/library-builtins/alloca.c", "a name that isn't declared", 0 },

@@ -5252,15 +5252,19 @@ typedef enum TapeLibraryRead
 // The most types of a prototype the path reads: the result and seven parameters (the C library's rows have at most five).
 #define BUSTER_TAPE_LIBRARY_TYPES 8u
 
+static TapeValue tape_cc_file_scope_binding(const TapeCC* cc, uint32_t id);
+
 // The handle of the file-scope typedef of the name `id` (FILE and its kin, which a library prototype names, interned
 // at the generator's start: a piped front grows the table on its own thread, #3743), with `*read` TAPE_LIBRARY_MISSING
 // where the unit hasn't declared one there yet. In a block the name may be a block's own typedef, which clang's builtin
-// doesn't take: there it is unread. (A handle of 0 is void's, not a missing type's.)
-static uint32_t tape_cc_library_typedef(const TapeCC* cc, uint32_t id, TapeLibraryRead* read)
+// doesn't take: there a declaration's is unread, and a builtin's call (`file_scope`, #4253) reads the file scope's
+// binding under the blocks' (tape_cc_file_scope_binding). (A handle of 0 is void's, not a missing type's.)
+static uint32_t tape_cc_library_typedef(const TapeCC* cc, uint32_t id, bool file_scope, TapeLibraryRead* read)
 {
-    const bool bound = cc->bindings[id].kind == TAPE_VALUE_TYPEDEF;
-    *read = cc->scope_depth != 0 ? TAPE_LIBRARY_UNREAD : bound ? TAPE_LIBRARY_READ : TAPE_LIBRARY_MISSING;
-    return bound ? cc->bindings[id].type : 0u;
+    const TapeValue binding = file_scope ? tape_cc_file_scope_binding(cc, id) : cc->bindings[id];
+    const bool bound = binding.kind == TAPE_VALUE_TYPEDEF;
+    *read = cc->scope_depth != 0 && !file_scope ? TAPE_LIBRARY_UNREAD : bound ? TAPE_LIBRARY_READ : TAPE_LIBRARY_MISSING;
+    return bound ? binding.type : 0u;
 }
 
 // One type of a library prototype's descriptor at `text[*at]`, as clang's DecodeTypeFromStr reads the letters of the C
@@ -5268,7 +5272,7 @@ static uint32_t tape_cc_library_typedef(const TapeCC* cc, uint32_t id, TapeLibra
 // (an array's to a pointer to its element), and `*read` set where it isn't one. Of the qualifiers, a handle keeps const
 // and volatile; restrict is read as a parameter's own (its pointer's last), which compatibility ignores, and elsewhere
 // is unread.
-static uint32_t tape_cc_library_type(const TapeCC* cc, const char* text, uint32_t length, uint32_t* at, bool parameter, TapeLibraryRead* read)
+static uint32_t tape_cc_library_type(const TapeCC* cc, const char* text, uint32_t length, uint32_t* at, bool parameter, bool file_scope, TapeLibraryRead* read)
 {
     uint32_t longs = 0;
     char sign = 0;
@@ -5301,12 +5305,12 @@ static uint32_t tape_cc_library_type(const TapeCC* cc, const char* text, uint32_
         case 'w': type = BUSTER_TAPE_T_INT; valid = plain; break;
         case 'p': type = BUSTER_TAPE_T_INT; valid = plain; break;
         case 'a': type = BUSTER_TAPE_T_VA_LIST; valid = plain; break;
-        case 'P': type = tape_cc_library_typedef(cc, cc->id_file, &named); valid = plain; break;
+        case 'P': type = tape_cc_library_typedef(cc, cc->id_file, file_scope, &named); valid = plain; break;
         case 'J':
-            type = tape_cc_library_typedef(cc, sign == 'S' ? cc->id_sigjmp_buf : cc->id_jmp_buf, &named);
+            type = tape_cc_library_typedef(cc, sign == 'S' ? cc->id_sigjmp_buf : cc->id_jmp_buf, file_scope, &named);
             valid = longs == 0 && sign != 'U';
             break;
-        case 'K': type = tape_cc_library_typedef(cc, cc->id_ucontext_t, &named); valid = plain; break;
+        case 'K': type = tape_cc_library_typedef(cc, cc->id_ucontext_t, file_scope, &named); valid = plain; break;
         default: valid = false; break;
     }
     // (A typedef the unit hasn't declared is a missing type; one in a block is unread.)
@@ -5378,15 +5382,15 @@ static bool tape_cc_library_compatible(const TapeCC* cc, uint32_t type, const ui
 }
 
 // A library prototype's descriptor (`length` bytes) read into `types`, its result and then its parameters (`*count` of
-// them in all), and whether it is variadic.
-static TapeLibraryRead tape_cc_library_prototype(const TapeCC* cc, const char* descriptor, uint32_t length, uint32_t* types, uint32_t* count, bool* variadic)
+// them in all), and whether it is variadic; its typedefs the file scope's with `file_scope` (tape_cc_library_typedef).
+static TapeLibraryRead tape_cc_library_prototype(const TapeCC* cc, const char* descriptor, uint32_t length, bool file_scope, uint32_t* types, uint32_t* count, bool* variadic)
 {
     uint32_t n = 0;
     uint32_t at = 0;
     TapeLibraryRead read = TAPE_LIBRARY_READ;
     while (read == TAPE_LIBRARY_READ && at < length && descriptor[at] != '.')
     {
-        const uint32_t decoded = tape_cc_library_type(cc, descriptor, length, &at, n != 0, &read);
+        const uint32_t decoded = tape_cc_library_type(cc, descriptor, length, &at, n != 0, file_scope, &read);
         read = read == TAPE_LIBRARY_READ && n == BUSTER_TAPE_LIBRARY_TYPES ? TAPE_LIBRARY_UNREAD : read;
         types[n < BUSTER_TAPE_LIBRARY_TYPES ? n : 0u] = decoded;
         n += 1;
@@ -5426,7 +5430,7 @@ static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, ui
         uint32_t types[BUSTER_TAPE_LIBRARY_TYPES];
         uint32_t count = 0;
         bool variadic = false;
-        const TapeLibraryRead read = tape_cc_library_prototype(cc, descriptor, length, types, &count, &variadic);
+        const TapeLibraryRead read = tape_cc_library_prototype(cc, descriptor, length, false, types, &count, &variadic);
         if (read == TAPE_LIBRARY_MISSING && !unchecked)
         {
             reason = "a declaration of a library function whose prototype names a type the unit hasn't declared (-Wbuiltin-requires-header)";
@@ -5488,7 +5492,7 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_builtin_library(TapeCC* 
     uint32_t types[BUSTER_TAPE_LIBRARY_TYPES];
     uint32_t count = 0;
     bool variadic = false;
-    if (descriptor != NULL && descriptor_length != 0 && tape_cc_library_prototype(cc, descriptor, descriptor_length, types, &count, &variadic) == TAPE_LIBRARY_READ)
+    if (descriptor != NULL && descriptor_length != 0 && tape_cc_library_prototype(cc, descriptor, descriptor_length, true, types, &count, &variadic) == TAPE_LIBRARY_READ)
     {
         TapeCompiled* const compiled = cc->compiled;
         uint32_t existing = 0;
