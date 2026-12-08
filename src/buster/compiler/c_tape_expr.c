@@ -1487,32 +1487,81 @@ static const TapeFortify tape_fortify[] = {
     { "strncat", 7, BUSTER_TAPE_FORTIFY_LIMITED },
 };
 
-#define BUSTER_TAPE_FORTIFY_NONE    0u // a pointer-typed value: its object is not proven, so clang's check is silent
-#define BUSTER_TAPE_FORTIFY_ADDRESS 1u // an address of unknown extent: an offset, or a member through a pointer
-#define BUSTER_TAPE_FORTIFY_OBJECT  2u // an array-typed object, whose size in bytes is returned
-
-// What a value says about the object it names, for a destination or a source. A pointer-typed object is never sized, as
-// clang's isn't (its pointee's type doesn't prove an extent).
-static uint32_t tape_cc_fortify_extent(const TapeCC* cc, const TapeValue* v, uint64_t* size)
+// A local is the rbp-based binding whose frame range holds the displacement. A binding with another base register has a
+// displacement of its own, so it is no frame object here; the first binding that holds the address is taken, and a
+// one-past-the-end address is the next object's, which this does not size (#4293).
+static bool tape_cc_fortify_local(const TapeCC* cc, int32_t disp, uint64_t* remaining)
 {
-    uint32_t extent = BUSTER_TAPE_FORTIFY_NONE;
-    const bool array = tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY;
-    if (array && (v->kind == TAPE_VALUE_LOCAL || v->kind == TAPE_VALUE_GLOBAL))
+    bool known = false;
+    for (uint32_t ident = 0; !known && ident < cc->ident_capacity; ident += 1)
     {
-        extent = BUSTER_TAPE_FORTIFY_OBJECT;
-        *size = tape_cc_size(cc, v->type);
+        const TapeValue* const binding = cc->bindings + ident;
+        const uint64_t size = binding->kind == TAPE_VALUE_LOCAL && binding->reg == TAPE_RBP ? tape_cc_size(cc, binding->type) : 0;
+        const int64_t offset = (int64_t)disp - (int64_t)binding->disp;
+        if (size != 0 && offset >= 0 && (uint64_t)offset < size)
+        {
+            *remaining = size - (uint64_t)offset;
+            known = true;
+        }
     }
-    else if (array || v->kind == TAPE_VALUE_ADDR_LOCAL || v->kind == TAPE_VALUE_ADDR_GLOBAL || v->kind == TAPE_VALUE_ADDR_WIDE || v->kind == TAPE_VALUE_REG_DISP)
-    {
-        extent = BUSTER_TAPE_FORTIFY_ADDRESS;
-    }
-    return extent;
+    return known;
 }
 
-// A call of one of those functions leaves the path when clang's check could print for it: the destination's extent is
-// known and its size is less than a constant length (a string literal or an object source leaves for any destination of
-// a known extent, as its length is the source's). A destination of unknown extent, an address, leaves for a constant
-// length. A dynamic length with a pointer destination is silent, as the full pipeline is (#4293).
+// A global object, sized by its symbol's type even where this unit only declares it. Its displacement may reach its end,
+// which leaves nothing, as the symbol says where the object ends.
+static bool tape_cc_fortify_global(const TapeCC* cc, const TapeValue* v, uint64_t* remaining)
+{
+    const uint64_t size = tape_cc_size(cc, cc->compiled->syms[v->sym].type);
+    const bool known = size != 0 && v->disp >= 0 && (uint64_t)v->disp <= size;
+    if (known)
+    {
+        *remaining = size - (uint64_t)v->disp;
+    }
+    return known;
+}
+
+// The bytes left from an address that names an object: an array-typed local or global (a member's too), or the address of
+// a local or a global. A pointer-typed value is a pointer read, whose object is not proven, so clang's check is silent.
+static bool tape_cc_fortify_remaining(const TapeCC* cc, const TapeValue* v, uint64_t* remaining)
+{
+    const uint32_t strings = cc->compiled->section_syms[TAPE_SECTION_STRINGS];
+    bool known = false;
+    if ((v->kind == TAPE_VALUE_LOCAL && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY) || v->kind == TAPE_VALUE_ADDR_LOCAL)
+    {
+        known = tape_cc_fortify_local(cc, v->disp, remaining);
+    }
+    else if (((v->kind == TAPE_VALUE_GLOBAL && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY) || v->kind == TAPE_VALUE_ADDR_GLOBAL) && v->sym != strings)
+    {
+        known = tape_cc_fortify_global(cc, v, remaining);
+    }
+    else if (v->kind == TAPE_VALUE_IND && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY && v->index == 0 && v->reg != TAPE_RBP && v->sym != 0 && v->sym != strings)
+    {
+        // A global object reached through its symbol's address in a register (the GOT's, for a global the unit doesn't bind):
+        // the IND keeps the object's symbol, and its displacement is the object's.
+        known = tape_cc_fortify_global(cc, v, remaining);
+    }
+    return known;
+}
+
+// The length a string literal's address reads, to its NUL and with the NUL: zero when no NUL follows. An offset into the
+// literal (a decayed "abc" + k) reads the same bytes as the full pipeline does (#4293).
+static uint64_t tape_cc_fortify_literal(const TapeCC* cc, int32_t disp)
+{
+    const TapeSectionBytes* const section = cc->compiled->sections + TAPE_SECTION_STRINGS;
+    uint64_t length = 0;
+    if (disp >= 0 && (uint64_t)disp < section->used)
+    {
+        const uint8_t* const begin = section->bytes + disp;
+        const uint8_t* const nul = memchr(begin, 0, section->used - (uint64_t)disp);
+        length = nul != NULL ? (uint64_t)(nul - begin) + 1u : 0;
+    }
+    return length;
+}
+
+// A call of one of those functions leaves the path when the full pipeline's check can print for it (#4293): the destination
+// names an object (tape_cc_fortify_remaining), and a constant length is more bytes than are left from it, or a string
+// literal's length is. A source that is not a literal is not measured, and a destination that names no object is silent,
+// as clang's check is; so is a dynamic length.
 static __attribute__((noinline, cold)) void tape_cc_fortify_call(TapeCC* cc, const TapeValue* callee, const TapeValue* args, uint32_t argc)
 {
     const uint32_t ident = cc->compiled->syms[callee->sym].ident;
@@ -1529,19 +1578,19 @@ static __attribute__((noinline, cold)) void tape_cc_fortify_call(TapeCC* cc, con
             }
         }
     }
-    uint64_t size = 0;
-    const uint32_t extent = fortify != NULL ? tape_cc_fortify_extent(cc, args, &size) : BUSTER_TAPE_FORTIFY_NONE;
+    uint64_t remaining = 0;
     bool leave = false;
-    if (extent != BUSTER_TAPE_FORTIFY_NONE)
+    if (fortify != NULL && argc >= 2u && tape_cc_fortify_remaining(cc, args, &remaining))
     {
+        const uint32_t strings = cc->compiled->section_syms[TAPE_SECTION_STRINGS];
         if (fortify->kind == BUSTER_TAPE_FORTIFY_STRING)
         {
-            uint64_t source = 0;
-            leave = argc >= 2u && tape_cc_fortify_extent(cc, args + 1, &source) != BUSTER_TAPE_FORTIFY_NONE;
+            const bool literal = (args[1].kind == TAPE_VALUE_GLOBAL || args[1].kind == TAPE_VALUE_ADDR_GLOBAL) && args[1].sym == strings;
+            leave = literal && tape_cc_fortify_literal(cc, args[1].disp) > remaining;
         }
         else
         {
-            leave = argc >= 3u && args[2].kind == TAPE_VALUE_IMM && (extent == BUSTER_TAPE_FORTIFY_ADDRESS || (uint64_t)args[2].imm > size);
+            leave = argc >= 3u && args[2].kind == TAPE_VALUE_IMM && (uint64_t)args[2].imm > remaining;
         }
     }
     if (leave)

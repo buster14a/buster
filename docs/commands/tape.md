@@ -945,7 +945,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 601 (567 until #3817's cleanup attribute and late builtins took 33) and c-testsuite's programs at 0 and 197 (00179 and 00180 leave on purpose for #4293's wider string and offset checks): since step 1's checks (#3820) no file
+  files") holds `tests/` at 0 and 626 (567 until #3817's cleanup attribute and late builtins took 33; 601 with #4293's first fortify rule) and c-testsuite's programs at 0 and 198 (00179 leaves for a `printf` conversion's `-Wformat`; its fortified calls fit their `char a[10]`): since step 1's checks (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
   pipeline prints, and one it can't tell yet leaves to the full pipeline. A change that makes the path leave
@@ -967,9 +967,9 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 600 and 1 (an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 625 and 1 (an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
-  and 197 (with `-g --tape` too; #4293's 00179 and 00180 leave), musl's `src/` at 0 and 1,116 with its build's options, and SQLite's
+  and 198 (with `-g --tape` too; 00179 leaves for `-Wformat`), musl's `src/` at 0 and 1,116 with its build's options, and SQLite's
   two files at 0 and 1 (`shell.c` leaves the path) with the differential's. Lua 5.4.8's 34 files hold too (with `-g --tape` as well), out of the inventory: the
   frozen corpus doesn't have them.
 
@@ -1104,11 +1104,17 @@ is one test where the code is hot, without a branch inside, and a cold function 
   string literal's, not a weak symbol's), and a string literal compared or added to.
 - **Fortified memory and string calls** (#4293, `tape_cc_fortify_call`): a call of `memcpy`, `memmove`, `mempcpy`,
   `memset`, `strcpy`, `stpcpy`, `strcat`, `strncpy`, `stpncpy` or `strncat` leaves where clang's `-Wfortify-source`
-  could print. A destination that is an array object of known size leaves for a constant length past its bytes (or,
-  for `strcpy`-like calls, for an array or address source); an address of unknown extent (an offset, a member reached
-  through a pointer) leaves for a constant length; a pointer-typed destination with a dynamic length stays on the path,
-  as the full pipeline's silence there is. Wider than the full pipeline where the extent is an offset or a member.
-  `tests/tape/fortify/` holds the issue's units and the controls that stay on the path.
+  could print. The destination must name an object whose extent the path knows, as the full pipeline sizes it
+  (`check_common_call_object`): a local of the frame (its binding, found through the frame register), a global (its
+  symbol's size), or a global reached through its symbol's address in a register (the GOT's, for a global the unit
+  doesn't bind: `IND` keeps the symbol). A constant length, or a string literal source's length to its NUL, that is
+  more than the bytes left from the destination in that object leaves. Anything else stays on the path: a destination
+  that names no object (a pointer read, a member through a pointer), a dynamic length, and a source that is not a
+  literal (not measured), as the full pipeline's check is silent for them. `tests/tape/fortify/` holds the issue's
+  units and the controls that stay on the path.
+  Known gap: the frame lookup carries no provenance, so a one-past-the-end address that lands on a neighbouring local
+  is sized as that neighbour's object. The lookup reads the frame register and each binding's own range only, which
+  keeps other base registers out; it does not prove that a binding of an earlier function cannot match.
 - **Precedence** (`TapeCC.last`'s shapes): `-Wparentheses`' bitwise and comparison mix and its assignment as a
   condition, `-Wshift-op-parentheses`, `-Wlogical-not-parentheses`, `-Wparentheses-equality` (unless a macro's
   body wrote the parenthesis, which the front marks) and clang 23's chained comparison error.

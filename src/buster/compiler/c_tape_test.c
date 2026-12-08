@@ -435,6 +435,36 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "a memset past a member array leaves (#4293)",
+        .source_path = "tests/tape/fortify/member-overrun.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a memset past a global array leaves (#4293)",
+        .source_path = "tests/tape/fortify/global-overrun.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a memset one byte past a struct leaves (#4293)",
+        .source_path = "tests/tape/fortify/struct-overrun.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a strcpy of a five-byte literal into a four-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/strcpy-literal.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
+        .name = "a strcat of a five-byte literal onto a two-byte array leaves (#4293)",
+        .source_path = "tests/tape/fortify/strcat-overrun.c",
+        .reason = "a memory or string function's length past its destination's object",
+        .loud = true,
+    },
+    {
         .name = "a syntax error",
         .source = "long run(long x)\n{\n    return x +;\n}\n",
     },
