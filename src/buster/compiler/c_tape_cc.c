@@ -420,12 +420,14 @@ static inline bool tape_cc_constant_token(TapeCC* cc, TapeValue* out)
     const uint32_t after = tape_cc_peek(cc, 1);
     const uint32_t kind = tape_cc_peek(cc, 0);
     bool taken = false;
+    uint32_t shape = 0;
     if (after == TAPE_COMMA || after == TAPE_RBRACE)
     {
         const uint32_t word = cc->data[cc->pos];
-        if (kind == TAPE_INT)
+        if (BUSTER_TAPE_KIND_INT(kind))
         {
             *out = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = (int64_t)word };
+            shape = kind == TAPE_INT_PATTERN ? BUSTER_TAPE_LAST_BIT_PATTERN : 0u;
             taken = true;
         }
         else if (kind == TAPE_IDENT && cc->bindings[word].kind == TAPE_VALUE_IMM)
@@ -440,13 +442,15 @@ static inline bool tape_cc_constant_token(TapeCC* cc, TapeValue* out)
         else if (kind == TAPE_NUMBER)
         {
             *out = tape_cc_number_operand(cc, cc->tape->numbers + word);
+            shape = tape_cc_number_shape(cc->tape->numbers + word);
             taken = cc->bail == NULL;
         }
         if (taken)
         {
-            // (As the engine's first step does, tape_cc_push_op: an entry starts with no operation of its own. What
-            // the store asks of the value reads that shape, and the entry before may have left one.)
-            cc->last = 0;
+            // (As the engine's first step does, tape_cc_push_op: an entry starts with no operation of its own, and the
+            // operand's spelling is its shape. What the store asks of the value reads that shape, and the entry before
+            // may have left one.)
+            cc->last = shape;
             cc->pos += 1;
         }
     }
@@ -1391,18 +1395,21 @@ static bool tape_cc_init_label(TapeCC* cc, TapeInitTarget* target, uint32_t type
 
 // Write complete runs of 16 int/comma pairs within one static array row. Leave the first unhandled
 // group at its original token for expressions, narrowing diagnostics, designators and excess entries.
+// (An int is a TAPE_INT or a bit pattern's TAPE_INT_PATTERN, the value its data either way.)
 static __attribute__((noinline)) bool tape_cc_init_integers(TapeCC* cc, TapeInitTarget* target, TapeInitFrame* frame, uint32_t cls, uint64_t offset)
 {
     const uint32_t capacity = frame->count - frame->index;
     const uint32_t size = tape_class_sizes[cls];
     const __m256i pairs = _mm256_set1_epi16(TAPE_INT | (TAPE_COMMA << 8));
+    const __m256i pattern_pairs = _mm256_set1_epi16(TAPE_INT_PATTERN | (TAPE_COMMA << 8));
     const __m512i even = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
     const __m512i limit = _mm512_set1_epi32((int)tape_conversion_high[cls]);
     uint32_t count = 0;
     while (capacity - count >= 16u && cc->bail == NULL)
     {
         const uint8_t* const kinds = cc->kinds + cc->pos;
-        const uint32_t different = ~(uint32_t)_mm256_cmpeq_epi8_mask(_mm256_loadu_si256((const __m256i*)kinds), pairs);
+        const __m256i kind_pairs = _mm256_loadu_si256((const __m256i*)kinds);
+        const uint32_t different = ~((uint32_t)_mm256_cmpeq_epi8_mask(kind_pairs, pairs) | (uint32_t)_mm256_cmpeq_epi8_mask(kind_pairs, pattern_pairs));
         if (different != 0)
         {
             // Only a window boundary can split a matching group. The tape pads kinds with TAPE_END.
@@ -1473,7 +1480,7 @@ static bool tape_cc_init_run(TapeCC* cc, TapeInitTarget* target, TapeInitFrame* 
         uint32_t from = TAPE_CLASS_COUNT;
         if (after == TAPE_COMMA || after == TAPE_RBRACE)
         {
-            if (kind == TAPE_INT)
+            if (BUSTER_TAPE_KIND_INT(kind))
             {
                 value = (int64_t)word;
                 from = tape_cc_class(cc, BUSTER_TAPE_T_INT);
@@ -1634,7 +1641,7 @@ static inline bool tape_cc_init_row_parse_val(const TapeCC* cc, const uint8_t* k
     uint32_t vtype = BUSTER_TAPE_T_INT;
     bool ok = true;
     const uint8_t k0 = kinds[pos];
-    if (k0 == TAPE_INT)
+    if (BUSTER_TAPE_KIND_INT(k0))
     {
         value = (int64_t)data[pos];
         pos += 1;
@@ -1692,7 +1699,7 @@ static inline bool tape_cc_init_row_parse_val(const TapeCC* cc, const uint8_t* k
             ok = false;
         }
     }
-    else if (k0 == TAPE_MINUS && kinds[pos + 1u] == TAPE_INT)
+    else if (k0 == TAPE_MINUS && BUSTER_TAPE_KIND_INT(kinds[pos + 1u]))
     {
         value = -(int64_t)data[pos + 1u];
         pos += 2;
@@ -1710,7 +1717,7 @@ static inline bool tape_cc_init_row_parse_val(const TapeCC* cc, const uint8_t* k
         {
             ok = false;
         }
-        else if (rk == TAPE_INT)
+        else if (BUSTER_TAPE_KIND_INT(rk))
         {
             rhs = (int64_t)data[pos];
             pos += 1;
@@ -2043,7 +2050,7 @@ static __attribute__((noinline)) bool tape_cc_init_struct_rows(TapeCC* cc, TapeI
                             int64_t value = 0;
                             uint32_t vtype = BUSTER_TAPE_T_INT;
                             const uint8_t k1 = kinds[pos + 1u];
-                            if (k0 == TAPE_INT && (k1 == TAPE_COMMA || k1 == TAPE_RBRACE))
+                            if (BUSTER_TAPE_KIND_INT(k0) && (k1 == TAPE_COMMA || k1 == TAPE_RBRACE))
                             {
                                 value = (int64_t)data[pos];
                                 pos += 1;
@@ -2326,7 +2333,8 @@ static __attribute__((noinline)) void tape_cc_init_raw_bytes(TapeCC* cc, TapeIni
         if (sub_class == TAPE_CLASS_I8 && rb.max_byte > 127u)
         {
             const TapeValue literal = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = (int64_t)rb.max_byte };
-            tape_cc_conversion_check(cc, &literal, sub_type, 0, BUSTER_TAPE_GATE_NONE);
+            // (A raw run's bytes are written 0xHH: bit patterns, which a signed char takes quietly.)
+            tape_cc_conversion_check(cc, &literal, sub_type, BUSTER_TAPE_LAST_BIT_PATTERN, BUSTER_TAPE_GATE_NONE);
         }
         uint8_t* const bytes = tape_cc_static_bytes(cc, target, sub_offset + n);
         if (cc->bail == NULL)
@@ -2849,12 +2857,12 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                     {
                         tape_cc_init_raw_bytes(cc, target, frames, &depth, sub_type, sub_class, sub_offset);
                     }
-                    else if (token == TAPE_INT && target->is_static && f->is_array && f->count - f->index >= 16u &&
+                    else if (BUSTER_TAPE_KIND_INT(token) && target->is_static && f->is_array && f->count - f->index >= 16u &&
                              sub_class >= TAPE_CLASS_I8 && sub_class <= TAPE_CLASS_U64 && tape_cc_init_integers(cc, target, f, sub_class, sub_offset))
                     {
                         // The next token starts the next entry, possibly in the enclosing frame.
                     }
-                    else if (target->is_static && tape_class_in(sub_class, BUSTER_TAPE_CLASSES_INTEGER) && (token == TAPE_INT || (token == TAPE_MINUS && tape_cc_peek(cc, 1) == TAPE_INT)) &&
+                    else if (target->is_static && tape_class_in(sub_class, BUSTER_TAPE_CLASSES_INTEGER) && (BUSTER_TAPE_KIND_INT(token) || (token == TAPE_MINUS && BUSTER_TAPE_KIND_INT(tape_cc_peek(cc, 1)))) &&
                              (tape_cc_peek(cc, 1u + (token == TAPE_MINUS)) == TAPE_COMMA || tape_cc_peek(cc, 1u + (token == TAPE_MINUS)) == TAPE_RBRACE))
                     {
                         // A table's entry, most of them: an integer constant for an integer, written as it is read.
@@ -2863,9 +2871,10 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         // (One unsigned compare: outside [low, high] is past high - low once low is taken away.)
                         if (__builtin_expect((uint64_t)value - (uint64_t)tape_conversion_low[sub_class] > (uint64_t)tape_conversion_high[sub_class] - (uint64_t)tape_conversion_low[sub_class], 0))
                         {
-                            // An int that may not fit the element (#3820).
+                            // An int that may not fit the element (#3820); a bit pattern's alone is its shape.
                             const TapeValue literal = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = value };
-                            tape_cc_conversion_check(cc, &literal, sub_type, (uint32_t)negative * BUSTER_TAPE_LAST_SIGN_BITS, BUSTER_TAPE_GATE_NONE);
+                            const uint32_t shape = negative ? BUSTER_TAPE_LAST_SIGN_BITS : token == TAPE_INT_PATTERN ? BUSTER_TAPE_LAST_BIT_PATTERN : 0u;
+                            tape_cc_conversion_check(cc, &literal, sub_type, shape, BUSTER_TAPE_GATE_NONE);
                         }
                         const uint32_t size = tape_class_sizes[sub_class];
                         const int64_t stored = sub_class == TAPE_CLASS_BOOL ? value != 0 : value;
@@ -7398,7 +7407,7 @@ static __attribute__((noinline)) void tape_cc_for_head(TapeCC* cc)
             if (x->kind == TAPE_VALUE_LOCAL && (x->type & BUSTER_TAPE_TYPE_VOLATILES) == 0)
             {
                 const uint32_t cls = tape_cc_class(cc, x->type);
-                if (c2 == TAPE_INT)
+                if (BUSTER_TAPE_KIND_INT(c2))
                 {
                     const uint32_t val = cc->data[cc->pos + 2u];
                     const bool ptr_ok = cls == TAPE_CLASS_PTR && val == 0 && (c1 == TAPE_EQ || c1 == TAPE_NE);
@@ -7919,6 +7928,7 @@ static const uint8_t tape_census_own[128] = {
 static const uint8_t tape_census_two[128] = {
     [TAPE_IDENT] = BUSTER_TAPE_CENSUS_OPERAND,
     [TAPE_INT] = BUSTER_TAPE_CENSUS_OPERAND,
+    [TAPE_INT_PATTERN] = BUSTER_TAPE_CENSUS_OPERAND,
     [TAPE_NUMBER] = BUSTER_TAPE_CENSUS_OPERAND,
     [TAPE_STRING] = BUSTER_TAPE_CENSUS_OPERAND,
     [TAPE_RBRACKET] = BUSTER_TAPE_CENSUS_OPERAND,
@@ -8800,7 +8810,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                     const uint32_t to = control->switch_class;
                     const uint32_t ck0 = tape_cc_peek(cc, 0);
                     const uint32_t ck1 = tape_cc_peek(cc, 1);
-                    if (__builtin_expect(ck0 == TAPE_INT && ck1 == TAPE_COLON, 1))
+                    if (__builtin_expect(BUSTER_TAPE_KIND_INT(ck0) && ck1 == TAPE_COLON, 1))
                     {
                         value = (int64_t)cc->data[cc->pos];
                         if (tape_class_sizes[TAPE_CLASS_I32] > tape_class_sizes[to] && tape_imm_normalize(to, value) != value)

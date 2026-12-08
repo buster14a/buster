@@ -6776,6 +6776,81 @@
           "}\n",
     },
     {
+        .name = "hexadecimal, octal and binary constants made a signed type of their width, which clang keeps quiet as bit patterns (-Wconstant-conversion)",
+        .argument = 1,
+        .expected = -794,
+        .source = "static signed char table[] = { 1, 0xe2, 0x90, 2 };\n"
+                  "static short words[] = { 0x8000, 0xffff };\n"
+                  "static long take(signed char c, short s)\n"
+                  "{\n"
+                  "    return c * 3 + s;\n"
+                  "}\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    signed char c = 0xe2;\n"
+                  "    short s = 0x8000;\n"
+                  "    signed char b = 0b10010000;\n"
+                  "    signed char o = (0342);\n"
+                  "    signed char l = 0xe2L;\n"
+                  "    int i = 0x80000000L;\n"
+                  "    s += 0xffff;\n"
+                  "    signed char k = (take(1, 2), 0x90);\n"
+                  "    return x + c + s + b + o + l + k + (i < 0) + table[1] + table[2] + words[0] + words[1] + take(0x90, 0xfffe);\n"
+                  "}\n",
+        .loud = true,
+    },
+    {
+        .name = "bit patterns a macro gives, object-like or function-like, in parentheses or not, and in #if: as clang, quiet (-Wconstant-conversion)",
+        .argument = 1,
+        .expected = -32336,
+        .source = "#define OBJ 0xe2\n"
+                  "#define PAREN (0x90)\n"
+                  "#define FN(x) x\n"
+                  "#define FNP(x) (x)\n"
+                  "#define WORD 0x8000\n"
+                  "static signed char table[] = { OBJ, FN(0x90), PAREN, FNP(0xff) };\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    signed char a = OBJ;\n"
+                  "    signed char b = PAREN;\n"
+                  "    signed char c = FN(0xe2);\n"
+                  "    signed char d = FNP(0x90);\n"
+                  "    signed char e = FN(OBJ);\n"
+                  "    short f = FN(WORD);\n"
+                  "#if OBJ == 0xe2 && PAREN == 0x90 && WORD == 0x8000\n"
+                  "    long g = 1000;\n"
+                  "#else\n"
+                  "    long g = 0;\n"
+                  "#endif\n"
+                  "    return x + a + b + c + d + e + f + g + table[0] + table[1] + table[2] + table[3];\n"
+                  "}\n",
+    },
+    {
+        .name = "static tables of 16 entries or more whose hexadecimal entries sit at a narrower type's edge (0x80, 0xff): the integer run takes them",
+        .argument = 1,
+        .expected = 92111,
+        .source = "static const unsigned char bytes[] = { 0x80, 0x01, 0xff, 0xe2, 0x90, 0x7f, 0x81, 0x02, 0xc0, 0x03, 0xfe, 0x04, 0x05, 0x80, 0x06, 0xff, 0xaa, 0x55, 0x80, 0x07, 0xff, 0x08, 0x09, 0x0a, 0xb0, 0x0b, 0x0c, 0xd0, 0x0d, 0x0e, 0xf0, 0x0f, 0x10 };\n"
+                  "static const unsigned short halves[] = { 0x8000, 0x0080, 0xffff, 0x00ff, 0x1234, 0x8001, 0x00e2, 0x0001, 0xfffe, 0x0002, 0x0090, 0x0003, 0xc000, 0x0004, 0x00c0, 0x0005, 0x7fff };\n"
+                  "static const short signs[] = { 0x80, 0xff, 0x90, 0xe2, 0x81, 0xc0, 0xfe, 0x7f, 0x80, 0xff, 0x90, 0xe2, 0x81, 0xc0, 0xfe, 0x7f, 0x01 };\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    unsigned long sum = (unsigned long)x;\n"
+                  "    for (unsigned long i = 0; i < sizeof bytes; i += 1)\n"
+                  "    {\n"
+                  "        sum = sum * 3 + bytes[i];\n"
+                  "    }\n"
+                  "    for (unsigned long i = 0; i < sizeof halves / sizeof halves[0]; i += 1)\n"
+                  "    {\n"
+                  "        sum = sum * 5 + halves[i];\n"
+                  "    }\n"
+                  "    for (unsigned long i = 0; i < sizeof signs / sizeof signs[0]; i += 1)\n"
+                  "    {\n"
+                  "        sum = sum * 7 + signs[i];\n"
+                  "    }\n"
+                  "    return (long)(sum % 100003);\n"
+                  "}\n",
+    },
+    {
         .name = "__builtin_prefetch's integer constant expressions stay on the path (#4290)",
         .argument = 5,
         .expected = 6,

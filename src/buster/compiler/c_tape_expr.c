@@ -821,6 +821,13 @@ static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
 // An argument's bit among its call's made zeros (TapeOp.flags, tape_cc_call): the first seven's own, the eighth the
 // rest's. Without a branch, which the compile's count would count at every argument (tools/ci/compile-count.sh).
 #define BUSTER_TAPE_ARGUMENT_BIT(i) ((i) - (((i) - 7u) & (0u - (uint32_t)((i) > 7u))))
+// The bit is also an argument's that is a bit pattern (BUSTER_TAPE_LAST_BIT_PATTERN), never 0: argument `i`'s shape
+// for its conversion check, `v` its value. (The eighth bit is the rest's together, so a pattern there says nothing.)
+#define BUSTER_TAPE_ARGUMENT_SHAPE(made_zeros, i, v)                                                                    \
+    (((made_zeros) >> BUSTER_TAPE_ARGUMENT_BIT(i)) & 1u) * ((v)->imm == 0 ? BUSTER_TAPE_LAST_CAST : (i) < 7u ? BUSTER_TAPE_LAST_BIT_PATTERN : 0u)
+// An argument's bit, for its value `v` and shape `last`: a 0 an operation made, or a bit pattern.
+#define BUSTER_TAPE_ARGUMENT_MARK(v, last) \
+    ((uint32_t)((v)->kind == TAPE_VALUE_IMM) & ((((uint32_t)((v)->imm == 0) & (uint32_t)((last) != 0)) | (uint32_t)(((last) & BUSTER_TAPE_LAST_BIT_PATTERN) != 0))))
 
 typedef enum TapeArgWhere
 {
@@ -1354,7 +1361,7 @@ static __attribute__((noinline)) bool tape_cc_call_record_fast(TapeCC* cc, TapeV
             const uint32_t to = tape_cc_class(cc, to_type);
             if (BUSTER_TAPE_TYPES_DIFFER(v->type, to_type))
             {
-                const uint32_t shape = ((made_zeros >> BUSTER_TAPE_ARGUMENT_BIT(i)) & 1u) * BUSTER_TAPE_LAST_CAST;
+                const uint32_t shape = BUSTER_TAPE_ARGUMENT_SHAPE(made_zeros, i, v);
                 if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, shape))
                 {
                     tape_cc_conversion_check(cc, v, to_type, shape, BUSTER_TAPE_GATE_EVALUATED);
@@ -1589,7 +1596,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     // -Wnon-literal-null-conversion. The commas marked the others; the last one's shape is the current one (#3820; past
     // the seventh, any one's mark is every constant 0's: wider).
     const uint32_t last_slot = BUSTER_TAPE_ARGUMENT_BIT(argc - 1u);
-    const uint32_t made_zeros = op->flags | (((uint32_t)(argc != 0) & (uint32_t)(cc->vtop->kind == TAPE_VALUE_IMM) & (uint32_t)(cc->vtop->imm == 0) & (uint32_t)(cc->last != 0)) << last_slot);
+    const uint32_t made_zeros = op->flags | (((uint32_t)(argc != 0) & BUSTER_TAPE_ARGUMENT_MARK(cc->vtop, cc->last)) << last_slot);
     cc->last = (calls & (BUSTER_TAPE_CALL_PURE | BUSTER_TAPE_CALL_NORETURN | BUSTER_TAPE_CALL_MUST_USE)) ^ BUSTER_TAPE_LAST_EFFECT;
     if (argc == 3 && args[2].kind == TAPE_VALUE_IMM && args[2].imm == 0 &&
         callee->kind == TAPE_VALUE_GLOBAL &&
@@ -1704,7 +1711,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             const uint32_t to = i < param_count ? tape_cc_class(cc, params[i]) : tape_class_promote(from);
             if (i < param_count && BUSTER_TAPE_TYPES_DIFFER(v->type, params[i]))
             {
-                const uint32_t shape = ((made_zeros >> BUSTER_TAPE_ARGUMENT_BIT(i)) & 1u) * BUSTER_TAPE_LAST_CAST;
+                const uint32_t shape = BUSTER_TAPE_ARGUMENT_SHAPE(made_zeros, i, v);
                 if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, shape))
                 {
                     tape_cc_conversion_check(cc, v, params[i], shape, BUSTER_TAPE_GATE_EVALUATED);
@@ -1845,7 +1852,7 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
         uint32_t to = tape_cc_class(cc, to_type);
         if (__builtin_expect(i < param_count, 1) && BUSTER_TAPE_TYPES_DIFFER(v->type, params[i]))
         {
-            const uint32_t shape = ((made_zeros >> BUSTER_TAPE_ARGUMENT_BIT(i)) & 1u) * BUSTER_TAPE_LAST_CAST;
+            const uint32_t shape = BUSTER_TAPE_ARGUMENT_SHAPE(made_zeros, i, v);
             if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, shape))
             {
                 tape_cc_conversion_check(cc, v, to_type, shape, BUSTER_TAPE_GATE_EVALUATED);
@@ -2655,6 +2662,7 @@ static __attribute__((noinline, cold)) bool tape_cc_prefetch_token(uint32_t kind
     switch (kind)
     {
         case TAPE_INT:
+        case TAPE_INT_PATTERN:
         case TAPE_LPAREN:
         case TAPE_RPAREN:
         case TAPE_TILDE:
@@ -2688,10 +2696,10 @@ static __attribute__((noinline, cold)) bool tape_cc_prefetch_token(uint32_t kind
             ok = true;
             break;
         case TAPE_STAR:
-            ok = previous == TAPE_INT || previous == TAPE_RPAREN || previous == TAPE_STAR || (previous >= TAPE_KW_VOID && previous <= TAPE_KW_BOOL);
+            ok = BUSTER_TAPE_KIND_INT(previous) || previous == TAPE_RPAREN || previous == TAPE_STAR || (previous >= TAPE_KW_VOID && previous <= TAPE_KW_BOOL);
             break;
         case TAPE_AMP:
-            ok = previous == TAPE_INT || previous == TAPE_RPAREN;
+            ok = BUSTER_TAPE_KIND_INT(previous) || previous == TAPE_RPAREN;
             break;
         default:
             break;
@@ -3130,7 +3138,7 @@ static __attribute__((noinline, cold)) bool tape_cc_constant_p_live(TapeCC* cc)
         }
         else
         {
-            pure = kind == TAPE_INT || kind == TAPE_NUMBER || kind == TAPE_TILDE || kind == TAPE_BANG || (kind >= TAPE_STAR && kind <= TAPE_PIPEPIPE) ||
+            pure = BUSTER_TAPE_KIND_INT(kind) || kind == TAPE_NUMBER || kind == TAPE_TILDE || kind == TAPE_BANG || (kind >= TAPE_STAR && kind <= TAPE_PIPEPIPE) ||
                    kind == TAPE_QUESTION || kind == TAPE_COLON || kind == TAPE_COMMA || kind == TAPE_KW_CONSTANT_P || (kind >= TAPE_KW_CHAR && kind <= TAPE_KW_BOOL);
         }
         // (A cast's `)` follows its type's keyword: an operand's parenthesis may follow it, as an operator's.)
@@ -4655,7 +4663,7 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
         // first seven and one for the rest. The next argument starts without an operation of its own.
         const uint32_t argument = (uint32_t)(cc->vtop - cc->values) - cc->otop->a - 1u;
         const uint32_t slot = BUSTER_TAPE_ARGUMENT_BIT(argument);
-        cc->otop->flags |= (uint8_t)(((uint32_t)(cc->vtop->kind == TAPE_VALUE_IMM) & (uint32_t)(cc->vtop->imm == 0) & (uint32_t)(cc->last != 0)) << slot);
+        cc->otop->flags |= (uint8_t)(BUSTER_TAPE_ARGUMENT_MARK(cc->vtop, cc->last) << slot);
         cc->last = 0;
         // The argument's condition can't wait under the next one's code.
         if (cc->vtop->kind == TAPE_VALUE_FLAGS)
@@ -5447,6 +5455,12 @@ static inline TapeValue tape_cc_number_operand(TapeCC* cc, const TapeNumber* num
     return (TapeValue){ .type = types[number->type], .kind = TAPE_VALUE_IMM, .imm = imm };
 }
 
+// A number's shape as an operand: what its spelling says (a character's 0, a bit pattern), else none.
+static inline uint32_t tape_cc_number_shape(const TapeNumber* number)
+{
+    return number->text == BUSTER_TAPE_NUMBER_NULL_CHAR ? BUSTER_TAPE_LAST_NULL_CHAR : number->text == BUSTER_TAPE_NUMBER_BIT_PATTERN ? BUSTER_TAPE_LAST_BIT_PATTERN : 0u;
+}
+
 // The operand at the current token, which is none of the loop's own: its value pushed, or its operator. The state after it.
 static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, uint32_t kind)
 {
@@ -5463,11 +5477,18 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
         {
             const TapeNumber* number = cc->tape->numbers + cc->data[cc->pos];
             *v = tape_cc_number_operand(cc, number);
-            cc->last = number->text == BUSTER_TAPE_NUMBER_NULL_CHAR ? BUSTER_TAPE_LAST_NULL_CHAR : 0;
+            cc->last = tape_cc_number_shape(number);
             cc->vtop = v;
             cc->pos += 1;
             break;
         }
+        case TAPE_INT_PATTERN:
+            // An int as TAPE_INT's, whose spelling is a bit pattern's (BUSTER_TAPE_NUMBER_BIT_PATTERN).
+            *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = (int64_t)cc->data[cc->pos] };
+            cc->last = BUSTER_TAPE_LAST_BIT_PATTERN;
+            cc->vtop = v;
+            cc->pos += 1;
+            break;
         case TAPE_STRING:
             tape_cc_string_operand(cc, v, true);
             cc->vtop = v;
@@ -5997,6 +6018,7 @@ static const uint8_t tape_expr_leads[256] = {
     [TAPE_RPAREN] = BUSTER_TAPE_LEAD_SINGLE + 3,
     [TAPE_EOF] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_NUMBER] = BUSTER_TAPE_LEAD_SINGLE + 4,
+    [TAPE_INT_PATTERN] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_STRING] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_LBRACKET] = BUSTER_TAPE_LEAD_SINGLE + 4,
     [TAPE_RBRACKET] = BUSTER_TAPE_LEAD_SINGLE + 4,
