@@ -869,7 +869,7 @@ static uint32_t tape_seq_parse(TapeSeqParse* p, bool list)
                     f->node = tape_seq_node(p, TAPE_SEQ_NAME, p->data[p->pos], BUSTER_TAPE_SEQ_NONE, 0);
                     p->pos += 1;
                 }
-                else if (kind == TAPE_INT || kind == TAPE_NUMBER || kind == TAPE_KW_FUNC_NAME)
+                else if (BUSTER_TAPE_KIND_INT(kind) || kind == TAPE_NUMBER || kind == TAPE_KW_FUNC_NAME)
                 {
                     p->pos += 1;
                 }

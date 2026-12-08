@@ -676,6 +676,19 @@ and gave one past its pair or longer than 32 bytes to `tape_intern_slot`; it com
 and in the slots after it, by one masked compare of 64 bytes (`front_ident_rest_same`). The lookups that leave the
 lexer are then the new names: 6,371 of Zydis's (6,276 new) and 48,744 of `raddbg_main.c`'s (48,661).
 
+**Names that share their first 32 bytes (#4375).** The same one step further out: the hash read a name's first 32
+bytes and its length alone, so generated code's numbered names (`a_rather_long_identifier_name_..._000123`) and
+Vulkan's `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_...` families each hashed to one place, quadratic in their number (32,000
+such declarations took 9.1 G cycles on a Zen 4 where `--no-tape` took 103 M). A name past 32 bytes now has the rest
+folded in too (`tape_ident_fold_tail`: a masked 64-byte load a step, folded to 16 bytes by xor, one step for names to
+96 bytes), behind a branch that names of 32 bytes or fewer, nearly all, don't take: they hash as before, and so keep
+their slots. Every site that hashes a name for the table, the macro filter or the raw functions' table takes the one
+helper, `tape_ident_name_hash`, and the growth's rehash folds the same bytes from the table's copy of the name.
+`tape_ident_first32` also clamps its length to 32: `_bzhi_u32` reads its index's low byte alone, so a name of 256 or
+4,096 bytes read none of its first 32, and since the slots compare bytes 0 to 15 by that key and the rest from byte
+16, two such names differing in their first 16 bytes were one. `test-tape` interns families of each shape and checks
+every name's id after the table's growths and how far each sits from its hash's slot.
+
 **The grown table's pages.** The table starts at 8,192 slots for a small main file and doubles at 60% load: each of
 the RAD Debugger's units grows it three times, to 65,536 slots (`raddbg_main.c` four times, to 131,072). The first
 table's pages are populated by one `MADV_POPULATE_WRITE`, since a lookup reads a slot before a name is written there
