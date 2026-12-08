@@ -78,7 +78,11 @@ over sparse 4 GiB and 16 GiB mappings. A seven-block function with a phi, calls
 and an unreachable block must verify with a dominator tree at interval scales 1
 and 65,536 (packed and unpacked intervals), and five planted cross-block uses in
 its extra array must each be the dominance error with the tree and none
-without.
+without. Functions of one-row
+blocks with no edges, at the 16-row batch's edges, and with one edge into or out of
+an edgeless batch (#4492), must verify and give CFG rows whose edge arrays are null
+where the function has no edges; the test checks no verdict or use list, so it stays
+outside the digests.
 
 The floating vector fixtures (#2806) check same-width signed and unsigned
 32- and 64-bit conversions, invalid lanes' transactional failure and FMA's

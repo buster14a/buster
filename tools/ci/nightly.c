@@ -3176,15 +3176,22 @@ static bool nightly_pending_status(NightlyStatus status)
     return status == NIGHTLY_STATUS_IN_FLIGHT || status == NIGHTLY_STATUS_READY || status == NIGHTLY_STATUS_PREPARING || status == NIGHTLY_STATUS_NEEDS_PREPARATION || status == NIGHTLY_STATUS_BISECTING;
 }
 
-// The state an admitted snapshot run is paired with (#4428): the latest earlier state whose comprehensive run completed,
-// so that one pair compares every state between them, the whole day's merges. -1 where there is none (the first
-// cycle), and the worker pairs it with its first parent.
+// The state an admitted snapshot run is paired with (#4428): the latest earlier state whose comprehensive run
+// completed, so that one pair compares every state between them, the whole day's merges. -1 where there is none (the
+// first cycle), and the worker pairs it with its first parent. So too where a code state between them has a worker
+// without probes (#4476): a move in that span could never be bisected. On 9 December 2026 the latest such state was a
+// week back, 400 first-parent states before the first that measures probes; its pair would move, and its bisection
+// would end naming the whole week. The first pair then starts the legacy boundary at the snapshot's first parent
+// instead.
 static int64_t nightly_snapshot_base(const NightlyStates* states, const NightlyState* target)
 {
     int64_t base = -1;
-    for (int64_t i = target - states->items - 1; i >= 0 && base < 0; i -= 1)
+    bool bisectable = true;
+    for (int64_t i = target - states->items - 1; i >= 0 && base < 0 && bisectable; i -= 1)
     {
-        base = states->items[i].full ? i : -1;
+        const NightlyState* state = &states->items[i];
+        base = state->full ? i : -1;
+        bisectable = state->full || state->worker_probes || !state->code;
     }
     return base;
 }
@@ -5249,6 +5256,17 @@ static void nightly_test_plan(NightlyTest* test)
         nightly_scenario_plan(paired, opening);
         snprintf(line, sizeof(line), "dispatch\tsnapshot\tadmit\t%s\t20261104.900.1.admit\t%s\t%s\n", paired->states.items[5].sha, paired->states.items[5].sha, paired->states.items[3].sha);
         nightly_expect(test, nightly_has(paired, line), "an admitted snapshot is paired with the latest earlier comprehensively measured state, not a targeted one");
+        // A state between them whose worker measures no probes (#4476): a move there couldn't be bisected, so the
+        // snapshot is paired with its first parent. A state that changes no code doesn't count.
+        paired->states.items[2].worker_probes = false;
+        paired->states.items[4].worker_probes = false;
+        paired->states.items[4].code = false;
+        nightly_scenario_plan(paired, opening);
+        nightly_expect(test, nightly_has(paired, line), "a state without probes before the base, or one without code between, leaves the pair as it was");
+        paired->states.items[4].code = true;
+        nightly_scenario_plan(paired, opening);
+        snprintf(line, sizeof(line), "dispatch\tsnapshot\tadmit\t%s\t20261104.900.1.admit\t%s\t-\n", paired->states.items[5].sha, paired->states.items[5].sha);
+        nightly_expect(test, nightly_has(paired, line), "a code state without probes between the latest comprehensive state and the snapshot pairs it with its first parent");
         nightly_scenario_free(paired);
     }
     // A hardware run in flight: wait, admit nothing.

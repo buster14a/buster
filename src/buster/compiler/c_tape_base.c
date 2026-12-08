@@ -55,7 +55,8 @@ typedef enum TapeKind
     TAPE_END = 0,          // past a window's last token: tape_refill has more, or leaves TAPE_EOF
     TAPE_EOF,              // the unit's end
     TAPE_IDENT,            // data: the identifier's id (TapeIdents)
-    TAPE_INT,              // data: the value of a constant of type int that fits 31 bits (decimal, octal, hex, character)
+    TAPE_INT,              // data: the value of a constant of type int that fits 31 bits (decimal, octal, hex, character;
+                           // not a hexadecimal, octal or binary one at a narrower type's edge: TAPE_INT_PATTERN)
     TAPE_NUMBER,           // data: index into Tape.numbers, every other arithmetic constant
     TAPE_STRING,           // data: index into Tape.strings, one string literal (adjacent ones are separate tokens)
 
@@ -173,8 +174,18 @@ typedef enum TapeKind
     TAPE_PRAGMA_LOOP,      // #pragma clang loop: data its hints (tape_loop_hints_combine); a loop must follow (#3820)
     TAPE_PRAGMA_WEAK,      // #pragma weak: data the name's identifier, or the alias's where TAPE_PRAGMA_WEAK_ALIAS follows (#4248)
     TAPE_PRAGMA_WEAK_ALIAS, // after TAPE_PRAGMA_WEAK, for #pragma weak ALIAS = TARGET: data the target's identifier
+    TAPE_PRAGMA_FP,        // a floating-point pragma (STDC's, clang fp, float_control): data what it sets, BUSTER_TAPE_FP_*
+                           // (front_pragma_fp, tape_cc_pragma_fp; #4248)
+    TAPE_PRAGMA_NONNULL,   // #pragma clang assume_nonnull: data 1 for begin, 0 for end (front_pragma_nonnull; #4248)
+    TAPE_PRAGMA_VISIBILITY, // #pragma GCC visibility: data the pushed BUSTER_TAPE_VISIBILITY_*, or 0 for a pop
+                           // (front_pragma_visibility, tape_cc_pragma_visibility; #4248)
     TAPE_RAW_BYTES,        // data: index into Tape.raw_bytes; comma-terminated 0x00..0xff byte-array run (#3743)
     TAPE_RAW_FUNC,         // data: index into Tape.raw_funcs; deferred system-header static inline nodebug fn (#3743)
+    TAPE_INT_PATTERN,      // data: the value, as TAPE_INT's, of a hexadecimal, octal or binary int at a narrower type's
+                           // edge, 0x80 to 0xff or 0x8000 to 0xffff (BUSTER_TAPE_BIT_PATTERN_EDGE): a bit pattern, whose
+                           // conversion to a signed type of its width clang keeps quiet (BUSTER_TAPE_NUMBER_BIT_PATTERN).
+                           // Every reader of a TAPE_INT reads it as one (BUSTER_TAPE_KIND_INT); the mark rides with the
+                           // token through macros, windows and pipes, as its kind (#4406)
 
     TAPE_KIND_COUNT,
     // Kinds from here to 255 are the front's own (a macro's name, `#`, `##`, a placemarker); the generator never sees one.
@@ -183,12 +194,15 @@ typedef enum TapeKind
 
 _Static_assert(TAPE_KIND_COUNT <= TAPE_FRONT_FIRST, "the public kinds fit below the front's own");
 
-// #pragma clang loop's hints, three bits for each of its seven categories (vectorize, interleave, unroll,
-// unroll_and_jam, distribute, vectorize_predicate, pipeline): bit 3c a state given (enable, disable, ...), 3c + 1 a
+// Whether a kind is an int constant's, its value the token's data: a TAPE_INT or a TAPE_INT_PATTERN.
+#define BUSTER_TAPE_KIND_INT(kind) ((kind) == TAPE_INT || (kind) == TAPE_INT_PATTERN)
+
+// #pragma clang loop's hints, three bits for each of its eight categories (vectorize, interleave, unroll,
+// unroll_and_jam, distribute, vectorize_predicate, pipeline, licm): bit 3c a state given (enable, disable, ...), 3c + 1 a
 // count, 3c + 2 the state disable. Two sets of one loop's hints joined: clang's error where a category's state or count
 // comes twice (duplicate directives), or a state and a count together where the category is unroll's or
 // unroll_and_jam's or the state is disable (incompatible directives). `refused` says so (#3820).
-#define BUSTER_TAPE_LOOP_STATES 0x49249u
+#define BUSTER_TAPE_LOOP_STATES 0x249249u
 static inline uint32_t tape_loop_hints_combine(uint32_t a, uint32_t b, bool* refused)
 {
     const uint32_t joined = a | b;
@@ -201,6 +215,28 @@ static inline uint32_t tape_loop_hints_combine(uint32_t a, uint32_t b, bool* ref
     return joined;
 }
 _Static_assert(TAPE_STAR_ASSIGN - TAPE_STAR == TAPE_PIPE_ASSIGN - TAPE_PIPE, "the compound assignments follow the binary operators' order");
+
+// A TAPE_PRAGMA_FP token's data (#4248): what the pragma sets. The environment's access (FENV_ACCESS) and the exceptions'
+// strictness (clang fp exceptions, float_control except) each with a bit that says it is set and one with its value;
+// the evaluation method (clang fp eval_method: double or extended, neither for source) with a bit that says it is set;
+// float_control's push and pop. A pragma of none of these (contraction, the complex range, precise on) is a token for
+// its place alone. The generator's state (tape_cc_fp_runtime, tape_cc_fp_eval) keeps the values' bits, in a byte.
+// A TAPE_PRAGMA_VISIBILITY token's data (#4248): the visibility pushed (internal is hidden's in the object, as clang
+// writes it), 0 for a pop.
+#define BUSTER_TAPE_VISIBILITY_DEFAULT 1u
+#define BUSTER_TAPE_VISIBILITY_HIDDEN 2u
+#define BUSTER_TAPE_VISIBILITY_PROTECTED 3u
+
+#define BUSTER_TAPE_FP_SET_ENV 0x01u
+#define BUSTER_TAPE_FP_ENV 0x02u
+#define BUSTER_TAPE_FP_SET_STRICT 0x04u
+#define BUSTER_TAPE_FP_STRICT 0x08u
+#define BUSTER_TAPE_FP_PUSH 0x10u
+#define BUSTER_TAPE_FP_POP 0x20u
+#define BUSTER_TAPE_FP_EVAL_DOUBLE 0x40u
+#define BUSTER_TAPE_FP_EVAL_EXTENDED 0x80u
+#define BUSTER_TAPE_FP_EVAL (BUSTER_TAPE_FP_EVAL_DOUBLE | BUSTER_TAPE_FP_EVAL_EXTENDED)
+#define BUSTER_TAPE_FP_SET_EVAL 0x100u
 
 // A kind's spelling, for dumps and tests (a keyword's first spelling; a class's name in angle brackets).
 static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
@@ -318,8 +354,12 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_PRAGMA_LOOP] = "#pragma clang loop",
     [TAPE_PRAGMA_WEAK] = "#pragma weak",
     [TAPE_PRAGMA_WEAK_ALIAS] = "#pragma weak's target",
+    [TAPE_PRAGMA_FP] = "#pragma STDC FENV_ACCESS",
+    [TAPE_PRAGMA_NONNULL] = "#pragma clang assume_nonnull",
+    [TAPE_PRAGMA_VISIBILITY] = "#pragma GCC visibility",
     [TAPE_RAW_BYTES] = "<raw-bytes>",
     [TAPE_RAW_FUNC] = "<raw-func>",
+    [TAPE_INT_PATTERN] = "<int>",
 };
 
 // Every spelling of every keyword, in GNU C17: the identifier table starts with them, each slot's kind the keyword's.
@@ -690,9 +730,10 @@ static inline __mmask8 tape_lanes8(uint32_t left)
 }
 
 // A name's first 32 bytes, zero past its end (bytes past it aren't read). The first 16 are its key, the slot's.
+// _bzhi_u32 takes its index's low byte alone: a name of 256 or 4,096 bytes read none (#4375, as #4219).
 static inline __m256i tape_ident_first32(const uint8_t* text, uint32_t length)
 {
-    return _mm256_maskz_loadu_epi8((__mmask32)_bzhi_u32(UINT32_MAX, length), text);
+    return _mm256_maskz_loadu_epi8((__mmask32)_bzhi_u32(UINT32_MAX, length < 32u ? length : 32u), text);
 }
 
 // Fold bytes 0..15 with bytes 16..31 by xor (for len <= 16 this is bytes 0..15 unchanged).
@@ -706,6 +747,33 @@ static inline __m128i tape_ident_fold(__m256i first32)
 static inline uint32_t tape_ident_hash(__m128i folded, uint32_t length)
 {
     return (uint32_t)_mm_crc32_u64(_mm_crc32_u64(length, (uint64_t)_mm_cvtsi128_si64(folded)), (uint64_t)_mm_extract_epi64(folded, 1));
+}
+
+// `folded` with a name's bytes past its first 32 xored in, 64 bytes a masked load folded to 16 (names of 32 bytes or
+// fewer read nothing more). Without them, names that shared their first 32 bytes and their length all hashed alike and
+// every lookup of one walked the chain of all of them: quadratic in generated code's numbered names (#4375).
+static inline __m128i tape_ident_fold_tail(__m128i folded, const uint8_t* text, uint32_t length)
+{
+    for (uint32_t at = 32; at < length; at += 64u)
+    {
+        const uint32_t left = length - at;
+        const __m512i v = _mm512_maskz_loadu_epi8(left < 64u ? _bzhi_u64(~UINT64_C(0), left) : ~UINT64_C(0), text + at);
+        const __m256i half = _mm256_xor_si256(_mm512_castsi512_si256(v), _mm512_extracti64x4_epi64(v, 1));
+        folded = _mm_xor_si128(folded, _mm_xor_si128(_mm256_castsi256_si128(half), _mm256_extracti128_si256(half, 1)));
+    }
+    return folded;
+}
+
+// The hash of a whole name, given its first 32 bytes (tape_ident_first32): every site that hashes a name into the
+// identifier table, or a table or filter keyed by the same hash, uses this one.
+static inline uint32_t tape_ident_name_hash(__m256i first32, const uint8_t* text, uint32_t length)
+{
+    __m128i folded = tape_ident_fold(first32);
+    if (__builtin_expect(length > 32u, 0))
+    {
+        folded = tape_ident_fold_tail(folded, text, length);
+    }
+    return tape_ident_hash(folded, length);
 }
 
 #define BUSTER_TAPE_MADV_POPULATE_WRITE 23 // MADV_POPULATE_WRITE (Linux 5.14), which older headers don't name
@@ -781,9 +849,9 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
             {
                 const uint32_t k = _tzcnt_u32(names);
                 const uint32_t length = block[k].length;
-                const __mmask16 rest = (__mmask16)_bzhi_u32(0xffffu, length > 16u ? length - 16u : 0u);
+                const __mmask16 rest = (__mmask16)_bzhi_u32(0xffffu, length > 32u ? 16u : length > 16u ? length - 16u : 0u);
                 const __m128i folded = _mm_xor_si128(_mm_loadu_si128((const __m128i*)block[k].name), _mm_maskz_loadu_epi8(rest, idents->bytes + block[k].text + 16u));
-                hashes[k] = tape_ident_hash(folded, length);
+                hashes[k] = tape_ident_hash(length > 32u ? tape_ident_fold_tail(folded, idents->bytes + block[k].text, length) : folded, length);
             }
             for (uint32_t names = occupied; names != 0; names &= names - 1u)
             {
@@ -900,7 +968,7 @@ static inline __attribute__((always_inline)) TapeSlot* tape_intern_slot(TapeIden
 {
     const __m256i first32 = tape_ident_first32(text, length);
     const __m128i key = _mm256_castsi256_si128(first32);
-    const uint32_t at = tape_ident_hash(tape_ident_fold(first32), length) & idents->mask & ~1u;
+    const uint32_t at = tape_ident_name_hash(first32, text, length) & idents->mask & ~1u;
     TapeSlot* const pair = idents->slots + at;
     const uint32_t d0 = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
     const uint32_t d1 = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
@@ -960,7 +1028,7 @@ static inline __attribute__((always_inline)) const TapeSlot* tape_ident_find_slo
         const __m256i first32 = tape_ident_first32(text, length);
         const __m128i key = _mm256_castsi256_si128(first32);
         const uint32_t mask = idents->mask;
-        const uint32_t at = tape_ident_hash(tape_ident_fold(first32), length) & mask & ~1u;
+        const uint32_t at = tape_ident_name_hash(first32, text, length) & mask & ~1u;
         const TapeSlot* const pair = idents->slots + at;
         const uint32_t d0 = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
         const uint32_t d1 = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
@@ -1060,7 +1128,7 @@ static bool tape_idents_keywords(TapeIdents* idents, bool gnu, bool c23)
             const __m256i v = tape_ident_first32((const uint8_t*)kw->text, kw->length);
             const __m128i c = _mm256_castsi256_si128(v);
             keys[j] = c;
-            const uint32_t h = tape_ident_hash(_mm_xor_si128(c, _mm256_extracti128_si256(v, 1)), kw->length);
+            const uint32_t h = tape_ident_name_hash(v, (const uint8_t*)kw->text, kw->length);
             hashes[j] = h;
             _mm_prefetch((const char*)(slots + (h & pmask)), _MM_HINT_T0);
         }
@@ -1133,6 +1201,13 @@ typedef enum TapeNumberType
 
 // An integer zero from a character literal keeps its spelling kind for pointer comparisons.
 #define BUSTER_TAPE_NUMBER_NULL_CHAR UINT32_MAX
+// A nonzero integer constant written in hexadecimal, octal or binary: a bit pattern, whose conversion to a signed type of
+// as many bits as its value needs clang keeps quiet (its isSameWidthConstantConversion; `char c = 0xe2` is quiet,
+// `char c = 226` -Wconstant-conversion). A long's or a long long's is marked so in its TapeNumber's text; an int that a
+// narrower type's width would hold so, 0x80 to 0xff and 0x8000 to 0xffff (BUSTER_TAPE_BIT_PATTERN_EDGE), is a
+// TAPE_INT_PATTERN token instead, and any other int can't be one a conversion of its width changes.
+#define BUSTER_TAPE_NUMBER_BIT_PATTERN (UINT32_MAX - 1u)
+#define BUSTER_TAPE_BIT_PATTERN_EDGE(value) (((value) >> 7) == 1u || ((value) >> 15) == 1u)
 
 typedef struct TapeNumber TapeNumber;
 struct TapeNumber

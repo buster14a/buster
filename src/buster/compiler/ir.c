@@ -3413,7 +3413,10 @@ static __attribute__((noinline, aligned(64))) IrError ir_cfg_validated(const IrF
         {
             memset(seen, 0xff, (uint64_t)blocks * 4);
         }
-        for (uint32_t first = 0; first < blocks; first += BUSTER_IR_VECTOR_COUNT)
+        // A function with no edges has null edge arrays: ir_allocate_written takes no memory for a zero count. Its batches
+        // have nothing to place, and their masked stores would address those nulls; a masked store with an empty mask to
+        // an unmapped address takes a microcode assist on the 9700X (#4492), so the batches are skipped.
+        for (uint32_t first = 0; edges != 0 && first < blocks; first += BUSTER_IR_VECTOR_COUNT)
         {
             const uint32_t count = blocks - first < BUSTER_IR_VECTOR_COUNT ? blocks - first : BUSTER_IR_VECTOR_COUNT;
             const IrBlockExits batch = exits[first / BUSTER_IR_VECTOR_COUNT];
