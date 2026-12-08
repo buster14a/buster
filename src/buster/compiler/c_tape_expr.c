@@ -2623,13 +2623,30 @@ static void tape_cc_popcount(TapeCC* cc, uint32_t reg, bool wide)
 // Whether a pointer retyped from `from` to `to` (both pointers) points to a wider or more aligned type than `from`'s
 // pointee: such a cast can hide the object's width or alignment from an atomic builtin reaching it (#4377). A void
 // pointer's object is unknown, as clang's alignment warning doesn't know it, and a retyping that keeps the pointee's
-// size and alignment (a qualifier's, a typedef's) hides nothing.
+// size and alignment (a qualifier's, a typedef's) hides nothing. A record's object isn't judged: the path doesn't carry
+// the alignment of the container a member's address came from (the RAD Debugger's AlignType(16) lists, whose
+// unions lnk.c compare-exchanges as `__int128`), so it keeps its earlier trust there (narrower than clang's warning).
 static __attribute__((noinline)) bool tape_cc_widens_pointee(const TapeCC* cc, uint32_t from, uint32_t to)
 {
     const uint32_t source = tape_cc_pointee(cc, from);
     const uint32_t target = tape_cc_pointee(cc, to);
-    return !tape_cc_void_pointer(cc, from) &&
+    const uint32_t source_class = tape_cc_class(cc, source);
+    return !tape_cc_void_pointer(cc, from) && source_class != TAPE_CLASS_RECORD &&
            (tape_cc_size(cc, target) > tape_cc_size(cc, source) || tape_cc_align(cc, target) > tape_cc_align(cc, source));
+}
+
+// Whether the value `v` is a builtin call's first argument, the object of an atomic one: clang judges the alignment of
+// that operand alone, not of a compare-exchange's expected and desired pointers (the RAD Debugger's lnk.c casts
+// `&old_head` to `__int128 *`, #4377).
+static __attribute__((noinline)) bool tape_cc_builtin_object_argument(const TapeCC* cc, const TapeValue* v)
+{
+    const TapeOp* op = cc->otop;
+    while (op > cc->ops && op->kind != TAPE_OP_CALL && op->kind != TAPE_OP_BASE)
+    {
+        op -= 1;
+    }
+    const TapeValue* const callee = cc->values + op->a;
+    return op->kind == TAPE_OP_CALL && callee->kind == TAPE_VALUE_BUILTIN && v == callee + 1;
 }
 
 // An atomic builtin's `size`-byte object, its arguments made: the path leaves for the full pipeline's alignment
@@ -4250,7 +4267,8 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                     // A pointer retyped to a wider or more aligned pointee may hide its object's width or alignment
                     // (`(long *)&i`, #4377): an atomic builtin reaching it counts as underaligned since its name
                     // (tape_cc_atomic_operand).
-                    cc->underaligned_members += (uint32_t)(from == TAPE_CLASS_PTR && to == TAPE_CLASS_PTR && tape_cc_widens_pointee(cc, v->type, op.a));
+                    cc->underaligned_members += (uint32_t)(from == TAPE_CLASS_PTR && to == TAPE_CLASS_PTR && tape_cc_widens_pointee(cc, v->type, op.a) &&
+                                                           tape_cc_builtin_object_argument(cc, v));
                     tape_cc_convert(cc, v, from, op.a);
                     // A cast to the type a value has already leaves it in memory, but no object (`&(int)i`,
                     // `(int)i = 1`, #3820): marked without a branch.
