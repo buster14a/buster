@@ -18418,6 +18418,15 @@ static int check_driver_tape_left(int status, const char* reason, const char* pa
 // The tape path's request for a unit of a command (#3743): what the command's options, its include search and its
 // predefines' text give it, the same for each of its units. Its caller adds the unit's files, the callbacks' own
 // state and the compile's switches.
+// Standard input's text for the tape path (#4251, CTapeRequest.input_text), where `path` is the command's "-" and the
+// driver has read it (PPOptions.stdin_ready), its length in *length; NULL for any other input.
+static const char* check_driver_tape_stdin(const PPOptions* options, const char* path, uint32_t* length)
+{
+    const bool standard = options->stdin_ready && path != NULL && strcmp(path, "-") == 0 && options->stdin_source.length <= UINT32_MAX;
+    *length = standard ? (uint32_t)options->stdin_source.length : 0;
+    return standard ? (const char*)options->stdin_source.pointer : NULL;
+}
+
 static CTapeRequest check_driver_tape_request(const PPOptions* options, const PPSearchDirectories* search, const char* predefines, uint32_t predefines_length,
                                               uint32_t flt_eval_method, bool unwind_tables, bool quiet)
 {
@@ -18497,10 +18506,13 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // For single-TU --tape compiles to an object file, back driver option parsing and predefines with borrowed stack
     // arenas and defer the three 64 GB reservations (and 16 TB pool setup) until the full pipeline is actually entered
     // (#3743). A link and -S keep the reservations: the path puts a link's object, and -S's copy of the object and its
-    // text, on `arena` and `scratch`, a unit's size that a stack buffer leaves to the full pipeline (#4473).
+    // text, on `arena` and `scratch`, a unit's size that a stack buffer leaves to the full pipeline (#4473); so does a
+    // command that reads standard input.
     bool tape_hint = getenv("BUSTER_TAPE") != NULL && strcmp(getenv("BUSTER_TAPE"), "0") != 0;
     bool compile_only = false;
     bool assembly = false;
+    // Standard input's text goes on `arena` too, more than a stack buffer holds (#4251): a "-" (or -o -'s) keeps them.
+    bool standard = false;
     uint64_t arg_bytes = 0;
     for (int i = 0; i < count; i += 1)
     {
@@ -18510,9 +18522,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         }
         compile_only = compile_only || c_option_is(arguments[i], "-c");
         assembly = assembly || c_option_is(arguments[i], "-S");
+        standard = standard || strcmp(arguments[i], "-") == 0;
         arg_bytes += strlen(arguments[i]) + 1u;
     }
-    const bool lean_arenas = tape_hint && compile_only && !assembly && !BUSTER_SANITIZER_RESOURCES && (warm_directory == NULL || warm_directory[0] == 0) &&
+    const bool lean_arenas = tape_hint && compile_only && !assembly && !standard && !BUSTER_SANITIZER_RESOURCES && (warm_directory == NULL || warm_directory[0] == 0) &&
                              warm_flags == 0 && count <= 128 && arg_bytes <= 8192u && getenv("BUSTER_NO_DIRECT") == NULL;
     _Alignas(64) uint8_t lean_arena_buf[65536];
     _Alignas(64) uint8_t lean_scratch_buf[131072];
@@ -19643,8 +19656,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         const bool tape_command =
             (emit_object || link) && !(emit_assembly && assembly_intel) && !no_tape &&
             getenv("BUSTER_NO_TAPE") == NULL && getenv("SOURCE_DATE_EPOCH") == NULL &&
-            !options.stdin_ready &&
-            (output == NULL || strcmp(output, "-") != 0 || emit_assembly) &&
+            (!link || output == NULL || strcmp(output, "-") != 0) &&
             !scalar && !verify && !check_transitions && !dump && !dump_static && (!source_rows || tape_asked) &&
             !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !node_bodies &&
             !node_window && !node_window_constants && !node_window_assignments && !default_path_checked &&
@@ -19731,6 +19743,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 CTapeRequest tape_request = check_driver_tape_request(&options, &tape_search, predef_buf, predef_len, flt_eval_method, unwind_tables, quiet);
                 tape_request.input_path = path;
                 tape_request.output_path = output;
+                // Standard input (#4251): its text, read already; "-" names the default output, -.o.
+                tape_request.input_text = check_driver_tape_stdin(&options, path, &tape_request.input_length);
                 tape_request.release = release;
                 tape_request.huge_way = !release ? (arena_pages_unadvised ? 2u : 1u) : 0u;
                 tape_request.tape_pipe = tape_pipe;

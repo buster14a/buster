@@ -103,7 +103,12 @@ typedef struct CTapeRequest CTapeRequest;
 struct CTapeRequest
 {
     const char* input_path;
-    const char* output_path;         // NULL -> default <basename>.o in current directory
+    const char* output_path;         // NULL -> default <basename>.o in current directory; "-" standard output (#4251)
+    // Standard input's text (#4251), read by the driver, in place of input_path's file, which then only names the
+    // default output ("-": -.o); the unit's main file is "<stdin>" (__FILE__, __BASE_FILE__, its debug information) and
+    // no dependency rule lists it. NULL: input_path's file.
+    const char* input_text;
+    uint32_t input_length;
     const char* predefines_text;     // built-in predefines buffer (when predefines_path == NULL)
     uint32_t predefines_length;
     uint32_t flt_eval_method;        // the builtin __FLT_EVAL_METHOD__'s value, with either predefines (#3577)

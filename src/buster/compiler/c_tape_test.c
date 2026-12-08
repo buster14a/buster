@@ -8093,6 +8093,173 @@ static bool tape_test_gate_options(TapeTestPaths* paths, const char* tape_log)
     return ok && passed;
 }
 
+// tape_test_driver's command in `directory`, standard input from the file `in` and standard output to the file `out`
+// (each NULL: the test's own), standard error to /dev/null.
+static int tape_test_driver_at(char* const* arguments, int count, const char* tape_log, const char* directory, const char* in, const char* out)
+{
+    int status = -1;
+    fflush(NULL);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        const int input = in != NULL ? open(in, O_RDONLY) : 0;
+        const int output = out != NULL ? open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644) : 1;
+        const int quiet = open("/dev/null", O_WRONLY);
+        const bool ready = input >= 0 && output >= 0 && quiet >= 0 && dup2(input, 0) == 0 && dup2(output, 1) == 1 && dup2(quiet, 2) == 2 && chdir(directory) == 0 &&
+                           setenv("BUSTER_TEST_TAPE_BAILS", tape_log, 1) == 0 && unsetenv("BUSTER_NO_TAPE") == 0 && unsetenv("SOURCE_DATE_EPOCH") == 0;
+        const int code = ready ? main_source_command_pooled(count, (char**)arguments) : 127;
+        fflush(NULL);
+        _exit(code & 0xff);
+    }
+    int waited = 0;
+    if (child > 0 && waitpid(child, &waited, 0) == child && WIFEXITED(waited))
+    {
+        status = WEXITSTATUS(waited);
+    }
+    return status;
+}
+
+// Standard input and -o - (#4251): a -c of standard input's text, its object -.o by default, and a -c whose object
+// goes to standard output are the path's, with what the full pipeline writes besides: the unit is "<stdin>" to
+// __FILE__ and __BASE_FILE__, a quoted #include is looked for in the directory the command runs in, and a dependency
+// rule is the full pipeline's bytes (stdin's lists nothing; -o -'s target is "-"). The object of -o - is the file's,
+// byte for byte, and each object runs.
+static bool tape_test_standard_streams(const char* tape_log)
+{
+    char directory[] = "/tmp/buster-tape-streams-XXXXXX";
+    bool ok = mkdtemp(directory) != NULL;
+    char source[96];
+    char header[96];
+    char object[96];
+    char captured[96];
+    char default_object[96];
+    char rules[2][96];
+    snprintf(source, sizeof(source), "%s/unit.c", directory);
+    snprintf(header, sizeof(header), "%s/near.h", directory);
+    snprintf(object, sizeof(object), "%s/unit.o", directory);
+    snprintf(captured, sizeof(captured), "%s/captured.o", directory);
+    snprintf(default_object, sizeof(default_object), "%s/-.o", directory);
+    snprintf(rules[0], sizeof(rules[0]), "%s/tape.d", directory);
+    snprintf(rules[1], sizeof(rules[1]), "%s/full.d", directory);
+    static const char text[] = "#include \"near.h\"\nlong run(long x) { return x + NEAR + sizeof(__FILE__) + 10 * sizeof(__BASE_FILE__); }\n";
+    static const char near[] = "#define NEAR 100\n";
+    ok = ok && tape_test_write(source, text, sizeof(text) - 1) && tape_test_write(header, near, sizeof(near) - 1);
+    // run(5): 5 + 100 + sizeof("<stdin>") + 10 * sizeof("<stdin>"), or the file's name's sizes.
+    const int64_t from_stdin = 5 + 100 + 8 + 80;
+    const int64_t from_file = 5 + 100 + (int64_t)strlen(source) + 1 + 10 * ((int64_t)strlen(source) + 1);
+    static const struct
+    {
+        const char* name;
+        bool from_stdin;       // the source on standard input ("-x c -"), else its path
+        bool to_stdout;        // -o -, else -o unit.o (or, from standard input without rule, the default -.o)
+        bool rule;             // -MD -MF, compared with the full pipeline's
+    } cases[] = {
+        { "standard input, -.o", true, false, false },
+        { "standard input, -o unit.o -MD", true, false, true },
+        { "a file, -o -", false, true, false },
+        { "a file, -o - -MD", false, true, true },
+        { "standard input, -o -", true, true, false },
+    };
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        bool passed = true;
+        uint8_t* rule_text[2] = { NULL, NULL };
+        uint64_t rule_size[2] = { 0, 0 };
+        for (uint32_t side = 0; side < (cases[i].rule ? 2u : 1u); side += 1)
+        {
+            char* arguments[16] = { (char*)"buster", (char*)"-c" };
+            int count = 2;
+            if (side == 1)
+            {
+                arguments[count++] = (char*)"--no-tape";
+            }
+            if (cases[i].from_stdin)
+            {
+                arguments[count++] = (char*)"-x";
+                arguments[count++] = (char*)"c";
+                arguments[count++] = (char*)"-";
+            }
+            else
+            {
+                arguments[count++] = source;
+            }
+            if (cases[i].to_stdout || cases[i].rule || !cases[i].from_stdin)
+            {
+                arguments[count++] = (char*)"-o";
+                arguments[count++] = cases[i].to_stdout ? (char*)"-" : object;
+            }
+            if (cases[i].rule)
+            {
+                arguments[count++] = (char*)"-MD";
+                arguments[count++] = (char*)"-MF";
+                arguments[count++] = rules[side];
+            }
+            arguments[count] = NULL;
+            (void)unlink(object);
+            (void)unlink(captured);
+            (void)unlink(default_object);
+            const int status = tape_test_driver_at(arguments, count, tape_log, directory, cases[i].from_stdin ? source : NULL, cases[i].to_stdout ? captured : NULL);
+            bool logged = false;
+            const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+            const char* const written = cases[i].to_stdout ? captured : cases[i].rule || !cases[i].from_stdin ? object : default_object;
+            uint64_t size = 0;
+            uint8_t* const bytes = tape_test_read(written, &size);
+            const bool by_tape = bytes != NULL && memmem(bytes, (size_t)size, "buster tape", 11) != NULL;
+            bool side_passed = status == 0 && bytes != NULL && (side == 1 || (by_tape && lines == 0));
+            if (!side_passed)
+            {
+                fprintf(stderr, "test-tape: standard streams, %s%s: status %d, the object %s, %u lines of the tape path's reasons\n", cases[i].name, side == 1 ? " (--no-tape)" : "",
+                        status, bytes == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+            }
+            else if (side == 0)
+            {
+                side_passed = tape_test_call(bytes, size, cases[i].name, 5, cases[i].from_stdin ? from_stdin : from_file);
+            }
+            if (side_passed && side == 0 && cases[i].to_stdout && !cases[i].from_stdin)
+            {
+                // The same command with -o unit.o: the same bytes.
+                char* again[] = { (char*)"buster", (char*)"-c", source, (char*)"-o", object, NULL };
+                uint64_t file_size = 0;
+                uint8_t* const file = tape_test_driver_at(again, 5, tape_log, directory, NULL, NULL) == 0 ? tape_test_read(object, &file_size) : NULL;
+                side_passed = file != NULL && file_size == size && memcmp(file, bytes, (size_t)size) == 0;
+                (void)tape_test_log_lines(tape_log, NULL, &logged);
+                if (!side_passed)
+                {
+                    fprintf(stderr, "test-tape: standard streams, %s: the object isn't -o unit.o's\n", cases[i].name);
+                }
+                free(file);
+            }
+            free(bytes);
+            passed = passed && side_passed;
+            if (cases[i].rule)
+            {
+                rule_text[side] = tape_test_read(rules[side], &rule_size[side]);
+            }
+        }
+        if (passed && cases[i].rule)
+        {
+            passed = rule_text[0] != NULL && rule_text[1] != NULL && rule_size[0] == rule_size[1] && memcmp(rule_text[0], rule_text[1], (size_t)rule_size[0]) == 0;
+            if (!passed)
+            {
+                fprintf(stderr, "test-tape: standard streams, %s: the rule isn't the full pipeline's: \"%.*s\" against \"%.*s\"\n", cases[i].name, (int)rule_size[0],
+                        rule_text[0] != NULL ? (const char*)rule_text[0] : "", (int)rule_size[1], rule_text[1] != NULL ? (const char*)rule_text[1] : "");
+            }
+        }
+        free(rule_text[0]);
+        free(rule_text[1]);
+        (void)unlink(rules[0]);
+        (void)unlink(rules[1]);
+        ok = ok && passed;
+    }
+    (void)unlink(source);
+    (void)unlink(header);
+    (void)unlink(object);
+    (void)unlink(captured);
+    (void)unlink(default_object);
+    (void)rmdir(directory);
+    return ok;
+}
+
 // #4196: a volatile object is accessed once, at its own width, wherever its value is taken (C17 6.7.3p7): discarded,
 // narrowed, tested, passed, an operand of `!`, `?:`, `,`, `&&`, `||` or a statement expression, a member, a
 // bit-field. A program's result can't tell (a narrower read gives the same one), so the test counts its accesses.
@@ -10289,6 +10456,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_target_features(&paths, tape_log);
         driver = driver && tape_test_no_builtin(&paths, tape_log);
         driver = driver && tape_test_gate_options(&paths, tape_log);
+        driver = driver && tape_test_standard_streams(tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);

@@ -5843,7 +5843,8 @@ static void front_builtin_object(TapeFront* F, const FrontMacro* macro, const Fr
         }
         case FRONT_BUILTIN_BASE_FILE:
         {
-            front_string_token(F, (const uint8_t*)F->request->input_path, (uint32_t)strlen(F->request->input_path), flags, &tok);
+            const char* const main_name = tape_request_main_name(F->request);
+            front_string_token(F, (const uint8_t*)main_name, (uint32_t)strlen(main_name), flags, &tok);
             break;
         }
         case FRONT_BUILTIN_DATE:
@@ -14796,10 +14797,14 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
     tape->arena = arena;
     tape->names = &tape->idents;
     bool ok = request != NULL && request->input_path != NULL;
-    // The main file: its size sets the tables' first sizes, and its mapping is the span's start.
-    const int main_fd = ok ? open(request->input_path, O_RDONLY | O_CLOEXEC) : -1;
+    // The main file: its size sets the tables' first sizes, and its mapping is the span's start. Standard input's text
+    // (#4251) is copied there, a file of no device and inode (no file the unit includes is it).
+    const bool main_text = ok && request->input_text != NULL;
+    const int main_fd = ok && !main_text ? open(request->input_path, O_RDONLY | O_CLOEXEC) : -1;
     struct stat status;
-    ok = ok && main_fd >= 0 && fstat(main_fd, &status) == 0 && S_ISREG(status.st_mode) && (uint64_t)status.st_size < (UINT64_C(1) << 29);
+    memset(&status, 0, sizeof(status));
+    status.st_size = main_text ? (off_t)request->input_length : 0;
+    ok = ok && (main_text || (main_fd >= 0 && fstat(main_fd, &status) == 0 && S_ISREG(status.st_mode))) && (uint64_t)status.st_size < (UINT64_C(1) << 29);
     const uint64_t main_size = ok ? (uint64_t)status.st_size : 0;
     arena->huge = !request->avoid_huge_pages && main_size >= BUSTER_TAPE_LARGE_UNIT;
     // The identifier table's first size: a slot for each 160 bytes of the main file. For sqlite3.c that is 65,536
@@ -14819,7 +14824,11 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         span = (uint8_t*)(((uintptr_t)span + BUSTER_FRONT_HUGE - 1u) & ~(uintptr_t)(BUSTER_FRONT_HUGE - 1u));
         const uint64_t main_offset = BUSTER_TAPE_PAGE;
         const uint64_t heap_start = (main_offset + main_size + BUSTER_FRONT_TEXT_PAD + BUSTER_FRONT_HUGE - 1u) & ~(BUSTER_FRONT_HUGE - 1u);
-        if (main_size != 0)
+        if (main_size != 0 && main_text)
+        {
+            memcpy(span + main_offset, request->input_text, main_size);
+        }
+        else if (main_size != 0)
         {
             ok = mmap(span + main_offset, main_size, PROT_READ, MAP_PRIVATE | MAP_FIXED, main_fd, 0) != MAP_FAILED;
         }
@@ -14990,8 +14999,8 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
     // The unit's texts, entered last first: the main file at the bottom of the stack, the predefines on top.
     if (ok)
     {
-        const uint32_t path_length = (uint32_t)strlen(request->input_path);
-        const uint32_t info = front_info_add(F, (const uint8_t*)request->input_path, path_length, UINT32_MAX, 0, false);
+        const char* const main_name = tape_request_main_name(request);
+        const uint32_t info = front_info_add(F, (const uint8_t*)main_name, (uint32_t)strlen(main_name), UINT32_MAX, 0, false);
         ok = info != UINT32_MAX;
         if (ok)
         {

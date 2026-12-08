@@ -102,6 +102,19 @@ mov rbp, rsp` (`tape_cc_function`), which is what they ask. `test-tape`'s `tape_
 refused options' commands write nothing and log no reason, and a frame pointer's command is the path's, each
 function with its frame, and runs.
 
+Standard input (`-x c -`) and `-o -` are the path's too (#4251). The driver hands it standard input's text
+(`CTapeRequest.input_text`), the unit's main file `<stdin>` to `__FILE__`, `__BASE_FILE__` and its debug
+information, its quoted includes looked for where the command runs, its object `-.o` by default and its dependency
+rule the full pipeline's, which lists nothing for it; `-o -` writes the object to standard output, the file's bytes
+(`tape_object_write`). A link's `-o -` stays the full pipeline's. A command that reads standard input keeps the
+driver's arenas under `--tape` (its text doesn't fit the lean ones). `test-tape`'s `tape_test_standard_streams`
+compiles both ways, with and without `-MD`, against the full pipeline's rules, and runs the objects.
+
+```sh
+./build/compiler -c -x c - < file.c                 # -.o
+./build/compiler -c file.c -o - | llvm-objdump -d -
+```
+
 A `-c` of several inputs sends each of its C source files to the path on the
 lane that takes the unit (#3817's step 2, [the driver's
 paths](driver.md#a-plain--cs-paths-3820)): a unit's object is its plain `-c`'s,

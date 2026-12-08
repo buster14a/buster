@@ -1067,7 +1067,7 @@ static int tape_object_copy(const TapeCompiled* compiled, const CTapeRequest* re
     return bytes != NULL && at == image->file_size ? 0 : -1;
 }
 
-// The finished object written to `path` with one writev: 0, or -1 on an output error. The file is opened without
+// The finished object written to `path` (standard output for "-") with one writev: 0, or -1 on an output error. The file is opened without
 // O_TRUNC and cut to its length after the write: truncating an existing object first costs the file system the
 // release of its blocks before they are written again (1.7 ms against 0.23 ms for 2 MB on the 9700X's btrfs).
 static int tape_object_write(const TapeCompiled* compiled, const char* path)
@@ -1078,16 +1078,18 @@ static int tape_object_write(const TapeCompiled* compiled, const char* path)
     {
         struct iovec vectors[BUSTER_TAPE_ELF_VECTORS];
         memcpy(vectors, image->vectors, (size_t)image->vector_count * sizeof(struct iovec));
-        const int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+        // "-" is standard output (#4251), which stays open, written from where it stands (and a file it names, cut there).
+        const bool standard = strcmp(path, "-") == 0;
+        const int fd = standard ? STDOUT_FILENO : open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
         if (fd >= 0)
         {
             status = tape_elf_write_all(fd, vectors, image->vector_count) ? 0 : -1;
             struct stat st;
-            if (status == 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && (uint64_t)st.st_size != image->file_size && ftruncate(fd, (off_t)image->file_size) != 0)
+            if (status == 0 && !standard && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && (uint64_t)st.st_size != image->file_size && ftruncate(fd, (off_t)image->file_size) != 0)
             {
                 status = -1;
             }
-            if (close(fd) != 0)
+            if (!standard && close(fd) != 0)
             {
                 status = -1;
             }

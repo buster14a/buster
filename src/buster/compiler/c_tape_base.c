@@ -560,6 +560,12 @@ static bool tape_huge_span(void* start, uint64_t bytes, uint8_t way)
 
 #define BUSTER_TAPE_PAGE UINT64_C(4096)
 
+// The unit's main file's name (#4251): "<stdin>" for standard input's text, as clang names it, else the input's path.
+static inline const char* tape_request_main_name(const CTapeRequest* request)
+{
+    return request->input_text != NULL ? "<stdin>" : request->input_path;
+}
+
 static bool tape_arena_init(TapeArena* arena, uint64_t bytes)
 {
     void* const base = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
