@@ -681,10 +681,9 @@ _Static_assert(sizeof(TapeSlot) == 32u, "an identifier slot is half a cache line
 typedef struct TapeIdents TapeIdents;
 struct TapeIdents
 {
-    TapeSlot* slots;       // capacity of them, a power of two; linear probing
-    TapeSlot* other;       // the span the table grows into next
-    uint32_t other_used;
-    TapeSlot* spare;       // while the first table is the caller's block: the span the second growth takes
+    TapeSlot* slots;       // capacity of them, a power of two; linear probing. Grown in place once in a span of its own
+    TapeSlot* spare;       // while the first table is the caller's block: the span the first growth moves it to
+    TapeSlot* aside;       // a span a growth sets names aside in (tape_idents_grow)
     uint32_t* slot_of;     // id -> its slot's index
     uint64_t* name_of;     // id -> its name's offset in `bytes` and, above it, its length, written once with the
                            // name: only once the front runs on a thread of its own (c_tape_pipe.c, from the names
@@ -794,10 +793,10 @@ static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t firs
     TapeSlot* const span = (TapeSlot*)tape_arena_span_huge(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
     idents->slots = first != NULL ? first : span;
     idents->spare = first != NULL ? span : NULL;
-    idents->other = (TapeSlot*)tape_arena_span_huge(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
+    idents->aside = (TapeSlot*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
     idents->slot_of = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint32_t));
     idents->bytes = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_IDENT_BYTES_MAX);
-    const bool ok = span != NULL && idents->other != NULL && idents->slot_of != NULL && idents->bytes != NULL;
+    const bool ok = span != NULL && idents->aside != NULL && idents->slot_of != NULL && idents->bytes != NULL;
     if (ok)
     {
         idents->capacity = capacity;
@@ -815,59 +814,166 @@ static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t firs
     return ok;
 }
 
+// The hash of a slot's name, as tape_ident_name_hash makes it from the name's text: the slot's first 16 bytes and the
+// text past them.
+static inline uint32_t tape_ident_slot_hash(const TapeIdents* idents, const TapeSlot* slot)
+{
+    const uint32_t length = slot->length;
+    const __mmask16 rest = (__mmask16)_bzhi_u32(0xffffu, length > 32u ? 16u : length > 16u ? length - 16u : 0u);
+    const __m128i folded = _mm_xor_si128(_mm_loadu_si128((const __m128i*)slot->name), _mm_maskz_loadu_epi8(rest, idents->bytes + slot->text + 16u));
+    return tape_ident_hash(length > 32u ? tape_ident_fold_tail(folded, idents->bytes + slot->text, length) : folded, length);
+}
+
+// The most regions a growth makes: the first table's 1,024 slots grown to BUSTER_TAPE_IDENT_GROWN at once.
+#define BUSTER_TAPE_IDENT_REGIONS 64u
+_Static_assert(BUSTER_TAPE_IDENT_GROWN / 1024u <= BUSTER_TAPE_IDENT_REGIONS, "a growth's regions have their frontiers");
+
+// The table grown to capacity slots (#4371). The grown table is regions of the old one's size, and a name's new home is
+// its old home in the region its hash's next bits pick. Once the table is in a span of its own it grows in place: the
+// first region is the old table, the others are new pages after it, and only they are populated. The old table is read
+// in order, its names hashed 16 slots at a time; a name whose home stays in the first region stays where it is or moves
+// back into a slot that a name before it left, and the others are written to the new regions. (A growth copied every
+// name into the other of two spans, cleared and populated anew, probing it at the name's hash: a miss a name once the
+// tables left the caches, 230 cycles a name on a Zen 4 at 320,000 names. A doubling now writes about half the names
+// and populates only the new half of the table.)
+//
+// The old table's names reach each region in nearly the order of their homes, so each new region is written as a
+// stream; its frontier is how far it has been written, and a slot past it is empty without a read (it would be cold). A
+// name whose home is behind it probes in the lines just written. In place, a name of the first region takes its slot's
+// place among those before it, which the walk has already moved, and never reaches a slot after its own: no name
+// passes over one that the walk will move later. Two kinds of names would, and are set aside (`aside`) and put in their
+// places last, when every other name is: the old table's run of names at its start, before its first empty slot, which
+// may have wrapped around its end, and a name whose probe would wrap around the new table's end.
 static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
 {
     const uint32_t old_capacity = idents->capacity;
     bool ok = old_capacity < BUSTER_TAPE_IDENT_SLOTS_MAX;
     const uint32_t target_min = idents->grown_way == BUSTER_TAPE_HUGE_NONE ? BUSTER_TAPE_IDENT_GROWN : (old_capacity < 8192u ? 16384u : BUSTER_TAPE_IDENT_GROWN);
     const uint32_t capacity = old_capacity < target_min ? target_min : old_capacity * 2u;
-    TapeSlot* const slots = idents->other;
-    uint32_t used = idents->other_used;
-    if (ok && idents->grown_way != BUSTER_TAPE_HUGE_NONE && (uint64_t)capacity * sizeof(TapeSlot) >= BUSTER_TAPE_HUGE_PAGE)
+    const bool in_place = idents->spare == NULL;
+    TapeSlot* const slots = in_place ? idents->slots : idents->spare;
+    const uint32_t fresh = in_place ? old_capacity : 0u;
+    if (ok && idents->grown_way != BUSTER_TAPE_HUGE_NONE && (uint64_t)(capacity - fresh) * sizeof(TapeSlot) >= BUSTER_TAPE_HUGE_PAGE)
     {
         idents->grown_way = idents->grown_way == BUSTER_TAPE_HUGE_UNREAD ? tape_huge_way() : idents->grown_way;
-        ok = tape_huge_span(slots, (uint64_t)capacity * sizeof(TapeSlot), idents->grown_way);
-        used = idents->grown_way == BUSTER_TAPE_HUGE_PLAIN ? 0u : used;
+        ok = tape_huge_span(slots + fresh, (uint64_t)(capacity - fresh) * sizeof(TapeSlot), idents->grown_way);
     }
     if (ok)
     {
+        // The new regions' pages, never written: populated at once, as a probe reads a slot before a name is written
+        // there and each page would fault twice.
+        (void)madvise(slots + fresh, (uint64_t)(capacity - fresh) * sizeof(TapeSlot), BUSTER_TAPE_MADV_POPULATE_WRITE);
         const uint32_t mask = capacity - 1u;
+        const uint32_t shift = _tzcnt_u32(old_capacity);
+        const uint32_t regions = capacity >> shift;
         const TapeSlot* const old_slots = idents->slots;
-        if (used != 0)
+        uint32_t* const slot_of = idents->slot_of;
+        TapeSlot* const aside = idents->aside;
+        uint32_t frontier[BUSTER_TAPE_IDENT_REGIONS];
+        for (uint32_t r = 0; r < regions; r += 1u)
         {
-            memset(slots, 0, (uint64_t)used * sizeof(TapeSlot));
+            frontier[r] = r << shift;
         }
-        (void)madvise(slots + used, (uint64_t)(capacity - used) * sizeof(TapeSlot), BUSTER_TAPE_MADV_POPULATE_WRITE);
+        // In place, the first region is the old table, read where it is: no slot of it is known empty.
+        frontier[0] = in_place ? UINT32_MAX : 0u;
         const __m512i id_words = _mm512_setr_epi32(4, 12, 20, 28, 36, 44, 52, 60, 68, 76, 84, 92, 100, 108, 116, 124);
-        for (uint32_t base = 0; base < old_capacity; base += 16u)
+        // The old table's first empty slot (it has one: it is at most 60% full), and the run of names before it set
+        // aside: in place their slots are emptied.
+        uint32_t empty = 0;
+        uint32_t empties = 0;
+        for (uint32_t base = 0; empties == 0; base += 16u)
+        {
+            const __m512i ids = _mm512_i32gather_epi32(id_words, (const void*)(old_slots + base), 4);
+            empties = (uint32_t)_mm512_testn_epi32_mask(ids, ids);
+            empty = base + _tzcnt_u32(empties);
+        }
+        memcpy(aside, old_slots, (uint64_t)empty * sizeof(TapeSlot));
+        if (in_place)
+        {
+            memset(slots, 0, (uint64_t)empty * sizeof(TapeSlot));
+        }
+        uint32_t set_aside = empty;
+        // In place a name that moves empties its old slot; a copy leaves the old table as it is. What isn't written to
+        // the table goes to `spill`.
+        TapeSlot spill;
+        const __m256i zero = _mm256_setzero_si256();
+        for (uint32_t base = empty & ~15u; base < old_capacity; base += 16u)
         {
             const TapeSlot* const block = old_slots + base;
             const __m512i ids = _mm512_i32gather_epi32(id_words, (const void*)block, 4);
-            const uint32_t occupied = (uint32_t)_mm512_test_epi32_mask(ids, ids);
+            // (The first block's slots before the empty one are set aside.)
+            const uint32_t before = base == (empty & ~15u) ? _bzhi_u32(0xffffu, empty & 15u) : 0u;
+            const uint32_t occupied = (uint32_t)_mm512_test_epi32_mask(ids, ids) & ~before;
             uint32_t hashes[16];
+            _Alignas(64) uint32_t places[16];
+            _mm512_store_si512(places, _mm512_setzero_si512());
             for (uint32_t names = occupied; names != 0; names &= names - 1u)
             {
                 const uint32_t k = _tzcnt_u32(names);
-                const uint32_t length = block[k].length;
-                const __mmask16 rest = (__mmask16)_bzhi_u32(0xffffu, length > 32u ? 16u : length > 16u ? length - 16u : 0u);
-                const __m128i folded = _mm_xor_si128(_mm_loadu_si128((const __m128i*)block[k].name), _mm_maskz_loadu_epi8(rest, idents->bytes + block[k].text + 16u));
-                hashes[k] = tape_ident_hash(length > 32u ? tape_ident_fold_tail(folded, idents->bytes + block[k].text, length) : folded, length);
+                hashes[k] = tape_ident_slot_hash(idents, block + k);
             }
+            uint32_t placed = 0;
             for (uint32_t names = occupied; names != 0; names &= names - 1u)
             {
                 const uint32_t k = _tzcnt_u32(names);
+                const TapeSlot moved = block[k];
+                const uint32_t self = in_place ? base + k : UINT32_MAX;
                 uint32_t at = hashes[k] & mask & ~1u;
-                at += slots[at].id != 0;
-                while (slots[at].id != 0)
+                bool probing = true;
+                while (probing)
                 {
-                    at = (at + 1u) & mask;
+                    const uint32_t region = at >> shift;
+                    const uint32_t front = frontier[region];
+                    if (at >= front)
+                    {
+                        frontier[region] = at + 1u;
+                        probing = false;
+                    }
+                    else if (slots[at].id == 0 || at == self)
+                    {
+                        probing = false;
+                    }
+                    else if (at == mask)
+                    {
+                        at = UINT32_MAX;
+                        probing = false;
+                    }
+                    else
+                    {
+                        at += 1u;
+                    }
                 }
-                slots[at] = block[k];
-                idents->slot_of[block[k].id] = at;
+                // A name that stays isn't written: its line is left clean.
+                const bool stays = at == self;
+                _mm256_storeu_si256((__m256i*)(in_place && !stays ? slots + self : &spill), zero);
+                if (at != UINT32_MAX)
+                {
+                    *(stays ? &spill : slots + at) = moved;
+                    places[k] = at;
+                    placed |= UINT32_C(1) << k;
+                }
+                else
+                {
+                    aside[set_aside] = moved;
+                    set_aside += 1u;
+                }
             }
+            // The ids' slots, for the names that moved.
+            const __m512i at_lanes = _mm512_load_si512(places);
+            const __mmask16 moved_lanes = _mm512_mask_cmpneq_epi32_mask((__mmask16)placed, at_lanes, _mm512_add_epi32(_mm512_set1_epi32((int32_t)base), _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)));
+            _mm512_mask_i32scatter_epi32(slot_of, in_place ? moved_lanes : (__mmask16)placed, ids, at_lanes, 4);
         }
-        idents->other = idents->spare != NULL ? idents->spare : idents->slots;
-        idents->other_used = idents->spare != NULL ? 0u : old_capacity;
+        // The names set aside, put in their places now that every other name is in its own.
+        for (uint32_t i = 0; i < set_aside; i += 1u)
+        {
+            uint32_t at = tape_ident_slot_hash(idents, aside + i) & mask & ~1u;
+            while (slots[at].id != 0)
+            {
+                at = (at + 1u) & mask;
+            }
+            slots[at] = aside[i];
+            slot_of[aside[i].id] = at;
+        }
         idents->spare = NULL;
         idents->slots = slots;
         idents->capacity = capacity;

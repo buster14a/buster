@@ -724,6 +724,35 @@ insertions one at a time would make, with the pair's first slot or its second ta
 mispredictions fall by 21 K to 42 K and their user cycles by 0.2% to 0.7% over eight placements, the five by 0.3%
 ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-lines-3743-2026-12-01)).
 
+**Growth in place (#4371).** Past the RAD Debugger's sizes, a unit that keeps making names spent 15 to 43% of its user
+cycles growing the table (a Zen 4 at 80,000 to 320,000 names): each growth copied every name into the other of two
+spans, cleared and populated anew, and probed it at the name's hash, a miss a name once the tables left the caches. Now
+the first growth moves the table out of the front's heap into a span of its own, and each later one grows it in place
+(`tape_idents_grow`). The grown table is regions of the old one's size (two, or up to 64 when a small first table grows
+to 65,536 slots), the old table is the first of them, and only the new ones' pages are populated. The old table is read
+16 slots at a time as before; a name whose home stays in the first region stays where it is or moves back into a slot a
+name before it left, without a write when it stays, and the others go to the new regions, each written as a stream: a
+region's frontier says how far it has been written, and a slot past it is empty without a read of its cold line. The run
+of names at the old table's start, before its first empty slot, and any name whose probe would wrap around the grown
+table's end are set aside and put back last, so that no name's probe passes over a slot the walk empties later. The
+table is no longer the one insertions one at a time would make, but each name is found from its home as before, and the
+objects are the same bytes. `test-tape` plants names that wrap around the end of each table before it grows, for each
+origin of the first table and each way of huge pages.
+
+In a cloud VM (an Intel Xeon at 2.3 GHz, no hardware counters, a shared host: informational, and **not the 9700X**),
+`rdtsc` around the growths of a unit of N enumerators (names of 32 bytes or fewer), medians of 11 interleaved
+compiles, against main before #4498:
+
+| names | growth before | in place | |
+| ---: | ---: | ---: | ---: |
+| 160,000 | 34.1 M | 24.5 M | -28% |
+| 320,000 | 73.2 M | 59.5 M | -19% |
+| 640,000 | 158.1 M | 131.2 M | -17% |
+| 320,000 `int gN;` | 73.9 M | 65.6 M | -11% |
+
+Populating the pages, a third to two fifths of a growth before, fell by about 30%. Not measured: the 9700X, and the
+RAD Debugger's units (three or four growths of 65,536 slots or fewer).
+
 **Names' slots fetched ahead.** In a unit of headers the table is 2 to 4 MB, past the second-level cache, and a
 lookup's pair of slots is at a hashed place: the load of its first slot's length was 7% of the lexer's samples in
 `metagen_main.c`. The lexer's loop over a call's names now makes each name's hash eight names before its lookup and

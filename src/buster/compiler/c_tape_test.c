@@ -7946,6 +7946,119 @@ static bool tape_test_ident_hash(void)
     return ok;
 }
 
+// The text of the identifier growth test's name `index`: of 3 to 47 bytes, so that the hash reads the bytes past the
+// slot's 16 for some (tape_ident_slot_hash) and past the first 32 for others.
+static uint32_t tape_test_idents_name(char* text, uint32_t index)
+{
+    static const char* const forms[] = {
+        "n%u",
+        "a_name_of_some_length_%u",
+        "a_name_whose_bytes_reach_well_past_the_first_32_%u",
+    };
+    const int length = snprintf(text, 64, forms[index % 3u], index);
+    return length > 0 ? (uint32_t)length : 0u;
+}
+
+// The identifier table, grown (#4371): every name found where it was interned, with its id, after each growth. Before
+// each growth the test plants names whose home is the old table's last pair and the grown table's last too, so that
+// the old table's run at its start wraps around its end (the names a growth sets aside) and those names wrap around
+// the grown table's end as they are put back. Each origin of the first table (the caller's block, which the first
+// growth leaves, and a span of the table's own, grown in place from the start) and each way of huge pages.
+static bool tape_test_idents_growth(void)
+{
+    static const uint8_t ways[] = {
+        BUSTER_TAPE_HUGE_NONE,
+        BUSTER_TAPE_HUGE_ASK,
+        BUSTER_TAPE_HUGE_PLAIN,
+    };
+    const uint32_t names = 200000;
+    char text[64];
+    bool ok = true;
+    for (uint32_t run = 0; run < 2u * sizeof(ways) && ok; run += 1u)
+    {
+        const bool block = run % 2u == 0;
+        TapeArena arena;
+        TapeIdents table;
+        bool made = tape_arena_init(&arena, UINT64_C(1) << 30);
+        arena.huge_way = ways[run / 2u];
+        TapeSlot* const first = made && block ? (TapeSlot*)tape_arena_span(&arena, 1024u * sizeof(TapeSlot)) : NULL;
+        made = made && (!block || first != NULL) && tape_idents_init(&table, &arena, 1024u, first, true);
+        uint32_t* const ids = made ? (uint32_t*)tape_arena_span(&arena, (uint64_t)names * 2u * sizeof(uint32_t)) : NULL;
+        uint32_t* const planted = made ? (uint32_t*)tape_arena_span(&arena, (uint64_t)names * sizeof(uint32_t)) : NULL;
+        ok = ids != NULL && planted != NULL;
+        uint32_t interned = 0;
+        uint32_t plants = 0;
+        uint32_t growths = 0;
+        uint32_t candidate = 0;
+        uint32_t planted_for = 0;
+        for (uint32_t i = 0; i < names && ok; i += 1u)
+        {
+            // Plant ten names for the next growth, while there is room before it.
+            const uint32_t capacity = table.capacity;
+            const uint32_t target_min = table.grown_way == BUSTER_TAPE_HUGE_NONE ? BUSTER_TAPE_IDENT_GROWN : (capacity < 8192u ? 16384u : BUSTER_TAPE_IDENT_GROWN);
+            const uint32_t grown_mask = (capacity < target_min ? target_min : capacity * 2u) - 1u;
+            for (uint32_t p = 0; p < 10u && planted_for != capacity && table.count + 12u < table.limit && ok; p += 1u)
+            {
+                uint32_t length = 0;
+                bool searching = true;
+                while (searching)
+                {
+                    candidate += 1u;
+                    length = tape_test_idents_name(text, names + candidate);
+                    const uint32_t hash = tape_ident_name_hash(tape_ident_first32((const uint8_t*)text, length), (const uint8_t*)text, length);
+                    searching = (hash & grown_mask & ~1u) != grown_mask - 1u;
+                }
+                const uint32_t id = tape_intern(&table, text, length);
+                ok = id == table.count;
+                planted[plants] = names + candidate;
+                ids[names + plants] = id;
+                plants += 1u;
+                planted_for = p == 9u ? capacity : planted_for;
+            }
+            const uint32_t length = tape_test_idents_name(text, i);
+            const uint32_t id = tape_intern(&table, text, length);
+            ok = ok && id == table.count;
+            ids[i] = id;
+            interned = i + 1u;
+            // After a growth, and at the end: every name so far.
+            const bool grew = table.capacity != capacity;
+            growths += grew ? 1u : 0u;
+            for (uint32_t j = 0; j < interned + plants && ok && (grew || i + 1u == names); j += 1u)
+            {
+                const uint32_t index = j < interned ? j : planted[j - interned];
+                const uint32_t want = j < interned ? ids[j] : ids[names + j - interned];
+                const uint32_t name_length = tape_test_idents_name(text, index);
+                const TapeSlot* const slot = table.slots + table.slot_of[want];
+                const bool found = tape_ident_find(&table, (const uint8_t*)text, name_length) == want && slot->id == want && slot->length == name_length &&
+                                   memcmp(table.bytes + slot->text, text, name_length) == 0;
+                if (!found)
+                {
+                    fprintf(stderr, "test-tape: the identifier table's growth: %s (id %u) is lost at %u slots after %u growths (the first table %s, huge pages' way %u)\n", text, want, table.capacity,
+                            growths, block ? "the caller's" : "its own", ways[run / 2u]);
+                }
+                ok = found;
+            }
+        }
+        // As many names as ids, each once.
+        uint32_t occupied = 0;
+        for (uint32_t at = 0; at < table.capacity && ok; at += 1u)
+        {
+            occupied += table.slots[at].id != 0 ? 1u : 0u;
+        }
+        if (ok && (occupied != table.count || growths < 4u))
+        {
+            fprintf(stderr, "test-tape: the identifier table's growth: %u slots taken for %u names, %u growths\n", occupied, table.count, growths);
+            ok = false;
+        }
+        if (!made)
+        {
+            fprintf(stderr, "test-tape: the identifier table's growth: no memory\n");
+        }
+        tape_arena_destroy(&arena);
+    }
+    return ok;
+}
+
 static int run_c_tape_unit_tests(int argc, char** argv)
 {
     bool ok = true;
@@ -7977,6 +8090,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     if (started)
     {
         ok = tape_test_ident_hash();
+        ok = tape_test_idents_growth() && ok;
         ok = tape_test_narrow_call(&paths) && ok;
         ok = tape_test_fp_pragmas(&paths) && ok;
         ok = tape_test_fp_constant_p(&paths) && ok;
@@ -8780,7 +8894,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     }
     // The tables that grow, in units of small main files: their spans are of base pages, and a grown table of a huge
     // page or more takes huge pages the way the compile does (#3743). The identifier table grows three times, from its
-    // block in the front's heap to 65,536 slots in one span, 131,072 in the other and 262,144 in the first again, for
+    // block in the front's heap to 65,536 slots in a span of its own, then in place to 131,072 and 262,144 (#4371), for
     // the 111,110 names that macros paste. The tape grows past its first room of 49,152 tokens: the generator holds a
     // local array's initializer of 40,000 elements, about 80,000 tokens, to count it. Each unit is compiled at the
     // path's windows and at others, each way of huge pages and none: every object the same. (No windows of one token:
