@@ -2340,8 +2340,9 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
 // member loads, not before), a thin archive's member missing, and a member that isn't an object; a script that doesn't
 // parse, a -l name no directory has, a missing file and an unknown option. Then page edges: each input given to the
 // resolution in memory, ending at a PROT_NONE page: every prefix of an object and of an archive, and the object with
-// each byte set to 0, 0xff and a random value, which each path must resolve alike or refuse alike, without reading
-// past the end (a read there faults).
+// each byte set to 0, 0xff and a random value, and after a whole object a prefix of one and one whose section table
+// lies across or past its end (the header pass's lookahead, #4393), which each path must resolve alike or refuse
+// alike, without reading past the end (a read there faults).
 
 // Room for an input that ends at a page's end, before a PROT_NONE page.
 typedef struct ForeignTestEdge ForeignTestEdge;
@@ -3340,6 +3341,47 @@ static bool foreign_test_edges(const char* directory, uint64_t seed, Arena* aren
         foreign_test_expect(&tally, foreign_test_given(names, inputs, 2, &failure, arena), "the paths differ", detail);
         prefixes += 1;
     }
+    uint64_t lookaheads = 0;
+    for (uint64_t length = 0; mapped && length <= sizeof(Elf64_Ehdr) + sizeof(Elf64_Shdr) && length <= object.length; length += 1)
+    {
+        // The header pass reads the next object's e_shoff and e_shnum while it reads an object (#4393): a whole object,
+        // then a prefix of one that may end within its file header.
+        memcpy(edge.end - length, object.pointer, length);
+        const char* names[] = { "whole.o", "edge.o" };
+        const String8 inputs[] = {
+            object,
+            { (char*)edge.end - length, length },
+        };
+        ForeignFailure failure;
+        char detail[64];
+        snprintf(detail, sizeof(detail), "a prefix of %llu bytes after an object", (unsigned long long)length);
+        foreign_test_expect(&tally, foreign_test_given(names, inputs, 2, &failure, arena), "the paths differ", detail);
+        lookaheads += 1;
+    }
+    // The next object's section table placed where its first batch would cross the file's end, or past it, or with
+    // e_shnum 0: the lookahead asks for no lines outside the file, and the object's own pass refuses it alike.
+    const uint64_t shoffs[] = { object.length - sizeof(Elf64_Shdr), object.length - 1, object.length, object.length + 1, UINT64_MAX - 63, UINT64_MAX };
+    const uint16_t shnums[] = { 0, 1, BUSTER_IMPORT_BATCH, UINT16_MAX };
+    for (uint32_t o = 0; mapped && object.length >= sizeof(Elf64_Ehdr) && o < BUSTER_ARRAY_LENGTH(shoffs); o += 1)
+    {
+        for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(shnums); c += 1)
+        {
+            uint8_t* next = edge.end - object.length;
+            memcpy(next, object.pointer, object.length);
+            memcpy(next + offsetof(Elf64_Ehdr, e_shoff), &shoffs[o], sizeof(shoffs[o]));
+            memcpy(next + offsetof(Elf64_Ehdr, e_shnum), &shnums[c], sizeof(shnums[c]));
+            const char* names[] = { "whole.o", "edge.o" };
+            const String8 inputs[] = {
+                object,
+                { (char*)next, object.length },
+            };
+            ForeignFailure failure;
+            char detail[96];
+            snprintf(detail, sizeof(detail), "e_shoff %llu, e_shnum %u after an object", (unsigned long long)shoffs[o], (unsigned)shnums[c]);
+            foreign_test_expect(&tally, foreign_test_given(names, inputs, 2, &failure, arena), "the paths differ", detail);
+            lookaheads += 1;
+        }
+    }
     for (uint64_t at = 0; mapped && at < object.length; at += 1)
     {
         for (uint32_t kind = 0; kind < 3; kind += 1)
@@ -3358,7 +3400,7 @@ static bool foreign_test_edges(const char* directory, uint64_t seed, Arena* aren
             changes += 1;
         }
     }
-    printf("page edges: %llu prefixes, %llu changed bytes\n", (unsigned long long)prefixes, (unsigned long long)changes);
+    printf("page edges: %llu prefixes, %llu lookaheads, %llu changed bytes\n", (unsigned long long)prefixes, (unsigned long long)lookaheads, (unsigned long long)changes);
     foreign_test_edge_release(&edge);
     foreign_test_edge_release(&second);
     return foreign_test_report(&tally);

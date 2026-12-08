@@ -77,9 +77,9 @@
 //     foreign_name_libraries and foreign_shadow_named.
 //   - The first round: foreign_first_round.
 //   - The parse: foreign_thin_member, foreign_member_bytes, foreign_check_tables, foreign_headers_exact,
-//     foreign_headers_vector, foreign_object_headers, foreign_class, foreign_symbol_exact, foreign_symbols_refusal,
-//     foreign_symbols_vector, foreign_library_symbols, foreign_fill_symbols, foreign_object_groups,
-//     foreign_partitions, foreign_round_columns and foreign_parse.
+//     foreign_prefetch_sections, foreign_prefetch_objects, foreign_headers_vector, foreign_object_headers,
+//     foreign_class, foreign_symbol_exact, foreign_symbols_refusal, foreign_symbols_vector, foreign_library_symbols,
+//     foreign_fill_symbols, foreign_object_groups, foreign_partitions, foreign_round_columns and foreign_parse.
 //   - The exchange: foreign_partition, foreign_records_vector, foreign_count_items, foreign_exchange_items and
 //     foreign_exchange.
 //   - Resolution and archive members: the tables (foreign_entry, foreign_group_entry), foreign_touch, foreign_fold,
@@ -2287,6 +2287,50 @@ static ImportResult foreign_headers_exact(ForeignObject* object, Arena* arena)
 // How far ahead of the header pass the section names are asked for, in sections: with 16 to 64 the pass took 5.8 to
 // 7.0 ms of #4273's 129 C++ objects' 357,000 sections on one lane of the 7940HS, and 9.7 to 10.5 ms without.
 #define BUSTER_FOREIGN_NAME_PREFETCH (4 * BUSTER_IMPORT_BATCH)
+// How far ahead of the header pass the section headers are asked for, in sections (#4393): a 4 KB page of them, which
+// is where the stream prefetchers stop, and twice the names' distance, so that the headers the names' lookahead reads
+// arrived four batches before.
+#define BUSTER_FOREIGN_HEADER_PREFETCH (2 * BUSTER_FOREIGN_NAME_PREFETCH)
+// How many of the next object's section headers are asked for while an object's headers are read: all of an object of
+// a few sections, and the first batch of a larger one, whose own pass asks for the rest.
+#define BUSTER_FOREIGN_OBJECT_PREFETCH BUSTER_IMPORT_BATCH
+
+// Asks for the lines of section headers `from` to `to` (excluded) of the table at `table`, a line per header: with the
+// table 8-aligned and not 64-aligned, each header's tail is the next one's first line, and the last one's the
+// adjacent-line prefetcher's.
+static void foreign_prefetch_sections(const char* table, uint32_t from, uint32_t to)
+{
+    for (uint32_t i = from; i < to; i += 1)
+    {
+        _mm_prefetch(table + (uint64_t)i * sizeof(Elf64_Shdr), _MM_HINT_T0);
+    }
+}
+
+// Asks for what the header pass reads first of the objects after object `id`, up to `end` (excluded) (#4393): the file
+// header of the one after the next, and the first section headers of the next, whose file header was asked for an
+// object ago, from its e_shoff and e_shnum, within its bytes. An object whose bytes aren't known yet (a lazy archive's
+// member, a thin archive's) is skipped; one whose header lies outside them too, its own pass failing it.
+static void foreign_prefetch_objects(const Foreign* foreign, uint32_t id, uint32_t end)
+{
+    const uint32_t next = id + 1;
+    const uint32_t after = id + 2;
+    if (after < end && foreign->objects[after].bytes.length >= sizeof(Elf64_Ehdr))
+    {
+        _mm_prefetch(foreign->objects[after].bytes.pointer, _MM_HINT_T0);
+    }
+    const String8 bytes = next < end ? foreign->objects[next].bytes : (String8){ 0 };
+    if (bytes.length >= sizeof(Elf64_Ehdr))
+    {
+        uint64_t offset;
+        uint16_t sections;
+        memcpy(&offset, bytes.pointer + offsetof(Elf64_Ehdr, e_shoff), sizeof(offset));
+        memcpy(&sections, bytes.pointer + offsetof(Elf64_Ehdr, e_shnum), sizeof(sections));
+        // An e_shnum of 0 (an object of 65,280 sections or more) gives no lines: its own pass asks for its first page.
+        const uint32_t asked = sections < BUSTER_FOREIGN_OBJECT_PREFETCH ? sections : BUSTER_FOREIGN_OBJECT_PREFETCH;
+        const bool within = offset <= bytes.length && (uint64_t)asked * sizeof(Elf64_Shdr) <= bytes.length - offset;
+        foreign_prefetch_sections(bytes.pointer + offset, 0, within ? asked : 0);
+    }
+}
 
 // The vector path: the header (import_elf_header) and names' table, then the sections eight at a time: each one's
 // contents within the file (but a NOBITS section's), and the symbol tables, extended index tables and relocation
@@ -2345,9 +2389,14 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
     // and what failed is told after it.
     uint32_t outside = 0;
     uint32_t first = 0;
+    // The first page of headers is asked for here, and each batch asks for the batch a page on (#4393): the batches
+    // otherwise waited on their headers' lines most of the pass's time. import_elf_header bounds the table by the file.
+    foreign_prefetch_sections(table, 0, count < BUSTER_FOREIGN_HEADER_PREFETCH ? count : BUSTER_FOREIGN_HEADER_PREFETCH);
     for (; room_made && outside == 0 && first < count; first += BUSTER_IMPORT_BATCH)
     {
         const uint32_t n = count - first < BUSTER_IMPORT_BATCH ? count - first : BUSTER_IMPORT_BATCH;
+        const uint32_t ahead = count - first > BUSTER_FOREIGN_HEADER_PREFETCH ? first + BUSTER_FOREIGN_HEADER_PREFETCH : count;
+        foreign_prefetch_sections(table, ahead, count - ahead < BUSTER_IMPORT_BATCH ? count : ahead + BUSTER_IMPORT_BATCH);
         // Section 0 is the null section.
         const uint32_t active = import_lane_mask(n) & (first == 0 ? 0xfe : 0xff);
         __m512i rows[BUSTER_IMPORT_BATCH];
@@ -2955,6 +3004,7 @@ static void foreign_parse(Foreign* foreign, uint32_t index, ForeignLane* lane)
     for (uint64_t i = objects.begin; i < objects.end; i += 1)
     {
         const uint32_t id = first_object + (uint32_t)i;
+        foreign_prefetch_objects(foreign, id, first_object + (uint32_t)objects.end);
         if (id != 0)
         {
             foreign_object_headers(foreign, id, lane);

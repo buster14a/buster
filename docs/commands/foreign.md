@@ -158,7 +158,10 @@ and every COMDAT group's fate.
   fail as `FOREIGN_ERROR_LANES`, with CPUs given and without;
 - page edges: inputs given in memory (`ForeignArgument.bytes`) ending at a
   `PROT_NONE` page: every prefix of an object and of an archive, and the object
-  with each byte set to 0, 0xff and a random value, each resolved by both paths
+  with each byte set to 0, 0xff and a random value, and after a whole object a
+  prefix of one up to its first section header and one whose `e_shoff` and
+  `e_shnum` put its table across or past its end (the header pass reads the
+  next object's while it reads one, #4393), each resolved by both paths
   alike or refused alike; a read past the end faults;
 - extended sections: an object made by hand of 65,527 sections, its global
   symbols in sections 65522 and 65521 through `SHN_XINDEX` (the values of
