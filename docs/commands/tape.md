@@ -120,7 +120,8 @@ compiles both ways, with and without `-MD`, against the full pipeline's rules, a
 (`tape_object_finish`), its alignment its value, but a static, weak or thread-local one's or one in a named section;
 an alias of one leaves, clang's error. With `-fvisibility=` a definition of external linkage without a visibility of
 its own (an attribute's or `#pragma GCC visibility`'s) takes the option's, its common symbol's too; a declaration
-keeps the default. `-S` prints a common symbol as `.comm` (`c_tape_assembly.c`). `test-tape`'s
+keeps the default. Under `-fPIC` such a definition is reached directly once it is defined, as clang's is; a use before
+the definition stays a GOT load, which the link relaxes. `-S` prints a common symbol as `.comm` (`c_tape_assembly.c`). `test-tape`'s
 `tape_test_layout_options` reads each symbol's section and visibility under six combinations and runs each program;
 its loader places common symbols and relaxes `REX_GOTPCRELX` loads, as a link does.
 

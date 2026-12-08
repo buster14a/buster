@@ -1288,12 +1288,21 @@ static inline uint32_t tape_cc_decay(TapeCC* cc, TapeValue* v)
     return cls;
 }
 
+// Whether an object of the unit's that -fvisibility= hides (#4251) is one no other module defines: one defined here (or
+// tentatively) without a visibility of its own, which position-independent code reaches directly, as clang's dso_local
+// definition is.
+static inline bool tape_cc_visibility_local(const TapeCC* cc, const TapeObjSym* symbol)
+{
+    return cc->compiled->default_visibility != 0 && (symbol->flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_TENTATIVE)) != 0 &&
+           (symbol->extra_flags & BUSTER_TAPE_SYM_VISIBLE) == 0;
+}
+
 // The address of a global as a value in `reg`: through the GOT for a symbol another module may define, in
 // position-independent code.
 static void tape_cc_global_address(TapeCC* cc, uint32_t reg, uint32_t sym, int32_t disp)
 {
     const TapeObjSym* const symbol = cc->compiled->syms + sym;
-    if (cc->pic && (symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_SECTION)) == 0)
+    if (cc->pic && (symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_SECTION)) == 0 && !tape_cc_visibility_local(cc, symbol))
     {
         tape_x_global(cc, 0x8b | BUSTER_TAPE_X_W, reg, sym, -4, R_X86_64_REX_GOTPCRELX);
         if (disp != 0)
