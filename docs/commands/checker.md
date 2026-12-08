@@ -1573,8 +1573,10 @@ table gives the `f` attribute, which the unit's language and options enable: `ch
 visible predecessor is checked as clang's `LazilyCreateBuiltin` checks it (`check_input_library_first_declaration`, from
 `check_input_bind_checked`). Clang declares the builtin only where the row's prototype decodes: a row without a type
 (`umask`), or one naming a `FILE`, `jmp_buf`, `sigjmp_buf` or `ucontext_t` the unit hasn't declared at file scope yet,
-declares none, and the declaration is silent here (clang's `-Wbuiltin-requires-header` for such a `FILE` row isn't given
-yet). Where it decodes, a function whose type the prototype doesn't accept is `-Wincompatible-library-redeclaration`, at
+declares none. Such a declaration of a `FILE` row, a function's or an object's, is clang's `-Wbuiltin-requires-header`
+("requires inclusion of the header <stdio.h>", #4426), at the name; a row with attribute `T` (`setjmp`, `getcontext`
+and their kin: every `jmp_buf`, `sigjmp_buf` and `ucontext_t` row) and a row without a type are silent. Where
+it decodes, a function whose type the prototype doesn't accept is `-Wincompatible-library-redeclaration`, at
 the name, with the note "'X' is a builtin with type T" (`CHECK_WARNING_NOTE_LIBRARY_BUILTIN`), T spelled from the row as
 an implicit declaration's type is (`cbuiltin_library_spell`: `__size_t`, the unit's `FILE` typedef and C99's `restrict`,
 then "(aka '...')" without them), rows with attribute `T` (setjmp and its kin) included; the declaration keeps its own
@@ -1594,6 +1596,7 @@ table and the cases around them: block-scope declarations, declarations without 
 warn, `sqrt()` doesn't, C23's `()` does), a compatible definition, `jmp_buf` and `FILE` declared or not, a row
 without a type, `va_list`, a thread-local object, GNU-only rows in and out of GNU mode, typedef'd function types, a second
 declaration, and the silent ones (compatible prototypes, static and block-scope objects, typedefs, `-fno-builtin`,
-`-ffreestanding`, `main` with argc and argv or three parameters). It compiles each by `-fsyntax-only` and by `-c`, whose
+`-ffreestanding`, `main` with argc and argv or three parameters). Units 0059–0067 are #4426's: `FILE` rows declared
+without `FILE`, functions and objects, at file scope and in blocks, warned once, and their silent kin. It compiles each by `-fsyntax-only` and by `-c`, whose
 single lane is the tape path's (`tape.md`'s Strictness contract): both must print clang's diagnostics.
 `tests/tape/library-redeclaration/` holds `test-tape`'s refusals of the `-Wmain` shapes.
