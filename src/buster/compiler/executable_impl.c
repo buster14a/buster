@@ -2262,28 +2262,36 @@ static uint64_t executable_chunk_runs(const ExecutableLayout* layout, const Exec
 //     field, whose length and CIE pointer are loaded for all 16 before any is compared, since no candidate's place
 //     depends on another's as a walk's next record does on its last (executable_eh_frame_fdes). An atom the candidates
 //     don't describe (its records laid out otherwise, or other fixups among them) goes to the exact walk, record by
-//     record (executable_eh_frame_walk).
+//     record, which leaves which of the atom's fixups are its FDEs', a byte each (executable_eh_frame_walk): it stays
+//     for the count of such atoms, measured against five vector forms of it (#3454).
 //   - The table, once every symbol's reference is known: each lane the entries of its share's FDEs, in .eh_frame's
-//     order, an atom the vector path read from its fixups' columns alone (executable_eh_frame_entries), one the walk
-//     read by the walk, and an atom with an entry outside int32 failing (executable_eh_frame_table); then lane 0 checks
-//     that they are sorted by initial location, 16 at a time, as they are when the functions' addresses go in the order
-//     of their FDEs, as in a link of a compiler's objects without cold parts (a static executable's libc has them, each
-//     function's two FDEs together); only if they aren't does it sort them (executable_eh_frame_sort).
+//     order, every atom's from its fixups' columns alone, 16 fixups at a time, an atom the walk read by the marks it
+//     left (executable_eh_frame_entries), and an atom with an entry outside int32 failing (executable_eh_frame_table);
+//     then lane 0 checks that they are sorted by initial location, 16 at a time, as they are when the functions'
+//     addresses go in the order of their FDEs, as in a link of a compiler's objects without cold parts (a static
+//     executable's libc has them, each function's two FDEs together); only if they aren't does it sort them
+//     (executable_eh_frame_sort).
 
 // Walks the records of an .eh_frame atom by their lengths and keeps the preceding CIE offsets in one vector. Returns
-// how many FDEs the header can index, or UINT32_MAX for a refused record. With `entries`, it also writes each FDE's
-// entry for the header at image offset `header` and the atom at `address`, refusing an entry that doesn't fit. The
-// header's output space is separate from the input atom and the link's tables.
-static uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, int32_t* restrict entries, uint64_t header, uint64_t address)
+// how many FDEs the header can index, or UINT32_MAX for a refused record. `marks` takes which of the atom's fixups
+// are its FDEs' pc_begins', a byte a fixup, 1 for those and 0 for the others, for executable_eh_frame_entries, and
+// has room for one byte past them (a failed FDE's mark may go there). The fixups' columns are taken from the atom's
+// first, so that the loop keeps one index for them and the marks. Out of line: an atom of one CIE and its FDEs, as
+// most are, doesn't pass here, and its count would otherwise pay for this loop's registers.
+static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, uint8_t* marks)
 {
     _Static_assert(BUSTER_EXECUTABLE_EH_FRAME_CIES <= 8, "CIE offsets fit eight 64-bit lanes");
     const uint8_t* bytes = link->atoms.bytes[atom];
     const uint64_t size = link->atoms.size[atom];
-    const LinkFixups* fixups = &link->fixups;
-    const uint32_t* fixup_offsets = fixups->offset;
-    const uint8_t* fixup_kinds = fixups->kind;
-    FixupId fixup = link->atoms.fixup_begin[atom];
-    const FixupId fixups_end = fixup + link->atoms.fixup_count[atom];
+    const uint32_t* fixup_offsets = link->fixups.offset + link->atoms.fixup_begin[atom];
+    const uint8_t* fixup_kinds = link->fixups.kind + link->atoms.fixup_begin[atom];
+    const uint32_t fixups_end = link->atoms.fixup_count[atom];
+    uint32_t fixup = 0;
+    for (uint32_t i = 0; i < fixups_end; i += 64)
+    {
+        const uint32_t left = fixups_end - i < 64 ? fixups_end - i : 64;
+        _mm512_mask_storeu_epi8(marks + i, _bzhi_u64(~0ull, left), _mm512_setzero_si512());
+    }
     __m512i cies = _mm512_setzero_si512();
     uint32_t next_cie = 1;
     uint64_t offset = 0;
@@ -2323,15 +2331,9 @@ static uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, int32_t*
                     fixup += 1;
                 }
                 valid = known && length >= 12 && fixup < fixups_end && fixup_offsets[fixup] == field && (fixup_kinds[fixup] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_PC32;
-                if (valid && entries != 0)
-                {
-                    const int64_t reference = link->symbols.reference[fixups->target[fixup]];
-                    int64_t initial = 0;
-                    valid = !__builtin_add_overflow(reference - (int64_t)header, link_fixup_addend(link, fixup), &initial) && initial >= INT32_MIN && initial <= INT32_MAX;
-                    const uint64_t entry = ((uint64_t)(uint32_t)(address + offset - header) << 32) | (uint32_t)initial;
-                    memcpy(entries, &entry, sizeof(entry));
-                    entries += 2;
-                }
+                // An FDE that failed marks a fixup that isn't its own, or the byte after the atom's, which nothing
+                // then reads.
+                marks[fixup] = 1;
                 // If this FDE failed, neither cursor is used again. The next valid field is after the one just used.
                 count += 1;
                 fixup += 1;
@@ -2403,59 +2405,115 @@ static uint32_t executable_eh_frame_fdes(const Link* link, AtomId atom)
     return valid ? count : UINT32_MAX;
 }
 
-// The table entries of an atom that executable_eh_frame_fdes read, whose fixups are its FDEs' pc_begins, each 8 bytes
-// past its FDE's start: from the fixups' columns alone, 16 at a time, each its target's reference plus its addend, and
-// its FDE's address, from the header at image offset `header` for the atom at `address`. False if one doesn't fit,
-// which is checked in 64 bits: the reference less the header, offset by 2^31, plus the addend must be below 2^32.
-static bool executable_eh_frame_entries(const Link* link, AtomId atom, int32_t* entries, uint64_t header, uint64_t address)
+// Four of a column's values, those at `index`, in a register's lanes.
+static inline __attribute__((always_inline)) __m128i executable_eh_frame_four(const uint32_t* column, const uint32_t* index)
 {
-    const LinkFixups* fixups = &link->fixups;
-    const FixupId first = link->atoms.fixup_begin[atom];
-    const uint32_t count = link->atoms.fixup_count[atom];
+    __m128i four = _mm_cvtsi32_si128((int32_t)column[index[0]]);
+    four = _mm_insert_epi32(four, (int32_t)column[index[1]], 1);
+    four = _mm_insert_epi32(four, (int32_t)column[index[2]], 2);
+    return _mm_insert_epi32(four, (int32_t)column[index[3]], 3);
+}
+
+// The table entries of up to 16 FDEs from their pc_begins' fixups: each its target's reference plus its addend, and its
+// own address, 8 bytes before its field's, from the header at image offset `header` for the atom at `address`; `wide`
+// are those whose addend is a wide one's index. False if one doesn't fit, which is checked in 64 bits: the reference
+// less the header, offset by 2^31, plus the addend must be below 2^32.
+static inline __attribute__((always_inline)) bool executable_eh_frame_group_entries(const Link* link, __m512i offsets, __m512i targets, __m512i addends, __mmask16 wide, uint32_t n,
+                                                                                    int32_t* place, uint64_t header, uint64_t address)
+{
+    const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, n);
     const __m512i bias = _mm512_set1_epi64(0x80000000ll - (int64_t)header);
     const __m512i limit = _mm512_set1_epi64(1ll << 32);
     const __m512i from_header = _mm512_set1_epi32((int32_t)(address - 8 - header));
     const __m512i low_order = _mm512_set_epi32(23, 7, 22, 6, 21, 5, 20, 4, 19, 3, 18, 2, 17, 1, 16, 0);
     const __m512i high_order = _mm512_set_epi32(31, 15, 30, 14, 29, 13, 28, 12, 27, 11, 26, 10, 25, 9, 24, 8);
-    bool fits = true;
-    for (uint32_t i = 0; fits && i < count; i += 16)
+    // The targets' references, each a load put into its lane in a register: stored a lane at a time and loaded
+    // together, the load would wait for the stores to commit, a group at a time. The targets are stored together, on
+    // a cache line's boundary, which forwards each to its load. They go four at a time, as many fours as the group
+    // has: a lane past `n` in the last has target 0, the null symbol's.
+    _Alignas(64) uint32_t target_of[16];
+    _mm512_store_si512(target_of, targets);
+    __m256i references_low = _mm256_zextsi128_si256(executable_eh_frame_four(link->symbols.reference, target_of));
+    __m256i references_high = _mm256_setzero_si256();
+    if (n > 4)
     {
-        const uint32_t n = count - i < 16 ? count - i : 16;
-        const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, n);
-        const __m512i offsets = _mm512_maskz_loadu_epi32(lanes, fixups->offset + first + i);
-        const __m512i targets = _mm512_maskz_loadu_epi32(lanes, fixups->target + first + i);
-        const __m512i addends = _mm512_maskz_loadu_epi32(lanes, fixups->addend + first + i);
-        uint32_t target_of[16];
-        uint32_t reference_of[16] = { 0 };
-        _mm512_storeu_si512(target_of, targets);
-        for (uint32_t j = 0; j < n; j += 1)
-        {
-            reference_of[j] = link->symbols.reference[target_of[j]];
-        }
-        const __m512i references = _mm512_loadu_si512(reference_of);
-        const __m512i wide_low = _mm512_add_epi64(_mm512_add_epi64(_mm512_cvtepu32_epi64(_mm512_castsi512_si256(references)), _mm512_cvtepi32_epi64(_mm512_castsi512_si256(addends))), bias);
-        const __m512i wide_high =
-            _mm512_add_epi64(_mm512_add_epi64(_mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(references, 1)), _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(addends, 1))), bias);
-        const __mmask16 outside = (__mmask16)(_mm512_cmpge_epu64_mask(wide_low, limit) | (uint32_t)_mm512_cmpge_epu64_mask(wide_high, limit) << 8);
-        fits = (outside & lanes) == 0;
-        const __m512i initial = _mm512_sub_epi32(_mm512_add_epi32(references, addends), _mm512_set1_epi32((int32_t)header));
-        const __m512i fde = _mm512_add_epi32(offsets, from_header);
-        const __m512i low = _mm512_permutex2var_epi32(initial, low_order, fde);
-        const __m512i high = _mm512_permutex2var_epi32(initial, high_order, fde);
-        const uint32_t words = 2 * n;
-        int32_t* place = entries + 2 * (uint64_t)i;
-        _mm512_mask_storeu_epi32(place, (__mmask16)_bzhi_u32(0xffff, words), low);
-        _mm512_mask_storeu_epi32(place + 16, (__mmask16)_bzhi_u32(0xffff, words > 16 ? words - 16 : 0), high);
+        references_low = _mm256_inserti128_si256(references_low, executable_eh_frame_four(link->symbols.reference, target_of + 4), 1);
     }
-    return fits;
+    if (n > 8)
+    {
+        references_high = _mm256_zextsi128_si256(executable_eh_frame_four(link->symbols.reference, target_of + 8));
+    }
+    if (n > 12)
+    {
+        references_high = _mm256_inserti128_si256(references_high, executable_eh_frame_four(link->symbols.reference, target_of + 12), 1);
+    }
+    const __m512i references = _mm512_inserti64x4(_mm512_castsi256_si512(references_low), references_high, 1);
+    __m512i addends_low = _mm512_cvtepi32_epi64(_mm512_castsi512_si256(addends));
+    __m512i addends_high = _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(addends, 1));
+    if (wide != 0)
+    {
+        // A wide addend, which no compiler's unwind table has: gathered by its index, and its low half the entry's.
+        addends_low = _mm512_mask_i32gather_epi64(addends_low, (__mmask8)wide, _mm512_castsi512_si256(addends), link->fixups.wide_addends, sizeof(int64_t));
+        addends_high = _mm512_mask_i32gather_epi64(addends_high, (__mmask8)(wide >> 8), _mm512_extracti64x4_epi64(addends, 1), link->fixups.wide_addends, sizeof(int64_t));
+        addends = _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi64_epi32(addends_low)), _mm512_cvtepi64_epi32(addends_high), 1);
+    }
+    const __m512i wide_low = _mm512_add_epi64(_mm512_add_epi64(_mm512_cvtepu32_epi64(_mm512_castsi512_si256(references)), addends_low), bias);
+    const __m512i wide_high = _mm512_add_epi64(_mm512_add_epi64(_mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(references, 1)), addends_high), bias);
+    const __mmask16 outside = (__mmask16)(_mm512_cmpge_epu64_mask(wide_low, limit) | (uint32_t)_mm512_cmpge_epu64_mask(wide_high, limit) << 8);
+    const __m512i initial = _mm512_sub_epi32(_mm512_add_epi32(references, addends), _mm512_set1_epi32((int32_t)header));
+    const __m512i fde = _mm512_add_epi32(offsets, from_header);
+    const __m512i low = _mm512_permutex2var_epi32(initial, low_order, fde);
+    const __m512i high = _mm512_permutex2var_epi32(initial, high_order, fde);
+    const uint32_t words = 2 * n;
+    _mm512_mask_storeu_epi32(place, (__mmask16)_bzhi_u32(0xffff, words), low);
+    _mm512_mask_storeu_epi32(place + 16, (__mmask16)_bzhi_u32(0xffff, words > 16 ? words - 16 : 0), high);
+    return (outside & lanes) == 0;
 }
 
-// An .eh_frame atom's FDEs: by the vector path, or if it can't read the atom, by the walk, which *walked then says.
-static uint32_t executable_eh_frame(const Link* link, AtomId atom, bool* walked)
+// An .eh_frame atom's FDEs the header can index: their count, or UINT32_MAX for an atom with a record it can't. By the
+// vector path, which reads an atom of a CIE and its FDEs from its fixups (*plain); or, if the atom isn't that, by the
+// walk, which leaves the FDEs' fixups in `marks`, with room for a byte for each of the atom's fixups and one more.
+static uint32_t executable_eh_frame(const Link* link, AtomId atom, uint8_t* marks, bool* plain)
 {
     const uint32_t vector = executable_eh_frame_fdes(link, atom);
-    *walked = vector == UINT32_MAX;
-    return vector != UINT32_MAX ? vector : executable_eh_frame_walk(link, atom, 0, 0, 0);
+    *plain = vector != UINT32_MAX;
+    return vector != UINT32_MAX ? vector : executable_eh_frame_walk(link, atom, marks);
+}
+
+// The table entries of an atom's `count` FDEs, as executable_eh_frame counted them, from its fixups' columns alone, 16
+// fixups at a time: the FDEs' fixups are every one of a plain atom's, and otherwise the ones with `marks`, which
+// executable_eh_frame left, compressed together, a wide addend among them noted. False if an entry doesn't fit.
+static bool executable_eh_frame_entries(const Link* link, AtomId atom, uint32_t count, const uint8_t* marks, int32_t* entries, uint64_t header, uint64_t address)
+{
+    const LinkFixups* fixups = &link->fixups;
+    const FixupId first = link->atoms.fixup_begin[atom];
+    const uint32_t fixup_count = link->atoms.fixup_count[atom];
+    uint32_t written = 0;
+    bool fits = true;
+    for (uint32_t i = 0; fits && written < count; i += 16)
+    {
+        const uint32_t n = fixup_count - i < 16 ? fixup_count - i : 16;
+        const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, n);
+        __m512i offsets = _mm512_maskz_loadu_epi32(lanes, fixups->offset + first + i);
+        __m512i targets = _mm512_maskz_loadu_epi32(lanes, fixups->target + first + i);
+        __m512i addends = _mm512_maskz_loadu_epi32(lanes, fixups->addend + first + i);
+        uint32_t fdes = n;
+        __mmask16 wide = 0;
+        if (marks != 0)
+        {
+            const __m128i marked = _mm_maskz_loadu_epi8(lanes, marks + i);
+            const __mmask16 accepted = _mm_test_epi8_mask(marked, marked);
+            const __m512i kinds = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(lanes, fixups->kind + first + i));
+            wide = (__mmask16)_pext_u32(_mm512_test_epi32_mask(kinds, _mm512_set1_epi32(BUSTER_LINK_FIXUP_WIDE)), accepted);
+            offsets = _mm512_maskz_compress_epi32(accepted, offsets);
+            targets = _mm512_maskz_compress_epi32(accepted, targets);
+            addends = _mm512_maskz_compress_epi32(accepted, addends);
+            fdes = (uint32_t)__builtin_popcount(accepted);
+        }
+        fits = executable_eh_frame_group_entries(link, offsets, targets, addends, wide, fdes, entries + 2 * (uint64_t)written, header, address);
+        written += fdes;
+    }
+    return fits;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2813,8 +2871,8 @@ static bool executable_any_failed(const ExecutableShared* shared, ExecutablePhas
     return result;
 }
 
-// Whether a symbol's name is `text`.
-static bool executable_named(const Link* link, SymbolId symbol, const char* text)
+// Whether a symbol's name is `text`: what the tests look symbols up by.
+static __attribute__((unused)) bool executable_named(const Link* link, SymbolId symbol, const char* text)
 {
     const NameId name = link->symbols.name[symbol];
     const uint64_t length = strlen(text);
@@ -2835,8 +2893,10 @@ static bool executable_is_tls(const Link* link, SymbolId symbol)
 // binding gives every executable with the C runtime (runtime_linker_names), including a dynamic PIE, the ELF header's
 // address and the image's start, the preinit array's bounds (where .init_array starts: there is no .preinit_array), the
 // text's end (the RX segment's), the end of the sections with bytes in the file (lld's _edata) and .bss's start, and
-// the image's end; and a static executable alone, .rela.iplt's IRELATIVE relocations' bounds.
-static const char* const executable_linker_names[] = {
+// the image's end; and a static executable alone, .rela.iplt's IRELATIVE relocations' bounds. Each name is a row of 32
+// bytes, zeros after it, which a symbol's name is compared with whole (executable_linker_index).
+#define BUSTER_EXECUTABLE_LINKER_NAME_BYTES 32
+static const char executable_linker_names[][BUSTER_EXECUTABLE_LINKER_NAME_BYTES] = {
     "_GLOBAL_OFFSET_TABLE_",
     "__init_array_start",
     "__init_array_end",
@@ -2899,15 +2959,27 @@ static void executable_linker_values(const ExecutableLayout* layout, uint64_t* v
     memcpy(values, computed, sizeof(computed));
 }
 
-// The index of `symbol` among executable_linker_names, or their count: a linker-defined symbol's name.
+// The index of `symbol` among executable_linker_names, or their count: a linker-defined symbol's name. The name's
+// first 32 bytes, zeros after them as a row has after its name, against the rows two a vector: the name is that of a
+// row whose four 64-bit lanes are its own, if the row's name is as long.
 static uint32_t executable_linker_index(const Link* link, SymbolId symbol)
 {
-    uint32_t found = BUSTER_ARRAY_LENGTH(executable_linker_names);
-    for (uint32_t i = 0; found == BUSTER_ARRAY_LENGTH(executable_linker_names) && i < BUSTER_ARRAY_LENGTH(executable_linker_names); i += 1)
+    _Static_assert(BUSTER_ARRAY_LENGTH(executable_linker_names) % 2 == 0 && BUSTER_ARRAY_LENGTH(executable_linker_names) <= 32, "two rows a vector, a bit a row");
+    const NameId name = link->symbols.name[symbol];
+    const uint32_t length = name != 0 ? link->names.length[name] : 0;
+    const uint32_t loaded = length < BUSTER_EXECUTABLE_LINKER_NAME_BYTES ? length : BUSTER_EXECUTABLE_LINKER_NAME_BYTES;
+    const __m512i text = _mm512_broadcast_i64x4(_mm256_maskz_loadu_epi8((__mmask32)_bzhi_u64(0xffffffffull, loaded), link->names.bytes[name]));
+    uint32_t equal = 0;
+    for (uint32_t pair = 0; pair < BUSTER_ARRAY_LENGTH(executable_linker_names) / 2; pair += 1)
     {
-        found = executable_named(link, symbol, executable_linker_names[i]) ? i : found;
+        const uint32_t lanes = _mm512_cmpeq_epi64_mask(text, _mm512_loadu_si512(executable_linker_names[2 * pair]));
+        equal |= (uint32_t)((lanes & 0x0f) == 0x0f) << (2 * pair) | (uint32_t)((lanes & 0xf0) == 0xf0) << (2 * pair + 1);
     }
-    return found;
+    // The first such row, or row 0 for none; a name of 32 bytes or more is no row's, which have a zero at least.
+    const uint32_t row = equal != 0 ? (uint32_t)__builtin_ctz(equal) : 0;
+    const __m256i row_bytes = _mm256_loadu_si256((const __m256i*)executable_linker_names[row]);
+    const uint32_t row_length = (uint32_t)__builtin_popcount(_mm256_test_epi8_mask(row_bytes, row_bytes));
+    return equal != 0 && length == row_length ? row : BUSTER_ARRAY_LENGTH(executable_linker_names);
 }
 
 // Exchanges two atoms' records, every column of LinkAtoms together.
@@ -3349,56 +3421,6 @@ static bool executable_linker_value(const Link* link, const ExecutableLayout* la
     return found;
 }
 
-// A symbol's reference (see the orientation comment), or the error it gets. A dynamic PIE's imports, and the symbols
-// that its stubs stand for, get theirs from executable_resolve and executable_place, and so do a static executable's
-// IFUNCs with stubs.
-static ExecutableError executable_reference(const Link* link, const ExecutableLayout* layout, SymbolId symbol, uint32_t* reference)
-{
-    const AtomId atom = link->symbols.atom[symbol];
-    const uint8_t source = link->symbols.source[symbol];
-    const bool weak = (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK;
-    const ExecutableSectionLayout* tdata = &layout->sections[EXECUTABLE_SECTION_TDATA];
-    ExecutableError result = EXECUTABLE_ERROR_NONE;
-    if (atom != 0 && link_class_is_tls(link->atoms.class[atom]))
-    {
-        *reference = (uint32_t)(link->atoms.address[atom] + link->symbols.value[symbol] - tdata->address - layout->tls_block);
-    }
-    else if (atom != 0)
-    {
-        *reference = (uint32_t)(link->atoms.address[atom] + link->symbols.value[symbol]);
-    }
-    else if (source == BUSTER_LINK_SOURCE_ABSOLUTE)
-    {
-        // Its value, as an image offset, which the patch takes as an address again; one farther than int32 from the
-        // base can't be one.
-        const int64_t offset = (int64_t)link->symbols.value[symbol] - (int64_t)layout->base;
-        *reference = (uint32_t)offset;
-        result = offset == (int32_t)offset ? EXECUTABLE_ERROR_NONE : EXECUTABLE_ERROR_UNSUPPORTED;
-    }
-    else if (source == BUSTER_LINK_SOURCE_LINKER)
-    {
-        uint64_t value = 0;
-        const bool named = executable_linker_value(link, layout, symbol, &value);
-        *reference = named ? (uint32_t)value : 0;
-        result = named ? EXECUTABLE_ERROR_NONE : EXECUTABLE_ERROR_UNSUPPORTED;
-    }
-    else if (source == BUSTER_LINK_SOURCE_NONE && weak)
-    {
-        // Address 0, as an image offset; for a thread-local one, an offset of 0 from the thread pointer, in TPOFF32
-        // fields and GOT slots alike, as GNU ld gives it.
-        *reference = executable_is_tls(link, symbol) ? 0 : (uint32_t)(0 - layout->base);
-    }
-    else if (source == BUSTER_LINK_SOURCE_NONE)
-    {
-        result = EXECUTABLE_ERROR_UNDEFINED;
-    }
-    else
-    {
-        result = EXECUTABLE_ERROR_UNSUPPORTED;
-    }
-    return result;
-}
-
 // Which of a PIE's symbols are dynamic, its scope (ExecutableShared.scope): none in a static PIE (nor in a static
 // executable); in a dynamic PIE, its imports and its weak references to nothing of default visibility, which a library
 // may define; in a shared library, those, its strong references to nothing of default visibility, which -shared leaves
@@ -3419,7 +3441,7 @@ static ExecutableError executable_reference(const Link* link, const ExecutableLa
 // relocation without a symbol, whose addend is its offset in the TLS segment, as lld writes it. A static PIE has no
 // dynamic symbols: no library can define a weak reference to nothing, which is address 0, as GNU ld and lld leave it
 // there; and a symbol of a shared library, which binding against the static runtime never makes, has no class
-// (executable_reference refuses it).
+// (executable_resolve_mixed refuses it).
 #define BUSTER_EXECUTABLE_RELOCATION_NONE 0
 #define BUSTER_EXECUTABLE_RELOCATION_RELATIVE 1
 #define BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC 2
@@ -3881,7 +3903,8 @@ static void executable_mark_relaxable(const Link* link, ExecutableShared* shared
 }
 
 // A lane's share of the .eh_frame atoms (executable_count_frames): in id order, each atom and its FDEs' count, with
-// BUSTER_EXECUTABLE_FRAMES_WALKED for one that the exact walk read, whose table entries it then writes too.
+// BUSTER_EXECUTABLE_FRAMES_WALKED for one that the exact walk read, whose FDEs' fixups are then in `marks`, a byte for
+// each of the atom's fixups and one more, the walked atoms' bytes one after another.
 #define BUSTER_EXECUTABLE_FRAMES_WALKED 0x80000000u
 
 typedef struct ExecutableFrames ExecutableFrames;
@@ -3889,6 +3912,7 @@ struct ExecutableFrames
 {
     AtomId* atoms;
     uint32_t* fdes;
+    uint8_t* marks;
     uint32_t count;
 };
 
@@ -3923,14 +3947,17 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared, 
     *frames = (ExecutableFrames){
         .atoms = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, atom_count),
         .fdes = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, atom_count),
+        // A byte for each fixup of each atom and one more: the total.
+        .marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, total + 1),
     };
-    const bool room = frames->atoms != 0 && frames->fdes != 0;
+    const bool room = frames->atoms != 0 && frames->fdes != 0 && frames->marks != 0;
     if (!room)
     {
         executable_lane_fail(error, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
     }
     uint64_t before = 0;
     uint64_t fdes = 0;
+    uint64_t marks = 0;
     for (AtomId group = 1; room && group < atoms->count; group += 64)
     {
         for (uint64_t found = executable_frame_atoms(atoms, group); found != 0; found &= found - 1)
@@ -3942,8 +3969,9 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared, 
             before += cost;
             if (owner == lane)
             {
-                bool walked = false;
-                const uint32_t count = executable_eh_frame(link, atom, &walked);
+                bool plain = false;
+                const uint32_t count = executable_eh_frame(link, atom, frames->marks + marks, &plain);
+                marks += plain ? 0 : (uint64_t)atoms->fixup_count[atom] + 1;
                 if (count == UINT32_MAX)
                 {
                     const uint64_t size = link->atoms.size[atom];
@@ -3953,7 +3981,7 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared, 
                                                 BUSTER_EXECUTABLE_MAX_ATOM_BYTES, atom, 0, 0);
                 }
                 frames->atoms[frames->count] = atom;
-                frames->fdes[frames->count] = (count != UINT32_MAX ? count : 0) | (walked ? BUSTER_EXECUTABLE_FRAMES_WALKED : 0);
+                frames->fdes[frames->count] = (count != UINT32_MAX ? count : 0) | (plain ? 0 : BUSTER_EXECUTABLE_FRAMES_WALKED);
                 frames->count += 1;
                 fdes += count != UINT32_MAX ? count : 0;
             }
@@ -5531,100 +5559,260 @@ static inline __attribute__((always_inline)) void executable_resolve_plain(const
     }
 }
 
-// The references and GOT slots of a block's `others`, one at a time and in order: its symbols that are undefined,
-// thread-local, IFUNCs, or in an atom past the gather's limit. `absolute_bounds` are the lane's lowest and highest
-// reference of an absolute symbol. Out of line: a block of plain symbols alone, as most are, doesn't pass here, and
-// the calls here would otherwise cost its loop the registers of its constants.
-static __attribute__((noinline)) void executable_resolve_others(Link* link, ExecutableShared* shared, const ExecutableLayout* layout, SymbolId block, uint32_t others, int64_t* absolute_bounds, ExecutableLaneError* error)
+// The classes and addresses of a block's `past` lanes, symbols in atoms past the classes' gather's limit (the last
+// three atoms the table can hold, whose 4-byte reads would pass the class column's end, and ids a signed 32-bit index
+// can't hold): by gathers of 64-bit indices. A class is the last of the 4 bytes that end at its atom; atoms 1 and 2,
+// which have no 3 bytes before them, take theirs from the column's first bytes, loaded once and shifted a lane.
+static inline __attribute__((always_inline)) void executable_resolve_past(const Link* link, __mmask16 past, __m512i atoms, __m512i* classes, __m512i addresses[2])
 {
-    LinkSymbols* symbols = &link->symbols;
-    const bool dynamic = layout->dynamic;
-    const AtomId* atom_of = symbols->atom;
-    const uint64_t* value_of = symbols->value;
-    const uint32_t* slot_of = symbols->got_slot;
-    uint32_t* reference_of = symbols->reference;
     const uint8_t* class_of = link->atoms.class;
     const uint64_t* address_of = link->atoms.address;
-    uint8_t* got = shared->got;
-    uint8_t* stub_bytes = shared->section_bytes[EXECUTABLE_SECTION_PLT_GOT];
-    const bool takes_ifuncs = shared->ifuncs;
-    const bool library = shared->scope == BUSTER_EXECUTABLE_SCOPE_SHARED;
-    const uint64_t base = layout->base;
-    for (; others != 0; others &= others - 1)
+    const uint32_t capacity = link->atoms.capacity;
+    const __m512i head = _mm512_broadcastd_epi32(_mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xf, capacity < 4 ? capacity : 4), class_of));
+    const __mmask16 first = _mm512_mask_cmplt_epu32_mask(past, atoms, _mm512_set1_epi32(3));
+    const __mmask16 later = (__mmask16)(past & ~first);
+    const __m512i ending = _mm512_sub_epi32(atoms, _mm512_set1_epi32(3));
+    __m256i gathered[2];
+    for (uint32_t half = 0; half < 2; half += 1)
     {
-        const SymbolId symbol = block + (SymbolId)__builtin_ctz(others);
-        const AtomId atom = atom_of[symbol];
-        const bool plain = atom != 0 && !link_class_is_tls(class_of[atom]);
-        const bool dynamic_symbol = dynamic && executable_bit(shared->dynamic_bits, symbol);
-        // A shared library's preemptible definition: the dynamic loop below leaves it to the exports.
-        const bool preempted = dynamic_symbol && executable_is_defined(link, symbol);
-        const bool symbolic = dynamic_symbol && !preempted;
-        const bool ifunc = takes_ifuncs && executable_bit(shared->ifunc_bits, symbol);
-        const bool stubbed = (ifunc || preempted) && executable_bit(shared->stub_marks, symbol);
-        // An undefined __tls_get_addr, whose calls the TLS accesses' relaxation consumes, refers to nothing.
-        const bool relaxed = symbol == shared->relaxed;
-        uint32_t reference = plain ? (uint32_t)(address_of[atom] + value_of[symbol]) : 0;
-        reference = stubbed ? reference_of[symbol] : reference;
-        const ExecutableError failure = plain || symbolic || relaxed ? EXECUTABLE_ERROR_NONE : executable_reference(link, layout, symbol, &reference);
-        if (failure != EXECUTABLE_ERROR_NONE)
+        const __m512i indices = _mm512_cvtepu32_epi64(half == 0 ? _mm512_castsi512_si256(atoms) : _mm512_extracti64x4_epi64(atoms, 1));
+        const __m512i endings = _mm512_cvtepu32_epi64(half == 0 ? _mm512_castsi512_si256(ending) : _mm512_extracti64x4_epi64(ending, 1));
+        addresses[half] = _mm512_mask_i64gather_epi64(addresses[half], (__mmask8)(past >> (8 * half)), indices, address_of, 8);
+        gathered[half] = _mm512_mask_i64gather_epi32(_mm256_setzero_si256(), (__mmask8)(later >> (8 * half)), endings, class_of, 1);
+    }
+    const __m512i later_classes = _mm512_srli_epi32(_mm512_inserti64x4(_mm512_castsi256_si512(gathered[0]), gathered[1], 1), 24);
+    const __m512i first_classes = _mm512_and_si512(_mm512_srlv_epi32(head, _mm512_slli_epi32(atoms, 3)), _mm512_set1_epi32(0xff));
+    *classes = _mm512_mask_mov_epi32(*classes, later, later_classes);
+    *classes = _mm512_mask_mov_epi32(*classes, first, first_classes);
+}
+
+// The lowest and highest reference of a static executable's absolute symbols, kept a lane of 16 each while the
+// blocks go by (executable_resolve_symbols reduces them at the end).
+typedef struct ExecutableAbsoluteBounds ExecutableAbsoluteBounds;
+struct ExecutableAbsoluteBounds
+{
+    __m512i lowest;
+    __m512i highest;
+};
+
+// A GOT slot's value for its symbol's reference `offset`: a TLS symbol's is its offset from the thread pointer plus
+// `tls_addend`; another's its address, the far one where the link has it (`far_of`, executable_check_far's).
+static inline __attribute__((always_inline)) int64_t executable_slot_value(const uint64_t* far_of, SymbolId symbol, int32_t offset, bool tls, int64_t tls_addend, uint64_t base)
+{
+    const uint64_t far = far_of != 0 ? far_of[symbol] : 0;
+    return tls       ? (int64_t)offset + tls_addend
+           : far != 0 ? (int64_t)far
+                      : (int64_t)base + offset;
+}
+
+// What executable_resolve_mixed leaves of a block, out of its way: a link has a handful of such symbols, or fails.
+// `kinds` has four masks of the block's lanes, 16 bits each from the lowest:
+//   - The rare ones: the symbols without an atom that are neither absolute nor weak and defined nowhere. One of the
+//     linker's own names is looked up (executable_linker_value), and gets its reference and its GOT slot, as the
+//     block's others have theirs: the names' references are a vector's lanes, stored once after the lookups. Any other
+//     has no reference: undefined and not weak, a name the linker doesn't define, or a source this writer can't place.
+//   - The absolute symbols farther than int32 from the base, which have none either.
+//   - The rare ones with a GOT slot, and the block's thread-local symbols, for the names' slots.
+// The block's first symbol without a reference fails the link, with its error.
+static __attribute__((noinline, cold)) void executable_resolve_rare(Link* link, ExecutableShared* shared, const ExecutableLayout* layout, SymbolId block, uint64_t kinds, ExecutableLaneError* error)
+{
+    LinkSymbols* symbols = &link->symbols;
+    const uint32_t slots = (uint32_t)(kinds >> 32) & 0xffff;
+    __m512i references = _mm512_setzero_si512();
+    uint32_t named = 0;
+    uint32_t undefined = 0;
+    uint32_t unsupported = (uint32_t)(kinds >> 16) & 0xffff;
+    for (uint32_t left = (uint32_t)kinds & 0xffff; left != 0; left &= left - 1)
+    {
+        const uint32_t lane = (uint32_t)__builtin_ctz(left);
+        const SymbolId symbol = block + lane;
+        const uint8_t source = symbols->source[symbol];
+        uint64_t value = 0;
+        if (source == BUSTER_LINK_SOURCE_LINKER && executable_linker_value(link, layout, symbol, &value))
         {
-            executable_lane_fail(error, failure, 0, symbol, 0);
-        }
-        const bool absolute = !plain && !layout->pie && symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE;
-        absolute_bounds[0] = absolute && (int32_t)reference < absolute_bounds[0] ? (int32_t)reference : absolute_bounds[0];
-        absolute_bounds[1] = absolute && (int32_t)reference > absolute_bounds[1] ? (int32_t)reference : absolute_bounds[1];
-        if (stubbed && ifunc)
-        {
-            const uint64_t stub = (reference - layout->sections[EXECUTABLE_SECTION_PLT_GOT].address) / BUSTER_EXECUTABLE_STUB_BYTES;
-            executable_write_stub(stub_bytes, layout, reference, (uint32_t)(layout->stub_slot + stub));
-        }
-        else if (stubbed)
-        {
-            // A preemptible definition's stub reads its own GOT slot, which the loader fills with the definition
-            // that wins, as an import's does.
-            executable_write_stub(stub_bytes, layout, reference, slot_of[symbol]);
-        }
-        if (!symbolic)
-        {
-            reference_of[symbol] = reference;
-            const uint32_t slot = slot_of[symbol];
-            // An IFUNC's slot holds its stub's address when the stub stands for its address; it is the stub's own,
-            // which its IRELATIVE relocation fills, when only calls reach the stub, and the IFUNC's without one. A
-            // preemptible definition's stays 0, which the loader fills (GLOB_DAT, or TPOFF64 for a thread-local).
-            const bool stub_slot = stubbed && ifunc && executable_bit(shared->stub_slot_marks, symbol);
-            if (slot != 0 && !preempted && (!ifunc || (stubbed && !stub_slot)))
+            references = _mm512_mask_set1_epi32(references, (__mmask16)(1u << lane), (int)(uint32_t)value);
+            named |= 1u << lane;
+            if ((slots >> lane & 1) != 0)
             {
-                // A TLS symbol's slot holds its offset from the thread pointer (TPOFF64), or in a shared library
-                // its offset in the TLS segment (the reference less the block's end), which its TPOFF64
-                // relocation's addend repeats; another's its address: in a dynamic PIE, the address at base 0,
-                // which a RELATIVE relocation's addend repeats.
-                const bool tls = !plain && executable_is_tls(link, symbol);
-                const uint64_t far = shared->far_addresses != 0 ? shared->far_addresses[symbol] : 0;
-                const int64_t value = tls      ? (int64_t)(int32_t)reference + (library ? (int64_t)layout->tls_block : 0)
-                                      : far != 0 ? (int64_t)far
-                                                 : (int64_t)base + (int32_t)reference;
-                memcpy(got + 8 * (uint64_t)slot, &value, sizeof(value));
+                const int64_t tls_addend = shared->scope == BUSTER_EXECUTABLE_SCOPE_SHARED ? (int64_t)layout->tls_block : 0;
+                const int64_t slot_value = executable_slot_value(shared->far_addresses, symbol, (int32_t)(uint32_t)value, (kinds >> (48 + lane) & 1) != 0, tls_addend, layout->base);
+                memcpy(shared->got + 8 * (uint64_t)symbols->got_slot[symbol], &slot_value, sizeof(slot_value));
             }
         }
+        else if (source == BUSTER_LINK_SOURCE_NONE)
+        {
+            undefined |= 1u << lane;
+        }
+        else
+        {
+            unsupported |= 1u << lane;
+        }
+    }
+    _mm512_mask_storeu_epi32(symbols->reference + block, (__mmask16)named, references);
+    if ((undefined | unsupported) != 0)
+    {
+        const uint32_t first = (uint32_t)__builtin_ctz(undefined | unsupported);
+        executable_lane_fail(error, (undefined >> first & 1) != 0 ? EXECUTABLE_ERROR_UNDEFINED : EXECUTABLE_ERROR_UNSUPPORTED, 0, block + first, 0);
     }
 }
 
-// Fills this lane's range of the symbols' references and their GOT slots, and of the chunks' boundaries. Most symbols
-// are in an atom that isn't thread-local, whose reference comes from the columns directly, 16 symbols a step;
-// executable_reference gives the others', and in a static executable, the lane's
-// lowest and highest reference of an absolute symbol, for the patch's range proof. The IFUNCs of an executable that takes
-// them go one at a time: one with a stub keeps its reference (the stub's, from executable_place) and gets the stub's
-// bytes, and its GOT slot holds the stub's address when the stub stands for its address; the GOT slot of each other
-// stays 0, which an IRELATIVE relocation fills at startup (that of one whose stub only calls reach is the stub's). A dynamic PIE's SYMBOLIC
-// symbols come after, by this lane's range of the bitsets' words (as executable_mark_symbols counts them): their stubs,
-// their references (a stub's address from executable_place, or address 0) and their .dynsym entries, names and
-// versions, after the lanes' before them, with their indices; the other symbols' indices are 0. Then the RELR words of
-// this lane's range of the written pieces (executable_written_pieces) before and after the GOT's. Failures go to
-// `error`.
-static void executable_resolve(Link* link, ExecutableShared* shared, const ExecutableLayout* layout, uint32_t lane, ExecutableLaneError* error)
+// The references and GOT slots of a block that isn't of plain symbols alone: every lane's reference in vectors, by
+// masks of what each symbol is. `near` are the lanes whose atoms' classes the caller gathered, and `near_tls` those of
+// them in a thread-local atom.
+//   - In an atom: its address plus the symbol's value, and in a thread-local atom less the TLS block's end (an offset
+//     from the thread pointer), which is 32-bit arithmetic on the narrowed sum.
+//   - Without an atom, by its source and flags, which a block of symbols in atoms doesn't read (link_check gives an
+//     atom's symbol a source that isn't one of these):
+//       - Absolute: its value as an image offset, which the patch takes as an address again; one farther than int32
+//         from the base can't be one. A static executable's lowest and highest go to `bounds`.
+//       - Weak and defined nowhere: address 0, as an image offset; for a thread-local one, an offset of 0 from the
+//         thread pointer, in TPOFF32 fields and GOT slots alike, as GNU ld gives it.
+//       - A dynamic symbol that isn't defined (`symbolic`) is the dynamic loop's.
+//       - A __tls_get_addr that isn't defined, whose calls the TLS accesses' relaxation consumes, refers to nothing
+//         (one defined, in an atom or absolute, is as any other symbol: its other references are ordinary ones).
+//       - Any other gets 0 here, and what it is after everything else, out of line (executable_resolve_rare): one of
+//         the linker's own names, or a symbol that fails the link. The block's body calls nothing before that, so
+//         it keeps what it computes in registers.
+// A symbol with a stub (an IFUNC's, or a shared library's preemptible definition's that a call reaches) keeps its
+// reference, the stub's (executable_place's). It is in an atom that isn't thread-local: link_check refuses a call to
+// a thread-local symbol, and a shared library's relocation check a call to an absolute one, before any reference is
+// resolved. Then, a lane at a time as the plain blocks' are, the stubs' bytes and the slots' values. In the blocks'
+// loop's body: called from it, a block in four with one absolute symbol read 1.01 times the one-at-a-time loop this
+// replaced, on the 9700X.
+static inline __attribute__((always_inline)) void executable_resolve_mixed(Link* link, ExecutableShared* shared, const ExecutableLayout* layout, SymbolId block, __mmask16 lanes, __m512i atoms, __mmask16 near, __mmask16 near_tls, uint32_t ifuncs, ExecutableAbsoluteBounds* bounds, ExecutableLaneError* error)
 {
     LinkSymbols* symbols = &link->symbols;
-    const bool dynamic = layout->dynamic;
+    const uint64_t* value_of = symbols->value;
+    const uint32_t* slot_of = symbols->got_slot;
+    uint32_t* reference_of = symbols->reference;
+    const uint64_t* address_of = link->atoms.address;
+    const uint64_t base = layout->base;
+    const __mmask16 in_atom = _mm512_mask_test_epi32_mask(lanes, atoms, atoms);
+    const __mmask16 past = (__mmask16)(in_atom & ~near);
+    uint32_t tls_atom = near_tls;
+    __m512i addresses[2];
+    for (uint32_t half = 0; half < 2; half += 1)
+    {
+        const __m256i half_atoms = half == 0 ? _mm512_castsi512_si256(atoms) : _mm512_extracti64x4_epi64(atoms, 1);
+        addresses[half] = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), (__mmask8)(near >> (8 * half)), half_atoms, address_of, 8);
+    }
+    if (past != 0)
+    {
+        __m512i classes = _mm512_setzero_si512();
+        executable_resolve_past(link, past, atoms, &classes, addresses);
+        tls_atom |= _mm512_mask_cmpeq_epi32_mask(past, classes, _mm512_set1_epi32(BUSTER_LINK_CLASS_TDATA)) |
+                    _mm512_mask_cmpeq_epi32_mask(past, classes, _mm512_set1_epi32(BUSTER_LINK_CLASS_TBSS));
+    }
+    // Every lane's value plus its atom's address, 0 without one: an atom's symbol's reference, and an absolute one's
+    // value.
+    __m512i sums[2];
+    for (uint32_t half = 0; half < 2; half += 1)
+    {
+        sums[half] = _mm512_add_epi64(addresses[half], _mm512_maskz_loadu_epi64((__mmask8)(lanes >> (8 * half)), value_of + block + 8 * half));
+    }
+    __m512i reference = _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi64_epi32(sums[0])), _mm512_cvtepi64_epi32(sums[1]), 1);
+    const uint32_t tls_end = (uint32_t)(layout->sections[EXECUTABLE_SECTION_TDATA].address + layout->tls_block);
+    reference = _mm512_mask_sub_epi32(reference, (__mmask16)tls_atom, reference, _mm512_set1_epi32((int)tls_end));
+    const uint32_t dynamic = layout->dynamic ? executable_bits16(shared->dynamic_bits, shared->words_per_lane, block) & lanes : 0;
+    const uint64_t relaxed_lane = (uint64_t)shared->relaxed - block;
+    const uint32_t relaxed = relaxed_lane < 16 ? 1u << relaxed_lane : 0;
+    // A shared library's preemptible definitions (in an atom, or absolute); the other dynamic symbols are the dynamic
+    // loop's.
+    uint32_t preempted = dynamic & in_atom;
+    uint32_t symbolic = 0;
+    uint32_t tls = tls_atom;
+    uint32_t absolute = 0;
+    uint32_t rare = 0;
+    uint32_t outside = 0;
+    const uint32_t without = lanes & ~in_atom;
+    if (without != 0)
+    {
+        const __m128i sources = _mm_maskz_loadu_epi8((__mmask16)without, symbols->source + block);
+        const __m128i flags = _mm_maskz_loadu_epi8((__mmask16)without, symbols->flags + block);
+        absolute = _mm_mask_cmpeq_epi8_mask((__mmask16)without, sources, _mm_set1_epi8(BUSTER_LINK_SOURCE_ABSOLUTE));
+        const uint32_t typed_tls = _mm_mask_cmpeq_epi8_mask((__mmask16)without, _mm_and_si128(flags, _mm_set1_epi8(BUSTER_LINK_SYMBOL_TYPE)), _mm_set1_epi8(BUSTER_LINK_SYMBOL_TLS));
+        // The lanes whose reference comes from their source, less the absolute ones; of them, the weak ones defined
+        // nowhere (a source of none, which is 0).
+        const uint32_t sourced = without & ~relaxed & ~dynamic;
+        const __mmask16 unsourced = _mm_mask_testn_epi8_mask((__mmask16)sourced, sources, sources);
+        const uint32_t weak_nowhere = _mm_mask_cmpeq_epi8_mask(unsourced, _mm_and_si128(flags, _mm_set1_epi8(BUSTER_LINK_SYMBOL_BINDING)), _mm_set1_epi8(BUSTER_LINK_SYMBOL_WEAK));
+        rare = sourced & ~absolute & ~weak_nowhere;
+        preempted |= dynamic & absolute;
+        symbolic = dynamic & without & ~absolute;
+        // Nothing for the lanes without an atom; then an absolute symbol's value less the base, and address 0 less
+        // the base.
+        reference = _mm512_maskz_mov_epi32((__mmask16)~(without & ~absolute), reference);
+        reference = _mm512_mask_sub_epi32(reference, (__mmask16)(absolute | (weak_nowhere & ~typed_tls)), reference, _mm512_set1_epi32((int)(uint32_t)base));
+        if (absolute != 0)
+        {
+            // Outside int32 from the base: with 2^31 more, anything in the upper half.
+            const __m512i low = _mm512_set1_epi64((int64_t)(base - 0x80000000ull));
+            const __m512i upper = _mm512_set1_epi64((int64_t)0xffffffff00000000ull);
+            for (uint32_t half = 0; half < 2; half += 1)
+            {
+                outside |= (uint32_t)_mm512_mask_test_epi64_mask((__mmask8)(absolute >> (8 * half)), _mm512_sub_epi64(sums[half], low), upper) << (8 * half);
+            }
+        }
+        tls |= typed_tls;
+    }
+    // A stub's symbol keeps the stub's reference.
+    const uint32_t stubbed = (ifuncs | preempted) != 0 ? executable_bits16(shared->stub_marks, shared->words_per_lane, block) & (ifuncs | preempted) : 0;
+    if (stubbed != 0)
+    {
+        reference = _mm512_mask_loadu_epi32(reference, (__mmask16)stubbed, reference_of + block);
+    }
+    // A static executable's absolute symbols' references, whatever gave them.
+    if (absolute != 0 && !layout->pie)
+    {
+        bounds->lowest = _mm512_mask_min_epi32(bounds->lowest, (__mmask16)absolute, bounds->lowest, reference);
+        bounds->highest = _mm512_mask_max_epi32(bounds->highest, (__mmask16)absolute, bounds->highest, reference);
+    }
+    _mm512_mask_storeu_epi32(reference_of + block, (__mmask16)(lanes & ~symbolic), reference);
+    // The stubs: an IFUNC's reads its own slot, among the stubs' (which its IRELATIVE relocation fills); a preemptible
+    // definition's its symbol's, which the loader fills with the definition that wins, as an import's.
+    for (uint32_t left = stubbed; left != 0; left &= left - 1)
+    {
+        const uint32_t lane = (uint32_t)__builtin_ctz(left);
+        const SymbolId symbol = block + lane;
+        const uint32_t stub = reference_of[symbol];
+        const uint64_t index = (stub - layout->sections[EXECUTABLE_SECTION_PLT_GOT].address) / BUSTER_EXECUTABLE_STUB_BYTES;
+        executable_write_stub(shared->section_bytes[EXECUTABLE_SECTION_PLT_GOT], layout, stub, (ifuncs >> lane & 1) != 0 ? (uint32_t)(layout->stub_slot + index) : slot_of[symbol]);
+    }
+    // The slots. An IFUNC's holds its stub's address when the stub stands for its address; it is the stub's own, which
+    // its IRELATIVE relocation fills, when only calls reach the stub, and the IFUNC's without one. A preemptible
+    // definition's stays 0, which the loader fills (GLOB_DAT, or TPOFF64 for a thread-local). A TLS symbol's holds its
+    // offset from the thread pointer (TPOFF64), or in a shared library its offset in the TLS segment (the reference
+    // less the block's end), which its TPOFF64 relocation's addend repeats; another's its address: in a dynamic PIE,
+    // the address at base 0, which a RELATIVE relocation's addend repeats. The far addresses and the GOT come in
+    // locals, which the stores to the slots can't alias.
+    const uint32_t stub_slots = (stubbed & ifuncs) != 0 ? executable_bits16(shared->stub_slot_marks, shared->words_per_lane, block) : 0;
+    const uint32_t eligible = lanes & ~symbolic & ~preempted & (~ifuncs | (stubbed & ~stub_slots));
+    const uint32_t slotted = _mm512_mask_test_epi32_mask((__mmask16)eligible, _mm512_maskz_loadu_epi32((__mmask16)eligible, slot_of + block), _mm512_set1_epi32(-1));
+    const int64_t tls_addend = shared->scope == BUSTER_EXECUTABLE_SCOPE_SHARED ? (int64_t)layout->tls_block : 0;
+    const uint64_t* far_of = shared->far_addresses;
+    uint8_t* got = shared->got;
+    for (uint32_t left = slotted & ~rare; left != 0; left &= left - 1)
+    {
+        const uint32_t lane = (uint32_t)__builtin_ctz(left);
+        const SymbolId symbol = block + lane;
+        const int64_t value = executable_slot_value(far_of, symbol, (int32_t)reference_of[symbol], (tls >> lane & 1) != 0, tls_addend, base);
+        memcpy(got + 8 * (uint64_t)slot_of[symbol], &value, sizeof(value));
+    }
+    if ((rare | outside) != 0)
+    {
+        executable_resolve_rare(link, shared, layout, block, (uint64_t)rare | (uint64_t)outside << 16 | (uint64_t)(slotted & rare) << 32 | (uint64_t)(tls & 0xffff) << 48, error);
+    }
+}
+
+// The references and GOT slots of the symbols from `first` to `end`, 16 at a time; `absolute_bounds` takes the lowest
+// and highest reference of a static executable's absolute symbols among them where one is below or above what it
+// holds. For executable_resolve and the benchmark's rows of it. A function of its own, with the plain block's branch
+// expected: the plain block's instructions are the same wherever this loop is, but with it in executable_resolve's
+// body, or without the mark, the symbols' phase of a shared library of 180,000 workers read 6 to 10% above the
+// one-at-a-time loop's on the 9700X (and reads 0.98 of it so).
+static __attribute__((noinline)) void executable_resolve_symbols(Link* link, ExecutableShared* shared, const ExecutableLayout* layout, SymbolId first, SymbolId symbol_end, int64_t* absolute_bounds, ExecutableLaneError* error)
+{
+    LinkSymbols* symbols = &link->symbols;
     const AtomId* atom_of = symbols->atom;
     const uint64_t* value_of = symbols->value;
     const uint32_t* slot_of = symbols->got_slot;
@@ -5636,17 +5824,18 @@ static void executable_resolve(Link* link, ExecutableShared* shared, const Execu
     const bool takes_ifuncs = shared->ifuncs;
     const bool library = shared->scope == BUSTER_EXECUTABLE_SCOPE_SHARED;
     const uint64_t base = layout->base;
-    const Range64 symbol_range = lane_range(symbols->count - 1);
-    const SymbolId symbol_end = (SymbolId)symbol_range.end + 1;
-    int64_t absolute_bounds[2] = { INT64_MAX, INT64_MIN };
+    ExecutableAbsoluteBounds bounds = {
+        .lowest = _mm512_set1_epi32(INT32_MAX),
+        .highest = _mm512_set1_epi32(INT32_MIN),
+    };
     // 16 symbols at a time. Those in an atom that isn't thread-local, as most are, less the IFUNCs: their classes and
     // addresses by gathers, their references and GOT slots in vectors, and a slot's value written one at a time. The
     // class gather reads 4 bytes, so an atom must be 3 below the end of the class column (and its id fit a gather's
-    // signed index). The block's other symbols go one at a time, after them (#3454: a static link with libc has one
-    // such symbol or two in a fifth of its blocks, which until then took the whole block with them).
+    // signed index). A block with any other symbol goes whole to executable_resolve_mixed (#3454: a static link with
+    // libc has one such symbol or two in a fifth of its blocks).
     const uint64_t gather_limit = link->atoms.capacity > 3 ? link->atoms.capacity - 3 : 0;
     const __m512i limit = _mm512_set1_epi32((int)(gather_limit < INT32_MAX ? gather_limit : INT32_MAX));
-    for (SymbolId block = (SymbolId)symbol_range.begin + 1; block < symbol_end; block += 16)
+    for (SymbolId block = first; block < symbol_end; block += 16)
     {
         const __mmask16 lanes = executable_block_lanes(block, symbol_end);
         const __m512i atoms = _mm512_maskz_loadu_epi32(lanes, atom_of + block);
@@ -5659,25 +5848,48 @@ static void executable_resolve(Link* link, ExecutableShared* shared, const Execu
         // their GOT slots 0, which the loader fills.
         const uint32_t preempted = library ? executable_bits16(shared->dynamic_bits, shared->words_per_lane, block) & lanes : 0;
         const uint32_t stubbed = preempted != 0 ? executable_bits16(shared->stub_marks, shared->words_per_lane, block) & preempted : 0;
-        // The block's symbols in an atom that isn't thread-local, less the IFUNCs: these go together, whatever the
-        // block's others are. A block of them alone, as most are, takes the block's own lanes for its mask, so that
-        // the addresses' gathers don't wait for the classes' (through the mask, they took the symbols' phase of
-        // 180,000 functions from 202 to 232 us).
+        // A block of symbols in an atom that isn't thread-local, less the IFUNCs, as most are, takes the block's own
+        // lanes for its mask, so that the addresses' gathers don't wait for the classes' (through the mask, they took
+        // the symbols' phase of 180,000 functions from 202 to 232 us). Any other block goes whole, by masks of what
+        // its symbols are.
         const __mmask16 plain_lanes = (__mmask16)(defined & ~tls & ~ifuncs);
-        if (plain_lanes == lanes)
+        if (__builtin_expect(plain_lanes == lanes, 1))
         {
             executable_resolve_plain(shared, layout, block, lanes, atoms, preempted, stubbed, value_of, slot_of, reference_of, address_of, got, stub_bytes, base);
         }
         else
         {
-            // A block with others: its plain symbols together, then the others one at a time, out of line.
-            if (plain_lanes != 0)
-            {
-                executable_resolve_plain(shared, layout, block, plain_lanes, atoms, preempted, stubbed, value_of, slot_of, reference_of, address_of, got, stub_bytes, base);
-            }
-            executable_resolve_others(link, shared, layout, block, (uint32_t)(lanes & ~plain_lanes), absolute_bounds, error);
+            executable_resolve_mixed(link, shared, layout, block, lanes, atoms, defined, tls, ifuncs, &bounds, error);
         }
     }
+    // The lanes' bounds: with no absolute symbol the lowest stays above the highest.
+    const int64_t lowest = _mm512_reduce_min_epi32(bounds.lowest);
+    const int64_t highest = _mm512_reduce_max_epi32(bounds.highest);
+    absolute_bounds[0] = lowest <= highest && lowest < absolute_bounds[0] ? lowest : absolute_bounds[0];
+    absolute_bounds[1] = lowest <= highest && highest > absolute_bounds[1] ? highest : absolute_bounds[1];
+}
+
+// Fills this lane's range of the symbols' references and their GOT slots, and of the chunks' boundaries. Most symbols
+// are in an atom that isn't thread-local, whose reference comes from the columns directly, 16 symbols a step; a block
+// with any other symbol gets every lane's reference by masks of what its symbols are (executable_resolve_mixed), and
+// in a static executable, the lane's lowest and highest reference of an absolute symbol, for the patch's range proof.
+// An IFUNC of an executable that takes them is such a symbol: one with a stub keeps its reference (the stub's, from
+// executable_place) and gets the stub's bytes, and its GOT slot holds the stub's address when the stub stands for its
+// address; the GOT slot of each other stays 0, which an IRELATIVE relocation fills at startup (that of one whose stub
+// only calls reach is the stub's). A dynamic PIE's SYMBOLIC
+// symbols come after, by this lane's range of the bitsets' words (as executable_mark_symbols counts them): their stubs,
+// their references (a stub's address from executable_place, or address 0) and their .dynsym entries, names and
+// versions, after the lanes' before them, with their indices; the other symbols' indices are 0. Then the RELR words of
+// this lane's range of the written pieces (executable_written_pieces) before and after the GOT's. Failures go to
+// `error`.
+static void executable_resolve(Link* link, ExecutableShared* shared, const ExecutableLayout* layout, uint32_t lane, ExecutableLaneError* error)
+{
+    LinkSymbols* symbols = &link->symbols;
+    const bool dynamic = layout->dynamic;
+    uint8_t* stub_bytes = shared->section_bytes[EXECUTABLE_SECTION_PLT_GOT];
+    const Range64 symbol_range = lane_range(symbols->count - 1);
+    int64_t absolute_bounds[2] = { INT64_MAX, INT64_MIN };
+    executable_resolve_symbols(link, shared, layout, (SymbolId)symbol_range.begin + 1, (SymbolId)symbol_range.end + 1, absolute_bounds, error);
     shared->absolute_bounds[2 * lane] = absolute_bounds[0];
     shared->absolute_bounds[2 * lane + 1] = absolute_bounds[1];
     uint64_t entry = 1;
@@ -6661,7 +6873,7 @@ static bool executable_debug_symbol_value(const Link* link, const ExecutableLayo
 // stub's), an absolute symbol's value, or for a symbol without a definition its reference (address 0 for a weak one
 // defined nowhere), as executable_debug_symbol_value gives an ABS64's. Eight symbols at a time, by a gather of their
 // atoms' places; a name of the linker's own, of which a link has a few, one at a time (every one is known by now: the
-// symbols' phase refused the link otherwise, executable_reference).
+// symbols' phase refused the link otherwise, executable_resolve_mixed).
 static void executable_debug_addresses(const Link* link, ExecutableShared* shared, const ExecutableLayout* layout)
 {
     const LinkSymbols* symbols = &link->symbols;
@@ -7118,8 +7330,8 @@ static void executable_chunks(Link* link, ExecutableShared* shared, const Execut
 }
 
 // This lane's part of .eh_frame_hdr's table (see "Unwind tables"): the entries of its share of the .eh_frame atoms'
-// FDEs, which executable_count_frames counted, from the lanes' before it: an atom the vector path read by its fixups
-// (executable_eh_frame_entries), one the walk read by the walk; an atom with an entry that doesn't fit fails the link.
+// FDEs, which executable_count_frames counted, from the lanes' before it, each atom's from its fixups
+// (executable_eh_frame_entries), by its marks if the walk read it; an atom with an entry that doesn't fit fails the link.
 // And lane 0 the header's first 12 bytes.
 static void executable_eh_frame_table(const Link* link, ExecutableShared* shared, const ExecutableLayout* layout, const ExecutableFrames* frames, uint32_t lane,
                                       uint32_t lanes, ExecutableLaneError* error)
@@ -7129,6 +7341,7 @@ static void executable_eh_frame_table(const Link* link, ExecutableShared* shared
     int32_t* table = (int32_t*)(bytes + BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES);
     uint64_t index = 0;
     uint64_t fdes = 0;
+    uint64_t marks = 0;
     for (uint32_t other = 0; other < lanes; other += 1)
     {
         index += other < lane ? shared->counts[other].fdes : 0;
@@ -7139,8 +7352,9 @@ static void executable_eh_frame_table(const Link* link, ExecutableShared* shared
         const AtomId atom = frames->atoms[f];
         const uint32_t count = frames->fdes[f] & ~BUSTER_EXECUTABLE_FRAMES_WALKED;
         const uint64_t address = link->atoms.address[atom];
-        const bool fits = (frames->fdes[f] & BUSTER_EXECUTABLE_FRAMES_WALKED) != 0 ? executable_eh_frame_walk(link, atom, table + 2 * index, header->address, address) == count
-                                                                                    : executable_eh_frame_entries(link, atom, table + 2 * index, header->address, address);
+        const bool walked = (frames->fdes[f] & BUSTER_EXECUTABLE_FRAMES_WALKED) != 0;
+        const bool fits = executable_eh_frame_entries(link, atom, count, walked ? frames->marks + marks : 0, table + 2 * index, header->address, address);
+        marks += walked ? (uint64_t)link->atoms.fixup_count[atom] + 1 : 0;
         if (!fits)
         {
             executable_lane_fail_detail(error, EXECUTABLE_ERROR_UNWIND, EXECUTABLE_CAUSE_UNWIND_RANGE, header->address, INT32_MAX, atom, 0, 0);
