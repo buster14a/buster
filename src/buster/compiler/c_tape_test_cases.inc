@@ -1,4 +1,10 @@
     {
+        .name = "503 chained assignments to array elements, the most the value stack holds (#4485)",
+        .argument = 5,
+        .expected = 633780,
+        .source_path = "tests/tape/operand-overflow/chain-503.c",
+    },
+    {
         .name = "a variadic list in a local array, with va_end (#4291)",
         .argument = 5,
         .expected = 8,
