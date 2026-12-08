@@ -185,7 +185,7 @@ unused-warning fixtures also check exact scope-completion tokens.
   rejected compilation. `--format-matches-only` runs
   `c_check_format_matches_driver_test.c` (#1447): reference contracts,
   declaration visibility, body checking, malformed strings, source locations
-  and warning policy. Both use original runtime fixtures and compare complete
+  and warning policy, and the library's `va_list` printfs (#4491). Both use original runtime fixtures and compare complete
   ordered Clang diagnostics in GNU17/C23 through one and three requested lanes
   and deferred bodies.
   `--hex-escape-recovery-only` runs `c_check_hex_escape_recovery_driver_test.c`

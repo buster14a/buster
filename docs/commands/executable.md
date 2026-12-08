@@ -123,7 +123,7 @@ Setting `BUSTER_TEST_PROFILE_DIR` to an existing writable absolute directory
 also enables retention for `test-executable`, including when the correctness
 suite invokes it.
 
-`./build/compiler test-executable` (about 0.2 s on the 9700X) checks
+`./build/compiler test-executable` (about 0.5 s on the 9700X) checks
 the shared interface and private implementation in a directory of its own under
 `--directory` (`TMPDIR` or `/tmp` by default), which it removes unless `--keep`
 says to leave it:
@@ -265,7 +265,10 @@ says to leave it:
   as it does) matched to none;
 - the patch kernel: the fast path against the checked one, on random fixups
   of every kind with wide addends, at every count from 0 to 199 from four
-  starts, with the kind column ending at a `PROT_NONE` page.
+  starts, with the kind column ending at a `PROT_NONE` page;
+- `benchmark-executable --only references`, run as a process: it exits with 0
+  and its first line, before the rows, is the core's ramp (#4481); Develop's
+  and a sanitizer build's stand-in for the benchmark's unit passes.
 
 `--seed N` changes the programs and the random inputs, and `--functions N`
 the workers of the set named after it (2,000 by default).
@@ -610,6 +613,16 @@ reports medians of:
   exports, preemptible calls and initial-exec TLS (`--only shared`, with
   `--tls general|local` a general- or local-dynamic probe per worker, which a
   library keeps and `dlopen` runs).
+
+Before its first row the benchmark keeps the core busy for 10 ms, by slices of
+20,000 dependent multiplies, and its first line gives a slice's time at the
+start and at the end: 21.1 and 14.4 us on the 9700X (#4481). There a core that
+was idle runs a process's first 0.1 to over 0.8 ms at its 3.8 GHz base clock,
+then at up to 5.58 GHz. Without the ramp, `--only references`' first row (11
+runs of about 70 us) read 16.7 ns a block instead of 11.4 in the processes
+whose clock stepped up after the row's sixth run: 18 of 44 on main, 0 of 44
+with the ramp, whose other 72 rows' medians are 0.988 to 1.013 of main's over
+four placements of the unit.
 
 Executable writes after a case's first reuse the last one's file, whose loads
 and calls through the GOT the writer relaxed already. Shared-library writes

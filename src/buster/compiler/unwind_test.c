@@ -585,6 +585,84 @@ static bool unwind_test_parts(void)
     return valid;
 }
 
+// Frameless functions' tail calls (#4334): their FDE is the header's 17 bytes and the tail calls' steps, written without
+// the template's holes, and sized once, in the capacity pass, its length stored last. A call of more than eight
+// functions, frameless ones open and not with from no tail call to more than two steps of them at every advance width
+// among other shapes, ends at a page that can't be written; each FDE is the row writer's for it, alone.
+static bool unwind_test_frameless_tails(void)
+{
+    enum
+    {
+        COUNT = 2 * 20 + 3,
+        ROWS = 2 * BUSTER_UNWIND_EVENTS + 20 * 16,
+        BYTES = 4096,
+    };
+    static uint32_t tail_events[COUNT][20 * 8];
+    static UnwindFunction functions[COUNT];
+    static EmissionFrameRow rows[ROWS];
+    static uint8_t rows_bytes[BYTES];
+    static uint32_t locations[COUNT];
+    for (uint32_t i = 0; i < COUNT; i += 1)
+    {
+        // Every tail count from none to nineteen, open and not, and a frame's, a frame pointer's and saves' lanes.
+        functions[i] = i == COUNT - 3 ? unwind_test_tail_description(0, 64, false, 3, tail_events[i]) :
+                       i == COUNT - 2 ? unwind_test_tail_description(0, 0, true, 2, tail_events[i]) :
+                       i == COUNT - 1 ? unwind_test_description(0x11, 0) :
+                       i % 2 != 0     ? unwind_test_open_description(0, 0, false, i / 2, tail_events[i]) :
+                                        unwind_test_tail_description(0, 0, false, i / 2, tail_events[i]);
+    }
+    const uint64_t region = 2 * (uint64_t)sysconf(_SC_PAGESIZE);
+    uint8_t* mapping = mmap(0, 2 * region, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    bool valid = mapping != MAP_FAILED && mprotect(mapping, region, PROT_READ | PROT_WRITE) == 0 && unwind_check(functions, COUNT) == UNWIND_OK;
+    for (uint32_t shared = 0; valid && shared < 2; shared += 1)
+    {
+        UnwindOutput output = {
+            .shared = shared != 0,
+        };
+        valid &= unwind_write(functions, COUNT, &output) == UNWIND_ERROR_CAPACITY && output.size <= region;
+        output.bytes = valid ? mapping + region - output.size : 0;
+        output.capacity = output.size;
+        output.locations = locations;
+        output.location_capacity = COUNT;
+        valid = valid && memset(output.bytes, 0xa5, output.size) != 0 && unwind_write(functions, COUNT, &output) == UNWIND_OK && unwind_test_decode(functions, COUNT, &output);
+        for (uint32_t i = 0; valid && i < COUNT; i += 1)
+        {
+            const uint32_t row_count = unwind_function_rows(&functions[i], rows, ROWS);
+            const UnwindFunction program = {
+                .size = functions[i].size,
+                .open = BUSTER_UNWIND_ROWS,
+                .rows = row_count != 0 ? rows : 0,
+                .row_count = row_count,
+            };
+            uint32_t rows_location = 0;
+            UnwindOutput alone = {
+                .bytes = rows_bytes,
+                .capacity = BYTES,
+                .locations = &rows_location,
+                .location_capacity = 1,
+            };
+            valid &= row_count <= ROWS && unwind_write(&program, 1, &alone) == UNWIND_OK;
+            // A pair's FDE: the batch's at its location, its CIE pointer the batch's distance back to its CIE.
+            const uint64_t fde = locations[i] - BUSTER_UNWIND_FDE_LOCATION;
+            const uint64_t end = i + 1 < COUNT ? locations[i + 1] - BUSTER_UNWIND_FDE_LOCATION - (shared != 0 ? 0 : BUSTER_UNWIND_CIE_BYTES) : output.size;
+            const uint32_t pointer = (uint32_t)(fde + 4 - (shared != 0 ? 0 : fde - BUSTER_UNWIND_CIE_BYTES));
+            memcpy(rows_bytes + BUSTER_UNWIND_CIE_BYTES + 4, &pointer, sizeof(pointer));
+            valid = valid && end - fde == alone.size - BUSTER_UNWIND_CIE_BYTES && memcmp(output.bytes + fde, rows_bytes + BUSTER_UNWIND_CIE_BYTES, end - fde) == 0;
+            if (!valid)
+            {
+                printf("unwind-test: frameless tails: function %u, %s CIE: the batch's FDE and its rows' differ\n", i, shared != 0 ? "shared" : "paired");
+            }
+        }
+    }
+    if (mapping != MAP_FAILED)
+    {
+        munmap(mapping, 2 * region);
+    }
+    printf("unwind emitters: frameless functions' 0 to 19 tail calls, open and not, in a call of %u ending at a guard page, as their rows' FDEs: %s\n", (uint32_t)COUNT,
+           valid ? "pass" : "FAIL");
+    return valid;
+}
+
 // Compact records must use their exact aligned size, including when a full vector batch has a partial batch after
 // it. Six saves and a 64-byte frame need 17 header + 14 advance + 46 rule bytes, aligned to an 80-byte FDE.
 static bool unwind_test_compact(void)
@@ -1004,6 +1082,7 @@ static int run_unwind_tests(int argc, char** argv)
     {
         valid &= unwind_test_emitters();
         valid &= unwind_test_parts();
+        valid &= unwind_test_frameless_tails();
         valid &= unwind_test_compact();
         valid &= unwind_test_terminal_rows();
         valid &= unwind_test_diagnostics();

@@ -94,15 +94,20 @@ _Static_assert(BUSTER_TAPE_LAST_MODIFIED == 1u << BUSTER_TAPE_LAST_MODIFIED_SHIF
 // clang's -Waddress-of-packed-member wherever the address is an operator's operand, but a cast's to an integer or to
 // a pointer to bytes or void, or is converted to a pointer type the member's isn't (which its packed view leaves for).
 #define BUSTER_TAPE_LAST_PACKED 0x400000u
+// An integer constant written in hexadecimal, octal or binary (BUSTER_TAPE_NUMBER_BIT_PATTERN, a TAPE_INT_PATTERN token
+// or a number marked so), through parentheses and a comma's right operand but no operator: its conversion to a signed type of as many bits as it needs is quiet, as
+// clang's is (tape_cc_conversion_check).
+#define BUSTER_TAPE_LAST_BIT_PATTERN 0x800000u
 // Whether a statement's condition (an if's, a while's, a do's, a for's) is a plain assignment, or an == in parentheses
 // whose left operand is an object: clang's -Wparentheses and -Wparentheses-equality, which leave the unit (#3820).
 #define BUSTER_TAPE_CONDITION_QUESTIONED(cc) (((cc)->last & (BUSTER_TAPE_LAST_ASSIGN | BUSTER_TAPE_LAST_PAREN_EQ)) != 0)
 #define BUSTER_TAPE_CONDITION_QUESTIONED_REASON "a condition that is an assignment, or an == in parentheses (-Wparentheses, -Wparentheses-equality)"
 
-// What parentheses keep: the effects, a constant's sign bits (unless a comma is the value inside them), the truth.
+// What parentheses keep: the effects, a constant's sign bits (unless a comma is the value inside them), its spelling as
+// a bit pattern (a comma's too: clang's check of a conversion looks at a comma's right operand), the truth.
 #define BUSTER_TAPE_LAST_THROUGH_PARENS (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_NORETURN | BUSTER_TAPE_LAST_MUST_USE | BUSTER_TAPE_LAST_SIGN_BITS | BUSTER_TAPE_LAST_TRUTH | \
                                          BUSTER_TAPE_LAST_CAST | BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH | BUSTER_TAPE_LAST_FROM_FLOAT | \
-                                         BUSTER_TAPE_LAST_FROM_DOUBLE | BUSTER_TAPE_LAST_MODIFIED | BUSTER_TAPE_LAST_PACKED)
+                                         BUSTER_TAPE_LAST_FROM_DOUBLE | BUSTER_TAPE_LAST_MODIFIED | BUSTER_TAPE_LAST_PACKED | BUSTER_TAPE_LAST_BIT_PATTERN)
 
 // Whether a value an expression statement or a comma's left operand discards is the full pipeline's -Wunused-value (an
 // operation without an effect) or -Wunused-result (a warn_unused_result call's) where it is evaluated, which leaves
@@ -370,6 +375,24 @@ static inline int64_t tape_double_imm(double value)
     return bits;
 }
 
+// Whether a floating constant truncates to an integer of the class without the host's conversion being undefined (#4297):
+// a NaN, an infinity or a value past the target's range is left to the full pipeline. The bounds are exact in a double:
+// 2^63 and 2^64 are representable, and no double lies between -2^63 - 1 and -2^63, so the signed low bound is -2^63
+// itself. An unsigned 64-bit target takes (-1, 2^64): a value in (-1, 0) truncates to 0.
+static inline bool tape_double_truncates(uint32_t cls, double value)
+{
+    bool fits = false;
+    if (cls == TAPE_CLASS_U64 || cls == TAPE_CLASS_PTR)
+    {
+        fits = value > -1.0 && value < 0x1p64;
+    }
+    else
+    {
+        fits = value >= -0x1p63 && value < 0x1p63;
+    }
+    return fits;
+}
+
 // The kinds an address is in where clang knows it isn't null: an object's or a function's address, an array's, or one a
 // member's offset moved (`&p->m`, `p->array`, and conservatively any pointer plus a constant). A string literal's is
 // one too, and a weak symbol's isn't (#3820).
@@ -397,9 +420,10 @@ static bool tape_cc_address_known(const TapeCC* cc, const TapeValue* v)
 // _Bool from other than 0 or 1) and -Wbitfield-constant-conversion (a constant a bit-field doesn't hold, where unary
 // - or ~ made it, by its significant bits). A conditional's arms are each converted (clang's CheckConditionalOperator):
 // its constant ones ride on its value as a summary, BUSTER_TAPE_VALUE_ARMS. The path leaves such units to the full
-// pipeline, more often than it must: a same-width constant written in hex or octal (`signed char c = 0xff`, which
-// clang keeps quiet as a bit pattern), a floating constant that is no literal (`int i = 2.5 * 2`), a conditional's
-// arm near a width's edge, and an assignment's value (`char c = i = 300`).
+// pipeline, more often than it must: a floating constant that is no literal (`int i = 2.5 * 2`), a conditional's arm
+// near a width's edge (`char c = x ? 0xe2 : 0`), and an assignment's value (`char c = i = 300`). A same-width constant
+// written in hex, octal or binary (`signed char c = 0xff`), which clang keeps quiet as a bit pattern, is quiet here too
+// (BUSTER_TAPE_LAST_BIT_PATTERN).
 
 // A conditional's constant arms, in its value's flags above DIRTY and WIDE_SIGNED. Bits 2-5, a step: up to 10, the most
 // bits a non-negative integer arm needs, by steps at the targets' widths, with its type's signedness where it fills one;
@@ -558,6 +582,8 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
 {
     const uint32_t from = tape_cc_class(cc, v->type);
     uint32_t to = tape_cc_class(cc, to_type);
+    // A bit pattern's same width is quiet but in a bit-field, whose checks are -Wbitfield-constant-conversion's.
+    const bool pattern = (shape & BUSTER_TAPE_LAST_BIT_PATTERN) != 0 && to != TAPE_CLASS_BITFIELD;
     const char* reason = NULL;
     bool gated = false;
     if (to == TAPE_CLASS_BITFIELD)
@@ -602,7 +628,8 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
             const uint32_t bits = tape_imm_bits(cc, from, v, &negative);
             const uint32_t width = tape_class_sizes[to] * 8u;
             const bool src_signed = tape_class_in(from, BUSTER_TAPE_CLASSES_SIGNED) || from == TAPE_CLASS_I128;
-            const bool quiet = negative ? bits <= width : (bits < width || (bits == width && (!tape_class_in(to, BUSTER_TAPE_CLASSES_SIGNED) || !src_signed)));
+            // (A bit pattern as wide as the target, `char c = 0xe2`, is quiet too: BUSTER_TAPE_NUMBER_BIT_PATTERN.)
+            const bool quiet = negative ? bits <= width : (bits < width || (bits == width && (!tape_class_in(to, BUSTER_TAPE_CLASSES_SIGNED) || !src_signed || pattern)));
             reason = quiet ? NULL : "an integer constant an implicit conversion changes (-Wconstant-conversion)";
             gated = true;
         }
@@ -1120,11 +1147,26 @@ static __attribute__((noinline, cold)) void tape_cc_volatile_read(TapeCC* cc, Ta
 
 // Arrays become pointers to their first element, functions pointers to themselves, bit-fields their values, a volatile
 // object its value. The value's class after it.
+// A function's designator whose address is taken, by its decay or by `&` (#4344): a deprecated or unavailable
+// function's is clang's -Wdeprecated-declarations, or its error, as its call is (tape_cc_format_check).
+static __attribute__((noinline, cold)) void tape_cc_function_address(TapeCC* cc, const TapeValue* v)
+{
+    const bool global = v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT;
+    if (global && (cc->compiled->sym_calls[v->sym] & BUSTER_TAPE_CALL_DEPRECATED) != 0)
+    {
+        tape_cc_bail(cc, "the address of a deprecated or unavailable function (-Wdeprecated-declarations)");
+    }
+}
+
 static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeValue* v, uint32_t cls)
 {
     uint32_t result = cls;
     if (cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_FUNCTION)
     {
+        if (cls == TAPE_CLASS_FUNCTION)
+        {
+            tape_cc_function_address(cc, v);
+        }
         // An array carries the qualifications of its elements, including those inherited from a record.
         const uint32_t inner = cc->types[v->type >> BUSTER_TAPE_TYPE_SHIFT].inner;
         const uint32_t element = cls == TAPE_CLASS_ARRAY ? tape_cc_qualify(cc, inner, tape_cc_own_qualifiers(v->type)) : v->type;
@@ -2112,7 +2154,7 @@ static __attribute__((noinline)) void tape_cc_convert_float(TapeCC* cc, TapeValu
             {
                 v->imm = value != 0.0;
             }
-            else if (!(value > -9.3e18 && value < 1.9e19))
+            else if (!tape_double_truncates(to, value))
             {
                 tape_cc_bail(cc, "a floating constant out of an integer's range");
             }
@@ -4063,6 +4105,26 @@ static __attribute__((noinline, cold)) void tape_cc_binary_designators(TapeCC* c
     {
         tape_cc_bail_warning(cc, "an array or a function compared with null (-Wtautological-pointer-compare)");
     }
+    // An array made a pointer by + or - whose result is that pointer (beside an integer), the whole of sizeof's operand
+    // in its parentheses: -Wsizeof-array-decay (#4333), as clang's warnOnSizeofOnArrayDecay reads the operand's binary
+    // operator. (The comma's is tape_cc_comma_value's.) Wider: the operator lowest in those parentheses, which a later
+    // one may still take as its operand (`sizeof(a + 0 + 1)`, which clang lets be): the expression loop keeps the
+    // token's place to itself, so where the parentheses close isn't known here.
+    const uint32_t pointers = BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_ARRAY) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR);
+    const bool a_decayed = ca == TAPE_CLASS_ARRAY && (token == TAPE_PLUS || token == TAPE_MINUS) && !tape_class_in(cb, pointers);
+    const bool b_decayed = cb == TAPE_CLASS_ARRAY && token == TAPE_PLUS && !tape_class_in(ca, pointers);
+    if ((a_decayed || b_decayed) && cc->unevaluated != 0)
+    {
+        const TapeOp* op = cc->otop;
+        while (op > cc->ops && op->kind == TAPE_OP_PAREN && op->token == 0)
+        {
+            op -= 1;
+        }
+        if (op->kind == TAPE_OP_SIZEOF)
+        {
+            tape_cc_bail_warning(cc, "an array + or - made a pointer, as sizeof's operand (-Wsizeof-array-decay)");
+        }
+    }
 }
 
 // A binary operator's operands in a hint's operand (#4207), whose code isn't kept: a volatile object among them, which
@@ -4452,6 +4514,14 @@ static void tape_cc_unary(TapeCC* cc, uint32_t token, TapeValue* v)
         const uint32_t type = tape_arithmetic_type(promoted, v->type, BUSTER_TAPE_T_VOID);
         if (v->kind == TAPE_VALUE_IMM)
         {
+            // -INT_MIN or -LLONG_MIN: signed overflow, -Winteger-overflow's where it is evaluated (#4333), as the binary
+            // operators' (tape_const_questioned).
+            const int64_t least = promoted == TAPE_CLASS_I64 ? INT64_MIN : INT32_MIN;
+            if (__builtin_expect(token == TAPE_MINUS && (promoted == TAPE_CLASS_I32 || promoted == TAPE_CLASS_I64) && tape_imm_normalize(promoted, v->imm) == least, 0) &&
+                BUSTER_TAPE_LIVE(cc))
+            {
+                tape_cc_bail_warning(cc, "a constant's negation that overflows (-Winteger-overflow)");
+            }
             const int64_t value = token == TAPE_MINUS ? (int64_t)(0u - (uint64_t)v->imm) : (token == TAPE_TILDE ? ~v->imm : v->imm);
             v->imm = tape_imm_normalize(promoted, value);
         }
@@ -4564,6 +4634,10 @@ static void tape_cc_address(TapeCC* cc, TapeValue* v)
     }
     else
     {
+        if (__builtin_expect(cls == TAPE_CLASS_FUNCTION, 0))
+        {
+            tape_cc_function_address(cc, v);
+        }
         switch (v->kind)
         {
             case TAPE_VALUE_LOCAL: v->kind = TAPE_VALUE_ADDR_LOCAL; break;

@@ -502,6 +502,65 @@ static __attribute__((noinline)) void check_test_data_sources(CheckTest* test)
             .target = 1,
         },
     };
+    // An aligned typedef lowering its type's alignment leaves an object of it at its element type's natural alignment, as
+    // clang places it (#4484): a large array's 16 bytes and a raising typedef's own still apply, a record's is its own.
+    const CheckDataSourceSymbol lowered[] = {
+        {
+            .name = "g1",
+            .flags = BUSTER_LINK_SYMBOL_OBJECT | BUSTER_LINK_SYMBOL_GLOBAL,
+            .class = BUSTER_LINK_CLASS_BSS,
+            .size = 1,
+        },
+        {
+            .name = "ga1",
+            .flags = BUSTER_LINK_SYMBOL_OBJECT | BUSTER_LINK_SYMBOL_GLOBAL,
+            .class = BUSTER_LINK_CLASS_BSS,
+            .alignment = 3,
+            .size = 8,
+        },
+        {
+            .name = "gs",
+            .flags = BUSTER_LINK_SYMBOL_OBJECT | BUSTER_LINK_SYMBOL_GLOBAL,
+            .class = BUSTER_LINK_CLASS_BSS,
+            .size = 9,
+        },
+        {
+            .name = "gv",
+            .flags = BUSTER_LINK_SYMBOL_OBJECT | BUSTER_LINK_SYMBOL_GLOBAL,
+            .class = BUSTER_LINK_CLASS_BSS,
+            .alignment = 4,
+            .size = 16,
+        },
+        {
+            .name = "graised",
+            .flags = BUSTER_LINK_SYMBOL_OBJECT | BUSTER_LINK_SYMBOL_GLOBAL,
+            .class = BUSTER_LINK_CLASS_BSS,
+            .alignment = 5,
+            .size = 8,
+        },
+        {
+            .name = "gtriple",
+            .flags = BUSTER_LINK_SYMBOL_OBJECT | BUSTER_LINK_SYMBOL_GLOBAL,
+            .class = BUSTER_LINK_CLASS_BSS,
+            .alignment = 2,
+            .size = 12,
+        },
+        {
+            .name = "gelements",
+            .flags = BUSTER_LINK_SYMBOL_OBJECT | BUSTER_LINK_SYMBOL_GLOBAL,
+            .class = BUSTER_LINK_CLASS_BSS,
+            .alignment = 3,
+            .size = 8,
+        },
+        {
+            .name = "slow",
+            .flags = BUSTER_LINK_SYMBOL_OBJECT,
+            .class = BUSTER_LINK_CLASS_DATA,
+            .alignment = 3,
+            .size = 8,
+            .bits = 5,
+        },
+    };
     const CheckDataSourceFixture fixtures[] = {
         {
             .name = "static-scalars.c",
@@ -568,6 +627,14 @@ static __attribute__((noinline)) void check_test_data_sources(CheckTest* test)
             .source = "int f(void) __asm__(\"named_function\") __attribute__((overloadable)); int f(void) __attribute__((overloadable)); int (*p)(void)=f;",
             .symbols = renamed_overload,
             .symbol_count = BUSTER_ARRAY_LENGTH(renamed_overload),
+        },
+        {
+            .name = "static-lowered-typedef-alignment.c",
+            .source = "typedef float v4u __attribute__((vector_size(16), aligned(1))); typedef __attribute__((aligned(1))) unsigned long long u; "
+                      "typedef __attribute__((aligned(32))) u u32; typedef __attribute__((aligned(1))) int i3[3]; char g1; u ga1; "
+                      "struct { char c; u v; } gs; v4u gv; u32 graised; i3 gtriple; u gelements[1]; static u slow = 5;",
+            .symbols = lowered,
+            .symbol_count = BUSTER_ARRAY_LENGTH(lowered),
         },
         {
             .name = "static-unused-overload-needs-no-symbol.c",

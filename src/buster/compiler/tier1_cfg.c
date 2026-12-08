@@ -510,6 +510,67 @@ static void tier1_cfg_single_predecessor_edges(const Tier1CfgInput* input, uint3
     }
 }
 
+// A join's position table (#4408), which turns its phis' (predecessor, value) pairs into operands in its predecessor
+// row's order with one pass over each phi's pairs, where a scan of every pair for each predecessor read K·P² pairs at a
+// join of P predecessors and K phis (tier1_emit_cfg_problem's and tier1_cfg_from_ir's). `slots` has an entry per IR
+// block, 0 but while a join is entered: tier1_cfg_join_enter sets each block of the row `predecessors[0, width)` (IR
+// blocks plus `added`; an entry naming no IR block, the added entry, names none) to one past the first index naming
+// it, and `firsts[j]` to that first index of the block row j names, so that a block the row names twice (two edges
+// from one block) takes its operand once.
+static void tier1_cfg_join_enter(const uint32_t* predecessors, uint32_t width, uint32_t added, uint32_t block_count, uint32_t* slots, uint32_t* firsts)
+{
+    for (uint32_t j = 0; j < width; j += 1)
+    {
+        const uint32_t source = predecessors[j] - added;
+        const uint32_t slot = source < block_count ? slots[source] : 0;
+        const uint32_t first = slot != 0 ? slot - 1 : j;
+        firsts[j] = first;
+        if (source < block_count)
+        {
+            slots[source] = first + 1;
+        }
+    }
+}
+
+// Clears the row's entries of `slots` (tier1_cfg_join_enter), for the next join.
+static void tier1_cfg_join_leave(const uint32_t* predecessors, uint32_t width, uint32_t added, uint32_t block_count, uint32_t* slots)
+{
+    for (uint32_t j = 0; j < width; j += 1)
+    {
+        const uint32_t source = predecessors[j] - added;
+        if (source < block_count)
+        {
+            slots[source] = 0;
+        }
+    }
+}
+
+// A phi's incoming value along each predecessor of the entered join (tier1_cfg_join_enter), into `incoming[0, width)`,
+// from its `count` (predecessor block, value) pairs: the value of its last pair from that predecessor, as the scan that
+// read every pair for each predecessor kept, or BUSTER_TIER1_CFG_NONE where it has none. A pair from a block the row
+// doesn't name is no operand.
+static void tier1_cfg_join_incoming(const uint32_t* pairs, uint32_t count, uint32_t block_count, const uint32_t* slots, const uint32_t* firsts, uint32_t width, uint32_t* incoming)
+{
+    for (uint32_t j = 0; j < width; j += 1)
+    {
+        incoming[j] = BUSTER_TIER1_CFG_NONE;
+    }
+    for (uint32_t pair = 0; pair < count; pair += 1)
+    {
+        const uint32_t source = pairs[2 * (uint64_t)pair];
+        const uint32_t slot = source < block_count ? slots[source] : 0;
+        if (slot != 0)
+        {
+            incoming[slot - 1] = pairs[2 * (uint64_t)pair + 1];
+        }
+    }
+    // A repeated predecessor's operand is its first index's, which precedes it.
+    for (uint32_t j = 0; j < width; j += 1)
+    {
+        incoming[j] = incoming[firsts[j]];
+    }
+}
+
 // Each successor edge's ordinal in its target's original predecessor row (#1384). Input is validated and immutable:
 // both views have the same duplicate-free edges. Transpose edge ids with their sources, then map each target's records
 // through its original row. This preserves shuffled phi operands without a predecessor search on every edge.
