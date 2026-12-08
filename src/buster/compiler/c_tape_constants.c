@@ -110,6 +110,15 @@ static __attribute__((noinline, cold)) bool tape_cc_const_engine(TapeCC* cc, uin
             *result = tape_const_normalize((TapeConst){ .value = value.imm, .is_unsigned = (uint8_t)is_unsigned, .is_wide = (uint8_t)wide });
         }
     }
+    // No integer constant where a block object's array may be variable: its size, evaluated (c_tape_vla.c).
+    if (!read && cc->vla_suffix == 1u && cc->record_bodies == 0)
+    {
+        read = tape_cc_vla_count(cc, start, result);
+    }
+    else if (!read && cc->vla_suffix == 2u)
+    {
+        read = tape_cc_vla_parameter(cc, start, result);
+    }
     return read;
 }
 

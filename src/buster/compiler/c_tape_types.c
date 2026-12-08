@@ -3245,6 +3245,7 @@ struct TapeConst
     // `!`'s, through parentheses, or a cast to _Bool), and whether an operator a conditional's condition can't be without
     // clang's question made it (BUSTER_TAPE_CONST_QUESTIONED_CONDITION, #4422: tape_cc_conditional_precedence's).
     uint8_t truth;
+    uint8_t variable;          // not a constant: a variable length array's size, in the frame's slot `value` (c_tape_vla.c)
 };
 #define BUSTER_TAPE_CONST_TRUTH 1u
 #define BUSTER_TAPE_CONST_QUESTIONED_CONDITION 2u
@@ -4178,6 +4179,9 @@ static bool tape_cc_const_fold(TapeCC* cc, TapeConst* result)
 }
 
 static __attribute__((noinline, cold)) bool tape_cc_const_engine(TapeCC* cc, uint32_t start, TapeConst* result);
+static __attribute__((noinline, cold)) uint32_t tape_cc_variable_array_of(TapeCC* cc, uint32_t element, int32_t slot);
+static inline bool tape_cc_is_variable(const TapeCC* cc, uint32_t type);
+static __attribute__((noinline, cold)) void tape_cc_vla_sizeof(TapeCC* cc, TapeValue* v, uint32_t type);
 
 // An integer constant expression inside a type, at the current token: folded here, or, where the folder meets what it
 // doesn't read, read again by the expression's engine (c_tape_constants.c). The tokens from its first are held for that.
@@ -4212,6 +4216,8 @@ static int64_t tape_cc_const_int_value(TapeCC* cc)
 #define BUSTER_TAPE_DECLARATOR_LEVELS 6u
 #define BUSTER_TAPE_DECLARATOR_SUFFIXES 64u
 #define BUSTER_TAPE_DECLARATOR_PARAMS 256u
+
+#define BUSTER_TAPE_SUFFIX_VARIABLE 0x80u // a variable length array's: count is its size's slot (c_tape_vla.c)
 
 typedef struct TapeSuffix TapeSuffix;
 struct TapeSuffix
@@ -4747,9 +4753,27 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
             else
             {
                 TapeConst size;
-                if (!tape_cc_const_int(cc, &size))
+                // A block object's first suffix at its name's level may be a variable array's (c_tape_vla.c); a parameter's
+                // outermost may have a size that is no constant, which its pointer doesn't keep (2).
+                const uint32_t outermost = (uint32_t)(f->suffix_counts[f->level] == 0) & (uint32_t)(f->level + 1u == f->level_count);
+                const uint32_t parameter = outermost & (uint32_t)(depth != 0) & (uint32_t)(depth != 0 && frames[depth - 1u].in_params != 0);
+                cc->vla_suffix = (uint8_t)((cc->vla_declaration & (uint32_t)(depth == 0) & (uint32_t)(f->name != 0) & outermost) | (parameter << 1));
+                if (__builtin_expect(parameter != 0, 0))
+                {
+                    cc->vla_names = staged_names + frames[depth - 1u].param_base;
+                    cc->vla_name_count = staged - frames[depth - 1u].param_base;
+                }
+                const bool read = tape_cc_const_int(cc, &size);
+                cc->vla_suffix = 0;
+                if (!read)
                 {
                     tape_cc_bail(cc, "an array size that isn't a constant the path reads (a variable length array?)");
+                }
+                else if (__builtin_expect(size.variable != 0, 0))
+                {
+                    // (A parameter's, 2, is its pointer's: as if it had no size.)
+                    suffix.flags = size.variable == 1u ? BUSTER_TAPE_SUFFIX_VARIABLE : BUSTER_TAPE_TYPE_FLEXIBLE;
+                    size.value = size.variable == 1u ? size.value : 0;
                 }
                 else if (size.value < 0 || size.value > 0x7fffffff)
                 {
@@ -4878,7 +4902,8 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
                     }
                     else
                     {
-                        type = tape_cc_array_of(cc, type, suffix->count, (suffix->flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0);
+                        type = __builtin_expect((suffix->flags & BUSTER_TAPE_SUFFIX_VARIABLE) != 0, 0) ? tape_cc_variable_array_of(cc, type, (int32_t)suffix->count) :
+                                                                                                           tape_cc_array_of(cc, type, suffix->count, (suffix->flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0);
                     }
 #if BUSTER_TAPE_DWARF
                     tape_cc_derived(cc, type, dtype);

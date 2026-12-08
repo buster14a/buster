@@ -7334,3 +7334,10 @@
         .source_path = "tests/tape/type-constants/engine.c",
         .loud = true,
     },
+    {
+        .name = "variable length arrays: blocks in loops given back at their ends, break and continue, typedefs, parameters, gotos (#4244)",
+        .argument = 5,
+        .expected = 1880224820,
+        .source_path = "tests/tape/variable-length-arrays/scopes.c",
+        .loud = true,
+    },

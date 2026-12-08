@@ -4789,9 +4789,15 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             {
                 tape_cc_bail(cc, "__alignof__ of an object, whose declaration clang reads");
             }
+            bool variable = false;
             if (cls == TAPE_CLASS_BITFIELD || cls == TAPE_CLASS_UNSUPPORTED || (cls != TAPE_CLASS_VOID && cls != TAPE_CLASS_FUNCTION && !tape_cc_type_complete(cc, v->type)))
             {
-                tape_cc_bail(cc, "sizeof of a value whose type has no size");
+                // (A variable length array's is its slot's, read below, c_tape_vla.c.)
+                variable = cls == TAPE_CLASS_ARRAY && op.token == TAPE_KW_SIZEOF && tape_cc_is_variable(cc, v->type);
+                if (!variable)
+                {
+                    tape_cc_bail(cc, "sizeof of a value whose type has no size");
+                }
             }
             else if (cls != TAPE_CLASS_VOID && cls != TAPE_CLASS_FUNCTION)
             {
@@ -4809,7 +4815,14 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             tape_cc_dead_leave(cc);
             cc->unevaluated -= 1;
             cc->last = op.token == TAPE_KW_SIZEOF ? BUSTER_TAPE_LAST_SIZEOF | (uint32_t)object * BUSTER_TAPE_LAST_SIZEOF_OBJECT : 0;
-            *v = (TapeValue){ .type = BUSTER_TAPE_T_ULONG, .kind = TAPE_VALUE_IMM, .imm = (int64_t)value };
+            if (__builtin_expect(variable, 0))
+            {
+                tape_cc_vla_sizeof(cc, v, cc->last_sizeof_type);
+            }
+            else
+            {
+                *v = (TapeValue){ .type = BUSTER_TAPE_T_ULONG, .kind = TAPE_VALUE_IMM, .imm = (int64_t)value };
+            }
             break;
         }
         default:
@@ -5939,9 +5952,15 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
                 tape_cc_expect(cc, TAPE_RPAREN, "expected ) after sizeof's type");
                 const uint32_t cls = tape_cc_class(cc, type);
                 uint64_t value = 1;
+                bool variable = false;
                 if (cls == TAPE_CLASS_UNSUPPORTED || (cls != TAPE_CLASS_VOID && cls != TAPE_CLASS_FUNCTION && !tape_cc_type_complete(cc, type)))
                 {
-                    tape_cc_bail(cc, "sizeof of a type that has no size");
+                    // (A variable length array's is its slot's, c_tape_vla.c.)
+                    variable = cls == TAPE_CLASS_ARRAY && kind == TAPE_KW_SIZEOF && tape_cc_is_variable(cc, type);
+                    if (!variable)
+                    {
+                        tape_cc_bail(cc, "sizeof of a type that has no size");
+                    }
                 }
                 else if (cls != TAPE_CLASS_VOID && cls != TAPE_CLASS_FUNCTION)
                 {
@@ -5954,7 +5973,14 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
                 }
                 cc->last_sizeof_type = type;
                 cc->last = kind == TAPE_KW_SIZEOF ? BUSTER_TAPE_LAST_SIZEOF : 0;
-                *v = (TapeValue){ .type = BUSTER_TAPE_T_ULONG, .kind = TAPE_VALUE_IMM, .imm = (int64_t)value };
+                if (__builtin_expect(variable, 0))
+                {
+                    tape_cc_vla_sizeof(cc, v, type);
+                }
+                else
+                {
+                    *v = (TapeValue){ .type = BUSTER_TAPE_T_ULONG, .kind = TAPE_VALUE_IMM, .imm = (int64_t)value };
+                }
                 cc->vtop = v;
             }
             else
