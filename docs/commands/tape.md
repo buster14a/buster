@@ -1145,6 +1145,14 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Constants' implicit conversions** (`tape_cc_conversion_check`): clang's IntRange rule, an integer a floating type
   doesn't hold, a floating literal made an integer it isn't, and a constant a bit-field doesn't hold, at assignments,
   initializers, prototyped arguments and returns; a conditional's constant arms ride on its value as a summary.
+  Quiet as clang's isSameWidthConstantConversion is: a positive constant exactly as wide as its signed target when it
+  is written in hex, octal or binary (#4406, `BUSTER_TAPE_LAST_BIT_PATTERN`), or when a brace's own plain or signed
+  char element takes it (#4514, `BUSTER_TAPE_LAST_LISTED`: `signed char t[] = { 1, 226 }`, a struct's
+  `{ 200 }`). clang reads the `{` at the conversion's context, which is a list's, so the element of an elided
+  brace (`struct { signed char a, b; } s[2] = { 1, 200 }`), a designator's sub-object (`.in = 226`), a comma's value
+  (`{ (f(), 226) }`) and a scalar's braces inside an aggregate (`-Wbraced-scalar-init`, which the path doesn't say)
+  still leave. The 16-entry static run takes such entries in unsigned char's range (`tape_cc_entry_range`). The full
+  pipeline's exemption is wider than clang's: it keeps elided and designated elements quiet too.
 - **Declarations and attributes**: `target("default")`, `diagnose_if`, `fallthrough` on a declaration, `f(...)`, a
   member after a flexible array member or of a name already taken, a qualifier in an array's brackets that isn't a
   parameter's outermost, `[*]` in a definition, a tag of another kind, an enum defined again or not yet, `restrict`
