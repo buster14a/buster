@@ -90,6 +90,14 @@ outside 1/2/4/8 are rejected. Intel memory can specify `byte` through
 and `symbol[rip]` are accepted. A sized operand in brackets, as GCC writes a
 call through a table's member (`call [QWORD PTR "aSyscall"[rip+56]]`, #4542),
 is the operand inside them, as GNU as reads it.
+A memory operand's ES, CS or DS override (#4544: GCC's Intel syntax writes an
+absolute address as `QWORD PTR ds:16`), in either syntax, takes GNU as's prefix
+before the instruction (`asm_operand`, `X86Operand.prefix`): ES's 26 and CS's 2E
+always, DS's 3E only where DS isn't the default segment, a base of RBP or RSP
+(EBP or ESP; not R13 or R12), so `mov rax, QWORD PTR ds:16` is `48 8b 04 25 10
+00 00 00` and `mov rax, ds:[rbp+8]` is `3e 48 8b 45 08`. It comes before a 67,
+LOCK and 66, and after a waiting x87 store's 9B (`fstsw word ptr es:[rax]` is
+`9b 26 dd 38`). llvm-mc writes DS's 3E everywhere.
 A 32-bit address in 64-bit mode (#2339), as GNU as and clang's integrated
 assembler take it: 32-bit base and index registers (`r8d` to `r15d` too), or
 EIP, in either syntax, e.g. `leal (%eax,%ecx), %eax` from an inline template's
@@ -237,8 +245,7 @@ feature for (AVX512-FP16, AVX10.2, AMX, XOP, FMA4, TBM, LWP, Key Locker, APX's
 EVEX promotions and the others) stay out on every target. Other unsupported
 syntax is diagnosed: rounding/SAE, pseudo-prefixes outside the subset below,
 far branches, 16/32-bit execution modes and 32-bit addresses (but a string
-instruction's, below), other segment registers (but a string instruction's
-source's), relocation modifiers other than `@PLT`,
+instruction's, below), two segment overrides on one address, relocation modifiers other than `@PLT`,
 `@GOTPCREL`, `@GOTPCRELX` and the TLS models' (below), debug directives other
 than the compiler's `.file` and `.loc` (the line table, below), `.uleb128` and `.sleb128` data, and
 macro-assembler directives. An unsupported form never reaches the trusted

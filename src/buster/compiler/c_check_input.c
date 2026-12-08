@@ -15766,7 +15766,8 @@ static bool check_input_non_prototype_merge(CheckInputReader* reader, uint32_t t
     // A K&R definition warns at its own name on completion. With a prior empty list it warns there too, after the body.
     // An empty-list definition following a prototype gets clang's conflicting-types error alone.
     // A K&R redefinition of a K&R definition warns at the first one too (#4533): clang's ActOnFinishFunctionBody finds it as
-    // the definition's possible prototype, one written without a prototype, whether or not it merged with a library builtin.
+    // the definition's possible prototype, one written without a prototype, whether or not it merged with a library builtin
+    // (whose exemption is the non-K&R merge's alone, #4532).
     // Not an invalid redefinition, which clang links to no later declaration, and not for a K&R definition whose type
     // conflicts with it, which clang marks invalid: ActOnFinishFunctionBody looks for no possible prototype of that one.
     const bool redefinition = kr && prior_kr;
@@ -15783,12 +15784,14 @@ static bool check_input_non_prototype_merge(CheckInputReader* reader, uint32_t t
         type_parameters(types, reader->declared_types[prototype], &count);
         if (count != 0)
         {
+            // Clang's merge exempts a library builtin's unprototyped declaration, but a K&R definition's completion warns
+            // about the earlier one whatever its name (#4532).
             const IdentId name = reader->parser->tokens.names[plain];
             const InternSpan span = reader->pp->table->spans[name];
             const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)reader->pp->table->records + span.offset, span.length);
-            const bool builtin = check_input_linkage(reader->declaration_bits, plain) == 2 && info != NULL &&
+            const bool builtin = !kr && check_input_linkage(reader->declaration_bits, plain) == 2 && info != NULL &&
                                  memchr(info->attributes, 'f', info->attributes_length) != NULL && check_input_library_enabled(info, &reader->pp->options);
-            if (!builtin || redefinition)
+            if (!builtin)
             {
                 uint32_t inherited_count = 0;
                 type_parameters(types, reader->declared_types[plain], &inherited_count);

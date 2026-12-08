@@ -1155,9 +1155,14 @@ an identifier-list definition with external linkage at file scope whose name
 is an enabled library builtin, when no written file-scope declaration of the
 name precedes it: clang merges that definition with the builtin's implicit
 declaration and gives no warning (`check_input_kr_library_merge`, #4427).
+When an unprototyped file-scope declaration of such a name does precede it,
+the definition warns, and so does that declaration, in its "conflicting with
+a subsequent definition" form, as for any other name; clang exempts a
+library builtin's unprototyped declaration only from its merge with a later
+written prototype (`check_input_non_prototype_merge`, #4532).
 An identifier-list definition with parameters whose earlier file-scope
 declaration was written without a prototype (an empty list, or an earlier
-identifier-list definition it redefines, merged with a builtin or not) also
+identifier-list definition it redefines, merged with a builtin or not)
 gives that declaration the declaration form, "conflicting with a subsequent
 definition", after the definition's own warning, as clang's
 `ActOnFinishFunctionBody` does; not where the definition's type conflicts

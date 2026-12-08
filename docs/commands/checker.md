@@ -542,6 +542,10 @@ unused-warning fixtures also check exact scope-completion tokens.
   `--embed-initializers` selects real C23 resource files, independent and Clang object bytes, automatic native
   initialization and an 8 MiB resource whose parser tokens, graph nodes and initializer parts stay bounded. It also
   exercises the source driver and three deferred/function lanes; grant it at least three cores where `cores` is used.
+  A character array takes a resource's bytes as one borrowed part; any other scalar element or member (`int`,
+  `long`, floating, `_Bool`, volatile: #4374) converts each byte as the int constant C23 makes it, one constant
+  part without a source expression, which local lowering stores as a CONST. Bit-fields (Clang's per-element
+  truncation warnings) and pointer elements are refused.
   `--requests` selects #1057's request tests (`c_check_request_test.c`), with #1444's option IDs and option forms
   (`c_option_table_test.c`, the driver guide's "Option matching"), and the source benchmarks' preparation tests.
   `c_check_self_assign_driver_test.c` checks #1391's macro self-assignment boundary. The warning is suppressed
