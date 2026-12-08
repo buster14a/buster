@@ -441,7 +441,7 @@ typedef enum TapeOpKind
 {
     TAPE_OP_BASE,              // an expression's bottom
     TAPE_OP_PAREN,
-    TAPE_OP_CALL,              // a: the callee's place on the value stack
+    TAPE_OP_CALL,              // a: the callee's place on the value stack; flags and token: its arguments' marks (BUSTER_TAPE_CALL_MARKS)
     TAPE_OP_INDEX,
     TAPE_OP_BINARY,            // token: the operator
     TAPE_OP_UNARY,             // token: the operator
@@ -810,6 +810,9 @@ struct TapeCC
 
     TapeControl* controls;     // BUSTER_TAPE_CONTROL_STACK of them
     uint32_t control_count;
+    // A conditional in the return expression being read had a local's address as an arm (-Wreturn-stack-address, #4331):
+    // the join keeps no kind for the arm, so the return of a pointer refuses (tape_cc_return_value resets it).
+    bool stack_arm;
 
     TapeLabel* labels;
     uint16_t* label_indices;   // identifier -> candidate index in this function's labels
@@ -979,6 +982,12 @@ struct TapeCC
     uint32_t id_c11_alignof;   // _Alignof's spelling, which a keyword's token data is
     uint32_t id_memcpy;
     uint32_t id_memset;
+    // The typedefs a library prototype names (#4383), interned before a piped front starts: the generator reads their
+    // bindings by these ids and never looks a name up in the table the front grows.
+    uint32_t id_file;
+    uint32_t id_jmp_buf;
+    uint32_t id_sigjmp_buf;
+    uint32_t id_ucontext_t;
     uint32_t attribute_ids[128];
     uint8_t* attribute_actions;    // an identifier's attribute action + 1 (0: not an attribute's name), by its slot (#3820)
     uint32_t mode_ids[16];
@@ -1078,6 +1087,12 @@ struct TapeCC
     uint16_t* replay_files;
     struct TapeDwarf* dwarf;
 #endif
+#if BUSTER_TAPE_REPORT
+    // The reporting variant's (c_tape_report.c): what the unit has said, and whether the full expression being
+    // compiled has something to say at its end.
+    struct TapeReport* report;
+    uint32_t report_pending;
+#endif
     TapeLiteralSlot literal_sets[1u << BUSTER_TAPE_LITERAL_SET_BITS][2];
 #if !BUSTER_TAPE_DWARF
     // What a push on the full stack of open statements writes (tape_cc_control_push), which nothing reads: the unit's
@@ -1122,6 +1137,14 @@ static __attribute__((noinline, cold)) void tape_cc_bail_warning(TapeCC* cc, con
         tape_cc_bail(cc, reason);
     }
 }
+
+#if BUSTER_TAPE_REPORT
+// The reporting variant's (c_tape_report.c): the full expression being compiled has a shift to say, and what a full
+// expression says at its end.
+typedef struct TapeReport TapeReport;
+static void tape_report_pending(TapeCC* cc, uint32_t token, uint32_t left, uint32_t right);
+static void tape_report_expression(TapeCC* cc, uint32_t start, uint32_t end);
+#endif
 
 static inline uint32_t tape_cc_here(const TapeCC* cc)
 {

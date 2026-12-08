@@ -784,7 +784,7 @@ static void foreign_debug_test_sections(ForeignTestTally* tally, const char* dir
         char* assemble[] = { (char*)"as", sources[s], (char*)"-o", assembled[s], 0 };
         ready = foreign_test_write(sources[s], texts[s], lengths[s]) && object_test_run(assemble, "/dev/null", errors) == 0;
     }
-    char* compile[] = { (char*)"cc", (char*)"-c", (char*)"-O2", plain_source, (char*)"-o", plain, 0 };
+    char* compile[] = { (char*)BUSTER_TEST_CC, (char*)"-c", (char*)"-O2", plain_source, (char*)"-o", plain, 0 };
     ready = ready && object_test_run(compile, "/dev/null", errors) == 0;
     foreign_test_expect(tally, ready, "assemble the excluded and empty debug sections' fixtures", errors);
     const bool emptied = ready && foreign_debug_test_empty_relocations(assembled[0], objects[1], ".rela.debug_aranges", arena) &&
@@ -2350,7 +2350,7 @@ static void foreign_debug_test_kernels(ForeignTestTally* tally, const char* dire
     snprintf(object, sizeof(object), "%s/kernels.o", directory);
     char include[BUSTER_FOREIGN_TEST_PATH_BYTES + 2];
     snprintf(include, sizeof(include), "-I%s", directory);
-    char* arguments[] = { (char*)"cc", (char*)"-c", (char*)"-g", (char*)"-O2", (char*)"-gz=none", include, source, (char*)"-o", object, 0 };
+    char* arguments[] = { (char*)BUSTER_TEST_CC, (char*)"-c", (char*)"-g", (char*)"-O2", (char*)"-gz=none", include, source, (char*)"-o", object, 0 };
     const bool compiled = object_test_run(arguments, "/dev/null", "/dev/null") == 0;
     foreign_test_expect(tally, compiled, "compile the kernels' fixture", object);
     const String8 bytes = compiled ? foreign_test_read(arena, object) : (String8){ 0 };

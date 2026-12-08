@@ -1,4 +1,28 @@
     {
+        .name = "503 chained assignments to array elements, the most the value stack holds (#4485)",
+        .argument = 5,
+        .expected = 633780,
+        .source_path = "tests/tape/operand-overflow/chain-503.c",
+    },
+    {
+        .name = "a variadic list in a local array, with va_end (#4291)",
+        .argument = 5,
+        .expected = 8,
+        .source_path = "tests/tape/variadic-builtins/valid-array.c",
+    },
+    {
+        .name = "a variadic list as a parameter (#4291)",
+        .argument = 5,
+        .expected = 7,
+        .source_path = "tests/tape/variadic-builtins/valid-parameter.c",
+    },
+    {
+        .name = "a variadic list through a typedef, copied (#4291)",
+        .argument = 5,
+        .expected = 58,
+        .source_path = "tests/tape/variadic-builtins/valid-typedef.c",
+    },
+    {
         .name = "stringized arguments in a table, each asked for after a rising walk past the record boundaries (#4376)",
         .argument = 5,
         .expected = 11095,
@@ -37,6 +61,19 @@
         .source_path = "tests/tape/zero-width-unions/runtime.c",
     },
     {
+        .name = "forms beside #4333's warnings that both paths compile silently, with warnings enabled",
+        .argument = 3,
+        .expected = 4294967352,
+        .source_path = "tests/tape/warnings/quiet-controls.c",
+        .loud = true,
+    },
+    {
+        .name = "float constants just inside each integer bound fold as the host converts them (#4297)",
+        .argument = 5,
+        .expected = -6161608334357309859,
+        .source_path = "tests/tape/float-range/in-range.c",
+    },
+    {
         .name = "preprocessor addition wraps under -w (#4307)",
         .argument = 5,
         .expected = 47,
@@ -71,6 +108,48 @@
         .argument = 5,
         .expected = 47,
         .source_path = "tests/tape/preprocessor-overflow/shift-unsigned.c",
+    },
+    {
+        .name = "an enum with -1 and UINT32_MAX is 8 bytes, its values kept, in clang's order (#4288)",
+        .argument = 7,
+        .expected = 8111,
+        .source_path = "tests/tape/enum-type/mixed-high-after-negative.c",
+    },
+    {
+        .name = "an enum with UINT32_MAX and -1 is 8 bytes, its values kept, in the other order (#4288)",
+        .argument = 7,
+        .expected = 8111,
+        .source_path = "tests/tape/enum-type/mixed-high-before-negative.c",
+    },
+    {
+        .name = "an enum with -2 and INT_MAX + 1 is 8 bytes; the value kept (#4288)",
+        .argument = 7,
+        .expected = 8110,
+        .source_path = "tests/tape/enum-type/int-max-plus-one.c",
+    },
+    {
+        .name = "an enum with -1 and INT_MAX stays 4 bytes (#4288)",
+        .argument = 7,
+        .expected = 4110,
+        .source_path = "tests/tape/enum-type/int-max-boundary.c",
+    },
+    {
+        .name = "an enum with INT_MIN stays 4 bytes and one below INT_MIN is 8 bytes (#4288)",
+        .argument = 7,
+        .expected = 481100,
+        .source_path = "tests/tape/enum-type/int-min-boundary.c",
+    },
+    {
+        .name = "enumerators take their enum's type once one leaves int, and stay int when all fit (#4288)",
+        .argument = 7,
+        .expected = 1111110,
+        .source_path = "tests/tape/enum-type/enumerator-types.c",
+    },
+    {
+        .name = "an unsigned 8-byte enum's enumerators are unsigned long (#4288)",
+        .argument = 7,
+        .expected = 8110,
+        .source_path = "tests/tape/enum-type/unsigned-long-enumerators.c",
     },
     {
         .name = "preprocessor arithmetic boundaries, unsigned wrap and dead operands stay quiet (#4307)",
@@ -3075,6 +3154,12 @@
           "    }\n"
           "    return (long)mix(b,(unsigned)x);\n"
           "}\n",
+    },
+    {
+        .name = "shufflevector's -1 don't-care lanes and an unsigned selector, four-lane and generic (#4298)",
+        .argument = 7,
+        .expected = 98,
+        .source_path = "tests/tape/shufflevector/dont-care.c",
     },
     {
         .name = "vectors: GNU vector operators, casts, elements, shufflevector and ia32 builtins of 16, 32 and 64 bytes, through nodebug functions set aside",
@@ -6715,6 +6800,182 @@
           "}\n",
     },
     {
+        .name = "hexadecimal, octal and binary constants made a signed type of their width, which clang keeps quiet as bit patterns (-Wconstant-conversion)",
+        .argument = 1,
+        .expected = -794,
+        .source = "static signed char table[] = { 1, 0xe2, 0x90, 2 };\n"
+                  "static short words[] = { 0x8000, 0xffff };\n"
+                  "static long take(signed char c, short s)\n"
+                  "{\n"
+                  "    return c * 3 + s;\n"
+                  "}\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    signed char c = 0xe2;\n"
+                  "    short s = 0x8000;\n"
+                  "    signed char b = 0b10010000;\n"
+                  "    signed char o = (0342);\n"
+                  "    signed char l = 0xe2L;\n"
+                  "    int i = 0x80000000L;\n"
+                  "    s += 0xffff;\n"
+                  "    signed char k = (take(1, 2), 0x90);\n"
+                  "    return x + c + s + b + o + l + k + (i < 0) + table[1] + table[2] + words[0] + words[1] + take(0x90, 0xfffe);\n"
+                  "}\n",
+        .loud = true,
+    },
+    {
+        .name = "bit patterns as stack arguments, the eighth on: as clang, quiet (-Wconstant-conversion)",
+        .argument = 1,
+        .expected = -165067,
+        .source = "static long take(long a, long b, long c, long d, long e, long f, long g, signed char h, short i, signed char j)\n"
+                  "{\n"
+                  "    return a + b + c + d + e + f + g + h * 3 + i * 5 + j * 7;\n"
+                  "}\n"
+                  "static long word(int a, int b, int c, int d, int e, int f, int g, short h)\n"
+                  "{\n"
+                  "    return a - b + c - d + e - f + g + h;\n"
+                  "}\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    return x + take(1, 2, 3, 4, 5, 6, 7, 0xe2, 0x8001, 0x90) + word(1, 2, 3, 4, 5, 6, 7, 0xffff) + take(x, 0, 0, 0, 0, 0, 0, 0x80, 0, 0377);\n"
+                  "}\n",
+    },
+    {
+        .name = "bit patterns a macro gives, object-like or function-like, in parentheses or not, and in #if: as clang, quiet (-Wconstant-conversion)",
+        .argument = 1,
+        .expected = -32336,
+        .source = "#define OBJ 0xe2\n"
+                  "#define PAREN (0x90)\n"
+                  "#define FN(x) x\n"
+                  "#define FNP(x) (x)\n"
+                  "#define WORD 0x8000\n"
+                  "static signed char table[] = { OBJ, FN(0x90), PAREN, FNP(0xff) };\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    signed char a = OBJ;\n"
+                  "    signed char b = PAREN;\n"
+                  "    signed char c = FN(0xe2);\n"
+                  "    signed char d = FNP(0x90);\n"
+                  "    signed char e = FN(OBJ);\n"
+                  "    short f = FN(WORD);\n"
+                  "#if OBJ == 0xe2 && PAREN == 0x90 && WORD == 0x8000\n"
+                  "    long g = 1000;\n"
+                  "#else\n"
+                  "    long g = 0;\n"
+                  "#endif\n"
+                  "    return x + a + b + c + d + e + f + g + table[0] + table[1] + table[2] + table[3];\n"
+                  "}\n",
+    },
+    {
+        .name = "static tables of 16 entries or more whose hexadecimal entries sit at a narrower type's edge (0x80, 0xff): the integer run takes them",
+        .argument = 1,
+        .expected = 92111,
+        .source = "static const unsigned char bytes[] = { 0x80, 0x01, 0xff, 0xe2, 0x90, 0x7f, 0x81, 0x02, 0xc0, 0x03, 0xfe, 0x04, 0x05, 0x80, 0x06, 0xff, 0xaa, 0x55, 0x80, 0x07, 0xff, 0x08, 0x09, 0x0a, 0xb0, 0x0b, 0x0c, 0xd0, 0x0d, 0x0e, 0xf0, 0x0f, 0x10 };\n"
+                  "static const unsigned short halves[] = { 0x8000, 0x0080, 0xffff, 0x00ff, 0x1234, 0x8001, 0x00e2, 0x0001, 0xfffe, 0x0002, 0x0090, 0x0003, 0xc000, 0x0004, 0x00c0, 0x0005, 0x7fff };\n"
+                  "static const short signs[] = { 0x80, 0xff, 0x90, 0xe2, 0x81, 0xc0, 0xfe, 0x7f, 0x80, 0xff, 0x90, 0xe2, 0x81, 0xc0, 0xfe, 0x7f, 0x01 };\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    unsigned long sum = (unsigned long)x;\n"
+                  "    for (unsigned long i = 0; i < sizeof bytes; i += 1)\n"
+                  "    {\n"
+                  "        sum = sum * 3 + bytes[i];\n"
+                  "    }\n"
+                  "    for (unsigned long i = 0; i < sizeof halves / sizeof halves[0]; i += 1)\n"
+                  "    {\n"
+                  "        sum = sum * 5 + halves[i];\n"
+                  "    }\n"
+                  "    for (unsigned long i = 0; i < sizeof signs / sizeof signs[0]; i += 1)\n"
+                  "    {\n"
+                  "        sum = sum * 7 + signs[i];\n"
+                  "    }\n"
+                  "    return (long)(sum % 100003);\n"
+                  "}\n",
+    },
+    {
+        .name = "decimal constants as wide as a brace's own plain or signed char element, which clang keeps quiet (#4514, -Wconstant-conversion): arrays, members, designated sub-lists, a scalar's braces, compound literals, a conditional's arms",
+        .argument = 1,
+        .expected = -264458,
+        .source = "typedef signed char byte;\n"
+                  "struct S\n"
+                  "{\n"
+                  "    signed char a;\n"
+                  "    short b;\n"
+                  "    char c[2];\n"
+                  "};\n"
+                  "static signed char table[] = { 1, 226, 255, -128 };\n"
+                  "static char plain[] = { 200, 2 };\n"
+                  "static struct S one = { 200, 40, { 128, 129 } };\n"
+                  "static struct S rows[] = { { 1, 2, { 3, 255 } }, { 226, 5, { 6, 7 } } };\n"
+                  "static signed char grid[2][2] = { { 1, 226 }, [1] = { [1] = 200 } };\n"
+                  "static struct S named = { .a = 226, .c = { [1] = 130 } };\n"
+                  "static signed char scalar = { 226 };\n"
+                  "static signed char made[] = { 226 + 0, (227), +228, -(-229) };\n"
+                  "enum { E = 230 };\n"
+                  "static byte constants[] = { E, 231L };\n"
+                  "static union { signed char c; int i; } u = { 200 };\n"
+                  "static long sum(const signed char* p, unsigned long n)\n"
+                  "{\n"
+                  "    long s = 0;\n"
+                  "    for (unsigned long i = 0; i < n; i += 1)\n"
+                  "    {\n"
+                  "        s = s * 3 + p[i];\n"
+                  "    }\n"
+                  "    return s;\n"
+                  "}\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    signed char local[] = { (signed char)x, 226 };\n"
+                  "    struct S l = { 200, 1, { 129, 3 } };\n"
+                  "    signed char c = { 226 };\n"
+                  "    signed char* p = (signed char[]){ 1, 226 };\n"
+                  "    signed char arms[] = { x ? 226 : 1, x ? 2 : 255 };\n"
+                  "    struct S* q = (struct S[]){ { 201, 2, { 202, 4 } } };\n"
+                  "    long r = sum(table, 4) + plain[0] + plain[1] + one.a + one.b + one.c[0] + one.c[1];\n"
+                  "    r = r * 7 + rows[0].c[1] + rows[1].a + grid[0][1] + grid[1][1] + named.a + named.c[1] + scalar;\n"
+                  "    r = r * 7 + sum(made, 4) + sum(constants, 2) + u.c;\n"
+                  "    r = r * 7 + sum(local, 2) + l.a + l.c[0] + c + p[1] + sum(arms, 2) + q->a + q->c[0];\n"
+                  "    return r;\n"
+                  "}\n",
+        .loud = true,
+    },
+    {
+        .name = "static signed char tables of 16 entries or more whose decimal entries reach 255 in their own braces (#4514): the integer run takes them",
+        .argument = 1,
+        .expected = -321237,
+        .source = "static const signed char table[40] = { 200, 1, 129, 2, 255, 3, 128, 4, 226, 5, 144, 6, 130, 7, 250, 8, 201, 9, 140, 10,\n"
+                  "                                       11, 160, 12, 170, 13, 180, 14, 190, 15, 210, 16, 220, 17, 230, 18, 240, 19, 245, 20, 254 };\n"
+                  "static const signed char rows[2][20] = { { 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219 },\n"
+                  "                                         { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 255, 128 } };\n"
+                  "static const char plain[17] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 200 };\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    long s = x;\n"
+                  "    for (unsigned long i = 0; i < sizeof table; i += 1)\n"
+                  "    {\n"
+                  "        s = (s * 3 + table[i]) % 1000003;\n"
+                  "    }\n"
+                  "    for (unsigned long i = 0; i < 2; i += 1)\n"
+                  "    {\n"
+                  "        for (unsigned long j = 0; j < 20; j += 1)\n"
+                  "        {\n"
+                  "            s = (s * 5 + rows[i][j]) % 1000003;\n"
+                  "        }\n"
+                  "    }\n"
+                  "    for (unsigned long i = 0; i < sizeof plain; i += 1)\n"
+                  "    {\n"
+                  "        s = (s * 7 + plain[i]) % 1000003;\n"
+                  "    }\n"
+                  "    return s;\n"
+                  "}\n",
+        .loud = true,
+    },
+    {
+        .name = "__builtin_prefetch's integer constant expressions stay on the path (#4290)",
+        .argument = 5,
+        .expected = 6,
+        .source_path = "tests/tape/prefetch-operands/valid-controls.c",
+    },
+    {
         .name = "a compare-exchange of an object with itself as the expected object: a success leaves the desired value (#4294)",
         .argument = 5,
         .expected = 81,
@@ -6775,4 +7036,46 @@
           "    }\n"
           "    return r + x * 0;\n"
           "}\n",
+    },
+    {
+        .name = "a static object's flexible array member initialized, and an automatic one's by an empty list (#4332)",
+        .argument = 17,
+        .expected = 27,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/flexible-static.c",
+    },
+    {
+        .name = "mode attributes clang knows, of types the path doesn't have too (#4332)",
+        .argument = 17,
+        .expected = 25,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/known-modes.c",
+    },
+    {
+        .name = "asm clobbers clang knows (#4332)",
+        .argument = 17,
+        .expected = 18,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/asm-clobbers.c",
+    },
+    {
+        .name = "file-scope names declared again as their own kind, and shadowed in a block (#4332)",
+        .argument = 17,
+        .expected = 41,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/redeclarations.c",
+    },
+    {
+        .name = "__builtin_expect's usual forms: likely, unlikely, comparisons and integers (#4332)",
+        .argument = 17,
+        .expected = 46,
+        .loud = true,
+        .source_path = "tests/tape/valid-units/expect-forms.c",
+    },
+    {
+        .name = "attributes where clang takes them silently stay on the path (#4344)",
+        .argument = 5,
+        .expected = 10,
+        .source_path = "tests/tape/ignored-attributes/accepted.c",
+        .loud = true,
     },

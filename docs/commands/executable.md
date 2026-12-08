@@ -123,7 +123,7 @@ Setting `BUSTER_TEST_PROFILE_DIR` to an existing writable absolute directory
 also enables retention for `test-executable`, including when the correctness
 suite invokes it.
 
-`./build/compiler test-executable` (about 0.2 s on the 9700X) checks
+`./build/compiler test-executable` (about 0.5 s on the 9700X) checks
 the shared interface and private implementation in a directory of its own under
 `--directory` (`TMPDIR` or `/tmp` by default), which it removes unless `--keep`
 says to leave it:
@@ -265,7 +265,10 @@ says to leave it:
   as it does) matched to none;
 - the patch kernel: the fast path against the checked one, on random fixups
   of every kind with wide addends, at every count from 0 to 199 from four
-  starts, with the kind column ending at a `PROT_NONE` page.
+  starts, with the kind column ending at a `PROT_NONE` page;
+- `benchmark-executable --only references`, run as a process: it exits with 0
+  and its first line, before the rows, is the core's ramp (#4481); Develop's
+  and a sanitizer build's stand-in for the benchmark's unit passes.
 
 `--seed N` changes the programs and the random inputs, and `--functions N`
 the workers of the set named after it (2,000 by default).
@@ -358,7 +361,7 @@ alone and run alike. The checks:
   with `EXECUTABLE_ERROR_MEMORY` and no output, and one with room enough must
   run.
 
-With `--cross-check`, which needs `ld.lld`, `cc`, `objdump` and `readelf`, the
+With `--cross-check`, which needs `ld.lld`, `clang`, `objdump` and `readelf`, the
 bound link's objects (the object writer's) are linked by lld as a PIE against
 `libc.so.6` and the loader alone (with `--build-id`, and with `-z
 pack-relative-relocs` when libc defines `GLIBC_ABI_DT_RELR`), and the two files
@@ -373,7 +376,7 @@ pointers outside the GOT, the same init and fini arrays' sizes, the same
 `DT_INIT`, `DT_FINI`, `DT_GNU_HASH` and `DT_VERNEED`, and `.eh_frame_hdr`
 tables (lld's with `--eh-frame-hdr`, as GCC's driver asks) that index the
 same functions with the same ranges. And each program runs again with a
-library preloaded, which `cc` builds: its `write` walks the stack with
+library preloaded, which `clang` builds: its `write` walks the stack with
 libgcc's `_Unwind_Backtrace`, which finds each frame's FDE through
 `PT_GNU_EH_FRAME` and the table, and the walk must go through `main` and end
 at `_start`, the outermost frame. And `readelf -wF`'s reading of each of the
@@ -398,14 +401,14 @@ members join it, checks their results, one whose code walks its stack with
 it doesn't, and one whose `__start_`/`__stop_` registry's entries are
 separated by a plain atom of the same bucket (#1122). Then the unwinder (#489, `dynamic_test_libgcc_s`): test-bind's
 split-stack code as a library, and a PIE whose `main` calls
-`_Unwind_Backtrace`, compiled by `cc`, bound with an import of
+`_Unwind_Backtrace`, compiled by `clang`, bound with an import of
 `libgcc_s.so.1`'s, written by every lane count with `DT_NEEDED`
 `libgcc_s.so.1` before `libc.so.6` and its version need (the structure's
 rules), and run, the library through a harness that doesn't need
 `libgcc_s.so.1`. On a system without `libgcc_s.so.1`, binding must refuse
 both instead (the library's as `BIND_ERROR_MEMBER_UNDEFINED`), and the
 compiled library that walks its stack is left out; test-import, test-bind
-and test-checker-driver assert the same fallback (`cc
+and test-checker-driver assert the same fallback (`clang
 -print-file-name=libgcc_s.so.1` tells the driver's test). With `--cross-check`, lld
 links the same objects with `-shared`; the comparison accounts for its lazy PLT
 slots and our non-lazy GLOB_DAT slots. Local-exec TLS, text relocations, a direct
@@ -495,7 +498,7 @@ The checks:
   `cpuinfo.o`'s; decimal floating point, whose rounding mode and flags are
   libgcc's thread-local variables, reached by general-dynamic accesses, from a
   thread too; GCC 14's heap trampolines, whose member's accesses are
-  local-dynamic, where `cc` is GCC 14 or later (it says so otherwise); and
+  local-dynamic, where `gcc` is GCC 14 or later (it says so otherwise); and
   assembly with each general- and local-dynamic sequence through the PLT and
   the GOT, and the 64-bit TLS offsets (`movabs $x@tpoff`, `.quad x@dtpoff`;
   status 40), with a local IFUNC called, pointed to and compared, and
@@ -506,15 +509,15 @@ The checks:
   by a `lea` and pointed to, each 0 (status 0), and with absolute symbols that
   another object defines (combined with `ld -r`, since GNU as resolves a `lea`
   of an absolute symbol its file defines), taken by a `lea`, through the GOT,
-  as an immediate and pointed to (status 0). `cc` compiles each, and each must
-  run as `cc -static`'s link of the same object does, with the same status and
+  as an immediate and pointed to (status 0). `clang` compiles each, and each must
+  run as `clang -static`'s link of the same object does, with the same status and
   output, both from directories of the same length (`argv[0]`). As static PIEs,
-  each must run as `cc -static-pie`'s link does, but the IFUNC program, which
+  each must run as `clang -static-pie`'s link does, but the IFUNC program, which
   must run with status 53, as lld's link does (GNU ld's gives the pointer in
   `.data` the IFUNC's implementation, where a `lea` gives its `.iplt` entry,
   and the comparison fails: 52), and the weak IFUNC's and the absolute symbols'
   programs, whose `lea` of address 0 and of an absolute symbol a static PIE
-  refuses (`EXECUTABLE_ERROR_RELOCATION`, by every write), as `cc -static-pie`
+  refuses (`EXECUTABLE_ERROR_RELOCATION`, by every write), as `clang -static-pie`
   refuses them; and a `__start_`/`__stop_` registry (#1122), whose entries are
   separated by a plain atom of the same bucket and whose weak missing-section
   reference is 0, as a static executable and a static PIE;
@@ -533,8 +536,8 @@ The checks:
   which every write that fails must fail with `EXECUTABLE_ERROR_MEMORY` and
   no output, and one with room enough must run.
 
-With `--cross-check`, which needs a `cc` that takes `-fuse-ld=lld`, each
-compiled program is linked by `cc -static -fuse-ld=lld` too (and
+With `--cross-check`, which needs a `clang` that takes `-fuse-ld=lld`, each
+compiled program is linked by `clang -static -fuse-ld=lld` too (and
 `-static-pie`), which must run alike and have as many `IRELATIVE`
 relocations, the same TLS segment's alignment and init and fini arrays of the
 same sizes; but lld 23 links the weak IFUNC's program wrong (an `IRELATIVE`
@@ -610,6 +613,16 @@ reports medians of:
   exports, preemptible calls and initial-exec TLS (`--only shared`, with
   `--tls general|local` a general- or local-dynamic probe per worker, which a
   library keeps and `dlopen` runs).
+
+Before its first row the benchmark keeps the core busy for 10 ms, by slices of
+20,000 dependent multiplies, and its first line gives a slice's time at the
+start and at the end: 21.1 and 14.4 us on the 9700X (#4481). There a core that
+was idle runs a process's first 0.1 to over 0.8 ms at its 3.8 GHz base clock,
+then at up to 5.58 GHz. Without the ramp, `--only references`' first row (11
+runs of about 70 us) read 16.7 ns a block instead of 11.4 in the processes
+whose clock stepped up after the row's sixth run: 18 of 44 on main, 0 of 44
+with the ramp, whose other 72 rows' medians are 0.988 to 1.013 of main's over
+four placements of the unit.
 
 Executable writes after a case's first reuse the last one's file, whose loads
 and calls through the GOT the writer relaxed already. Shared-library writes

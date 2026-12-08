@@ -126,7 +126,7 @@ static bool foreign_bounds_test_compile(const char* directory, ForeignTestTally*
         snprintf(output, sizeof(output), "%s/%.*s_compile.out", directory, stem, fixture->file);
         snprintf(errors, sizeof(errors), "%s/%.*s_compile.err", directory, stem, fixture->file);
         char* compile[] = {
-            (char*)"cc",
+            (char*)BUSTER_TEST_CC,
             (char*)"-c",
             (char*)"-O2",
             (char*)"-fPIE",

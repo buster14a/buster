@@ -20,8 +20,8 @@
 // names a feature it doesn't support yet ("unsupported: ...") is unsupported, with that feature, when both paths exit as
 // the compiler does for a unit with errors (status 1). Anything else fails: another compile error, a crash or a timeout
 // of the compiler (even after it named a feature) or of the program, a wrong status or output, the two paths
-// disagreeing. With --cross-check (which needs readelf, cc and clang), each test is also compiled with -c, its object
-// listed by readelf, linked by cc with -lm and run, and that program must give the expected output too, whatever the
+// disagreeing. With --cross-check (which needs readelf and clang), each test is also compiled with -c, its object
+// listed by readelf, linked by clang with -lm and run, and that program must give the expected output too, whatever the
 // direct path did: wrong code in a test the direct path can't link still fails. -c may refuse a test as unsupported,
 // exiting as a refusal does, only where the direct path refused it too. Then the object must define the functions and
 // objects that clang -O0 -c's (--clang's) defines, no more and no fewer (#129's selection, c_lowering_symbols.c).
@@ -521,16 +521,16 @@ static bool c_testsuite_sizes(const CTestsuite* suite, const char* source, const
     char* compile[BUSTER_C_TESTSUITE_ARGUMENTS];
     char* const compile_rest[] = { "-c", (char*)source, "-o", object, "--tier1-function-sizes", "--tier1-no-inline" };
     c_testsuite_compile_arguments(compile, suite, compile_rest, BUSTER_ARRAY_LENGTH(compile_rest));
-    char* const link[] = { "cc", object, "-lm", "-o", program, 0 };
+    char* const link[] = { (char*)suite->clang, object, "-lm", "-o", program, 0 };
     bool timed_out = false;
     int status = c_testsuite_run(compile, directory, report, suite->compile_timeout, &timed_out);
     bool valid = c_testsuite_compiled(status, timed_out, report, "code-size: -c --tier1-no-inline", detail, capacity);
     if (valid)
     {
         status = c_testsuite_run(link, directory, log, suite->compile_timeout, &timed_out);
-        valid = c_testsuite_compiled(status, timed_out, log, "code-size: cc", detail, capacity);
+        valid = c_testsuite_compiled(status, timed_out, log, "code-size: clang", detail, capacity);
     }
-    valid = valid && c_testsuite_ran(suite, program, directory, output, expected, "code-size: cc's program", detail, capacity);
+    valid = valid && c_testsuite_ran(suite, program, directory, output, expected, "code-size: clang's program", detail, capacity);
     Arena arena = valid ? arena_reserve(UINT64_C(1) << 32) : (Arena){ 0 };
     if (valid)
     {
@@ -545,7 +545,7 @@ static bool c_testsuite_sizes(const CTestsuite* suite, const char* source, const
     return valid;
 }
 
-// --cross-check's half of a test: its object from -c, listed by readelf, linked by cc and run, and its symbols compared
+// --cross-check's half of a test: its object from -c, listed by readelf, linked by clang and run, and its symbols compared
 // with clang -O0 -c's. Whether it gave the expected output and the same symbols; if not, why, in `detail`. -c may refuse
 // a test as unsupported only where the direct path did too: when that compiled it (`required`), -c must compile it as
 // well.
@@ -558,15 +558,15 @@ static bool c_testsuite_cross_check(const CTestsuite* suite, const char* source,
     char compile_log[PATH_MAX];
     char output[PATH_MAX];
     snprintf(object, sizeof(object), "%s/object.o", directory);
-    snprintf(program, sizeof(program), "%s/program-cc", directory);
+    snprintf(program, sizeof(program), "%s/program-clang", directory);
     snprintf(log, sizeof(log), "%s/object.txt", directory);
     snprintf(compile_log, sizeof(compile_log), "%s/object-compile.txt", directory);
-    snprintf(output, sizeof(output), "%s/output-cc.txt", directory);
+    snprintf(output, sizeof(output), "%s/output-clang.txt", directory);
     char* compile[BUSTER_C_TESTSUITE_ARGUMENTS];
     char* const compile_rest[] = { "-c", (char*)source, "-o", object };
     c_testsuite_compile_arguments(compile, suite, compile_rest, BUSTER_ARRAY_LENGTH(compile_rest));
     char* const readelf[] = { "readelf", "-a", "-W", object, 0 };
-    char* const link[] = { "cc", object, "-lm", "-o", program, 0 };
+    char* const link[] = { (char*)suite->clang, object, "-lm", "-o", program, 0 };
     bool timed_out = false;
     int status = c_testsuite_run(compile, directory, compile_log, suite->compile_timeout, &timed_out);
     // A test the compiler refuses has no object to check. A refusal is one only when -c exits as the compiler does
@@ -595,11 +595,11 @@ static bool c_testsuite_cross_check(const CTestsuite* suite, const char* source,
     if (valid)
     {
         status = c_testsuite_run(link, directory, log, suite->compile_timeout, &timed_out);
-        valid = c_testsuite_compiled(status, timed_out, log, "cross-check: cc", detail, capacity);
+        valid = c_testsuite_compiled(status, timed_out, log, "cross-check: clang", detail, capacity);
     }
     if (valid)
     {
-        valid = c_testsuite_ran(suite, program, directory, output, expected, "cross-check: cc's program", detail, capacity);
+        valid = c_testsuite_ran(suite, program, directory, output, expected, "cross-check: clang's program", detail, capacity);
     }
     if (valid)
     {
@@ -612,7 +612,7 @@ static bool c_testsuite_cross_check(const CTestsuite* suite, const char* source,
     return valid || (unsupported && !required);
 }
 
-// Test `index`: compiled by both paths, run, and with --cross-check linked by cc too, into its result.
+// Test `index`: compiled by both paths, run, and with --cross-check linked by clang too, into its result.
 static void c_testsuite_one(const CTestsuite* suite, uint32_t index)
 {
     CTestsuiteResult* result = &suite->results[index];
@@ -1014,7 +1014,7 @@ static bool c_testsuite_report(const CTestsuite* suite, bool subset)
 // source it was given exists from the test's directory, where it runs. 00001's program prints its expected line, 00002
 // is unsupported, and 00003's program doesn't end. With C_TESTSUITE_REFUSE_OBJECTS set, -c refuses every test as
 // unsupported, and set to `kill`, it is then killed by a signal. With C_TESTSUITE_EXTRA_SYMBOL set, -c of 00001 writes a
-// real object (cc's) of a program that prints the expected line, with a function more than 00001 has. With C_TESTSUITE_ABNORMAL set, every compile refuses
+// real object (the stand-in's) of a program that prints the expected line, with a function more than 00001 has. With C_TESTSUITE_ABNORMAL set, every compile refuses
 // its test, naming a feature, and then ends otherwise than a refusal does but in 00001's vector path: 00001's scalar path
 // and both of 00002's are killed by a signal, and both of 00003's sleep past the compile's time limit. A --tier1 -c
 // compile of 00001 makes a real object that links, runs and matches the oracle's symbols; one that asks for the size
@@ -1040,10 +1040,10 @@ static const char c_testsuite_stand_in[] =
     "if [ $object = 1 ] && [ -n \"$C_TESTSUITE_REFUSE_OBJECTS\" ]; then refuse 'a stand-in object' \"$C_TESTSUITE_REFUSE_OBJECTS\"; fi\n"
     "if [ $object = 1 ] && [ -n \"$C_TESTSUITE_EXTRA_SYMBOL\" ]; then case \"$source\" in *00001.c)\n"
     "    printf '#include <stdio.h>\\nint extra_symbol(void) { return 1; }\\nint main(void) { puts(\"passed\"); return 0; }\\n' > \"$output.c\"\n"
-    "    exec cc -c \"$output.c\" -o \"$output\";; esac; fi\n"
+    "    exec clang -c \"$output.c\" -o \"$output\";; esac; fi\n"
     "if [ $object = 1 ] && [ $tier1 = 1 ]; then case \"$source\" in *00001.c)\n"
     "    printf '#include <stdio.h>\\nint main(void) { puts(\"passed\"); return 0; }\\n' > \"$output.c\"\n"
-    "    exec cc -c \"$output.c\" -o \"$output\";; esac; fi\n"
+    "    exec clang -c \"$output.c\" -o \"$output\";; esac; fi\n"
     "case \"$source\" in *00002.c) refuse 'a stand-in feature';; esac\n"
     "case \"$source\" in *00003.c) body='exec sleep 30';; *) body='echo passed';; esac\n"
     "printf '#!/bin/sh\\n%s\\n' \"$body\" > \"$output\" && chmod +x \"$output\"\n";
@@ -1327,7 +1327,7 @@ static int c_testsuite_self_test(CTestsuite* suite)
         children[scenario] = valid ? fork() : -1;
         if (children[scenario] == 0)
         {
-            // The symbols and missing-report fixtures invoke real cc, readelf and clang processes. Give them
+            // The symbols and missing-report fixtures invoke real clang, readelf and clang processes. Give them
             // the normal compile deadline even when the runner is busy. Other scenarios use only stand-ins.
             const bool uses_toolchain = scenario == 5 || scenario == 6;
             if (!uses_toolchain)

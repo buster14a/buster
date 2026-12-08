@@ -1366,8 +1366,12 @@ Release (a scalar host's executable refuses every benchmark command first, so
 there the stand-in's symbol is checked), and that both executables write the same
 objects at both tiers. An appended function optimizes one part, a body-only edit
 compiles one source piece, and a timestamp-only header change optimizes none.
-Prepending a function also exercises changes to shared source locations. The
-executable after those edits and a clean build's executable match byte for byte.
+Prepending a function also exercises changes to shared source locations. Once
+the edits are undone (the sources as they were, at new times), the incremental
+build's executable and the first, clean build's match byte for byte. A second
+clean build, of the edited sources, showed the same for 200 s of the hosted
+runner's 35 minutes. With the sources' times restored, Develop's objects stay
+current for the self-built checks.
 
 ## Self-built units
 
@@ -1478,10 +1482,13 @@ medians):
   previous stage's records.
 
 **Checks.** `build-regression --self-built-only` (and the full regression)
-builds Develop with `BUSTER_SELF_BUILT=tests` beside Release and checks that:
+builds Develop with `BUSTER_SELF_BUILT=tests` beside Release, over the plain
+Develop build the Develop checks leave (the full regression saves a fresh build
+of the checker's parts), and checks that:
 
-- every unit the configuration names is compiled by the previous stage, and the
-  backend's unit has no parts;
+- every unit the configuration names is compiled by the previous stage, and
+  Develop's other objects stay: with the backend's parts and one checker part
+  removed, the build makes that checker part alone;
 - Release's executable doesn't change, and both executables write the same
   objects at both tiers;
 - `test-link`, `test-types` and `test-emission-metadata` pass on the hybrid,
@@ -1930,7 +1937,9 @@ checks a fresh, an unchanged, an edited, a failed, an interrupted, a
 terminated and a switched build, an invalid setting, a configuration's clean,
 a clean and a `clean --all` during a build,
 the settings that change one step, hostile inherited/cached flags, the presets,
-the print commands, shifts and a lexer variant: what runs, what is published and what is left behind, not how
+the print commands, shifts and a lexer variant (in Debug, whose build of every
+unit is the cheapest: Release's at `-g0` took 250 s of the hosted runner's 35
+minutes): what runs, what is published and what is left behind, not how
 long it takes. Its `clean --all` check removes every tree under `build/cmake`
 first. `build-regression --flags-only` runs just the fresh-tree flag checks:
 independent hostile `CFLAGS` and `LDFLAGS` through `build.sh`, direct CMake and

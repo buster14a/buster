@@ -1705,7 +1705,19 @@ nowhere, the stub's for an IFUNC or a preemptible definition, the sources and
 flags read for the lanes without an atom alone. What is left goes out of
 line after the block's body (`executable_resolve_rare`): one of the linker's
 20 names, found by ten compares of its first 32 bytes with two names' each
-(`executable_linker_index`), or a symbol that fails the link. Until #3454 a
+(`executable_linker_index`), or a symbol that fails the link. A name's value
+is a load by that index from the layout's (`ExecutableLayout.linker_values`),
+which the link computes once, after the layout; until #4482 each name's
+lookup computed all 20 values, `_edata`'s over every section. On the 9700X a
+block with one name among 15 plain symbols went from 38.5 to 30.7 ns, each
+further name from about 18 ns to 8.5 (16 names: 309 to 159), and the symbols'
+phase of `benchmark-executable`'s static executables and static PIEs of 1 and
+64 workers from 3.0 and 3.2 us to 2.9 and 3.1. A gather of a block's names'
+values by their indices read 1.17 times the loads' time with one name a block
+and 1.00 with four, the most in a block of the `hello` and `sqlite3` shell
+links
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/executable-linker-values-4482-2026-12-08)).
+Until #3454 a
 block with one such symbol went one at a time whole (a static `sqlite3` shell
 sent 928 of its 10,873 symbols that way, in 58 of its 680 blocks), and then
 its other symbols alone did (123 of them), through `executable_reference`,
@@ -5092,7 +5104,8 @@ it. It writes every kind the direct path writes: static executables (with
   bytes are read once in a link: the names lie all over an object's string
   table and miss the caches at every section, so the resolution's vector
   header pass, which reads them for the LTO sections' names, asks for them
-  32 sections ahead and keeps what each matches of the importer's patterns
+  32 sections ahead (and the next object's file header and first section
+  headers while an object is read, #4393) and keeps what each matches of the importer's patterns
   (`ImportNameMatches`, `ForeignObject.name_matches`), and the section pass
   reads those. On #4273's 129 C++ objects (357,000 sections, 3,449 atoms)
   the conversion's `sections` step went from 15.8 to 12.1 ms and the

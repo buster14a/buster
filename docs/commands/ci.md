@@ -132,15 +132,17 @@ nothing, since the queue tested it before it landed.
     minutes).
   It never uses the 9700X (`hardware=skip`, reason `merge-group`), and
   SQLite's full Tcl suite stays nightly.
-- **Selector.** `changes --event merge_group --files LIST --workflow
-  .github/workflows/9700x.yml` is its profile: `code`, `measure=all` and
-  `performance`, whatever it changes. LIST is the candidate's own change,
-  `HEAD^1..HEAD`, which picks its `auxiliary` workflows.
+- **Selector.** `changes --event merge_group --files LIST --base-root BASE
+  --workflow .github/workflows/9700x.yml` is its profile: `code`,
+  `measure=all` and `performance`, whatever it changes. LIST is the
+  candidate's own change, `HEAD^1..HEAD`, which picks its `auxiliary`
+  workflows. BASE holds `HEAD^1`'s version of each changed file it has.
 - **Auxiliary workflows.** The candidate calls `build.yml`, `build-pgo.yml`,
   `selfhost.yml` and `tier1-problem.yml` (job `auxiliary-NAME`) where its
   change touches a path in that workflow's `pull_request` list. The selector
-  reads the list from the workflow. A pull request runs them from their own
-  triggers.
+  reads the list from the workflow. A CMake file whose change is to comments
+  alone touches none (`changes_comment_only`; [the CI guide](../ci.md)). A
+  pull request runs them from their own triggers.
 - **Invalidated candidates.** The `stale` job (`bash tools/ci/nightly.sh stale
   DIR`, decided by `nightly stale --run RUN < CANDIDATES`) cancels unfinished
   candidate runs whose branch GitHub deleted or moved and whose commit isn't on
@@ -525,7 +527,7 @@ there at a time, so everything takes one lock:
   The placement benchmark takes about 90 s
   (`docs/c-checker.md`, "The per-node machinery").
 - The `changes` job's selector is `tools/ci/changes.c`, with those tables:
-  the job builds it with the hosted runner's `cc`, then `--self-test` checks it
+  the job builds it with the hosted runner's `clang`, then `--self-test` checks it
   before it decides, and fails the job (so that `test` runs everything) when
   its tables and the workflow disagree: an output a step reads that it doesn't
   write, a `MEASURE` name that isn't a benchmark or a benchmark no step runs, a
@@ -562,7 +564,7 @@ there at a time, so everything takes one lock:
   stop installing their configuration's one product (`changes_row_policy`). The
   selector doesn't read the row workflow's steps: a change to that file runs
   the steps it gates on `performance`. Run it
-  locally with `cc -std=c17 -O2 -Wall -Wextra -Werror -o /tmp/changes
+  locally with `clang -std=c17 -O2 -Wall -Wextra -Werror -o /tmp/changes
   tools/ci/changes.c && /tmp/changes --self-test` after changing a gate, a
   benchmark's step, the tables, the rows or the shards. Its oracle policy pins the 9700X
   preparation job's `needs` (`[changes, evidence, test, fuzz, prepare-zen5]`),

@@ -46,7 +46,7 @@ run with a child's. It alone runs it (the owner's choice on 2026-11-23,
 #2071), on every merge-queue candidate, nightly run and full dispatch. The
 vector row's plain configuration, a pull request's row, runs those commands
 in-process and served alone, as the sanitizer configurations do.
-The installer runs only on disposable hosted runners. GCC remains the `cc`
+The installer runs only on disposable hosted runners. GCC remains an explicit
 oracle for fixtures that require GNU C extensions.
 
 The build pins `-fno-stack-protector` (#916). A distribution's Clang can
@@ -1171,6 +1171,18 @@ on 2026-11-10). It works like this:
   (`changes_auxiliary_decide`), so each rule is written once. Its `auxiliary`
   output names them, as `,NAME,NAME,` or `,` for none. They start after the
   policy job. A pull request still runs them from its own triggers.
+  A CMake file (`CMakeLists.txt`, `*.cmake`) whose change is to comments
+  alone counts for none (`changes_comment_only`). The `changes` job writes
+  the base's version of each changed file under `base/` (`--base-root`), and
+  the selector compares both versions' code as CMake reads it: comments, and
+  white space between arguments, set aside. A construct it can't read for
+  certain (a make variable, a bracket right after a quoted part, an
+  unterminated argument) counts as a change. Before this, #4503's comment in
+  `cmake/BusterSettings.cmake` ran `build.yml`'s regressions for 35 minutes,
+  `selfhost.yml`'s bootstrap and `build-pgo.yml` in the queue. Of the 48
+  merges that changed a CMake file from 3 November to 8 December, two changed
+  comments alone (#4160, #4503). A pull request's own triggers still run
+  them: GitHub's path filters can't read comments.
 - **Invalidated candidates.** GitHub never cancels a candidate's run, as the
   drill showed. When it drops a candidate, or rebuilds the entries behind a
   failed one, it deletes the candidate's branch, or points the branch at the

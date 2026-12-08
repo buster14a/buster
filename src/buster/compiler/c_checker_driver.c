@@ -13520,11 +13520,22 @@ static bool check_driver_provisional_check(CheckProgramSelection* provisional, c
 // cache, which hears every event: a node whose bit is clear must be undecided by all of them and fire no event. One line
 // on stderr: the nodes, those whose bit is set and those some form decides or fires an event at; the same of the
 // conditions (the CONDITION nodes and those first operands); and `unsound`, the nodes with a clear bit that a form
-// decided, which fails the compile where it isn't 0.
-static bool check_driver_branch_truth_census(const CheckProgram* program)
+// decided, which fails the compile where it isn't 0. Then `memo`, the questions a fold through one memo of the walks for
+// the whole unit (check_cfg_try_memo, #4414) answers otherwise than the fold without one, which fails it too, and
+// `steps`, the walks' steps those memo questions took (check_cfg_walk_steps): a left-associative chain's must grow with
+// its length, not 64 by 64 an operator.
+static bool check_driver_branch_truth_census(const CheckProgram* program, Arena* scratch)
 {
     const CheckGraph* graph = &program->input->graph;
     const uint32_t count = graph->count;
+    const uint64_t mark = scratch->length;
+    uint8_t* memo = count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count) : NULL;
+    if (memo != NULL)
+    {
+        memset(memo, 0, count);
+    }
+    uint32_t remembered = count != 0 && memo == NULL ? 1u : 0u;
+    uint64_t steps = 0;
     uint32_t kept = 0;
     uint32_t decided = 0;
     uint32_t conditions = 0;
@@ -13540,11 +13551,13 @@ static bool check_driver_branch_truth_census(const CheckProgram* program)
         bool truth = false;
         CheckCfgObserver observer = { 0 };
         const bool own = check_program_branch_fold(program, node, node, &truth);
+        const bool own_truth = truth;
         const bool bare = check_cfg_try(program, node, node, true, &observer) != BUSTER_CHECK_CFG_UNKNOWN;
         const bool enclosed = check_cfg_try(program, node, node, false, &observer) != BUSTER_CHECK_CFG_UNKNOWN;
         const bool found = own || bare || enclosed || observer.count != 0;
         const bool bit = check_program_decidable(program, node);
         const bool operand_found = operand < count && check_program_branch_fold(program, node, operand, &truth);
+        const bool operand_truth = truth;
         const bool operand_bit = operand < count && check_program_decidable(program, operand);
         const bool condition = op == CHECK_OP_CONDITION;
         events += observer.count;
@@ -13554,10 +13567,27 @@ static bool check_driver_branch_truth_census(const CheckProgram* program)
         condition_kept += (condition && bit ? 1 : 0) + (operand_bit ? 1 : 0);
         condition_decided += (condition && own ? 1 : 0) + (operand_found ? 1 : 0);
         unsound += (found && !bit ? 1 : 0) + (operand_found && !operand_bit ? 1 : 0);
+        // The same questions through the unit's memo, as the common warnings ask them, in node order.
+        if (memo != NULL)
+        {
+            bool memo_truth = false;
+            const uint64_t before = check_cfg_walk_steps;
+            const bool own_memo = check_program_branch_fold_memo(program, node, node, memo, &memo_truth);
+            remembered += own_memo != own || (own && memo_truth != own_truth) ? 1u : 0u;
+            if (operand < count)
+            {
+                const bool operand_memo = check_program_branch_fold_memo(program, node, operand, memo, &memo_truth);
+                remembered += operand_memo != operand_found || (operand_found && memo_truth != operand_truth) ? 1u : 0u;
+            }
+            steps += check_cfg_walk_steps - before;
+        }
     }
-    fprintf(stderr, "branch-truth-census\tnodes\t%u\tkept\t%u\tdecided\t%u\tevents\t%u\tconditions\t%u\tkept\t%u\tdecided\t%u\tbits\t%d\tunsound\t%u\n", count, kept, decided,
-            events, conditions, condition_kept, condition_decided, program->decidable != NULL, unsound);
-    return unsound == 0;
+    arena_pop_to(scratch, mark);
+    fprintf(stderr,
+            "branch-truth-census\tnodes\t%u\tkept\t%u\tdecided\t%u\tevents\t%u\tconditions\t%u\tkept\t%u\tdecided\t%u\tbits\t%d\tunsound\t%u\tmemo\t%u\tsteps\t%llu\n",
+            count, kept, decided, events, conditions, condition_kept, condition_decided, program->decidable != NULL, unsound, remembered,
+            (unsigned long long)steps);
+    return unsound == 0 && remembered == 0;
 }
 
 // --selection-census's builtins (#2536's step 2.2c.3, part 2), a line of its own: the exact selection's builtins
@@ -17322,7 +17352,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     {
                         if (command->branch_truth_census && program.status == CHECK_PROGRAM_OK)
                         {
-                            result = check_driver_branch_truth_census(&program) ? result : 1;
+                            result = check_driver_branch_truth_census(&program, scratch) ? result : 1;
                         }
                         // A repaired view keeps complete original statements alone; a prefix keeps its original
                         // lookahead for warnings deferred to its final body's end (CheckCommonView, #2406).
@@ -18175,7 +18205,14 @@ static uint32_t check_driver_tape_feature(void* context, uint32_t query, const u
                 i = k;
             }
         }
-        result = info != NULL && marks != 0 && pp_library_builtin(options, name, length) ? marks : 0u;
+        // (A name the builtins' table doesn't know is no library builtin, and isn't looked up again: most of a unit's
+        // external functions, #4251.)
+        result = info != NULL && pp_library_builtin(options, name, length) ? marks | BUSTER_C_TAPE_LIBRARY_BUILTIN : 0u;
+    }
+    else if (query == C_TAPE_QUERY_HAS_WARNING)
+    {
+        // The tape path's (#4333): a #pragma clang diagnostic's group, as pp_pragma_diagnostic looks it up.
+        result = pp_feature(options, PP_BUILTIN_HAS_WARNING, name, length) != 0;
     }
     else if (query == C_TAPE_QUERY_TARGET_FEATURES)
     {
@@ -18328,6 +18365,35 @@ static uint8_t* check_driver_tape_object(void* context, uint64_t bytes)
     char* const memory = arena_push(state->arena, bytes, 16);
     state->object = (String8){ .pointer = memory, .length = memory != NULL ? bytes : 0 };
     return (uint8_t*)memory;
+}
+
+// What a unit of the tape path's reporting variant said (#4403, CTapeRequest.say): kept in the command's memory until
+// the unit is the path's for good (its object written, its link done), then printed.
+typedef struct CheckDriverTapeSaid CheckDriverTapeSaid;
+struct CheckDriverTapeSaid
+{
+    Arena* arena;
+    String8 text;
+};
+
+static bool check_driver_tape_say(void* context, const char* text, uint64_t length)
+{
+    CheckDriverTapeSaid* const said = (CheckDriverTapeSaid*)context;
+    char* const memory = arena_push(said->arena, length != 0 ? length : 1, 1);
+    if (memory != NULL)
+    {
+        memcpy(memory, text, length);
+        said->text = (String8){ .pointer = memory, .length = length };
+    }
+    return memory != NULL;
+}
+
+// Whether what the reporting variant says is what the command's options ask the full pipeline to print: clang's
+// default layout (carets, the gutter's line numbers, the count after), with no limit or mapping of its own.
+static bool check_driver_tape_reports(const PPOptions* options)
+{
+    return options->carets && !options->no_line_numbers && !options->caret_lines_given && !options->no_diagnostic_summary && !options->fatal_errors &&
+           !options->suppress_warnings && options->error_limit == BUSTER_PP_DEFAULT_ERROR_LIMIT && options->semantic_warning_option_count == 0;
 }
 
 // A unit the tape path didn't compile (`status`, c_tape_try_compile's, not 0) is the full pipeline's: one the path left
@@ -19583,8 +19649,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !node_bodies &&
             !node_window && !node_window_constants && !node_window_assignments && !default_path_checked &&
             attested_memo == NULL && command_attested != CHECK_ATTESTED_MODE_VERIFY &&
-            !options.dependencies.only && !options.show_includes && !options.no_builtin &&
-            options.no_builtin_function_count == 0 && !options.no_external_files && !options.assembly &&
+            !options.dependencies.only && !options.show_includes && !options.no_external_files && !options.assembly &&
             !options.system_header_warnings && check_driver_tape_warnings(&options) &&
             !command.warning_errors && command.return_error == 0 && !id_ordered &&
             !worker_budget_seen && !worker_budget.dry_run &&
@@ -19649,6 +19714,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             };
             // A link's unit (#3817): its object into the command's memory, for the link.
             CheckDriverTapeObject tape_object = { .arena = &arena };
+            // What the reporting variant said of the unit (#4403), printed once the unit is the path's.
+            CheckDriverTapeSaid tape_said = { .arena = &arena };
             if (tape_ready)
             {
                 uint32_t tape_tokens = 0;
@@ -19686,8 +19753,22 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 // Before the link, its tables go back: the link's memory is its own.
                 tape_request.release = release || link;
                 // With -g, the path compiled with its debug information (c_tape_g.c).
+                // Whether the plain unit left for a warning the reporting variant says (#4403).
+                bool tape_reportable = false;
+                tape_request.out_bail_reportable = &tape_reportable;
                 tape_status = __builtin_expect(check_driver_tape_streams != NULL, 0) ? c_tape_stream_compile(&tape_request, check_driver_tape_stream_reader, check_driver_tape_streams) :
                               source_rows ? c_tape_try_compile_g(&tape_request) : c_tape_try_compile(&tape_request);
+                if (tape_status == 1 && tape_reportable && !source_rows && check_driver_tape_streams == NULL && check_driver_tape_reports(&options))
+                {
+                    // The unit again by the reporting variant (c_tape_r.c), which says the warning and writes the
+                    // object; what it can't say exactly it leaves, with its own reason, for the full pipeline. It
+                    // runs on this thread alone: a piped compile's windows (BUSTER_TEST_TAPE_PIPED, below) are those
+                    // of the plain unit's read, which is the read the pipe carried.
+                    tape_request.out_bail_reportable = NULL;
+                    tape_request.say = check_driver_tape_say;
+                    tape_request.say_context = &tape_said;
+                    tape_status = c_tape_try_compile_r(&tape_request);
+                }
                 if (tape_status != 0)
                 {
                     tape_status = check_driver_tape_left(tape_status, tape_bail, path);
@@ -19720,6 +19801,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             if (tape_status == 0)
             {
                 check_clock_lanes(stage_clock, 1, 1);
+                if (tape_said.text.length != 0)
+                {
+                    fwrite(tape_said.text.pointer, 1, tape_said.text.length, stderr);
+                }
                 // The unit's dependency rule, published after its object as the full pipeline publishes its own
                 // (check_driver_one_unit); without -MD and its kin there is none.
                 result = dependency_publish(&tape_dependencies.output, stderr) ? 0 : 1;

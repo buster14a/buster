@@ -193,16 +193,16 @@ its imports, exports and members by the test's own rules:
   both are left to nothing, unversioned, and with a strong one both are
   imports at the loader's versions. Each must bind, or fail to, as the
   linkers link it;
-- with `--cross-check`, which needs `ld.lld`, `ld.bfd`, `cc` and `readelf`:
+- with `--cross-check`, which needs `ld.lld`, `ld.bfd`, `clang` and `readelf`:
   each bound program written as objects, one per unit, linked by ld.lld and
   ld.bfd as a PIE with only `libc.so.6` and, as needed, the loader besides,
   in GCC's order and with `--eh-frame-hdr` as GCC's driver asks, without
   errors or warnings, must run and print what its model predicts (the atexit
   program must exit with 0, the libgcc program with 15, the loader's cases
-  with 11); and the program's own objects, linked by `cc` with lld, must have
+  with 11); and the program's own objects, linked by `clang` with lld, must have
   in readelf's `.dynsym` the imports at their versions and with their types,
   the weak references with default visibility and the exports binding found,
-  and lld's `--why-extract` the members that joined, of either archive. Each linkers' case's own objects, linked by `cc`
+  and lld's `--why-extract` the members that joined, of either archive. Each linkers' case's own objects, linked by `clang`
   with GNU ld and with lld, must link, or fail to, as binding did, and run
   with the case's status (0), and so must its bound link.
 
@@ -237,9 +237,9 @@ Then the same against the static runtime (`runtime_import_static`):
   passes (the 480 set bits of the filter and leave the closure its size, so
   references to other names pass it);
 - with `--cross-check`: each static program's own objects linked by
-  `cc -static` with GNU ld (its `--trace` given twice) and with lld
+  `clang -static` with GNU ld (its `--trace` given twice) and with lld
   (`--why-extract`), which must load the members that joined and no others,
-  and run printing what the model predicts; and five C programs that `cc`
+  and run printing what the model predicts; and five C programs that `clang`
   compiles (hello, stdio, threads, jumps and weak-puts), each imported as the
   program, bound and checked as the static programs are, and linked by both
   linkers, with the same members, to run with the program's status.
@@ -254,7 +254,7 @@ linker's and `__dso_handle` crtbeginS.o's; the rules' linker's names a static
 PIE's (`_DYNAMIC` among them), and a strong reference to
 `__rela_iplt_start`, which a static PIE's linker leaves to libc.a's weak
 references, an error naming it; and with `--cross-check`, each
-linked by `cc -static-pie` with GNU ld (`--trace` twice) and with lld
+linked by `clang -static-pie` with GNU ld (`--trace` twice) and with lld
 (`--why-extract`), which must load the same members and run as the model
 predicts, or with the program's status.
 
@@ -274,11 +274,11 @@ Then against a shared library's runtime (`runtime_import_shared`):
   `GLIBC_2.2.5`; and a reference to `__morestack`, whose member's reference
   to the unwinder binds to `libgcc_s.so.1`, as in a PIE, rather than being
   left to the loader (and without `libgcc_s.so.1` is refused);
-- with `--cross-check`, three C libraries that `cc` compiles with `-fPIC`
+- with `--cross-check`, three C libraries that `clang` compiles with `-fPIC`
   (exports of every visibility; imports from `libc.so.6` and the loader,
   general-dynamic TLS with `-mtls-dialect=gnu`, and undefined and weak
   references; and `atexit`, whose member joins), each imported, bound and
-  checked as the programs are, then linked by `cc -shared` with GNU ld, which
+  checked as the programs are, then linked by `clang -shared` with GNU ld, which
   must link it, and with lld, whose `.dynsym` must have the imports at their
   versions, the undefined and weak references and the exports binding found,
   and whose `--why-extract` the members that joined;
@@ -290,7 +290,7 @@ Then against a shared library's runtime (`runtime_import_shared`):
   objects linked by ld.lld and ld.bfd with `libgcc_s.so.1` as needed run,
   the library in a harness that doesn't need `libgcc_s.so.1` (`dlopen` with
   `RTLD_NOW`). Against the runtimes without `libgcc_s.so.1` binding refuses
-  both, naming `_Unwind_Resume` and `libgcc.a(morestack.o)`. `cc`'s links of
+  both, naming `_Unwind_Resume` and `libgcc.a(morestack.o)`. `clang`'s links of
   the same objects with GNU ld and with lld need `libgcc_s.so.1`, load into
   the harness and run; and lld's link of the library with `libgcc.a` and
   libc but not `libgcc_s.so.1`, which leaves the unwinder to the loader, must

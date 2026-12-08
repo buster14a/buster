@@ -4467,6 +4467,33 @@ static TypeId check_input_expression_type(CheckInputReader* reader, uint32_t tok
     return type;
 }
 
+static bool check_input_library_enabled(const BuiltinIntrinsicInfo* info, const PPOptions* options);
+
+// clang gives an identifier-list definition of an enabled library builtin no -Wdeprecated-non-prototype when the definition
+// has external linkage at file scope and merges with the builtin's implicit declaration (#4427). That declaration is the
+// visible one unless a written file-scope declaration of the name came first: an earlier call only creates it, and a
+// block-scope declaration doesn't change the file-scope binding. `external_linkage` comes from the specifiers, because
+// check_input_declaration sets the linkage bits after this definition's diagnostics.
+static bool check_input_kr_library_merge(CheckInputReader* reader, uint32_t token, bool external_linkage)
+{
+    bool merged = false;
+    if (external_linkage && reader->pp != NULL && reader->scope_count == 0)
+    {
+        const uint32_t name = reader->parser->tokens.names[token];
+        const InternSpan span = reader->pp->table->spans[name];
+        const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)reader->pp->table->records + span.offset, span.length);
+        if (info != NULL && memchr(info->attributes, 'f', info->attributes_length) != NULL &&
+            check_input_library_enabled(info, &reader->pp->options))
+        {
+            const uint32_t visible = c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, name);
+            const uint32_t declaration = visible != 0 ? reader->bindings.declaration[visible - 1] : BUSTER_CHECK_NONE;
+            merged = visible == 0 || (reader->output->function_flags != NULL && declaration < reader->parser->tokens.count &&
+                                      (reader->output->function_flags[declaration] & CHECK_INPUT_FUNCTION_IMPLICIT_LIBRARY) != 0);
+        }
+    }
+    return merged;
+}
+
 // Only source diagnostics that cannot be carried by a retained expression need this list. Type-only queries
 // may revisit a call; adjacent repetitions coalesce here, and the report collector coalesces by source token.
 static void check_input_kr_diagnostic(CheckInputReader* reader, uint32_t token, uint32_t warning, uint32_t body)
@@ -11788,74 +11815,12 @@ static void check_input_noreturn_member_add(CheckInputReader* reader, uint32_t i
 #include "c_check_thread_safety_input.c"
 #include "c_check_condition.c"
 
-// Whether `name` is a register's name clang's x86-64 target knows (TargetInfo::isValidGCCRegisterName, #1846): past one
-// '%' or '#', a name of GCCRegNames or AddlRegNames (but none of sil, dil, spl and bpl, or the segment registers), or
-// an index into GCCRegNames' 181 names, as getAsInteger reads it (0x, 0b and 0 prefixes).
+#include "x86_register_name.c"
+
+// Whether `name` is a register's name clang's x86-64 target knows (x86_register_name.c, #1846).
 static bool check_input_register_name_valid(String8 name)
 {
-    static const char* const names[] = {
-        "ax", "dx", "cx", "bx", "si", "di", "bp", "sp", "st", "argp", "flags", "fpcr", "fpsr", "dirflag", "frame",
-        "al", "ah", "eax", "rax", "bl", "bh", "ebx", "rbx", "cl", "ch", "ecx", "rcx", "dl", "dh", "edx", "rdx",
-        "esi", "rsi", "edi", "rdi", "esp", "rsp", "ebp", "rbp", "cr0", "cr2", "cr3", "cr4", "cr8",
-        "dr0", "dr1", "dr2", "dr3", "dr6", "dr7",
-    };
-    if (name.length != 0 && (name.pointer[0] == '%' || name.pointer[0] == '#'))
-    {
-        name.pointer += 1;
-        name.length -= 1;
-    }
-    bool valid = false;
-    for (uint32_t i = 0; !valid && i < BUSTER_ARRAY_LENGTH(names); i += 1)
-    {
-        valid = name.length == strlen(names[i]) && memcmp(name.pointer, names[i], name.length) == 0;
-    }
-    valid |= name.length == 5 && memcmp(name.pointer, "st(", 3) == 0 && name.pointer[3] >= '1' && name.pointer[3] <= '7' && name.pointer[4] == ')';
-    // A prefix and a number of no leading zero up to its limit: r8 to r31 (with a d, w or b suffix), xmm, ymm and zmm 0 to
-    // 31, mm, k and tmm 0 to 7, and bnd 0 to 3.
-    static const struct
-    {
-        const char* prefix;
-        uint32_t minimum;
-        uint32_t limit;
-        bool suffix;
-    } numbered[] = {
-        { "r", 8, 31, true }, { "xmm", 0, 31, false }, { "ymm", 0, 31, false }, { "zmm", 0, 31, false },
-        { "mm", 0, 7, false }, { "k", 0, 7, false }, { "tmm", 0, 7, false }, { "bnd", 0, 3, false },
-    };
-    for (uint32_t p = 0; !valid && p < BUSTER_ARRAY_LENGTH(numbered); p += 1)
-    {
-        const uint64_t prefix = strlen(numbered[p].prefix);
-        uint64_t end = name.length;
-        if (numbered[p].suffix && end > prefix + 1 && (name.pointer[end - 1] == 'd' || name.pointer[end - 1] == 'w' || name.pointer[end - 1] == 'b'))
-        {
-            end -= 1;
-        }
-        bool digits = end > prefix && end - prefix <= 2 && memcmp(name.pointer, numbered[p].prefix, prefix) == 0 && (end - prefix == 1 || name.pointer[prefix] != '0');
-        uint32_t number = 0;
-        for (uint64_t at = prefix; digits && at < end; at += 1)
-        {
-            digits = name.pointer[at] >= '0' && name.pointer[at] <= '9';
-            number = number * 10 + (uint32_t)(name.pointer[at] - '0');
-        }
-        valid = digits && number >= numbered[p].minimum && number <= numbered[p].limit;
-    }
-    // An index, in getAsInteger's radix: 0x hexadecimal, 0b binary, 0 octal, else decimal.
-    if (!valid && name.length != 0 && name.pointer[0] >= '0' && name.pointer[0] <= '9')
-    {
-        const bool prefixed = name.length > 2 && name.pointer[0] == '0' && (name.pointer[1] == 'x' || name.pointer[1] == 'X' || name.pointer[1] == 'b' || name.pointer[1] == 'B');
-        const uint32_t radix = prefixed ? (name.pointer[1] == 'x' || name.pointer[1] == 'X' ? 16 : 2) : name.pointer[0] == '0' && name.length > 1 ? 8 : 10;
-        uint64_t number = 0;
-        bool digits = true;
-        for (uint64_t at = prefixed ? 2 : 0; digits && at < name.length; at += 1)
-        {
-            const char c = name.pointer[at];
-            const uint32_t digit = c >= '0' && c <= '9' ? (uint32_t)(c - '0') : c >= 'a' && c <= 'f' ? (uint32_t)(c - 'a' + 10) : c >= 'A' && c <= 'F' ? (uint32_t)(c - 'A' + 10) : 99;
-            digits = digit < radix && number <= 181;
-            number = number * radix + digit;
-        }
-        valid = digits && number <= 180;
-    }
-    return valid;
+    return x86_register_name_valid(name.pointer, name.length);
 }
 
 static uint32_t check_input_type_specifier_token(const Parser* parser, uint32_t first, uint32_t name);
@@ -14622,7 +14587,10 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 {
                     body += 1;
                 }
-                if (body < count)
+                // A library builtin's merge silences the definition's warning (#4427). In a lane, check_input_kr_diagnostic
+                // refuses the lane, and the sequential reader decides.
+                const bool external_linkage = !is_static && check_input_attribute_of(attributes, CHECK_ATTRIBUTE_INTERNAL_LINKAGE) == NULL;
+                if (body < count && (reader->lane || !check_input_kr_library_merge(reader, name, external_linkage)))
                 {
                     check_input_kr_diagnostic(reader, name, CHECK_WARNING_KR_DEFINITION, body);
                 }

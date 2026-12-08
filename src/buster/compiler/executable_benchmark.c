@@ -34,9 +34,10 @@
 //     as static PIEs (--only static-pie); and generated as shared libraries (LinkProgramOptions.shared), bound against
 //     the shared library's runtime (runtime_import_shared) and written as shared libraries (--only shared). Every
 //     kind's GOT relaxation takes the forms it writes, so that a write over them again writes the same file.
-// The lane group's startup and shutdown are outside the write timings. --only kernels and --only hash need no group.
-// The exit status is 1 if the arguments are invalid, the lanes don't start, a variant's bytes differ, the runtime
-// doesn't import, or a link fails.
+// Before its first row it keeps the core busy for 10 ms (executable_benchmark_ramp), so that every row runs at the
+// clock the core reaches. The lane group's startup and shutdown are outside the write timings. --only kernels and
+// --only hash need no group. The exit status is 1 if the arguments are invalid, the lanes don't start, a variant's
+// bytes differ, the runtime doesn't import, or a link fails.
 
 #include "buster/compiler/test_paths.h"
 #include "host_isa.h"
@@ -92,6 +93,14 @@ struct String8
 #define BUSTER_EXECUTABLE_BENCHMARK_LARGE_RUNS 11
 #define BUSTER_EXECUTABLE_BENCHMARK_LARGE_BYTES (4ull << 20)
 #define BUSTER_EXECUTABLE_BENCHMARK_MAX_RUNS 41
+// The core's clock (#4481): on the 9700X a core that was idle runs the process's first work at its base clock, 3.8 GHz,
+// for 0.1 ms to past 0.8 ms, and then at up to 5.58 GHz. --only references' first row, 11 runs of about 70 us, read
+// 16.7 ns a block instead of 11.4 in the processes whose step came after its sixth run: 18 of 44, and 3 to 8 of 15 in
+// #3454's gates. With the core kept busy for 2 or 5 ms first, 24 processes of 24 read 11.3 to 11.5, and with this ramp
+// 44 of 44. The benchmark keeps it busy for 10 ms before its first row, by slices of a chain of dependent multiplies,
+// scalar on purpose: their time follows the clock alone (21.1 us a slice at the start, 14.4 at the end).
+#define BUSTER_EXECUTABLE_BENCHMARK_RAMP_NS 10000000ull
+#define BUSTER_EXECUTABLE_BENCHMARK_RAMP_MULTIPLIES 20000
 // Workers: a program the size of hello world's output, the test defaults', tcc's (440 KB) and synth's (46 MB).
 static const uint32_t executable_benchmark_functions[] = { 1, 64, 2000, 180000 };
 
@@ -901,6 +910,7 @@ static bool executable_benchmark_references(ExecutableBenchmarkReferenceKind kin
         layout->sections[EXECUTABLE_SECTION_TDATA].address = 0x10000 + 4096 * (uint64_t)(atom_count - 4);
         layout->tls_block = 4 * 4096;
         layout->image_size = 0x10000 + 4096 * (uint64_t)atom_count;
+        executable_linker_values(layout);
         uint64_t times[BUSTER_EXECUTABLE_BENCHMARK_RUNS];
         ExecutableLaneError error = { 0 };
         uint64_t sum = 0;
@@ -1602,6 +1612,38 @@ static bool executable_benchmark_parse_u64(const char* text, uint64_t* value)
     return result;
 }
 
+// A slice of the ramp: BUSTER_EXECUTABLE_BENCHMARK_RAMP_MULTIPLIES multiplies, each waiting for the one before.
+static uint64_t executable_benchmark_ramp_slice(uint64_t x)
+{
+    for (uint32_t i = 0; i < BUSTER_EXECUTABLE_BENCHMARK_RAMP_MULTIPLIES; i += 1)
+    {
+        x = x * 0x9E3779B97F4A7C15ull + 1;
+        __asm__ volatile("" : "+r"(x));
+    }
+    return x;
+}
+
+// Keeps the core busy for BUSTER_EXECUTABLE_BENCHMARK_RAMP_NS, so that the first row runs at the clock the later ones
+// do, and says how long a slice took at first and at the end: their ratio is the clock's step.
+static void executable_benchmark_ramp(void)
+{
+    const uint64_t begin = executable_now();
+    uint64_t now = begin;
+    uint64_t first = 0;
+    uint64_t last = 0;
+    uint64_t x = 1;
+    while (now - begin < BUSTER_EXECUTABLE_BENCHMARK_RAMP_NS)
+    {
+        const uint64_t start = now;
+        x = executable_benchmark_ramp_slice(x);
+        now = executable_now();
+        last = now - start;
+        first = first == 0 ? last : first;
+    }
+    printf("Before the rows, the core ran for %.1f ms: %u dependent multiplies took %.1f us at first and %.1f us at the end.\n", (double)(now - begin) / 1e6,
+           BUSTER_EXECUTABLE_BENCHMARK_RAMP_MULTIPLIES, (double)first / 1e3, (double)last / 1e3);
+}
+
 int run_executable_benchmark(int argc, char** argv);
 
 int run_executable_benchmark(int argc, char** argv)
@@ -1694,6 +1736,7 @@ int run_executable_benchmark(int argc, char** argv)
     else
     {
         bool passed = true;
+        executable_benchmark_ramp();
         if (after_scalar != 0)
         {
             printf("Each complete writer sample after %llu ms of scalar fixup classification.\n", (unsigned long long)after_scalar);

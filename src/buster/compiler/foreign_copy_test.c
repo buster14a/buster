@@ -18,7 +18,7 @@ struct ForeignCopyTestSource
 {
     const char* file;
     const char* text;
-    // Compiled with -fPIC (the library, and a program that must reach its data through the GOT) or as cc compiles a
+    // Compiled with -fPIC (the library, and a program that must reach its data through the GOT) or as clang compiles a
     // PIE's code by default.
     bool pic;
     const char* library;
@@ -171,7 +171,7 @@ static bool foreign_copy_test_compile(const char* directory, ForeignTestTally* t
         snprintf(output, sizeof(output), "%s/%.*s_compile.out", directory, stem, fixture->file);
         snprintf(errors, sizeof(errors), "%s/%.*s_compile.err", directory, stem, fixture->file);
         char* compile[] = {
-            (char*)"cc",
+            (char*)BUSTER_TEST_CC,
             (char*)"-c",
             (char*)"-O2",
             fixture->pic ? (char*)"-fPIC" : (char*)"-fPIE",
@@ -194,7 +194,7 @@ static bool foreign_copy_test_compile(const char* directory, ForeignTestTally* t
             snprintf(output, sizeof(output), "%s/%.*s_link.out", directory, stem, fixture->file);
             snprintf(errors, sizeof(errors), "%s/%.*s_link.err", directory, stem, fixture->file);
             char* link[] = {
-                (char*)"cc",
+                (char*)BUSTER_TEST_CC,
                 (char*)"-shared",
                 (char*)"-nostdlib",
                 soname,

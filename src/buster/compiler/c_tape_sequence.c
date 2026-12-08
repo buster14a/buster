@@ -62,6 +62,17 @@ static __attribute__((noinline, cold)) void tape_cc_sequence_check(TapeCC* cc, u
 // Whether the last value is the expression's only modification: 1 where it can be (an assignment, ++ or -- made it).
 #define BUSTER_TAPE_SEQ_SOLE(cc) (((cc)->last >> BUSTER_TAPE_LAST_MODIFIED_SHIFT) & 1u)
 
+// The reporting variant's (#4403): what the full expression that ends here has to say (c_tape_report.c).
+#if BUSTER_TAPE_REPORT
+#define BUSTER_TAPE_SEQ_REPORT(cc, seq)                                                        \
+    if (__builtin_expect((cc)->report_pending != 0, 0))                                        \
+    {                                                                                          \
+        tape_report_expression((cc), (cc)->seq_start + (seq).offset, (cc)->pos);               \
+    }
+#else
+#define BUSTER_TAPE_SEQ_REPORT(cc, seq)
+#endif
+
 // The full expression ends before the current token: more modifications than `sole` are looked at again. Under -w
 // (CTapeRequest.quiet) the look's answer is dropped with its warning (tape_cc_bail_warning), so it is not made.
 #define BUSTER_TAPE_SEQ_END(cc, seq, sole)                                                     \
@@ -69,6 +80,7 @@ static __attribute__((noinline, cold)) void tape_cc_sequence_check(TapeCC* cc, u
     {                                                                                          \
         tape_cc_sequence_check((cc), (cc)->seq_start + (seq).offset, (cc)->pos);               \
     }                                                                                          \
+    BUSTER_TAPE_SEQ_REPORT(cc, seq)                                                            \
     (cc)->seq_start |= 0u - (uint32_t)((seq).outer == UINT32_MAX)
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -869,7 +881,7 @@ static uint32_t tape_seq_parse(TapeSeqParse* p, bool list)
                     f->node = tape_seq_node(p, TAPE_SEQ_NAME, p->data[p->pos], BUSTER_TAPE_SEQ_NONE, 0);
                     p->pos += 1;
                 }
-                else if (kind == TAPE_INT || kind == TAPE_NUMBER || kind == TAPE_KW_FUNC_NAME)
+                else if (BUSTER_TAPE_KIND_INT(kind) || kind == TAPE_NUMBER || kind == TAPE_KW_FUNC_NAME)
                 {
                     p->pos += 1;
                 }

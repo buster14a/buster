@@ -15,7 +15,7 @@ bash tests/work-contracts/run.sh
 == Test runtime fixture roots and catalog contracts [1 CPU]
 # #3629: the same executable consumes private data trees outside the checkout. Mutations must fail, restorations
 # and added cases must pass, and catalogs must preserve required structural coverage without compiled case totals.
-cc -std=c17 -O2 -Wall -Wextra -Werror tools/ci/runtime-fixtures.c -o build/runtime-fixtures
+clang -std=c17 -O2 -Wall -Wextra -Werror tools/ci/runtime-fixtures.c -o build/runtime-fixtures
 build/runtime-fixtures "$BUSTER_COMPILER" "$(command -v clang)" "$PWD"
 == Check unity fixture ownership without rebuilding
 # The existing compiler's dependency graph keeps private fixtures, arbitrary nested includes and test headers in
@@ -24,7 +24,7 @@ build/runtime-fixtures "$BUSTER_COMPILER" "$(command -v clang)" "$PWD"
 # It reads the build's tree. A verified shared product, including a Zen 5 measurement bundle, carries the result
 # from its producer's build tree. BUSTER_PRODUCT points to that installed record.
 if [ -z "${BUSTER_PRODUCT:-}" ]; then
-cc -std=c17 -O2 -Wall -Wextra -Werror -o build/build-regression tools/ci/build_regression.c
+clang -std=c17 -O2 -Wall -Wextra -Werror -o build/build-regression tools/ci/build_regression.c
 build/build-regression --ownership-only "$BUSTER_COMPILER"
 else
 test "$(head -n 1 "$BUSTER_PRODUCT/provenance/ownership")" = passed
@@ -48,7 +48,7 @@ fi
 "$BUSTER_COMPILER" test-calling-convention --cross-check
 == Test the static executables with libc [8 CPUs]
 # Each program bound against the system's static runtime and written as a static executable by 1, 2, 3 and 8
-# lanes and by the writer's exact twins must be the same file, run as cc -static's link of the same object
+# lanes and by the writer's exact twins must be the same file, run as clang -static's link of the same object
 # does, and with --cross-check as lld's does, with as many IRELATIVE relocations and the same TLS segment's
 # alignment and init and fini arrays' sizes.
 "$BUSTER_COMPILER" test-static --cross-check
@@ -125,6 +125,7 @@ cat "$directory/good.txt"
 grep -q "^test-sqlite: silent.sql: every build's output is clang -O0's$" "$directory/good.txt"
 grep -q "^test-sqlite: 9 of SQLite's CLI tests and 5 scripts: every build agrees with clang -O0's$" "$directory/good.txt"
 grep -q "^test-sqlite: --tape's sqlite3.c: the tape path's object$" "$directory/good.txt"
+grep -q "^test-sqlite: --tape's shell.c: the tape path's object$" "$directory/good.txt"
 grep -q "^test-sqlite: --tape-pipe's sqlite3.c: --tape's object, piped (" "$directory/good.txt"
 # The tape path's build must have that path's sqlite3.c: one it leaves (a case range here, which the other builds
 # compile) fails the command there, where a build that fell to the full pipeline would be Tier 0's a second time.
@@ -136,6 +137,14 @@ if timeout 60 "$BUSTER_COMPILER" test-sqlite --clang clang --sqlite "$directory/
 grep -q "^test-sqlite: --tape's sqlite3.c: the tape path left it (FAILED" "$directory/left.txt"
 grep -q "^test-sqlite: --tape's shell: FAILED$" "$directory/left.txt"
 grep -q "^test-sqlite: --tier1's shell: built$" "$directory/left.txt"
+# And a shell.c it leaves, the same way.
+mkdir "$directory/left shell"
+printf 'int left(int x) { switch (x) { case 1 ... 3: return 1; default: return 0; } }\nint main(void) { return left(0); }\n' > "$directory/left shell/shell.c"
+printf 'int value(int x) { return x + 1; }\n' > "$directory/left shell/sqlite3.c"
+if timeout 60 "$BUSTER_COMPILER" test-sqlite --clang clang --sqlite "$directory/left shell" --tests "$directory/sqlite tests" --scripts "$directory/sqlite scripts" \
+    --directory "$directory" > "$directory/left-shell.txt" 2>&1; then exit 1; fi
+grep -q "^test-sqlite: --tape's shell.c: the tape path left it (FAILED" "$directory/left-shell.txt"
+grep -q "^test-sqlite: --tape's shell: FAILED$" "$directory/left-shell.txt"
 # The pipe's check: piped compiles alone define BUSTER_PIPE_FAULT (BUSTER_TEST_PIPE_FAULT), which adds a variable to
 # this sqlite3.c, so its --tape-pipe object isn't its --tape one, and the tape path's build fails there.
 mkdir "$directory/fault sqlite"
@@ -309,8 +318,9 @@ clang -fsyntax-only "-I$directory/control" "${flags[@]}" "$directory/control/c_t
 # #3818 (#3817's step 0): every C file under tests/ and c-testsuite's programs compiled with a plain -c, which the tape
 # path takes where it can and leaves to the full pipeline where it can't, and with --no-tape, the full pipeline
 # alone, both with the frozen corpus's pinned predefines and headers, so that the counts are the same on every host.
-# Where the tape path writes a unit it must print what the full pipeline prints: since #3817's step 1 (#3820) no file
-# differs (--tape-ceiling 0), and the units it writes with the full pipeline's silent output may not fall below
+# Where the tape path writes a unit it must print what the full pipeline prints (nothing, or since #4403 the warnings
+# its reporting variant says: tests/tape/reports/ has two such units and one the variant leaves): since #3817's step 1 (#3820) no file
+# differs (--tape-ceiling 0), and the units it writes printing what the full pipeline prints may not fall below
 # --tape-floor; a change of the tape path that raises the floor moves its pin with it (the run prints the new value).
 # c-testsuite's was 198 until #4383: 00025.c's `int strlen(char *);` is clang's -Wincompatible-library-redeclaration,
 # which the full pipeline now prints, so the tape path leaves it.
@@ -339,11 +349,21 @@ for set in "673 tests" "197 build/c-testsuite/tests/single-exec"; do
     cat "$directory/run.txt"
     grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
 done
+# musl's src/math with its build's options (#4403): the path writes 335 of its units, 199 of them with
+# -Wshift-op-parentheses from include/endian.h and no other warning, which its reporting variant says and the full
+# pipeline must say the same.
+musl="$BUSTER_CORPUS/libc/musl"
+"$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 335 "$musl/src/math" -- -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 \
+  -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal" -I "$musl/src/include" -I "$musl/src/internal" \
+  -I "$BUSTER_CORPUS/musl-generated/obj/include" -I "$musl/include" > "$directory/run.txt" 2>&1 || { cat "$directory/run.txt"; exit 1; }
+cat "$directory/run.txt"
+grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
 == Hold the tape path's -S text to its -c object [4 CPUs]
 # #3817's step 2: -S of one C file prints the object the tape path made of it (c_tape_assembly.c) where the path takes
 # the unit. Every C file under tests/, c-testsuite's programs (with -g --tape too), musl's src/ and SQLite's two files
 # (shell.c leaves the path) compiled with a plain -c and with -S, the differential's options (SQLite's added) or
-# musl's build's after --: where the path writes the -c object, clang's object of the -S text must be that object,
+# musl's build's after --: where the path writes the -c object, -S must print what -c printed (the reporting
+# variant's warnings, #4403: 219 of musl's files) and clang's object of the -S text must be that object,
 # its sections' bytes, relocations and symbols (--tape-ceiling 0), for at least --tape-floor units; -S may leave to
 # the full pipeline at most --leave-ceiling of the units -c's path writes, tests/'s one (an inline definition beside
 # an external reference of its own name: two symbols of one name). docs/commands/tape.md has the row.
@@ -354,7 +374,7 @@ corpus=(--predefines "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" --t
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 197 build/c-testsuite/tests/single-exec -- "${corpus[@]}"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 197 build/c-testsuite/tests/single-exec -- -g --tape "${corpus[@]}"
 musl="$BUSTER_CORPUS/libc/musl"
-"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1153 "$musl/src" -- -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 \
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1372 "$musl/src" -- -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 \
   -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal" -I "$musl/src/include" -I "$musl/src/internal" \
   -I "$BUSTER_CORPUS/musl-generated/obj/include" -I "$musl/include"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1 "$BUSTER_CORPUS/sqlite" -- "${corpus[@]}" -DSQLITE_OMIT_LOAD_EXTENSION \
@@ -379,7 +399,7 @@ musl="$BUSTER_CORPUS/libc/musl"
 "$BUSTER_COMPILER" test-check-units --corpus tests/units/root-image/errors --option --lanes --option 1
 == Test the driver's commands of several source files [8 CPUs]
 # #152: generated programs of several units, and one of synth's shape, compiled by one command into executables
-# that run as clang's builds of them do and define what cc's links of their units' objects do, at every lane count
+# that run as clang's builds of them do and define what clang's links of their units' objects do, at every lane count
 # and by both paths; each unit's -c object its own alone; diagnostics in the command line's order; refusals; and
 # lanes that don't start.
 # #153: changed IDs in the poisoned/debug output comparisons, canonical fatal-prefix diagnostics at 1/2/3/8 lanes
@@ -425,7 +445,7 @@ test "$compiled" -ge 200
 == Test c-testsuite's programs end to end [4 CPUs]
 # #145: each program checked, lowered, compiled by Tier 0 and linked by the direct path, by the vector paths and
 # the scalar twins, these with the identifiers' ids in another order (#153's --id-order), into the same bytes,
-# then run; --cross-check also writes each as an object that cc links, whose functions and objects must be
+# then run; --cross-check also writes each as an object that clang links, whose functions and objects must be
 # clang -O0 -c's (#129). The declared subset must pass. A worker per CPU of the heading's.
 "$BUSTER_COMPILER" test-c-testsuite --cross-check --clang clang --jobs "$BUSTER_PARALLEL_CPUS" --subset tests/c-testsuite/subset.txt build/c-testsuite
 == Test c-testsuite's programs with Tier 1's code [4 CPUs]
@@ -890,7 +910,7 @@ musl="$corpus/libc/musl"
   "$musl"/src/*/*.c "$musl"/src/*/x86_64/*.c
 == Test the object writer
 # --cross-check also lists every object with readelf and llvm-readobj, compares it with GNU as's object of the
-# same unit, and links the test programs with GNU ld, lld, mold and wild (through cc for those that call libc)
+# same unit, and links the test programs with GNU ld, lld, mold and wild (through clang for those that call libc)
 # and runs them.
 "$BUSTER_COMPILER" test-object-writer --cross-check
 == Test the oracle cache
