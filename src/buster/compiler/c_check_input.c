@@ -15834,10 +15834,14 @@ static __attribute__((noinline)) void check_input_library_first_declaration(Chec
     // which gives an implicit declaration's own warning: this one is a written declaration's.
     const uint8_t* flags = reader->output->function_flags;
     const bool written = kind == C_BINDING_OBJECT || flags == NULL || (flags[token] & CHECK_INPUT_FUNCTION_IMPLICIT) == 0;
+    // A definition's own parameters stay its type (#4427 decides its warning).
+    const bool definition = point < reader->parser->tokens.count && reader->parser->tokens.kinds[point] == PARSE_KIND_L_BRACE;
     const bool header = library && written && memchr(info->attributes, 'T', info->attributes_length) == NULL &&
                         decoded.types.status == BUILTIN_INTRINSIC_TYPES_UNSUPPORTED &&
                         (decoded.types.unsupported & BUSTER_INTRINSIC_TYPE_UNSUPPORTED_CONTEXT) != 0 &&
                         decoded.types.error_offset < info->encoding_length && info->encoding[decoded.types.error_offset] == 'P';
+    const TypeAnswer compatible = builtin && kind == C_BINDING_FUNCTION ? type_compatible(reader->types, decoded.types.function_type, reader->declared_types[token]) : TYPE_ANSWER_NO;
+    reader->output->resource |= compatible == TYPE_ANSWER_FULL;
     if (header && !reader->output->resource)
     {
         const CheckWarningEvent event = {
@@ -15855,7 +15859,7 @@ static __attribute__((noinline)) void check_input_library_first_declaration(Chec
     {
         check_input_report(reader, token, CHECK_INPUT_LIBRARY_KIND_REDEFINITION);
     }
-    else if (builtin && type_compatible(reader->types, decoded.types.function_type, reader->declared_types[token]) == TYPE_ANSWER_NO)
+    else if (builtin && compatible == TYPE_ANSWER_NO)
     {
         // The named types its prototype took, which the note spells by the unit's typedefs as an implicit declaration's
         // diagnostic does (CheckInput.implicit_library_types).
@@ -15885,6 +15889,19 @@ static __attribute__((noinline)) void check_input_library_first_declaration(Chec
             .payload = { .name = name, .first_type = decoded.types.function_type },
         };
         check_input_warning_event(reader, &event, &note, 1);
+    }
+    else if (builtin && compatible == TYPE_ANSWER_YES && written && !definition &&
+             (reader->types->types.flags[type_index(reader->declared_types[token])] & BUSTER_TYPE_FLAG_PROTOTYPE) == 0)
+    {
+        // An empty-list declaration takes the builtin's prototype in the composite type, as a redeclaration of a visible
+        // prototype does (#4534): a call through it is checked against that prototype and gets no non-prototype warning.
+        const TypeId composite = check_input_type_result(reader, type_composite(reader->types, decoded.types.function_type, reader->declared_types[token]));
+        if (composite != 0 && (reader->types->types.flags[type_index(composite)] & BUSTER_TYPE_FLAG_PROTOTYPE) != 0)
+        {
+            check_input_rare_claim(reader, &reader->declaration_flags[token]);
+            reader->declaration_flags[token] |= BUSTER_CHECK_DECLARATION_INHERITED_PROTOTYPE;
+            reader->declared_types[token] = composite;
+        }
     }
 }
 

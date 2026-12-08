@@ -84,6 +84,24 @@ static void check_test_driver_kr_policy(CheckTest* test, const char* clang, cons
         { "static int abs(a)int a;{return a;}\n", NULL, NULL, false, 1, 0 },
         { "int abs(a)int a;{return a;}\n", "-fno-builtin", NULL, false, 1, 0 },
         { "int abs(a)int a;{return a;}\n", "-ffreestanding", NULL, false, 1, 0 },
+        // #4534: a declaration of an enabled library builtin without a prototype, in a block or at file scope, merges with
+        // the builtin's implicit declaration and takes its prototype, so a call through it gets no warning and has its
+        // arguments checked against that prototype. A user-named function, a disabled builtin and an incompatible
+        // redeclaration keep the call's warning.
+        { "int f(void){int abs();return abs(1);}\n", NULL, NULL, false, 0, 0 },
+        { "int f(void){extern int abs();return abs(1);}\n", NULL, NULL, false, 0, 0 },
+        { "int f(void){int abs();return abs(1);}\n", "-Werror", NULL, false, 0, 0 },
+        { "int f(void){void free();free(0);return 0;}\n", NULL, NULL, false, 0, 0 },
+        { "int abs();int f(void){return abs(1);}\n", NULL, NULL, false, 0, 0 },
+        { "int abs();int f(void){int abs();return abs(1);}\n", NULL, NULL, false, 0, 0 },
+        { "int f(void){int abs();return abs(1);}\nint g(void){return abs(2);}\n", NULL, NULL, false, 0, 0 },
+        { "int f(void){int abs();return abs(1,2);}\n", NULL, NULL, false, 0, 1 },
+        { "int f(void){int mine();return mine(1);}\n", NULL, NULL, false, 1, 0 },
+        { "int f(void){int mine();return mine(1);}\n", "-Werror", NULL, false, 0, 1 },
+        { "int f(void){int abs();return abs(1);}\n", "-fno-builtin", NULL, false, 1, 0 },
+        { "int f(void){int abs();return abs(1);}\n", "-fno-builtin-abs", NULL, false, 1, 0 },
+        { "int f(void){int abs();return abs(1);}\n", "-ffreestanding", NULL, false, 1, 0 },
+        { "int f(void){long abs();return abs(1);}\n", NULL, NULL, false, 2, 0 },
         // #992: the body warnings of a K&R definition precede its deprecated-non-prototype warning, which the
         // same boundary's -Wreturn-type follows.
         { "int f(a)int a;{int x={{1}};return x+a;}\n", NULL, NULL, false, 2, 0 },

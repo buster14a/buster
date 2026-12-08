@@ -1155,6 +1155,11 @@ an identifier-list definition with external linkage at file scope whose name
 is an enabled library builtin, when no written file-scope declaration of the
 name precedes it: clang merges that definition with the builtin's implicit
 declaration and gives no warning (`check_input_kr_library_merge`, #4427).
+A declaration without a prototype of an enabled library builtin with no
+visible predecessor, in a block or at file scope, merges with the builtin's
+implicit declaration and takes its prototype in the composite type
+(`check_input_library_first_declaration`, #4534), so a call through it is
+checked against that prototype and gets no warning.
 Known direct calls with a wrong count have a separate arity warning.
 Source-ordered diagnostic pragmas control them, including promotion to errors,
 and quiet mode suppresses warnings. Calls in source-only `sizeof`/`typeof`
