@@ -1193,6 +1193,29 @@ is one test where the code is hot, without a branch inside, and a cold function 
   compared with itself (not yet a subscript's element or a member through a pointer), and a conditional of nonzero
   constants, a shift of 0 or a shift of a constant by a constant as a truth (a constant condition's own branch, a
   conditional's and a logical operator's, asks too).
+- **Stack addresses, empty bodies and arrays (#4331)**: a pointer-returning `return` whose value is an address in the
+  frame (`ADDR_LOCAL`: `&x`, a parameter's, a compound literal's, a cast or arithmetic of one) or a local array's decay
+  leaves (`-Wreturn-stack-address`; under `-w` the unit is written, as the full pipeline prints nothing then). So does a
+  pointer returned from a conditional with such an arm, either one: the join keeps no kind for the arm, so the arm sets
+  `cc->stack_arm` where it is seen and the return reads it. A conditional that is only assigned, or called with, is
+  written, as the full pipeline writes it. The rule is wider than
+  the checker's: a local struct's array member leaves too, where the full pipeline is silent. An empty statement right after
+  a head's `)` leaves (`-Wempty-body`) where the full pipeline warns: an `if` without an `else`, a `switch`, and a
+  `while` or `for` followed by a `{`. A loop followed by an `else` is silent in both (its owner is the `if`: musl's
+  `src/time/strptime.c`, line 17, is one, and the path writes it; the full pipeline is silent on it too). An `if`'s empty
+  then-body that an `else` follows is silent, in a statement expression too (which keeps no control record, and takes
+  only an `if` as a head): SQLite's `shell.c` has `if (x.y != N) ; else ...` there, and the path writes it. A switch's
+  empty body warns with or without an `else` after it, as the full pipeline does (`if (a) switch (x); else f();`
+  leaves). A loop followed by
+  a statement on its own line, or on the `;`'s line,
+  is written silently here, though the full pipeline warns on the latter and on a statement indented past the loop:
+  the path keeps no token lines outside `-g` and no columns, so that is a known gap of #4331, not a checked case. An
+  `if` whose `;` stands on its own line leaves though the full pipeline is silent: wider. `sqlite3.c` must stay on the
+  path (its `for (...);` loops are followed by statements at the loop's own column), and it does. Two arrays
+  compared as objects, not as their addresses, leave (`-Wtautological-compare`, whatever their identity; a string literal's
+  is `-Wstring-compare`'s). Pointers of distinct types compared, relationally too (a `void *` is exempt in an equality
+  alone, as the full pipeline's rule has it) leave (`-Wcompare-distinct-pointer-types`), tested where the two type handles
+  differ. Regressions: `tests/tape/strictness-4331/`, refused by `test-tape`'s refusal table.
 - **Qualifiers**: an assignment, `++` or `--` of a const object (a const record's members and a const array's
   elements are const: member access and an array's decay keep the bit), and a pointer's implicit conversion that drops
   its pointee's const or volatile (`-Wincompatible-pointer-types-discards-qualifiers`, nested pointers' too), tested
@@ -1717,8 +1740,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Pointers compared with integers** (`-Wpointer-integer-compare` and its ordered form): in
   `tape_cc_binary_pointer`'s comparison, each test where the code already tells the operands apart. An integer on the
   left is in its own branch; a constant on the right is looked at where its compare is made, past the null constant's
-  `test` (or behind `b->imm != 0` against an object). Not a variable on the right, nor pointers of distinct types
-  (`-Wcompare-distinct-pointer-types`): with them the checks cost 37.6 K instructions on `sqlite3.c`.
+  `test` (or behind `b->imm != 0` against an object). Not a variable on the right: with it the checks cost 37.6 K
+  instructions on `sqlite3.c`. Pointers of distinct types (`-Wcompare-distinct-pointer-types`, #4331) are tested too,
+  but only where their two type handles differ, in a cold check. The change's whole count on `sqlite3.c` moved from
+  22,165,133 to 22,189,964 instructions (+0.112%, inside the half percent, so no statement is stated).
 - **A pointer cast to a smaller integer** (`-Wpointer-to-int-cast`): one test of the cast's source class, in the cast's
   reduction (14 K instructions on `sqlite3.c`), which a static initializer's constant cast reaches too.
 - **Absolute value functions** (`-Wabsolute-value`): abs, labs, llabs, fabs, fabsf and fabsl, by their names when

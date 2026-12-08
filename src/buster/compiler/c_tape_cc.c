@@ -4548,6 +4548,44 @@ static TapeExprState tape_cc_stmt_expr_completed(TapeCC* cc)
     return state;
 }
 
+// An empty statement that follows a head's `)` (if, while, for, switch) is its body: -Wempty-body (#4331). The head
+// pushed its control record just before the `;` is dispatched (`known`). The full pipeline (check_common_empty_bodies)
+// warns on an if without an else, a switch, and a loop only where a block could take its body: the loop is followed by
+// a `{`, or by a statement on the `;`'s line, or by one indented past the loop. An else after the `;` makes the if's
+// then-body quiet (the full pipeline's has_else, for an if only), and a loop followed by an else is quiet too: its
+// owner is that if, not a block. A switch's `;` warns, else or not. A statement expression keeps no control record, and
+// takes only an if as a head (while, for, switch and a jump leave the path there), so its `;` is that if's: quiet when
+// an else follows, warned otherwise. The path keeps no token lines outside -g and no columns, so it knows the first and
+// leaves the rest quiet, as the known gap of #4331: a loop body followed by a statement on its own line, or on the same
+// line (the full pipeline warns on the latter and on an indented next line). An if whose `;` stands on its own line
+// warns here though the full pipeline doesn't: wider, and the unit leaves. A `do`'s terminator is consumed with its
+// `)`, so it never gets here.
+static __attribute__((noinline, cold)) void tape_cc_empty_body(TapeCC* cc, bool known)
+{
+    const uint32_t after = tape_cc_peek(cc, 1);
+    bool warn = true;
+    if (!known)
+    {
+        warn = after != TAPE_KW_ELSE;
+    }
+    else if (cc->control_count != 0)
+    {
+        const uint32_t kind = cc->controls[cc->control_count - 1u].kind;
+        if (kind == TAPE_CONTROL_IF)
+        {
+            warn = after != TAPE_KW_ELSE;
+        }
+        else if (kind == TAPE_CONTROL_WHILE || kind == TAPE_CONTROL_FOR)
+        {
+            warn = after == TAPE_LBRACE;
+        }
+    }
+    if (warn)
+    {
+        tape_cc_bail_warning(cc, "an empty body after a head's ) (-Wempty-body)");
+    }
+}
+
 // A statement expression's statements from the current token: declarations, blocks, empty statements, if and do are
 // taken here (an initializer becomes an assignment to the new object, or a compound literal in it), until an
 // expression starts (an expression statement's, an initializer's, a condition's, typeof's: TAPE_EXPR_OPERAND), or
@@ -4657,6 +4695,10 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
         }
         else if (kind == TAPE_SEMI)
         {
+            if (__builtin_expect(cc->kinds[cc->pos - 1u] == TAPE_RPAREN, 0))
+            {
+                tape_cc_empty_body(cc, false);
+            }
             cc->pos += 1;
             completed = true;
         }
@@ -7200,6 +7242,7 @@ static void tape_cc_return_value(TapeCC* cc)
     const uint32_t result_type = cc->types[cc->function_type >> BUSTER_TAPE_TYPE_SHIFT].inner;
     const uint32_t result_class = tape_cc_class(cc, result_type);
     cc->pos += 1;
+    cc->stack_arm = false;
     if (__builtin_expect(cc->function_noreturn, 0))
     {
         // A noreturn function's return, wherever it is (-Winvalid-noreturn, #3820).
@@ -7220,6 +7263,13 @@ static void tape_cc_return_value(TapeCC* cc)
         TapeValue* const v = cc->vtop;
         BUSTER_TAPE_STREAM_RETURN(cc, v, result_type);
         uint32_t from = tape_cc_decay(cc, v);
+        // The address of an object in this frame (`&x`, a parameter's, a compound literal's, a local array's decay), or a
+        // conditional with one as an arm (cc->stack_arm): clang's -Wreturn-stack-address (#4331). A pointer's conversion or
+        // arithmetic keeps the address, so it is the same test.
+        if (__builtin_expect(result_class == TAPE_CLASS_PTR && (cc->stack_arm || v->kind == TAPE_VALUE_ADDR_LOCAL || (v->kind == TAPE_VALUE_LOCAL && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY)), 0))
+        {
+            tape_cc_bail_warning(cc, "the address of stack memory returned (-Wreturn-stack-address)");
+        }
         if (__builtin_expect(result_class == TAPE_CLASS_VOID && from != TAPE_CLASS_VOID, 0))
         {
             tape_cc_bail(cc, "a void function's return of a value (-Wreturn-mismatch)");
@@ -9016,6 +9066,10 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 break;
             }
             case TAPE_SEMI:
+                if (__builtin_expect(cc->kinds[cc->pos - 1u] == TAPE_RPAREN, 0))
+                {
+                    tape_cc_empty_body(cc, true);
+                }
                 cc->pos += 1;
                 ended = true;
                 break;

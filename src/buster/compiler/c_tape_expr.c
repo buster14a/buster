@@ -3626,6 +3626,17 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
 // ---------------------------------------------------------------------------------------------------------------------
 // Operators.
 
+// A conditional's arm that is a local's address (a pointer's ADDR_LOCAL, or an array object that decays to one). The
+// join keeps no kind for such an arm, so the arm sets cc->stack_arm where it is seen, before it is loaded into a
+// register; a return of a pointer that reads it refuses (-Wreturn-stack-address, #4331), a conditional that isn't
+// returned doesn't.
+static __attribute__((noinline)) bool tape_cc_stack_arm(TapeCC* cc, const TapeValue* v)
+{
+    const uint32_t cls = tape_cc_class(cc, v->type);
+
+    return (cls == TAPE_CLASS_PTR && v->kind == TAPE_VALUE_ADDR_LOCAL) || (cls == TAPE_CLASS_ARRAY && v->kind == TAPE_VALUE_LOCAL);
+}
+
 // A conditional whose condition is a constant: the arm that is its value, `v`, converted to the type the two arms
 // make together (`(0 ? 1u : i)` is an unsigned int, `(1 ? f : 3)` a float, `(1 ? 1 : (__int128)0)` an __int128). The
 // other arm's code isn't kept; its decayed type, class and whether it was a null pointer constant are, and the arms
@@ -4006,6 +4017,13 @@ static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32
         // (An operand a cast made is another expression to clang, even where the cast ends at the object's type.)
         tape_cc_bail_warning(cc, "a comparison of an object with itself (-Wtautological-compare)");
     }
+    // Two arrays compared, as objects rather than their addresses: clang's array comparison (#4331), whatever their
+    // identity. A string literal's is -Wstring-compare's, and the operands are the top two values, not yet decayed.
+    if (__builtin_expect(tape_cc_class(cc, a->type) == TAPE_CLASS_ARRAY && tape_cc_class(cc, b->type) == TAPE_CLASS_ARRAY, 0) &&
+        !tape_cc_string_address(cc, a) && !tape_cc_string_address(cc, b))
+    {
+        tape_cc_bail_warning(cc, "a comparison of two arrays (-Wtautological-compare)");
+    }
     if (__builtin_expect(((left | right) & (BUSTER_TAPE_LAST_FROM_FLOAT | BUSTER_TAPE_LAST_FROM_DOUBLE)) != 0, 0) && (token == TAPE_EQ || token == TAPE_NE))
     {
         tape_cc_float_cast_compare(cc, a, b, left);
@@ -4288,6 +4306,10 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                 TapeValue* const x = cc->vtop - 1;
                 TapeValue* const y = cc->vtop;
                 const uint32_t xr = op.c & 0xffu;
+                if (__builtin_expect(tape_cc_stack_arm(cc, y), 0))
+                {
+                    cc->stack_arm = true;
+                }
                 const uint32_t cx = (op.c >> 8) & 0xffu;
                 const uint32_t x_type = x->type;
                 uint32_t cy = tape_cc_decay(cc, y);
@@ -4971,6 +4993,10 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
         else
         {
             // The first arm's value into the register the result will have; a jump over the second arm.
+            if (__builtin_expect(tape_cc_stack_arm(cc, x), 0))
+            {
+                cc->stack_arm = true;
+            }
             const uint32_t cls = tape_cc_decay(cc, x);
             // Its constant's summary, for the result's conversions (#3820).
             const uint32_t arms = __builtin_expect(BUSTER_TAPE_CONVERSION_SUSPECT(x, cls, TAPE_CLASS_VOID, 0u), 0) ? tape_cc_arm_summary(cc, x, cls) : 0u;

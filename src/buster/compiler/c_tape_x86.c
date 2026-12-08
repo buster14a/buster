@@ -810,6 +810,9 @@ struct TapeCC
 
     TapeControl* controls;     // BUSTER_TAPE_CONTROL_STACK of them
     uint32_t control_count;
+    // A conditional in the return expression being read had a local's address as an arm (-Wreturn-stack-address, #4331):
+    // the join keeps no kind for the arm, so the return of a pointer refuses (tape_cc_return_value resets it).
+    bool stack_arm;
 
     TapeLabel* labels;
     uint16_t* label_indices;   // identifier -> candidate index in this function's labels
