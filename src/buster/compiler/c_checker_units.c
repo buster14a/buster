@@ -2420,6 +2420,7 @@ static void check_units_lane_functions(const CheckUnitsRun* run, CheckUnitsLane*
         .window_tokens = command->window_tokens,
         .poison_windows = command->poison_arenas,
         .tier1_schedule = command->tier1_schedule,
+        .tier1_sweeps = command->tier1_sweeps,
         .tier1_passes = command->tier1_passes,
         .tier1_refusals = command->tier1_refusals != NULL ? errors : NULL,
         .tier1_function_sizes = command->tier1_function_sizes != NULL ? errors : NULL,
@@ -2721,6 +2722,10 @@ static void check_units_compile(CheckUnitsRun* run, CheckUnitsLane* lane, CheckU
                 __atomic_fetch_add(&report->work[k], unit_report->work[k], __ATOMIC_RELAXED);
             }
             __atomic_fetch_add(&report->work_functions, unit_report->work_functions, __ATOMIC_RELAXED);
+            for (uint32_t k = 0; k < BUSTER_CHECK_TIER1_SWEEP_OUTCOMES; k += 1)
+            {
+                __atomic_fetch_add(&report->sweeps[k], unit_report->sweeps[k], __ATOMIC_RELAXED);
+            }
             __atomic_fetch_add(&report->work_failed, unit_report->work_failed, __ATOMIC_RELAXED);
         }
         check_program_lanes_settle(&lane->functions);

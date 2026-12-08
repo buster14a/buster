@@ -5,7 +5,7 @@
 // The c-testsuite harness (#145), for the test-c-testsuite command:
 //
 //   build/compiler test-c-testsuite [--subset FILE] [--jobs N] [--timeout SECONDS] [--compiler PATH] [--clang PATH]
-//                                   [--id-order N] [--tier1] [--cross-check] [--code-size] [--check-code-size] [--keep] DIR
+//                                   [--id-order N] [--tier1 [--tier1-sweeps]] [--cross-check] [--code-size] [--check-code-size] [--keep] DIR
 //   build/compiler test-c-testsuite --self-test
 //
 // DIR is a checkout of c-testsuite (https://github.com/c-testsuite/c-testsuite) or its tests/single-exec directory. Each
@@ -32,6 +32,11 @@
 // executables differ: the scalar path's is compiled a third time, with the ids in source order, and must be the same bytes
 // as with them in another order, and both paths' programs must run as expected. The report adds how many of the tests'
 // functions Tier 1 compiled (the vector path's --tier1-report).
+//
+// --tier1-sweeps (#4410) requires --tier1 and adds --tier1-sweeps=back to its compiles, which are then without --verify,
+// since the sweeps leave a function that asks for its code's certificate to the CFG consumer. The report adds how many
+// functions the sweeps took and how many they failed on (the vector path's `tier1-sweeps` line); a failure, which the
+// compile survives by the CFG consumer's code, fails the suite, as does a run where they took none.
 //
 // --code-size requires --tier1 and implies --cross-check. After a successful cross-check, the test is compiled to an
 // object once more with --tier1-no-inline and the explicit per-body size report, kept apart from readelf's and the
@@ -109,6 +114,9 @@ struct CTestsuiteResult
     // With --tier1, the vector path's functions and those Tier 1 compiled (its --tier1-report).
     uint32_t tier1_functions;
     uint32_t tier1_compiled;
+    // With --tier1-sweeps, the functions the sweeps took and those they failed on (its `tier1-sweeps` line).
+    uint32_t sweeps_taken;
+    uint32_t sweeps_failed;
     Tier1CodeSize code_size;
     char detail[256];
 };
@@ -129,6 +137,7 @@ struct CTestsuite
     uint32_t compile_timeout;
     bool cross_check;
     bool tier1;
+    bool sweeps;
     bool code_size;
     bool check_code_size;
     // The scalar path's compiles' --id-order, test i's this plus i.
@@ -329,14 +338,14 @@ static bool c_testsuite_compiled(int status, bool timed_out, const char* log_pat
 
 // Whether the program at `program` exits with status 0 having written `expected`'s bytes, run in `directory` with its
 // output into `output`; if not, why, in `detail`.
-// A compile's arguments into `arguments`, which has room for BUSTER_C_TESTSUITE_ARGUMENTS: the compiler, --verify, with
-// --tier1 Tier 1's options, then `rest`'s `rest_count`, then a null pointer.
+// A compile's arguments into `arguments`, which has room for BUSTER_C_TESTSUITE_ARGUMENTS: the compiler, --verify (or,
+// with --tier1-sweeps, the sweeps' option in its place), with --tier1 Tier 1's options, then `rest`'s `rest_count`, then a null pointer.
 #define BUSTER_C_TESTSUITE_ARGUMENTS 16
 static void c_testsuite_compile_arguments(char** arguments, const CTestsuite* suite, char* const* rest, uint32_t rest_count)
 {
     uint32_t count = 0;
     arguments[count++] = (char*)suite->compiler;
-    arguments[count++] = "--verify";
+    arguments[count++] = suite->sweeps ? "--tier1-sweeps=back" : "--verify";
     if (suite->tier1)
     {
         arguments[count++] = "--tier1";
@@ -359,6 +368,20 @@ static void c_testsuite_tier1_counts(const char* log_path, uint32_t* functions, 
     const char* taken = line != 0 ? strstr(line, "\ttier1=") : 0;
     *functions = line != 0 ? (uint32_t)strtoul(line + strlen("tier1\tfunctions="), 0, 10) : 0;
     *compiled = taken != 0 ? (uint32_t)strtoul(taken + strlen("\ttier1="), 0, 10) : 0;
+    free(log);
+}
+
+// The functions the sweeps took and those they failed on, of the `tier1-sweeps` line in compile log `log_path`: zeros
+// without one.
+static void c_testsuite_sweeps_counts(const char* log_path, uint32_t* taken, uint32_t* failed)
+{
+    uint64_t length = 0;
+    char* log = c_testsuite_read(log_path, &length);
+    const char* line = log != 0 ? strstr(log, "tier1-sweeps\tfunctions=") : 0;
+    const char* took = line != 0 ? strstr(line, "\ttaken=") : 0;
+    const char* fell = line != 0 ? strstr(line, "\tfailed=") : 0;
+    *taken = took != 0 ? (uint32_t)strtoul(took + strlen("\ttaken="), 0, 10) : 0;
+    *failed = fell != 0 ? (uint32_t)strtoul(fell + strlen("\tfailed="), 0, 10) : 0;
     free(log);
 }
 
@@ -649,6 +672,10 @@ static void c_testsuite_one(const CTestsuite* suite, uint32_t index)
     if (suite->tier1 && compiled)
     {
         c_testsuite_tier1_counts(log, &result->tier1_functions, &result->tier1_compiled);
+    }
+    if (suite->sweeps && compiled)
+    {
+        c_testsuite_sweeps_counts(log, &result->sweeps_taken, &result->sweeps_failed);
     }
     if (valid && compiled != scalar_compiled)
     {
@@ -944,15 +971,24 @@ static bool c_testsuite_report(const CTestsuite* suite, bool subset)
            counts[C_TESTSUITE_UNSUPPORTED], counts[C_TESTSUITE_FAILED], counts[C_TESTSUITE_NOT_RUN]);
     uint64_t tier1_functions = 0;
     uint64_t tier1_compiled = 0;
+    uint64_t sweeps_taken = 0;
+    uint64_t sweeps_failed = 0;
     for (uint32_t i = 0; suite->tier1 && i < suite->count; i += 1)
     {
         tier1_functions += suite->results[i].tier1_functions;
         tier1_compiled += suite->results[i].tier1_compiled;
+        sweeps_taken += suite->results[i].sweeps_taken;
+        sweeps_failed += suite->results[i].sweeps_failed;
     }
     if (suite->tier1)
     {
         printf("; Tier 1 compiled %" PRIu64 " of the compiled tests' %" PRIu64 " functions", tier1_compiled, tier1_functions);
     }
+    if (suite->sweeps)
+    {
+        printf("; the sweeps took %" PRIu64 " and failed on %" PRIu64, sweeps_taken, sweeps_failed);
+    }
+    const bool swept = !suite->sweeps || (sweeps_taken != 0 && sweeps_failed == 0);
     if (subset)
     {
         printf("; the subset's %u: %u passed", subset_count, subset_passed);
@@ -968,7 +1004,7 @@ static bool c_testsuite_report(const CTestsuite* suite, bool subset)
         }
         size_passed = tier1_code_size_report(&total, "c-testsuite", suite->check_code_size);
     }
-    return counts[C_TESTSUITE_FAILED] == 0 && counts[C_TESTSUITE_NOT_RUN] == 0 && subset_passed == subset_count && size_passed;
+    return counts[C_TESTSUITE_FAILED] == 0 && counts[C_TESTSUITE_NOT_RUN] == 0 && subset_passed == subset_count && size_passed && swept;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1436,6 +1472,10 @@ static int run_c_testsuite_tests(int argc, char** argv)
         {
             suite.tier1 = true;
         }
+        else if (strcmp(argv[i], "--tier1-sweeps") == 0)
+        {
+            suite.sweeps = true;
+        }
         else if (strcmp(argv[i], "--code-size") == 0 || strcmp(argv[i], "--check-code-size") == 0)
         {
             suite.code_size = true;
@@ -1460,10 +1500,10 @@ static int run_c_testsuite_tests(int argc, char** argv)
         }
     }
     int result = 1;
-    if (!valid || (self_test ? root != 0 : root == 0) || (suite.code_size && (!suite.tier1 || self_test)))
+    if (!valid || (self_test ? root != 0 : root == 0) || (suite.code_size && (!suite.tier1 || self_test)) || (suite.sweeps && (!suite.tier1 || self_test)))
     {
         fprintf(stderr, "usage: compiler test-c-testsuite [--subset FILE] [--jobs N] [--timeout SECONDS] [--compiler PATH] [--clang PATH] "
-                        "[--id-order N] [--tier1] [--cross-check] [--code-size] [--check-code-size] [--keep] DIR\n       compiler test-c-testsuite --self-test\n");
+                        "[--id-order N] [--tier1 [--tier1-sweeps]] [--cross-check] [--code-size] [--check-code-size] [--keep] DIR\n       compiler test-c-testsuite --self-test\n");
     }
     else
     {
