@@ -147,6 +147,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
     compiled->default_visibility = request != NULL ? request->default_visibility : 0u;
     cc->cf_branch = request != NULL && (request->cf_protection & 1u) != 0;
     compiled->cf_protection = request != NULL ? (uint8_t)(request->cf_protection & 3u) : 0u;
+    cc->stack_protector = request != NULL ? request->stack_protector : 0u;
     // -fpatchable-function-entry (#4251): what goes before a function's push rbp, its FDE's first advance's.
     compiled->patchable_count = request != NULL ? request->patchable_count : 0u;
     compiled->patchable_offset = request != NULL ? request->patchable_offset : 0u;
@@ -337,7 +338,9 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
         cc->id_jmp_buf = tape_intern(names, "jmp_buf", 7);
         cc->id_sigjmp_buf = tape_intern(names, "sigjmp_buf", 10);
         cc->id_ucontext_t = tape_intern(names, "ucontext_t", 10);
-        ok = cc->id_va_list != 0 && cc->id_main != 0 && cc->id_memset != 0 && cc->id_c11_alignof != 0 && cc->id_pretty_function != 0 &&
+        // (Interned here, before a pipe's thread starts, and only where a stack protector is asked for, #4251.)
+        cc->id_stack_chk_fail = cc->stack_protector != 0 ? tape_intern(names, "__stack_chk_fail", 16) : 1u;
+        ok = cc->id_stack_chk_fail != 0 && cc->id_va_list != 0 && cc->id_main != 0 && cc->id_memset != 0 && cc->id_c11_alignof != 0 && cc->id_pretty_function != 0 &&
              cc->id_file != 0 && cc->id_jmp_buf != 0 && cc->id_sigjmp_buf != 0 && cc->id_ucontext_t != 0;
         const uint32_t id_int128 = tape_intern(names, "__int128_t", 10);
         const uint32_t id_uint128 = tape_intern(names, "__uint128_t", 11);
@@ -4473,6 +4476,34 @@ static TapeExprState tape_cc_compound_elements(TapeCC* cc)
     return state;
 }
 
+// Whether an object of `type` asks -fstack-protector (not -strong) for a protector: an array of bytes of 8 or more,
+// directly or in a record, as clang's ContainsProtectableArray reads it on Linux.
+static bool tape_cc_guard_bytes(const TapeCC* cc, uint32_t type, uint32_t depth)
+{
+    const TapeType* const t = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    const uint32_t cls = tape_cc_class(cc, type);
+    bool result = false;
+    if (cls == TAPE_CLASS_ARRAY)
+    {
+        result = tape_cc_size(cc, t->inner) == 1u && tape_cc_class(cc, t->inner) != TAPE_CLASS_ARRAY && t->size >= 8u;
+    }
+    else if (cls == TAPE_CLASS_RECORD && depth < 8u)
+    {
+        for (uint32_t m = 0; m < t->count && !result; m += 1)
+        {
+            result = tape_cc_guard_bytes(cc, cc->members[t->first + m].type, depth + 1u);
+        }
+    }
+    return result;
+}
+
+// A local object of `type` (a declaration's, a compound literal's) in a unit with a stack protector.
+static __attribute__((noinline, cold)) void tape_cc_guard_object(TapeCC* cc, uint32_t type)
+{
+    const uint32_t cls = tape_cc_class(cc, type);
+    cc->guard |= cc->stack_protector >= 2u ? cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_RECORD : tape_cc_guard_bytes(cc, type, 0);
+}
+
 // A compound literal of `type` at `(T){`, the current token its `{`: its object is a new block slot, or the statement
 // expression declaration's at `base`. Its frame is pushed, and the engine reads its first element's expression next.
 static __attribute__((noinline, cold)) void tape_cc_compound_open(TapeCC* cc, uint32_t type, int32_t base, bool declaration)
@@ -4509,6 +4540,10 @@ static __attribute__((noinline, cold)) void tape_cc_compound_open(TapeCC* cc, ui
     else
     {
         const uint32_t size = tape_cc_size(cc, object);
+        if (__builtin_expect(cc->stack_protector != 0 && base == 0, 0))
+        {
+            tape_cc_guard_object(cc, object);
+        }
         const int32_t at = base != 0 ? base : tape_cc_block_slot(cc, size, tape_cc_align(cc, object));
         const TapeValue place = { .type = object, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = at };
         tape_cc_zero(cc, &place, size);
@@ -4746,6 +4781,10 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             else
             {
                 const uint32_t size = tape_cc_size(cc, type);
+                if (__builtin_expect(cc->stack_protector != 0, 0))
+                {
+                    tape_cc_guard_object(cc, type);
+                }
                 const int32_t at = tape_cc_block_slot(cc, size, tape_cc_object_align(cc, type, cls, size, wanted));
                 const TapeValue object = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = at };
                 tape_cc_bind(cc, d.name, object);
@@ -6715,6 +6754,10 @@ static bool tape_cc_declaration(TapeCC* cc)
             else
             {
                 const uint32_t size = tape_cc_size(cc, type);
+                if (__builtin_expect(cc->stack_protector != 0, 0))
+                {
+                    tape_cc_guard_object(cc, type);
+                }
                 uint32_t align = tape_cc_object_align(cc, type, cls, size, wanted_align);
                 if (align > 16u)
                 {
@@ -8988,10 +9031,94 @@ static const uint8_t tape_home_nops[10][9] = {
     { 0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00 },
 };
 
+// The stack protector (#4251). With one asked for, a function keeps a slot for the canary below its homes' saves, its
+// prologue the room for the canary's store and each return the room for its check (nops), which the function's end
+// fills where the function asks for a protector (tape_cc_guard_finish): -fstack-protector-all's every function,
+// -strong's one with a local array or record (a compound literal's too) or a local whose address is taken, and
+// -fstack-protector's one with an array of bytes of 8 or more, or a record that holds one. (Clang's choice is narrower
+// where a record's address isn't taken; a function the path guards and clang doesn't costs its checks alone.)
+#define BUSTER_TAPE_GUARD_STORE_BYTES 13u
+#define BUSTER_TAPE_GUARD_CHECK_BYTES 19u
+
+// A return's room for its check.
+static __attribute__((noinline, cold)) void tape_cc_guard_site(TapeCC* cc)
+{
+    uint8_t* const p = cc->cp;
+    if (cc->dead == 0)
+    {
+        if (cc->guard_site_count < BUSTER_TAPE_GUARD_SITES)
+        {
+            cc->guard_sites[cc->guard_site_count] = (uint32_t)(p - cc->text);
+            cc->guard_site_count += 1;
+        }
+        else
+        {
+            tape_cc_bail(cc, "more returns than the stack protector's checks the path keeps");
+        }
+    }
+    memcpy(p, tape_home_nops[9], 9);
+    memcpy(p + 9, tape_home_nops[9], 9);
+    p[18] = 0x90;
+    cc->cp = p + BUSTER_TAPE_GUARD_CHECK_BYTES;
+}
+
+// The function's end where it asks for a protector: the prologue's store of the canary (mov r11, fs:[0x28]; mov
+// [rbp + slot], r11), a call of __stack_chk_fail after the last return, and each return's check (mov r11, [rbp + slot];
+// xor r11, fs:[0x28]; jne to the call). r11 is no argument's and no result's.
+static __attribute__((noinline, cold)) void tape_cc_guard_finish(TapeCC* cc)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    static const uint8_t load_canary[9] = { 0x64, 0x4c, 0x8b, 0x1c, 0x25, 0x28, 0, 0, 0 };
+    static const uint8_t xor_canary[9] = { 0x64, 0x4c, 0x33, 0x1c, 0x25, 0x28, 0, 0, 0 };
+    uint8_t* const store = cc->text + cc->guard_store;
+    memcpy(store, load_canary, 9);
+    store[9] = 0x4c;
+    store[10] = 0x89;
+    store[11] = 0x5d;
+    store[12] = (uint8_t)(int8_t)cc->guard_slot;
+    uint32_t sym = cc->guard_sym;
+    if (sym == 0)
+    {
+        const uint32_t declared = cc->globals[cc->id_stack_chk_fail];
+        sym = declared != 0 && (compiled->syms[declared].flags & BUSTER_TAPE_SYM_FUNCTION) != 0 ? declared : tape_object_symbol(compiled, cc->id_stack_chk_fail, 0, BUSTER_TAPE_SYM_FUNCTION);
+        cc->guard_sym = sym;
+    }
+    uint8_t* const call = cc->cp;
+    call[0] = 0xe8;
+    memset(call + 1, 0, 4);
+    cc->cp = call + 5;
+    const uint32_t stub = (uint32_t)(call - cc->text);
+    if (sym == 0)
+    {
+        tape_cc_bail(cc, "the symbol table is full");
+    }
+    else
+    {
+        tape_object_reloc(compiled, TAPE_SECTION_TEXT, stub + 1u, sym, -4, R_X86_64_PLT32);
+    }
+    for (uint32_t i = 0; i < cc->guard_site_count; i += 1)
+    {
+        uint8_t* const p = cc->text + cc->guard_sites[i];
+        p[0] = 0x4c;
+        p[1] = 0x8b;
+        p[2] = 0x5d;
+        p[3] = (uint8_t)(int8_t)cc->guard_slot;
+        memcpy(p + 4, xor_canary, 9);
+        p[13] = 0x0f;
+        p[14] = 0x85;
+        const int32_t rel = (int32_t)stub - (int32_t)(cc->guard_sites[i] + BUSTER_TAPE_GUARD_CHECK_BYTES);
+        memcpy(p + 15, &rel, 4);
+    }
+}
+
 // A return: the homes' registers restored, then `leave; ret`. Its place is kept for tape_cc_homes_trim (not code that
-// isn't kept, which is elsewhere).
+// isn't kept, which is elsewhere). With a stack protector (#4251) the canary's check goes before it.
 static inline void tape_cc_epilogue(TapeCC* cc)
 {
+    if (__builtin_expect(cc->stack_protector != 0, 0))
+    {
+        tape_cc_guard_site(cc);
+    }
     uint8_t* const p = cc->cp;
     const uint32_t restores = 4u * cc->home_count;
     cc->home_returns[cc->home_return_count % BUSTER_TAPE_HOME_RETURNS] = (uint32_t)(p - cc->text);
@@ -9133,7 +9260,12 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->home_held = 0;
     memset(cc->home_regs, 0, sizeof(cc->home_regs));
     cc->home_return_count = 0;
-    cc->locals = (int32_t)(8u * cc->home_count);
+    // (The canary's slot, with a stack protector, below the homes' saves, #4251.)
+    const uint32_t guarded = cc->stack_protector != 0 ? 8u : 0u;
+    cc->locals = (int32_t)(8u * cc->home_count + guarded);
+    cc->guard_slot = -cc->locals;
+    cc->guard = cc->stack_protector == 3u;
+    cc->guard_site_count = 0;
     cc->temps = cc->locals;
     cc->frame_max = cc->locals;
     const uint32_t saves = tape_home_push_bytes[cc->home_count];
@@ -9170,6 +9302,14 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->cp = q + 7;
     cc->home_push_at = (uint32_t)(p - cc->text) + 4u;
     cc->frame_patch = (uint32_t)(p - cc->text) + 7u + saves;
+    if (__builtin_expect(guarded != 0, 0))
+    {
+        // The canary's store, nops until the function's end asks for it.
+        cc->guard_store = (uint32_t)(cc->cp - cc->text);
+        memcpy(cc->cp, tape_home_nops[9], 9);
+        memcpy(cc->cp + 9, tape_home_nops[4], 4);
+        cc->cp += BUSTER_TAPE_GUARD_STORE_BYTES;
+    }
 
     cc->pos += 1;
     cc->scope_depth = 1;
@@ -9747,6 +9887,10 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->scope_depth = 0;
     cc->control_count = 0;
     cc->function_alignment_limit = 0;
+    if (__builtin_expect(cc->guard, 0))
+    {
+        tape_cc_guard_finish(cc);
+    }
     const uint32_t end = tape_cc_here(cc);
     compiled->syms[sym].size = end - start;
 #if BUSTER_TAPE_DWARF

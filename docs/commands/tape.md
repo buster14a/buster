@@ -145,6 +145,18 @@ compiles under a local symbol and clang doesn't emit, has an entry too. More tha
 `push rbp` leave (its FDE's advance). `test-tape`'s `tape_test_patchable` reads the section and the entries under
 four forms and runs each object.
 
+`-fstack-protector`, `-fstack-protector-strong` and `-fstack-protector-all` are the path's (#4251). Each function keeps
+a slot for the canary below its homes' saves, room for the canary's store after its prologue and for a check before each
+return (nops), which the function's end fills where it asks for a protector (`tape_cc_guard_finish`): the store
+(`mov r11, fs:[0x28]`), each check (`xor` with it, `jne` to a `call __stack_chk_fail` after the last return). Which
+functions ask is clang's choice: -all's every one; -strong's one with a local array or record (a compound literal's or
+a statement expression's too) or a local whose address is taken (`tape_cc_address`); -fstack-protector's one with an
+array of bytes of 8 or more, directly or in a record. A record never addressed is clang's exception that the path
+guards all the same. Two differences: clang's frame puts the arrays next to the canary, and the path keeps its
+declaration order, so a scalar declared before an array lies between them; and a function past 4,096 returns leaves.
+`test-tape`'s `tape_test_stack_protector` reads which functions each mode guards and runs them (its loader's
+`__stack_chk_fail` a `ud2`); with `--cross-check` a program linked by clang aborts on an overrun.
+
 A `-c` of several inputs sends each of its C source files to the path on the
 lane that takes the unit (#3817's step 2, [the driver's
 paths](driver.md#a-plain--cs-paths-3820)): a unit's object is its plain `-c`'s,

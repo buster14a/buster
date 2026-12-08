@@ -138,6 +138,9 @@ struct CTapeRequest
     uint8_t cf_protection;           // -fcf-protection (#4251): predefines_cf_protection's bits, 1 branch's (endbr64 at every
                                      // function's entry, notrack on a switch's table jump), 2 return's; with either, the
                                      // object's .note.gnu.property says them
+    uint8_t stack_protector;         // -fstack-protector (#4251): 0 none, 1 -fstack-protector's, 2 -strong's, 3 -all's; a
+                                     // function that asks for one keeps the canary below its saves and checks it at each
+                                     // return, calling __stack_chk_fail where it changed
     bool c23;
     bool strict_iso;                 // -std=cNN without GNU's extensions: `, ## __VA_ARGS__` and main as clang has them there
     bool no_gnu_keywords;            // asm, and typeof before C23, are identifiers (-std=cNN, -fno-gnu-keywords, -fno-asm)

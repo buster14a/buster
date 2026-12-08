@@ -4669,6 +4669,8 @@ static void tape_cc_address(TapeCC* cc, TapeValue* v)
         tape_cc_bail(cc, (v->sym & BUSTER_TAPE_LOCAL_REGISTER) != 0 ? "the address of a register object" : "the address of a home");
     }
     const uint32_t cls = tape_cc_class(cc, v->type);
+    // -fstack-protector-strong's (#4251): a local whose address is taken asks for a protector.
+    cc->guard |= cc->stack_protector >= 2u && (v->kind == TAPE_VALUE_LOCAL || (v->kind == TAPE_VALUE_IND && v->reg == TAPE_RBP));
     tape_cc_ready(cc, v);
     if (cls == TAPE_CLASS_BITFIELD)
     {

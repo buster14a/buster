@@ -690,6 +690,9 @@ struct TapeWeakAlias
                                // the clone's order above
 };
 
+// The returns a protected function's checks are patched at (#4251): a function with more leaves under -fstack-protector.
+#define BUSTER_TAPE_GUARD_SITES 4096u
+
 typedef struct TapeCC TapeCC;
 struct TapeCC
 {
@@ -876,6 +879,17 @@ struct TapeCC
     const char* bail;
     bool pic;
     bool cf_branch;            // -fcf-protection=branch (#4251): endbr64 at every function's entry (CTapeRequest.cf_protection)
+    // The stack protector (#4251, CTapeRequest.stack_protector): its kind, whether the function compiled asks for one,
+    // where its prologue's store is and its returns' checks are (their count, past which the function leaves), the
+    // canary's slot, and __stack_chk_fail's name and symbol.
+    uint8_t stack_protector;
+    bool guard;
+    uint32_t guard_store;
+    uint32_t guard_site_count;
+    uint32_t guard_sites[BUSTER_TAPE_GUARD_SITES];
+    int32_t guard_slot;
+    uint32_t id_stack_chk_fail;
+    uint32_t guard_sym;
     bool unsigned_char;
     bool pending_function;     // a function's definition read up to its body (tape_cc_declaration)
     uint32_t pending_sym;

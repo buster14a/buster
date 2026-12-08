@@ -5231,6 +5231,7 @@ static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram
     memset(address, 0, sizeof(address));
     uint64_t code_end = 0;
     uint64_t total = 0;
+    uint64_t stack_check_fail = 0;
     uint32_t symtab = 0;
     if (ok)
     {
@@ -5257,6 +5258,12 @@ static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram
                 {
                     symtab = i;
                 }
+            }
+            if (round == 0)
+            {
+                // After the code, __stack_chk_fail's stand-in (#4251): ud2, for a call that a run never makes.
+                stack_check_fail = total;
+                total += 16u;
             }
             total = (total + 4095u) & ~UINT64_C(4095);
             code_end = round == 0 ? total : code_end;
@@ -5305,6 +5312,8 @@ static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram
                 memcpy(base + address[i], object + sections[i].sh_offset, sections[i].sh_size);
             }
         }
+        base[stack_check_fail] = 0x0f;
+        base[stack_check_fail + 1u] = 0x0b;
         const Elf64_Shdr* const symbols = &sections[symtab];
         const uint64_t symbol_count = symbols->sh_size / sizeof(Elf64_Sym);
         const Elf64_Shdr* const strings = &sections[symbols->sh_link];
@@ -5321,10 +5330,13 @@ static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram
                 Elf64_Sym symbol;
                 memset(&symbol, 0, sizeof(symbol));
                 ok = symbol_index < symbol_count && rela.r_offset <= sections[section->sh_info].sh_size && sections[section->sh_info].sh_size - rela.r_offset >= 4u;
+                bool stack_check = false;
                 if (ok)
                 {
                     memcpy(&symbol, object + symbols->sh_offset + symbol_index * sizeof(Elf64_Sym), sizeof(symbol));
-                    ok = symbol.st_shndx == SHN_COMMON || (symbol.st_shndx != SHN_UNDEF && symbol.st_shndx < header.e_shnum && (sections[symbol.st_shndx].sh_flags & SHF_ALLOC) != 0);
+                    stack_check = symbol.st_shndx == SHN_UNDEF && symbol.st_name < strings->sh_size && strings->sh_size - symbol.st_name >= 17u &&
+                                  memcmp(object + strings->sh_offset + symbol.st_name, "__stack_chk_fail", 17) == 0;
+                    ok = stack_check || symbol.st_shndx == SHN_COMMON || (symbol.st_shndx != SHN_UNDEF && symbol.st_shndx < header.e_shnum && (sections[symbol.st_shndx].sh_flags & SHF_ALLOC) != 0);
                 }
                 if (!ok)
                 {
@@ -5332,7 +5344,7 @@ static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram
                 }
                 else
                 {
-                    const uint64_t place_of = symbol.st_shndx == SHN_COMMON ? common[symbol_index] : address[symbol.st_shndx] + symbol.st_value;
+                    const uint64_t place_of = stack_check ? stack_check_fail : symbol.st_shndx == SHN_COMMON ? common[symbol_index] : address[symbol.st_shndx] + symbol.st_value;
                     const uint64_t target = (uint64_t)(uintptr_t)base + place_of + (uint64_t)rela.r_addend;
                     uint8_t* const place = base + address[section->sh_info] + rela.r_offset;
                     const uint64_t relative = target - (uint64_t)(uintptr_t)place;
@@ -8623,6 +8635,137 @@ static bool tape_test_patchable(TapeTestPaths* paths, const char* tape_log)
     return ok;
 }
 
+// -fstack-protector, -strong and -all (#4251): the path takes the commands and guards the functions clang guards here
+// (the path keeps its frame in declaration order, so the overrun's own pointers are declared after the array, below it):
+// -fstack-protector's a function with a byte array of 8 or more (`bytes`, `many`), -strong's also one with any array
+// (`small`) or a local whose address is taken (`addressed`), -all's every one. A guarded function stores the canary
+// (mov r11, fs:[0x28]) and checks it at each of its returns; the program runs (the loader's __stack_chk_fail is a ud2
+// no run reaches). With --cross-check, a program linked by clang whose `bytes` overruns its array aborts, as glibc's
+// __stack_chk_fail does.
+static bool tape_test_linked_command(const char* name, char* const* arguments);
+
+static bool tape_test_stack_protector(TapeTestPaths* paths, const char* tape_log, bool cross_check)
+{
+    static const char source[] =
+        "static long plain(long x) { return x + 1; }\n"
+        "static long addressed(long x) { long y = x; long* p = &y; return *p + 1; }\n"
+        "static long small(long x) { int a[2] = { (int)x, 1 }; return a[0] + a[1]; }\n"
+        "long bytes(long n) { char buf[16]; char* p = buf; char* end = buf + n; while (p < end) { *p = 'x'; p += 1; } return buf[0] == 'x' ? n : 0; }\n"
+        "static long many(long x) { if (x > 30) return 1; if (x > 20) return 2; char b[8]; b[0] = (char)x; return b[0]; }\n"
+        "long run(long x) { return plain(x) + addressed(x) + small(x) + bytes(x) + many(x); }\n";
+    static const char* const functions[] = { "plain", "addressed", "small", "bytes", "many", "run" };
+    static const struct
+    {
+        const char* option;
+        const char* guarded;   // a letter a function, functions[]'s order: g guarded, - not
+    } cases[] = {
+        { "-fstack-protector", "---gg-" },
+        { "-fstack-protector-strong", "-gggg-" },
+        { "-fstack-protector-all", "gggggg" },
+        { "-fno-stack-protector", "------" },
+        { "-fstack-protector-all -fno-stack-protector", "------" },
+    };
+    static const uint8_t load_canary[9] = { 0x64, 0x4c, 0x8b, 0x1c, 0x25, 0x28, 0, 0, 0 };
+    bool ok = tape_test_write(paths->source, source, sizeof(source) - 1);
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char options[64];
+        snprintf(options, sizeof(options), "%s", cases[i].option);
+        char* arguments[8] = { (char*)"buster", (char*)"-c" };
+        int count = 2;
+        for (char* word = strtok(options, " "); word != NULL && count < 4; word = strtok(NULL, " "))
+        {
+            arguments[count++] = word;
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, count, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        bool passed = status == 0 && by_tape && lines == 0;
+        char seen[sizeof(functions) / sizeof(functions[0]) + 1];
+        memset(seen, 0, sizeof(seen));
+        for (uint32_t f = 0; passed && f < sizeof(functions) / sizeof(functions[0]); f += 1)
+        {
+            Elf64_Sym symbol;
+            Elf64_Ehdr header;
+            Elf64_Shdr text;
+            memset(&text, 0, sizeof(text));
+            memcpy(&header, object, sizeof(header));
+            const bool found = tape_test_function_symbol(object, size, functions[f], &symbol) && symbol.st_shndx < header.e_shnum;
+            if (found)
+            {
+                memcpy(&text, object + header.e_shoff + symbol.st_shndx * sizeof(Elf64_Shdr), sizeof(text));
+            }
+            const bool readable = found && text.sh_offset + symbol.st_value + symbol.st_size <= size;
+            seen[f] = !readable ? '?' : memmem(object + text.sh_offset + symbol.st_value, (size_t)symbol.st_size, load_canary, sizeof(load_canary)) != NULL ? 'g' : '-';
+        }
+        passed = passed && strcmp(seen, cases[i].guarded) == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: %s: status %d, the object %s, %u lines of the tape path's reasons, guarded %s (expected %s)\n", cases[i].option, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, seen, cases[i].guarded);
+        }
+        // run(5): 6 + 6 + 6 + 5 + 5.
+        passed = passed && tape_test_call(object, size, cases[i].option, 5, 28);
+        free(object);
+        ok = ok && passed;
+    }
+    if (ok && cross_check)
+    {
+        // A program of the strong object and a main that overruns `bytes`'s array by its argument's count, linked by
+        // clang: 8 runs, 64 is past the canary.
+        char main_source[sizeof(paths->source) + 16];
+        char main_object[sizeof(paths->object) + 16];
+        char executable[sizeof(paths->object) + 16];
+        snprintf(main_source, sizeof(main_source), "%s.main.c", paths->source);
+        snprintf(main_object, sizeof(main_object), "%s.main.o", paths->object);
+        snprintf(executable, sizeof(executable), "%s.guarded", paths->object);
+        static const char main_text[] = "#include <stdlib.h>\nlong bytes(long n);\nint main(int argc, char** argv) { return bytes(atol(argv[1])) == 8 ? 0 : 1; }\n";
+        char* strong[] = { (char*)"buster", (char*)"-c", (char*)"-fstack-protector-strong", paths->source, (char*)"-o", paths->object, NULL };
+        char* compile_main[] = { (char*)"clang", (char*)"-c", main_source, (char*)"-o", main_object, NULL };
+        char* link[] = { (char*)"clang", paths->object, main_object, (char*)"-o", executable, NULL };
+        bool linked = tape_test_write(main_source, main_text, sizeof(main_text) - 1) && tape_test_driver_quiet(strong, 6, tape_log) == 0;
+        bool logged = false;
+        linked = linked && tape_test_log_lines(tape_log, NULL, &logged) == 0;
+        linked = linked && tape_test_linked_command("stack protector", compile_main) && tape_test_linked_command("stack protector", link);
+        int statuses[2] = { -1, -1 };
+        for (uint32_t r = 0; linked && r < 2; r += 1)
+        {
+            char* run[] = { executable, (char*)(r == 0 ? "8" : "64"), NULL };
+            pid_t child = 0;
+            fflush(NULL);
+            posix_spawn_file_actions_t actions;
+            posix_spawn_file_actions_init(&actions);
+            posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+            if (posix_spawn(&child, executable, &actions, NULL, run, environ) == 0)
+            {
+                while (waitpid(child, &statuses[r], 0) < 0 && errno == EINTR)
+                {
+                }
+            }
+            posix_spawn_file_actions_destroy(&actions);
+        }
+        const bool aborted = WIFEXITED(statuses[0]) && WEXITSTATUS(statuses[0]) == 0 && WIFSIGNALED(statuses[1]) && WTERMSIG(statuses[1]) == SIGABRT;
+        if (!aborted)
+        {
+            fprintf(stderr, "test-tape: -fstack-protector-strong's program linked by clang: %s, statuses %d and %d (expected 0, then SIGABRT)\n", linked ? "linked" : "not linked",
+                    statuses[0], statuses[1]);
+        }
+        ok = aborted;
+        (void)unlink(main_source);
+        (void)unlink(main_object);
+        (void)unlink(executable);
+    }
+    return ok;
+}
+
 // #4196: a volatile object is accessed once, at its own width, wherever its value is taken (C17 6.7.3p7): discarded,
 // narrowed, tested, passed, an operand of `!`, `?:`, `,`, `&&`, `||` or a statement expression, a member, a
 // bit-field. A program's result can't tell (a narrower read gives the same one), so the test counts its accesses.
@@ -10823,6 +10966,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_layout_options(&paths, tape_log);
         driver = driver && tape_test_cf_protection(&paths, tape_log);
         driver = driver && tape_test_patchable(&paths, tape_log);
+        driver = driver && tape_test_stack_protector(&paths, tape_log, cross_check);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);
