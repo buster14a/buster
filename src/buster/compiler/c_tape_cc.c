@@ -5371,7 +5371,7 @@ static bool tape_cc_library_compatible(const TapeCC* cc, uint32_t type, const ui
 // -Wincompatible-library-redeclaration, and an object its "redefinition as different kind of symbol". clang declares no
 // builtin where the row has no type, or names a type the unit hasn't declared at file scope yet and lets that go (T):
 // those declarations go on. One whose row names such a type without letting it go is clang's -Wbuiltin-requires-header,
-// and one the path can't read leaves too. Under -w only the error leaves (an object, of a row read or not): the
+// which the full pipeline gives too (#4426), and one the path can't read leaves too. Under -w only the error leaves (an object, of a row read or not): the
 // warnings are off, and the declaration goes on with its own type, as the full pipeline's does. Whether it left.
 static __attribute__((noinline)) bool tape_cc_library_declaration(TapeCC* cc, uint32_t name, uint32_t type, uint32_t cls)
 {
