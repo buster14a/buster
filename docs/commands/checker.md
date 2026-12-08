@@ -780,6 +780,16 @@ unused-warning fixtures also check exact scope-completion tokens.
   An argument of a builtin clang type-checks itself (`__builtin_constant_p(a[5])`, `__builtin_isnan`, `__builtin_add_overflow`,
   `__atomic_load_n(&a[5], 0)`) gets none, as clang's CheckArrayAccess never reaches it (`check_common_self_typed_builtin`,
   #4346); a comma under such a builtin still does.
+  A constant subscript whose base, past its casts, is no constant array (a pointer, an incomplete, variable or
+  zero-length array, a flexible array member's emulation) gets clang's unbounded `-Warray-bounds` (#4461,
+  `check_common_bounds_unbounded`): only where the element after the indexed one would end past the 64-bit address
+  space, for an unsigned or nonnegative index. A 64-bit `~0` wraps to 0 and stays quiet, a 128-bit one doesn't. Its
+  numbers carry clang 23's digit separators but the element's bits. A cast's array base (`((long *)a)[i]`), whose
+  bound clang scales, stays quiet. Its three filters let such a subscript through: the reach filter
+  (`c_check_common_reach_filter.c`) keeps a pointer's or an unbounded array's subscript whose constant index is 127 or
+  more, `check_common_candidate_bits` decides it exactly, and the node census's quiet rule keeps a pointer's operator
+  whose constant operand is past 126 listed. An index of 126 or less passes the address space only for an element of
+  2^57 bytes or more, which they leave quiet. Both cases' index ranges leave out the index's parentheses, as clang's.
   A statement expression's statements are roots of their own, ahead of its enclosing expression's in node order: the
   arithmetic scan takes each one's whole visit (`check_common_inner_roots`, a `ROOT` frame) where it enters the statement
   expression, so they warn between what the enclosing expression built before it and after it, as clang builds them, a

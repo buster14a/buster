@@ -1574,7 +1574,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   so that the path never misses one: a record's last array member, whose literal bound the path can't tell from a
   macro's, and a union's member of one element (clang's flexible array members' emulation), and a subscript that is
   a cast's or a condition's operand outside a brace leave, and the full pipeline decides. Pointer arithmetic that has
-  lost the array's type isn't checked, as the full pipeline's isn't. Runtime fixtures in `tests/tape/static-address/`
+  lost the array's type isn't checked, as the full pipeline's isn't. A constant subscript of a pointer (or of an
+  array decayed without a bound: incomplete, zero-length, a flexible member) leaves where the element after the
+  indexed one ends past 64 bits of address (#4461): an overflow test beside the displacement's, and a cold call
+  (`tape_cc_bounds_pointer`) that leaves a negative signed index and a 64-bit `~0` (which wraps) as clang does. Runtime fixtures in `tests/tape/static-address/`
   cover static addresses, function bodies and the packed members' addresses below, each refusal repeated at ordinary
   and single-token windows, both ways of running the front, and with `-w`; an accepted program holds the brace
   elements and conversions that stay. `tests/driver/warnings/default-warning/`'s

@@ -5119,6 +5119,25 @@ static __attribute__((noinline, cold)) void tape_cc_bounds_check(TapeCC* cc, con
     }
 }
 
+// Clang's -Warray-bounds for a constant subscript of a pointer, or of an array without a bound the check reads (an
+// incomplete, a zero-length one, a flexible array member's emulation), which the full pipeline gives
+// (check_common_bounds_unbounded, #4461): the next element's end past the 64-bit address space, where the index is
+// unsigned or not negative. tape_cc_index calls it where (index + 1) * size passes 64 bits, the index's `cls` before a
+// 128-bit one's narrowing (`wide`), whose value past 64 bits left already. Wider than clang, as tape_cc_bounds_check
+// is: the full pipeline decides the operands it doesn't check (a cast's, a condition's, an initializer list's) and a
+// cast's array base, whose bound it scales.
+static __attribute__((noinline, cold)) void tape_cc_bounds_pointer(TapeCC* cc, const TapeValue* index, uint32_t cls, bool wide, uint64_t size)
+{
+    const uint32_t bits = tape_class_sizes[cls] * 8u;
+    const uint64_t value = (uint64_t)index->imm & (bits < 64u && !wide ? (UINT64_C(1) << bits) - 1u : UINT64_MAX);
+    const bool negative = tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) && index->imm < 0;
+    const unsigned __int128 next = wide ? (unsigned __int128)value + 1u : (unsigned __int128)(uint64_t)(value + 1u);
+    if (!negative && ((next * size) >> 64) != 0 && tape_cc_diagnosed(cc))
+    {
+        tape_cc_bail_warning(cc, "a constant subscript past a pointer's last possible element (-Warray-bounds)");
+    }
+}
+
 // `]`: the subscript closes. `follow` is the token after it.
 static inline __attribute__((always_inline)) TapeExprState tape_expr_close_index(TapeCC* cc, uint32_t follow)
 {
