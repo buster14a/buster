@@ -4,20 +4,21 @@
 // The tape path's variable length arrays (#4244, #4243's step 2): a block's object `T a[n]`, whose size is known at run
 // time. Included by c_tape_cc.c.
 //
-// Nothing here runs for a unit without one. A block object's declarator marks its first array suffix at the name's level
-// as one that may be variable (TapeCC.vla_suffix), and where the size is no integer constant (tape_cc_const_engine,
-// c_tape_constants.c) it is evaluated where the declarator reads it, as C evaluates it, into a slot of the block:
-//   - the declarator's type is an array of no size and not complete, marked variable (BUSTER_TAPE_MARK_VARIABLE), whose
-//     `count` names the slot, which holds the array's size in bytes once its element is known (tape_cc_variable_array_of).
+// Nothing here runs for a unit without one. A declaration's own outermost array size that the folder doesn't read waits
+// for tape_cc_declaration (c_tape_constants.c); where it is no integer constant and the declaration is a block's object
+// or typedef, tape_cc_const_resolve evaluates it there, right after the declarator, as C evaluates it, into a slot of
+// the block (tape_cc_vla_count):
+//   - the type is an array of no size and not complete, marked variable (BUSTER_TAPE_MARK_VARIABLE), whose `count`
+//     names the slot, which holds the array's size in bytes once its element is known (tape_cc_vla_array_of).
 //     Every path that asks for a complete type refuses it, as it did; sizeof reads the slot (tape_cc_vla_sizeof);
 //   - the object is room below the stack pointer, above the frame's outgoing arguments, whose size is known only at
 //     the function's end (each `lea` of an object's address is patched then, tape_cc_vla_patch); its name is the object
 //     through a slot holding its address (TAPE_VALUE_IND_SLOT), as an over-aligned local's is;
 //   - the stack pointer before a block's first one is kept in a slot of the block, and given back where control leaves
 //     the block: its `}`, and a break or continue out of it. A return's `leave` gives everything back.
-// While one is in scope every statement comes here first, as for a cleanup (TapeCC.statement_limit): a goto, a label
-// and a case label inside its scope leave the path (clang refuses a jump into it; one out of it is the full pipeline's
-// to make). So do a size in a type name (`sizeof(int[n])`), a pointer to a variable array, a variable array's own
+// Once a function has one, every statement to its end comes here first, as for a cleanup (TapeCC.statement_limit): a
+// goto must have the same arrays in scope as its label, and a case label in one's scope, labels as values and computed
+// gotos leave the path (clang refuses a jump into one's scope; one out of it would give the stack back). So do a size in a type name (`sizeof(int[n])`), a pointer to a variable array, a variable array's own
 // element that is one, one in a statement expression or a for statement's first clause, and an initializer. With -g
 // the array is described through its slot as an array of no bound (c_tape_dwarf.c).
 
@@ -90,12 +91,12 @@ static inline bool tape_cc_is_variable(const TapeCC* cc, uint32_t type)
            cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_ARRAY;
 }
 
-// A variable array's size, from tape_cc_const_engine where the constant at `start` isn't one and the declarator's
-// suffix may be variable (TapeCC.vla_suffix): the expression evaluated, converted to long and kept in a slot of the
-// block, whose place is `result`'s value (`variable` set). False with the unit left.
-static __attribute__((noinline, cold)) bool tape_cc_vla_count(TapeCC* cc, uint32_t start, TapeConst* result)
+// A variable array's size, from tape_cc_const_resolve where the declaration's size at `start` is no integer constant:
+// the expression evaluated, converted to long and kept in a slot of the block, whose place is `*slot`. False with the
+// unit left.
+static __attribute__((noinline, cold)) bool tape_cc_vla_count(TapeCC* cc, uint32_t start, int32_t* slot)
 {
-    *result = (TapeConst){ 0 };
+    *slot = 0;
     const uint32_t control = cc->controls[cc->control_count - 1u].kind;
     if (cc->dead != 0 || cc->stmt_expr_count != 0 || (control != TAPE_CONTROL_BLOCK && control != TAPE_CONTROL_FUNCTION))
     {
@@ -114,10 +115,9 @@ static __attribute__((noinline, cold)) bool tape_cc_vla_count(TapeCC* cc, uint32
         }
         if (cc->bail == NULL)
         {
-            const int32_t slot = tape_cc_block_slot(cc, 8, 8);
-            TapeValue place = { .type = BUSTER_TAPE_T_LONG, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
+            *slot = tape_cc_block_slot(cc, 8, 8);
+            TapeValue place = { .type = BUSTER_TAPE_T_LONG, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = *slot };
             tape_cc_store(cc, &place, v);
-            *result = (TapeConst){ .value = slot, .variable = 1 };
         }
         tape_cc_discard(cc, v);
         cc->vtop -= 1;
@@ -128,7 +128,7 @@ static __attribute__((noinline, cold)) bool tape_cc_vla_count(TapeCC* cc, uint32
 
 // The array of `element` whose count the slot at `slot` holds (tape_cc_vla_count): the slot made the array's size in
 // bytes, and the type, which names the slot.
-static __attribute__((noinline, cold)) uint32_t tape_cc_variable_array_of(TapeCC* cc, uint32_t element, int32_t slot)
+static __attribute__((noinline, cold)) uint32_t tape_cc_vla_array_of(TapeCC* cc, uint32_t element, int32_t slot)
 {
     const uint32_t element_class = tape_cc_class(cc, element);
     const uint64_t element_size = tape_cc_size(cc, element);
@@ -272,21 +272,23 @@ static __attribute__((noinline, cold)) void tape_cc_vla_local(TapeCC* cc, uint32
     }
 }
 
-// A parameter's outermost array suffix whose size is no constant (TapeCC.vla_suffix 2), from tape_cc_const_engine: the
+// A parameter's outermost array suffix whose size is no constant (TapeCC.array_suffix 2), from tape_cc_const_defer: the
 // parameter is a pointer, which doesn't keep it. Taken where the size names only objects, constants and the parameters
 // before it, with arithmetic: nothing to evaluate for its effects (`int a[n++]`), no name clang doesn't know. The
 // current token is put past it, at its `]`; `result` says variable (2).
 static __attribute__((noinline, cold)) bool tape_cc_vla_parameter(TapeCC* cc, uint32_t start, TapeConst* result)
 {
     *result = (TapeConst){ 0 };
+    // (Read through tape_cc_peek, which brings the window's next tokens; the size's own stay held from `start`.)
+    const uint32_t from = start - cc->hold;
+    cc->pos = start;
     bool plain = true;
     uint32_t depth = 0;
-    uint32_t at = start;
     bool scanning = true;
     while (scanning && plain)
     {
-        const uint32_t kind = cc->kinds[at];
-        if (kind == TAPE_END || kind == TAPE_EOF)
+        const uint32_t kind = tape_cc_peek(cc, 0);
+        if (kind == TAPE_EOF)
         {
             plain = false;
         }
@@ -296,14 +298,14 @@ static __attribute__((noinline, cold)) bool tape_cc_vla_parameter(TapeCC* cc, ui
         }
         else if (kind == TAPE_IDENT)
         {
-            const uint32_t ident = cc->data[at];
+            const uint32_t ident = cc->data[cc->pos];
             const uint32_t bound = cc->bindings[ident].kind;
             bool known = bound == TAPE_VALUE_LOCAL || bound == TAPE_VALUE_GLOBAL || bound == TAPE_VALUE_GLOBAL_GOT || bound == TAPE_VALUE_TLS || bound == TAPE_VALUE_IMM;
             for (uint32_t i = 0; i < cc->vla_name_count && !known; i += 1)
             {
                 known = cc->vla_names[i] == ident;
             }
-            plain = known && cc->kinds[at + 1u] != TAPE_LPAREN;
+            plain = known && tape_cc_peek(cc, 1) != TAPE_LPAREN;
         }
         else
         {
@@ -312,13 +314,17 @@ static __attribute__((noinline, cold)) bool tape_cc_vla_parameter(TapeCC* cc, ui
                     kind == TAPE_LPAREN || (kind == TAPE_RPAREN && depth != 0);
             depth -= kind == TAPE_RPAREN;
         }
-        at += scanning;
+        cc->pos += (uint32_t)(scanning && plain);
     }
     if (plain)
     {
         cc->bail = NULL;
-        cc->pos = at;
+        cc->const_unread = NULL;
         *result = (TapeConst){ .variable = 2 };
+    }
+    else
+    {
+        cc->pos = cc->hold + from;
     }
     return plain;
 }

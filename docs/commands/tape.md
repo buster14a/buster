@@ -28,7 +28,7 @@ whole compiler, none built.
   lexer, names, directives, macros, includes).
 - `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_f80.c`,
   `c_tape_types.c`, `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
-  `c_tape_cleanup.c` (the cleanup attribute), `c_tape_constants.c` (types' constants the folder leaves to the
+  `c_tape_cleanup.c` (the cleanup attribute), `c_tape_constants.c` (declarations' array sizes the folder leaves to the
   expression's engine) and `c_tape_vla.c` (variable length arrays, both in [Constants in types](#constants-in-types-4244)),
   `c_tape_builtins.c` (the builtins bound where they are first named)
   and `c_tape_pretty.c` (`__PRETTY_FUNCTION__`'s signature, spelled from the definition's tokens, #4345) are parts
@@ -975,7 +975,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 757 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 741 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -992,9 +992,9 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   declarations it took with the units written since, 673 until the units written since then took 33, 706 until #4351's
   attribute units, 709 after them, 711 with #4377's atomic-alignment units `void-pointer-cast.c` and
   `cas16-aligned-list.c`, in 5,715 files, and 713 with #4345's two, its `tests/tape/pretty-function/signatures.c`
-  among them, 725 with 11 of #4293's writing fortify fixtures, 743 when #4244's types' constants read by the
-  expression's engine took 17 and its fixture `tests/tape/type-constants/engine.c` one, and 757 now: #4244's variable
-  length arrays took 13 and their fixture `tests/tape/variable-length-arrays/scopes.c` one) and c-testsuite's programs at 0 and 198 (197 until #4244's variable length arrays took `00207.c`): since step 1's checks
+  among them, 725 with 11 of #4293's writing fortify fixtures, 727 when #4244's array sizes read by the expression's
+  engine took one and its fixture `tests/tape/type-constants/engine.c` one, and 741 now: its variable length arrays took
+  13 and their fixture `tests/tape/variable-length-arrays/scopes.c` one) and c-testsuite's programs at 0 and 198 (197 until #4244's variable length arrays took `00207.c`): since step 1's checks
   (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
@@ -1021,7 +1021,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 756 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4244's types' constants, 742 until its variable length arrays; an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 740 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4244's array sizes, 726 until its variable length arrays; an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
   and 198 (with `-g --tape` too; 198 until #4383's `00025.c` left, as above, 197 until #4244's `00207.c`), musl's
   `src/` at 0 and 1,378 with its build's options (1,372 until #4244's variable length arrays took six; 1,153 silent
@@ -1112,41 +1112,42 @@ recount), and Lua's are all the path's already.
 ## Constants in types (#4244)
 
 #4243's list 1 has a family of units that left at a type's constant: an array's size, a bit-field's width, an
-enumerator's value or an alignment the folder (`tape_cc_const_fold`, `c_tape_types.c`) doesn't read. The folder reads a
-token at a time and is on every array's size and every enumerator, so it stays the fast path. Where it meets what it
-doesn't read, it gives its reason by `tape_cc_const_unread`, and `tape_cc_const_int`, which held the constant's tokens
-from its first (`TapeCC.hold`), reads the whole constant again by the expression's engine in its constant mode
-(`tape_cc_constant`, into code that isn't kept, `c_tape_constants.c`): `_Generic`, type names with declarators
-(`sizeof(int (*)(int))`, `sizeof(int[2][3])`), joined and wide string literals, a function's size and alignment, a
-floating constant a cast makes an integer, a constant inside a cast's type inside an expression. That is the path's one
-way to type an expression without generating it, as sizeof's operand and `_Generic`'s control are read, and #4249's
-`typeof` agrees.
+enumerator's value or an alignment that the folder (`tape_cc_const_fold`, `c_tape_types.c`) doesn't read. The folder
+reads a token at a time and is on every array's size and every enumerator, so it stays the fast path. The engine reads
+type names, which read specifiers and declarators, so **types never call the engine**: that would be recursion, which
+`check-call-graph` refuses. #4249's `typeof` types ahead for the same reason.
 
-- **The engine from a type:** `c_tape_types.c`'s types and declarators never called the engine. They do now, nested at
-  most twice (`BUSTER_TAPE_CONST_ENGINES`), never while a record's body is open (`TapeCC.record_bodies`: a statement
-  expression's declarations would meet the record being defined) and never in an enum's body once an enumerator has
-  left int (`TapeCC.enum_past_int`: clang types each enumerator by its value until the body ends, which the path's
-  bindings don't). The unit leaves there, as it did.
+- **A declaration's own outermost array size** (`T name[size]` at file scope or in a block: its declarator's first suffix
+  at the name's level, not a member's, a parameter's or a type name's) is read after the declarator, by
+  `tape_cc_declaration`, which the engine never calls. Where the folder meets what it doesn't read there, it gives its
+  reason by `tape_cc_const_unread`; `tape_cc_const_int` takes it back (`tape_cc_const_defer`), passes over the size to
+  its `]` with its tokens held (`TapeCC.hold`), and the declarator makes an array marked variable
+  (`BUSTER_TAPE_MARK_VARIABLE`), not complete. `tape_cc_const_resolve` (`c_tape_constants.c`) then reads the size by
+  the engine in its constant mode (code that isn't kept, as a static assertion's) and makes the array of that size:
+  `_Generic`, type names with declarators (`sizeof(int (*)(int))`), joined and wide string literals, a function's size
+  and alignment, a floating constant a cast makes an integer.
 - **Integer constant expressions:** the engine folds floating arithmetic, which C's integer constants don't have
   (`int a[(int)(1.0 + 2.0)]` is a variable length array to clang): a floating constant leaves unless it is a cast's
   immediate operand, the cast to integer keywords alone, or sizeof's or `_Generic`'s whole operand.
 - **Fixed on the way**, each also wrong before in a function's body: `__alignof__` of a function is 4, as clang's (the
-  engine gave 1); the folder's `sizeof(L"hi")` counted bytes, not `wchar_t`s; a parameter list's comma after its `(` or
-  after another comma (`int (*)(int, , int)`) is clang's error, which the path took; and `_Generic`'s associations and
-  choice compare a function without a prototype with one as C does (`int (*)()` and `int (*)(double)` are compatible,
-  so two such associations are clang's error), while a typedef's redefinition still asks for the same type.
-- **Still left:** `__builtin_choose_expr` and `__builtin_types_compatible_p`, which the engine doesn't read (#4243's
-  `_Generic` row); C23's `[[...]]` attributes after a declarator (#4245); compound literals in constants; constants in a
-  record's body that need the engine; reads of const objects' initializers (`const int a[2] = {2, 5}; enum { E = a[1] }`,
-  clang's folding); and what variable length arrays still leave (below).
+  engine gave 1); the folder's `sizeof(L"hi")` counted bytes, not `wchar_t`s (it leaves the folder now); a parameter
+  list's comma after its `(` or after another comma (`int (*)(int, , int)`) is clang's error, which the path took; and
+  `_Generic`'s associations and choice compare a function without a prototype with one as C does (`int (*)()` and
+  `int (*)(double)` are compatible, so two such associations are clang's error), while a typedef's redefinition still
+  asks for the same type.
+- **Still left:** constants read inside specifiers (an enumerator's value, a bit-field's width, an attribute's argument,
+  a member's array: a type ahead of enum bodies would be the way), type names' arrays, `__builtin_choose_expr` and
+  `__builtin_types_compatible_p` (the engine doesn't read them: #4243's `_Generic` row), C23's `[[...]]` attributes
+  after a declarator (#4245), compound literals in constants, reads of const objects' initializers
+  (`const int a[2] = {2, 5}; enum { E = a[1] }`), and what variable length arrays still leave (below).
 
-`test-tape`'s case "types' constants the folder leaves to the expression's engine" (`tests/tape/type-constants/engine.c`,
-its result clang's at `-O0`, at `-O2 -fwrapv` and under its undefined-behaviour sanitizer) runs them, and six refusals
+`test-tape`'s case "declarations' array sizes the folder leaves to the expression's engine" (`tests/tape/type-constants/engine.c`,
+its result clang's at `-O0`, at `-O2 -fwrapv` and under its undefined-behaviour sanitizer) runs them, and five refusals
 hold what must still leave.
 
-**Variable length arrays** (`c_tape_vla.c`). A block object's declarator marks its first array suffix at the name's
-level as one that may be variable (`TapeCC.vla_suffix`); where its size is no integer constant, the engine evaluates
-it there, as C does, into a slot of the block:
+**Variable length arrays** (`c_tape_vla.c`). A declaration's own outermost size that is no integer constant, in a
+block's object or typedef, is evaluated by `tape_cc_const_resolve` right after the declarator, as C evaluates it, into a
+slot of the block (still no call from types into the engine):
 
 - The type is an array not complete, marked variable (`BUSTER_TAPE_MARK_VARIABLE`), whose slot holds its size in bytes
   once its element is known: every path that asks for a complete type refuses it as before (arithmetic on a pointer to
@@ -1164,9 +1165,9 @@ it there, as C does, into a slot of the block:
   and the parameters before it, with arithmetic (nothing evaluated for its effects).
 - **Still left:** a size in a type name (`sizeof(int[n])`), a pointer to a variable array (`int (*p)[n]`, which needs a
   stride known at run time), a variable array as an element (`int a[n][m]`'s `[m]`), one in a statement expression or a
-  for statement's first clause, an initializer (C23's `= {}` among them), a goto that leaves or enters one's scope
-  (which would give the stack back there), and an aligned or register one. musl's `if_nameindex.c` (`sizeof(T[n])`)
-  and `lsearch.c` (`char (*p)[width]`) leave for the first two.
+  for statement's first clause, an initializer (C23's `= {}` among them), a goto that leaves or enters one's scope, and
+  an aligned or register one. musl's `if_nameindex.c` (`sizeof(T[n])`) and `lsearch.c` (`char (*p)[width]`) leave for
+  the first two.
 
 `tests/tape/variable-length-arrays/scopes.c` (its result clang's at `-O0`, `-O2 -fwrapv` and under UBSan and ASan)
 runs blocks in loops with `break`, `continue` and a switch, stack arguments beside them, a thousand turns of a 64 KB

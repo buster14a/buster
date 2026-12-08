@@ -193,7 +193,8 @@ typedef enum TapeTypeKind
 // What a type's copy is for: a packed record's member's view (tape_cc_packed_view), whose address only a cast to an
 // integer or to a pointer to bytes or void takes without clang's -Waddress-of-packed-member (#4109).
 #define BUSTER_TAPE_MARK_PACKED_VIEW 0x01u
-// A variable length array's type (c_tape_vla.c): not complete, its size in bytes in the frame's slot its count names.
+// An array whose size isn't in the type (#4244): a declaration's whose size waits to be read (c_tape_constants.c), or a
+// variable length array's, its size in bytes in the frame's slot its count names (c_tape_vla.c).
 #define BUSTER_TAPE_MARK_VARIABLE 0x04u
 // A typedef's aligned(N) below its type's alignment (tape_cc_aligned_view, #4329): the type's copy with the smaller
 // alignment, compatible with the type; an array of such copies carries the mark too.
@@ -725,18 +726,20 @@ struct TapeCC
     uint32_t live_gp;          // and the registers free there
     uint32_t live_xmm;
     uint32_t constant;         // nesting of constant expressions: a GOT object's name stays its symbol
-    // A type's constant the folder doesn't read (c_tape_constants.c, #4244): the reason it gave, which the expression's
-    // engine may take back by reading the constant again; the engine's readings open from types; records' bodies open.
+    // A declaration's array size the folder doesn't read (c_tape_constants.c, #4244): the reason it gave, which
+    // tape_cc_const_int may take back; the suffix being read is the declaration's own outermost (1); a size waits for
+    // tape_cc_declaration, its first token's place past the hold, and the hold before it and the one it took.
     const char* const_unread;
-    uint32_t const_engines;
-    uint32_t record_bodies;
-    uint32_t enum_past_int;    // an enum's body is open whose enumerators so far have left int
-    // Variable length arrays (c_tape_vla.c, #4244): their state, made at a unit's first; a block object's declarator is
-    // being read, and its suffix being read may be a variable array's.
+    uint8_t array_declaration; // a declaration's own declarator is being read (tape_cc_declaration)
+    uint8_t array_suffix;
+    uint8_t const_pending;
+    uint32_t const_pending_start;
+    uint32_t const_pending_outer;
+    uint32_t const_pending_held;
+    // Variable length arrays (c_tape_vla.c, #4244): their state, made at a unit's first; a parameter's array suffix:
+    // the names of the parameters before it in its list.
     struct TapeVlas* vlas;
-    uint8_t vla_declaration;
-    uint8_t vla_suffix;
-    const uint32_t* vla_names; // a parameter's array suffix: the names of the parameters before it in its list
+    const uint32_t* vla_names;
     uint32_t vla_name_count;
     // What code that isn't kept did that its bytes don't show (#4122): a volatile object's read it skipped, a comma's
     // left operand that isn't a constant. __builtin_constant_p's argument starts it at 0 (tape_cc_constant_p).
