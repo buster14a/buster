@@ -15774,15 +15774,21 @@ static bool check_input_non_prototype_merge(CheckInputReader* reader, uint32_t t
         type_parameters(types, reader->declared_types[prototype], &count);
         if (count != 0)
         {
+            // Clang's merge exempts a library builtin's unprototyped declaration, but a K&R definition's completion warns
+            // about the earlier one whatever its name (#4532).
             const IdentId name = reader->parser->tokens.names[plain];
             const InternSpan span = reader->pp->table->spans[name];
             const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)reader->pp->table->records + span.offset, span.length);
-            const bool builtin = check_input_linkage(reader->declaration_bits, plain) == 2 && info != NULL &&
+            const bool library = check_input_linkage(reader->declaration_bits, plain) == 2 && info != NULL &&
                                  memchr(info->attributes, 'f', info->attributes_length) != NULL && check_input_library_enabled(info, &reader->pp->options);
+            const bool builtin = !kr && library;
             if (!builtin)
             {
+                // A library builtin's unprototyped declaration took the builtin's prototype (#4534); the parameters it
+                // acquired that way, or from a written prototype, keep clang's zero-parameter form at the definition.
                 uint32_t inherited_count = 0;
                 type_parameters(types, reader->declared_types[plain], &inherited_count);
+                inherited_count = library ? 0 : inherited_count;
                 const CheckWarningEvent event = {
                     .id = CHECK_WARNING_ID_KR_DEFINITION,
                     .kind = CHECK_WARNING_EVENT_NON_PROTOTYPE_REDECLARATION,
