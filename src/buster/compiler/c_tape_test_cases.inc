@@ -1,4 +1,11 @@
     {
+        .name = "attributes whose arguments and subjects clang takes, warnings enabled (#4351)",
+        .argument = 5,
+        .expected = 46,
+        .source_path = "tests/tape/attributes/valid.c",
+        .loud = true,
+    },
+    {
         .name = "a brace-elided entry that reaches a string-initialized array zeroes its bytes, static and local (#4366)",
         .argument = 5,
         .expected = 52429526435709,

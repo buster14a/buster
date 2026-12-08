@@ -5641,7 +5641,7 @@ static bool tape_cc_raw_skip_attrs(const TapeCC* cc, const uint8_t* kinds, const
             }
             else
             {
-                uint32_t action = nk == TAPE_KW_CONST ? (uint32_t)TAPE_ATTRIBUTE_IGNORE : UINT32_MAX;
+                uint32_t action = nk == TAPE_KW_CONST ? (uint32_t)TAPE_ATTRIBUTE_PURE : UINT32_MAX;
                 if (nk == TAPE_IDENT)
                 {
                     action = tape_cc_attr_action(cc, data[pos]);
@@ -5713,6 +5713,7 @@ static bool tape_cc_raw_skip_attrs(const TapeCC* cc, const uint8_t* kinds, const
                 {
                     switch (action)
                     {
+                        // (A system header's, which the full pipeline takes: tape_cc_attributes checks the others'.)
                         case TAPE_ATTRIBUTE_IGNORE:
                         case TAPE_ATTRIBUTE_FUNCTION:
                         case TAPE_ATTRIBUTE_NOTHROW:
@@ -5720,6 +5721,16 @@ static bool tape_cc_raw_skip_attrs(const TapeCC* cc, const uint8_t* kinds, const
                         case TAPE_ATTRIBUTE_ARTIFICIAL:
                         case TAPE_ATTRIBUTE_NONSTRING:
                         case TAPE_ATTRIBUTE_TYPE:
+                        case TAPE_ATTRIBUTE_BARE:
+                        case TAPE_ATTRIBUTE_HOT:
+                        case TAPE_ATTRIBUTE_COLD:
+                        case TAPE_ATTRIBUTE_DIAGNOSE:
+                        case TAPE_ATTRIBUTE_ALLOC_SIZE:
+                        case TAPE_ATTRIBUTE_ALLOC_ALIGN:
+                        case TAPE_ATTRIBUTE_FORMAT_ARG:
+                        case TAPE_ATTRIBUTE_SENTINEL:
+                        case TAPE_ATTRIBUTE_NO_SANITIZE:
+                        case TAPE_ATTRIBUTE_UNKNOWN:
                             break;
                         case TAPE_ATTRIBUTE_NODEBUG: *attr_flags |= BUSTER_TAPE_ATTR_NODEBUG; break;
                         case TAPE_ATTRIBUTE_TARGET:
@@ -6278,6 +6289,48 @@ static void tape_cc_header_take(TapeCC* cc, uint32_t name)
     cc->hold = UINT32_MAX;
 }
 
+// Whether a type is a pointer to a character, as format_arg's parameter and result must be (#4351).
+static bool tape_cc_character_pointer(const TapeCC* cc, uint32_t type)
+{
+    const uint32_t basic = (type & BUSTER_TAPE_TYPE_DEPTH) != 0 ? tape_cc_format_basic(cc, tape_cc_pointee(cc, type)) : TAPE_BASIC_COUNT;
+    return basic == TAPE_BASIC_CHAR || basic == TAPE_BASIC_SCHAR || basic == TAPE_BASIC_UCHAR;
+}
+
+// What a declaration's attributes ask of what it declares that clang refuses otherwise (BUSTER_TAPE_ATTR_REFUSED,
+// #4351): hot beside cold; error, warning, alloc_size, alloc_align or format_arg on anything but a function (a typedef
+// of a function type too); unavailable there, whose use the path doesn't ask (wider: an unused one leaves too);
+// alloc_size's and alloc_align's parameters past the function's or not of an integer type, format_arg's not a pointer
+// to a character or the result not one. A variadic or unprototyped function's indices aren't compared: wider, they
+// leave. (Those clang ignores with a warning are tape_cc_attribute_subject's, #4344.)
+static __attribute__((noinline, cold)) void tape_cc_attribute_refusals(TapeCC* cc, const TapeSpec* spec, const TapeAttributes* attributes, uint32_t type)
+{
+    const uint32_t flags = spec->attributes.flags | attributes->flags;
+    const bool function = (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && tape_cc_class(cc, type) == TAPE_CLASS_FUNCTION && spec->storage != TAPE_STORAGE_TYPEDEF;
+    const TapeType* const shape = function ? cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT) : NULL;
+    const bool fixed = function && (shape->flags & (BUSTER_TAPE_TYPE_VARIADIC | BUSTER_TAPE_TYPE_OLD_STYLE)) == 0;
+    const uint32_t integers = spec->attributes.integer_params | attributes->integer_params;
+    const uint32_t strings = spec->attributes.string_params | attributes->string_params;
+    bool valid = (flags & (BUSTER_TAPE_ATTR_HOT | BUSTER_TAPE_ATTR_COLD)) != (BUSTER_TAPE_ATTR_HOT | BUSTER_TAPE_ATTR_COLD) &&
+                 (function || (flags & (BUSTER_TAPE_ATTR_FUNCTION_ALONE | BUSTER_TAPE_ATTR_UNAVAILABLE)) == 0);
+    if (valid && (flags & BUSTER_TAPE_ATTR_PARAMETERS) != 0)
+    {
+        const uint32_t count = fixed ? shape->count : 0u;
+        valid = fixed && count < 32u ? ((integers | strings) >> count) == 0 : fixed;
+        for (uint32_t i = 0; i < count && i < 32u && valid; i += 1)
+        {
+            const uint32_t param = cc->params[shape->first + i];
+            valid = (((integers >> i) & 1u) == 0 || tape_class_in(tape_cc_class(cc, param), BUSTER_TAPE_CLASSES_INTEGER)) &&
+                    (((strings >> i) & 1u) == 0 || tape_cc_character_pointer(cc, param));
+        }
+        // (An allocation's function returns a pointer: another's alloc_size is -Wignored-attributes', wider here.)
+        valid = valid && (strings == 0 || tape_cc_character_pointer(cc, shape->inner)) && (integers == 0 || (shape->inner & BUSTER_TAPE_TYPE_DEPTH) != 0);
+    }
+    if (!valid)
+    {
+        tape_cc_bail(cc, "an attribute its declaration doesn't take: hot with cold, a function's on another, or parameters clang refuses");
+    }
+}
+
 static bool tape_cc_declaration(TapeCC* cc)
 {
     TapeSpec spec;
@@ -6389,22 +6442,37 @@ static bool tape_cc_declaration(TapeCC* cc)
             {
                 // A mode attribute: the integer of that size with the declared type's signedness.
                 static const uint8_t signed_basics[9] = { 0, TAPE_BASIC_SCHAR, TAPE_BASIC_SHORT, 0, TAPE_BASIC_INT, 0, 0, 0, TAPE_BASIC_LONG };
-                if (mode > 8u || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || cls == TAPE_CLASS_BOOL)
+                const uint32_t size = mode & 0xffu;
+                // A mode whose kind isn't the type's (`int` with DF, `double` with SI, a pointer's) is clang's error
+                // (#4351); one the path has no integer for is a type it doesn't have, which a use leaves for.
+                const bool matches = (mode & BUSTER_TAPE_MODE_FLOAT) != 0 ? tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT) || cls == TAPE_CLASS_F80 :
+                                                                            tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER);
+                if (!matches)
+                {
+                    tape_cc_bail(cc, "a mode attribute whose kind isn't its type's");
+                }
+                if (!matches || size > 8u || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || cls == TAPE_CLASS_BOOL)
                 {
                     type = BUSTER_TAPE_T_UNSUPPORTED;
                 }
                 else
                 {
-                    type = BUSTER_TAPE_TYPE(signed_basics[mode] + (tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) ? 0u : 1u));
+                    type = BUSTER_TAPE_TYPE(signed_basics[size] + (tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) ? 0u : 1u));
                 }
                 cls = tape_cc_class(cc, type);
             }
         }
         tape_cc_atomic_annotation(cc, type, wanted_align);
-        // An attribute clang takes on another kind of declaration alone, or a deprecated declaration that isn't a
-        // function's (#4344): one test of the declarator's attributes, a function's asking less.
         const uint32_t declared_flags = spec.attributes.flags | declarator.attributes.flags;
         const bool declares_function = cls == TAPE_CLASS_FUNCTION && spec.storage != TAPE_STORAGE_TYPEDEF;
+        // An attribute clang refuses on what this declares (#4351), asked first: its reason, an error's, comes before
+        // a warning's.
+        if (__builtin_expect((declared_flags & BUSTER_TAPE_ATTR_REFUSED) != 0, 0))
+        {
+            tape_cc_attribute_refusals(cc, &spec, &declarator.attributes, type);
+        }
+        // An attribute clang takes on another kind of declaration alone, or a deprecated declaration that isn't a
+        // function's (#4344): one test of the declarator's attributes, a function's asking less.
         if (__builtin_expect((declared_flags & (declares_function ? BUSTER_TAPE_ATTR_FUNCTION_ASKED : BUSTER_TAPE_ATTR_SUBJECT)) != 0, 0))
         {
             const TapeSubject subject = declares_function ? TAPE_SUBJECT_FUNCTION :
