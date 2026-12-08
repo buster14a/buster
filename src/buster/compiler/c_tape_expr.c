@@ -2620,6 +2620,35 @@ static void tape_cc_popcount(TapeCC* cc, uint32_t reg, bool wide)
     cc->gp_free |= 1u << t;
 }
 
+// Whether a pointer retyped from `from` to `to` (both pointers) points to a wider or more aligned type than `from`'s
+// pointee: such a cast can hide the object's width or alignment from an atomic builtin reaching it (#4377). A void
+// pointer's object is unknown, as clang's alignment warning doesn't know it, and a retyping that keeps the pointee's
+// size and alignment (a qualifier's, a typedef's) hides nothing. A record's object isn't judged: the path doesn't carry
+// the alignment of the container a member's address came from (the RAD Debugger's AlignType(16) lists, whose
+// unions lnk.c compare-exchanges as `__int128`), so it keeps its earlier trust there (narrower than clang's warning).
+static __attribute__((noinline)) bool tape_cc_widens_pointee(const TapeCC* cc, uint32_t from, uint32_t to)
+{
+    const uint32_t source = tape_cc_pointee(cc, from);
+    const uint32_t target = tape_cc_pointee(cc, to);
+    const uint32_t source_class = tape_cc_class(cc, source);
+    return !tape_cc_void_pointer(cc, from) && source_class != TAPE_CLASS_RECORD &&
+           (tape_cc_size(cc, target) > tape_cc_size(cc, source) || tape_cc_align(cc, target) > tape_cc_align(cc, source));
+}
+
+// Whether the value `v` is a builtin call's first argument, the object of an atomic one: clang judges the alignment of
+// that operand alone, not of a compare-exchange's expected and desired pointers (the RAD Debugger's lnk.c casts
+// `&old_head` to `__int128 *`, #4377).
+static __attribute__((noinline)) bool tape_cc_builtin_object_argument(const TapeCC* cc, const TapeValue* v)
+{
+    const TapeOp* op = cc->otop;
+    while (op > cc->ops && op->kind != TAPE_OP_CALL && op->kind != TAPE_OP_BASE)
+    {
+        op -= 1;
+    }
+    const TapeValue* const callee = cc->values + op->a;
+    return op->kind == TAPE_OP_CALL && callee->kind == TAPE_VALUE_BUILTIN && v == callee + 1;
+}
+
 // An atomic builtin's `size`-byte object, its arguments made: the path leaves for the full pipeline's alignment
 // warning and its libcall where an argument reached a member below its type's alignment (a packed or #pragma pack
 // record's, counted since `callee` was named, tape_cc_member), as clang judges the operand expression. A pointer
@@ -2634,10 +2663,10 @@ static __attribute__((noinline)) void tape_cc_atomic_operand(TapeCC* cc, const T
     tape_cc_atomic_alignment(cc, 0, size);
 }
 
-// An atomic builtin's object: `p` a pointer to an integer or a pointer (or, where `wide_ok`, a 16-byte integer),
-// dereferenced to a memory operand; its callee is the value below its arguments. Its class, or TAPE_CLASS_VOID with
-// the path left.
-static uint32_t tape_cc_atomic_object(TapeCC* cc, TapeValue* p, bool wide_ok)
+// An atomic builtin's object: `p` a pointer to an integer (or, where `wide_ok`, a 16-byte integer), dereferenced to a
+// memory operand; its callee is the value below its arguments. Its class, or TAPE_CLASS_VOID with the path left. A
+// bitwise builtin (`bitwise`) on a pointer object leaves for clang's error, which its reason names (#4332).
+static uint32_t tape_cc_atomic_object(TapeCC* cc, TapeValue* p, bool wide_ok, bool bitwise)
 {
     uint32_t cls = TAPE_CLASS_VOID;
     if (tape_cc_decay(cc, p) != TAPE_CLASS_PTR)
@@ -2654,13 +2683,19 @@ static uint32_t tape_cc_atomic_object(TapeCC* cc, TapeValue* p, bool wide_ok)
         {
             tape_cc_bail(cc, "an atomic builtin that changes a const object");
         }
-        else if (tape_class_in(object, BUSTER_TAPE_CLASSES_GP) && object != TAPE_CLASS_BOOL && ((BUSTER_TAPE_KINDS_MEMORY >> p->kind) & 1u) != 0)
+        // A pointer object's arithmetic and bitwise operations are clang's errors, and its values are checked by the
+        // pointer's own conversions (#4377): only an integer object's builtins take the path.
+        else if (tape_class_in(object, BUSTER_TAPE_CLASSES_INTEGER) && object != TAPE_CLASS_BOOL && ((BUSTER_TAPE_KINDS_MEMORY >> p->kind) & 1u) != 0)
         {
             cls = object;
         }
         else if (wide_ok && tape_class_in(object, BUSTER_TAPE_CLASSES_WIDE128) && ((BUSTER_TAPE_KINDS_MEMORY >> p->kind) & 1u) != 0)
         {
             cls = object;
+        }
+        else if (bitwise && object == TAPE_CLASS_PTR)
+        {
+            tape_cc_bail(cc, "an atomic builtin the path doesn't make, or a bitwise one on a pointer");
         }
         else
         {
@@ -2939,9 +2974,9 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
         {
             // lock xadd (or xchg, locked by itself) of the value's register with the object: the old value is
             // then in the register; the operation's result is the old one combined with a copy of the value.
-            const uint32_t cls = argc == 3u && args[2].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, false) : TAPE_CLASS_VOID;
+            const uint32_t cls = argc == 3u && args[2].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, false, false) : TAPE_CLASS_VOID;
             const uint32_t value_class = cls != TAPE_CLASS_VOID ? tape_cc_decay(cc, args + 1) : TAPE_CLASS_VOID;
-            if (cls == TAPE_CLASS_VOID || !tape_class_in(value_class, BUSTER_TAPE_CLASSES_GP))
+            if (cls == TAPE_CLASS_VOID || !tape_class_in(value_class, BUSTER_TAPE_CLASSES_INTEGER))
             {
                 tape_cc_bail(cc, "an atomic builtin the path doesn't make");
             }
@@ -2998,7 +3033,7 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
         {
             // A lock cmpxchg loop: the old value in rax, the new one made from it in r11 and exchanged where the
             // object still holds the old (rax takes what it holds where it doesn't). The result is the old or the new.
-            const uint32_t cls = argc == 3u && args[2].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, false) : TAPE_CLASS_VOID;
+            const uint32_t cls = argc == 3u && args[2].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, false, true) : TAPE_CLASS_VOID;
             const uint32_t value_class = cls != TAPE_CLASS_VOID ? tape_cc_decay(cc, args + 1) : TAPE_CLASS_VOID;
             // (A bitwise operation on a pointer object is clang's error, #4332: the object is an integer.)
             if (cls == TAPE_CLASS_VOID || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || !tape_class_in(value_class, BUSTER_TAPE_CLASSES_INTEGER))
@@ -3044,7 +3079,7 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
             // lock cmpxchg (cmpxchg16b for 16 bytes) against the expected value in rax (rdx:rax), which is written
             // back to its object only where the exchange failed (#4294: a successful one leaves the object as the
             // desired value, even when the expected object is the same object); the result is ZF.
-            const uint32_t cls = argc == 6u && args[3].kind == TAPE_VALUE_IMM && args[4].kind == TAPE_VALUE_IMM && args[5].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, true) : TAPE_CLASS_VOID;
+            const uint32_t cls = argc == 6u && args[3].kind == TAPE_VALUE_IMM && args[4].kind == TAPE_VALUE_IMM && args[5].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, true, false) : TAPE_CLASS_VOID;
             const bool wide = tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128);
             if (cls == TAPE_CLASS_VOID || tape_cc_decay(cc, args + 1) != TAPE_CLASS_PTR)
             {
@@ -3111,9 +3146,9 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
                     desired->kind = TAPE_VALUE_VOID;
                 }
             }
-            else if (!tape_class_in(desired_class, BUSTER_TAPE_CLASSES_GP))
+            else if (!tape_class_in(desired_class, BUSTER_TAPE_CLASSES_INTEGER))
             {
-                tape_cc_bail(cc, "an atomic compare-exchange whose new value isn't an integer or a pointer");
+                tape_cc_bail(cc, "an atomic compare-exchange whose new value isn't an integer");
             }
             else
             {
@@ -3537,6 +3572,11 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
                     // clang's error: the address must point to a non-const object (#4214).
                     tape_cc_bail(cc, "an atomic store to a const object");
                 }
+                else if (is_store && (cls == TAPE_CLASS_PTR ? tape_cc_decay(cc, args + 1) != TAPE_CLASS_PTR : !tape_class_in(tape_cc_decay(cc, args + 1), BUSTER_TAPE_CLASSES_INTEGER)))
+                {
+                    // Only an integer's store, or a pointer's store of a pointer, takes the path (#4377).
+                    tape_cc_bail(cc, "an atomic store of a value that isn't an integer, or a pointer of another type");
+                }
                 else if (is_store && !tape_cc_order_int(cc, args + order_at, &order))
                 {
                     // clang converts a floating or wider order (#4295): its int value is the one that picks the fence.
@@ -3544,6 +3584,12 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
                 }
                 else if (is_store)
                 {
+                    // A pointer's value takes the object's type by the assignment's conversion: clang's diagnostic for an
+                    // incompatible pointer, which the check leaves to the full pipeline (#4377).
+                    if (cls == TAPE_CLASS_PTR && BUSTER_TAPE_POINTERS_DIFFER(args[1].type, args->type, TAPE_CLASS_PTR))
+                    {
+                        tape_cc_qualifier_check(cc, args + 1, args->type);
+                    }
                     tape_cc_atomic_operand(cc, callee, tape_class_sizes[cls]);
                     tape_cc_store(cc, args, args + 1);
                     args[1].kind = TAPE_VALUE_VOID;
@@ -4218,6 +4264,11 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                 }
                 else if (to != TAPE_CLASS_RECORD || !tape_cc_vector_cast(cc, v, op.a))
                 {
+                    // A pointer retyped to a wider or more aligned pointee may hide its object's width or alignment
+                    // (`(long *)&i`, #4377): an atomic builtin reaching it counts as underaligned since its name
+                    // (tape_cc_atomic_operand).
+                    cc->underaligned_members += (uint32_t)(from == TAPE_CLASS_PTR && to == TAPE_CLASS_PTR && tape_cc_widens_pointee(cc, v->type, op.a) &&
+                                                           tape_cc_builtin_object_argument(cc, v));
                     tape_cc_convert(cc, v, from, op.a);
                     // A cast to the type a value has already leaves it in memory, but no object (`&(int)i`,
                     // `(int)i = 1`, #3820): marked without a branch.
