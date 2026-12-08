@@ -13,24 +13,32 @@
 //   fences           __atomic_thread_fence and __atomic_signal_fence, and their __c11_ names
 //   alignment        __builtin_align_up, align_down and is_aligned
 //   overflow         __builtin_add_overflow, sub and mul, and the typed ones, __builtin_sadd_overflow to umulll
+//   library          __builtin_X of a library function X (memset, strlen, sqrt, printf): a call of X, checked as X's
+//                    (tape_cc_builtin_library, in c_tape_cc.c beside the library declarations' checks, #4253)
 //
 // Left listed (tape.md's builtins): fpclassify, whose selectors clang evaluates only on the class's path, which the
 // path's calls, every argument evaluated first, can't; isfpclass, whose class mask is an integer constant expression
 // that a folded constant doesn't tell apart; long double's classes, x87's encodings that clang's lowering of each
-// predicate tells apart; and every library builtin (memcpy, sqrt, printf), whose -Wfortify-source the path doesn't
-// check of the library's own functions either.
+// predicate tells apart; and the library builtins that aren't calls of their function or whose call clang folds to
+// another value (alloca, setjmp, strcmp: tape_cc_builtin_library).
 //
 //   tape_cc_builtin_late           the binding, from tape_cc_operand_ident_slow
 //   tape_builtin_calls             a builtin call's marks: a const or pure one's unused value (-Wunused-value)
 //   tape_cc_builtin_late_call      the call, from tape_cc_builtin
+//   tape_cc_builtin_library_callee a library builtin's call, from tape_cc_call: its function's
+//   tape_cc_sym_call_name          the name a call's library checks read: a library builtin's function's
 
 #ifndef BUSTER_C_TAPE_BUILTINS_C
 #define BUSTER_C_TAPE_BUILTINS_C
 
 #include "buster/compiler/c_builtin_catalog.c"
 
-// A builtin bound here: TAPE_BUILTIN_LATE + its catalog identity (CBuiltinId), past the vector builtins' numbers.
+// A builtin bound here: TAPE_BUILTIN_LATE + its catalog identity (CBuiltinId), past the vector builtins' numbers; and a
+// library builtin, TAPE_BUILTIN_LIBRARY + the symbol its call reaches (tape_cc_builtin_library), past those.
 #define TAPE_BUILTIN_LATE 0x10000u
+#define TAPE_BUILTIN_LIBRARY 0x40000000u
+
+static uint32_t tape_cc_builtin_library(TapeCC* cc, uint32_t ident);
 
 static bool tape_builtin_late_taken(uint32_t id)
 {
@@ -74,9 +82,11 @@ static __attribute__((noinline, cold)) void tape_cc_builtin_late(TapeCC* cc, Tap
 {
     const TapeIdents* const names = cc->tape->names;
     const CBuiltinId id = cbuiltin_resolve(tape_ident_text(names, ident), tape_ident_length(names, ident));
-    if (tape_builtin_late_taken((uint32_t)id))
+    const uint32_t library = tape_builtin_late_taken((uint32_t)id) ? 0u : tape_cc_builtin_library(cc, ident);
+    if (tape_builtin_late_taken((uint32_t)id) || library != 0)
     {
-        const TapeValue bound = { .type = BUSTER_TAPE_T_UNSUPPORTED, .kind = TAPE_VALUE_BUILTIN, .imm = (int64_t)(TAPE_BUILTIN_LATE + (uint32_t)id) };
+        const uint32_t builtin = library != 0 ? TAPE_BUILTIN_LIBRARY + library : TAPE_BUILTIN_LATE + (uint32_t)id;
+        const TapeValue bound = { .type = BUSTER_TAPE_T_UNSUPPORTED, .kind = TAPE_VALUE_BUILTIN, .imm = (int64_t)builtin };
         cc->bindings[ident] = bound;
         *v = bound;
     }
@@ -85,6 +95,52 @@ static __attribute__((noinline, cold)) void tape_cc_builtin_late(TapeCC* cc, Tap
         tape_cc_bail(cc, "a name that isn't declared");
         *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
     }
+}
+
+// The name a call of `sym` is checked by (the library's format, fortify and absolute value rows): its identifier's, or
+// a library builtin's function's (tape_cc_builtin_library); NULL for an asm label's or a local static's.
+static const char* tape_cc_sym_call_name(const TapeCC* cc, uint32_t sym, uint32_t* length)
+{
+    const TapeObjSym* const symbol = cc->compiled->syms + sym;
+    const char* name = NULL;
+    *length = 0;
+    if (symbol->ident != 0 && symbol->name == 0)
+    {
+        name = tape_ident_text(cc->tape->names, symbol->ident);
+        *length = tape_ident_length(cc->tape->names, symbol->ident);
+    }
+    for (uint32_t i = 0; i < cc->library_builtin_count && name == NULL; i += 1)
+    {
+        if (cc->library_builtins[i] == sym)
+        {
+            name = (const char*)cc->compiled->names + symbol->name;
+            *length = (uint32_t)strlen(name);
+        }
+    }
+    return name;
+}
+
+// Whether `sym` is a library builtin's memset (a call's zero size, tape_cc_call): memset's own symbol is compared by its
+// identifier.
+static __attribute__((noinline, cold)) bool tape_cc_sym_is_memset(const TapeCC* cc, uint32_t sym)
+{
+    uint32_t length = 0;
+    const char* const name = cc->library_builtin_count != 0 ? tape_cc_sym_call_name(cc, sym, &length) : NULL;
+    return name != NULL && length == 6u && memcmp(name, "memset", 6) == 0;
+}
+
+static uint32_t tape_cc_call_ask(TapeCC* cc, uint32_t sym);
+static TapeValue tape_cc_global_binding(const TapeCC* cc, uint32_t sym);
+
+// A library builtin's callee at its call (tape_cc_call): the function's symbol, called as the function is; the call's
+// marks.
+static __attribute__((noinline, cold)) uint32_t tape_cc_builtin_library_callee(TapeCC* cc, TapeValue* callee)
+{
+    BUSTER_TAPE_STREAM_REFUSE(cc, "a library builtin (c_tape_builtins.c)");
+    const uint32_t sym = (uint32_t)callee->imm - TAPE_BUILTIN_LIBRARY;
+    *callee = tape_cc_global_binding(cc, sym);
+    const uint32_t calls = cc->compiled->sym_calls[sym];
+    return (calls & BUSTER_TAPE_CALL_ASKED) != 0 ? calls : tape_cc_call_ask(cc, sym);
 }
 
 // The marks clang's declaration of a builtin gives its call (tape_cc_call): nothing goes on past __builtin_unreachable

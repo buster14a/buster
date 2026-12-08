@@ -7961,6 +7961,72 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
     return ok;
 }
 
+// Library builtins (#4253): `__builtin_memset` and its kin called as the library function, by the driver, whose
+// library prototypes (CTapeRequest.library_prototype) the path reads them by. The program's functions are its own
+// (the loader resolves no library) and its result clang 23.1's at -O0, at -O2 -fwrapv and under UBSan; each other unit
+// leaves for the reason given: the checks of the library function's call, and the builtins that aren't its call.
+static bool tape_test_library_builtins(TapeTestPaths* paths, const char* tape_log)
+{
+    static const struct
+    {
+        const char* source;
+        const char* reason;
+        int64_t result;
+    } cases[] = {
+        { "tests/tape/library-builtins/calls.c", NULL, INT64_C(2983776400295112766) },
+        { "tests/tape/library-builtins/declared-after.c", "a library function declared after its builtin's call", 0 },
+        { "tests/tape/library-builtins/comparison.c", "a name that isn't declared", 0 },
+        { "tests/tape/library-builtins/alloca.c", "a name that isn't declared", 0 },
+        { "tests/tape/library-builtins/fortify.c", "-Wfortify-source", 0 },
+        { "tests/tape/library-builtins/format.c", "-Wformat", 0 },
+        { "tests/tape/library-builtins/sizeof-pointer.c", "-Wsizeof-pointer-memaccess", 0 },
+        { "tests/tape/library-builtins/zero-size.c", "a memset call with a zero size", 0 },
+        { "tests/tape/library-builtins/absolute.c", "-Wabsolute-value", 0 },
+        { "tests/tape/library-builtins/not-called.c", "the address of something that isn't an object", 0 },
+    };
+    bool ok = true;
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-O0", (char*)cases[i].source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        int status = -1;
+        fflush(stderr);
+        const int saved = dup(2);
+        const int quiet = open("/dev/null", O_WRONLY);
+        if (saved >= 0 && quiet >= 0 && dup2(quiet, 2) == 2)
+        {
+            status = tape_test_driver(arguments, 6, tape_log);
+            (void)dup2(saved, 2);
+        }
+        if (saved >= 0)
+        {
+            close(saved);
+        }
+        if (quiet >= 0)
+        {
+            close(quiet);
+        }
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool has_reason = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, cases[i].reason, &has_reason);
+        bool passed = cases[i].reason == NULL ? status == 0 && by_tape && lines == 0 : !by_tape && lines == 1u && has_reason;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: library builtins, %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].source, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, has_reason ? "" : " (not the expected one)");
+        }
+        else if (cases[i].result != 0)
+        {
+            passed = tape_test_call(object, size, cases[i].source, 7, cases[i].result);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
 // #4196: a volatile object is accessed once, at its own width, wherever its value is taken (C17 6.7.3p7): discarded,
 // narrowed, tested, passed, an operand of `!`, `?:`, `,`, `&&`, `||` or a statement expression, a member, a
 // bit-field. A program's result can't tell (a narrower read gives the same one), so the test counts its accesses.
@@ -10156,6 +10222,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_popcount_target(&paths, tape_log);
         driver = driver && tape_test_target_features(&paths, tape_log);
         driver = driver && tape_test_no_builtin(&paths, tape_log);
+        driver = driver && tape_test_library_builtins(&paths, tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);

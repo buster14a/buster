@@ -1323,12 +1323,13 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
     const CTapeRequest* const request = cc->request;
     // Whether the name is one of the unit's library builtins: the driver's answer where it gives one (none under
     // -fno-builtin, nor of a name -fno-builtin-NAME names, #4251), else every name below is taken for one.
+    // (A library builtin's function is asked by its own name, #4253.)
     bool library = true;
-    if ((symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) == 0 && symbol->ident != 0 && symbol->name == 0 && request != NULL &&
-        request->feature_query != NULL)
+    uint32_t length = 0;
+    const char* const text = tape_cc_sym_call_name(cc, sym, &length);
+    if ((symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) == 0 && text != NULL && request != NULL && request->feature_query != NULL)
     {
-        const uint32_t marks = request->feature_query(request->feature_context, C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS,
-                                                      (const uint8_t*)tape_ident_text(cc->tape->names, symbol->ident), tape_ident_length(cc->tape->names, symbol->ident));
+        const uint32_t marks = request->feature_query(request->feature_context, C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS, (const uint8_t*)text, length);
         library = (marks & BUSTER_C_TAPE_LIBRARY_BUILTIN) != 0;
         calls |= ((marks & BUSTER_C_TAPE_LIBRARY_PURE) != 0 ? BUSTER_TAPE_CALL_PURE : 0u) | ((marks & BUSTER_C_TAPE_LIBRARY_NORETURN) != 0 ? BUSTER_TAPE_CALL_NORETURN : 0u);
         // (A declared format attribute keeps its mark; a nonnull-only record of glibc's fprintf, vfprintf or fscanf
@@ -1343,13 +1344,11 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
             calls |= BUSTER_TAPE_CALL_FORMAT;
         }
     }
-    if ((symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) == 0 && symbol->ident != 0 && symbol->name == 0 && library)
+    if ((symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) == 0 && text != NULL && library)
     {
         // The library's absolute value functions, by their names (#3820), where they are builtins: clang's
         // -Wabsolute-value asks the declaration's builtin.
         static const char* const absolutes[] = { "abs", "labs", "llabs", "fabs", "fabsf", "fabsl" };
-        const char* const text = tape_ident_text(cc->tape->names, symbol->ident);
-        const uint32_t length = tape_ident_length(cc->tape->names, symbol->ident);
         for (uint32_t i = 0; i < sizeof(absolutes) / sizeof(absolutes[0]); i += 1)
         {
             calls |= strlen(absolutes[i]) == length && memcmp(absolutes[i], text, length) == 0 ? BUSTER_TAPE_CALL_ABS : 0u;
@@ -1687,12 +1686,11 @@ static uint64_t tape_cc_fortify_literal(const TapeCC* cc, int32_t disp)
 // as clang's check is; so is a dynamic length.
 static __attribute__((noinline, cold)) void tape_cc_fortify_call(TapeCC* cc, const TapeValue* callee, const TapeValue* args, uint32_t argc)
 {
-    const uint32_t ident = cc->compiled->syms[callee->sym].ident;
+    uint32_t length = 0;
+    const char* const name = tape_cc_sym_call_name(cc, callee->sym, &length);
     const TapeFortify* fortify = NULL;
-    if (ident != 0)
+    if (name != NULL)
     {
-        const char* const name = tape_ident_text(cc->tape->names, ident);
-        const uint32_t length = tape_ident_length(cc->tape->names, ident);
         for (uint32_t i = 0; fortify == NULL && i < sizeof(tape_fortify) / sizeof(tape_fortify[0]); i += 1)
         {
             if (tape_fortify[i].length == length && memcmp(tape_fortify[i].name, name, length) == 0)
@@ -1815,8 +1813,8 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     if (callee->kind == TAPE_VALUE_BUILTIN)
     {
         // No path goes on past __builtin_unreachable or __builtin_trap, and a const or pure builtin's unused value is
-        // -Wunused-value's (tape_builtin_calls).
-        calls |= tape_builtin_calls((uint32_t)callee->imm);
+        // -Wunused-value's (tape_builtin_calls). A library builtin's call is its function's (#4253).
+        calls = (uint32_t)callee->imm >= TAPE_BUILTIN_LIBRARY ? tape_cc_builtin_library_callee(cc, callee) : calls | tape_builtin_calls((uint32_t)callee->imm);
     }
     _Static_assert(BUSTER_TAPE_CALL_PURE == BUSTER_TAPE_LAST_EFFECT && BUSTER_TAPE_CALL_NORETURN == BUSTER_TAPE_LAST_NORETURN &&
                    BUSTER_TAPE_CALL_MUST_USE == BUSTER_TAPE_LAST_MUST_USE, "a call's marks are its shape's bits, a pure one's the effect's");
@@ -1830,7 +1828,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     cc->last = (calls & (BUSTER_TAPE_CALL_PURE | BUSTER_TAPE_CALL_NORETURN | BUSTER_TAPE_CALL_MUST_USE)) ^ BUSTER_TAPE_LAST_EFFECT;
     if (argc == 3 && args[2].kind == TAPE_VALUE_IMM && args[2].imm == 0 &&
         callee->kind == TAPE_VALUE_GLOBAL &&
-        cc->compiled->syms[callee->sym].ident == cc->id_memset)
+        (cc->compiled->syms[callee->sym].ident == cc->id_memset || tape_cc_sym_is_memset(cc, callee->sym)))
     {
         tape_cc_bail_warning(cc, "a memset call with a zero size");
     }
@@ -4333,11 +4331,14 @@ static __attribute__((noinline, cold)) void tape_cc_sizeof_pointer(TapeCC* cc, c
         op -= 1;
     }
     const TapeValue* const callee = cc->values + op->a;
-    if (op->kind == TAPE_OP_CALL && callee->kind == TAPE_VALUE_GLOBAL && v > callee)
+    // (A library builtin's callee is its function's, #4253.)
+    const bool library = callee->kind == TAPE_VALUE_BUILTIN && (uint32_t)callee->imm >= TAPE_BUILTIN_LIBRARY;
+    if (op->kind == TAPE_OP_CALL && (callee->kind == TAPE_VALUE_GLOBAL || library) && v > callee)
     {
         const uint32_t position = (uint32_t)(v - callee);
-        const uint32_t ident = cc->compiled->syms[callee->sym].ident;
-        const char* const name = ident != 0 ? tape_ident_text(cc->tape->names, ident) : "";
+        uint32_t length = 0;
+        const char* const spelled = tape_cc_sym_call_name(cc, library ? (uint32_t)callee->imm - TAPE_BUILTIN_LIBRARY : callee->sym, &length);
+        const char* const name = spelled != NULL ? spelled : "";
         bool same = false;
         for (uint32_t i = 0; i < sizeof(tape_memaccess) / sizeof(tape_memaccess[0]); i += 1)
         {

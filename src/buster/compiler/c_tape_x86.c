@@ -1035,6 +1035,10 @@ struct TapeCC
     uint32_t weak_clones;      // the clones made so far: each alias's order among them (tape_cc_weak_clone)
     uint32_t symbol_hooks;     // nonzero once #pragma weak or GCC visibility looks at each declaration with linkage:
                                // tape_cc_declared_first's and _again's one test
+    // The library builtins' symbols (`__builtin_memset`'s memset, tape_cc_builtin_library, #4253): those made before
+    // the library function was declared carry its name in TapeObjSym.name.
+    uint32_t library_builtin_count;
+    uint32_t library_builtins[8];
     // The floating-point pragmas (#4248, tape_cc_pragma_fp): whether the window's first token stands at a block's start
     // (tape_cc_refill's look back, for tape_cc_block_start's past it), and the states float_control(push) kept.
     bool window_block_start;

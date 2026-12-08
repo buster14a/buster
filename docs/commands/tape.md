@@ -973,7 +973,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 725 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 744 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -984,13 +984,14 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write printing what the full pipeline prints; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 725 (713 until #4352's unit, which joins the tests/ tree, took 1; 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
+  files") holds `tests/` at 0 and 744 (713 until #4352's unit, which joins the tests/ tree, took 1; 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
   pragmas and the fixtures merged meanwhile took 39, 639 until #4248's pack, eval_method, `__builtin_constant_p` and
   weak alias forms took 12, 651 before #4403's two said units, 653 until #4383, whose catalog's silent library
   declarations it took with the units written since, 673 until the units written since then took 33, 706 until #4351's
   attribute units, 709 after them, 711 with #4377's atomic-alignment units `void-pointer-cast.c` and
   `cas16-aligned-list.c`, in 5,715 files, and 713 with #4345's two, its `tests/tape/pretty-function/signatures.c`
-  among them, and 725 now, 11 of them #4293's writing fortify fixtures) and c-testsuite's programs at 0 and 197: since step 1's checks
+  among them, 725 with 11 of #4293's writing fortify fixtures, and 744 now with #4253's library builtins, 18 units of
+  `tests/` and one of its fixtures) and c-testsuite's programs at 0 and 197: since step 1's checks
   (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
@@ -1017,7 +1018,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 724 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two; an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 743 and 1 (724 before #4253's library builtins, 705 until #4351's attribute units, 708 after them, 710 until #4345's two; an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
   and 197 (with `-g --tape` too; 198 until #4383's `00025.c` left, as above), musl's `src/` at 0 and 1,372 with its
   build's options (1,153 silent units and the 219 whose `-S` says what their `-c` says, #4403), and SQLite's
@@ -1025,7 +1026,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   frozen corpus doesn't have them.
 
   ```sh
-  ./build/compiler test-tape --assembly --tape-ceiling 0 --tape-floor 512 --leave-ceiling 1 --list texts.txt tests -- "${H[@]}"
+  ./build/compiler test-tape --assembly --tape-ceiling 0 --tape-floor 743 --leave-ceiling 1 --list texts.txt tests -- "${H[@]}"
   ```
 - **The count before the merge** ([the CI guide](ci.md#the-compiles-count-before-the-merge)): the hosted row's
   instrumented count of `-c sqlite3.c`, the tape path's since #3820, judged against the change's base; a change that
@@ -1051,7 +1052,7 @@ clause, a statement expression's variable, a return of a record, a vector, a `lo
 two cleanups on one declaration, one on anything but a block's automatic variable (`-Wignored-attributes`), and a
 function whose parameter doesn't take the variable's address. A cleanup's variable is never a home (#3820): the call
 takes its address, so it keeps its slot of the frame even where the census chose its name. The typed stream's sink
-(#4191) refuses a function with a cleanup or a builtin bound late, which the lowering keeps.
+(#4191) refuses a function with a cleanup, a builtin bound late or a library builtin, which the lowering keeps.
 
 **The builtins bound late** (`c_tape_builtins.c`). They have no entry in `tape_builtin_names` and are not interned at
 init, which would cost every unit its pages. A name with no binding already reaches a rare branch,
@@ -1077,6 +1078,21 @@ catalog number. A plain compile without one runs none of it:
   constant too). The exact result is computed against the destination's range in fixed registers, after the values
   leave them as for a call.
 
+- **Library builtins** (#4253): `__builtin_X` of a library function X (`memset`, `memcpy`, `strlen`, `sqrt`,
+  `printf`, `abs`, ...) is a call of X, as clang makes it where it doesn't fold the call. `tape_cc_builtin_library`
+  reads X's builtin prototype as a declaration of X is checked (`CTapeRequest.library_prototype`, #4383; none under
+  `-fno-builtin`), and binds the name to X's symbol: an earlier declaration's, which must be an external function
+  with a prototype compatible with it, or else one made with the prototype's type, the builtin's identifier and X's
+  name (`TapeObjSym.name`). At the call the callee becomes that symbol's (`tape_cc_builtin_library_callee`), so the
+  call is X's and so are its checks: the library's format, `-Wfortify-source`, `-Wsizeof-pointer-memaccess`,
+  `-Wabsolute-value`, a memset's zero size and a const function's unused value (`tape_cc_sym_call_name` gives those
+  X's name). A later declaration of X leaves (two symbols would spell it: `tape_cc_library_builtin_declared`, by the
+  declarations' hook). These leave as undeclared names: `alloca` (the frame's room), the returns-twice functions and
+  `longjmp` (other builtins: `__builtin_setjmp`'s buffer is five words), and the comparisons (`strcmp`, `strncmp`,
+  `memcmp`, `bcmp`, `wcscmp`, `wcsncmp`, `wmemcmp`), which clang folds where it reads both operands, a literal's or a
+  const array's, to -1, 0 or 1, where the library's result is any value of its sign. `test-tape`'s
+  `tape_test_library_builtins` runs `tests/tape/library-builtins/` by the driver, whose request has the prototypes.
+
 **What a call is**: a const builtin's unused value is `-Wunused-value` ("ignoring return value of function declared
 with const attribute"), in a statement, a comma's left operand or a for's third clause. `tape_builtin_calls` marks
 the path's const builtins as pure, the new ones and the old (`__builtin_expect`, the infinities and NaNs, the bit
@@ -1086,8 +1102,6 @@ builtin's name is bound with an unsupported type, so that `sizeof`, `typeof` or 
 
 **Left listed**, with why:
 
-- The library builtins (`__builtin_memcpy`, `memset`, `sqrt`, the math and printf families): their calls are the
-  library's, with `-Wfortify-source` and the format checks to answer first.
 - `__builtin_setjmp` and `__builtin_longjmp`: every callee-saved register is the frame's, which register homes
   (#3820) change.
 - `__builtin_fpclassify`, which evaluates only the selected class's argument; `__builtin_isfpclass`, whose mask must
