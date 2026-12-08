@@ -1235,6 +1235,40 @@ static void tier0_test_scan_asm(Tier0TestTally* tally, Tier0TestStream* stream, 
         tier0_test_stream_judge(tally, "a volatile local without its address taken", stream, function, false, false, edge, taken);
         local_flags[3] = BUSTER_TYPED_LOCAL_ADDRESS_TAKEN | BUSTER_TYPED_LOCAL_VOLATILE;
         tier0_test_stream_judge(tally, "asm rows and a volatile local, restored", stream, function, true, false, edge, taken);
+        // With the aggregates' sizes among the tables (#3450), which the arguments' own loop reads: the rows as they are,
+        // the callee's argument an aggregate of 8 bytes in rdi (its class its address's), and an asm row's, which no
+        // body takes.
+        uint32_t argument_sizes[3] = { 0, 0, 0 };
+        function->argument_sizes = argument_sizes;
+        tier0_test_stream_judge(tally, "asm rows beside the aggregates' sizes", stream, function, true, false, edge, taken);
+        argument_sizes[2] = 8;
+        argument_classes[2] = BUSTER_TYPED_CLASS_U64;
+        stream->classes[row + 1] = BUSTER_TYPED_CLASS_U64;
+        tier0_test_stream_judge(tally, "a callee's aggregate argument beside asm rows", stream, function, true, false, edge, taken);
+        argument_sizes[2] = 0;
+        argument_classes[2] = BUSTER_TYPED_CLASS_I32;
+        stream->classes[row + 1] = BUSTER_TYPED_CLASS_I32;
+        argument_sizes[1] = 8;
+        tier0_test_stream_judge(tally, "an asm row's aggregate argument", stream, function, false, false, edge, taken);
+        argument_sizes[1] = 0;
+        // In an asm row's registers an aggregate argument's second register counts as taken only for an aggregate.
+        argument_locations[1].registers[1] = X86_REGISTER_RAX;
+        tier0_test_stream_judge(tally, "an asm row's value with a second register, its first argument's", stream, function, true, false, edge, taken);
+        argument_locations[1].registers[1] = BUSTER_ABI_REGISTER_NONE;
+        // The AVX-512 OpenCL convention's calls: a callee's row, one of the function's conventions; no asm body's row.
+        uint32_t conventions[3] = { 0, 1, 0 };
+        function->call_avx512_ocl = conventions;
+        function->call_avx512_ocl_count = 1;
+        tier0_test_stream_judge(tally, "a callee's row by the AVX-512 OpenCL convention", stream, function, true, false, edge, taken);
+        conventions[1] = 2;
+        tier0_test_stream_judge(tally, "a row by a convention past the function's", stream, function, false, false, edge, taken);
+        conventions[1] = 0;
+        conventions[0] = 1;
+        tier0_test_stream_judge(tally, "an asm row by the AVX-512 OpenCL convention", stream, function, false, false, edge, taken);
+        function->call_avx512_ocl = 0;
+        function->call_avx512_ocl_count = 0;
+        function->argument_sizes = 0;
+        tier0_test_stream_judge(tally, "asm rows and a volatile local, restored again", stream, function, true, false, edge, taken);
     }
 }
 
@@ -1253,7 +1287,10 @@ struct Tier0TestMeta
     AbiCall calls[BUSTER_TIER0_TEST_SCAN_CALLS];
     AbiLocation argument_locations[BUSTER_TIER0_TEST_SCAN_ARGUMENTS];
     uint8_t argument_classes[BUSTER_TIER0_TEST_SCAN_ARGUMENTS];
-    AbiLocation parameters[2];
+    uint32_t argument_sizes[BUSTER_TIER0_TEST_SCAN_ARGUMENTS];
+    // A third place for the twins that count a third parameter (field 20).
+    AbiLocation parameters[3];
+    AbiCall incoming;
     uint8_t kinds[64];
     uint8_t classes[64];
     uint64_t values[64];
@@ -1261,7 +1298,8 @@ struct Tier0TestMeta
 };
 
 // The base tables: the fixture's locals, locals 0 and 1 parameters (an I32 in rdi, a U64 on the stack), call 0's arguments
-// in rdi and rsi, call 3's in xmm0; and with `objects`, call 4's result through its hidden pointer into local 3.
+// in rdi and rsi, call 3's in xmm0; and with `objects`, call 4's result through its hidden pointer into local 3. A
+// third parameter's place, the stack's next slot, is there for the twins that count three.
 static void tier0_test_meta_base(Tier0TestMeta* meta, bool objects)
 {
     memcpy(meta->local_classes, tier0_test_scan_local_classes, sizeof(meta->local_classes));
@@ -1287,6 +1325,7 @@ static void tier0_test_meta_base(Tier0TestMeta* meta, bool objects)
     meta->argument_locations[3] = (AbiLocation){ .registers = { BUSTER_ABI_REGISTER_VECTOR | 0, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS };
     meta->parameters[0] = (AbiLocation){ .registers = { BUSTER_ABI_RDI, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS };
     meta->parameters[1] = (AbiLocation){ .stack_offset = 0, .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_STACK };
+    meta->parameters[2] = (AbiLocation){ .stack_offset = 8, .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_STACK };
     Tier0Function* function = &meta->function;
     *function = scan.function;
     function->kinds = meta->kinds;
@@ -1351,7 +1390,22 @@ static void tier0_test_meta_stream(Tier0TestMeta* meta)
             tier0_test_stream_add(&stream, BUSTER_TYPED_DISCARD, result, 0);
         }
     }
-    tier0_test_stream_add(&stream, BUSTER_TYPED_RETURN, BUSTER_TYPED_CLASS_VOID, 0);
+    // A function returning an aggregate leaves rax an address at its RETURN.
+    if (function->result_size != 0 || function->result.kind == BUSTER_ABI_RESULT_MEMORY)
+    {
+        tier0_test_stream_add(&stream, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 0);
+        tier0_test_stream_add(&stream, BUSTER_TYPED_RETURN, BUSTER_TYPED_CLASS_U64, 0);
+    }
+    else if (function->result.kind == BUSTER_ABI_RESULT_REGISTERS && function->result.registers[0] == BUSTER_ABI_REGISTER_X87)
+    {
+        // And one whose result is in st0 returns a long double's value.
+        tier0_test_stream_add(&stream, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_F80, 0);
+        tier0_test_stream_add(&stream, BUSTER_TYPED_RETURN, BUSTER_TYPED_CLASS_F80, 0);
+    }
+    else
+    {
+        tier0_test_stream_add(&stream, BUSTER_TYPED_RETURN, BUSTER_TYPED_CLASS_VOID, 0);
+    }
     meta->function.count = stream.count;
 }
 
@@ -1385,7 +1439,18 @@ static bool tier0_test_meta_check(Tier0TestTally* tally, bool objects, uint32_t 
     case 19: meta.function.result.registers[0] = (uint8_t)value; break;
     case 20: meta.function.parameter_count = (uint32_t)value; break;
     case 21: meta.function.x87_constant_count = (uint32_t)value; meta.function.x87_constants = at != 0 ? tier0_test_scan_x87_constants : 0; break;
-    default: meta.calls[at].result.part_bytes = (uint8_t)value; break;
+    case 22: meta.calls[at].result.part_bytes = (uint8_t)value; break;
+    case 23: meta.function.stack_protector = (uint8_t)value; meta.function.stack_check_fail = at; break;
+    case 24: meta.function.context_call_registers = (uint16_t)value; break;
+    case 25: meta.function.preserve_general = (uint16_t)value; break;
+    case 26: meta.function.vector_bytes = (uint8_t)value; break;
+    case 27: meta.argument_locations[at].flags = (uint8_t)value; break;
+    case 28: meta.argument_locations[at].registers[1] = (uint8_t)value; break;
+    case 29: meta.parameters[at].flags = (uint8_t)value; break;
+    case 30: meta.parameters[at].registers[1] = (uint8_t)value; break;
+    case 31: meta.function.preserve_vectors = (uint32_t)value; meta.function.preserve_vector_bytes = (uint8_t)at; break;
+    case 32: meta.function.preserve_mask_bytes = (uint8_t)value; break;
+    default: meta.function.interrupt = (uint8_t)value; break;
     }
     tier0_test_meta_stream(&meta);
     const bool vector = tier0_validate_accepts(&meta.function);
@@ -1509,6 +1574,584 @@ static void tier0_test_scan_metadata(Tier0TestTally* tally, uint64_t* taken)
         {
             tier0_test_meta_check(tally, objects != 0, 19, 0, registers[v], taken);
         }
+        // The frame's own fields: a guard with and without its report's symbol, the registers a call keeps and the
+        // ones the frame preserves, the vectors' transport.
+        for (uint64_t v = 0; v < 4; v += 1)
+        {
+            tier0_test_meta_check(tally, objects != 0, 23, 0, v, taken);
+            tier0_test_meta_check(tally, objects != 0, 23, 5, v, taken);
+        }
+        static const uint64_t kept[] = { 0, 1u << X86_REGISTER_R12, 1u << X86_REGISTER_R13, 1u << X86_REGISTER_R14, 1u << X86_REGISTER_R15, 1u << X86_REGISTER_RDI, 0x7000 };
+        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(kept); v += 1)
+        {
+            tier0_test_meta_check(tally, objects != 0, 24, 0, kept[v], taken);
+            tier0_test_meta_check(tally, objects != 0, 25, 0, kept[v], taken);
+        }
+        // What the frame preserves beyond general registers, each alone: vector registers (none, xmm0, xmm0 to xmm15,
+        // zmm16) with each width, the mask registers' bytes, and an interrupt's kind, which preserves.
+        static const uint64_t kept_vectors[] = { 0, 1, 0xffff, 0x10000 };
+        static const uint32_t kept_widths[] = { 0, 8, 16, 32, 64 };
+        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(kept_vectors) * BUSTER_ARRAY_LENGTH(kept_widths); v += 1)
+        {
+            tier0_test_meta_check(tally, objects != 0, 31, kept_widths[v / BUSTER_ARRAY_LENGTH(kept_vectors)], kept_vectors[v % BUSTER_ARRAY_LENGTH(kept_vectors)], taken);
+        }
+        for (uint64_t v = 0; v < 10; v += 1)
+        {
+            tier0_test_meta_check(tally, objects != 0, 32, 0, v, taken);
+        }
+        for (uint64_t v = 0; v < 4; v += 1)
+        {
+            tier0_test_meta_check(tally, objects != 0, 33, 0, v, taken);
+        }
+        static const uint64_t transports[] = { 0, 8, 16, 24, 32, 64, 128 };
+        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(transports); v += 1)
+        {
+            tier0_test_meta_check(tally, objects != 0, 26, 0, transports[v], taken);
+        }
+        // A location's flags and its second register, of each argument and parameter.
+        static const uint64_t flags[] = { 0, 1, 2, 3, 4, 8, 0x10, 0x20, 0x40, 0x80, 0x84, 0x88, 0x90, 0xff };
+        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(flags); v += 1)
+        {
+            for (uint32_t a = 0; a < BUSTER_TIER0_TEST_SCAN_ARGUMENTS; a += 1)
+            {
+                tier0_test_meta_check(tally, objects != 0, 27, a, flags[v], taken);
+            }
+            tier0_test_meta_check(tally, objects != 0, 29, 0, flags[v], taken);
+            tier0_test_meta_check(tally, objects != 0, 29, 1, flags[v], taken);
+        }
+        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(registers); v += 1)
+        {
+            for (uint32_t a = 0; a < BUSTER_TIER0_TEST_SCAN_ARGUMENTS; a += 1)
+            {
+                tier0_test_meta_check(tally, objects != 0, 28, a, registers[v], taken);
+            }
+            tier0_test_meta_check(tally, objects != 0, 30, 0, registers[v], taken);
+            tier0_test_meta_check(tally, objects != 0, 30, 1, registers[v], taken);
+        }
+    }
+}
+
+// The twins on prepared tables: the vector path takes nothing the scalar validator refuses, and where the tables are of
+// what the vector tables decide (`decided`: every table but an aggregate's location with flags or of a kind past the
+// stack's, and a result object's parts in registers with flags or of other bytes than eightbytes', long doubles' and
+// vectors'), it takes what the scalar validator takes. Returns whether the scalar validator took them.
+static bool tier0_test_meta_judge(Tier0TestTally* tally, Tier0TestMeta* meta, bool decided, uint64_t* taken, const char* what, uint64_t first, uint64_t second)
+{
+    tier0_test_meta_stream(meta);
+    const bool vector = tier0_validate_accepts(&meta->function);
+    const Tier0Check scalar = tier0_validate_scalar(&meta->function);
+    const bool valid = scalar.error == TIER0_OK;
+    taken[0] += vector ? 1 : 0;
+    taken[1] += valid ? 1 : 0;
+    tier0_test_expect(tally, !vector || valid, "validation", "records: %s (%#" PRIx64 ", %#" PRIx64 "): the vector path takes what the scalar validator refuses (%s at %u)", what, first, second,
+                      scalar.rule != 0 ? scalar.rule : "", scalar.node);
+    tier0_test_expect(tally, !decided || vector || !valid, "validation", "records: %s (%#" PRIx64 ", %#" PRIx64 "): the vector path leaves what the scalar validator takes", what, first, second);
+    return valid;
+}
+
+// A location's qword, for a failure's line.
+static uint64_t tier0_test_location_bits(AbiLocation location)
+{
+    uint64_t bits = 0;
+    memcpy(&bits, &location, sizeof(bits));
+    return bits;
+}
+
+// The aggregates' tables (#3450), which the vector tables decide 8 places and 16 calls at a time: the base tables with
+// one argument or one parameter an aggregate of each size at each location, one call's result into an object by each
+// result, the incoming variadic area's fields and the locals' roles in it, the function's own aggregate result, and
+// the frame's Swift parts.
+static void tier0_test_scan_records(Tier0TestTally* tally, uint64_t* taken)
+{
+    static const uint32_t sizes[] = { 1, 7, 8, 9, 16, 17, 24, 32, 64, 65, 1u << 16, (1u << 16) + 1 };
+    static const uint8_t firsts[] = { BUSTER_ABI_RDI, BUSTER_ABI_RSI, BUSTER_ABI_RDX, BUSTER_ABI_RAX, 13, 16, BUSTER_ABI_REGISTER_VECTOR | 0, BUSTER_ABI_REGISTER_VECTOR | 1,
+                                      BUSTER_ABI_REGISTER_VECTOR | 8, BUSTER_ABI_REGISTER_X87, BUSTER_ABI_REGISTER_NONE };
+    static const uint8_t seconds[] = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_RDI, BUSTER_ABI_RSI, BUSTER_ABI_RDX, 13, 17, BUSTER_ABI_REGISTER_VECTOR | 0, BUSTER_ABI_REGISTER_VECTOR | 1,
+                                       BUSTER_ABI_REGISTER_X87 | 1 };
+    static const uint8_t flags[] = { 0, BUSTER_ABI_FLAG_SWIFT_PAIR, BUSTER_ABI_FLAG_HIGH, BUSTER_ABI_FLAG_PACKED_I32, BUSTER_ABI_FLAG_LOW, BUSTER_ABI_FLAG_PAYLOAD, BUSTER_ABI_FLAG_FIRST,
+                                     BUSTER_ABI_FLAG_PREFIX | 8, BUSTER_ABI_FLAG_PREFIX | 16 };
+    static const uint32_t offsets[] = { 0, 4, 8, 16, 24 };
+    uint64_t shapes[2] = { 0, 0 };
+    // An argument's aggregate: call 0's first and second (beside a value in rsi, or in rdi), and call 3's only one.
+    for (uint32_t a = 0; a < BUSTER_TIER0_TEST_SCAN_ARGUMENTS; a += 1)
+    {
+        for (uint32_t s = 0; a != 2 && s < BUSTER_ARRAY_LENGTH(sizes); s += 1)
+        {
+            for (uint32_t k = 0; k <= BUSTER_ABI_LOCATION_STACK_PARTS + 1; k += 1)
+            {
+                for (uint32_t f = 0; f < BUSTER_ARRAY_LENGTH(flags); f += 1)
+                {
+                    for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(firsts) * BUSTER_ARRAY_LENGTH(seconds); r += 1)
+                    {
+                        for (uint32_t o = 0; o < BUSTER_ARRAY_LENGTH(offsets); o += 1)
+                        {
+                            // The offsets matter on the stack alone, and the registers off it: one of each elsewhere.
+                            const bool stacked = k == BUSTER_ABI_LOCATION_STACK || k == BUSTER_ABI_LOCATION_SPLIT || k == BUSTER_ABI_LOCATION_STACK_PARTS;
+                            const bool registered = k == BUSTER_ABI_LOCATION_REGISTERS || k == BUSTER_ABI_LOCATION_SPLIT || k == BUSTER_ABI_LOCATION_STACK_PARTS;
+                            // A fifth of the registers' pairs at the kinds past the stack's, which the vector tables leave.
+                            if ((stacked || o == 0) && (registered || r == 0 || r == 9) && (k <= BUSTER_ABI_LOCATION_STACK || r % 5 == 0))
+                            {
+                                Tier0TestMeta meta;
+                                tier0_test_meta_base(&meta, true);
+                                memset(meta.argument_sizes, 0, sizeof(meta.argument_sizes));
+                                meta.function.argument_sizes = meta.argument_sizes;
+                                meta.argument_sizes[a] = sizes[s];
+                                meta.argument_classes[a] = BUSTER_TYPED_CLASS_U64;
+                                meta.argument_locations[a] = (AbiLocation){
+                                    .stack_offset = offsets[o],
+                                    .registers = { firsts[r % BUSTER_ARRAY_LENGTH(firsts)], seconds[r / BUSTER_ARRAY_LENGTH(firsts)] },
+                                    .kind = (uint8_t)k,
+                                    .flags = flags[f],
+                                };
+                                // Call 0's area holds two 16-byte slots, call 3's one; a third of the cases have more.
+                                meta.calls[a < 2 ? 0 : 3].stack_bytes += (s % 3) * 16;
+                                const bool decided = flags[f] == 0 && k <= BUSTER_ABI_LOCATION_STACK;
+                                const bool valid = tier0_test_meta_judge(tally, &meta, decided, taken, "an aggregate argument's size and location",
+                                                                         (uint64_t)sizes[s] << 8 | a, tier0_test_location_bits(meta.argument_locations[a]));
+                                shapes[0] += decided && valid ? 1 : 0;
+                                // The context registers the call keeps take an aggregate of 8 bytes too.
+                                meta.function.context_call_registers = BUSTER_TIER0_CONTEXT_REGISTERS;
+                                tier0_test_meta_judge(tally, &meta, decided, taken, "an aggregate argument's size and location, the context registers kept", (uint64_t)sizes[s] << 8 | a,
+                                                      tier0_test_location_bits(meta.argument_locations[a]));
+                                // An aggregate's class is its address's, U64.
+                                meta.function.context_call_registers = 0;
+                                meta.argument_classes[a] = BUSTER_TYPED_CLASS_I64;
+                                tier0_test_expect(tally, !tier0_test_meta_judge(tally, &meta, decided, taken, "an aggregate argument of class I64", (uint64_t)sizes[s] << 8 | a,
+                                                                                tier0_test_location_bits(meta.argument_locations[a])),
+                                                  "validation", "records: an aggregate argument of class I64 is taken");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    tier0_test_expect(tally, shapes[0] != 0, "validation", "records: no aggregate argument's shape is valid");
+    // A parameter's object: parameter 0's and parameter 1's (beside a value in rdi, or on the stack), in a function
+    // with and without an incoming variadic area of 32 bytes.
+    for (uint32_t p = 0; p < 2; p += 1)
+    {
+        for (uint32_t s = 0; s < BUSTER_ARRAY_LENGTH(sizes); s += 1)
+        {
+            for (uint32_t k = 0; k <= BUSTER_ABI_LOCATION_STACK_PARTS + 1; k += 1)
+            {
+                for (uint32_t f = 0; f < BUSTER_ARRAY_LENGTH(flags); f += 1)
+                {
+                    for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(firsts) * BUSTER_ARRAY_LENGTH(seconds); r += 1)
+                    {
+                        for (uint32_t o = 0; o < BUSTER_ARRAY_LENGTH(offsets); o += 1)
+                        {
+                            const bool stacked = k == BUSTER_ABI_LOCATION_STACK || k == BUSTER_ABI_LOCATION_SPLIT || k == BUSTER_ABI_LOCATION_STACK_PARTS;
+                            const bool registered = k == BUSTER_ABI_LOCATION_REGISTERS || k == BUSTER_ABI_LOCATION_SPLIT || k == BUSTER_ABI_LOCATION_STACK_PARTS;
+                            // A fifth of the registers' pairs at the kinds past the stack's, which the vector tables leave.
+                            if ((stacked || o == 0) && (registered || r == 0 || r == 9) && (k <= BUSTER_ABI_LOCATION_STACK || r % 5 == 0))
+                            {
+                                Tier0TestMeta meta;
+                                tier0_test_meta_base(&meta, (s & 1) != 0);
+                                meta.local_classes[p] = BUSTER_TYPED_CLASS_VOID;
+                                meta.local_flags[p] = BUSTER_TYPED_LOCAL_ADDRESS_TAKEN;
+                                meta.local_sizes[p] = sizes[s];
+                                meta.local_alignments[p] = 3;
+                                meta.parameters[p] = (AbiLocation){
+                                    .stack_offset = offsets[o],
+                                    .registers = { firsts[r % BUSTER_ARRAY_LENGTH(firsts)], seconds[r / BUSTER_ARRAY_LENGTH(firsts)] },
+                                    .kind = (uint8_t)k,
+                                    .flags = flags[f],
+                                };
+                                const bool decided = flags[f] == 0 && k <= BUSTER_ABI_LOCATION_STACK;
+                                const bool valid = tier0_test_meta_judge(tally, &meta, decided, taken, "a parameter's object's size and location", (uint64_t)sizes[s] << 8 | p,
+                                                                         tier0_test_location_bits(meta.parameters[p]));
+                                shapes[1] += decided && valid ? 1 : 0;
+                                meta.incoming = (AbiCall){ .stack_bytes = 32, .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .integer_registers = 1 };
+                                meta.function.incoming_variadic = &meta.incoming;
+                                tier0_test_meta_judge(tally, &meta, decided, taken, "a parameter's object's size and location, in a variadic function", (uint64_t)sizes[s] << 8 | p,
+                                                      tier0_test_location_bits(meta.parameters[p]));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    tier0_test_expect(tally, shapes[1] != 0, "validation", "records: no parameter's object's shape is valid");
+    // A parameter's object on the stack where int32 ends: its bytes, rounded up to 8, end within it.
+    for (uint32_t v = 0; v < 2 * 3 * 2; v += 1)
+    {
+        static const uint32_t edge_sizes[] = { 1, 8, 9 };
+        Tier0TestMeta meta;
+        tier0_test_meta_base(&meta, (v & 1) != 0);
+        meta.local_classes[1] = BUSTER_TYPED_CLASS_VOID;
+        meta.local_flags[1] = BUSTER_TYPED_LOCAL_ADDRESS_TAKEN;
+        meta.local_sizes[1] = edge_sizes[v / 2 % 3];
+        meta.local_alignments[1] = 3;
+        meta.parameters[1] = (AbiLocation){ .stack_offset = 0x7ffffff8u - 8 * (v / 6), .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_STACK };
+        const bool valid = tier0_test_meta_judge(tally, &meta, true, taken, "a parameter's object where int32 ends", v, 0);
+        tier0_test_expect(tally, valid == (v / 6 == 1 && edge_sizes[v / 2 % 3] <= 8), "validation", "records: a parameter's object where int32 ends is judged by other bytes than its slots'");
+    }
+    // A call's result into an object: call 4's (no arguments) and call 0's (arguments in rdi and rsi, the first where a
+    // hidden pointer goes), into local 3 of each size, into a local that isn't an object, past the locals, and through
+    // the function's own hidden pointer.
+    static const uint8_t result_flags[] = { 0, BUSTER_ABI_FLAG_SWIFT_PAIR, BUSTER_ABI_FLAG_HIGH, BUSTER_ABI_RESULT_SWIFT_INDIRECT };
+    static const uint8_t result_parts[] = { 0, 4, 8, 16, 24, 32, 64 };
+    static const uint8_t result_firsts[] = { BUSTER_ABI_RAX, BUSTER_ABI_RDX, BUSTER_ABI_RCX, BUSTER_ABI_REGISTER_VECTOR | 0, BUSTER_ABI_REGISTER_VECTOR | 1, BUSTER_ABI_REGISTER_VECTOR | 2,
+                                             BUSTER_ABI_REGISTER_X87, BUSTER_ABI_REGISTER_NONE };
+    static const uint8_t result_seconds[] = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_RAX, BUSTER_ABI_RDX, BUSTER_ABI_REGISTER_VECTOR | 0, BUSTER_ABI_REGISTER_VECTOR | 1, BUSTER_ABI_REGISTER_X87 | 1,
+                                              BUSTER_ABI_REGISTER_X87 | 2 };
+    static const uint8_t result_rest[][2] = {
+        { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE },
+        { BUSTER_ABI_RCX, BUSTER_ABI_REGISTER_NONE },
+        { BUSTER_ABI_REGISTER_X87, BUSTER_ABI_REGISTER_NONE },
+        { BUSTER_ABI_REGISTER_VECTOR | 2, BUSTER_ABI_REGISTER_VECTOR | 3 },
+        { BUSTER_ABI_REGISTER_VECTOR | 2, BUSTER_ABI_REGISTER_NONE },
+    };
+    static const uint32_t object_sizes[] = { 1, 8, 9, 16, 17, 24, 25, 32, 33, 64, 128, 129, 256 };
+    static const uint32_t objects[] = { 1 + 3, 1 + 0, 1 + BUSTER_TIER0_TEST_SCAN_LOCALS, BUSTER_TIER0_RESULT_HIDDEN };
+    uint64_t results = 0;
+    for (uint32_t c = 0; c < 5; c += 4)
+    {
+        for (uint32_t k = 0; k < 4; k += 1)
+        {
+            for (uint32_t f = 0; f < BUSTER_ARRAY_LENGTH(result_flags); f += 1)
+            {
+                for (uint32_t b = 0; b < BUSTER_ARRAY_LENGTH(result_parts); b += 1)
+                {
+                    for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(result_firsts) * BUSTER_ARRAY_LENGTH(result_seconds) * BUSTER_ARRAY_LENGTH(result_rest); r += 1)
+                    {
+                        for (uint32_t z = 0; z < BUSTER_ARRAY_LENGTH(object_sizes) + BUSTER_ARRAY_LENGTH(objects) - 1; z += 1)
+                        {
+                            // The registers and the parts matter to a result in registers alone: one of each elsewhere.
+                            if (k == BUSTER_ABI_RESULT_REGISTERS || (r == 0 && b == 0))
+                            {
+                                const uint32_t rest = r / (BUSTER_ARRAY_LENGTH(result_firsts) * BUSTER_ARRAY_LENGTH(result_seconds));
+                                Tier0TestMeta meta;
+                                tier0_test_meta_base(&meta, true);
+                                // The function's own result through a hidden pointer, for the calls that pass it on: parameter 0 a U64 in rdi.
+                                meta.local_classes[0] = BUSTER_TYPED_CLASS_U64;
+                                meta.function.result.kind = BUSTER_ABI_RESULT_MEMORY;
+                                meta.function.hidden_size = 16;
+                                meta.function.hidden_alignment = 3;
+                                meta.call_objects[4] = 0;
+                                meta.calls[4].result.kind = BUSTER_ABI_RESULT_IGNORE;
+                                meta.calls[c].result = (AbiReturn){
+                                    .kind = (uint8_t)k,
+                                    .flags = result_flags[f],
+                                    .part_bytes = result_parts[b],
+                                    .registers = { result_firsts[r % BUSTER_ARRAY_LENGTH(result_firsts)],
+                                                   result_seconds[r / BUSTER_ARRAY_LENGTH(result_firsts) % BUSTER_ARRAY_LENGTH(result_seconds)], result_rest[rest][0], result_rest[rest][1] },
+                                };
+                                const bool sized = z < BUSTER_ARRAY_LENGTH(object_sizes);
+                                meta.call_objects[c] = sized ? objects[0] : objects[z - BUSTER_ARRAY_LENGTH(object_sizes) + 1];
+                                meta.local_sizes[3] = sized ? object_sizes[z] : 16;
+                                const AbiReturn result = meta.calls[c].result;
+                                const bool two = result.registers[2] == BUSTER_ABI_REGISTER_NONE && result.registers[3] == BUSTER_ABI_REGISTER_NONE;
+                                const bool decided = k != BUSTER_ABI_RESULT_REGISTERS || (result.flags == 0 && ((result.part_bytes == 8 && two) || tier0_vector_bytes_valid(result.part_bytes)));
+                                uint64_t bits = 0;
+                                memcpy(&bits, &result, sizeof(bits));
+                                results += tier0_test_meta_judge(tally, &meta, decided, taken, "a call's result into an object", (uint64_t)meta.local_sizes[3] << 32 | meta.call_objects[c] << 4 | c, bits) && decided ? 1 : 0;
+                                // And in a function whose own result isn't through a hidden pointer, which has none to pass on.
+                                meta.function.result.kind = BUSTER_ABI_RESULT_IGNORE;
+                                tier0_test_meta_judge(tally, &meta, decided, taken, "a call's result into an object, the function's own in no object",
+                                                      (uint64_t)meta.local_sizes[3] << 32 | meta.call_objects[c] << 4 | c, bits);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    tier0_test_expect(tally, results != 0, "validation", "records: no call's result into an object is valid");
+    // The hidden pointer's target's size and alignment, of a call that passes the function's own on; and a function
+    // whose own result is in rax, which has no pointer to pass on.
+    for (uint32_t v = 0; v < 16; v += 1)
+    {
+        Tier0TestMeta meta;
+        tier0_test_meta_base(&meta, true);
+        meta.local_classes[0] = BUSTER_TYPED_CLASS_U64;
+        meta.function.result.kind = BUSTER_ABI_RESULT_MEMORY;
+        if ((v & 8) != 0)
+        {
+            meta.function.result = (AbiReturn){
+                .kind = BUSTER_ABI_RESULT_REGISTERS,
+                .part_bytes = 8,
+                .registers = { BUSTER_ABI_RAX, BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE },
+            };
+        }
+        meta.function.hidden_size = (v & 1) != 0 ? 16 : 0;
+        meta.function.hidden_alignment = (v & 2) != 0 ? 31 : 4;
+        meta.function.result_size = (v & 4) != 0 ? 16 : 0;
+        meta.call_objects[4] = BUSTER_TIER0_RESULT_HIDDEN;
+        tier0_test_expect(tally, tier0_test_meta_judge(tally, &meta, true, taken, "the hidden pointer's target", v, 0) == (v == 1), "validation",
+                          "records: a call through the function's own hidden pointer, case %u, is %s", v, v == 1 ? "refused" : "taken");
+    }
+    // The incoming variadic area: its counts, alignment and bytes, the locals' roles in it and the stack parameter inside it.
+    static const uint8_t roles[] = { 0, BUSTER_TYPED_LOCAL_VA_LIST, BUSTER_TYPED_LOCAL_REGISTER_SAVE_AREA, BUSTER_TYPED_LOCAL_OVERFLOW_ARG_AREA,
+                                     BUSTER_TYPED_LOCAL_VA_LIST | BUSTER_TYPED_LOCAL_REGISTER_SAVE_AREA, BUSTER_TYPED_LOCAL_ADDRESS_ONLY };
+    static const uint32_t areas[] = { 0, 8, 12, 16, 32, 1u << 31 };
+    static const uint8_t area_alignments[] = { 3, 4, 5, 30, 31 };
+    for (uint32_t v = 0; v < 2 * BUSTER_ARRAY_LENGTH(roles) * BUSTER_ARRAY_LENGTH(areas) * BUSTER_ARRAY_LENGTH(area_alignments) * 9; v += 1)
+    {
+        uint32_t rest = v;
+        const bool variadic = rest % 2 != 0;
+        rest /= 2;
+        const uint8_t role = roles[rest % BUSTER_ARRAY_LENGTH(roles)];
+        rest /= BUSTER_ARRAY_LENGTH(roles);
+        const uint32_t area = areas[rest % BUSTER_ARRAY_LENGTH(areas)];
+        rest /= BUSTER_ARRAY_LENGTH(areas);
+        const uint8_t alignment = area_alignments[rest % BUSTER_ARRAY_LENGTH(area_alignments)];
+        rest /= BUSTER_ARRAY_LENGTH(area_alignments);
+        Tier0TestMeta meta;
+        tier0_test_meta_base(&meta, (v & 4) != 0);
+        meta.incoming = (AbiCall){
+            .stack_bytes = area,
+            .stack_alignment_log2 = alignment,
+            .integer_registers = (uint8_t)(5 + rest % 3),
+            .vector_registers = (uint8_t)(7 + rest / 3),
+        };
+        meta.function.incoming_variadic = variadic ? &meta.incoming : 0;
+        // Local 6 is a U64 past the parameters, its address taken.
+        meta.local_flags[6] = (uint8_t)(BUSTER_TYPED_LOCAL_ADDRESS_TAKEN | role);
+        tier0_test_meta_judge(tally, &meta, true, taken, "the incoming variadic area and a local's role", v, 0);
+    }
+    // The function's own aggregate result: in registers by each result, and through a hidden pointer that parameter 0
+    // brings; and what a Swift asynchronous function pops, its Swift error parameter and its indirect result's rax.
+    uint64_t long_doubles = 0;
+    for (uint32_t k = 0; k < 4; k += 1)
+    {
+        for (uint32_t b = 0; b < BUSTER_ARRAY_LENGTH(result_parts); b += 1)
+        {
+            for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(result_firsts) * BUSTER_ARRAY_LENGTH(result_seconds); r += 1)
+            {
+                for (uint32_t z = 0; z < 5; z += 1)
+                {
+                    Tier0TestMeta meta;
+                    tier0_test_meta_base(&meta, (r & 1) != 0);
+                    meta.local_classes[0] = BUSTER_TYPED_CLASS_U64;
+                    meta.function.result = (AbiReturn){
+                        .kind = (uint8_t)k,
+                        .part_bytes = result_parts[b],
+                        .registers = { result_firsts[r % BUSTER_ARRAY_LENGTH(result_firsts)], result_seconds[r / BUSTER_ARRAY_LENGTH(result_firsts)], BUSTER_ABI_REGISTER_NONE,
+                                       BUSTER_ABI_REGISTER_NONE },
+                    };
+                    meta.function.result_size = z * 8;
+                    uint64_t bits = 0;
+                    memcpy(&bits, &meta.function.result, sizeof(bits));
+                    // One long double's value in st0 (which the function's stream returns then) is a result too.
+                    const bool own = tier0_test_meta_judge(tally, &meta, true, taken, "the function's own result", z * 8, bits);
+                    long_doubles += own && k == BUSTER_ABI_RESULT_REGISTERS && z == 0 && meta.function.result.registers[0] == BUSTER_ABI_REGISTER_X87 ? 1 : 0;
+                    // The hidden pointer's parameter anywhere but in its register, or not a U64.
+                    meta.parameters[0].registers[0] = BUSTER_ABI_RSI;
+                    tier0_test_meta_judge(tally, &meta, true, taken, "the function's own result, parameter 0 in rsi", z * 8, bits);
+                    meta.parameters[0].registers[0] = BUSTER_ABI_RDI;
+                    meta.local_classes[0] = BUSTER_TYPED_CLASS_I64;
+                    tier0_test_meta_judge(tally, &meta, true, taken, "the function's own result, parameter 0 an I64", z * 8, bits);
+                    meta.local_classes[0] = BUSTER_TYPED_CLASS_U64;
+                    // The hidden pointer's parameter on the stack, its register's number still in its location, and no
+                    // parameter at all.
+                    meta.parameters[0].kind = BUSTER_ABI_LOCATION_STACK;
+                    meta.parameters[0].stack_offset = 8;
+                    tier0_test_meta_judge(tally, &meta, true, taken, "the function's own result, parameter 0 on the stack", z * 8, bits);
+                    meta.parameters[0].kind = BUSTER_ABI_LOCATION_REGISTERS;
+                    meta.parameters[0].stack_offset = 0;
+                    meta.function.parameter_count = 0;
+                    tier0_test_meta_judge(tally, &meta, true, taken, "the function's own result, no parameters", z * 8, bits);
+                }
+            }
+        }
+    }
+    tier0_test_expect(tally, long_doubles != 0, "validation", "records: no function with x87 returns a long double in st0");
+    uint64_t object_pops = 0;
+    uint64_t error_parameters = 0;
+    uint64_t error_locals = 0;
+    uint64_t variadic_pops = 0;
+    for (uint32_t v = 0; v < 4 * 5 * 4 * 2; v += 1)
+    {
+        Tier0TestMeta meta;
+        tier0_test_meta_base(&meta, (v & 1) != 0);
+        // What the function pops, with its stack parameter at each slot.
+        meta.function.result.callee_pop_slots = (uint8_t)(v % 4);
+        meta.parameters[1].stack_offset = 8 * (v / 4 % 5);
+        // The Swift error parameter: none, parameter 1 (on the stack: not in r12), parameter 2 (in r12 below), past them.
+        meta.function.swift_error_parameter = v / 20 % 4;
+        meta.function.parameter_count = 3;
+        meta.local_classes[2] = BUSTER_TYPED_CLASS_U64;
+        meta.local_flags[2] = BUSTER_TYPED_LOCAL_ADDRESS_TAKEN;
+        AbiLocation parameters[4] = {
+            meta.parameters[0],
+            meta.parameters[1],
+            // A register's location has no slot, whatever its offset says.
+            { .stack_offset = 64, .registers = { (uint8_t)(v / 80 != 0 ? BUSTER_ABI_R12 : BUSTER_ABI_RSI), BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS },
+            // Past the parameters: no parameter's location.
+            { .registers = { BUSTER_ABI_R12, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS },
+        };
+        meta.function.parameters = parameters;
+        const bool swift = tier0_test_meta_judge(tally, &meta, true, taken, "a Swift function's pops and error parameter", v, 0);
+        error_parameters += swift && meta.function.swift_error_parameter == 3 ? 1 : 0;
+        // In a variadic function, which pops nothing: the same tables with an incoming area that holds the parameters.
+        meta.incoming = (AbiCall){ .stack_bytes = 64, .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2 };
+        meta.function.incoming_variadic = &meta.incoming;
+        const bool variadic = tier0_test_meta_judge(tally, &meta, true, taken, "a Swift function's pops in a variadic function", v, 0);
+        tier0_test_expect(tally, !variadic || meta.function.result.callee_pop_slots == 0, "validation", "records: a variadic function that pops, case %u, is taken", v);
+        variadic_pops += variadic ? 1 : 0;
+        meta.function.incoming_variadic = 0;
+        if (meta.function.swift_error_parameter == 3 && v / 80 != 0)
+        {
+            // The error parameter on the stack, r12's number still in its location.
+            parameters[2].kind = BUSTER_ABI_LOCATION_STACK;
+            parameters[2].stack_offset = 48;
+            tier0_test_meta_judge(tally, &meta, true, taken, "a Swift error parameter on the stack", v, 0);
+            parameters[2].kind = BUSTER_ABI_LOCATION_REGISTERS;
+            parameters[2].stack_offset = 64;
+        }
+        if (meta.function.swift_error_parameter == 3)
+        {
+            // The error parameter of another class, and without its address taken.
+            meta.local_classes[2] = BUSTER_TYPED_CLASS_I64;
+            tier0_test_meta_judge(tally, &meta, true, taken, "a Swift error parameter that is an I64", v, 0);
+            meta.local_classes[2] = BUSTER_TYPED_CLASS_U64;
+            meta.local_flags[2] = 0;
+            tier0_test_meta_judge(tally, &meta, true, taken, "a Swift error parameter whose address isn't taken", v, 0);
+            meta.local_flags[2] = BUSTER_TYPED_LOCAL_ADDRESS_TAKEN;
+        }
+        if (meta.function.swift_error_parameter == 3 && (v & 1) == 0)
+        {
+            // And a local past the parameters as the error parameter: local 3, a U64 with its address taken here, where
+            // the locations' array goes on with r12.
+            meta.local_classes[3] = BUSTER_TYPED_CLASS_U64;
+            meta.local_flags[3] = BUSTER_TYPED_LOCAL_ADDRESS_TAKEN;
+            meta.local_sizes[3] = 0;
+            meta.local_alignments[3] = 0;
+            meta.function.swift_error_parameter = 4;
+            parameters[2].registers[0] = BUSTER_ABI_RSI;
+            tier0_test_meta_judge(tally, &meta, true, taken, "a Swift error parameter past the parameters", v, 0);
+            // The same tables without an error parameter are a function's.
+            meta.function.swift_error_parameter = 0;
+            error_locals += tier0_test_meta_judge(tally, &meta, true, taken, "a Swift function's pops, local 3 a U64", v, 0) ? 1 : 0;
+            parameters[2].registers[0] = (uint8_t)(v / 80 != 0 ? BUSTER_ABI_R12 : BUSTER_ABI_RSI);
+            meta.function.swift_error_parameter = 3;
+            meta.local_classes[3] = tier0_test_scan_local_classes[3];
+            meta.local_flags[3] = tier0_test_scan_local_flags[3];
+            meta.local_sizes[3] = tier0_test_scan_local_sizes[3];
+            meta.local_alignments[3] = tier0_test_scan_local_alignments[3];
+        }
+        // Its stack parameter an object of 24 bytes: what the function pops reaches the object's end.
+        const uint8_t value_class = meta.local_classes[1];
+        const uint8_t value_flags = meta.local_flags[1];
+        meta.local_classes[1] = BUSTER_TYPED_CLASS_VOID;
+        meta.local_flags[1] = BUSTER_TYPED_LOCAL_ADDRESS_TAKEN;
+        meta.local_sizes[1] = 24;
+        meta.local_alignments[1] = 3;
+        object_pops += tier0_test_meta_judge(tally, &meta, true, taken, "a Swift function's pops, its stack parameter an object", v, 0) ? 1 : 0;
+        meta.local_classes[1] = value_class;
+        meta.local_flags[1] = value_flags;
+        meta.local_sizes[1] = 0;
+        meta.local_alignments[1] = 0;
+        // A Swift indirect result's pointer, parameter 0's, in rax.
+        meta.function.swift_error_parameter = 0;
+        meta.function.result.callee_pop_slots = 0;
+        meta.function.result.kind = BUSTER_ABI_RESULT_MEMORY;
+        meta.function.result.flags = (v & 2) != 0 ? BUSTER_ABI_RESULT_SWIFT_INDIRECT : 0;
+        meta.local_classes[0] = BUSTER_TYPED_CLASS_U64;
+        parameters[0].registers[0] = (v & 4) != 0 ? BUSTER_ABI_RAX : BUSTER_ABI_RDI;
+        parameters[2].registers[0] = (v & 8) != 0 ? BUSTER_ABI_RAX : BUSTER_ABI_RSI;
+        tier0_test_meta_judge(tally, &meta, true, taken, "a Swift indirect result's pointer in rax", v, 0);
+    }
+    tier0_test_expect(tally, object_pops != 0, "validation", "records: no Swift function pops its object parameter's slots");
+    tier0_test_expect(tally, error_parameters != 0 && error_locals != 0, "validation", "records: no Swift function has an error parameter in r12 (%" PRIu64 "), or none is valid without one (%" PRIu64 ")",
+                      error_parameters, error_locals);
+    tier0_test_expect(tally, variadic_pops != 0, "validation", "records: no variadic function with the Swift fixture's parameters is valid");
+    // A packed i32's 4-byte slot, and a prefix's flags, which are its bytes: a value's 8-byte slot. In an area of 8
+    // bytes at offset 4 the first fits, the second doesn't.
+    for (uint32_t v = 0; v < 2 * 4 * 3; v += 1)
+    {
+        static const uint8_t slot_flags[] = { 0, BUSTER_ABI_FLAG_PACKED_I32, BUSTER_ABI_FLAG_PREFIX | BUSTER_ABI_FLAG_PACKED_I32, BUSTER_ABI_FLAG_PREFIX | 4 };
+        Tier0TestMeta meta;
+        tier0_test_meta_base(&meta, (v & 1) != 0);
+        meta.calls[3].stack_bytes = 8;
+        meta.argument_locations[3] = (AbiLocation){ .stack_offset = 4 * (v / 8), .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_STACK, .flags = slot_flags[v / 2 % 4] };
+        meta.argument_classes[3] = BUSTER_TYPED_CLASS_I32;
+        tier0_test_meta_judge(tally, &meta, true, taken, "a value's slot by its flags", v, 0);
+        meta.parameters[1] = meta.argument_locations[3];
+        meta.incoming = (AbiCall){ .stack_bytes = 8, .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2 };
+        meta.function.incoming_variadic = &meta.incoming;
+        tier0_test_meta_judge(tally, &meta, true, taken, "a parameter's slot by its flags", v, 0);
+    }
+    printf("records: valid and decided by the vector tables, %" PRIu64 " aggregate arguments' shapes, %" PRIu64 " parameters' objects' and %" PRIu64 " results into objects\n", shapes[0], shapes[1],
+           results);
+}
+
+// A call of 20 arguments, more than one vector of the places' lanes: values in registers and on the stack, and with
+// `records` aggregates among them, each pair of them in one register (which no call may have) across the vectors.
+static void tier0_test_scan_wide_call(Tier0TestTally* tally, uint64_t* taken)
+{
+    enum { ARGUMENTS = 20 };
+    static const uint8_t wide_registers[] = { BUSTER_ABI_RDI, BUSTER_ABI_RSI, BUSTER_ABI_RDX, BUSTER_ABI_RCX, BUSTER_ABI_R8, BUSTER_ABI_REGISTER_VECTOR | 0, BUSTER_ABI_REGISTER_VECTOR | 1 };
+    for (uint32_t records = 0; records < 2; records += 1)
+    {
+        for (uint32_t i = 0; i < ARGUMENTS; i += 1)
+        {
+            for (uint32_t j = 0; j < ARGUMENTS; j += 1)
+            {
+                for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(wide_registers) * BUSTER_ARRAY_LENGTH(wide_registers); r += 1)
+                {
+                    Tier0TestMeta meta;
+                    tier0_test_meta_base(&meta, false);
+                    AbiLocation locations[ARGUMENTS];
+                    uint8_t classes[ARGUMENTS];
+                    uint32_t sizes[ARGUMENTS];
+                    static const uint32_t first[BUSTER_TIER0_TEST_SCAN_CALLS] = { 0, 0, 0, 0, 0, 0 };
+                    uint32_t counts[BUSTER_TIER0_TEST_SCAN_CALLS] = { ARGUMENTS, 0, 0, 0, 0, 0 };
+                    for (uint32_t a = 0; a < ARGUMENTS; a += 1)
+                    {
+                        locations[a] = (AbiLocation){ .stack_offset = 8 * a, .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_STACK };
+                        classes[a] = BUSTER_TYPED_CLASS_U64;
+                        sizes[a] = 0;
+                    }
+                    // Argument i in one register (an aggregate of 8 bytes, or a value), argument j in two (an aggregate of 16, its
+                    // second in r8, which i's may be too), or as i is.
+                    const uint8_t one = wide_registers[r % BUSTER_ARRAY_LENGTH(wide_registers)];
+                    const uint8_t other = wide_registers[r / BUSTER_ARRAY_LENGTH(wide_registers)];
+                    const bool floating = (one & BUSTER_ABI_REGISTER_VECTOR) != 0;
+                    locations[i] = (AbiLocation){ .registers = { one, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS };
+                    sizes[i] = records != 0 && (i & 1) != 0 ? 8 : 0;
+                    classes[i] = sizes[i] == 0 && floating ? BUSTER_TYPED_CLASS_F64 : BUSTER_TYPED_CLASS_U64;
+                    if (j != i)
+                    {
+                        const bool pair = records != 0 && (j & 1) == 0;
+                        locations[j] = (AbiLocation){ .registers = { other, pair ? BUSTER_ABI_R8 : BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS };
+                        sizes[j] = pair ? 16 : 0;
+                        classes[j] = !pair && (other & BUSTER_ABI_REGISTER_VECTOR) != 0 ? BUSTER_TYPED_CLASS_F64 : BUSTER_TYPED_CLASS_U64;
+                    }
+                    meta.calls[0].stack_bytes = 8 * ARGUMENTS;
+                    Tier0Function* function = &meta.function;
+                    function->call_first = first;
+                    function->call_argument_counts = counts;
+                    function->argument_locations = locations;
+                    function->argument_classes = classes;
+                    function->argument_sizes = records != 0 ? sizes : 0;
+                    function->argument_count = ARGUMENTS;
+                    // The stream: the arguments' values, the call, its result discarded, the return.
+                    Tier0TestStream stream = { .kinds = meta.kinds, .classes = meta.classes, .values = meta.values, .count = 0, .capacity = 64 };
+                    for (uint32_t a = 0; a < ARGUMENTS; a += 1)
+                    {
+                        tier0_test_stream_add(&stream, BUSTER_TYPED_CONST, classes[a], 0);
+                    }
+                    tier0_test_stream_add(&stream, BUSTER_TYPED_CALL, BUSTER_TYPED_CLASS_I64, 0);
+                    tier0_test_stream_add(&stream, BUSTER_TYPED_DISCARD, BUSTER_TYPED_CLASS_I64, 0);
+                    tier0_test_stream_add(&stream, BUSTER_TYPED_RETURN, BUSTER_TYPED_CLASS_VOID, 0);
+                    function->count = stream.count;
+                    const bool vector = tier0_validate_accepts(function);
+                    const bool valid = tier0_validate_scalar(function).error == TIER0_OK;
+                    taken[0] += vector ? 1 : 0;
+                    taken[1] += valid ? 1 : 0;
+                    tier0_test_expect(tally, vector == valid, "validation", "a call of %u arguments (%s), arguments %u and %u in registers %#x and %#x: the vector path %s, the scalar validator %s",
+                                      (uint32_t)ARGUMENTS, records != 0 ? "aggregates among them" : "values", i, j, one, other, vector ? "takes it" : "leaves it", valid ? "takes it" : "refuses it");
+                    // Each argument's registers its own: j's two differ from each other and from i's.
+                    const bool second_taken = records != 0 && (j & 1) == 0 && (one == BUSTER_ABI_R8 || other == BUSTER_ABI_R8);
+                    tier0_test_expect(tally, valid == (i == j || (one != other && !second_taken)), "validation", "a call of %u arguments (%s), arguments %u and %u in registers %#x and %#x: %s",
+                                      (uint32_t)ARGUMENTS, records != 0 ? "aggregates among them" : "values", i, j, one, other, valid ? "taken" : "refused");
+                }
+            }
+        }
     }
 }
 
@@ -1544,6 +2187,8 @@ static void tier0_test_validation(Tier0TestTally* tally)
         tier0_test_scan_large(tally, &stream, &arena, 200, 200, taken);
         tier0_test_scan_large(tally, &stream, &arena, 100, 100, taken);
         tier0_test_scan_metadata(tally, taken);
+        tier0_test_scan_records(tally, taken);
+        tier0_test_scan_wide_call(tally, taken);
         tier0_test_scan_asm(tally, &stream, guard, taken);
     }
     if (pages != MAP_FAILED)

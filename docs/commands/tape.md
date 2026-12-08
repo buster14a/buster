@@ -28,8 +28,9 @@ whole compiler, none built.
   lexer, names, directives, macros, includes).
 - `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_f80.c`,
   `c_tape_types.c`, `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
-  `c_tape_cleanup.c` (the cleanup attribute) and `c_tape_builtins.c` (the builtins bound where they are first named)
-  are parts of it ([Builtins and attributes](#builtins-and-attributes-3817)).
+  `c_tape_cleanup.c` (the cleanup attribute), `c_tape_builtins.c` (the builtins bound where they are first named)
+  and `c_tape_pretty.c` (`__PRETTY_FUNCTION__`'s signature, spelled from the definition's tokens, #4345) are parts
+  of it ([Builtins and attributes](#builtins-and-attributes-3817)).
 - `c_tape_pipe.c` is the pipe: the front on a thread of its own and the
   generator's view of its windows, where a compile asks for it (`--tape-pipe`).
   The generator then reads the pipe's view of the tape, whose own identifier
@@ -972,7 +973,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 720 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 724 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`) compiles every C file
@@ -983,10 +984,13 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write printing what the full pipeline prints; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 0 and 720 (567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
+  files") holds `tests/` at 0 and 724 (567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
   pragmas and the fixtures merged meanwhile took 39, 639 until #4248's pack, eval_method, `__builtin_constant_p` and
   weak alias forms took 12, 651 before #4403's two said units, 653 until #4383, whose catalog's silent library
-  declarations it took with the units written since, 673 until the units written since then took 33, 706 until #4351's attribute units, and 720 now, 11 of them #4293's writing fortify fixtures) and c-testsuite's programs at 0 and 197: since step 1's checks
+  declarations it took with the units written since, 673 until the units written since then took 33, 706 until #4351's
+  attribute units, 709 after them, 711 with #4377's atomic-alignment units `void-pointer-cast.c` and
+  `cas16-aligned-list.c`, in 5,715 files, and 713 with #4345's two, its `tests/tape/pretty-function/signatures.c`
+  among them, and 724 now, 11 of them #4293's writing fortify fixtures) and c-testsuite's programs at 0 and 197: since step 1's checks
   (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
@@ -1013,7 +1017,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 719 and 1 (705 until #4351's attribute units; an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 723 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two; an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
   and 197 (with `-g --tape` too; 198 until #4383's `00025.c` left, as above), musl's `src/` at 0 and 1,372 with its
   build's options (1,153 silent units and the 219 whose `-S` says what their `-c` says, #4403), and SQLite's
@@ -1533,22 +1537,6 @@ is one test where the code is hot, without a branch inside, and a cold function 
   decoded for its mark), and the message's loop, the section's, visibility's and alias's readers and
   `tape_cc_skip_parens` (every other attribute's arguments) test it with the prefix (`tape_cc_unevaluated_string`):
   a string inside an attribute's expression is evaluated by clang and leaves for nothing.
-- **Attributes' arguments and subjects** (#4351): the reader checks what it can at the attribute
-  (`tape_cc_attribute_indices`, `_sentinel`, `_no_sanitize`): `unused`, `noinline`, `hot` and the other attributes
-  without arguments given some, `alloc_size` with no index or more than two, `sentinel`'s negative position,
-  `no_sanitize` without strings (errors); a sanitizer outside clang's (`-Wunknown-sanitizers`) and GCC's `access` and
-  `optimize` (`-Wunknown-attributes`), without `-w`. What clang refuses of the declaration rides on its flags
-  (`BUSTER_TAPE_ATTR_REFUSED`, one test a declarator) to the cold `tape_cc_attribute_refusals`, asked before #4344's
-  warnings (`tape_cc_attribute_subject`, which also takes `hot`, `cold` and `no_sanitize` as a function's): `hot`
-  beside `cold`; `error`, `warning`, `alloc_size`, `alloc_align` or `format_arg` on anything but a function;
-  `unavailable` on anything but a function; `alloc_size`'s and `alloc_align`'s parameters past the function's or not
-  integers, or a result that isn't a pointer; `format_arg`'s parameter or result not a pointer to a character. (A
-  format's archetype and indices are #4343's and #4344's.) A record's own attributes leave for a mode, `flatten` or any of those;
-  a `mode` whose kind isn't its type's (`int` with `DF`, `double` with `SI`, a pointer's; `BUSTER_TAPE_MODE_FLOAT`) leaves; and an alias of
-  a function by an object or of an object by a function leaves where the object writer finds its target. Wider: such
-  an attribute on a pointer to a function, a variadic or unprototyped function's indices, an unused unavailable
-  object, `no_sanitize` on any variable, and every sanitizer the list doesn't hold leave. Raw system-header functions'
-  attributes are skipped, as before.
 - **Visibility again**: a visibility attribute unlike an earlier declaration's own (`default` after `hidden` too) is
   clang's error; `internal` is `hidden`'s to clang and to the object. The attribute's reader marks every visibility
   (`BUSTER_TAPE_ATTR_VISIBILITY`, `default` too) and `tape_cc_global_symbol` keeps on the symbol that one was given
@@ -1741,7 +1729,16 @@ is one test where the code is hot, without a branch inside, and a cold function 
   RAD Debugger's unity builds are, keep their aligned atomics on the path
   (`tests/tape/atomic-alignment/pack-elsewhere.c`, `unaligned-read-elsewhere.c`), as do byte atomics in packed
   records. The full pipeline owns precise alignment checks and its existing refusal of operations that would need
-  libatomic.
+  libatomic. An atomic builtin's object argument cast to a wider or more aligned pointee (`(long *)&i`) counts as an
+  underaligned access for it (#4377). A void pointer's, a qualifier's or a typedef's retyping counts nothing, nor do
+  casts of a compare-exchange's expected and desired pointers, which clang doesn't judge. A record's object isn't
+  judged either: the path doesn't carry the alignment of the container a member's address came from, as the RAD
+  Debugger's lnk.c compare-exchanges a union in an `AlignType(16)` list as `__int128`
+  (`tests/tape/atomic-alignment/cas16-aligned-list.c`), so there it is narrower than clang's warning, as before
+  #4377. The value-taking atomic builtins take
+  the path only for an integer object and an integer value: a pointer object leaves, and so does a store of a
+  non-integer. A pointer object's store takes the path only for a pointer value, converted to the object's type by
+  the assignment's checks: an incompatible pointer is clang's diagnostic and leaves (#4377, `tests/tape/atomic-typing/`).
 - **Aligned typedefs below their types' alignment** (#4329): `aligned(N)` on a typedef lowers the alignment for the
   typedef's name, as clang does (on a declaration only `packed` lowers it): xxHash's unaligned-read typedefs and the
   intrinsics headers' `__m128_u` family. The name is given a view of its type (`tape_cc_aligned_view`, cold): a copy

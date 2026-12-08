@@ -14,6 +14,8 @@
 # Refresh it as that guide says when compiles' code moves. Edited by hand since (#2924): branch sizing's run lost its
 # scalar path and Clang inlines it into size_branches, so the checker unit's entry names size_branches, and
 # branch_sizing_run after it for a build that keeps the run out of line.
+# And (#3450) the vector validator's tables are out of line: tier0_scan_tables and the functions it calls follow
+# tier0_validate_accepts, which held them inlined; unlisted, the 9700X's build had them in .text, 17 MB away.
 # start-order: 1019114 addresses, 0 of them in no function; 1162 local functions of main.c's units (4168 KB) and 279 by name (184 KB)
 main.c tokenize_with_flags
 main.c lane_threads_report
@@ -818,6 +820,11 @@ main_unit_checker.c check_control_fold_truth
 main_unit_checker.c check_control_mark
 main_unit_checker.c check_lower_fold_conversion
 main_unit_checker.c tier0_validate_accepts
+main_unit_checker.c tier0_scan_tables
+main_unit_checker.c tier0_scan_parameter_places
+main_unit_checker.c tier0_scan_record_arguments
+main_unit_checker.c tier0_scan_result_objects
+main_unit_checker.c tier0_preserve_valid
 main_unit_checker.c check_warning_set_add
 main_unit_checker.c check_common_operand_mask
 main_unit_checker.c check_warning_append
