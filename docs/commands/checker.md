@@ -1165,13 +1165,13 @@ scalar/vector comparisons.
 | `integer-extension-sources` | 13 | Stages each source as `oracle.c` |
 | `context-selections` | 8 | Stages each source as `selection-N.c` |
 | `atomic-vector-constraints` | 2 | Individual Clang and checker runs |
-| `function-name-objects` | 20 | `FILE.c.expected` supplies the plain name and pretty signature on two newline-terminated lines |
+| `function-name-objects` | 25 | `FILE.c.expected` supplies the plain name and pretty signature on two newline-terminated lines |
 
 Add an ordinary regression by adding a catalog row and its files. In suites
 with generators or independently modeled inputs, the FILE column can also name
 a C-defined `@name`. Each binding must occur exactly once. Generated inputs
 stay at the catalog positions the original oracle used. The deep function-name
-case still follows the 20 ordinary cases. The integer fold operation/operand
+case still follows the 25 ordinary cases. The integer fold operation/operand
 model and its generated expected bits remain in the integer checker.
 
 `tests/checker/overload-placeholders` (#2935) is a warning catalog of
