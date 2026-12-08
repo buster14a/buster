@@ -19649,7 +19649,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !node_bodies &&
             !node_window && !node_window_constants && !node_window_assignments && !default_path_checked &&
             attested_memo == NULL && command_attested != CHECK_ATTESTED_MODE_VERIFY &&
-            !options.dependencies.only && !options.show_includes && !options.no_external_files && !options.assembly &&
+            !options.dependencies.only && !options.show_includes && !options.no_external_files &&
             !options.system_header_warnings && check_driver_tape_warnings(&options) &&
             !command.warning_errors && command.return_error == 0 && !id_ordered &&
             !worker_budget_seen && !worker_budget.dry_run &&
@@ -19658,17 +19658,18 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !lanes->tier0_no_inline && !lanes->tier0_no_hold && !lanes->tier0_inline_shapes &&
             lanes->helper_forms == 0 && getenv("BUSTER_TEST_NODE_BODIES") == NULL &&
             !selection_census && !branch_truth_census && !provisional_selection && !windowed_loop && !shared_parts && !helper_report &&
-            !options.predefines.common && !options.predefines.short_wchar &&
+            !options.predefines.common &&
             predefines_default_visibility(&options.predefines) == BUSTER_PREDEFINES_VISIBILITY_DEFAULT &&
             predefines_stack_guard(&options.predefines) == BUSTER_PREDEFINES_SSP_OFF &&
-            predefines_frame_pointer(&options.predefines) == BUSTER_PREDEFINES_FRAME_POINTER_NONE &&
             !predefines_stack_clash(&options.predefines) &&
-            options.predefines.patchable_function_entry == NULL && options.predefines.sanitizers == 0 &&
-            !options.predefines.sanitize_coverage && !options.predefines.openmp && !options.predefines.blocks &&
+            options.predefines.patchable_function_entry == NULL &&
             options.predefines.cf_protection == 0 &&
-            request.function_sections == NULL && request.data_sections == NULL &&
-            request.short_enums == NULL && request.packed_bare == NULL && request.packed_value == NULL &&
             options.language.standard >= 1999 && !predefines_gnu_inline(&options.predefines, options.language);
+        // (#4251: a command reaches this only once check_request_refusal has accepted it, which refuses, wherever code is
+        // emitted, the sanitizers, coverage, OpenMP, -fblocks, -ffunction-sections, -fdata-sections, -fshort-enums,
+        // -fpack-struct and -fshort-wchar: none of them is a term here. -fno-omit-frame-pointer isn't either: the path's
+        // every function keeps rbp as its frame's pointer (tape_cc_function's prologue), whatever the option says. Nor
+        // is an assembly unit: a single input goes to the path only as C, and each of several by its own kind.)
         // (--lanes N asks for one unit's compile on N lanes, the full pipeline's; of several units it is how many compile
         // at once, by either path.)
         const bool tape_single = tape_command && input_count == 1 && !mixed_inputs && input_kinds[0].kind == CHECK_DRIVER_INPUT_C &&

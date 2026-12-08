@@ -7961,6 +7961,138 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
     return ok;
 }
 
+// The driver's gate (#4251): the options it no longer names. The instrumentation and layout options check_request_refusal
+// refuses where code is emitted are refused before the gate, by either path: no object, no reason in the log. A command
+// with -fno-omit-frame-pointer (or -mno-omit-leaf-frame-pointer) is the path's, whose every function begins with
+// push rbp; mov rbp, rsp, as the option asks, and runs. A C unit after an assembler-with-cpp one is the path's too.
+static bool tape_test_gate_options(TapeTestPaths* paths, const char* tape_log)
+{
+    static const struct
+    {
+        const char* name;
+        const char* options[2];
+        bool written;
+    } cases[] = {
+        { "-fsanitize=address", { "-fsanitize=address", NULL }, false },
+        { "-fsanitize=undefined", { "-fsanitize=undefined", NULL }, false },
+        { "-fsanitize-coverage=trace-pc", { "-fsanitize-coverage=trace-pc", NULL }, false },
+        { "-fopenmp", { "-fopenmp", NULL }, false },
+        { "-fopenmp-simd", { "-fopenmp-simd", NULL }, false },
+        { "-fblocks", { "-fblocks", NULL }, false },
+        { "-ffunction-sections", { "-ffunction-sections", NULL }, false },
+        { "-fdata-sections", { "-fdata-sections", NULL }, false },
+        { "-fshort-enums", { "-fshort-enums", NULL }, false },
+        { "-fpack-struct", { "-fpack-struct", NULL }, false },
+        { "-fpack-struct=2", { "-fpack-struct=2", NULL }, false },
+        { "-fshort-wchar", { "-fshort-wchar", NULL }, false },
+        { "-fno-omit-frame-pointer", { "-fno-omit-frame-pointer", NULL }, true },
+        { "-fomit-frame-pointer -mno-omit-leaf-frame-pointer", { "-fomit-frame-pointer", "-mno-omit-leaf-frame-pointer" }, true },
+        { "-fsanitize=address -fno-sanitize=address", { "-fsanitize=address", "-fno-sanitize=address" }, true },
+        { "-ffunction-sections -fno-function-sections", { "-ffunction-sections", "-fno-function-sections" }, true },
+    };
+    static const char source[] = "static int leaf(int a) { return a + 1; }\nlong run(long x) { return leaf((int)x) + 4; }\n";
+    bool ok = true;
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[8] = { (char*)"buster", (char*)"-c" };
+        uint32_t count = 2;
+        for (uint32_t o = 0; o < 2 && cases[i].options[o] != NULL; o += 1)
+        {
+            arguments[count++] = (char*)cases[i].options[o];
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        int status = -1;
+        if (tape_test_write(paths->source, source, sizeof(source) - 1))
+        {
+            fflush(stderr);
+            const int saved = dup(2);
+            const int quiet = open("/dev/null", O_WRONLY);
+            if (saved >= 0 && quiet >= 0 && dup2(quiet, 2) == 2)
+            {
+                status = tape_test_driver(arguments, (int)count, tape_log);
+                (void)dup2(saved, 2);
+            }
+            if (saved >= 0)
+            {
+                close(saved);
+            }
+            if (quiet >= 0)
+            {
+                close(quiet);
+            }
+        }
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        // Both functions' frames: push rbp; mov rbp, rsp at each one's start (leaf's at 0, run's at 16 or past).
+        static const uint8_t frame[] = { 0x55, 0x48, 0x89, 0xe5 };
+        const uint8_t* const first = by_tape ? memmem(object, (size_t)size, frame, sizeof(frame)) : NULL;
+        const uint8_t* const second = first != NULL ? memmem(first + 1, (size_t)(object + size - first - 1), frame, sizeof(frame)) : NULL;
+        bool passed = cases[i].written ? status == 0 && by_tape && lines == 0 && second != NULL : status != 0 && object == NULL && lines == 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: the gate's options, %s: status %d, the object %s, %u lines of the tape path's reasons%s\n", cases[i].name, status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, by_tape && second == NULL ? ", without two rbp frames" : "");
+        }
+        else if (cases[i].written)
+        {
+            passed = tape_test_call(object, size, cases[i].name, 5, 10);
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    // An assembler-with-cpp unit, then a C one: the C one is the path's (its object in the directory the command runs in,
+    // as -c of several names them).
+    char directory[] = "/tmp/buster-tape-gate-XXXXXX";
+    bool mixed = mkdtemp(directory) != NULL;
+    char assembly[64];
+    char unit[64];
+    char unit_object[64];
+    char assembly_object[64];
+    snprintf(assembly, sizeof(assembly), "%s/a.S", directory);
+    snprintf(unit, sizeof(unit), "%s/b.c", directory);
+    snprintf(unit_object, sizeof(unit_object), "%s/b.o", directory);
+    snprintf(assembly_object, sizeof(assembly_object), "%s/a.o", directory);
+    static const char assembly_text[] = ".globl other\nother: ret\n";
+    mixed = mixed && tape_test_write(assembly, assembly_text, sizeof(assembly_text) - 1) && tape_test_write(unit, source, sizeof(source) - 1);
+    int status = -1;
+    const int home = mixed ? open(".", O_RDONLY | O_DIRECTORY) : -1;
+    if (home >= 0 && chdir(directory) == 0)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-x", (char*)"assembler-with-cpp", assembly, (char*)"-x", (char*)"c", unit, NULL };
+        status = tape_test_driver(arguments, 8, tape_log);
+        mixed = fchdir(home) == 0;
+    }
+    if (home >= 0)
+    {
+        close(home);
+    }
+    uint64_t size = 0;
+    uint8_t* const object = mixed ? tape_test_read(unit_object, &size) : NULL;
+    const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+    bool logged = false;
+    const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+    const bool passed = status == 0 && by_tape && lines == 0;
+    if (!passed)
+    {
+        fprintf(stderr, "test-tape: the gate's options, a C unit after an assembler-with-cpp one: status %d, the object %s, %u lines of the tape path's reasons\n", status,
+                object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines);
+    }
+    free(object);
+    (void)unlink(assembly);
+    (void)unlink(unit);
+    (void)unlink(unit_object);
+    (void)unlink(assembly_object);
+    (void)rmdir(directory);
+    return ok && passed;
+}
+
 // #4196: a volatile object is accessed once, at its own width, wherever its value is taken (C17 6.7.3p7): discarded,
 // narrowed, tested, passed, an operand of `!`, `?:`, `,`, `&&`, `||` or a statement expression, a member, a
 // bit-field. A program's result can't tell (a narrower read gives the same one), so the test counts its accesses.
@@ -10156,6 +10288,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_popcount_target(&paths, tape_log);
         driver = driver && tape_test_target_features(&paths, tape_log);
         driver = driver && tape_test_no_builtin(&paths, tape_log);
+        driver = driver && tape_test_gate_options(&paths, tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);

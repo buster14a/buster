@@ -93,6 +93,15 @@ pipeline's byte for byte (and a unit it leaves goes to the full pipeline with
 them); any `-W` option but `-w` sends a unit to the full pipeline before this
 path is tried.
 
+The driver's gate (`tape_eligible` in `check_driver_command`) names the options that send a command to the full
+pipeline before this path is tried; #4251 takes them out a row at a time. It doesn't name the options
+`check_request_refusal` refuses wherever code is emitted, by either path: the sanitizers, coverage, OpenMP,
+`-fblocks`, `-ffunction-sections`, `-fdata-sections`, `-fshort-enums`, `-fpack-struct` and `-fshort-wchar`. Nor
+`-fno-omit-frame-pointer` and `-mno-omit-leaf-frame-pointer`: the path's every function begins with `push rbp;
+mov rbp, rsp` (`tape_cc_function`), which is what they ask. `test-tape`'s `tape_test_gate_options` holds both: the
+refused options' commands write nothing and log no reason, and a frame pointer's command is the path's, each
+function with its frame, and runs.
+
 A `-c` of several inputs sends each of its C source files to the path on the
 lane that takes the unit (#3817's step 2, [the driver's
 paths](driver.md#a-plain--cs-paths-3820)): a unit's object is its plain `-c`'s,
