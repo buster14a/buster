@@ -1230,8 +1230,8 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **`#pragma GCC poison`** (#4248, `front_pragma_poison`, `front_poison_scan`): the front keeps up to 16 poisoned
   names, each a plain identifier no macro has, and after the pragma every segment and directive line it lexes from a
   file is scanned for them: the pragma sets `TapeFront.word_bound`, which the lexers' one test of their words' room
-  reads, to 0, so that every call takes their cold way (`front_lex_text_rare`, `front_lex_line_rare`), which scans
-  what it read. A poisoned name read from a file again
+  reads, to 0, so that every call takes their cold way, `front_lex_rare`, which scans what it read (it has a copy of
+  the lexer's core of its own: the call graph allows no recursion). A poisoned name read from a file again
   (code, a macro's arguments, `#if`, `#ifdef`, `#undef`, a `#define`'s line, another pragma, a `_Pragma`) is clang's
   error and leaves, while a macro defined before the pragma still expands to it and a group a condition skips may
   hold it, as in clang. The directives' fast paths that read a name without the lexer (`front_line_name_query`,

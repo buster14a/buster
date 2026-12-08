@@ -3373,30 +3373,18 @@ static __attribute__((noinline, cold)) void front_poison_scan(TapeFront* F, cons
     }
 }
 
-static FrontStop front_lex_text_rare(TapeFront* F, FrontSink* sink, FrontCursor* cursor, uint32_t budget);
-
-// A segment of text into an arbitrary sink (F->raw, or directly into F->tape for macro-free zero-copy segments, #3743).
-// The word lists' room is tested against F->word_bound: a call past it, or every call once a name is poisoned, takes
-// the rare way.
-static __attribute__((noinline)) FrontStop front_lex_text_into(TapeFront* F, FrontSink* sink, FrontCursor* cursor, uint32_t budget)
-{
-    const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_LEX);
-    const FrontStop stop = sink->capacity + BUSTER_FRONT_SLACK <= F->word_bound ? front_lex_core(F, sink, cursor, false, budget) : front_lex_text_rare(F, sink, cursor, budget);
-    (void)front_clock(clock);
-    return stop;
-}
-
-// front_lex_text_into's rare way: the lists grown, the call made again within the bound, and its tokens scanned where
-// a name is poisoned (#4248; no test on the common way for that).
-static __attribute__((noinline, cold)) FrontStop front_lex_text_rare(TapeFront* F, FrontSink* sink, FrontCursor* cursor, uint32_t budget)
+// The lexers' rare way (#4248): the word lists grown to the sink's room, the step lexed by a copy of the core of its
+// own (no call back into the lexers: no recursion), and its tokens scanned where a name is poisoned. F->word_bound,
+// the lexers' one test of that room, is the lists' capacity, or 0 before the first call and once a name is poisoned,
+// so that every call comes here: no test on the common way for the poison.
+static __attribute__((noinline, cold)) FrontStop front_lex_rare(TapeFront* F, FrontSink* sink, FrontCursor* cursor, bool line_mode, uint32_t budget)
 {
     const uint32_t first = sink->count;
     FrontStop stop = FRONT_STOP_BAIL;
     if (front_words_reserve(F, sink->capacity + BUSTER_FRONT_SLACK))
     {
-        F->word_bound = F->word_capacity;
-        stop = front_lex_text_into(F, sink, cursor, budget);
         F->word_bound = F->poison_count != 0 ? 0u : F->word_capacity;
+        stop = front_lex_core(F, sink, cursor, line_mode, budget);
     }
     if (F->poison_count != 0)
     {
@@ -3405,16 +3393,25 @@ static __attribute__((noinline, cold)) FrontStop front_lex_text_rare(TapeFront* 
     return stop;
 }
 
+// A segment of text into an arbitrary sink (F->raw, or directly into F->tape for macro-free zero-copy segments, #3743).
+// The word lists' room is tested against F->word_bound: a call past it, or every call once a name is poisoned, takes
+// the rare way.
+static __attribute__((noinline)) FrontStop front_lex_text_into(TapeFront* F, FrontSink* sink, FrontCursor* cursor, uint32_t budget)
+{
+    const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_LEX);
+    const FrontStop stop = sink->capacity + BUSTER_FRONT_SLACK <= F->word_bound ? front_lex_core(F, sink, cursor, false, budget) : front_lex_rare(F, sink, cursor, false, budget);
+    (void)front_clock(clock);
+    return stop;
+}
+
 static inline FrontStop front_lex_text(TapeFront* F, FrontCursor* cursor, uint32_t budget)
 {
     return front_lex_text_into(F, &F->raw, cursor, budget);
 }
 
-static FrontStop front_lex_line_rare(TapeFront* F, FrontSink* sink, FrontCursor* cursor);
-
 // The rest of a directive's line into the line sink (emptied first), whatever its length. The word lists' room is
 // tested against F->word_bound, as front_lex_text_into's: a line that grows the sink grows them too, so that only a
-// first step takes the rare way.
+// first step takes the rare way where no name is poisoned.
 static __attribute__((noinline)) FrontStop front_lex_line(TapeFront* F, FrontSink* sink, FrontCursor* cursor)
 {
     FrontStop stop = FRONT_STOP_BUDGET;
@@ -3423,35 +3420,17 @@ static __attribute__((noinline)) FrontStop front_lex_line(TapeFront* F, FrontSin
     sink->hit_count = 0;
     while (stop == FRONT_STOP_BUDGET)
     {
-        stop = sink->capacity + BUSTER_FRONT_SLACK <= F->word_bound ? front_lex_core(F, sink, cursor, true, sink->capacity) : front_lex_line_rare(F, sink, cursor);
+        stop = sink->capacity + BUSTER_FRONT_SLACK <= F->word_bound ? front_lex_core(F, sink, cursor, true, sink->capacity) : front_lex_rare(F, sink, cursor, true, sink->capacity);
         if (stop == FRONT_STOP_BUDGET && !(front_sink_reserve(F, sink, sink->capacity + 1u) && front_words_reserve(F, sink->capacity + BUSTER_FRONT_SLACK)))
         {
             stop = FRONT_STOP_BAIL;
         }
     }
-    // The line's own punctuators' codes become their kinds (again after a rare way's line, which has none left).
+    // The line's own punctuators' codes become their kinds.
     for (uint32_t i = 0; i < sink->count; i += 1)
     {
         const uint8_t kind = sink->kinds[i];
         sink->kinds[i] = kind == BUSTER_FRONT_CODE_HASH ? TAPE_FRONT_HASH : kind == BUSTER_FRONT_CODE_PASTE ? TAPE_FRONT_PASTE : kind;
-    }
-    return stop;
-}
-
-// front_lex_line's rare way, at its first step: the lists grown, the whole line read within the bound, and its tokens
-// scanned where a name is poisoned (#4248).
-static __attribute__((noinline, cold)) FrontStop front_lex_line_rare(TapeFront* F, FrontSink* sink, FrontCursor* cursor)
-{
-    FrontStop stop = FRONT_STOP_BAIL;
-    if (sink->count == 0 && front_words_reserve(F, sink->capacity + BUSTER_FRONT_SLACK))
-    {
-        F->word_bound = F->word_capacity;
-        stop = front_lex_line(F, sink, cursor);
-        F->word_bound = F->poison_count != 0 ? 0u : F->word_capacity;
-    }
-    if (F->poison_count != 0)
-    {
-        front_poison_scan(F, sink, 0);
     }
     return stop;
 }
