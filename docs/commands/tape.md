@@ -28,8 +28,9 @@ whole compiler, none built.
   lexer, names, directives, macros, includes).
 - `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_f80.c`,
   `c_tape_types.c`, `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
-  `c_tape_cleanup.c` (the cleanup attribute) and `c_tape_builtins.c` (the builtins bound where they are first named)
-  are parts of it ([Builtins and attributes](#builtins-and-attributes-3817)).
+  `c_tape_cleanup.c` (the cleanup attribute), `c_tape_builtins.c` (the builtins bound where they are first named)
+  and `c_tape_pretty.c` (`__PRETTY_FUNCTION__`'s signature, spelled from the definition's tokens, #4345) are parts
+  of it ([Builtins and attributes](#builtins-and-attributes-3817)).
 - `c_tape_pipe.c` is the pipe: the front on a thread of its own and the
   generator's view of its windows, where a compile asks for it (`--tape-pipe`).
   The generator then reads the pipe's view of the tape, whose own identifier

@@ -3586,6 +3586,62 @@
           "}\n",
     },
     {
+        .name = "__PRETTY_FUNCTION__ spelled as clang does (#4345): typedef names, adjusted parameters, va_list, callbacks, a returned pointer to a function or an array, `()`, a typedef shadowed in the body and by a parameter",
+        .argument = 6,
+        .expected = INT64_C(149590007268922),
+        .source =
+          "typedef int I;\n"
+          "typedef void Fn(int);\n"
+          "typedef __builtin_va_list VL;\n"
+          "struct S { int x; };\n"
+          "enum E { E0, E1 };\n"
+          "static long hash_of(const char* s, unsigned long n)\n"
+          "{\n"
+          "    long r = (long)n;\n"
+          "    for (unsigned long i = 0; s[i] != 0; i += 1)\n"
+          "    {\n"
+          "        r = (r * 131 + s[i]) & 0xffffffffffffL;\n"
+          "    }\n"
+          "    return r;\n"
+          "}\n"
+          "#define HASH() hash_of(__PRETTY_FUNCTION__, sizeof __PRETTY_FUNCTION__)\n"
+          "static const char* pointer_return(void) { return __PRETTY_FUNCTION__; }\n"
+          "static long from_list(VL v) { (void)v; return HASH(); }\n"
+          "static long variadic(I n, ...)\n"
+          "{\n"
+          "    VL list;\n"
+          "    __builtin_va_start(list, n);\n"
+          "    long r = from_list(list) * 3 + HASH() + n;\n"
+          "    __builtin_va_end(list);\n"
+          "    return r;\n"
+          "}\n"
+          "static long adjusted(int a[static 3], const char* restrict s, char c[const 5], int (*m)[0x10]) { return HASH() + HASH() + a[0] + s[0] + c[0] + (*m)[0]; }\n"
+          "static long callbacks(int (*cb)(const I), Fn f, void* (*alloc)(unsigned long)) { return HASH() + (cb != 0) + (f != 0) + (alloc != 0); }\n"
+          "static long returned;\n"
+          "static int (*returns_callback(I x))(const I) { returned = HASH() + x; return 0; }\n"
+          "static unsigned long long qualified(const volatile I x, struct S s) { return (unsigned long long)(HASH() + x + s.x); }\n"
+          "static long empty() { return HASH(); }\n"
+          "static long kinds(signed char a, long int b, unsigned long long int c, short unsigned d, _Bool e, unsigned u, char** argv, const char* const* names) { return HASH() + a + b + (long)c + d + e + u + (argv != 0) + (names != 0); }\n"
+          "static long tags(const struct S* p, enum E e, int z __attribute__((unused))) { return HASH() + p->x + e; }\n"
+          "static int (*returns_array(void))[3] { returned += HASH(); return 0; }\n"
+          "static long shadowed(I x) { typedef long I; I y = x; return HASH() + y; }\n"
+          "static long same(I I) { return HASH() + I; }\n"
+          "long run(long x)\n"
+          "{\n"
+          "    const char* p = pointer_return();\n"
+          "    int a[3] = { 1, 2, 3 };\n"
+          "    char c[5] = { 4 };\n"
+          "    int m[16] = { 5 };\n"
+          "    long r = hash_of(p, 0) + variadic((int)x, 1, 2) * 5 + adjusted(a, \"s\", c, &m) * 7 + callbacks(0, 0, 0) * 11;\n"
+          "    (void)returns_callback((int)x);\n"
+          "    (void)returns_array();\n"
+          "    struct S s = { 2 };\n"
+          "    r += (long)qualified(3, s) * 13 + empty() * 17 + kinds(1, 2, 3, 4, 1, 5, 0, 0) * 19 + tags(&s, E1, 0) * 23 + returned * 29;\n"
+          "    r += shadowed(x) * 31 + same((int)x) * 37;\n"
+          "    return r & 0xffffffffffffL;\n"
+          "}\n",
+    },
+    {
         .name = "__extension__ after a parenthesis, and an internal function",
         .argument = 7,
         .expected = 61,
