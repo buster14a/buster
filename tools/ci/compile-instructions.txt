@@ -39,4 +39,12 @@
 # (+0.07%); #4257, #4276, #4236 and #4254 173,836,149 (+0.27%); #4278 and #4260 174,034,036 (+0.11%). Main dc89a09ff
 # read 174,222,426 on this job's build (znver5, no debug information): stated here so that the step holds main again,
 # not as a move any change meant. #3820's step 1 and #4200's homes win theirs back and state the counts they read.
-174222426
+# #2029 bisected the 7 December nightly's +1.25% (176,404,946 at main 8abd0cf94) on the 9700X, each merge built with
+# tools/ci/zen5-bundle.sh's settings and counted by this step's command, in one hold a round (buster-performance
+# nightly-snapshot-2029-2026-12-07): main 3694fe9bc 174,215,706; #4323 and #4286 (IR inlining, __builtin_constant_p)
+# 174,257,901 (+0.02%); #4319 (six preprocessor, tape and linker fixes) 175,544,135 (+0.74%); #4261 (the cleanup
+# attribute and four builtin families) 175,733,007 (+0.11%); #4309 (#4109's warnings) 176,340,872 (+0.35%); main
+# 8abd0cf94 176,340,875. Then #4327 (the homes' census by a window scan) 176,003,219 (-0.19%), #4263 (initializer
+# overrides) 176,053,041 (+0.03%) and #4354 (#3743's single-core redesign of the tape path) 165,906,383 (-5.76%); main
+# 4f365a0cf read 165,911,043: stated here so that the step holds main again, not as a move any change meant.
+165911043

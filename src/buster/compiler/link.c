@@ -662,20 +662,31 @@ static uint64_t link_hash_finish(uint64_t hash)
     return result ^ (result >> 31);
 }
 
-// Every load is within the name.
+// The last word's bytes, zero-extended: the masked load reads only the `take` bytes the name has, and faults on none
+// past them. Its mask is the low `take` bits of 0xff, so take is 0 through 8.
+static uint64_t link_hash_tail_word(const uint8_t* bytes, uint64_t take)
+{
+    const __mmask16 mask = (__mmask16)_bzhi_u32(0xffu, (uint32_t)take);
+    return (uint64_t)_mm_cvtsi128_si64(_mm_maskz_loadu_epi8(mask, bytes));
+}
+
+// Every load is within the name. The full words are constant-length loads (one mov each); only the last partial word,
+// if any, is a masked load.
 static uint64_t link_hash(const uint8_t* bytes, uint64_t length)
 {
     uint64_t hash = BUSTER_LINK_HASH_SEED ^ length;
-    const uint64_t words = length == 0 ? 1 : (length + 7) / 8;
-    for (uint64_t i = 0; i < words; i += 1)
+    const uint64_t full_words = length / 8;
+    const uint64_t tail = length % 8;
+    for (uint64_t i = 0; i < full_words; i += 1)
     {
-        const uint64_t offset = i * 8;
-        const uint64_t take = length - offset < 8 ? length - offset : 8;
         uint64_t word = 0;
-        if (take != 0)
-        {
-            memcpy(&word, bytes + offset, take);
-        }
+        memcpy(&word, bytes + i * 8, 8);
+        hash = (hash ^ word) * BUSTER_LINK_HASH_MULTIPLIER;
+        hash ^= hash >> 32;
+    }
+    if (tail != 0 || length == 0)
+    {
+        const uint64_t word = link_hash_tail_word(bytes + full_words * 8, tail);
         hash = (hash ^ word) * BUSTER_LINK_HASH_MULTIPLIER;
         hash ^= hash >> 32;
     }

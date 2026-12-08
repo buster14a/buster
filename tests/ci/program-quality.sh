@@ -90,6 +90,41 @@ fi
 jq -e '.status == "incomplete" and .reason == "Compiler identity or preparation did not complete."' \
     "$RUNNER_TEMP/program-quality/request.json" > /dev/null
 
+# Compilers built by different recipes (a nightly pair across a recipe change, #4476) are an incomparable pair:
+# the case succeeds with no capture, and the hosted report names the reason.
+new_case
+recipes="$temporary/recipes"
+git init -q "$recipes"
+for revision in base head; do
+    printf '#!/bin/sh\n# %s recipe\n' "$revision" > "$recipes/build.sh"
+    git -C "$recipes" add build.sh
+    git -C "$recipes" -c user.name=fixture -c user.email=fixture@invalid commit -q -m "$revision"
+done
+recipe_base=$(git -C "$recipes" rev-parse HEAD^1)
+recipe_head=$(git -C "$recipes" rev-parse HEAD)
+git -C "$recipes" worktree add -q --detach "$temporary/recipe-builds/base" "$recipe_base"
+for tree in "$recipes" "$temporary/recipe-builds/base"; do
+    mkdir -p "$tree/build"
+    printf '#!/bin/sh\nexit 0\n' > "$tree/build/compiler"
+    chmod +x "$tree/build/compiler"
+done
+status=0
+GITHUB_SHA=$recipe_head PROGRAM_QUALITY_BASE=$recipe_base PROGRAM_QUALITY_HEAD_ROOT=$recipes \
+    BUSTER_BENCHMARK_BUILDS="$temporary/recipe-builds" bash tools/ci/program-quality.sh capture > "$RUNNER_TEMP/capture.log" 2>&1 || status=$?
+test "$status" -eq 0
+test "$(grep -c '^BUSTER_PROGRAM_QUALITY_INCOMPARABLE [0-9a-f]\{64\} [0-9a-f]\{64\}$' "$RUNNER_TEMP/capture.log")" -eq 1
+test ! -e "$RUNNER_TEMP/program-quality/capture"
+jq -e --arg base "$recipe_base" --arg head "$recipe_head" \
+    '.status == "incomparable" and .exit_status == 0 and .reason == "The compiler build recipes are incompatible." and
+     .base == $base and .candidate == $head and .compiler_build_config.main != .compiler_build_config.head' \
+    "$RUNNER_TEMP/program-quality/request.json" > /dev/null
+status=0
+GITHUB_SHA=$recipe_head PROGRAM_QUALITY_BASE=$recipe_base PROGRAM_QUALITY_REQUESTED=true PROGRAM_QUALITY_ADMITTED=true \
+    PROGRAM_QUALITY_INPUT="$RUNNER_TEMP/program-quality" bash tools/ci/program-quality.sh report > /dev/null || status=$?
+test "$status" -eq 1
+jq -e '.verdict == "invalid_incomplete" and .reason == "The compiler build recipes are incompatible." and .completed_cases == 0' \
+    "$RUNNER_TEMP/program-quality-verdict.json" > /dev/null
+
 for selection in false:false true:false true:true; do
     new_case
     IFS=: read -r PROGRAM_QUALITY_REQUESTED PROGRAM_QUALITY_ADMITTED <<< "$selection"
@@ -133,4 +168,4 @@ for changed in none base candidate profile; do
             "$RUNNER_TEMP/program-quality-verdict.json" > /dev/null
     fi
 done
-printf 'program-quality: nightly host identity, missing/deferred coverage and stale reports checked\n'
+printf 'program-quality: nightly host identity, incomparable recipes, missing/deferred coverage and stale reports checked\n'

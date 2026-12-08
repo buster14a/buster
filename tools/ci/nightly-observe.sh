@@ -39,7 +39,7 @@ complete=true
 ledger_status=missing
 ledger_published=0
 ledger_fetched=$snapshot
-printf '# buster-nightly-ledger 1\n' > "$output/ledger.tsv"
+printf '# buster-nightly-ledger 2\n' > "$output/ledger.tsv"
 : > "$output/observations.tsv"
 : > "$output/notes.tsv"
 : > "$output/requests.tsv"
@@ -307,12 +307,12 @@ load_attempts()
             fi
         fi
         jobs_file="$output/raw/jobs-$run-$attempt.json"
-        # Rerun-failed-jobs preserves completed jobs and their outputs. Only the v2 campaign protocol may use that
+        # Rerun-failed-jobs preserves completed jobs and their outputs. Only the campaign protocol (v2 and v3) may use that
         # inheritance: read each exact attempt independently, then keep every job at its latest numeric attempt.
         # Ties remain duplicates and later failures replace earlier passes. C validates the complete record and
         # the exact native inventory before granting any credit; historical single-job records never take this path.
         if [[ "$attempt" -gt 1 && "$record_status" == present ]] &&
-           grep -Fx $'format\tbuster-coverage-record-2' "$output/records/$run-$attempt.tsv" > /dev/null &&
+           grep -Ex $'format\tbuster-coverage-record-[23]' "$output/records/$run-$attempt.tsv" > /dev/null &&
            grep -Fx $'hardware_protocol\tcampaign' "$output/records/$run-$attempt.tsv" > /dev/null; then
             : > "$output/raw/jobs-$run-$attempt-inherited.jsonl"
             for (( prior=1; prior<=attempt; prior+=1 )); do

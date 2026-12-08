@@ -35,12 +35,16 @@
 // The writer is scalar per record and per symbol: formatting is variable-length text, and the sink is -S's alone
 // (a compile without -S runs none of it). The bulk of a large unit's text, its data's rows, goes through the vector
 // kernel; the per-record formatting is independent across functions, which a later stage can cut into chunks on lanes
-// by prefix sums of their lengths.
+// by prefix sums of their lengths. What a record prints of its form alone is a table the C driver's executable has
+// baked and any other process fills at a form's first use (assembly_form), a register's name one the process fills
+// (assembly_register), and an append is a masked load and a store into room the text holds ahead on its arena
+// (assembly_bytes, #4277).
 //
 // Layout: the API (AssemblyCode, AssemblyView, AssemblyError, AssemblyResult, assembly_print); the text (AssemblyText
-// and its appenders); names (assembly_plain_name, AssemblyNames, assembly_names, assembly_name); instructions
-// (assembly_mnemonic, assembly_memory, assembly_escaped, assembly_instruction); data (assembly_byte_row,
-// assembly_data); and the unit (assembly_section, assembly_attributes, assembly_code, assembly_print).
+// and its appenders); names (assembly_plain_name, AssemblyNames, assembly_names, assembly_name); instructions (the
+// table of what each form prints, AssemblyForm and assembly_form, and of register names, assembly_register;
+// assembly_memory, assembly_escaped, assembly_instruction); data (assembly_byte_row, assembly_data); and the unit
+// (assembly_section, assembly_attributes, assembly_code, assembly_print).
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -177,26 +181,64 @@ typedef struct AssemblyText AssemblyText;
 struct AssemblyText
 {
     Arena* arena;
+    // The arena's bytes up to this offset from its base are the text's to write (assembly_room): an append that fits
+    // with 64 bytes to spare is a store and an add (#4277). 0 before the first append, and once the text is full.
+    uint64_t room;
     bool full;
 };
 
+// The bytes past an append that a vector append's store may write, within the room.
+#define BUSTER_ASSEMBLY_SLACK 64
+
+// Room on the text's arena for `length` bytes at its end and the slack past them: a push of those and a page more where
+// the arena has them (else of `length` alone), given back at once, so that the arena's length stays the text's and the
+// bytes are its own until the room's end. False where the arena can't hold `length`: the text is full from then on.
+static __attribute__((noinline)) bool assembly_room(AssemblyText* text, uint64_t length)
+{
+    Arena* arena = text->arena;
+    const uint64_t at = arena->length;
+    if (!text->full && at + length + BUSTER_ASSEMBLY_SLACK > text->room)
+    {
+        const uint64_t left = arena->capacity > at ? arena->capacity - at : 0;
+        const uint64_t wanted = length + BUSTER_ASSEMBLY_SLACK + 4096;
+        const void* place = arena_push(arena, wanted <= left ? wanted : length, 1);
+        text->full = place == 0;
+        text->room = place != 0 ? arena->length : 0;
+        arena->length = at;
+    }
+    return !text->full;
+}
+
+// Bytes onto the text. A run of up to 64 bytes (a name, a register, digits, a literal: nearly every append) whose
+// 64-byte window doesn't cross a page is a masked load, of no byte past `bytes + length` and of no line on a page that
+// may not be mapped yet (where an inactive lane is slow), and a store into the room (#4277); any other run is a memcpy.
 static void assembly_bytes(AssemblyText* text, const void* bytes, uint64_t length)
 {
-    if (!text->full && length != 0)
+    Arena* arena = text->arena;
+    const uint64_t at = arena->length;
+    if (length <= 64 && ((uintptr_t)bytes & 4095) <= 4096 - 64 && at + BUSTER_ASSEMBLY_SLACK <= text->room)
     {
-        uint8_t* place = arena_push(text->arena, length, 1);
-        text->full = place == 0;
-        if (place != 0)
-        {
-            memcpy(place, bytes, length);
-        }
+        _mm512_storeu_si512(arena->base + at, _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), (uint32_t)length), bytes));
+        arena->length = at + length;
+    }
+    else if (length != 0 && assembly_room(text, length))
+    {
+        memcpy(arena->base + at, bytes, length);
+        arena->length = at + length;
     }
 }
 
-static void assembly_append(AssemblyText* text, const char* literal)
+// A string that isn't a literal: its length by strlen.
+static void assembly_append(AssemblyText* text, const char* string)
 {
-    assembly_bytes(text, literal, strlen(literal));
+    assembly_bytes(text, string, strlen(string));
 }
+
+// A string literal, whose length is known when compiled (#4277): no strlen at each record. The "" makes anything but a
+// literal an error.
+#define BUSTER_ASSEMBLY_LITERAL(text, literal) assembly_bytes((text), "" literal, BUSTER_COMPILE_TIME_STRING_LENGTH("" literal))
+// The literal where `condition` holds, and nothing where it doesn't.
+#define BUSTER_ASSEMBLY_LITERAL_IF(text, condition, literal) assembly_bytes((text), "" literal, (condition) ? BUSTER_COMPILE_TIME_STRING_LENGTH("" literal) : 0)
 
 static void assembly_unsigned(AssemblyText* text, uint64_t value)
 {
@@ -215,7 +257,7 @@ static void assembly_signed(AssemblyText* text, int64_t value)
 {
     if (value < 0)
     {
-        assembly_append(text, "-");
+        BUSTER_ASSEMBLY_LITERAL(text, "-");
     }
     assembly_unsigned(text, value < 0 ? 0 - (uint64_t)value : (uint64_t)value);
 }
@@ -250,26 +292,12 @@ static void assembly_addend(AssemblyText* text, int64_t addend)
 {
     if (addend > 0)
     {
-        assembly_append(text, "+");
+        BUSTER_ASSEMBLY_LITERAL(text, "+");
     }
     if (addend != 0)
     {
         assembly_signed(text, addend);
     }
-}
-
-// A register's AT&T name: %, then the disassembler's name of it (x86_disassembly_register), but %st for st(0).
-static void assembly_register(AssemblyText* text, uint32_t reg, uint32_t operand)
-{
-    char bytes[32];
-    X86DisassemblyText name = {
-        .data = bytes,
-        .capacity = sizeof(bytes),
-    };
-    x86_disassembly_register(&name, reg, operand);
-    const bool st0 = (operand & BUSTER_X86_OPERAND_CLASS) == BUSTER_X86_CLASS_ST && (reg & BUSTER_X86_REGISTER_NUMBER) == 0;
-    assembly_append(text, "%");
-    assembly_bytes(text, st0 ? "st" : bytes, st0 ? 2 : name.length);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -296,19 +324,19 @@ static void assembly_identifier(AssemblyText* text, const uint8_t* bytes, uint64
     else
     {
         // GNU as's quoted name: a backslash before `"` and `\`, and every other byte as it is.
-        assembly_append(text, "\"");
+        BUSTER_ASSEMBLY_LITERAL(text, "\"");
         uint64_t start = 0;
         for (uint64_t i = 0; i < length; i += 1)
         {
             if (bytes[i] == '"' || bytes[i] == '\\')
             {
                 assembly_bytes(text, bytes + start, i - start);
-                assembly_append(text, "\\");
+                BUSTER_ASSEMBLY_LITERAL(text, "\\");
                 start = i;
             }
         }
         assembly_bytes(text, bytes + start, length - start);
-        assembly_append(text, "\"");
+        BUSTER_ASSEMBLY_LITERAL(text, "\"");
     }
 }
 
@@ -323,8 +351,6 @@ struct AssemblyNames
     uint32_t mask;
     // Each symbol's uses (assembly_print's `used`): 4 for a PIC unwind reference, 8 for DWARF, both naming the local definition.
     const uint8_t* used;
-    // Each form row's assembly_ambiguous answer, as the walk finds it: the printing's other per-unit table.
-    uint8_t* widths;
 };
 
 static void assembly_name(AssemblyText* text, const Link* link, const AssemblyNames* names, SymbolId symbol)
@@ -336,7 +362,7 @@ static void assembly_name(AssemblyText* text, const Link* link, const AssemblyNa
     }
     else
     {
-        assembly_append(text, BUSTER_ASSEMBLY_PREFIX "s");
+        BUSTER_ASSEMBLY_LITERAL(text, BUSTER_ASSEMBLY_PREFIX "s");
         assembly_unsigned(text, symbol);
     }
 }
@@ -365,17 +391,12 @@ static AssemblyError assembly_names(AssemblyNames* names, const AssemblyView* vi
     const Link* link = view->link;
     const uint32_t count = link->symbols.count;
     names->own = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count);
-    names->widths = names->own != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, X86_FORM_COUNT) : 0;
-    if (names->widths != 0)
-    {
-        memset(names->widths, 0, X86_FORM_COUNT);
-    }
     uint32_t slots = 16;
     while (slots < 2 * (uint64_t)count && slots < (UINT32_C(1) << 31))
     {
         slots *= 2;
     }
-    SymbolId* table = names->widths != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, SymbolId, slots) : 0;
+    SymbolId* table = names->own != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, SymbolId, slots) : 0;
     AssemblyError error = table != 0 ? ASSEMBLY_OK : ASSEMBLY_FULL;
     if (table != 0)
     {
@@ -420,311 +441,11 @@ static AssemblyError assembly_names(AssemblyNames* names, const AssemblyView* vi
 // ---------------------------------------------------------------------------------------------------------------------
 // Instructions
 
-// The AT&T mnemonic of a record's form, and whether it takes an integer size suffix (assembly_suffix): the extension
-// moves' own names (movzbl, movslq), the conversions' (cltq), the far returns' (lretq), the x87's reversed subtractions
-// and divisions of the System V assembler (GNU as reads `fsub %st, %st(1)` as Intel's fsubr st(1), st(0)), and the
-// string instructions' dword l (movsl).
-static void assembly_mnemonic(AssemblyText* text, const X86FormDescription* form, const X86Instruction* record, bool* suffix)
-{
-    const char* mnemonic = form->mnemonic;
-    const bool zero = strcmp(mnemonic, "movzx") == 0;
-    const bool sign = strcmp(mnemonic, "movsx") == 0 || strcmp(mnemonic, "movsxd") == 0;
-    *suffix = !zero && !sign;
-    if (zero || sign)
-    {
-        static const char letters[] = "?bw?l???q";
-        const uint32_t destination = 1u << ((form->reg & BUSTER_X86_OPERAND_CLASS) - BUSTER_X86_CLASS_GPR8);
-        const char name[] = { 'm', 'o', 'v', zero ? 'z' : 's', letters[form->operand_bytes & 15], letters[destination & 15], 0 };
-        assembly_append(text, name);
-    }
-    else
-    {
-        static const char* const renamed[][2] = {
-            { "cbw", "cbtw" },
-            { "cwde", "cwtl" },
-            { "cdqe", "cltq" },
-            { "cwd", "cwtd" },
-            { "cdq", "cltd" },
-            { "cqo", "cqto" },
-            { "iretd", "iretl" },
-            { "sysretd", "sysretl" },
-            { "retfw", "lretw" },
-            { "retfd", "lretl" },
-            { "retfq", "lretq" },
-        };
-        static const char* const reversed[][2] = {
-            { "fsub", "fsubr" },
-            { "fsubr", "fsub" },
-            { "fdiv", "fdivr" },
-            { "fdivr", "fdiv" },
-            { "fsubp", "fsubrp" },
-            { "fsubrp", "fsubp" },
-            { "fdivp", "fdivrp" },
-            { "fdivrp", "fdivp" },
-        };
-        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(renamed); i += 1)
-        {
-            const bool match = strcmp(mnemonic, renamed[i][0]) == 0;
-            mnemonic = match ? renamed[i][1] : mnemonic;
-            *suffix = *suffix && !match;
-        }
-        for (uint32_t i = 0; form->syntax == X86_SYNTAX_RM_ST && i < BUSTER_ARRAY_LENGTH(reversed); i += 1)
-        {
-            const bool popping = i >= 4;
-            mnemonic = strcmp(form->mnemonic, reversed[i][0]) == 0 && (popping || record->rm != 0) ? reversed[i][1] : mnemonic;
-        }
-        const uint64_t length = strlen(mnemonic);
-        // The x87's 16-bit environment and state forms (fnstenvw, frstorw): AT&T's s for the w (fnstenvs).
-        const bool environment = mnemonic[0] == 'f' && length > 1 && mnemonic[length - 1] == 'w' && form->operand_bytes != 2 && form->family == BUSTER_X86_FAMILY_LEGACY;
-        const char* tail = length >= 5 ? mnemonic + length - 5 : "";
-        const bool string = form->syntax == X86_SYNTAX_NONE && length >= 4 && mnemonic[length - 1] == 'd' &&
-                            (strncmp(tail, "movs", 4) == 0 || strncmp(tail, "cmps", 4) == 0 || strncmp(tail, "lods", 4) == 0 || strncmp(tail, "stos", 4) == 0 ||
-                             strncmp(tail, "scas", 4) == 0 || strncmp(tail, "outs", 4) == 0 || strncmp(mnemonic + length - 4, "ins", 3) == 0);
-        assembly_bytes(text, mnemonic, length - (string || environment ? 1 : 0));
-        assembly_append(text, string ? "l" : environment ? "s" : "");
-        *suffix = *suffix && !string && !environment;
-    }
-}
-
 // Whether a register operand's class is a general register's (or the form has no such operand).
 static bool assembly_general(uint16_t operand)
 {
     const uint32_t kind = operand & BUSTER_X86_OPERAND_CLASS;
     return kind == BUSTER_X86_CLASS_NONE || (kind >= BUSTER_X86_CLASS_GPR8 && kind <= BUSTER_X86_CLASS_GPR64);
-}
-
-// Whether GNU as needs a size suffix to read the record as its own form (`widths`, a byte per form row: 0 not looked at
-// yet, 1 no, 2 yes): its operands leave the width open, which they do where another form of its mnemonic takes the same
-// syntax and the same registers but a memory operand (or, without a ModRM operand, an immediate) of another width. A
-// register operand sizes the instruction, and an instruction of one width (prefetch, ldmxcsr) takes no suffix.
-static bool assembly_ambiguous(const X86Instruction* record, const X86FormDescription* form, uint8_t* widths)
-{
-    const uint32_t row = (uint32_t)(form - x86_form_descriptions);
-    const bool memory = (record->mode & BUSTER_X86_MODE_MEMORY) != 0;
-    const bool immediate_only = form->rm == BUSTER_X86_OPERAND_NONE && form->reg == BUSTER_X86_OPERAND_NONE && form->immediate_bytes != 0 &&
-                                form->syntax != X86_SYNTAX_ACC_IMM && form->syntax != X86_SYNTAX_IMM_ACC;
-    const bool broadcast = (form->evex & BUSTER_X86_EVEX_BROADCAST) != 0;
-    if (widths[row] == 0)
-    {
-        const uint32_t width = x86_match_suffix_width(form);
-        bool other = false;
-        for (uint32_t r = 0; !other && r < X86_FORM_COUNT; r += 1)
-        {
-            const X86FormDescription* candidate = &x86_form_descriptions[r];
-            other = candidate->syntax == form->syntax && (candidate->reg & BUSTER_X86_OPERAND_CLASS) == (form->reg & BUSTER_X86_OPERAND_CLASS) &&
-                    (candidate->vvvv & BUSTER_X86_OPERAND_CLASS) == (form->vvvv & BUSTER_X86_OPERAND_CLASS) &&
-                    (form->rm == BUSTER_X86_OPERAND_NONE || (candidate->rm & BUSTER_X86_OPERAND_MEMORY) != 0) && x86_match_suffix_width(candidate) != width &&
-                    strcmp(candidate->mnemonic, form->mnemonic) == 0;
-        }
-        widths[row] = other ? 2 : 1;
-    }
-    return widths[row] == 2 && (memory || immediate_only) && !broadcast;
-}
-
-// The AT&T size suffix of a record that needs one (assembly_ambiguous; 0 for none): b, w, l or q by an integer
-// operation's width (the memory's, or a general register's side of a conversion: cvtsi2sdl), the x87's memory's s, l, t
-// or ll, and a vector memory operand's x, y or z.
-static const char* assembly_suffix(const X86Instruction* record, const X86FormDescription* form, uint8_t* widths)
-{
-    const uint32_t width = x86_match_suffix_width(form);
-    const uint32_t rm = form->rm & BUSTER_X86_OPERAND_CLASS;
-    const char* result = 0;
-    if (!assembly_ambiguous(record, form, widths))
-    {
-        result = 0;
-    }
-    else if (form->family == BUSTER_X86_FAMILY_LEGACY && form->mnemonic[0] == 'f' && rm == BUSTER_X86_CLASS_NONE)
-    {
-        const bool integer = form->mnemonic[1] == 'i';
-        result = integer ? (width == 2 ? "s" : width == 4 ? "l" : width == 8 ? "ll" : 0) : (width == 4 ? "s" : width == 8 ? "l" : width == 10 ? "t" : 0);
-    }
-    else if (rm >= BUSTER_X86_CLASS_XMM && rm <= BUSTER_X86_CLASS_ZMM)
-    {
-        result = width == 16 ? "x" : width == 32 ? "y" : width == 64 ? "z" : 0;
-    }
-    else
-    {
-        result = width == 1 ? "b" : width == 2 ? "w" : width == 4 ? "l" : width == 8 ? "q" : 0;
-    }
-    return result;
-}
-
-// What a fixup on a record's field prints: its kind, target, and the addend as the source writes it.
-typedef struct AssemblyReference AssemblyReference;
-struct AssemblyReference
-{
-    int64_t addend;
-    SymbolId target;
-    uint8_t kind;
-    bool present;
-};
-
-// A reference's expression: the target's name, its modifier (@PLT for a call, @GOTPCREL for a GOT slot) and its
-// addend. False for a kind the sink doesn't spell in this field.
-static bool assembly_reference(AssemblyText* text, const Link* link, const AssemblyNames* names, const AssemblyReference* reference, bool relative, bool rip, bool memory)
-{
-    const uint8_t kind = reference->kind;
-    const bool call = kind == BUSTER_LINK_FIXUP_CALL && relative;
-    const bool got = rip && (kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL);
-    const bool pc = kind == BUSTER_LINK_FIXUP_PC32 && (relative || rip);
-    // A displacement's absolute address is sign-extended (R_X86_64_32S, as GNU as writes one); an immediate's is any of
-    // the three, by its field's width and extension, which GNU as reads from the instruction.
-    const bool absolute = !relative && !rip && (kind == BUSTER_LINK_FIXUP_ABS32S || (!memory && (kind == BUSTER_LINK_FIXUP_ABS32 || kind == BUSTER_LINK_FIXUP_ABS64)));
-    const bool tls_offset = !relative && !rip && (kind == BUSTER_LINK_FIXUP_TPOFF32 || kind == BUSTER_LINK_FIXUP_DTPOFF32 ||
-                                                (!memory && (kind == BUSTER_LINK_FIXUP_TPOFF64 || kind == BUSTER_LINK_FIXUP_DTPOFF64)));
-    const bool tls_address = rip && (kind == BUSTER_LINK_FIXUP_GOTTPOFF || kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_TLSLD);
-    const bool spelled = call || got || pc || absolute || tls_offset || tls_address;
-    if (spelled)
-    {
-        assembly_name(text, link, names, reference->target);
-        const char* modifier = call ? "@PLT" : got ? "@GOTPCREL" :
-                               kind == BUSTER_LINK_FIXUP_TPOFF32 || kind == BUSTER_LINK_FIXUP_TPOFF64 ? "@TPOFF" :
-                               kind == BUSTER_LINK_FIXUP_DTPOFF32 || kind == BUSTER_LINK_FIXUP_DTPOFF64 ? "@DTPOFF" :
-                               kind == BUSTER_LINK_FIXUP_GOTTPOFF ? "@GOTTPOFF" : kind == BUSTER_LINK_FIXUP_TLSGD ? "@TLSGD" :
-                               kind == BUSTER_LINK_FIXUP_TLSLD ? "@TLSLD" : "";
-        assembly_append(text, modifier);
-        assembly_addend(text, reference->addend);
-    }
-    return spelled;
-}
-
-// A memory operand in AT&T syntax: the segment, the displacement (or the reference's expression), then (base, index,
-// scale) or (%rip); a broadcast's {1toN} after it.
-static bool assembly_memory(AssemblyText* text, const Link* link, const AssemblyNames* names, const X86Instruction* record, const X86FormDescription* form,
-                            const AssemblyReference* reference, bool address32)
-{
-    const uint32_t segment = x86_form_segment(record->form);
-    if (segment != 0)
-    {
-        assembly_append(text, segment == BUSTER_X86_SEGMENT_FS ? "%fs:" : segment == BUSTER_X86_SEGMENT_GS ? "%gs:" : "%ss:");
-    }
-    const bool rip = (record->mode & BUSTER_X86_MODE_RIP) != 0;
-    const bool base = (record->mode & BUSTER_X86_MODE_BASE) != 0;
-    const bool hidden_index = (form->rm & BUSTER_X86_OPERAND_SIB) && record->index == 4;
-    const bool index = (record->mode & BUSTER_X86_MODE_INDEX) != 0 && !hidden_index;
-    bool spelled = true;
-    if (reference->present)
-    {
-        spelled = assembly_reference(text, link, names, reference, false, rip, true);
-    }
-    else if (record->displacement != 0 || (!base && !index && !rip))
-    {
-        assembly_signed(text, record->displacement);
-    }
-    if (rip)
-    {
-        assembly_append(text, address32 ? "(%eip)" : "(%rip)");
-    }
-    else if (base || index)
-    {
-        assembly_append(text, "(");
-        if (base)
-        {
-            assembly_register(text, record->rm, address32 ? BUSTER_X86_CLASS_GPR32 : BUSTER_X86_CLASS_GPR64);
-        }
-        if (index)
-        {
-            assembly_append(text, ",");
-            assembly_register(text, record->index, (form->rm & BUSTER_X86_OPERAND_VSIB) ? form->rm : address32 ? BUSTER_X86_CLASS_GPR32 : BUSTER_X86_CLASS_GPR64);
-            assembly_append(text, ",");
-            assembly_unsigned(text, 1u << (record->mode & BUSTER_X86_MODE_SCALE));
-        }
-        assembly_append(text, ")");
-    }
-    if (form->evex & BUSTER_X86_EVEX_BROADCAST)
-    {
-        assembly_append(text, "{1to");
-        assembly_unsigned(text, form->operand_bytes / form->disp8_scale);
-        assembly_append(text, "}");
-    }
-    return spelled;
-}
-
-// The form's last opcode byte.
-static uint32_t assembly_opcode(const X86FormDescription* form)
-{
-    return form->opcode & 0xff;
-}
-
-// Whether GNU as encodes the record's instruction with another form whatever it is written as, and no pseudo-prefix
-// asks for the record's (the encoder tests' x86_assembler_prefers_another_form, in 64-bit mode): MOVQ's W1 forms with
-// memory (GNU as's are F3 0F 7E and 66 0F D6, and MMX's 0F 6F and 0F 7F); the accumulator's short forms of 80, 81,
-// F6/F7 /0 and 87; B0+r and B8+r for MOV r, imm; the imm8 forms of 81, 69 and 68 and of the accumulator's arithmetic; D0
-// and D1 for a shift by 1; INT3 for INT 3; FMA4's and XOP's other W between registers; 50+r and 58+r for PUSH and POP
-// of a register; XCHG EAX, EAX's and RAX's 90 forms; PREFETCHIT0 and 1 off RIP; LEA with a segment override; the x87's
-// DC between st(0) and st(0); and an index scaled by 1 without a base, which GNU as makes the base. And MPX's
-// bnd-prefixed branches (notrack's too), which GNU as reads only after `.arch .mpx` since binutils 2.46. The sink prints
-// such a record's bytes. `symbolic` says the immediate is a relocation's, whose value GNU as can't shorten: the rules of
-// its value don't apply.
-static bool assembly_escaped(const X86Instruction* record, const X86FormDescription* form, bool symbolic)
-{
-    const uint32_t row = (uint32_t)(form - x86_form_descriptions);
-    const bool memory = (record->mode & BUSTER_X86_MODE_MEMORY) != 0;
-    const bool register_direct = !memory && form->rm != BUSTER_X86_OPERAND_NONE;
-    const bool legacy = form->family == BUSTER_X86_FAMILY_LEGACY;
-    const uint32_t opcode = assembly_opcode(form);
-    const bool one = form->opcode_bytes == 1;
-    const int32_t immediate = form->immediate_bytes == 1 ? (int8_t)record->immediate : form->immediate_bytes == 2 ? (int16_t)record->immediate : record->immediate;
-    const bool fits8 = !symbolic && immediate >= -128 && immediate <= 127;
-    const bool movq = row == X86_FORM_MOVQ_X_RM64 || row == X86_FORM_MOVQ_RM64_X || row == X86_FORM_VMOVQ_X_RM64 || row == X86_FORM_VMOVQ_RM64_X ||
-                      row == X86_FORM_VMOVQ_X_XM64_EVEX || row == X86_FORM_VMOVQ_XM64_X_EVEX || row == X86_FORM_MOVQ_MM_RM64 || row == X86_FORM_MOVQ_RM64_MM;
-    const bool index_only = (record->mode & (BUSTER_X86_MODE_BASE | BUSTER_X86_MODE_INDEX)) == BUSTER_X86_MODE_INDEX && (record->mode & BUSTER_X86_MODE_SCALE) == 0 &&
-                            !(form->rm & (BUSTER_X86_OPERAND_VSIB | BUSTER_X86_OPERAND_SIB)) && (form->reg & BUSTER_X86_OPERAND_CLASS) != BUSTER_X86_CLASS_BND;
-    bool result = memory && movq;
-    result |= legacy && one && register_direct && record->rm == 0 && (opcode == 0x80 || opcode == 0x81 || ((opcode == 0xf6 || opcode == 0xf7) && form->encoding == BUSTER_X86_ENCODING_D0));
-    result |= legacy && one && register_direct && opcode == 0x87 && (record->rm == 0 || record->reg == 0);
-    result |= legacy && one && register_direct && (opcode == 0xc6 || opcode == 0xc7) && !form->w;
-    result |= legacy && one && (opcode == 0x81 || opcode == 0x69 || opcode == 0x68) && form->immediate_bytes != 1 && fits8;
-    result |= legacy && one && (opcode & 0xc7) == 0x05 && form->syntax == X86_SYNTAX_ACC_IMM && fits8;
-    result |= legacy && one && (opcode == 0xc0 || opcode == 0xc1) && !symbolic && record->immediate == 1;
-    result |= legacy && one && opcode == 0xcd && !symbolic && record->immediate == 3;
-    result |= register_direct && form->syntax == X86_SYNTAX_REG_VVVV_RM_IS4 && form->opcode >= 0x0f3a5c;
-    result |= register_direct && form->w && ((form->syntax == X86_SYNTAX_REG_VVVV_IS4_RM && x86_opcode_map(form) >= 8) || form->syntax == X86_SYNTAX_REG_VVVV_IS4_RM_IMM);
-    result |= legacy && one && register_direct && (opcode == 0xff || opcode == 0x8f) && (form->encoding == BUSTER_X86_ENCODING_D6 || opcode == 0x8f);
-    result |= (row == X86_FORM_XCHG_R32_EAX || row == X86_FORM_XCHG_R64_RAX) && record->rm == 0;
-    result |= (row == X86_FORM_PREFETCHIT0_M8 || row == X86_FORM_PREFETCHIT1_M8) && !(record->mode & BUSTER_X86_MODE_RIP);
-    result |= legacy && one && opcode == 0x8d && x86_form_segment(record->form) != 0;
-    result |= legacy && one && register_direct && opcode == 0xdc && record->rm == 0;
-    result |= memory && index_only;
-    result |= strncmp(form->mnemonic, "bnd ", 4) == 0 || strstr(form->mnemonic, " bnd ") != 0;
-    return result;
-}
-
-// Whether a register-to-register record of a form GNU as encodes in both directions needs {load} or {store} to keep
-// its own (0 for neither): the integer instructions' load direction (03, 0B ... 3B, 8A and 8B), whose store
-// direction is GNU as's default, and the vector moves' either direction, whose default varies (and VEX's swaps for a
-// two-byte prefix).
-static const char* assembly_direction(const X86Instruction* record, const X86FormDescription* form)
-{
-    const bool memory = (record->mode & BUSTER_X86_MODE_MEMORY) != 0;
-    const bool both = !memory && form->reg != BUSTER_X86_OPERAND_NONE && (form->syntax == X86_SYNTAX_RM_REG || form->syntax == X86_SYNTAX_REG_RM);
-    const bool integer = assembly_general(form->reg) && assembly_general(form->rm);
-    const uint32_t opcode = assembly_opcode(form);
-    const bool alu = form->family == BUSTER_X86_FAMILY_LEGACY && form->opcode_bytes == 1 && ((opcode < 0x40 && (opcode & 7) <= 3) || (opcode >= 0x88 && opcode <= 0x8b));
-    const char* name = form->mnemonic;
-    const bool move = strncmp(name, "mov", 3) == 0 || strncmp(name, "vmov", 4) == 0;
-    const char* result = 0;
-    if (both && integer && alu && form->syntax == X86_SYNTAX_REG_RM)
-    {
-        result = "{load} ";
-    }
-    else if (both && !integer && move)
-    {
-        result = form->syntax == X86_SYNTAX_REG_RM ? "{load} " : "{store} ";
-    }
-    return result;
-}
-
-// Whether an EVEX record could be VEX's, which GNU as prefers without {evex}: no mask, zeroing, broadcast or embedded
-// rounding, at most 256 bits, and registers below 16.
-static bool assembly_evex_needed(const X86Instruction* record, const X86FormDescription* form)
-{
-    const bool memory = (record->mode & BUSTER_X86_MODE_MEMORY) != 0;
-    const bool decorated = (record->decorations & (BUSTER_X86_DECORATION_MASK | BUSTER_X86_DECORATION_ZEROING)) != 0 ||
-                           (form->evex & (BUSTER_X86_EVEX_BROADCAST | BUSTER_X86_EVEX_ROUNDING | BUSTER_X86_EVEX_SAE)) != 0;
-    const bool high = (record->reg & BUSTER_X86_REGISTER_NUMBER) >= 16 || (record->vvvv & BUSTER_X86_REGISTER_NUMBER) >= 16 ||
-                      (!memory && (record->rm & BUSTER_X86_REGISTER_NUMBER) >= 16) || (memory && (record->index & BUSTER_X86_REGISTER_NUMBER) >= 16);
-    return form->family == BUSTER_X86_FAMILY_EVEX && x86_opcode_map(form) != 4 && !decorated && !high && form->vector_length < 2;
 }
 
 // The Intel order of a form's operands as the disassembler's formatter spells them (x86_disassembly_format):
@@ -777,13 +498,523 @@ static const char* assembly_operands(uint8_t syntax)
     return syntax < BUSTER_ARRAY_LENGTH(operands) ? operands[syntax] : 0;
 }
 
+// What printing a record reads of its form alone (#4277), found at the form's first record (assembly_form) where every
+// record found it again by string compares: its AT&T mnemonic's bytes, its size suffix, the order of its operands, and
+// what the other helpers ask of its mnemonic.
+//
+// The AT&T mnemonic: the extension moves' own names (movzbl, movslq), the conversions' (cltq), the far returns' (lretq),
+// the x87's reversed subtractions and divisions of the System V assembler (GNU as reads `fsub %st, %st(1)` as Intel's
+// fsubr st(1), st(0)), and the string instructions' dword l (movsl). Its letters follow its name on every record (movzbl's
+// bl, movsl's l, fnstenvs's s) or, as the size suffix, on the records GNU as needs one on (assembly_form_suffix).
+#define BUSTER_ASSEMBLY_FORM_LETTERS 1u
+#define BUSTER_ASSEMBLY_FORM_LETTERS_MEMORY 2u
+// An indirect jmp or call, whose operand takes AT&T's `*`.
+#define BUSTER_ASSEMBLY_FORM_INDIRECT 4u
+// MPX's bnd-prefixed branches, which assembly_escaped prints as bytes.
+#define BUSTER_ASSEMBLY_FORM_BND 8u
+// A mov or vmov, whose direction between registers assembly_direction asks for.
+#define BUSTER_ASSEMBLY_FORM_MOVE 16u
+// An immediate among its operands.
+#define BUSTER_ASSEMBLY_FORM_IMMEDIATE 32u
+// A VEX form that yields to its EVEX siblings (x86_match_yields): `{vex}`.
+#define BUSTER_ASSEMBLY_FORM_VEX 64u
+// A form with an AT&T spelling (assembly_operands): a record of any other is its bytes.
+#define BUSTER_ASSEMBLY_FORM_SPELLED 128u
+
+// The AT&T names that stand for a form's mnemonic (assembly_form_name), a row's AssemblyForm.rename less one: Intel's
+// name, then AT&T's. The extension moves' (movzx's and movsx's, and movsxd's as movsx's), the renamed mnemonics' from
+// ASSEMBLY_RENAME_RENAMED and the x87's reversals' from ASSEMBLY_RENAME_REVERSED, the popping ones last.
+#define ASSEMBLY_RENAME_RENAMED 2
+#define ASSEMBLY_RENAME_REVERSED 13
+static const char* const assembly_renames[][2] = {
+    { "movzx", "movz" },
+    { "movsx", "movs" },
+    { "cbw", "cbtw" },
+    { "cwde", "cwtl" },
+    { "cdqe", "cltq" },
+    { "cwd", "cwtd" },
+    { "cdq", "cltd" },
+    { "cqo", "cqto" },
+    { "iretd", "iretl" },
+    { "sysretd", "sysretl" },
+    { "retfw", "lretw" },
+    { "retfd", "lretl" },
+    { "retfq", "lretq" },
+    { "fsub", "fsubr" },
+    { "fsubr", "fsub" },
+    { "fdiv", "fdivr" },
+    { "fdivr", "fdiv" },
+    { "fsubp", "fsubrp" },
+    { "fsubrp", "fsubp" },
+    { "fdivp", "fdivrp" },
+    { "fdivrp", "fdivp" },
+};
+
+typedef struct AssemblyForm AssemblyForm;
+struct AssemblyForm
+{
+    // The mnemonic's name up to its letters, for a record whose rm is 0 and for any other (the x87's reversals differ):
+    // the form's mnemonic (0) or an AT&T name (assembly_renames' row plus one), and its bytes' count. A row holds no
+    // address, so that the bake can write it (#590: a PIE's verifier loads it elsewhere).
+    uint8_t rename[2];
+    uint8_t name_length[2];
+    char letters[2];
+    uint8_t letters_length;
+    uint8_t operand_count;
+    // BUSTER_ASSEMBLY_FORM_*.
+    uint8_t flags;
+};
+
+// The table, a row for each form row. Its facts are the form's alone, the same for every unit, so every printing in the
+// process shares them, with no scratch of its own (an explicit --tape's unit prints within a 128 KB scratch arena,
+// c_checker_driver.c's lean arenas). The checker's unit, the C driver's, has it baked (baked.h, #590:
+// assembly_forms_initialize fills every row), since a process filling a unit's rows at their first records was 7.3% of
+// musl's tape -S and 8.1% of Lua's on the 9700X (tape-s-forms-4277-2026-12-07). Where it isn't baked (a PIE,
+// BUSTER_BAKE=0, another unit's copy) a row is filled at the process's first record of its form (assembly_form), and the
+// row's state orders that for printings on several threads: ASSEMBLY_FORM_EMPTY, then ASSEMBLY_FORM_FILLING for the one
+// thread that fills it, then ASSEMBLY_FORM_READY, after which it is only read.
+#define ASSEMBLY_FORM_EMPTY 0
+#define ASSEMBLY_FORM_FILLING 1
+#define ASSEMBLY_FORM_READY 2
+static BUSTER_BAKED_UNIT AssemblyForm assembly_form_rows[X86_FORM_COUNT];
+static BUSTER_BAKED_UNIT uint8_t assembly_form_states[X86_FORM_COUNT];
+static BUSTER_BAKED_UNIT bool assembly_forms_ready;
+
+// The mnemonic's name for a record whose rm is 0 or isn't (`rm`), and its letters: the extension moves' widths, the string
+// instructions' l and the x87's 16-bit environment's s. Returns whether a size suffix may follow: not after a renamed
+// mnemonic or letters.
+static bool assembly_form_name(AssemblyForm* facts, const X86FormDescription* form, uint32_t rm)
+{
+    const char* mnemonic = form->mnemonic;
+    const bool zero = strcmp(mnemonic, "movzx") == 0;
+    const bool sign = strcmp(mnemonic, "movsx") == 0 || strcmp(mnemonic, "movsxd") == 0;
+    bool suffix = !zero && !sign;
+    if (zero || sign)
+    {
+        static const char letters[] = "?bw?l???q";
+        const uint32_t destination = 1u << ((form->reg & BUSTER_X86_OPERAND_CLASS) - BUSTER_X86_CLASS_GPR8);
+        facts->rename[rm] = zero ? 1 : 2;
+        facts->name_length[rm] = 4;
+        facts->letters[0] = letters[form->operand_bytes & 15];
+        facts->letters[1] = letters[destination & 15];
+        facts->letters_length = (uint8_t)(facts->letters[0] == 0 ? 0 : facts->letters[1] == 0 ? 1 : 2);
+        facts->flags |= BUSTER_ASSEMBLY_FORM_LETTERS;
+    }
+    else
+    {
+        uint32_t rename = 0;
+        for (uint32_t i = ASSEMBLY_RENAME_RENAMED; i < ASSEMBLY_RENAME_REVERSED; i += 1)
+        {
+            const bool match = strcmp(mnemonic, assembly_renames[i][0]) == 0;
+            rename = match ? i + 1 : rename;
+            mnemonic = match ? assembly_renames[i][1] : mnemonic;
+            suffix = suffix && !match;
+        }
+        for (uint32_t i = ASSEMBLY_RENAME_REVERSED; form->syntax == X86_SYNTAX_RM_ST && i < BUSTER_ARRAY_LENGTH(assembly_renames); i += 1)
+        {
+            const bool popping = i >= ASSEMBLY_RENAME_REVERSED + 4;
+            const bool match = strcmp(form->mnemonic, assembly_renames[i][0]) == 0 && (popping || rm != 0);
+            rename = match ? i + 1 : rename;
+            mnemonic = match ? assembly_renames[i][1] : mnemonic;
+        }
+        const uint64_t length = strlen(mnemonic);
+        // The x87's 16-bit environment and state forms (fnstenvw, frstorw): AT&T's s for the w (fnstenvs).
+        const bool environment = mnemonic[0] == 'f' && length > 1 && mnemonic[length - 1] == 'w' && form->operand_bytes != 2 && form->family == BUSTER_X86_FAMILY_LEGACY;
+        const char* tail = length >= 5 ? mnemonic + length - 5 : "";
+        const bool string = form->syntax == X86_SYNTAX_NONE && length >= 4 && mnemonic[length - 1] == 'd' &&
+                            (strncmp(tail, "movs", 4) == 0 || strncmp(tail, "cmps", 4) == 0 || strncmp(tail, "lods", 4) == 0 || strncmp(tail, "stos", 4) == 0 ||
+                             strncmp(tail, "scas", 4) == 0 || strncmp(tail, "outs", 4) == 0 || strncmp(mnemonic + length - 4, "ins", 3) == 0);
+        facts->rename[rm] = (uint8_t)rename;
+        facts->name_length[rm] = (uint8_t)(length - (string || environment ? 1 : 0));
+        if (string || environment)
+        {
+            facts->letters[0] = string ? 'l' : 's';
+            facts->letters_length = 1;
+            facts->flags |= BUSTER_ASSEMBLY_FORM_LETTERS;
+        }
+        suffix = suffix && !string && !environment;
+    }
+    return suffix;
+}
+
+// The size suffix of a form's records that need one (as assembly_form sets its letters): b, w, l or q by an integer
+// operation's width (the memory's, or a general register's side of a conversion: cvtsi2sdl), the x87's memory's s, l, t
+// or ll, and a vector memory operand's x, y or z. GNU as needs one where the operands leave the width open, which they
+// do where another form of its mnemonic takes the same syntax and the same registers but a memory operand (or, without
+// a ModRM operand, an immediate) of another width: on a record with memory, or on every record of a form whose only
+// operand is an immediate. A register operand sizes the instruction, and an instruction of one width (prefetch, ldmxcsr)
+// or a broadcast takes no suffix.
+static void assembly_form_suffix(AssemblyForm* facts, const X86FormDescription* form)
+{
+    const uint32_t width = x86_match_suffix_width(form);
+    const uint32_t rm = form->rm & BUSTER_X86_OPERAND_CLASS;
+    bool other = false;
+    for (uint32_t r = 0; !other && r < X86_FORM_COUNT; r += 1)
+    {
+        const X86FormDescription* candidate = &x86_form_descriptions[r];
+        other = candidate->syntax == form->syntax && (candidate->reg & BUSTER_X86_OPERAND_CLASS) == (form->reg & BUSTER_X86_OPERAND_CLASS) &&
+                (candidate->vvvv & BUSTER_X86_OPERAND_CLASS) == (form->vvvv & BUSTER_X86_OPERAND_CLASS) &&
+                (form->rm == BUSTER_X86_OPERAND_NONE || (candidate->rm & BUSTER_X86_OPERAND_MEMORY) != 0) && x86_match_suffix_width(candidate) != width &&
+                strcmp(candidate->mnemonic, form->mnemonic) == 0;
+    }
+    const bool immediate_only = form->rm == BUSTER_X86_OPERAND_NONE && form->reg == BUSTER_X86_OPERAND_NONE && form->immediate_bytes != 0 &&
+                                form->syntax != X86_SYNTAX_ACC_IMM && form->syntax != X86_SYNTAX_IMM_ACC;
+    const bool broadcast = (form->evex & BUSTER_X86_EVEX_BROADCAST) != 0;
+    const char* suffix = 0;
+    if (form->family == BUSTER_X86_FAMILY_LEGACY && form->mnemonic[0] == 'f' && rm == BUSTER_X86_CLASS_NONE)
+    {
+        const bool integer = form->mnemonic[1] == 'i';
+        suffix = integer ? (width == 2 ? "s" : width == 4 ? "l" : width == 8 ? "ll" : 0) : (width == 4 ? "s" : width == 8 ? "l" : width == 10 ? "t" : 0);
+    }
+    else if (rm >= BUSTER_X86_CLASS_XMM && rm <= BUSTER_X86_CLASS_ZMM)
+    {
+        suffix = width == 16 ? "x" : width == 32 ? "y" : width == 64 ? "z" : 0;
+    }
+    else
+    {
+        suffix = width == 1 ? "b" : width == 2 ? "w" : width == 4 ? "l" : width == 8 ? "q" : 0;
+    }
+    if (other && !broadcast && suffix != 0)
+    {
+        facts->letters[0] = suffix[0];
+        facts->letters[1] = suffix[1];
+        facts->letters_length = (uint8_t)strlen(suffix);
+        facts->flags |= immediate_only ? BUSTER_ASSEMBLY_FORM_LETTERS : BUSTER_ASSEMBLY_FORM_LETTERS_MEMORY;
+    }
+}
+
+// A form row's facts.
+static void assembly_form_facts(AssemblyForm* facts, uint32_t row)
+{
+    const X86FormDescription* form = &x86_form_descriptions[row];
+    const char* operands = assembly_operands(form->syntax);
+    *facts = (AssemblyForm){ .flags = operands != 0 ? BUSTER_ASSEMBLY_FORM_SPELLED : 0 };
+    const bool suffix = assembly_form_name(facts, form, 0);
+    assembly_form_name(facts, form, 1);
+    if (suffix)
+    {
+        assembly_form_suffix(facts, form);
+    }
+    const char* mnemonic = form->mnemonic;
+    const uint64_t length = strlen(mnemonic);
+    const bool indirect = form->syntax == X86_SYNTAX_RM &&
+                          ((length >= 3 && strcmp(mnemonic + length - 3, "jmp") == 0) || (length >= 4 && strcmp(mnemonic + length - 4, "call") == 0));
+    const bool bnd = strncmp(mnemonic, "bnd ", 4) == 0 || strstr(mnemonic, " bnd ") != 0;
+    const bool move = strncmp(mnemonic, "mov", 3) == 0 || strncmp(mnemonic, "vmov", 4) == 0;
+    const bool immediate = operands != 0 && strchr(operands, 'i') != 0;
+    const bool vex = form->family == BUSTER_X86_FAMILY_VEX && x86_match_yields(row);
+    facts->operand_count = (uint8_t)(operands != 0 ? strlen(operands) : 0);
+    facts->flags |= (indirect ? BUSTER_ASSEMBLY_FORM_INDIRECT : 0) | (bnd ? BUSTER_ASSEMBLY_FORM_BND : 0) | (move ? BUSTER_ASSEMBLY_FORM_MOVE : 0) |
+                    (immediate ? BUSTER_ASSEMBLY_FORM_IMMEDIATE : 0) | (vex ? BUSTER_ASSEMBLY_FORM_VEX : 0);
+}
+
+// A form row's facts in the table (assembly_form_rows[row]), filled by the thread that takes the empty row and waited
+// for by any other.
+static __attribute__((noinline)) void assembly_form_fill(uint32_t row)
+{
+    uint8_t state = ASSEMBLY_FORM_EMPTY;
+    if (__atomic_compare_exchange_n(&assembly_form_states[row], &state, ASSEMBLY_FORM_FILLING, false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE))
+    {
+        assembly_form_facts(&assembly_form_rows[row], row);
+        __atomic_store_n(&assembly_form_states[row], ASSEMBLY_FORM_READY, __ATOMIC_RELEASE);
+    }
+    while (__atomic_load_n(&assembly_form_states[row], __ATOMIC_ACQUIRE) != ASSEMBLY_FORM_READY)
+    {
+        _mm_pause();
+    }
+}
+
+// The facts of a record's form (x86_form_description's row).
+static const AssemblyForm* assembly_form(const X86FormDescription* form)
+{
+    const uint32_t row = (uint32_t)(form - x86_form_descriptions);
+    if (BUSTER_UNLIKELY(__atomic_load_n(&assembly_form_states[row], __ATOMIC_ACQUIRE) != ASSEMBLY_FORM_READY))
+    {
+        assembly_form_fill(row);
+    }
+    return &assembly_form_rows[row];
+}
+
+// The mnemonic's bytes a record of the form prints, for a record whose rm is 0 or isn't (`variant`): name_length of them.
+static const char* assembly_form_spelling(const X86FormDescription* form, const AssemblyForm* facts, uint32_t variant)
+{
+    const uint32_t rename = facts->rename[variant];
+    return rename != 0 ? assembly_renames[rename - 1][1] : form->mnemonic;
+}
+
+#if !defined(BUSTER_UNIT) || BUSTER_SOURCE_CONSUMER
+// Every row of the table, which the bake runs (bake_build, baked.c, in the units main.c includes it in) so that the C
+// driver's executable starts with them.
+static bool assembly_forms_initialize(void)
+{
+    for (uint32_t row = 0; row < X86_FORM_COUNT; row += 1)
+    {
+        assembly_form_fill(row);
+    }
+    assembly_forms_ready = true;
+    return true;
+}
+#endif
+
+// Each register's AT&T name (assembly_register_token) by operand class and number, 0 before the process's first operand
+// of it: a token any thread may fill, each with the same bytes.
+static uint64_t assembly_register_tokens[16][64];
+
+// A register's AT&T name, %, then the disassembler's name of it (x86_disassembly_register), but %st for st(0), as a
+// token: its bytes, at most 6 (%zmm31, %st(7)), then its length in the top byte.
+static uint64_t assembly_register_token(uint32_t reg, uint32_t operand)
+{
+    char bytes[32];
+    bytes[0] = '%';
+    X86DisassemblyText name = {
+        .data = bytes + 1,
+        .capacity = sizeof(bytes) - 1,
+    };
+    x86_disassembly_register(&name, reg, operand);
+    const bool st0 = (operand & BUSTER_X86_OPERAND_CLASS) == BUSTER_X86_CLASS_ST && (reg & BUSTER_X86_REGISTER_NUMBER) == 0;
+    const uint64_t named = st0 ? BUSTER_COMPILE_TIME_STRING_LENGTH("st") : name.length;
+    const uint64_t length = 1 + (named < 6 ? named : 6);
+    if (st0)
+    {
+        memcpy(bytes + 1, "st", BUSTER_COMPILE_TIME_STRING_LENGTH("st"));
+    }
+    uint64_t token = length << 56;
+    memcpy(&token, bytes, length);
+    return token;
+}
+
+// A token's bytes: with room, one 8-byte store, of which the text keeps the token's length.
+static void assembly_token(AssemblyText* text, uint64_t token)
+{
+    Arena* arena = text->arena;
+    const uint64_t at = arena->length;
+    const uint64_t length = token >> 56;
+    if (at + BUSTER_ASSEMBLY_SLACK <= text->room)
+    {
+        memcpy(arena->base + at, &token, sizeof(token));
+        arena->length = at + length;
+    }
+    else if (assembly_room(text, length))
+    {
+        memcpy(arena->base + at, &token, length);
+        arena->length = at + length;
+    }
+}
+
+// A register operand's name, from the table of them, which the process's first operand of the register fills (#4277).
+static void assembly_register(AssemblyText* text, uint32_t reg, uint32_t operand)
+{
+    const uint32_t kind = operand & BUSTER_X86_OPERAND_CLASS;
+    const uint32_t number = (reg & BUSTER_X86_REGISTER_NUMBER) | ((reg & BUSTER_X86_REGISTER_HIGH_BYTE) >> 1);
+    uint64_t* slot = &assembly_register_tokens[kind][number];
+    uint64_t token = __atomic_load_n(slot, __ATOMIC_RELAXED);
+    if (BUSTER_UNLIKELY(token == 0))
+    {
+        token = assembly_register_token(reg, operand);
+        __atomic_store_n(slot, token, __ATOMIC_RELAXED);
+    }
+    assembly_token(text, token);
+}
+
+// What a fixup on a record's field prints: its kind, target, and the addend as the source writes it.
+typedef struct AssemblyReference AssemblyReference;
+struct AssemblyReference
+{
+    int64_t addend;
+    SymbolId target;
+    uint8_t kind;
+    bool present;
+};
+
+// A reference's expression: the target's name, its modifier (@PLT for a call, @GOTPCREL for a GOT slot) and its
+// addend. False for a kind the sink doesn't spell in this field.
+static bool assembly_reference(AssemblyText* text, const Link* link, const AssemblyNames* names, const AssemblyReference* reference, bool relative, bool rip, bool memory)
+{
+    const uint8_t kind = reference->kind;
+    const bool call = kind == BUSTER_LINK_FIXUP_CALL && relative;
+    const bool got = rip && (kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL);
+    const bool pc = kind == BUSTER_LINK_FIXUP_PC32 && (relative || rip);
+    // A displacement's absolute address is sign-extended (R_X86_64_32S, as GNU as writes one); an immediate's is any of
+    // the three, by its field's width and extension, which GNU as reads from the instruction.
+    const bool absolute = !relative && !rip && (kind == BUSTER_LINK_FIXUP_ABS32S || (!memory && (kind == BUSTER_LINK_FIXUP_ABS32 || kind == BUSTER_LINK_FIXUP_ABS64)));
+    const bool tls_offset = !relative && !rip && (kind == BUSTER_LINK_FIXUP_TPOFF32 || kind == BUSTER_LINK_FIXUP_DTPOFF32 ||
+                                                (!memory && (kind == BUSTER_LINK_FIXUP_TPOFF64 || kind == BUSTER_LINK_FIXUP_DTPOFF64)));
+    const bool tls_address = rip && (kind == BUSTER_LINK_FIXUP_GOTTPOFF || kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_TLSLD);
+    const bool spelled = call || got || pc || absolute || tls_offset || tls_address;
+    if (spelled)
+    {
+        assembly_name(text, link, names, reference->target);
+        static const String8 modifiers[] = {
+            BUSTER_S8_INIT(""),
+            BUSTER_S8_INIT("@PLT"),
+            BUSTER_S8_INIT("@GOTPCREL"),
+            BUSTER_S8_INIT("@TPOFF"),
+            BUSTER_S8_INIT("@DTPOFF"),
+            BUSTER_S8_INIT("@GOTTPOFF"),
+            BUSTER_S8_INIT("@TLSGD"),
+            BUSTER_S8_INIT("@TLSLD"),
+        };
+        const uint32_t modifier = call ? 1 : got ? 2 : kind == BUSTER_LINK_FIXUP_TPOFF32 || kind == BUSTER_LINK_FIXUP_TPOFF64 ? 3 :
+                                  kind == BUSTER_LINK_FIXUP_DTPOFF32 || kind == BUSTER_LINK_FIXUP_DTPOFF64 ? 4 : kind == BUSTER_LINK_FIXUP_GOTTPOFF ? 5 :
+                                  kind == BUSTER_LINK_FIXUP_TLSGD ? 6 : kind == BUSTER_LINK_FIXUP_TLSLD ? 7 : 0;
+        assembly_bytes(text, modifiers[modifier].pointer, modifiers[modifier].length);
+        assembly_addend(text, reference->addend);
+    }
+    return spelled;
+}
+
+// A memory operand in AT&T syntax: the segment, the displacement (or the reference's expression), then (base, index,
+// scale) or (%rip); a broadcast's {1toN} after it.
+static bool assembly_memory(AssemblyText* text, const Link* link, const AssemblyNames* names, const X86Instruction* record, const X86FormDescription* form,
+                            const AssemblyReference* reference, bool address32)
+{
+    const uint32_t segment = x86_form_segment(record->form);
+    if (segment != 0)
+    {
+        assembly_bytes(text, segment == BUSTER_X86_SEGMENT_FS ? "%fs:" : segment == BUSTER_X86_SEGMENT_GS ? "%gs:" : "%ss:", BUSTER_COMPILE_TIME_STRING_LENGTH("%fs:"));
+    }
+    const bool rip = (record->mode & BUSTER_X86_MODE_RIP) != 0;
+    const bool base = (record->mode & BUSTER_X86_MODE_BASE) != 0;
+    const bool hidden_index = (form->rm & BUSTER_X86_OPERAND_SIB) && record->index == 4;
+    const bool index = (record->mode & BUSTER_X86_MODE_INDEX) != 0 && !hidden_index;
+    bool spelled = true;
+    if (reference->present)
+    {
+        spelled = assembly_reference(text, link, names, reference, false, rip, true);
+    }
+    else if (record->displacement != 0 || (!base && !index && !rip))
+    {
+        assembly_signed(text, record->displacement);
+    }
+    if (rip)
+    {
+        assembly_bytes(text, address32 ? "(%eip)" : "(%rip)", BUSTER_COMPILE_TIME_STRING_LENGTH("(%rip)"));
+    }
+    else if (base || index)
+    {
+        BUSTER_ASSEMBLY_LITERAL(text, "(");
+        if (base)
+        {
+            assembly_register(text, record->rm, address32 ? BUSTER_X86_CLASS_GPR32 : BUSTER_X86_CLASS_GPR64);
+        }
+        if (index)
+        {
+            BUSTER_ASSEMBLY_LITERAL(text, ",");
+            assembly_register(text, record->index, (form->rm & BUSTER_X86_OPERAND_VSIB) ? form->rm : address32 ? BUSTER_X86_CLASS_GPR32 : BUSTER_X86_CLASS_GPR64);
+            BUSTER_ASSEMBLY_LITERAL(text, ",");
+            assembly_unsigned(text, 1u << (record->mode & BUSTER_X86_MODE_SCALE));
+        }
+        BUSTER_ASSEMBLY_LITERAL(text, ")");
+    }
+    if (form->evex & BUSTER_X86_EVEX_BROADCAST)
+    {
+        BUSTER_ASSEMBLY_LITERAL(text, "{1to");
+        assembly_unsigned(text, form->operand_bytes / form->disp8_scale);
+        BUSTER_ASSEMBLY_LITERAL(text, "}");
+    }
+    return spelled;
+}
+
+// The form's last opcode byte.
+static uint32_t assembly_opcode(const X86FormDescription* form)
+{
+    return form->opcode & 0xff;
+}
+
+// Whether GNU as encodes the record's instruction with another form whatever it is written as, and no pseudo-prefix
+// asks for the record's (the encoder tests' x86_assembler_prefers_another_form, in 64-bit mode): MOVQ's W1 forms with
+// memory (GNU as's are F3 0F 7E and 66 0F D6, and MMX's 0F 6F and 0F 7F); the accumulator's short forms of 80, 81,
+// F6/F7 /0 and 87; B0+r and B8+r for MOV r, imm; the imm8 forms of 81, 69 and 68 and of the accumulator's arithmetic; D0
+// and D1 for a shift by 1; INT3 for INT 3; FMA4's and XOP's other W between registers; 50+r and 58+r for PUSH and POP
+// of a register; XCHG EAX, EAX's and RAX's 90 forms; PREFETCHIT0 and 1 off RIP; LEA with a segment override; the x87's
+// DC between st(0) and st(0); and an index scaled by 1 without a base, which GNU as makes the base. And MPX's
+// bnd-prefixed branches (notrack's too), which GNU as reads only after `.arch .mpx` since binutils 2.46. The sink prints
+// such a record's bytes. `symbolic` says the immediate is a relocation's, whose value GNU as can't shorten: the rules of
+// its value don't apply. `facts` are the form's (assembly_form).
+static bool assembly_escaped(const X86Instruction* record, const X86FormDescription* form, const AssemblyForm* facts, bool symbolic)
+{
+    const uint32_t row = (uint32_t)(form - x86_form_descriptions);
+    const bool memory = (record->mode & BUSTER_X86_MODE_MEMORY) != 0;
+    const bool register_direct = !memory && form->rm != BUSTER_X86_OPERAND_NONE;
+    const bool legacy = form->family == BUSTER_X86_FAMILY_LEGACY;
+    const uint32_t opcode = assembly_opcode(form);
+    const bool one = form->opcode_bytes == 1;
+    const int32_t immediate = form->immediate_bytes == 1 ? (int8_t)record->immediate : form->immediate_bytes == 2 ? (int16_t)record->immediate : record->immediate;
+    const bool fits8 = !symbolic && immediate >= -128 && immediate <= 127;
+    const bool movq = row == X86_FORM_MOVQ_X_RM64 || row == X86_FORM_MOVQ_RM64_X || row == X86_FORM_VMOVQ_X_RM64 || row == X86_FORM_VMOVQ_RM64_X ||
+                      row == X86_FORM_VMOVQ_X_XM64_EVEX || row == X86_FORM_VMOVQ_XM64_X_EVEX || row == X86_FORM_MOVQ_MM_RM64 || row == X86_FORM_MOVQ_RM64_MM;
+    const bool index_only = (record->mode & (BUSTER_X86_MODE_BASE | BUSTER_X86_MODE_INDEX)) == BUSTER_X86_MODE_INDEX && (record->mode & BUSTER_X86_MODE_SCALE) == 0 &&
+                            !(form->rm & (BUSTER_X86_OPERAND_VSIB | BUSTER_X86_OPERAND_SIB)) && (form->reg & BUSTER_X86_OPERAND_CLASS) != BUSTER_X86_CLASS_BND;
+    bool result = memory && movq;
+    result |= legacy && one && register_direct && record->rm == 0 && (opcode == 0x80 || opcode == 0x81 || ((opcode == 0xf6 || opcode == 0xf7) && form->encoding == BUSTER_X86_ENCODING_D0));
+    result |= legacy && one && register_direct && opcode == 0x87 && (record->rm == 0 || record->reg == 0);
+    result |= legacy && one && register_direct && (opcode == 0xc6 || opcode == 0xc7) && !form->w;
+    result |= legacy && one && (opcode == 0x81 || opcode == 0x69 || opcode == 0x68) && form->immediate_bytes != 1 && fits8;
+    result |= legacy && one && (opcode & 0xc7) == 0x05 && form->syntax == X86_SYNTAX_ACC_IMM && fits8;
+    result |= legacy && one && (opcode == 0xc0 || opcode == 0xc1) && !symbolic && record->immediate == 1;
+    result |= legacy && one && opcode == 0xcd && !symbolic && record->immediate == 3;
+    result |= register_direct && form->syntax == X86_SYNTAX_REG_VVVV_RM_IS4 && form->opcode >= 0x0f3a5c;
+    result |= register_direct && form->w && ((form->syntax == X86_SYNTAX_REG_VVVV_IS4_RM && x86_opcode_map(form) >= 8) || form->syntax == X86_SYNTAX_REG_VVVV_IS4_RM_IMM);
+    result |= legacy && one && register_direct && (opcode == 0xff || opcode == 0x8f) && (form->encoding == BUSTER_X86_ENCODING_D6 || opcode == 0x8f);
+    result |= (row == X86_FORM_XCHG_R32_EAX || row == X86_FORM_XCHG_R64_RAX) && record->rm == 0;
+    result |= (row == X86_FORM_PREFETCHIT0_M8 || row == X86_FORM_PREFETCHIT1_M8) && !(record->mode & BUSTER_X86_MODE_RIP);
+    result |= legacy && one && opcode == 0x8d && x86_form_segment(record->form) != 0;
+    result |= legacy && one && register_direct && opcode == 0xdc && record->rm == 0;
+    result |= memory && index_only;
+    result |= (facts->flags & BUSTER_ASSEMBLY_FORM_BND) != 0;
+    return result;
+}
+
+// Whether a register-to-register record of a form GNU as encodes in both directions needs {load} or {store} to keep
+// its own (ASSEMBLY_DIRECTION_NONE for neither): the integer instructions' load direction (03, 0B ... 3B, 8A and 8B),
+// whose store direction is GNU as's default, and the vector moves' either direction, whose default varies (and VEX's
+// swaps for a two-byte prefix). `facts` are the form's (assembly_form).
+typedef enum AssemblyDirection
+{
+    ASSEMBLY_DIRECTION_NONE,
+    ASSEMBLY_DIRECTION_LOAD,
+    ASSEMBLY_DIRECTION_STORE,
+} AssemblyDirection;
+
+static AssemblyDirection assembly_direction(const X86Instruction* record, const X86FormDescription* form, const AssemblyForm* facts)
+{
+    const bool memory = (record->mode & BUSTER_X86_MODE_MEMORY) != 0;
+    const bool both = !memory && form->reg != BUSTER_X86_OPERAND_NONE && (form->syntax == X86_SYNTAX_RM_REG || form->syntax == X86_SYNTAX_REG_RM);
+    const bool integer = assembly_general(form->reg) && assembly_general(form->rm);
+    const uint32_t opcode = assembly_opcode(form);
+    const bool alu = form->family == BUSTER_X86_FAMILY_LEGACY && form->opcode_bytes == 1 && ((opcode < 0x40 && (opcode & 7) <= 3) || (opcode >= 0x88 && opcode <= 0x8b));
+    const bool move = (facts->flags & BUSTER_ASSEMBLY_FORM_MOVE) != 0;
+    AssemblyDirection result = ASSEMBLY_DIRECTION_NONE;
+    if (both && integer && alu && form->syntax == X86_SYNTAX_REG_RM)
+    {
+        result = ASSEMBLY_DIRECTION_LOAD;
+    }
+    else if (both && !integer && move)
+    {
+        result = form->syntax == X86_SYNTAX_REG_RM ? ASSEMBLY_DIRECTION_LOAD : ASSEMBLY_DIRECTION_STORE;
+    }
+    return result;
+}
+
+// Whether an EVEX record could be VEX's, which GNU as prefers without {evex}: no mask, zeroing, broadcast or embedded
+// rounding, at most 256 bits, and registers below 16.
+static bool assembly_evex_needed(const X86Instruction* record, const X86FormDescription* form)
+{
+    const bool memory = (record->mode & BUSTER_X86_MODE_MEMORY) != 0;
+    const bool decorated = (record->decorations & (BUSTER_X86_DECORATION_MASK | BUSTER_X86_DECORATION_ZEROING)) != 0 ||
+                           (form->evex & (BUSTER_X86_EVEX_BROADCAST | BUSTER_X86_EVEX_ROUNDING | BUSTER_X86_EVEX_SAE)) != 0;
+    const bool high = (record->reg & BUSTER_X86_REGISTER_NUMBER) >= 16 || (record->vvvv & BUSTER_X86_REGISTER_NUMBER) >= 16 ||
+                      (!memory && (record->rm & BUSTER_X86_REGISTER_NUMBER) >= 16) || (memory && (record->index & BUSTER_X86_REGISTER_NUMBER) >= 16);
+    return form->family == BUSTER_X86_FAMILY_EVEX && x86_opcode_map(form) != 4 && !decorated && !high && form->vector_length < 2;
+}
+
 // An immediate's value as the instruction takes it: a sign-extended imm8's (83, 6B, 6A) signed, another imm8's unsigned,
 // and a wider one's as the record holds it (a sign-extended imm32's signed; a 64-bit immediate whole).
 static void assembly_immediate(AssemblyText* text, const X86Instruction* record, const X86FormDescription* form)
 {
     const uint32_t opcode = assembly_opcode(form);
     const bool extended = form->family == BUSTER_X86_FAMILY_LEGACY && form->opcode_bytes == 1 && (opcode == 0x83 || opcode == 0x6b || opcode == 0x6a);
-    assembly_append(text, "$");
+    BUSTER_ASSEMBLY_LITERAL(text, "$");
     if (form->immediate_bytes == 8)
     {
         assembly_hexadecimal(text, (uint32_t)record->immediate | ((uint64_t)(uint32_t)record->displacement << 32));
@@ -805,62 +1036,65 @@ static void assembly_immediate(AssemblyText* text, const X86Instruction* record,
 // One record, a line of its own: the pseudo-prefixes, the mnemonic and suffix, and the operands in AT&T order (the
 // Intel order reversed, the destination's mask and zeroing after it, embedded rounding after the immediate or first),
 // with its references (`displacement` and `immediate`, `present` or not) and its branch's target label (`target`, a
-// record of its atom, or UINT32_MAX). An escaped record (assembly_escaped) is its `length` bytes, `encoded`. Returns
-// false, with `reason`, for a reference the sink can't spell there.
-static bool assembly_instruction(AssemblyText* text, const Link* link, const AssemblyNames* names, uint8_t* widths, const X86Instruction* record, const uint8_t* encoded,
-                                 uint32_t length, bool address32, const AssemblyReference* displacement, const AssemblyReference* immediate, AtomId atom, uint32_t target,
-                                 const char** reason)
+// record of its atom, or UINT32_MAX). An escaped record (assembly_escaped) is its `length` bytes, `encoded`. What it
+// prints of its form alone comes from the forms' table (assembly_form). Returns false, with `reason`, for a reference the
+// sink can't spell there.
+static bool assembly_instruction(AssemblyText* text, const Link* link, const AssemblyNames* names, const X86Instruction* record, const uint8_t* encoded, uint32_t length,
+                                 bool address32, const AssemblyReference* displacement, const AssemblyReference* immediate, AtomId atom, uint32_t target, const char** reason)
 {
     const X86FormDescription* form = x86_form_description(record->form);
+    const AssemblyForm* facts = assembly_form(form);
     const char* operands = assembly_operands(form->syntax);
     const bool memory = (record->mode & BUSTER_X86_MODE_MEMORY) != 0;
     // The callers split a relocated record GNU as encodes otherwise into bytes and symbolic fields before this point.
-    const bool otherwise = assembly_escaped(record, form, immediate->present);
+    const bool otherwise = assembly_escaped(record, form, facts, immediate->present);
     const bool referenced = displacement->present || immediate->present;
     const bool escaped = otherwise && !referenced;
-    bool spelled = operands != 0;
+    bool spelled = (facts->flags & BUSTER_ASSEMBLY_FORM_SPELLED) != 0;
     if (escaped)
     {
-        assembly_append(text, "\t# ");
+        BUSTER_ASSEMBLY_LITERAL(text, "\t# ");
         assembly_append(text, form->mnemonic);
-        assembly_append(text, " (GNU as would encode it otherwise)\n\t.byte ");
+        BUSTER_ASSEMBLY_LITERAL(text, " (GNU as would encode it otherwise)\n\t.byte ");
         for (uint32_t i = 0; i < length; i += 1)
         {
-            assembly_append(text, i == 0 ? "" : ",");
+            BUSTER_ASSEMBLY_LITERAL_IF(text, i != 0, ",");
             assembly_byte(text, encoded[i]);
         }
     }
     else if (spelled)
     {
-        assembly_append(text, "\t");
-        const char* direction = assembly_direction(record, form);
-        assembly_append(text, direction != 0 ? direction : "");
-        assembly_append(text, assembly_evex_needed(record, form) ? "{evex} " : "");
-        assembly_append(text, form->family == BUSTER_X86_FAMILY_VEX && x86_match_yields((uint32_t)(form - x86_form_descriptions)) ? "{vex} " : "");
+        const AssemblyDirection direction = assembly_direction(record, form, facts);
+        BUSTER_ASSEMBLY_LITERAL(text, "\t");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, direction == ASSEMBLY_DIRECTION_LOAD, "{load} ");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, direction == ASSEMBLY_DIRECTION_STORE, "{store} ");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, assembly_evex_needed(record, form), "{evex} ");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, (facts->flags & BUSTER_ASSEMBLY_FORM_VEX) != 0, "{vex} ");
         const bool near = form->syntax == X86_SYNTAX_REL && form->relative_bytes >= 2 && assembly_opcode(form) != 0xe8 && target != UINT32_MAX;
-        assembly_append(text, near || (record->mode & BUSTER_X86_MODE_DISP32) ? "{disp32} " : "");
-        bool suffixed = false;
-        assembly_mnemonic(text, form, record, &suffixed);
-        const char* suffix = suffixed ? assembly_suffix(record, form, widths) : 0;
-        assembly_append(text, suffix != 0 ? suffix : "");
-        const uint64_t name_length = strlen(form->mnemonic);
-        const bool indirect = form->syntax == X86_SYNTAX_RM && ((name_length >= 3 && strcmp(form->mnemonic + name_length - 3, "jmp") == 0) ||
-                                                                (name_length >= 4 && strcmp(form->mnemonic + name_length - 4, "call") == 0));
+        BUSTER_ASSEMBLY_LITERAL_IF(text, near || (record->mode & BUSTER_X86_MODE_DISP32), "{disp32} ");
+        // The mnemonic (the x87's reversal by rm), and its letters where they follow on this record.
+        const uint32_t variant = record->rm != 0;
+        assembly_bytes(text, assembly_form_spelling(form, facts, variant), facts->name_length[variant]);
+        const bool lettered = (facts->flags & BUSTER_ASSEMBLY_FORM_LETTERS) != 0 || ((facts->flags & BUSTER_ASSEMBLY_FORM_LETTERS_MEMORY) != 0 && memory);
+        assembly_bytes(text, facts->letters, lettered ? facts->letters_length : 0);
+        const bool indirect = (facts->flags & BUSTER_ASSEMBLY_FORM_INDIRECT) != 0;
         const bool rounding = (form->evex & (BUSTER_X86_EVEX_ROUNDING | BUSTER_X86_EVEX_SAE)) != 0;
         static const char* const rounding_names[4] = { "{rn-sae}", "{rd-sae}", "{ru-sae}", "{rz-sae}" };
-        const char* rounding_name = (form->evex & BUSTER_X86_EVEX_ROUNDING) ? rounding_names[(record->decorations >> 5) & 3] : "{sae}";
-        const bool has_immediate = strchr(operands, 'i') != 0;
+        const bool embedded = (form->evex & BUSTER_X86_EVEX_ROUNDING) != 0;
+        const char* rounding_name = embedded ? rounding_names[(record->decorations >> 5) & 3] : "{sae}";
+        const uint64_t rounding_length = embedded ? BUSTER_COMPILE_TIME_STRING_LENGTH("{rn-sae}") : BUSTER_COMPILE_TIME_STRING_LENGTH("{sae}");
+        const bool has_immediate = (facts->flags & BUSTER_ASSEMBLY_FORM_IMMEDIATE) != 0;
         // A conversion from a general register takes its rounding after that source (vcvtsi2sd %rax, {rn-sae}, ...),
         // as GNU as reads it; any other form first, or after its immediate.
         const uint32_t rm_class = form->rm & BUSTER_X86_OPERAND_CLASS;
         const bool after_source = rounding && !has_immediate && rm_class >= BUSTER_X86_CLASS_GPR8 && rm_class <= BUSTER_X86_CLASS_GPR64;
-        const uint32_t count = (uint32_t)strlen(operands);
+        const uint32_t count = facts->operand_count;
         const uint32_t accumulator = form->operand_bytes == 1 ? BUSTER_X86_CLASS_GPR8 : form->operand_bytes == 2 ? BUSTER_X86_CLASS_GPR16 : form->operand_bytes == 4 ? BUSTER_X86_CLASS_GPR32 : BUSTER_X86_CLASS_GPR64;
         bool first = true;
         if (rounding && !has_immediate && !after_source)
         {
-            assembly_append(text, " ");
-            assembly_append(text, rounding_name);
+            BUSTER_ASSEMBLY_LITERAL(text, " ");
+            assembly_bytes(text, rounding_name, rounding_length);
             first = false;
         }
         for (uint32_t k = count; spelled && k-- > 0;)
@@ -869,7 +1103,8 @@ static bool assembly_instruction(AssemblyText* text, const Link* link, const Ass
             // The shifts' 1 is implicit in AT&T's spelling too (shll %eax), which GNU as encodes as D1.
             if (letter != '1')
             {
-                assembly_append(text, first ? " " : ", ");
+                BUSTER_ASSEMBLY_LITERAL_IF(text, !first, ",");
+                BUSTER_ASSEMBLY_LITERAL(text, " ");
                 first = false;
             }
             switch (letter)
@@ -881,7 +1116,7 @@ static bool assembly_instruction(AssemblyText* text, const Link* link, const Ass
                 assembly_register(text, record->vvvv, form->vvvv);
                 break;
             case 'm':
-                assembly_append(text, indirect ? "*" : "");
+                BUSTER_ASSEMBLY_LITERAL_IF(text, indirect, "*");
                 if (memory)
                 {
                     spelled = assembly_memory(text, link, names, record, form, displacement, address32);
@@ -892,14 +1127,14 @@ static bool assembly_instruction(AssemblyText* text, const Link* link, const Ass
                 }
                 if (after_source)
                 {
-                    assembly_append(text, ", ");
-                    assembly_append(text, rounding_name);
+                    BUSTER_ASSEMBLY_LITERAL(text, ", ");
+                    assembly_bytes(text, rounding_name, rounding_length);
                 }
                 break;
             case 'i':
                 if (immediate->present)
                 {
-                    assembly_append(text, "$");
+                    BUSTER_ASSEMBLY_LITERAL(text, "$");
                     spelled = assembly_reference(text, link, names, immediate, false, false, false);
                 }
                 else
@@ -908,8 +1143,8 @@ static bool assembly_instruction(AssemblyText* text, const Link* link, const Ass
                 }
                 if (rounding)
                 {
-                    assembly_append(text, ", ");
-                    assembly_append(text, rounding_name);
+                    BUSTER_ASSEMBLY_LITERAL(text, ", ");
+                    assembly_bytes(text, rounding_name, rounding_length);
                 }
                 break;
             case 't':
@@ -920,9 +1155,9 @@ static bool assembly_instruction(AssemblyText* text, const Link* link, const Ass
                 else
                 {
                     spelled = target != UINT32_MAX;
-                    assembly_append(text, BUSTER_ASSEMBLY_PREFIX);
+                    BUSTER_ASSEMBLY_LITERAL(text, BUSTER_ASSEMBLY_PREFIX);
                     assembly_unsigned(text, atom);
-                    assembly_append(text, ".");
+                    BUSTER_ASSEMBLY_LITERAL(text, ".");
                     assembly_unsigned(text, target);
                 }
                 break;
@@ -934,55 +1169,55 @@ static bool assembly_instruction(AssemblyText* text, const Link* link, const Ass
                 assembly_hexadecimal(text, (uint32_t)record->immediate | ((uint64_t)(uint32_t)record->displacement << 32));
                 break;
             case 'l':
-                assembly_append(text, "$");
+                BUSTER_ASSEMBLY_LITERAL(text, "$");
                 assembly_unsigned(text, (uint32_t)record->immediate & 65535);
                 break;
             case 'h':
-                assembly_append(text, "$");
+                BUSTER_ASSEMBLY_LITERAL(text, "$");
                 assembly_unsigned(text, (uint32_t)record->immediate >> 16);
                 break;
             case 'j':
-                assembly_append(text, "$");
+                BUSTER_ASSEMBLY_LITERAL(text, "$");
                 assembly_unsigned(text, (uint32_t)record->immediate & 255);
                 break;
             case 'k':
-                assembly_append(text, "$");
+                BUSTER_ASSEMBLY_LITERAL(text, "$");
                 assembly_unsigned(text, ((uint32_t)record->immediate >> 8) & 255);
                 break;
             case '4':
                 assembly_register(text, (uint32_t)record->immediate >> 4, form->reg);
                 break;
             case 'z':
-                assembly_append(text, "$");
+                BUSTER_ASSEMBLY_LITERAL(text, "$");
                 assembly_unsigned(text, (uint32_t)record->immediate & 15);
                 break;
             case 'c':
-                assembly_append(text, "%cl");
+                BUSTER_ASSEMBLY_LITERAL(text, "%cl");
                 break;
             case 'd':
-                assembly_append(text, "%dx");
+                BUSTER_ASSEMBLY_LITERAL(text, "%dx");
                 break;
             case 's':
-                assembly_append(text, "%st");
+                BUSTER_ASSEMBLY_LITERAL(text, "%st");
                 break;
             case 'x':
-                assembly_append(text, "%xmm0");
+                BUSTER_ASSEMBLY_LITERAL(text, "%xmm0");
                 break;
             case 'q':
-                assembly_append(text, "(%rcx)");
+                BUSTER_ASSEMBLY_LITERAL(text, "(%rcx)");
                 break;
             default:
                 break;
             }
             if (k == 0 && (record->decorations & BUSTER_X86_DECORATION_MASK))
             {
-                assembly_append(text, "{%k");
+                BUSTER_ASSEMBLY_LITERAL(text, "{%k");
                 assembly_unsigned(text, record->decorations & BUSTER_X86_DECORATION_MASK);
-                assembly_append(text, "}");
+                BUSTER_ASSEMBLY_LITERAL(text, "}");
             }
             if (k == 0 && (record->decorations & BUSTER_X86_DECORATION_ZEROING))
             {
-                assembly_append(text, "{z}");
+                BUSTER_ASSEMBLY_LITERAL(text, "{z}");
             }
         }
     }
@@ -994,7 +1229,7 @@ static bool assembly_instruction(AssemblyText* text, const Link* link, const Ass
         *reason = operands == 0 ? "an instruction form without an AT&T spelling" : unescaped ? "a relocation on an instruction GNU as encodes otherwise (MPX's bnd branches, or a shorter form)" :
                                                                                                "a relocation the instruction's operand can't spell";
     }
-    assembly_append(text, "\n");
+    BUSTER_ASSEMBLY_LITERAL(text, "\n");
     return spelled;
 }
 
@@ -1048,30 +1283,29 @@ static void assembly_plain_bytes(AssemblyText* text, const uint8_t* bytes, uint6
         }
         if (zeros >= BUSTER_ASSEMBLY_ROW_BYTES)
         {
-            assembly_append(text, "\t.zero ");
+            BUSTER_ASSEMBLY_LITERAL(text, "\t.zero ");
             assembly_unsigned(text, zeros);
-            assembly_append(text, "\n");
+            BUSTER_ASSEMBLY_LITERAL(text, "\n");
             at += zeros;
         }
         else if (length - at >= BUSTER_ASSEMBLY_ROW_BYTES)
         {
-            uint8_t* place = arena_push(text->arena, BUSTER_ASSEMBLY_ROW_TEXT, 1);
-            text->full = place == 0;
-            if (place != 0)
+            if (assembly_room(text, BUSTER_ASSEMBLY_ROW_TEXT))
             {
-                assembly_byte_row(place, bytes + at);
+                assembly_byte_row(text->arena->base + text->arena->length, bytes + at);
+                text->arena->length += BUSTER_ASSEMBLY_ROW_TEXT;
             }
             at += BUSTER_ASSEMBLY_ROW_BYTES;
         }
         else
         {
-            assembly_append(text, "\t.byte ");
+            BUSTER_ASSEMBLY_LITERAL(text, "\t.byte ");
             for (uint64_t i = at; i < length; i += 1)
             {
-                assembly_append(text, i == at ? "" : ",");
+                BUSTER_ASSEMBLY_LITERAL_IF(text, i != at, ",");
                 assembly_byte(text, bytes[i]);
             }
-            assembly_append(text, "\n");
+            BUSTER_ASSEMBLY_LITERAL(text, "\n");
             at = length;
         }
     }
@@ -1090,7 +1324,8 @@ static void assembly_strings(AssemblyText* text, const uint8_t* bytes, uint64_t 
             end += 1;
         }
         const bool terminated = end < length;
-        assembly_append(text, terminated ? "\t.string \"" : "\t.ascii \"");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, terminated, "\t.string \"");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, !terminated, "\t.ascii \"");
         for (uint64_t i = at; i < end; i += 1)
         {
             const uint8_t c = bytes[i];
@@ -1109,7 +1344,7 @@ static void assembly_strings(AssemblyText* text, const uint8_t* bytes, uint64_t 
                 assembly_bytes(text, octal, 4);
             }
         }
-        assembly_append(text, "\"\n");
+        BUSTER_ASSEMBLY_LITERAL(text, "\"\n");
         at = terminated ? end + 1 : end;
     }
 }
@@ -1200,43 +1435,43 @@ static bool assembly_section_directive(AssemblyText* text, AssemblySection secti
                          (section.link == 0 || (section.type == SHT_PROGBITS && (section.flags & ~(SHF_GROUP | SHF_GNU_RETAIN)) == (SHF_ALLOC | SHF_WRITE | SHF_LINK_ORDER) && section.entry_size == 0));
     if (spelled)
     {
-        assembly_append(text, "\t.section ");
+        BUSTER_ASSEMBLY_LITERAL(text, "\t.section ");
         assembly_identifier(text, (const uint8_t*)section.name, section.name_length, true);
-        assembly_append(text, ",\"");
-        assembly_append(text, (section.flags & SHF_ALLOC) ? "a" : "");
-        assembly_append(text, (section.flags & SHF_WRITE) ? "w" : "");
-        assembly_append(text, (section.flags & SHF_EXECINSTR) ? "x" : "");
-        assembly_append(text, (section.flags & SHF_MERGE) ? "M" : "");
-        assembly_append(text, (section.flags & SHF_STRINGS) ? "S" : "");
-        assembly_append(text, (section.flags & SHF_TLS) ? "T" : "");
-        assembly_append(text, (section.flags & SHF_GNU_RETAIN) ? "R" : "");
-        assembly_append(text, (section.flags & SHF_LINK_ORDER) ? "o" : "");
-        assembly_append(text, (section.flags & SHF_GROUP) ? "G" : "");
-        assembly_append(text, "\",");
+        BUSTER_ASSEMBLY_LITERAL(text, ",\"");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, (section.flags & SHF_ALLOC) != 0, "a");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, (section.flags & SHF_WRITE) != 0, "w");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, (section.flags & SHF_EXECINSTR) != 0, "x");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, (section.flags & SHF_MERGE) != 0, "M");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, (section.flags & SHF_STRINGS) != 0, "S");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, (section.flags & SHF_TLS) != 0, "T");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, (section.flags & SHF_GNU_RETAIN) != 0, "R");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, (section.flags & SHF_LINK_ORDER) != 0, "o");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, (section.flags & SHF_GROUP) != 0, "G");
+        BUSTER_ASSEMBLY_LITERAL(text, "\",");
         assembly_append(text, type);
         if (section.flags & SHF_MERGE)
         {
-            assembly_append(text, ",");
+            BUSTER_ASSEMBLY_LITERAL(text, ",");
             assembly_unsigned(text, section.entry_size);
         }
         if (label != 0)
         {
-            assembly_append(text, ",");
+            BUSTER_ASSEMBLY_LITERAL(text, ",");
             assembly_name(text, link, names, label);
         }
         if (section.group != 0)
         {
             const LinkGroup group = link->groups.data[section.group];
-            assembly_append(text, ",");
+            BUSTER_ASSEMBLY_LITERAL(text, ",");
             assembly_identifier(text, link->names.bytes[group.name], link->names.length[group.name], true);
             assembly_append(text, (group.flags & BUSTER_LINK_GROUP_COMDAT) != 0 ? ",comdat" : identity != 0 ? "," : "");
         }
         if (identity != 0)
         {
-            assembly_append(text, ",unique,");
+            BUSTER_ASSEMBLY_LITERAL(text, ",unique,");
             assembly_unsigned(text, identity);
         }
-        assembly_append(text, "\n");
+        BUSTER_ASSEMBLY_LITERAL(text, "\n");
     }
     return spelled;
 }
@@ -1263,21 +1498,21 @@ static void assembly_attributes(AssemblyText* text, const Link* link, const Asse
     {
         assembly_append(text, binding_directive);
         assembly_name(text, link, names, symbol);
-        assembly_append(text, "\n");
+        BUSTER_ASSEMBLY_LITERAL(text, "\n");
     }
     if (visibility != 0)
     {
         assembly_append(text, visibility);
         assembly_name(text, link, names, symbol);
-        assembly_append(text, "\n");
+        BUSTER_ASSEMBLY_LITERAL(text, "\n");
     }
     if (type_name != 0 && (defined || tls))
     {
-        assembly_append(text, "\t.type ");
+        BUSTER_ASSEMBLY_LITERAL(text, "\t.type ");
         assembly_name(text, link, names, symbol);
-        assembly_append(text, ", ");
+        BUSTER_ASSEMBLY_LITERAL(text, ", ");
         assembly_append(text, type_name);
-        assembly_append(text, "\n");
+        BUSTER_ASSEMBLY_LITERAL(text, "\n");
     }
 }
 
@@ -1289,12 +1524,12 @@ static void assembly_labels(AssemblyText* text, const Link* link, const Assembly
         const SymbolId symbol = defined[*cursor];
         assembly_attributes(text, link, names, symbol, true);
         assembly_name(text, link, names, symbol);
-        assembly_append(text, ":\n");
+        BUSTER_ASSEMBLY_LITERAL(text, ":\n");
         if (names->used != 0 && (names->used[symbol] & (4 | 8)) != 0)
         {
-            assembly_append(text, BUSTER_ASSEMBLY_PREFIX "l");
+            BUSTER_ASSEMBLY_LITERAL(text, BUSTER_ASSEMBLY_PREFIX "l");
             assembly_unsigned(text, symbol);
-            assembly_append(text, ":\n");
+            BUSTER_ASSEMBLY_LITERAL(text, ":\n");
         }
         *cursor += 1;
     }
@@ -1309,11 +1544,11 @@ static void assembly_sizes(AssemblyText* text, const Link* link, const AssemblyN
         const uint8_t type = link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_TYPE;
         if (type == BUSTER_LINK_SYMBOL_FUNCTION || type == BUSTER_LINK_SYMBOL_OBJECT || type == BUSTER_LINK_SYMBOL_IFUNC || link->symbols.size[symbol] != 0)
         {
-            assembly_append(text, "\t.size ");
+            BUSTER_ASSEMBLY_LITERAL(text, "\t.size ");
             assembly_name(text, link, names, symbol);
-            assembly_append(text, ", ");
+            BUSTER_ASSEMBLY_LITERAL(text, ", ");
             assembly_unsigned(text, link->symbols.size[symbol]);
-            assembly_append(text, "\n");
+            BUSTER_ASSEMBLY_LITERAL(text, "\n");
         }
     }
 }
@@ -1348,31 +1583,33 @@ static AssemblyError assembly_data_fixup(AssemblyText* text, const Link* link, c
     {
         if (!expression)
         {
-            assembly_append(text, "\t.reloc ., ");
+            BUSTER_ASSEMBLY_LITERAL(text, "\t.reloc ., ");
             assembly_append(text, object_relocation_names[kind]);
-            assembly_append(text, ", ");
+            BUSTER_ASSEMBLY_LITERAL(text, ", ");
         }
         else
         {
-            assembly_append(text, width == 8 ? "\t.quad " : "\t.long ");
+            BUSTER_ASSEMBLY_LITERAL_IF(text, width == 8, "\t.quad ");
+            BUSTER_ASSEMBLY_LITERAL_IF(text, width != 8, "\t.long ");
         }
         if (link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME && kind == BUSTER_LINK_FIXUP_PC32 && names->used != NULL && (names->used[target] & 4) != 0)
         {
-            assembly_append(text, BUSTER_ASSEMBLY_PREFIX "l");
+            BUSTER_ASSEMBLY_LITERAL(text, BUSTER_ASSEMBLY_PREFIX "l");
             assembly_unsigned(text, target);
         }
         else
         {
             assembly_name(text, link, names, target);
         }
-        const char* modifier = kind == BUSTER_LINK_FIXUP_TPOFF32 || kind == BUSTER_LINK_FIXUP_TPOFF64 ? "@TPOFF" :
-                               kind == BUSTER_LINK_FIXUP_DTPOFF32 || kind == BUSTER_LINK_FIXUP_DTPOFF64 ? "@DTPOFF" : "";
-        assembly_append(text, expression ? modifier : "");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, expression && (kind == BUSTER_LINK_FIXUP_TPOFF32 || kind == BUSTER_LINK_FIXUP_TPOFF64), "@TPOFF");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, expression && (kind == BUSTER_LINK_FIXUP_DTPOFF32 || kind == BUSTER_LINK_FIXUP_DTPOFF64), "@DTPOFF");
         assembly_addend(text, addend);
-        assembly_append(text, expression && description->pc_relative ? "-.\n" : "\n");
+        BUSTER_ASSEMBLY_LITERAL_IF(text, expression && description->pc_relative, "-.");
+        BUSTER_ASSEMBLY_LITERAL(text, "\n");
         if (!expression)
         {
-            assembly_append(text, width == 8 ? "\t.quad 0\n" : "\t.long 0\n");
+            BUSTER_ASSEMBLY_LITERAL_IF(text, width == 8, "\t.quad 0\n");
+            BUSTER_ASSEMBLY_LITERAL_IF(text, width != 8, "\t.long 0\n");
         }
     }
     return error;
@@ -1455,7 +1692,7 @@ static AssemblyError assembly_raw_instruction(AssemblyText* text, const Link* li
         error = ASSEMBLY_INVALID;
         *reason = "a placed instruction that doesn't encode to its bytes";
     }
-    if (error == ASSEMBLY_OK && !assembly_instruction(text, link, names, names->widths, record, encoded, size, instruction->address32,
+    if (error == ASSEMBLY_OK && !assembly_instruction(text, link, names, record, encoded, size, instruction->address32,
                                                      &displacement, &immediate, atom, UINT32_MAX, reason))
     {
         error = ASSEMBLY_UNSUPPORTED;
@@ -1465,9 +1702,9 @@ static AssemblyError assembly_raw_instruction(AssemblyText* text, const Link* li
 
 static void assembly_inline_text(AssemblyText* text, const AssemblyInline* piece)
 {
-    assembly_append(text, "#APP\n");
+    BUSTER_ASSEMBLY_LITERAL(text, "#APP\n");
     assembly_bytes(text, piece->text.pointer, piece->text.length);
-    assembly_append(text, "\n#NO_APP\n");
+    BUSTER_ASSEMBLY_LITERAL(text, "\n#NO_APP\n");
 }
 
 // A byte range, with each symbol's label and symbolic fixup at its offset. A placed unit's range also keeps
@@ -1535,9 +1772,9 @@ static AssemblyError assembly_data_range(AssemblyText* text, const Link* link, c
         {
             if (zero_fill)
             {
-                assembly_append(text, "\t.zero ");
+                BUSTER_ASSEMBLY_LITERAL(text, "\t.zero ");
                 assembly_unsigned(text, stop - at);
-                assembly_append(text, "\n");
+                BUSTER_ASSEMBLY_LITERAL(text, "\n");
             }
             else if (class == BUSTER_LINK_CLASS_STRINGS)
             {
@@ -1615,7 +1852,7 @@ static void assembly_frame_leb(AssemblyText* text, uint64_t bits, bool sign)
         bits = sign ? (uint64_t)((int64_t)bits >> 7) : bits >> 7;
         more = sign ? !((bits == 0 && (byte & 0x40) == 0) || (bits == UINT64_MAX && (byte & 0x40) != 0)) : bits != 0;
         byte |= more ? 0x80 : 0;
-        assembly_append(text, ", ");
+        BUSTER_ASSEMBLY_LITERAL(text, ", ");
         assembly_byte(text, byte);
     }
 }
@@ -1632,7 +1869,7 @@ static bool assembly_frame_at(AssemblyText* text, const AssemblyCode* code, uint
         const uint64_t end = start + code->frame_size;
         if (valid && at == start)
         {
-            assembly_append(text, "\t.cfi_startproc\n\t.cfi_same_value 3\n\t.cfi_same_value 6\n\t.cfi_same_value 12\n\t.cfi_same_value 13\n\t.cfi_same_value 14\n\t.cfi_same_value 15\n");
+            BUSTER_ASSEMBLY_LITERAL(text, "\t.cfi_startproc\n\t.cfi_same_value 3\n\t.cfi_same_value 6\n\t.cfi_same_value 12\n\t.cfi_same_value 13\n\t.cfi_same_value 14\n\t.cfi_same_value 15\n");
         }
         while (valid && *cursor < code->frame_count && (uint64_t)code->frame_rows[*cursor].offset + start <= at)
         {
@@ -1657,7 +1894,7 @@ static bool assembly_frame_at(AssemblyText* text, const AssemblyCode* code, uint
                                       (row.kind == EMISSION_FRAME_CFA || row.kind == EMISSION_FRAME_CFA_OFFSET || row.kind == EMISSION_FRAME_OFFSET);
                     if (wide)
                     {
-                        assembly_append(text, "\t.cfi_escape ");
+                        BUSTER_ASSEMBLY_LITERAL(text, "\t.cfi_escape ");
                         assembly_byte(text, row.kind == EMISSION_FRAME_CFA ? 0x0c : row.kind == EMISSION_FRAME_CFA_OFFSET ? 0x0e : 0x11);
                         if (row.kind != EMISSION_FRAME_CFA_OFFSET)
                         {
@@ -1678,13 +1915,13 @@ static bool assembly_frame_at(AssemblyText* text, const AssemblyCode* code, uint
                     }
                     if (!wide && pair)
                     {
-                        assembly_append(text, ", ");
+                        BUSTER_ASSEMBLY_LITERAL(text, ", ");
                     }
                     if (!wide && (pair || row.kind == EMISSION_FRAME_CFA_OFFSET))
                     {
                         assembly_signed(text, row.value);
                     }
-                    assembly_append(text, "\n");
+                    BUSTER_ASSEMBLY_LITERAL(text, "\n");
                     *cursor += 1;
                 }
             }
@@ -1692,7 +1929,7 @@ static bool assembly_frame_at(AssemblyText* text, const AssemblyCode* code, uint
         valid = valid && (at != end || *cursor == code->frame_count);
         if (valid && at == end)
         {
-            assembly_append(text, "\t.cfi_endproc\n");
+            BUSTER_ASSEMBLY_LITERAL(text, "\t.cfi_endproc\n");
         }
         *reason = valid ? *reason : "an unwind row outside an instruction boundary";
     }
@@ -1874,9 +2111,9 @@ static AssemblyError assembly_escaped_fields(AssemblyText* text, const Link* lin
 {
     const uint8_t* bytes = link->atoms.bytes[atom];
     AssemblyError error = ASSEMBLY_OK;
-    assembly_append(text, "\t# ");
+    BUSTER_ASSEMBLY_LITERAL(text, "\t# ");
     assembly_append(text, form->mnemonic);
-    assembly_append(text, " (selected bytes with symbolic fields)\n");
+    BUSTER_ASSEMBLY_LITERAL(text, " (selected bytes with symbolic fields)\n");
     for (FixupId fixup = begin; error == ASSEMBLY_OK && !text->full && fixup < end; fixup += 1)
     {
         const uint64_t offset = link->fixups.offset[fixup];
@@ -1982,11 +2219,11 @@ static AssemblyError assembly_mixed_code(AssemblyText* text, const Link* link, c
         assembly_labels(text, link, names, defined, end, &cursor, at);
         if (next_target < target_count && targets[next_target] == at)
         {
-            assembly_append(text, BUSTER_ASSEMBLY_PREFIX);
+            BUSTER_ASSEMBLY_LITERAL(text, BUSTER_ASSEMBLY_PREFIX);
             assembly_unsigned(text, atom);
-            assembly_append(text, ".");
+            BUSTER_ASSEMBLY_LITERAL(text, ".");
             assembly_unsigned(text, at);
-            assembly_append(text, ":\n");
+            BUSTER_ASSEMBLY_LITERAL(text, ":\n");
             while (next_target < target_count && targets[next_target] == at)
             {
                 next_target += 1;
@@ -2099,7 +2336,7 @@ static AssemblyError assembly_mixed_code(AssemblyText* text, const Link* link, c
                 const X86FormDescription* form = x86_form_description(record->form);
                 const bool branch = form->syntax == X86_SYNTAX_REL;
                 const int64_t target = (int64_t)finish + record->displacement;
-                if (escaped_addend || (first_fixup != next_fixup && assembly_escaped(record, form, immediate.present)))
+                if (escaped_addend || (first_fixup != next_fixup && assembly_escaped(record, form, assembly_form(form), immediate.present)))
                 {
                     error = assembly_escaped_fields(text, link, names, atom, form, at, finish,
                                                     fixup_begin + first_fixup, fixup_begin + next_fixup, reason);
@@ -2109,7 +2346,7 @@ static AssemblyError assembly_mixed_code(AssemblyText* text, const Link* link, c
                     // A literal relative displacement may intentionally leave the atom. Preserve its selected bytes.
                     assembly_plain_bytes(text, bytes + at, width);
                 }
-                else if (!assembly_instruction(text, link, names, names->widths, record, instruction_bytes, width, false, &displacement, &immediate, atom,
+                else if (!assembly_instruction(text, link, names, record, instruction_bytes, width, false, &displacement, &immediate, atom,
                                                (uint32_t)target, reason))
                 {
                     error = ASSEMBLY_UNSUPPORTED;
@@ -2247,7 +2484,7 @@ static AssemblyError assembly_code(AssemblyText* text, const Link* link, const A
             }
             else
             {
-                assembly_append(text, "\tendbr64\n");
+                BUSTER_ASSEMBLY_LITERAL(text, "\tendbr64\n");
             }
         }
         else
@@ -2278,11 +2515,11 @@ static AssemblyError assembly_code(AssemblyText* text, const Link* link, const A
         }
         if (labeled[r] != 0)
         {
-            assembly_append(text, BUSTER_ASSEMBLY_PREFIX);
+            BUSTER_ASSEMBLY_LITERAL(text, BUSTER_ASSEMBLY_PREFIX);
             assembly_unsigned(text, atom);
-            assembly_append(text, ".");
+            BUSTER_ASSEMBLY_LITERAL(text, ".");
             assembly_unsigned(text, r);
-            assembly_append(text, ":\n");
+            BUSTER_ASSEMBLY_LITERAL(text, ":\n");
         }
         if (raw_span < code->raw_span_count && code->raw_spans[raw_span].first == r)
         {
@@ -2355,12 +2592,12 @@ static AssemblyError assembly_code(AssemblyText* text, const Link* link, const A
                 error = ASSEMBLY_INVALID;
                 *reason = "a relative branch without a target";
             }
-            else if (escaped_addend || (first_fixup != next_fixup && assembly_escaped(record, form, immediate.present)))
+            else if (escaped_addend || (first_fixup != next_fixup && assembly_escaped(record, form, assembly_form(form), immediate.present)))
             {
                 error = assembly_escaped_fields(text, link, names, atom, form, at, record_end,
                                                 fixup_begin + first_fixup, fixup_begin + next_fixup, reason);
             }
-            else if (!assembly_instruction(text, link, names, names->widths, record, encoded + offset, record_end - at, false, &displacement, &immediate, atom, targets[r], reason))
+            else if (!assembly_instruction(text, link, names, record, encoded + offset, record_end - at, false, &displacement, &immediate, atom, targets[r], reason))
             {
                 error = ASSEMBLY_UNSUPPORTED;
             }
@@ -2368,11 +2605,11 @@ static AssemblyError assembly_code(AssemblyText* text, const Link* link, const A
     }
     if (error == ASSEMBLY_OK && count < UINT32_MAX && labeled[count] != 0)
     {
-        assembly_append(text, BUSTER_ASSEMBLY_PREFIX);
+        BUSTER_ASSEMBLY_LITERAL(text, BUSTER_ASSEMBLY_PREFIX);
         assembly_unsigned(text, atom);
-        assembly_append(text, ".");
+        BUSTER_ASSEMBLY_LITERAL(text, ".");
         assembly_unsigned(text, count);
-        assembly_append(text, ":\n");
+        BUSTER_ASSEMBLY_LITERAL(text, ":\n");
     }
     if (error == ASSEMBLY_OK)
     {
@@ -2404,7 +2641,7 @@ static void assembly_debug_field(AssemblyText* text, String8 section, uint64_t* 
     assembly_plain_bytes(text, (const uint8_t*)section.pointer + *cursor, offset - *cursor);
     if (symbol != 0)
     {
-        assembly_append(text, "\t.quad " BUSTER_ASSEMBLY_PREFIX "l");
+        BUSTER_ASSEMBLY_LITERAL(text, "\t.quad " BUSTER_ASSEMBLY_PREFIX "l");
         assembly_unsigned(text, symbol);
         *cursor = offset + 8;
     }
@@ -2413,16 +2650,16 @@ static void assembly_debug_field(AssemblyText* text, String8 section, uint64_t* 
         uint32_t value = 0;
         memcpy(&value, section.pointer + offset, 4);
         addend = value;
-        assembly_append(text, "\t.long " BUSTER_ASSEMBLY_PREFIX "d");
+        BUSTER_ASSEMBLY_LITERAL(text, "\t.long " BUSTER_ASSEMBLY_PREFIX "d");
         assembly_unsigned(text, target_section);
         *cursor = offset + 4;
     }
     if (addend != 0)
     {
-        assembly_append(text, "+");
+        BUSTER_ASSEMBLY_LITERAL(text, "+");
         assembly_unsigned(text, addend);
     }
-    assembly_append(text, "\n");
+    BUSTER_ASSEMBLY_LITERAL(text, "\n");
 }
 
 // The same ordered section contributions and relocation columns as object_fill_debug. The three
@@ -2437,11 +2674,11 @@ static void assembly_debug(AssemblyText* text, const ObjectDebug* debug)
         {
             continue;
         }
-        assembly_append(text, "\t.section ");
+        BUSTER_ASSEMBLY_LITERAL(text, "\t.section ");
         assembly_append(text, object_debug_sections[s]);
-        assembly_append(text, ",\"\",@progbits\n" BUSTER_ASSEMBLY_PREFIX "d");
+        BUSTER_ASSEMBLY_LITERAL(text, ",\"\",@progbits\n" BUSTER_ASSEMBLY_PREFIX "d");
         assembly_unsigned(text, s);
-        assembly_append(text, ":\n");
+        BUSTER_ASSEMBLY_LITERAL(text, ":\n");
         uint64_t cursor = 0;
         if (s == BUSTER_OBJECT_DEBUG_INFO)
         {
@@ -2657,14 +2894,14 @@ static AssemblyResult assembly_print(const AssemblyView* view, Arena* output, Ar
     }
     if (result.error == ASSEMBLY_OK)
     {
-        assembly_append(&text, "\t.file \"");
+        BUSTER_ASSEMBLY_LITERAL(&text, "\t.file \"");
         for (uint64_t i = 0; i < view->source_name.length; i += 1)
         {
             const char c = view->source_name.pointer[i];
             const char escaped[2] = { '\\', c };
             assembly_bytes(&text, c == '"' || c == '\\' ? escaped : escaped + 1, c == '"' || c == '\\' ? 2 : 1);
         }
-        assembly_append(&text, "\"\n");
+        BUSTER_ASSEMBLY_LITERAL(&text, "\"\n");
     }
     // GNU as otherwise replaces an unused weak undefined signature with a local symbol in the group section. A
     // cancelled expression is an ordinary use without bytes or relocations, preserving the writer's signature.
@@ -2674,19 +2911,19 @@ static AssemblyResult assembly_print(const AssemblyView* view, Arena* output, Ar
         const SymbolId signature = group.signature;
         if (group.unit == unit && signature != 0 && link->symbols.atom[signature] == 0)
         {
-            assembly_append(&text, "\t.size ");
+            BUSTER_ASSEMBLY_LITERAL(&text, "\t.size ");
             assembly_name(&text, link, &names, signature);
-            assembly_append(&text, ", ");
+            BUSTER_ASSEMBLY_LITERAL(&text, ", ");
             assembly_name(&text, link, &names, signature);
-            assembly_append(&text, "-");
+            BUSTER_ASSEMBLY_LITERAL(&text, "-");
             assembly_name(&text, link, &names, signature);
-            assembly_append(&text, "\n");
+            BUSTER_ASSEMBLY_LITERAL(&text, "\n");
         }
     }
     AssemblySection current = { .name = "" };
     if (result.error == ASSEMBLY_OK && frames)
     {
-        assembly_append(&text, "\t.section .eh_frame,\"a\",@unwind\n\t.p2align 3\n\t.cfi_sections .eh_frame\n");
+        BUSTER_ASSEMBLY_LITERAL(&text, "\t.section .eh_frame,\"a\",@unwind\n\t.p2align 3\n\t.cfi_sections .eh_frame\n");
     }
     AtomId* section_slots = NULL;
     uint64_t section_mask = 0;
@@ -2701,13 +2938,13 @@ static AssemblyResult assembly_print(const AssemblyView* view, Arena* output, Ar
                 const SymbolId symbol = defined[begin];
                 // .comm supplies global binding and object type. Keep its visibility, and leave the current section alone.
                 assembly_attributes(&text, link, &names, symbol, false);
-                assembly_append(&text, "\t.comm ");
+                BUSTER_ASSEMBLY_LITERAL(&text, "\t.comm ");
                 assembly_name(&text, link, &names, symbol);
-                assembly_append(&text, ", ");
+                BUSTER_ASSEMBLY_LITERAL(&text, ", ");
                 assembly_unsigned(&text, link->symbols.size[symbol]);
-                assembly_append(&text, ", ");
+                BUSTER_ASSEMBLY_LITERAL(&text, ", ");
                 assembly_unsigned(&text, UINT64_C(1) << link->atoms.alignment_log2[a]);
-                assembly_append(&text, "\n");
+                BUSTER_ASSEMBLY_LITERAL(&text, "\n");
                 continue;
             }
             const AssemblySection section = assembly_section(view, a);
@@ -2762,17 +2999,18 @@ static AssemblyResult assembly_print(const AssemblyView* view, Arena* output, Ar
                 const SymbolId symbol = names.slots[assembly_name_slot(&names, link, bytes, section.name_length, link_hash(bytes, section.name_length))];
                 if (symbol != 0 && used[symbol] == 2 && (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_GLOBAL)
                 {
-                    assembly_append(&text, "\t.globl ");
+                    BUSTER_ASSEMBLY_LITERAL(&text, "\t.globl ");
                     assembly_name(&text, link, &names, symbol);
-                    assembly_append(&text, "\n");
+                    BUSTER_ASSEMBLY_LITERAL(&text, "\n");
                 }
             }
             const uint32_t alignment = link->atoms.alignment_log2[a];
             if (result.error == ASSEMBLY_OK && alignment != 0)
             {
-                assembly_append(&text, "\t.p2align ");
+                BUSTER_ASSEMBLY_LITERAL(&text, "\t.p2align ");
                 assembly_unsigned(&text, alignment);
-                assembly_append(&text, class == BUSTER_LINK_CLASS_TEXT ? ", 0xcc\n" : "\n");
+                BUSTER_ASSEMBLY_LITERAL_IF(&text, class == BUSTER_LINK_CLASS_TEXT, ", 0xcc");
+                BUSTER_ASSEMBLY_LITERAL(&text, "\n");
             }
             const char* reason = 0;
             const AssemblyCode* code = view->code != NULL && a < view->code_count ? &view->code[a] : NULL;
@@ -2818,7 +3056,7 @@ static AssemblyResult assembly_print(const AssemblyView* view, Arena* output, Ar
     }
     if (result.error == ASSEMBLY_OK)
     {
-        assembly_append(&text, "\t.section .note.GNU-stack,\"\",@progbits\n");
+        BUSTER_ASSEMBLY_LITERAL(&text, "\t.section .note.GNU-stack,\"\",@progbits\n");
     }
     // Text that ran out of room stopped its walks early, which can look like a contradiction: room is the failure.
     result.error = text.full ? ASSEMBLY_FULL : result.error;

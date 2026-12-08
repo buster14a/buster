@@ -11,7 +11,8 @@
 // assigned, are volatile pieces too (volatile-vectors.c has the vectors', which the typed stream's interpreter doesn't run);
 // so are a compound assignment's read and write of a volatile scalar computed in a complex type, a __float128 or a _BitInt
 // past 128 bits (each a copy into a frame object and back), a volatile complex object's parts' (`__real__`, `__imag__`)
-// and an empty asm statement's `+` operand's read and write of a volatile object. The program runs in the IR's forms, the
+// and an empty asm statement's `+` operand's read and write of a volatile object. #4283: a volatile local's initializer
+// zeroes only what it leaves out (`initialized`). The program runs in the IR's forms, the
 // typed stream's interpreter and Tier 1 against clang; correctness.tests counts the printed volatile accesses and
 // fences and each function's loads and stores under --tier1-passes=+all against the default passes'.
 #include <stdio.h>
@@ -213,6 +214,33 @@ __attribute__((noinline)) int asm_operand(void)
     return operand;
 }
 
+// #4283: a volatile local's initializer writes each element once, and zeroes the ones it leaves out: a run of an array's
+// elements by a loop, a bit-field's unit before its value's store reads it, a volatile member by its own width.
+struct Initialized
+{
+    char tag;
+    short count : 5;
+    short flags : 3;
+    volatile long total;
+};
+
+__attribute__((noinline)) long initialized(int seed)
+{
+    volatile int listed[4] = { seed, seed + 1 };
+    volatile struct Initialized record = { .count = seed };
+    volatile int many[12] = { [3] = seed };
+    long sum = record.tag + record.count * 3 + record.flags * 5 + record.total;
+    for (int i = 0; i < 4; i += 1)
+    {
+        sum += listed[i] * (i + 1);
+    }
+    for (int i = 0; i < 12; i += 1)
+    {
+        sum += many[i] * (i + 7);
+    }
+    return sum;
+}
+
 int main(void)
 {
     int local = 0;
@@ -224,7 +252,7 @@ int main(void)
     assigned((struct Pair){ 3, 4 });
     checked += copied();
     // quad_update stays uncalled: the IR's interpreters have no libgcc for a __float128's conversion and addition.
-    checked += (long)complex_update(1.25) + limb_update(3) + (long)parts() + asm_operand();
+    checked += (long)complex_update(1.25) + limb_update(3) + (long)parts() + asm_operand() + initialized(3);
     printf("%ld %d %d %d %d %d\n", checked, local, v, cell[0], cell[1], device.data[2]);
     return 0;
 }

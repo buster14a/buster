@@ -1424,9 +1424,17 @@ text's end, `//` after any token, division in every spacing) found none of 6,000
 
 An `#include`, once some file of the unit has had `#pragma once`, asks whether the file it found is one of them by
 another path: the same device and inode. It looked through all the unit's files for that, at every `#include`, a loop
-of 7% of `front_segment`'s cycles in `raddbg_main.c`; the files with `#pragma once` are now listed (by their infos'
-indices, as the pragma is met), and only they are looked through. test-tape includes a header with `#pragma once` by its
-name and by a symbolic link's, which no test did; a fault that left the list empty fails it (a record defined twice).
+of 7% of `front_segment`'s cycles in `raddbg_main.c`. The files with `#pragma once` were then listed (by their infos'
+indices, as the pragma is met) and looked through, which was still a scan: a unit of 16,000 such headers cost 759 M
+user cycles against 68 M with include guards on Zen 4 (#4381). On the 9700X, Release, user cycles of a unit of 16,000
+`#pragma once` headers went from 470 M to 35 M (guarded: 35 M), 4,000 from 36 M to 8 M, 1,000 from 4.1 M to 2.4 M; a
+unit of 4 such headers and 2,000 guarded ones stays within noise (4.5 M, 4.6 M); the raw logs are in
+buster14a/buster-performance `docs/measurements/2026-12-07-4381-pragma-once`. Now each one is entered, once, in an open-addressing table keyed
+by its device and inode (`front_once_enter`, `front_once_find`), when the next `#include` asks: a file's stat by its path
+is taken then, once, and a probe answers. The table starts at 16 slots and doubles at half full, so the few-files case
+costs a probe of a line or two. test-tape includes a header with `#pragma once` by its name and by a symbolic link's,
+and forty such headers with a link to one of them included last, past the table's first growth; a fault that left the
+table empty fails them (a record defined twice).
 
 The lexer's name lookups made each name's hash eight names before its lookup, in the same loop, and fetched its pair of
 slots then; now a pass of its own makes every hash of the call's names (some 800 a segment) and fetches their pairs, and

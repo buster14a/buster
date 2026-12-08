@@ -3401,8 +3401,10 @@ tables and the unwind templates, and the frontend unit's copies of the
 parser's tables (#652, `parse_tables_initialize`, 17 KB, which every compile
 built before its parse) and the checker unit's asm matcher's index (#2532,
 `check_asm_index_initialize`, 549 KB, which each unit with asm statements
-made), with their initialized flags, all in a section of their own
-(`buster_baked`, `baked.h`), 6.6 MB of the file (`test-baked-tables` prints
+made) and its table of what each form prints as assembly (#4277,
+`assembly_forms_initialize`, 82 KB, which each `-S` process filled as it met its
+forms), with their initialized flags, all in a section of their own
+(`buster_baked`, `baked.h`), 9.3 MB of the file (`test-baked-tables` prints
 its size). A compile's process starts with them built and reads the pages it touches from the page cache, shared with
 every other process.
 

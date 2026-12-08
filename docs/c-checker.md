@@ -2889,8 +2889,18 @@ What the lowering covers past scalars (#145's programs):
   target C library's `memset`, as clang `-O0`'s code clears them (#1376), the
   whole object's and each zero part's. Each such call is counted with the
   unit's runtime calls when its pools are planned (`check_lower_init_pools`).
-  A volatile object, or one with a volatile part, keeps its stores, a loop of
-  8-byte stores past 128 bytes. A compound literal of the object's size that
+  A volatile object, or one with a volatile part, isn't cleared first (#4283):
+  its parts are its only writes of what they give, and the bytes no value or
+  bytes part writes whole are zeroed before them, each volatile scalar by one
+  store of its own width (a run of at least eight array elements by a loop of
+  them), the rest (padding, a bit-field's unit, which its part's store reads,
+  a `long double`'s tail, members that aren't volatile) by a clear's pieces, a
+  loop of 8-byte stores past 128 bytes (`check_lower_volatile_zeros`). An
+  object past 64 KiB, zeros of more than 256 stores and loops, or a plan whose
+  clear part comes over an earlier part (a designator that goes back) is
+  cleared whole first instead. `test-checker-driver`'s
+  `check_test_driver_volatile_initializers` counts the zero stores by width,
+  by both paths. A compound literal of the object's size that
   initializes it whole (`T x = (T){ ... };`, as many literals deep as there
   are) writes its parts into the object itself, as clang's code initializes it
   in place, rather than into its own object, cleared, filled and then copied;
@@ -6372,6 +6382,14 @@ decision use the same command-line and source-pragma severity policy: global
 `-Werror` promotes excess warnings, and suppression or a scoped warning mapping
 can keep a declaration accepted where Clang accepts it.
 
+A designator after a braced string literal that filled a `char` array, as in
+`char a[8] = { "abcdef", [2] = 81 };`, is an excess element (#4365). The string
+keeps its bytes, the designated value is skipped, and the warning reads `excess
+elements in char array initializer` at the designator, as Clang's does. The
+global, local and nested forms agree, and the tape path keeps the string too.
+The fixtures are `tests/checker/designator-recovery/string-designators.c` and
+`tests/checker/programs/string-designator-excess`.
+
 The rejected-comma pass uses those completion tokens to publish all of the
 initializer's comma warnings after its conversion errors, including commas in
 accepted siblings. A compound literal's own initializer also gets this recovery.
@@ -7906,7 +7924,14 @@ record's last member whose bound, its declarator's or a typedef's, is an
 integer literal written outside a macro (`int a[2];`, not `int a[N];`), and a
 union's member of one element (`check_common_bounds_flexible`). The array is
 found through implicit conversions only, so a cast's operand isn't checked
-(`((int*)a)[4]`, which clang checks), nor is `*&a[3]`. `-Wunused-function` reports a
+(`((int*)a)[4]`, which clang checks), nor is `*&a[3]`. An argument of a builtin
+that clang type-checks itself is not checked either (#4346): `__builtin_constant_p`,
+the classification, comparison and overflow builtins, the generic bit counts,
+`__builtin_bit_cast`, and every `__atomic_`, `__sync_` and `__c11_atomic_`
+operation. Clang's CheckArrayAccess runs on a call's converted arguments, which
+these builtins never get. A prototyped builtin (`__builtin_expect`,
+`__builtin_popcount`) still checks, and so does a subscript under a comma, an
+operator or a call inside the argument. `-Wunused-function` reports a
 declaration chain once, at its definition when it has one and otherwise at its
 first declaration; a shadowing local use does not keep a file-scope variable
 used. `-Wreturn-stack-address` traces `&x[0]` and `&s.m` to their local object
