@@ -107,6 +107,16 @@ _Static_assert(BUSTER_TAPE_LAST_MODIFIED == 1u << BUSTER_TAPE_LAST_MODIFIED_SHIF
 // implicit list of an elided brace starts at its first element, and a designator's sub-object's at the designator.
 #define BUSTER_TAPE_LAST_LISTED 0x2000000u
 #define BUSTER_TAPE_LISTED(braced) ((uint32_t)(braced) * BUSTER_TAPE_LAST_LISTED)
+// The -Wall variant's (#4250, c_tape_wall.c): a << made the value, through parentheses, which a truth's operand is
+// -Wint-in-bool-context's. 0, and so no shape, in the other units.
+// And a | of one nonzero constant (no parentheses keep it: clang's look is at the operator itself).
+#if BUSTER_TAPE_WALL
+#define BUSTER_TAPE_LAST_WALL_SHIFT 0x4000000u
+#define BUSTER_TAPE_LAST_WALL_OR 0x8000000u
+#else
+#define BUSTER_TAPE_LAST_WALL_SHIFT 0u
+#define BUSTER_TAPE_LAST_WALL_OR 0u
+#endif
 // Whether a statement's condition (an if's, a while's, a do's, a for's) is a plain assignment, or an == in parentheses
 // whose left operand is an object: clang's -Wparentheses and -Wparentheses-equality, which leave the unit (#3820).
 #define BUSTER_TAPE_CONDITION_QUESTIONED(cc) (((cc)->last & (BUSTER_TAPE_LAST_ASSIGN | BUSTER_TAPE_LAST_PAREN_EQ)) != 0)
@@ -118,7 +128,7 @@ _Static_assert(BUSTER_TAPE_LAST_MODIFIED == 1u << BUSTER_TAPE_LAST_MODIFIED_SHIF
 #define BUSTER_TAPE_LAST_THROUGH_PARENS (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_NORETURN | BUSTER_TAPE_LAST_MUST_USE | BUSTER_TAPE_LAST_SIGN_BITS | BUSTER_TAPE_LAST_TRUTH | \
                                          BUSTER_TAPE_LAST_CAST | BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH | BUSTER_TAPE_LAST_FROM_FLOAT | \
                                          BUSTER_TAPE_LAST_FROM_DOUBLE | BUSTER_TAPE_LAST_MODIFIED | BUSTER_TAPE_LAST_PACKED | BUSTER_TAPE_LAST_BIT_PATTERN | \
-                                         BUSTER_TAPE_LAST_COMMA)
+                                         BUSTER_TAPE_LAST_COMMA | BUSTER_TAPE_LAST_WALL_SHIFT)
 
 // Whether a value an expression statement or a comma's left operand discards is the full pipeline's -Wunused-value (an
 // operation without an effect) or -Wunused-result (a warn_unused_result call's) where it is evaluated, which leaves

@@ -293,8 +293,8 @@ The path is opt-in because of these, each a place to extend it:
   that writes `g`, it reads `g` after the call and clang reads it before. Parity with clang's objects' behaviour
   needs clang's order.
 - **Output.** `-O0`-style code only; `-MD` and its kin it takes since #3820, writing the full pipeline's rule. A unit
-  compiled with any `-W` option but `-w` goes to the full pipeline without trying this one
-  (`check_driver_tape_warnings`). `-g` it takes with `--tape`: [Debug information](#debug-information-3743). `-S`
+  compiled with any `-W` option but `-w` and `-Wall` goes to the full pipeline without trying this one
+  (`check_driver_tape_warnings`); -Wall's is the [-Wall variant](#-wall-4250). `-g` it takes with `--tape`: [Debug information](#debug-information-3743). `-S`
   of one C file it takes since #3817's step 2, printing its object: [-S](#-s-3817s-step-2).
 - **Spellings.** `__PRETTY_FUNCTION__` is clang's full signature (`long f(int)`), spelled from the definition's tokens
   with its typedef names (`c_tape_pretty.c`, #4345). A signature it doesn't spell as clang does leaves for the full

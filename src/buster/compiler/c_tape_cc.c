@@ -61,6 +61,10 @@ typedef enum TapeControlKind
     TAPE_CONTROL_SWITCH        // a: the jump to the dispatch; b: the first of its cases; c: the value's slot; top: default + 1
 } TapeControlKind;
 
+#if BUSTER_TAPE_WALL
+#include "buster/compiler/c_tape_wall.c"
+#endif
+
 // Homes' census (#3820, tape_cc_census).
 // A census word: whether the name can't be a home, whether it is setjmp's family's (from the unit's start), and above
 // them 0 minus how often the function named the name. Between censuses every word is 0 but SPECIAL: a census counts
@@ -252,6 +256,9 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
     _Static_assert(BUSTER_TAPE_DWARF_PARAM_PLACES >= BUSTER_TAPE_PARAM_NAMES && BUSTER_TAPE_DWARF_PARAM_PLACES >= BUSTER_TAPE_DECLARATOR_PARAMS, "a place for each parameter's name");
     _Static_assert(BUSTER_TAPE_DWARF_NO_LINES >= (uint64_t)BUSTER_TAPE_DEFERRED_TOKENS + 2u * BUSTER_TAPE_WINDOW_PAD, "a line for each token of a set-aside body");
     ok = ok && tape_dwarf_init(cc, arena);
+#endif
+#if BUSTER_TAPE_WALL
+    ok = ok && tape_wall_init(cc, arena);
 #endif
     if (ok)
     {
@@ -1457,6 +1464,7 @@ static bool tape_cc_init_label(TapeCC* cc, TapeInitTarget* target, uint32_t type
     if (taken)
     {
         const uint32_t label = (uint32_t)(tape_cc_label(cc, cc->data[cc->pos + 1u]) - cc->labels);
+        BUSTER_TAPE_WALL_LABEL_USED(cc, cc->labels + label);
         cc->pos += 2;
         cc->label_addresses = true;
         const TapeValue address = { .type = BUSTER_TAPE_T_VOID + 1u, .kind = TAPE_VALUE_ADDR_GLOBAL, .sym = cc->compiled->section_syms[TAPE_SECTION_TEXT] };
@@ -4723,6 +4731,7 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
 #else
                 tape_cc_bind(cc, d.name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF });
 #endif
+                BUSTER_TAPE_WALL_LOCAL(cc, d.name, BUSTER_TAPE_WALL_DECLARE_TYPEDEF, type, false, d.attributes.flags);
             }
             else if (cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_FUNCTION || cls == TAPE_CLASS_VOID || !tape_cc_type_complete(cc, type) ||
                      ((tape_cc_align(cc, type) > 16u || wanted > 16u) && !tape_cc_is_vector(cc, type)))
@@ -4735,6 +4744,8 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
                 const int32_t at = tape_cc_block_slot(cc, size, tape_cc_object_align(cc, type, cls, size, wanted));
                 const TapeValue object = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = at };
                 tape_cc_bind(cc, d.name, object);
+                // (An initializer's assignment sets it at its end: its operator names it.)
+                BUSTER_TAPE_WALL_LOCAL(cc, d.name, BUSTER_TAPE_WALL_DECLARE_AUTOMATIC, type, false, d.attributes.flags);
 #if BUSTER_TAPE_DWARF
                 tape_dwarf_local(cc, d.name, d.dtype, d.place, &object);
 #endif
@@ -4753,7 +4764,9 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
                         // object = initializer.
                         cc->vtop += 1;
                         *cc->vtop = object;
-                        tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_ASSIGN, .prec = 2, .token = TAPE_ASSIGN, .flags = BUSTER_TAPE_OP_DECLARATION });
+                        TapeOp assign = { .kind = TAPE_OP_ASSIGN, .prec = 2, .token = TAPE_ASSIGN, .flags = BUSTER_TAPE_OP_DECLARATION };
+                        BUSTER_TAPE_WALL_ASSIGN_OP(cc, assign, d.name);
+                        tape_cc_push_op(cc, assign);
                     }
                     s->declaring = 1;
                     state = TAPE_EXPR_OPERAND;
@@ -5048,6 +5061,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_close(Tap
         {
             tape_cc_bail_warning(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
         }
+        BUSTER_TAPE_WALL_TRUTH(cc, cc->last);
         const uint32_t cls = tape_cc_decay_truth(cc, v);
         if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR))
         {
@@ -5469,6 +5483,14 @@ static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* c
                 cc->compiled->syms[sym].tls = 1;
                 cc->compiled->tls = true;
                 tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TLS, .sym = sym });
+                if (local_static)
+                {
+                    BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_STATIC, type, false, spec->attributes.flags | declarator.attributes.flags);
+                }
+                else if (!local)
+                {
+                    BUSTER_TAPE_WALL_FILE(cc, name, (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_STATIC) != 0, false, spec->attributes.flags | declarator.attributes.flags, false);
+                }
                 const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
                 if (local && !local_static && initialized)
                 {
@@ -6573,6 +6595,10 @@ static bool tape_cc_declaration(TapeCC* cc)
 #else
             tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF, .flags = own_const });
 #endif
+            if (local)
+            {
+                BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_TYPEDEF, type, false, spec.attributes.flags | declarator.attributes.flags);
+            }
         }
         else if (cls == TAPE_CLASS_FUNCTION && (block_storage || (local && spec.storage == TAPE_STORAGE_STATIC)))
         {
@@ -6589,6 +6615,11 @@ static bool tape_cc_declaration(TapeCC* cc)
             if (cc->bail == NULL)
             {
                 tape_cc_bind(cc, name, tape_cc_global_binding(cc, sym));
+                if (!local)
+                {
+                    BUSTER_TAPE_WALL_FILE(cc, name, (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_STATIC) != 0, (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0,
+                                          spec.attributes.flags | declarator.attributes.flags, true);
+                }
                 if (tape_cc_peek(cc, 0) == TAPE_LBRACE)
                 {
                     if (__builtin_expect((cc->compiled->sym_calls[sym] & BUSTER_TAPE_CALL_FORMAT) != 0, 0))
@@ -6717,6 +6748,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                             tape_cc_bail(cc, "an over-aligned register or asm-labelled local with an initializer");
                         }
                         tape_cc_overaligned_local(cc, name, type, align);
+                        BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_AUTOMATIC, type, initialized, spec.attributes.flags | declarator.attributes.flags);
                         if (cc->bail == NULL)
                         {
 #if BUSTER_TAPE_DWARF
@@ -6733,6 +6765,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                                 BUSTER_TAPE_SEQ_BEGIN(cc, seq);
                                 tape_cc_initializer(cc, &target, type, NULL);
                                 BUSTER_TAPE_SEQ_END(cc, seq, BUSTER_TAPE_SEQ_SOLE(cc) & (uint32_t)(cc->kinds[cc->seq_start + seq.offset] != TAPE_LBRACE));
+                                BUSTER_TAPE_WALL_INITIALIZED(cc, name);
                             }
                         }
                         align = 0;
@@ -6766,6 +6799,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                     tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = (uint8_t)(home | (TAPE_RBP & ~homed)), .flags = own_const, .disp = at,
                                                         .sym = (uint32_t)(spec.storage == TAPE_STORAGE_REGISTER) * BUSTER_TAPE_LOCAL_REGISTER });
                     BUSTER_TAPE_STREAM_LOCAL(cc, &cc->bindings[name]);
+                    BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_AUTOMATIC, type, initialized, spec.attributes.flags | declarator.attributes.flags);
 #if BUSTER_TAPE_DWARF
                     // (An array its initializer sized is spelled by its handle, which has the size.)
                     tape_dwarf_local(cc, name, type == declarator.type || (declarator.dtype & BUSTER_TAPE_DTYPE_SUGAR) != 0 ? declarator.dtype : type, declarator.place, &cc->bindings[name]);
@@ -6790,6 +6824,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                         BUSTER_TAPE_SEQ_BEGIN(cc, seq);
                         tape_cc_initializer(cc, &target, type, NULL);
                         BUSTER_TAPE_SEQ_END(cc, seq, BUSTER_TAPE_SEQ_SOLE(cc) & (uint32_t)(cc->kinds[cc->seq_start + seq.offset] != TAPE_LBRACE));
+                        BUSTER_TAPE_WALL_INITIALIZED(cc, name);
                         // A const object clang folds to zero, as a divisor (tape_cc_const_zero): a scalar the constant 0
                         // initialized, an aggregate (an array's elements const) constants initialized; not a pointer
                         // const itself.
@@ -6820,6 +6855,7 @@ static bool tape_cc_declaration(TapeCC* cc)
             if (sym != 0)
             {
                 tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .flags = own_const, .sym = sym });
+                BUSTER_TAPE_WALL_LOCAL(cc, name, BUSTER_TAPE_WALL_DECLARE_STATIC, type, false, spec.attributes.flags | declarator.attributes.flags);
                 const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
                 if (((declarator.attributes.flags | spec.attributes.flags) & BUSTER_TAPE_ATTR_RODATA) != 0)
                 {
@@ -6840,6 +6876,10 @@ static bool tape_cc_declaration(TapeCC* cc)
             {
                 tape_cc_bind(cc, name, tape_cc_global_binding(cc, sym));
                 cc->bindings[name].flags = own_const;
+                if (!local)
+                {
+                    BUSTER_TAPE_WALL_FILE(cc, name, (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_STATIC) != 0, false, spec.attributes.flags | declarator.attributes.flags, false);
+                }
                 const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
                 if (initialized || spec.storage != TAPE_STORAGE_EXTERN)
                 {
@@ -6906,6 +6946,7 @@ static uint32_t tape_cc_condition(TapeCC* cc)
     {
         tape_cc_bail_warning(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
     }
+    BUSTER_TAPE_WALL_TRUTH(cc, cc->last);
     BUSTER_TAPE_STREAM_CONDITION(cc, NULL);
     TapeValue* const v = cc->vtop;
     const uint32_t cls = tape_cc_decay_truth(cc, v);
@@ -7506,6 +7547,7 @@ static void tape_cc_statement_end(TapeCC* cc)
                 {
                     tape_cc_bail_warning(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
                 }
+                BUSTER_TAPE_WALL_TRUTH(cc, cc->last);
                 BUSTER_TAPE_STREAM_CONDITION(cc, control);
                 TapeValue* const v = cc->vtop;
                 const uint32_t cls = tape_cc_decay_truth(cc, v);
@@ -7540,6 +7582,7 @@ static void tape_cc_statement_end(TapeCC* cc)
                 break;
             }
             case TAPE_CONTROL_FOR:
+                BUSTER_TAPE_WALL_FOR_BODY(cc, control);
                 BUSTER_TAPE_STREAM_CONTINUE(cc);
                 tape_cc_patch_chain(cc, control->continue_list, tape_cc_here(cc));
                 if (control->c == 1u)
@@ -7560,6 +7603,7 @@ static void tape_cc_statement_end(TapeCC* cc)
                     tape_x_alu_mi(cc, alu, &slot, delta, size);
                 }
                 cc->replay_used = control->b;
+                BUSTER_TAPE_WALL_FOR_END(cc, control);
                 tape_cc_jump_back(cc, control->top);
                 tape_cc_patch_chain(cc, control->break_list, tape_cc_here(cc));
                 cc->unreachable = (control->flags & BUSTER_TAPE_REACH_ENTRY) |
@@ -7877,6 +7921,7 @@ static __attribute__((noinline)) void tape_cc_for_head(TapeCC* cc)
     BUSTER_TAPE_STREAM_TOP(cc, control);
     // A for without a condition loops as one that is always true (#3820's reachability).
     cc->condition = BUSTER_TAPE_CONDITION_TRUE;
+    BUSTER_TAPE_WALL_FOR_CONDITION(cc, control);
     if (tape_cc_peek(cc, 0) != TAPE_SEMI)
     {
         bool cond_fast = false;
@@ -7895,6 +7940,7 @@ static __attribute__((noinline)) void tape_cc_for_head(TapeCC* cc)
                 const uint32_t cls = tape_cc_class(cc, x->type);
                 if (tape_class_in(cls, BUSTER_TAPE_CLASSES_GP))
                 {
+                    BUSTER_TAPE_WALL_USE(cc, cc->data[cc->pos], BUSTER_TAPE_WALL_USE_READ);
                     tape_x_alu_mi(cc, TAPE_ALU_CMP, x, 0, tape_class_sizes[cls]);
                     cc->condition = BUSTER_TAPE_CONDITION_NONE;
                     control->break_list = tape_cc_jump_if(cc, TAPE_CC_E, 0);
@@ -7919,6 +7965,7 @@ static __attribute__((noinline)) void tape_cc_for_head(TapeCC* cc)
                                         !(!tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) && val == 0 && (c1 == TAPE_LT || c1 == TAPE_GE));
                     if (ptr_ok || int_ok)
                     {
+                        BUSTER_TAPE_WALL_USE(cc, x_id, BUSTER_TAPE_WALL_USE_READ);
                         const uint32_t cc_true = tape_cc_of_token[c1][!tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED)];
                         tape_x_alu_mi(cc, TAPE_ALU_CMP, x, (int32_t)val, tape_class_sizes[cls]);
                         cc->condition = BUSTER_TAPE_CONDITION_NONE;
@@ -7939,6 +7986,8 @@ static __attribute__((noinline)) void tape_cc_for_head(TapeCC* cc)
                     {
                         const bool wide = tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE);
                         const bool is_signed = tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED);
+                        BUSTER_TAPE_WALL_USE(cc, x_id, BUSTER_TAPE_WALL_USE_READ);
+                        BUSTER_TAPE_WALL_USE(cc, y_id, BUSTER_TAPE_WALL_USE_READ);
                         tape_x_rm(cc, tape_x_load_ops[cls], TAPE_RAX, x, 0);
                         tape_x_rm(cc, 0x3b | (wide ? BUSTER_TAPE_X_W : 0u), TAPE_RAX, y, 0);
                         cc->condition = BUSTER_TAPE_CONDITION_NONE;
@@ -7960,6 +8009,7 @@ static __attribute__((noinline)) void tape_cc_for_head(TapeCC* cc)
             {
                 tape_cc_bail_warning(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
             }
+            BUSTER_TAPE_WALL_TRUTH(cc, cc->last);
             BUSTER_TAPE_STREAM_CONDITION(cc, control);
             TapeValue* const v = cc->vtop;
             const uint32_t cls = tape_cc_decay_truth(cc, v);
@@ -7986,6 +8036,7 @@ static __attribute__((noinline)) void tape_cc_for_head(TapeCC* cc)
     {
         cc->unreachable = 1;
     }
+    BUSTER_TAPE_WALL_FOR_STEP(cc, control);
     // Fast direct-encoded for-step (`i++`, `++i`, `i--`, `--i`): avoids replay buffer copy and tape_cc_pairs_of (#3743).
     control->a = cc->replay_used;
     control->b = cc->replay_used;
@@ -8037,6 +8088,7 @@ static __attribute__((noinline)) void tape_cc_for_head(TapeCC* cc)
                 }
                 if (delta != 0)
                 {
+                    BUSTER_TAPE_WALL_USE(cc, cc->data[cc->pos + var_off], BUSTER_TAPE_WALL_USE_STEP);
                     step_enc = 2u | ((op_k == TAPE_DEC ? 1u : 0u) << 2) | (wide << 3) | ((uint32_t)(v->reg & 15u) << 4) | (delta << 8);
                     control->a = (uint32_t)v->disp;
 #if BUSTER_TAPE_DWARF
@@ -9058,6 +9110,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->gp_free = BUSTER_TAPE_GP_TEMPS;
     cc->xmm_free = BUSTER_TAPE_XMM_TEMPS;
     BUSTER_TAPE_STREAM_FUNCTION_BEGIN(cc, sym, type, name);
+    BUSTER_TAPE_WALL_FUNCTION_BEGIN(cc, name);
 #if BUSTER_TAPE_DWARF
     tape_dwarf_function_begin(cc, sym, type, name);
 #endif
@@ -9389,6 +9442,10 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
             case TAPE_KW_CONTINUE:
             {
                 cc->pos += 1;
+                if (kind == TAPE_KW_BREAK)
+                {
+                    BUSTER_TAPE_WALL_JUMP(cc);
+                }
                 TapeControl* const control = tape_cc_control_find(cc, kind == TAPE_KW_CONTINUE);
                 if (control == NULL)
                 {
@@ -9400,10 +9457,12 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 }
                 else if (control->kind == TAPE_CONTROL_WHILE)
                 {
+                    BUSTER_TAPE_WALL_CONTINUE(cc, control);
                     tape_cc_jump_back(cc, control->top);
                 }
                 else
                 {
+                    BUSTER_TAPE_WALL_CONTINUE(cc, control);
                     control->continue_list = tape_cc_jump(cc, control->continue_list);
                 }
                 tape_cc_expect(cc, TAPE_SEMI, "expected ; after break or continue");
@@ -9414,6 +9473,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
             }
             case TAPE_KW_RETURN:
             {
+                BUSTER_TAPE_WALL_JUMP(cc);
                 uint8_t* const return_start = cc->cp;
                 tape_cc_return_value(cc);
                 // A final return can use the function's epilogue. A return that emitted no code needs its own
@@ -9429,6 +9489,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
             }
             case TAPE_KW_GOTO:
             {
+                BUSTER_TAPE_WALL_JUMP(cc);
                 cc->pos += 1;
                 if (tape_cc_peek(cc, 0) == TAPE_STAR)
                 {
@@ -9461,6 +9522,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 else
                 {
                     TapeLabel* const label = tape_cc_label(cc, cc->data[cc->pos]);
+                    BUSTER_TAPE_WALL_LABEL_USED(cc, label);
                     cc->pos += 1;
                     if (label->offset != 0)
                     {
@@ -9499,6 +9561,8 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                     label->offset = tape_cc_here(cc);
                     tape_cc_patch_chain(cc, label->fixups, label->offset);
                     label->fixups = 0;
+                    // (A label inside a loop is a way into its body past what came before it.)
+                    BUSTER_TAPE_WALL_CONTINUE(cc, NULL);
                     // A label may be a jump's target: reached (#3820).
                     cc->unreachable = 0;
 #if BUSTER_TAPE_DWARF
@@ -9658,6 +9722,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         // (clang's error: an indirect goto in a function with no address-of-label expression.)
         tape_cc_bail(cc, "a computed goto in a function that takes no label's address");
     }
+    BUSTER_TAPE_WALL_FUNCTION_END(cc);
     for (uint32_t i = 0; i < cc->label_ref_count && cc->bail == NULL; i += 1)
     {
         const TapeLabelRef* const ref = cc->label_refs + i;
@@ -9847,6 +9912,7 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* re
                 {
                     tape_cc_cleanups_end(cc);
                 }
+                BUSTER_TAPE_WALL_UNIT_END(cc);
             }
             else if (kind == TAPE_SEMI)
             {

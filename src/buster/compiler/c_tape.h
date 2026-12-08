@@ -204,6 +204,14 @@ int c_tape_try_compile_r(const CTapeRequest* request);
 // The tests' entry to that unit: a compile at the windows' sizes given (0: the front's own).
 int c_tape_compile_r(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens);
 
+// The -Wall variant (#4250, #4243's list 3): the path compiled a fifth time (c_tape_w.c), for a command whose warning
+// options ask for -Wall. It leaves a unit (1) wherever a warning -Wall turns on could be printed, as the plain unit
+// does for the default ones, and writes the object the plain unit writes otherwise. docs/tape-path.md, "-Wall".
+int c_tape_try_compile_w(const CTapeRequest* request);
+
+// The tests' entry to that unit: a compile at the windows' sizes given (0: the front's own).
+int c_tape_compile_w(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens);
+
 // The same with the unit's debug information (-g): DWARF 5 sections in the object, whose code and data are what
 // c_tape_try_compile writes. It is the path compiled a second time (c_tape_g.c), so that a compile without -g runs
 // no code of it. docs/tape-path.md, "Debug information".

@@ -2484,7 +2484,7 @@ static bool check_units_tape(CheckUnitsRun* run, CheckUnitsLane* lane, CheckUnit
         request.object_memory = command->link ? check_units_tape_object : NULL;
         request.linked = command->link;
         request.object_context = &object;
-        const int status = command->tape_debug ? c_tape_try_compile_g(&request) : c_tape_try_compile(&request);
+        const int status = command->tape_debug ? c_tape_try_compile_g(&request) : command->tape_wall ? c_tape_try_compile_w(&request) : c_tape_try_compile(&request);
         taken = status == 0;
         if (taken)
         {

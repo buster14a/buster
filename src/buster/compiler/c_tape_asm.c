@@ -202,6 +202,10 @@ static bool tape_cc_asm_operand(TapeCC* cc, bool output, TapeAsmOperand* operand
             ok = (size == 4u || size == 8u || (letter == 'a' && size == 2u)) && (binding.type & BUSTER_TAPE_TYPE_CONST) == 0;
             operand->place = binding;
             operand->size = (uint8_t)size;
+            if (ok)
+            {
+                BUSTER_TAPE_WALL_USE(cc, cc->data[cc->pos], letter == '+' ? BUSTER_TAPE_WALL_USE_INOUT : BUSTER_TAPE_WALL_USE_OUTPUT);
+            }
             cc->pos += ok;
         }
         else if (output && (letter == 'x' || letter == 'X'))
@@ -212,6 +216,10 @@ static bool tape_cc_asm_operand(TapeCC* cc, bool output, TapeAsmOperand* operand
             ok = (size == 4u || size == 8u) && (binding.type & BUSTER_TAPE_TYPE_CONST) == 0;
             operand->place = binding;
             operand->size = (uint8_t)size;
+            if (ok)
+            {
+                BUSTER_TAPE_WALL_USE(cc, cc->data[cc->pos], BUSTER_TAPE_WALL_USE_OUTPUT);
+            }
             cc->pos += ok;
         }
         else if (output && letter == 'T')
@@ -220,10 +228,19 @@ static bool tape_cc_asm_operand(TapeCC* cc, bool output, TapeAsmOperand* operand
             ok = is_local_rbp && bcls == TAPE_CLASS_F80 && (binding.type & BUSTER_TAPE_TYPE_CONST) == 0;
             operand->place = binding;
             operand->size = 16u;
+            if (ok)
+            {
+                BUSTER_TAPE_WALL_USE(cc, cc->data[cc->pos], BUSTER_TAPE_WALL_USE_INOUT);
+            }
             cc->pos += ok;
         }
         else
         {
+            // (An output in memory, "=m", named alone: written, not read, -Wall's variant's look, #4250.)
+            if (output && named)
+            {
+                BUSTER_TAPE_WALL_USE(cc, cc->data[cc->pos], BUSTER_TAPE_WALL_USE_OUTPUT);
+            }
             if (letter == 'r' && local)
             {
                 const uint32_t ident = cc->data[cc->pos];

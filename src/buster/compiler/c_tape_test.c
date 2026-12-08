@@ -5468,6 +5468,10 @@ static uint32_t tape_test_pipe_ways[BUSTER_TAPE_PIPE_WAYS];
 static bool tape_test_pipe_thread;
 static uint64_t tape_test_pipe_total[BUSTER_TAPE_PIPE_WAYS];
 static uint64_t tape_test_pipe_compiles;
+// The -Wall variant's (#4250, c_tape_w.c): compiles by it, where tape_test_compile asks, and how many it wrote.
+static bool tape_test_wall_variant;
+static uint64_t tape_test_wall_compiles;
+static uint64_t tape_test_wall_written;
 
 // The directories the compiles search, each for quoted and angled names alike: none, but for the search's own tests,
 // and which of them are system directories (NULL: none).
@@ -5507,7 +5511,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
     *bail = NULL;
     (void)unlink(paths->object);
     memset(tape_test_pipe_ways, 0, sizeof(tape_test_pipe_ways));
-    const int status = c_tape_compile(&request, window_tokens, segment_tokens);
+    const int status = tape_test_wall_variant ? c_tape_compile_w(&request, window_tokens, segment_tokens) : c_tape_compile(&request, window_tokens, segment_tokens);
     for (uint32_t way = 0; way < BUSTER_TAPE_PIPE_WAYS; way += 1)
     {
         tape_test_pipe_total[way] += tape_test_pipe_ways[way];
@@ -5557,8 +5561,36 @@ static bool tape_test_piped(const TapeTestPaths* paths, const char* name, uint32
     return same;
 }
 
-// A source compiled at each window size, on one thread and with the front on a thread of its own: every object the
-// same bytes as the first's, which is returned (the caller frees it), or NULL with a message printed.
+// The -Wall variant (#4250) at the path's window sizes and the tests': where it writes the source (it leaves one for a
+// warning -Wall turns on), its object is the plain unit's, byte for byte; its checks only ever leave.
+static bool tape_test_wall(const TapeTestPaths* paths, const char* name, const uint8_t* object, uint64_t size)
+{
+    bool same = true;
+    const uint32_t count = (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0]));
+    for (uint32_t w = 0; w <= count && same; w += 1)
+    {
+        const char* bail = NULL;
+        uint64_t other_size = 0;
+        tape_test_wall_variant = true;
+        const int status = tape_test_compile(paths, w == 0 ? 0u : tape_test_windows[w - 1u][0], w == 0 ? 0u : tape_test_windows[w - 1u][1], &bail);
+        tape_test_wall_variant = false;
+        tape_test_wall_compiles += 1;
+        uint8_t* const other = status == 0 ? tape_test_read(paths->object, &other_size) : NULL;
+        same = status == 1 || (other != NULL && other_size == size && memcmp(other, object, (size_t)size) == 0);
+        tape_test_wall_written += status == 0;
+        if (!same)
+        {
+            fprintf(stderr, "test-tape: %s: the -Wall variant, with windows of %u tokens, answered %d (%s) and its object differs from the plain unit's\n", name,
+                    w == 0 ? 0u : tape_test_windows[w - 1u][0], status, bail != NULL ? bail : "no reason");
+        }
+        free(other);
+    }
+    return same;
+}
+
+// A source compiled at each window size, on one thread and with the front on a thread of its own, and by the -Wall
+// variant: every object the same bytes as the first's, which is returned (the caller frees it), or NULL with a message
+// printed.
 static uint8_t* tape_test_objects(const TapeTestPaths* paths, const char* name, uint64_t* size)
 {
     const char* bail = NULL;
@@ -5576,7 +5608,7 @@ static uint8_t* tape_test_objects(const TapeTestPaths* paths, const char* name, 
             fprintf(stderr, "test-tape: %s: no object was written\n", name);
         }
     }
-    if (object != NULL && !tape_test_piped(paths, name, 0, 0, object, *size))
+    if (object != NULL && (!tape_test_piped(paths, name, 0, 0, object, *size) || !tape_test_wall(paths, name, object, *size)))
     {
         free(object);
         object = NULL;
@@ -10193,6 +10225,8 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         {
             printf("test-tape: the tests may run on one CPU alone, where a compile has no thread for its front: the pipe was not tested\n");
         }
+        printf("test-tape: the -Wall variant wrote %llu of its %llu compiles, each the plain unit's object\n", (unsigned long long)tape_test_wall_written,
+               (unsigned long long)tape_test_wall_compiles);
         printf("test-tape: %u volatile programs accessed their objects as counted, each access at the object's width%s\n", (uint32_t)(sizeof(tape_test_volatiles) / sizeof(tape_test_volatiles[0])),
                cross_check ? " (and so did clang -O2's objects and the full pipeline's)" : "");
         printf("test-tape: -g: %u programs' objects are the plain ones with debug sections that read as they must%s, %u of them stopped at their marked lines with the frozen objects in scope\n", debugged,

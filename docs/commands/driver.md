@@ -266,7 +266,8 @@ exactly it leaves to the full pipeline as before ([What the path
 says](tape.md#what-the-path-says-4403)). That is a plain `-c`, `-S` or link
 of one C file without `-g`, with the diagnostics' default layout (no
 `-fno-caret-diagnostics`, `-fno-diagnostics-show-line-numbers`, `-ferror-limit`
-or `-Wfatal-errors`). Any
+or `-Wfatal-errors`). `-Wall` without `-g` goes to the path's -Wall variant
+(`c_tape_w.c`, #4250, [its section](tape.md#-wall-4250)). Any other
 `-W` option but `-w` sends the unit to the full pipeline before the path reads
 it, as do the options the driver lists beside the path's call
 (`c_checker_driver.c`). `--no-tape` (and `BUSTER_NO_TAPE`) sends the unit to the

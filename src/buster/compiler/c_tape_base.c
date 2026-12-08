@@ -49,7 +49,12 @@
 #ifndef BUSTER_TAPE_REPORT
 #define BUSTER_TAPE_REPORT 0
 #endif
-#define BUSTER_TAPE_VARIANT (BUSTER_TAPE_DWARF || BUSTER_TAPE_STREAM || BUSTER_TAPE_REPORT)
+// A fifth, c_tape_w.c, sets BUSTER_TAPE_WALL (#4250): the -Wall variant, which leaves a unit wherever a warning -Wall
+// turns on could be printed (c_tape_wall.h has its hooks).
+#ifndef BUSTER_TAPE_WALL
+#define BUSTER_TAPE_WALL 0
+#endif
+#define BUSTER_TAPE_VARIANT (BUSTER_TAPE_DWARF || BUSTER_TAPE_STREAM || BUSTER_TAPE_REPORT || BUSTER_TAPE_WALL)
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Token kinds. A kind is a byte; the generator's tables are indexed by it, so the order below is part of the contract:

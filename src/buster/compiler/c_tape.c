@@ -12,7 +12,8 @@
 // c_tape_g.c is this unit again with BUSTER_TAPE_DWARF set: the path with its debug information's hooks compiled in,
 // whose entry is c_tape_try_compile_g. This unit, which every compile without -g runs, has none of them.
 // c_tape_r.c is it again with BUSTER_TAPE_REPORT set (#4403): the reporting variant, whose entry is
-// c_tape_try_compile_r, for a unit this one left for a warning that one says.
+// c_tape_try_compile_r, for a unit this one left for a warning that one says. c_tape_w.c is it with BUSTER_TAPE_WALL
+// set (#4250): the -Wall variant, whose entry is c_tape_try_compile_w, for a command that asks for -Wall.
 
 #define _GNU_SOURCE
 
@@ -67,6 +68,8 @@ static bool c_tape_default_output_path(const char* input_path, char* buffer, siz
 int c_tape_compile_g(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
 #elif BUSTER_TAPE_REPORT
 int c_tape_compile_r(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
+#elif BUSTER_TAPE_WALL
+int c_tape_compile_w(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
 #else
 static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
 #endif
@@ -187,6 +190,11 @@ int c_tape_try_compile_g(const CTapeRequest* request)
 int c_tape_try_compile_r(const CTapeRequest* request)
 {
     return c_tape_compile_r(request, 0, 0);
+}
+#elif BUSTER_TAPE_WALL
+int c_tape_try_compile_w(const CTapeRequest* request)
+{
+    return c_tape_compile_w(request, 0, 0);
 }
 #else
 int c_tape_try_compile(const CTapeRequest* request)

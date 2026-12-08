@@ -353,7 +353,7 @@ if BUSTER_TEST_PIPE_FAULT=BUSTER_PIPE_FAULT "$BUSTER_COMPILER" test-tape --diffe
 grep -q "^test-tape: DIFF .*/fault/object\.c: --tape-pipe isn't the default compile: its object (" "$directory/fault.txt"
 grep -q "^test-tape: DIFF .*/fault/warning\.c: --tape-pipe isn't the default compile: its output, its bail log, its object (" "$directory/fault.txt"
 grep -q "^test-tape: with --tape-pipe: 2 files not the default compile; the same object for 1 of the tape path's 3, 1 of those piped (FAILED)$" "$directory/fault.txt"
-for set in "725 tests" "197 build/c-testsuite/tests/single-exec"; do
+for set in "766 tests" "197 build/c-testsuite/tests/single-exec"; do
     "$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor "${set%% *}" "${set#* }" -- "${corpus[@]}" \
         > "$directory/run.txt" 2>&1 || { cat "$directory/run.txt"; exit 1; }
     cat "$directory/run.txt"
@@ -368,6 +368,20 @@ musl="$BUSTER_CORPUS/libc/musl"
   -I "$BUSTER_CORPUS/musl-generated/obj/include" -I "$musl/include" > "$directory/run.txt" 2>&1 || { cat "$directory/run.txt"; exit 1; }
 cat "$directory/run.txt"
 grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
+# -Wall (#4250): the same files and musl's src/ again with -Wall, which the tape path's -Wall variant (c_tape_w.c) takes.
+# It leaves a unit wherever a warning -Wall turns on could be printed, so a unit it writes is one the full pipeline
+# compiles silently with -Wall too (tests/tape/wall/ has a unit each family leaves and one it writes).
+for set in "653 tests" "181 build/c-testsuite/tests/single-exec" "1140 $musl/src"; do
+    options=("${corpus[@]}")
+    if [ "${set#* }" = "$musl/src" ]; then
+        options=(-std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal"
+                 -I "$musl/src/include" -I "$musl/src/internal" -I "$BUSTER_CORPUS/musl-generated/obj/include" -I "$musl/include")
+    fi
+    "$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor "${set%% *}" "${set#* }" -- "${options[@]}" -Wall \
+        > "$directory/run.txt" 2>&1 || { cat "$directory/run.txt"; exit 1; }
+    cat "$directory/run.txt"
+    grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
+done
 == Hold the tape path's -S text to its -c object [4 CPUs]
 # #3817's step 2: -S of one C file prints the object the tape path made of it (c_tape_assembly.c) where the path takes
 # the unit. Every C file under tests/, c-testsuite's programs (with -g --tape too), musl's src/ and SQLite's two files
@@ -380,7 +394,7 @@ grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same
 test -f build/c-testsuite/tests/single-exec/00001.c
 corpus=(--predefines "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
     -isystem "$BUSTER_CORPUS/headers/usr/lib/clang/23/include" -isystem "$BUSTER_CORPUS/headers/usr/local/include" -isystem "$BUSTER_CORPUS/headers/usr/include")
-"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 724 --leave-ceiling 1 tests -- "${corpus[@]}"
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 765 --leave-ceiling 1 tests -- "${corpus[@]}"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 197 build/c-testsuite/tests/single-exec -- "${corpus[@]}"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 197 build/c-testsuite/tests/single-exec -- -g --tape "${corpus[@]}"
 musl="$BUSTER_CORPUS/libc/musl"

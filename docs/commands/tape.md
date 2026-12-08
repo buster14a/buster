@@ -90,8 +90,13 @@ BUSTER_TEST_TAPE_BAILS=bails.txt ./build/compiler -c file.c -o file.o
 `BUSTER_TEST_TAPE_BAILS=FILE` appends a line, the reason and the input, for
 each unit the path leaves. With `-MD` and its kin the path writes the dependency rule itself, the full
 pipeline's byte for byte (and a unit it leaves goes to the full pipeline with
-them); any `-W` option but `-w` sends a unit to the full pipeline before this
-path is tried.
+them). `-Wall` goes to the path's -Wall variant (#4250, [-Wall](#-wall-4250)), which
+leaves a unit wherever a warning -Wall turns on could be printed; any other `-W`
+option but `-w` sends a unit to the full pipeline before this path is tried.
+
+```sh
+./build/compiler -Wall -c file.c -o file.o   # the -Wall variant: the plain unit's object, or the full pipeline's
+```
 
 A `-c` of several inputs sends each of its C source files to the path on the
 lane that takes the unit (#3817's step 2, [the driver's
@@ -990,7 +995,8 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   declarations it took with the units written since, 673 until the units written since then took 33, 706 until #4351's
   attribute units, 709 after them, 711 with #4377's atomic-alignment units `void-pointer-cast.c` and
   `cas16-aligned-list.c`, in 5,715 files, and 713 with #4345's two, its `tests/tape/pretty-function/signatures.c`
-  among them, and 725 now, 11 of them #4293's writing fortify fixtures) and c-testsuite's programs at 0 and 197: since step 1's checks
+  among them, 725 with 11 of #4293's writing fortify fixtures, and 766 now, with #4250's 41 `tests/tape/wall/` units,
+  which say nothing without -Wall) and c-testsuite's programs at 0 and 197: since step 1's checks
   (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
@@ -1017,7 +1023,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 724 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two; an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 765 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4250's `tests/tape/wall/` units; an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
   and 197 (with `-g --tape` too; 198 until #4383's `00025.c` left, as above), musl's `src/` at 0 and 1,372 with its
   build's options (1,153 silent units and the 219 whose `-S` says what their `-c` says, #4403), and SQLite's
@@ -1914,6 +1920,52 @@ instructions a designator at 16,384 over ascending's. The sort and the sweeps st
 went back, which `sqlite3.c`'s initializers never do (G2's count moved by 315 of 23.8 million), the sort's passes are
 a histogram's and a scatter's over the bytes that vary, and each sweep's union-find depends on the one before it.
 
+
+## -Wall (#4250)
+
+#4243's list 3 sends a command to the full pipeline before the path is tried when it has any warning option but
+`-w`. -Wall turns on warnings that are off by default, and most real builds ask for it: since #4250 a command whose
+semantic warning options are `-Wall` (and `-w`, which turns every warning off and goes to the plain unit) goes to the
+path's -Wall variant, `c_tape_w.c`: c_tape.c's unit compiled a fifth time, with `BUSTER_TAPE_WALL` set, entered by
+`c_tape_try_compile_w` (`check_driver_tape_warnings` in the driver chooses it, for one file, several files and a link's
+units; `-g` with -Wall stays the full pipeline's). Its hooks (`c_tape_wall.h`) are nothing in the other units, whose
+code is instruction for instruction what it was (G2), and run its checks (`c_tape_wall.c`) on the generator's sides:
+
+- **The names' words.** A word a name (`TapeWall.words`): a block's binding saves the word it replaces beside its undo
+  record and its scope's end checks and gives it back (`tape_cc_bind`, `tape_cc_scope_close`). Every name an
+  expression reads (`tape_expr_push_ident`) and every one read elsewhere (a for statement's condition and step taken
+  whole, sizeof and typeof of a name, offsetof's index, an asm statement's operands) marks it by its operator: an
+  assignment's target, an increment, its address.
+- **What it leaves for**, each the full pipeline's rule where the path holds what it reads and wider where it doesn't:
+  a block's object never named (`-Wunused-variable`) or only set, where the setting's holder is a statement's `;`, a
+  for statement's step or a comma's left operand (`-Wunused-but-set-variable`: a read is counted, and a comma that
+  discards an assignment whose value was taken for one takes it back); a block's typedef never named; a file-scope
+  function or object with internal linkage nothing names at the unit's end, but an inline function and a `used` one
+  (`-Wunused-function`, `-Wunused-variable`, `-Wunused-const-variable`); a label nothing names; a plain scalar
+  automatic object read before anything writes it (`-Wuninitialized`), where a for statement's step, read before the
+  body in the text, needs the body to write what it reads on every way to the step and leaves it unset past the
+  loop; a for statement whose condition's variables nothing changes and nothing jumps out of, and a step repeated as
+  the body block's last statement (`-Wfor-loop-analysis`); && inside || (`-Wlogical-op-parentheses`); a subscript of
+  plain char's type; a signed << as a truth (`-Wint-in-bool-context`); `x = x` (`-Wself-assign`, wider: a macro's too);
+  clang's CFG builder's tautologies, read from the tokens beside a logical operator or an equality and decided at the
+  operand's own type (`-Wtautological-negation-compare`, `-overlap-compare`, `-bitwise-compare`, and a | of a nonzero
+  constant as a truth); and in the front, a pragma no handler knows (`-Wunknown-pragmas`, `fenv_access` among them).
+- **Wider than the full pipeline**, so the unit leaves where clang is quiet: an assignment to itself a macro wrote
+  (musl's `regcomp.c` and `strsignal.c`), a static object's or function's in a header, a tautology's shape the window
+  doesn't hold whole.
+
+Where the variant writes a unit, its object is the plain unit's, byte for byte: `test-tape` compiles every case by it
+at the path's window sizes and the tests' (`the -Wall variant wrote N of its M compiles, each the plain unit's
+object`), and sqlite3.c's and Lua's 34 files' objects are the plain ones. The correctness row ("Compare the tape path
+with the full pipeline on tests/'s and c-testsuite's C files") runs the differential again with `-Wall`: `tests/` at 0
+and 653, c-testsuite's programs at 0 and 181, musl's `src/` with its build's options at 0 and 1,140.
+`tests/tape/wall/` has, for each family, a unit the variant leaves and one it writes.
+
+```sh
+./build/compiler test-tape --differential --tape-ceiling 0 --tape-floor 653 tests -- "${H[@]}" -Wall
+```
+
+What -Wall costs and gains, and the counts of the corpora it takes, are in [the design](../tape-path.md#-wall-4250).
 
 ## What the path says (#4403)
 

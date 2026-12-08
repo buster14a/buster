@@ -14977,9 +14977,10 @@ struct CheckDriverCommand
     bool deferred_lowering;
     // The tape path for the units of a command of several inputs or of a link (#3817): each C unit goes to it first, on
     // its lane, and to the full pipeline where the path leaves it (check_units_tape); with tape_debug, the path with
-    // its debug information (--tape's -g).
+    // its debug information (--tape's -g); with tape_wall, the path's -Wall variant (#4250).
     bool tape_units;
     bool tape_debug;
+    bool tape_wall;
     // A link some of whose units the path compiled is the foreign objects' (check_driver_mixed_link), whose failure
     // prints nothing: the command then runs again as it did before the path, with units_quiet, its units' diagnostics
     // having been printed already. And in a link the path's objects made the foreign objects' (tape_keyed), a unit the
@@ -18074,16 +18075,33 @@ typedef enum CheckDriverWarm
 // several source files (#152), it compiles each of them (check_driver_units): -c writes each one's object, and the link
 // one executable of them all.
 // Only main's terminal routes pass release false; every reusable caller releases its mappings before returning.
-// Whether a command's semantic warning options are `-w` alone (#3592), which the tape path takes: `-w` suppresses
-// every warning, the path then prints none, and a unit with an error leaves it for the full pipeline anyway.
-static bool check_driver_tape_warnings(const PPOptions* options)
+// What the tape path takes of a command's semantic warning options: CHECK_DRIVER_TAPE_WARNINGS_NONE where it takes
+// them not; _PLAIN where they are none or `-w` (#3592: `-w` suppresses every warning, the path then prints none, and a
+// unit with an error leaves it for the full pipeline anyway), or ask for -Wall beside -w; _ALL where they ask for -Wall
+// (#4250), which the -Wall variant takes (c_tape_w.c): it leaves a unit wherever a warning -Wall turns on could be
+// printed, as the plain unit does for the default ones.
+typedef enum CheckDriverTapeWarnings
 {
-    bool quiet = true;
+    CHECK_DRIVER_TAPE_WARNINGS_NONE,
+    CHECK_DRIVER_TAPE_WARNINGS_PLAIN,
+    CHECK_DRIVER_TAPE_WARNINGS_ALL,
+} CheckDriverTapeWarnings;
+
+static CheckDriverTapeWarnings check_driver_tape_warnings(const PPOptions* options)
+{
+    bool taken = true;
+    bool quiet = options->suppress_warnings;
+    bool all = false;
     for (uint32_t i = 0; i < options->semantic_warning_option_count; i += 1)
     {
-        quiet = quiet && strcmp(options->semantic_warning_options[i], "-w") == 0;
+        const char* const option = options->semantic_warning_options[i];
+        const bool w = strcmp(option, "-w") == 0;
+        const bool wall = strcmp(option, "-Wall") == 0;
+        taken = taken && (w || wall);
+        quiet = quiet || w;
+        all = all || wall;
     }
-    return quiet;
+    return !taken ? CHECK_DRIVER_TAPE_WARNINGS_NONE : all && !quiet ? CHECK_DRIVER_TAPE_WARNINGS_ALL : CHECK_DRIVER_TAPE_WARNINGS_PLAIN;
 }
 
 static void check_driver_tape_mark_stage(void* context, uint32_t stage_id)
@@ -19639,7 +19657,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         // pipeline before the path reads it.
         int tape_status = 1;
         CheckDriverTapeDependencies tape_dependencies = { 0 };
-        // The command's own part of it: what its options ask, whatever its inputs.
+        // The command's own part of it: what its options ask, whatever its inputs. (-Wall's variant has no -g of its own.)
+        const CheckDriverTapeWarnings tape_warnings = check_driver_tape_warnings(&options);
         const bool tape_command =
             (emit_object || link) && !(emit_assembly && assembly_intel) && !no_tape &&
             getenv("BUSTER_NO_TAPE") == NULL && getenv("SOURCE_DATE_EPOCH") == NULL &&
@@ -19650,7 +19669,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !node_window && !node_window_constants && !node_window_assignments && !default_path_checked &&
             attested_memo == NULL && command_attested != CHECK_ATTESTED_MODE_VERIFY &&
             !options.dependencies.only && !options.show_includes && !options.no_external_files && !options.assembly &&
-            !options.system_header_warnings && check_driver_tape_warnings(&options) &&
+            !options.system_header_warnings && tape_warnings != CHECK_DRIVER_TAPE_WARNINGS_NONE &&
+            !(tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL && (source_rows || check_driver_tape_streams != NULL)) &&
             !command.warning_errors && command.return_error == 0 && !id_ordered &&
             !worker_budget_seen && !worker_budget.dry_run &&
             units_memory == 0 && !poison_arenas && !lower_all && !pinned_cpus_seen &&
@@ -19681,6 +19701,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         // objects (-S of several is the full pipeline's).
         command.tape_units = tape_command && (link ? tape_link : emit_object && !emit_assembly) && (input_count > 1 || mixed_inputs);
         command.tape_debug = source_rows;
+        command.tape_wall = tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL;
         if (tape_eligible)
         {
             PPSearchDirectories tape_search = { 0 };
@@ -19757,7 +19778,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 bool tape_reportable = false;
                 tape_request.out_bail_reportable = &tape_reportable;
                 tape_status = __builtin_expect(check_driver_tape_streams != NULL, 0) ? c_tape_stream_compile(&tape_request, check_driver_tape_stream_reader, check_driver_tape_streams) :
-                              source_rows ? c_tape_try_compile_g(&tape_request) : c_tape_try_compile(&tape_request);
+                              source_rows ? c_tape_try_compile_g(&tape_request) :
+                              tape_warnings == CHECK_DRIVER_TAPE_WARNINGS_ALL ? c_tape_try_compile_w(&tape_request) : c_tape_try_compile(&tape_request);
                 if (tape_status == 1 && tape_reportable && !source_rows && check_driver_tape_streams == NULL && check_driver_tape_reports(&options))
                 {
                     // The unit again by the reporting variant (c_tape_r.c), which says the warning and writes the

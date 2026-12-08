@@ -9577,10 +9577,12 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     {
         // Optimization is not this path's.
     }
-    else if (strcmp(first, "fenv_access") == 0 && n == 4 && sink->kinds[1] == TAPE_LPAREN && front_kind_is_name(sink->kinds[2]) && sink->kinds[3] == TAPE_RPAREN &&
+    else if (!BUSTER_TAPE_WALL && strcmp(first, "fenv_access") == 0 && n == 4 && sink->kinds[1] == TAPE_LPAREN && front_kind_is_name(sink->kinds[2]) && sink->kinds[3] == TAPE_RPAREN &&
              (strcmp(tape_ident_text(idents, sink->data[2]), "on") == 0 || strcmp(tape_ident_text(idents, sink->data[2]), "off") == 0))
     {
-        // The floating-point environment's access (#3820): clang takes it quietly and makes the same code here.
+        // The floating-point environment's access (#3820): clang takes it quietly and makes the same code here. (Its
+        // Linux mode registers no handler of the unqualified name, which -Wall's -Wunknown-pragmas speaks of: the -Wall
+        // variant leaves, #4250.)
     }
     else if ((push || strcmp(first, "pop_macro") == 0) && n == 4 && sink->kinds[1] == TAPE_LPAREN && sink->kinds[2] == TAPE_STRING && sink->kinds[3] == TAPE_RPAREN)
     {
@@ -9649,6 +9651,11 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     {
         // (A test's knob passes over every other pragma.)
         front_bail(F, "a #pragma the front doesn't take");
+    }
+    else if (BUSTER_TAPE_WALL && !F->any_pragma)
+    {
+        // -Wall's -Wunknown-pragmas speaks of a pragma no handler knows (#4250): the -Wall variant leaves.
+        front_bail(F, "a #pragma no handler knows, which -Wunknown-pragmas speaks of");
     }
 }
 
