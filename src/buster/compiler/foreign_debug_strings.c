@@ -743,11 +743,11 @@ static void foreign_debug_strings_merge(ForeignDebugStringPool* pool)
             uint32_t i = 0;
             for (; i + 8 <= count; i += 8)
             {
-                if (i + 24 <= count)
+                if (i + 40 <= count)
                 {
                     for (uint32_t k = 0; k < 8; k += 1)
                     {
-                        _mm_prefetch((const char*)&slot_places[found[i + 16 + k] & UINT32_MAX], _MM_HINT_T0);
+                        _mm_prefetch((const char*)&slot_places[found[i + 32 + k] & UINT32_MAX], _MM_HINT_T0);
                     }
                 }
                 for (uint32_t k = 0; k < 8; k += 1)

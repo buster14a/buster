@@ -7052,11 +7052,23 @@ static void executable_debug_apply(const ExecutableDebugPatch* patch, const Exec
     for (uint64_t i = low; more && i < total; i += 8)
     {
         const uint32_t count = total - i < 8 ? (uint32_t)(total - i) : 8;
-        const uint32_t quads = 3 * count;
         const uint8_t* at = entries + i * sizeof(Elf64_Rela);
-        const __m512i first = _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads), at);
-        const __m512i middle = quads > 8 ? _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads - 8), at + 64) : _mm512_setzero_si512();
-        const __m512i last = quads > 16 ? _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads - 16), at + 128) : _mm512_setzero_si512();
+        __m512i first;
+        __m512i middle;
+        __m512i last;
+        if (count == 8)
+        {
+            first = _mm512_loadu_si512(at);
+            middle = _mm512_loadu_si512(at + 64);
+            last = _mm512_loadu_si512(at + 128);
+        }
+        else
+        {
+            const uint32_t quads = 3 * count;
+            first = _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads), at);
+            middle = quads > 8 ? _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads - 8), at + 64) : _mm512_setzero_si512();
+            last = quads > 16 ? _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads - 16), at + 128) : _mm512_setzero_si512();
+        }
         const __m512i offsets = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, offsets_first, middle), offsets_last, last);
         const __m512i infos = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, infos_first, middle), infos_last, last);
         const __m512i addends = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, addends_first, middle), addends_last, last);
@@ -7075,18 +7087,48 @@ static void executable_debug_apply(const ExecutableDebugPatch* patch, const Exec
         const __mmask8 whole = _mm512_mask_cmpge_epu64_mask(reaching, offsets, range_low) & _mm512_cmple_epu64_mask(ends, range_high);
         const __mmask8 named = _mm512_mask_test_epi64_mask(whole, indices, indices);
         const __mmask8 symbolized = _mm512_mask_cmplt_epu64_mask(named, indices, meaning_count);
-        const __m512i meanings = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), symbolized, indices, part->meanings, 8);
+        __m512i meanings = _mm512_setzero_si512();
+        if (symbolized != 0)
+        {
+            uint64_t idx_lanes[8];
+            _mm512_storeu_si512(idx_lanes, indices);
+            if (symbolized == 0xff && _mm512_cmpeq_epi64_mask(indices, _mm512_set1_epi64((long long)idx_lanes[0])) == 0xff)
+            {
+                meanings = _mm512_set1_epi64((long long)part->meanings[idx_lanes[0]]);
+            }
+            else
+            {
+                uint64_t meaning_lanes[8] = { 0 };
+                for (uint32_t m = symbolized; m != 0; m &= m - 1)
+                {
+                    const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                    meaning_lanes[lane] = part->meanings[idx_lanes[lane]];
+                }
+                meanings = _mm512_loadu_si512(meaning_lanes);
+            }
+        }
         const __m512i classes = _mm512_srli_epi64(meanings, BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT);
         const __m512i held = _mm512_and_si512(meanings, value_mask);
         const __mmask8 placed = _mm512_mask_cmpeq_epi64_mask(symbolized, classes, _mm512_set1_epi64((long long)EXECUTABLE_DEBUG_PLACE));
         // The link's symbols: one of id 0 is discarded code's, which gets the tombstone, as a symbol that means nothing.
         const __mmask8 linked = _mm512_mask_cmpeq_epi64_mask(symbolized, classes, _mm512_set1_epi64((long long)EXECUTABLE_DEBUG_SYMBOL)) & _mm512_test_epi64_mask(held, held);
         const __mmask8 addressed = _mm512_mask_cmplt_epu64_mask(linked, held, symbol_count);
-        const __m512i addresses = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), addressed, held, patch->addresses, 8);
         __m512i written = _mm512_mask_blend_epi64(absolute32, tombstone, tombstone32);
         written = _mm512_mask_mov_epi64(written, (__mmask8)~named, addends);
         written = _mm512_mask_add_epi64(written, placed, held, addends);
-        written = _mm512_mask_add_epi64(written, addressed, addresses, addends);
+        if (addressed != 0)
+        {
+            uint64_t held_addr[8];
+            uint64_t addr_lanes[8] = { 0 };
+            _mm512_storeu_si512(held_addr, held);
+            for (uint32_t m = addressed; m != 0; m &= m - 1)
+            {
+                const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                addr_lanes[lane] = patch->addresses[held_addr[lane]];
+            }
+            const __m512i addresses = _mm512_loadu_si512(addr_lanes);
+            written = _mm512_mask_add_epi64(written, addressed, addresses, addends);
+        }
         // A place in an input section of merged strings (ExecutableDebugStrings): the lanes whose place starts a string,
         // as a compiler's references do, take that string's place in the output: their buckets' bounds by one gather;
         // for each, the strings of its bucket that start before it counted, sixteen compared at once, which is where
@@ -7114,42 +7156,59 @@ static void executable_debug_apply(const ExecutableDebugPatch* patch, const Exec
                 const __m512i symbol_place = _mm512_and_si512(held, low32);
                 const __m512i at = _mm512_mask_add_epi64(symbol_place, (__mmask8)~own, symbol_place, addends);
                 const __mmask8 inside = _mm512_mask_cmplt_epu64_mask(mapped, at, _mm512_set1_epi64((long long)strings->size));
-                // index[bucket] and index[bucket + 1], as one quadword.
-                const __m512i bucket = _mm512_srli_epi64(at, __builtin_ctz(BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET));
-                const __m512i bounds = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), inside, bucket, strings->index, 4);
-                // A string as a number is its start and then its place, so those that start before a place are below
-                // the place as a start.
-                uint64_t at_lanes[8];
-                uint64_t bound_lanes[8];
-                uint64_t resolved_places[8] = { 0 };
-                _mm512_storeu_si512(at_lanes, at);
-                _mm512_storeu_si512(bound_lanes, bounds);
-                for (uint32_t m = inside; m != 0; m &= m - 1)
+                if (inside != 0)
                 {
-                    const uint32_t lane = (uint32_t)__builtin_ctz(m);
-                    const uint64_t first = bound_lanes[lane] & UINT32_MAX;
-                    const uint64_t limit = bound_lanes[lane] >> 32;
-                    const uint32_t count = (uint32_t)(limit - first);
-                    const uint32_t compared = _bzhi_u32(0xffff, count);
-                    const __mmask8 low = (__mmask8)compared;
-                    const __mmask8 high = (__mmask8)(compared >> 8);
-                    const __m512i key = _mm512_set1_epi64((long long)(at_lanes[lane] << 32));
-                    const __mmask8 before_low = _mm512_mask_cmplt_epu64_mask(low, _mm512_maskz_loadu_epi64(low, strings->strings + first), key);
-                    const __mmask8 before_high = high != 0 ? _mm512_mask_cmplt_epu64_mask(high, _mm512_maskz_loadu_epi64(high, strings->strings + first + 8), key) : 0;
-                    const uint64_t among_them = first + (uint64_t)__builtin_popcount((uint32_t)before_low | (uint32_t)before_high << 8);
-                    if (among_them < limit)
+                    uint64_t at_lanes[8];
+                    uint32_t bucket_lanes[8];
+                    uint32_t first_lanes[8];
+                    uint32_t limit_lanes[8];
+                    uint64_t resolved_places[8] = { 0 };
+                    _mm512_storeu_si512(at_lanes, at);
+                    for (uint32_t m = inside; m != 0; m &= m - 1)
                     {
-                        const uint64_t entry = strings->strings[among_them];
-                        if ((entry >> 32) == at_lanes[lane])
+                        const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                        bucket_lanes[lane] = (uint32_t)(at_lanes[lane] >> __builtin_ctz(BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET));
+                        _mm_prefetch((const char*)&strings->index[bucket_lanes[lane]], _MM_HINT_T0);
+                    }
+                    for (uint32_t m = inside; m != 0; m &= m - 1)
+                    {
+                        const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                        const uint32_t b = bucket_lanes[lane];
+                        first_lanes[lane] = strings->index[b];
+                        limit_lanes[lane] = strings->index[b + 1];
+                        _mm_prefetch((const char*)&strings->strings[first_lanes[lane]], _MM_HINT_T0);
+                    }
+                    for (uint32_t m = inside; m != 0; m &= m - 1)
+                    {
+                        const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                        const uint32_t first_entry = first_lanes[lane];
+                        const uint32_t count_entries = limit_lanes[lane] - first_entry;
+                        const __mmask8 low = (__mmask8)_bzhi_u32(0xff, count_entries < 8 ? count_entries : 8);
+                        const __m512i key_start = _mm512_set1_epi64((long long)at_lanes[lane]);
+                        const __m512i s0 = _mm512_maskz_loadu_epi64(low, strings->strings + first_entry);
+                        const __mmask8 eq0 = _mm512_mask_cmpeq_epi64_mask(low, _mm512_srli_epi64(s0, 32), key_start);
+                        if (eq0 != 0)
                         {
                             started |= (__mmask8)(1u << lane);
-                            resolved_places[lane] = entry & UINT32_MAX;
+                            resolved_places[lane] = strings->strings[first_entry + (uint32_t)__builtin_ctz(eq0)] & UINT32_MAX;
+                        }
+                        else if (count_entries > 8)
+                        {
+                            const uint32_t rem = count_entries - 8 < 8 ? count_entries - 8 : 8;
+                            const __mmask8 high = (__mmask8)_bzhi_u32(0xff, rem);
+                            const __m512i s1 = _mm512_maskz_loadu_epi64(high, strings->strings + first_entry + 8);
+                            const __mmask8 eq1 = _mm512_mask_cmpeq_epi64_mask(high, _mm512_srli_epi64(s1, 32), key_start);
+                            if (eq1 != 0)
+                            {
+                                started |= (__mmask8)(1u << lane);
+                                resolved_places[lane] = strings->strings[first_entry + 8 + (uint32_t)__builtin_ctz(eq1)] & UINT32_MAX;
+                            }
                         }
                     }
+                    const __m512i place_vec = _mm512_loadu_si512(resolved_places);
+                    written = _mm512_mask_blend_epi64(started, written, place_vec);
+                    written = _mm512_mask_add_epi64(written, started & own, written, addends);
                 }
-                const __m512i place_vec = _mm512_loadu_si512(resolved_places);
-                written = _mm512_mask_blend_epi64(started, written, place_vec);
-                written = _mm512_mask_add_epi64(written, started & own, written, addends);
             }
         }
         // A 4-byte field's value must fit 32 unsigned bits, but a tombstone's, which is its 32 bits.
@@ -7163,17 +7222,36 @@ static void executable_debug_apply(const ExecutableDebugPatch* patch, const Exec
             uint64_t val_lanes[8];
             _mm512_storeu_si512(off_lanes, offsets);
             _mm512_storeu_si512(val_lanes, written);
-            for (uint32_t m = taken & absolute64; m != 0; m &= m - 1)
+            if ((taken & absolute32) == 0xff)
             {
-                const uint32_t lane = (uint32_t)__builtin_ctz(m);
-                const uint64_t v = val_lanes[lane];
-                memcpy(bytes + off_lanes[lane], &v, 8);
+                for (uint32_t lane = 0; lane < 8; lane += 1)
+                {
+                    const uint32_t v = (uint32_t)val_lanes[lane];
+                    memcpy(bytes + off_lanes[lane], &v, 4);
+                }
             }
-            for (uint32_t m = taken & absolute32; m != 0; m &= m - 1)
+            else if ((taken & absolute64) == 0xff)
             {
-                const uint32_t lane = (uint32_t)__builtin_ctz(m);
-                const uint32_t v = (uint32_t)val_lanes[lane];
-                memcpy(bytes + off_lanes[lane], &v, 4);
+                for (uint32_t lane = 0; lane < 8; lane += 1)
+                {
+                    const uint64_t v = val_lanes[lane];
+                    memcpy(bytes + off_lanes[lane], &v, 8);
+                }
+            }
+            else
+            {
+                for (uint32_t m = taken & absolute64; m != 0; m &= m - 1)
+                {
+                    const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                    const uint64_t v = val_lanes[lane];
+                    memcpy(bytes + off_lanes[lane], &v, 8);
+                }
+                for (uint32_t m = taken & absolute32; m != 0; m &= m - 1)
+                {
+                    const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                    const uint32_t v = (uint32_t)val_lanes[lane];
+                    memcpy(bytes + off_lanes[lane], &v, 4);
+                }
             }
         }
         for (uint32_t rest = reaching & (__mmask8)~taken; rest != 0; rest &= rest - 1)

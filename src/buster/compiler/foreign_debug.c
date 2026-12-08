@@ -321,11 +321,23 @@ static ForeignLinkResult foreign_debug_check_vector(const ForeignDebugSection* s
     for (uint64_t i = 0; result.error == FOREIGN_LINK_ERROR_NONE && i < total; i += 8)
     {
         const uint32_t count = total - i < 8 ? (uint32_t)(total - i) : 8;
-        const uint32_t quads = 3 * count;
         const uint8_t* at = (const uint8_t*)entries.pointer + i * sizeof(Elf64_Rela);
-        const __m512i first = _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads), at);
-        const __m512i middle = quads > 8 ? _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads - 8), at + 64) : _mm512_setzero_si512();
-        const __m512i last = quads > 16 ? _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads - 16), at + 128) : _mm512_setzero_si512();
+        __m512i first;
+        __m512i middle;
+        __m512i last;
+        if (count == 8)
+        {
+            first = _mm512_loadu_si512(at);
+            middle = _mm512_loadu_si512(at + 64);
+            last = _mm512_loadu_si512(at + 128);
+        }
+        else
+        {
+            const uint32_t quads = 3 * count;
+            first = _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads), at);
+            middle = quads > 8 ? _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads - 8), at + 64) : _mm512_setzero_si512();
+            last = quads > 16 ? _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads - 16), at + 128) : _mm512_setzero_si512();
+        }
         const __m512i offsets = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, offsets_first, middle), offsets_last, last);
         const __m512i infos = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, infos_first, middle), infos_last, last);
         const __m512i addends = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, addends_first, middle), addends_last, last);
@@ -346,7 +358,26 @@ static ForeignLinkResult foreign_debug_check_vector(const ForeignDebugSection* s
         const __mmask8 ordered = _mm512_mask_cmple_epu64_mask(followed, ends, _mm512_permutexvar_epi64(next_lane, offsets));
         const __mmask8 named = _mm512_mask_test_epi64_mask(present, indices, indices);
         bool pass = (uint8_t)(absolute64 | absolute32 | module64 | module32) == present && inside == present && symbolized == present;
-        const __m512i meanings = pass ? _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), named, indices, section->meanings, 8) : _mm512_setzero_si512();
+        __m512i meanings = _mm512_setzero_si512();
+        if (pass && named != 0)
+        {
+            uint64_t idx_lanes[8];
+            _mm512_storeu_si512(idx_lanes, indices);
+            if (named == 0xff && _mm512_cmpeq_epi64_mask(indices, _mm512_set1_epi64((long long)idx_lanes[0])) == 0xff)
+            {
+                meanings = _mm512_set1_epi64((long long)section->meanings[idx_lanes[0]]);
+            }
+            else
+            {
+                uint64_t meaning_lanes[8] = { 0 };
+                for (uint32_t m = named; m != 0; m &= m - 1)
+                {
+                    const uint32_t lane = (uint32_t)__builtin_ctz(m);
+                    meaning_lanes[lane] = section->meanings[idx_lanes[lane]];
+                }
+                meanings = _mm512_loadu_si512(meaning_lanes);
+            }
+        }
         const __m512i classes = _mm512_srli_epi64(meanings, BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT);
         const __m512i values = _mm512_and_si512(meanings, value_mask);
         const __mmask8 module = module64 | module32;

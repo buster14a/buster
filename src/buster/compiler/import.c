@@ -360,10 +360,28 @@ static bool import_string(String8 table, uint64_t offset, String8* string)
     if (result)
     {
         const char* start = table.pointer + offset;
-        const char* end = memchr(start, 0, table.length - offset);
-        result = end != 0;
+        const uint64_t remaining = table.length - offset;
+        uint64_t length = 0;
+        uint64_t found_nul = 0;
+        uint64_t at = 0;
+        while (at < remaining && found_nul == 0)
+        {
+            const uint64_t left = remaining - at;
+            const __mmask64 mk = left >= 64 ? ~0ull : _bzhi_u64(~0ull, (uint32_t)left);
+            const __m512i chunk = left >= 64 ? _mm512_loadu_si512(start + at) : _mm512_maskz_loadu_epi8(mk, start + at);
+            found_nul = _mm512_mask_testn_epi8_mask(mk, chunk, chunk);
+            if (found_nul != 0)
+            {
+                length = at + _tzcnt_u64(found_nul);
+            }
+            else
+            {
+                at += 64;
+            }
+        }
+        result = found_nul != 0;
         string->pointer = (char*)start;
-        string->length = result ? (uint64_t)(end - start) : 0;
+        string->length = result ? length : 0;
     }
     return result;
 }

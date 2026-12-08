@@ -2471,10 +2471,20 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         const uint32_t active = import_lane_mask(n) & (first == 0 ? 0xfe : 0xff);
         __m512i rows[BUSTER_IMPORT_BATCH];
         __m512i words[BUSTER_IMPORT_BATCH];
-        for (uint32_t r = 0; r < BUSTER_IMPORT_BATCH; r += 1)
+        if (n == BUSTER_IMPORT_BATCH)
         {
-            // A row past the last reads the first's place: a load masked to no lanes still reads its lines.
-            rows[r] = _mm512_maskz_loadu_epi64(r < n ? 0xff : 0, table + (uint64_t)(first + (r < n ? r : 0)) * sizeof(Elf64_Shdr));
+            for (uint32_t r = 0; r < BUSTER_IMPORT_BATCH; r += 1)
+            {
+                rows[r] = _mm512_loadu_si512(table + (uint64_t)(first + r) * sizeof(Elf64_Shdr));
+            }
+        }
+        else
+        {
+            for (uint32_t r = 0; r < BUSTER_IMPORT_BATCH; r += 1)
+            {
+                // A row past the last reads the first's place: a load masked to no lanes still reads its lines.
+                rows[r] = _mm512_maskz_loadu_epi64(r < n ? 0xff : 0, table + (uint64_t)(first + (r < n ? r : 0)) * sizeof(Elf64_Shdr));
+            }
         }
         link_transpose_words(rows, words);
         // The names lie all over the string table, and each one's first read misses the caches: the names of the
@@ -2574,16 +2584,32 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         const uint32_t exec_stack = active & matches[IMPORT_PATTERN_GNU_STACK] & import_lanes_have(flags, SHF_EXECINSTR);
         sections_validated = sections_validated && (malformed | classless | prioritized | exec_stack) == 0;
         classed_bits[first >> 3] = (uint8_t)classed;
-        import_store32(symbol_tables + found.symbol_table_count, _mm512_maskz_compress_epi64((__mmask8)symtab, index), (uint32_t)__builtin_popcount(symtab));
-        import_store32(extended + found.extended_count, _mm512_maskz_compress_epi64((__mmask8)shndx, index), (uint32_t)__builtin_popcount(shndx));
-        import_store32(object->relocations + found.relocation_count, _mm512_maskz_compress_epi64((__mmask8)rela, index), (uint32_t)__builtin_popcount(rela));
-        import_store32(group_headers + object->group_count, _mm512_maskz_compress_epi64((__mmask8)group, index), (uint32_t)__builtin_popcount(group));
-        found.symbol_table_count += (uint32_t)__builtin_popcount(symtab);
-        found.extended_count += (uint32_t)__builtin_popcount(shndx);
-        found.relocation_count += (uint32_t)__builtin_popcount(rela);
-        object->relocation_bytes += (uint64_t)_mm512_mask_reduce_add_epi64((__mmask8)rela, size);
-        object->group_count += (uint32_t)__builtin_popcount(group);
-        object->group_member_words += (uint64_t)_mm512_mask_reduce_add_epi64((__mmask8)group, _mm512_srli_epi64(size, 2));
+        if (symtab != 0)
+        {
+            const uint32_t count_symtab = (uint32_t)__builtin_popcount(symtab);
+            import_store32(symbol_tables + found.symbol_table_count, _mm512_maskz_compress_epi64((__mmask8)symtab, index), count_symtab);
+            found.symbol_table_count += count_symtab;
+        }
+        if (shndx != 0)
+        {
+            const uint32_t count_shndx = (uint32_t)__builtin_popcount(shndx);
+            import_store32(extended + found.extended_count, _mm512_maskz_compress_epi64((__mmask8)shndx, index), count_shndx);
+            found.extended_count += count_shndx;
+        }
+        if (rela != 0)
+        {
+            const uint32_t count_rela = (uint32_t)__builtin_popcount(rela);
+            import_store32(object->relocations + found.relocation_count, _mm512_maskz_compress_epi64((__mmask8)rela, index), count_rela);
+            found.relocation_count += count_rela;
+            object->relocation_bytes += (uint64_t)_mm512_mask_reduce_add_epi64((__mmask8)rela, size);
+        }
+        if (group != 0)
+        {
+            const uint32_t count_group = (uint32_t)__builtin_popcount(group);
+            import_store32(group_headers + object->group_count, _mm512_maskz_compress_epi64((__mmask8)group, index), count_group);
+            object->group_count += count_group;
+            object->group_member_words += (uint64_t)_mm512_mask_reduce_add_epi64((__mmask8)group, _mm512_srli_epi64(size, 2));
+        }
         object->alloc_section_count += (uint32_t)__builtin_popcount(alloc);
         object->priority_section_count += (uint32_t)__builtin_popcount(priority);
         shf_group_bits[first >> 3] = (uint8_t)grouped_flag;
