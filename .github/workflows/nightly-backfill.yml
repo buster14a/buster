@@ -98,7 +98,7 @@ jobs:
         run: NIGHTLY_NOW=$(TZ=Europe/Madrid date -d '22:10' +%s) bash tools/ci/nightly.sh coordinate "$RUNNER_TEMP/nightly" --phase prepare --mode dry-run
       - name: Keep the planned ledger and report
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nightly-dry-run-${{ github.run_attempt }}
           path: |
@@ -143,7 +143,7 @@ jobs:
         run: bash tools/ci/nightly.sh coordinate "$RUNNER_TEMP/nightly" --phase prepare --mode "$([ "$MODE" = true ] && echo run || echo dry-run)"
       - name: Keep the ledger and the report
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nightly-ledger-prepare-${{ github.run_attempt }}
           # pending.tsv: the dispatches not yet visible as runs, for the record (the window job gets them as an output).
@@ -191,7 +191,7 @@ jobs:
         run: bash tools/ci/nightly.sh coordinate "$RUNNER_TEMP/nightly" --phase window --mode run
       - name: Keep the ledger and the report
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nightly-ledger-window-${{ github.run_attempt }}
           path: |
@@ -229,7 +229,7 @@ jobs:
         run: bash tools/ci/nightly.sh coordinate "$RUNNER_TEMP/nightly" --phase window --mode run
       - name: Keep the ledger and the report
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nightly-ledger-window-continued-${{ github.run_attempt }}
           path: |

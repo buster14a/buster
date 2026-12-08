@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+name: Download artifact with bounded retry
+description: Retry transient actions/download-artifact transport resets (immediate, +10s, +30s), cleaning target path before each retry (#4537).
+inputs:
+  name:
+    description: Single artifact name to download.
+    required: false
+    default: ''
+  pattern:
+    description: Glob pattern of artifacts to download.
+    required: false
+    default: ''
+  artifact-ids:
+    description: Comma-separated artifact IDs to download.
+    required: false
+    default: ''
+  path:
+    description: Destination path for downloaded artifact(s).
+    required: true
+  merge-multiple:
+    description: Whether multiple artifacts merge into path. Must be 'true' or 'false' for v8 core.getBooleanInput.
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Download artifact (attempt 1 of 3)
+      id: attempt1
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        pattern: ${{ inputs.pattern }}
+        artifact-ids: ${{ inputs.artifact-ids }}
+        path: ${{ inputs.path }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+
+    - name: Clean partial download and wait 10s before retry (attempt 2)
+      if: steps.attempt1.outcome == 'failure'
+      shell: bash
+      env:
+        TARGET_PATH: ${{ inputs.path }}
+      run: |
+        set -euo pipefail
+        if [ -z "$TARGET_PATH" ] || [ "$TARGET_PATH" = "/" ]; then
+            printf '::error::Refusing unsafe download retry cleanup path: %q\n' "$TARGET_PATH"
+            exit 2
+        fi
+        printf '::warning::Artifact download attempt 1/3 failed; cleaning %s and retrying in 10s.\n' "$TARGET_PATH"
+        rm -rf -- "$TARGET_PATH"
+        sleep 10
+
+    - name: Download artifact (attempt 2 of 3)
+      id: attempt2
+      if: steps.attempt1.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        pattern: ${{ inputs.pattern }}
+        artifact-ids: ${{ inputs.artifact-ids }}
+        path: ${{ inputs.path }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+
+    - name: Clean partial download and wait 30s before retry (attempt 3)
+      if: steps.attempt1.outcome == 'failure' && steps.attempt2.outcome == 'failure'
+      shell: bash
+      env:
+        TARGET_PATH: ${{ inputs.path }}
+      run: |
+        set -euo pipefail
+        if [ -z "$TARGET_PATH" ] || [ "$TARGET_PATH" = "/" ]; then
+            printf '::error::Refusing unsafe download retry cleanup path: %q\n' "$TARGET_PATH"
+            exit 2
+        fi
+        printf '::warning::Artifact download attempt 2/3 failed; cleaning %s and retrying in 30s.\n' "$TARGET_PATH"
+        rm -rf -- "$TARGET_PATH"
+        sleep 30
+
+    - name: Download artifact (attempt 3 of 3)
+      if: steps.attempt1.outcome == 'failure' && steps.attempt2.outcome == 'failure'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        pattern: ${{ inputs.pattern }}
+        artifact-ids: ${{ inputs.artifact-ids }}
+        path: ${{ inputs.path }}
+        merge-multiple: ${{ inputs.merge-multiple }}

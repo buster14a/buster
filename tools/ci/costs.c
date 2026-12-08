@@ -482,6 +482,9 @@ struct CostsSample
     uint32_t command;
     // Its time, in tenths of a second, times the CPUs it held.
     uint64_t tenths;
+    // Its elapsed wall time and CPU time, in tenths of a second.
+    uint64_t wall_tenths;
+    uint64_t cpu_tenths;
     // Whether it passed or was skipped: a failed command's time is only a lower bound.
     bool complete;
     // Its peak memory in MiB, from its heading's `, N MiB peak` (#2031), or 0 where the runner gave none.
@@ -597,7 +600,7 @@ static size_t costs_seconds(CostsSlice slice, uint64_t* tenths)
 // An outcome and its times, `passed in X s, Y s of CPU`, `skipped in ...` or `failed (REASON) in ...`, the whole slice,
 // with the peak memory `, Z MiB peak` after the CPU time where the runner gives it (#2031): whether it is one, its
 // time's tenths, whether it is complete (passed or skipped), and its peak memory in MiB (0 without one).
-static bool costs_outcome(CostsSlice rest, uint64_t* tenths, bool* complete, uint64_t* peak_mebibytes)
+static bool costs_outcome(CostsSlice rest, uint64_t* tenths, uint64_t* cpu_tenths, bool* complete, uint64_t* peak_mebibytes)
 {
     size_t at = 0;
     bool valid = true;
@@ -631,6 +634,7 @@ static bool costs_outcome(CostsSlice rest, uint64_t* tenths, bool* complete, uin
     const size_t memory_digits = memory.length != 0 && costs_starts(memory, ", ") ? costs_number(costs_after(memory, 2), UINT32_MAX, &mebibytes) : 0;
     const CostsSlice peak = memory_digits != 0 ? costs_after(memory, 2 + memory_digits) : (CostsSlice){ 0 };
     valid = valid && (memory.length == 0 || (memory_digits != 0 && peak.length == 9 && memcmp(peak.data, " MiB peak", 9) == 0));
+    *cpu_tenths = valid ? cpu : 0;
     *peak_mebibytes = valid && memory.length != 0 ? mebibytes : 0;
     return valid;
 }
@@ -862,6 +866,7 @@ static void costs_log_heading(CostsLog* log, const CostsList* list, CostsSlice h
     bool timed = false;
     uint32_t found = list->count;
     uint64_t tenths = 0;
+    uint64_t cpu_tenths = 0;
     bool complete = false;
     uint64_t peak = 0;
     for (size_t i = 0; found == list->count && i + 2 <= length; i += 1)
@@ -869,13 +874,15 @@ static void costs_log_heading(CostsLog* log, const CostsList* list, CostsSlice h
         if (text[i] == ':' && text[i + 1] == ' ')
         {
             uint64_t time = 0;
+            uint64_t cpu = 0;
             bool whole = false;
             uint64_t mebibytes = 0;
-            const bool outcome = costs_outcome((CostsSlice){ .data = text + i + 2, .length = length - i - 2 }, &time, &whole, &mebibytes);
+            const bool outcome = costs_outcome((CostsSlice){ .data = text + i + 2, .length = length - i - 2 }, &time, &cpu, &whole, &mebibytes);
             const uint32_t command = outcome ? costs_list_find(list, (CostsSlice){ .data = text, .length = i }) : list->count;
             timed = timed || outcome;
             found = command;
             tenths = time;
+            cpu_tenths = cpu;
             complete = whole;
             peak = mebibytes;
         }
@@ -887,7 +894,14 @@ static void costs_log_heading(CostsLog* log, const CostsList* list, CostsSlice h
     else if (found != list->count)
     {
         seen[found] = true;
-        log->samples[log->sample_count] = (CostsSample){ .command = found, .tenths = tenths * costs_held(&list->commands[found], log->jobs), .complete = complete, .peak = peak };
+        log->samples[log->sample_count] = (CostsSample){
+            .command = found,
+            .tenths = tenths * costs_held(&list->commands[found], log->jobs),
+            .wall_tenths = tenths,
+            .cpu_tenths = cpu_tenths,
+            .complete = complete,
+            .peak = peak,
+        };
         log->sample_count += 1;
     }
     else
@@ -1482,7 +1496,12 @@ static bool costs_split_text(const CostsList* list, const CostsSplit* split, Cos
         *error = !found ? "no cost for a heading it splits" : command == list->count ? "a new heading the inventory doesn't have" : NULL;
         if (*error == NULL)
         {
-            table.milliseconds[command] = milliseconds * split->weights[i] / total;
+            uint32_t old_cpus = 1;
+            const bool old_valid = costs_title_cpus(split->from[i], &old_cpus);
+            const uint32_t old_held = old_valid ? (old_cpus < table.jobs ? old_cpus : table.jobs) : 0;
+            const uint32_t new_held = costs_held(&list->commands[command], table.jobs);
+            const uint64_t share = milliseconds * split->weights[i] / total;
+            table.milliseconds[command] = (old_held != 0 && new_held != old_held) ? (share * new_held + old_held / 2) / old_held : share;
             table.kinds[command] = estimated ? COSTS_UNMEASURED : COSTS_DERIVED;
             table.peaks[command] = peak;
         }
@@ -2243,6 +2262,122 @@ static bool costs_report(CostsLog* logs, uint32_t count, CostsBuffer* output)
     return valid;
 }
 
+typedef struct CostsEfficiencyRow CostsEfficiencyRow;
+struct CostsEfficiencyRow
+{
+    uint32_t command;
+    uint32_t declared;
+    uint32_t held_max;
+    uint32_t samples;
+    uint64_t wall_sum;
+    uint64_t wall_max;
+    uint64_t cpu_sum;
+    uint64_t held_wall_sum;
+    uint64_t max_busy_milli;
+    uint64_t max_busy_all_milli;
+    bool has_long_sample;
+    uint64_t peak_max;
+    uint64_t avg_eff_permille;
+    bool overcommitted;
+    bool over_reserved;
+};
+
+static int costs_compare_efficiency(const void* a, const void* b)
+{
+    const CostsEfficiencyRow* x = a;
+    const CostsEfficiencyRow* y = b;
+    const int eff = (x->avg_eff_permille > y->avg_eff_permille) - (x->avg_eff_permille < y->avg_eff_permille);
+    const int wall = (y->wall_sum > x->wall_sum) - (y->wall_sum < x->wall_sum);
+    const int cmd = (x->command > y->command) - (x->command < y->command);
+    return eff != 0 ? eff : wall != 0 ? wall : cmd;
+}
+
+// Per-command CPU utilization across `logs`'s complete samples, sorted by average CPU efficiency ascending.
+static bool costs_efficiency(const CostsList* list, const CostsLog* logs, uint32_t count, CostsBuffer* output)
+{
+    CostsEfficiencyRow* rows = costs_allocate(list->count + 1, sizeof(CostsEfficiencyRow));
+    for (uint32_t i = 0; i < list->count; i += 1)
+    {
+        rows[i].command = i;
+        rows[i].declared = list->commands[i].cpus;
+    }
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        if (!logs[i].build && logs[i].jobs != 0)
+        {
+            for (uint32_t s = 0; s < logs[i].sample_count; s += 1)
+            {
+                const CostsSample* sample = &logs[i].samples[s];
+                if (sample->complete && sample->command < list->count)
+                {
+                    CostsEfficiencyRow* row = &rows[sample->command];
+                    const uint32_t held = costs_held(&list->commands[sample->command], logs[i].jobs);
+                    row->samples += 1;
+                    row->held_max = held > row->held_max ? held : row->held_max;
+                    row->wall_sum += sample->wall_tenths;
+                    row->wall_max = sample->wall_tenths > row->wall_max ? sample->wall_tenths : row->wall_max;
+                    row->cpu_sum += sample->cpu_tenths;
+                    row->held_wall_sum += (uint64_t)held * sample->wall_tenths;
+                    row->peak_max = sample->peak > row->peak_max ? sample->peak : row->peak_max;
+                    if (sample->wall_tenths != 0)
+                    {
+                        const uint64_t busy = (sample->cpu_tenths * 1000 + sample->wall_tenths / 2) / sample->wall_tenths;
+                        row->max_busy_all_milli = busy > row->max_busy_all_milli ? busy : row->max_busy_all_milli;
+                        if (sample->wall_tenths >= 5)
+                        {
+                            row->has_long_sample = true;
+                            row->max_busy_milli = busy > row->max_busy_milli ? busy : row->max_busy_milli;
+                        }
+                    }
+                    const uint64_t held_cpu = (uint64_t)held * sample->wall_tenths;
+                    if (sample->wall_tenths != 0 && sample->cpu_tenths * 2 > held_cpu * 3 && sample->cpu_tenths >= held_cpu + 10)
+                    {
+                        row->overcommitted = true;
+                    }
+                }
+            }
+        }
+    }
+    uint32_t measured = 0;
+    uint32_t shown = 0;
+    uint32_t over_reserved = 0;
+    uint32_t overcommitted = 0;
+    for (uint32_t i = 0; i < list->count; i += 1)
+    {
+        if (rows[i].samples != 0)
+        {
+            measured += 1;
+            rows[i].max_busy_milli = rows[i].has_long_sample ? rows[i].max_busy_milli : rows[i].max_busy_all_milli;
+            rows[i].avg_eff_permille = rows[i].held_wall_sum != 0 ? (rows[i].cpu_sum * 1000 + rows[i].held_wall_sum / 2) / rows[i].held_wall_sum : 0;
+            rows[i].over_reserved = !rows[i].overcommitted && rows[i].held_max >= 2 && rows[i].avg_eff_permille < 600 && rows[i].max_busy_milli <= (uint64_t)(rows[i].held_max - 1) * 1400;
+        }
+    }
+    qsort(rows, list->count, sizeof(CostsEfficiencyRow), costs_compare_efficiency);
+    costs_append(output, "| Declared | Held | Samples | Avg wall | Max wall | Avg busy | Max busy | Efficiency | Peak MiB | Status | Command |\n");
+    costs_append(output, "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |\n");
+    for (uint32_t i = 0; i < list->count; i += 1)
+    {
+        const CostsEfficiencyRow* row = &rows[i];
+        if (row->samples != 0 && (row->held_max >= 2 || row->overcommitted))
+        {
+            const char* status = row->overcommitted ? "overcommitted" : row->over_reserved ? "over-reserved" : "ok";
+            const double avg_wall = (double)row->wall_sum / (double)row->samples / 10.0;
+            const double avg_busy = row->wall_sum != 0 ? (double)row->cpu_sum / (double)row->wall_sum : 0.0;
+            const CostsSlice title = list->commands[row->command].title;
+            costs_append(output, "| %u | %u | %u | %.1f s | %.1f s | %.2f | %.2f | %.1f%% | %llu | %s | %.*s |\n",
+                         row->declared, row->held_max, row->samples, avg_wall, (double)row->wall_max / 10.0, avg_busy,
+                         (double)row->max_busy_milli / 1000.0, (double)row->avg_eff_permille / 10.0, (unsigned long long)row->peak_max,
+                         status, (int)title.length, title.data);
+            shown += 1;
+            over_reserved += row->over_reserved ? 1u : 0u;
+            overcommitted += row->overcommitted ? 1u : 0u;
+        }
+    }
+    costs_append(output, "\nMeasured %u commands (%u shown): %u over-reserved, %u overcommitted.\n", measured, shown, over_reserved, overcommitted);
+    free(rows);
+    return measured != 0;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The self-test
 
@@ -2475,19 +2610,20 @@ static void costs_test_logs(CostsTest* test, const CostsList* list)
     free(nameless.data);
     // Malformed outcomes are no samples: a time without its tenth, a missing CPU time, a failure without its reason.
     uint64_t tenths = 0;
+    uint64_t cpu = 0;
     bool complete = false;
     uint64_t peak = 0;
-    costs_expect(test, !costs_outcome(BUSTER_COSTS_SLICE("passed in 10 s, 3.0 s of CPU"), &tenths, &complete, &peak), "a time without its tenth");
-    costs_expect(test, !costs_outcome(BUSTER_COSTS_SLICE("passed in 10.0 s"), &tenths, &complete, &peak), "a time without its CPU time");
-    costs_expect(test, !costs_outcome(BUSTER_COSTS_SLICE("failed in 1.0 s, 1.0 s of CPU"), &tenths, &complete, &peak), "a failure without its reason");
-    costs_expect(test, !costs_outcome(BUSTER_COSTS_SLICE("passed in 1.0 s, 1.0 s of CPU and more"), &tenths, &complete, &peak), "a line that goes on after its CPU time");
-    costs_expect(test, costs_outcome(BUSTER_COSTS_SLICE("passed in 2.5 s, 1.0 s of CPU, 812 MiB peak"), &tenths, &complete, &peak) && tenths == 25 && complete && peak == 812, "a time with its peak memory");
-    costs_expect(test, costs_outcome(BUSTER_COSTS_SLICE("passed in 2.5 s, 1.0 s of CPU"), &tenths, &complete, &peak) && peak == 0, "a time without its peak memory, none");
-    costs_expect(test, !costs_outcome(BUSTER_COSTS_SLICE("passed in 2.5 s, 1.0 s of CPU, MiB peak"), &tenths, &complete, &peak), "a peak memory without its number");
-    costs_expect(test, !costs_outcome(BUSTER_COSTS_SLICE("passed in 2.5 s, 1.0 s of CPU, 8.5 MiB peak"), &tenths, &complete, &peak), "a peak memory with a fraction");
-    costs_expect(test, !costs_outcome(BUSTER_COSTS_SLICE("passed in 2.5 s, 1.0 s of CPU, 8 MiB peak and more"), &tenths, &complete, &peak), "a line that goes on after its peak memory");
-    costs_expect(test, !costs_outcome(BUSTER_COSTS_SLICE("passed in 2.5 s, 1.0 s of CPU, 8 MiB"), &tenths, &complete, &peak), "a peak memory without its word");
-    costs_expect(test, costs_outcome(BUSTER_COSTS_SLICE("failed (timed out) in 600.1 s, 1.0 s of CPU"), &tenths, &complete, &peak) && tenths == 6001 && !complete, "a timeout's time, a lower bound");
+    costs_expect(test, !costs_outcome(BUSTER_COSTS_SLICE("passed in 10 s, 3.0 s of CPU"), &tenths, &cpu, &complete, &peak), "a time without its tenth");
+    costs_expect(test, !costs_outcome(BUSTER_COSTS_SLICE("passed in 10.0 s"), &tenths, &cpu, &complete, &peak), "a time without its CPU time");
+    costs_expect(test, !costs_outcome(BUSTER_COSTS_SLICE("failed in 1.0 s, 1.0 s of CPU"), &tenths, &cpu, &complete, &peak), "a failure without its reason");
+    costs_expect(test, !costs_outcome(BUSTER_COSTS_SLICE("passed in 1.0 s, 1.0 s of CPU and more"), &tenths, &cpu, &complete, &peak), "a line that goes on after its CPU time");
+    costs_expect(test, costs_outcome(BUSTER_COSTS_SLICE("passed in 2.5 s, 1.0 s of CPU, 812 MiB peak"), &tenths, &cpu, &complete, &peak) && tenths == 25 && cpu == 10 && complete && peak == 812, "a time with its peak memory");
+    costs_expect(test, costs_outcome(BUSTER_COSTS_SLICE("passed in 2.5 s, 1.0 s of CPU"), &tenths, &cpu, &complete, &peak) && cpu == 10 && peak == 0, "a time without its peak memory, none");
+    costs_expect(test, !costs_outcome(BUSTER_COSTS_SLICE("passed in 2.5 s, 1.0 s of CPU, MiB peak"), &tenths, &cpu, &complete, &peak), "a peak memory without its number");
+    costs_expect(test, !costs_outcome(BUSTER_COSTS_SLICE("passed in 2.5 s, 1.0 s of CPU, 8.5 MiB peak"), &tenths, &cpu, &complete, &peak), "a peak memory with a fraction");
+    costs_expect(test, !costs_outcome(BUSTER_COSTS_SLICE("passed in 2.5 s, 1.0 s of CPU, 8 MiB peak and more"), &tenths, &cpu, &complete, &peak), "a line that goes on after its peak memory");
+    costs_expect(test, !costs_outcome(BUSTER_COSTS_SLICE("passed in 2.5 s, 1.0 s of CPU, 8 MiB"), &tenths, &cpu, &complete, &peak), "a peak memory without its word");
+    costs_expect(test, costs_outcome(BUSTER_COSTS_SLICE("failed (timed out) in 600.1 s, 1.0 s of CPU"), &tenths, &cpu, &complete, &peak) && tenths == 6001 && cpu == 10 && !complete, "a timeout's time, a lower bound");
 }
 
 static void costs_test_quantiles(CostsTest* test)
@@ -2771,6 +2907,24 @@ static void costs_test_tables(CostsTest* test, const CostsList* list)
     free(split_table.data);
     free(split_list.commands);
     free(split_list_text.data);
+    CostsText rehead_list_text = costs_text_of("== Alpha [2 CPUs]\ntrue\n== Beta: with a colon\ntrue\n== Gamma [2 CPUs]\ntrue\n== Delta\ntrue\n== Epsilon 100%\ntrue\n");
+    const CostsList rehead_list = costs_list_parse(rehead_list_text);
+    const CostsSlice rehead_from[] = { BUSTER_COSTS_SLICE("Alpha [4 CPUs]") };
+    const CostsSlice rehead_titles[] = { BUSTER_COSTS_SLICE("Alpha [2 CPUs]") };
+    const uint64_t rehead_weights[] = { 1 };
+    const CostsSplit rehead = { .from = rehead_from, .titles = rehead_titles, .weights = rehead_weights, .count = 1 };
+    CostsBuffer rehead_table = { 0 };
+    costs_expect(test, costs_split_text(&rehead_list, &rehead, text, &rehead_table, &error), "a table re-heads a command to fewer CPUs");
+    costs_expect(test, costs_test_contains(&rehead_table, "\n40.0 Alpha [2 CPUs]\n"), "scaling the cost by its held CPUs to keep elapsed time the same");
+    costs_expect(test, costs_test_contains(&rehead_table, "\n#: derived Alpha [2 CPUs]\n") && costs_test_contains(&rehead_table, "\n#: peak 2048 Alpha [2 CPUs]\n"),
+                 "keeping derived status and peak memory");
+    CostsText rehead_text = { .data = rehead_table.data, .length = rehead_table.length };
+    CostsBuffer rehead_problems = { 0 };
+    costs_expect(test, costs_check_text(&rehead_list, 0, rehead_text, &rehead_problems) == 0, "and the re-headed table checks");
+    free(rehead_problems.data);
+    free(rehead_table.data);
+    free(rehead_list.commands);
+    free(rehead_list_text.data);
     // Seed: a row without logs takes another row's measurements, which its `#: seeded` line names; it checks as its own
     // row's table and refreshes as one, and can't seed another.
     const uint32_t vector_thread = BUSTER_COSTS_VECTOR * BUSTER_COSTS_SANITIZERS + 2;
@@ -3183,6 +3337,45 @@ static void costs_test_peaks(CostsTest* test, const CostsList* list)
     free(other_row.data);
 }
 
+static void costs_test_efficiency(CostsTest* test)
+{
+    CostsText eff_list_text = costs_text_of("== Alpha [4 CPUs]\ntrue\n== Beta [2 CPUs]\ntrue\n== Gamma [4 CPUs]\ntrue\n== Delta\ntrue\n");
+    const CostsList eff_list = costs_list_parse(eff_list_text);
+    CostsText texts[2] = {
+        costs_test_log(BUSTER_COSTS_TEST_SHARD_1, "AMD EPYC 9V45 96-Core Processor", BUSTER_COSTS_TEST_SHA_A, "1 of 2, 2 of 4 commands",
+                       "Alpha [4 CPUs]: passed in 10.0 s, 10.0 s of CPU, 128 MiB peak\nBeta [2 CPUs]: passed in 10.0 s, 35.0 s of CPU, 64 MiB peak\n", "14"),
+        costs_test_log(BUSTER_COSTS_TEST_SHARD_2, "AMD EPYC 9V45 96-Core Processor", BUSTER_COSTS_TEST_SHA_A, "2 of 2, 2 of 4 commands",
+                       "Gamma [4 CPUs]: passed in 10.0 s, 30.0 s of CPU, 256 MiB peak\nDelta: passed in 5.0 s, 5.0 s of CPU\n", "15"),
+    };
+    CostsLog logs[2];
+    for (uint32_t i = 0; i < 2; i += 1)
+    {
+        logs[i] = costs_log_parse(&eff_list, texts[i]);
+    }
+    CostsBuffer output = { 0 };
+    costs_expect(test, logs[0].error == NULL && logs[1].error == NULL && costs_efficiency(&eff_list, logs, 2, &output), "efficiency report succeeds over valid logs");
+    costs_expect(test, costs_test_contains(&output, "| 4 | 4 | 1 | 10.0 s | 10.0 s | 1.00 | 1.00 | 25.0% | 128 | over-reserved | Alpha [4 CPUs] |\n"),
+                 "flags under-utilized multi-CPU commands as over-reserved");
+    costs_expect(test, costs_test_contains(&output, "| 4 | 4 | 1 | 10.0 s | 10.0 s | 3.00 | 3.00 | 75.0% | 256 | ok | Gamma [4 CPUs] |\n"),
+                 "keeps well-utilized multi-CPU commands as ok");
+    costs_expect(test, costs_test_contains(&output, "| 2 | 2 | 1 | 10.0 s | 10.0 s | 3.50 | 3.50 | 175.0% | 64 | overcommitted | Beta [2 CPUs] |\n"),
+                 "flags commands exceeding 1.5x held CPUs by >=1.0 s as overcommitted");
+    costs_expect(test, !costs_test_contains(&output, "Delta") && costs_test_contains(&output, "\nMeasured 4 commands (3 shown): 1 over-reserved, 1 overcommitted.\n"),
+                 "omits normal 1-CPU commands while counting all measured commands");
+    const char* first = output.data != NULL ? memmem(output.data, output.length, "Alpha [4 CPUs]", 14) : NULL;
+    const char* second = output.data != NULL ? memmem(output.data, output.length, "Gamma [4 CPUs]", 14) : NULL;
+    const char* third = output.data != NULL ? memmem(output.data, output.length, "Beta [2 CPUs]", 13) : NULL;
+    costs_expect(test, first != NULL && second != NULL && third != NULL && first < second && second < third, "sorts rows by efficiency ascending");
+    for (uint32_t i = 0; i < 2; i += 1)
+    {
+        free(logs[i].samples);
+        free(texts[i].data);
+    }
+    free(output.data);
+    free(eff_list.commands);
+    free(eff_list_text.data);
+}
+
 static int costs_self_test(const char* root)
 {
     CostsTest test = { 0 };
@@ -3200,6 +3393,7 @@ static int costs_self_test(const char* root)
     costs_test_plan(&test);
     costs_test_peaks(&test, &list);
     costs_test_report(&test);
+    costs_test_efficiency(&test);
     uint32_t problems = 0;
     if (root != NULL)
     {
@@ -3224,6 +3418,7 @@ static void costs_usage(void)
                     "       costs split --tests LIST --costs DIR --map FILE\n"
                     "       costs plan --tests LIST --costs FILE --shards N[-M] [--deal FILE] [--jobs J] [--setup SECONDS] [--first SECONDS]\n"
                     "       costs report LOG...\n"
+                    "       costs efficiency --tests LIST LOG...\n"
                     "       costs --self-test [--root DIR]\n");
 }
 
@@ -3661,6 +3856,33 @@ static int costs_command_report(char** paths, uint32_t count)
     return valid ? 0 : 1;
 }
 
+static int costs_command_efficiency(const char* tests, char** paths, uint32_t count)
+{
+    CostsText text = { 0 };
+    CostsList list = { 0 };
+    CostsLog* logs = costs_allocate(count + 1, sizeof(CostsLog));
+    bool valid = costs_load_list(tests, &text, &list) && costs_load_logs(&list, paths, count, logs);
+    CostsBuffer output = { 0 };
+    if (valid && !costs_efficiency(&list, logs, count, &output))
+    {
+        fprintf(stderr, "costs: the logs measure no command of %s\n", tests);
+        valid = false;
+    }
+    if (valid)
+    {
+        printf("%.*s", (int)output.length, output.data);
+    }
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        free(logs[i].samples);
+    }
+    free(output.data);
+    free(logs);
+    free(list.commands);
+    free(text.data);
+    return valid ? 0 : 1;
+}
+
 int main(int argc, char** argv)
 {
     const char* command = argc > 1 ? argv[1] : "";
@@ -3776,6 +3998,10 @@ int main(int argc, char** argv)
     else if (strcmp(command, "report") == 0 && valid && logs != 0 && logs <= BUSTER_COSTS_LOGS)
     {
         status = costs_command_report(argv + i, logs);
+    }
+    else if (strcmp(command, "efficiency") == 0 && valid && tests != NULL && costs == NULL && output == NULL && logs != 0 && logs <= BUSTER_COSTS_LOGS)
+    {
+        status = costs_command_efficiency(tests, argv + i, logs);
     }
     else
     {

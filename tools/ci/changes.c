@@ -2926,6 +2926,7 @@ static void changes_test_auxiliary(ChangesTest* test, Text workflow, const char*
         { "src/buster/compiler/host_isa.h", ",selfhost,tier1-problem," },
         { "src/buster/compiler/tier1_problem_wire.c", ",tier1-problem," },
         { ".github/workflows/selfhost.yml", ",selfhost," },
+        { ".github/actions/download-artifact-retry/action.yml", ",build,selfhost,tier1-problem," },
         { "docs/ci.md src/buster/compiler/lane.c tools/ci/build_regression.c", ",build,tier1-problem," },
     };
     for (uint32_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i += 1)
@@ -4236,6 +4237,9 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
 static const char changes_vector_product_wait[] =
     "\n      - name: Wait for the vector configuration's product\n        id: product\n        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'\n        uses: ./.github/actions/vector-runtime\n";
 
+static const char changes_vector_product_download[] =
+    "\n      - name: Download the vector configuration's product\n        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'\n        uses: ./.github/actions/download-artifact-retry\n";
+
 // The hosted rows' workflow, which the test job calls for each row (#2032; docs/ci.md, "Shared row products"). Both its
 // jobs take the row's settings from the workflow's environment and check out the triggering commit with the verified
 // hosted inputs. A native row's shards build their own compiler (the x86-64 rows, whose portable compiler one job built
@@ -4300,7 +4304,7 @@ static bool changes_row_policy(Text row)
     }
     // Products stay in their run: no cache, and no download of another run's artifacts.
     const char* text = text_terminated(row);
-    return valid && strstr(text, changes_vector_product_wait) != NULL && strstr(text, "actions/cache") == NULL && strstr(text, "run-id:") == NULL && strstr(text, "github-token:") == NULL;
+    return valid && strstr(text, changes_vector_product_wait) != NULL && strstr(text, changes_vector_product_download) != NULL && strstr(text, "actions/cache") == NULL && strstr(text, "run-id:") == NULL && strstr(text, "github-token:") == NULL;
 }
 
 static void changes_test_row_policy(ChangesTest* test, Text row)
@@ -4318,6 +4322,7 @@ static void changes_test_row_policy(ChangesTest* test, Text row)
         { "  draw-1:", "        if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')", "        if: env.BUSTER_SHARD != '' && inputs.host_arch != 'x86-64'", "every vector item builds its own" },
         { "  draw-1:", "          script: bash tools/ci/vector-draw.sh product \"$BUSTER_SANITIZER\"", "          script: 'true'", "a vector item that doesn't wait for its product" },
         { "  draw-1:", "        uses: ./.github/actions/vector-runtime\n        env:\n          GH_TOKEN:", "        uses: ./unrelated-action\n        env:\n          GH_TOKEN:", "a vector product wait without the artifact runtime" },
+        { "  draw-1:", "      - name: Download the vector configuration's product\n        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'\n        uses: ./.github/actions/download-artifact-retry\n", "      - name: Download the vector configuration's product\n        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'\n        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n", "an unretried vector product download" },
         { "  draw-1:", "          DIGEST: ${{ steps.product.outputs.digest }}", "          DIGEST: ''", "an unchecked vector digest" },
         { "  draw-1:", "          name: ${{ steps.product.outputs.name }}", "          name: ${{ steps.product.outputs.name }}\n          run-id: 1", "another run's vector product" },
         { "  draw-1:", "          name: ${{ steps.probe.outputs.product }}-${{ env.BUSTER_SANITIZER }}-${{ steps.pack.outputs.digest }}", "          name: ${{ steps.probe.outputs.product }}-${{ env.BUSTER_SANITIZER }}", "a vector product named without its SHA-256" },
@@ -4670,7 +4675,7 @@ static bool changes_draw_scaffold(const char* text, const char* anchor, const ch
     // The candidates' checkout holds the probe, the collectors' and the verdict's don't need it, and the helper stays for
     // the whole polling step; no workflow may restore REST artifact polls.
     valid = valid && changes_count(text, "\n          sparse-checkout: |\n            tools/ci/vector-draw.sh\n            tools/ci/vector-probe.c\n            .github/actions/vector-runtime\n") == 1;
-    valid = valid && changes_count(text, "\n          sparse-checkout: |\n            tools/ci/vector-draw.sh\n            .github/actions/vector-runtime\n") == 2;
+    valid = valid && changes_count(text, "\n          sparse-checkout: |\n            tools/ci/vector-draw.sh\n            .github/actions/vector-runtime\n          sparse-checkout-cone-mode: false\n") == 1;
     valid = valid && strstr(text, "/artifacts?") == NULL && strstr(text, "application/vnd.github.raw") == NULL;
     valid = valid && strstr(text, "\n            rm -rf -- \"$GITHUB_WORKSPACE/.vector-draw-script\"") == NULL;
     // The probe before the verdict's publication, which is before the take.
@@ -4680,12 +4685,12 @@ static bool changes_draw_scaffold(const char* text, const char* anchor, const ch
     const char* take = strstr(text, "\n      - name: Take the vector item the draw assigns, or end as a redraw\n");
     valid = valid && fetch != NULL && probe != NULL && publish != NULL && take != NULL && fetch < probe && probe < publish && publish < take;
     // The verdict's wait for the listing before its download, which is before the verdict; the verdict's checkout holds
-    // the runtime the wait runs in.
+    // both the runtime the wait runs in and the bounded download retry action.
     const char* verdict_job = strstr(text, "\n  verdict:\n");
     const char* settle = verdict_job != NULL ? strstr(verdict_job, "\n      - name: Wait until the run's listing names the request ledgers the verdict requires\n") : NULL;
-    const char* download = verdict_job != NULL ? strstr(verdict_job, "\n      - name: Download the vector row's draws, assignments and evidence\n") : NULL;
+    const char* download = verdict_job != NULL ? strstr(verdict_job, "\n      - name: Download the vector row's draws, assignments and evidence\n        uses: ./.vector-draw-script/.github/actions/download-artifact-retry\n") : NULL;
     const char* verdict = verdict_job != NULL ? strstr(verdict_job, "\n          bash \"$RUNNER_TEMP/vector-draw.sh\" verdict \"$RUNNER_TEMP/vector-records\"\n") : NULL;
-    const char* runtime = verdict_job != NULL ? strstr(verdict_job, "\n          sparse-checkout: |\n            tools/ci/vector-draw.sh\n            .github/actions/vector-runtime\n") : NULL;
+    const char* runtime = verdict_job != NULL ? strstr(verdict_job, "\n          sparse-checkout: |\n            tools/ci/vector-draw.sh\n            .github/actions/vector-runtime\n            .github/actions/download-artifact-retry\n          sparse-checkout-cone-mode: false\n") : NULL;
     valid = valid && settle != NULL && download != NULL && verdict != NULL && runtime != NULL && runtime < settle && settle < download && download < verdict;
     snprintf(line, sizeof(line), "\n    steps: &%s\n", anchor);
     const uint32_t first = changes_count(text, line);
@@ -4855,7 +4860,9 @@ static void changes_test_vector_policy(ChangesTest* test, Text row, Text host_is
         { 0, "          pattern: ${{ inputs.host_arch }}-O${{ inputs.optimization }}-*", "          pattern: ${{ inputs.host_arch }}-O${{ inputs.optimization }}-${{ github.run_attempt }}-*", "a verdict blind to the attempt a rerun keeps" },
         { 0, "          if [ \"$path\" != vector ]; then", "          if false; then", "a drawn row on the scalar path" },
         { 0, "          script: bash .vector-draw-script/tools/ci/vector-draw.sh settle\n", "          script: true\n", "a verdict that downloads before the listing names its ledgers" },
-        { 0, "            .github/actions/vector-runtime\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "          sparse-checkout-cone-mode: false\n\n      # This job starts", "a verdict's checkout without the runtime its wait runs in" },
+        { 0, "            .github/actions/vector-runtime\n            .github/actions/download-artifact-retry\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "            .github/actions/download-artifact-retry\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "a verdict's checkout without the runtime its wait runs in" },
+        { 0, "            .github/actions/vector-runtime\n            .github/actions/download-artifact-retry\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "            .github/actions/vector-runtime\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "a verdict's checkout without the download retry action" },
+        { 0, "      - name: Download the vector row's draws, assignments and evidence\n        uses: ./.vector-draw-script/.github/actions/download-artifact-retry\n", "      - name: Download the vector row's draws, assignments and evidence\n        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n", "a verdict without download retries" },
     };
     for (uint32_t i = 0; i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
     {
@@ -4936,6 +4943,8 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "        run: bash .vector-draw-script/tools/ci/vector-draw.sh probe \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\"\n", "        run: echo 'verdict=qualified' >> \"$GITHUB_OUTPUT\"\n", "a job's candidate that doesn't probe" },
         { 0, "  BUSTER_DRAW_ROW: ${{ inputs.row }}\n", "  BUSTER_DRAW_ROW: fuzz\n", "every job drawn as the fuzz campaigns" },
         { 0, "          script: bash .vector-draw-script/tools/ci/vector-draw.sh settle\n", "          script: true\n", "a job's verdict that downloads before the listing names its ledgers" },
+        { 0, "            .github/actions/vector-runtime\n            .github/actions/download-artifact-retry\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "            .github/actions/vector-runtime\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "a job's verdict checkout without the download retry action" },
+        { 0, "      - name: Download the vector row's draws, assignments and evidence\n        uses: ./.vector-draw-script/.github/actions/download-artifact-retry\n", "      - name: Download the vector row's draws, assignments and evidence\n        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n", "a job's verdict without download retries" },
     };
     for (uint32_t i = 0; i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
     {

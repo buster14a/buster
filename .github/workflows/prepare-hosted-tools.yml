@@ -46,7 +46,7 @@ jobs:
           bash tests/ci/hosted-offline.sh
       - name: Restore pinned release inputs
         id: cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/hosted-release-inputs
@@ -79,14 +79,14 @@ jobs:
         run: bash tools/ci/hosted-offline.sh keys >> "$GITHUB_OUTPUT"
       - name: Restore the apt closure resolved on this runner image
         id: apt-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/hosted-offline/apt
           key: ${{ steps.offline.outputs.apt-key }}
       - name: Restore the pinned downloads and mirrors
         id: ci-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/hosted-offline/ci
@@ -101,7 +101,7 @@ jobs:
       # setup re-run comes within minutes; a later rerun reruns the workflow (docs/hosted-toolchain.md).
       - name: Publish this attempt's fallback handoff before starting consumers
         if: steps.cached.outputs.usable != 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.identity.outputs.artifact-name }}
           path: ${{ runner.temp }}/hosted-release-inputs/*
@@ -116,7 +116,7 @@ jobs:
         run: bash tools/ci/parent-objects.sh prepare "$RUNNER_TEMP/hosted-offline/parent-objects"
 
       - name: Publish this attempt's offline inputs beside it
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.identity.outputs.artifact-name }}-offline
           path: ${{ runner.temp }}/hosted-offline/
@@ -129,21 +129,21 @@ jobs:
       # alone, and a nightly dispatch runs on a nightly/ branch.
       - name: Seed reusable caches from the trusted default branch only
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/hosted-release-inputs
           key: hosted-inputs-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock') }}
       - name: Seed the apt closure's cache from the trusted default branch only
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.apt-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/hosted-offline/apt
           key: ${{ steps.offline.outputs.apt-key }}
       - name: Seed the downloads' and mirrors' cache from the trusted default branch only
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.ci-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/hosted-offline/ci

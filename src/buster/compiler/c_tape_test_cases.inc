@@ -6965,6 +6965,12 @@
           "}\n",
     },
     {
+        .name = "GNU comma paste with a non-empty argument takes the argument's white space, not the body's (#4352)",
+        .argument = 5,
+        .expected = 5,
+        .source_path = "tests/tape/comma-paste/gnu-comma-argument.c",
+    },
+    {
         .name = "hexadecimal, octal and binary constants made a signed type of their width, which clang keeps quiet as bit patterns (-Wconstant-conversion)",
         .argument = 1,
         .expected = -794,

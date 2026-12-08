@@ -6478,6 +6478,12 @@ static bool tape_cc_declaration(TapeCC* cc)
                                         local && spec.storage != TAPE_STORAGE_STATIC ? TAPE_SUBJECT_AUTOMATIC : TAPE_SUBJECT_OBJECT;
             tape_cc_attribute_subject(cc, declared_flags, type, subject, (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0);
         }
+        if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_ALIGNAS) != 0, 0) && spec.storage != TAPE_STORAGE_TYPEDEF &&
+            cls != TAPE_CLASS_FUNCTION && wanted_align != 0 && wanted_align < tape_cc_align(cc, type))
+        {
+            // A local or static local asking less than its type's alignment: clang's error, as at file scope (#4330).
+            tape_cc_bail(cc, "_Alignas asking less than the type's alignment");
+        }
         if (name == 0)
         {
             tape_cc_bail(cc, "a declaration without a name");

@@ -1,0 +1,37 @@
+name: Cancel destroyed merge-queue runs
+
+# When GitHub dequeues or invalidates a merge-queue candidate (especially at the tail of the queue where no new
+# candidate starts behind it), cancel any still-running 9700x.yml merge_group runs promptly using nightly.sh stale
+# (#4537, #4539). Kept separate from 9700x.yml so changes_main_policy keeps [checks_requested] alone on 9700x.yml.
+on:
+  merge_group:
+    types: [destroyed]
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: buster-cancel-destroyed-queue
+  cancel-in-progress: false
+
+jobs:
+  cancel:
+    name: Cancel invalidated merge-queue candidates
+    if: github.repository_id == '1421805693' && github.event.reason != 'merged'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the sweep
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: tools/ci
+      - name: Cancel the runs of candidates GitHub dropped or rebuilt
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/nightly.sh stale "$RUNNER_TEMP/stale"

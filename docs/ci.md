@@ -303,8 +303,10 @@ for every event and both results).
 
 A pull request's run stops at its first failure. Its two test rows' shards fail
 fast, and its tests wait for the policy job (`Measurement storage policy`: the
-measurement storage, agent-guide size and DCO hook checks in one job, #2334), which
-finishes about when the `changes` job does, and don't start when it fails. A
+measurement storage, agent-guide size and DCO/hook/allcore checks in one job, #2334), which
+uses a blobless checkout (`filter: blob:none`) on pull requests and runs its Git-hook,
+tailnet-hook and all-core gauge fixtures in parallel while scheduled and dispatched runs
+also keep `build-scenarios.sh qualify` there, and tests don't start when it fails. A
 merge-queue candidate's run does the same, and its fuzz campaigns fail fast too
 (see "The merge queue"). Pushes
 to main, the daily run and dispatched runs keep `fail-fast: false` and test
@@ -313,8 +315,9 @@ coverage, and one detector's failure must not hide what the others find. The
 Tier 1 machine-problem workflow's two architectures follow the same rule.
 The CI glue's fixtures are the exception (#2658): the scripts the evidence,
 record and 9700X jobs run, the vector row's draws and the setup re-run's
-decisions, against fixtures, in a job of their own beside the rows, which the
-required aggregate waits for. In the evidence job they held every row back by
+decisions, against fixtures, plus `build-scenarios.sh qualify`, in a job of
+their own beside the rows, run in parallel across the runner's CPUs with isolated
+temporary directories, which the required aggregate waits for. In the evidence job they held every row back by
 about 4 minutes (merge-queue run 43481767714: 236 s of its 246 s, the rows
 starting at 298 s), when neither a pull request nor a candidate uses the
 9700X; a candidate's pull request has passed the same fixtures.
@@ -348,7 +351,11 @@ and IR. The artifact name binds its manifest and both input and output hashes.
 Ninja verifies the local IR and native object before linking. If the helper is
 still pending after 30 seconds, the owner starts local code generation and takes
 the first available result. A mismatched identity also uses local code generation. The
-ordinary compiler build handles whole-unit configurations and reruns.
+ordinary compiler build handles whole-unit configurations and reruns. The helper's artifact
+upload and the owner's helper download—as well as the optional parent-object and diagnostic
+preservation uploads—are non-fatal (`continue-on-error: true`) and bounded to 3 minutes so a
+transient artifact-finalizer outage falls back to local code generation or preserves a passing
+shard's evidence instead of failing the row.
 
 On the first attempt, a vector sanitizer owner and the address and memory checker helpers can reuse compiler
 objects from the nearest passing commit within eight first-parent links. Preparation checks each SHA in order
@@ -445,8 +452,10 @@ fail without one, download the artifact by its name, and
 name (the runtime helper's `find`), serves the product, polled every 2 s for at
 most 3 minutes, not when the run's listing first names it: on 2026-11-22 the
 listing named a finalized product about a second before the lookup served it,
-and the download, which asks once, failed "Artifact not found" (#3301). A failed
-download is asked once more after 30 s; a product neither fetches fails the item.
+and the download, which asks once, failed "Artifact not found" (#3301). Downloads
+through `.github/actions/download-artifact-retry` (shared across products,
+verdicts, hosted handoffs and reports, #4537) retry transient transport errors
+after 10 s and 30 s into an emptied directory before failing the step.
 The install then checks:
 
 1. the archive's SHA-256 against the one its name holds;
@@ -708,9 +717,10 @@ packs it with its identity (`hosted-product.sh pack`) and publishes it as
 `vector-product-OOPT-ATTEMPT-CONFIGURATION-SHA256`, kept 7 days, before its own
 suite. The configuration's other items build nothing. After their own setup
 (the checkout, the hosted toolchain, the detectors' proofs, the corpus) they
-wait for it (`vector-draw.sh product`, polling every 10 s, which #2658 cut
-from 30 s since the wait after the publication is on the run's longest path,
-and backing off as the draws do), in the attempt its holder last ran in (in a rerun of the failed
+wait for it (`vector-draw.sh product`, polling every 4 s — cut from 30 s to 10 s in #2658
+and then to 4 s, with first-draw `assign` and `take` using progressive 3, 3, 5, 5, 10 s
+early polls before reverting to the steady cadence — since waiting after publication sits on
+the run's longest path, and backing off as the draws do), in the attempt its holder last ran in (in a rerun of the failed
 jobs that didn't rerun the holder, the latest earlier attempt's: the API lists
 such a job with the rerun's number, #2276), download it by that name and
 install it by the SHA-256 the
@@ -1190,10 +1200,11 @@ on 2026-11-10). It works like this:
   (`nightly.sh stale`, which `nightly stale` decides) cancels the workflow's
   unfinished `merge_group` runs whose branch no longer names their commit and
   whose commit isn't on main. A rebuild starts a candidate, so the runs it
-  replaces go as it starts. The job never gates. A read that fails cancels
-  nothing, and neither does a merged run, which may still be uploading its
-  record. A candidate dropped from the end of the queue has no rebuild behind
-  it, so its run goes on to the end.
+  replaces go as it starts. `.github/workflows/cancel-destroyed-queue.yml` also
+  runs `nightly.sh stale` on `merge_group: [destroyed]` (when `reason != 'merged'`)
+  so a candidate dropped from the end of the queue is cancelled promptly too
+  (#4537). The job never gates, a read that fails cancels nothing, and neither
+  does a merged run, which may still be uploading its record.
 - **Aggregate.** `Integration qualification` runs for a candidate.
   It passes only when the hosted rows, the fuzz campaigns, the policy job and
   the coverage step all succeeded and the 9700X was skipped. There is no
