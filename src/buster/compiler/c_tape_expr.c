@@ -1547,6 +1547,196 @@ static __attribute__((noinline)) bool tape_cc_call_record_fast(TapeCC* cc, TapeV
 
 static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue* callee, TapeValue* args, uint32_t argc, const TapeType* function, const uint32_t* params, uint32_t param_count, uint32_t result_type, uint32_t result_class, bool variadic, bool old_style, bool through_pointer, uint32_t made_zeros);
 
+// The memory and string functions whose destinations clang's -Wfortify-source sizes (CHECK_MEMORY's fortified ones in
+// c_check_call_warnings.c), with the kind of check each takes (#4293).
+#define BUSTER_TAPE_FORTIFY_MEMORY  0u
+#define BUSTER_TAPE_FORTIFY_STRING  1u
+#define BUSTER_TAPE_FORTIFY_LIMITED 2u
+
+typedef struct TapeFortify TapeFortify;
+struct TapeFortify
+{
+    const char* name;
+    uint8_t length;
+    uint8_t kind;
+};
+
+static const TapeFortify tape_fortify[] = {
+    { "memcpy", 6, BUSTER_TAPE_FORTIFY_MEMORY },
+    { "memmove", 7, BUSTER_TAPE_FORTIFY_MEMORY },
+    { "mempcpy", 7, BUSTER_TAPE_FORTIFY_MEMORY },
+    { "memset", 6, BUSTER_TAPE_FORTIFY_MEMORY },
+    { "strcpy", 6, BUSTER_TAPE_FORTIFY_STRING },
+    { "stpcpy", 6, BUSTER_TAPE_FORTIFY_STRING },
+    { "strcat", 6, BUSTER_TAPE_FORTIFY_STRING },
+    { "strncpy", 7, BUSTER_TAPE_FORTIFY_LIMITED },
+    { "stpncpy", 8, BUSTER_TAPE_FORTIFY_LIMITED },
+    { "strncat", 7, BUSTER_TAPE_FORTIFY_LIMITED },
+};
+
+// The bytes left from a frame address, by the rbp-based bindings it is in. A binding with another base register has a
+// displacement of its own, so it is no frame object here. An address holds no provenance (pointer arithmetic is folded
+// into its displacement), so the objects it is inside are the ones that count, and the least of their bytes left is
+// taken (a stale binding can only lower it: more leaves, never fewer). An address inside none but ending just past an
+// object has no bytes of it, so it counts as zero; one in no binding at all is unknown and silent, as the full
+// pipeline is for a compound literal. An address that is one past one object and inside the next is the next object's
+// here: no provenance tells them apart, which is the residual of #4293.
+static bool tape_cc_fortify_local(const TapeCC* cc, int32_t disp, uint64_t* remaining)
+{
+    uint64_t inside = UINT64_MAX;
+    bool past = false;
+    // The frame bindings the function has made (TapeCC's frame_idents), or every identifier once that list overflowed.
+    const uint32_t count = cc->frame_overflow ? cc->ident_capacity : cc->frame_count;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        const uint32_t ident = cc->frame_overflow ? i : cc->frame_idents[i];
+        const TapeValue* const binding = cc->bindings + ident;
+        const uint64_t size = binding->kind == TAPE_VALUE_LOCAL && binding->reg == TAPE_RBP ? tape_cc_size(cc, binding->type) : 0;
+        const int64_t offset = (int64_t)disp - (int64_t)binding->disp;
+        if (size != 0 && offset >= 0 && (uint64_t)offset < size && size - (uint64_t)offset < inside)
+        {
+            inside = size - (uint64_t)offset;
+        }
+        past = past || (size != 0 && offset >= 0 && (uint64_t)offset == size);
+    }
+    if (inside != UINT64_MAX)
+    {
+        *remaining = inside;
+    }
+    else if (past)
+    {
+        *remaining = 0;
+    }
+    return inside != UINT64_MAX || past;
+}
+
+// The least size of an over-aligned local (its binding is an IND_SLOT: tape_cc_overaligned_local), or UINT64_MAX when there
+// is none. Its address is loaded from its slot, so it decays to a register with no object: an unknown destination may be
+// one of these (#4293).
+static uint64_t tape_cc_fortify_overaligned(const TapeCC* cc)
+{
+    uint64_t least = UINT64_MAX;
+    const uint32_t count = cc->frame_overflow ? cc->ident_capacity : cc->frame_count;
+    for (uint32_t i = 0; cc->overaligned_locals != 0 && i < count; i += 1)
+    {
+        const uint32_t ident = cc->frame_overflow ? i : cc->frame_idents[i];
+        const TapeValue* const binding = cc->bindings + ident;
+        const uint64_t size = binding->kind == TAPE_VALUE_IND_SLOT ? tape_cc_size(cc, binding->type) : 0;
+        if (size != 0 && size < least)
+        {
+            least = size;
+        }
+    }
+    return least;
+}
+
+// A global object, sized by its symbol's type even where this unit only declares it. Its displacement may reach its end,
+// which leaves nothing, as the symbol says where the object ends.
+static bool tape_cc_fortify_global(const TapeCC* cc, const TapeValue* v, uint64_t* remaining)
+{
+    const uint64_t size = tape_cc_size(cc, cc->compiled->syms[v->sym].type);
+    const bool known = size != 0 && v->disp >= 0 && (uint64_t)v->disp <= size;
+    if (known)
+    {
+        *remaining = size - (uint64_t)v->disp;
+    }
+    return known;
+}
+
+// The bytes left from an address that names an object: an array-typed local or global (a member's too), or the address of
+// a local or a global. A pointer-typed value is a pointer read, whose object is not proven, so clang's check is silent.
+static bool tape_cc_fortify_remaining(const TapeCC* cc, const TapeValue* v, uint64_t* remaining)
+{
+    const uint32_t strings = cc->compiled->section_syms[TAPE_SECTION_STRINGS];
+    bool known = false;
+    if ((v->kind == TAPE_VALUE_LOCAL && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY) || v->kind == TAPE_VALUE_ADDR_LOCAL)
+    {
+        known = tape_cc_fortify_local(cc, v->disp, remaining);
+    }
+    else if (((v->kind == TAPE_VALUE_GLOBAL && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY) || v->kind == TAPE_VALUE_ADDR_GLOBAL) && v->sym != strings)
+    {
+        known = tape_cc_fortify_global(cc, v, remaining);
+    }
+    else if (v->kind == TAPE_VALUE_IND && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY && v->index == 0 && v->reg != TAPE_RBP && v->sym != 0 && v->sym != strings)
+    {
+        // A global object reached through its symbol's address in a register (the GOT's, for a global the unit doesn't bind):
+        // the IND keeps the object's symbol, and its displacement is the object's.
+        known = tape_cc_fortify_global(cc, v, remaining);
+    }
+    return known;
+}
+
+// The length a string literal's address reads, to its NUL and with the NUL: zero when no NUL follows. An offset into the
+// literal (a decayed "abc" + k) reads the same bytes as the full pipeline does (#4293).
+static uint64_t tape_cc_fortify_literal(const TapeCC* cc, int32_t disp)
+{
+    const TapeSectionBytes* const section = cc->compiled->sections + TAPE_SECTION_STRINGS;
+    uint64_t length = 0;
+    if (disp >= 0 && (uint64_t)disp < section->used)
+    {
+        const uint8_t* const begin = section->bytes + disp;
+        const uint8_t* const nul = memchr(begin, 0, section->used - (uint64_t)disp);
+        length = nul != NULL ? (uint64_t)(nul - begin) + 1u : 0;
+    }
+    return length;
+}
+
+// A call of one of those functions leaves the path when the full pipeline's check can print for it (#4293): the destination
+// names an object (tape_cc_fortify_remaining), and a constant length is more bytes than are left from it, or a string
+// literal's length is. A source that is not a literal is not measured, and a destination that names no object is silent,
+// as clang's check is; so is a dynamic length.
+static __attribute__((noinline, cold)) void tape_cc_fortify_call(TapeCC* cc, const TapeValue* callee, const TapeValue* args, uint32_t argc)
+{
+    const uint32_t ident = cc->compiled->syms[callee->sym].ident;
+    const TapeFortify* fortify = NULL;
+    if (ident != 0)
+    {
+        const char* const name = tape_ident_text(cc->tape->names, ident);
+        const uint32_t length = tape_ident_length(cc->tape->names, ident);
+        for (uint32_t i = 0; fortify == NULL && i < sizeof(tape_fortify) / sizeof(tape_fortify[0]); i += 1)
+        {
+            if (tape_fortify[i].length == length && memcmp(tape_fortify[i].name, name, length) == 0)
+            {
+                fortify = tape_fortify + i;
+            }
+        }
+    }
+    uint64_t remaining = 0;
+    bool leave = false;
+    // The bytes the call writes: a literal source's length to its NUL, or a constant length. None for a dynamic length or a
+    // source that isn't a literal, and then the destination is never looked up.
+    uint64_t need = 0;
+    if (fortify != NULL && argc >= 2u)
+    {
+        if (fortify->kind == BUSTER_TAPE_FORTIFY_STRING)
+        {
+            const uint32_t strings = cc->compiled->section_syms[TAPE_SECTION_STRINGS];
+            const bool literal = (args[1].kind == TAPE_VALUE_GLOBAL || args[1].kind == TAPE_VALUE_ADDR_GLOBAL) && args[1].sym == strings;
+            need = literal ? tape_cc_fortify_literal(cc, args[1].disp) : 0;
+        }
+        else if (argc >= 3u && args[2].kind == TAPE_VALUE_IMM)
+        {
+            need = (uint64_t)args[2].imm;
+        }
+    }
+    if (need != 0)
+    {
+        if (tape_cc_fortify_remaining(cc, args, &remaining))
+        {
+            leave = need > remaining;
+        }
+        else
+        {
+            // An object the path doesn't size: an over-aligned local's address, which decays from its slot, may be the destination.
+            leave = need > tape_cc_fortify_overaligned(cc);
+        }
+    }
+    if (leave)
+    {
+        tape_cc_bail_warning(cc, "a memory or string function's length past its destination's object (-Wfortify-source)");
+    }
+}
+
 // A call of a function whose transparent union's parameter another declaration made its first member's type
 // (BUSTER_TAPE_CALL_PLAIN): each pointer argument for such a parameter is asked as for a plain pointer's, the other
 // members' types clang's -Wincompatible-pointer-types (#3820).
@@ -1643,6 +1833,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         cc->compiled->syms[callee->sym].ident == cc->id_memset)
     {
         tape_cc_bail_warning(cc, "a memset call with a zero size");
+    }
+    if (callee->kind == TAPE_VALUE_GLOBAL && argc >= 2u)
+    {
+        tape_cc_fortify_call(cc, callee, args, argc);
     }
     if (__builtin_expect((calls & (BUSTER_TAPE_CALL_FORMAT | BUSTER_TAPE_CALL_DEPRECATED | BUSTER_TAPE_CALL_ABS | BUSTER_TAPE_CALL_PLAIN)) != 0, 0))
     {

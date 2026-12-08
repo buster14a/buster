@@ -161,6 +161,11 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
                        : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
     cc->tag_marks = compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)id_cap * 4u, 64u)
                             : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
+    cc->frame_idents = compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)id_cap * 4u, 64u)
+                               : (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
+    cc->frame_capacity = id_cap;
+    cc->frame_count = 0;
+    cc->frame_overflow = false;
     cc->attribute_actions = compact ? (uint8_t*)tape_arena_bump(arena, id_cap, 64u)
                                     : (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_IDENT_SLOTS_MAX);
     cc->globals = compact ? (uint32_t*)tape_arena_bump(arena, (uint64_t)id_cap * 4u, 64u)
@@ -4227,6 +4232,7 @@ static __attribute__((noinline, cold)) void tape_cc_overaligned_local(TapeCC* cc
         tape_x_alu_ri(cc, TAPE_ALU_AND, TAPE_R11, -(int32_t)align, true);
         tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, address_slot);
         tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_IND_SLOT, .sym = (uint32_t)address_slot });
+        cc->overaligned_locals += 1;
     }
 }
 
@@ -9034,6 +9040,8 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->function_type = type;
     cc->function_start = start;
     cc->locals = 0;
+    cc->frame_count = 0;
+    cc->frame_overflow = false;
     cc->temps = 0;
     cc->frame_max = 0;
     cc->out_args_max = 0;

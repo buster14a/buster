@@ -878,6 +878,21 @@ static const uint32_t tape_class_types[TAPE_CLASS_COUNT] = {
 // ---------------------------------------------------------------------------------------------------------------------
 // Bindings and scopes.
 
+// Lists a frame binding's identifier for the fortify check's scans (TapeCC's frame_idents). A list that is full overflows,
+// and the scans then visit every identifier.
+static __attribute__((noinline)) void tape_cc_frame_list(TapeCC* cc, uint32_t ident)
+{
+    if (cc->frame_count < cc->frame_capacity)
+    {
+        cc->frame_idents[cc->frame_count] = ident;
+        cc->frame_count += 1;
+    }
+    else
+    {
+        cc->frame_overflow = true;
+    }
+}
+
 static inline void tape_cc_bind(TapeCC* cc, uint32_t ident, TapeValue value)
 {
     if (cc->scope_depth != 0)
@@ -893,6 +908,10 @@ static inline void tape_cc_bind(TapeCC* cc, uint32_t ident, TapeValue value)
         }
     }
     cc->bindings[ident] = value;
+    if (value.kind == TAPE_VALUE_IND_SLOT || (value.kind == TAPE_VALUE_LOCAL && value.reg == TAPE_RBP))
+    {
+        tape_cc_frame_list(cc, ident);
+    }
 }
 
 static void tape_cc_bind_tag(TapeCC* cc, uint32_t ident, uint32_t type)

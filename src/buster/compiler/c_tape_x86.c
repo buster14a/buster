@@ -964,6 +964,13 @@ struct TapeCC
     uint32_t atomic_object_size;     // the widest atomic already emitted, so a later annotation cannot evade the handoff
     uint32_t underaligned_members;   // member accesses whose record or offset gives less than their type's alignment
                                      // (packed, #pragma pack): an atomic builtin reaching one leaves (tape_cc_member)
+    uint32_t overaligned_locals;     // over-aligned locals declared so far (tape_cc_overaligned_local): the fortify check scans for them only then
+    uint32_t* frame_idents;          // the identifiers bound to frame objects (a LOCAL of RBP, an IND_SLOT) since the function began, in
+                                     // binding order, with repeats; an entry may be stale (a later bind or scope close changed it), so the
+                                     // scans re-read each binding. The fortify check scans these, not every identifier
+    uint32_t frame_count;            // the entries of frame_idents used
+    uint32_t frame_capacity;         // frame_idents' capacity (the identifier capacity: a function's frame bindings fit, else it overflows)
+    bool frame_overflow;             // a frame binding did not fit in frame_idents: the scans visit every identifier instead
 
     // Identifiers the generator knows by name.
     uint32_t id_va_start;
