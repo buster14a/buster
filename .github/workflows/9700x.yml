@@ -383,7 +383,8 @@ jobs:
           jobs=$(nproc)
           if [ "$jobs" -lt 1 ]; then jobs=1; fi
           run_dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/glue-parallel.XXXXXX")
-          trap 'rm -rf -- "$run_dir"' EXIT
+          tmp_root=$(mktemp -d /tmp/g.XXXXXX)
+          trap 'rm -rf -- "$run_dir" "$tmp_root"' EXIT
 
           # Ordered longest-first (LPT) so 4-way execution minimizes tail latency while keeping every fixture identical.
           # build-scenarios.sh qualify runs here on PRs and merge-queue candidates so policy does not wait 24 s for it.
@@ -414,13 +415,15 @@ jobs:
           )
 
           running=0
+          idx=0
           pids=()
           names=()
           for entry in "${fixtures[@]}"; do
               name=${entry%%|*}
               cmd=${entry#*|}
               names+=("$name")
-              mkdir -p "$run_dir/$name/runner" "$run_dir/$name/tmp"
+              idx=$((idx + 1))
+              mkdir -p "$run_dir/$name/runner" "$tmp_root/$idx"
               : > "$run_dir/$name/github-env"
               : > "$run_dir/$name/github-output"
               : > "$run_dir/$name/github-summary"
@@ -428,7 +431,7 @@ jobs:
               (
                   set +e
                   export RUNNER_TEMP="$run_dir/$name/runner"
-                  export TMPDIR="$run_dir/$name/tmp"
+                  export TMPDIR="$tmp_root/$idx"
                   export GITHUB_ENV="$run_dir/$name/github-env"
                   export GITHUB_OUTPUT="$run_dir/$name/github-output"
                   export GITHUB_STEP_SUMMARY="$run_dir/$name/github-summary"
@@ -3146,7 +3149,8 @@ jobs:
         run: |
           set -euo pipefail
           run_dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/policy-parallel.XXXXXX")
-          trap 'rm -rf -- "$run_dir"' EXIT
+          tmp_root=$(mktemp -d /tmp/p.XXXXXX)
+          trap 'rm -rf -- "$run_dir" "$tmp_root"' EXIT
 
           checks=(
             'git-hooks|sh .githooks/test-sign-off.sh'
@@ -3154,13 +3158,15 @@ jobs:
             'allcore|cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -o "$RUNNER_TEMP/allcore" tools/allcore/allcore.c && "$RUNNER_TEMP/allcore" self-test'
           )
 
+          idx=0
           pids=()
           names=()
           for entry in "${checks[@]}"; do
               name=${entry%%|*}
               cmd=${entry#*|}
               names+=("$name")
-              mkdir -p "$run_dir/$name/runner" "$run_dir/$name/tmp"
+              idx=$((idx + 1))
+              mkdir -p "$run_dir/$name/runner" "$tmp_root/$idx"
               : > "$run_dir/$name/github-env"
               : > "$run_dir/$name/github-output"
               : > "$run_dir/$name/github-summary"
@@ -3168,7 +3174,7 @@ jobs:
               (
                   set +e
                   export RUNNER_TEMP="$run_dir/$name/runner"
-                  export TMPDIR="$run_dir/$name/tmp"
+                  export TMPDIR="$tmp_root/$idx"
                   export GITHUB_ENV="$run_dir/$name/github-env"
                   export GITHUB_OUTPUT="$run_dir/$name/github-output"
                   export GITHUB_STEP_SUMMARY="$run_dir/$name/github-summary"
