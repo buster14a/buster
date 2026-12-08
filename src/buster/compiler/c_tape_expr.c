@@ -3237,6 +3237,19 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_constant_p(TapeCC* cc, 
     return (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = answer };
 }
 
+// A variadic list as va_start, va_end and va_copy take it (#4291): __builtin_va_list itself, an array of one element,
+// or a pointer to that element, which is what a parameter of the type decays to. Clang rejects anything else, so the
+// unit leaves the path (the caller's reason names this check), as the full pipeline's error is its own.
+static bool tape_cc_va_list_arg(TapeCC* cc, const TapeValue* v)
+{
+    bool result = v->type == BUSTER_TAPE_T_VA_LIST;
+    if (!result && tape_cc_class(cc, v->type) == TAPE_CLASS_PTR)
+    {
+        result = tape_cc_pointee(cc, v->type) == BUSTER_TAPE_TYPE(TAPE_BASIC_VA_TAG);
+    }
+    return result;
+}
+
 static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* callee, TapeValue* args, uint32_t argc)
 {
     const uint32_t builtin = (uint32_t)callee->imm;
@@ -3249,40 +3262,53 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
     {
         case TAPE_BUILTIN_VA_START:
         {
-            if (argc < 1u || cc->va_save == 0)
+            if (argc != 2u)
+            {
+                tape_cc_bail(cc, "a variadic builtin without its arguments");
+            }
+            else if (cc->va_save == 0)
             {
                 tape_cc_bail(cc, "va_start outside a variadic function");
+            }
+            else if (!tape_cc_va_list_arg(cc, args))
+            {
+                tape_cc_bail(cc, "a variadic builtin's list isn't a va_list");
             }
             else
             {
                 const uint32_t cls = tape_cc_decay(cc, args);
-                if (cls != TAPE_CLASS_PTR)
-                {
-                    tape_cc_bail(cc, "va_start of something that isn't a va_list");
-                }
-                else
-                {
-                    tape_cc_to_reg(cc, args, cls);
-                    const uint32_t list = args->reg;
-                    TapeValue field = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IND, .reg = (uint8_t)list };
-                    tape_x_mov_mi(cc, &field, (int32_t)(cc->va_gp * 8u), 4);
-                    field.disp = 4;
-                    tape_x_mov_mi(cc, &field, (int32_t)(48u + cc->va_fp * 16u), 4);
-                    tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, (int32_t)cc->va_stack);
-                    tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, list, 8);
-                    tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, cc->va_save);
-                    tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, list, 16);
-                }
+                tape_cc_to_reg(cc, args, cls);
+                const uint32_t list = args->reg;
+                TapeValue field = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IND, .reg = (uint8_t)list };
+                tape_x_mov_mi(cc, &field, (int32_t)(cc->va_gp * 8u), 4);
+                field.disp = 4;
+                tape_x_mov_mi(cc, &field, (int32_t)(48u + cc->va_fp * 16u), 4);
+                tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, (int32_t)cc->va_stack);
+                tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, list, 8);
+                tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, cc->va_save);
+                tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, list, 16);
             }
             break;
         }
         case TAPE_BUILTIN_VA_END:
+            if (argc != 1u)
+            {
+                tape_cc_bail(cc, "a variadic builtin without its arguments");
+            }
+            else if (!tape_cc_va_list_arg(cc, args))
+            {
+                tape_cc_bail(cc, "a variadic builtin's list isn't a va_list");
+            }
             break;
         case TAPE_BUILTIN_VA_COPY:
         {
-            if (argc != 2u || tape_cc_decay(cc, args) != TAPE_CLASS_PTR || tape_cc_decay(cc, args + 1) != TAPE_CLASS_PTR)
+            if (argc != 2u)
             {
-                tape_cc_bail(cc, "va_copy of something that isn't a va_list");
+                tape_cc_bail(cc, "a variadic builtin without its arguments");
+            }
+            else if (!tape_cc_va_list_arg(cc, args) || !tape_cc_va_list_arg(cc, args + 1))
+            {
+                tape_cc_bail(cc, "a variadic builtin's list isn't a va_list");
             }
             else
             {

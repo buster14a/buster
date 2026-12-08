@@ -1,4 +1,22 @@
     {
+        .name = "a variadic list in a local array, with va_end (#4291)",
+        .argument = 5,
+        .expected = 8,
+        .source_path = "tests/tape/variadic-builtins/valid-array.c",
+    },
+    {
+        .name = "a variadic list as a parameter (#4291)",
+        .argument = 5,
+        .expected = 7,
+        .source_path = "tests/tape/variadic-builtins/valid-parameter.c",
+    },
+    {
+        .name = "a variadic list through a typedef, copied (#4291)",
+        .argument = 5,
+        .expected = 58,
+        .source_path = "tests/tape/variadic-builtins/valid-typedef.c",
+    },
+    {
         .name = "stringized arguments in a table, each asked for after a rising walk past the record boundaries (#4376)",
         .argument = 5,
         .expected = 11095,
