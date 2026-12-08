@@ -27,6 +27,9 @@
 
 #include "buster/compiler/c_tape_expr.c"
 #include "buster/compiler/c_tape_sequence.c"
+#if BUSTER_TAPE_REPORT
+#include "buster/compiler/c_tape_report.c"
+#endif
 #include "buster/compiler/c_tape_vector.c"
 #include "buster/compiler/c_tape_asm.c"
 
@@ -9653,6 +9656,13 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* re
         {
             cc->bail = compiled->bail;
         }
+#if BUSTER_TAPE_REPORT
+        // What the unit said, to the driver, once nothing has made it leave.
+        if (cc->bail == NULL && !tape_report_finish(cc, request))
+        {
+            tape_cc_bail(cc, BUSTER_TAPE_REPORT_REASON("what it said could not be handed over"));
+        }
+#endif
         if (cc->bail == NULL && !tape_object_finish(compiled))
         {
             cc->bail = compiled->bail != NULL ? compiled->bail : "the object can't be laid out";

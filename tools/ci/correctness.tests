@@ -318,8 +318,9 @@ clang -fsyntax-only "-I$directory/control" "${flags[@]}" "$directory/control/c_t
 # #3818 (#3817's step 0): every C file under tests/ and c-testsuite's programs compiled with a plain -c, which the tape
 # path takes where it can and leaves to the full pipeline where it can't, and with --no-tape, the full pipeline
 # alone, both with the frozen corpus's pinned predefines and headers, so that the counts are the same on every host.
-# Where the tape path writes a unit it must print what the full pipeline prints: since #3817's step 1 (#3820) no file
-# differs (--tape-ceiling 0), and the units it writes with the full pipeline's silent output may not fall below
+# Where the tape path writes a unit it must print what the full pipeline prints (nothing, or since #4403 the warnings
+# its reporting variant says: tests/tape/reports/ has two such units and one the variant leaves): since #3817's step 1 (#3820) no file
+# differs (--tape-ceiling 0), and the units it writes printing what the full pipeline prints may not fall below
 # --tape-floor; a change of the tape path that raises the floor moves its pin with it (the run prints the new value).
 # c-testsuite's was 198 until #4383: 00025.c's `int strlen(char *);` is clang's -Wincompatible-library-redeclaration,
 # which the full pipeline now prints, so the tape path leaves it.
@@ -348,11 +349,21 @@ for set in "673 tests" "197 build/c-testsuite/tests/single-exec"; do
     cat "$directory/run.txt"
     grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
 done
+# musl's src/math with its build's options (#4403): the path writes 335 of its units, 199 of them with
+# -Wshift-op-parentheses from include/endian.h and no other warning, which its reporting variant says and the full
+# pipeline must say the same.
+musl="$BUSTER_CORPUS/libc/musl"
+"$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 335 "$musl/src/math" -- -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 \
+  -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal" -I "$musl/src/include" -I "$musl/src/internal" \
+  -I "$BUSTER_CORPUS/musl-generated/obj/include" -I "$musl/include" > "$directory/run.txt" 2>&1 || { cat "$directory/run.txt"; exit 1; }
+cat "$directory/run.txt"
+grep -q "^test-tape: with --tape-pipe: 0 files not the default compile; the same object for \([0-9]*\) of the tape path's \1, \1 of those piped$" "$directory/run.txt"
 == Hold the tape path's -S text to its -c object [4 CPUs]
 # #3817's step 2: -S of one C file prints the object the tape path made of it (c_tape_assembly.c) where the path takes
 # the unit. Every C file under tests/, c-testsuite's programs (with -g --tape too), musl's src/ and SQLite's two files
 # (shell.c leaves the path) compiled with a plain -c and with -S, the differential's options (SQLite's added) or
-# musl's build's after --: where the path writes the -c object, clang's object of the -S text must be that object,
+# musl's build's after --: where the path writes the -c object, -S must print what -c printed (the reporting
+# variant's warnings, #4403: 219 of musl's files) and clang's object of the -S text must be that object,
 # its sections' bytes, relocations and symbols (--tape-ceiling 0), for at least --tape-floor units; -S may leave to
 # the full pipeline at most --leave-ceiling of the units -c's path writes, tests/'s one (an inline definition beside
 # an external reference of its own name: two symbols of one name). docs/commands/tape.md has the row.
@@ -363,7 +374,7 @@ corpus=(--predefines "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" --t
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 197 build/c-testsuite/tests/single-exec -- "${corpus[@]}"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 197 build/c-testsuite/tests/single-exec -- -g --tape "${corpus[@]}"
 musl="$BUSTER_CORPUS/libc/musl"
-"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1153 "$musl/src" -- -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 \
+"$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1372 "$musl/src" -- -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 \
   -I "$musl/arch/x86_64" -I "$musl/arch/generic" -I "$BUSTER_CORPUS/musl-generated/obj/src/internal" -I "$musl/src/include" -I "$musl/src/internal" \
   -I "$BUSTER_CORPUS/musl-generated/obj/include" -I "$musl/include"
 "$BUSTER_COMPILER" test-tape --assembly --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 1 "$BUSTER_CORPUS/sqlite" -- "${corpus[@]}" -DSQLITE_OMIT_LOAD_EXTENSION \
