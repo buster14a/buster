@@ -2002,6 +2002,15 @@ static uint32_t tape_cc_spec_type(TapeCC* cc, const TapeSpec* spec)
     uint32_t type = BUSTER_TAPE_T_INT;
     if ((bits & BUSTER_TAPE_SPEC_REFUSED) != 0)
     {
+        if ((bits & BUSTER_TAPE_SPEC_OTHER) != 0)
+        {
+            // _Atomic on a typedef's array or function type, or on an incomplete record: clang's error (#4330).
+            const uint32_t operand = tape_cc_class(cc, spec->type);
+            if (operand == TAPE_CLASS_ARRAY || operand == TAPE_CLASS_FUNCTION || !tape_cc_type_complete(cc, spec->type))
+            {
+                tape_cc_bail(cc, "_Atomic on an array, function or incomplete type");
+            }
+        }
         type = BUSTER_TAPE_T_UNKNOWN_LAYOUT;
     }
     else if ((bits & BUSTER_TAPE_SPEC_OTHER) != 0)
@@ -2105,8 +2114,20 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
         case TAPE_KW_ATOMIC:
             spec->bits |= BUSTER_TAPE_SPEC_REFUSED;
             cc->pos += 1;
+            if (kind == TAPE_KW_ATOMIC && tape_cc_peek(cc, 0) == TAPE_IDENT && cc->bindings[cc->data[cc->pos]].kind == TAPE_VALUE_TYPEDEF)
+            {
+                // A typedef's array or function type, or an incomplete one, as _Atomic's operand: clang's error (#4330).
+                const uint32_t operand = tape_cc_class(cc, cc->bindings[cc->data[cc->pos]].type);
+                if (operand == TAPE_CLASS_ARRAY || operand == TAPE_CLASS_FUNCTION || !tape_cc_type_complete(cc, cc->bindings[cc->data[cc->pos]].type))
+                {
+                    tape_cc_bail(cc, "_Atomic on an array, function or incomplete type");
+                }
+            }
             if (kind == TAPE_KW_ATOMIC && tape_cc_peek(cc, 0) == TAPE_LPAREN)
             {
+                // The operand's type isn't read here, and clang refuses an array, a function or an incomplete one
+                // as _Atomic's (#4330), so the unit leaves whatever the type is.
+                tape_cc_bail(cc, "_Atomic with a parenthesized type name");
                 cc->pos += 1;
                 tape_cc_skip_parens(cc);
             }
@@ -5684,6 +5705,12 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                     const uint32_t cls = tape_cc_class(cc, type);
                     uint32_t align = f->packed ? 1u : tape_cc_align(cc, type);
                     const uint32_t explicit_align = declarator.attributes.aligned > spec.attributes.aligned ? declarator.attributes.aligned : spec.attributes.aligned;
+                    if (__builtin_expect(((declarator.attributes.flags | spec.attributes.flags) & BUSTER_TAPE_ATTR_ALIGNAS) != 0, 0) && cls != TAPE_CLASS_FUNCTION &&
+                        explicit_align != 0 && explicit_align < tape_cc_align(cc, type))
+                    {
+                        // _Alignas cannot lower a member's alignment below its type's: clang's error (#4330).
+                        tape_cc_bail(cc, "_Alignas asking less than the type's alignment");
+                    }
                     const uint32_t wanted = cc->pack == 1u ? 1u : explicit_align;
                     if (wanted > align)
                     {

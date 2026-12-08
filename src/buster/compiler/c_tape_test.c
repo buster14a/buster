@@ -105,6 +105,46 @@ static const TapeTestOrder tape_test_orders[] = {
 
 static const TapeTestRefusal tape_test_refusals[] = {
     {
+        .name = "_Alignas below an array local's type alignment (#4330)",
+        .source_path = "tests/tape/alignas-atomic/local-array.c",
+        .reason = "_Alignas asking less than the type's alignment",
+    },
+    {
+        .name = "_Alignas below a static local's type alignment (#4330)",
+        .source_path = "tests/tape/alignas-atomic/static-local.c",
+        .reason = "_Alignas asking less than the type's alignment",
+    },
+    {
+        .name = "_Alignas below a member's type alignment (#4330)",
+        .source_path = "tests/tape/alignas-atomic/member.c",
+        .reason = "_Alignas asking less than the type's alignment",
+    },
+    {
+        .name = "_Alignas of a type name below the local's type alignment (#4330)",
+        .source_path = "tests/tape/alignas-atomic/type-form.c",
+        .reason = "_Alignas asking less than the type's alignment",
+    },
+    {
+        .name = "_Atomic on a function type (#4330)",
+        .source_path = "tests/tape/alignas-atomic/atomic-function.c",
+        .reason = "_Atomic",
+    },
+    {
+        .name = "_Atomic on an incomplete type (#4330)",
+        .source_path = "tests/tape/alignas-atomic/atomic-incomplete.c",
+        .reason = "_Atomic",
+    },
+    {
+        .name = "_Atomic on an array type in a parameter (#4330)",
+        .source_path = "tests/tape/alignas-atomic/atomic-array-parameter.c",
+        .reason = "_Atomic",
+    },
+    {
+        .name = "_Atomic on an array typedef (#4330)",
+        .source_path = "tests/tape/alignas-atomic/atomic-array-typedef.c",
+        .reason = "_Atomic",
+    },
+    {
         .name = "evaluated preprocessor addition overflow (#4307)",
         .source_path = "tests/tape/preprocessor-overflow/add.c",
         .reason = "a directive's expression the front doesn't take",
@@ -610,7 +650,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "an atomic pointer member through a typedef",
         .source = "typedef _Atomic(char *) P;\nstruct S { char c; P value; char d; };\nlong run(long x) { return x + sizeof(struct S); }\n",
-        .reason = "a member of a type that has no objects",
+        .reason = "_Atomic with a parenthesized type name",
     },
     {
         .name = "a _Float16 member of unknown layout",

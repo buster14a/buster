@@ -5383,6 +5383,12 @@ static bool tape_cc_declaration(TapeCC* cc)
             }
         }
         tape_cc_atomic_annotation(cc, type, wanted_align);
+        if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_ALIGNAS) != 0, 0) && spec.storage != TAPE_STORAGE_TYPEDEF &&
+            cls != TAPE_CLASS_FUNCTION && wanted_align != 0 && wanted_align < tape_cc_align(cc, type))
+        {
+            // A local or static local asking less than its type's alignment: clang's error, as at file scope (#4330).
+            tape_cc_bail(cc, "_Alignas asking less than the type's alignment");
+        }
         if (name == 0)
         {
             tape_cc_bail(cc, "a declaration without a name");
