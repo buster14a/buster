@@ -6,6 +6,12 @@
         .loud = true,
     },
     {
+        .name = "503 chained assignments to array elements, the most the value stack holds (#4485)",
+        .argument = 5,
+        .expected = 633780,
+        .source_path = "tests/tape/operand-overflow/chain-503.c",
+    },
+    {
         .name = "a variadic list in a local array, with va_end (#4291)",
         .argument = 5,
         .expected = 8,
@@ -6891,6 +6897,84 @@
                   "    }\n"
                   "    return (long)(sum % 100003);\n"
                   "}\n",
+    },
+    {
+        .name = "decimal constants as wide as a brace's own plain or signed char element, which clang keeps quiet (#4514, -Wconstant-conversion): arrays, members, designated sub-lists, a scalar's braces, compound literals, a conditional's arms",
+        .argument = 1,
+        .expected = -264458,
+        .source = "typedef signed char byte;\n"
+                  "struct S\n"
+                  "{\n"
+                  "    signed char a;\n"
+                  "    short b;\n"
+                  "    char c[2];\n"
+                  "};\n"
+                  "static signed char table[] = { 1, 226, 255, -128 };\n"
+                  "static char plain[] = { 200, 2 };\n"
+                  "static struct S one = { 200, 40, { 128, 129 } };\n"
+                  "static struct S rows[] = { { 1, 2, { 3, 255 } }, { 226, 5, { 6, 7 } } };\n"
+                  "static signed char grid[2][2] = { { 1, 226 }, [1] = { [1] = 200 } };\n"
+                  "static struct S named = { .a = 226, .c = { [1] = 130 } };\n"
+                  "static signed char scalar = { 226 };\n"
+                  "static signed char made[] = { 226 + 0, (227), +228, -(-229) };\n"
+                  "enum { E = 230 };\n"
+                  "static byte constants[] = { E, 231L };\n"
+                  "static union { signed char c; int i; } u = { 200 };\n"
+                  "static long sum(const signed char* p, unsigned long n)\n"
+                  "{\n"
+                  "    long s = 0;\n"
+                  "    for (unsigned long i = 0; i < n; i += 1)\n"
+                  "    {\n"
+                  "        s = s * 3 + p[i];\n"
+                  "    }\n"
+                  "    return s;\n"
+                  "}\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    signed char local[] = { (signed char)x, 226 };\n"
+                  "    struct S l = { 200, 1, { 129, 3 } };\n"
+                  "    signed char c = { 226 };\n"
+                  "    signed char* p = (signed char[]){ 1, 226 };\n"
+                  "    signed char arms[] = { x ? 226 : 1, x ? 2 : 255 };\n"
+                  "    struct S* q = (struct S[]){ { 201, 2, { 202, 4 } } };\n"
+                  "    long r = sum(table, 4) + plain[0] + plain[1] + one.a + one.b + one.c[0] + one.c[1];\n"
+                  "    r = r * 7 + rows[0].c[1] + rows[1].a + grid[0][1] + grid[1][1] + named.a + named.c[1] + scalar;\n"
+                  "    r = r * 7 + sum(made, 4) + sum(constants, 2) + u.c;\n"
+                  "    r = r * 7 + sum(local, 2) + l.a + l.c[0] + c + p[1] + sum(arms, 2) + q->a + q->c[0];\n"
+                  "    return r;\n"
+                  "}\n",
+        .loud = true,
+    },
+    {
+        .name = "static signed char tables of 16 entries or more whose decimal entries reach 255 in their own braces (#4514): the integer run takes them",
+        .argument = 1,
+        .expected = -321237,
+        .source = "static const signed char table[40] = { 200, 1, 129, 2, 255, 3, 128, 4, 226, 5, 144, 6, 130, 7, 250, 8, 201, 9, 140, 10,\n"
+                  "                                       11, 160, 12, 170, 13, 180, 14, 190, 15, 210, 16, 220, 17, 230, 18, 240, 19, 245, 20, 254 };\n"
+                  "static const signed char rows[2][20] = { { 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219 },\n"
+                  "                                         { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 255, 128 } };\n"
+                  "static const char plain[17] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 200 };\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    long s = x;\n"
+                  "    for (unsigned long i = 0; i < sizeof table; i += 1)\n"
+                  "    {\n"
+                  "        s = (s * 3 + table[i]) % 1000003;\n"
+                  "    }\n"
+                  "    for (unsigned long i = 0; i < 2; i += 1)\n"
+                  "    {\n"
+                  "        for (unsigned long j = 0; j < 20; j += 1)\n"
+                  "        {\n"
+                  "            s = (s * 5 + rows[i][j]) % 1000003;\n"
+                  "        }\n"
+                  "    }\n"
+                  "    for (unsigned long i = 0; i < sizeof plain; i += 1)\n"
+                  "    {\n"
+                  "        s = (s * 7 + plain[i]) % 1000003;\n"
+                  "    }\n"
+                  "    return s;\n"
+                  "}\n",
+        .loud = true,
     },
     {
         .name = "__builtin_prefetch's integer constant expressions stay on the path (#4290)",

@@ -7,7 +7,11 @@
 // 2 ms; repeated rebuilds reuse arena checkpoints, including the allocation, initialization and fill the API performs.
 // No source corpus or bytes/source-token claim is made. TSC ticks are reported as TSC ticks, not core clock cycles.
 //
-// Usage: benchmark-ir [--instructions N] [--passes N] [--only verify|uses|cfg]
+// Usage: benchmark-ir [--instructions N] [--passes N] [--only verify|uses|cfg] [--rows KIND [--every N]]
+// --rows gives the function one row in every N (16 unless given) that the verifier's batches leave to its deferred
+// rows' pass (#4317): hint (a hinted conditional branch ends each block of N rows), indirect (an indirect branch with a
+// list of four labels does), atomic (an atomic load or store), stack (a frame's stack save, an alloca or a stack
+// restore), fence, or abi (a call that passes a record in memory).
 // Pin the optimized executable to one CPU on the approved host under its shared benchmark lock for target results.
 
 #include <stdint.h>
@@ -38,6 +42,33 @@ static const char* const ir_benchmark_names[IR_BENCHMARK_VARIANT_COUNT] = {
     "verify",
     "uses",
     "cfg",
+};
+
+typedef enum IrBenchmarkRows
+{
+    IR_BENCHMARK_ROWS_COMMON,
+    IR_BENCHMARK_ROWS_HINT,
+    IR_BENCHMARK_ROWS_INDIRECT,
+    IR_BENCHMARK_ROWS_ATOMIC,
+    IR_BENCHMARK_ROWS_STACK,
+    IR_BENCHMARK_ROWS_FENCE,
+    IR_BENCHMARK_ROWS_ABI,
+    IR_BENCHMARK_ROWS_COUNT,
+} IrBenchmarkRows;
+
+static const char* const ir_benchmark_rows_names[IR_BENCHMARK_ROWS_COUNT] = {
+    "common",
+    "hint",
+    "indirect",
+    "atomic",
+    "stack",
+    "fence",
+    "abi",
+};
+
+enum
+{
+    IR_BENCHMARK_LIST_LABELS = 4,
 };
 
 typedef struct IrBenchmarkSample IrBenchmarkSample;
@@ -152,6 +183,189 @@ static IrError ir_benchmark_generate(Arena* memory, uint32_t count, IrFunction* 
             {
                 function->op[i] = IR_BR;
                 function->a[i] = block + 1;
+            }
+            else
+            {
+                const uint8_t op = operations[i % 8];
+                function->op[i] = op;
+                function->type[i] = IR_I64;
+                function->a[i] = previous;
+                if (op != IR_NEG && op != IR_COPY)
+                {
+                    function->b[i] = 0;
+                }
+                previous = i;
+            }
+        }
+    }
+    return error;
+}
+
+// The common function with one row in every `period` of a kind the verifier's batches leave (--rows). Row 1 is the
+// value those rows read: a condition for the hinted branches, a pointer for the indirect branches, the atomic
+// accesses and the calls' record. The two branch kinds end each block of `period` rows, the others take the place of
+// a common row in blocks of 32. A function too short for row 1 and a terminator has none.
+static IrError ir_benchmark_generate_rows(Arena* memory, uint32_t count, IrBenchmarkRows rows, uint32_t period, IrFunction* function)
+{
+    const bool branches = rows == IR_BENCHMARK_ROWS_HINT || rows == IR_BENCHMARK_ROWS_INDIRECT;
+    const uint32_t block_rows = branches ? (period < 4 ? 4 : period) : BUSTER_IR_BENCHMARK_BLOCK_INSTRUCTIONS;
+    const uint32_t blocks = (count + block_rows - 1) / block_rows;
+    const bool placed = count >= 4;
+    const uint32_t calls = rows == IR_BENCHMARK_ROWS_ABI && placed ? count / period + 1 : 0;
+    const bool listed = rows == IR_BENCHMARK_ROWS_INDIRECT && placed;
+    const IrSizes sizes = {
+        .instruction_count = count,
+        .block_count = blocks,
+        .parameter_count = 1,
+        .extra_count = listed ? (uint64_t)(blocks - 1) * IR_BENCHMARK_LIST_LABELS : calls != 0 ? 2 : 0,
+        .label_count = listed ? blocks - 1 : 0,
+        .call_count = calls,
+        .call_type_count = calls != 0 ? 2 : 0,
+        .abi_call_count = calls != 0,
+        .passed_count = calls != 0 ? 2 : 0,
+    };
+    const IrError error = ir_create(memory, &sizes, function);
+    if (error == IR_OK)
+    {
+        function->result_type = IR_I64;
+        function->parameter_types[0] = IR_I64;
+        function->symbol_count = 2;
+        for (uint32_t block = 0; block < blocks; block += 1)
+        {
+            function->block_offsets[block] = block * block_rows;
+        }
+        function->block_offsets[blocks] = count;
+        for (uint32_t label = 0; listed && label + 1 < blocks; label += 1)
+        {
+            function->labels[label] = label + 1;
+            for (uint32_t entry = 0; entry < IR_BENCHMARK_LIST_LABELS; entry += 1)
+            {
+                function->extra[label * IR_BENCHMARK_LIST_LABELS + entry] = label;
+            }
+        }
+        if (calls != 0)
+        {
+            function->extra[0] = 1;
+            function->extra[1] = 0;
+            function->call_types[0] = IR_PTR;
+            function->call_types[1] = IR_I64;
+            function->abi_calls[0].passed = 0;
+            function->passed[0].size = 24;
+            for (uint32_t call = 0; call < calls; call += 1)
+            {
+                function->calls[call] = (IrCall){
+                    .argument_first = 0,
+                    .argument_count = 2,
+                    .type_first = 0,
+                    .parameter_count = 2,
+                    .result_type = IR_I64,
+                    .abi = 1,
+                };
+            }
+        }
+        function->op[0] = IR_PARAM;
+        function->type[0] = IR_I64;
+        function->a[0] = 0;
+        const uint8_t operations[8] = {
+            IR_ADD,
+            IR_XOR,
+            IR_MUL,
+            IR_SUB,
+            IR_AND,
+            IR_OR,
+            IR_NEG,
+            IR_COPY,
+        };
+        const uint8_t order = (uint8_t)(BUSTER_IR_ATOMIC | (5u << BUSTER_IR_ORDER_SHIFT));
+        uint32_t previous = 0;
+        uint32_t placed_rows = 0;
+        for (uint32_t i = 1; i < count; i += 1)
+        {
+            const uint32_t block = i / block_rows;
+            const bool uncommon = placed && !branches && i % period == period - 1;
+            if (i + 1 == count)
+            {
+                function->op[i] = IR_RET;
+                function->a[i] = previous;
+            }
+            else if (i + 1 == function->block_offsets[block + 1])
+            {
+                if (rows == IR_BENCHMARK_ROWS_HINT && placed)
+                {
+                    function->op[i] = IR_CBR;
+                    function->flags[i] = BUSTER_IR_BRANCH_PREDICTABLE;
+                    function->a[i] = 1;
+                    function->b[i] = block + 1;
+                    function->c[i] = block + 1;
+                }
+                else if (listed)
+                {
+                    function->op[i] = IR_BR_INDIRECT;
+                    function->a[i] = 1;
+                    function->b[i] = block * IR_BENCHMARK_LIST_LABELS;
+                    function->c[i] = IR_BENCHMARK_LIST_LABELS;
+                }
+                else
+                {
+                    function->op[i] = IR_BR;
+                    function->a[i] = block + 1;
+                }
+            }
+            else if (i == 1 && placed && rows == IR_BENCHMARK_ROWS_HINT)
+            {
+                function->op[i] = IR_ICMP;
+                function->type[i] = IR_I1;
+                function->a[i] = 0;
+                function->b[i] = 0;
+                function->c[i] = IR_EQ;
+            }
+            else if (i == 1 && placed && (listed || rows == IR_BENCHMARK_ROWS_ATOMIC || rows == IR_BENCHMARK_ROWS_ABI))
+            {
+                function->op[i] = IR_INTTOPTR;
+                function->type[i] = IR_PTR;
+                function->a[i] = 0;
+            }
+            else if (uncommon && rows == IR_BENCHMARK_ROWS_FENCE)
+            {
+                function->op[i] = IR_FENCE;
+                function->a[i] = BUSTER_IR_FENCE_SEQ_CST;
+            }
+            else if (uncommon && rows == IR_BENCHMARK_ROWS_STACK)
+            {
+                const uint32_t which = placed_rows % 3;
+                function->op[i] = which == 0 ? IR_STACK_SAVE : which == 1 ? IR_ALLOCA : IR_STACK_RESTORE;
+                function->type[i] = which == 0 ? IR_I64 : which == 1 ? IR_PTR : IR_VOID;
+                if (which == 0)
+                {
+                    function->flags[i] = BUSTER_IR_STACK_SAVE_FRAME;
+                }
+                else
+                {
+                    function->a[i] = previous;
+                }
+                placed_rows += 1;
+            }
+            else if (uncommon && rows == IR_BENCHMARK_ROWS_ATOMIC)
+            {
+                const bool load = placed_rows % 2 == 0;
+                function->op[i] = load ? IR_LOAD : IR_STORE;
+                function->type[i] = load ? IR_I64 : IR_VOID;
+                function->flags[i] = order;
+                function->alignment_log2[i] = 3;
+                function->a[i] = 1;
+                if (!load)
+                {
+                    function->b[i] = previous;
+                }
+                placed_rows += 1;
+            }
+            else if (uncommon && rows == IR_BENCHMARK_ROWS_ABI)
+            {
+                function->op[i] = IR_CALL;
+                function->type[i] = IR_I64;
+                function->a[i] = 1;
+                function->b[i] = placed_rows;
+                placed_rows += 1;
             }
             else
             {
@@ -333,7 +547,25 @@ static IrBenchmarkSample ir_benchmark_sample(const IrFunction* function, IrBench
     return sample;
 }
 
-static bool ir_benchmark_case(uint32_t instructions, uint32_t passes, uint32_t selected)
+// A --rows function is only verified and its derived arrays built: the accounting above is the common function's.
+static bool ir_benchmark_validate_rows(const IrFunction* function, Arena* derived, Arena* scratch, uint64_t* cfg_bytes, uint64_t* use_bytes)
+{
+    const uint64_t derived_mark = derived->length;
+    const uint64_t scratch_mark = scratch->length;
+    IrCfg cfg = { 0 };
+    IrUses uses = { 0 };
+    const bool valid = ir_verify(function, scratch, 0).error == IR_OK && ir_build_cfg(function, derived, scratch, &cfg) == IR_OK && ir_build_uses(function, derived, scratch, &uses) == IR_OK;
+    if (valid)
+    {
+        *cfg_bytes = cfg.arena_bytes;
+        *use_bytes = uses.arena_bytes;
+    }
+    arena_pop_to(scratch, scratch_mark);
+    arena_pop_to(derived, derived_mark);
+    return valid;
+}
+
+static bool ir_benchmark_case(uint32_t instructions, uint32_t passes, uint32_t selected, IrBenchmarkRows rows, uint32_t period)
 {
     // Virtual reservations are bounds, not readable padding. Each operation still allocates its own exact columns.
     const uint64_t capacity = (uint64_t)instructions * 256 + (1u << 20);
@@ -343,10 +575,10 @@ static bool ir_benchmark_case(uint32_t instructions, uint32_t passes, uint32_t s
     IrFunction function = { 0 };
     uint64_t cfg_bytes = 0;
     uint64_t use_bytes = 0;
-    bool valid = ir_benchmark_generate(&memory, instructions, &function) == IR_OK;
+    bool valid = (rows == IR_BENCHMARK_ROWS_COMMON ? ir_benchmark_generate(&memory, instructions, &function) : ir_benchmark_generate_rows(&memory, instructions, rows, period, &function)) == IR_OK;
     if (valid)
     {
-        valid = ir_benchmark_validate(&function, &derived, &scratch, &cfg_bytes, &use_bytes);
+        valid = rows == IR_BENCHMARK_ROWS_COMMON ? ir_benchmark_validate(&function, &derived, &scratch, &cfg_bytes, &use_bytes) : ir_benchmark_validate_rows(&function, &derived, &scratch, &cfg_bytes, &use_bytes);
     }
     if (!valid)
     {
@@ -392,6 +624,10 @@ static bool ir_benchmark_case(uint32_t instructions, uint32_t passes, uint32_t s
     if (valid)
     {
         printf("\nfunction: %u instructions, %u blocks; instruction columns: %" PRIu64 " bytes\n", instructions, function.block_count, (uint64_t)instructions * 16);
+        if (rows != IR_BENCHMARK_ROWS_COMMON)
+        {
+            printf("rows: %s, one in every %u\n", ir_benchmark_rows_names[rows], period);
+        }
         printf("arena bytes: core=%" PRIu64 " (%.3f/instruction), cfg=%" PRIu64 ", uses=%" PRIu64 "; core+cfg+uses=%" PRIu64 "\n", function.arena_bytes, (double)function.arena_bytes / instructions, cfg_bytes, use_bytes, function.arena_bytes + cfg_bytes + use_bytes);
         printf("%-8s %14s %16s %18s %20s %12s\n", "path", "ns/function", "ns/instruction", "M instructions/s", "TSC ticks/instruction", "repetitions");
         for (uint32_t variant = 0; variant < IR_BENCHMARK_VARIANT_COUNT; variant += 1)
@@ -419,6 +655,8 @@ static int run_ir_benchmark(int argc, char** argv)
     uint32_t instructions = BUSTER_IR_BENCHMARK_INSTRUCTIONS;
     uint32_t passes = BUSTER_IR_BENCHMARK_PASSES;
     uint32_t selected = (1u << IR_BENCHMARK_VARIANT_COUNT) - 1;
+    IrBenchmarkRows rows = IR_BENCHMARK_ROWS_COMMON;
+    uint32_t period = BUSTER_IR_VECTOR_COUNT;
     bool valid = true;
     for (int i = 0; valid && i < argc; i += 1)
     {
@@ -445,6 +683,24 @@ static int run_ir_benchmark(int argc, char** argv)
             }
             valid = selected != 0;
         }
+        else if (strcmp(argv[i], "--rows") == 0 && i + 1 < argc)
+        {
+            i += 1;
+            rows = IR_BENCHMARK_ROWS_COUNT;
+            for (uint32_t kind = 0; kind < IR_BENCHMARK_ROWS_COUNT; kind += 1)
+            {
+                if (strcmp(argv[i], ir_benchmark_rows_names[kind]) == 0)
+                {
+                    rows = (IrBenchmarkRows)kind;
+                }
+            }
+            valid = rows != IR_BENCHMARK_ROWS_COUNT;
+        }
+        else if (strcmp(argv[i], "--every") == 0 && i + 1 < argc)
+        {
+            i += 1;
+            valid = ir_benchmark_number(argv[i], 1, BUSTER_IR_BENCHMARK_BLOCK_INSTRUCTIONS, &period);
+        }
         else
         {
             valid = false;
@@ -452,8 +708,8 @@ static int run_ir_benchmark(int argc, char** argv)
     }
     if (!valid)
     {
-        fprintf(stderr, "usage: benchmark-ir [--instructions N] [--passes N] [--only verify|uses|cfg]\n");
-        fprintf(stderr, "  instructions: 2..%u; passes: 1..%u\n", BUSTER_IR_BENCHMARK_MAX_INSTRUCTIONS, BUSTER_IR_BENCHMARK_MAX_PASSES);
+        fprintf(stderr, "usage: benchmark-ir [--instructions N] [--passes N] [--only verify|uses|cfg] [--rows hint|indirect|atomic|stack|fence|abi [--every N]]\n");
+        fprintf(stderr, "  instructions: 2..%u; passes: 1..%u; every: 1..%u\n", BUSTER_IR_BENCHMARK_MAX_INSTRUCTIONS, BUSTER_IR_BENCHMARK_MAX_PASSES, BUSTER_IR_BENCHMARK_BLOCK_INSTRUCTIONS);
     }
 #ifndef __OPTIMIZE__
     fprintf(stderr, "benchmark-ir: an optimized build is required; unoptimized timings are not reported\n");
@@ -464,10 +720,10 @@ static int run_ir_benchmark(int argc, char** argv)
         printf("benchmark-ir: synthetic integer/control-flow functions, %u passes; each sample >= 2 ms\n", passes);
         printf("No corpus bytes/source-token measurement; TSC ticks are not core cycles. Pin to one CPU for measurements.\n");
         const uint32_t small = instructions < BUSTER_IR_BENCHMARK_BLOCK_INSTRUCTIONS ? instructions : BUSTER_IR_BENCHMARK_BLOCK_INSTRUCTIONS;
-        valid = ir_benchmark_case(small, passes, selected);
+        valid = ir_benchmark_case(small, passes, selected, rows, period);
         if (valid && instructions != small)
         {
-            valid = ir_benchmark_case(instructions, passes, selected);
+            valid = ir_benchmark_case(instructions, passes, selected, rows, period);
         }
     }
     return valid ? 0 : 1;

@@ -127,6 +127,7 @@ struct CTapeRequest
     uint8_t raw_strings;             // raw string literals (#3600): 1 their R and LR forms (GNU's modes from C99, as the full
                                      // pipeline's pp_raw_strings), 2 also u8R, uR and UR (from C11); a unit with one leaves
     bool quiet;                      // -w (suppress warnings)
+    bool freestanding;               // -ffreestanding: no hosted main, whose -Wmain the full pipeline then doesn't give (#4383)
     bool release;                    // release arenas before return (false for terminal CLI exit)
     bool avoid_huge_pages;           // busy host (#672/#1561): advise MADV_NOHUGEPAGE to avoid 8-core THP lock contention
     uint8_t huge_way;                // cached THP mode from arena_page_policy (0: probe, 1: ask, 2: plain fresh mmap)
@@ -147,6 +148,12 @@ struct CTapeRequest
     // The full pipeline's answer to a feature query on a name as written (CTapeQuery, #3577); NULL refuses them all.
     uint32_t (*feature_query)(void* context, uint32_t query, const uint8_t* name, uint32_t length);
     void* feature_context;
+    // A library function's builtin prototype (#4383), of feature_context: where `name` is a C library function that
+    // clang makes a builtin of the unit (its builtin table's row of the name with attribute f, which the unit's language
+    // and options enable), that row's type descriptor (`*length` letters, none for a row without a type), with
+    // `*unchecked` where the row has attribute T (a declaration whose prototype names a type the unit hasn't declared
+    // goes unchecked); NULL for any other name. NULL: no name is one, and the path checks no declaration against one.
+    const char* (*library_prototype)(void* context, const uint8_t* name, uint32_t length, uint32_t* descriptor_length, bool* unchecked);
     // The check of target features (#3820), of feature_context: whether a function whose target
     // attribute's string is `callee` (NULL: one without) holds only features one whose string is `caller` (NULL:
     // likewise) holds, as code generation's check reads them (check_target_feature_text_map). NULL: never.

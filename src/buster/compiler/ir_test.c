@@ -534,13 +534,36 @@ static void ir_test_uncommon_rules(IrTestTally* tally, Arena* memory, Arena* scr
             function.type[96] = IR_TYPE_COUNT;
             ir_test_broken(tally, &function, scratch, &function.extra[20 + 19], 4, 96, 89, "a call argument of a type past the last was accepted");
             function.type[96] = IR_VOID;
-            // The call with ABI records, with no result in memory: its arguments' rule is the exact check's still.
+            // The call with ABI records, with no result in memory: it has no c, and its arguments' records still hold.
             function.abi_calls[0].result_size = 0;
             function.c[90] = none;
             ir_test_expect(tally, ir_verify(&function, scratch, NULL).error == IR_OK, "a call with ABI records and no result in memory was refused");
             ir_test_broken(tally, &function, scratch, &function.extra[40 + 17], 4, 71, 90, "an integer passed in memory, by a call with no result in memory, was accepted");
             function.abi_calls[0].result_size = 12;
             function.c[90] = 70;
+            // An integer passed in memory, at each of the call's first 17 arguments: their records' sizes are read 16 at
+            // a time, each from its place in three vectors (ir_passed_sizes). Then with the records' locations zero, so
+            // that a size read from another record's dwords is none; and as the last argument of a call of 1 to 17,
+            // whose record is the last dword the vectors' masks keep.
+            for (uint32_t k = 0; k < 17; k += 1)
+            {
+                ir_test_broken(tally, &function, scratch, &function.passed[k].size, 4, 16, 90, "an integer passed in memory, by its record alone, was accepted");
+            }
+            for (uint32_t k = 0; k < 18; k += 1)
+            {
+                function.passed[k].location.kind = 0;
+            }
+            for (uint32_t k = 0; k < 17; k += 1)
+            {
+                ir_test_broken(tally, &function, scratch, &function.passed[k].size, 4, 16, 90, "an integer passed in memory, among records without locations, was accepted");
+                function.calls[2].argument_count = k + 1;
+                ir_test_broken(tally, &function, scratch, &function.passed[k].size, 4, 16, 90, "an integer passed in memory, a call's last argument, was accepted");
+                function.calls[2].argument_count = 18;
+            }
+            for (uint32_t k = 0; k < 18; k += 1)
+            {
+                function.passed[k].location.kind = k < 17 ? BUSTER_ABI_LOCATION_REGISTERS : BUSTER_ABI_LOCATION_STACK;
+            }
             ir_test_expect(tally, ir_verify(&function, scratch, NULL).error == IR_OK, "the uncommon rules' fixture was restored");
         }
     }
