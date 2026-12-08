@@ -174,6 +174,11 @@ typedef enum TapeKind
     TAPE_PRAGMA_LOOP,      // #pragma clang loop: data its hints (tape_loop_hints_combine); a loop must follow (#3820)
     TAPE_PRAGMA_WEAK,      // #pragma weak: data the name's identifier, or the alias's where TAPE_PRAGMA_WEAK_ALIAS follows (#4248)
     TAPE_PRAGMA_WEAK_ALIAS, // after TAPE_PRAGMA_WEAK, for #pragma weak ALIAS = TARGET: data the target's identifier
+    TAPE_PRAGMA_FP,        // a floating-point pragma (STDC's, clang fp, float_control): data what it sets, BUSTER_TAPE_FP_*
+                           // (front_pragma_fp, tape_cc_pragma_fp; #4248)
+    TAPE_PRAGMA_NONNULL,   // #pragma clang assume_nonnull: data 1 for begin, 0 for end (front_pragma_nonnull; #4248)
+    TAPE_PRAGMA_VISIBILITY, // #pragma GCC visibility: data the pushed BUSTER_TAPE_VISIBILITY_*, or 0 for a pop
+                           // (front_pragma_visibility, tape_cc_pragma_visibility; #4248)
     TAPE_RAW_BYTES,        // data: index into Tape.raw_bytes; comma-terminated 0x00..0xff byte-array run (#3743)
     TAPE_RAW_FUNC,         // data: index into Tape.raw_funcs; deferred system-header static inline nodebug fn (#3743)
     TAPE_INT_PATTERN,      // data: the value, as TAPE_INT's, of a hexadecimal, octal or binary int at a narrower type's
@@ -192,12 +197,12 @@ _Static_assert(TAPE_KIND_COUNT <= TAPE_FRONT_FIRST, "the public kinds fit below 
 // Whether a kind is an int constant's, its value the token's data: a TAPE_INT or a TAPE_INT_PATTERN.
 #define BUSTER_TAPE_KIND_INT(kind) ((kind) == TAPE_INT || (kind) == TAPE_INT_PATTERN)
 
-// #pragma clang loop's hints, three bits for each of its seven categories (vectorize, interleave, unroll,
-// unroll_and_jam, distribute, vectorize_predicate, pipeline): bit 3c a state given (enable, disable, ...), 3c + 1 a
+// #pragma clang loop's hints, three bits for each of its eight categories (vectorize, interleave, unroll,
+// unroll_and_jam, distribute, vectorize_predicate, pipeline, licm): bit 3c a state given (enable, disable, ...), 3c + 1 a
 // count, 3c + 2 the state disable. Two sets of one loop's hints joined: clang's error where a category's state or count
 // comes twice (duplicate directives), or a state and a count together where the category is unroll's or
 // unroll_and_jam's or the state is disable (incompatible directives). `refused` says so (#3820).
-#define BUSTER_TAPE_LOOP_STATES 0x49249u
+#define BUSTER_TAPE_LOOP_STATES 0x249249u
 static inline uint32_t tape_loop_hints_combine(uint32_t a, uint32_t b, bool* refused)
 {
     const uint32_t joined = a | b;
@@ -210,6 +215,28 @@ static inline uint32_t tape_loop_hints_combine(uint32_t a, uint32_t b, bool* ref
     return joined;
 }
 _Static_assert(TAPE_STAR_ASSIGN - TAPE_STAR == TAPE_PIPE_ASSIGN - TAPE_PIPE, "the compound assignments follow the binary operators' order");
+
+// A TAPE_PRAGMA_FP token's data (#4248): what the pragma sets. The environment's access (FENV_ACCESS) and the exceptions'
+// strictness (clang fp exceptions, float_control except) each with a bit that says it is set and one with its value;
+// the evaluation method (clang fp eval_method: double or extended, neither for source) with a bit that says it is set;
+// float_control's push and pop. A pragma of none of these (contraction, the complex range, precise on) is a token for
+// its place alone. The generator's state (tape_cc_fp_runtime, tape_cc_fp_eval) keeps the values' bits, in a byte.
+// A TAPE_PRAGMA_VISIBILITY token's data (#4248): the visibility pushed (internal is hidden's in the object, as clang
+// writes it), 0 for a pop.
+#define BUSTER_TAPE_VISIBILITY_DEFAULT 1u
+#define BUSTER_TAPE_VISIBILITY_HIDDEN 2u
+#define BUSTER_TAPE_VISIBILITY_PROTECTED 3u
+
+#define BUSTER_TAPE_FP_SET_ENV 0x01u
+#define BUSTER_TAPE_FP_ENV 0x02u
+#define BUSTER_TAPE_FP_SET_STRICT 0x04u
+#define BUSTER_TAPE_FP_STRICT 0x08u
+#define BUSTER_TAPE_FP_PUSH 0x10u
+#define BUSTER_TAPE_FP_POP 0x20u
+#define BUSTER_TAPE_FP_EVAL_DOUBLE 0x40u
+#define BUSTER_TAPE_FP_EVAL_EXTENDED 0x80u
+#define BUSTER_TAPE_FP_EVAL (BUSTER_TAPE_FP_EVAL_DOUBLE | BUSTER_TAPE_FP_EVAL_EXTENDED)
+#define BUSTER_TAPE_FP_SET_EVAL 0x100u
 
 // A kind's spelling, for dumps and tests (a keyword's first spelling; a class's name in angle brackets).
 static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
@@ -327,6 +354,9 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_PRAGMA_LOOP] = "#pragma clang loop",
     [TAPE_PRAGMA_WEAK] = "#pragma weak",
     [TAPE_PRAGMA_WEAK_ALIAS] = "#pragma weak's target",
+    [TAPE_PRAGMA_FP] = "#pragma STDC FENV_ACCESS",
+    [TAPE_PRAGMA_NONNULL] = "#pragma clang assume_nonnull",
+    [TAPE_PRAGMA_VISIBILITY] = "#pragma GCC visibility",
     [TAPE_RAW_BYTES] = "<raw-bytes>",
     [TAPE_RAW_FUNC] = "<raw-func>",
     [TAPE_INT_PATTERN] = "<int>",
