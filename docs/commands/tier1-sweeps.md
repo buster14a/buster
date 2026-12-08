@@ -19,7 +19,8 @@ before, and `--tier1-sweeps=none` says so.
 ./build/compiler measure-tier1-programs --variant --tier1-sweeps=back ...
 ```
 
-The option needs `--tier1` and takes `none` or `back`. Selection is
+The option needs `--tier1` and takes `none` or `back` (and `back:FIRST-LAST:MASK`,
+[a prototype's aid](#finding-a-difference)). Selection is
 unchanged: the sweeps read the plan `tier1_select_plan_verified` builds, and
 write the records, branch columns, references, labels and frame the CFG
 consumer writes, so everything after them (the frame's check, branch sizing,
@@ -29,17 +30,30 @@ the encoder, the unwind tables) is the same.
 
 `tier1_sweep.c`'s header has the algorithm. In short:
 
+- **The order**, from the CFG alone: the blocks in reverse postorder, and each
+  block's estimated frequency (the entry's flow split evenly at each branch,
+  times eight for each loop around a block).
 - **A backward pass** finds the global values' live-in blocks by walking from
   each use to its definition (SSA needs no fixed point), then scans each block
   from its end for every use's next use, the first uses of the values live into
-  it, the values whose range crosses a call, and each value's hint: the
-  register its first use wants (a call's argument's, a return's).
-- **A forward pass** visits the blocks in reverse postorder and allocates as it
+  it, the values whose range crosses a call, each value's weight (its uses'
+  blocks' frequencies summed), its hint (the register a call's argument or a
+  return wants it in) and the phi that reads it along an edge.
+- **A forward pass** visits the blocks in that order and allocates as it
   emits: a node's operands are loaded where they are not in registers, the
   value whose next use is farthest is evicted, and the result takes its hint,
-  a dying operand's register, or a free one. A block starts from its first
-  emitted predecessor's registers; the others conform by a parallel move on
-  their edge.
+  its phi's register, a dying operand's, or a free one. A block starts from
+  its first emitted predecessor's registers; the others conform by a parallel
+  move on their edge.
+- **Callee-saved registers go by weight.** A value that lives across a call
+  asks for one where the frame saves a free one already or its uses weigh more
+  than a register's save and restore; where none is free it takes the lightest
+  holder's if it weighs twice as much. A parameter that asks for one moves
+  there at the entry.
+- **The loop rule.** Into a loop that calls on most of its turns, a value in a
+  register the calls clobber that is read less than once a turn starts in its
+  slot and is loaded where a turn reads it, instead of on every edge back to
+  the header.
 - **Stores are lazy.** A value is stored where a path first puts it out of its
   register, and which slots hold their values is the path's state (a bit a
   global value, a block's row copied from its first predecessor). A value put
@@ -48,7 +62,8 @@ the encoder, the unwind tables) is the same.
   times eight for each loop around a block), is stored once after its
   definition instead.
 - **Constants, symbols' and frame objects' addresses** and short chains from
-  them are recomputed where they are read: no register between uses, no slot.
+  them are recomputed where they are read: no register between uses, no slot,
+  and no liveness across blocks.
 - **The finish** plans the frame from the slots used, patches the places, and
   makes one copy that inserts the prologue, the late stores and the epilogues.
 
@@ -67,7 +82,7 @@ tier1-sweeps  functions=N  taken=N  refused.option=  refused.abi-records=  refus
 | `option` | `--verify` (the allocation and code certificates), `-g` (source rows), a probed stack |
 | `abi-records` | a by-value aggregate parameter or result, or a parameter the convention places in neither a register nor the stack |
 | `variadic-definition` | it is a variadic function's definition |
-| `type` | a value that is not an integer, a pointer, a `float` or a `double` (long double, 128-bit integers, vectors, masks) |
+| `type` | a value that is not an integer, a pointer, a `float` or a `double` (long double, 128-bit integers, vectors, masks); the 16-byte vectors of a large aggregate's copy are taken [on request](#finding-a-difference) |
 | `rule` | a selection rule outside the sweeps' list |
 | `operation` | a switch, the dynamic stack, a vector operation, an asm result, a row or body call |
 | `entry-predecessors` | its entry block is a loop's header |
@@ -77,10 +92,36 @@ tier1-sweeps  functions=N  taken=N  refused.option=  refused.abi-records=  refus
 | `symbol-access` | a thread-local symbol's address |
 
 `failed` must be 0: `test-c-testsuite --tier1-sweeps` and the driver's test
-fail on any other count. With `BUSTER_TIER1_SWEEP_TRACE=1` in the environment
-a failure prints the function's body index, the node and the line of
-`tier1_sweep.c` that found it (`=2` also prints the function's IR): a
-prototype's aid, which leaves with the option's default.
+fail on any other count.
+
+## Finding a difference
+
+Two aids of the prototype, which leave with the option's default:
+
+- `BUSTER_TIER1_SWEEP_TRACE=1` in the environment prints, for a failure, the
+  function's body index, the node and the line of `tier1_sweep.c` that found
+  it; `=2` also prints the function's IR; `=3` prints each refusal instead,
+  with the node, operation and type that refused the function.
+- `--tier1-sweeps=back:FIRST-LAST:MASK` gives the sweeps the bodies FIRST to
+  LAST alone (the others are counted as `refused.option`) with the parts of
+  the hexadecimal MASK changed, so that a wrong program or a slower one is
+  bisected to a body and to a part without a rebuild
+  (`back:0-16777215:0` is `back`):
+
+| bit | part |
+| --- | --- |
+| `01` | off: a definition's taking of a lighter holder's callee-saved register |
+| `02` | off: the loop rule |
+| `04` | off: the weights (a value that lives across a call asks for a callee-saved register whatever it weighs) |
+| `08` | off: the stores where a value is first put out (each is stored after its definition) |
+| `10` | off: a definition into the register its phi has |
+| `20` | **on**: the 16-byte vectors of aggregates' copies |
+
+The vectors' bit is the one part that is off without it. With it the sweeps
+take `sqlite3VdbeExec` and 12 more of `sqlite3.c`'s functions, and
+`sqlite3VdbeExec`'s code then runs 14% more instructions on speedtest1 than
+the CFG consumer's (*desktop*, #4410): until that is understood they stay
+refused.
 
 `--tier1-function-work` adds `sweeps=taken`, a refusal's name or `failed` to
 each function's line, so that the `emit` part can be summed over the functions
@@ -94,7 +135,9 @@ the sweeps took and compared with the same functions' without the option
   fixed-register rules, stack arguments, rotating phis, register pressure
   around a call in a loop, a jump table, computed gotos and conversions, and
   the labels fixture, each built with `back` and run against clang -O0's
-  build; the report's counts.
+  build; the report's counts; `back:0-0:0`'s one body; and a fixture of large
+  aggregates' copies, refused by type without the vectors' bit and built and
+  run with it.
 - `test-c-testsuite --tier1 --tier1-sweeps`: every program compiled with
   `--tier1-sweeps=back` in `--verify`'s place (the sweeps refuse `--verify`),
   run, and with `--cross-check` linked from its object; the report adds how

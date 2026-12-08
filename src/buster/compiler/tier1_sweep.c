@@ -7,25 +7,37 @@
 // Tier1SweepRefusal), and its caller compiles it by tier1_emit_function_cfg on the same plan. Include after
 // tier1_emit.c.
 //
+// The order (tier1_sweep_order), from the CFG alone: the blocks in reverse postorder, so that every block but a loop's
+// header starts after its predecessors, a block's fall-through successor visited last so that it follows; and each
+// block's frequency, an estimate: the entry's flow split evenly at each branch, times eight for each loop around a
+// block, a retreating edge's target being a header and its loop the order's interval to its last latch.
+//
 // The backward pass (tier1_sweep_liveness):
 //   - A value is a selected node with a result. One read outside its block, or by a phi from another block, is
 //     global: its live-in blocks are found by walking predecessors from each such use up to its definition, as SSA
-//     allows without a fixed point, into one bit row a block.
+//     allows without a fixed point, into one bit row a block. A recomputed value (below) is never global.
 //   - Each block is then scanned from its end with the values live out of it: every effective use gets the position
 //     of its value's next use (in the block, at its end for a successor's phi, "far" for one that is only live out,
-//     or none), every definition its first use, each block the first uses of the values live into it, and each value
-//     whether a call lies inside its range (it then prefers a callee-saved register).
+//     or none), every definition its first use, each block the first uses of the values live into it, each value
+//     whether a call lies inside its range, its weight (its uses' blocks' frequencies summed), its hint (the register
+//     a call's argument or a return wants it in) and the phi that reads it along an edge.
 //
-// The forward pass (tier1_sweep_function), over the blocks in reverse postorder, so that every block but a loop's
-// header starts after its predecessors, a block's fall-through successor visited last so that it follows:
+// The forward pass (tier1_sweep_function), over the blocks in that order:
 //   - A value has one register from its definition until something evicts it. An evicted value is stored where it is
 //     first put out (tier1_sweep_save): a path that never puts it out pays nothing. Which slots hold their values is
 //     the path's state, one bit a global value, and a block's as it starts is its first predecessor's; another
 //     predecessor that has not stored a value the block expects in its slot stores it on its edge. A value put out
 //     where the code runs more often than its definition is stored once instead, right after its definition (a late
-//     record, placed in the finish), and its slot is right wherever it is live. The frequencies are an estimate from
-//     the order alone: the entry's flow split evenly at each branch, times eight for each loop around a block, a
-//     retreating edge's target being a header and its loop the order's interval to its last latch.
+//     record, placed in the finish), and its slot is right wherever it is live.
+//   - The callee-saved registers go by weight. A value that lives across a call asks for one where the frame saves a
+//     free one already or its weight is more than a register's save and restore; where none is free, a definition
+//     takes the lightest holder's if it weighs twice as much, and the holder moves to a register the calls clobber
+//     or to its slot (tier1_sweep_steal). A parameter that asks for one moves there at the entry. A value loaded
+//     back after a call takes none for its own sake.
+//   - The loop rule (tier1_sweep_enter): into a loop that calls on most of its turns (its calling blocks' frequency
+//     at least half its header's), a value in a register the calls clobber that lives across one and is read less
+//     than once a turn starts in its slot, and is loaded where a turn reads it; in its register it would be loaded
+//     again on every edge back to the header.
 //   - A constant, a frame object's address, a symbol's, and a short chain of copies and constant offsets from one are
 //     recomputed where they are read, by their own nodes' records into the register the reader wants: they take no
 //     register between their uses, no slot and no store.
@@ -35,8 +47,8 @@
 //     in its slot.
 //   - A node's operands are brought into registers where they aren't (a load from the slot, or the recomputation),
 //     evicting the value whose next use is farthest; its result takes the register its first use wants where that
-//     is free (a call's argument's, a return's: the backward pass's hints), else a dying operand's, else a free one
-//     of the kind its range asks for, else an eviction's. A call's arguments move by the existing sequence
+//     is free (a call's argument's, a return's: the backward pass's hints), else the register of the phi that reads
+//     it along an edge, else a dying operand's, else a free one of the kind it asks for, else an eviction's. A call's arguments move by the existing sequence
 //     (tier1_emit_call); the values live past it in caller-saved registers leave them, and none is loaded back until
 //     it is read. A fixed-register rule (a division, a shift by a register) empties its registers the same way.
 //   - Records are written by the existing rule expansion (tier1_select_holes, tier1_select_expand). A frame place is
@@ -50,7 +62,10 @@
 //
 // What it leaves to the CFG consumer, each refused by name: ABI records (by-value aggregates), variadic definitions,
 // the dynamic stack, long double, the 128-bit integers, vectors, masks, machine rows, asm bodies, an entry block with
-// predecessors, source rows (-g) and the certificates (--verify). Every pass here is ordered: #4336 has the argument.
+// predecessors, source rows (-g) and the certificates (--verify). The 16-byte vectors an aggregate's copy loads and
+// stores are written (16-byte slots, the vector class's forms at the target's encoding) and taken on request alone
+// (BUSTER_TIER1_SWEEP_WITH_VECTORS): with them the sweeps take sqlite3VdbeExec, whose code is then slower than the
+// CFG consumer's. Every pass here is ordered: #4336 has the argument.
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -77,6 +92,23 @@
 // A loop's estimated turns, as a shift, and the deepest nesting the estimate multiplies by.
 #define BUSTER_TIER1_SWEEP_LOOP_TURNS_SHIFT 3u
 #define BUSTER_TIER1_SWEEP_LOOP_DEPTH 20u
+// The weight past which a value that lives across calls is worth a callee-saved register the frame doesn't save yet
+// (its push and its pop, once a call of the function), and how many times a holder's weight a value's must be to take
+// its callee-saved register from it.
+#define BUSTER_TIER1_SWEEP_SAVE_WEIGHT 2.0f
+#define BUSTER_TIER1_SWEEP_STEAL_WEIGHT 2.0f
+// --tier1-sweeps=back:FIRST-LAST:MASK's parts (a prototype's aid, to find the part behind a difference). Turned off
+// by their bits: a definition's taking of a lighter holder's callee-saved register, the loop rule, the weights (a
+// value that lives across a call then asks for a callee-saved register whatever it weighs), the stores where a value
+// is first put out (each is then stored after its definition), and a definition into the register its phi has. Turned
+// on by its bit: the 16-byte vectors of aggregates' copies, whose functions are refused without it: with them the
+// sweeps take sqlite3VdbeExec, whose code then runs 14% more instructions than the CFG consumer's (#4410).
+#define BUSTER_TIER1_SWEEP_OFF_STEAL 0x01u
+#define BUSTER_TIER1_SWEEP_OFF_LOOP_RULE 0x02u
+#define BUSTER_TIER1_SWEEP_OFF_WEIGHTS 0x04u
+#define BUSTER_TIER1_SWEEP_OFF_LAZY_STORES 0x08u
+#define BUSTER_TIER1_SWEEP_OFF_PHI_HINTS 0x10u
+#define BUSTER_TIER1_SWEEP_WITH_VECTORS 0x20u
 
 #define BUSTER_TIER1_SWEEP_VALUE 0x01u
 #define BUSTER_TIER1_SWEEP_CROSSES 0x02u
@@ -198,10 +230,25 @@ struct Tier1Sweep
     uint32_t* home;
     uint32_t* anchor;
     uint8_t* def_register;
+    // By slot: whether it holds a 16-byte vector (a v4i32, which an aggregate's copy loads and stores), stored and
+    // loaded whole; `wide` where the function has one, whose vector class's temporary slot is then 16 bytes too; and
+    // the vector class's encoding at the plan's target (tier1_select_class_forms').
+    uint8_t* slot_wide;
+    bool wide;
+    uint32_t encoding;
     // By node: the register its first use wants it in (a call's argument's, a return's, or the one a two-address reader's
     // own first use wants), where `hint_at` is that use's node; UINT8_MAX for none.
     uint8_t* hint;
     uint32_t* hint_at;
+    // By node: its uses' blocks' frequencies summed, the measure of what its register is worth.
+    float* weight;
+    // By node: a phi that reads it along an edge out of a block (the last the backward pass saw), and by phi the
+    // register its block's entry state gives it, UINT8_MAX in its slot or before the state is set: a value is defined
+    // into its phi's register where that is free.
+    uint32_t* phi_of;
+    uint8_t* phi_register;
+    // The parts turned off (BUSTER_TIER1_SWEEP_OFF_*).
+    uint32_t off;
     // By effective use: its value's next use after it.
     uint32_t* use_next;
     // The global values: each one's number, the values by number, and each block's live-in row of `words` words.
@@ -220,6 +267,16 @@ struct Tier1Sweep
     // block's split evenly among them, times 2^BUSTER_TIER1_SWEEP_LOOP_TURNS_SHIFT for each loop around it. The loops are the
     // order's: a retreating edge's target is a header, and its loop the order's interval to its last latch.
     double* frequency;
+    // By block: whether it has a call (the backward pass's), and whether it is the header of a loop that calls on most
+    // of its turns: the calling blocks of its interval run, by the estimate, at least half as often as it does.
+    uint8_t* block_calls;
+    uint8_t* loop_calls;
+    // The sweep's order of the blocks from place `ordered` on (tier1_sweep_order), the blocks it reaches, and by header
+    // its loop's last place plus one.
+    uint32_t* order;
+    uint32_t ordered;
+    uint8_t* visited;
+    uint32_t* loop_end;
     // Each block's values live into it that it reads, with their first uses there.
     uint32_t* first_offsets;
     uint32_t* first_values;
@@ -307,7 +364,7 @@ static void tier1_sweep_patch(Tier1Sweep* s, uint32_t record, uint32_t kind, uin
 }
 
 // Whether the function is in the sweeps' slice, and why not.
-static Tier1SweepRefusal tier1_sweep_admit(const Tier1SelectPlan* plan, const IrCfg* cfg, const Tier1EmitOptions* options)
+static Tier1SweepRefusal tier1_sweep_admit(const Tier1SelectPlan* plan, const IrCfg* cfg, const Tier1EmitOptions* options, uint32_t off, uint32_t* refusing)
 {
     const IrFunction* function = plan->function;
     const uint32_t count = function->instruction_count;
@@ -338,7 +395,18 @@ static Tier1SweepRefusal tier1_sweep_admit(const Tier1SelectPlan* plan, const Ir
         const uint32_t type = function->type[node];
         const uint32_t op = function->op[node];
         const uint32_t rule = plan->covered[node] ? TIER1_RULE_NONE : plan->patterns[node].rule;
-        const bool typed = type == IR_VOID || type == IR_I1 || type == IR_I8 || type == IR_I16 || type == IR_I32 || type == IR_I64 || type == IR_PTR || type == IR_F32 || type == IR_F64;
+        // A 16-byte vector where it is an aggregate's copy alone (loaded, joined by a phi, and stored), where the mask
+        // asks for them (BUSTER_TIER1_SWEEP_WITH_VECTORS).
+        const bool scalar = type == IR_VOID || type == IR_I1 || type == IR_I8 || type == IR_I16 || type == IR_I32 || type == IR_I64 || type == IR_PTR || type == IR_F32 || type == IR_F64;
+        bool typed = scalar || (type == IR_V4I32 && (op == IR_LOAD || op == IR_PHI) && (off & BUSTER_TIER1_SWEEP_WITH_VECTORS) != 0);
+        if (plan->covered[node] == 0 && (op == IR_CALL || rule == TIER1_RULE_RETURN || rule == TIER1_RULE_FLOAT_RETURN))
+        {
+            for (uint32_t u = plan->effective_use_offsets[node]; u < plan->effective_use_offsets[node + 1]; u += 1)
+            {
+                const uint32_t value = plan->effective_use_values[u];
+                typed = typed && (value >= count || function->type[value] != IR_V4I32);
+            }
+        }
         const bool ruled = rule <= TIER1_RULE_DIVIDE_RECIPROCAL || rule == TIER1_RULE_JUMP_INDIRECT || rule == TIER1_RULE_LIFETIME ||
                            (rule >= TIER1_RULE_FLOAT_CONSTANT && rule <= TIER1_RULE_FLOAT_RETURN) || rule == TIER1_RULE_FENCE || rule == TIER1_RULE_MULTIPLY_HIGH ||
                            rule == TIER1_RULE_INTRINSIC || rule == TIER1_RULE_ATOMIC_RMW || rule == TIER1_RULE_FLOAT_CONVERT_LOAD || rule == TIER1_RULE_FLOAT_FMA_LOAD ||
@@ -351,6 +419,7 @@ static Tier1SweepRefusal tier1_sweep_admit(const Tier1SelectPlan* plan, const Ir
         const bool symbol = rule == TIER1_RULE_SYMBOL_ADDRESS && plan->patterns[node].immediate < options->symbol_count && options->symbol_access != NULL &&
                             options->symbol_access[plan->patterns[node].immediate] != BUSTER_TIER1_ACCESS_DIRECT && options->symbol_access[plan->patterns[node].immediate] != BUSTER_TIER1_ACCESS_GOT;
         refusal = !typed ? TIER1_SWEEP_TYPE : !ruled ? TIER1_SWEEP_RULE : !operated ? TIER1_SWEEP_OPERATION : symbol ? TIER1_SWEEP_SYMBOL : refusal;
+        *refusing = refusal != TIER1_SWEEP_TAKEN ? node : *refusing;
     }
     return refusal;
 }
@@ -377,7 +446,8 @@ static uint32_t tier1_sweep_phi_operand(const Tier1SelectPlan* plan, uint32_t ph
 }
 
 // The global values and their live-in rows: a use outside its value's block, or a phi's from another block, marks its
-// block's row and every predecessor's up to the definition's.
+// block's row and every predecessor's up to the definition's. A recomputed value is none: it is in no register as a
+// block starts, and its reader makes it again.
 static bool tier1_sweep_global_liveness(Tier1Sweep* s)
 {
     const IrFunction* function = s->function;
@@ -402,7 +472,7 @@ static bool tier1_sweep_global_liveness(Tier1Sweep* s)
                 {
                     const uint32_t value = function->extra[first + 2 * k + 1];
                     const uint32_t from = function->extra[first + 2 * k];
-                    if (value < count && plan->covered[value] == 0 && instruction_blocks[value] != from && s->global_ids[value] == BUSTER_TIER1_SWEEP_NONE)
+                    if (value < count && plan->covered[value] == 0 && instruction_blocks[value] != from && (s->flags[value] & BUSTER_TIER1_SWEEP_RECOMPUTED) == 0)
                     {
                         s->global_ids[value] = 0;
                     }
@@ -411,7 +481,7 @@ static bool tier1_sweep_global_liveness(Tier1Sweep* s)
             for (uint32_t u = plan->effective_use_offsets[node]; u < plan->effective_use_offsets[node + 1]; u += 1)
             {
                 const uint32_t value = plan->effective_use_values[u];
-                if (value < count && instruction_blocks[value] != block && s->global_ids[value] == BUSTER_TIER1_SWEEP_NONE)
+                if (value < count && instruction_blocks[value] != block && (s->flags[value] & BUSTER_TIER1_SWEEP_RECOMPUTED) == 0)
                 {
                     s->global_ids[value] = 0;
                 }
@@ -507,6 +577,148 @@ static bool tier1_sweep_recomputable(const Tier1SelectPlan* plan, uint32_t node)
     return leaf && (rule == TIER1_RULE_CONSTANT || rule == TIER1_RULE_FLOAT_CONSTANT || rule == TIER1_RULE_STACK_ADDRESS || rule == TIER1_RULE_SYMBOL_ADDRESS || rule == TIER1_RULE_ADDRESS);
 }
 
+// The blocks' order and their frequencies, from the CFG alone. The order is a reverse postorder, so that each block but
+// a loop's header starts after every predecessor, a block's fall-through successor visited last so that it follows it;
+// the blocks nothing reaches come after, in the layout's order (`visited` is 0 for them). An edge to a block at its own
+// place in the order or before it is a retreating one, and its target a header, whose loop reaches the last of them; a
+// loop that starts inside another makes it reach as far (`loop_end`, by header: its last place plus one). A block's
+// frequency is Tier1Sweep.frequency's.
+static bool tier1_sweep_order(Tier1Sweep* s)
+{
+    const IrCfg* cfg = s->cfg;
+    const uint32_t blocks = s->blocks;
+    bool ok = true;
+    s->order = ir_allocate(s->scratch, (uint64_t)blocks + 1, 4, &ok);
+    s->visited = ir_allocate(s->scratch, (uint64_t)blocks + 1, 1, &ok);
+    s->frequency = ir_allocate(s->scratch, (uint64_t)blocks + 1, sizeof(double), &ok);
+    s->loop_end = ir_allocate(s->scratch, (uint64_t)blocks + 1, 4, &ok);
+    uint32_t* stack = ir_allocate(s->scratch, (uint64_t)blocks + 1, 4, &ok);
+    uint32_t* cursors = ir_allocate(s->scratch, (uint64_t)blocks + 1, 4, &ok);
+    uint32_t* last = ir_allocate(s->scratch, (uint64_t)blocks + 1, 4, &ok);
+    uint32_t* opened = ir_allocate(s->scratch, (uint64_t)blocks + 1, 4, &ok);
+    uint32_t ordered = blocks;
+    if (ok)
+    {
+        uint32_t* order = s->order;
+        uint8_t* visited = s->visited;
+        uint32_t depth = 1;
+        stack[0] = 0;
+        visited[0] = 1;
+        while (depth != 0)
+        {
+            const uint32_t block = stack[depth - 1];
+            const uint32_t e_first = cfg->successor_offsets[block];
+            const uint32_t edges = cfg->successor_offsets[block + 1] - e_first;
+            // Its successors but the next block, then the next block where it is one.
+            uint32_t next = BUSTER_TIER1_SWEEP_NONE;
+            while (next == BUSTER_TIER1_SWEEP_NONE && cursors[block] <= edges)
+            {
+                const uint32_t k = cursors[block];
+                cursors[block] += 1;
+                uint32_t candidate = BUSTER_TIER1_SWEEP_NONE;
+                if (k < edges)
+                {
+                    candidate = cfg->successors[e_first + k] != block + 1 ? cfg->successors[e_first + k] : BUSTER_TIER1_SWEEP_NONE;
+                }
+                else
+                {
+                    for (uint32_t e = 0; e < edges; e += 1)
+                    {
+                        candidate = cfg->successors[e_first + e] == block + 1 ? block + 1 : candidate;
+                    }
+                }
+                next = candidate != BUSTER_TIER1_SWEEP_NONE && visited[candidate] == 0 ? candidate : BUSTER_TIER1_SWEEP_NONE;
+            }
+            if (next != BUSTER_TIER1_SWEEP_NONE)
+            {
+                visited[next] = 1;
+                stack[depth] = next;
+                depth += 1;
+            }
+            else
+            {
+                ordered -= 1;
+                order[ordered] = block;
+                depth -= 1;
+            }
+        }
+        // Each block's place, the flow along the forward edges, and each header's last latch (`last`, plus one).
+        uint32_t* places = cursors;
+        for (uint32_t k = ordered; k < blocks; k += 1)
+        {
+            places[order[k]] = k;
+        }
+        s->frequency[0] = 1.0;
+        for (uint32_t k = ordered; k < blocks; k += 1)
+        {
+            const uint32_t e_first = cfg->successor_offsets[order[k]];
+            const uint32_t e_end = cfg->successor_offsets[order[k] + 1];
+            uint32_t forward = 0;
+            for (uint32_t e = e_first; e < e_end; e += 1)
+            {
+                const uint32_t place = places[cfg->successors[e]];
+                last[place] = place <= k && k + 1 > last[place] ? k + 1 : last[place];
+                forward += place > k ? 1 : 0;
+            }
+            const double share = forward != 0 ? s->frequency[order[k]] / (double)forward : 0.0;
+            for (uint32_t e = e_first; e < e_end; e += 1)
+            {
+                s->frequency[cfg->successors[e]] += places[cfg->successors[e]] > k ? share : 0.0;
+            }
+        }
+        // The loops open at each place: `stack` has their ends and `opened` their headers' places.
+        uint32_t open = 0;
+        for (uint32_t k = ordered; k <= blocks; k += 1)
+        {
+            while (open != 0 && (k == blocks || stack[open - 1] < k))
+            {
+                s->loop_end[order[opened[open - 1]]] = stack[open - 1] + 1;
+                open -= 1;
+            }
+            if (k < blocks)
+            {
+                if (last[k] != 0)
+                {
+                    const uint32_t end = last[k] - 1;
+                    for (uint32_t outer = open; outer > 0 && stack[outer - 1] < end; outer -= 1)
+                    {
+                        stack[outer - 1] = end;
+                    }
+                    stack[open] = end;
+                    opened[open] = k;
+                    open += 1;
+                }
+                const uint32_t depth_here = open < BUSTER_TIER1_SWEEP_LOOP_DEPTH ? open : BUSTER_TIER1_SWEEP_LOOP_DEPTH;
+                s->frequency[order[k]] *= (double)(UINT64_C(1) << (BUSTER_TIER1_SWEEP_LOOP_TURNS_SHIFT * depth_here));
+            }
+        }
+    }
+    s->ordered = ordered;
+    return ok;
+}
+
+// The loops that call on most of their turns (Tier1Sweep.loop_calls), once the backward pass knows the blocks with
+// calls: `calling[k]` is the frequency of those before place k.
+static bool tier1_sweep_loops(Tier1Sweep* s)
+{
+    const uint32_t blocks = s->blocks;
+    bool ok = true;
+    s->loop_calls = ir_allocate(s->scratch, (uint64_t)blocks + 1, 1, &ok);
+    double* calling = ir_allocate(s->scratch, (uint64_t)blocks + 2, sizeof(double), &ok);
+    for (uint32_t k = s->ordered; ok && k < blocks; k += 1)
+    {
+        const uint32_t block = s->order[k];
+        calling[k + 1] = calling[k] + (s->block_calls[block] != 0 ? s->frequency[block] : 0.0);
+    }
+    for (uint32_t k = s->ordered; ok && k < blocks; k += 1)
+    {
+        const uint32_t block = s->order[k];
+        const uint32_t end = s->loop_end[block];
+        s->loop_calls[block] = end != 0 && calling[end] - calling[k] >= 0.5 * s->frequency[block];
+    }
+    return ok;
+}
+
 // The backward scans: see the header. `seen` (live below the scan's place), `first_calls` (the calls below a value's
 // last use) and `read` (read in this block) are by node; `touched` are the values live into the block that it reads.
 static bool tier1_sweep_liveness(Tier1Sweep* s)
@@ -523,9 +735,6 @@ static bool tier1_sweep_liveness(Tier1Sweep* s)
     uint32_t* read = ir_allocate(s->scratch, (uint64_t)count + 1, 4, &ok);
     uint32_t* touched = ir_allocate(s->scratch, (uint64_t)count + 1, 4, &ok);
     uint32_t listed = 0;
-    if (ok)
-    {
-    }
     for (uint32_t block = 0; ok && block < blocks; block += 1)
     {
         const uint32_t stamp = block + 1;
@@ -567,6 +776,8 @@ static bool tier1_sweep_liveness(Tier1Sweep* s)
                         seen[value] = stamp;
                         first_calls[value] = 0;
                     }
+                    s->weight[value] += (float)s->frequency[block];
+                    s->phi_of[value] = phi;
                     s->next_use[value] = end;
                 }
             }
@@ -611,6 +822,7 @@ static bool tier1_sweep_liveness(Tier1Sweep* s)
                     if (value < count)
                     {
                         const bool live = seen[value] == stamp;
+                        s->weight[value] += (float)s->frequency[block];
                         s->use_next[u - 1] = live ? s->next_use[value] : BUSTER_TIER1_SWEEP_DEAD;
                         const bool same_class = ((s->flags[value] ^ s->flags[node]) & BUSTER_TIER1_SWEEP_FLOAT) == 0;
                         const uint32_t hinted = placed ? places[u - 1 - use_first] : returned != UINT8_MAX && value == pattern->values[0] ? returned :
@@ -638,6 +850,7 @@ static bool tier1_sweep_liveness(Tier1Sweep* s)
                 }
             }
         }
+        s->block_calls[block] = calls_below != 0;
         s->first_offsets[block] = listed;
         for (uint32_t t = 0; t < touched_count; t += 1)
         {
@@ -673,6 +886,7 @@ static void tier1_sweep_home(Tier1Sweep* s, uint32_t value)
     {
         s->flags[value] |= BUSTER_TIER1_SWEEP_SPILLED;
         s->home[value] = s->slot_count;
+        s->slot_wide[s->slot_count] = s->function->type[value] == IR_V4I32;
         s->slot_count += 1;
     }
 }
@@ -711,7 +925,7 @@ static void tier1_sweep_save(Tier1Sweep* s, uint32_t value)
     {
         const uint32_t location = s->registers[value];
         const uint32_t id = s->global_ids[value];
-        const bool hotter = s->frequency[s->block] > s->frequency[s->cfg->instruction_blocks[value]];
+        const bool hotter = s->frequency[s->block] > s->frequency[s->cfg->instruction_blocks[value]] || (s->off & BUSTER_TIER1_SWEEP_OFF_LAZY_STORES) != 0;
         if (hotter || location == UINT8_MAX)
         {
             tier1_sweep_always(s, value, BUSTER_TIER1_SWEEP_AT_DEFINITION);
@@ -762,6 +976,15 @@ static void tier1_sweep_hold(Tier1Sweep* s, uint32_t location, uint32_t value)
     s->used_callee |= location < 16 ? (uint32_t)(s->callee >> location & 1) << location : 0;
 }
 
+// Whether a value asks for a callee-saved register: one that lives across a call, where the frame already saves a
+// free one outside `pinned`, or where its uses weigh more than a register's save and restore.
+static bool tier1_sweep_keeps(const Tier1Sweep* s, uint32_t value, uint64_t pinned)
+{
+    const bool crosses = (s->flags[value] & (BUSTER_TIER1_SWEEP_CROSSES | BUSTER_TIER1_SWEEP_RECOMPUTED)) == BUSTER_TIER1_SWEEP_CROSSES;
+    const bool paid = (s->callee & s->used_callee & ~s->held & ~pinned) != 0;
+    return crosses && (paid || s->weight[value] > BUSTER_TIER1_SWEEP_SAVE_WEIGHT || (s->off & BUSTER_TIER1_SWEEP_OFF_WEIGHTS) != 0);
+}
+
 // A register of `class` outside `pinned` for a value: `wanted` where it is free, else a free one of the kind it asks for
 // (callee-saved where its range crosses a call), else any free one, else the one whose holder's next use is farthest, a holder that costs no store
 // first among equals. BUSTER_TIER1_SWEEP_NONE where every one is pinned.
@@ -797,10 +1020,13 @@ static uint32_t tier1_sweep_choose(Tier1Sweep* s, uint32_t class, uint64_t pinne
     return chosen;
 }
 
-// A load or a store of a register at a frame place, patched in the finish.
+// A load or a store of a register at a frame place (a value's slot, or a class's temporary), patched in the finish.
 static void tier1_sweep_memory(Tier1Sweep* s, uint32_t class, uint32_t location, bool load, uint32_t kind, uint32_t index)
 {
-    const Tier1SelectFloatForms* forms = tier1_select_float_forms(8);
+    // A floating value's eight bytes; a 16-byte vector's slot whole, and the vector class's temporary where the
+    // function has such a vector.
+    const bool wide = kind == BUSTER_TIER1_SWEEP_PATCH_SLOT ? s->slot_wide[index] != 0 : s->wide;
+    const Tier1SelectFloatForms* forms = tier1_select_class_forms(wide ? 16 : 8, s->encoding);
     const X86Instruction record = {
         .reg = (uint8_t)(location & 15),
         .rm = X86_REGISTER_RSP,
@@ -984,8 +1210,10 @@ static uint32_t tier1_sweep_ensure(Tier1Sweep* s, uint32_t value, uint64_t pinne
     uint32_t location = s->registers[value];
     if (location == UINT8_MAX)
     {
-        // A value that was evicted and is read again stays where a call won't reach it only if it is read past one.
-        const bool crosses = (s->flags[value] & (BUSTER_TIER1_SWEEP_CROSSES | BUSTER_TIER1_SWEEP_RECOMPUTED)) == BUSTER_TIER1_SWEEP_CROSSES;
+        // A value that was put out and is read again has its slot, so another call costs it a load and no store: it
+        // takes a callee-saved register where the frame saves a free one already, and none for its own sake.
+        const bool crosses = (s->flags[value] & (BUSTER_TIER1_SWEEP_CROSSES | BUSTER_TIER1_SWEEP_RECOMPUTED)) == BUSTER_TIER1_SWEEP_CROSSES &&
+                             ((s->callee & s->used_callee & ~s->held & ~pinned) != 0 || (s->off & BUSTER_TIER1_SWEEP_OFF_WEIGHTS) != 0);
         location = tier1_sweep_choose(s, (s->flags[value] & BUSTER_TIER1_SWEEP_FLOAT) != 0 ? BUSTER_TIER1_SWEEP_VECTOR : BUSTER_TIER1_SWEEP_GENERAL, pinned, crosses, wanted);
         tier1_sweep_load(s, value, location);
         tier1_sweep_hold(s, location, value);
@@ -1071,21 +1299,71 @@ static void tier1_sweep_defined(Tier1Sweep* s, uint32_t node, uint32_t location)
     }
 }
 
+// A callee-saved register for `value`, which asks for one where none is free, from the holder outside `excluded` whose
+// uses weigh least, where the value's weigh BUSTER_TIER1_SWEEP_STEAL_WEIGHT times as much (a holder no call is inside
+// the range of weighs nothing): the holder moves to a free register the calls clobber outside `read` (the registers
+// the node being defined reads), or to its slot. BUSTER_TIER1_SWEEP_NONE where no holder gives way.
+static uint32_t tier1_sweep_steal(Tier1Sweep* s, uint32_t value, uint64_t excluded, uint64_t read)
+{
+    uint32_t chosen = BUSTER_TIER1_SWEEP_NONE;
+    float least = 0;
+    for (uint64_t left = s->callee & s->allocatable & s->held & ~excluded; left != 0; left &= left - 1)
+    {
+        const uint32_t location = (uint32_t)__builtin_ctzll(left);
+        const uint32_t holder = s->owner[location];
+        const float weight = (s->flags[holder] & BUSTER_TIER1_SWEEP_CROSSES) != 0 ? s->weight[holder] : 0;
+        if (chosen == BUSTER_TIER1_SWEEP_NONE || weight < least)
+        {
+            chosen = location;
+            least = weight;
+        }
+    }
+    if (chosen != BUSTER_TIER1_SWEEP_NONE && s->weight[value] > BUSTER_TIER1_SWEEP_STEAL_WEIGHT * least)
+    {
+        const uint32_t holder = s->owner[chosen];
+        // The holder's new register is written before the node's records: none the node still reads, a dying operand's
+        // among them, which no value holds any more.
+        const uint64_t free = s->allocatable & tier1_sweep_class_mask(BUSTER_TIER1_SWEEP_GENERAL) & ~s->callee & ~s->held & ~excluded & ~read;
+        if (free != 0)
+        {
+            const uint32_t destination = (uint32_t)__builtin_ctzll(free);
+            tier1_sweep_append(s, tier1_emit_move(chosen, destination, 8));
+            tier1_sweep_release(s, chosen);
+            tier1_sweep_hold(s, destination, holder);
+        }
+        else
+        {
+            tier1_sweep_evict(s, chosen);
+        }
+    }
+    else
+    {
+        chosen = BUSTER_TIER1_SWEEP_NONE;
+    }
+    return chosen;
+}
+
 // The register node `node`'s result takes, its dead operands' registers free already (tier1_sweep_advance): `preferred`
 // where it is free and of its class, else tier1_sweep_choose's outside `pinned`, the live operands', and `avoided`.
-// Its first use's register (its hint) comes before `preferred` where that use is the next thing to read it.
+// Its first use's register (its hint) comes before `preferred` where that use is the next thing to read it. A value
+// that asks for a callee-saved register where none is free may take a lighter holder's (tier1_sweep_steal).
 static uint32_t tier1_sweep_destination(Tier1Sweep* s, uint32_t node, uint32_t preferred, uint64_t pinned, uint64_t avoided)
 {
     const uint32_t class = (s->flags[node] & BUSTER_TIER1_SWEEP_FLOAT) != 0 ? BUSTER_TIER1_SWEEP_VECTOR : BUSTER_TIER1_SWEEP_GENERAL;
-    const bool crosses = (s->flags[node] & BUSTER_TIER1_SWEEP_CROSSES) != 0;
+    const bool crosses = tier1_sweep_keeps(s, node, 0);
     const uint64_t usable = s->allocatable & tier1_sweep_class_mask(class) & ~avoided;
     const uint32_t hint = s->hint_at[node] == s->def_next[node] && s->def_next[node] != BUSTER_TIER1_SWEEP_DEAD ? s->hint[node] : UINT8_MAX;
     const bool hinted = hint < BUSTER_TIER1_SWEEP_LOCATIONS && s->owner[hint] == BUSTER_TIER1_SWEEP_NONE && (usable >> hint & 1) != 0;
-    preferred = hinted ? hint : preferred;
+    // The register of the phi that reads it along an edge, where its block's entry state has given it one.
+    const uint32_t joined = s->phi_of[node] != BUSTER_TIER1_SWEEP_NONE && (s->off & BUSTER_TIER1_SWEEP_OFF_PHI_HINTS) == 0 ? s->phi_register[s->phi_of[node]] : UINT8_MAX;
+    const bool joins = !hinted && joined < BUSTER_TIER1_SWEEP_LOCATIONS && s->owner[joined] == BUSTER_TIER1_SWEEP_NONE && (usable >> joined & 1) != 0;
+    preferred = hinted ? hint : joins ? joined : preferred;
     const bool fits = preferred < BUSTER_TIER1_SWEEP_LOCATIONS && s->owner[preferred] == BUSTER_TIER1_SWEEP_NONE && (usable >> preferred & 1) != 0 &&
-                      (hinted || !crosses || (s->callee >> preferred & 1) != 0 || (s->callee & s->allocatable) == 0);
+                      (hinted || joins || !crosses || (s->callee >> preferred & 1) != 0 || (s->callee & s->allocatable) == 0);
     const uint64_t live = pinned & s->held;
-    return fits ? preferred : tier1_sweep_choose(s, class, live | avoided, crosses, BUSTER_TIER1_SWEEP_NONE);
+    const bool taken = !fits && crosses && class == BUSTER_TIER1_SWEEP_GENERAL && (s->callee & usable & ~s->held & ~live) == 0 && (s->off & BUSTER_TIER1_SWEEP_OFF_STEAL) == 0;
+    const uint32_t stolen = taken ? tier1_sweep_steal(s, node, live | avoided, pinned) : BUSTER_TIER1_SWEEP_NONE;
+    return fits ? preferred : stolen != BUSTER_TIER1_SWEEP_NONE ? stolen : tier1_sweep_choose(s, class, live | avoided, crosses, BUSTER_TIER1_SWEEP_NONE);
 }
 
 // An ordinary node: its operands, its result's register and its records.
@@ -1273,7 +1551,7 @@ static void tier1_sweep_call(Tier1Sweep* s, uint32_t node)
     const bool value = (s->flags[node] & BUSTER_TIER1_SWEEP_VALUE) != 0;
     const bool floating = (s->flags[node] & BUSTER_TIER1_SWEEP_FLOAT) != 0;
     uint32_t destination = floating ? 32 : X86_REGISTER_RAX;
-    if (value && !floating && (s->flags[node] & BUSTER_TIER1_SWEEP_CROSSES) != 0)
+    if (value && !floating && tier1_sweep_keeps(s, node, 0))
     {
         const uint64_t free = s->callee & s->allocatable & ~s->held;
         destination = free != 0 ? (uint32_t)__builtin_ctzll(free) : destination;
@@ -1363,14 +1641,28 @@ static void tier1_sweep_enter(Tier1Sweep* s, uint32_t successor)
     {
         stored_in[w] = s->stored[w] & live_in[w];
     }
+    // The loop rule: into a loop that calls on most of its turns, a value in a register the calls clobber that lives
+    // across one and is read less than once a turn starts in its slot. Its register would be loaded again on every
+    // edge back to the header, read or not; from its slot it is loaded where a turn reads it.
+    const bool calling = s->loop_calls[successor] != 0 && (s->off & BUSTER_TIER1_SWEEP_OFF_LOOP_RULE) == 0;
     for (uint64_t left = s->held; left != 0; left &= left - 1)
     {
         const uint32_t location = (uint32_t)__builtin_ctzll(left);
         const uint32_t holder = s->owner[location];
         if (tier1_sweep_live_in(s, successor, holder))
         {
-            entry[location] = holder;
-            entered |= UINT64_C(1) << location;
+            const bool clobbered = location >= 16 || (s->callee >> location & 1) == 0;
+            if (calling && clobbered && (s->flags[holder] & BUSTER_TIER1_SWEEP_CROSSES) != 0 && (double)s->weight[holder] < s->frequency[successor])
+            {
+                const uint32_t id = s->global_ids[holder];
+                tier1_sweep_home(s, holder);
+                stored_in[id / 64] |= UINT64_C(1) << (id % 64);
+            }
+            else
+            {
+                entry[location] = holder;
+                entered |= UINT64_C(1) << location;
+            }
         }
     }
     for (uint32_t phi = function->block_offsets[successor]; phi < function->block_offsets[successor + 1] && function->op[phi] == IR_PHI; phi += 1)
@@ -1378,11 +1670,13 @@ static void tier1_sweep_enter(Tier1Sweep* s, uint32_t successor)
         if (s->plan->covered[phi] == 0 && (s->flags[phi] & BUSTER_TIER1_SWEEP_VALUE) != 0)
         {
             const uint32_t class = (s->flags[phi] & BUSTER_TIER1_SWEEP_FLOAT) != 0 ? BUSTER_TIER1_SWEEP_VECTOR : BUSTER_TIER1_SWEEP_GENERAL;
-            const bool crosses = (s->flags[phi] & BUSTER_TIER1_SWEEP_CROSSES) != 0;
             const uint64_t candidates = s->allocatable & tier1_sweep_class_mask(class);
             const uint32_t operand = tier1_sweep_phi_operand(s->plan, phi, s->block);
             const uint32_t left = operand < s->count ? s->registers[operand] : UINT8_MAX;
             const uint64_t free = candidates & ~entered;
+            // Whether it asks for a callee-saved register (tier1_sweep_keeps, of the entry state).
+            const bool crosses = (s->flags[phi] & BUSTER_TIER1_SWEEP_CROSSES) != 0 &&
+                                 ((s->callee & s->used_callee & free) != 0 || s->weight[phi] > BUSTER_TIER1_SWEEP_SAVE_WEIGHT || (s->off & BUSTER_TIER1_SWEEP_OFF_WEIGHTS) != 0);
             uint32_t victim = BUSTER_TIER1_SWEEP_NONE;
             for (uint64_t rest = free == 0 ? candidates : 0; rest != 0; rest &= rest - 1)
             {
@@ -1392,9 +1686,12 @@ static void tier1_sweep_enter(Tier1Sweep* s, uint32_t successor)
                 // A value that costs nothing to bring back gives its register up before one that does.
                 victim = other && (victim == BUSTER_TIER1_SWEEP_NONE || tier1_sweep_saved(s, holder)) ? location : victim;
             }
+            // Its operand's register where that is free and of the kind it asks for, else a free one of that kind, else
+            // its operand's, else any free one, else one a value live into the block gives up.
             const uint64_t preferred = crosses ? free & s->callee : free & ~s->callee;
             const bool reused = left != UINT8_MAX && (free >> left & 1) != 0;
-            const uint32_t location = reused ? left : preferred != 0 ? (uint32_t)__builtin_ctzll(preferred) : free != 0 ? (uint32_t)__builtin_ctzll(free) : victim;
+            const bool suits = reused && (!crosses || (s->callee >> left & 1) != 0 || (free & s->callee) == 0);
+            const uint32_t location = suits ? left : preferred != 0 ? (uint32_t)__builtin_ctzll(preferred) : reused ? left : free != 0 ? (uint32_t)__builtin_ctzll(free) : victim;
             if (location != BUSTER_TIER1_SWEEP_NONE)
             {
                 // A holder that gives its register up is in its slot as the block starts: every edge stores it there.
@@ -1407,6 +1704,7 @@ static void tier1_sweep_enter(Tier1Sweep* s, uint32_t successor)
                 }
                 entry[location] = phi;
                 entered |= UINT64_C(1) << location;
+                s->phi_register[phi] = (uint8_t)location;
                 s->used_callee |= location < 16 ? (uint32_t)(s->callee >> location & 1) << location : 0;
             }
             else
@@ -1832,6 +2130,27 @@ static void tier1_sweep_parameters(Tier1Sweep* s)
             }
         }
     }
+    // A parameter that lives across calls and weighs more than a register's save and restore moves to a callee-saved
+    // register here, once: in the register the convention gave it, each call would put it out and each read after
+    // one load it.
+    for (uint32_t k = 0; k < BUSTER_ABI_INTEGER_ARGUMENTS && s->error == TIER1_EMIT_OK && (s->off & BUSTER_TIER1_SWEEP_OFF_WEIGHTS) == 0; k += 1)
+    {
+        const uint32_t reg = tier1_select_parameter_registers[k];
+        const uint32_t node = entry[reg];
+        uint64_t free = 0;
+        for (uint64_t left = s->callee & s->allocatable; left != 0; left &= left - 1)
+        {
+            free |= entry[__builtin_ctzll(left)] == BUSTER_TIER1_SWEEP_NONE ? UINT64_C(1) << __builtin_ctzll(left) : 0;
+        }
+        if (node != BUSTER_TIER1_SWEEP_NONE && free != 0 && (s->flags[node] & BUSTER_TIER1_SWEEP_CROSSES) != 0 && s->weight[node] > BUSTER_TIER1_SWEEP_SAVE_WEIGHT)
+        {
+            const uint32_t location = (uint32_t)__builtin_ctzll(free);
+            tier1_sweep_append(s, tier1_emit_move(reg, location, 8));
+            entry[location] = node;
+            entry[reg] = BUSTER_TIER1_SWEEP_NONE;
+            s->used_callee |= 1u << location;
+        }
+    }
     for (uint32_t location = 0; location < BUSTER_TIER1_SWEEP_LOCATIONS; location += 1)
     {
         const uint32_t node = entry[location];
@@ -2017,7 +2336,7 @@ static void tier1_sweep_stores(Tier1Sweep* s, Tier1SweepCopy* copy, uint32_t hea
             .reg = (uint8_t)(location & 15),
             .rm = (uint8_t)frame->base_register,
             .mode = BUSTER_X86_MEMORY_BASE,
-            .form = location >= 32 ? tier1_select_float_forms(8)->store : X86_FORM_MOV_RM64_R64,
+            .form = location >= 32 ? tier1_select_class_forms(s->home[value] < s->slot_count && s->slot_wide[s->home[value]] != 0 ? 16 : 8, s->encoding)->store : X86_FORM_MOV_RM64_R64,
         };
         if (s->home[value] >= frame->count || !tier1_emit_append(copy->final, store))
         {
@@ -2094,8 +2413,10 @@ static void tier1_sweep_finish(Tier1Sweep* s)
         const IrSlot* slot = object ? &function->slots[i - s->slot_count - temporaries] : NULL;
         starts[i] = 0;
         ends[i] = 1;
-        sizes[i] = object ? (slot->size != 0 ? (uint32_t)slot->size : 1) : 8;
-        alignments[i] = object ? (slot->alignment != 0 ? slot->alignment : 1) : 8;
+        // A value's slot, or a class's temporary (the general class's first): 16 bytes for a vector, 8 for any other.
+        const bool wide = i < s->slot_count ? s->slot_wide[i] != 0 : !object && s->wide && (s->temporaries >> BUSTER_TIER1_SWEEP_VECTOR & 1) != 0 && i == s->slot_count + temporaries - 1;
+        sizes[i] = object ? (slot->size != 0 ? (uint32_t)slot->size : 1) : wide ? 16 : 8;
+        alignments[i] = object ? (slot->alignment != 0 ? slot->alignment : 1) : wide ? 16 : 8;
     }
     const AbiCall call_abi = { .stack_bytes = s->outgoing_bytes, .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2 };
     const Tier1FrameRequest request = {
@@ -2327,14 +2648,15 @@ static void tier1_sweep_finish(Tier1Sweep* s)
 // they were. TIER1_EMIT_UNSUPPORTED is a function outside the slice, `refusal` saying why: the caller's to compile by
 // tier1_emit_function_cfg.
 static __attribute__((unused)) Tier1EmitError tier1_sweep_function(const Tier1SelectPlan* plan, const IrCfg* cfg, const Tier1EmitOptions* options, const uint8_t* allowed_forms, Arena* output, Arena* scratch,
-                                                                  Tier1EmitResult* result, uint32_t* error_node, Tier1SweepOutcome* outcome)
+                                                                  Tier1EmitResult* result, uint32_t* error_node, uint32_t off, Tier1SweepOutcome* outcome)
 {
     const uint64_t output_mark = output->length;
     const uint64_t scratch_mark = scratch->length;
     Tier1EmitResult emitted = { 0 };
     Tier1Sweep sweep = { .plan = plan, .function = plan->function, .cfg = cfg, .options = options, .allowed = allowed_forms, .output = output, .scratch = scratch, .emitted = &emitted, .error_node = BUSTER_IR_NONE };
     Tier1Sweep* s = &sweep;
-    s->refusal = tier1_sweep_admit(plan, cfg, options);
+    s->off = off;
+    s->refusal = tier1_sweep_admit(plan, cfg, options, off, &s->error_node);
     s->error = s->refusal == TIER1_SWEEP_TAKEN ? TIER1_EMIT_OK : TIER1_EMIT_UNSUPPORTED;
     if (options->diagnostic != NULL)
     {
@@ -2414,6 +2736,8 @@ static __attribute__((unused)) Tier1EmitError tier1_sweep_function(const Tier1Se
         s->registers = ir_allocate_written(scratch, (uint64_t)count + 1, 1, &ok);
         s->flags = ir_allocate(scratch, (uint64_t)count + 1, 1, &ok);
         s->def_register = ir_allocate(scratch, (uint64_t)count + 1, 1, &ok);
+        s->slot_wide = ir_allocate(scratch, (uint64_t)count + 1, 1, &ok);
+        s->encoding = s->holes.sse ? BUSTER_TIER1_ENCODING_SSE : s->holes.vex ? BUSTER_TIER1_ENCODING_VEX : BUSTER_TIER1_ENCODING_EVEX;
         s->next_use = ir_allocate(scratch, (uint64_t)count + 1, 4, &ok);
         s->def_next = ir_allocate_written(scratch, (uint64_t)count + 1, 4, &ok);
         s->home = ir_allocate_written(scratch, (uint64_t)count + 1, 4, &ok);
@@ -2428,12 +2752,16 @@ static __attribute__((unused)) Tier1EmitError tier1_sweep_function(const Tier1Se
         s->entry_set = ir_allocate(scratch, (uint64_t)blocks + 1, 1, &ok);
         s->entry_held = ir_allocate(scratch, (uint64_t)blocks + 1, 8, &ok);
         s->block_first = ir_allocate(scratch, (uint64_t)blocks + 1, 4, &ok);
+        s->block_calls = ir_allocate(scratch, (uint64_t)blocks + 1, 1, &ok);
         s->block_end = ir_allocate(scratch, (uint64_t)blocks + 1, 4, &ok);
         s->block_branches = ir_allocate(scratch, 2 * (uint64_t)blocks + 2, 4, &ok);
         s->block_exits = ir_allocate(scratch, 2 * (uint64_t)blocks + 2, 4, &ok);
         s->block_references = ir_allocate(scratch, 2 * (uint64_t)blocks + 2, 4, &ok);
         s->hint = ir_allocate_written(scratch, (uint64_t)count + 1, 1, &ok);
         s->hint_at = ir_allocate_written(scratch, (uint64_t)count + 1, 4, &ok);
+        s->weight = ir_allocate(scratch, (uint64_t)count + 1, sizeof(float), &ok);
+        s->phi_of = ir_allocate_written(scratch, (uint64_t)count + 1, 4, &ok);
+        s->phi_register = ir_allocate_written(scratch, (uint64_t)count + 1, 1, &ok);
         s->label_goals = ir_allocate(scratch, (uint64_t)function->label_count + 1, 4, &ok);
         s->label_owners = ir_allocate(scratch, (uint64_t)function->label_count + 1, 1, &ok);
         s->exit_capacity = returns + 1;
@@ -2453,6 +2781,8 @@ static __attribute__((unused)) Tier1EmitError tier1_sweep_function(const Tier1Se
             memset(s->registers, 0xff, (uint64_t)count + 1);
             memset(s->hint, 0xff, (uint64_t)count + 1);
             memset(s->hint_at, 0xff, ((uint64_t)count + 1) * 4);
+            memset(s->phi_of, 0xff, ((uint64_t)count + 1) * 4);
+            memset(s->phi_register, 0xff, (uint64_t)count + 1);
             memset(s->def_next, 0xff, ((uint64_t)count + 1) * 4);
             memset(s->home, 0xff, ((uint64_t)count + 1) * 4);
             memset(s->use_next, 0xff, ((uint64_t)uses + 1) * 4);
@@ -2461,10 +2791,12 @@ static __attribute__((unused)) Tier1EmitError tier1_sweep_function(const Tier1Se
                 const uint32_t rule = plan->covered[node] ? TIER1_RULE_NONE : plan->patterns[node].rule;
                 const bool value = plan->covered[node] == 0 && function->type[node] != IR_VOID;
                 const bool leaf = value && rule != TIER1_RULE_NONE && tier1_sweep_recomputable(plan, node);
-                s->flags[node] = (uint8_t)((value ? BUSTER_TIER1_SWEEP_VALUE : 0) | (value && tier1_select_float_width(function->type[node]) != 0 ? BUSTER_TIER1_SWEEP_FLOAT : 0) |
+                const bool vector = value && function->type[node] == IR_V4I32;
+                s->wide |= vector;
+                s->flags[node] = (uint8_t)((value ? BUSTER_TIER1_SWEEP_VALUE : 0) | (value && (vector || tier1_select_float_width(function->type[node]) != 0) ? BUSTER_TIER1_SWEEP_FLOAT : 0) |
                                            (value && leaf && options->rematerialize ? BUSTER_TIER1_SWEEP_RECOMPUTED : 0));
             }
-            if (!tier1_sweep_liveness(s))
+            if (!tier1_sweep_order(s) || !tier1_sweep_liveness(s) || !tier1_sweep_loops(s))
             {
                 s->refusal = TIER1_SWEEP_SIZE;
                 s->error = TIER1_EMIT_UNSUPPORTED;
@@ -2474,117 +2806,13 @@ static __attribute__((unused)) Tier1EmitError tier1_sweep_function(const Tier1Se
         {
             tier1_sweep_parameters(s);
         }
-        // The blocks in reverse postorder, so that each one but a loop's header starts after every predecessor, a block
-        // the layout puts next visited last so that it follows; then the blocks nothing reaches.
-        uint32_t* order = ir_allocate(scratch, (uint64_t)blocks + 1, 4, &ok);
-        uint32_t* stack = ir_allocate(scratch, (uint64_t)blocks + 1, 4, &ok);
-        uint32_t* cursors = ir_allocate(scratch, (uint64_t)blocks + 1, 4, &ok);
-        uint8_t* visited = ir_allocate(scratch, (uint64_t)blocks + 1, 1, &ok);
-        uint32_t* last = ir_allocate(scratch, (uint64_t)blocks + 1, 4, &ok);
-        s->frequency = ir_allocate(scratch, (uint64_t)blocks + 1, sizeof(double), &ok);
-        uint32_t ordered = blocks;
-        if (ok && s->error == TIER1_EMIT_OK)
+        for (uint32_t k = s->ordered; s->error == TIER1_EMIT_OK && k < blocks; k += 1)
         {
-            uint32_t depth = 1;
-            stack[0] = 0;
-            visited[0] = 1;
-            while (depth != 0)
-            {
-                const uint32_t block = stack[depth - 1];
-                const uint32_t e_first = cfg->successor_offsets[block];
-                const uint32_t edges = cfg->successor_offsets[block + 1] - e_first;
-                // Its successors but the next block, then the next block where it is one.
-                uint32_t next = BUSTER_TIER1_SWEEP_NONE;
-                while (next == BUSTER_TIER1_SWEEP_NONE && cursors[block] <= edges)
-                {
-                    const uint32_t k = cursors[block];
-                    cursors[block] += 1;
-                    uint32_t candidate = BUSTER_TIER1_SWEEP_NONE;
-                    if (k < edges)
-                    {
-                        candidate = cfg->successors[e_first + k] != block + 1 ? cfg->successors[e_first + k] : BUSTER_TIER1_SWEEP_NONE;
-                    }
-                    else
-                    {
-                        for (uint32_t e = 0; e < edges; e += 1)
-                        {
-                            candidate = cfg->successors[e_first + e] == block + 1 ? block + 1 : candidate;
-                        }
-                    }
-                    next = candidate != BUSTER_TIER1_SWEEP_NONE && visited[candidate] == 0 ? candidate : BUSTER_TIER1_SWEEP_NONE;
-                }
-                if (next != BUSTER_TIER1_SWEEP_NONE)
-                {
-                    visited[next] = 1;
-                    stack[depth] = next;
-                    depth += 1;
-                }
-                else
-                {
-                    ordered -= 1;
-                    order[ordered] = block;
-                    depth -= 1;
-                }
-            }
-            // The blocks' frequencies (Tier1Sweep.frequency). An edge to a block at its own place in the order or before
-            // it is a retreating one, and its target a header, whose loop reaches the last of them; a loop that starts
-            // inside another makes it reach as far. `last` has each place's loop's end plus one, then its depth.
-            uint32_t* places = cursors;
-            for (uint32_t k = ordered; k < blocks; k += 1)
-            {
-                places[order[k]] = k;
-            }
-            s->frequency[0] = 1.0;
-            for (uint32_t k = ordered; k < blocks; k += 1)
-            {
-                const uint32_t e_first = cfg->successor_offsets[order[k]];
-                const uint32_t e_end = cfg->successor_offsets[order[k] + 1];
-                uint32_t forward = 0;
-                for (uint32_t e = e_first; e < e_end; e += 1)
-                {
-                    const uint32_t place = places[cfg->successors[e]];
-                    last[place] = place <= k && k + 1 > last[place] ? k + 1 : last[place];
-                    forward += place > k ? 1 : 0;
-                }
-                const double share = forward != 0 ? s->frequency[order[k]] / (double)forward : 0.0;
-                for (uint32_t e = e_first; e < e_end; e += 1)
-                {
-                    s->frequency[cfg->successors[e]] += places[cfg->successors[e]] > k ? share : 0.0;
-                }
-            }
-            uint32_t open = 0;
-            for (uint32_t k = ordered; k < blocks; k += 1)
-            {
-                while (open != 0 && stack[open - 1] < k)
-                {
-                    open -= 1;
-                }
-                if (last[k] != 0)
-                {
-                    const uint32_t end = last[k] - 1;
-                    for (uint32_t outer = open; outer > 0 && stack[outer - 1] < end; outer -= 1)
-                    {
-                        stack[outer - 1] = end;
-                    }
-                    stack[open] = end;
-                    open += 1;
-                }
-                const uint32_t depth_here = open < BUSTER_TIER1_SWEEP_LOOP_DEPTH ? open : BUSTER_TIER1_SWEEP_LOOP_DEPTH;
-                s->frequency[order[k]] *= (double)(UINT64_C(1) << (BUSTER_TIER1_SWEEP_LOOP_TURNS_SHIFT * depth_here));
-            }
-        }
-        else if (s->error == TIER1_EMIT_OK)
-        {
-            s->refusal = TIER1_SWEEP_SIZE;
-            s->error = TIER1_EMIT_UNSUPPORTED;
-        }
-        for (uint32_t k = ordered; s->error == TIER1_EMIT_OK && k < blocks; k += 1)
-        {
-            tier1_sweep_block(s, order[k]);
+            tier1_sweep_block(s, s->order[k]);
         }
         for (uint32_t block = 0; s->error == TIER1_EMIT_OK && block < blocks; block += 1)
         {
-            if (visited[block] == 0)
+            if (s->visited[block] == 0)
             {
                 tier1_sweep_block(s, block);
             }

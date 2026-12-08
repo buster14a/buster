@@ -1287,13 +1287,23 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
         // --tier1-sweeps=back (#4410): the sweeps first, and the CFG consumer for a function they refuse or fail on,
         // from the same plan and arenas, which the sweeps leave as they found them.
         Tier1SweepOutcome swept = { 0 };
-        Tier1EmitError error = lane->sweeps == BUSTER_CHECK_TIER1_SWEEPS_BACK ? tier1_sweep_function(&plan, &analysis.cfg, &options, lane->allowed, &lane->steps[1], scratch, &emitted, &node, &swept) :
-                                                                              TIER1_EMIT_UNSUPPORTED;
-        sweep = lane->sweeps != BUSTER_CHECK_TIER1_SWEEPS_BACK ? 0 : error == TIER1_EMIT_OK ? 1 : error == TIER1_EMIT_UNSUPPORTED && swept.refusal != TIER1_SWEEP_TAKEN ? 1 + (uint32_t)swept.refusal : BUSTER_CHECK_TIER1_SWEEP_OUTCOMES;
+        const uint32_t sweep_first = (uint32_t)(lane->sweeps_debug >> 16) & BUSTER_CHECK_TIER1_SWEEPS_DEBUG_BODIES;
+        const uint32_t sweep_last = (uint32_t)(lane->sweeps_debug >> 40);
+        const bool sweeping = lane->sweeps == BUSTER_CHECK_TIER1_SWEEPS_BACK && lane->emitting_body >= sweep_first && lane->emitting_body <= sweep_last;
+        Tier1EmitError error = sweeping ? tier1_sweep_function(&plan, &analysis.cfg, &options, lane->allowed, &lane->steps[1], scratch, &emitted, &node, (uint32_t)(lane->sweeps_debug & UINT16_MAX), &swept) :
+                                          TIER1_EMIT_UNSUPPORTED;
+        sweep = lane->sweeps != BUSTER_CHECK_TIER1_SWEEPS_BACK ? 0 : !sweeping ? 1 + (uint32_t)TIER1_SWEEP_OPTION : error == TIER1_EMIT_OK ? 1 : error == TIER1_EMIT_UNSUPPORTED && swept.refusal != TIER1_SWEEP_TAKEN ? 1 + (uint32_t)swept.refusal : BUSTER_CHECK_TIER1_SWEEP_OUTCOMES;
         // A prototype's aid (#4410): the sweeps' own failures, each with the line of tier1_sweep.c that found it, and with
         // BUSTER_TIER1_SWEEP_TRACE=2 the function.
-        const char* trace = sweep == BUSTER_CHECK_TIER1_SWEEP_OUTCOMES ? getenv("BUSTER_TIER1_SWEEP_TRACE") : NULL;
-        if (trace != NULL)
+        const char* trace = sweep > 1 ? getenv("BUSTER_TIER1_SWEEP_TRACE") : NULL;
+        if (trace != NULL && trace[0] == '3' && sweep != BUSTER_CHECK_TIER1_SWEEP_OUTCOMES)
+        {
+            // =3: the refusals too, each with the node that refused it.
+            fprintf(stderr, "tier1-sweep-refused\tbody=%u\treason=%s\tnode=%u\top=%s\ttype=%s\trule=%u\n", lane->emitting_body, tier1_sweep_refusal_names[sweep - 1], node,
+                    node < ir->instruction_count ? ir_op_names[ir->op[node]] : "none", node < ir->instruction_count ? ir_type_names[ir->type[node]] : "none",
+                    node < ir->instruction_count && plan.covered[node] == 0 ? (uint32_t)plan.patterns[node].rule : 0u);
+        }
+        else if (trace != NULL && sweep == BUSTER_CHECK_TIER1_SWEEP_OUTCOMES)
         {
             fprintf(stderr, "tier1-sweep-failed\tbody=%u\terror=%u\tline=%u\tnode=%u\top=%s\n", lane->emitting_body, (uint32_t)error, swept.line, node, node < ir->instruction_count ? ir_op_names[ir->op[node]] : "none");
             if (trace[0] == '2')

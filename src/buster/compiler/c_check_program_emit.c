@@ -692,8 +692,10 @@ struct CheckTier1Lane
     // --tier1-work's count of the emitting body's instructions by part (#4400, c_check_tier1_work.c): its `work` is null
     // without the option.
     CheckTier1Working working;
-    // --tier1-sweeps' halves (BUSTER_CHECK_TIER1_SWEEPS_*, #4410), which the emission sets for each body.
+    // --tier1-sweeps' halves (BUSTER_CHECK_TIER1_SWEEPS_*, #4410), which the emission sets for each body, and its
+    // prototype's restriction (BUSTER_CHECK_TIER1_SWEEPS_DEBUG_*).
     uint8_t sweeps;
+    uint64_t sweeps_debug;
 };
 
 // A body's CheckTier1Inline.held byte (#2541 step 2): one the unit stage may hold back, and one whose code waits for the
@@ -817,6 +819,9 @@ struct CheckTier1Counts
 // --tier1-sweeps' halves (#4410): none, or the back half (tier1_sweep.c) on the functions it takes.
 #define BUSTER_CHECK_TIER1_SWEEPS_NONE 0
 #define BUSTER_CHECK_TIER1_SWEEPS_BACK 1
+// --tier1-sweeps=back:FIRST-LAST:MASK's packing (a prototype's aid): MASK in the low 16 bits, FIRST from bit 16 and
+// LAST from bit 40, each at most BUSTER_CHECK_TIER1_SWEEPS_DEBUG_BODIES, which plain `back` gives LAST.
+#define BUSTER_CHECK_TIER1_SWEEPS_DEBUG_BODIES 0xffffffu
 // The sweeps' outcomes a report counts: Tier1SweepRefusal's, and their own errors last.
 #define BUSTER_CHECK_TIER1_SWEEP_OUTCOMES 16
 typedef struct CheckTier1Report CheckTier1Report;
@@ -1147,8 +1152,10 @@ struct CheckProgramLanes
     uint8_t tier1_schedule;
     // --tier1-passes='s turned passes (BUSTER_CHECK_TIER1_PASS_*, #139's measurement): 0, the default pipeline, by default.
     uint32_t tier1_passes;
-    // --tier1-sweeps' halves (BUSTER_CHECK_TIER1_SWEEPS_*, #4410): none by default.
+    // --tier1-sweeps' halves (BUSTER_CHECK_TIER1_SWEEPS_*, #4410): none by default; and back's restriction to a range
+    // of bodies with parts of the sweeps turned off (BUSTER_CHECK_TIER1_SWEEPS_DEBUG_*), a prototype's aid.
     uint8_t tier1_sweeps;
+    uint64_t tier1_sweeps_debug;
     CheckTier1Report tier1_report;
     FILE* tier1_refusals;
     FILE* tier1_function_sizes;
@@ -2658,6 +2665,7 @@ static __attribute__((noinline)) CheckTier1Outcome check_program_emit_tier1(Chec
     lane->tier1->summaries = run->tier1_inline != NULL && run->tier1_inline->arenas != NULL ? &run->tier1_inline->arenas[2 * (lane - run->lane_states)] : NULL;
     lane->tier1->schedule = run->lanes->tier1_schedule;
     lane->tier1->sweeps = run->lanes->tier1_sweeps;
+    lane->tier1->sweeps_debug = run->lanes->tier1_sweeps_debug;
     lane->tier1->passes = run->lanes->tier1_passes;
     lane->tier1->vectorize_volatile = run->vectorize_volatile;
     lane->tier1->symbol_bytes = run->symbol_bytes;
