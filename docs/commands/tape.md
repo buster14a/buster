@@ -212,7 +212,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 202 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 224 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -686,7 +686,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   is past its caller's and one that isn't, and a target string clang ignores
   with and without `-w`. A unit the features allow is the path's object; one
   they don't names its reason in the path's log and isn't.
-- **Refusals.** 546 units the path must leave (a syntax error, an
+- **Refusals.** 734 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -1140,6 +1140,22 @@ is one test where the code is hot, without a branch inside, and a cold function 
   points to a character type or whose first data argument isn't 0 or the one after a variadic function's last
   parameter, and `packed` with arguments. `__func__`, `__FUNCTION__` and `__PRETTY_FUNCTION__` are keywords, as clang's are (`TAPE_KW_FUNC_NAME`), so no
   declaration, member, label or parameter takes one as its name.
+- **Attributes' subjects and deprecation** (#4344, `tape_cc_attribute_subject`, cold): an attribute clang takes on
+  some declarations alone and ignores elsewhere (`-Wignored-attributes`). noinline, cold, hot, leaf, returns_twice,
+  no_instrument_function, const, pure, always_inline, malloc, artificial and nonnull are a function's alone (a
+  pointer to one, a typedef of its type, a member or a parameter is not); malloc wants a pointer result, artificial
+  an inline function, and nonnull a prototype, a pointer at each index it names and (without indices, unless
+  variadic) a pointer parameter. nothrow, format and noreturn are a function's or a pointer to one's, nonstring a
+  character array's or a pointer to a character's, and used a function's or a defined object's with static storage.
+  A format archetype clang doesn't know (`format(nope, ...)`) and an attribute or `_Alignas` before a tag's keyword in
+  a declaration of the tag alone leave too. One test of the declarator's flags (a function's asks for malloc,
+  artificial and nonstring alone) guards the check, folded into packed's for members. A deprecated or unavailable
+  function's designator leaves where its address is taken (its decay, `&`) as its call does
+  (`-Wdeprecated-declarations`); a deprecated object, typedef, tag, member or parameter leaves where it is declared,
+  and a definition of a function with a nonnull pointer parameter leaves for the null comparisons and truths clang
+  finds in the body (`-Wtautological-pointer-compare`, `-Wpointer-bool-conversion`), both wider than clang, which
+  speaks at a use the path doesn't follow. Wider too: nonnull on a pointer to a function, and noreturn on a deeper
+  pointer to one. glibc's extern inline definitions of its nonnull functions leave already, for `gnu_inline`.
 - **Vector builtins** (#4298): `__builtin_shufflevector`'s two operands of one element type (their sizes already
   checked), and each selector an integer constant of a type that holds it, from -1 (a don't-care lane) to 2n - 1, or
   unsigned from 0 to 2n - 1; the check runs before both the four-lane route and the generic one. The path takes the
@@ -1340,6 +1356,19 @@ is one test where the code is hot, without a branch inside, and a cold function 
   enabled. Dead operands, unsigned arithmetic wrap and `-w` retain the tape path. The runtime fixtures under
   `tests/tape/preprocessor-overflow/` check each operation's refusal and quiet wrapped result across thread/window
   variants, with signed boundaries and skipped operands as quiet controls.
+- **#4333's warnings**, each leaving with warnings enabled and taken under `-w`: a conditional of a pointer and an
+  integer that isn't a null pointer constant, under a constant condition or not (`-Wconditional-type-mismatch`); an
+  extern object's initializer at file scope, thread-local or not (`-Wextern-initializer`); a cast to a pointer of an
+  integer narrower than it, but `_Bool` and a constant (`-Wint-to-pointer-cast`; wider: an enumeration's value);
+  `-INT_MIN` or `-LLONG_MIN` of constants where it is evaluated (`-Winteger-overflow`, in the constant evaluator too,
+  which leaves under `-w` as its binary operators' overflow does); `+` or `-` of an array and an integer that is the
+  whole of sizeof's parenthesized operand (`-Wsizeof-array-decay`; wider: the lowest operator in those parentheses,
+  `sizeof(a + 0 + 1)` too, as the expression loop keeps the token's place to itself); `#pragma once` in the main file
+  (`-Wpragma-once-outside-header`; under `-w` the main file isn't marked, as the full pipeline marks none); a
+  `#pragma clang diagnostic` of a warning group the full pipeline's catalog doesn't know
+  (`-Wunknown-warning-option`: the driver's `C_TAPE_QUERY_HAS_WARNING`, `-Weverything` beside it; without the query
+  every group leaves). `tests/tape/warnings/` has the units, `test-tape`'s refusals and a run case of quiet controls;
+  the differential compiles them too, the unknown group's among them, which `test-tape` (no query) can't tell.
 - **Unselected `_Generic` associations** (`cc->detached`): the run-time diagnostics (a shift's count, a division by
   zero) speak there even under a constant condition that skips them, as clang's queue does for code its CFG doesn't
   hold (`tape_cc_diagnosed`), but not in sizeof's operand or a constant expression.

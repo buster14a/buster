@@ -61,7 +61,8 @@ typedef enum TapeKind
     TAPE_END = 0,          // past a window's last token: tape_refill has more, or leaves TAPE_EOF
     TAPE_EOF,              // the unit's end
     TAPE_IDENT,            // data: the identifier's id (TapeIdents)
-    TAPE_INT,              // data: the value of a constant of type int that fits 31 bits (decimal, octal, hex, character)
+    TAPE_INT,              // data: the value of a constant of type int that fits 31 bits (decimal, octal, hex, character;
+                           // not a hexadecimal, octal or binary one at a narrower type's edge: TAPE_INT_PATTERN)
     TAPE_NUMBER,           // data: index into Tape.numbers, every other arithmetic constant
     TAPE_STRING,           // data: index into Tape.strings, one string literal (adjacent ones are separate tokens)
 
@@ -186,6 +187,11 @@ typedef enum TapeKind
                            // (front_pragma_visibility, tape_cc_pragma_visibility; #4248)
     TAPE_RAW_BYTES,        // data: index into Tape.raw_bytes; comma-terminated 0x00..0xff byte-array run (#3743)
     TAPE_RAW_FUNC,         // data: index into Tape.raw_funcs; deferred system-header static inline nodebug fn (#3743)
+    TAPE_INT_PATTERN,      // data: the value, as TAPE_INT's, of a hexadecimal, octal or binary int at a narrower type's
+                           // edge, 0x80 to 0xff or 0x8000 to 0xffff (BUSTER_TAPE_BIT_PATTERN_EDGE): a bit pattern, whose
+                           // conversion to a signed type of its width clang keeps quiet (BUSTER_TAPE_NUMBER_BIT_PATTERN).
+                           // Every reader of a TAPE_INT reads it as one (BUSTER_TAPE_KIND_INT); the mark rides with the
+                           // token through macros, windows and pipes, as its kind (#4406)
 
     TAPE_KIND_COUNT,
     // Kinds from here to 255 are the front's own (a macro's name, `#`, `##`, a placemarker); the generator never sees one.
@@ -193,6 +199,9 @@ typedef enum TapeKind
 } TapeKind;
 
 _Static_assert(TAPE_KIND_COUNT <= TAPE_FRONT_FIRST, "the public kinds fit below the front's own");
+
+// Whether a kind is an int constant's, its value the token's data: a TAPE_INT or a TAPE_INT_PATTERN.
+#define BUSTER_TAPE_KIND_INT(kind) ((kind) == TAPE_INT || (kind) == TAPE_INT_PATTERN)
 
 // #pragma clang loop's hints, three bits for each of its eight categories (vectorize, interleave, unroll,
 // unroll_and_jam, distribute, vectorize_predicate, pipeline, licm): bit 3c a state given (enable, disable, ...), 3c + 1 a
@@ -356,6 +365,7 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_PRAGMA_VISIBILITY] = "#pragma GCC visibility",
     [TAPE_RAW_BYTES] = "<raw-bytes>",
     [TAPE_RAW_FUNC] = "<raw-func>",
+    [TAPE_INT_PATTERN] = "<int>",
 };
 
 // Every spelling of every keyword, in GNU C17: the identifier table starts with them, each slot's kind the keyword's.
@@ -1169,6 +1179,13 @@ typedef enum TapeNumberType
 
 // An integer zero from a character literal keeps its spelling kind for pointer comparisons.
 #define BUSTER_TAPE_NUMBER_NULL_CHAR UINT32_MAX
+// A nonzero integer constant written in hexadecimal, octal or binary: a bit pattern, whose conversion to a signed type of
+// as many bits as its value needs clang keeps quiet (its isSameWidthConstantConversion; `char c = 0xe2` is quiet,
+// `char c = 226` -Wconstant-conversion). A long's or a long long's is marked so in its TapeNumber's text; an int that a
+// narrower type's width would hold so, 0x80 to 0xff and 0x8000 to 0xffff (BUSTER_TAPE_BIT_PATTERN_EDGE), is a
+// TAPE_INT_PATTERN token instead, and any other int can't be one a conversion of its width changes.
+#define BUSTER_TAPE_NUMBER_BIT_PATTERN (UINT32_MAX - 1u)
+#define BUSTER_TAPE_BIT_PATTERN_EDGE(value) (((value) >> 7) == 1u || ((value) >> 15) == 1u)
 
 typedef struct TapeNumber TapeNumber;
 struct TapeNumber
