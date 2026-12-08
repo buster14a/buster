@@ -336,8 +336,13 @@ jobs:
         if: github.event_name == 'merge_group' && github.run_attempt == '1' && inputs.host_arch == 'vector' && (env.BUSTER_VECTOR_ITEM == 'm2' || env.BUSTER_VECTOR_ITEM == 'a2')
         run: bash tools/ci/hosted-product.sh checker-build
 
+      # Item 2's native checker is an optional speedup helper (item 1 builds locally after 30 s if none is available),
+      # so an upload or download outage must not stall or fail either shard. Digest and identity verification stays fatal
+      # whenever an artifact is downloaded.
       - name: Publish the same-attempt sanitizer checker object
         if: steps.checker-build.outputs.digest != ''
+        continue-on-error: true
+        timeout-minutes: 3
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sanitizer-checker-${{ env.BUSTER_SANITIZER }}-O${{ inputs.optimization }}-${{ github.run_attempt }}-${{ steps.checker-build.outputs.digest }}
@@ -361,14 +366,17 @@ jobs:
           script: bash tools/ci/vector-draw.sh checker-product "$CHECKER_TREE"
 
       - name: Download the sanitizer checker object
+        id: checker-download
         if: steps.checker.outputs.name != ''
+        continue-on-error: true
+        timeout-minutes: 3
         uses: ./.github/actions/download-artifact-retry
         with:
           name: ${{ steps.checker.outputs.name }}
           path: ${{ runner.temp }}/sanitizer-checker
 
       - name: Compare checker toolchains, build graphs and instrumented IR
-        if: steps.checker.outputs.name != ''
+        if: steps.checker.outputs.name != '' && steps.checker-download.outcome == 'success'
         env:
           CHECKER_DIGEST: ${{ steps.checker.outputs.digest }}
         run: bash tools/ci/hosted-product.sh checker-select "$RUNNER_TEMP/sanitizer-checker" "$CHECKER_DIGEST"
@@ -474,6 +482,7 @@ jobs:
 
       - name: Publish compiler objects for the next queue candidate
         continue-on-error: true
+        timeout-minutes: 3
         if: steps.compiler-objects.outputs.objects == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -633,6 +642,8 @@ jobs:
 
       - name: Preserve memory admission diagnostics
         if: ${{ always() && inputs.host_arch == 'native' && env.BUSTER_SANITIZER == 'none' && env.BUSTER_SHARD == '1' }}
+        continue-on-error: true
+        timeout-minutes: 3
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: memory-admission-${{ github.run_attempt }}
@@ -691,6 +702,8 @@ jobs:
       # clean checkout of its revision on a CPU that passes the vector probe (tools/ci/feedback.sh replay).
       - name: Preserve exact feedback records and reproductions
         if: ${{ always() && env.BUSTER_SHARD != '' }}
+        continue-on-error: true
+        timeout-minutes: 3
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: feedback-${{ inputs.host_arch }}-${{ env.BUSTER_SANITIZER }}-O${{ inputs.optimization }}-shard${{ env.BUSTER_SHARD }}-${{ github.run_attempt }}
@@ -701,6 +714,8 @@ jobs:
 
       - name: Preserve failed source SSA comparison inputs
         if: ${{ failure() && env.BUSTER_SHARD != '' }}
+        continue-on-error: true
+        timeout-minutes: 3
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ssa-source-${{ inputs.host_arch }}-${{ env.BUSTER_SANITIZER }}-O${{ inputs.optimization }}-shard${{ env.BUSTER_SHARD }}-${{ github.run_attempt }}
@@ -718,6 +733,8 @@ jobs:
 
       - name: Preserve failed Tier 1 code-size objects and reports
         if: ${{ failure() && env.BUSTER_SHARD != '' }}
+        continue-on-error: true
+        timeout-minutes: 3
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tier1-code-size-${{ inputs.host_arch }}-${{ env.BUSTER_SANITIZER }}-O${{ inputs.optimization }}-shard${{ env.BUSTER_SHARD }}-${{ github.run_attempt }}

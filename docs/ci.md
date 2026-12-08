@@ -348,7 +348,11 @@ and IR. The artifact name binds its manifest and both input and output hashes.
 Ninja verifies the local IR and native object before linking. If the helper is
 still pending after 30 seconds, the owner starts local code generation and takes
 the first available result. A mismatched identity also uses local code generation. The
-ordinary compiler build handles whole-unit configurations and reruns.
+ordinary compiler build handles whole-unit configurations and reruns. The helper's artifact
+upload and the owner's helper download—as well as the optional parent-object and diagnostic
+preservation uploads—are non-fatal (`continue-on-error: true`) and bounded to 3 minutes so a
+transient artifact-finalizer outage falls back to local code generation or preserves a passing
+shard's evidence instead of failing the row.
 
 On the first attempt, a vector sanitizer owner and the address and memory checker helpers can reuse compiler
 objects from the nearest passing commit within eight first-parent links. Preparation checks each SHA in order
