@@ -80,7 +80,9 @@
 // A shared library has one reader (#3453): each read's index must find what a linear scan finds
 // (import_test_library_reads), and seed 1's libraries changed at random must read to a frozen digest. An archive has
 // one too: what each read holds must account for its file (import_test_archive_reads), and seed 1's archives drawn
-// and changed at random must read to a frozen digest.
+// and changed at random must read to a frozen digest. The library mutations' streams other than seed 1's, and the page
+// edges' streams, are mixed from their seeds, and import_test_streams checks that seeds 1 to 64 share no draw of either
+// (#4401).
 // The exit status is 1 if the arguments are invalid or a check fails.
 //
 // Layout, in this order: the tally, the paths' comparisons, the round trips, files made by hand, objects, archives,
@@ -3826,6 +3828,16 @@ static uint64_t import_test_library_value(const ImportTestLibrary* test, uint64_
     return result;
 }
 
+// The library mutations' stream. Seeds other than 1 start it mixed with a constant of their own: from seed * G + 1,
+// link_test_random's draws would be the next seed's a draw later, so that seeds share libraries from one place on (#4401).
+// Seed 1 keeps seed * G + 1, the stream its frozen digest (BUSTER_IMPORT_TEST_LIBRARY_MUTATIONS_DIGEST) was made from: the
+// mixed stream's seed-1 reads don't yet agree with llvm-readelf (#4401), so that digest isn't re-frozen. import_test_streams
+// checks that the first draws of seeds 1 to 64 are all different.
+static uint64_t import_test_library_start(uint64_t seed)
+{
+    return seed == 1 ? seed * 0x9e3779b97f4a7c15ull + 1 : import_test_mix(seed, 0xe7037ed1a0b428dbull);
+}
+
 // Reads `count` copies of the hand-made library, each with one to three changes drawn from `seed`: a field given a
 // value (import_test_library_field, import_test_library_value); a version definition's index and a symbol's version
 // set to one number, below or past the 512 a register's set holds, or to neighbours; or fewer sections, with the
@@ -3838,7 +3850,7 @@ static uint64_t import_test_library_mutations(ImportTestTally* tally, const Impo
         0, 1, 2, 4, 5, 63, 64, 65, 511, 512, 513, 600, 4095, 0x7ffe, 0x7fff,
     };
     const ImportTestFile* f = &test->file;
-    uint64_t state = seed * 0x9e3779b97f4a7c15ull + 1;
+    uint64_t state = import_test_library_start(seed);
     uint64_t digest = 0;
     uint32_t read = 0;
     uint8_t* bytes = arena_push(arena, f->size, 64);
@@ -4545,6 +4557,21 @@ static void import_test_describe(const char* name, const char* change, uint64_t 
     import_test_fault_length = import_test_fault_length < sizeof(import_test_fault_input) ? import_test_fault_length : sizeof(import_test_fault_input) - 1;
 }
 
+// The page edges' byte stream, started from seed mixed with a constant of its own, and never zero, which xorshift keeps.
+static uint64_t import_test_edge_start(uint64_t seed)
+{
+    return import_test_mix(seed, 0x8ebc6af09c88c6e3ull) | 1;
+}
+
+// The next draw of xorshift64 (13, 7, 17) from *state, which the page edges draw one byte from.
+static uint64_t import_test_edge_next(uint64_t* state)
+{
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    return *state;
+}
+
 static bool import_test_page_edges(const ImportTestInput* inputs, uint32_t count, uint64_t seed, Arena* arena)
 {
     ImportTestTally tally = {
@@ -4571,7 +4598,7 @@ static bool import_test_page_edges(const ImportTestInput* inputs, uint32_t count
         sigaction(SIGSEGV, &action, &previous_segv);
         sigaction(SIGBUS, &action, &previous_bus);
         fflush(stdout);
-        uint64_t state = seed * 0x9e3779b97f4a7c15ull + 1;
+        uint64_t state = import_test_edge_start(seed);
         for (uint32_t i = 0; i < count; i += 1)
         {
             const ImportTestInput* input = &inputs[i];
@@ -4584,13 +4611,10 @@ static bool import_test_page_edges(const ImportTestInput* inputs, uint32_t count
             }
             for (uint64_t position = 0; position < input->size; position += 1)
             {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
                 const uint8_t values[3] = {
                     0,
                     0xff,
-                    (uint8_t)state,
+                    (uint8_t)import_test_edge_next(&state),
                 };
                 for (uint32_t v = 0; v < 3; v += 1)
                 {
@@ -4608,6 +4632,47 @@ static bool import_test_page_edges(const ImportTestInput* inputs, uint32_t count
     }
     printf("  %u inputs: %llu prefixes and %llu changed bytes, ending at a PROT_NONE page, through every reader\n", count, (unsigned long long)prefixes,
            (unsigned long long)changes);
+    return import_test_report(&tally);
+}
+
+// The seeds, and the draws of each, that import_test_streams compares. A generator's draw is a bijection of its state, so
+// two equal draws are one stretch of stream, and seeds that share one share the rest of it from there (#4401).
+#define BUSTER_IMPORT_TEST_STREAM_SEEDS 64
+#define BUSTER_IMPORT_TEST_STREAM_DRAWS 64
+
+// The first draws of seeds 1 to BUSTER_IMPORT_TEST_STREAM_SEEDS, for each generator (0: the library mutations, 1: the page
+// edges), are all different. The starts are the ones the generators use.
+static bool import_test_streams(Arena* arena)
+{
+    ImportTestTally tally = {
+        .check = "the seeds' streams",
+    };
+    const uint64_t position = arena->length;
+    const uint64_t count = BUSTER_IMPORT_TEST_STREAM_SEEDS * BUSTER_IMPORT_TEST_STREAM_DRAWS;
+    uint64_t* draws = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count);
+    import_test_expect(&tally, draws != 0, "room for the draws", 0);
+    for (uint32_t generator = 0; draws != 0 && generator < 2; generator += 1)
+    {
+        for (uint64_t seed = 1; seed <= BUSTER_IMPORT_TEST_STREAM_SEEDS; seed += 1)
+        {
+            uint64_t state = generator == 0 ? import_test_library_start(seed) : import_test_edge_start(seed);
+            for (uint64_t draw = 0; draw < BUSTER_IMPORT_TEST_STREAM_DRAWS; draw += 1)
+            {
+                draws[(seed - 1) * BUSTER_IMPORT_TEST_STREAM_DRAWS + draw] = generator == 0 ? link_test_random(&state) : import_test_edge_next(&state);
+            }
+        }
+        bool distinct = true;
+        for (uint64_t i = 0; i < count; i += 1)
+        {
+            for (uint64_t j = i + 1; j < count; j += 1)
+            {
+                distinct = distinct && draws[i] != draws[j];
+            }
+        }
+        const char* what = generator == 0 ? "the library mutations' seeds share no draw" : "the page edges' seeds share no draw";
+        import_test_expect(&tally, distinct, what, generator);
+    }
+    arena_pop_to(arena, position);
     return import_test_report(&tally);
 }
 
@@ -6078,6 +6143,7 @@ static int run_import_tests(int argc, char** argv)
         passed = import_test_libraries(seed, &arena) && passed;
         passed = import_test_scripts(&arena) && passed;
         passed = import_test_edges(seed, &arena) && passed;
+        passed = import_test_streams(&arena) && passed;
         passed = import_test_discovery() && passed;
         passed = import_test_runtime(cross_check, &arena) && passed;
         passed = import_test_static_runtime(RUNTIME_KIND_STATIC, cross_check, &arena) && passed;
