@@ -1,1 +1,1 @@
-static int fread(void *, unsigned long, unsigned long, void *);
+void f(void) { int fprintf(void *, const char *, ...); }

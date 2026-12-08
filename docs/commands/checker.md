@@ -1585,18 +1585,18 @@ at the name (`CHECK_INPUT_LIBRARY_KIND_REDEFINITION`). A `static` declaration, a
 `extern`, and every library name under `-ffreestanding` or `-fno-builtin[-NAME]` are silent, as clang's are.
 
 Clang's `Sema::CheckMain` warnings for a hosted `main`, at file scope or in a block (`check_input_main_warnings`, after
-`check_input_main`'s verdict, which is unchanged): "'main' should not be declared static" at the declaration's first
-token, then "'main' is not allowed to be declared variadic" and "only one parameter on 'main' declaration" at the name. An
-object named `main` with external linkage (at file scope and not static, or `extern` in a block) is "variable named 'main'
-with external linkage has undefined behavior" at its first token. All are `-Wmain`, default-on, and none is given under
-`-ffreestanding`.
+`check_input_main`'s verdict, which is unchanged): "'main' should not be declared static" at its `static`, underlined
+as the fix-it that removes it, then "'main' is not allowed to be declared variadic" and "only one parameter on 'main'
+declaration" at the name. An object named `main` with external linkage (at file scope and not static, or `extern` in a
+block) is "variable named 'main' with external linkage has undefined behavior" at its first token. All are `-Wmain`,
+default-on, and none is given under `-ffreestanding`.
 
 The default-warning driver's `tests/driver/warnings/library-redeclaration/` catalog holds one row per unit of the issue's
 table and the cases around them: block-scope declarations, declarations without a prototype (`printf()` and `sqrtf()`
 warn, `sqrt()` doesn't, C23's `()` does), a compatible definition, `jmp_buf` and `FILE` declared or not, a row
 without a type, `va_list`, a thread-local object, GNU-only rows in and out of GNU mode, typedef'd function types, a second
 declaration, and the silent ones (compatible prototypes, static and block-scope objects, typedefs, `-fno-builtin`,
-`-ffreestanding`, `main` with argc and argv or three parameters). Units 0059–0067 are #4426's: `FILE` rows declared
+`-ffreestanding`, `main` with argc and argv or three parameters). Units 0065–0073 are #4426's: `FILE` rows declared
 without `FILE`, functions and objects, at file scope and in blocks, warned once, and their silent kin. It compiles each by `-fsyntax-only` and by `-c`, whose
 single lane is the tape path's (`tape.md`'s Strictness contract): both must print clang's diagnostics.
 `tests/tape/library-redeclaration/` holds `test-tape`'s refusals of the `-Wmain` shapes.

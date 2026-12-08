@@ -94,6 +94,16 @@ static void foreign_test_expect(ForeignTestTally* tally, bool condition, const c
     }
 }
 
+// An .eh_frame atom's FDEs by the linker's walk, whose marks go to scratch memory; UINT32_MAX for an atom it refuses.
+static uint32_t foreign_test_frame_count(const Link* link, AtomId atom)
+{
+    Scratch scratch = scratch_begin(0);
+    uint8_t* marks = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, (uint64_t)link->atoms.fixup_count[atom] + 1);
+    const uint32_t count = marks != 0 ? executable_eh_frame_walk(link, atom, marks) : UINT32_MAX;
+    scratch_end(scratch);
+    return count;
+}
+
 static bool foreign_test_report(const ForeignTestTally* tally)
 {
     printf("%s: %llu checks, %llu failures\n", tally->check, (unsigned long long)tally->checked, (unsigned long long)tally->failures);

@@ -1,1 +1,1 @@
-void f(void) { int fprintf(void *, const char *, ...); }
+__attribute__((unused)) static int main(void) { return 0; }

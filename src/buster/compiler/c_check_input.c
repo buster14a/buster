@@ -13323,9 +13323,21 @@ static uint32_t check_input_main(CheckInputReader* reader, TypeId type, uint32_t
     return result;
 }
 
+// The token of a declaration's static keyword, the first in [first, end) (a later declarator's array parameter's comes
+// after its specifiers'), or first where it has none.
+static uint32_t check_input_static_token(const Parser* parser, uint32_t first, uint32_t end)
+{
+    uint32_t result = BUSTER_CHECK_NONE;
+    for (uint32_t i = first; i < end && result == BUSTER_CHECK_NONE; i += 1)
+    {
+        result = parser->tokens.kinds[i] == PARSE_KIND_STORAGE && parser->tokens.names[i] == C_NAME_STATIC ? i : BUSTER_CHECK_NONE;
+    }
+    return result != BUSTER_CHECK_NONE ? result : first;
+}
+
 // The -Wmain warnings clang's Sema::CheckMain gives a hosted main's declaration, at file scope or in a block, beside
-// check_input_main's verdict, in its order: static (at the declaration's first token), then variadic and one parameter
-// (both at the name).
+// check_input_main's verdict, in its order: static (at the static keyword among the specifiers from first, the
+// declaration group's, underlined as the fix-it that removes it), then variadic and one parameter (both at the name).
 static void check_input_main_warnings(CheckInputReader* reader, TypeId type, uint32_t first, uint32_t name, uint32_t completion, bool is_static)
 {
     const TypeId function = type_strip_aligned(reader->types, type);
@@ -13334,14 +13346,17 @@ static void check_input_main_warnings(CheckInputReader* reader, TypeId type, uin
     const bool variadic = (reader->types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_VARIADIC) != 0;
     if (is_static)
     {
+        const uint32_t keyword = check_input_static_token(reader->parser, first, name);
         const CheckWarningEvent event = {
             .id = CHECK_WARNING_ID_MAIN_STATIC,
             .kind = CHECK_WARNING_EVENT_MAIN_STATIC,
-            .token = first,
+            .token = keyword,
             .source = BUSTER_CHECK_WARNING_NO_SOURCE,
             .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
             .completion = completion,
             .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+            .range_begin = keyword,
+            .range_end = keyword + 1,
         };
         check_input_warning_event(reader, &event, NULL, 0);
     }
@@ -15094,18 +15109,18 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 }
                 else if (!is_inline)
                 {
-                    check_input_main_warnings(reader, type, first, name, i, is_static);
+                    check_input_main_warnings(reader, type, declaration_group, name, i, is_static);
                 }
             }
             else if (valid && !function && !is_typedef && ((file && !is_static) || (!file && storage == C_NAME_EXTERN)) && !reader->pp->options.freestanding &&
                      intern_length(reader->pp->table, parser->tokens.names[name]) == 4 && memcmp(intern_bytes(reader->pp->table, parser->tokens.names[name]), "main", 4) == 0)
             {
                 // clang's -Wmain: a variable named main with external linkage (at file scope, or extern in a block), at the
-                // declaration's first token.
+                // declaration's first token, its group's for a later declarator.
                 const CheckWarningEvent event = {
                     .id = CHECK_WARNING_ID_MAIN_VARIABLE,
                     .kind = CHECK_WARNING_EVENT_MAIN_VARIABLE,
-                    .token = first,
+                    .token = declaration_group,
                     .source = BUSTER_CHECK_WARNING_NO_SOURCE,
                     .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
                     .completion = i,

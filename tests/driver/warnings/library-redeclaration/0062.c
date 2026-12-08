@@ -1,1 +1,1 @@
-void f(void) { extern int fwrite; }
+int unit, main;

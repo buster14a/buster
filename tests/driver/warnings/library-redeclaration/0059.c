@@ -1,1 +1,1 @@
-int fprintf(void *, const char *, ...);
+int static main(void) { return 0; }

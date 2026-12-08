@@ -11692,6 +11692,7 @@ static int run_checker_driver_tests(int argc, char** argv)
             if (!lazy && check_test_driver_takes())
             {
                 check_test_driver_tier1_labels(&test, clang, executable, directory);
+                check_test_driver_tier1_sweeps(&test, clang, executable, directory);
             }
             if (!lazy && check_test_driver_takes())
             {

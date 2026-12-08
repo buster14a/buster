@@ -1,1 +1,1 @@
-int fopen;
+static int unit, main(void);

@@ -1,1 +1,1 @@
-void f(void) { int fscanf; }
+int fopen;
