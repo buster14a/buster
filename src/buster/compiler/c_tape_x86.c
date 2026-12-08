@@ -836,14 +836,6 @@ struct TapeCC
     TapeUndo* undo;
     uint32_t undo_count;
     uint32_t aligned_init_undo; // the innermost in-scope over-aligned local's binding undo, counted from 1 (0: none)
-    uint32_t aligned_local_count; // the in-scope over-aligned locals (tape_cc_overaligned_local), outermost first
-    struct TapeAlignedLocal
-    {
-        int32_t slot;          // its address's slot
-        int32_t room;          // its room's start
-        uint32_t align;
-        uint32_t undo;         // its binding's undo, counted from 1
-    } aligned_locals[BUSTER_TAPE_ALIGNED_LOCALS];
     uint32_t undo_capacity;
 
     TapeControl* controls;     // BUSTER_TAPE_CONTROL_STACK of them
@@ -1189,6 +1181,16 @@ struct TapeCC
     // own in TapeDwarf.
     TapeControl control_overflow;
 #endif
+    // Cold, at the end: the in-scope over-aligned locals (tape_cc_overaligned_local), outermost first, for the labels
+    // in their scope (tape_cc_aligned_labels, #4252).
+    uint32_t aligned_local_count;
+    struct TapeAlignedLocal
+    {
+        int32_t slot;          // its address's slot
+        int32_t room;          // its room's start
+        uint32_t align;
+        uint32_t undo;         // its binding's undo, counted from 1
+    } aligned_locals[BUSTER_TAPE_ALIGNED_LOCALS];
 };
 
 #ifdef BUSTER_TAPE_DEBUG_BAIL
