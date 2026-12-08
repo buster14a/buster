@@ -2620,6 +2620,18 @@ static void tape_cc_popcount(TapeCC* cc, uint32_t reg, bool wide)
     cc->gp_free |= 1u << t;
 }
 
+// Whether a pointer retyped from `from` to `to` (both pointers) points to a wider or more aligned type than `from`'s
+// pointee: such a cast can hide the object's width or alignment from an atomic builtin reaching it (#4377). A void
+// pointer's object is unknown, as clang's alignment warning doesn't know it, and a retyping that keeps the pointee's
+// size and alignment (a qualifier's, a typedef's) hides nothing.
+static __attribute__((noinline)) bool tape_cc_widens_pointee(const TapeCC* cc, uint32_t from, uint32_t to)
+{
+    const uint32_t source = tape_cc_pointee(cc, from);
+    const uint32_t target = tape_cc_pointee(cc, to);
+    return !tape_cc_void_pointer(cc, from) &&
+           (tape_cc_size(cc, target) > tape_cc_size(cc, source) || tape_cc_align(cc, target) > tape_cc_align(cc, source));
+}
+
 // An atomic builtin's `size`-byte object, its arguments made: the path leaves for the full pipeline's alignment
 // warning and its libcall where an argument reached a member below its type's alignment (a packed or #pragma pack
 // record's, counted since `callee` was named, tape_cc_member), as clang judges the operand expression. A pointer
@@ -4235,9 +4247,10 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
                 }
                 else if (to != TAPE_CLASS_RECORD || !tape_cc_vector_cast(cc, v, op.a))
                 {
-                    // A pointer retyped by a cast may hide its object's alignment (`(long *)&i`, #4377): an atomic
-                    // builtin reaching it counts as underaligned since its name (tape_cc_atomic_operand).
-                    cc->underaligned_members += (uint32_t)(from == TAPE_CLASS_PTR && to == TAPE_CLASS_PTR && v->type != op.a);
+                    // A pointer retyped to a wider or more aligned pointee may hide its object's width or alignment
+                    // (`(long *)&i`, #4377): an atomic builtin reaching it counts as underaligned since its name
+                    // (tape_cc_atomic_operand).
+                    cc->underaligned_members += (uint32_t)(from == TAPE_CLASS_PTR && to == TAPE_CLASS_PTR && tape_cc_widens_pointee(cc, v->type, op.a));
                     tape_cc_convert(cc, v, from, op.a);
                     // A cast to the type a value has already leaves it in memory, but no object (`&(int)i`,
                     // `(int)i = 1`, #3820): marked without a branch.
