@@ -254,7 +254,8 @@ static void tape_cc_f128_convert_call(TapeCC* cc, TapeValue* v, uint32_t from, u
     // expression's value: the saves keep it).
     if (into && tape_class_in(from, BUSTER_TAPE_CLASSES_NARROW))
     {
-        tape_cc_convert(cc, v, from, BUSTER_TAPE_T_INT);
+        // (An integer's conversion to an int is tape_cc_convert_narrow's alone: no way back here, the call graph's rule.)
+        (void)tape_cc_convert_narrow(cc, v, from, BUSTER_TAPE_T_INT);
         from = TAPE_CLASS_I32;
     }
     if (into && tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128))
