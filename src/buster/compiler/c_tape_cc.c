@@ -299,7 +299,12 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
         cc->id_main = tape_intern(names, "main", 4);
         cc->id_memset = tape_intern(names, "memset", 6);
         cc->id_c11_alignof = tape_intern(names, "_Alignof", 8);
-        ok = cc->id_va_list != 0 && cc->id_main != 0 && cc->id_memset != 0 && cc->id_c11_alignof != 0;
+        cc->id_file = tape_intern(names, "FILE", 4);
+        cc->id_jmp_buf = tape_intern(names, "jmp_buf", 7);
+        cc->id_sigjmp_buf = tape_intern(names, "sigjmp_buf", 10);
+        cc->id_ucontext_t = tape_intern(names, "ucontext_t", 10);
+        ok = cc->id_va_list != 0 && cc->id_main != 0 && cc->id_memset != 0 && cc->id_c11_alignof != 0 && cc->id_file != 0 && cc->id_jmp_buf != 0 &&
+             cc->id_sigjmp_buf != 0 && cc->id_ucontext_t != 0;
         const uint32_t id_int128 = tape_intern(names, "__int128_t", 10);
         const uint32_t id_uint128 = tape_intern(names, "__uint128_t", 11);
         ok = ok && id_int128 != 0 && id_uint128 != 0;
@@ -5122,13 +5127,13 @@ typedef enum TapeLibraryRead
 // The most types of a prototype the path reads: the result and seven parameters (the C library's rows have at most five).
 #define BUSTER_TAPE_LIBRARY_TYPES 8u
 
-// The handle of the file-scope typedef named `text` (FILE and its kin, which a library prototype names), with `*read`
-// TAPE_LIBRARY_MISSING where the unit hasn't declared one there yet. In a block the name may be a block's own typedef,
-// which clang's builtin doesn't take: there it is unread. (A handle of 0 is void's, not a missing type's.)
-static uint32_t tape_cc_library_typedef(const TapeCC* cc, const char* text, uint32_t length, TapeLibraryRead* read)
+// The handle of the file-scope typedef of the name `id` (FILE and its kin, which a library prototype names, interned
+// at the generator's start: a piped front grows the table on its own thread, #3743), with `*read` TAPE_LIBRARY_MISSING
+// where the unit hasn't declared one there yet. In a block the name may be a block's own typedef, which clang's builtin
+// doesn't take: there it is unread. (A handle of 0 is void's, not a missing type's.)
+static uint32_t tape_cc_library_typedef(const TapeCC* cc, uint32_t id, TapeLibraryRead* read)
 {
-    const uint32_t id = tape_ident_find(cc->tape->names, (const uint8_t*)text, length);
-    const bool bound = id != 0 && cc->bindings[id].kind == TAPE_VALUE_TYPEDEF;
+    const bool bound = cc->bindings[id].kind == TAPE_VALUE_TYPEDEF;
     *read = cc->scope_depth != 0 ? TAPE_LIBRARY_UNREAD : bound ? TAPE_LIBRARY_READ : TAPE_LIBRARY_MISSING;
     return bound ? cc->bindings[id].type : 0u;
 }
@@ -5171,12 +5176,12 @@ static uint32_t tape_cc_library_type(const TapeCC* cc, const char* text, uint32_
         case 'w': type = BUSTER_TAPE_T_INT; valid = plain; break;
         case 'p': type = BUSTER_TAPE_T_INT; valid = plain; break;
         case 'a': type = BUSTER_TAPE_T_VA_LIST; valid = plain; break;
-        case 'P': type = tape_cc_library_typedef(cc, "FILE", 4, &named); valid = plain; break;
+        case 'P': type = tape_cc_library_typedef(cc, cc->id_file, &named); valid = plain; break;
         case 'J':
-            type = sign == 'S' ? tape_cc_library_typedef(cc, "sigjmp_buf", 10, &named) : tape_cc_library_typedef(cc, "jmp_buf", 7, &named);
+            type = tape_cc_library_typedef(cc, sign == 'S' ? cc->id_sigjmp_buf : cc->id_jmp_buf, &named);
             valid = longs == 0 && sign != 'U';
             break;
-        case 'K': type = tape_cc_library_typedef(cc, "ucontext_t", 10, &named); valid = plain; break;
+        case 'K': type = tape_cc_library_typedef(cc, cc->id_ucontext_t, &named); valid = plain; break;
         default: valid = false; break;
     }
     // (A typedef the unit hasn't declared is a missing type; one in a block is unread.)
