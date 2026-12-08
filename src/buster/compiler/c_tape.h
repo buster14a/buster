@@ -40,6 +40,9 @@ typedef enum CTapeQuery
     // without, the unit's), as code generation's check of target features reads them (check_target_feature_text_map):
     // BUSTER_C_TAPE_FEATURE_*.
     C_TAPE_QUERY_TARGET_FEATURES,
+    // Not a query of #if's either (#4333): whether `name`, "-W" and a group's name, is a warning group the full pipeline
+    // knows, as __has_warning answers it; a #pragma clang diagnostic of one it doesn't is -Wunknown-warning-option's.
+    C_TAPE_QUERY_HAS_WARNING,
 } CTapeQuery;
 
 // C_TAPE_QUERY_TARGET_FEATURES' answer: of a function's feature map, the features the path's code and builtins need (an instruction of VEX's encoding AVX and AVX2, of EVEX's AVX512F, BW, DQ and VL; a builtin its own), whether

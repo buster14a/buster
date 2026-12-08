@@ -901,6 +901,7 @@ static bool executable_benchmark_references(ExecutableBenchmarkReferenceKind kin
         layout->sections[EXECUTABLE_SECTION_TDATA].address = 0x10000 + 4096 * (uint64_t)(atom_count - 4);
         layout->tls_block = 4 * 4096;
         layout->image_size = 0x10000 + 4096 * (uint64_t)atom_count;
+        executable_linker_values(layout);
         uint64_t times[BUSTER_EXECUTABLE_BENCHMARK_RUNS];
         ExecutableLaneError error = { 0 };
         uint64_t sum = 0;

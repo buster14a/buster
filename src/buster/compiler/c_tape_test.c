@@ -105,6 +105,46 @@ static const TapeTestOrder tape_test_orders[] = {
 
 static const TapeTestRefusal tape_test_refusals[] = {
     {
+        .name = "va_end without its argument (#4291)",
+        .source_path = "tests/tape/variadic-builtins/end-no-argument.c",
+        .reason = "a variadic builtin without its arguments",
+    },
+    {
+        .name = "va_end with two arguments (#4291)",
+        .source_path = "tests/tape/variadic-builtins/end-two-arguments.c",
+        .reason = "a variadic builtin without its arguments",
+    },
+    {
+        .name = "va_end of an int pointer (#4291)",
+        .source_path = "tests/tape/variadic-builtins/end-int-pointer.c",
+        .reason = "a variadic builtin's list isn't a va_list",
+    },
+    {
+        .name = "va_copy of two int pointers (#4291)",
+        .source_path = "tests/tape/variadic-builtins/copy-int-pointers.c",
+        .reason = "a variadic builtin's list isn't a va_list",
+    },
+    {
+        .name = "va_copy without its second argument (#4291)",
+        .source_path = "tests/tape/variadic-builtins/copy-one-argument.c",
+        .reason = "a variadic builtin without its arguments",
+    },
+    {
+        .name = "va_start of an int array (#4291)",
+        .source_path = "tests/tape/variadic-builtins/start-int-array.c",
+        .reason = "a variadic builtin's list isn't a va_list",
+    },
+    {
+        .name = "va_start without its second argument (#4291)",
+        .source_path = "tests/tape/variadic-builtins/start-one-argument.c",
+        .reason = "a variadic builtin without its arguments",
+    },
+    {
+        .name = "va_start of a pointer to a va_list (#4291)",
+        .source_path = "tests/tape/variadic-builtins/start-list-pointer.c",
+        .reason = "a variadic builtin's list isn't a va_list",
+    },
+    {
         .name = "a huge positive constant vector index, bounded before the displacement is computed (#4299)",
         .source_path = "tests/tape/vector-index/huge-positive.c",
         .reason = "a vector's index too far for the path",
@@ -113,6 +153,102 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a huge negative constant vector index, bounded before the displacement is computed (#4299)",
         .source_path = "tests/tape/vector-index/huge-negative.c",
         .reason = "a vector's index too far for the path",
+    },
+    {
+        .name = "a conditional of a pointer and a nonzero constant (#4333)",
+        .source_path = "tests/tape/warnings/conditional-constant.c",
+        .reason = "a conditional of a pointer and an integer that isn't a null pointer constant (-Wconditional-type-mismatch)",
+        .loud = true,
+    },
+    {
+        .name = "a conditional of a pointer and an int variable (#4333)",
+        .source_path = "tests/tape/warnings/conditional-variable.c",
+        .reason = "a conditional of a pointer and an integer that isn't a null pointer constant (-Wconditional-type-mismatch)",
+        .loud = true,
+    },
+    {
+        .name = "a conditional of an integer constant and a pointer (#4333)",
+        .source_path = "tests/tape/warnings/conditional-integer-first.c",
+        .reason = "a conditional of a pointer and an integer that isn't a null pointer constant (-Wconditional-type-mismatch)",
+        .loud = true,
+    },
+    {
+        .name = "a constant-true conditional of a pointer and a nonzero constant (#4333)",
+        .source_path = "tests/tape/warnings/conditional-constant-true.c",
+        .reason = "a conditional of a pointer and an integer that isn't a null pointer constant (-Wconditional-type-mismatch)",
+        .loud = true,
+    },
+    {
+        .name = "a constant-false conditional of an int variable and a pointer (#4333)",
+        .source_path = "tests/tape/warnings/conditional-constant-false.c",
+        .reason = "a conditional of a pointer and an integer that isn't a null pointer constant (-Wconditional-type-mismatch)",
+        .loud = true,
+    },
+    {
+        .name = "an extern object with an initializer (#4333)",
+        .source_path = "tests/tape/warnings/extern-initializer.c",
+        .reason = "an extern object with an initializer (-Wextern-initializer)",
+        .loud = true,
+    },
+    {
+        .name = "an int cast to a pointer (#4333)",
+        .source_path = "tests/tape/warnings/int-to-pointer-int.c",
+        .reason = "an integer cast to a pointer wider than it (-Wint-to-pointer-cast)",
+        .loud = true,
+    },
+    {
+        .name = "a char cast to a pointer (#4333)",
+        .source_path = "tests/tape/warnings/int-to-pointer-char.c",
+        .reason = "an integer cast to a pointer wider than it (-Wint-to-pointer-cast)",
+        .loud = true,
+    },
+    {
+        .name = "a short cast to a pointer (#4333)",
+        .source_path = "tests/tape/warnings/int-to-pointer-short.c",
+        .reason = "an integer cast to a pointer wider than it (-Wint-to-pointer-cast)",
+        .loud = true,
+    },
+    {
+        .name = "an unsigned cast to a pointer (#4333)",
+        .source_path = "tests/tape/warnings/int-to-pointer-unsigned.c",
+        .reason = "an integer cast to a pointer wider than it (-Wint-to-pointer-cast)",
+        .loud = true,
+    },
+    {
+        .name = "an int constant's negation that overflows (#4333)",
+        .source_path = "tests/tape/warnings/negate-int.c",
+        .reason = "a constant's negation that overflows (-Winteger-overflow)",
+        .loud = true,
+    },
+    {
+        .name = "a long long constant's negation that overflows (#4333)",
+        .source_path = "tests/tape/warnings/negate-long-long.c",
+        .reason = "a constant's negation that overflows (-Winteger-overflow)",
+        .loud = true,
+    },
+    {
+        .name = "an initializer's constant negation that overflows (#4333)",
+        .source_path = "tests/tape/warnings/negate-initializer.c",
+        .reason = "a constant's negation that overflows (-Winteger-overflow)",
+        .loud = true,
+    },
+    {
+        .name = "sizeof of an array + 0 (#4333)",
+        .source_path = "tests/tape/warnings/sizeof-array-decay.c",
+        .reason = "an array + or - made a pointer, as sizeof's operand (-Wsizeof-array-decay)",
+        .loud = true,
+    },
+    {
+        .name = "sizeof of 0 + an array (#4333)",
+        .source_path = "tests/tape/warnings/sizeof-array-decay-right.c",
+        .reason = "an array + or - made a pointer, as sizeof's operand (-Wsizeof-array-decay)",
+        .loud = true,
+    },
+    {
+        .name = "#pragma once in the main file (#4333)",
+        .source_path = "tests/tape/warnings/pragma-once.c",
+        .reason = "#pragma once in the main file (-Wpragma-once-outside-header)",
+        .loud = true,
     },
     {
         .name = "floating constants past an integer bound are left to the full pipeline, not converted by the host (#4297)",
@@ -1047,6 +1183,26 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "an int constant made a short (-Wconstant-conversion)",
         .source = "long run(long x)\n{\n    short s = 70000;\n    return x + s;\n}\n",
+    },
+    {
+        .name = "a decimal constant made a signed char of its width, which clang takes for no bit pattern (-Wconstant-conversion)",
+        .source = "long run(long x)\n{\n    signed char c = 226;\n    return x + c;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a hexadecimal constant an operation made, made a signed char of its width (-Wconstant-conversion)",
+        .source = "long run(long x)\n{\n    signed char c = 0xe2 + 0;\n    return x + c;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
+        .name = "a character's 0 made a pointer, a static table's entry of one token (-Wnon-literal-null-conversion)",
+        .source = "static char* table[] = { 0, '\\0' };\nlong run(long x)\n{\n    return x + (table[1] == 0);\n}\n",
+        .reason = "-Wnon-literal-null-conversion",
+    },
+    {
+        .name = "a hexadecimal constant wider than the signed char it is made (-Wconstant-conversion)",
+        .source = "long run(long x)\n{\n    signed char c = 0x1e2;\n    return x + c;\n}\n",
+        .reason = "-Wconstant-conversion",
     },
     {
         .name = "a narrowing value inside a group of signed char initializers",
@@ -4079,6 +4235,219 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "__builtin_constant_p as a statement, without -w (-Wunused-value)",
         .source = "long run(long x)\n{\n    __builtin_constant_p(x);\n    return x;\n}\n",
         .reason = "a statement's value without an effect",
+        .loud = true,
+    },
+    {
+        .name = "always_inline on an object leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/object-always-inline.c",
+        .reason = "a function's attribute on something that isn't a function",
+        .loud = true,
+    },
+    {
+        .name = "const on an object leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/object-const.c",
+        .reason = "a function's attribute on something that isn't a function",
+        .loud = true,
+    },
+    {
+        .name = "pure on an object leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/object-pure.c",
+        .reason = "a function's attribute on something that isn't a function",
+        .loud = true,
+    },
+    {
+        .name = "malloc on an object leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/object-malloc.c",
+        .reason = "a function's attribute on something that isn't a function",
+        .loud = true,
+    },
+    {
+        .name = "cold on an object leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/object-cold.c",
+        .reason = "a function's attribute on something that isn't a function",
+        .loud = true,
+    },
+    {
+        .name = "hot on an object leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/object-hot.c",
+        .reason = "a function's attribute on something that isn't a function",
+        .loud = true,
+    },
+    {
+        .name = "leaf on an object leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/object-leaf.c",
+        .reason = "a function's attribute on something that isn't a function",
+        .loud = true,
+    },
+    {
+        .name = "returns_twice on an object leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/object-returns-twice.c",
+        .reason = "a function's attribute on something that isn't a function",
+        .loud = true,
+    },
+    {
+        .name = "no_instrument_function on an object leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/object-no-instrument-function.c",
+        .reason = "a function's attribute on something that isn't a function",
+        .loud = true,
+    },
+    {
+        .name = "artificial on an object leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/object-artificial.c",
+        .reason = "a function's attribute on something that isn't a function",
+        .loud = true,
+    },
+    {
+        .name = "noinline on an object leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/object-noinline.c",
+        .reason = "a function's attribute on something that isn't a function",
+        .loud = true,
+    },
+    {
+        .name = "nothrow on an object leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/object-nothrow.c",
+        .reason = "a function's or a function pointer's attribute on something else",
+        .loud = true,
+    },
+    {
+        .name = "noreturn on an object leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/object-noreturn.c",
+        .reason = "a function's or a function pointer's attribute on something else",
+        .loud = true,
+    },
+    {
+        .name = "noinline on a typedef leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/typedef-noinline.c",
+        .reason = "a function's attribute on something that isn't a function",
+        .loud = true,
+    },
+    {
+        .name = "noreturn on an integer typedef leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/typedef-noreturn.c",
+        .reason = "a function's or a function pointer's attribute on something else",
+        .loud = true,
+    },
+    {
+        .name = "nonnull on an object leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/object-nonnull.c",
+        .reason = "a function's attribute on something that isn't a function",
+        .loud = true,
+    },
+    {
+        .name = "nonnull on a function without pointer parameters leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/nonnull-no-pointers.c",
+        .reason = "a nonnull attribute on a function without a prototype, or on parameters",
+        .loud = true,
+    },
+    {
+        .name = "nonnull(1) on an integer parameter leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/nonnull-integer-parameter.c",
+        .reason = "a nonnull attribute on a function without a prototype, or on parameters",
+        .loud = true,
+    },
+    {
+        .name = "malloc on a function returning an integer leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/malloc-integer-result.c",
+        .reason = "a malloc attribute on a function whose result",
+        .loud = true,
+    },
+    {
+        .name = "format on an object leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/object-format.c",
+        .reason = "a function's or a function pointer's attribute on something else",
+        .loud = true,
+    },
+    {
+        .name = "nonstring on an integer leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/object-nonstring.c",
+        .reason = "a nonstring attribute on something",
+        .loud = true,
+    },
+    {
+        .name = "used on an automatic object leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/local-used.c",
+        .reason = "a used attribute on something without static storage",
+        .loud = true,
+    },
+    {
+        .name = "a format archetype clang does not know leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/format-unknown.c",
+        .reason = "a format attribute's archetype clang doesn't know",
+        .loud = true,
+    },
+    {
+        .name = "_Alignas before a tag declared alone leaves (#4344)",
+        .source_path = "tests/tape/ignored-attributes/alignas-tag.c",
+        .reason = "an attribute or _Alignas before a tag",
+        .loud = true,
+    },
+    {
+        .name = "a deprecated object read leaves (#4344)",
+        .source_path = "tests/tape/deprecated/object.c",
+        .reason = "a deprecated declaration that isn't a function's",
+        .loud = true,
+    },
+    {
+        .name = "a deprecated typedef used leaves (#4344)",
+        .source_path = "tests/tape/deprecated/typedef.c",
+        .reason = "a deprecated declaration that isn't a function's",
+        .loud = true,
+    },
+    {
+        .name = "a deprecated struct used leaves (#4344)",
+        .source_path = "tests/tape/deprecated/struct.c",
+        .reason = "a deprecated tag",
+        .loud = true,
+    },
+    {
+        .name = "a deprecated enum used leaves (#4344)",
+        .source_path = "tests/tape/deprecated/enum.c",
+        .reason = "a deprecated tag",
+        .loud = true,
+    },
+    {
+        .name = "a deprecated function's address in a file-scope initializer leaves (#4344)",
+        .source_path = "tests/tape/deprecated/function-address.c",
+        .reason = "the address of a deprecated or unavailable function",
+        .loud = true,
+        .quiet_reason = "the address of a deprecated or unavailable function",
+    },
+    {
+        .name = "a deprecated function's address in a function leaves (#4344)",
+        .source_path = "tests/tape/deprecated/function-address-local.c",
+        .reason = "the address of a deprecated or unavailable function",
+        .loud = true,
+        .quiet_reason = "the address of a deprecated or unavailable function",
+    },
+    {
+        .name = "a deprecated function cast to void * leaves (#4344)",
+        .source_path = "tests/tape/deprecated/function-cast.c",
+        .reason = "the address of a deprecated or unavailable function",
+        .loud = true,
+        .quiet_reason = "the address of a deprecated or unavailable function",
+    },
+    {
+        .name = "a deprecated member read leaves (#4344)",
+        .source_path = "tests/tape/deprecated/member.c",
+        .reason = "a deprecated declaration that isn't a function's",
+        .loud = true,
+    },
+    {
+        .name = "a deprecated object in sizeof leaves (#4344)",
+        .source_path = "tests/tape/deprecated/sizeof.c",
+        .reason = "a deprecated declaration that isn't a function's",
+        .loud = true,
+    },
+    {
+        .name = "a deprecated parameter read in its function leaves (#4344)",
+        .source_path = "tests/tape/deprecated/parameter.c",
+        .reason = "a deprecated declaration that isn't a function's",
+        .loud = true,
+    },
+    {
+        .name = "a nonnull parameter compared with null leaves (#4344)",
+        .source_path = "tests/tape/nonnull/compare.c",
+        .reason = "a definition of a function with a nonnull parameter",
         .loud = true,
     },
 };
@@ -7618,6 +7987,85 @@ static bool tape_test_volatile(const TapeTestPaths* paths, bool cross_check)
 #include "buster/compiler/c_tape_static_address_test.c"
 #include "buster/compiler/c_tape_linked_test.c"
 
+// Families of names that share their first 32 bytes and their length and differ past them: at the end (generated
+// code's numbered names), in the middle, past 96 bytes (the hash's second 64-byte step) and near the longest name the
+// table takes; and names of 256 bytes that differ in their first 6, whose first 32 bytes were read as none (_bzhi_u32
+// reads its index's low byte alone), so that all of them were one name. Each must spread over the table: before #4375 a family hashed to one place, every lookup of one of its
+// names walked the chain of all of them (a family of 2,000 names displaced its last by 2,000 slots), and the table's
+// growth must place the names where a lookup looks for them.
+#define BUSTER_TAPE_TEST_HASH_FAMILIES 5u
+#define BUSTER_TAPE_TEST_HASH_DISPLACEMENT 256u
+
+static bool tape_test_ident_hash(void)
+{
+    static const uint32_t lengths[BUSTER_TAPE_TEST_HASH_FAMILIES] = {64, 100, 200, BUSTER_TAPE_IDENT_LENGTH_MAX, 256};
+    static const uint32_t number_at[BUSTER_TAPE_TEST_HASH_FAMILIES] = {58, 40, 150, 4000, 0};
+    static const uint32_t counts[BUSTER_TAPE_TEST_HASH_FAMILIES] = {2000, 2000, 2000, 64, 64};
+    TapeArena arena;
+    TapeIdents table;
+    uint8_t* const name = (uint8_t*)malloc(BUSTER_TAPE_IDENT_LENGTH_MAX);
+    bool ok = name != NULL && tape_arena_init(&arena, UINT64_C(1) << 30);
+    const bool arena_made = ok;
+    ok = ok && tape_idents_init(&table, &arena, 1024, NULL, false);
+    uint32_t worst = 0;
+    uint32_t names = 0;
+    for (uint32_t pass = 0; pass < 2u && ok; pass += 1u)
+    {
+        uint32_t id = 0;
+        for (uint32_t family = 0; family < BUSTER_TAPE_TEST_HASH_FAMILIES && ok; family += 1u)
+        {
+            const uint32_t length = lengths[family];
+            for (uint32_t i = 0; i < length; i += 1u)
+            {
+                name[i] = (uint8_t)('a' + (i + family) % 26u);
+            }
+            for (uint32_t n = 0; n < counts[family] && ok; n += 1u)
+            {
+                char digits[8];
+                (void)snprintf(digits, sizeof(digits), "%06u", n);
+                memcpy(name + number_at[family], digits, 6);
+                id += 1u;
+                // The first pass interns each name, the second (after every growth) finds it where it was placed.
+                const uint32_t got = pass == 0u ? tape_intern_id(&table, name, length) : tape_ident_find(&table, name, length);
+                const uint32_t again = tape_intern_id(&table, name, length);
+                if (got != id || again != id)
+                {
+                    fprintf(stderr, "test-tape: identifier hash: name %u of %u bytes (family %u) was given id %u, then %u, not %u\n", n, length, family, got, again, id);
+                    ok = false;
+                }
+                else if (pass == 1u)
+                {
+                    const uint32_t home = tape_ident_name_hash(tape_ident_first32(name, length), name, length) & table.mask & ~1u;
+                    const uint32_t displacement = (table.slot_of[id] - home) & table.mask;
+                    worst = displacement > worst ? displacement : worst;
+                }
+            }
+        }
+        names = id;
+    }
+    if (ok && (table.count != names || table.capacity <= 1024u))
+    {
+        fprintf(stderr, "test-tape: identifier hash: %u names made %u ids in a table of %u slots\n", names, table.count, table.capacity);
+        ok = false;
+    }
+    if (ok && worst > BUSTER_TAPE_TEST_HASH_DISPLACEMENT)
+    {
+        fprintf(stderr, "test-tape: identifier hash: a name sharing its first 32 bytes and length with others sat %u slots past its hash's (at most %u): the bytes past 32 aren't hashed (#4375)\n", worst,
+                BUSTER_TAPE_TEST_HASH_DISPLACEMENT);
+        ok = false;
+    }
+    if (arena_made)
+    {
+        tape_arena_destroy(&arena);
+    }
+    free(name);
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: the identifier table's hash of long names failed\n");
+    }
+    return ok;
+}
+
 static int run_c_tape_unit_tests(int argc, char** argv)
 {
     bool ok = true;
@@ -7648,7 +8096,8 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     const bool started = ok;
     if (started)
     {
-        ok = tape_test_narrow_call(&paths);
+        ok = tape_test_ident_hash();
+        ok = tape_test_narrow_call(&paths) && ok;
         ok = tape_test_fp_pragmas(&paths) && ok;
         ok = tape_test_fp_constant_p(&paths) && ok;
         ok = tape_test_volatile(&paths, cross_check) && ok;
