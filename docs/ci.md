@@ -1535,6 +1535,16 @@ corpus inputs only a comprehensive run prepares. A c078 regression that only
 the nightly profile's programs (SQLite, speedtest1, Lua) show is reported as
 not reproduced, and the pair covers its span.
 
+Neither the paired SQLite checker (c050) nor c078 compares a pair, or a probe,
+whose compilers' build recipes differ (`build-benchmarks.sh config-id`). Each
+records the pair as incomparable in its log (`BUSTER_PAIRED_INCOMPARABLE`,
+`BUSTER_PROGRAM_QUALITY_INCOMPARABLE`), its verdict is incomplete, and the run
+goes on (#4476). Such a pair covers its span by its other measures, c077's
+paired count among them. Recipes changed on 8 of the 14 days from 24 November
+to 7 December 2026. Were the cases to fail, the snapshot would fail and never
+become the next pair's base, and every later snapshot would pair with the same
+state.
+
 States move between `not-required`, `complete`, `covered`, `moved`,
 `in-flight`, `ready`, `preparing`, `needs-preparation`, `awaiting-pair`,
 `bisecting` and `legacy`; `blocked-hosted`,
