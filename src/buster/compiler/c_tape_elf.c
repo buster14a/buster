@@ -619,6 +619,11 @@ static bool tape_object_finish(TapeCompiled* compiled)
         {
             compiled->bail = "an alias of a name the unit doesn't define, or a defined name's";
         }
+        else if (((target->flags ^ alias->flags) & BUSTER_TAPE_SYM_FUNCTION) != 0)
+        {
+            // A function's alias of an object, or an object's of a function: clang's error (#4351).
+            compiled->bail = "an alias of a function by an object, or of an object by a function";
+        }
         else
         {
             alias->value = target->value;
