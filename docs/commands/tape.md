@@ -1721,7 +1721,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   written by hand, as clang's code computes them on any x86-64: `pause`, `lfence`, `mfence` and `sfence`; `stmxcsr`
   and `ldmxcsr` through a slot of the frame; `clflush` of the line at a pointer; `rdtsc` and `rdpmc` as `edx:eax` in
   one register; `lzcnt` and `tzcnt` as `bsr` or `bsf` with the width for 0 (clang's `llvm.ctlz` and `llvm.cttz`
-  with a defined zero). They are taken by their `__builtin_ia32_` names and `__rdtsc` without a declaration, and as
+  with a defined zero; where the intrinsic headers came first, `tzcnt` is the vector builtins' `TAPE_VB_TZCNT_*`).
+  A count of a constant leaves, since clang folds it and may warn of the result (`-Wconstant-conversion`); `xgetbv`
+  of a constant, as `_xgetbv` makes it, doesn't (the vector builtins' `TAPE_VB_XGETBV` in a function with XSAVE),
+  since its result is the machine's. They are taken by their `__builtin_ia32_` names and `__rdtsc` without a declaration, and as
   the functions `xmmintrin.h` and `emmintrin.h` declare (`_mm_pause`, `_mm_lfence`, `_mm_mfence`, `_mm_sfence`,
   `_mm_getcsr`, `_mm_setcsr`, `_mm_clflush`, and `__rdtsc` from `ia32intrin.h`): clang's library builtins of the
   target, so a declaration of their type binds the name to the instruction (`tape_cc_leaf_declared`, behind a

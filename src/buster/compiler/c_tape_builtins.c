@@ -876,7 +876,9 @@ static TapeValue tape_cc_builtin_overflow(TapeCC* cc, uint32_t id, TapeValue* ar
 //   lzcnt, tzcnt                       the count from bsr or bsf, and the width for 0 (clang lowers them to llvm.ctlz and
 //                                      llvm.cttz with a defined zero): 2 * width - 1 in the register where bsr found no
 //                                      bit, then its xor with width - 1 (the highest bit's index gives the count, and
-//                                      2 * width - 1 the width); bsf's, the width itself
+//                                      2 * width - 1 the width); bsf's, the width itself. A unit that includes the
+//                                      intrinsic headers has tzcnt bound to c_tape_vector.c's TAPE_VB_TZCNT_* first;
+//                                      one that doesn't, here.
 static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_leaf(TapeCC* cc, uint32_t leaf, TapeValue* args, uint32_t argc)
 {
     BUSTER_TAPE_STREAM_REFUSE(cc, "an x86 builtin of one instruction (c_tape_builtins.c)");
@@ -891,6 +893,12 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_leaf(TapeCC* cc
     else if (leaf == TAPE_LEAF_PREFETCH)
     {
         tape_cc_bail(cc, "a call of _mm_prefetch's function, and not of its header's macro");
+    }
+    else if (info->pure && argc == 1u && (args->kind == TAPE_VALUE_IMM || (args->flags & BUSTER_TAPE_VALUE_KNOWN) != 0))
+    {
+        // clang evaluates lzcnt and tzcnt of a constant (constexpr builtins) and may warn of the count it gets
+        // (-Wconstant-conversion), which the path, counting at run time, can't do.
+        tape_cc_bail(cc, "a count of zeros of a constant, which clang folds");
     }
     else if (argc != count)
     {

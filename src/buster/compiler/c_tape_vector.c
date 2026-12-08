@@ -1689,8 +1689,9 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_vector(TapeCC* 
     {
         tape_cc_vector_mark(cc, &result);
     }
-    else if (result.kind != TAPE_VALUE_VOID && known)
+    else if (result.kind != TAPE_VALUE_VOID && known && builtin != TAPE_VB_XGETBV)
     {
+        // (xgetbv reads the processor's state, which clang doesn't evaluate: #4252, main.c's AVX-512 check.)
         tape_cc_bail(cc, "a scalar a vector builtin gives of operands clang may know, and fold");
     }
     return result;

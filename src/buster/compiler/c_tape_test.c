@@ -5172,6 +5172,16 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "a count of zeros of a constant, which clang folds and warns of (#4252)",
+        .source = "unsigned char f(void)\n"
+                  "{\n"
+                  "    unsigned char c = __builtin_ia32_lzcnt_u64(0) * 8;\n"
+                  "    return c;\n"
+                  "}\n",
+        .reason = "a count of zeros of a constant",
+        .loud_too = true,
+    },
+    {
         .name = "a call of _mm_prefetch's function, not its header's macro (#4252)",
         .source = "void _mm_prefetch(const char*, int);\n"
                   "long run(long x)\n"
@@ -7961,6 +7971,10 @@ static bool tape_test_target_features(TapeTestPaths* paths, const char* tape_log
           "__attribute__((target(\"avx2\"))) int one(void) { return 1; }\n__attribute__((flatten)) int call(void) { return one(); }\n", NULL },
         { "a target attribute clang ignores", "-march=x86-64", false, "__attribute__((target(\"nonesuch\"))) int same(int a) { return a; }\n", "clang ignores" },
         { "the same under -w", "-march=x86-64", true, "__attribute__((target(\"nonesuch\"))) int same(int a) { return a; }\n", NULL },
+        // #4252: xgetbv of a constant, as the header's _xgetbv makes it, is no constant to clang (its result is the
+        // machine's), so the path writes it where XSAVE is on.
+        { "xgetbv of a constant, which clang doesn't evaluate", "-march=znver5", true, "#include <immintrin.h>\nunsigned long long f(void) { return _xgetbv(0); }\n", NULL },
+        { "the same without XSAVE", "-march=x86-64", true, "#include <immintrin.h>\nunsigned long long f(void) { return __builtin_ia32_xgetbv(0); }\n", "target features don't allow" },
     };
 #undef BUSTER_TAPE_TEST_V8
 #undef BUSTER_TAPE_TEST_V16
