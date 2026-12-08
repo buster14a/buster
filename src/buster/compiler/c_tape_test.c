@@ -425,13 +425,13 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "an atomic fetch_and on a pointer object (#4377)",
         .source_path = "tests/tape/atomic-typing/fetch-and-pointer.c",
-        .reason = "an atomic builtin on an object the path doesn't make",
+        .reason = "a bitwise one on a pointer",
         .loud_too = true,
     },
     {
         .name = "an atomic fetch_or on a pointer object (#4377)",
         .source_path = "tests/tape/atomic-typing/fetch-or-pointer.c",
-        .reason = "an atomic builtin on an object the path doesn't make",
+        .reason = "a bitwise one on a pointer",
         .loud_too = true,
     },
     {

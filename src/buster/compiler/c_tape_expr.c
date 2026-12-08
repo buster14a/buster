@@ -2634,10 +2634,10 @@ static __attribute__((noinline)) void tape_cc_atomic_operand(TapeCC* cc, const T
     tape_cc_atomic_alignment(cc, 0, size);
 }
 
-// An atomic builtin's object: `p` a pointer to an integer or a pointer (or, where `wide_ok`, a 16-byte integer),
-// dereferenced to a memory operand; its callee is the value below its arguments. Its class, or TAPE_CLASS_VOID with
-// the path left.
-static uint32_t tape_cc_atomic_object(TapeCC* cc, TapeValue* p, bool wide_ok)
+// An atomic builtin's object: `p` a pointer to an integer (or, where `wide_ok`, a 16-byte integer), dereferenced to a
+// memory operand; its callee is the value below its arguments. Its class, or TAPE_CLASS_VOID with the path left. A
+// bitwise builtin (`bitwise`) on a pointer object leaves for clang's error, which its reason names (#4332).
+static uint32_t tape_cc_atomic_object(TapeCC* cc, TapeValue* p, bool wide_ok, bool bitwise)
 {
     uint32_t cls = TAPE_CLASS_VOID;
     if (tape_cc_decay(cc, p) != TAPE_CLASS_PTR)
@@ -2663,6 +2663,10 @@ static uint32_t tape_cc_atomic_object(TapeCC* cc, TapeValue* p, bool wide_ok)
         else if (wide_ok && tape_class_in(object, BUSTER_TAPE_CLASSES_WIDE128) && ((BUSTER_TAPE_KINDS_MEMORY >> p->kind) & 1u) != 0)
         {
             cls = object;
+        }
+        else if (bitwise && object == TAPE_CLASS_PTR)
+        {
+            tape_cc_bail(cc, "an atomic builtin the path doesn't make, or a bitwise one on a pointer");
         }
         else
         {
@@ -2941,7 +2945,7 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
         {
             // lock xadd (or xchg, locked by itself) of the value's register with the object: the old value is
             // then in the register; the operation's result is the old one combined with a copy of the value.
-            const uint32_t cls = argc == 3u && args[2].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, false) : TAPE_CLASS_VOID;
+            const uint32_t cls = argc == 3u && args[2].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, false, false) : TAPE_CLASS_VOID;
             const uint32_t value_class = cls != TAPE_CLASS_VOID ? tape_cc_decay(cc, args + 1) : TAPE_CLASS_VOID;
             if (cls == TAPE_CLASS_VOID || !tape_class_in(value_class, BUSTER_TAPE_CLASSES_INTEGER))
             {
@@ -3000,7 +3004,7 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
         {
             // A lock cmpxchg loop: the old value in rax, the new one made from it in r11 and exchanged where the
             // object still holds the old (rax takes what it holds where it doesn't). The result is the old or the new.
-            const uint32_t cls = argc == 3u && args[2].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, false) : TAPE_CLASS_VOID;
+            const uint32_t cls = argc == 3u && args[2].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, false, true) : TAPE_CLASS_VOID;
             const uint32_t value_class = cls != TAPE_CLASS_VOID ? tape_cc_decay(cc, args + 1) : TAPE_CLASS_VOID;
             // (A bitwise operation on a pointer object is clang's error, #4332: the object is an integer.)
             if (cls == TAPE_CLASS_VOID || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || !tape_class_in(value_class, BUSTER_TAPE_CLASSES_INTEGER))
@@ -3046,7 +3050,7 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
             // lock cmpxchg (cmpxchg16b for 16 bytes) against the expected value in rax (rdx:rax), which is written
             // back to its object only where the exchange failed (#4294: a successful one leaves the object as the
             // desired value, even when the expected object is the same object); the result is ZF.
-            const uint32_t cls = argc == 6u && args[3].kind == TAPE_VALUE_IMM && args[4].kind == TAPE_VALUE_IMM && args[5].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, true) : TAPE_CLASS_VOID;
+            const uint32_t cls = argc == 6u && args[3].kind == TAPE_VALUE_IMM && args[4].kind == TAPE_VALUE_IMM && args[5].kind == TAPE_VALUE_IMM ? tape_cc_atomic_object(cc, args, true, false) : TAPE_CLASS_VOID;
             const bool wide = tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128);
             if (cls == TAPE_CLASS_VOID || tape_cc_decay(cc, args + 1) != TAPE_CLASS_PTR)
             {
