@@ -79,6 +79,48 @@
         .source_path = "tests/tape/preprocessor-overflow/shift-unsigned.c",
     },
     {
+        .name = "an enum with -1 and UINT32_MAX is 8 bytes, its values kept, in clang's order (#4288)",
+        .argument = 7,
+        .expected = 8111,
+        .source_path = "tests/tape/enum-type/mixed-high-after-negative.c",
+    },
+    {
+        .name = "an enum with UINT32_MAX and -1 is 8 bytes, its values kept, in the other order (#4288)",
+        .argument = 7,
+        .expected = 8111,
+        .source_path = "tests/tape/enum-type/mixed-high-before-negative.c",
+    },
+    {
+        .name = "an enum with -2 and INT_MAX + 1 is 8 bytes; the value kept (#4288)",
+        .argument = 7,
+        .expected = 8110,
+        .source_path = "tests/tape/enum-type/int-max-plus-one.c",
+    },
+    {
+        .name = "an enum with -1 and INT_MAX stays 4 bytes (#4288)",
+        .argument = 7,
+        .expected = 4110,
+        .source_path = "tests/tape/enum-type/int-max-boundary.c",
+    },
+    {
+        .name = "an enum with INT_MIN stays 4 bytes and one below INT_MIN is 8 bytes (#4288)",
+        .argument = 7,
+        .expected = 481100,
+        .source_path = "tests/tape/enum-type/int-min-boundary.c",
+    },
+    {
+        .name = "enumerators take their enum's type once one leaves int, and stay int when all fit (#4288)",
+        .argument = 7,
+        .expected = 1111110,
+        .source_path = "tests/tape/enum-type/enumerator-types.c",
+    },
+    {
+        .name = "an unsigned 8-byte enum's enumerators are unsigned long (#4288)",
+        .argument = 7,
+        .expected = 8110,
+        .source_path = "tests/tape/enum-type/unsigned-long-enumerators.c",
+    },
+    {
         .name = "preprocessor arithmetic boundaries, unsigned wrap and dead operands stay quiet (#4307)",
         .argument = 5,
         .expected = 47,
