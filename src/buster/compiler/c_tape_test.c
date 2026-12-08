@@ -296,6 +296,36 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "a floating constant out of an integer's range",
     },
     {
+        .name = "an arithmetic operator's condition with a `!` on its right (-Wparentheses, -Wbitwise-conditional-parentheses, #4422)",
+        .source_path = "tests/tape/conditional-precedence/arithmetic.c",
+        .reason = "a conditional's condition whose operator's precedence clang questions",
+        .loud = true,
+    },
+    {
+        .name = "a bitwise operator's condition with a comparison on its right (-Wparentheses, -Wbitwise-conditional-parentheses, #4422)",
+        .source_path = "tests/tape/conditional-precedence/bitwise.c",
+        .reason = "a conditional's condition whose operator's precedence clang questions",
+        .loud = true,
+    },
+    {
+        .name = "a pointer difference's condition (-Wparentheses, -Wbitwise-conditional-parentheses, #4422)",
+        .source_path = "tests/tape/conditional-precedence/pointer.c",
+        .reason = "a conditional's condition whose operator's precedence clang questions",
+        .loud = true,
+    },
+    {
+        .name = "a shift's condition by a _Bool (-Wparentheses, -Wbitwise-conditional-parentheses, #4422)",
+        .source_path = "tests/tape/conditional-precedence/boolean.c",
+        .reason = "a conditional's condition whose operator's precedence clang questions",
+        .loud = true,
+    },
+    {
+        .name = "a constant conditional's condition with a `!` on its right (-Wparentheses, #4422)",
+        .source_path = "tests/tape/conditional-precedence/constant.c",
+        .reason = "a constant conditional's condition whose operator's precedence clang questions",
+        .loud = true,
+    },
+    {
         .name = "evaluated preprocessor addition overflow (#4307)",
         .source_path = "tests/tape/preprocessor-overflow/add.c",
         .reason = "a directive's expression the front doesn't take",
