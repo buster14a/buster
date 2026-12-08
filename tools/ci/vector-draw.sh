@@ -121,10 +121,10 @@ next_pause()
 collect_limit=${VECTOR_DRAW_COLLECT_LIMIT:-1500}
 take_limit=${VECTOR_DRAW_TAKE_LIMIT:-1800}
 product_limit=${VECTOR_DRAW_PRODUCT_LIMIT:-5400}
-# An item polls for its product every 10 s: it waits minutes for a build, and every second between the publication and
-# its next poll is on the run's longest path, where the sanitizer rows' items wait (#2658: at 30 s, 15 s on average).
+# An item polls for its product every 4 s: it waits minutes for a build, and every second between the publication and
+# its next poll is on the run's longest path, where the sanitizer rows' items wait (#2658: 30s -> 10s -> 4s).
 # The listing is the artifact service's, not the REST quota. A failed listing backs off as a draw's does.
-product_poll=${VECTOR_DRAW_PRODUCT_POLL:-10}
+product_poll=${VECTOR_DRAW_PRODUCT_POLL:-4}
 # Once the listing names the product: how often and how long its download's lookup is asked until it serves it; and
 # how often and how long the verdict's wait lists the run's artifacts until they name the ledgers it requires (settle).
 served_poll=${VECTOR_DRAW_SERVED_POLL:-2}
@@ -406,8 +406,11 @@ probe_facts()
 assign()
 {
     local level=$1 candidates=$2 next=$3 start=$SECONDS polls=0 names k item pair taken decided count i list='' name
-    local jobs_read=0 ended='' complete assignments facts fastest ranked
-    local -a missing qualified pairs
+    local jobs_read=0 ended='' complete assignments facts fastest ranked delay
+    local -a missing qualified pairs early=()
+    if (( poll >= 15 )); then
+        early=(3 3 5 5 10)
+    fi
     [[ "$level" =~ ^[1-9]$ && "$candidates" =~ ^[0-9]+$ && "$next" =~ ^[0-9]+$ ]] || die "assign: bad arguments: $*"
     [ "$level" -ne 1 ] || [ "$candidates" -ge $((3 * ${#items[@]})) ] ||
         die "the first draw has $candidates candidates for ${#items[@]} items: at least 3 per item (${items[*]})"
@@ -421,6 +424,7 @@ assign()
         if names=$(artifact_names); then
             next_pause 0
         else
+            early=()
             next_pause 1
             [ $((SECONDS - start)) -lt "$collect_limit" ] || die "draw $level: no complete artifact listing before the deadline; no assignment published"
             sleep "$pause"
@@ -438,7 +442,12 @@ assign()
         done
         if [ "$complete" -ne 1 ]; then
             [ $((SECONDS - start)) -lt "$collect_limit" ] || die "draw $level: an earlier assignment is missing or ambiguous; no assignment published"
-            sleep "$pause"
+            delay=$pause
+            if (( ${#early[@]} )); then
+                delay=${early[0]}
+                early=("${early[@]:1}")
+            fi
+            sleep "$delay"
             continue
         fi
         missing=()
@@ -475,7 +484,12 @@ assign()
                 "$level" "$decided" "$candidates" "$((SECONDS - start))"
             break
         fi
-        sleep "$pause"
+        delay=$pause
+        if (( ${#early[@]} )); then
+            delay=${early[0]}
+            early=("${early[@]:1}")
+        fi
+        sleep "$delay"
     done
     # By rank: the i-th qualifying candidate gets the i-th missing item, the costliest first.
     pairs=()
@@ -522,12 +536,17 @@ take()
             decision='redraw: the CPU does not qualify'
         else
             # The collector decides once enough candidates qualified, or all decided.
-            # Most first-draw assignments appear during the first two normal polling intervals.
-            # Add one listing in each interval. Keep the regular backoff state for any failed listing.
+            # Most first-draw assignments appear quickly; poll progressively at first
+            # (3, 3, 5, 5, 10 s for the default >=15 s cadence) then fall back to $poll.
+            # Keep the regular backoff state for any failed listing.
             local -a early=()
             local delay short=$((poll / 3))
-            if (( attempt == 1 && level == 1 && short > 0 )); then
-                early=("$short" "$((poll - short))" "$short" "$((poll - short))")
+            if (( attempt == 1 && level == 1 )); then
+                if (( poll >= 15 )); then
+                    early=(3 3 5 5 10)
+                elif (( short > 0 )); then
+                    early=("$short" "$((poll - short))" "$short" "$((poll - short))")
+                fi
             fi
             found=''
             while [ -z "$found" ] && [ $((SECONDS - start)) -lt "$take_limit" ]; do

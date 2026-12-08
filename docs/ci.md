@@ -303,8 +303,10 @@ for every event and both results).
 
 A pull request's run stops at its first failure. Its two test rows' shards fail
 fast, and its tests wait for the policy job (`Measurement storage policy`: the
-measurement storage, agent-guide size and DCO hook checks in one job, #2334), which
-finishes about when the `changes` job does, and don't start when it fails. A
+measurement storage, agent-guide size and DCO/hook/allcore checks in one job, #2334), which
+uses a blobless checkout (`filter: blob:none`) on pull requests and runs its Git-hook,
+tailnet-hook and all-core gauge fixtures in parallel while scheduled and dispatched runs
+also keep `build-scenarios.sh qualify` there, and tests don't start when it fails. A
 merge-queue candidate's run does the same, and its fuzz campaigns fail fast too
 (see "The merge queue"). Pushes
 to main, the daily run and dispatched runs keep `fail-fast: false` and test
@@ -313,8 +315,9 @@ coverage, and one detector's failure must not hide what the others find. The
 Tier 1 machine-problem workflow's two architectures follow the same rule.
 The CI glue's fixtures are the exception (#2658): the scripts the evidence,
 record and 9700X jobs run, the vector row's draws and the setup re-run's
-decisions, against fixtures, in a job of their own beside the rows, which the
-required aggregate waits for. In the evidence job they held every row back by
+decisions, against fixtures, plus `build-scenarios.sh qualify`, in a job of
+their own beside the rows, run in parallel across the runner's CPUs with isolated
+temporary directories, which the required aggregate waits for. In the evidence job they held every row back by
 about 4 minutes (merge-queue run 43481767714: 236 s of its 246 s, the rows
 starting at 298 s), when neither a pull request nor a candidate uses the
 9700X; a candidate's pull request has passed the same fixtures.
@@ -708,9 +711,10 @@ packs it with its identity (`hosted-product.sh pack`) and publishes it as
 `vector-product-OOPT-ATTEMPT-CONFIGURATION-SHA256`, kept 7 days, before its own
 suite. The configuration's other items build nothing. After their own setup
 (the checkout, the hosted toolchain, the detectors' proofs, the corpus) they
-wait for it (`vector-draw.sh product`, polling every 10 s, which #2658 cut
-from 30 s since the wait after the publication is on the run's longest path,
-and backing off as the draws do), in the attempt its holder last ran in (in a rerun of the failed
+wait for it (`vector-draw.sh product`, polling every 4 s — cut from 30 s to 10 s in #2658
+and then to 4 s, with first-draw `assign` and `take` using progressive 3, 3, 5, 5, 10 s
+early polls before reverting to the steady cadence — since waiting after publication sits on
+the run's longest path, and backing off as the draws do), in the attempt its holder last ran in (in a rerun of the failed
 jobs that didn't rerun the holder, the latest earlier attempt's: the API lists
 such a job with the rerun's number, #2276), download it by that name and
 install it by the SHA-256 the
