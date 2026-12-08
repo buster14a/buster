@@ -135,6 +135,16 @@ thread-local sections, whose headers are inactive (`SHT_NULL`) in a unit without
 note and skips them. `test-tape`'s `tape_test_cf_protection` reads each object's note, entries and table jump and runs
 it.
 
+`-fpatchable-function-entry=N[,M[,SECTION]]` is the path's (#4251): each function has N bytes of nops at its entry, M of
+them before its symbol and the rest after it (after `endbr64` where there is one), and the object a section
+(`__patchable_function_entries`, or SECTION) linked to `.text` (`SHF_LINK_ORDER`) with each patch area's address, as
+one 8-byte entry a function. Clang writes a section a function, all of them linked to `.text` without
+`-ffunction-sections`; the path writes one, which a link places alike. The section follows the CET note in the
+object's fixed order, the optional ones it hasn't before it inactive. A C99 inline definition's body, which the path
+compiles under a local symbol and clang doesn't emit, has an entry too. More than 62 bytes before a function's
+`push rbp` leave (its FDE's advance). `test-tape`'s `tape_test_patchable` reads the section and the entries under
+four forms and runs each object.
+
 A `-c` of several inputs sends each of its C source files to the path on the
 lane that takes the unit (#3817's step 2, [the driver's
 paths](driver.md#a-plain--cs-paths-3820)): a unit's object is its plain `-c`'s,

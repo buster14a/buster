@@ -8532,6 +8532,97 @@ static bool tape_test_cf_protection(TapeTestPaths* paths, const char* tape_log)
     return ok;
 }
 
+// -fpatchable-function-entry=N[,M[,SECTION]] (#4251): the path takes the command. Each function has N bytes of nops at its
+// entry, M of them before its symbol (after endbr64 with -fcf-protection=branch), and SECTION (__patchable_function_entries
+// by default), allocated, writable and linked to .text, has 8 bytes a function, its patch area's address. Each object runs.
+static bool tape_test_patchable(TapeTestPaths* paths, const char* tape_log)
+{
+    static const char source[] = "static long s(long x) { return x + 1; }\nlong f(long x) { return s(x); }\nlong run(long x) { return f(x) + 1; }\n";
+    static const struct
+    {
+        const char* options[2];
+        const char* section;
+        uint32_t before;      // M
+        uint32_t after;       // N - M
+        bool endbr;
+    } cases[] = {
+        { { "-fpatchable-function-entry=2", NULL }, "__patchable_function_entries", 0, 2, false },
+        { { "-fpatchable-function-entry=3,1", NULL }, "__patchable_function_entries", 1, 2, false },
+        { { "-fpatchable-function-entry=5,5,entries", NULL }, "entries", 5, 0, false },
+        { { "-fpatchable-function-entry=4,2", "-fcf-protection" }, "__patchable_function_entries", 2, 2, true },
+    };
+    bool ok = tape_test_write(paths->source, source, sizeof(source) - 1);
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        char* arguments[8] = { (char*)"buster", (char*)"-c" };
+        int count = 2;
+        for (uint32_t o = 0; o < 2 && cases[i].options[o] != NULL; o += 1)
+        {
+            arguments[count++] = (char*)cases[i].options[o];
+        }
+        arguments[count++] = paths->source;
+        arguments[count++] = (char*)"-o";
+        arguments[count++] = paths->object;
+        arguments[count] = NULL;
+        (void)unlink(paths->object);
+        const int status = tape_test_driver_quiet(arguments, count, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
+        bool logged = false;
+        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
+        bool passed = status == 0 && by_tape && lines == 0;
+        // The section, by its name: 24 bytes (three functions), WAL, linked to .text; and each function's entry.
+        bool section = false;
+        bool entries = passed;
+        if (passed)
+        {
+            Elf64_Ehdr header;
+            memcpy(&header, object, sizeof(header));
+            Elf64_Shdr names;
+            memcpy(&names, object + header.e_shoff + header.e_shstrndx * sizeof(Elf64_Shdr), sizeof(names));
+            for (uint32_t k = 1; k < header.e_shnum; k += 1)
+            {
+                Elf64_Shdr h;
+                memcpy(&h, object + header.e_shoff + k * sizeof(Elf64_Shdr), sizeof(h));
+                Elf64_Shdr linked;
+                memcpy(&linked, object + header.e_shoff + (h.sh_link < header.e_shnum ? h.sh_link : 0u) * sizeof(Elf64_Shdr), sizeof(linked));
+                const char* const name = (const char*)object + names.sh_offset + h.sh_name;
+                section |= strcmp(name, cases[i].section) == 0 && h.sh_size == 24u && h.sh_flags == (SHF_ALLOC | SHF_WRITE | SHF_LINK_ORDER) &&
+                           (linked.sh_flags & SHF_EXECINSTR) != 0;
+            }
+            static const char* const functions[] = { "s", "f", "run" };
+            for (uint32_t f = 0; f < 3; f += 1)
+            {
+                Elf64_Sym symbol;
+                Elf64_Shdr text;
+                memset(&text, 0, sizeof(text));
+                const bool found = tape_test_function_symbol(object, size, functions[f], &symbol) && symbol.st_shndx < header.e_shnum && symbol.st_value >= cases[i].before;
+                if (found)
+                {
+                    memcpy(&text, object + header.e_shoff + symbol.st_shndx * sizeof(Elf64_Shdr), sizeof(text));
+                }
+                const uint8_t* const code = object + text.sh_offset + symbol.st_value;
+                const uint32_t skip = cases[i].endbr ? 4u : 0u;
+                // Before the symbol nops (90, or 66 90, or 0f 1f ...), after it (past endbr64) nops, then push rbp.
+                entries = entries && found && (cases[i].before == 0 || code[-1] == 0x90 || code[-(int32_t)cases[i].before] == 0x66 || code[-(int32_t)cases[i].before] == 0x0f) &&
+                          (!cases[i].endbr || (code[0] == 0xf3 && code[1] == 0x0f && code[2] == 0x1e && code[3] == 0xfa)) &&
+                          (cases[i].after == 0 || code[skip] == 0x90 || code[skip] == 0x66 || code[skip] == 0x0f) && code[skip + cases[i].after] == 0x55;
+            }
+        }
+        passed = passed && section && entries;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: %s: status %d, the object %s, %u lines of the tape path's reasons, the section %s, the entries %s\n", cases[i].options[0], status,
+                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, section ? "as asked" : "not as asked", entries ? "as asked" : "not as asked");
+        }
+        passed = passed && tape_test_call(object, size, cases[i].options[0], 5, 7);
+        free(object);
+        ok = ok && passed;
+    }
+    return ok;
+}
+
 // #4196: a volatile object is accessed once, at its own width, wherever its value is taken (C17 6.7.3p7): discarded,
 // narrowed, tested, passed, an operand of `!`, `?:`, `,`, `&&`, `||` or a statement expression, a member, a
 // bit-field. A program's result can't tell (a narrower read gives the same one), so the test counts its accesses.
@@ -10731,6 +10822,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         driver = driver && tape_test_standard_streams(tape_log);
         driver = driver && tape_test_layout_options(&paths, tape_log);
         driver = driver && tape_test_cf_protection(&paths, tape_log);
+        driver = driver && tape_test_patchable(&paths, tape_log);
         driver = driver && tape_test_dependency_rules(&paths, tape_log);
         driver = driver && tape_test_array_alignment(&paths, tape_log);
         driver = driver && tape_test_lean_outputs(&paths, tape_log);

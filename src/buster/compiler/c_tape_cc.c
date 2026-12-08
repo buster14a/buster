@@ -147,6 +147,16 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
     compiled->default_visibility = request != NULL ? request->default_visibility : 0u;
     cc->cf_branch = request != NULL && (request->cf_protection & 1u) != 0;
     compiled->cf_protection = request != NULL ? (uint8_t)(request->cf_protection & 3u) : 0u;
+    // -fpatchable-function-entry (#4251): what goes before a function's push rbp, its FDE's first advance's.
+    compiled->patchable_count = request != NULL ? request->patchable_count : 0u;
+    compiled->patchable_offset = request != NULL ? request->patchable_offset : 0u;
+    compiled->patchable_section = request != NULL ? request->patchable_section : NULL;
+    compiled->entry_bytes = (cc->cf_branch ? 4u : 0u) + compiled->patchable_count - compiled->patchable_offset;
+    if (compiled->entry_bytes > 62u || compiled->patchable_offset > compiled->patchable_count)
+    {
+        // (DW_CFA_advance_loc's six bits; the predefines refused an offset past the count.)
+        tape_cc_bail(cc, "a function's entry of more nops than the path's unwind rule holds");
+    }
     cc->unsigned_char = request != NULL && request->unsigned_char;
     cc->brace_base = NULL;
     const bool compact = compact_tokens != 0 && arena->small_base != NULL;
@@ -8992,6 +9002,19 @@ static inline void tape_cc_epilogue(TapeCC* cc)
     cc->cp = p + restores + 2u;
 }
 
+// `count` bytes of nops, at most 9 an instruction (-fpatchable-function-entry's, #4251).
+static __attribute__((noinline, cold)) void tape_cc_nops(TapeCC* cc, uint32_t count)
+{
+    uint32_t left = count;
+    while (left != 0)
+    {
+        const uint32_t step = left < 9u ? left : 9u;
+        memcpy(cc->cp, tape_home_nops[step], step);
+        cc->cp += step;
+        left -= step;
+    }
+}
+
 // The function's end where its declarations took fewer homes than the census chose: the prologue's saves and each
 // return's restores cut to those taken (a nop after the saves, int3s after a return's `ret`). Past
 // BUSTER_TAPE_HOME_RETURNS returns every one chosen stays saved. The homes saved.
@@ -9055,10 +9078,15 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         tape_cc_bail(cc, "a function whose result's type the path doesn't return");
         return;
     }
-    // Its place: aligned to 16, the gap filled with int3.
+    // Its place: aligned to 16, the gap filled with int3; -fpatchable-function-entry's nops before its symbol after
+    // them (#4251).
     while (((uintptr_t)(cc->cp - cc->text) & 15u) != 0)
     {
         *cc->cp++ = 0xcc;
+    }
+    if (__builtin_expect(compiled->patchable_offset != 0, 0))
+    {
+        tape_cc_nops(cc, compiled->patchable_offset);
     }
     const uint32_t start = tape_cc_here(cc);
     compiled->syms[sym].section = TAPE_SECTION_TEXT;
@@ -9113,15 +9141,20 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     // leaves it out of a static function whose address isn't taken, which the path doesn't know before the unit's end).
     // A call of setjmp's family returns to a place an indirect branch reaches, where clang puts another: such a body
     // leaves, as one the census couldn't read does.
-    if (__builtin_expect(cc->cf_branch, 0))
+    // (Then -fpatchable-function-entry's nops after the symbol, #4251.)
+    if (__builtin_expect(compiled->entry_bytes != 0, 0))
     {
-        static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
-        memcpy(cc->cp, endbr64, 4);
-        cc->cp += 4;
-        if (tape_cc_cf_returns_twice(cc))
+        if (cc->cf_branch)
         {
-            tape_cc_bail(cc, "a call of setjmp's family (or a body the census can't read) under -fcf-protection=branch");
+            static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
+            memcpy(cc->cp, endbr64, 4);
+            cc->cp += 4;
+            if (tape_cc_cf_returns_twice(cc))
+            {
+                tape_cc_bail(cc, "a call of setjmp's family (or a body the census can't read) under -fcf-protection=branch");
+            }
         }
+        tape_cc_nops(cc, compiled->patchable_count - compiled->patchable_offset);
     }
     uint8_t* const p = cc->cp;
     p[0] = 0x55;

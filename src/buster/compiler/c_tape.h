@@ -130,6 +130,11 @@ struct CTapeRequest
     uint8_t default_visibility;      // -fvisibility= (#4251): 0 default, 1 hidden (internal's too), 2 protected, as
                                      // predefines_default_visibility; a definition of external linkage without a
                                      // visibility of its own (an attribute's or a pragma's) takes it
+    // -fpatchable-function-entry=N,M[,SECTION] (#4251): N nops at each function's entry, M of them before its symbol, and
+    // an entry of the patch area's address for each in SECTION (NULL: __patchable_function_entries). N 0: none.
+    uint32_t patchable_count;
+    uint32_t patchable_offset;
+    const char* patchable_section;
     uint8_t cf_protection;           // -fcf-protection (#4251): predefines_cf_protection's bits, 1 branch's (endbr64 at every
                                      // function's entry, notrack on a switch's table jump), 2 return's; with either, the
                                      // object's .note.gnu.property says them

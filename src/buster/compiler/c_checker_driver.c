@@ -18431,7 +18431,15 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
                                               uint32_t flt_eval_method, bool unwind_tables, bool quiet)
 {
     const uint32_t raw_strings = pp_raw_strings(options);
+    // -fpatchable-function-entry (#4251): the predefines read it and refused what isn't one.
+    uint32_t patchable_count = 0;
+    uint32_t patchable_offset = 0;
+    const char* patchable_section = NULL;
+    (void)predefines_patchable(&options->predefines, &patchable_count, &patchable_offset, &patchable_section);
     const CTapeRequest request = {
+        .patchable_count = patchable_count,
+        .patchable_offset = patchable_offset,
+        .patchable_section = patchable_section,
         .predefines_text = predefines,
         .predefines_length = predefines_length,
         .flt_eval_method = flt_eval_method,
@@ -19675,7 +19683,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !selection_census && !branch_truth_census && !provisional_selection && !windowed_loop && !shared_parts && !helper_report &&
             predefines_stack_guard(&options.predefines) == BUSTER_PREDEFINES_SSP_OFF &&
             !predefines_stack_clash(&options.predefines) &&
-            options.predefines.patchable_function_entry == NULL &&
             options.language.standard >= 1999 && !predefines_gnu_inline(&options.predefines, options.language);
         // (#4251: a command reaches this only once check_request_refusal has accepted it, which refuses, wherever code is
         // emitted, the sanitizers, coverage, OpenMP, -fblocks, -ffunction-sections, -fdata-sections, -fshort-enums,

@@ -1355,14 +1355,24 @@ static __attribute__((unused)) AssemblyResult tape_assembly_print(const uint8_t*
                              tape_assembly_ident(&text, header, bytes);
         if (ok && !comment)
         {
+            // A section linked to another (SHF_LINK_ORDER, -fpatchable-function-entry's, #4251) names it by its section's
+            // symbol.
+            uint32_t linked = 0;
+            for (uint32_t k = 1; (header->sh_flags & SHF_LINK_ORDER) != 0 && linked == 0 && k < assembly.symbol_count; k += 1)
+            {
+                const Elf64_Sym* symbol = assembly.symbols + k;
+                linked = ELF64_ST_TYPE(symbol->st_info) == STT_SECTION && symbol->st_shndx == header->sh_link ? k : 0u;
+            }
             const AssemblySection directive = {
                 .name = name,
                 .name_length = strlen(name),
                 .flags = header->sh_flags,
                 .entry_size = header->sh_entsize,
                 .type = type,
+                .link = linked != 0 ? header->sh_link : 0u,
             };
-            ok = assembly_section_directive(&text, directive, 0, 0, &assembly.link, &assembly.names);
+            ok = (header->sh_flags & SHF_LINK_ORDER) == 0 || linked != 0;
+            ok = ok && assembly_section_directive(&text, directive, linked, 0, &assembly.link, &assembly.names);
             assembly.reason = ok ? NULL : "a section's flags or type the -S writer doesn't print";
         }
         if (ok && !comment)
