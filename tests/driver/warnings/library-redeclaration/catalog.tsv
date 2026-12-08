@@ -57,3 +57,9 @@ buster-fixtures v2 checker-warnings
 0056	0056.c	0	0	0	-	-	exit declared without noreturn
 0057	0057.c	1	0	1	-	-	exit of another result, a noreturn builtin
 0058	0058.c	0	0	0	-	-	noreturn abort declared and called
+0059	0059.c	1	0	0	-	-	static main after its type
+0060	0060.c	1	0	0	-	-	static main after an attribute
+0061	0061.c	1	0	0	-	-	static main as a second declarator
+0062	0062.c	1	0	0	-	-	main object as a second declarator
+0063	0063.c	1	0	0	-	-	block extern main object as a second declarator
+0064	0064.c	1	0	0	-	-	main object as a second declarator after an attribute
