@@ -8092,6 +8092,56 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         free(object);
     }
     free(generated_text);
+    // A body longer than the census reads (BUSTER_TAPE_CENSUS_TOKENS) refills the window inside it, and the front's
+    // windows end before a directive's line: a block's floating-point pragmas then start a window, past the `{` the
+    // refill let go. Their place is read back by the refill's answer (tape_cc_block_start, #4248), at the path's
+    // windows and with the front on a thread of its own. (Windows of a few tokens would take minutes here.)
+    enum
+    {
+        TAPE_TEST_LONG_FILLER = BUSTER_TAPE_CENSUS_TOKENS + 1024u,
+        TAPE_TEST_LONG_BLOCKS = 3000,
+    };
+    const char* const long_line = "#pragma STDC FP_CONTRACT ON\n";
+    char* const long_text = ok ? (char*)malloc(256u + (size_t)TAPE_TEST_LONG_FILLER * 2u + (size_t)TAPE_TEST_LONG_BLOCKS * (16u + 8u * strlen(long_line))) : NULL;
+    ok = ok && long_text != NULL;
+    if (ok)
+    {
+        const char* const name = "floating-point pragmas at a block's start where a window starts";
+        uint64_t length = (uint64_t)snprintf(long_text, 64, "long run(long x)\n{\n");
+        for (uint32_t i = 0; i < TAPE_TEST_LONG_FILLER; i += 1)
+        {
+            long_text[length] = ';';
+            long_text[length + 1u] = i % 32u == 31u ? '\n' : ' ';
+            length += 2u;
+        }
+        for (uint32_t i = 0; i < TAPE_TEST_LONG_BLOCKS; i += 1)
+        {
+            length += (uint64_t)snprintf(long_text + length, 8, "{\n");
+            for (uint32_t k = 0; k < 8u; k += 1)
+            {
+                length += (uint64_t)snprintf(long_text + length, 64, "%s", long_line);
+            }
+            length += (uint64_t)snprintf(long_text + length, 16, "x += 1;\n}\n");
+        }
+        length += (uint64_t)snprintf(long_text + length, 32, "return x;\n}\n");
+        const uint32_t before = tape_block_starts_kept;
+        const char* bail = NULL;
+        const int status = tape_test_write(paths.source, long_text, length) ? tape_test_compile(&paths, 0, 0, &bail) : -1;
+        uint64_t size = 0;
+        uint8_t* const object = status == 0 ? tape_test_read(paths.object, &size) : NULL;
+        if (object == NULL)
+        {
+            fprintf(stderr, "test-tape: %s: the path answered %d (%s)\n", name, status, bail != NULL ? bail : "no reason");
+        }
+        else if (tape_block_starts_kept == before)
+        {
+            fprintf(stderr, "test-tape: %s: no pragma started a window\n", name);
+        }
+        ok = object != NULL && tape_block_starts_kept != before && tape_test_call(object, size, name, 5, 5 + TAPE_TEST_LONG_BLOCKS) &&
+             tape_test_piped(&paths, name, 0, 0, object, size);
+        free(object);
+    }
+    free(long_text);
     // A unit that ends in its first window, compiled with the front on a thread of its own as asked, starts no
     // thread: its one window is filled on the compile's own thread, as one thread fills it (tape_pipe_refill), and no
     // window is taken from the front's, to the one thread's object. At windows of a token the unit, a function a

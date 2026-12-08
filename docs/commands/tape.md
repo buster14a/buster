@@ -1193,7 +1193,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   and `STDC CX_LIMITED_RANGE` (ON, OFF or DEFAULT, read unexpanded), `clang fp` (contract; exceptions ignore or strict;
   reassociate and reciprocal off) and `float_control` (push, pop, except, precise on, each of the last two with push)
   are a `TAPE_PRAGMA_FP` token, as the full pipeline reads them (`c_check_fp_input.c`). At file scope or a block's start
-  (after other such pragmas or a `#pragma pack`: `TapeCC.fp_start`), as clang has them, a pragma sets the state that
+  (after other such pragmas or a `#pragma pack`: `tape_cc_block_start` looks back from the pragma for the `{`, and
+  `TapeCC.window_block_start` keeps the answer for a window's first token, so that a `{` stores nothing), as clang has
+  them, a pragma sets the state that
   the binding with no identifier holds (`BUSTER_TAPE_FP_SLOT`), which the block's end restores as it does a name's;
   float_control's push and pop are file scope's. Where FENV_ACCESS is on or exceptions are strict, outside constant
   expressions (`tape_cc_fp_runtime`: static initializers, case labels and types' constants still fold at translation
@@ -1220,18 +1222,24 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `push(default|hidden|internal|protected)` and `pop` keep a stack of 16 (`TapeCC.visibility_stack`). As clang has it,
   a global name declared first while one is pushed takes its visibility unless an attribute names one, a later
   declaration inherits the first's, a name already defined keeps its own, a tentative definition takes the pushed one
-  and a static name stays local (`tape_cc_pragma_visibility_apply`, cold). What leaves: a pop with nothing pushed
+  and a static name stays local (`tape_cc_pragma_visibility_apply`, cold, behind `TapeCC.symbol_hooks`, the one test
+  of a global declaration that `#pragma weak` shares). What leaves: a pop with nothing pushed
   (clang's error), an unknown visibility or tokens after it (clang's warnings, after which its pop is an error), a
   stack deeper than 16, the pragma inside a function, and a block's declaration in a unit that pushed one. `test-tape`
   reads each function's visibility from the object's symbols.
 - **`#pragma GCC poison`** (#4248, `front_pragma_poison`, `front_poison_scan`): the front keeps up to 16 poisoned
   names, each a plain identifier no macro has, and after the pragma every segment and directive line it lexes from a
-  file is scanned for them (a cold branch per segment while one is poisoned): a poisoned name read from a file again
+  file is scanned for them: the pragma sets `TapeFront.word_bound`, which the lexers' one test of their words' room
+  reads, to 0, so that every call takes their cold way (`front_lex_text_rare`, `front_lex_line_rare`), which scans
+  what it read. A poisoned name read from a file again
   (code, a macro's arguments, `#if`, `#ifdef`, `#undef`, a `#define`'s line, another pragma, a `_Pragma`) is clang's
   error and leaves, while a macro defined before the pragma still expands to it and a group a condition skips may
   hold it, as in clang. The directives' fast paths that read a name without the lexer (`front_line_name_query`,
-  `front_define_simple`, the lazy defines, `front_condition_simple` and `front_condition_tokens`) step aside once a
-  name is poisoned. A macro's name (clang's warning), a keyword, a seventeenth name and a name poisoned again leave.
+  `front_condition_simple` and `front_condition_tokens`) bound its length by `TapeFront.name_bound`, which falls to 0,
+  and `BUSTER_FRONT_MODE_POISONED` in `TapeFront.directive_mode` gives a `#define` to the lexer instead of
+  `front_define_simple` and the lazy defines, so that the line is the lexer's to scan. Before a name is poisoned none
+  of it adds an instruction (#4248's G2). A macro's name (clang's warning), a keyword, a seventeenth name and a name
+  poisoned again leave.
 - **Pragmas clang passes over** (#4248, `front_pragma_unknown`): a name neither the preprocessor's pragma handlers nor
   the checker's know, without a namespace or in GCC's or clang's, is taken and changes nothing, as clang's
   `-Wunknown-pragmas` (off without a `-W` option) and the full pipeline have it. An unknown `STDC` pragma is clang's

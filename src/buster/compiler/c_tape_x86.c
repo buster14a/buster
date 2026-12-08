@@ -993,9 +993,11 @@ struct TapeCC
     uint32_t weak_names[16];
     TapeWeakAlias weak_aliases[16];
     uint32_t weak_clones;      // the clones made so far: each alias's order among them (tape_cc_weak_clone)
-    // The floating-point pragmas (#4248, tape_cc_pragma_fp): the window's token after the latest block's `{`, where its
-    // pragmas may stand (each one taken moves it past itself), and the states float_control(push) kept.
-    uint32_t fp_start;
+    uint32_t symbol_hooks;     // nonzero once #pragma weak or GCC visibility looks at each declaration with linkage:
+                               // tape_cc_declared_first's and _again's one test
+    // The floating-point pragmas (#4248, tape_cc_pragma_fp): whether the window's first token stands at a block's start
+    // (tape_cc_refill's look back, for tape_cc_block_start's past it), and the states float_control(push) kept.
+    bool window_block_start;
     uint32_t fp_depth;
     uint8_t fp_stack[16];
     bool fp_used;              // a pragma changed the state: an intrinsic header's function (TAPE_RAW_FUNC) leaves

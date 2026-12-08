@@ -63,6 +63,14 @@ static __attribute__((noinline)) void tape_cc_refill(TapeCC* cc)
     Tape* const tape = cc->tape;
     const uint32_t held = cc->hold < cc->pos ? cc->hold : cc->pos;
     const uint32_t keep = cc->seq_start < held ? cc->seq_start : held;
+    // Whether the first token kept stands at a block's start (tape_cc_block_start): the token before it a `{`, past
+    // the pragmas clang reads there; with none before, as the window's first token stood.
+    uint32_t back = keep;
+    while (back != 0 && (tape->kinds[back - 1u] == TAPE_PRAGMA_FP || tape->kinds[back - 1u] == TAPE_PRAGMA_PACK))
+    {
+        back -= 1;
+    }
+    cc->window_block_start = back != 0 ? tape->kinds[back - 1u] == TAPE_LBRACE : cc->window_block_start;
     // The braces open before the next window: before the first token this one keeps.
     cc->window_scan.depth = tape_cc_scan_depth(&cc->window_scan, tape->kinds, keep);
     if (tape->pipe != NULL)
@@ -76,8 +84,6 @@ static __attribute__((noinline)) void tape_cc_refill(TapeCC* cc)
     }
     tape_cc_window(cc);
     cc->pos -= keep;
-    // (A block's start before the window's first token kept wraps to no token's place.)
-    cc->fp_start -= keep;
     if (cc->hold != UINT32_MAX)
     {
         cc->hold -= keep;

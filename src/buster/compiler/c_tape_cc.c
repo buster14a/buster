@@ -3313,6 +3313,7 @@ static __attribute__((noinline, cold)) void tape_cc_pragma_weak(TapeCC* cc)
         {
             tape_cc_bail(cc, "more #pragma weak names before their declarations than the path keeps");
         }
+        cc->symbol_hooks = 1;
         if (alias)
         {
             TapeWeakAlias* const entry = cc->weak_aliases + cc->weak_alias_count;
@@ -3529,6 +3530,7 @@ static __attribute__((noinline, cold)) void tape_cc_pragma_visibility(TapeCC* cc
         }
         cc->visibility = cc->visibility_depth != 0 ? cc->visibility_stack[cc->visibility_depth - 1u] : 0u;
         cc->visibility_used = true;
+        cc->symbol_hooks = 1;
     }
     cc->pos += 1;
 }
@@ -3550,6 +3552,35 @@ static __attribute__((noinline, cold)) void tape_cc_pragma_visibility_apply(Tape
     {
         symbol->flags |= (uint8_t)((cc->visibility == BUSTER_TAPE_VISIBILITY_HIDDEN) * BUSTER_TAPE_SYM_HIDDEN);
         symbol->extra_flags |= (uint8_t)(((cc->visibility == BUSTER_TAPE_VISIBILITY_PROTECTED) * BUSTER_TAPE_SYM_PROTECTED) | BUSTER_TAPE_SYM_VISIBLE);
+    }
+}
+
+// A name's first declaration with linkage, in a unit where #pragma weak or GCC visibility looks at each (cc->symbol_hooks,
+// one test on the common path for the two): a weak name's or an alias's target's (tape_cc_weak_declared), and the
+// pushed visibility. (The visibility attribute's own check, after the hook, is apart: the pushed one applies only
+// where the declaration has none.)
+static __attribute__((noinline, cold)) void tape_cc_declared_first(TapeCC* cc, uint32_t name, uint32_t sym, const TapeSpec* spec, bool is_function, bool block, uint32_t flags)
+{
+    if ((cc->weak_name_count | cc->weak_alias_count) != 0)
+    {
+        tape_cc_weak_declared(cc, name, sym, spec, is_function);
+    }
+    if (cc->visibility_used)
+    {
+        tape_cc_pragma_visibility_apply(cc, cc->compiled->syms + sym, block, flags);
+    }
+}
+
+// A later declaration of such a name: an alias's (tape_cc_weak_again), and the pushed visibility.
+static __attribute__((noinline, cold)) void tape_cc_declared_again(TapeCC* cc, uint32_t name, TapeObjSym* symbol, bool block, uint32_t flags)
+{
+    if (cc->weak_alias_count != 0)
+    {
+        tape_cc_weak_again(cc, name);
+    }
+    if (cc->visibility_used)
+    {
+        tape_cc_pragma_visibility_apply(cc, symbol, block, flags);
     }
 }
 
@@ -3577,18 +3608,18 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
             tape_cc_bail(cc, "the symbol table is full");
         }
         cc->globals[name] = sym;
-        if (__builtin_expect((cc->weak_name_count | cc->weak_alias_count) != 0, 0))
+        if (__builtin_expect(cc->symbol_hooks != 0, 0))
         {
-            tape_cc_weak_declared(cc, name, sym, spec, is_function);
+            tape_cc_declared_first(cc, name, sym, spec, is_function, block, flags);
         }
     }
     else
     {
         // A later declaration: its type where it says more (an array's size, a function's parameters).
         TapeObjSym* const symbol = compiled->syms + sym;
-        if (__builtin_expect(cc->weak_alias_count != 0, 0))
+        if (__builtin_expect(cc->symbol_hooks != 0, 0))
         {
-            tape_cc_weak_again(cc, name);
+            tape_cc_declared_again(cc, name, symbol, block, flags);
         }
         if (symbol->type != type)
         {
@@ -3715,10 +3746,6 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
         }
         symbol->flags |= hidden;
         symbol->extra_flags |= (uint8_t)(protected_bit | BUSTER_TAPE_SYM_VISIBLE);
-    }
-    if (__builtin_expect(cc->visibility_used, 0))
-    {
-        tape_cc_pragma_visibility_apply(cc, symbol, block, flags);
     }
     const uint32_t alias = attributes->alias != 0 ? attributes->alias : spec->attributes.alias;
     if (alias != 0)
@@ -6338,9 +6365,32 @@ static __attribute__((noinline, cold)) void tape_cc_fallthrough_check(TapeCC* cc
     }
 }
 
+// Whether the current token, in a function's body, stands at a block's start (its own or the function's), before the
+// block's declarations and statements but after pragmas clang reads there too (pack's, the floating ones): the tokens
+// before it, read back past those pragmas, end in the block's `{`. A look back that reaches the window's first token
+// goes on in the window before it, as the refill kept its answer (cc->window_block_start); a deferred body's tokens
+// start at its `{`. (No store at each `{` for the rare pragma: #4248's G2.)
+#if !BUSTER_TAPE_VARIANT
+// A test's: the look backs that reached the window's first token.
+static uint32_t tape_block_starts_kept;
+#endif
+static bool tape_cc_block_start(const TapeCC* cc)
+{
+    uint32_t at = cc->pos;
+    while (at != 0 && (cc->kinds[at - 1u] == TAPE_PRAGMA_FP || cc->kinds[at - 1u] == TAPE_PRAGMA_PACK))
+    {
+        at -= 1;
+    }
+#if !BUSTER_TAPE_VARIANT
+    tape_block_starts_kept += at == 0;
+#endif
+    const uint32_t top = cc->controls[cc->control_count - 1u].kind;
+    const bool braced = at != 0 ? cc->kinds[at - 1u] == TAPE_LBRACE : cc->window_block_start;
+    return braced && (top == TAPE_CONTROL_BLOCK || top == TAPE_CONTROL_FUNCTION);
+}
+
 // A floating-point pragma (TAPE_PRAGMA_FP, the front's front_pragma_fp; #4248). Its place: file scope, or a block's
-// start, before the block's declarations and statements but after pragmas clang reads there too (pack's, the floating
-// ones: cc->fp_start); anywhere else it is clang's error. float_control's push and pop are file scope's alone, and a pop
+// start (tape_cc_block_start); anywhere else it is clang's error. float_control's push and pop are file scope's alone, and a pop
 // with nothing pushed is clang's warning, which drops it. Its settings bind the state's slot (BUSTER_TAPE_FP_SLOT) as a
 // declaration binds a name, so that a block's end restores the state its start had.
 static __attribute__((noinline, cold)) void tape_cc_pragma_fp(TapeCC* cc, bool file_scope)
@@ -6348,7 +6398,7 @@ static __attribute__((noinline, cold)) void tape_cc_pragma_fp(TapeCC* cc, bool f
     const uint32_t data = cc->data[cc->pos];
     const uint32_t old = (uint32_t)cc->bindings[BUSTER_TAPE_FP_SLOT].imm;
     uint32_t state = old;
-    if (!(file_scope || (cc->pos == cc->fp_start && (data & (BUSTER_TAPE_FP_PUSH | BUSTER_TAPE_FP_POP)) == 0)))
+    if (!(file_scope || ((data & (BUSTER_TAPE_FP_PUSH | BUSTER_TAPE_FP_POP)) == 0 && tape_cc_block_start(cc))))
     {
         tape_cc_bail(cc, "a floating-point #pragma that isn't at file scope or a block's start, or a float_control push or pop in a block");
     }
@@ -6381,7 +6431,6 @@ static __attribute__((noinline, cold)) void tape_cc_pragma_fp(TapeCC* cc, bool f
         }
     }
     cc->pos += 1;
-    cc->fp_start = cc->pos;
 }
 
 // #pragma clang loop's tokens before a statement (#3820): their hints joined (tape_loop_hints_combine), and the statement
@@ -8402,7 +8451,6 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     (void)body;
     tape_cc_parameters(cc, function);
     cc->unreachable = 0;
-    cc->fp_start = cc->pos;
 
     bool final_return = false;
     bool running = true;
@@ -8450,7 +8498,6 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 (void)tape_cc_control_push(cc, TAPE_CONTROL_BLOCK);
                 cc->scope_depth += 1;
                 cc->pos += 1;
-                cc->fp_start = cc->pos;
                 break;
             case TAPE_RBRACE:
             {
@@ -8868,10 +8915,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 break;
             case TAPE_PRAGMA_PACK:
                 // #pragma pack inside a function, for the records it defines: no statement. (At a block's start, the
-                // floating-point pragmas may follow it, tape_cc_pragma_fp.)
+                // floating-point pragmas may follow it, tape_cc_block_start.)
                 cc->pack = cc->data[cc->pos];
                 cc->declared_alignment = 1;
-                cc->fp_start += cc->pos == cc->fp_start;
                 cc->pos += 1;
                 break;
             case TAPE_PRAGMA_LOOP:

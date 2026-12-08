@@ -83,6 +83,10 @@ typedef enum TapeFrontKind
                                          // at each use; data its index among the plan's (FrontDynamic)
 } TapeFrontKind;
 
+// TapeFront.directive_mode's bits.
+#define BUSTER_FRONT_MODE_INSIDE 1u   // an expansion waits for the segment's tokens (between a macro's arguments)
+#define BUSTER_FRONT_MODE_POISONED 2u // a #pragma GCC poison poisoned a name (front_pragma_poison)
+
 // The codes the classification table gives a byte (one vpermi2b): 0 for white space, a punctuator's kind (all below
 // 64), BUSTER_FRONT_CODE_LETTER and _DIGIT for an identifier's characters (bit 6), and a code with bit 7 for a byte
 // that stops the block: an event. In a directive's line `#` is a punctuator (BUSTER_FRONT_CODE_HASH, which a doubled
@@ -453,6 +457,9 @@ struct TapeFront
     uint32_t* word_tokens;     // the tokens of the names, in order,
     uint32_t* number_tokens;   // and of the numbers
     uint32_t word_capacity;    // the tokens a call may add that the lists have room for
+    uint32_t word_bound;       // what the lexers' one test of their room reads: word_capacity, or 0 before the first
+                               // call and once a name is poisoned (#4248), which sends each call to its rare way
+                               // (front_lex_text_rare, front_lex_line_rare) and the tokens to front_poison_scan
     bool literal_retracted;    // the last literal took its prefix's identifier back
     uint32_t raw_pos;          // the next raw token to resolve
     uint32_t raw_start_pos;    // first raw token to resolve when direct-to-tape hit a macro mid-segment (#3743)
@@ -506,6 +513,10 @@ struct TapeFront
     bool nonnull_open;         // a #pragma clang assume_nonnull region is open (front_pragma_nonnull)
     uint32_t poison_count;     // the names #pragma GCC poison poisoned (front_pragma_poison), read by front_poison_scan
     uint32_t poison[16];
+    uint32_t name_bound;       // the longest name the directives' fast paths read without the lexer: 0 once a name is
+                               // poisoned, so that a line with a name is the lexer's (#4248)
+    uint8_t directive_mode;    // BUSTER_FRONT_MODE_*: whether an expansion waits for a segment's tokens (front_segment's
+                               // `inside`), and whether a name is poisoned (a #define's line is then the lexer's)
     bool planning;             // the trial is of an invocation whose arguments are its parameters' markers
     bool plan_nested;          // and it read an invocation's arguments
     uint32_t substituting;     // the macro whose body front_substitute read last
@@ -2307,6 +2318,7 @@ static bool front_words_reserve(TapeFront* F, uint32_t tokens)
         F->number_tokens = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
         ok = F->name_places != NULL && F->number_places != NULL && F->word_tokens != NULL && F->name_hashes != NULL && F->number_tokens != NULL && capacity < (UINT64_C(1) << 30);
         F->word_capacity = ok ? (uint32_t)capacity : 0;
+        F->word_bound = F->word_bound != 0 ? F->word_capacity : 0u;
     }
     return ok;
 }
@@ -3370,17 +3382,35 @@ static __attribute__((noinline, cold)) void front_poison_scan(TapeFront* F, cons
     }
 }
 
+static FrontStop front_lex_text_rare(TapeFront* F, FrontSink* sink, FrontCursor* cursor, uint32_t budget);
+
 // A segment of text into an arbitrary sink (F->raw, or directly into F->tape for macro-free zero-copy segments, #3743).
+// The word lists' room is tested against F->word_bound: a call past it, or every call once a name is poisoned, takes
+// the rare way.
 static __attribute__((noinline)) FrontStop front_lex_text_into(TapeFront* F, FrontSink* sink, FrontCursor* cursor, uint32_t budget)
 {
     const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_LEX);
+    const FrontStop stop = sink->capacity + BUSTER_FRONT_SLACK <= F->word_bound ? front_lex_core(F, sink, cursor, false, budget) : front_lex_text_rare(F, sink, cursor, budget);
+    (void)front_clock(clock);
+    return stop;
+}
+
+// front_lex_text_into's rare way: the lists grown, the call made again within the bound, and its tokens scanned where
+// a name is poisoned (#4248; no test on the common way for that).
+static __attribute__((noinline, cold)) FrontStop front_lex_text_rare(TapeFront* F, FrontSink* sink, FrontCursor* cursor, uint32_t budget)
+{
     const uint32_t first = sink->count;
-    const FrontStop stop = front_words_reserve(F, sink->capacity + BUSTER_FRONT_SLACK) ? front_lex_core(F, sink, cursor, false, budget) : FRONT_STOP_BAIL;
-    if (__builtin_expect(F->poison_count != 0, 0))
+    FrontStop stop = FRONT_STOP_BAIL;
+    if (front_words_reserve(F, sink->capacity + BUSTER_FRONT_SLACK))
+    {
+        F->word_bound = F->word_capacity;
+        stop = front_lex_text_into(F, sink, cursor, budget);
+        F->word_bound = F->poison_count != 0 ? 0u : F->word_capacity;
+    }
+    if (F->poison_count != 0)
     {
         front_poison_scan(F, sink, first);
     }
-    (void)front_clock(clock);
     return stop;
 }
 
@@ -3389,7 +3419,11 @@ static inline FrontStop front_lex_text(TapeFront* F, FrontCursor* cursor, uint32
     return front_lex_text_into(F, &F->raw, cursor, budget);
 }
 
-// The rest of a directive's line into the line sink (emptied first), whatever its length.
+static FrontStop front_lex_line_rare(TapeFront* F, FrontSink* sink, FrontCursor* cursor);
+
+// The rest of a directive's line into the line sink (emptied first), whatever its length. The word lists' room is
+// tested against F->word_bound, as front_lex_text_into's: a line that grows the sink grows them too, so that only a
+// first step takes the rare way.
 static __attribute__((noinline)) FrontStop front_lex_line(TapeFront* F, FrontSink* sink, FrontCursor* cursor)
 {
     FrontStop stop = FRONT_STOP_BUDGET;
@@ -3398,19 +3432,33 @@ static __attribute__((noinline)) FrontStop front_lex_line(TapeFront* F, FrontSin
     sink->hit_count = 0;
     while (stop == FRONT_STOP_BUDGET)
     {
-        stop = front_words_reserve(F, sink->capacity + BUSTER_FRONT_SLACK) ? front_lex_core(F, sink, cursor, true, sink->capacity) : FRONT_STOP_BAIL;
-        if (stop == FRONT_STOP_BUDGET && !front_sink_reserve(F, sink, sink->capacity + 1u))
+        stop = sink->capacity + BUSTER_FRONT_SLACK <= F->word_bound ? front_lex_core(F, sink, cursor, true, sink->capacity) : front_lex_line_rare(F, sink, cursor);
+        if (stop == FRONT_STOP_BUDGET && !(front_sink_reserve(F, sink, sink->capacity + 1u) && front_words_reserve(F, sink->capacity + BUSTER_FRONT_SLACK)))
         {
             stop = FRONT_STOP_BAIL;
         }
     }
-    // The line's own punctuators' codes become their kinds.
+    // The line's own punctuators' codes become their kinds (again after a rare way's line, which has none left).
     for (uint32_t i = 0; i < sink->count; i += 1)
     {
         const uint8_t kind = sink->kinds[i];
         sink->kinds[i] = kind == BUSTER_FRONT_CODE_HASH ? TAPE_FRONT_HASH : kind == BUSTER_FRONT_CODE_PASTE ? TAPE_FRONT_PASTE : kind;
     }
-    if (__builtin_expect(F->poison_count != 0, 0))
+    return stop;
+}
+
+// front_lex_line's rare way, at its first step: the lists grown, the whole line read within the bound, and its tokens
+// scanned where a name is poisoned (#4248).
+static __attribute__((noinline, cold)) FrontStop front_lex_line_rare(TapeFront* F, FrontSink* sink, FrontCursor* cursor)
+{
+    FrontStop stop = FRONT_STOP_BAIL;
+    if (sink->count == 0 && front_words_reserve(F, sink->capacity + BUSTER_FRONT_SLACK))
+    {
+        F->word_bound = F->word_capacity;
+        stop = front_lex_line(F, sink, cursor);
+        F->word_bound = F->poison_count != 0 ? 0u : F->word_capacity;
+    }
+    if (F->poison_count != 0)
     {
         front_poison_scan(F, sink, 0);
     }
@@ -7237,7 +7285,7 @@ static inline bool front_condition_name(TapeFront* F, const uint8_t* q, const ui
 {
     const uint8_t* const after = front_name_end(q);
     const uint32_t length = (uint32_t)(after - q);
-    bool ok = length != 0 && length <= BUSTER_TAPE_IDENT_LENGTH_MAX && *after != '\\';
+    bool ok = length != 0 && length <= F->name_bound && *after != '\\';
     const TapeSlot* const slot = ok ? front_find_slot(F, q, length) : NULL;
     int64_t result = 0;
     if (ok && slot != NULL)
@@ -7302,7 +7350,7 @@ static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* valu
             ok = (uint32_t)((*q | 0x20u) - 'a') < 26u || *q == '_';
             const uint8_t* const after = ok ? front_name_end(q) : q;
             const uint32_t nlen = (uint32_t)(after - q);
-            ok = ok && nlen <= BUSTER_TAPE_IDENT_LENGTH_MAX && *after != '\\';
+            ok = ok && nlen <= F->name_bound && *after != '\\';
             const TapeSlot* const slot = ok ? front_find_slot(F, q, nlen) : NULL;
             term = slot != NULL && (slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0 ? 1 : 0;
             q = front_condition_ws(after);
@@ -7430,7 +7478,7 @@ static bool front_condition_expand_name(TapeFront* F, const uint8_t* q, const ui
     const uint32_t length = (uint32_t)(after - q);
     const uint32_t spell = (uint32_t)(q - F->text);
     uint32_t count = *count_io;
-    bool ok = length != 0 && length <= BUSTER_TAPE_IDENT_LENGTH_MAX && *after != '\\' && count < BUSTER_FRONT_CONDITION_TOKENS;
+    bool ok = length != 0 && length <= F->name_bound && *after != '\\' && count < BUSTER_FRONT_CONDITION_TOKENS;
     const TapeSlot* const slot = ok ? front_find_slot(F, q, length) : NULL;
     const uint8_t* next_q = after;
     if (ok && slot == NULL)
@@ -7826,9 +7874,8 @@ static bool front_condition(TapeFront* F, FrontCursor* cursor, uint32_t directiv
 {
     const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_CONDITION);
     bool value = false;
-    // Once a name is poisoned the line is lexed whole, for front_poison_scan to see its names.
-    const bool fast = F->poison_count == 0;
-    if ((fast && front_condition_simple(F, cursor, &value)) || F->bailed || (fast && front_condition_tokens(F, cursor, &value)) || F->bailed)
+    // (Once a name is poisoned, a line with a name is the lexer's: F->name_bound.)
+    if (front_condition_simple(F, cursor, &value) || F->bailed || front_condition_tokens(F, cursor, &value) || F->bailed)
     {
     }
     else if (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line))
@@ -8011,7 +8058,7 @@ static bool front_line_name_query(TapeFront* F, FrontCursor* cursor, bool need_i
     bool ok = false;
     uint32_t id = 0;
     bool defined = false;
-    if (length != 0 && length <= BUSTER_TAPE_IDENT_LENGTH_MAX && *q == '\n' && q[-1] != '\\' && q < cursor->end)
+    if (length != 0 && length <= F->name_bound && *q == '\n' && q[-1] != '\\' && q < cursor->end)
     {
         if (need_id)
         {
@@ -8978,8 +9025,9 @@ static __attribute__((noinline, cold)) void front_pragma_unroll(TapeFront* F, co
 
 // #pragma GCC poison NAME... (#4248), read unexpanded as clang reads it: each name a plain identifier no macro has
 // (poisoning a macro is clang's warning), kept for front_poison_scan, which leaves the unit where a file's text names
-// one again; the directives' fast paths that read names without the lexer step aside meanwhile. A keyword, a name
-// past 16 and any other token leave.
+// one again. From then on the lexers' rare ways scan what they read (F->word_bound held at 0), and the directives'
+// fast ways that read names without the lexer leave them to it (F->name_bound at 0, BUSTER_FRONT_MODE_POISONED for
+// a #define's): nothing on their common ways tests for it. A keyword, a name past 16 and any other token leave.
 static __attribute__((noinline, cold)) void front_pragma_poison(TapeFront* F, const FrontSink* sink)
 {
     bool ok = sink->count > 2u;
@@ -8999,7 +9047,13 @@ static __attribute__((noinline, cold)) void front_pragma_poison(TapeFront* F, co
             F->poison_count += 1;
         }
     }
-    if (!ok)
+    if (ok)
+    {
+        F->word_bound = 0;
+        F->name_bound = 0;
+        F->directive_mode |= BUSTER_FRONT_MODE_POISONED;
+    }
+    else
     {
         front_bail(F, "a #pragma GCC poison the path doesn't take (a keyword, a macro's name, past 16 names, another token)");
     }
@@ -9376,13 +9430,13 @@ static void front_pragma_text(TapeFront* F, const uint8_t* bytes, uint32_t lengt
     }
 }
 
-// The directive at the top file's cursor. `inside`: an expansion is waiting for tokens (the directive lies between a
-// macro's arguments), where only conditionals are taken.
+// The directive at the top file's cursor. BUSTER_FRONT_MODE_INSIDE in F->directive_mode: an expansion is waiting for
+// tokens (the directive lies between a macro's arguments), where only conditionals are taken.
 #if BUSTER_TAPE_DWARF
 static void front_source_renamed(TapeFront* F, FrontFile* file, uint32_t name);
 #endif
 
-static void front_directive(TapeFront* F, bool inside)
+static void front_directive(TapeFront* F)
 {
     FrontFile* const file = F->files + (F->file_depth - 1u);
     FrontCursor* const cursor = &file->cursor;
@@ -9411,7 +9465,7 @@ static void front_directive(TapeFront* F, bool inside)
             const bool guard_start = directive == FRONT_DIRECTIVE_IFNDEF && file->guard_state == BUSTER_FRONT_GUARD_START;
             uint32_t id = 0;
             bool defined = false;
-            bool got = F->poison_count == 0 && front_line_name_query(F, cursor, guard_start, &id, &defined);
+            bool got = front_line_name_query(F, cursor, guard_start, &id, &defined);
             if (!got && front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && F->line.count == 1 && front_kind_is_name(F->line.kinds[0]))
             {
                 id = F->line.data[0];
@@ -9506,14 +9560,23 @@ static void front_directive(TapeFront* F, bool inside)
             bool next = true;
             while (next)
             {
-                if (inside)
+                if (F->directive_mode != 0)
                 {
-                    front_bail(F, "a #define between a macro's arguments");
+                    // Between a macro's arguments; or a name is poisoned, and the line is the lexer's to scan (the
+                    // fast ways read names without it).
+                    if ((F->directive_mode & BUSTER_FRONT_MODE_INSIDE) != 0)
+                    {
+                        front_bail(F, "a #define between a macro's arguments");
+                    }
+                    else if (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line))
+                    {
+                        front_define(F);
+                    }
                 }
-                else if (F->poison_count == 0 && (front_define_lazy_batch(F, cursor) || front_define_lazy(F, cursor)))
+                else if (front_define_lazy_batch(F, cursor) || front_define_lazy(F, cursor))
                 {
                 }
-                else if ((F->poison_count == 0 && front_define_simple(F, cursor)) || (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line)))
+                else if (front_define_simple(F, cursor) || (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line)))
                 {
                     front_define(F);
                 }
@@ -9525,14 +9588,14 @@ static void front_directive(TapeFront* F, bool inside)
         {
             uint32_t name = 0;
             bool defined = false;
-            if (!inside && F->poison_count == 0 && front_line_name_query(F, cursor, false, &name, &defined))
+            if ((F->directive_mode & BUSTER_FRONT_MODE_INSIDE) == 0 && front_line_name_query(F, cursor, false, &name, &defined))
             {
                 if (name != 0)
                 {
                     front_undefine(F, name);
                 }
             }
-            else if (inside || front_lex_line(F, &F->line, cursor) != FRONT_STOP_LINE || F->line.count != 1 || !front_kind_is_name(F->line.kinds[0]))
+            else if ((F->directive_mode & BUSTER_FRONT_MODE_INSIDE) != 0 || front_lex_line(F, &F->line, cursor) != FRONT_STOP_LINE || F->line.count != 1 || !front_kind_is_name(F->line.kinds[0]))
             {
                 front_bail(F, "an #undef the front doesn't take");
             }
@@ -9545,7 +9608,7 @@ static void front_directive(TapeFront* F, bool inside)
         case FRONT_DIRECTIVE_INCLUDE:
         case FRONT_DIRECTIVE_INCLUDE_NEXT:
         {
-            if (inside)
+            if ((F->directive_mode & BUSTER_FRONT_MODE_INSIDE) != 0)
             {
                 front_bail(F, "an #include between a macro's arguments");
             }
@@ -9557,7 +9620,7 @@ static void front_directive(TapeFront* F, bool inside)
         }
         case FRONT_DIRECTIVE_PRAGMA:
         {
-            if (inside)
+            if ((F->directive_mode & BUSTER_FRONT_MODE_INSIDE) != 0)
             {
                 front_bail(F, "a #pragma between a macro's arguments");
             }
@@ -9571,7 +9634,7 @@ static void front_directive(TapeFront* F, bool inside)
         {
             // #line NUMBER ["NAME"], after expansion: the next line's number, and the file's name from here on.
             FrontLineRun run;
-            if (!inside && front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line) && front_line_expand(F, (uint32_t)(at - F->text), &run))
+            if ((F->directive_mode & BUSTER_FRONT_MODE_INSIDE) == 0 && front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line) && front_line_expand(F, (uint32_t)(at - F->text), &run))
             {
                 const FrontTok* const toks = F->obuf + run.start;
                 const bool named = run.count == 2 && toks[1].kind == TAPE_STRING && F->text[toks[1].spell] == '"';
@@ -12033,8 +12096,8 @@ static __attribute__((noinline)) bool front_try_raw_static_fns(TapeFront* F, Fro
 
 // The next segment of the unit's text lexed into the raw sink (after what it holds), with what lies before it run
 // first: the directive or the file's end the last segment stopped at. False when no token was added: the unit is at
-// its end, or it left the path. `inside`: an expansion is waiting for the tokens.
-static bool front_segment(TapeFront* F, bool inside)
+// its end, or it left the path. BUSTER_FRONT_MODE_INSIDE in F->directive_mode: an expansion is waiting for the tokens.
+static bool front_segment(TapeFront* F)
 {
     F->raw_direct_done = false;
     bool more = false;
@@ -12044,7 +12107,7 @@ static bool front_segment(TapeFront* F, bool inside)
         if (F->pending == FRONT_STOP_DIRECTIVE)
         {
             F->pending = FRONT_STOP_BUDGET;
-            front_directive(F, inside);
+            front_directive(F);
             // Another directive on the next line, the commonest thing after one: found here, not by the lexer.
             if (!F->bailed && !F->unit_done && F->pending == FRONT_STOP_BUDGET && F->file_depth != 0)
             {
@@ -12084,7 +12147,7 @@ static bool front_segment(TapeFront* F, bool inside)
         }
         else if (F->pending == FRONT_STOP_END)
         {
-            if (inside)
+            if ((F->directive_mode & BUSTER_FRONT_MODE_INSIDE) != 0)
             {
                 // A macro's invocation doesn't go on past its file (clang reads on into the including file).
                 if (F->file_depth > 1)
@@ -12105,7 +12168,7 @@ static bool front_segment(TapeFront* F, bool inside)
             const uint32_t before = F->raw.count;
             FrontStop stop = FRONT_STOP_BUDGET;
             const uint32_t tc = F->tape->count;
-            const bool may_hex = !inside && before == 0 &&
+            const bool may_hex = (F->directive_mode & BUSTER_FRONT_MODE_INSIDE) == 0 && before == 0 &&
                                  (F->in_raw_hex_init || (tc != 0 && (F->tape->kinds[tc - 1u] == TAPE_RAW_BYTES ||
                                                                      (tc >= 2u && F->tape->kinds[tc - 1u] == TAPE_LBRACE && F->tape->kinds[tc - 2u] == TAPE_ASSIGN))));
             // The deferral of system-header raw functions stays off in both modes: a body read again where it is used
@@ -12141,7 +12204,7 @@ static bool front_segment(TapeFront* F, bool inside)
             if (!raw_handled)
             {
 #if !BUSTER_TAPE_DWARF
-                if (!inside && before == 0 && F->raw_hits_prev == 0 && (uint64_t)tc + F->segment_target + 64u <= F->tape->capacity)
+                if ((F->directive_mode & BUSTER_FRONT_MODE_INSIDE) == 0 && before == 0 && F->raw_hits_prev == 0 && (uint64_t)tc + F->segment_target + 64u <= F->tape->capacity)
                 {
                     FrontSink direct = {
                         .kinds = F->tape->kinds + tc,
@@ -13500,10 +13563,14 @@ static void front_expand_hit(TapeFront* F)
         {
             if (front_engine(F) == FRONT_ENGINE_NEED_RAW)
             {
-                if (!front_segment(F, true))
+                // (Inside the expansion, whatever the segment's directives poison meanwhile.)
+                const uint8_t mode = F->directive_mode;
+                F->directive_mode = (uint8_t)(mode | BUSTER_FRONT_MODE_INSIDE);
+                if (!front_segment(F))
                 {
                     F->raw_dry = true;
                 }
+                F->directive_mode = (uint8_t)((mode & BUSTER_FRONT_MODE_INSIDE) | (F->directive_mode & BUSTER_FRONT_MODE_POISONED));
             }
             else
             {
@@ -13633,7 +13700,7 @@ static __attribute__((noinline)) void front_window_fill(TapeFront* F, uint32_t k
     const uint64_t target = (uint64_t)kept + F->window_target;
     while (tape->count < target && !F->unit_done && !F->bailed)
     {
-        if (front_segment(F, false) && !F->raw_direct_done)
+        if (front_segment(F) && !F->raw_direct_done)
         {
             front_resolve(F);
         }
@@ -14586,6 +14653,7 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
         F->keyword_count = tape->idents.count;
         TapeIdents* const idents = &tape->idents;
         F->id_defined = tape_intern(idents, "defined", 7);
+        F->name_bound = BUSTER_TAPE_IDENT_LENGTH_MAX;
         F->id_va_args = tape_intern(idents, "__VA_ARGS__", 11);
         F->id_va_opt = tape_intern(idents, "__VA_OPT__", 10);
         static const struct { const char* name; uint32_t builtin; } builtins[] = {
