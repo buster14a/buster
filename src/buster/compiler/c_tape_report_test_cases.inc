@@ -54,6 +54,29 @@
         ,
     },
     {
+        .name = "bit-pattern",
+        .source =
+            "unsigned f(unsigned c, unsigned d, unsigned e) { return c - 0xd7c0 << 10 | d << e + 0377; }\n"
+        ,
+        .said =
+            "$R/unit.c:1:59: warning: operator '<<' has lower precedence than '-'; '-' will be evaluated first [-Wshift-op-parentheses]\n"
+            "    1 | unsigned f(unsigned c, unsigned d, unsigned e) { return c - 0xd7c0 << 10 | d << e + 0377; }\n"
+            "      |                                                         ~~^~~~~~~~ ~~\n"
+            "$R/unit.c:1:59: note: place parentheses around the '-' expression to silence this warning\n"
+            "    1 | unsigned f(unsigned c, unsigned d, unsigned e) { return c - 0xd7c0 << 10 | d << e + 0377; }\n"
+            "      |                                                           ^\n"
+            "      |                                                         (         )\n"
+            "$R/unit.c:1:83: warning: operator '<<' has lower precedence than '+'; '+' will be evaluated first [-Wshift-op-parentheses]\n"
+            "    1 | unsigned f(unsigned c, unsigned d, unsigned e) { return c - 0xd7c0 << 10 | d << e + 0377; }\n"
+            "      |                                                                              ~~ ~~^~~~~~\n"
+            "$R/unit.c:1:83: note: place parentheses around the '+' expression to silence this warning\n"
+            "    1 | unsigned f(unsigned c, unsigned d, unsigned e) { return c - 0xd7c0 << 10 | d << e + 0377; }\n"
+            "      |                                                                                   ^     \n"
+            "      |                                                                                 (       )\n"
+            "2 warnings generated.\n"
+        ,
+    },
+    {
         .name = "nested",
         .source =
             "long f(long a, long b, long c, long x) { return x << (a + b << c); }\n"

@@ -156,7 +156,7 @@ static bool tape_report_spot(const TapeCC* cc, uint32_t at, TapeReportSpot* spot
             length = tape_ident_length(tape->names, id);
             ok = length <= left && memcmp(text, tape_ident_text(tape->names, id), length) == 0;
         }
-        else if (kind == TAPE_INT || kind == TAPE_NUMBER || kind == TAPE_STRING)
+        else if (BUSTER_TAPE_KIND_INT(kind) || kind == TAPE_NUMBER || kind == TAPE_STRING)
         {
             // A literal's prefix, then to its closing quote; else a number's digits, letters and points, and a sign
             // after an exponent's letter.
@@ -522,7 +522,7 @@ static __attribute__((noinline, cold)) void tape_report_expression(TapeCC* cc, u
                 }
             }
         }
-        else if (kind == TAPE_IDENT || kind == TAPE_INT || kind == TAPE_NUMBER || kind == TAPE_STRING)
+        else if (kind == TAPE_IDENT || BUSTER_TAPE_KIND_INT(kind) || kind == TAPE_NUMBER || kind == TAPE_STRING)
         {
             ends[i] = true;
         }

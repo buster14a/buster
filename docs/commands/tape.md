@@ -1829,10 +1829,10 @@ measurements](../tape-path.md#what-the-path-says-4403)).
   leaves for that warning as the plain unit would.
 - **System headers** say nothing, as with clang: the warning is counted and skipped.
 
-`test-tape` holds it (`c_tape_report_test.c`): 49 units the plain unit must leave as reportable and write under
+`test-tape` holds it (`c_tape_report_test.c`): 50 units the plain unit must leave as reportable and write under
 `-w`, each then compiled by the variant at the path's window sizes and the tests' three, which must say clang
 23.1.4's frozen standard error for the unit (`c_tape_report_test_cases.inc`: both operands, nested and chained
-shifts, casts and typedef casts, a typedef's name shadowed by an object, sizeof, calls, subscripts, members, every
+shifts, constants written as bit patterns (`TAPE_INT_PATTERN`, #4407), casts and typedef casts, a typedef's name shadowed by an object, sizeof, calls, subscripts, members, every
 statement that holds a full expression, tabs, a five-digit line, headers three inclusions deep, a system header's
 silence) once, and write the object the plain unit writes under `-w`, byte for byte; 9 units the variant must leave,
 each for its reason, having said and written nothing; and a unit named without a directory, in a child process
