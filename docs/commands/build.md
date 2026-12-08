@@ -1370,7 +1370,8 @@ Prepending a function also exercises changes to shared source locations. Once
 the edits are undone (the sources as they were, at new times), the incremental
 build's executable and the first, clean build's match byte for byte. A second
 clean build, of the edited sources, showed the same for 200 s of the hosted
-runner's 35 minutes.
+runner's 35 minutes. With the sources' times restored, Develop's objects stay
+current for the self-built checks.
 
 ## Self-built units
 
@@ -1481,10 +1482,13 @@ medians):
   previous stage's records.
 
 **Checks.** `build-regression --self-built-only` (and the full regression)
-builds Develop with `BUSTER_SELF_BUILT=tests` beside Release and checks that:
+builds Develop with `BUSTER_SELF_BUILT=tests` beside Release, over the plain
+Develop build the Develop checks leave (the full regression saves a fresh build
+of the checker's parts), and checks that:
 
-- every unit the configuration names is compiled by the previous stage, and the
-  backend's unit has no parts;
+- every unit the configuration names is compiled by the previous stage, and
+  Develop's other objects stay: with the backend's parts and one checker part
+  removed, the build makes that checker part alone;
 - Release's executable doesn't change, and both executables write the same
   objects at both tiers;
 - `test-link`, `test-types` and `test-emission-metadata` pass on the hybrid,
