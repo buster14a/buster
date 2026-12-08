@@ -10390,6 +10390,10 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* re
                     cc->nonnull = cc->data[cc->pos] != 0;
                     cc->pos += 1;
                 }
+                else if (kind == TAPE_IDENT && cc->bindings[cc->data[cc->pos]].kind == TAPE_VALUE_DEPRECATED)
+                {
+                    tape_cc_bail(cc, "a deprecated typedef's name (-Wdeprecated-declarations)");
+                }
                 else
                 {
                     tape_cc_bail(cc, "expected a declaration at file scope");

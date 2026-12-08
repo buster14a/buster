@@ -1723,8 +1723,9 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_section(TapeCC* cc
 
 // clang's no_builtin (#4252): in the function it defines, the library functions it names (all of them without a
 // name) aren't builtins. Each argument is one string, the name of one of the library's builtins as the driver has
-// them: clang warns of another name (-Winvalid-no-builtin-names), and "*" with names, a string in pieces and
-// anything else leave. What the attribute changes is tape_cc_placed's and tape_cc_function's to hold.
+// them (without a driver's answer, any name): clang warns of another name (-Winvalid-no-builtin-names), and "*" with
+// names, a string in pieces and anything else leave. What the attribute changes is tape_cc_placed's and
+// tape_cc_no_builtin_end's to hold.
 static __attribute__((noinline, cold)) void tape_cc_attribute_no_builtin(TapeCC* cc, TapeAttributes* attributes, bool arguments)
 {
     const CTapeRequest* const request = cc->request;
@@ -1742,7 +1743,7 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_no_builtin(TapeCC*
             const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
             uint32_t length = 0;
             bool unchecked = false;
-            if (request == NULL || request->library_prototype == NULL ||
+            if (request != NULL && request->library_prototype != NULL &&
                 request->library_prototype(request->feature_context, cc->tape->string_bytes + string->offset, string->length, &length, &unchecked) == NULL)
             {
                 tape_cc_bail(cc, "a no_builtin attribute's name that isn't one of the unit's library builtins (-Winvalid-no-builtin-names, or every one's)");

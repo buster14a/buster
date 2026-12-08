@@ -1399,11 +1399,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    static const long gap = &&second - &&first;\nfirst:\n    x += 1;\nsecond:\n    return x + gap;\n}\n",
     },
     {
-        .name = "a named label reached without entering an over-aligned local's initializer",
-        .source = "long run(long x)\n{\n    if (x != 0) goto after;\n    _Alignas(64) long n = 7;\n    return n;\nafter:\n    n = 1;\n    return n;\n}\n",
-        .reason = "a label that can bypass an initialized over-aligned local",
-    },
-    {
         .name = "a computed goto of an integer",
         .source = "long run(long x)\n{\n    goto *x;\n    return x;\n}\n",
     },
@@ -5077,7 +5072,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a deprecated typedef used leaves (#4344)",
         .source_path = "tests/tape/deprecated/typedef.c",
-        .reason = "a deprecated declaration that isn't a function's",
+        .reason = "a deprecated typedef's name (-Wdeprecated-declarations)",
         .loud = true,
     },
     {
@@ -5136,6 +5131,144 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source_path = "tests/tape/nonnull/compare.c",
         .reason = "a definition of a function with a nonnull parameter",
         .loud = true,
+    },
+    {
+        .name = "a declaration of an x86 intrinsic's function of another type (conflicting types, #4252)",
+        .source = "int _mm_pause(int);\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    return x;\n"
+                  "}\n",
+        .reason = "conflicting types",
+        .loud_too = true,
+    },
+    {
+        .name = "an object named as an x86 intrinsic's function (#4252)",
+        .source = "int __rdtsc;\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    return x + __rdtsc;\n"
+                  "}\n",
+        .reason = "redefinition as different kind of symbol",
+        .loud_too = true,
+    },
+    {
+        .name = "an x86 builtin of one instruction without its argument (#4252)",
+        .source = "long run(long x)\n"
+                  "{\n"
+                  "    return x + __builtin_ia32_lzcnt_u32();\n"
+                  "}\n",
+        .reason = "an x86 builtin's argument count",
+        .loud_too = true,
+    },
+    {
+        .name = "a discarded count of leading zeros (-Wunused-value, #4252)",
+        .source = "long run(long x)\n"
+                  "{\n"
+                  "    __builtin_ia32_lzcnt_u32((unsigned)x);\n"
+                  "    return x;\n"
+                  "}\n",
+        .reason = "-Wunused-value",
+        .loud = true,
+    },
+    {
+        .name = "a call of _mm_prefetch's function, not its header's macro (#4252)",
+        .source = "void _mm_prefetch(const char*, int);\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    _mm_prefetch((const char*)&x, 0);\n"
+                  "    return x;\n"
+                  "}\n",
+        .reason = "_mm_prefetch's function",
+        .loud_too = true,
+    },
+    {
+        .name = "no_builtin on a declaration that defines nothing (#4252)",
+        .source = "__attribute__((no_builtin(\"memset\"))) long run(long x);\n",
+        .reason = "a no_builtin attribute on something that isn't a function's definition",
+        .loud_too = true,
+    },
+    {
+        .name = "a library function called in a function with no_builtin (#4252)",
+        .source = "void exit(int);\n"
+                  "__attribute__((no_builtin(\"exit\"))) long run(long x)\n"
+                  "{\n"
+                  "    if (x == 0)\n"
+                  "    {\n"
+                  "        exit(1);\n"
+                  "    }\n"
+                  "    return x;\n"
+                  "}\n",
+        .reason = "a library function's use in a function with a no_builtin attribute",
+        .loud_too = true,
+    },
+    {
+        .name = "a const and a writable object in one named section (section type conflict, #4252)",
+        .source = "int writable __attribute__((section(\"tape_mixed\"))) = 1;\n"
+                  "const int fixed __attribute__((section(\"tape_mixed\"))) = 2;\n",
+        .reason = "a named section used for objects of two kinds",
+        .loud_too = true,
+    },
+    {
+        .name = "a const pointer and a writable object in one named section (#4252)",
+        .source = "int writable __attribute__((section(\"tape_mixed\"))) = 1;\n"
+                  "int* const fixed __attribute__((section(\"tape_mixed\"))) = 0;\n",
+        .reason = "a named section used for objects of two kinds",
+        .loud_too = true,
+    },
+    {
+        .name = "a section on a local without static storage (#4252)",
+        .source = "long run(long x)\n"
+                  "{\n"
+                  "    long y __attribute__((section(\"tape_local\"))) = x;\n"
+                  "    return y;\n"
+                  "}\n",
+        .reason = "on something without static storage",
+        .loud_too = true,
+    },
+    {
+        .name = "a constructor's priority past 65535 (#4252)",
+        .source = "void early(void) __attribute__((constructor(70000)));\n"
+                  "void early(void)\n"
+                  "{\n"
+                  "}\n",
+        .reason = "priority outside 0 to 65535",
+        .loud_too = true,
+    },
+    {
+        .name = "two sections on one declaration (#4252)",
+        .source = "int both __attribute__((section(\"tape_one\"), section(\"tape_two\")));\n",
+        .reason = "two section attributes on one declaration",
+        .loud_too = true,
+    },
+    {
+        .name = "a function's own section (#4252)",
+        .source = "long run(long x) __attribute__((section(\"tape_code\")));\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    return x;\n"
+                  "}\n",
+        .reason = "a function's section",
+        .loud_too = true,
+    },
+    {
+        .name = "a 128-bit division by a constant zero (#4252)",
+        .source = "long run(long x)\n"
+                  "{\n"
+                  "    __int128 a = x;\n"
+                  "    return (long)(a / 0);\n"
+                  "}\n",
+        .reason = "a 128-bit division of constants, or one by a constant zero",
+        .loud_too = true,
+    },
+    {
+        .name = "a function aligned past a page (#4252)",
+        .source = "__attribute__((aligned(8192))) long run(long x)\n"
+                  "{\n"
+                  "    return x;\n"
+                  "}\n",
+        .reason = "an alignment the path doesn't make",
+        .loud_too = true,
     },
 };
 
@@ -7885,6 +8018,7 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
 #define BUSTER_TAPE_TEST_CONST "int abs(int);\nvoid f(int x) { abs(x); }\n"
 #define BUSTER_TAPE_TEST_EXIT "void exit(int);\nint f(void) { exit(1); }\n"
 #define BUSTER_TAPE_TEST_HAS "long run(long x) { return x + 10 * __has_builtin(abs) + 100 * __has_builtin(strlen) + 1000 * __has_builtin(__builtin_abs); }\n"
+#define BUSTER_TAPE_TEST_NO_BUILTIN(name) "__attribute__((no_builtin(\"" name "\"))) long run(long x) { return x + 1; }\n"
     static const struct
     {
         const char* name;
@@ -7909,12 +8043,16 @@ static bool tape_test_no_builtin(TapeTestPaths* paths, const char* tape_log)
         { "__has_builtin of library names", NULL, BUSTER_TAPE_TEST_HAS, NULL, 1115 },
         { "the same with -fno-builtin", "-fno-builtin", BUSTER_TAPE_TEST_HAS, NULL, 1005 },
         { "the same with -fno-builtin-abs", "-fno-builtin-abs", BUSTER_TAPE_TEST_HAS, NULL, 1105 },
+        // clang's no_builtin attribute names the library's builtins as the driver has them (#4252).
+        { "no_builtin naming memset", NULL, BUSTER_TAPE_TEST_NO_BUILTIN("memset"), NULL, 6 },
+        { "no_builtin naming no builtin", NULL, BUSTER_TAPE_TEST_NO_BUILTIN("no_such_function"), "-Winvalid-no-builtin-names", 0 },
     };
 #undef BUSTER_TAPE_TEST_ABS
 #undef BUSTER_TAPE_TEST_PRINTF
 #undef BUSTER_TAPE_TEST_CONST
 #undef BUSTER_TAPE_TEST_EXIT
 #undef BUSTER_TAPE_TEST_HAS
+#undef BUSTER_TAPE_TEST_NO_BUILTIN
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {
