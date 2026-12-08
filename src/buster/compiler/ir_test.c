@@ -2101,6 +2101,94 @@ static void ir_test_label_lists(IrTestTally* tally, Arena* memory, Arena* scratc
     arena_pop_to(memory, mark);
 }
 
+// #4492: a function of `count` one-row blocks, each returning except that `from` branches to `to` when `from` is not
+// BUSTER_IR_NONE. Without that edge, its CFG's edge arrays are null (ir_allocate_written takes no memory for a zero
+// count), and the placement must skip them. Verification and the CFG's rows must match the edges, and every instruction
+// must map to its block past the batches that have none. Outside the frozen digests: it checks neither a verdict nor a
+// use list, so it doesn't fold either (no ir_test_pair or ir_test_uses).
+static void ir_test_edge_batch(IrTestTally* tally, Arena* memory, Arena* scratch, uint32_t count, uint32_t from, uint32_t to)
+{
+    const uint64_t mark = memory->length;
+    const IrSizes sizes = {
+        .instruction_count = count,
+        .block_count = count,
+    };
+    IrFunction function = {
+        0
+    };
+    const bool created = ir_create(memory, &sizes, &function) == IR_OK;
+    ir_test_expect(tally, created, "edge batch fixture allocation failed");
+    if (created)
+    {
+        const uint32_t edges = from == BUSTER_IR_NONE ? 0 : 1;
+        function.result_type = IR_VOID;
+        for (uint32_t block = 0; block <= count; block += 1)
+        {
+            function.block_offsets[block] = block;
+        }
+        for (uint32_t block = 0; block < count; block += 1)
+        {
+            if (block == from)
+            {
+                ir_test_instruction(&function, block, IR_BR, IR_VOID, to, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            }
+            else
+            {
+                ir_test_instruction(&function, block, IR_RET, IR_VOID, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            }
+        }
+        const uint64_t scratch_mark = scratch->length;
+        const IrCheck verified = ir_verify(&function, scratch, 0);
+        ir_test_expect(tally, verified.error == IR_OK && scratch->length == scratch_mark, "edge batch fixture failed verification or retained scratch");
+        IrCfg cfg = {
+            0
+        };
+        const bool built = ir_build_cfg(&function, memory, scratch, &cfg) == IR_OK;
+        ir_test_expect(tally, built && scratch->length == scratch_mark, "edge batch CFG failed or retained scratch");
+        if (built)
+        {
+            bool rows = cfg.block_count == count && cfg.edge_count == edges;
+            for (uint32_t block = 0; block <= count; block += 1)
+            {
+                const uint32_t leaving = edges != 0 && from < block ? 1u : 0u;
+                const uint32_t entering = edges != 0 && to < block ? 1u : 0u;
+                rows = rows && cfg.successor_offsets[block] == leaving && cfg.predecessor_offsets[block] == entering;
+            }
+            for (uint32_t id = 0; id < count; id += 1)
+            {
+                rows = rows && cfg.instruction_blocks[id] == id;
+            }
+            if (edges != 0)
+            {
+                rows = rows && cfg.successors[0] == to && cfg.predecessors[0] == from;
+            }
+            else
+            {
+                // The null arrays this fixture exists for: no edges, and nothing for the placement to store into.
+                rows = rows && cfg.successors == 0 && cfg.predecessors == 0;
+            }
+            ir_test_expect(tally, rows, "edge batch CFG rows differ from the function's edges");
+        }
+    }
+    arena_pop_to(memory, mark);
+}
+
+static void ir_test_edgeless(IrTestTally* tally, Arena* memory, Arena* scratch)
+{
+    // Edgeless functions at the 16-row batch boundaries.
+    static const uint32_t counts[] = { 1, 2, 15, 16, 17, 31, 32, 33, 48, 49 };
+    for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(counts); k += 1)
+    {
+        ir_test_edge_batch(tally, memory, scratch, counts[k], BUSTER_IR_NONE, BUSTER_IR_NONE);
+    }
+    // One edge each: from the first batch into the last, from the last back to the entry, to the next block, and from a
+    // lone block of the last batch back to the entry. The batches between an edge's ends have none.
+    ir_test_edge_batch(tally, memory, scratch, 33, 0, 32);
+    ir_test_edge_batch(tally, memory, scratch, 33, 32, 0);
+    ir_test_edge_batch(tally, memory, scratch, 33, 0, 1);
+    ir_test_edge_batch(tally, memory, scratch, 17, 16, 0);
+}
+
 // By-value aggregates' ABI records and a variadic definition's anchors (#131): an aggregate argument and parameter are
 // pointers, an aggregate result a call writes where its c operand points (a use of it), and the anchors are untyped,
 // address-taken slots of their sizes, one of each, in a variadic definition.
@@ -3543,6 +3631,7 @@ static int run_ir_tests(int argc, char** argv)
             ir_copy_pair_tests(&tally, &memory, &scratch);
             ir_test_labels(&tally, &memory, &scratch);
             ir_test_label_lists(&tally, &memory, &scratch);
+            ir_test_edgeless(&tally, &memory, &scratch);
             ir_test_aggregates(&tally, &memory, &scratch);
             ir_test_asm_results(&tally, &memory, &scratch);
             ir_test_types(&tally, &memory, &scratch);
