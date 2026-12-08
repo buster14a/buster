@@ -4864,6 +4864,19 @@ static const char* const foreign_search_directories[] = {
 #define BUSTER_FOREIGN_SEARCH_CONF_DEPTH 8
 #define BUSTER_FOREIGN_SEARCH_PATH_BYTES 4096
 
+// One ld.so.conf file being read in foreign_search_conf: its path, its bytes, the line it is at, and the files the
+// include on that line matched, with the next of them to read.
+typedef struct ForeignSearchConfFile ForeignSearchConfFile;
+struct ForeignSearchConfFile
+{
+    char path[BUSTER_FOREIGN_SEARCH_PATH_BYTES];
+    String8 bytes;
+    uint64_t line;
+    glob_t matches;
+    size_t match;
+    bool globbed;
+};
+
 typedef struct ForeignSearch ForeignSearch;
 struct ForeignSearch
 {
@@ -4875,28 +4888,76 @@ struct ForeignSearch
     // ld.so.conf's directories, joined by ':', read on the first name that gets that far.
     char conf[BUSTER_FOREIGN_SEARCH_CONF_BYTES];
     uint64_t conf_length;
+    // The files foreign_search_conf has open, the including ones below the included.
+    ForeignSearchConfFile conf_files[BUSTER_FOREIGN_SEARCH_CONF_DEPTH];
     bool conf_read;
     bool full;
 };
 
-// Appends the directories of ld.so.conf file `path` to the search's, as GNU ld's ldelf_parse_ld_so_conf reads it: a
-// '#' to the line's end is a comment; "include PATTERN..." reads the files each glob pattern matches, one not starting
-// with '/' beside the including file; a "hwcap" line is skipped; any other line's words, split at blanks, ':' and ',',
-// and each cut at '=', are directories.
-static void foreign_search_conf(ForeignSearch* search, const char* path, uint32_t depth)
+// Appends the directories of ld.so.conf file `path`, and of the files it includes, to the search's, as GNU ld's
+// ldelf_parse_ld_so_conf reads them: a '#' to the line's end is a comment; "include PATTERN..." reads the files each
+// glob pattern matches, there and in order, one not starting with '/' beside the including file; a "hwcap" line is
+// skipped; any other line's words, split at blanks, ':' and ',', and each cut at '=', are directories. The includes
+// are read depth first from a stack of files, at most BUSTER_FOREIGN_SEARCH_CONF_DEPTH deep, without recursion.
+static void foreign_search_conf(ForeignSearch* search, const char* path)
 {
-    int error = 0;
-    ForeignFileIdentity identity;
-    const String8 bytes = depth < BUSTER_FOREIGN_SEARCH_CONF_DEPTH ? foreign_map(path, &error, &identity) : (String8){ 0 };
-    const char* directory_end = strrchr(path, '/');
-    uint64_t line = 0;
-    while (line < bytes.length)
+    ForeignSearchConfFile* stack = search->conf_files;
+    uint32_t depth = 0;
+    const uint64_t first = strlen(path);
+    if (first < BUSTER_FOREIGN_SEARCH_PATH_BYTES)
     {
+        int error = 0;
+        ForeignFileIdentity identity;
+        memcpy(stack[0].path, path, first + 1);
+        stack[0].bytes = foreign_map(stack[0].path, &error, &identity);
+        stack[0].line = 0;
+        stack[0].globbed = false;
+        depth = 1;
+    }
+    while (depth != 0)
+    {
+        ForeignSearchConfFile* file = &stack[depth - 1];
+        // An include's next matched file opens above this one before its next line is read.
+        if (file->globbed && file->match < file->matches.gl_pathc)
+        {
+            const char* next = file->matches.gl_pathv[file->match];
+            const uint64_t length = strlen(next);
+            file->match += 1;
+            if (depth < BUSTER_FOREIGN_SEARCH_CONF_DEPTH && length < BUSTER_FOREIGN_SEARCH_PATH_BYTES)
+            {
+                int error = 0;
+                ForeignFileIdentity identity;
+                ForeignSearchConfFile* above = &stack[depth];
+                memcpy(above->path, next, length + 1);
+                above->bytes = foreign_map(above->path, &error, &identity);
+                above->line = 0;
+                above->globbed = false;
+                depth += 1;
+            }
+            continue;
+        }
+        if (file->globbed)
+        {
+            globfree(&file->matches);
+            file->globbed = false;
+        }
+        const String8 bytes = file->bytes;
+        if (file->line >= bytes.length)
+        {
+            if (bytes.length != 0)
+            {
+                munmap(bytes.pointer, bytes.length);
+            }
+            depth -= 1;
+            continue;
+        }
+        const uint64_t line = file->line;
         uint64_t end = line;
         while (end < bytes.length && bytes.pointer[end] != '\n')
         {
             end += 1;
         }
+        file->line = end + 1;
         uint64_t stop = line;
         while (stop < end && bytes.pointer[stop] != '#')
         {
@@ -4909,7 +4970,10 @@ static void foreign_search_conf(ForeignSearch* search, const char* path, uint32_
         }
         const bool include = stop - word > 8 && memcmp(bytes.pointer + word, "include", 7) == 0 && (bytes.pointer[word + 7] == ' ' || bytes.pointer[word + 7] == '\t');
         const bool hwcap = stop - word > 6 && memcmp(bytes.pointer + word, "hwcap", 5) == 0 && (bytes.pointer[word + 5] == ' ' || bytes.pointer[word + 5] == '\t');
+        const char* directory_end = strrchr(file->path, '/');
         word += include ? 7 : 0;
+        // An include line's patterns are globbed together, in order (GLOB_APPEND), and read before the next line.
+        bool appended = false;
         while (!hwcap && word < stop)
         {
             const char c = bytes.pointer[word];
@@ -4919,30 +4983,23 @@ static void foreign_search_conf(ForeignSearch* search, const char* path, uint32_
             {
                 const char d = bytes.pointer[after];
                 const bool ends = d == ' ' || d == '\t' || d == '\r' || (!include && (d == ':' || d == ',' || d == '='));
-                after = ends ? after : after + 1;
                 if (ends)
                 {
                     break;
                 }
+                after += 1;
             }
             if (!separator && include)
             {
                 char pattern[BUSTER_FOREIGN_SEARCH_PATH_BYTES];
-                const uint64_t prefix = bytes.pointer[word] != '/' && directory_end != 0 ? (uint64_t)(directory_end - path) + 1 : 0;
+                const uint64_t prefix = bytes.pointer[word] != '/' && directory_end != 0 ? (uint64_t)(directory_end - file->path) + 1 : 0;
                 if (prefix + (after - word) < sizeof(pattern))
                 {
-                    memcpy(pattern, path, prefix);
+                    memcpy(pattern, file->path, prefix);
                     memcpy(pattern + prefix, bytes.pointer + word, after - word);
                     pattern[prefix + (after - word)] = 0;
-                    glob_t matches;
-                    if (glob(pattern, 0, 0, &matches) == 0)
-                    {
-                        for (size_t m = 0; m < matches.gl_pathc; m += 1)
-                        {
-                            foreign_search_conf(search, matches.gl_pathv[m], depth + 1);
-                        }
-                    }
-                    globfree(&matches);
+                    const int globbed = glob(pattern, appended ? GLOB_APPEND : 0, 0, &file->matches);
+                    appended = appended || globbed == 0 || globbed == GLOB_NOMATCH;
                 }
             }
             else if (!separator && search->conf_length + (after - word) + 1 < sizeof(search->conf))
@@ -4965,11 +5022,8 @@ static void foreign_search_conf(ForeignSearch* search, const char* path, uint32_
             }
             word = separator ? word + 1 : after;
         }
-        line = end + 1;
-    }
-    if (bytes.length != 0)
-    {
-        munmap(bytes.pointer, bytes.length);
+        file->globbed = appended;
+        file->match = 0;
     }
 }
 
@@ -5183,7 +5237,7 @@ __attribute__((cold, noinline)) static void foreign_search_offline(Foreign* fore
             found = found == UINT32_MAX ? foreign_search_list(foreign, search, by_versions->search_path, origin, name, lane) : found;
             if (found == UINT32_MAX && !search->conf_read)
             {
-                foreign_search_conf(search, "/etc/ld.so.conf", 0);
+                foreign_search_conf(search, "/etc/ld.so.conf");
                 search->conf_read = true;
             }
             found = found == UINT32_MAX ? foreign_search_list(foreign, search, (String8){ .pointer = search->conf, .length = search->conf_length }, origin, name, lane) : found;
