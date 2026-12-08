@@ -1216,8 +1216,9 @@ struct TapeRawFuncSlot
 #define BUSTER_TAPE_PLACE_NONE UINT32_MAX
 #define BUSTER_TAPE_INCLUSION_NONE UINT32_MAX
 
-// A file as the unit entered it once: its text, its name as the search spelled it, and the #include that entered it
-// (`parent`: the inclusion that directive's file is; `parent_place`: the directive's #). The main file has no parent.
+// A file as the unit entered it once: its text, its name as the search joined it (clang's spelling, #4368), and the
+// #include that entered it (`parent`: the inclusion that directive's file is; `parent_place`: the directive's #). The
+// main file has no parent.
 typedef struct TapeInclusion TapeInclusion;
 struct TapeInclusion
 {
@@ -1229,8 +1230,6 @@ struct TapeInclusion
     uint32_t parent_place;
     uint8_t system;        // a system header's: clang says nothing of what is in one
     uint8_t exact;         // its lines are the text's own and its name its own: no #line, and no text the front made
-    uint8_t dotted;        // clang's name for it starts with "./": it was found beside a file clang names so, or beside
-                           // one named without a directory (clang's name for that file's directory is ".")
 };
 #endif
 

@@ -398,8 +398,7 @@ static void tape_report_stack(TapeCC* cc, TapeReport* report, uint32_t origin)
             const TapeInclusion* const child = tape->inclusions + chain[i];
             const TapeInclusion* const parent = tape->inclusions + child->parent;
             const uint32_t line = tape_report_newlines(tape->front_text, parent->text, child->parent_place) + 1u;
-            tape_report_format(cc, report, "In file included from %s%.*s:%u:\n", parent->dotted != 0 ? "./" : "", (int)parent->path_length,
-                               (const char*)tape->report_names + parent->path, line);
+            tape_report_format(cc, report, "In file included from %.*s:%u:\n", (int)parent->path_length, (const char*)tape->report_names + parent->path, line);
         }
     }
 }
@@ -440,9 +439,8 @@ static void tape_report_shift(TapeCC* cc, uint32_t first, uint32_t last, uint32_
         const char* const path = (const char*)tape->report_names + inclusion->path;
         const uint32_t column = caret.place - start + 1u;
         tape_report_stack(cc, report, caret.inclusion);
-        const char* const dot = inclusion->dotted != 0 ? "./" : "";
-        tape_report_format(cc, report, "%s%.*s:%u:%u: warning: operator '%s' has lower precedence than '%s'; '%s' will be evaluated first [-Wshift-op-parentheses]\n",
-                           dot, (int)inclusion->path_length, path, number, column, shifted, added, added);
+        tape_report_format(cc, report, "%.*s:%u:%u: warning: operator '%s' has lower precedence than '%s'; '%s' will be evaluated first [-Wshift-op-parentheses]\n",
+                           (int)inclusion->path_length, path, number, column, shifted, added, added);
         TapeReportSnippet snippet = {
             .line = tape->front_text + start,
             .length = length,
@@ -452,8 +450,8 @@ static void tape_report_shift(TapeCC* cc, uint32_t first, uint32_t last, uint32_
             .ranges = { { begin.place - start, end.place + end.length - start }, { outer.place - start, outer.place + outer.length - start } },
         };
         tape_report_snippet(cc, report, &snippet);
-        tape_report_format(cc, report, "%s%.*s:%u:%u: note: place parentheses around the '%s' expression to silence this warning\n", dot,
-                           (int)inclusion->path_length, path, number, column, added);
+        tape_report_format(cc, report, "%.*s:%u:%u: note: place parentheses around the '%s' expression to silence this warning\n", (int)inclusion->path_length, path,
+                           number, column, added);
         snippet.range_count = 0;
         snippet.insertion_count = 2;
         snippet.insertions[0] = begin.place - start;

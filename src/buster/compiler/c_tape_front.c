@@ -8849,11 +8849,6 @@ static void front_report_enter(TapeFront* F, FrontFile* file, const FrontFileInf
     {
         const bool included = F->report_include_at != BUSTER_TAPE_PLACE_NONE && F->file_depth != 0;
         const uint32_t parent = included ? F->files[F->file_depth - 1u].inclusion : BUSTER_TAPE_INCLUSION_NONE;
-        // Found beside the file that includes it (no search directory, no absolute name): its name there is that
-        // file's directory's and the name written, and clang's name for a directory nobody wrote is ".".
-        const bool beside = included && parent != BUSTER_TAPE_INCLUSION_NONE && info->directory == UINT32_MAX && F->names[info->path] != '/';
-        const TapeInclusion* const outer = beside ? tape->inclusions + parent : NULL;
-        const bool dotted = beside && (outer->dotted != 0 || memchr(F->names + outer->path, '/', outer->path_length) == NULL);
         tape->inclusions[tape->inclusion_count] = (TapeInclusion){
             .text = info->text,
             .text_length = info->text_length,
@@ -8863,7 +8858,6 @@ static void front_report_enter(TapeFront* F, FrontFile* file, const FrontFileInf
             .parent_place = included ? F->report_include_at : BUSTER_TAPE_PLACE_NONE,
             .system = info->system,
             .exact = (uint8_t)(!synthetic && (included ? parent != BUSTER_TAPE_INCLUSION_NONE : F->file_depth == 0)),
-            .dotted = (uint8_t)dotted,
         };
         file->inclusion = tape->inclusion_count;
         tape->inclusion_count += 1;
