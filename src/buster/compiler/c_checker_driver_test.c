@@ -10741,6 +10741,7 @@ static int run_checker_driver_tests(int argc, char** argv)
         check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/initializer-comma");
         check_test_driver_warning_catalog_run(&test, clang, executable != NULL ? executable : "./build/compiler", directory,
                                                    "checker/initializer-comma", false, true);
+        check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/char-braces");
     }
     if (temporary && auto_qualifiers_only)
     {
@@ -11558,6 +11559,13 @@ static int run_checker_driver_tests(int argc, char** argv)
             if (!lazy && check_test_driver_takes())
             {
                 check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/int-float-conversions");
+            }
+            // A same-width constant given to a char element (#4529): quiet directly inside braces written in the source, and
+            // warned in an elided brace's list, a multi-level designator's and a comma's value, as clang's
+            // isSameWidthConstantConversion decides by its context's `{`, whole, in each policy, mode, lane request and reader.
+            if (!lazy && check_test_driver_takes())
+            {
+                check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/char-braces");
             }
             if (check_test_driver_takes_weighing(200))
             {

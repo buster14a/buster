@@ -19366,10 +19366,57 @@ static __attribute__((noinline)) void check_lower_drain_sources(CheckLowerWriter
 
 // An initializer's value, converted to its part's type: its expression, or the object an overloaded function's
 // address selected.
+// A part's constant without a source expression, an #embed resource's element converted to a type other than a byte's
+// (#4374, check_init_embed): its bits as one CONST of its class, as check_lower_constant gives an integer's or a
+// floating value's.
+static void check_lower_part_constant(CheckLowerWriter* writer, const CheckValue* value)
+{
+    const uint8_t class = check_lower_class(writer, value->type);
+    const uint32_t shift = writer->bit_ints ? check_lower_bit_int_shift(writer->program->types, value->type) : 0;
+    const bool integer = value->constant_kind == CHECK_CONSTANT_INTEGER && class >= BUSTER_TYPED_CLASS_I8 && class <= BUSTER_TYPED_CLASS_U64 && shift == 0;
+    const bool floating = value->constant_kind == CHECK_CONSTANT_FLOATING && !check_lower_complex(writer, value->type) &&
+                          (class == BUSTER_TYPED_CLASS_F32 || class == BUSTER_TYPED_CLASS_F64 || class == BUSTER_TYPED_CLASS_F80);
+    const bool half = value->constant_kind == CHECK_CONSTANT_FLOATING && check_lower_class_half(class) != CHECK_HALF_NONE;
+    if (!integer && !floating && !half)
+    {
+        check_lower_unsupported(writer, check_lower_type_feature(writer->program->types, value->type));
+    }
+    else
+    {
+        uint64_t bits = (uint64_t)value->integer;
+        if (integer)
+        {
+            const uint32_t width = 8u << ((class - 1) / 2);
+            if (width < 64)
+            {
+                const uint64_t mask = (UINT64_C(1) << width) - 1;
+                bits &= mask;
+                if ((class & 1) != 0 && (bits >> (width - 1)) != 0)
+                {
+                    bits |= ~mask;
+                }
+            }
+        }
+        else if (floating)
+        {
+            bits = check_lower_float_bits(writer, class, value->floating);
+        }
+        else
+        {
+            bits = check_action_half_bits(check_lower_class_half(class), value->floating);
+        }
+        check_lower_instruction(writer, BUSTER_TYPED_CONST, class, bits);
+    }
+}
+
 static void check_lower_part_value(CheckLowerWriter* writer, const CheckInitPart* write)
 {
     const CheckProgram* program = writer->program;
-    if (write->overload_candidate != 0)
+    if (write->overload_candidate == 0 && write->node == BUSTER_CHECK_NONE)
+    {
+        check_lower_part_constant(writer, &write->value);
+    }
+    else if (write->overload_candidate != 0)
     {
         const CheckGraph* graph = &program->input->graph;
         const CheckOverloadCandidate* candidate = write->overload_candidate <= graph->overload_candidate_count ?
