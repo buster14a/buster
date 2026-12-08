@@ -306,7 +306,8 @@ unused-warning fixtures also check exact scope-completion tokens.
   The shared harness checks suppression/promotion, scalar/default readers, one/three
   requested lanes, syntax/object modes, rejected-output preservation and accepted object twins.
   `--initializer-diagnostics-only` runs the runtime `tests/checker/initializer-comma/`
-  and `tests/driver/warnings/pointer-initializers/` catalogues in GNU17 and C23 (#2441, #3563).
+  and `tests/driver/warnings/pointer-initializers/` catalogues in GNU17 and C23 (#2441, #3563),
+  and `tests/checker/char-braces/`'s (#4529).
   The pointer catalogue covers qualifier loss in braced scalar, array and member initializers,
   array arguments, typedef spelling, GNU ranges, compound literals, pointer sign and nested
   qualifiers, with explicit casts, qualification additions and null pointers as quiet controls.
@@ -1219,6 +1220,13 @@ order (`c_check_common_cfg.c`).
 `tests/checker/int-float-conversions` (#3339) is one too: `-Wimplicit-const-int-float-conversion`
 at the default flags, and `-Wimplicit-int-float-conversion` and `-Wdouble-promotion` under pragmas, whole
 ([the c-checker section](../c-checker.md#integer-to-floating-conversions-and-floating-promotions-3339)).
+
+`tests/checker/char-braces` (#4529) is one too: a same-width constant given to a
+char element, quiet directly inside braces written in the source (a scalar's
+and a conditional's arms included) and warned in an elided brace's list, a
+multi-level designator's and a comma's value, as clang's
+isSameWidthConstantConversion decides by its context's `{` (`CheckInitPart`'s
+`listed`, `check_common_conversion_leaf`).
 
 `tests/checker/system-macros` (#3338) is one too: common warnings at a system
 header's macro expanded in user code, which the expansion location decides as
