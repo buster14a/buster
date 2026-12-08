@@ -26,7 +26,7 @@ whole compiler, none built.
   arena.
 - `c_tape_front.c` is the front: bytes to windows of final tokens (the block
   lexer, names, directives, macros, includes).
-- `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_f80.c`, `c_tape_i128.c`,
+- `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_f80.c`, `c_tape_i128.c`, `c_tape_f128.c`,
   `c_tape_types.c`, `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
   `c_tape_cleanup.c` (the cleanup attribute), `c_tape_builtins.c` (the builtins bound where they are first named)
   and `c_tape_pretty.c` (`__PRETTY_FUNCTION__`'s signature, spelled from the definition's tokens, #4345) are parts
@@ -890,7 +890,15 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   types around values held in registers, its results frozen from clang -O0,
   -O2 `-fwrapv` and its undefined-behaviour sanitizer. Planted faults (a
   parameter's or an argument's stack alignment, the register left consumed,
-  a result's or a return's halves swapped) each failed a mixed pair. A
+  a result's or a return's halves swapped) each failed a mixed pair. The
+  `__float128` inputs pass it in the eight vector registers, on the stack
+  past them and after an odd stack slot, through `...` and `va_arg` from the
+  save area and the overflow area after an odd number of slots, and through
+  function pointers both ways; the callee's `operate` runs every operator,
+  comparison (a NaN's among them) and conversion, static initializers and
+  `++`/`--` through pointers. Planted faults (a parameter's, an argument's and
+  `va_arg`'s stack alignment, the parameters' registers swapped, the save
+  area's end, a result read from xmm1) each failed a mixed pair. A
   matching mistake in both tape objects therefore cannot conceal an ABI
   disagreement.
 
@@ -1000,8 +1008,8 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   declarations it took with the units written since, 673 until the units written since then took 33, 706 until #4351's
   attribute units, 709 after them, 711 with #4377's atomic-alignment units `void-pointer-cast.c` and
   `cas16-aligned-list.c`, in 5,715 files, and 713 with #4345's two, its `tests/tape/pretty-function/signatures.c`
-  among them, 725 until #4246, 11 of them #4293's writing fortify fixtures, and 729 now: #4246's `__int128` took
-  `int128-memory-and-calls.c` and its three fixtures) and c-testsuite's programs at 0 and 197: since step 1's checks
+  among them, 725 until #4246, 11 of them #4293's writing fortify fixtures, 729 after #4246's `__int128` took
+  `int128-memory-and-calls.c` and its three fixtures, and 731 with its `__float128` fixtures) and c-testsuite's programs at 0 and 197: since step 1's checks
   (#3820) no file
   differs, there or in musl's, Lua's and SQLite's units. A change of the path may raise the floor (the run prints the
   value it could take), never lower it, and the ceiling stays 0: a unit the path writes must print what the full
@@ -1028,7 +1036,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
-  path's -S text to its -c object") holds `tests/` at 0, 728 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4246's four; an inline definition beside an external
+  path's -S text to its -c object") holds `tests/` at 0, 728 and 1 (705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4246's four, 728 until its `__float128` two; an inline definition beside an external
   reference of its own name: two symbols of one name, which an assembler can't make), c-testsuite's programs at 0
   and 197 (with `-g --tape` too; 198 until #4383's `00025.c` left, as above), musl's `src/` at 0 and 1,372 with its
   build's options (1,153 silent units and the 219 whose `-S` says what their `-c` says, #4403), and SQLite's
@@ -1697,6 +1705,19 @@ is one test where the code is hot, without a branch inside, and a cold function 
   whose addresses join, the second converted to the type both make (a 128-bit second arm beside a narrower first one
   leaves). Leaves: a `switch` on a 128-bit value, a bit-field of a 128-bit type, the overflow builtins, a shift of a
   narrower integer by a 128-bit count, and the typed stream (#4191) of a division or conversion.
+- **`__float128`** (#4246, `c_tape_f128.c`): the class `TAPE_CLASS_F128`, 16 bytes aligned to 16. A value is an object or
+  a constant, as a long double's is; a constant is an entry of the 16-byte pool (`BUSTER_TAPE_VALUE_WIDE_POOL`, always,
+  so its bytes are a 128-bit constant's halves for stores and static initializers), folded with the host's
+  `__float128`, which rounds correctly as clang's folding does (not under FENV_ACCESS or strict exceptions). A
+  parameter, an argument and a result travel in one vector register (xmm0-7, then 16 bytes of the stack aligned to
+  16; a result in xmm0); `va_arg` reads the register save area's whole 16 bytes or the overflow area aligned to 16. The
+  four operators, the six comparisons (the helper's int tested against 0: unordered operands make each false but
+  `!=`), a truth (`__netf2` against 0) and the conversions with every arithmetic type are libgcc's helpers (`__addtf3`
+  ... `__fixunstfti`), around the live registers' saves (`tape_cc_wide_save`); `-x` flips the sign byte of a copy.
+  `++`, `--`, compound assignments, conditionals' arms and volatile reads are its objects' copies, as a 128-bit
+  integer's. A record that holds one (SSE and SSEUP, which a record's merge doesn't have) still leaves as an argument,
+  a parameter, a result and `va_arg`'s type (#4096's nine refusals), as do `%`, `~`, a `switch` on one and the typed
+  stream's operations.
 - **Precedence in types' constants** (enumerators' values, array sizes): the types' evaluator keeps the operator that
   made each value (0 through parentheses) and asks `tape_const_precedence`: one comparison inside `&`, `^` or `|`,
   `&&` inside `||`, `&` or `^` inside `|`, `&` inside `^`, `+` or `-` inside a shift, `!` on a comparison's left.

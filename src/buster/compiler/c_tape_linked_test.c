@@ -76,13 +76,14 @@ static bool tape_test_linked(const TapeTestPaths* paths)
     }
     tape_test_pic = false;
     // Record varargs (#4303), records with members of aligned typedefs' types passed, returned and shared (#4329), and
-    // 128-bit integers passed, returned, fetched by va_arg and given to libgcc's helpers (#4246).
-    static const char* const programs[3][3] = {
+    // 128-bit integers and __float128 passed, returned, fetched by va_arg and given to libgcc's helpers (#4246).
+    static const char* const programs[4][3] = {
         { "variadic record", "tests/tape/linked/va-records-caller.c", "tests/tape/linked/va-records-callee.c" },
         { "aligned typedef record", "tests/tape/linked/aligned-typedef-caller.c", "tests/tape/linked/aligned-typedef-callee.c" },
         { "128-bit integer", "tests/tape/linked/int128-caller.c", "tests/tape/linked/int128-callee.c" },
+        { "__float128", "tests/tape/linked/float128-caller.c", "tests/tape/linked/float128-callee.c" },
     };
-    for (uint32_t program = 0; program < 3u && ok; program += 1)
+    for (uint32_t program = 0; program < 4u && ok; program += 1)
     {
         const char* const* const sources = programs[program] + 1;
         for (uint32_t i = 0; i < 2u && ok; i += 1)
@@ -118,7 +119,7 @@ static bool tape_test_linked(const TapeTestPaths* paths)
     }
     if (ok)
     {
-        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; record varargs, aligned typedefs' records and 128-bit integers matched Clang -O0/-O2 across caller/callee pairs\n");
+        printf("test-tape: weak addresses matched absent, object and shared definitions with PIC and without; record varargs, aligned typedefs' records, 128-bit integers and __float128 matched Clang -O0/-O2 across caller/callee pairs\n");
     }
     return ok;
 }

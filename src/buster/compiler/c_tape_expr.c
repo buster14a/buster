@@ -4334,7 +4334,7 @@ static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32
     else if (__builtin_expect(a->kind == b->kind && ((BUSTER_TAPE_KINDS_MEMORY >> a->kind) & 1u) != 0 && a->disp == b->disp && a->sym == b->sym &&
                               (a->reg == b->reg || (a->kind == TAPE_VALUE_IND && a->sym != 0)) && a->index == b->index && a->type == b->type &&
                               (a->kind != TAPE_VALUE_IND || (a->sym != 0 && a->index == 0)), 0) &&
-             !tape_class_in(tape_cc_class(cc, a->type), BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)) &&
+             !tape_class_in(tape_cc_class(cc, a->type), BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F128)) &&
              ((left | right) & BUSTER_TAPE_LAST_CAST) == 0)
     {
         // (An operand a cast made is another expression to clang, even where the cast ends at the object's type.)
