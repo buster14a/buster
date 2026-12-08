@@ -2262,28 +2262,36 @@ static uint64_t executable_chunk_runs(const ExecutableLayout* layout, const Exec
 //     field, whose length and CIE pointer are loaded for all 16 before any is compared, since no candidate's place
 //     depends on another's as a walk's next record does on its last (executable_eh_frame_fdes). An atom the candidates
 //     don't describe (its records laid out otherwise, or other fixups among them) goes to the exact walk, record by
-//     record (executable_eh_frame_walk).
+//     record, which leaves which of the atom's fixups are its FDEs', a byte each (executable_eh_frame_walk): it stays
+//     for the count of such atoms, measured against five vector forms of it (#3454).
 //   - The table, once every symbol's reference is known: each lane the entries of its share's FDEs, in .eh_frame's
-//     order, an atom the vector path read from its fixups' columns alone (executable_eh_frame_entries), one the walk
-//     read by the walk, and an atom with an entry outside int32 failing (executable_eh_frame_table); then lane 0 checks
-//     that they are sorted by initial location, 16 at a time, as they are when the functions' addresses go in the order
-//     of their FDEs, as in a link of a compiler's objects without cold parts (a static executable's libc has them, each
-//     function's two FDEs together); only if they aren't does it sort them (executable_eh_frame_sort).
+//     order, every atom's from its fixups' columns alone, 16 fixups at a time, an atom the walk read by the marks it
+//     left (executable_eh_frame_entries), and an atom with an entry outside int32 failing (executable_eh_frame_table);
+//     then lane 0 checks that they are sorted by initial location, 16 at a time, as they are when the functions'
+//     addresses go in the order of their FDEs, as in a link of a compiler's objects without cold parts (a static
+//     executable's libc has them, each function's two FDEs together); only if they aren't does it sort them
+//     (executable_eh_frame_sort).
 
 // Walks the records of an .eh_frame atom by their lengths and keeps the preceding CIE offsets in one vector. Returns
-// how many FDEs the header can index, or UINT32_MAX for a refused record. With `entries`, it also writes each FDE's
-// entry for the header at image offset `header` and the atom at `address`, refusing an entry that doesn't fit. The
-// header's output space is separate from the input atom and the link's tables.
-static uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, int32_t* restrict entries, uint64_t header, uint64_t address)
+// how many FDEs the header can index, or UINT32_MAX for a refused record. `marks` takes which of the atom's fixups
+// are its FDEs' pc_begins', a byte a fixup, 1 for those and 0 for the others, for executable_eh_frame_entries, and
+// has room for one byte past them (a failed FDE's mark may go there). The fixups' columns are taken from the atom's
+// first, so that the loop keeps one index for them and the marks. Out of line: an atom of one CIE and its FDEs, as
+// most are, doesn't pass here, and its count would otherwise pay for this loop's registers.
+static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, uint8_t* marks)
 {
     _Static_assert(BUSTER_EXECUTABLE_EH_FRAME_CIES <= 8, "CIE offsets fit eight 64-bit lanes");
     const uint8_t* bytes = link->atoms.bytes[atom];
     const uint64_t size = link->atoms.size[atom];
-    const LinkFixups* fixups = &link->fixups;
-    const uint32_t* fixup_offsets = fixups->offset;
-    const uint8_t* fixup_kinds = fixups->kind;
-    FixupId fixup = link->atoms.fixup_begin[atom];
-    const FixupId fixups_end = fixup + link->atoms.fixup_count[atom];
+    const uint32_t* fixup_offsets = link->fixups.offset + link->atoms.fixup_begin[atom];
+    const uint8_t* fixup_kinds = link->fixups.kind + link->atoms.fixup_begin[atom];
+    const uint32_t fixups_end = link->atoms.fixup_count[atom];
+    uint32_t fixup = 0;
+    for (uint32_t i = 0; i < fixups_end; i += 64)
+    {
+        const uint32_t left = fixups_end - i < 64 ? fixups_end - i : 64;
+        _mm512_mask_storeu_epi8(marks + i, _bzhi_u64(~0ull, left), _mm512_setzero_si512());
+    }
     __m512i cies = _mm512_setzero_si512();
     uint32_t next_cie = 1;
     uint64_t offset = 0;
@@ -2323,15 +2331,9 @@ static uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, int32_t*
                     fixup += 1;
                 }
                 valid = known && length >= 12 && fixup < fixups_end && fixup_offsets[fixup] == field && (fixup_kinds[fixup] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_PC32;
-                if (valid && entries != 0)
-                {
-                    const int64_t reference = link->symbols.reference[fixups->target[fixup]];
-                    int64_t initial = 0;
-                    valid = !__builtin_add_overflow(reference - (int64_t)header, link_fixup_addend(link, fixup), &initial) && initial >= INT32_MIN && initial <= INT32_MAX;
-                    const uint64_t entry = ((uint64_t)(uint32_t)(address + offset - header) << 32) | (uint32_t)initial;
-                    memcpy(entries, &entry, sizeof(entry));
-                    entries += 2;
-                }
+                // An FDE that failed marks a fixup that isn't its own, or the byte after the atom's, which nothing
+                // then reads.
+                marks[fixup] = 1;
                 // If this FDE failed, neither cursor is used again. The next valid field is after the one just used.
                 count += 1;
                 fixup += 1;
@@ -2403,59 +2405,115 @@ static uint32_t executable_eh_frame_fdes(const Link* link, AtomId atom)
     return valid ? count : UINT32_MAX;
 }
 
-// The table entries of an atom that executable_eh_frame_fdes read, whose fixups are its FDEs' pc_begins, each 8 bytes
-// past its FDE's start: from the fixups' columns alone, 16 at a time, each its target's reference plus its addend, and
-// its FDE's address, from the header at image offset `header` for the atom at `address`. False if one doesn't fit,
-// which is checked in 64 bits: the reference less the header, offset by 2^31, plus the addend must be below 2^32.
-static bool executable_eh_frame_entries(const Link* link, AtomId atom, int32_t* entries, uint64_t header, uint64_t address)
+// Four of a column's values, those at `index`, in a register's lanes.
+static inline __attribute__((always_inline)) __m128i executable_eh_frame_four(const uint32_t* column, const uint32_t* index)
 {
-    const LinkFixups* fixups = &link->fixups;
-    const FixupId first = link->atoms.fixup_begin[atom];
-    const uint32_t count = link->atoms.fixup_count[atom];
+    __m128i four = _mm_cvtsi32_si128((int32_t)column[index[0]]);
+    four = _mm_insert_epi32(four, (int32_t)column[index[1]], 1);
+    four = _mm_insert_epi32(four, (int32_t)column[index[2]], 2);
+    return _mm_insert_epi32(four, (int32_t)column[index[3]], 3);
+}
+
+// The table entries of up to 16 FDEs from their pc_begins' fixups: each its target's reference plus its addend, and its
+// own address, 8 bytes before its field's, from the header at image offset `header` for the atom at `address`; `wide`
+// are those whose addend is a wide one's index. False if one doesn't fit, which is checked in 64 bits: the reference
+// less the header, offset by 2^31, plus the addend must be below 2^32.
+static inline __attribute__((always_inline)) bool executable_eh_frame_group_entries(const Link* link, __m512i offsets, __m512i targets, __m512i addends, __mmask16 wide, uint32_t n,
+                                                                                    int32_t* place, uint64_t header, uint64_t address)
+{
+    const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, n);
     const __m512i bias = _mm512_set1_epi64(0x80000000ll - (int64_t)header);
     const __m512i limit = _mm512_set1_epi64(1ll << 32);
     const __m512i from_header = _mm512_set1_epi32((int32_t)(address - 8 - header));
     const __m512i low_order = _mm512_set_epi32(23, 7, 22, 6, 21, 5, 20, 4, 19, 3, 18, 2, 17, 1, 16, 0);
     const __m512i high_order = _mm512_set_epi32(31, 15, 30, 14, 29, 13, 28, 12, 27, 11, 26, 10, 25, 9, 24, 8);
-    bool fits = true;
-    for (uint32_t i = 0; fits && i < count; i += 16)
+    // The targets' references, each a load put into its lane in a register: stored a lane at a time and loaded
+    // together, the load would wait for the stores to commit, a group at a time. The targets are stored together, on
+    // a cache line's boundary, which forwards each to its load. They go four at a time, as many fours as the group
+    // has: a lane past `n` in the last has target 0, the null symbol's.
+    _Alignas(64) uint32_t target_of[16];
+    _mm512_store_si512(target_of, targets);
+    __m256i references_low = _mm256_zextsi128_si256(executable_eh_frame_four(link->symbols.reference, target_of));
+    __m256i references_high = _mm256_setzero_si256();
+    if (n > 4)
     {
-        const uint32_t n = count - i < 16 ? count - i : 16;
-        const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, n);
-        const __m512i offsets = _mm512_maskz_loadu_epi32(lanes, fixups->offset + first + i);
-        const __m512i targets = _mm512_maskz_loadu_epi32(lanes, fixups->target + first + i);
-        const __m512i addends = _mm512_maskz_loadu_epi32(lanes, fixups->addend + first + i);
-        uint32_t target_of[16];
-        uint32_t reference_of[16] = { 0 };
-        _mm512_storeu_si512(target_of, targets);
-        for (uint32_t j = 0; j < n; j += 1)
-        {
-            reference_of[j] = link->symbols.reference[target_of[j]];
-        }
-        const __m512i references = _mm512_loadu_si512(reference_of);
-        const __m512i wide_low = _mm512_add_epi64(_mm512_add_epi64(_mm512_cvtepu32_epi64(_mm512_castsi512_si256(references)), _mm512_cvtepi32_epi64(_mm512_castsi512_si256(addends))), bias);
-        const __m512i wide_high =
-            _mm512_add_epi64(_mm512_add_epi64(_mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(references, 1)), _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(addends, 1))), bias);
-        const __mmask16 outside = (__mmask16)(_mm512_cmpge_epu64_mask(wide_low, limit) | (uint32_t)_mm512_cmpge_epu64_mask(wide_high, limit) << 8);
-        fits = (outside & lanes) == 0;
-        const __m512i initial = _mm512_sub_epi32(_mm512_add_epi32(references, addends), _mm512_set1_epi32((int32_t)header));
-        const __m512i fde = _mm512_add_epi32(offsets, from_header);
-        const __m512i low = _mm512_permutex2var_epi32(initial, low_order, fde);
-        const __m512i high = _mm512_permutex2var_epi32(initial, high_order, fde);
-        const uint32_t words = 2 * n;
-        int32_t* place = entries + 2 * (uint64_t)i;
-        _mm512_mask_storeu_epi32(place, (__mmask16)_bzhi_u32(0xffff, words), low);
-        _mm512_mask_storeu_epi32(place + 16, (__mmask16)_bzhi_u32(0xffff, words > 16 ? words - 16 : 0), high);
+        references_low = _mm256_inserti128_si256(references_low, executable_eh_frame_four(link->symbols.reference, target_of + 4), 1);
     }
-    return fits;
+    if (n > 8)
+    {
+        references_high = _mm256_zextsi128_si256(executable_eh_frame_four(link->symbols.reference, target_of + 8));
+    }
+    if (n > 12)
+    {
+        references_high = _mm256_inserti128_si256(references_high, executable_eh_frame_four(link->symbols.reference, target_of + 12), 1);
+    }
+    const __m512i references = _mm512_inserti64x4(_mm512_castsi256_si512(references_low), references_high, 1);
+    __m512i addends_low = _mm512_cvtepi32_epi64(_mm512_castsi512_si256(addends));
+    __m512i addends_high = _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(addends, 1));
+    if (wide != 0)
+    {
+        // A wide addend, which no compiler's unwind table has: gathered by its index, and its low half the entry's.
+        addends_low = _mm512_mask_i32gather_epi64(addends_low, (__mmask8)wide, _mm512_castsi512_si256(addends), link->fixups.wide_addends, sizeof(int64_t));
+        addends_high = _mm512_mask_i32gather_epi64(addends_high, (__mmask8)(wide >> 8), _mm512_extracti64x4_epi64(addends, 1), link->fixups.wide_addends, sizeof(int64_t));
+        addends = _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi64_epi32(addends_low)), _mm512_cvtepi64_epi32(addends_high), 1);
+    }
+    const __m512i wide_low = _mm512_add_epi64(_mm512_add_epi64(_mm512_cvtepu32_epi64(_mm512_castsi512_si256(references)), addends_low), bias);
+    const __m512i wide_high = _mm512_add_epi64(_mm512_add_epi64(_mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(references, 1)), addends_high), bias);
+    const __mmask16 outside = (__mmask16)(_mm512_cmpge_epu64_mask(wide_low, limit) | (uint32_t)_mm512_cmpge_epu64_mask(wide_high, limit) << 8);
+    const __m512i initial = _mm512_sub_epi32(_mm512_add_epi32(references, addends), _mm512_set1_epi32((int32_t)header));
+    const __m512i fde = _mm512_add_epi32(offsets, from_header);
+    const __m512i low = _mm512_permutex2var_epi32(initial, low_order, fde);
+    const __m512i high = _mm512_permutex2var_epi32(initial, high_order, fde);
+    const uint32_t words = 2 * n;
+    _mm512_mask_storeu_epi32(place, (__mmask16)_bzhi_u32(0xffff, words), low);
+    _mm512_mask_storeu_epi32(place + 16, (__mmask16)_bzhi_u32(0xffff, words > 16 ? words - 16 : 0), high);
+    return (outside & lanes) == 0;
 }
 
-// An .eh_frame atom's FDEs: by the vector path, or if it can't read the atom, by the walk, which *walked then says.
-static uint32_t executable_eh_frame(const Link* link, AtomId atom, bool* walked)
+// An .eh_frame atom's FDEs the header can index: their count, or UINT32_MAX for an atom with a record it can't. By the
+// vector path, which reads an atom of a CIE and its FDEs from its fixups (*plain); or, if the atom isn't that, by the
+// walk, which leaves the FDEs' fixups in `marks`, with room for a byte for each of the atom's fixups and one more.
+static uint32_t executable_eh_frame(const Link* link, AtomId atom, uint8_t* marks, bool* plain)
 {
     const uint32_t vector = executable_eh_frame_fdes(link, atom);
-    *walked = vector == UINT32_MAX;
-    return vector != UINT32_MAX ? vector : executable_eh_frame_walk(link, atom, 0, 0, 0);
+    *plain = vector != UINT32_MAX;
+    return vector != UINT32_MAX ? vector : executable_eh_frame_walk(link, atom, marks);
+}
+
+// The table entries of an atom's `count` FDEs, as executable_eh_frame counted them, from its fixups' columns alone, 16
+// fixups at a time: the FDEs' fixups are every one of a plain atom's, and otherwise the ones with `marks`, which
+// executable_eh_frame left, compressed together, a wide addend among them noted. False if an entry doesn't fit.
+static bool executable_eh_frame_entries(const Link* link, AtomId atom, uint32_t count, const uint8_t* marks, int32_t* entries, uint64_t header, uint64_t address)
+{
+    const LinkFixups* fixups = &link->fixups;
+    const FixupId first = link->atoms.fixup_begin[atom];
+    const uint32_t fixup_count = link->atoms.fixup_count[atom];
+    uint32_t written = 0;
+    bool fits = true;
+    for (uint32_t i = 0; fits && written < count; i += 16)
+    {
+        const uint32_t n = fixup_count - i < 16 ? fixup_count - i : 16;
+        const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, n);
+        __m512i offsets = _mm512_maskz_loadu_epi32(lanes, fixups->offset + first + i);
+        __m512i targets = _mm512_maskz_loadu_epi32(lanes, fixups->target + first + i);
+        __m512i addends = _mm512_maskz_loadu_epi32(lanes, fixups->addend + first + i);
+        uint32_t fdes = n;
+        __mmask16 wide = 0;
+        if (marks != 0)
+        {
+            const __m128i marked = _mm_maskz_loadu_epi8(lanes, marks + i);
+            const __mmask16 accepted = _mm_test_epi8_mask(marked, marked);
+            const __m512i kinds = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(lanes, fixups->kind + first + i));
+            wide = (__mmask16)_pext_u32(_mm512_test_epi32_mask(kinds, _mm512_set1_epi32(BUSTER_LINK_FIXUP_WIDE)), accepted);
+            offsets = _mm512_maskz_compress_epi32(accepted, offsets);
+            targets = _mm512_maskz_compress_epi32(accepted, targets);
+            addends = _mm512_maskz_compress_epi32(accepted, addends);
+            fdes = (uint32_t)__builtin_popcount(accepted);
+        }
+        fits = executable_eh_frame_group_entries(link, offsets, targets, addends, wide, fdes, entries + 2 * (uint64_t)written, header, address);
+        written += fdes;
+    }
+    return fits;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -3881,7 +3939,8 @@ static void executable_mark_relaxable(const Link* link, ExecutableShared* shared
 }
 
 // A lane's share of the .eh_frame atoms (executable_count_frames): in id order, each atom and its FDEs' count, with
-// BUSTER_EXECUTABLE_FRAMES_WALKED for one that the exact walk read, whose table entries it then writes too.
+// BUSTER_EXECUTABLE_FRAMES_WALKED for one that the exact walk read, whose FDEs' fixups are then in `marks`, a byte for
+// each of the atom's fixups and one more, the walked atoms' bytes one after another.
 #define BUSTER_EXECUTABLE_FRAMES_WALKED 0x80000000u
 
 typedef struct ExecutableFrames ExecutableFrames;
@@ -3889,6 +3948,7 @@ struct ExecutableFrames
 {
     AtomId* atoms;
     uint32_t* fdes;
+    uint8_t* marks;
     uint32_t count;
 };
 
@@ -3923,14 +3983,17 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared, 
     *frames = (ExecutableFrames){
         .atoms = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, atom_count),
         .fdes = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, atom_count),
+        // A byte for each fixup of each atom and one more: the total.
+        .marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, total + 1),
     };
-    const bool room = frames->atoms != 0 && frames->fdes != 0;
+    const bool room = frames->atoms != 0 && frames->fdes != 0 && frames->marks != 0;
     if (!room)
     {
         executable_lane_fail(error, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
     }
     uint64_t before = 0;
     uint64_t fdes = 0;
+    uint64_t marks = 0;
     for (AtomId group = 1; room && group < atoms->count; group += 64)
     {
         for (uint64_t found = executable_frame_atoms(atoms, group); found != 0; found &= found - 1)
@@ -3942,8 +4005,9 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared, 
             before += cost;
             if (owner == lane)
             {
-                bool walked = false;
-                const uint32_t count = executable_eh_frame(link, atom, &walked);
+                bool plain = false;
+                const uint32_t count = executable_eh_frame(link, atom, frames->marks + marks, &plain);
+                marks += plain ? 0 : (uint64_t)atoms->fixup_count[atom] + 1;
                 if (count == UINT32_MAX)
                 {
                     const uint64_t size = link->atoms.size[atom];
@@ -3953,7 +4017,7 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared, 
                                                 BUSTER_EXECUTABLE_MAX_ATOM_BYTES, atom, 0, 0);
                 }
                 frames->atoms[frames->count] = atom;
-                frames->fdes[frames->count] = (count != UINT32_MAX ? count : 0) | (walked ? BUSTER_EXECUTABLE_FRAMES_WALKED : 0);
+                frames->fdes[frames->count] = (count != UINT32_MAX ? count : 0) | (plain ? 0 : BUSTER_EXECUTABLE_FRAMES_WALKED);
                 frames->count += 1;
                 fdes += count != UINT32_MAX ? count : 0;
             }
@@ -7118,8 +7182,8 @@ static void executable_chunks(Link* link, ExecutableShared* shared, const Execut
 }
 
 // This lane's part of .eh_frame_hdr's table (see "Unwind tables"): the entries of its share of the .eh_frame atoms'
-// FDEs, which executable_count_frames counted, from the lanes' before it: an atom the vector path read by its fixups
-// (executable_eh_frame_entries), one the walk read by the walk; an atom with an entry that doesn't fit fails the link.
+// FDEs, which executable_count_frames counted, from the lanes' before it, each atom's from its fixups
+// (executable_eh_frame_entries), by its marks if the walk read it; an atom with an entry that doesn't fit fails the link.
 // And lane 0 the header's first 12 bytes.
 static void executable_eh_frame_table(const Link* link, ExecutableShared* shared, const ExecutableLayout* layout, const ExecutableFrames* frames, uint32_t lane,
                                       uint32_t lanes, ExecutableLaneError* error)
@@ -7129,6 +7193,7 @@ static void executable_eh_frame_table(const Link* link, ExecutableShared* shared
     int32_t* table = (int32_t*)(bytes + BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES);
     uint64_t index = 0;
     uint64_t fdes = 0;
+    uint64_t marks = 0;
     for (uint32_t other = 0; other < lanes; other += 1)
     {
         index += other < lane ? shared->counts[other].fdes : 0;
@@ -7139,8 +7204,9 @@ static void executable_eh_frame_table(const Link* link, ExecutableShared* shared
         const AtomId atom = frames->atoms[f];
         const uint32_t count = frames->fdes[f] & ~BUSTER_EXECUTABLE_FRAMES_WALKED;
         const uint64_t address = link->atoms.address[atom];
-        const bool fits = (frames->fdes[f] & BUSTER_EXECUTABLE_FRAMES_WALKED) != 0 ? executable_eh_frame_walk(link, atom, table + 2 * index, header->address, address) == count
-                                                                                    : executable_eh_frame_entries(link, atom, table + 2 * index, header->address, address);
+        const bool walked = (frames->fdes[f] & BUSTER_EXECUTABLE_FRAMES_WALKED) != 0;
+        const bool fits = executable_eh_frame_entries(link, atom, count, walked ? frames->marks + marks : 0, table + 2 * index, header->address, address);
+        marks += walked ? (uint64_t)link->atoms.fixup_count[atom] + 1 : 0;
         if (!fits)
         {
             executable_lane_fail_detail(error, EXECUTABLE_ERROR_UNWIND, EXECUTABLE_CAUSE_UNWIND_RANGE, header->address, INT32_MAX, atom, 0, 0);
