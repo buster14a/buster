@@ -1536,8 +1536,11 @@ static bool tape_cc_fortify_local(const TapeCC* cc, int32_t disp, uint64_t* rema
 {
     uint64_t inside = UINT64_MAX;
     bool past = false;
-    for (uint32_t ident = 0; ident < cc->ident_capacity; ident += 1)
+    // The frame bindings the function has made (TapeCC's frame_idents), or every identifier once that list overflowed.
+    const uint32_t count = cc->frame_overflow ? cc->ident_capacity : cc->frame_count;
+    for (uint32_t i = 0; i < count; i += 1)
     {
+        const uint32_t ident = cc->frame_overflow ? i : cc->frame_idents[i];
         const TapeValue* const binding = cc->bindings + ident;
         const uint64_t size = binding->kind == TAPE_VALUE_LOCAL && binding->reg == TAPE_RBP ? tape_cc_size(cc, binding->type) : 0;
         const int64_t offset = (int64_t)disp - (int64_t)binding->disp;
@@ -1564,8 +1567,10 @@ static bool tape_cc_fortify_local(const TapeCC* cc, int32_t disp, uint64_t* rema
 static uint64_t tape_cc_fortify_overaligned(const TapeCC* cc)
 {
     uint64_t least = UINT64_MAX;
-    for (uint32_t ident = 0; ident < cc->ident_capacity; ident += 1)
+    const uint32_t count = cc->frame_overflow ? cc->ident_capacity : cc->frame_count;
+    for (uint32_t i = 0; cc->overaligned_locals != 0 && i < count; i += 1)
     {
+        const uint32_t ident = cc->frame_overflow ? i : cc->frame_idents[i];
         const TapeValue* const binding = cc->bindings + ident;
         const uint64_t size = binding->kind == TAPE_VALUE_IND_SLOT ? tape_cc_size(cc, binding->type) : 0;
         if (size != 0 && size < least)
@@ -1649,10 +1654,11 @@ static __attribute__((noinline, cold)) void tape_cc_fortify_call(TapeCC* cc, con
     }
     uint64_t remaining = 0;
     bool leave = false;
+    // The bytes the call writes: a literal source's length to its NUL, or a constant length. None for a dynamic length or a
+    // source that isn't a literal, and then the destination is never looked up.
+    uint64_t need = 0;
     if (fortify != NULL && argc >= 2u)
     {
-        // The bytes the call writes: a literal source's length to its NUL, or a constant length; none for a dynamic one.
-        uint64_t need = 0;
         if (fortify->kind == BUSTER_TAPE_FORTIFY_STRING)
         {
             const uint32_t strings = cc->compiled->section_syms[TAPE_SECTION_STRINGS];
@@ -1663,6 +1669,9 @@ static __attribute__((noinline, cold)) void tape_cc_fortify_call(TapeCC* cc, con
         {
             need = (uint64_t)args[2].imm;
         }
+    }
+    if (need != 0)
+    {
         if (tape_cc_fortify_remaining(cc, args, &remaining))
         {
             leave = need > remaining;
