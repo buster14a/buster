@@ -37,6 +37,12 @@
         .source_path = "tests/tape/zero-width-unions/runtime.c",
     },
     {
+        .name = "float constants just inside each integer bound fold as the host converts them (#4297)",
+        .argument = 5,
+        .expected = -6161608334357309859,
+        .source_path = "tests/tape/float-range/in-range.c",
+    },
+    {
         .name = "preprocessor addition wraps under -w (#4307)",
         .argument = 5,
         .expected = 47,
