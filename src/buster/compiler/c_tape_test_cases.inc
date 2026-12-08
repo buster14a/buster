@@ -6769,6 +6769,12 @@
           "}\n",
     },
     {
+        .name = "__builtin_prefetch's integer constant expressions stay on the path (#4290)",
+        .argument = 5,
+        .expected = 6,
+        .source_path = "tests/tape/prefetch-operands/valid-controls.c",
+    },
+    {
         .name = "a compare-exchange of an object with itself as the expected object: a success leaves the desired value (#4294)",
         .argument = 5,
         .expected = 81,
