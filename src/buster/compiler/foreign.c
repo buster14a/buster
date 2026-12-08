@@ -2327,7 +2327,8 @@ static void foreign_prefetch_objects(const Foreign* foreign, uint32_t id, uint32
         // An e_shnum of 0 (an object of 65,280 sections or more) gives no lines.
         const uint32_t asked = sections < BUSTER_FOREIGN_OBJECT_PREFETCH ? sections : BUSTER_FOREIGN_OBJECT_PREFETCH;
         const bool within = offset <= bytes.length && (uint64_t)asked * sizeof(Elf64_Shdr) <= bytes.length - offset;
-        foreign_prefetch_sections(bytes.pointer + offset, 0, within ? asked : 0);
+        // The offset is added only when the table is within the bytes: a pointer past them is undefined even unread.
+        foreign_prefetch_sections(bytes.pointer + (within ? offset : 0), 0, within ? asked : 0);
     }
 }
 
